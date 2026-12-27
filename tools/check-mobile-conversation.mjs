@@ -3,10 +3,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 const read = name => readFileSync(new URL('../phone/src/main/ets/mobile/' + name + '.ets', import.meta.url), 'utf8');
-const page = read('MobileShell');
+const shellArg = process.argv.find(arg => arg.startsWith('--shell='));
+const page = shellArg ? readFileSync(resolve(shellArg.slice('--shell='.length)), 'utf8') : read('MobileShell');
 const models = read('MobileModels');
 const helpers = read('MobileHelpers');
 const settings = read('MobileSettingsCopy');
@@ -53,6 +55,7 @@ function fixture(shell, data, helperSource = helpers) {
   });
   const events = [];
   const scrolls = [];
+  const offsets = { y: 0 };
   const listener = {
     onDatasetChange(operations) {
       assert.equal(operations.length, 1);
@@ -66,11 +69,15 @@ function fixture(shell, data, helperSource = helpers) {
   rows.setData = list => { counts.setData++; publish(list); };
   Object.assign(state, {
     detailOpen: true, detailAtBottom: true, detailHasNew: false, detailScrollFrame: undefined, detailScrollKey: '',
+    detailStackFromEnd: false, detailHasOverflow: false,
     lastSelectedSession: '', pendingCreatedSessionPermissionId: '', snapshotVersion: 0,
     chatBodyFontSize: 15, chatCodeFontSize: 13, permissionBootRefreshed: true,
     active: true, tab: 'sessions', launchUrl: 'fixture', conversationRowSource: rows, cancelComposerFocusRestore() {}, scheduleComposerFocusRestore() {},
     getUIContext: () => ({ postFrameCallback(frame) { timers.set(++serial, () => frame.onFrame(0)); } }),
-    detailScroller: { scrollToIndex(index, smooth, align) { scrolls.push([index, smooth, align]); } },
+    detailScroller: {
+      currentOffset() { return { yOffset: offsets.y }; },
+      scrollToIndex(index, smooth, align) { scrolls.push([index, smooth, align]); }
+    },
     hub: { async resumeAfterForeground() { counts.resume++; } },
     rebuildTaskRows() { counts.taskUpdates++; }
   });
@@ -83,7 +90,7 @@ function fixture(shell, data, helperSource = helpers) {
   const tick = () => {
     for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
   };
-  return { state, rows, counts, tick, events, scrolls, listener, timers };
+  return { state, rows, counts, tick, events, scrolls, listener, timers, offsets };
 }
 
 const message = i => ({
@@ -93,7 +100,7 @@ const message = i => ({
 });
 
 async function run(shell, data) {
-  const { state, rows, counts, tick, events, scrolls, listener, timers } = fixture(shell, data);
+  const { state, rows, counts, tick, events, scrolls, listener, timers, offsets } = fixture(shell, data);
   const apply = patch => state.applySnapshot({ ...state.snap, ...patch });
   const expectEvents = (...expected) => assert.deepEqual(events.splice(0), expected);
   assert.ok(shell.includes("source: att.previewUri ?? ''"), '附件预览与当前回执绑定');
@@ -133,6 +140,9 @@ async function run(shell, data) {
   assert.equal(counts.taskUpdates, updatesBeforeHistory, '已完成会话的历史更新不应重算任务');
   expectEvents();
 
+  // 键盘缩放可以依靠原生末尾布局，正文更新仍要定位到输入框上方。
+  state.onScrollIndex(190, 200, 196);
+  assert.equal(state.detailStackFromEnd, true);
   const tail = { ...trajectory[199], body: 'new'.padEnd(1024, 'x'), streaming: true };
   apply({ trajectory: [...trajectory.slice(0, -1), tail] });
   assert.equal(rows.getData(199).entry.body, tail.body);
@@ -173,19 +183,38 @@ async function run(shell, data) {
   assert.equal(state.conversationRevision, historyRevision, '仅审批变化复用正文版本');
   assert.equal(timers.size, 0);
 
+  // 长会话贴底稳定后使用栈底对齐：键盘 RESIZE 交给原生布局，不重复逐帧滚动。
+  state.onScrollIndex(190, 200, 196);
+  assert.equal(state.detailAtBottom, true);
+  assert.equal(state.detailHasOverflow, true, '贴底长会话记录已溢出');
+  assert.equal(state.detailStackFromEnd, true, '贴底长会话切换为栈底对齐');
+  state.onAreaChange({ height: 800 }, { height: 460 });
+  state.onComposerKeyboardChanged();
+  assert.equal(timers.size, 0, '栈底对齐后键盘变化不安排第二次滚动');
+  tick();
+  assert.equal(scrolls.length, 0, '栈底对齐后键盘变化不滚第二次');
+  state.scrollConversationToBottomNow();
+  assert.equal(timers.size, 1, '显式跳底不受栈底跟随跳过');
+  tick();
+  assert.deepEqual(scrolls.splice(0), [[200, false, 'end']], '显式跳底可用');
+
   // 在待执行的贴底操作前开始手动滚动，迟到的回调不能把用户拉回底部。
   state.onScrollIndex(192, 198, 195);
   assert.equal(state.detailAtBottom, true, '布局缩短不能作为用户离底');
-  state.onAreaChange({ height: 800 }, { height: 460 });
-  assert.equal(timers.size, 1);
+  assert.equal(state.detailStackFromEnd, true, '非贴底索引不改变栈底对齐');
+  state.scrollConversationToBottomNow();
+  assert.equal(timers.size, 1, '显式贴底安排定位帧');
   const firstFrame = state.detailScrollFrame;
   state.onComposerKeyboardChanged();
   state.scrollConversationToBottom();
   assert.equal(state.detailScrollFrame, firstFrame, '同帧多次请求不得推迟原回调');
-  assert.equal(timers.size, 1, '贴底时键盘改变应重新定位浮层上方');
+  assert.equal(timers.size, 1, '已有定位帧时键盘改变不重复排队');
   state.onScrollStart();
+  assert.equal(state.detailStackFromEnd, false, '手势开始即退出栈底对齐');
   state.onScrollIndex(10, 18, 14);
   state.onScrollStop();
+  assert.equal(state.detailAtBottom, false, '手势离开底部后解除贴底');
+  assert.equal(state.detailStackFromEnd, false, '阅读历史保持非栈底布局');
   state.detailAtBottom = true;
   tick();
   assert.equal(scrolls.length, 0, '过期帧即使回到底部也不得执行');
@@ -193,6 +222,8 @@ async function run(shell, data) {
   state.onAreaChange({ height: 460 }, { height: 800 });
   tick();
   assert.equal(state.detailAtBottom, false);
+  assert.equal(state.detailStackFromEnd, false, '浏览历史时保持非栈底布局');
+  assert.equal(state.detailHasOverflow, true, '离开底部仍保留溢出记录');
   assert.equal(scrolls.length, 0);
   state.onComposerKeyboardChanged();
   assert.equal(timers.size, 0, '阅读历史时键盘不能抢滚动');
@@ -209,20 +240,25 @@ async function run(shell, data) {
   expectEvents('add:200');
   tick();
   assert.equal(state.detailHasNew, true);
+  assert.equal(state.detailStackFromEnd, false, '离底新增不切换栈底布局');
   assert.equal(scrolls.length, 0, '离底新增只显示提示');
   state.scrollConversationToBottomNow();
   tick();
   assert.equal(state.detailHasNew, false);
-  assert.deepEqual(scrolls.splice(0), [[201, false, 'end']]);
+  assert.deepEqual(scrolls.splice(0), [[201, false, 'end']], '阅读历史时可显式跳底');
   state.onScrollStart();
   state.onScrollIndex(10, 18, 14);
   state.onScrollStop();
   apply({ pending: [other, approval] });
   assert.equal(state.detailHasNew, true, '离底时也提示新增审批');
   expectEvents('add:201');
+  assert.equal(state.detailStackFromEnd, false, '离底审批不切换栈底布局');
   state.onScrollIndex(194, 202, 198);
   assert.equal(state.detailHasNew, false);
-  state.scrollConversationToBottom();
+  assert.equal(state.detailAtBottom, true, '回到列表底部恢复贴底');
+  assert.equal(state.detailStackFromEnd, true, '回到贴底稳定后恢复栈底对齐');
+  state.scrollConversationToBottomNow();
+  assert.equal(timers.size, 1, '显式跳底在栈底对齐时仍安排定位');
   state.detailOpen = false;
   tick();
   assert.equal(scrolls.length, 0, '关闭后取消迟到的滚动');
@@ -243,6 +279,22 @@ async function run(shell, data) {
   assert.equal(prefixed.counts.charReads, 0);
   assert.deepEqual(prefixed.scrolls, [[60, false, 'end']]);
   assert.equal(prefixed.state.detailHasNew, false, '前插历史不能显示有新回复');
+  const shortEnv = fixture(shell, data);
+  shortEnv.state.applySnapshot({ ...shortEnv.state.snap, phase: 'live', selectedSessionId: 'S', running: false,
+    trajectory: trajectory.slice(0, 2), pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });
+  shortEnv.tick();
+  shortEnv.scrolls.length = 0;
+  shortEnv.state.onScrollIndex(0, 2, 1);
+  assert.equal(shortEnv.state.detailAtBottom, true);
+  assert.equal(shortEnv.state.detailStackFromEnd, false, '未溢出的短对话保持逐帧贴底');
+  shortEnv.state.onAreaChange({ height: 800 }, { height: 460 });
+  assert.equal(shortEnv.timers.size, 1, '短对话键盘变化仍逐帧贴合输入区');
+  shortEnv.tick();
+  assert.deepEqual(shortEnv.scrolls, [[2, false, 'end']]);
+  shortEnv.offsets.y = 2;
+  shortEnv.state.onScrollIndex(0, 2, 1);
+  assert.equal(shortEnv.state.detailHasOverflow, true, '当前偏移可识别溢出');
+  assert.equal(shortEnv.state.detailStackFromEnd, true, '偏移确认溢出后切换栈底对齐');
   rows.unregisterDataChangeListener(listener);
   rows.setData([]);
   expectEvents();
@@ -364,7 +416,7 @@ async function verifyNavigation(shell) {
     snap: snap(), pendingSnapshot: snap(), snapshotFlushTimer: 77, active: true,
     tab: 'sessions', detailOpen: false, sheet: '', hostPickerOpen: false, featureSheetVisible: false,
     cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, cancelSessionPressPrefetch() {}, clearSessionPressTimers() {},
-    cancelSessionSearchTimers() {}, stopReadAloud() {}, resetSheetState() { this.sheet = ''; this.resets = (this.resets ?? 0) + 1; }, onNeedLightChrome() {},
+    cancelSessionSearchTimers() {}, syncHomeViewportCompact() {}, stopReadAloud() {}, resetSheetState() { this.sheet = ''; this.resets = (this.resets ?? 0) + 1; }, onNeedLightChrome() {},
     hub: {snapshot: snap, cancelPressPrefetch() {}, selectSession: select, selectSubagent: (parent, child) => select(child), async refreshGoal() {}},
     applySnapshot(snapshot) { this.snap = snapshot; if (this.detailOpen) this.rebuildConversationRows(); },
     rebuildConversationRows() { log.push('draw:' + this.snap.selectedSessionId); },
@@ -538,7 +590,7 @@ function verifySheetKeyboard(source) {
     'onComposerKeyboardChanged', 'onFeatureSheetWillDisappear', 'onFeatureSheetDisappear',
     'composerFocusContextFor', 'armComposerFocusRestore', 'clearComposerFocusTimer',
     'clearComposerFocusArm', 'cancelComposerFocusRestore', 'composerFocusBlocked',
-    'restoreComposerFocus', 'expandedComposer', 'compactHome', 'conversationBottomInset'];
+    'restoreComposerFocus', 'expandedComposer', 'homeLayoutVisible', 'compactHome', 'conversationBottomInset'];
   const code = stripTypeScriptTypes('new class {\n' + methods.map(name =>
     block(source, '  private ' + name + '(', '\n  }')).join('\n') + '\n}');
   const make = (home, keyboardOpen = true) => {
@@ -714,6 +766,15 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verifyNavigation(page.replace('this.hdsStack.size() === 0', 'true')), {code:'ERR_ASSERTION'});
   const mutations = [
     [page, 'if (this.detailScrollFrame !== frame) {', 'if (false) {'],
+    [page, 'this.scrollConversationToBottom(true);', 'this.scrollConversationToBottom();'],
+    [page, 'if (!force && this.detailStackFromEnd === true) {', 'if (false) {'],
+    [page, '    this.detailAtBottom = true;\n    this.detailHasNew = false;\n    this.scrollConversationToBottom(true);',
+      '    this.detailAtBottom = true;\n    this.detailHasNew = false;\n    this.scrollConversationToBottom();'],
+    [page, '          this.detailScrolling = true;\n          this.detailStackFromEnd = false;\n          this.detailScrollFrame = undefined;',
+      '          this.detailScrolling = true;\n          this.detailScrollFrame = undefined;'],
+    [page, 'const anchorEnd: boolean = this.detailAtBottom && this.detailHasOverflow === true;',
+      'const anchorEnd: boolean = this.detailHasOverflow === true;'],
+    [page, 'if (atBottom && !this.detailScrolling &&', 'if (false &&'],
     [page, 'if (historyChanged) {', 'if (tasksChanged) {'],
     [page, 'this.detailOpen && (historyChanged || pendingChanged', 'this.detailOpen && (tasksChanged || pendingChanged'],
     [models, 'type: DataOperationType.CHANGE', 'type: DataOperationType.RELOAD'],
@@ -730,4 +791,4 @@ if (process.argv.includes('--self-test')) {
       { code: 'ERR_ASSERTION' }, '未检出回归 ' + oldText);
   }
 }
-console.log('通过手机会话检查，200 条 × 1024 字符，首屏行键逐字扫描 0 次，运行态切换 10 次，列表重载 0 次。');
+console.log('通过手机会话检查，200 条 × 1024 字符，首屏行键逐字扫描 0 次，运行态切换 10 次，列表重载 0 次；覆盖隐藏首页不重排、栈底对齐键盘变化不滚第二次、手势阅读历史保留与显式跳底。');

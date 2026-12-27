@@ -7,7 +7,7 @@
  * 用法：node tools/check-mobile-ui.mjs [--self-test]
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -36,7 +36,10 @@ must(has(ability, "AppStorage.get<string>(KEY_UI_STYLE) === UiStyle.HARMONY") &&
 must(has(ability, 'KEY_APP_FOREGROUND') && has(ability, 'fgTick + 1'), 'EntryAbility 回前台递增刷新信号');
 must(has(ability, 'KEY_ACTIVE_HOST_ID') && has(ability, 'loadActiveHost'), '启动恢复上次当前主机');
 
-const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+const shellArg = process.argv.find(arg => arg.startsWith('--source=') || arg.startsWith('--shell='));
+const shell = shellArg
+  ? readFileSync(resolve(shellArg.slice(shellArg.indexOf('=') + 1)), 'utf8')
+  : read('phone/src/main/ets/mobile/MobileShell.ets');
 const helpers = read('phone/src/main/ets/mobile/MobileHelpers.ets');
 const theme = read('phone/src/main/ets/mobile/MobileTheme.ets');
 const controls = read('phone/src/main/ets/mobile/MobileControls.ets');
@@ -86,6 +89,10 @@ function conversationChecks(page) {
   const conversationMenu = get('conversationTools');
   const composerChip = get('onComposerChip');
   const menuOptions = get('addMenuOptions');
+  const sendStart = page.indexOf('struct ConversationSendButton {');
+  const sendEnd = sendStart >= 0 ? page.indexOf('\n}', sendStart) : -1;
+  const sendButton = (sendStart >= 0 && sendEnd > sendStart ? page.slice(sendStart, sendEnd) : '')
+    .replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').replace(/\s+/g, '');
   return [
     [root.includes('HdsNavigation(this.hdsStack){') && root.includes('.mode(NavigationMode.Stack)')
       && root.includes('.navDestination(this.ConversationDestination)') && root.includes('.hideTitleBar(true,false)')
@@ -140,6 +147,17 @@ function conversationChecks(page) {
       && surface.includes('this.ConversationDictationButton()') && ['model', 'permission'].every(k => surface.includes("this.onComposerChip('" + k + "')")) &&
       ['attach', 'camera', 'image', 'goal', 'files', 'commands', 'plan'].every(k => tools.includes("this.onComposerChip('" + k + "')")),
     '消息输入栏保留模型、权限、语音和发送，加号浮层提供附件等七项工具'],
+    [surface.includes('if(this.snap.attachments.length>0){this.ConversationAttachmentStrip()}')
+      && !surface.includes('if(this.expandedComposer()){')
+      && (surface.match(/\.visibility\(this\.expandedComposer\(\)\?Visibility\.Visible:Visibility\.None\)/g) || []).length === 3
+      && (surface.match(/\.hitTestBehavior\(this\.expandedComposer\(\)\?HitTestMode\.Default:HitTestMode\.None\)/g) || []).length === 2
+      && surface.includes('.enabled(this.expandedComposer())')
+      && surface.includes("Row().width('100%').height(44).hitTestBehavior(HitTestMode.None).visibility(this.expandedComposer()?Visibility.Visible:Visibility.None)")
+      && surface.includes('composerExpanded:this.expandedComposer(),')
+      && sendButton.includes('.enabled(this.composerExpanded&&this.ready)')
+      && sendButton.includes('.visibility(this.composerExpanded?Visibility.Visible:Visibility.None)')
+      && sendButton.includes('.hitTestBehavior(this.composerExpanded?HitTestMode.Default:HitTestMode.None)'),
+    '输入栏常驻控件收起仅隐藏并脱离命中，占位行不抢触摸、发送按钮随展开态显隐与禁用'],
     [row.includes('Text(entry.body)') && row.includes('.fontSize(this.chatBodyFontSize)')
       && row.includes(".backgroundColor(this.nativeDark?'#292929':'#F0F3F9')")
       && row.includes('.copyOption(CopyOptions.LocalDevice)') && !row.includes('.maxLines(')
@@ -327,7 +345,19 @@ if (process.argv.includes('--self-test')) {
     ["this.onComposerChip('image')", "this.onComposerChip('attach')"],
     ['() => { this.openHomeGoalEditor(); }', '() => { this.showGoalText(); }'],
     ['true, () => { this.toggleHomePlanNext(); })', "true, () => { this.notice = ''; })"],
-    ["kind === 'goal'", "kind === 'goal-removed'"]
+    ["kind === 'goal'", "kind === 'goal-removed'"],
+    ['        if (this.snap.attachments.length > 0) {\n          this.ConversationAttachmentStrip()', '        if (this.expandedComposer() && this.snap.attachments.length > 0) {\n          this.ConversationAttachmentStrip()'],
+    ['          .height(44)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(44)\n          .hitTestBehavior(HitTestMode.Default)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],
+    ['          .height(44)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(40)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],
+    ['          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n        Row({ space: 5 }) {', '          .visibility(Visibility.Visible)\n        Row({ space: 5 }) {'],
+    ['          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())', '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(HitTestMode.Default)\n          .enabled(this.expandedComposer())'],
+    ['          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())', '          .visibility(Visibility.Visible)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())'],
+    ['          .enabled(this.expandedComposer())', '          .enabled(true)'],
+    ['          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })\n          .onClick(() => { this.onComposerChip(\'model\'); })', '          .hitTestBehavior(HitTestMode.Default)\n          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })\n          .onClick(() => { this.onComposerChip(\'model\'); })'],
+    ['composerExpanded: this.expandedComposer(),', 'composerExpanded: true,'],
+    ['.enabled(this.composerExpanded && this.ready)', '.enabled(this.ready)'],
+    ['.visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)', '.visibility(Visibility.Visible)'],
+    ['.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)', '.hitTestBehavior(HitTestMode.Default)']
   ];
   for (const [before, after] of regressions) {
     const mutant = shell.replace(before, after);

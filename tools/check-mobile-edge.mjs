@@ -229,9 +229,30 @@ export function judge(source) {
     '附件横滑 ConversationAttachmentStrip 必须保留 90vp 高度、横向滚动与既有 18vp fadingEdge');
   require(!composer.includes('fadingEdge') && !surface.includes('fadingEdge') && !destination.includes('fadingEdge'),
     '输入浮层、输入栏表面与导航目标不得添加 fadingEdge');
-  require(surface.includes('if (this.expandedComposer() && this.snap.attachments.length > 0) {')
-    && surface.includes('this.ConversationAttachmentStrip()'),
-    '附件条必须仅在展开且有附件时挂载到输入栏表面');
+  require(/if \(this\.snap\.attachments\.length > 0\) \{\s*this\.ConversationAttachmentStrip\(\)\s*\}/.test(surface),
+    '附件条必须仅在存在待发附件时挂载到输入栏表面（有附件即展开，不随展开态切换节点）');
+
+  // 新版常驻输入栏：收起态隐藏节点必须脱离命中，44vp 占位行不拦触摸，发送按钮随展开态禁用/隐藏。
+  const sendButton = block(source, 'struct ConversationSendButton {', '\n}');
+  require(!/if\s*\(\s*this\.expandedComposer\(\)\s*\)\s*\{/.test(surface),
+    '输入栏控件必须常驻，不得按 expandedComposer 条件挂载重建');
+  require(/Row\(\)\s*\.width\('100%'\)\s*\.height\(44\)\s*\.hitTestBehavior\(HitTestMode\.None\)\s*\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)/.test(surface),
+    '输入卡 44vp 占位行必须常驻、HitTestMode.None 不拦触摸，并仅在展开时占位');
+  const hiddenVisibility = surface.match(/\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)/g) || [];
+  const hiddenHitTest = surface.match(/\.hitTestBehavior\(this\.expandedComposer\(\) \? HitTestMode\.Default : HitTestMode\.None\)/g) || [];
+  require(hiddenVisibility.length === 3 && hiddenHitTest.length === 2
+    && surface.includes('.enabled(this.expandedComposer())'),
+    '占位行、权限与模型隐藏节点必须显式隐藏并脱离命中，权限按钮收起态还须禁用');
+  require(/\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)\s*\.hitTestBehavior\(this\.expandedComposer\(\) \? HitTestMode\.Default : HitTestMode\.None\)\s*\.enabled\(this\.expandedComposer\(\)\)\s*\.onTouch\(\(event: TouchEvent\): void => \{ this\.onComposerControlTouch\(false, event\); \}\)\s*\.onClick\(\(\) => \{ this\.onComposerChip\('permission'\); \}\)/.test(surface),
+    '权限按钮收起态必须隐藏、脱离命中并禁用，不能拦截触摸');
+  require(/\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)\s*\.hitTestBehavior\(this\.expandedComposer\(\) \? HitTestMode\.Default : HitTestMode\.None\)\s*\.onTouch\(\(event: TouchEvent\): void => \{ this\.onComposerControlTouch\(false, event\); \}\)\s*\.onClick\(\(\) => \{ this\.onComposerChip\('model'\); \}\)/.test(surface),
+    '模型按钮收起态必须隐藏并脱离命中，不能拦截触摸');
+  require(surface.includes('ConversationSendButton({')
+    && surface.includes('composerExpanded: this.expandedComposer(),')
+    && sendButton.includes('.enabled(this.composerExpanded && this.ready)')
+    && sendButton.includes('.visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)')
+    && sendButton.includes('.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)'),
+    '发送按钮必须常驻并随展开态隐藏、禁用与脱离命中');
 
   // 3. 渐隐长度必须跟随会话栏几何：收起/展开、附件条动态高度、目标条、键盘避让与底部安全区。
   require(source.includes('private conversationFadeLength(): number {'),
@@ -248,9 +269,9 @@ export function judge(source) {
     && surface.includes('.height(this.conversationCardHeight())')
     && surface.includes('.padding({ left: 12, right: 12, top: COMPOSER_SHADOW_TOP_ROOM, bottom: 8 + this.conversationBottomInset() })'),
     '输入栏必须使用 conversationCardHeight() 动态高度与 8 + conversationBottomInset() 底部避让，渐隐长度才与输入框上沿精确相接');
-  require(composer.includes('y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 +')
-    && composer.includes('(this.expandedComposer() ? this.conversationAttachmentStripExtra() : 0)'),
-    '原生输入框位置必须同步避让展开时的附件条动态高度');
+  require(composer.includes('y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 + this.conversationAttachmentStripExtra() })')
+    && !composer.includes('(this.expandedComposer() ? this.conversationAttachmentStripExtra() : 0)'),
+    '原生输入框位置必须常量避让附件条动态高度（有附件即展开，不再按展开态切换）');
   const geometryProblems = verifyFadeGeometry(source);
   for (const problem of geometryProblems) problems.push(problem);
 
@@ -327,6 +348,8 @@ function selfTest(shell) {
   const inView = (source, from, to) => replaceIn(source, '  ConversationView() {', '\n  }', from, to);
   const inDest = (source, from, to) => replaceIn(source, '  ConversationDestination(_name: string, _params: Object) {', '\n  }', from, to);
   const inStrip = (source, from, to) => replaceIn(source, '  ConversationAttachmentStrip() {', '\n  }', from, to);
+  const inSurface = (source, from, to) => replaceIn(source, '  ConversationBarSurface() {', '\n  }', from, to);
+  const inComposer = (source, from, to) => replaceIn(source, '  ConversationComposer() {', '\n  }', from, to);
   const inHelper = (expression) => replaceOnce(shell,
     'return Math.max(28, this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM);', expression);
   const arms = [
@@ -391,13 +414,49 @@ function selfTest(shell) {
     ['输入卡高度忽略附件条增量', () => replaceOnce(shell,
       'return this.expandedComposer() ? 102 + this.conversationAttachmentStripExtra() : 56;',
       'return this.expandedComposer() ? 102 : 56;')],
-    ['附件条挂载条件被放宽到收起态', () => replaceOnce(shell,
-      'if (this.expandedComposer() && this.snap.attachments.length > 0) {',
-      'if (this.snap.attachments.length > 0) {')],
-    ['输入框未避让附件条高度', () => replaceOnce(shell,
-      '(this.expandedComposer() ? this.conversationAttachmentStripExtra() : 0)', '0')],
+    ['附件条无条件挂载（无附件也占位）', () => inSurface(shell,
+      'if (this.snap.attachments.length > 0) {', 'if (true) {')],
+    ['附件条条件退回随展开态切换', () => inSurface(shell,
+      'if (this.snap.attachments.length > 0) {', 'if (this.expandedComposer() && this.snap.attachments.length > 0) {')],
+    ['输入框未避让附件条高度', () => inComposer(shell,
+      ' + this.conversationAttachmentStripExtra() })', ' })')],
     ['输入栏退回固定展开高度', () => replaceOnce(shell,
-      '.height(this.conversationCardHeight())', '.height(this.expandedComposer() ? 102 : 56)')]
+      '.height(this.conversationCardHeight())', '.height(this.expandedComposer() ? 102 : 56)')],
+    ['占位行仍可拦触摸', () => inSurface(shell,
+      '          .height(44)\n          .hitTestBehavior(HitTestMode.None)',
+      '          .height(44)\n          .hitTestBehavior(HitTestMode.Default)')],
+    ['占位行高度偏离 44vp', () => inSurface(shell,
+      '          .height(44)\n          .hitTestBehavior(HitTestMode.None)',
+      '          .height(40)\n          .hitTestBehavior(HitTestMode.None)')],
+    ['占位行收起仍占位', () => inSurface(shell,
+      '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n        Row({ space: 5 }) {',
+      '          .visibility(Visibility.Visible)\n        Row({ space: 5 }) {')],
+    ['隐藏权限按钮未脱离命中', () => inSurface(shell,
+      '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())',
+      '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(HitTestMode.Default)\n          .enabled(this.expandedComposer())')],
+    ['隐藏权限按钮仍启用', () => inSurface(shell,
+      '          .enabled(this.expandedComposer())', '          .enabled(true)')],
+    ['隐藏权限按钮未隐藏', () => inSurface(shell,
+      '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())',
+      '          .visibility(Visibility.Visible)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())')],
+    ['隐藏模型按钮未脱离命中', () => inSurface(shell,
+      '          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })\n          .onClick(() => { this.onComposerChip(\'model\'); })',
+      '          .hitTestBehavior(HitTestMode.Default)\n          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })\n          .onClick(() => { this.onComposerChip(\'model\'); })')],
+    ['隐藏模型按钮未隐藏', () => inSurface(shell,
+      '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })\n          .onClick(() => { this.onComposerChip(\'model\'); })',
+      '          .visibility(Visibility.Visible)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })\n          .onClick(() => { this.onComposerChip(\'model\'); })')],
+    ['发送按钮未接入展开态', () => replaceOnce(shell,
+      'composerExpanded: this.expandedComposer(),', 'composerExpanded: true,')],
+    ['发送按钮收起未脱离命中', () => replaceOnce(shell,
+      '.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)',
+      '.hitTestBehavior(HitTestMode.Default)')],
+    ['发送按钮收起仍可点击', () => replaceOnce(shell,
+      '.enabled(this.composerExpanded && this.ready)', '.enabled(this.ready)')],
+    ['发送按钮收起未隐藏', () => replaceOnce(shell,
+      '.visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)',
+      '.visibility(Visibility.Visible)')],
+    ['输入栏退回按展开态条件挂载', () => inSurface(shell,
+      '        Row({ space: 5 }) {', '        if (this.expandedComposer()) {\n        Row({ space: 5 }) {')]
   ];
   for (const [name, mutate] of arms) {
     const mutated = mutate();

@@ -763,6 +763,16 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
   need(surface.includes('ConversationSendButton({'), 'S8 展开态保留发送按钮');
   need(/ConversationSendButton\(\{[\s\S]*?ready:[^\n]*!this\.dictationActive\(\)/.test(surface),
     'S8b 听写中发送按钮必须禁用');
+  need(surface.includes('composerExpanded: this.expandedComposer(),')
+    && shell.includes('.enabled(this.composerExpanded && this.ready)')
+    && shell.includes('.visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)')
+    && shell.includes('.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)'),
+    'S8c 收起态发送按钮必须隐藏、禁用并脱离命中，避免拦截语音按钮');
+  need((surface.match(/\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)/g) || []).length === 3
+    && (surface.match(/\.hitTestBehavior\(this\.expandedComposer\(\) \? HitTestMode\.Default : HitTestMode\.None\)/g) || []).length === 2
+    && surface.includes('.hitTestBehavior(HitTestMode.None)')
+    && !/if \(this\.expandedComposer\(\)\) \{/.test(surface),
+    'S8d 收起态隐藏节点不得拦触摸，输入栏控件须常驻且占位行不参与命中');
   const dictationButton = extractMethod(shell, 'ConversationDictationButton');
   need(dictationButton.includes('sys.symbol.square_fill') && dictationButton.includes('this.dictationActive()'),
     'S9 听写中同一语音按钮切换为停止');
@@ -770,6 +780,8 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
   need(buttonUses === 1, 'S10 收起/展开仅显示一个语音按钮，不得重复渲染');
   need(!surface.includes('sys.symbol.paperclip') && !surface.includes("this.onComposerChip('attach')"),
     'S10b 展开态原独立回形针按钮须由语音按钮替换');
+  need(!dictationButton.includes('visibility(') && !dictationButton.includes('Visibility.None'),
+    'S10c 语音按钮在收起态也须保持可见，不得被隐藏');
   need(dictationButton.includes('.onClick(() => { this.toggleDictation(); })'),
     'S11 语音按钮回调缺失');
   need(surface.includes('tintedMaterial('), 'S12 未保留沉浸光感材质');
@@ -1015,8 +1027,8 @@ async function main() {
       {
         label: '展开态重复渲染语音按钮',
         shell: shell.replace(
-          '          this.ConversationDictationButton()\n          if (this.expandedComposer()) {\n            ConversationSendButton({',
-          '          this.ConversationDictationButton()\n          if (this.expandedComposer()) {\n            this.ConversationDictationButton()\n            ConversationSendButton({'),
+          '          this.ConversationDictationButton()\n          ConversationSendButton({',
+          '          this.ConversationDictationButton()\n          this.ConversationDictationButton()\n          ConversationSendButton({'),
         dictation: dictationSource,
         strings: stringsRaw,
       },
@@ -1141,6 +1153,33 @@ async function main() {
         label: '仅附件无文字丢失兜底提示',
         shell: shell.replace("const promptText: string = text.length > 0 ? text : '请查看附件';",
           'const promptText: string = text;'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '收起态隐藏节点仍抢触摸',
+        shell: shell.replace('.hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)',
+          '.hitTestBehavior(HitTestMode.Default)'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '发送按钮收起未脱离命中',
+        shell: shell.replace('.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)',
+          '.hitTestBehavior(HitTestMode.Default)'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '发送按钮未接入展开态',
+        shell: shell.replace('composerExpanded: this.expandedComposer(),', 'composerExpanded: true,'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '语音按钮收起被隐藏',
+        shell: shell.replace('    .onClick(() => { this.toggleDictation(); })',
+          '    .onClick(() => { this.toggleDictation(); })\n    .visibility(Visibility.None)'),
         dictation: dictationSource,
         strings: stringsRaw,
       }

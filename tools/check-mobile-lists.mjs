@@ -3,10 +3,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 const read = file => readFileSync(new URL('../phone/src/main/ets/mobile/' + file + '.ets', import.meta.url), 'utf8');
-const shell = read('MobileShell');
+const shellArg = process.argv.find(arg => arg.startsWith('--shell='));
+const shell = shellArg ? readFileSync(resolve(shellArg.slice('--shell='.length)), 'utf8') : read('MobileShell');
 const helpers = read('MobileHelpers');
 const models = read('MobileModels');
 
@@ -33,6 +35,9 @@ function checkView(page) {
   assert.match(page, /homeComposerTopY\(Number\(newArea\.position\.y\)\)/);
   assert.match(page, /\.barHeight\(this\.homeComposerBarHeight\(\)\)/);
   assert.match(page, /\.height\(this\.compactHome\(\) \? 52 : 88\)/);
+  assert.match(page, /this\.syncHomeViewportCompact\(\);\s*this\.scheduleComposerFocusRestore\(/);
+  assert.match(page, /this\.syncRootKeyboardOpen\(\);\s*this\.syncHomeViewportCompact\(\);/);
+  assert.match(page, /if \(this\.homeComposerY >= 0 && !this\.homeLayoutVisible\(\)\) \{/);
 }
 
 function checkLogic(page) {
@@ -41,16 +46,26 @@ function checkLogic(page) {
   const methods = ['sessionLocallyStarted', 'sessionLocalDraftExists', 'workspaceTitleFor', 'findOrCreateGroup', 'rebuildGroups', 'sameSessionGroupRow',
     'syncSessionGroupRows', 'sessionGroupLazyKey', 'sessionItemLazyKey', 'sessionGroupKey',
     'isGroupCollapsed', 'toggleGroupCollapsed', 'setShowArchived', 'cancelSessionSearchTimers',
-    'applySessionQuery', 'onSessionQueryChanged', 'imeLayoutOpen', 'compactHome', 'homeComposerAttachmentExtra', 'homeComposerChipExtra',
+    'applySessionQuery', 'onSessionQueryChanged', 'imeLayoutOpen', 'homeLayoutVisible', 'compactHome',
+    'syncHomeViewportCompact', 'homeComposerAttachmentExtra', 'homeComposerChipExtra',
     'homeComposerBlockHeight', 'homeComposerBarHeight'].map(name => block(page, '  private ' + name + '(', '\n  }'));
+  const homeRootArea = block(page,
+    '    .onAreaChange((_oldArea: Area, newArea: Area) => {\n      const nextHeight: number = Number(newArea.height);', '\n    })');
+  const homeRootMethod = '  homeRootAreaChanged(_oldArea: Area, newArea: Area): void {\n'
+    + homeRootArea.slice(homeRootArea.indexOf('\n') + 1, -'\n    })'.length) + '\n  }';
+  const homeComposerArea = block(page,
+    '          .onAreaChange((_oldArea: Area, newArea: Area): void => {', '\n          })');
+  const homeComposerMethod = '  homeComposerAreaChanged(_oldArea: Area, newArea: Area): void {\n'
+    + homeComposerArea.slice(homeComposerArea.indexOf('\n') + 1, -'\n          })'.length) + '\n  }';
   const source = [...functions, block(models, 'class SessionGroupDataSource ', '\n}'),
-    block(models, 'class RowListDataSource<', '\n}'), 'class Shell {', ...methods, '}',
+    block(models, 'class RowListDataSource<', '\n}'), 'class Shell {', ...methods,
+    homeRootMethod, homeComposerMethod, '}',
     '({ shell: new Shell(), groups: new SessionGroupDataSource(), homeComposerTopY, compactHomeViewport })'];
   const timers = new Map();
   let serial = 0;
   const clock = {
     getRecord: (obj, key) => obj?.[key], getBoolean: (obj, key) => obj?.[key],
-    TAB_SESSIONS: 'sessions',
+    TAB_SESSIONS: 'sessions', TAB_HOME: 'home', Curve: { FastOutSlowIn: 0 },
     setTimeout(fn) { timers.set(++serial, fn); return serial; },
     clearTimeout(id) { timers.delete(id); }
   };
@@ -69,7 +84,8 @@ function checkLogic(page) {
     sessionQuery: '', appliedSessionQuery: '', groupsVersion: 0, sessionGroups: [], archivedGroups: [],
     showArchived: false, collapsedGroupKeys: [], pendingArchivedIds: ['b'], pendingUnarchivedIds: ['a', 'b'],
     sessionGroupSource: groups, snap: { workspaceRows, sessions, archivedSessionIds: archived },
-    shortHomeViewport: false, keyboardOpen: false, homeInput: { files: [], plan: false, goal: '' },
+    active: true, tab: 'sessions', detailOpen: false, shortHomeViewport: false, homeViewportHeight: 0,
+    imeUnderlayHeight: 0, homeComposerY: -1, keyboardOpen: false, homeInput: { files: [], plan: false, goal: '' },
     hub: {
       hasMobileAttachmentDraft: () => { hubCalls.attachment++; return false; },
       mobileAttachmentDraftRevision: () => { hubCalls.revision++; return 0; }
@@ -142,10 +158,71 @@ function checkLogic(page) {
   assert(state.sessionGroupLazyKey(large).length < 100, '外层键不得串接全部标题');
   assert.equal(compactHomeViewport(360, false), true);
   assert.equal(compactHomeViewport(805, false), false);
+  state.active = true;
+  state.tab = 'home';
+  state.detailOpen = false;
+  state.keyboardOpen = false;
+  state.shortHomeViewport = false;
+  state.imeUnderlayHeight = 0;
+  state.homeViewportHeight = 0;
+  assert.equal(state.homeLayoutVisible(), true);
   assert.equal(state.homeComposerBlockHeight(), 244);
   state.keyboardOpen = true;
-  assert.equal(state.compactHome(), true);
+  assert.equal(state.compactHome(), true, '可见首页响应键盘进入紧凑布局');
   assert.equal(state.homeComposerBlockHeight(), 198);
+  state.detailOpen = true;
+  assert.equal(state.homeLayoutVisible(), false);
+  assert.equal(state.compactHome(), false, '详情页覆盖时隐藏首页不因键盘重排');
+  assert.equal(state.homeComposerBlockHeight(), 244);
+  state.detailOpen = false;
+  state.tab = 'sessions';
+  assert.equal(state.compactHome(), false, '其他根页签的隐藏首页不因键盘重排');
+  state.tab = 'home';
+  state.active = false;
+  assert.equal(state.compactHome(), false, '后台首页不因键盘重排');
+  state.active = true;
+  state.detailOpen = true;
+  state.shortHomeViewport = true;
+  assert.equal(state.compactHome(), true, '短视口紧凑标记不依赖键盘或可见性');
+  state.shortHomeViewport = false;
+  // 隐藏期间只记录实测高度，回到可见首页后补偿一次。
+  state.homeRootAreaChanged({ position: { y: 0 } }, { height: 360 });
+  assert.equal(state.homeViewportHeight, 360);
+  assert.equal(state.shortHomeViewport, false, '隐藏首页实测高度不写短视口状态');
+  assert.equal(state.compactHome(), false);
+  state.detailOpen = false;
+  state.tab = 'home';
+  state.active = true;
+  state.syncHomeViewportCompact();
+  assert.equal(state.shortHomeViewport, true, '回到可见首页后按记录高度补偿紧凑布局');
+  assert.equal(state.compactHome(), true);
+  state.homeRootAreaChanged({ position: { y: 0 } }, { height: 805 });
+  assert.equal(state.homeViewportHeight, 805);
+  assert.equal(state.shortHomeViewport, false, '可见首页按实测高度恢复非紧凑布局');
+  // 隐藏首页不更新输入卡位置；首次定位仍需完成。
+  let animates = 0;
+  state.getUIContext = () => ({ animateTo(_options, action) { animates++; action(); } });
+  state.homeComposerY = 193;
+  state.detailOpen = true;
+  state.homeComposerAreaChanged({}, { position: { y: 300 } });
+  assert.equal(state.homeComposerY, 193, '隐藏首页不重排输入卡位置');
+  assert.equal(animates, 0);
+  state.detailOpen = false;
+  state.homeComposerAreaChanged({}, { position: { y: 300 } });
+  assert.equal(state.homeComposerY, homeComposerTopY(300), '可见首页跟随输入卡位置变化');
+  assert.equal(animates, 1);
+  state.homeComposerY = -1;
+  state.detailOpen = true;
+  state.homeComposerAreaChanged({}, { position: { y: 270 } });
+  assert.equal(state.homeComposerY, homeComposerTopY(270), '隐藏期间首次定位仍完成');
+  state.detailOpen = false;
+  state.tab = 'home';
+  state.active = true;
+  state.shortHomeViewport = false;
+  state.keyboardOpen = true;
+  state.homeInput.plan = false;
+  state.homeInput.files = [];
+  state.homeInput.goal = '';
   state.homeInput.plan = true;
   assert.equal(state.homeComposerBlockHeight(), 244);
   assert.equal(state.homeComposerBarHeight(), 274);
@@ -172,7 +249,12 @@ if (process.argv.includes('--self-test')) {
     [checkView, 'Number(newArea.position.y)', '491'],
     [checkLogic, 'archived.delete(this.pendingUnarchivedIds[i])', 'archived.add(this.pendingUnarchivedIds[i])'],
     [checkLogic, 'query: string = this.appliedSessionQuery;', 'query: string = this.sessionQuery;'],
-    [checkLogic, 'this.shortHomeViewport || this.imeLayoutOpen()', 'this.shortHomeViewport'],
+    [checkLogic, 'this.shortHomeViewport || (this.homeLayoutVisible() && this.imeLayoutOpen())', 'this.shortHomeViewport'],
+    [checkLogic, 'this.homeLayoutVisible() && this.imeLayoutOpen()', 'this.imeLayoutOpen()'],
+    [checkLogic, 'if (!this.homeLayoutVisible() || this.homeViewportHeight <= 0) {', 'if (this.homeViewportHeight <= 0) {'],
+    [checkLogic, 'this.syncHomeViewportCompact(nextHeight);', ''],
+    [checkLogic, 'if (this.homeComposerY >= 0 && !this.homeLayoutVisible()) {', 'if (false) {'],
+    [checkLogic, 'if (this.homeComposerY >= 0 && !this.homeLayoutVisible()) {', 'if (this.homeComposerY >= 0) {'],
     [checkLogic, 'this.homeInput.files.length > 0 ? 102 : 0', 'this.homeInput.files.length > 0 ? 46 : 0'],
     [checkLogic, 'this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0', 'this.homeInput.plan ? 46 : 0'],
     [checkLogic, 'attachHub.mobileAttachmentDraftRevision()', '0']
@@ -183,4 +265,4 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => check(mutant), '未检出回归 ' + before);
   }
 }
-console.log('通过手机会话搜索、归档与折叠、组内懒加载、紧凑输入卡检查');
+console.log('通过手机会话搜索、归档与折叠、组内懒加载、紧凑输入卡及隐藏首页不重排检查');

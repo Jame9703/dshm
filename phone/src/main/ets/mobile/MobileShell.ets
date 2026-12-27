@@ -360,6 +360,8 @@ class MobileHomeDraft extends MobileTextDraft {
 struct ConversationSendButton {
   @Prop ready: boolean = false;
   @Prop tint: string = '';
+  /** 常驻节点：收起时仅隐藏并脱离命中，避免键盘弹出瞬间重建材质按钮。 */
+  @Prop composerExpanded: boolean = true;
   onControlTouch: (event: TouchEvent) => void = (_event: TouchEvent): void => {};
   submit: () => void = (): void => {};
 
@@ -377,12 +379,14 @@ struct ConversationSendButton {
     .accessibilityText('发送消息')
     .focusOnTouch(false)
     .onTouch((event: TouchEvent): void => { this.onControlTouch(event); })
-    .enabled(this.ready)
+    .enabled(this.composerExpanded && this.ready)
     .opacity(this.ready ? 1 : 0.35)
     .scale({ x: this.ready ? 1 : 0.92, y: this.ready ? 1 : 0.92 })
     .animation({ duration: 240, curve: curves.springMotion(0.34, 0.78) })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
     .responseRegion({ x: -3, y: -3, width: 46, height: 46 })
+    .visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)
+    .hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)
     .onClick(() => {
       this.submit();
     })
@@ -545,6 +549,10 @@ export struct MobileShell {
   private detailAtBottom: boolean = true;
   private detailScrolling: boolean = false;
   @State private detailHasNew: boolean = false;
+  /** 长会话从末尾布局：贴底时由 List 自己跟随系统 RESIZE 动画，短对话仍从顶部排列。 */
+  @State private detailStackFromEnd: boolean = false;
+  /** 当前会话内容是否已超出一屏；只在贴底稳定后更新，避免滚动中切换布局。 */
+  private detailHasOverflow: boolean = false;
   // IME 已经持有编辑中的正文。逐键只写草稿，避免把文本再送回 TextInput 触发第二次布局。
   private sessionInput: MobileTextDraft = new MobileTextDraft();
   @State private editorRevision: number = 0;
@@ -1047,6 +1055,8 @@ export struct MobileShell {
   @State private featureSheetVisible: boolean = false;
   /** 仅在短视口分界变化时更新布局，键盘状态由 WebApp 提供。 */
   @State private shortHomeViewport: boolean = false;
+  /** 首页承载层最近一次实测高度（非状态字段），仅在首页可见时同步到短视口标记。 */
+  private homeViewportHeight: number = 0;
   /** 首页输入卡顶部位置（vp）：绝对定位，显式动画过渡，避免随窗口 RESIZE 的原生布局动画抖动。 */
   @State private homeComposerY: number = -1;
   /** 首页纵向滚动偏移：让输入卡材质承载层跟着内容一起滚动。 */
@@ -2614,6 +2624,7 @@ export struct MobileShell {
       }
       this.startOrRefresh(false);
       this.consumeNativeLaunchAction();
+      this.syncHomeViewportCompact();
       this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
     }
   }
@@ -2659,6 +2670,7 @@ export struct MobileShell {
   private onChromeLayoutChanged(): void {
     this.releaseImeUnderlayHold();
     this.syncRootKeyboardOpen();
+    this.syncHomeViewportCompact();
     if (this.tab !== TAB_SESSIONS || this.detailOpen) {
       this.cancelSessionSearchTimers();
     } else if (this.sessionSearchOpen) {
@@ -2818,7 +2830,8 @@ export struct MobileShell {
       if (key !== this.detailScrollKey || added) {
         this.detailScrollKey = key;
         if (this.detailAtBottom) {
-          this.scrollConversationToBottom();
+          // 原生末尾布局只处理视口变化。追加消息时仍需定位到新的尾部占位项。
+          this.scrollConversationToBottom(true);
         } else {
           this.detailHasNew = true;
         }
@@ -2922,7 +2935,7 @@ export struct MobileShell {
   private scrollConversationToBottomNow(): void {
     this.detailAtBottom = true;
     this.detailHasNew = false;
-    this.scrollConversationToBottom();
+    this.scrollConversationToBottom(true);
   }
 
   private conversationBottomInset(): number {
@@ -2956,9 +2969,12 @@ export struct MobileShell {
       : this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM + 6;
   }
 
-  /** 首帧由 initialIndex 定位。后续布局变化每帧至多跟随一次，手势开始立即作废。 */
-  private scrollConversationToBottom(): void {
+  /** 首帧由 initialIndex 定位。贴底长会话交给 List 原生末尾布局跟随 RESIZE；其余变化每帧至多跟随一次，手势开始立即作废。 */
+  private scrollConversationToBottom(force: boolean = false): void {
     if (!this.detailOpen || !this.detailAtBottom || this.detailScrollFrame !== undefined) {
+      return;
+    }
+    if (!force && this.detailStackFromEnd === true) {
       return;
     }
     const sessionId: string = this.snap.selectedSessionId;
@@ -4019,6 +4035,8 @@ export struct MobileShell {
       this.detailComposerHeight = 0;
     }
     this.detailScrolling = false;
+    this.detailStackFromEnd = false;
+    this.detailHasOverflow = false;
     // 已挂载时 applySnapshot 已同步行，只有新挂载才需要初始化数据源。
     if (!replacing) {
       this.rebuildConversationRows();
@@ -7291,8 +7309,28 @@ export struct MobileShell {
     return this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0;
   }
 
+  /** 首页是否在原生界面中可见：详情页、其他根页签和非激活期间不跟随键盘重排。 */
+  private homeLayoutVisible(): boolean {
+    return this.active && this.tab === TAB_HOME && !this.detailOpen;
+  }
+
+  /** 只有可见首页才按键盘切换紧凑布局，隐藏首页不响应详情页的键盘通知。 */
   private compactHome(): boolean {
-    return this.shortHomeViewport || this.imeLayoutOpen();
+    return this.shortHomeViewport || (this.homeLayoutVisible() && this.imeLayoutOpen());
+  }
+
+  /** 首页可见时才把实测高度落到状态；隐藏期间只记录高度，回到首页时补偿一次。 */
+  private syncHomeViewportCompact(nextHeight: number = -1): void {
+    if (nextHeight > 0) {
+      this.homeViewportHeight = nextHeight;
+    }
+    if (!this.homeLayoutVisible() || this.homeViewportHeight <= 0) {
+      return;
+    }
+    const shortViewport: boolean = compactHomeViewport(this.homeViewportHeight, false);
+    if (this.shortHomeViewport !== shortViewport) {
+      this.shortHomeViewport = shortViewport;
+    }
   }
 
   /** 紧凑布局减少 36vp 输入高度和 10vp 工具条间距；附件条 90vp + 12vp 间距，计划/目标 34vp + 12vp 间距。 */
@@ -8586,10 +8624,7 @@ export struct MobileShell {
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const nextHeight: number = Number(newArea.height);
       if (nextHeight > 0) {
-        const shortViewport: boolean = compactHomeViewport(nextHeight, false);
-        if (this.shortHomeViewport !== shortViewport) {
-          this.shortHomeViewport = shortViewport;
-        }
+        this.syncHomeViewportCompact(nextHeight);
       }
     })
   }
@@ -8770,6 +8805,10 @@ export struct MobileShell {
           .width('100%')
           .height(this.homeComposerBlockHeight())
           .onAreaChange((_oldArea: Area, newArea: Area): void => {
+            // 隐藏首页不跟随详情页键盘通知更新输入卡位置；首次定位仍需完成。
+            if (this.homeComposerY >= 0 && !this.homeLayoutVisible()) {
+              return;
+            }
             // position 相对于滚动内容，滚动偏移仅由外层 translate 处理一次。
             const nextY: number = homeComposerTopY(Number(newArea.position.y));
             if (this.homeComposerY < 0) {
@@ -10484,15 +10523,14 @@ export struct MobileShell {
     Column() {
       this.ConversationGoalBanner()
       Column({ space: 2 }) {
-        if (this.expandedComposer() && this.snap.attachments.length > 0) {
+        if (this.snap.attachments.length > 0) {
           this.ConversationAttachmentStrip()
         }
-        if (this.expandedComposer()) {
-          Row()
-            .width('100%')
-            .height(44)
-            .hitTestBehavior(HitTestMode.None)
-        }
+        Row()
+          .width('100%')
+          .height(44)
+          .hitTestBehavior(HitTestMode.None)
+          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)
         Row({ space: 5 }) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus'))
@@ -10519,72 +10557,72 @@ export struct MobileShell {
           .onClick(() => { this.chatToolsVisible = true; })
           .bindPopup(this.chatToolsVisible, this.addMenuOptions(false))
 
-          if (this.expandedComposer()) {
-            Button({ type: ButtonType.Circle }) {
-              WebUiIcon({ glyph: this.currentPermissionGlyph(), iconSize: 19,
-                color: this.currentPermissionGlyph() === WebUiGlyph.PERMISSION_FULL_ACCESS ? Light.WARNING : Light.TEXT,
-                strokeWidth: 1.3 })
-            }
-            .width(38)
-            .height(38)
-            .stateStyles({
-              normal: {
-                .backgroundColor(Color.Transparent)
-                .border({ width: 0.5, color: Color.Transparent })
-              },
-              pressed: {
-                .backgroundColor(Light.GLASS_FILL)
-                .border({ width: 0.5, color: Light.GLASS_BORDER })
-              }
-            })
-            .focusOnTouch(false)
-            .accessibilityText(this.permissionLabel())
-            .responseRegion({ x: -2, y: -3, width: 43, height: 44 })
-            .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
-            .onClick(() => { this.onComposerChip('permission'); })
+          Button({ type: ButtonType.Circle }) {
+            WebUiIcon({ glyph: this.currentPermissionGlyph(), iconSize: 19,
+              color: this.currentPermissionGlyph() === WebUiGlyph.PERMISSION_FULL_ACCESS ? Light.WARNING : Light.TEXT,
+              strokeWidth: 1.3 })
           }
+          .width(38)
+          .height(38)
+          .stateStyles({
+            normal: {
+              .backgroundColor(Color.Transparent)
+              .border({ width: 0.5, color: Color.Transparent })
+            },
+            pressed: {
+              .backgroundColor(Light.GLASS_FILL)
+              .border({ width: 0.5, color: Light.GLASS_BORDER })
+            }
+          })
+          .focusOnTouch(false)
+          .accessibilityText(this.permissionLabel())
+          .responseRegion({ x: -2, y: -3, width: 43, height: 44 })
+          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)
+          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)
+          .enabled(this.expandedComposer())
+          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+          .onClick(() => { this.onComposerChip('permission'); })
           Blank()
-          if (this.expandedComposer()) {
-            Row({ space: 4 }) {
-              Text(this.modelLabel())
-                .fontSize(13)
-                .fontWeight(500)
-                .fontColor(Light.TEXT)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: Math.max(50, Math.min(210, this.shellWidth - 266)) })
-              SymbolGlyph($r('sys.symbol.chevron_down'))
-                .fontSize(10)
-                .fontColor([Light.TEXT_SECONDARY])
+          Row({ space: 4 }) {
+            Text(this.modelLabel())
+              .fontSize(13)
+              .fontWeight(500)
+              .fontColor(Light.TEXT)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: Math.max(50, Math.min(210, this.shellWidth - 266)) })
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(10)
+              .fontColor([Light.TEXT_SECONDARY])
+          }
+          .height(36)
+          .accessibilityText(this.modelLabel())
+          .padding({ left: 10, right: 9 })
+          .borderRadius(18)
+          .stateStyles({
+            normal: {
+              .backgroundColor(Color.Transparent)
+              .border({ width: 0.5, color: Color.Transparent })
+            },
+            pressed: {
+              .backgroundColor(Light.GLASS_FILL)
+              .border({ width: 0.5, color: Light.GLASS_BORDER })
             }
-            .height(36)
-            .accessibilityText(this.modelLabel())
-            .padding({ left: 10, right: 9 })
-            .borderRadius(18)
-            .stateStyles({
-              normal: {
-                .backgroundColor(Color.Transparent)
-                .border({ width: 0.5, color: Color.Transparent })
-              },
-              pressed: {
-                .backgroundColor(Light.GLASS_FILL)
-                .border({ width: 0.5, color: Light.GLASS_BORDER })
-              }
-            })
-            .focusOnTouch(false)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-            .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
-            .onClick(() => { this.onComposerChip('model'); })
-          }
+          })
+          .focusOnTouch(false)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)
+          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)
+          .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+          .onClick(() => { this.onComposerChip('model'); })
           this.ConversationDictationButton()
-          if (this.expandedComposer()) {
-            ConversationSendButton({
-              ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy,
-              tint: this.systemAccentTint(),
-              onControlTouch: (event: TouchEvent): void => { this.onComposerControlTouch(false, event); },
-              submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }
-            })
-          }
+          ConversationSendButton({
+            composerExpanded: this.expandedComposer(),
+            ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy,
+            tint: this.systemAccentTint(),
+            onControlTouch: (event: TouchEvent): void => { this.onComposerControlTouch(false, event); },
+            submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }
+          })
         }
         .width('100%')
         .height(44)
@@ -10592,8 +10630,9 @@ export struct MobileShell {
       }
       .width('100%')
       .height(this.conversationCardHeight())
-      .padding({ left: 8, right: 8, top: this.expandedComposer() ? 6 : 0, bottom: 6 })
-      .justifyContent(this.expandedComposer() ? FlexAlign.Start : FlexAlign.End)
+      // 收起时仅一行 44vp：固定 top 6 + Start 与原先 top 0 + End 的落点一致，展开/收起不再切换布局属性。
+      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+      .justifyContent(FlexAlign.Start)
       .borderRadius(this.expandedComposer() ? 26 : 28)
       .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
       .border({ width: this.materialSupported ? 0 : 0.5, color: Light.CARD_BORDER })
@@ -10646,8 +10685,7 @@ export struct MobileShell {
         .width(this.expandedComposer() ? 'calc(100% - 52vp)' : 'calc(100% - 128vp)')
         .height(44)
         .position({ x: this.expandedComposer() ? 26 : 64,
-          y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 +
-            (this.expandedComposer() ? this.conversationAttachmentStripExtra() : 0) })
+          y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 + this.conversationAttachmentStripExtra() })
     }
     .width('100%')
     .height(this.conversationBarHeight())
@@ -10772,6 +10810,7 @@ export struct MobileShell {
         .maintainVisibleContentPosition(true)
         .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(this.conversationFadeLength()) })
         .scrollBar(BarState.Auto)
+        .stackFromEnd(this.detailStackFromEnd)
         .onAreaChange((oldArea: Area, newArea: Area) => {
           // RESIZE 会先缩短列表再通知键盘高度；仅手动滚动可以解除贴底。
           if (this.detailAtBottom && !this.detailScrolling && Number(oldArea.height) > 0 && Number(oldArea.height) !== Number(newArea.height)) {
@@ -10780,9 +10819,14 @@ export struct MobileShell {
         })
         .onScrollStop(() => {
           this.detailScrolling = false;
+          const anchorEnd: boolean = this.detailAtBottom && this.detailHasOverflow === true;
+          if (this.detailStackFromEnd !== anchorEnd) {
+            this.detailStackFromEnd = anchorEnd;
+          }
         })
         .onScrollStart(() => {
           this.detailScrolling = true;
+          this.detailStackFromEnd = false;
           this.detailScrollFrame = undefined;
         })
         .onScrollIndex((_start: number, end: number, _center: number) => {
@@ -10794,6 +10838,19 @@ export struct MobileShell {
           }
           if (atBottom && this.detailHasNew) {
             this.detailHasNew = false;
+          }
+          // 以键盘收起时的视口为准，避免只有键盘展开时才超过一屏的短会话被永久推到底部。
+          if (!this.imeLayoutOpen()) {
+            let overflow: boolean = _start > 0 || end < total;
+            if (!overflow && total > 0) {
+              try {
+                overflow = this.detailScroller.currentOffset().yOffset > 0.5;
+              } catch (err) { /* 列表切换时保留默认顶部布局 */ }
+            }
+            this.detailHasOverflow = overflow;
+          }
+          if (atBottom && !this.detailScrolling && this.detailStackFromEnd !== this.detailHasOverflow) {
+            this.detailStackFromEnd = this.detailHasOverflow;
           }
         })
 
