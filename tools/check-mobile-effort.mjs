@@ -27,7 +27,7 @@ const modelsSource = readFileSync(arg('models') ?? readDefault('phone/src/main/e
 const SHELL_METHODS = [
   'effortStarShouldRun', 'stopEffortStarTimer', 'releaseEffortStarSync', 'startEffortStarTwinkle',
   'syncEffortStarTimer', 'ensureEffortStarCache', 'ensureEffortStarLayout', 'drawEffortStars',
-  'effortHaptic', 'pulseEffortLabel', 'updateEffortSelection',
+  'playEffortHintMorph', 'effortTapPosition', 'effortHaptic', 'pulseEffortLabel', 'updateEffortSelection',
   'snapEffortSlider', 'onEffortSliderPanUpdate', 'onEffortTrackClick', 'scheduleEffortAutoSave',
   'beginEffortDrag', 'pauseEffortAutoSave', 'flushEffortAutoSave', 'cancelEffortAutoSave', 'enterModelPick', 'pickModel', 'openModelPickList',
   'closeModelPickList', 'clearModelPickSubpage', 'openModelSheet', 'findModelOption', 'closeSheet',
@@ -254,8 +254,8 @@ function createFixture(options = {}) {
     setInterval: clock.setInterval, clearInterval: clock.clearInterval,
     vibrator: { HapticFeedback: { EFFECT_HARD: 7 }, startVibration: () => { run.haptics.push('preset'); return Promise.resolve(); } },
     isNativeDark: () => options.dark === true, Light: { ACCENT: '#007AFF' },
-    Curve: { EaseInOut: 'ease-in-out' },
-    curves: { springMotion: (response, damping) => ({ spring: [response, damping] }) },
+    Curve: { Linear: 'linear', EaseIn: 'ease-in', EaseOut: 'ease-out' },
+    curves: { cubicBezierCurve: (...points) => points, springMotion: (response, damping) => ({ spring: [response, damping] }) },
     effortTimeHaptic: () => { run.haptics.push('time'); },
     setAccountBrowserLogin: () => {},
     COMPOSER_FOCUS_RESTORE_DELAY_MS: 160,
@@ -267,8 +267,15 @@ function createFixture(options = {}) {
     getUIContext() {
       return {
         animateTo: (settings, action) => { run.animations.push(settings); action(); },
+        keyframeAnimateTo(settings, frames) {
+          run.reveal = frames.map(frame => {
+            frame.event();
+            return [shell.effortHintOpacity, shell.effortModelOpacity, shell.effortBeamOpacity, shell.effortBeamSpread];
+          });
+        },
         createAnimator(options) {
           const animator = {
+            setExpectedFrameRateRange(range) { this.rate = range.expected; },
             options, onFrame: undefined, onFinish: undefined, onCancel: undefined, cancelled: false, finished: false,
             play() {
               run.animators.push(animator);
@@ -316,7 +323,7 @@ function createFixture(options = {}) {
     modelPickProvider: '', modelPickModel: '', modelPickName: '', modelPickEfforts: [], modelPickEffort: '',
     modelPickEffortPos: 0, modelPickShowList: false, effortSliderWidth: sliderWidth,
     effortDragging: false, effortLabelScale: 1, effortPanStartPos: 0, effortPanInitial: 0,
-    effortInkOpacity: 0, effortInkSpread: 0, effortHintOpacity: 0, effortHintScale: 1,
+    effortBeamOpacity: 0, effortBeamSpread: 0, effortHintOpacity: 0, effortHintScale: 1,
     effortModelOpacity: 1, effortModelScale: 1, effortModelShift: 0, pendingEffortSave: undefined,
     effortStarSettings: {}, effortStarCtx: canvas.ctx, effortStarCanvasWidth: sliderWidth * 2,
     effortStarCanvasHeight: options.height ?? SPEC_META.track, effortStarCanvasReady: false,
@@ -520,10 +527,43 @@ function verify(shellText, modelsText) {
       shell.updateEffortSelection(2, false);
       assert.ok(![gray, mid].includes(shell.effortTitleBadgeBaseColor()));
       assert.equal(shell.effortTitleBadgeTextColor(), '#FFFFFF');
-      assert.ok(run.animations.at(-1).duration > normal);
+      const peak = run.animations.at(-1);
+      assert.ok(peak.duration > normal && normal >= 700 && peak.duration >= 1100);
+      assert.equal(peak.curve, 'linear');
+      assert.equal(peak.expectedFrameRateRange.expected, 120);
       assert.equal(shell.effortBadgeSweep, 1);
       assert.equal(shell.effortLabelScale, 1);
     }
+  });
+
+  check('徽章掠光只有一个亮度峰值，光带两侧透明', () => {
+    const sweep = memberBlock(shellText, '  EffortTitleBadgeSweep() {');
+    const alpha = Array.from(sweep.matchAll(/\['#([0-9a-f]{2})[0-9a-f]{6}',/ig), hit => parseInt(hit[1], 16));
+    assert.equal(alpha[0], 0);
+    assert.equal(alpha.at(-1), 0);
+    const peak = alpha.indexOf(Math.max(...alpha));
+    assert.ok(peak > 0 && peak < alpha.length - 1);
+    for (let i = 1; i < alpha.length; i++) {
+      assert.ok(i <= peak ? alpha[i] >= alpha[i - 1] : alpha[i] <= alpha[i - 1]);
+    }
+  });
+
+  check('额度提示收束后展开模型名，结束时不残留光带', () => {
+    const { fixture } = openFixture();
+    const { shell, run } = fixture;
+    shell.effortHintOpacity = 1;
+    shell.effortModelOpacity = 0;
+    shell.playEffortHintMorph();
+    assert.deepEqual(Array.from(run.reveal, item => Array.from(item)), [
+      [0, 0, 1, 0.32], [0, 1, 0.6, 0.82], [0, 1, 0, 1]
+    ]);
+    assert.equal(shell.effortModelShift, 0);
+    assert.equal(shell.effortModelScale, 1);
+    shell.onEffortTrackClick({ x: 0 });
+    assert.equal(fixture.currentAnimator().rate, 120);
+    assert.equal(shell.effortTapReady, true);
+    shell.onEffortTrackClick({ x: 150 });
+    assert.equal(run.animations.at(-1).expectedFrameRateRange.expected, 120);
   });
 
   check('最高档可见时启动低频闪烁与原生流动，重复同步不叠启动，隐藏即停', () => {
@@ -1022,6 +1062,7 @@ function verify(shellText, modelsText) {
     assertStarRunning(shell, '拖到最高档启动星尘');
     const beforeAnimators = fixture.run.animators.length;
     shell.snapEffortSlider();
+    assert.equal(fixture.currentAnimator().rate, 120);
     assert.equal(fixture.run.animators.length, beforeAnimators + 1, '松手启动吸附动画');
     const releaseAnimator = fixture.currentAnimator();
     assert.ok(Math.abs(shell.modelPickEffortPos - beforeSnap) < 1e-6, '松手首帧停在当前位置不跳到终点');
@@ -1043,14 +1084,27 @@ function verify(shellText, modelsText) {
     assert.equal(fixture.run.persists[0].effort, 'max', '保存吸附后的最高档');
 
     const clicked = openFixture({ model: MAX_MODEL_A, manualAnimators: true });
+    clicked.fixture.shell.onEffortTrackClick({ x: 0 });
+    clicked.fixture.stepAnimator(0.25);
+    const first = 4 * 0.75 ** 3;
+    assertMotion(first, '首次从满格点到最低档时填充与旋钮同步', clicked.fixture.shell, clicked.fixture);
+    clicked.fixture.finishAnimator();
+    clicked.fixture.shell.onEffortTrackClick({ x: 300 });
+    clicked.fixture.clock.advance(500);
     clicked.fixture.shell.onEffortTrackClick({ x: 150 });
     assert.equal(clicked.fixture.shell.modelPickEffort, 'medium', '点选 60% 落到 medium');
-    assert.ok(Math.abs(clicked.fixture.shell.modelPickEffortPos - 4) < 1e-6, '点选首帧仍停在原位置');
-    clicked.fixture.stepAnimator(0.25);
+    assert.equal(clicked.fixture.shell.effortTapPosition(), 4, '点选首帧仍停在原位置');
+    const native = clicked.fixture.run.animations.at(-1);
+    assert.deepEqual(native.curve, [1 / 3, 1, 2 / 3, 1]);
+    assert.equal(clicked.fixture.run.animators.length, 1, '仅首次点按使用逐帧回调');
+    clicked.fixture.clock.advance(native.duration / 4);
     const clickQuarter = 4 + (2 - 4) * (1 - Math.pow(0.75, 3));
-    assert.ok(Math.abs(clicked.fixture.shell.modelPickEffortPos - clickQuarter) < 1e-6, '点选吸附同样连续缓动');
+    assert.ok(Math.abs(clicked.fixture.shell.effortTapPosition() - clickQuarter) < 1e-6, '点选吸附连续缓动');
+    clicked.fixture.shell.beginEffortDrag();
+    assert.equal(clicked.fixture.shell.effortPanStartPos, clickQuarter, '拖动从在途点按的视觉位置接管');
+    clicked.fixture.shell.snapEffortSlider(true);
     clicked.fixture.finishAnimator();
-    assert.equal(clicked.fixture.shell.modelPickEffortPos, 2, '点选吸附结束落到目标档');
+    assert.equal(clicked.fixture.shell.modelPickEffortPos, 2, '取消拖动恢复点选目标');
 
     const cancelled = openFixture({ model: MAX_MODEL_A, manualAnimators: true });
     const cancelShell = cancelled.fixture.shell;
@@ -1306,9 +1360,14 @@ const baseResult = verify(shellSource, modelsSource);
 if (process.argv.includes('--self-test')) {
   assert.equal(baseResult.problems.length, 0, '基线未通过自测前置：\n' + baseResult.problems.join('\n'));
   const mutants = [
+    ['光带双闪', replaceOnce("['#ADFFF7DF', 0.46]", "['#00FFF7DF', 0.46]")],
+    ['首次点按未走连续吸附', replaceOnce('if (!this.effortTapReady) {', 'if (false) {')],
+    ['点按打断瞬移', replaceOnce('const position: number = this.effortTapPosition();', 'const position: number = this.modelPickEffortPos;')],
+    ['光带未消失', replaceOnce('this.effortBeamOpacity = 0;\n        this.effortBeamSpread = 1;', 'this.effortBeamOpacity = 1;\n        this.effortBeamSpread = 1;')],
+    ['吸附缺少帧率请求', replaceOnce('animator.setExpectedFrameRateRange(EFFORT_STAR_FRAME_RATE_RANGE);', '')],
     ['首档只认 off', replaceOnce('this.modelPickEffort === this.modelPickEfforts[0]', "this.modelPickEffort === 'off'")],
     ['色块漏掉扫光', replaceOnce('.overlay(this.EffortTitleBadgeSweep())', '')],
-    ['末档与普通档同节奏', replaceOnce('duration: peak ? 680 : 330', 'duration: 330')],
+    ['末档与普通档同节奏', replaceOnce('duration: peak ? 1380 : 840', 'duration: 330')],
     ['退出后台仍运行', replaceOnce('this.active && this.appForegroundActive && this.featureSheetVisible',
       'this.active && this.featureSheetVisible')],
     ['中低档也运行', replaceOnce('&& this.effortStarCanvasReady && this.effortStarCanvasWidth > 0.5 && this.effortHasStars();',
