@@ -36,7 +36,7 @@ function fixture(shellSource, webSource) {
     getPromptAction: () => ({ showToast: ({ message }) => toasts.push(message) })
   });
   const shell = compile(shellSource, ['consumeNativeLaunchAction', 'resolveNativeLaunch',
-    'onActiveHostStorageChanged', 'showNativeTaskStatus'], mocks);
+    'onActiveHostStorageChanged', 'clearPresetPreview', 'showNativeTaskStatus'], mocks);
   const page = compile(webSource, ['applyLaunchRoute', 'applyLaunchAction', 'onUiStyleChanged',
     'dispatchOpenSession', 'dispatchWebAction', 'showTaskStatus'], mocks);
   Object.assign(shell, {
@@ -124,7 +124,11 @@ async function verify(shellSource, webSource) {
   const host = make();
   host.action('open-last-session');
   host.shell.activeHostId = 'remote';
+  Object.assign(host.shell, {presetReadGeneration: 1, presetViewId: 'old', presetViewText: 'stale'});
   host.shell.onActiveHostStorageChanged();
+  assert.equal(host.shell.presetReadGeneration, 2);
+  assert.equal(host.shell.presetViewId, '');
+  assert.equal(host.shell.presetViewText, '');
   host.shell.connectedKey = 'local|remote';
   host.state.sessions = sessions;
   host.replies[0]();

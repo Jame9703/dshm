@@ -900,6 +900,7 @@ export struct MobileShell {
   @State private presetFromId: string = '';
   @State private presetCopyId: string = '';
   @State private presetCopyName: string = '';
+  private presetReadGeneration: number = 0;
   @State private presetViewId: string = '';
   @State private presetViewText: string = '';
   @State private diagnosticsNote: string = '';
@@ -2833,6 +2834,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    this.clearPresetPreview();
     this.bindComposerHost();
     this.pendingNativeLaunch = undefined;
     if (!this.active) {
@@ -5437,6 +5439,9 @@ export struct MobileShell {
     this.newSessionPage = '';
     this.resetNewSessionBottomFlip();
     this.resetModelFlowBottomFlip();
+    if (this.settingsTab === 'presets') {
+      this.clearPresetPreview();
+    }
     this.settingsTab = '';
     this.modelsPage = '';
     this.modelFromSettings = false;
@@ -5803,7 +5808,7 @@ export struct MobileShell {
       return '当前 Host 可用的技能清单';
     }
     if (this.settingsTab === 'presets') {
-      return '查看、复制或删除 Agent 预设';
+      return '查看预设内容，选择新会话的默认模式';
     }
     if (this.settingsTab === 'usage') {
       return '当前会话的轮次、步骤与 Token 用量';
@@ -7679,8 +7684,7 @@ export struct MobileShell {
     this.presetFromId = preset.id;
     this.presetCopyId = `${preset.id}-copy`;
     this.presetCopyName = `${preset.name.length > 0 ? preset.name : preset.id} 副本`;
-    this.presetViewId = '';
-    this.presetViewText = '';
+    this.clearPresetPreview();
     this.settingsNote = '';
   }
 
@@ -7697,11 +7701,18 @@ export struct MobileShell {
     }
   }
 
+  private clearPresetPreview(): void {
+    this.presetReadGeneration++;
+    this.presetViewId = '';
+    this.presetViewText = '';
+  }
+
   private async viewPreset(preset: AgentPresetRow): Promise<void> {
+    const generation: number = ++this.presetReadGeneration;
     this.presetViewId = preset.id;
     this.presetViewText = '正在读取预设内容…';
     const text: string = await this.hub.readAgentPreset(preset.id);
-    if (this.presetViewId !== preset.id) {
+    if (generation !== this.presetReadGeneration || this.presetViewId !== preset.id) {
       return;
     }
     const clipped: string = text.length > 4000 ? `${text.substring(0, 4000)}…` : text;
@@ -10419,6 +10430,11 @@ export struct MobileShell {
     .onClick(() => { this.toggleTurnSteps(entry.id); })
   }
 
+  private replyUsage(entry: ConversationEntry): number {
+    const part = entry.parts[entry.parts.length - 1];
+    return part !== undefined && part.kind === 'text' ? (this.snap.replyTokens.get(part.item.id) ?? 0) : 0;
+  }
+
   @Builder
   AssistantTurnCard(entry: ConversationEntry) {
     Column({ space: 6 }) {
@@ -10491,13 +10507,19 @@ export struct MobileShell {
           .accessibilityText($r('app.string.chat_share'))
           .onClick(() => { this.shareAssistantText(entry); })
           Blank()
+          if (!this.chatCompactUsage && this.replyUsage(entry) > 0) {
+            Text(`${this.replyUsage(entry)} tokens`)
+              .fontSize(11)
+              .fontColor(Light.TEXT_SECONDARY)
+              .maxLines(1)
+          }
           if (entry.model.length > 0) {
             Text(entry.model)
               .fontSize(11)
               .fontColor(Light.TEXT_TERTIARY)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: '42%' })
+              .constraintSize({ maxWidth: !this.chatCompactUsage && this.replyUsage(entry) > 0 ? '17%' : '42%' })
           }
           if (entry.at > 0) {
             Text(messageTime(entry.at))
@@ -10608,6 +10630,13 @@ export struct MobileShell {
         icon: new SymbolGlyphModifier($r('sys.symbol.arrow_down')).fontColor([Light.ICON]),
         label: $r('app.string.chat_next_turn'),
         action: (): void => { this.jumpChatTurn(1); }
+      }
+    });
+    items.push({
+      content: {
+        icon: new SymbolGlyphModifier($r('sys.symbol.doc_text')).fontColor([Light.ICON]),
+        label: $r('app.string.chat_usage'),
+        action: (): void => { this.openSettingsSubpage('usage'); }
       }
     });
     return {
@@ -11577,17 +11606,19 @@ export struct MobileShell {
                     }
                     .alignItems(HorizontalAlign.Start)
                     .layoutWeight(1)
-                    Text('插话')
-                      .fontSize(12)
-                      .fontWeight(600)
-                      .fontColor(Light.ACCENT)
-                      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                      .borderRadius(10)
-                      .backgroundColor(Light.ACCENT_SOFT)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-                      .onClick(() => {
-                        this.steerQueued(item).catch((_err: Object) => {});
-                      })
+                    if (this.snap.running && item.placement === 'queued') {
+                      Text('插话')
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(Light.ACCENT)
+                        .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                        .borderRadius(10)
+                        .backgroundColor(Light.ACCENT_SOFT)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                        .onClick(() => {
+                          this.steerQueued(item).catch((_err: Object) => {});
+                        })
+                    }
                     Text('移除')
                       .fontSize(12)
                       .fontColor(Light.TEXT_SECONDARY)
@@ -11604,7 +11635,7 @@ export struct MobileShell {
                   .borderRadius(RADIUS_PILL)
                   .backgroundColor(Light.WARNING_SOFT)
                   .alignItems(VerticalAlign.Top)
-                }, (item: QueuedItem) => `queued:${item.id}`)
+                }, (item: QueuedItem) => `queued:${item.id}:${item.placement}:${item.text}`)
                 if (this.snap.queued.length > 2) {
                   Text(`另有 ${this.snap.queued.length - 2} 条排队消息`)
                     .fontSize(12)
@@ -15793,12 +15824,14 @@ export struct MobileShell {
                     .fontColor(Light.ACCENT)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
                     .onClick(() => { this.viewPreset(preset).catch((_err: Object) => {}); })
-                  Text('复制')
-                    .fontSize(12)
-                    .fontColor(Light.ACCENT)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-                    .onClick(() => { this.startCopyPreset(preset); })
-                  if (!presetIsBundled(preset)) {
+                  if (this.hub.canCopyAgentPreset()) {
+                    Text('复制')
+                      .fontSize(12)
+                      .fontColor(Light.ACCENT)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                      .onClick(() => { this.startCopyPreset(preset); })
+                  }
+                  if (!presetIsBundled(preset) && this.hub.canDeleteAgentPreset()) {
                     Text('删除')
                       .fontSize(12)
                       .fontColor(Light.DANGER)
@@ -15878,8 +15911,7 @@ export struct MobileShell {
                       .fontColor(Light.ACCENT)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
                       .onClick(() => {
-                        this.presetViewId = '';
-                        this.presetViewText = '';
+                        this.clearPresetPreview();
                       })
                   }
                   .width('100%')
@@ -15888,8 +15920,8 @@ export struct MobileShell {
                     .lineHeight(16)
                     .fontColor(Light.TEXT_SECONDARY)
                     .width('100%')
-                    .maxLines(16)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .fontFamily(this.chatCodeFamily)
+                    .copyOption(CopyOptions.LocalDevice)
                 }
                 .width('100%')
                 .padding(10)
@@ -15906,7 +15938,7 @@ export struct MobileShell {
             .alignItems(HorizontalAlign.Start)
           }, (preset: AgentPresetRow) => `${preset.id}:${preset.isDefault}:${preset.broken}:${preset.trust}:${preset.name}:${preset.description}`)
         }
-        Text('可复制任意预设创建自定义版本；随附预设不可删除。')
+        Text($r('app.string.chat_preset_scope'))
           .fontSize(12)
           .fontColor(Light.TEXT_TERTIARY)
           .width('100%')
@@ -16562,10 +16594,37 @@ export struct MobileShell {
     })
   }
 
+  private usageSpeed(): string {
+    const ms: number = this.snap.statsDecodeMs;
+    if (ms <= 0 || this.snap.statsDecodeTokens <= 0) { return '—'; }
+    return Math.round(this.snap.statsDecodeTokens * 1000 / ms) + ' tok/s';
+  }
+
+  private usageCacheRate(): string {
+    const total: number = this.snap.tokensUncachedInput + this.snap.tokensCacheRead + this.snap.tokensCacheWrite;
+    return total > 0 ? Math.round(100 * this.snap.tokensCacheRead / total) + '%' : '—';
+  }
+
+  private sessionAgentLabel(): ResourceStr {
+    const id: string = this.snap.agentPreset;
+    const known = this.snap.presets.find((preset: AgentPresetRow) => preset.id === id);
+    return known !== undefined ? this.agentPresetTitle(known) : id;
+  }
+
   @Builder
   SettingsUsageContent() {
     Scroll() {
       Column({ space: 12 }) {
+        if (this.snap.agentPreset.length > 0) {
+          Row() {
+            Text($r('app.string.chat_session_preset')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            Blank()
+            Text(this.sessionAgentLabel()).fontSize(13).fontColor(Light.TEXT).maxLines(1)
+              .constraintSize({ maxWidth: '60%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12 })
+        }
         Row({ space: 12 }) {
           Column({ space: 4 }) {
             Text('轮次')
@@ -16601,6 +16660,17 @@ export struct MobileShell {
         }
         .width('100%')
 
+        Row({ space: 12 }) {
+          Text(this.usageSpeed()).fontSize(14).fontColor(Light.TEXT).fontWeight(FontWeight.Medium)
+          Blank()
+          Text($r('app.string.chat_cache_rate')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+          Text(this.usageCacheRate()).fontSize(14).fontColor(Light.TEXT).fontWeight(FontWeight.Medium)
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(18)
+        .backgroundColor(Light.SURFACE)
+
         if (this.chatCompactUsage) {
           Column({ space: 10 }) {
             Row() {
@@ -16629,12 +16699,14 @@ export struct MobileShell {
             }.width('100%')
             Divider().strokeWidth(0.5).color(Light.DIVIDER)
             Row() {
-              Text('首字延迟').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${timeText(this.snap.statsTtftMs)} · ${this.snap.statsTtftSteps} 步`).fontSize(13).fontColor(Light.TEXT)
+              Text($r('app.string.chat_ttft_avg')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+              Text(this.snap.statsTtftSteps > 0
+                ? timeText(Math.round(this.snap.statsTtftMs / this.snap.statsTtftSteps)) : '—')
+                .fontSize(13).fontColor(Light.TEXT)
             }.width('100%')
             Divider().strokeWidth(0.5).color(Light.DIVIDER)
             Row() {
-              Text('解码速度').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+              Text($r('app.string.chat_decode_stats')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
               Text(`${this.snap.statsDecodeTokens} tokens · ${timeText(this.snap.statsDecodeMs)}`).fontSize(13).fontColor(Light.TEXT)
             }.width('100%')
           }
@@ -16644,7 +16716,7 @@ export struct MobileShell {
           .backgroundColor(Light.SURFACE)
           .border({ width: 0.5, color: Light.BORDER })
 
-          SectionTitle('Token 用量', '')
+          SectionTitle('Token 用量', `${this.snap.tokensUncachedInput + this.snap.tokensOutput + this.snap.tokensCacheRead + this.snap.tokensCacheWrite}`)
           Column({ space: 10 }) {
             Row() {
               Text('未缓存输入').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)

@@ -23,7 +23,7 @@ function block(source, start, end) {
 
 function fixture(shell, data, helperSource = helpers) {
   const logic = ['applySnapshot', 'conversationEntries', 'pendingForSelected',
-    'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
+    'usageSpeed', 'usageCacheRate', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
     .map(name => block(shell, '  private ' + name + '(', '\n  }'));
@@ -197,6 +197,13 @@ await verifyRosterRefresh();
 
 async function run(shell, data) {
   const { state, rows, counts, tick, events, scrolls, listener, timers, offsets } = fixture(shell, data);
+  const metrics = Object.create(state);
+  metrics.snap = { statsDecodeTokens:1096, statsDecodeMs:3186, tokensUncachedInput:16354, tokensCacheRead:94976, tokensCacheWrite:0 };
+  assert.equal(metrics.usageSpeed(), '344 tok/s');
+  assert.equal(metrics.usageCacheRate(), '85%');
+  metrics.snap = { statsDecodeTokens:0,statsDecodeMs:0,tokensUncachedInput:0,tokensCacheRead:0,tokensCacheWrite:0 };
+  assert.equal(metrics.usageSpeed(), '—');
+  assert.equal(metrics.usageCacheRate(), '—');
   const apply = patch => state.applySnapshot({ ...state.snap, ...patch });
   const expectEvents = (...expected) => assert.deepEqual(events.splice(0), expected);
   assert.ok(shell.includes("source: att.previewUri ?? ''"), '附件预览与当前回执绑定');
@@ -903,6 +910,8 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verifyNavigation(page.replace('    this.flushSnapshotNow();\n    if (this.snap.selectedSessionId === id)', '    if (this.snap.selectedSessionId === id)')), {code:'ERR_ASSERTION'});
   await assert.rejects(verifyNavigation(page.replace('this.hdsStack.size() === 0', 'true')), {code:'ERR_ASSERTION'});
   const mutations = [
+    [page, 'statsDecodeTokens * 1000 / ms', 'statsDecodeTokens / ms'],
+    [page, '100 * this.snap.tokensCacheRead / total', '100 * this.snap.tokensUncachedInput / total'],
     [page, "this.expandedTurns.indexOf(entry.id) < 0", 'true'],
     [page, 'entry.id === this.latestAssistantId && this.chatDeferFold', 'false'],
     [page, "this.chatViewMode === 'verbose' && this.showCodeWork", 'false'],

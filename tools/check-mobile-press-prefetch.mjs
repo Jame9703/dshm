@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { SessionActivity } from './lib/mobile-session-activity.mjs';
 
 const read = file => readFileSync(new URL('../appstate/src/main/ets/' + file, import.meta.url), 'utf8');
 const hub = read('store/SessionHub.ets');
@@ -41,6 +42,7 @@ function fixture(code, { cursors = { A: 199, B: 7 }, stream = true, start = 1000
   }
   const field = (obj, key) => obj[key];
   const api = runInNewContext(code, {
+    SessionActivity,
     Date: FakeDate,
     setTimeout(fn, ms) {
       const id = ++serial;
@@ -59,6 +61,7 @@ function fixture(code, { cursors = { A: 199, B: 7 }, stream = true, start = 1000
     mayChangeSessionTitle: () => false, mayChangeSubagentRoster: () => false
   });
   Object.assign(api, {
+    activity: new SessionActivity(),
     selectedSessionId: '', selectedSubagentParentId: '', followEpoch: 0, followResyncs: 0,
     hostRevision: 0, mobileHostId: '', outboxList: [], parkedOutboxes: new Map(),
     trajectoryList: [], historyTimer: -1, historyPageRequest: 0, historyLoading: false,

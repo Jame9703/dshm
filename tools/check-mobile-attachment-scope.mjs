@@ -18,6 +18,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { SessionActivity } from './lib/mobile-session-activity.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const hubSource = readFileSync(ROOT + '/appstate/src/main/ets/store/SessionHub.ets', 'utf8');
@@ -48,7 +49,7 @@ function createGlobals() {
   return {
     setTimeout: () => ++serial,
     clearTimeout: () => {},
-    PromptMode: { QUEUE: 'queue', STEER: 'steer' },
+    SessionActivity, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     getArray: (obj, key) => obj[key],
     getRecord: (obj, key) => obj[key],
     getString: (obj, key) => obj[key],
@@ -105,6 +106,7 @@ async function createFixture(code, options = {}) {
     }
   };
   Object.assign(api, {
+    activity: new SessionActivity(),
     mobileHostId: '', hostRevision: 0, selectedSessionId: '', selectedSubagentParentId: '',
     selectedSubagentMode: '', outboxList: [], parkedOutboxes: new Map(), attachmentList: [],
     attachmentClearSeq: 0, attachmentRevision: 0, unaryReady: true, lastError: '', running: false, turnSettling: false,

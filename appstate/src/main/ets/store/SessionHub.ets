@@ -36,6 +36,7 @@ import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
+import { SessionActivity } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getNumber, getRecord, getString, readPath } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
@@ -77,10 +78,8 @@ import {
   LEGACY_MODEL_CATALOG_ENDPOINT,
   PLUGIN_INVENTORY_ENDPOINT,
   PROJECTION_TITLE,
+  PROJECTION_INBOX,
   PROJECTION_PERMISSIONS,
-  PROJECTION_SESSION_STATS,
-  PROJECTION_TOKEN_USAGE,
-  PROJECTION_AGENT_PRESET,
   SETTINGS_DESCRIBE_ENDPOINT,
   SETTINGS_CONFLICT,
   SETTINGS_MUTATE_ENDPOINT,
@@ -109,6 +108,7 @@ import {
   MESSAGE_FEEDBACK_DELETE_ENDPOINT,
   MESSAGE_FEEDBACK_LIST_ENDPOINT,
   MESSAGE_FEEDBACK_PUT_ENDPOINT,
+  endpointOf,
   AGENT_PRESETS_LIST_ENDPOINT,
   AGENT_PRESETS_COPY_ENDPOINT,
   AGENT_PRESETS_DELETE_ENDPOINT,
@@ -240,7 +240,6 @@ import type {
   QueueActionBody,
   ReferenceCandidate,
   SessionPageValue,
-  SessionQueuedItem,
   WorkspaceBytesWire
 } from '../model/Wire';
 import type { FileNode, FilePreview } from '../model/Workspace';
@@ -384,6 +383,7 @@ export interface HubSnapshot {
   /** 是否正在保存权限设置 */
   permissionSaving: boolean;
   /** 会话统计与 Token 用量（E125；字段缺失一律 0，表示"没有"而不是"未探测"） */
+  replyTokens: Map<string, number>;
   statsTurns: number;
   statsSteps: number;
   statsLlmMs: number;
@@ -689,7 +689,7 @@ export class SessionHub {
     this.trajectoryList = [];
     this.pendingList = [];
     this.attachmentList = [];
-    this.queuedItems = [];
+    this.activity = new SessionActivity();
     this.jobs = [];
     this.running = false;
     this.turnSettling = false;
@@ -741,28 +741,9 @@ export class SessionHub {
   };
   private permissionError: string = '';
   private permissionSaving: boolean = false;
-  /**
-   * 会话统计与 Token 用量（E125）：官方 web 在会话里显示「N 轮 M 步」「缓存命中 X%」
-   * 以及统计面板（模型用时 / 工具调用用时 / TTFT / TPS）。这些数字**早就在投影里**，
-   * 我们此前只读 `title` ⇒ 界面上完全缺席。这里按结构取出来，缺字段一律按 0（不是猜，是"没有"）。
-   */
-  private statsTurns: number = 0;
-  private statsSteps: number = 0;
-  private statsLlmMs: number = 0;
-  private statsToolMs: number = 0;
-  private statsTtftMs: number = 0;
-  private statsTtftSteps: number = 0;
-  private statsDecodeMs: number = 0;
-  private statsDecodeTokens: number = 0;
-  private tokensUncachedInput: number = 0;
-  private tokensOutput: number = 0;
-  private tokensCacheRead: number = 0;
-  private tokensCacheWrite: number = 0;
-  /**
-   * 会话的 Agent 预设（E129）：官方把它显示在**会话标题**上。
-   * 预设**在会话创建时即固定**（官方原话），所以这里只读、不提供"改当前会话"的入口。
-   */
-  private agentPresetId: string = '';
+  /** 预设、统计和排队项的生命周期均限于当前主机和会话。 */
+  private activity: SessionActivity = new SessionActivity();
+  private controlEpoch: number = 0;
   /**
    * 工作区**注册表**行（E132）：来自 `workspace/follow` 的基线/增量。
    *
@@ -836,9 +817,6 @@ export class SessionHub {
   private filePreview: FilePreview | undefined = undefined;
   /** 待发附件（回执 + 展示信息；字节不留在端侧） */
   private attachmentList: PendingAttachment[] = [];
-  /** 当前会话的排队项（由 `session/control` 的 baseline 与 queue 帧驱动） */
-  private queuedItems: QueuedItem[] = [];
-
   /**
    * 本会话的后台任务注册表（`JOBS` 控制帧 / `BASELINE` 帧里的 `jobs`）。
    *
@@ -1183,6 +1161,7 @@ export class SessionHub {
   }
 
   private cancelControl(): void {
+    this.controlEpoch++;
     const cancel: (() => void) | undefined = this.controlCancel;
     this.controlCancel = undefined;
     if (cancel !== undefined) {
@@ -1267,19 +1246,20 @@ export class SessionHub {
       permissionCatalogLoaded: this.permissionCatalog.loaded,
       permissionError: this.permissionError,
       permissionSaving: this.permissionSaving,
-      statsTurns: this.statsTurns,
-      statsSteps: this.statsSteps,
-      statsLlmMs: this.statsLlmMs,
-      statsToolMs: this.statsToolMs,
-      statsTtftMs: this.statsTtftMs,
-      statsTtftSteps: this.statsTtftSteps,
-      statsDecodeMs: this.statsDecodeMs,
-      statsDecodeTokens: this.statsDecodeTokens,
-      tokensUncachedInput: this.tokensUncachedInput,
-      tokensOutput: this.tokensOutput,
-      tokensCacheRead: this.tokensCacheRead,
-      tokensCacheWrite: this.tokensCacheWrite,
-      agentPreset: this.agentPresetId,
+      replyTokens: this.activity.replyTokens,
+      statsTurns: this.activity.statsTurns,
+      statsSteps: this.activity.statsSteps,
+      statsLlmMs: this.activity.statsLlmMs,
+      statsToolMs: this.activity.statsToolMs,
+      statsTtftMs: this.activity.statsTtftMs,
+      statsTtftSteps: this.activity.statsTtftSteps,
+      statsDecodeMs: this.activity.statsDecodeMs,
+      statsDecodeTokens: this.activity.statsDecodeTokens,
+      tokensUncachedInput: this.activity.tokensUncachedInput,
+      tokensOutput: this.activity.tokensOutput,
+      tokensCacheRead: this.activity.tokensCacheRead,
+      tokensCacheWrite: this.activity.tokensCacheWrite,
+      agentPreset: this.activity.agentPreset,
       workspaceRows: this.workspaceRows,
       archivedSessionIds: this.archivedIds,
       skills: this.skillRows,
@@ -1304,7 +1284,7 @@ export class SessionHub {
       fileTruncated: this.fileTruncated,
       filePreview: this.filePreview,
       attachments: this.attachmentList,
-      queued: this.queuedItems,
+      queued: this.activity.queued,
       jobs: this.jobs
     };
   }
@@ -2520,6 +2500,10 @@ export class SessionHub {
     }
     const page = projectSessionList(result.value);
     this.sessions = page.items;
+    if (this.selectedSessionId.length > 0) {
+      const current = this.sessions.find((row: SessionListItem) => row.id === this.selectedSessionId);
+      if (current !== undefined) { this.activity.snapshot(getRecord(current.raw, 'projections')); }
+    }
     this.record(`list ok ${page.items.length} 条`);
     this.notify();
   }
@@ -2889,7 +2873,7 @@ export class SessionHub {
       }
       // 排队项同理：它是**每个会话各自**的队列。切会话后旧列表必须清空，
       // 否则用户会对着 A 会话的队列项在 B 会话上点"插话"。
-      this.queuedItems = [];
+      this.activity = new SessionActivity();
       // 后台任务同样是**每个会话各自**的注册表：切会话后不清空会把 A 会话的任务显示在 B 上
       this.jobs = [];
     }
@@ -3091,6 +3075,7 @@ export class SessionHub {
       return false;
     }
     const page: SessionPageValue = projectSessionPage(result.value);
+    this.activity.history(page.records, false);
     const items: TrajectoryItem[] = projectHistory(page.records);
     // 请求发出后流已推进，旧页只可补齐快照之前的历史，不能覆盖流里的最新正文。
     if (baseline !== this.trajectoryList || cursor < this.followLastSeq) {
@@ -3622,6 +3607,7 @@ export class SessionHub {
       this.followAwaitingSnapshot = false;
       this.finishHistoryLoading();
       const records: Object[] | undefined = getArray(value, 'records');
+      this.activity.history(records, true);
       const items: TrajectoryItem[] = projectHistory(records);
       // 先到的 page 最多 200 条，后到的 follow 窗口仅 60 条，保留同序重叠前的历史。
       this.trajectoryList = records !== undefined && records.length >= FOLLOW_MAX_MESSAGES
@@ -3671,6 +3657,7 @@ export class SessionHub {
       }
       const event: Object | undefined = getRecord(value, 'event');
       if (event !== undefined) {
+        this.activity.event(event);
         const eventType: string = getString(event, 'type') ?? '';
         // 未识别的事件类型要汇总到诊断页供回填形状表。
         // 判据是 `isKnownEventType()` 而**不是** `classifyEventType()` 的返回值：
@@ -3775,29 +3762,7 @@ export class SessionHub {
         this.notify();
       }
     }
-    // E125：会话统计与 Token 用量（同样"投影里本来就有，只是没读"）
-    const stats: Object | undefined = typed[PROJECTION_SESSION_STATS];
-    if (stats !== undefined) {
-      this.statsTurns = getNumber(stats, 'turns') ?? 0;
-      this.statsSteps = getNumber(stats, 'steps') ?? 0;
-      this.statsLlmMs = getNumber(stats, 'llmMs') ?? 0;
-      this.statsToolMs = getNumber(stats, 'toolMs') ?? 0;
-      this.statsTtftMs = getNumber(stats, 'ttftMs') ?? 0;
-      this.statsTtftSteps = getNumber(stats, 'ttftSteps') ?? 0;
-      this.statsDecodeMs = getNumber(stats, 'decodeMs') ?? 0;
-      this.statsDecodeTokens = getNumber(stats, 'decodeTokens') ?? 0;
-    }
-    const usage: Object | undefined = typed[PROJECTION_TOKEN_USAGE];
-    if (usage !== undefined) {      this.tokensUncachedInput = getNumber(usage, 'uncachedInputTokens') ?? 0;
-      this.tokensOutput = getNumber(usage, 'outputTokens') ?? 0;
-      this.tokensCacheRead = getNumber(usage, 'cacheReadTokens') ?? 0;
-      this.tokensCacheWrite = getNumber(usage, 'cacheWriteTokens') ?? 0;
-    }
-    // E129：会话的 Agent 预设（官方显示在会话标题上；预设创建后固定，所以只读）
-    const preset: Object | undefined = typed[PROJECTION_AGENT_PRESET];
-    if (typeof preset === 'string') {
-      this.agentPresetId = preset as string;
-    }
+    this.activity.snapshot(projections);
     this.notify();
   }
 
@@ -4099,6 +4064,14 @@ export class SessionHub {
     return noticeWith('preset.deleted', 'id', id);
   }
 
+  canCopyAgentPreset(): boolean {
+    return endpointOf(AGENT_PRESETS_COPY_ENDPOINT) !== undefined;
+  }
+
+  canDeleteAgentPreset(): boolean {
+    return endpointOf(AGENT_PRESETS_DELETE_ENDPOINT) !== undefined;
+  }
+
   /**
    * 读取一个预设的内容（E169：只读查看器用）。
    *
@@ -4124,8 +4097,8 @@ export class SessionHub {
     if (value === undefined) {
       return '';
     }
-    // 回复是 `{agentPreset: …}`：能取到字符串就直接给，取到对象就序列化（只读查看器只要求"看得见"）
-    const text: string | undefined = getString(value, 'agentPreset');
+    // 当前 Host 的 agentPreset 是标识符，content 才是预设正文。
+    const text: string | undefined = getString(value, 'content') ?? getString(value, 'agentPreset');
     if (text !== undefined) {
       return text;
     }
@@ -4788,18 +4761,24 @@ export class SessionHub {
 
   private openControlStream(): void {
     this.cancelControl();
+    const epoch = this.controlEpoch;
+    const host = this.hostRevision;
     const sink: StreamSink = {
       onItem: (value: Object) => {
+        if (epoch !== this.controlEpoch || host !== this.hostRevision) { return; }
         const frame: ControlFrame = readControlFrame(value);
         if (frame.type === ControlFrameType.BASELINE) {
           this.controlReady = true;
           /* 拿到基线 = 这条流真的活着 ⇒ 重连预算清零。 */
           this.controlRetries = 0;
-          // 基线里就带着**当前会话**的排队项（`queues` 是 sessionId → 条目数组）。
-          // 不在这里取一次的话，用户在"轮次进行中排队了两条"之后切走再切回来，
-          // 队列会显示为空——直到下一次 queue 帧到达才恢复。
-          this.queuedItems = projectQueuedItems(frame.baseline === undefined
-            ? emptyQueued() : queuedItemsOf(frame.baseline.queues, this.selectedSessionId));
+          // 新协议将完整收件箱放在 projections；旧主机仍走 queues。
+          if (frame.baseline !== undefined && this.selectedSessionId.length > 0) {
+            const block = getRecord(frame.baseline.projections, this.selectedSessionId);
+            if (getRecord(getRecord(block, 'values'), PROJECTION_INBOX) === undefined) {
+              this.activity.queued = projectQueuedItems(queuedItemsOf(frame.baseline.queues, this.selectedSessionId));
+            }
+            this.activity.snapshot(block);
+          }
           // 基线里带着本会话的后台任务（与 queues 同构：sessionId → 任务数组）。
           // 不读它的话，重连后任务列表会空着直到下一次状态变化——"没有"与"没收到"分不开。
           this.jobs = jobsOf(frame.baseline === undefined ? undefined : frame.baseline.jobs,
@@ -4812,7 +4791,7 @@ export class SessionHub {
           // 队列帧是**整份替换**（不是增量），因此直接整体覆盖。
           // 只接受当前会话的帧：别的会话的队列与正在看的这一屏无关。
           if (frame.sessionId === this.selectedSessionId) {
-            this.queuedItems = projectQueuedItems(frame.items);
+            this.activity.queued = projectQueuedItems(frame.items);
             this.record(`control queue ${frame.items.length} 条`);
             this.notify();
           }
@@ -4828,12 +4807,15 @@ export class SessionHub {
           return;
         }
         if (frame.type === ControlFrameType.PROJECTION) {
-          this.record('control projection');
+          if (frame.sessionId === this.selectedSessionId && frame.sessionId.length > 0 && this.activity.update(value)) {
+            this.notify();
+          }
           return;
         }
         this.noteUnknown(`control:${frame.type}`);
       },
       onError: (code: string, message: string) => {
+        if (epoch !== this.controlEpoch || host !== this.hostRevision) { return; }
         this.controlCancel = undefined;
         this.controlReady = false;
         this.record(`control error ${code}`);
@@ -4844,6 +4826,7 @@ export class SessionHub {
         this.scheduleControlRetry(`error ${code}`);
       },
       onEnd: () => {
+        if (epoch !== this.controlEpoch || host !== this.hostRevision) { return; }
         this.controlCancel = undefined;
         this.controlReady = false;
         this.record('control end');
@@ -5158,7 +5141,7 @@ export class SessionHub {
     return await this.updateQueue(queueRemoveAction(), itemId);
   }
 
-  /** 把排队项提前为**插话**（打断当前轮次，立即处理）。 */
+  /** 将下一轮的用户输入提前到当前轮的下一个步骤。 */
   async steerQueuedItem(itemId: string): Promise<boolean> {
     return await this.updateQueue(queueSteerAction(), itemId);
   }
@@ -6395,12 +6378,6 @@ function friendlyWorkspaceFailure(code: string, message: string): string {
     return '该路径在会话工作区之外，Host 拒绝访问。';
   }
   return message.length > 0 ? `读取失败：${message}（${code}）` : `读取失败：${code}`;
-}
-
-/** 空的排队项数组（规避无类型数组字面量）。 */
-function emptyQueued(): SessionQueuedItem[] {
-  const list: SessionQueuedItem[] = [];
-  return list;
 }
 
 /** 形状表里一个槽位的解析结果 */

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { SessionActivity, activitySource, compileActivity } from './lib/mobile-session-activity.mjs';
 
 const read = file => readFileSync(new URL('../appstate/src/main/ets/' + file, import.meta.url), 'utf8');
 const hub = read('store/SessionHub.ets');
@@ -37,6 +38,7 @@ function fixture(code, { cursor = 199, stream = true } = {}) {
   let serial = 0;
   const field = (obj, key) => obj[key];
   const api = runInNewContext(code, {
+    SessionActivity,
     setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial; },
     clearTimeout(id) { timers.delete(id); },
     getArray: field, getRecord: field, getString: field, getNumber: field,
@@ -50,6 +52,7 @@ function fixture(code, { cursor = 199, stream = true } = {}) {
     mayChangeSessionTitle: () => false, mayChangeSubagentRoster: () => false
   });
   Object.assign(api, {
+    activity: new SessionActivity(),
     selectedSessionId: '', selectedSubagentParentId: '', followEpoch: 0, followResyncs: 0,
     hostRevision: 0, mobileHostId: '', outboxList: [], parkedOutboxes: new Map(),
     trajectoryList: [], historyTimer: -1, historyPageRequest: 0, historyLoading: false,
@@ -189,8 +192,133 @@ async function verify(source) {
   assert.equal(api.historyLoading, false);
 }
 
+function verifyActivity(Model) {
+  const session = new Model();
+  const first = {
+    asOfSeq: 8, values: {
+      sessionStats: { turns: 1, steps: 2, llmMs: 2124, decodeMs: 791, decodeTokens: 232 },
+      agentPreset: 'standard', tokenUsage: { outputTokens: 232 },
+      inbox: { 'next-turn': [], 'next-step': [] }
+    }
+  };
+  session.snapshot(first);
+  assert.equal(session.statsSteps, 2);
+  assert.equal(session.agentPreset, 'standard');
+  const put = (seq, key, val) => session.update({ seq, changes: [{ key, val }] });
+  const message = { source: {kind:'user'}, id:'q1', content:[{type:'text',text:'second'}] };
+  const context = { ...message, source: {kind:'context'}, id:'hidden' };
+  put(11, 'inbox', {'next-turn':[message], 'next-step':[context]});
+  assert.equal(session.queued.length, 1);
+  assert.equal(session.queued[0].placement, 'queued');
+  assert.equal(session.queued[0].text, 'second');
+  put(12, 'inbox', {'next-turn':[], 'next-step':[message,context]});
+  assert.equal(session.queued[0].placement, 'steering');
+  put(13, 'inbox', {'next-step':[], 'next-turn':[]});
+  assert.equal(session.queued.length, 0);
+  assert.equal(put(12, 'inbox', {'next-turn':[message]}), false);
+  session.update({seq:16,changes:[
+    {key:'sessionStats',val:{turns:3,steps:7,ttftMs:5830,ttftSteps:7,decodeTokens:1096,decodeMs:3186}},
+    {key:'tokenUsage',val:{uncachedInputTokens:16354,cacheReadTokens:94976,outputTokens:1096}}
+  ]});
+  session.snapshot(first);
+  assert.equal(session.statsTurns, 3);
+  assert.equal(session.statsSteps, 7);
+  assert.equal(session.tokensOutput, 1096);
+  assert.equal(session.tokensCacheRead, 94976);
+  assert.equal(put(17, 'title', 'unrelated'), false);
+  const event = (seq, type, data = {}) => ({type,seq,data:{turn:1,step:1,...data}});
+  const usage = {inputTokens:4,outputTokens:6,cacheReadTokens:2,cacheWriteTokens:1,reasoningTokens:3};
+  const history = [
+    event(1,'turn/start'),event(2,'step/start'),event(3,'assistant/message',{usage}),
+    event(4,'tool/call'),event(5,'tool/result'),event(6,'step/end'),
+    event(7,'step/start',{step:2}),event(8,'assistant/message',{step:2,usage:{inputTokens:6,outputTokens:1,totalTokens:8}}),
+    event(9,'step/end',{step:2}),event(10,'turn/end',{reason:{kind:'completed'}})
+  ];
+  const records = arr => arr.map(event => ({type:'event',event}));
+  session.history(records(history.slice(0,8)), true);
+  session.history(records(history.slice(2)), false);
+  assert.equal(session.replyTokens.size,0);
+  for(const e of history.slice(8)) session.event(e);
+  assert.equal(session.replyTokens.get('ev-8'),21);
+  assert.equal(session.replyTokens.size,1);
+  const replay = new Model();
+  assert.equal(replay.statsTurns,0);
+  assert.equal(replay.agentPreset,'');
+  replay.history(records(history),false);
+  assert.equal(replay.replyTokens.get('ev-8'),21);
+  const stream = [{type:'chunk',chunk:{type:'usage',usage}}];
+  const retry = [event(1,'turn/start'),event(2,'step/start'),event(3,'assistant/attempt',{stream}),
+    event(4,'llm/retry'),event(5,'llm/retry-started'),event(6,'assistant/message',{usage}),
+    event(7,'step/end'),event(8,'turn/end',{reason:{kind:'completed'}})];
+  replay.history(records(retry),false);
+  assert.equal(replay.replyTokens.get('ev-6'),26);
+  for (const partial of [history.slice(1), history.slice(0,-1), history.filter(e=>e.seq!==4),
+    history.map(e=>e.seq===3?event(3,'assistant/message',{usage:{...usage,totalTokens:99}}):e),
+    history.map(e=>e.seq===10?event(10,'turn/end',{reason:{kind:'interrupted'}}):e)]) {
+    const empty = new Model();
+    empty.history(records(partial),true);
+    assert.equal(empty.replyTokens.size,0);
+  }
+}
+function verifyLiveControl(source) {
+  const methods = ['openControlStream', 'cancelControl'].map(name => extract(source,
+    new RegExp('^  private ' + name + '\\([\\s\\S]*?^  \\}', 'm')));
+  const controls = [];
+  const state = runInNewContext(stripTypeScriptTypes(['class Hub {', ...methods, '}', 'new Hub()'].join('\n')), {
+    SESSION_CONTROL_ENDPOINT: 'control', argsFor: () => ({}),
+    ControlFrameType: { BASELINE: 'baseline', QUEUE: 'queue', JOBS: 'jobs', PROJECTION: 'projection' },
+    PROJECTION_INBOX: 'inbox', getRecord: (v, key) => v?.[key],
+    readControlFrame: raw => ({ ...raw, baseline: raw.value }),
+    jobsOf: () => [], queuedItemsOf: (obj, key) => obj?.[key] ?? [], projectQueuedItems: rows => rows
+  });
+  Object.assign(state, {
+    hostRevision: 1, controlEpoch: 0, controlRetryTimer: -1, selectedSessionId: 'A',
+    activity: new SessionActivity(), record() {}, notify() {}, noteUnknown() {},
+    conn: { openStream(_, args, sink) { controls.push(sink); return () => {}; } }
+  });
+  state.openControlStream();
+  const emit = (sink, sessionId, seq, turns) => sink.onItem({
+    type: 'projection', sessionId, seq, changes: [{key:'sessionStats',val:{turns}}]
+  });
+  controls[0].onItem({ type:'baseline', value: {projections: {
+    A: {asOfSeq:1, values:{sessionStats:{turns:3},agentPreset:'standard'}},
+    B: {asOfSeq:1, values:{sessionStats:{turns:9}}}
+  }}});
+  assert.equal(state.activity.statsTurns, 3);
+  emit(controls[0], 'B', 20, 4);
+  assert.equal(state.activity.statsTurns, 3, 'foreign session');
+  emit(controls[0], 'A', 2, 5);
+  assert.equal(state.activity.statsTurns, 5, 'live projection');
+  state.openControlStream();
+  controls[1].onItem({type:'baseline',value:{queues:{A:[{id:'old'}]}}});
+  assert.equal(state.activity.queued[0].id, 'old');
+  controls[1].onItem({type:'queue',sessionId:'A',items:[]});
+  assert.equal(state.activity.queued.length,0);
+  emit(controls[0], 'A', 10, 7);
+  assert.equal(state.activity.statsTurns,5,'late stream');
+  state.hostRevision++;
+  emit(controls[1], 'A', 12, 9);
+  assert.equal(state.activity.statsTurns,5,'late host');
+}
+
+verifyLiveControl(hub);
+
+verifyActivity(SessionActivity);
+
 await verify(hub);
 if (process.argv.includes('--self-test')) {
+  assert.throws(() => verifyLiveControl(hub.replace('frame.sessionId === this.selectedSessionId && frame.sessionId.length', 'frame.sessionId.length')), /foreign session/);
+  assert.throws(() => verifyLiveControl(hub.replace('this.activity.update(value)', 'false')), /live projection/);
+  for (const [before, after] of [
+    ['seq <= (this.revisions.get(key) ?? -1)', 'false'],
+    ["!== 'user'", "=== 'blocked'"],
+    ['this.sum += total;', 'this.sum = total;'],
+    ['seq !== this.lastSeq + 1', 'false'],
+    ["=== 'completed'", "!== 'missing'"]
+  ]) {
+    const mutated = compileActivity(activitySource.replace(before, after));
+    assert.throws(() => verifyActivity(mutated.SessionActivity), {code:'ERR_ASSERTION'}, 'missing: '+before);
+  }
   await assert.rejects(verify(hub.replace('this.historyLoading = true;', 'this.historyLoading = false;')),
     /first synchronous notification/);
   await assert.rejects(verify(hub.replace('historyWithPrefix(this.trajectoryList, items)', 'items')),
