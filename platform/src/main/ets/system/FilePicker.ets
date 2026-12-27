@@ -188,6 +188,9 @@ export enum PickOutcome {
 
 /** 选择结果 */
 export interface PickedFile {
+  /** 仅本机用户确认后生成的相对副本名及目标工作区，二者不写入上传回执。 */
+  workspaceCopy?: string;
+  workspaceRoot?: string;
   outcome: PickOutcome;
   /** 原始 URI（诊断与去重可用；**不要**展示给用户，它很长且含编码） */
   uri: string;

@@ -858,7 +858,7 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
   need(/ready:\s*\(this\.sessionHasText \|\| this\.snap\.attachments\.length > 0\)\s*&&\s*!this\.dictationActive\(\)/.test(surface)
     && sendDraft.includes('const hasAttachments: boolean = pendingAttachments.length > 0;')
     && sendDraft.includes('if ((!text && !hasAttachments) || !sid')
-    && sendDraft.includes("const promptText: string = text.length > 0 ? text : '请查看附件';")
+    && sendDraft.includes("const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',")
     && sendDraft.includes('this.hub.sendPrompt(promptText,')
     && sendDraft.includes('if (text.length > 0) {\n        const command: CommandCandidate | undefined = this.findCommandForText(text);'),
     'S55 仅附件无文字允许发送且听写中禁用');
@@ -1151,8 +1151,8 @@ async function main() {
       },
       {
         label: '仅附件无文字丢失兜底提示',
-        shell: shell.replace("const promptText: string = text.length > 0 ? text : '请查看附件';",
-          'const promptText: string = text;'),
+        shell: shell.replace("const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',",
+          'const promptText: string = this.documentPrompt(text,'),
         dictation: dictationSource,
         strings: stringsRaw,
       },

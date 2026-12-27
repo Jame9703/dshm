@@ -251,6 +251,30 @@
     {
       "name": "mobile_plan_waiting",
       "value": "等待审核方案"
+    },
+    {
+      "name": "mobile_import_title",
+      "value": "让本机工具读取文档？"
+    },
+    {
+      "name": "mobile_import_message",
+      "value": "%s\n仅添加附件时，部分文档工具可能无法读取。导入会另存一份副本，并随消息附上副本名。即使取消发送，副本也会保留在以下工作区。\n%s"
+    },
+    {
+      "name": "mobile_import_skip",
+      "value": "仅添加附件"
+    },
+    {
+      "name": "mobile_import_copy",
+      "value": "导入并添加"
+    },
+    {
+      "name": "mobile_import_ref",
+      "value": "附件 %d 的工作区副本为 ./%s，请优先使用此副本。"
+    },
+    {
+      "name": "mobile_import_failed",
+      "value": "无法写入工作区，仅添加原附件"
     }
   ]
 }

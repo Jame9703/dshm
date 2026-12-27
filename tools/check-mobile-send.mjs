@@ -25,7 +25,7 @@ function compile(shellSource, hubSource) {
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
     'currentCommandTarget', 'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
-    'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
+    'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
     'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
@@ -43,7 +43,7 @@ function compile(shellSource, hubSource) {
     commandsExecuteEndpoint: () => 'command', COMMANDS_EXECUTE_ENDPOINT: 'command',
     getField: (obj, key) => obj?.[key], getArray: (obj, key) => obj?.[key],
     notice: code => ({ code, params: {} }), noticeWith: (code, key, value) => ({ code, params: { [key]: value } }),
-    getContext: () => ({}), localized: (_, id) => id, $r: id => id,
+    getContext: () => ({ resourceManager: { getStringSync: (_, i, name) => 'copy ' + i + ' ./' + name } }), localized: (_, id) => id, $r: id => id,
     argsFor: (_, args) => args, getString: (obj, key) => obj?.[key], getNumber: (obj, key) => obj?.[key],
     mintRequestId: () => 'r' + ++sequence,
     projectSessionList: x => x, projectFileUpload: x => x, projectSessionPrompt: x => x,
@@ -144,6 +144,12 @@ async function verify(shellSource, hubSource) {
   assert.match(method(shellSource, 'onActiveHostStorageChanged'), /this\.bindComposerHost\(\)/);
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
+
+  {
+    const { ui } = make();
+    assert.equal(ui.documentPrompt('read', ['', 'DSHM-12345678-abcd.xlsx']), 'read\ncopy 2 ./DSHM-12345678-abcd.xlsx');
+    assert.equal(ui.documentPrompt('read', ['../private.pdf', '/root/DSHM-12345678.pdf', 'DSHM-12345678.txt']), 'read');
+  }
 
   {
     const { ui, select, events } = make();

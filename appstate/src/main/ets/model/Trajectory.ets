@@ -181,8 +181,11 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   merged.callId = next.callId.length > 0 ? next.callId : previous.callId;
   merged.toolArgs = next.toolArgs.length > 0 ? next.toolArgs : previous.toolArgs;
   merged.toolOutput = next.toolOutput.length > 0 ? next.toolOutput : previous.toolOutput;
-  // PENDING 是「这帧没解析出状态」的占位，此时保留另一侧的真实状态
-  merged.toolState = next.toolState === ToolState.PENDING ? previous.toolState : next.toolState;
+  // 同一个 callId 的调用帧可能在结果帧后补齐，不能把已有的终态回退成运行中。
+  const lateCall: boolean = next.toolState === ToolState.RUNNING &&
+    (previous.toolState === ToolState.SUCCESS || previous.toolState === ToolState.FAILED ||
+      previous.toolState === ToolState.REJECTED);
+  merged.toolState = next.toolState === ToolState.PENDING || lateCall ? previous.toolState : next.toolState;
   merged.subagentName = next.subagentName.length > 0 ? next.subagentName : previous.subagentName;
   merged.fileName = next.fileName.length > 0 ? next.fileName : previous.fileName;
   merged.fileSize = next.fileSize > 0 ? next.fileSize : previous.fileSize;

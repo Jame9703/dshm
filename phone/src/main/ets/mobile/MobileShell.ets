@@ -161,6 +161,7 @@ import {
 } from './MobileDictation';
 import type { MobileDictationListener } from './MobileDictation';
 import { nativeFontList, transcriptMode } from './MobileSettingsCopy';
+import { importableDocument, importDocumentCopy } from './MobileDocumentImport';
 import { MobileScanner, mobileScanAvailable } from './MobileScan';
 import type { MobileScanResult } from './MobileScan';
 import { MobileTerminalPanel } from './MobileTerminalPanel';
@@ -5142,7 +5143,8 @@ export struct MobileShell {
         }
       }
       const attachments: string = pendingAttachments.map((file: PendingAttachment): string => file.receiptId).join('|');
-      const promptText: string = text.length > 0 ? text : '请查看附件';
+      const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',
+        pendingAttachments.map((file: PendingAttachment): string => file.workspaceCopy ?? ''));
       const ok: boolean = await this.hub.sendPrompt(promptText, this.busySendSteers(), input.promptId(this.hub, attachments));
       if (ok || this.hub.promptWasQueuedOffline()) {
         this.acknowledgeSessionInput(input, version);
@@ -5286,7 +5288,9 @@ export struct MobileShell {
       }
       input.appliedPlan = true;
     }
-    const promptText: string = text.length > 0 ? text : '请查看附件';
+    const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',
+      files.map((file: PickedFile): string => file.workspaceCopy && file.workspaceRoot === this.importRoot(true)
+        ? file.workspaceCopy : ''));
     const ok: boolean = await this.hub.sendPreparedPrompt(id, promptText, receipts, requestId);
     if (!ok) {
       if (this.homeInput === input) {
@@ -8048,6 +8052,77 @@ export struct MobileShell {
       && !this.sending && this.snap.phase === HubPhase.LIVE;
   }
 
+  private importRoot(home: boolean): string {
+    if (this.activeHostId || this.composerHost || this.connectBusy) {
+      return '';
+    }
+    const local: string = this.localWorkspacePath();
+    if (home) {
+      return this.selectedWorkspacePath || local;
+    }
+    const sid: string = this.composerSession;
+    const current: SessionListItem | undefined = this.hub.snapshot().sessions.find((item: SessionListItem): boolean => item.id === sid);
+    return current?.cwd ?? '';
+  }
+
+  private async offerDocumentCopy(file: PickedFile, home: boolean): Promise<boolean> {
+    if (!importableDocument(file.name) || this.activeHostId || this.composerHost) {
+      return true;
+    }
+    const root: string = this.importRoot(home);
+    if (!root) {
+      return true;
+    }
+    const generation: number = this.connectGeneration;
+    const sid: string = this.composerSession;
+    const draft: MobileTextDraft = home ? this.homeInput : this.sessionInput;
+    const current = (): boolean => {
+      return this.active && !this.activeHostId && !this.composerHost && generation === this.connectGeneration
+        && root === this.importRoot(home) && (home ? this.tab === TAB_HOME && !this.detailOpen && draft === this.homeInput
+          : this.detailOpen && draft === this.sessionInput && sid === this.composerSession && sid === this.hub.snapshot().selectedSessionId);
+    };
+    if (!current()) {
+      return false;
+    }
+    const choice: number = await new Promise<number>((resolve: (value: number) => void) => {
+      this.getUIContext().showAlertDialog({
+        title: $r('app.string.mobile_import_title'),
+        message: $r('app.string.mobile_import_message', file.name, root),
+        cancel: (): void => { resolve(-1); },
+        primaryButton: { value: $r('app.string.mobile_import_skip'), action: (): void => { resolve(0); } },
+        secondaryButton: { value: $r('app.string.mobile_import_copy'), action: (): void => { resolve(1); } }
+      });
+    });
+    if (!current() || choice < 0) {
+      return false;
+    }
+    if (choice === 1) {
+      const name: string = await importDocumentCopy(root, file, current);
+      if (!current()) {
+        return false;
+      }
+      if (!name) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_import_failed') });
+      } else {
+        file.workspaceCopy = name;
+        file.workspaceRoot = root;
+      }
+    }
+    return true;
+  }
+
+  /** 仅附上用户在这个工作区明确导入的副本名，不发送目录、文件 URI 或自动拼接命令。 */
+  private documentPrompt(text: string, copies: string[]): string {
+    let result: string = text;
+    for (let i = 0; i < copies.length; i++) {
+      const name: string = copies[i];
+      if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx)$/.test(name)) {
+        result += '\n' + getContext(this).resourceManager.getStringSync($r('app.string.mobile_import_ref').id, i + 1, name);
+      }
+    }
+    return result;
+  }
+
   private addHomeStaged(picked: PickedFile): void {
     const next: PickedFile[] = this.homeInput.files.slice();
     next.push(picked);
@@ -8099,7 +8174,7 @@ export struct MobileShell {
       if (kind === 'image' && picked.mediaType.indexOf('image/') !== 0) {
         picked.mediaType = 'image/jpeg';
       }
-      if (this.homeInput === target) {
+      if (this.homeInput === target && await this.offerDocumentCopy(picked, true) && this.homeInput === target) {
         this.addHomeStaged(picked);
       }
     } catch (e) {
@@ -8354,11 +8429,14 @@ export struct MobileShell {
           return;
         }
         const file: PickedFile = result.files[i];
+        if (!await this.offerDocumentCopy(file, this.scanHome) || !this.scanCurrent(id)) {
+          return;
+        }
         if (this.scanHome) {
           this.addHomeStaged(file);
         } else {
           const outcome: AttachOutcome = await this.hub.attachLocalFile(file.name, file.base64,
-            file.bytes, file.mediaType, undefined, file.uri);
+            file.bytes, file.mediaType, undefined, file.uri, file.workspaceCopy);
           if (!outcome.ok) {
             failed++;
           }
@@ -8418,10 +8496,14 @@ export struct MobileShell {
       if (generation !== this.connectGeneration || sid !== this.hub.snapshot().selectedSessionId) {
         return;
       }
+      if (!fromGallery && (!await this.offerDocumentCopy(picked, false) || generation !== this.connectGeneration ||
+        sid !== this.hub.snapshot().selectedSessionId)) {
+        return;
+      }
       const mediaType: string = fromGallery && picked.mediaType.indexOf('image/') !== 0
         ? 'image/jpeg' : picked.mediaType;
       const outcome: AttachOutcome = await this.hub.attachLocalFile(picked.name, picked.base64,
-        picked.bytes, mediaType, undefined, picked.uri);
+        picked.bytes, mediaType, undefined, picked.uri, picked.workspaceCopy);
       const visible: boolean = generation === this.connectGeneration
         && targetHost === (this.activeHostId || this.composerHost || '')
         && sid === this.hub.snapshot().selectedSessionId;

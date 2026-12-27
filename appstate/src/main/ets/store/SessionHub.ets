@@ -291,6 +291,8 @@ export interface PendingAttachment {
   mediaType: string;
   /** 手机端图片预览临时地址，仅随待发回执存在内存，不进入 prompt。 */
   previewUri?: string;
+  /** 本机用户主动导入的同会话工作区副本相对名。 */
+  workspaceCopy?: string;
 }
 
 /** 一次添加附件的结果（UI 据此决定提示什么） */
@@ -5071,7 +5073,7 @@ export class SessionHub {
    * @param bytes 精确字节数（仅用于界面展示）
    */
   async attachLocalFile(name: string, base64: string, bytes: number,
-    mediaType: string, staged?: PendingAttachment[], previewUri?: string): Promise<AttachOutcome> {
+    mediaType: string, staged?: PendingAttachment[], previewUri?: string, workspaceCopy?: string): Promise<AttachOutcome> {
     const revision: number = this.hostRevision;
     const agentId: string = this.selectedSessionId;
     if (agentId.length === 0) {
@@ -5130,6 +5132,9 @@ export class SessionHub {
         bytes: uploadedInScope.file.bytes > 0 ? uploadedInScope.file.bytes : bytes,
         mediaType: mediaType
       };
+      if (!scopeHost && workspaceCopy) {
+        pendingInScope.workspaceCopy = workspaceCopy;
+      }
       // 仅存本地预览，扫描缩略图上限 24 KiB。上传与提示词只使用原文件及回执。
       if (mediaType.startsWith('image/') && previewUri !== undefined &&
         (previewUri.startsWith('file://') || (mediaType === 'image/jpeg' && previewUri.length <= 32791
@@ -6852,21 +6857,21 @@ function applyToolSlots(item: TrajectoryItem, data: Object | undefined,
     item.callId = asText(callId.value);
   }
 
+  const resultFrame: boolean = slotBinding(shape, ContentSlot.TOOL_NAME) === undefined;
   if (item.toolState === ToolState.PENDING) {
     // 形状里有没有「工具名」绑定，决定这是调用帧还是结果帧——
     // 不去看工具名**字符串**是否为空：结果帧本来就不携带工具名（实测），
     // 用字符串判空会把每个结果都当成「还没开始的调用」。
-    item.toolState = slotBinding(shape, ContentSlot.TOOL_NAME) === undefined
-      ? ToolState.SUCCESS
-      : ToolState.RUNNING;
+    item.toolState = resultFrame ? ToolState.SUCCESS : ToolState.RUNNING;
   }
-
-  // 实测：失败的结果帧同时带内层 `isError:true` 与顶层 `error{name,code}`。
-  // 只看 `message.content` 会把失败显示成成功——最典型的静默错误。
-  const isError: boolean | undefined = boolSlot(data, shape, ContentSlot.TOOL_IS_ERROR);
+  if (!resultFrame) { return; }
+  // .52 的 createToolResultMessage 把结果标志放在 message 上。普通 Error 没有
+  // 顶层 error.info，只有旧格式才看内容块或错误标识。输出文本本身不能判定成败。
+  const isError: boolean | undefined = getBoolean(getRecord(data, 'message'), 'isError');
   const errorCode: ResolvedSlot = resolveSlot(data, shape, ContentSlot.TOOL_ERROR_CODE);
   const errorName: ResolvedSlot = resolveSlot(data, shape, ContentSlot.TOOL_ERROR_NAME);
-  if (isError === true || errorCode.found || errorName.found) {
+  if (isError === true || (isError === undefined &&
+    (boolSlot(data, shape, ContentSlot.TOOL_IS_ERROR) === true || errorCode.found || errorName.found))) {
     item.toolState = ToolState.FAILED;
     const label: string = errorName.found ? asText(errorName.value) : asText(errorCode.value);
     if (label.length > 0 && item.toolOutput.indexOf(label) < 0) {
