@@ -41,7 +41,7 @@ function checkLogic(page) {
   const methods = ['sessionLocallyStarted', 'sessionLocalDraftExists', 'workspaceTitleFor', 'findOrCreateGroup', 'rebuildGroups', 'sameSessionGroupRow',
     'syncSessionGroupRows', 'sessionGroupLazyKey', 'sessionItemLazyKey', 'sessionGroupKey',
     'isGroupCollapsed', 'toggleGroupCollapsed', 'setShowArchived', 'cancelSessionSearchTimers',
-    'applySessionQuery', 'onSessionQueryChanged', 'compactHome', 'homeComposerAttachmentExtra', 'homeComposerChipExtra',
+    'applySessionQuery', 'onSessionQueryChanged', 'imeLayoutOpen', 'compactHome', 'homeComposerAttachmentExtra', 'homeComposerChipExtra',
     'homeComposerBlockHeight', 'homeComposerBarHeight'].map(name => block(page, '  private ' + name + '(', '\n  }'));
   const source = [...functions, block(models, 'class SessionGroupDataSource ', '\n}'),
     block(models, 'class RowListDataSource<', '\n}'), 'class Shell {', ...methods, '}',
@@ -172,7 +172,7 @@ if (process.argv.includes('--self-test')) {
     [checkView, 'Number(newArea.position.y)', '491'],
     [checkLogic, 'archived.delete(this.pendingUnarchivedIds[i])', 'archived.add(this.pendingUnarchivedIds[i])'],
     [checkLogic, 'query: string = this.appliedSessionQuery;', 'query: string = this.sessionQuery;'],
-    [checkLogic, 'this.shortHomeViewport || this.keyboardOpen', 'this.shortHomeViewport'],
+    [checkLogic, 'this.shortHomeViewport || this.imeLayoutOpen()', 'this.shortHomeViewport'],
     [checkLogic, 'this.homeInput.files.length > 0 ? 102 : 0', 'this.homeInput.files.length > 0 ? 46 : 0'],
     [checkLogic, 'this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0', 'this.homeInput.plan ? 46 : 0'],
     [checkLogic, 'attachHub.mobileAttachmentDraftRevision()', '0']

@@ -21,7 +21,7 @@ function block(source, start, end) {
 function fixture(shell, data, helperSource = helpers) {
   const logic = ['applySnapshot', 'conversationEntries', 'pendingForSelected',
     'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
-    'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
+    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
     .map(name => block(shell, '  private ' + name + '(', '\n  }'));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
@@ -348,7 +348,7 @@ function verifyOrderedParts(shell, helperSource) {
 }
 
 async function verifyNavigation(shell) {
-  const funcs = ['onChromeLayoutChanged', 'showSelectedConversation', 'beginDetailOpen',
+  const funcs = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'releaseImeUnderlayHold', 'cancelImeUnderlayTimer', 'onChromeLayoutChanged', 'showSelectedConversation', 'beginDetailOpen',
     'openSession', 'openSubagentSession', 'closeDetail', 'flushSnapshotNow',
     'onShellBackTick'].map(n => block(shell, '  private ' + n + '(', '\n  }'));
   const log = [];
@@ -426,7 +426,7 @@ function verifyFirstHistory(shell) {
   const ready = { ...loading, historyLoading: false };
   hub.snap = loading;
   Object.assign(state, { active: true, detailOpen: true, appForegroundActive: true,
-    cancelSessionPressPrefetch() {}, cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, snapshotFlushTimer: -1, snap: loading,
+    releaseImeUnderlayHold() {}, cancelSessionPressPrefetch() {}, cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, snapshotFlushTimer: -1, snap: loading,
     hub: { snapshot() { return hub.snap; } },
     applySnapshot(snapshot) { this.snap = snapshot; } });
   state.listener(loading);
@@ -531,6 +531,90 @@ function verifyComposerHeight(shell) {
   assert.equal(scrolls, 3, '手动滚动期间不跟随附件卡变化');
 }
 
+function verifySheetKeyboard(source) {
+  const methods = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'beginImeUnderlayHold',
+    'cancelImeUnderlayTimer', 'releaseImeUnderlayHold', 'onImeUnderlaySheetClosed',
+    'onComposerKeyboardChanged', 'onFeatureSheetWillDisappear', 'onFeatureSheetDisappear',
+    'composerFocusContextFor', 'armComposerFocusRestore', 'clearComposerFocusTimer',
+    'clearComposerFocusArm', 'cancelComposerFocusRestore', 'composerFocusBlocked',
+    'restoreComposerFocus', 'expandedComposer', 'compactHome', 'conversationBottomInset'];
+  const code = stripTypeScriptTypes('new class {\n' + methods.map(name =>
+    block(source, '  private ' + name + '(', '\n  }')).join('\n') + '\n}');
+  const make = (home, keyboardOpen = true) => {
+    const timers = new Map(), requests = [];
+    let serial = 0;
+    const state = runInNewContext(code, {
+      TAB_HOME: 'home', COMPOSER_FOCUS_NONE: '', COMPOSER_FOCUS_HOME: 'home',
+      COMPOSER_FOCUS_CONVERSATION: 'conversation', COMPOSER_INPUT_ID_HOME: 'homeEditor',
+      COMPOSER_INPUT_ID_CONVERSATION: 'chatEditor', MOBILE_DICTATION_REQUESTING: 'requesting',
+      IME_UNDERLAY_RESTORE_TIMEOUT_MS: 600,
+      setTimeout(fn, ms) { timers.set(++serial, {fn, ms}); return serial; },
+      clearTimeout(id) { timers.delete(id); }
+    });
+    Object.assign(state, {
+      active: true, appForegroundActive: true, composerHost: 'H', activeHostId: 'H',
+      composerSession: 'A', snap: {selectedSessionId: 'A', attachments: []},
+      hub: {snapshot: () => state.snap}, tab: home ? 'home' : 'sessions', detailOpen: !home,
+      pendingSheet: '', sheet: 'model', featureSheetVisible: true, sheetDismissing: false,
+      imeUnderlayHeight: 0, imeUnderlayTimer: -1, shellHeight: 512, keyboardOpen,
+      composerFocusToken: 0, composerFocusTimer: -1, composerFocusTarget: '',
+      sessionHasText: false, shortHomeViewport: false, bottomInset: 28,
+      resetSheetState() { state.sheet = ''; },
+      scrollConversationToBottom() { throw Error('浮层开关不能移动列表'); },
+      getUIContext() { return {getFocusController: () => ({requestFocus: id => requests.push(id)})}; }
+    });
+    state.armComposerFocusRestore(home ? 'home' : 'conversation');
+    state.beginImeUnderlayHold();
+    state.keyboardOpen = false;
+    state.shellHeight = 810;
+    state.onComposerKeyboardChanged();
+    return {state, requests, timers};
+  };
+  for (const home of [true, false]) {
+    const {state, requests, timers} = make(home);
+    assert.equal(state.imeUnderlayHeight, 512);
+    assert.equal(home ? state.compactHome() : state.expandedComposer(), true);
+    assert.equal(state.conversationBottomInset(), 0);
+    state.onFeatureSheetWillDisappear();
+    assert.deepEqual(requests, [home ? 'homeEditor' : 'chatEditor'], '应在退场开始时恢复原输入框');
+    state.featureSheetVisible = false;
+    state.homeComposerFocused = home;
+    state.conversationComposerFocused = !home;
+    state.keyboardOpen = true;
+    state.onComposerKeyboardChanged();
+    assert.equal(state.imeUnderlayHeight, 512, '先收到键盘事件时仍需等待布局');
+    state.shellHeight = 512;
+    state.onFeatureSheetDisappear();
+    assert.equal(state.imeUnderlayHeight, 0);
+    assert.equal(requests.length, 1);
+    assert.equal(timers.size, 0);
+  }
+  for (const change of [{pendingSheet: 'permission'}, {activeHostId: 'B'},
+      {composerSession: 'B'}, {appForegroundActive: false}, {systemPickerActive: true}]) {
+    const {state, requests} = make(false);
+    Object.assign(state, change);
+    state.onFeatureSheetWillDisappear();
+    state.featureSheetVisible = false;
+    state.onFeatureSheetDisappear();
+    assert.equal(requests.length, 0, '上下文改变或其他浮层接管时不抢焦点');
+  }
+  const cold = make(true, false);
+  cold.state.onFeatureSheetWillDisappear();
+  cold.state.featureSheetVisible = false;
+  cold.state.onFeatureSheetDisappear();
+  assert.equal(cold.requests.length + cold.state.imeUnderlayHeight, 0);
+  const {state, requests, timers} = make(false);
+  state.onFeatureSheetWillDisappear();
+  state.featureSheetVisible = false;
+  state.onFeatureSheetDisappear();
+  assert.equal(requests.length, 2, '首次请求未获焦时退场结束立即补一次');
+  assert.equal(timers.size, 1);
+  const timer = [...timers.values()][0];
+  timer.fn();
+  assert.equal(state.imeUnderlayHeight, 0, '输入法不返回时解除高度约束');
+}
+
+verifySheetKeyboard(page);
 verifyFirstHistory(page);
 verifyComposerHeight(page);
 await verifyNavigation(page);
@@ -538,6 +622,8 @@ await run(page, models);
 verifyComplexRows(page, helpers);
 verifyOrderedParts(page, helpers);
 if (process.argv.includes('--self-test')) {
+  assert.throws(() => verifySheetKeyboard(page.replace('this.restoreComposerFocus(true);', '')), /退场开始/);
+  assert.throws(() => verifySheetKeyboard(page.replace('this.imeUnderlayHeight = this.shellHeight;', '')), /512/);
   for (const [from, to] of [
     ['if (next.length === 0) {', 'if (next.length === 0 || previous === next) {'],
     ['i < a.parts.length', 'i < 0']

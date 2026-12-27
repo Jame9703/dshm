@@ -292,6 +292,9 @@ const COMPOSER_FOCUS_HOME: string = 'home';
 const COMPOSER_FOCUS_CONVERSATION: string = 'conversation';
 const COMPOSER_FOCUS_RESTORE_DELAY_MS: number = 72;
 
+/** 底部模型/权限浮层打开时临时锁住底层视口；关闭后等待输入法回弹，超时即恢复完整视口。 */
+const IME_UNDERLAY_RESTORE_TIMEOUT_MS: number = 600;
+
 interface MobileSessionLaunch {
   action: string;
   sessionId: string;
@@ -526,6 +529,10 @@ export struct MobileShell {
   // 根页签仅在自身需要避让时更新。进出详情不重新配置整条悬浮栏。
   @State private rootKeyboardOpen: boolean = false;
   @State private shellWidth: number = 440;
+  /** 根容器实际高度（vp）：由根 onAreaChange 更新，键盘展开时用于记录可编辑视口高度。 */
+  private shellHeight: number = 0;
+  @State private imeUnderlayHeight: number = 0;
+  private imeUnderlayTimer: number = -1;
   /** 展开/收起的思考与工具行（按条目/工具 id 记录）。 */
   @State private expandedReasons: string[] = [];
   @State private expandedTools: string[] = [];
@@ -1054,7 +1061,7 @@ export struct MobileShell {
     this.materialSupported = immersiveMaterialSupported();
     BackgroundTransfer.init();
     this.backgroundTransferEnabled = BackgroundTransfer.enabled();
-    this.rootKeyboardOpen = !this.detailOpen && this.keyboardOpen;
+    this.syncRootKeyboardOpen();
     this.bindComposerHost();
     this.hub.subscribe(this.listener);
     this.applySnapshot(this.hub.snapshot());
@@ -1222,6 +1229,7 @@ export struct MobileShell {
   aboutToDisappear(): void {
     this.cancelSessionPressPrefetch();
     this.cancelComposerFocusRestore();
+    this.releaseImeUnderlayHold();
     this.pendingNativeLaunch = undefined;
     this.hub.unsubscribe(this.listener);
     this.cancelSessionSearchTimers();
@@ -2577,6 +2585,7 @@ export struct MobileShell {
 
   private onActiveChanged(): void {
     if (!this.active) {
+      this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
       this.cancelDictation();
       if (!this.systemPickerActive && !this.dictationPermissionBusy) {
@@ -2602,6 +2611,7 @@ export struct MobileShell {
   /** 回到前台：补上后台期间跳过的快照更新（不重新订阅/不重建连接）。 */
   private onForegroundActiveChanged(): void {
     if (!this.appForegroundActive) {
+      this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
       this.cancelDictation();
       if (!this.systemPickerActive && !this.dictationPermissionBusy) {
@@ -2637,7 +2647,8 @@ export struct MobileShell {
 
   /** 一个会话目的页。通知在详情内切换目标时复用导航栈，由列表重新定位。 */
   private onChromeLayoutChanged(): void {
-    this.rootKeyboardOpen = !this.detailOpen && this.keyboardOpen;
+    this.releaseImeUnderlayHold();
+    this.syncRootKeyboardOpen();
     if (this.tab !== TAB_SESSIONS || this.detailOpen) {
       this.cancelSessionSearchTimers();
     } else if (this.sessionSearchOpen) {
@@ -2836,8 +2847,63 @@ export struct MobileShell {
     this.expandedTools = next;
   }
 
+  /** 键盘避让布局是否仍生效：浮层覆盖键盘期间即使 IME 暂收起也保持原布局，避免跳变。 */
+  private imeLayoutOpen(): boolean {
+    return this.keyboardOpen || this.imeUnderlayHeight > 0;
+  }
+
+  private syncRootKeyboardOpen(): void {
+    this.rootKeyboardOpen = !this.detailOpen && this.imeLayoutOpen();
+  }
+
+  private beginImeUnderlayHold(): void {
+    if (this.imeUnderlayHeight > 0) {
+      this.cancelImeUnderlayTimer();
+    } else if (this.keyboardOpen && this.shellHeight > 0 && this.composerFocusTarget !== COMPOSER_FOCUS_NONE) {
+      this.imeUnderlayHeight = this.shellHeight;
+    }
+  }
+
+  private cancelImeUnderlayTimer(): void {
+    if (this.imeUnderlayTimer >= 0) {
+      clearTimeout(this.imeUnderlayTimer);
+      this.imeUnderlayTimer = -1;
+    }
+  }
+
+  private releaseImeUnderlayHold(): void {
+    this.cancelImeUnderlayTimer();
+    if (this.imeUnderlayHeight > 0) {
+      this.imeUnderlayHeight = 0;
+      this.syncRootKeyboardOpen();
+    }
+  }
+
+  private onImeUnderlaySheetClosed(): void {
+    if (this.imeUnderlayHeight <= 0) {
+      return;
+    }
+    this.cancelImeUnderlayTimer();
+    // 输入法恢复和窗口 RESIZE 可能不在同一帧，等实际高度收敛再解锁。
+    if (!this.appForegroundActive || !this.active || (this.keyboardOpen && Math.abs(this.shellHeight - this.imeUnderlayHeight) < 0.5)) {
+      this.releaseImeUnderlayHold();
+      return;
+    }
+    // 硬件键盘、切后台或输入法拒绝弹出时不能永久锁住布局。
+    this.imeUnderlayTimer = setTimeout((): void => {
+      this.releaseImeUnderlayHold();
+    }, IME_UNDERLAY_RESTORE_TIMEOUT_MS);
+  }
+
   private onComposerKeyboardChanged(): void {
-    this.rootKeyboardOpen = !this.detailOpen && this.keyboardOpen;
+    if (this.imeUnderlayHeight > 0) {
+      if (this.keyboardOpen && !this.featureSheetVisible && !this.sheetDismissing
+        && Math.abs(this.shellHeight - this.imeUnderlayHeight) < 0.5) {
+        this.releaseImeUnderlayHold();
+      }
+      return;
+    }
+    this.syncRootKeyboardOpen();
     if (this.active && this.detailOpen && this.detailAtBottom) {
       this.scrollConversationToBottom();
     }
@@ -2850,7 +2916,7 @@ export struct MobileShell {
   }
 
   private conversationBottomInset(): number {
-    return this.keyboardOpen ? 0 : this.bottomInset;
+    return this.imeLayoutOpen() ? 0 : this.bottomInset;
   }
 
   private conversationAttachmentStripExtra(): number {
@@ -5024,12 +5090,18 @@ export struct MobileShell {
     }
     if (this.featureSheetVisible) {
       this.sheet = name;
+      if (name === 'model' || name === 'permission') {
+        this.beginImeUnderlayHold();
+      }
       return;
     }
     if (this.sheetDismissing) {
       // 上一个浮层仍在收起动画中：挂起请求，待 onDisappear 后再真正弹出
       this.pendingSheet = name;
       return;
+    }
+    if (name === 'model' || name === 'permission') {
+      this.beginImeUnderlayHold();
     }
     this.sheet = name;
     this.featureSheetShownAt = Date.now();
@@ -5046,16 +5118,25 @@ export struct MobileShell {
    */
   private onFeatureSheetWillDisappear(): void {
     this.sheetDismissing = true;
+    this.clearComposerFocusTimer();
+    // 与面板退场并行唤起输入法。此刻尚未释放的焦点由退场完成回调再确认。
+    if (this.imeUnderlayHeight > 0 && !this.keyboardOpen && this.pendingSheet.length === 0) {
+      this.restoreComposerFocus(true);
+    }
   }
 
   /** 关闭动画结束回调：若收起期间有新请求，等原生彻底结束后再弹出新浮层。 */
   private onFeatureSheetDisappear(): void {
+    this.clearComposerFocusTimer();
     this.sheetDismissing = false;
     if (this.pendingSheet.length > 0) {
       const next: string = this.pendingSheet;
       this.pendingSheet = '';
       this.sheet = next;
       setTimeout((): void => {
+        if (this.sheet === 'model' || this.sheet === 'permission') {
+          this.beginImeUnderlayHold();
+        }
         this.featureSheetShownAt = Date.now();
         this.lockSheetInput();
         this.featureSheetVisible = true;
@@ -5065,7 +5146,8 @@ export struct MobileShell {
     if (!this.featureSheetVisible) {
       this.resetSheetState();
     }
-    this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+    this.restoreComposerFocus();
+    this.onImeUnderlaySheetClosed();
   }
 
   private closeSheet(): void {
@@ -7158,7 +7240,7 @@ export struct MobileShell {
   }
 
   private compactHome(): boolean {
-    return this.shortHomeViewport || this.keyboardOpen;
+    return this.shortHomeViewport || this.imeLayoutOpen();
   }
 
   /** 紧凑布局减少 36vp 输入高度和 10vp 工具条间距；附件条 90vp + 12vp 间距，计划/目标 34vp + 12vp 间距。 */
@@ -8797,14 +8879,18 @@ export struct MobileShell {
     this.composerFocusContext = context;
   }
 
-  private scheduleComposerFocusRestore(delayMs: number): void {
-    if (this.composerFocusTarget === COMPOSER_FOCUS_NONE) {
-      return;
-    }
+  private clearComposerFocusTimer(): void {
     if (this.composerFocusTimer >= 0) {
       clearTimeout(this.composerFocusTimer);
       this.composerFocusTimer = -1;
     }
+  }
+
+  private scheduleComposerFocusRestore(delayMs: number): void {
+    if (this.composerFocusTarget === COMPOSER_FOCUS_NONE) {
+      return;
+    }
+    this.clearComposerFocusTimer();
     const token: number = ++this.composerFocusToken;
     this.composerFocusTimer = setTimeout((): void => {
       this.composerFocusTimer = -1;
@@ -8823,21 +8909,18 @@ export struct MobileShell {
 
   private cancelComposerFocusRestore(): void {
     this.clearComposerFocusArm();
-    if (this.composerFocusTimer >= 0) {
-      clearTimeout(this.composerFocusTimer);
-      this.composerFocusTimer = -1;
-    }
+    this.clearComposerFocusTimer();
   }
 
   /** 系统选择器/浮层/听写弹窗仍在展示时绝不抢焦点；离开当前页、换会话或返回时凭据已作废。 */
-  private composerFocusBlocked(): boolean {
-    return this.sheet.length > 0 || this.featureSheetVisible || this.sheetDismissing
+  private composerFocusBlocked(closing: boolean): boolean {
+    return (!closing && (this.sheet.length > 0 || this.featureSheetVisible || this.sheetDismissing))
       || this.hostPickerOpen || this.homeToolsVisible || this.chatToolsVisible
-      || this.systemPickerActive || this.dictationPermissionDialogOpen
+      || this.aboutOpen || this.systemPickerActive || this.dictationPermissionDialogOpen
       || this.dictationPermissionBusy || this.dictationState === MOBILE_DICTATION_REQUESTING;
   }
 
-  private restoreComposerFocus(): void {
+  private restoreComposerFocus(closing: boolean = false): void {
     const target: string = this.composerFocusTarget;
     if (target === COMPOSER_FOCUS_NONE) {
       return;
@@ -8853,13 +8936,15 @@ export struct MobileShell {
       this.cancelComposerFocusRestore();
       return;
     }
-    if (this.composerFocusBlocked()) {
+    if (this.composerFocusBlocked(closing)) {
       return;
     }
     const alreadyFocused: boolean = target === COMPOSER_FOCUS_HOME
       ? this.homeComposerFocused
       : this.conversationComposerFocused;
-    this.clearComposerFocusArm();
+    if (!closing) {
+      this.clearComposerFocusArm();
+    }
     if (alreadyFocused && this.keyboardOpen) {
       return;
     }
@@ -10160,7 +10245,7 @@ export struct MobileShell {
   }
 
   private expandedComposer(): boolean {
-    return this.keyboardOpen || this.sessionHasText || this.snap.attachments.length > 0;
+    return this.imeLayoutOpen() || this.sessionHasText || this.snap.attachments.length > 0;
   }
 
   private goalStripHeight(): number {
@@ -19252,7 +19337,7 @@ export struct MobileShell {
 
   /** 应用氛围背景：根页与消息页各自持有一份，消息页滑入时可完整盖住原页面，保持视觉连续。 */
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.TopStart }) {
       // 氛围背景层：落在内容下方，为 HDS 标题栏/悬浮页签和顶部玻璃提供可透视内容
       AmbientBackdrop()
 
@@ -19277,7 +19362,7 @@ export struct MobileShell {
         .navDestination(this.ConversationDestination)
       }
       .width('100%')
-      .height('100%')
+      .height(this.imeUnderlayHeight > 0 ? this.imeUnderlayHeight : '100%')
       .backgroundColor(Color.Transparent)
 
       // 功能浮层自带页面内蒙层（配合 enableOutsideInteractive: true 避免弹出瞬间被连续点击误关）
@@ -19355,7 +19440,16 @@ export struct MobileShell {
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         const next: number = Number(newArea.width);
         if (next > 0 && Math.abs(next - this.shellWidth) > 0.5) {
+          this.releaseImeUnderlayHold();
           this.shellWidth = next;
+        }
+        const nextHeight: number = Number(newArea.height);
+        if (nextHeight > 0) {
+          this.shellHeight = nextHeight;
+          if (this.imeUnderlayHeight > 0 && !this.featureSheetVisible && !this.sheetDismissing
+            && this.keyboardOpen && Math.abs(nextHeight - this.imeUnderlayHeight) < 0.5) {
+            this.releaseImeUnderlayHold();
+          }
         }
       })
   }

@@ -97,8 +97,9 @@ function conversationChecks(page) {
       && /else\{[^{}]*if\(this\.hdsStack\.size\(\)>0\)\{this\.hdsStack\.pop\(true\)/.test(route)
       && destination.includes('.onBackPressed(():boolean=>{this.onShellBackTick();returntrue;})'),
     '详情栈只进一层，系统返回沿用浮层优先的返回链'],
-    [route.includes('this.rootKeyboardOpen=!this.detailOpen&&this.keyboardOpen;')
-      && get('onComposerKeyboardChanged').includes('this.rootKeyboardOpen=!this.detailOpen&&this.keyboardOpen;')
+    [route.includes('this.syncRootKeyboardOpen();')
+      && get('onComposerKeyboardChanged').includes('this.syncRootKeyboardOpen();')
+      && get('syncRootKeyboardOpen').includes('this.rootKeyboardOpen=!this.detailOpen&&this.imeLayoutOpen();')
       && tabs.includes('.barHeight(this.rootKeyboardOpen?0:56)')
       && tabs.includes('.barFloatingStyle(this.rootKeyboardOpen?undefined:{')
       && tabs.includes('systemMaterialEffect:{materialType:hdsMaterial.MaterialType.IMMERSIVE'),
@@ -219,7 +220,8 @@ function conversationChecks(page) {
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
       && page.includes('? SheetKeyboardAvoidMode.NONE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
-      && get('onFeatureSheetDisappear').includes('this.scheduleComposerFocusRestore(')
+      && get('onFeatureSheetDisappear').includes('this.restoreComposerFocus();')
+      && !get('onFeatureSheetDisappear').includes('this.scheduleComposerFocusRestore(')
       && menuOptions.includes('autoCancel:true')
       && menuOptions.includes('radius:22')
       && menuOptions.includes('targetSpace:6')

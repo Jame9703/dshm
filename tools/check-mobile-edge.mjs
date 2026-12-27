@@ -27,6 +27,8 @@ const FORBIDDEN_TOKENS = [
   '.opacity(', '.foregroundBlurStyle(', '.backgroundBlurStyle('
 ];
 const FADE_METHODS = [
+  ['private imeLayoutOpen(): boolean {', 'imeLayoutOpen'],
+  ['private expandedComposer(): boolean {', 'expandedComposer'],
   ['private conversationBottomInset(): number {', 'conversationBottomInset'],
   ['private conversationAttachmentStripExtra(): number {', 'conversationAttachmentStripExtra'],
   ['private conversationCardHeight(): number {', 'conversationCardHeight'],
@@ -81,7 +83,9 @@ function makeFadeState(source, options) {
     bottomInset: opts.bottomInset === undefined ? 0 : opts.bottomInset,
     goal: opts.goal === true,
     snap: { attachments: attachmentList },
-    expandedComposer() { return this.keyboardOpen || this.sessionHasText || this.snap.attachments.length > 0; },
+    imeLayoutOpen: fns.imeLayoutOpen,
+    imeUnderlayHeight: opts.held ? 520 : 0,
+    expandedComposer: fns.expandedComposer,
     goalStripHeight() { return this.goal ? 44 : 0; },
     conversationBottomInset: fns.conversationBottomInset,
     conversationAttachmentStripExtra: fns.conversationAttachmentStripExtra,
@@ -108,23 +112,24 @@ function verifyFadeGeometry(source) {
     { keyboardOpen: false, hasText: true, attachments: 1 },
     { keyboardOpen: true, hasText: false, attachments: 0 },
     { keyboardOpen: true, hasText: false, attachments: 1 },
+    { keyboardOpen: false, held: true, hasText: false, attachments: 0 },
     { keyboardOpen: true, hasText: true, attachments: 1 }
   ];
   for (const expandedState of expandedStates) {
     for (const goal of [false, true]) {
       for (const bottomInset of [0, 18, 31, 48]) {
         const state = makeFadeState(source, {
-          keyboardOpen: expandedState.keyboardOpen,
+          held: expandedState.held, keyboardOpen: expandedState.keyboardOpen,
           hasText: expandedState.hasText,
           attachments: expandedState.attachments,
           goal,
           bottomInset
         });
-        const expanded = expandedState.keyboardOpen || expandedState.hasText || expandedState.attachments > 0;
+        const expanded = expandedState.held || expandedState.keyboardOpen || expandedState.hasText || expandedState.attachments > 0;
         const stripExtra = expanded && expandedState.attachments > 0 ? ATTACHMENT_STRIP_EXTRA : 0;
         const pillHeight = expanded ? 102 + stripExtra : 56;
         const goalHeight = goal ? 44 : 0;
-        const safeInset = expandedState.keyboardOpen ? 0 : bottomInset;
+        const safeInset = (expandedState.held || expandedState.keyboardOpen) ? 0 : bottomInset;
         const expectedFade = pillHeight + goalHeight + 8 + safeInset;
         const expectedBar = expectedFade + FADE_ROOM;
         const actualCard = state.conversationCardHeight();
@@ -231,10 +236,10 @@ export function judge(source) {
   // 3. 渐隐长度必须跟随会话栏几何：收起/展开、附件条动态高度、目标条、键盘避让与底部安全区。
   require(source.includes('private conversationFadeLength(): number {'),
     '必须提供 conversationFadeLength() 统一计算消息列表渐隐长度');
-  require(source.includes('return this.keyboardOpen ? 0 : this.bottomInset;'),
+  require(source.includes('return this.imeLayoutOpen() ? 0 : this.bottomInset;'),
     '键盘弹出时底部避让必须仍归零（保留 keyboardOpen 与安全区联动）');
   require(source.includes('private expandedComposer(): boolean {')
-    && source.includes('return this.keyboardOpen || this.sessionHasText || this.snap.attachments.length > 0;'),
+    && source.includes('return this.imeLayoutOpen() || this.sessionHasText || this.snap.attachments.length > 0;'),
     '保留输入栏展开判定（键盘、草稿与附件）');
   require(source.includes('private goalStripHeight(): number {')
     && source.includes('return this.snap.goalText.length > 0 || this.snap.planActive ? 44 : 0;'),
@@ -286,9 +291,9 @@ export function judge(source) {
     && attrs.includes('this.detailHasNew = false;'),
     '保留滚动状态跟踪与末尾留白项贴底判定');
   require(source.includes('private conversationBottomInset(): number {')
-    && source.includes('return this.keyboardOpen ? 0 : this.bottomInset;')
+    && source.includes('return this.imeLayoutOpen() ? 0 : this.bottomInset;')
     && source.includes('private onComposerKeyboardChanged(): void {')
-    && source.includes('this.rootKeyboardOpen = !this.detailOpen && this.keyboardOpen;'),
+    && source.includes('this.rootKeyboardOpen = !this.detailOpen && this.imeLayoutOpen();'),
     '保留键盘避让（bottomInset 与键盘高度联动贴底）');
   require(destination.includes('.bindToScrollable([this.detailScroller])')
     && destination.includes('.titleMode(HdsNavDestinationTitleMode.MINI)')
@@ -370,7 +375,7 @@ function selfTest(shell) {
       'return this.conversationCardHeight() + this.goalStripHeight() + COMPOSER_SHADOW_TOP_ROOM + 8 + this.conversationBottomInset();',
       'return this.conversationCardHeight() + this.goalStripHeight() + COMPOSER_SHADOW_TOP_ROOM + 8;')],
     ['键盘避让未把底部安全区归零', () => replaceOnce(shell,
-      'return this.keyboardOpen ? 0 : this.bottomInset;', 'return this.bottomInset;')],
+      'return this.imeLayoutOpen() ? 0 : this.bottomInset;', 'return this.bottomInset;')],
     ['输入栏底部安全区避让被移除', () => replaceOnce(shell,
       '.padding({ left: 12, right: 12, top: COMPOSER_SHADOW_TOP_ROOM, bottom: 8 + this.conversationBottomInset() })',
       '.padding({ left: 12, right: 12, top: COMPOSER_SHADOW_TOP_ROOM, bottom: 8 })')],
