@@ -27,20 +27,20 @@ function compile(source) {
     json, extract(compat('EventShape'), 'slotBinding'),
     ...['makeItem', 'mergeTrajectoryItem'].map(n => extract(model, n)),
     ...['isUserAuthoredEvent', 'isSystemAuthoredEvent', 'isConversationVisibleEvent'].map(n => extract(events, n)),
-    ...aliases.match(/^export const MESSAGE_FEEDBACK_\w+_ENDPOINT:.*$/gm),
+    ...aliases.match(/^export const (?:SESSION|MESSAGE)_FEEDBACK_\w+_ENDPOINT:.*$/gm),
     extract(compat('CompatIndex'), 'buildArgs'), extract(aliases, 'argsFor'),
     source.match(/^export const FEEDBACK_CATEGORIES:[\s\S]*?^\];/m)[0],
     ...['projectWireRecord', 'resolveSlot', 'isReasoningBlock', 'isToolCallBlock', 'asText', 'messageAttachment',
       'attachmentLeaf', 'splitBlocks', 'textFromBlocks', 'notice', 'noticeWith', 'feedbackRow',
       'feedbackFromReply'].map(n => extract(source, n)),
     'class Hub {',
-    ...['feedbackSession', 'currentFeedbackRevision', 'setFeedbackRows', 'refreshFeedback', 'feedbackOf',
+    ...['feedbackSession', 'recordSessionFeedback', 'currentFeedbackRevision', 'setFeedbackRows', 'refreshFeedback', 'feedbackOf',
       'submitFeedback', 'putFeedback', 'clearFeedback', 'writeFeedback'].map(n => extract(source, n, true)),
     '}', '({Hub, projectWireRecord, mergeTrajectoryItem})'
   ];
   const shapes = new Map(Array.from(endpoints.matchAll(
-    /ns: 'messageFeedback',\s+method: '(\w+)',\s+shape: ArgsShape\.(\w+),/g),
-  m => ['messageFeedback/' + m[1], { shape: m[2] }]));
+    /ns: '(messageFeedback|sessionFeedback)',\s+method: '(\w+)',\s+shape: ArgsShape\.(\w+),/g),
+  m => [m[1] + '/' + m[2], { shape: m[3] }]));
   return runInNewContext(stripTypeScriptTypes(parts.join('\n').replaceAll('export ', '')), {
     EventFamily: {}, ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant', SYSTEM: 'system' },
     TrajectoryKind: { MESSAGE: 'message' }, ContentSlot: { CONTENT_BLOCKS: 'content', MODEL: 'model' },
@@ -106,7 +106,7 @@ async function verify(source) {
       const pending = action();
       assert.equal(calls.length, count + 1, '每次操作只允许发一个请求 ' + method);
       const call = calls[count];
-      assert.equal(call.endpoint, 'messageFeedback/' + method);
+      assert.equal(call.endpoint, method === 'record' ? 'sessionFeedback/record' : 'messageFeedback/' + method);
       assert.deepEqual(plain(call.args), { request: { sessionId: 'A', ...body } });
       assert.equal(call.options.allowAuthRetry, false);
       return async (response, code) => {
@@ -123,6 +123,33 @@ async function verify(source) {
   }
 
   const { api, revision, invoke, noCall, request, readList, create } = fixture();
+  // 只对隔离的 Remote 发送反馈，空表单也必须有独立的用户确认。
+  const record = (text = '', category = '') => api.recordSessionFeedback('A', 1, category, text, true);
+  await noCall(() => api.recordSessionFeedback('A', 1, '', '', false), 'cancelled');
+  await noCall(() => api.recordSessionFeedback('B', 1, '', '', true), 'unavailable');
+  await noCall(() => api.recordSessionFeedback('A', 2, '', '', true), 'unavailable');
+  await noCall(() => record('ignore', 'invalid'), 'unavailable');
+  for (const patch of [{ archivedIds: ['A'] }, { selectedSubagentParentId: 'parent' }, { unaryReady: false }]) {
+    const old = Object.assign({}, api);
+    Object.assign(api, patch);
+    await noCall(() => record(), 'unavailable');
+    Object.assign(api, old);
+  }
+  const blank = request(() => record('  '), 'record', {});
+  await noCall(() => record(), 'unavailable');
+  await blank(ok({ recorded: true }), 'saved');
+  await request(() => record('  test  ', 'other'), 'record', { text: 'test', category: 'other' })(
+    ok({ recorded: true }), 'saved');
+  for (const response of [new Error('lost'), failure({ code: 'session-not-found' }), { ok: false },
+    ok({}), ok({ recorded: false }), ok({ recorded: 'true' })]) {
+    await request(() => record(), 'record', {})(response, 'failed');
+  }
+  for (const patch of [{ activity: {} }, { hostRevision: 2 }, { selectedSessionId: 'B' }]) {
+    const isolated = fixture();
+    const finish = isolated.request(() => isolated.api.recordSessionFeedback('A', 1, '', '', true), 'record', {});
+    Object.assign(isolated.api, patch);
+    await finish(ok({ recorded: true }), 'unavailable');
+  }
   await noCall(() => invoke(), 'unavailable');
   for (const response of [{ ok: false }, failure({ code: 'denied' }), ok({}), ok({ items: [draft] }),
     ok({ items: [first, first] }), new Error('private-marker')]) {
@@ -216,6 +243,29 @@ function verifyConfirmation(source) {
   const methods = ['aboutToAppear', 'aboutToDisappear', 'changed', 'confirmFeedback', 'submitConfirmed'];
   const code = ['class Dialog {', ...methods.map(n => extract(source, n, true)), '}', 'Dialog'].join('\n');
   const Dialog = runInNewContext(stripTypeScriptTypes(code), { $r: (...args) => args });
+  {
+    const requests = [];
+    let prompt;
+    const empty = { messageId: '', version: '', rating: '', category: '', note: '' };
+    const dialog = Object.assign(new Dialog(), {
+      sessionLevel: true, original: empty, hostLabel: 'test-host', canSubmit: true,
+      getUIContext: () => ({ showAlertDialog(value) { prompt = value; } }),
+      async send(row, remove) { requests.push([plain(row), remove]); return 'feedback.saved'; }
+    });
+    dialog.aboutToAppear();
+    dialog.confirmFeedback(false);
+    assert.deepEqual(plain(prompt.message), ['app.string.mobile_session_feedback_notice', 'test-host']);
+    prompt.primaryButton.action();
+    assert.equal(requests.length, 0);
+    dialog.confirmFeedback(false);
+    dialog.category = 'other';
+    prompt.secondaryButton.action();
+    assert.equal(requests.length, 0, '不能确认过期的说明或分类');
+    dialog.confirmFeedback(false);
+    prompt.secondaryButton.action();
+    prompt.secondaryButton.action();
+    assert.deepEqual(requests, [[{ ...empty, category: 'other' }, false]]);
+  }
   for (const withdraw of [false, true]) {
     const requests = [];
     let prompt;
@@ -260,6 +310,8 @@ if (process.argv.includes('--self-test')) {
   for (const [before, after] of [
     ["getString(event, 'surfaceOp') === 'append'", 'true'],
     ['confirmed !== true', 'false'],
+    ['this.sessionFeedbackWriting || !this.feedbackSession()', '!this.feedbackSession()'],
+    ["getBoolean(getRecord(result.value, 'value'), 'recorded') === true", 'true'],
     ['ifVersion: row.version || null', 'ifVersion: row.version || undefined'],
     ["const ok = getBoolean(result.value, 'ok');", 'const ok = true;'],
     ['this.feedbackHost === this.hostRevision', 'true']

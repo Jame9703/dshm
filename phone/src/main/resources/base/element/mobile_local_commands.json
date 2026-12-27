@@ -3,8 +3,14 @@
     { "name": "mobile_local_command_model", "value": "选择当前会话的模型" },
     { "name": "mobile_local_command_file", "value": "从本机选择文件作为附件" },
     { "name": "mobile_local_command_permission", "value": "查看或选择当前会话的权限预设" },
-    { "name": "mobile_local_command_feedback", "value": "会话反馈请在 WebUI 中提交" },
-    { "name": "mobile_local_feedback_unavailable", "value": "手机端暂不支持会话反馈。草稿已保留，请在 WebUI 中确认后提交。" },
+    { "name": "mobile_local_command_feedback", "value": "反馈当前会话的问题或建议" },
+    { "name": "mobile_session_feedback_title", "value": "会话反馈" },
+    { "name": "mobile_session_feedback_desc", "value": "针对本次对话，不会作为提问发给模型" },
+    { "name": "mobile_session_feedback_confirm", "value": "提交本次会话的反馈？" },
+    { "name": "mobile_session_feedback_notice", "value": "反馈将记录在“%s”。即使不填写说明，提交也可能上报完整会话历史。请确认其中不含敏感信息。" },
+    { "name": "mobile_session_feedback_saved", "value": "会话反馈已记录" },
+    { "name": "mobile_session_feedback_stale", "value": "当前会话已变化或不可用，请重新打开反馈。" },
+    { "name": "mobile_session_feedback_pending", "value": "主机未确认记录结果。请先核实，避免重复提交。" },
     { "name": "mobile_local_permission_args", "value": "请单独输入 /permission，再在面板中选择权限。权限未更改，草稿已保留。" }
   ]
 }

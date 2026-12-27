@@ -24,7 +24,7 @@ function compile(shellSource, hubSource) {
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
-    'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand',
+    'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
     'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
@@ -129,7 +129,7 @@ function fixture(classes) {
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
     currentModelProvider: 'provider', currentModelId: 'model', currentModelEffort: '',
-    busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
+    feedbackTicket: 0, busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
     sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; },
     openModelSheet(target) { this.sheet = 'model'; perform('modelSheet', target); },
     openSessionExport(zip, typed) { this.sheet = 'export'; this.exportTyped = typed; this.exportZip = zip; },
@@ -173,9 +173,9 @@ async function verify(shellSource, hubSource) {
       assert.deepEqual(events(action), [action === 'filePicker' ? 'A' : 'session'], token);
       assert.equal(ui.sessionInput.text, '', 'only consume a complete typed command');
     } else {
-      assert.equal(ui.notice, 'app.string.mobile_local_feedback_unavailable');
+      assert.equal(ui.selectedFeedback?.note, '');
       assert.equal(ui.sessionInput.text, '  ' + token + ' \t');
-      assert.equal(ui.sheet, '');
+      assert.equal(ui.sheet, 'sessionFeedback');
       assert.equal(local.log.length, 0, 'session feedback cannot become app feedback or a reply rating');
     }
     ui.sheet = '';
@@ -184,17 +184,65 @@ async function verify(shellSource, hubSource) {
     await ui.sendDraft();
     assert.equal(local.log.length, count, 'local arguments must not be applied');
     assert.equal(ui.sessionInput.text, token + '\n  sensitive argument ');
-    assert.equal(ui.notice, 'app.string.' + (!action ? 'mobile_local_feedback_unavailable'
-      : action === 'permissionSheet' ? 'mobile_local_permission_args' : 'mobile_command_no_args'));
+    if (!action) {
+      assert.equal(ui.sheet, 'sessionFeedback');
+      assert.equal(ui.selectedFeedback.note, 'sensitive argument');
+      ui.sheet = '';
+    } else {
+      assert.equal(ui.notice, 'app.string.' + (action === 'permissionSheet'
+        ? 'mobile_local_permission_args' : 'mobile_command_no_args'));
+    }
     ui.sessionInput.edit(token);
     const file = { receiptId: 'keep' };
     api.attachmentList = [file];
     await ui.sendDraft();
     assert.equal(api.attachmentList[0], file, 'existing attachments must survive a client action');
     assert.equal(ui.sessionInput.text, action === 'filePicker' ? '' : token);
+    if (!action) {
+      assert.equal(ui.sheet, '');
+      assert.equal(ui.notice, 'app.string.mobile_command_no_files');
+    }
     if (action === 'filePicker') assert.equal(events(action).length, 2);
     else assert.equal(local.log.length, count);
     rpcFree(local);
+  }
+  for (const change of ['none', 'draft', 'host', 'session', 'generation', 'older', 'failure', 'closed']) {
+    const { ui, api, select, events } = make();
+    ui.detailOpen = true;
+    ui.snap.sessionActionHost = 7;
+    api.terminalHostRevision = () => 7;
+    const line = '/feedback initial';
+    ui.sessionInput.edit(line);
+    const original = ui.sessionInput;
+    await ui.sendDraft();
+    const calls = [];
+    const deferred = Promise.withResolvers();
+    api.recordSessionFeedback = (...args) => { calls.push(args); return deferred.promise; };
+    const row = { ...ui.selectedFeedback, category: 'other', note: 'updated' };
+    await ui.sendSessionFeedback(row, true);
+    await ui.sendSessionFeedback({ ...row, messageId: 'reply' }, false);
+    assert.deepEqual(calls, []);
+    if (change === 'host') api.terminalHostRevision = () => 8;
+    if (change === 'closed') ui.closeSheet();
+    if (change === 'session') select('B');
+    if (change === 'generation') ui.connectGeneration++;
+    const done = ui.sendSessionFeedback(row, false);
+    if (['host', 'session', 'generation', 'closed'].includes(change)) {
+      assert.deepEqual(calls, [], change);
+      assert.equal(await done, 'feedback.conflict');
+      continue;
+    }
+    assert.deepEqual(calls, [['A', 7, 'other', 'updated', true]]);
+    if (change === 'draft') {
+      ui.sessionInput.edit('new text');
+      ui.chosenCommands.set(ui.sessionInput, { name: '/new' });
+    }
+    if (change === 'older') ui.feedbackTicket++;
+    deferred.resolve({ code: change === 'failure' ? 'feedback.failed' : 'feedback.saved' });
+    await done;
+    if (change === 'draft') assert.equal(ui.chosenCommands.get(original)?.name, '/new');
+    assert.equal(original.text, change === 'none' ? '' : change === 'draft' ? 'new text' : line);
+    assert.equal(events('toast').length, ['none', 'draft'].includes(change) ? 1 : 0);
   }
   for (const token of ['/export', '/导出']) {
     const f = make();
@@ -225,7 +273,11 @@ async function verify(shellSource, hubSource) {
     const items = ui.localCommandItems();
     assert.deepEqual(Array.from(items, c => c.name), localNames);
     ui.chooseCommand(items.find(c => c.name === name));
-    if (name === '/feedback') assert.equal(ui.notice, 'app.string.mobile_local_feedback_unavailable');
+    if (name === '/feedback') {
+      assert.equal(ui.sheet, 'sessionFeedback');
+      assert.equal(ui.selectedFeedback.note, '');
+      assert.equal(ui.feedbackDraft, undefined);
+    }
     else if (name === '/file') {
       assert.equal(ui.sheet, '');
       assert.deepEqual(events('filePicker'), ['A']);
@@ -257,7 +309,13 @@ async function verify(shellSource, hubSource) {
       ui.sessionInput.edit(line);
       await ui.sendDraft();
       assert.equal(ui.sessionInput.text, line);
-      assert.ok(ui.notice);
+      if (line.startsWith('/remark') || line.startsWith('/feedback')) {
+        assert.equal(ui.sheet, 'sessionFeedback');
+        assert.equal(ui.selectedFeedback.note, line.endsWith('note') ? 'note' : '');
+        ui.sheet = '';
+      } else {
+        assert.ok(ui.notice);
+      }
     }
     assert.equal(events('permissionSheet').length, 1);
     rpcFree(local);
@@ -864,6 +922,8 @@ if (process.argv.includes('--self-test')) {
     ["cmd?.definitionId === '@deepseek-ai/dsh-permission-presets'", 'false'],
     ['typed.length > this.commandToken(typed).length', 'false'],
     ["if (local === 'feedback')", 'if (false)'],
+    ['this.feedbackDraftVersion === this.sessionInput.version', 'true'],
+    ['this.hub.terminalHostRevision() === this.actionHost && this.selectedFeedback', 'this.selectedFeedback'],
     ["if (typed && local !== 'file' && snapshot.attachments.length > 0)", 'if (false)']
   ]) {
     const mutant = mobile.replace(from, to);

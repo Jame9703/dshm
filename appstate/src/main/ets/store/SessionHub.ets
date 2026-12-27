@@ -124,6 +124,7 @@ import {
   GOALS_CLEAR_ENDPOINT,
   MESSAGE_FEEDBACK_DELETE_ENDPOINT,
   MESSAGE_FEEDBACK_LIST_ENDPOINT,
+  SESSION_FEEDBACK_RECORD_ENDPOINT,
   MESSAGE_FEEDBACK_PUT_ENDPOINT,
   endpointOf,
   AGENT_PRESETS_LIST_ENDPOINT,
@@ -956,6 +957,7 @@ export class SessionHub {
   private feedbackRows: FeedbackRow[] = [];
   private feedbackFor: string = '';
   private feedbackOwner: SessionActivity | undefined = undefined;
+  private sessionFeedbackWriting: boolean = false;
   private feedbackWriter: SessionActivity | undefined = undefined;
   private feedbackHost: number = -1;
   private feedbackRevision: number = 0;
@@ -5209,6 +5211,38 @@ export class SessionHub {
     const row = this.feedbackRows.find((item: FeedbackRow): boolean => item.messageId === messageId);
     if (row === undefined) { return undefined; }
     return { messageId: row.messageId, rating: row.rating, note: row.note, category: row.category, version: row.version };
+  }
+
+  /** 会话反馈可能触发主机投递日志。空表单也需要单独确认，且不得随重连重放。 */
+  async recordSessionFeedback(session: string, host: number, category: string, text: string,
+    confirmed: boolean): Promise<ActionNotice> {
+    if (confirmed !== true) { return notice('feedback.cancelled'); }
+    if (this.sessionFeedbackWriting || !this.feedbackSession() || session !== this.selectedSessionId ||
+      host !== this.hostRevision || (category && !FEEDBACK_CATEGORIES.some((item: FeedbackCategory): boolean =>
+        item.id === category))) {
+      return notice('feedback.unavailable');
+    }
+    const request: Record<string, Object> = { 'sessionId': session };
+    if (category) { request['category'] = category; }
+    if (text.trim()) { request['text'] = text.trim(); }
+    const args = argsFor(SESSION_FEEDBACK_RECORD_ENDPOINT, request);
+    if (args === undefined) { return notice('feedback.unavailable'); }
+    const owner = this.activity;
+    this.sessionFeedbackWriting = true;
+    try {
+      const result = await this.conn.call(SESSION_FEEDBACK_RECORD_ENDPOINT, args, { allowAuthRetry: false });
+      if (owner !== this.activity || host !== this.hostRevision || session !== this.selectedSessionId ||
+        !this.feedbackSession()) { return notice('feedback.unavailable'); }
+      if (result.ok && getBoolean(result.value, 'ok') === true &&
+        getBoolean(getRecord(result.value, 'value'), 'recorded') === true) {
+        return notice('feedback.saved');
+      }
+    } catch (err) {
+      // 保留编辑内容，不记录说明或服务器错误，无法确认时不自动重复提交。
+    } finally {
+      this.sessionFeedbackWriting = false;
+    }
+    return notice('feedback.failed');
   }
 
   /** 手机仅接受确认时仍然指向弹窗原消息和原版本的操作，包括撤回。 */

@@ -1155,6 +1155,8 @@ export struct MobileShell {
   private feedbackSession: string = '';
   private feedbackGeneration: number = -1;
   private feedbackRevision: number = -1;
+  private feedbackDraft: MobileTextDraft | undefined = undefined;
+  private feedbackDraftVersion: number = -1;
   @State private messageWorkspace: string = '';
   @State private fileListingRevision: number = 0;
   @State private fileLinkLine: number = 0;
@@ -2964,6 +2966,7 @@ export struct MobileShell {
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
+        || this.sheet === 'sessionFeedback'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
@@ -5677,6 +5680,8 @@ export struct MobileShell {
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
+    this.feedbackDraft = undefined;
+    this.feedbackDraftVersion = -1;
     this.turnPanelOwner = '';
     this.turnPanelGeneration = -1;
     if (this.sheet === 'files') {
@@ -5885,6 +5890,9 @@ export struct MobileShell {
     if (this.sheet === 'agentRoster') {
       return localized(getContext(this), $r('app.string.mobile_agent_title'));
     }
+    if (this.sheet === 'sessionFeedback') {
+      return localized(getContext(this), $r('app.string.mobile_session_feedback_title'));
+    }
     if (this.sheet === 'replyFeedback') {
       return localized(getContext(this), $r('app.string.mobile_feedback_title'));
     }
@@ -6027,6 +6035,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'agentRoster') {
       return this.snap.selectedTitle;
+    }
+    if (this.sheet === 'sessionFeedback') {
+      return localized(getContext(this), $r('app.string.mobile_session_feedback_desc'));
     }
     if (this.sheet === 'replyFeedback') {
       return localized(getContext(this), $r('app.string.mobile_feedback_desc'));
@@ -8137,11 +8148,7 @@ export struct MobileShell {
   }
 
   private openLocalCommand(local: string, typed: string = ''): void {
-    if (local === 'feedback') {
-      this.notice = localized(getContext(this), $r('app.string.mobile_local_feedback_unavailable'));
-      return;
-    }
-    if (typed.length > this.commandToken(typed).length) {
+    if (local !== 'feedback' && typed.length > this.commandToken(typed).length) {
       this.notice = localized(getContext(this), local === 'permission'
         ? $r('app.string.mobile_local_permission_args') : $r('app.string.mobile_command_no_args'));
       return;
@@ -8149,6 +8156,21 @@ export struct MobileShell {
     const snapshot = this.hub.snapshot();
     if (typed && local !== 'file' && snapshot.attachments.length > 0) {
       this.notice = localized(getContext(this), $r('app.string.mobile_command_no_files'));
+      return;
+    }
+    if (local === 'feedback') {
+      if (!this.currentCommandTarget(this.composerSession, this.connectGeneration) ||
+        (this.sheet && this.sheet !== 'commands')) { return; }
+      this.feedbackTicket++;
+      this.feedbackSession = this.composerSession;
+      this.feedbackGeneration = this.connectGeneration;
+      this.actionHost = this.snap.sessionActionHost;
+      this.feedbackDraft = typed ? this.sessionInput : undefined;
+      this.feedbackDraftVersion = this.sessionInput.version;
+      const note = typed.substring(this.commandToken(typed).length).trim();
+      this.selectedFeedback = { messageId: '', rating: '', category: '', version: '', note: note };
+      this.notice = '';
+      this.showSheet('sessionFeedback');
       return;
     }
     if (local === 'model' && (snapshot.sessionModelSelectable === false || this.snap.sessionModelSelectable === false)) {
@@ -11631,6 +11653,29 @@ export struct MobileShell {
     this.selectedFeedback = existing ?? initial;
     this.notice = '';
     this.showSheet('replyFeedback');
+  }
+
+  private sessionFeedbackCurrent(): boolean {
+    return this.sheet === 'sessionFeedback' && this.currentCommandTarget(this.feedbackSession, this.feedbackGeneration) &&
+      this.hub.terminalHostRevision() === this.actionHost && this.selectedFeedback?.messageId === '';
+  }
+
+  private async sendSessionFeedback(row: FeedbackRow, withdraw: boolean): Promise<string> {
+    const ticket: number = this.feedbackTicket;
+    if (withdraw || row.messageId || row.rating || row.version || !this.sessionFeedbackCurrent()) {
+      return 'feedback.conflict';
+    }
+    const result = await this.hub.recordSessionFeedback(this.feedbackSession, this.actionHost, row.category, row.note, true);
+    if (ticket !== this.feedbackTicket || !this.sessionFeedbackCurrent()) { return 'feedback.conflict'; }
+    if (result.code === 'feedback.saved') {
+      if (this.feedbackDraft === this.sessionInput && this.feedbackDraftVersion === this.sessionInput.version) {
+        this.chosenCommands.delete(this.sessionInput);
+        this.acknowledgeSessionInput(this.sessionInput, this.feedbackDraftVersion);
+      }
+      this.closeSheet();
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_session_feedback_saved') });
+    }
+    return result.code;
   }
 
   private async sendMessageFeedback(row: FeedbackRow, withdraw: boolean): Promise<string> {
@@ -21721,6 +21766,16 @@ export struct MobileShell {
         MobileTodoPanel({ todos: this.snap.todos })
       } else if (this.sheet === 'agentRoster') {
         this.ChildAgentPanel()
+      } else if (this.sheet === 'sessionFeedback' && this.selectedFeedback !== undefined) {
+        MobileFeedback({
+          sessionLevel: true,
+          original: this.selectedFeedback,
+          hostLabel: this.activeHostLabel(),
+          canSubmit: this.feedbackGeneration === this.connectGeneration && this.actionHost === this.snap.sessionActionHost &&
+            this.snap.selectedSessionId === this.feedbackSession && this.snap.connected &&
+            !this.snap.archivedSessionIds.includes(this.feedbackSession),
+          send: (row: FeedbackRow, withdraw: boolean): Promise<string> => this.sendSessionFeedback(row, withdraw)
+        })
       } else if (this.sheet === 'replyFeedback' && this.selectedFeedback !== undefined) {
         MobileFeedback({
           original: this.selectedFeedback,

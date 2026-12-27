@@ -1,4 +1,4 @@
-/** 回复反馈只在确认后写入，关闭/切换会话不回放请求。 */
+/** 会话和回复反馈均只在确认后写入，关闭/切换会话不回放请求。 */
 import { LengthMetrics } from '@kit.ArkUI';
 import { FEEDBACK_CATEGORIES } from 'appstate';
 import type { FeedbackCategory, FeedbackRow } from 'appstate';
@@ -6,6 +6,7 @@ import { Light } from './MobileTheme';
 
 @Component
 export struct MobileFeedback {
+  @Prop sessionLevel: boolean = false;
   @Prop original: FeedbackRow;
   @Prop hostLabel: string = '';
   @Prop canSubmit: boolean = false;
@@ -31,6 +32,7 @@ export struct MobileFeedback {
   }
 
   private changed(): boolean {
+    if (this.sessionLevel) { return true; }
     return this.rating.length > 0 && (this.original.rating !== this.rating ||
       this.note.trim() !== this.original.note || this.original.category !== this.category);
   }
@@ -48,8 +50,10 @@ export struct MobileFeedback {
       note: this.note.trim()
     };
     this.getUIContext().showAlertDialog({
-      title: withdraw ? $r('app.string.mobile_feedback_confirm_remove') : $r('app.string.mobile_feedback_confirm'),
-      message: $r('app.string.mobile_feedback_notice', this.hostLabel),
+      title: this.sessionLevel ? $r('app.string.mobile_session_feedback_confirm')
+        : withdraw ? $r('app.string.mobile_feedback_confirm_remove') : $r('app.string.mobile_feedback_confirm'),
+      message: this.sessionLevel ? $r('app.string.mobile_session_feedback_notice', this.hostLabel)
+        : $r('app.string.mobile_feedback_notice', this.hostLabel),
       primaryButton: { value: $r('app.string.mobile_feedback_cancel'), action: (): void => {} },
       secondaryButton: {
         value: withdraw ? $r('app.string.mobile_feedback_remove') : $r('app.string.mobile_feedback_submit'),
@@ -101,11 +105,13 @@ export struct MobileFeedback {
     Column({ space: 12 }) {
       Scroll() {
         Column({ space: 16 }) {
-          Row({ space: 10 }) {
-            this.RatingChoice('positive', $r('app.string.mobile_feedback_good'), $r('sys.symbol.hand_thumbsup'))
-            this.RatingChoice('negative', $r('app.string.mobile_feedback_bad'), $r('sys.symbol.hand_thumbsdown'))
+          if (!this.sessionLevel) {
+            Row({ space: 10 }) {
+              this.RatingChoice('positive', $r('app.string.mobile_feedback_good'), $r('sys.symbol.hand_thumbsup'))
+              this.RatingChoice('negative', $r('app.string.mobile_feedback_bad'), $r('sys.symbol.hand_thumbsdown'))
+            }
+            .width('100%')
           }
-          .width('100%')
           Text($r('app.string.mobile_feedback_category'))
             .fontSize(13)
             .fontColor(Light.TEXT_SECONDARY)
@@ -130,12 +136,16 @@ export struct MobileFeedback {
             .backgroundColor(Light.PRESS_BG)
             .borderRadius(16)
             .onChange((value: string): void => { this.note = value; })
-          Text($r('app.string.mobile_feedback_notice', this.hostLabel))
+          Text(this.sessionLevel ? $r('app.string.mobile_session_feedback_notice', this.hostLabel)
+            : $r('app.string.mobile_feedback_notice', this.hostLabel))
             .fontSize(12)
             .lineHeight(18)
             .fontColor(Light.TEXT_SECONDARY)
           if (!this.canSubmit || this.status) {
-            Text(!this.canSubmit || this.status === 'feedback.conflict' ? $r('app.string.mobile_feedback_stale')
+            Text(this.sessionLevel ? (!this.canSubmit || this.status === 'feedback.unavailable' ||
+              this.status === 'feedback.conflict' ? $r('app.string.mobile_session_feedback_stale')
+              : $r('app.string.mobile_session_feedback_pending'))
+              : !this.canSubmit || this.status === 'feedback.conflict' ? $r('app.string.mobile_feedback_stale')
               : this.status === 'feedback.note-too-large' ? $r('app.string.mobile_feedback_overflow')
               : $r('app.string.mobile_feedback_failed'))
               .fontSize(13)
