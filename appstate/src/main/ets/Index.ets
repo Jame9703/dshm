@@ -85,6 +85,7 @@ export {
   deliverablesOf
 } from './model/Trajectory';
 export type {
+  MessageAttachment,
   PendingChoice,
   PendingItem,
   TrajectoryItem

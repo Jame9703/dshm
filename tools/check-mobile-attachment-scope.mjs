@@ -32,7 +32,8 @@ function extract(source, pattern) {
 function compile(source) {
   const methods = ['selectSession', 'selectSubagent', 'openFollowSession', 'cancelFollow', 'bindMobileHost',
     'mobileAttachmentDraftRevision', 'attachLocalFile', 'removeAttachment', 'clearAttachments', 'hasMobileAttachmentDraft',
-    'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox', 'newPromptId']
+    'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'consumeSubmittedFiles',
+    'flushOutbox', 'newPromptId']
     .map((name) => extract(source, new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm')));
   const constants = ['FOLLOW_MAX_MESSAGES', 'PAGE_FALLBACK_INTERVAL_MS']
     .map((name) => extract(source, new RegExp('^const ' + name + ': number = \\d+;', 'm')));
@@ -245,6 +246,15 @@ async function verify(source) {
     await f.api.sendPrompt('scope');
     assert.deepEqual(promptParts(f), ['scope', id]);
     assert.equal(f.api.attachmentList.length, 0);
+  }
+  {
+    const f = await createFixture(code);
+    const tiny = 'data:image/jpeg;base64,/9j/2Q==';
+    for (const [uri, type, want] of [[tiny, 'image/jpeg', tiny], [tiny, 'image/png', undefined],
+      [tiny + 'a'.repeat(32768), 'image/jpeg', undefined], ['https://example.invalid/preview', 'image/jpeg', undefined]]) {
+      await f.api.attachLocalFile('scan.jpg', 'cWE=', 2, type, undefined, uri);
+      assert.equal(f.api.attachmentList.at(-1).previewUri, want);
+    }
   }
   trace('section1');
   // 1) 非手机调用方保持原行为：切会话清空，迟到上传拒绝且不落暂存。

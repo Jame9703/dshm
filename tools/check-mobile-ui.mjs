@@ -196,10 +196,12 @@ function conversationChecks(page) {
     [noManualTopMask,
       '顶部手动渐变遮罩已移除，不残留手工渐隐/蒙层或命中拦截，仅保留输入浮层滚动穿透'],
     [!view.includes('this.ConversationGoalBanner()') && /Column\(\)\{this\.ConversationGoalBanner\(\)Column\(\{[^}]*\}\)\{/.test(surface)
-      && banner.includes('if(this.snap.planActive)') && banner.includes("this.onComposerChip('plan')")
-      && banner.includes('Text(this.snap.goalText)') && banner.includes('this.showGoalText()')
-      && get('showGoalText').includes('message:this.snap.goalText')
-      && get('goalStripHeight').includes('this.snap.goalText.length>0||this.snap.planActive')
+      && banner.includes('if(this.planEnabled())') && banner.includes("this.onComposerChip('plan')")
+      && banner.includes('Text(this.snap.goalText)') && banner.includes('this.openSessionGoalEditor()')
+      && get('openSessionGoalEditor').includes('this.homeGoalDraft=this.snap.goalText')
+      && get('planEnabled').includes('this.snap.planPending?!this.snap.planActive:this.snap.planActive')
+      && get('togglePlan').includes("this.hub.executeCommand(this.planEnabled()?'/planoff':'/plan')")
+      && get('goalStripHeight').includes('this.snap.goalText.length>0||this.planEnabled()')
       && get('conversationBarHeight').includes('this.goalStripHeight()') && composer.includes('this.goalStripHeight()')
       && get('detailComposerContentHeight').includes('this.conversationBarHeight()'),
     '目标和计划位于输入浮层上方，可查看完整目标，预留高度同步变化'],
@@ -231,7 +233,9 @@ function conversationChecks(page) {
     '输入栏常驻控件收起仅隐藏并脱离命中，占位行不抢触摸、发送按钮随展开态显隐与禁用'],
     [row.includes('Text(entry.body)') && row.includes('.fontSize(this.chatBodyFontSize)')
       && row.includes(".backgroundColor(this.nativeDark?'#292929':'#F0F3F9')")
-      && row.includes('.copyOption(CopyOptions.LocalDevice)') && !row.includes('.maxLines(')
+      && row.includes('.gesture(LongPressGesture(') && row.includes('this.userMessageActions(entry)')
+      && get('userMessageActions').includes('this.sessionInput!==draft')
+      && get('userMessageActions').includes('copyMobileText(this.getUIContext(),entry.body)') && !row.includes('.maxLines(')
       && row.includes('this.AssistantTurnCard(entry)'),
     '用户消息使用明暗中性底色，保留完整正文、字号和复制'],
     [answer.includes('if(entry.reasoning.length>0){this.ConversationReasoning(entry)}')
@@ -311,7 +315,8 @@ function conversationChecks(page) {
       && menuOptions.includes('focusable:false')
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
-      && page.includes('? SheetKeyboardAvoidMode.NONE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
+      && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'terminal'")
+      && page.includes('? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
       && get('onFeatureSheetDisappear').includes('this.restoreComposerFocus();')
       && !get('onFeatureSheetDisappear').includes('this.scheduleComposerFocusRestore(')
       && menuOptions.includes('autoCancel:true')
@@ -327,15 +332,19 @@ function conversationChecks(page) {
     [['photo', 'image', 'file'].every(k => homeMenu.includes("this.pickHomeStaged('" + k + "')"))
       && homeMenu.includes('this.openHomeGoalEditor()')
       && homeMenu.includes('this.toggleHomePlanNext()')
-      && homeMenu.includes('this.openCommandsSheet()')
-      && ["camera", "picture", "doc_text", "scope", "list_bullet", "code"].every(k => homeMenu.includes("$r('sys.symbol." + k + "')"))
-      && (homeMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 2,
-    '首页加号菜单分发拍照/图片/文件、目标与计划、斜杠命令'],
+      && !homeMenu.includes('this.openCommandsSheet()')
+      && ["camera", "picture", "doc_text", "scope", "list_bullet"].every(k => homeMenu.includes("$r('sys.symbol." + k + "')"))
+      && (homeMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 2
+      && homeMenu.includes('this.openCaptureTools(true)'),
+    '首页加号菜单分发拍照/图片/文件、扫描识别、目标与计划，未绑定会话时不提供斜杠命令'],
     [['attach', 'camera', 'image', 'goal', 'files', 'commands', 'plan'].every(k => conversationMenu.includes("this.onComposerChip('" + k + "')"))
       && ["camera", "picture", "doc_text", "scope", "list_bullet", "folder", "code"].every(k => conversationMenu.includes("$r('sys.symbol." + k + "')"))
       && conversationMenu.includes("$r('app.string.mobile_add_workspace')")
-      && (conversationMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 2,
-    '会话加号菜单分发相机/相册/文件、目标与计划、工作区与命令七项'],
+      && (conversationMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 3
+      && conversationMenu.includes('this.openCaptureTools(false)') && conversationMenu.includes("this.onComposerChip('terminal')")
+      && get('scanCurrent').includes('this.scanDraft===this.sessionInput')
+      && ['document','sheet','recognize','ocr'].every(k => get('CaptureTools').includes("this.startMobileScan('" + k + "',home)")),
+    '会话加号菜单分发相机/相册/文件、目标与计划、扫描识别、终端、工作区与命令'],
     [composerChip.includes("kind==='commands'){this.openCommandsSheet();")
       && composerChip.includes("kind==='files'){this.openFilesSheet();")
       && composerChip.includes("kind==='attach'){this.addAttachment().catch(")
@@ -343,7 +352,8 @@ function conversationChecks(page) {
       && composerChip.includes("kind==='image'){this.addAttachment(true).catch(")
       && composerChip.includes("kind==='plan'){this.togglePlan().catch(")
       && composerChip.includes("kind==='goal'){this.openSessionGoalEditor();")
-      && get('submitSessionGoal').includes('this.hub.createGoal(objective)')
+      && get('submitSessionGoal').includes('this.hub.createGoal(objective,rounds)')
+      && get('submitSessionGoal').includes('this.hub.editGoal(objective,id,revision,rounds)')
       && get('currentGoalEditor').includes('this.goalSession===this.hub.snapshot().selectedSessionId'),
     '会话工具按类型分发，相册走图片附件，目标在当前会话确认后提交'],
     [get('sendDraft').includes('if((!text&&!hasAttachments)||!sid||this.sending')
@@ -420,7 +430,11 @@ if (process.argv.includes('--self-test')) {
     ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68 + this.conversationTopExtension())\n        .hitTestBehavior(HitTestMode.None)'],
     ['        .scrollBar(BarState.Auto)', '        .scrollBar(BarState.Auto)\n        .clip(true)'],
     ['this.ConversationGoalBanner()', ''],
-    ['this.showGoalText()', ''],
+    ['this.homeGoalDraft = this.snap.goalText;', 'this.homeGoalDraft = "";'],
+    ["this.planEnabled() ? '/plan off' : '/plan'", "'/plan'"],
+    ["this.openCaptureTools(true)", "this.openCaptureTools(false)"],
+    ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],
+    ["this.scanDraft === this.sessionInput", "true"],
     ['keyboardAvoidMode: KeyboardAvoidMode.DEFAULT', 'keyboardAvoidMode: KeyboardAvoidMode.NONE'],
     ['? SheetKeyboardAvoidMode.NONE', '? SheetKeyboardAvoidMode.RESIZE_ONLY'],
     ['.bindPopup(this.homeToolsVisible, this.addMenuOptions(true))', '.bindMenu(this.homeToolsVisible, this.addMenuOptions(true))'],
@@ -434,7 +448,7 @@ if (process.argv.includes('--self-test')) {
     ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive()', 'ready: this.sessionHasText && !this.dictationActive()'],
     ["const promptText: string = text.length > 0 ? text : '请查看附件';", 'const promptText: string = text;'],
     ['this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0', 'this.homeInput.text.trim().length > 0'],
-    ['this.hub.createGoal(objective)', 'this.hub.createGoal(other)'],
+    ['this.hub.createGoal(objective, rounds)', 'this.hub.createGoal(other)'],
     ['this.goalStripHeight() + COMPOSER_SHADOW_TOP_ROOM', 'COMPOSER_SHADOW_TOP_ROOM'],
     ['.tabBar(this.ConversationBarSurface())', '.tabBar(this.ConversationComposer())'],
     ['this.editorText(this.editorRevision)', 'this.sessionInput.text'],
@@ -472,7 +486,7 @@ if (process.argv.includes('--self-test')) {
     ['if ((!text && !hasAttachments) || !sid || this.sending || this.attachBusy || this.connectBusy ||', 'if (!text || !sid || this.sending || this.attachBusy || this.connectBusy ||'],
     ["this.onComposerChip('image')", "this.onComposerChip('attach')"],
     ['() => { this.openHomeGoalEditor(); }', '() => { this.showGoalText(); }'],
-    ['true, () => { this.toggleHomePlanNext(); })', "true, () => { this.notice = ''; })"],
+    ['!this.sending, () => { this.toggleHomePlanNext(); })', "true, () => { this.notice = ''; })"],
     ["kind === 'goal'", "kind === 'goal-removed'"],
     ['        if (this.snap.attachments.length > 0) {\n          this.ConversationAttachmentStrip()', '        if (this.expandedComposer() && this.snap.attachments.length > 0) {\n          this.ConversationAttachmentStrip()'],
     ['          .height(44)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(44)\n          .hitTestBehavior(HitTestMode.Default)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],

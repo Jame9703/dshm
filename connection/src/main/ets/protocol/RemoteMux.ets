@@ -659,6 +659,25 @@ export class RemoteMux {
     return streamId;
   }
 
+  /** 上行与下行共用 item 信封，只接受仍在本载体上的逻辑流。 */
+  async sendItem(streamId: string, value: Object): Promise<boolean> {
+    const socket: webSocket.WebSocket | undefined = this.socket;
+    if (socket === undefined || !this.isOpen() || !this.streams.has(streamId)) {
+      return false;
+    }
+    const frame: Record<string, Object> = { 'type': 'item', 'streamId': streamId, 'value': value };
+    const text: string | undefined = stringifyJson(frame);
+    if (text === undefined) {
+      return false;
+    }
+    try {
+      return await socket.send(text);
+    } catch (err) {
+      // 交给流的拥有者决定如何恢复，不能在后台重发命令。
+      return false;
+    }
+  }
+
   /** 主动取消一条逻辑流（对应上游 finally 里的 cancel 帧） */
   cancel(streamId: string): void {
     const stream: LogicalStream | undefined = this.streams.get(streamId);

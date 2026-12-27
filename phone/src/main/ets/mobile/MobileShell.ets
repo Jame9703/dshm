@@ -84,6 +84,7 @@ import type {
   FilePreview,
   HubSnapshot,
   HubSubscriber,
+  MessageAttachment,
   ModelOption,
   PendingAttachment,
   PendingItem,
@@ -160,6 +161,9 @@ import {
 } from './MobileDictation';
 import type { MobileDictationListener } from './MobileDictation';
 import { nativeFontList, transcriptMode } from './MobileSettingsCopy';
+import { MobileScanner, mobileScanAvailable } from './MobileScan';
+import type { MobileScanResult } from './MobileScan';
+import { MobileTerminalPanel } from './MobileTerminalPanel';
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { AboutPanel } from '../view/AboutPanel';
@@ -355,7 +359,7 @@ class MobileHomeDraft extends MobileTextDraft {
   plan: boolean = false;
   retrySession: string = '';
   workspace: string = '';
-  appliedGoal: string = '';
+  goalRounds: number = 0;
   appliedPlan: boolean = false;
   appliedPreset: string = '';
 }
@@ -807,6 +811,20 @@ export struct MobileShell {
   /** 首页下一条新会话的会话指令：计划模式与长期目标。 */
   @State private homeGoalDraft: string = '';
   @State private sessionGoalBusy: boolean = false;
+  @State private goalRoundsDraft: string = '';
+  @State private planSwitchBusy: boolean = false;
+  private forking: boolean = false;
+  private editingGoalId: string = '';
+  private editingGoalRevision: number = 0;
+  @State private scanMode: string = '';
+  private scanRequestId: number = 0;
+  private scanHost: string = '';
+  private scanGeneration: number = -1;
+  private scanSession: string = '';
+  private scanDraft?: MobileTextDraft;
+  private scanHome: boolean = false;
+  private captureTarget?: MobileTextDraft;
+  private captureGeneration: number = -1;
   private goalSession: string = '';
   private goalHost: string = '';
   private goalGeneration: number = -1;
@@ -1326,6 +1344,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    this.cancelMobileScan();
     this.cancelSessionPressPrefetch();
     this.cancelComposerFocusRestore();
     this.releaseImeUnderlayHold();
@@ -1384,6 +1403,10 @@ export struct MobileShell {
   }
 
   private onShellBackTick(): void {
+    if (this.scanMode.length > 0) {
+      this.cancelMobileScan();
+      return;
+    }
     if (!this.active) {
       return;
     }
@@ -2967,6 +2990,16 @@ export struct MobileShell {
     return entry.streaming || (entry.id === this.latestAssistantId && this.snap.running);
   }
 
+  /** Host 把继续规划作为 PLAN_REVISION_REQUESTED 退回给模型，不是执行故障。 */
+  private requestedPlanRevision(item: TrajectoryItem): boolean {
+    if (item.toolName !== 'exit_plan_mode' || item.toolState !== ToolState.FAILED) {
+      return false;
+    }
+    const reason: string = item.toolOutput.substring(0, 180);
+    return /^(?:Error: )?The user chose to keep planning;/.test(reason)
+      || /^PLAN_REVISION_REQUESTED(?:\b|:)/.test(reason);
+  }
+
   private foldableTurn(entry: ConversationEntry): boolean {
     if (entry.tools.length === 0 || entry.errors.length > 0 ||
       (this.chatViewMode === 'verbose' && this.showCodeWork)) {
@@ -2981,7 +3014,7 @@ export struct MobileShell {
       return false;
     }
     return !entry.tools.some((tool: TrajectoryItem) =>
-      tool.toolState === ToolState.FAILED || tool.toolState === ToolState.REJECTED ||
+      (tool.toolState === ToolState.FAILED && !this.requestedPlanRevision(tool)) || tool.toolState === ToolState.REJECTED ||
       (!active && (tool.toolState === ToolState.PENDING || tool.toolState === ToolState.RUNNING)));
   }
 
@@ -5057,12 +5090,50 @@ export struct MobileShell {
     this.sending = true;
     this.notice = '';
     try {
+      if (text.startsWith('/')) {
+        const generation: number = this.connectGeneration;
+        if (!this.currentCommandTarget(sid, generation)) {
+          return;
+        }
+        // 目录加载失败不能把原本要在本地执行的指令当普通提问发给模型。
+        if (this.hub.snapshot().commandsFor !== sid) {
+          await this.hub.refreshCommands();
+          if (!this.currentCommandTarget(sid, generation) || input !== this.sessionInput || input.version !== version) {
+            return;
+          }
+          const latest: HubSnapshot = this.hub.snapshot();
+          if (latest.commandsFor !== sid || latest.attachments.length !== pendingAttachments.length ||
+            pendingAttachments.some((item: PendingAttachment, index: number): boolean => latest.attachments[index] !== item)) {
+            this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+            return;
+          }
+        }
+      }
       if (text.length > 0) {
         const command: CommandCandidate | undefined = this.findCommandForText(text);
+        const chosen: CommandCandidate | undefined = this.chosenCommands.get(input);
+        if (chosen !== undefined && chosen.name === this.commandToken(text) &&
+          (command === undefined || command.definitionId !== chosen.definitionId)) {
+          this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+          return;
+        }
         if (command !== undefined) {
-          const note: ActionNotice = await this.hub.executeCommand(text);
+          const token: string = this.commandToken(text);
+          if (text.length > token.length && !command.acceptsInput) {
+            this.notice = localized(getContext(this), $r('app.string.mobile_command_no_args'));
+            return;
+          }
+          if (hasAttachments && !command.acceptsAttachments) {
+            this.notice = localized(getContext(this), $r('app.string.mobile_command_no_files'));
+            return;
+          }
+          // 与 WebUI 一样只替换第一个分隔符，保留参数内部换行、缩进及尾空格。
+          const line: string = text.length > token.length
+            ? command.name + ' ' + input.text.trimStart().substring(token.length + 1) : command.name;
+          const note: ActionNotice = await this.hub.executeCommand(line, pendingAttachments);
           const err: string = actionError(note, ['command.executed']);
           if (err.length === 0) {
+            this.chosenCommands.delete(input);
             this.acknowledgeSessionInput(input, version);
           } else if (this.sessionInput === input) {
             this.notice = `命令执行失败：${err}`;
@@ -5131,16 +5202,19 @@ export struct MobileShell {
     const files: PickedFile[] = input.files.slice();
     const requestId: string = input.promptId(this.hub);
     const preset: string = this.newPermissionPreset;
-    const provider: string = this.currentModelProvider;
-    const model: string = this.currentModelId;
-    const effort: string = this.currentModelEffort;
+    // 已有会话的选择不能替代首页显示的 Host 默认值。
+    const preferred = this.snap.defaultSelection;
+    const provider: string = this.optimisticDefaultActive ? this.optimisticDefaultProvider : preferred?.provider ?? this.currentModelProvider;
+    const model: string = this.optimisticDefaultActive ? this.optimisticDefaultModelId : preferred?.modelId ?? this.currentModelId;
+    const effort: string = this.optimisticDefaultActive ? this.optimisticDefaultEffort : preferred?.effort ?? this.currentModelEffort;
     const initial: string = this.hub.snapshot().selectedSessionId;
     const workspace: string = this.selectedWorkspacePath;
     const goal: string = input.goal.trim();
     const plan: boolean = input.plan;
-    // 同一个首页草稿的重试继续使用原会话。更换工作区或已生效的目标时重新创建。
+    const goalRounds: number = input.goalRounds;
+    // 同一份草稿重试沿用原会话和幂等键。仅在已有配置不再匹配时重建。
     let id: string = input.retrySession;
-    if (!id || id !== initial || input.workspace !== workspace || input.appliedGoal !== '' && input.appliedGoal !== goal ||
+    if (!id || id !== initial || input.workspace !== workspace ||
       input.appliedPlan && !plan || input.appliedPreset !== '' && input.appliedPreset !== preset) {
       if (!await this.prepareWorkspaceForNewSession() || !this.stillSendingHome(input, generation, initial)) {
         return;
@@ -5158,7 +5232,6 @@ export struct MobileShell {
       }
       input.retrySession = id;
       input.workspace = workspace;
-      input.appliedGoal = '';
       input.appliedPlan = false;
       input.appliedPreset = '';
     }
@@ -5187,40 +5260,6 @@ export struct MobileShell {
       this.optimisticSessionPermissionPreset = preset;
       this.optimisticSessionPermissionActive = true;
     }
-    if (goal && input.appliedGoal !== goal) {
-      const goalNote: ActionNotice = await this.hub.createGoal(goal);
-      if (!this.stillSendingHome(input, generation, id)) {
-        return;
-      }
-      let goalErr: string = actionError(goalNote, ['goal.created']);
-      if (goalErr.length > 0) {
-        const cmdNote: ActionNotice = await this.hub.executeCommand(`/goal ${goal}`);
-        if (!this.stillSendingHome(input, generation, id)) {
-          return;
-        }
-        goalErr = actionError(cmdNote, ['command.executed']);
-        if (goalErr.length === 0) {
-          this.hub.refreshGoal().catch((_err: Object) => {});
-        }
-      }
-      if (goalErr.length > 0) {
-        this.notice = `设置目标失败：${goalErr}`;
-        return;
-      }
-      input.appliedGoal = goal;
-    }
-    if (plan && !input.appliedPlan) {
-      const planNote: ActionNotice = await this.hub.executeCommand('/plan');
-      if (!this.stillSendingHome(input, generation, id)) {
-        return;
-      }
-      const planErr: string = actionError(planNote, ['command.executed']);
-      if (planErr.length > 0) {
-        this.notice = `开启计划模式失败：${planErr}`;
-        return;
-      }
-      input.appliedPlan = true;
-    }
     // 回执只供本次提交使用。任一上传失败后仍保留完整文件，重试重新上传，避免引用过期回执。
     const receipts: PendingAttachment[] = [];
     for (let i = 0; i < files.length; i++) {
@@ -5234,6 +5273,18 @@ export struct MobileShell {
         this.notice = `附件「${file.name}」添加失败：${outcome.reason}`;
         return;
       }
+    }
+    if (plan && !input.appliedPlan) {
+      const planNote: ActionNotice = await this.hub.executeCommand('/plan');
+      if (!this.stillSendingHome(input, generation, id)) {
+        return;
+      }
+      const planErr: string = actionError(planNote, ['command.executed']);
+      if (planErr.length > 0) {
+        this.notice = `开启计划模式失败：${planErr}`;
+        return;
+      }
+      input.appliedPlan = true;
     }
     const promptText: string = text.length > 0 ? text : '请查看附件';
     const ok: boolean = await this.hub.sendPreparedPrompt(id, promptText, receipts, requestId);
@@ -5249,14 +5300,28 @@ export struct MobileShell {
     input.acknowledge(version);
     input.files = input.files.filter((file: PickedFile): boolean => files.indexOf(file) < 0);
     input.retrySession = '';
-    if (input.goal.trim() === goal) {
-      input.goal = '';
-    }
     if (plan) {
       input.plan = false;
     }
     if (input !== this.homeInput || generation !== this.connectGeneration) {
       return;
+    }
+    // goals/create 会直接唤醒空闲 Agent。消息确认后才启动目标，失败也不能重发已接收的首条消息。
+    let goalFailed: boolean = false;
+    if (goal && this.stillSendingHome(input, generation, id)) {
+      try {
+        const note: ActionNotice = await this.hub.createGoal(goal, goalRounds);
+        goalFailed = actionError(note, ['goal.created']).length > 0;
+      } catch (err) {
+        goalFailed = true;
+      }
+      if (!goalFailed && input.goal.trim() === goal && input.goalRounds === goalRounds) {
+        input.goal = '';
+        input.goalRounds = 0;
+      }
+      if (input !== this.homeInput || generation !== this.connectGeneration) {
+        return;
+      }
     }
     if (this.newPermissionPreset === preset) {
       this.newPermissionPreset = '';
@@ -5264,6 +5329,9 @@ export struct MobileShell {
     if (this.hub.snapshot().selectedSessionId === id && this.tab === TAB_HOME && !this.detailOpen) {
       this.flushSnapshotNow();
       this.beginDetailOpen(false);
+      if (goalFailed) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_goal_unapplied') });
+      }
     }
   }
 
@@ -5591,6 +5659,12 @@ export struct MobileShell {
     if (this.sheet === 'goal' || this.sheet === 'sessionGoal') {
       return '设置目标';
     }
+    if (this.sheet === 'capture') {
+      return localized(getContext(this), $r('app.string.mobile_add_scan'));
+    }
+    if (this.sheet === 'terminal') {
+      return localized(getContext(this), $r('app.string.mobile_add_terminal'));
+    }
     if (this.sheet === 'files') {
       return '工作区文件';
     }
@@ -5700,6 +5774,12 @@ export struct MobileShell {
     }
     if (this.sheet === 'goal' || this.sheet === 'sessionGoal') {
       return this.sheet === 'sessionGoal' ? localized(getContext(this), $r('app.string.mobile_add_goal_current')) : '设定新会话要持续推进的长期目标';
+    }
+    if (this.sheet === 'capture') {
+      return localized(getContext(this), $r('app.string.mobile_capture_hint'));
+    }
+    if (this.sheet === 'terminal') {
+      return localized(getContext(this), $r('app.string.mobile_terminal_scope'));
     }
     if (this.sheet === 'files') {
       return '浏览当前会话工作区并预览文本文件';
@@ -5829,7 +5909,7 @@ export struct MobileShell {
 
   /** 浮层头部是否需要返回按钮：所有子页面统一把返回收到标题栏左侧。 */
   private sheetCanGoBack(): boolean {
-    if (this.sheet === 'addmodel' || (this.sheet === 'goal' || this.sheet === 'sessionGoal') || this.accountWebVisible()) {
+    if (this.sheet === 'addmodel' || this.accountWebVisible()) {
       return true;
     }
     if (this.sheet === 'new' && this.newSessionPage.length > 0) {
@@ -5928,6 +6008,17 @@ export struct MobileShell {
       return `${name} · ${this.currentModelEffort}`;
     }
     return name;
+  }
+
+  private conversationModelLabel(): string {
+    const selection = this.snap.sessionSelection ?? (this.snap.sessionModelUsesDefault ? this.snap.defaultSelection : undefined);
+    if (selection === undefined) {
+      return this.snap.sessionModelUsesDefault ? this.defaultModelLabel() : localized(getContext(this), $r('app.string.mobile_model_auto'));
+    }
+    const model: ModelOption | undefined = this.findModelOption(selection.provider, selection.modelId);
+    const name: string = model?.modelName || selection.modelId;
+    const effort: string = selection.effort || model?.defaultEffort || '';
+    return effort.length > 0 ? name + ' · ' + effortDisplayName(effort) : name;
   }
 
   private defaultModelLabel(): string {
@@ -6256,7 +6347,15 @@ export struct MobileShell {
     let modelId: string = this.currentModelId;
     let effort: string = this.currentModelEffort;
     const def = this.snap.defaultSelection;
-    if (target === 'default' && this.optimisticDefaultActive) {
+    const selected = this.snap.sessionSelection ?? (this.snap.sessionModelUsesDefault ? def : undefined);
+    if (target === 'session' && this.snap.sessionModelSelectable === false) {
+      return;
+    }
+    if (target === 'session' && selected !== undefined) {
+      provider = selected.provider;
+      modelId = selected.modelId;
+      effort = selected.effort;
+    } else if (target === 'default' && this.optimisticDefaultActive) {
       provider = this.optimisticDefaultProvider;
       modelId = this.optimisticDefaultModelId;
       effort = this.optimisticDefaultEffort;
@@ -7035,7 +7134,7 @@ export struct MobileShell {
 
   private async applyModelSelection(provider: string, modelId: string, name: string, effort: string): Promise<boolean> {
     this.cancelEffortAutoSave();
-    const mode: string = this.modelTarget === 'default' ? 'default' : 'both';
+    const mode: string = this.modelTarget === 'default' ? 'default' : 'session';
     const key: string = this.modelSaveKey(provider, modelId, effort, mode);
     await this.enqueueModelPersist(provider, modelId, name, effort, mode);
     if (this.lastSavedKey === key) {
@@ -7729,16 +7828,59 @@ export struct MobileShell {
     }
   }
 
+  private commandSheetKey: string = '';
+  private commandSheetGeneration: number = -1;
+  private chosenCommands: WeakMap<MobileTextDraft, CommandCandidate> = new WeakMap<MobileTextDraft, CommandCandidate>();
+
+  private currentCommandTarget(sid: string, generation: number): boolean {
+    return this.active && this.detailOpen && !this.connectBusy && !this.dictationActive()
+      && generation === this.connectGeneration && this.activeHostId === this.composerHost
+      && sid.length > 0 && sid === this.composerSession && sid === this.snap.selectedSessionId
+      && sid === this.hub.snapshot().selectedSessionId;
+  }
+
   private openCommandsSheet(): void {
+    if (this.sending || !this.currentCommandTarget(this.composerSession, this.connectGeneration)) {
+      return;
+    }
+    this.commandSheetKey = this.composerKey;
+    this.commandSheetGeneration = this.connectGeneration;
     this.notice = '';
-    this.hub.refreshCommands().catch((_err: Object) => {});
+    this.flushSnapshotNow();
     this.showSheet('commands');
+    this.hub.refreshCommands().catch((_err: Object): void => {
+      if (this.sheet === 'commands' && this.commandSheetKey === this.composerKey) {
+        this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+      }
+    });
   }
 
   private chooseCommand(cmd: CommandCandidate): void {
+    if (this.sheet !== 'commands' || this.sending || this.composerKey !== this.commandSheetKey ||
+      !this.currentCommandTarget(this.composerSession, this.commandSheetGeneration)) {
+      return;
+    }
+    const current: CommandCandidate | undefined = this.findCommandForText(cmd.name);
+    if (current === undefined || current.name !== cmd.name || current.definitionId !== cmd.definitionId) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+      return;
+    }
+    const draft: string = this.sessionInput.text;
+    const filled: boolean = this.commandToken(draft.trimStart()) === cmd.name;
+    if (!current.acceptsInput && draft.trim().length > 0 && !filled) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_command_no_args'));
+      return;
+    }
+    if (!current.acceptsAttachments && this.hub.snapshot().attachments.length > 0) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_command_no_files'));
+      return;
+    }
+    if (!filled) {
+      this.sessionInput.edit(`${cmd.name} ${draft}`);
+      this.syncEditor();
+    }
+    this.chosenCommands.set(this.sessionInput, current);
     const hint: string = cmd.args.trim();
-    this.sessionInput.edit(`${cmd.name} `);
-    this.syncEditor();
     this.closeSheet();
     this.notice = hint.length > 0
       ? `已填入 ${cmd.name}（参数：${hint}），补充后发送即可执行`
@@ -7789,6 +7931,11 @@ export struct MobileShell {
       this.openPermissionSheet('session');
     } else if (kind === 'commands') {
       this.openCommandsSheet();
+    } else if (kind === 'terminal') {
+      if (this.detailOpen && this.snap.selectedSessionId && this.snap.selectedSessionId === this.hub.snapshot().selectedSessionId) {
+        this.notice = '';
+        this.showSheet('terminal');
+      }
     } else if (kind === 'files') {
       this.openFilesSheet();
     } else if (kind === 'attach') {
@@ -7979,6 +8126,9 @@ export struct MobileShell {
     this.goalSession = this.snap.selectedSessionId;
     this.goalHost = this.activeHostId;
     this.goalGeneration = this.connectGeneration;
+    this.editingGoalId = this.snap.goalText ? this.snap.goalId : '';
+    this.editingGoalRevision = this.snap.goalRevision;
+    this.goalRoundsDraft = this.editingGoalId && this.snap.goalMaxRounds > 0 ? String(this.snap.goalMaxRounds) : '';
     this.homeGoalDraft = this.snap.goalText;
     this.showSheet('sessionGoal');
   }
@@ -7990,10 +8140,37 @@ export struct MobileShell {
       && this.goalSession === this.hub.snapshot().selectedSessionId;
   }
 
-  private async submitSessionGoal(): Promise<void> {
+  private goalEditorStale(): boolean {
+    if (this.sheet !== 'sessionGoal') {
+      return false;
+    }
+    return this.editingGoalId.length === 0 ? this.snap.goalText.length > 0 :
+      this.snap.goalId !== this.editingGoalId || this.snap.goalRevision !== this.editingGoalRevision || !this.snap.goalText;
+  }
+
+  private goalExhausted(): boolean {
+    return this.canResumeGoal() && this.snap.goalMaxRounds > 0 && this.snap.goalRoundsStarted >= this.snap.goalMaxRounds;
+  }
+
+  private canResumeGoal(): boolean {
+    return this.snap.goalPhase === 'paused' || this.snap.goalPhase === 'blocked'
+      || this.snap.goalPhase === 'active' && this.snap.goalActivation === 'disarmed';
+  }
+
+  private goalRoundsValid(): boolean {
+    if (this.goalRoundsDraft.length === 0) {
+      return true;
+    }
+    const value: number = Number(this.goalRoundsDraft);
+    return Number.isSafeInteger(value) && value > 0
+      && (this.sheet !== 'sessionGoal' || !this.editingGoalId || value >= this.snap.goalRoundsStarted);
+  }
+
+  private async submitSessionGoal(operation: string = 'save'): Promise<void> {
     const request: number = this.goalRequest;
     const objective: string = this.homeGoalDraft.trim();
-    if (this.sessionGoalBusy || objective.length === 0) {
+    if (this.sessionGoalBusy || this.goalEditorStale() || operation === 'resume' && this.goalExhausted()
+      || operation === 'save' && (!objective || !this.goalRoundsValid())) {
       return;
     }
     if (!this.currentGoalEditor(request)) {
@@ -8002,11 +8179,25 @@ export struct MobileShell {
     }
     this.sessionGoalBusy = true;
     try {
-      const note: ActionNotice = await this.hub.createGoal(objective);
+      const id: string = this.editingGoalId;
+      const revision: number = this.editingGoalRevision;
+      const rounds: number = Number(this.goalRoundsDraft);
+      let note: ActionNotice;
+      if (!id) {
+        note = await this.hub.createGoal(objective, rounds);
+      } else if (operation === 'clear') {
+        note = await this.hub.clearGoal(id, revision);
+      } else if (operation === 'pause') {
+        note = await this.hub.pauseGoal(id, revision);
+      } else if (operation === 'resume') {
+        note = await this.hub.resumeGoal(id, revision);
+      } else {
+        note = await this.hub.editGoal(objective, id, revision, rounds);
+      }
       if (!this.currentGoalEditor(request)) {
         return;
       }
-      const error: string = actionError(note, ['goal.created']);
+      const error: string = actionError(note, ['goal.created', 'goal.edited', 'goal.paused', 'goal.resumed', 'goal.cleared']);
       if (error.length > 0) {
         this.getUIContext().getPromptAction().showToast({ message: error });
         return;
@@ -8025,6 +8216,8 @@ export struct MobileShell {
   }
 
   private openHomeGoalEditor(): void {
+    this.editingGoalId = '';
+    this.goalRoundsDraft = this.homeInput.goalRounds > 0 ? String(this.homeInput.goalRounds) : '';
     this.homeGoalDraft = this.homeInput.goal;
     this.showSheet('goal');
   }
@@ -8034,6 +8227,7 @@ export struct MobileShell {
     if (text.length === 0) {
       return;
     }
+    this.homeInput.goalRounds = Number(this.goalRoundsDraft);
     this.homeInput.goal = text;
     this.homeGoalDraft = '';
     this.closeSheet();
@@ -8041,24 +8235,158 @@ export struct MobileShell {
   }
 
   private clearHomeGoal(): void {
+    this.homeInput.goalRounds = 0;
     this.homeInput.goal = '';
     this.homeGoalDraft = '';
   }
 
+  private planEnabled(): boolean {
+    return this.snap.planPending ? !this.snap.planActive : this.snap.planActive;
+  }
+
   private async togglePlan(): Promise<void> {
-    if (this.snap.selectedSessionId.length === 0) {
-      this.notice = '请先选择一个会话';
+    const sid: string = this.snap.selectedSessionId;
+    const generation: number = this.connectGeneration;
+    if (!sid || !this.detailOpen || this.planSwitchBusy || this.sending || sid !== this.hub.snapshot().selectedSessionId) {
       return;
     }
-    const note: ActionNotice = await this.hub.executeCommand('/plan');
-    const err: string = actionError(note, ['command.executed']);
-    if (err.length > 0) {
-      this.notice = `切换计划模式失败：${err}`;
+    this.planSwitchBusy = true;
+    try {
+      const note: ActionNotice = await this.hub.executeCommand(this.planEnabled() ? '/plan off' : '/plan');
+      const err: string = actionError(note, ['command.executed']);
+      if (generation === this.connectGeneration && sid === this.hub.snapshot().selectedSessionId) {
+        if (err) {
+          this.notice = err;
+        } else {
+          this.flushSnapshotNow();
+        }
+      }
+    } finally {
+      this.planSwitchBusy = false;
     }
   }
 
   private attachmentMeta(att: PendingAttachment): string {
     return formatBytes(att.bytes);
+  }
+
+  private openCaptureTools(home: boolean): void {
+    if (home === this.detailOpen || this.attachBusy || this.homeAttachBusy || this.sending) {
+      return;
+    }
+    this.captureGeneration = this.connectGeneration;
+    this.captureTarget = home ? this.homeInput : this.sessionInput;
+    this.notice = '';
+    this.showSheet('capture');
+  }
+
+  private startMobileScan(mode: string, home: boolean): void {
+    if (this.sheet !== 'capture' || this.captureGeneration !== this.connectGeneration ||
+      this.captureTarget !== (home ? this.homeInput : this.sessionInput)) {
+      return;
+    }
+    if (this.scanMode || this.systemPickerActive || this.connectBusy || this.attachBusy || this.homeAttachBusy
+      || this.sending || this.dictationActive() || home === this.detailOpen || this.composerHost !== this.activeHostId
+      || !home && (!this.composerSession || this.composerSession !== this.hub.snapshot().selectedSessionId)) {
+      return;
+    }
+    if (!mobileScanAvailable(mode)) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_scan_unsupported') });
+      return;
+    }
+    this.closeSheet();
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.notice = '';
+    this.scanHost = this.activeHostId;
+    this.scanGeneration = this.connectGeneration;
+    this.scanHome = home;
+    this.scanSession = home ? '' : this.composerSession;
+    this.scanDraft = home ? this.homeInput : this.sessionInput;
+    this.scanRequestId++;
+    this.systemPickerActive = true;
+    this.homeAttachBusy = home;
+    this.attachBusy = !home;
+    this.scanMode = mode;
+  }
+
+  private scanCurrent(id: number): boolean {
+    return this.active && id === this.scanRequestId && this.scanGeneration === this.connectGeneration
+      && this.scanHost === this.activeHostId && this.scanHost === this.composerHost
+      && (this.scanHome ? !this.detailOpen && this.tab === TAB_HOME && this.scanDraft === this.homeInput
+        : this.detailOpen && this.scanDraft === this.sessionInput && this.scanSession === this.composerSession
+          && this.scanSession === this.hub.snapshot().selectedSessionId);
+  }
+
+  private cancelMobileScan(): void {
+    if (!this.scanDraft) {
+      return;
+    }
+    this.scanRequestId++;
+    this.scanDraft = undefined;
+    this.scanMode = '';
+    this.systemPickerActive = false;
+    this.homeAttachBusy = false;
+    this.attachBusy = false;
+  }
+
+  private async finishScan(id: number, result: MobileScanResult): Promise<void> {
+    if (id !== this.scanRequestId || !this.scanMode) {
+      return;
+    }
+    this.scanMode = '';
+    this.systemPickerActive = false;
+    try {
+      const draft: MobileTextDraft | undefined = this.scanDraft;
+      if (!draft || !this.scanCurrent(id) || result.status === 'cancelled') {
+        return;
+      }
+      if (result.text.length > 0) {
+        const separator: string = draft.text.length > 0 && !draft.text.endsWith('\n') ? '\n' : '';
+        draft.edit(draft.text + separator + result.text);
+        if (!this.scanHome) {
+          this.syncEditor();
+        }
+      }
+      let failed: number = result.failedCount;
+      for (let i = 0; i < result.files.length; i++) {
+        if (!this.scanCurrent(id)) {
+          return;
+        }
+        const file: PickedFile = result.files[i];
+        if (this.scanHome) {
+          this.addHomeStaged(file);
+        } else {
+          const outcome: AttachOutcome = await this.hub.attachLocalFile(file.name, file.base64,
+            file.bytes, file.mediaType, undefined, file.uri);
+          if (!outcome.ok) {
+            failed++;
+          }
+        }
+      }
+      if (!this.scanCurrent(id)) {
+        return;
+      }
+      if (result.status !== 'ok' || failed > 0) {
+        const message: Resource = result.status === 'empty' ? $r('app.string.mobile_scan_empty')
+          : result.status === 'unsupported' ? $r('app.string.mobile_scan_unsupported')
+          : result.status === 'too-large' ? $r('app.string.mobile_scan_large')
+          : failed > 0 ? $r('app.string.mobile_scan_partial', failed) : $r('app.string.mobile_scan_failed');
+        this.getUIContext().getPromptAction().showToast({ message: message });
+      }
+    } catch (err) {
+      if (this.scanCurrent(id)) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_scan_failed') });
+      }
+    } finally {
+      if (id === this.scanRequestId) {
+        const restore: boolean = this.scanCurrent(id);
+        this.cancelMobileScan();
+        if (restore) {
+          this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+        }
+      }
+    }
   }
 
   private async addAttachment(fromGallery: boolean = false): Promise<void> {
@@ -8179,18 +8507,38 @@ export struct MobileShell {
     }
   }
 
+  private commandToken(trimmed: string): string {
+    const end: number = trimmed.search(/\s/);
+    return end < 0 ? trimmed : trimmed.substring(0, end);
+  }
+
   private findCommandForText(text: string): CommandCandidate | undefined {
     const trimmed: string = text.trim();
     if (!trimmed.startsWith('/')) {
       return undefined;
     }
-    const space: number = trimmed.indexOf(' ');
-    const token: string = space >= 0 ? trimmed.substring(0, space) : trimmed;
-    for (let i = 0; i < this.snap.commands.length; i++) {
-      const cmd: CommandCandidate = this.snap.commands[i];
+    const snapshot: HubSnapshot = this.hub.snapshot();
+    if (!this.composerSession || snapshot.commandsFor !== this.composerSession ||
+      snapshot.selectedSessionId !== this.composerSession) {
+      return undefined;
+    }
+    const token: string = this.commandToken(trimmed);
+    for (let i = 0; i < snapshot.commands.length; i++) {
+      const cmd: CommandCandidate = snapshot.commands[i];
       if (cmd.name === token) {
         return cmd;
       }
+    }
+    // 只允许 WebUI 已登记的内置别名。第三方命令即使同名也不能冒用内置身份。
+    let definition: string = '';
+    if (token === '/目标' || token === '/goal') { definition = '@deepseek-ai/dsh-command-goal'; }
+    if (token === '/计划' || token === '/plan') { definition = '@deepseek-ai/dsh-plan-mode'; }
+    if (token === '/反馈' || token === '/feedback') { definition = '@deepseek-ai/dsh-command-feedback'; }
+    if (token === '/压缩' || token === '/compact') { definition = '@deepseek-ai/dsh-command-compact'; }
+    if (token === '/权限' || token === '/permission') { definition = '@deepseek-ai/dsh-permission-presets'; }
+    if (token === '/导出' || token === '/export') { definition = '@deepseek-ai/dsh-session-log-export'; }
+    if (definition.length > 0) {
+      return snapshot.commands.find((cmd: CommandCandidate): boolean => cmd.definitionId === definition);
     }
     return undefined;
   }
@@ -8225,7 +8573,7 @@ export struct MobileShell {
           current = undefined;
         }
         const entry: ConversationEntry = newConversationEntry(`user:${item.id}`, 'user', item.at, item);
-        entry.body = item.body;
+        entry.body = item.userText ?? item.body;
         out.push(entry);
         continue;
       }
@@ -8907,7 +9255,7 @@ export struct MobileShell {
               this.onComposerControlTouch(true, event);
             }
           })
-        }, (file: PickedFile, index: number) => `staged:${index}:${file.name}:${file.bytes}:${file.uri}`)
+        }, (file: PickedFile, index: number) => `staged:${index}:${file.name}:${file.bytes}:${file.uri.startsWith('file://') ? file.uri : ''}`)
       }
       .padding({ left: 4, right: 4 })
       .constraintSize({ minWidth: '100%' })
@@ -10170,11 +10518,13 @@ export struct MobileShell {
         .backgroundColor(Light.WARNING_SOFT)
 
         Column({ space: 2 }) {
-          Text(item.kind === PendingKind.APPROVAL ? '需要授权' : '需要回答')
+          Text(item.kind === PendingKind.APPROVAL ? '需要授权'
+            : item.id.endsWith('#plan-review') ? $r('app.string.mobile_plan_review') : '需要回答')
             .fontSize(12)
             .fontWeight(600)
             .fontColor(Light.WARNING)
-          Text(item.title.length > 0 ? item.title : '执行前需要确认')
+          Text(item.kind === PendingKind.QUESTION && item.id.endsWith('#plan-review')
+            ? $r('app.string.mobile_plan_question') : item.title.length > 0 ? item.title : '执行前需要确认')
             .fontSize(14)
             .fontWeight(600)
             .fontColor(Light.TEXT)
@@ -10185,7 +10535,9 @@ export struct MobileShell {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (item.detail.length > 0) {
+      if (item.kind === PendingKind.QUESTION && item.id.endsWith('#plan-review') && item.detail.length > 0) {
+        this.AnswerText(item.detail)
+      } else if (item.detail.length > 0) {
         Text(item.detail)
           .fontSize(12)
           .lineHeight(18)
@@ -10221,6 +10573,7 @@ export struct MobileShell {
       } else {
         MobileQuestionCard({
           draft: questionDraftFor(item),
+          planReview: item.id.endsWith('#plan-review'),
           choices: item.choices,
           multiSelect: item.multiSelect,
           allowFreeText: item.allowFreeText,
@@ -10268,6 +10621,18 @@ export struct MobileShell {
     if (ctx === undefined) {
       return item.title || item.toolName || item.body;
     }
+    if (this.requestedPlanRevision(item)) {
+      const title: string = localized(ctx, $r('app.string.mobile_revision_requested'));
+      return expanded && item.toolArgs ? title + '\n\n' + item.toolArgs : title;
+    }
+    if (!expanded && item.toolName === 'exit_plan_mode') {
+      if (item.toolState === ToolState.SUCCESS) {
+        return localized(ctx, $r('app.string.mobile_plan_reviewed'));
+      }
+      if (item.toolState === ToolState.RUNNING) {
+        return localized(ctx, $r('app.string.mobile_plan_waiting'));
+      }
+    }
     return expanded ? activityDetail(item, ctx) : activitySummary(item, ctx);
   }
 
@@ -10286,6 +10651,9 @@ export struct MobileShell {
 
   private activityColor(item: TrajectoryItem): string {
     if (item.kind === TrajectoryKind.TOOL) {
+      if (this.requestedPlanRevision(item)) {
+        return Light.TEXT_SECONDARY;
+      }
       if (item.toolState === ToolState.FAILED || item.toolState === ToolState.REJECTED) {
         return Light.DANGER;
       }
@@ -10430,6 +10798,48 @@ export struct MobileShell {
     .onClick(() => { this.toggleTurnSteps(entry.id); })
   }
 
+  private forkPoint(entry: ConversationEntry): number {
+    const part: ConversationPart | undefined = entry.parts[entry.parts.length - 1];
+    return part !== undefined && part.kind === 'text' ? this.snap.replyForkSeq.get(part.item.id) ?? -1 : -1;
+  }
+
+  private async branchFromReply(entry: ConversationEntry): Promise<void> {
+    const atSeq: number = this.forkPoint(entry);
+    const parent: string = this.snap.selectedSessionId;
+    const generation: number = this.connectGeneration;
+    if (this.forking || atSeq < 0 || !this.detailOpen || !parent || this.sending || this.attachBusy ||
+      this.composerSession !== parent || this.dictationActive()) {
+      return;
+    }
+    const item: TrajectoryItem = entry.parts[entry.parts.length - 1].item;
+    if (this.snap.trajectory.indexOf(item) < 0) {
+      return;
+    }
+    this.forking = true;
+    try {
+      const id: string = await this.hub.forkReply(item.id, atSeq, parent);
+      if (!this.detailOpen || generation !== this.connectGeneration || this.hub.snapshot().selectedSessionId !== parent) {
+        return;
+      }
+      if (!id) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_fork_failed') });
+        return;
+      }
+      await this.hub.refreshSessions();
+      if (!this.detailOpen || generation !== this.connectGeneration || this.hub.snapshot().selectedSessionId !== parent) {
+        return;
+      }
+      const child: SessionListItem | undefined = this.hub.snapshot().sessions.find((row: SessionListItem): boolean => row.id === id);
+      if (child !== undefined && !this.sending && !this.attachBusy && !this.dictationActive() && !this.sheet) {
+        this.openSession(child);
+      } else {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_fork_created') });
+      }
+    } finally {
+      this.forking = false;
+    }
+  }
+
   private replyUsage(entry: ConversationEntry): number {
     const part = entry.parts[entry.parts.length - 1];
     return part !== undefined && part.kind === 'text' ? (this.snap.replyTokens.get(part.item.id) ?? 0) : 0;
@@ -10506,6 +10916,19 @@ export struct MobileShell {
           .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
           .accessibilityText($r('app.string.chat_share'))
           .onClick(() => { this.shareAssistantText(entry); })
+          if (this.forkPoint(entry) >= 0) {
+            Button({ type: ButtonType.Circle }) {
+              WebUiIcon({ glyph: WebUiGlyph.FORK, iconSize: 17, color: Light.TEXT_SECONDARY })
+            }
+            .width(36)
+            .height(36)
+            .focusOnTouch(false)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText($r('app.string.mobile_fork'))
+            .onClick((): void => {
+              this.branchFromReply(entry).catch((_err: Object) => {});
+            })
+          }
           Blank()
           if (!this.chatCompactUsage && this.replyUsage(entry) > 0) {
             Text(`${this.replyUsage(entry)} tokens`)
@@ -10519,7 +10942,8 @@ export struct MobileShell {
               .fontColor(Light.TEXT_TERTIARY)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: !this.chatCompactUsage && this.replyUsage(entry) > 0 ? '17%' : '42%' })
+              .constraintSize({ maxWidth: Math.max(40, this.shellWidth - (this.forkPoint(entry) >= 0 ? 284 : 242)
+                - (!this.chatCompactUsage && this.replyUsage(entry) > 0 ? 72 : 0)) })
           }
           if (entry.at > 0) {
             Text(messageTime(entry.at))
@@ -10536,20 +10960,101 @@ export struct MobileShell {
     .width('100%')
   }
 
+  private messageImage(file: MessageAttachment): boolean {
+    // 文件服务对普通 file 引用不返回 MIME，扩展名只用于选择显示图标。
+    return file.kind === 'image' || file.mediaType.startsWith('image/')
+      || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(file.name);
+  }
+
+  private sentAttachmentMeta(file: MessageAttachment): string {
+    const suffix: number = file.name.lastIndexOf('.');
+    const extension: string = suffix > 0 ? file.name.substring(suffix + 1) : '';
+    const type: string = /^[A-Za-z0-9]{1,8}$/.test(extension) ? extension.toUpperCase() : file.mediaType;
+    const size: string = file.bytes >= 0 ? formatBytes(file.bytes) : '';
+    return type && size ? type + ' · ' + size : type || size;
+  }
+
+  @Builder
+  SentAttachment(file: MessageAttachment) {
+    Row({ space: 9 }) {
+      SymbolGlyph(this.messageImage(file)
+        ? $r('sys.symbol.picture') : $r('sys.symbol.doc_text'))
+        .fontSize(19)
+        .fontColor([Light.ACCENT])
+      Column({ space: 3 }) {
+        Text(file.name || (file.kind === 'image' ? $r('app.string.mobile_message_image') : $r('app.string.mobile_message_file')))
+          .fontSize(13)
+          .fontWeight(500)
+          .fontColor(Light.TEXT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (file.bytes >= 0 || file.mediaType.length > 0) {
+          Text(this.sentAttachmentMeta(file))
+            .fontSize(11)
+            .maxLines(1)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width(Math.max(112, Math.min(222, this.shellWidth * 0.7 - 42)))
+    .padding(10)
+    .borderRadius(13)
+    .backgroundColor(this.nativeDark ? '#12FFFFFF' : '#08000000')
+    .accessibilityGroup(true)
+  }
+
+  /** 使用原生操作菜单，只有按住气泡时才创建，避免为长会话的每一行常驻一个菜单。 */
+  private async userMessageActions(entry: ConversationEntry): Promise<void> {
+    const draft: MobileTextDraft = this.sessionInput;
+    const generation: number = this.connectGeneration;
+    if (!entry.body || !this.detailOpen || this.sending || this.dictationActive()) {
+      return;
+    }
+    const choice = await this.getUIContext().getPromptAction().showActionMenu({
+      buttons: [
+        { text: $r('app.string.mobile_user_copy'), color: Light.TEXT },
+        { text: $r('app.string.mobile_user_reuse'), color: Light.TEXT }
+      ]
+    });
+    if (this.sessionInput !== draft || !this.detailOpen || this.connectGeneration !== generation) {
+      return;
+    }
+    if (choice.index === 0) {
+      copyMobileText(this.getUIContext(), entry.body);
+    } else if (choice.index === 1 && !this.sending && !this.dictationActive()) {
+      this.editSessionInput(draft.text.length > 0 ? draft.text + '\n' + entry.body : entry.body);
+      this.syncEditor();
+    }
+  }
+
   @Builder
   ConversationEntryRow(entry: ConversationEntry) {
     if (entry.role === 'user') {
       Row() {
-        Text(entry.body)
-          .fontFamily(this.chatTextFamily)
-          .fontSize(this.chatBodyFontSize)
-          .lineHeight(this.chatBodyFontSize + 7)
-          .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
+        Column({ space: 9 }) {
+          if (entry.item.userAttachments !== undefined) {
+            ForEach(entry.item.userAttachments, (file: MessageAttachment) => {
+              this.SentAttachment(file)
+            }, (file: MessageAttachment, index: number): string => index + ':' + file.name + ':' + file.bytes + ':' + file.mediaType)
+          }
+          if (entry.body.length > 0) {
+            Text(entry.body)
+              .fontFamily(this.chatTextFamily)
+              .fontSize(this.chatBodyFontSize)
+              .lineHeight(this.chatBodyFontSize + 7)
+              .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
+          }
+        }
+          .alignItems(HorizontalAlign.Start)
           .padding({ left: 15, right: 15, top: 11, bottom: 11 })
           .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 6 })
           .backgroundColor(this.nativeDark ? '#292929' : '#F0F3F9')
           .constraintSize({ maxWidth: '82%' })
-          .copyOption(CopyOptions.LocalDevice)
+          .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
+            this.userMessageActions(entry).catch((_err: Object) => {});
+          }))
       }
       .width('100%')
       .justifyContent(FlexAlign.End)
@@ -11028,29 +11533,51 @@ export struct MobileShell {
   }
 
   private goalStripHeight(): number {
-    return this.snap.goalText.length > 0 || this.snap.planActive ? 44 : 0;
+    return this.snap.goalText.length > 0 || this.planEnabled() ? 44 : 0;
   }
 
-  private showGoalText(): void {
+  private goalStateLabel(): Resource {
+    if (this.snap.goalPhase === 'complete') {
+      return $r('app.string.mobile_goal_done');
+    }
+    if (this.goalEditorStale()) {
+      return $r('app.string.mobile_goal_changed');
+    }
+    if (this.snap.goalPhase === 'blocked') {
+      return $r('app.string.mobile_goal_blocked');
+    }
+    if (this.snap.goalPhase === 'paused') {
+      return $r('app.string.mobile_goal_paused');
+    }
+    return this.canResumeGoal() ? $r('app.string.mobile_goal_ready') : $r('app.string.mobile_goal_running');
+  }
+
+  private confirmClearGoal(): void {
+    const request: number = this.goalRequest;
     this.getUIContext().showAlertDialog({
-      title: $r('app.string.chat_goal_label'),
-      message: this.snap.goalText,
-      cancel: (): void => { this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS); },
-      confirm: {
-        value: $r('app.string.chat_close'),
-        action: (): void => { this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS); }
+      title: $r('app.string.mobile_goal_clear'),
+      message: $r('app.string.mobile_goal_clear_tip'),
+      primaryButton: { value: $r('app.string.mobile_goal_cancel'), action: (): void => {} },
+      secondaryButton: {
+        value: $r('app.string.mobile_goal_clear'),
+        fontColor: Light.DANGER,
+        action: (): void => {
+          if (this.currentGoalEditor(request)) {
+            this.submitSessionGoal('clear').catch((_err: Object) => {});
+          }
+        }
       }
     });
   }
 
   @Builder
   ConversationGoalBanner() {
-    if (this.snap.goalText.length > 0 || this.snap.planActive) {
+    if (this.snap.goalText.length > 0 || this.planEnabled()) {
       Row({ space: 8 }) {
-        if (this.snap.planActive) {
+        if (this.planEnabled()) {
           Row({ space: 5 }) {
             WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: Light.ACCENT, strokeWidth: 1.25 })
-            Text($r('app.string.chat_plan_on'))
+            Text(this.snap.planPending ? $r('app.string.mobile_plan_pending') : $r('app.string.chat_plan_on'))
               .fontSize(13)
               .fontColor(Light.ACCENT)
           }
@@ -11066,7 +11593,7 @@ export struct MobileShell {
         if (this.snap.goalText.length > 0) {
           Row({ space: 5 }) {
             WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: Light.TEXT, strokeWidth: 1.25 })
-            Text($r('app.string.chat_goal_label'))
+            Text(this.canResumeGoal() ? this.goalStateLabel() : $r('app.string.chat_goal_label'))
               .fontSize(13)
               .fontWeight(500)
               .fontColor(Light.TEXT)
@@ -11075,7 +11602,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT_SECONDARY)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(48, Math.min(248, this.shellWidth - (this.snap.planActive ? 226 : 132))) })
+              .constraintSize({ maxWidth: Math.max(48, Math.min(248, this.shellWidth - (this.planEnabled() ? 240 : 148))) })
             SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -11089,7 +11616,7 @@ export struct MobileShell {
           .focusOnTouch(false)
           .onClick(() => {
             this.armComposerFocusRestore(COMPOSER_FOCUS_CONVERSATION);
-            this.showGoalText();
+            this.openSessionGoalEditor();
           })
         }
       }
@@ -11272,7 +11799,7 @@ export struct MobileShell {
           .onClick(() => { this.onComposerChip('permission'); })
           Blank()
           Row({ space: 4 }) {
-            Text(this.modelLabel())
+            Text(this.conversationModelLabel())
               .fontSize(13)
               .fontWeight(500)
               .fontColor(Light.TEXT)
@@ -11284,7 +11811,7 @@ export struct MobileShell {
               .fontColor([Light.TEXT_SECONDARY])
           }
           .height(36)
-          .accessibilityText(this.modelLabel())
+          .accessibilityText(this.conversationModelLabel())
           .padding({ left: 10, right: 9 })
           .borderRadius(18)
           .stateStyles({
@@ -11299,6 +11826,7 @@ export struct MobileShell {
           })
           .focusOnTouch(false)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
+          .enabled(this.expandedComposer() && this.snap.sessionModelSelectable)
           .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)
           .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)
           .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
@@ -11406,11 +11934,12 @@ export struct MobileShell {
         },
         blurStrategy: BlurStrategy.ENABLE,
         thermoCtrl: true,
+        // 底部对齐和待答卡增高时，列表可能已经穿过标题栏，而首次滚动尚未发生。
         originalStyle: {
           backgroundStyle: {
-            backgroundColor: Color.Transparent,
+            backgroundColor: this.nativeDark ? '#66080A10' : '#80FFFFFF',
             maskExtraHeight: 0,
-            blurRadius: 0
+            blurRadius: 52
           }
         },
         scrollEffectStyle: {
@@ -13435,11 +13964,15 @@ export struct MobileShell {
   }
 
   @Builder
-  AddToolItem(icon: Resource, label: Resource, enabled: boolean, action: () => void) {
+  AddToolItem(icon: Resource | WebUiGlyph, label: Resource, enabled: boolean, action: () => void) {
     Row({ space: 14 }) {
-      SymbolGlyph(icon)
-        .fontSize(21)
-        .fontColor([Light.TEXT])
+      if (typeof icon === 'string') {
+        WebUiIcon({ glyph: icon, iconSize: 22, color: Light.TEXT, strokeWidth: 1.25 })
+      } else {
+        SymbolGlyph(icon)
+          .fontSize(21)
+          .fontColor([Light.TEXT])
+      }
       Text(label)
         .fontSize(16)
         .fontWeight(500)
@@ -13469,6 +14002,18 @@ export struct MobileShell {
   }
 
   @Builder
+  CaptureTools(home: boolean) {
+    this.AddToolItem(WebUiGlyph.DOCUMENT_SCAN, $r('app.string.mobile_add_document'),
+      !this.attachBusy && !this.homeAttachBusy && !this.sending, () => { this.startMobileScan('document', home); })
+    this.AddToolItem(WebUiGlyph.SHEET, $r('app.string.mobile_add_sheet'),
+      !this.attachBusy && !this.homeAttachBusy && !this.sending, () => { this.startMobileScan('sheet', home); })
+    this.AddToolItem(WebUiGlyph.TEXT_SCAN, $r('app.string.mobile_add_recognize'),
+      !this.attachBusy && !this.homeAttachBusy && !this.sending, () => { this.startMobileScan('recognize', home); })
+    this.AddToolItem($r('sys.symbol.textformat'), $r('app.string.mobile_add_ocr'),
+      !this.attachBusy && !this.homeAttachBusy && !this.sending, () => { this.startMobileScan('ocr', home); })
+  }
+
+  @Builder
   homeTools() {
     Scroll() {
       Column() {
@@ -13481,11 +14026,12 @@ export struct MobileShell {
         this.AddToolDivider()
         this.AddToolItem($r('sys.symbol.scope'), $r('app.string.mobile_add_goal'),
           true, () => { this.openHomeGoalEditor(); })
-        this.AddToolItem($r('sys.symbol.list_bullet'), $r('app.string.mobile_add_plan'),
-          true, () => { this.toggleHomePlanNext(); })
+        this.AddToolItem($r('sys.symbol.list_bullet'),
+          this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
+          !this.sending, () => { this.toggleHomePlanNext(); })
         this.AddToolDivider()
-        this.AddToolItem($r('sys.symbol.code'), $r('app.string.mobile_add_commands'),
-          true, () => { this.openCommandsSheet(); })
+        this.AddToolItem(WebUiGlyph.DOCUMENT_SCAN, $r('app.string.mobile_add_scan'),
+          !this.homeAttachBusy && !this.sending, () => { this.openCaptureTools(true); })
       }
       .width('100%')
       .padding(6)
@@ -13511,8 +14057,14 @@ export struct MobileShell {
         this.AddToolDivider()
         this.AddToolItem($r('sys.symbol.scope'), $r('app.string.mobile_add_goal'),
           true, () => { this.onComposerChip('goal'); })
-        this.AddToolItem($r('sys.symbol.list_bullet'), $r('app.string.mobile_add_plan'),
-          true, () => { this.onComposerChip('plan'); })
+        this.AddToolItem($r('sys.symbol.list_bullet'),
+          this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
+          !this.planSwitchBusy && !this.sending, () => { this.onComposerChip('plan'); })
+        this.AddToolDivider()
+        this.AddToolItem(WebUiGlyph.TERMINAL, $r('app.string.mobile_add_terminal'),
+          !this.connectBusy && this.snap.selectedSessionId.length > 0, () => { this.onComposerChip('terminal'); })
+        this.AddToolItem(WebUiGlyph.DOCUMENT_SCAN, $r('app.string.mobile_add_scan'),
+          !this.attachBusy && !this.sending, () => { this.openCaptureTools(false); })
         this.AddToolDivider()
         this.AddToolItem($r('sys.symbol.folder'), $r('app.string.mobile_add_workspace'),
           true, () => { this.onComposerChip('files'); })
@@ -13523,7 +14075,7 @@ export struct MobileShell {
       .padding(6)
     }
     .width(285)
-    .constraintSize({ maxHeight: 380 })
+    .constraintSize({ maxHeight: 490 })
     .scrollBar(BarState.Auto)
     .borderRadius(22)
     .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
@@ -14659,8 +15211,6 @@ export struct MobileShell {
         this.toggleHomePlanNext();
       } else if (kind === 'goal') {
         this.openHomeGoalEditor();
-      } else {
-        this.openCommandsSheet();
       }
     })
   }
@@ -14694,7 +15244,6 @@ export struct MobileShell {
           this.homeInput.plan ? '新会话会先制定计划再执行' : '先规划步骤，再开始执行')
         this.ComposerActionRow(4, 'goal', '目标',
           this.homeInput.goal.length > 0 ? `已设定：${this.homeInput.goal}` : '设定新会话的长期目标')
-        this.ComposerActionRow(5, 'commands', '斜杠命令', '选择 Host 提供的命令并填入输入框')
       }
       .width('100%')
     }
@@ -14715,11 +15264,14 @@ export struct MobileShell {
         .borderRadius(RADIUS_PILL)
         .backgroundColor(Light.ACCENT_SOFT)
         Column({ space: 2 }) {
-          Text('长期目标')
+          Text(this.editingGoalId ? this.goalStateLabel() : $r('app.string.chat_goal_label'))
             .fontSize(14)
             .fontWeight(600)
             .fontColor(Light.TEXT)
-          Text(this.sheet === 'sessionGoal' ? $r('app.string.mobile_add_goal_current') : '目标会附加到新会话，Agent 会围绕它持续推进')
+          Text(this.goalEditorStale() ? $r('app.string.mobile_goal_stale')
+            : this.editingGoalId && this.goalExhausted() ? $r('app.string.mobile_goal_exhausted')
+            : this.editingGoalId ? (this.snap.goalBlockedReason || $r('app.string.mobile_goal_round_count', this.snap.goalRoundsStarted))
+            : this.sheet === 'sessionGoal' ? $r('app.string.mobile_add_goal_current') : '目标会附加到新会话，Agent 会围绕它持续推进')
             .fontSize(12)
             .fontColor(Light.TEXT_SECONDARY)
             .maxLines(2)
@@ -14731,7 +15283,7 @@ export struct MobileShell {
       .alignItems(VerticalAlign.Center)
 
       TextArea({ text: $$this.homeGoalDraft, placeholder: '例如：持续优化移动端性能与交互体验' })
-        .enabled(!this.sessionGoalBusy)
+        .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
         .fontSize(15)
         .lineHeight(22)
         .fontColor(Light.TEXT)
@@ -14743,12 +15295,61 @@ export struct MobileShell {
         .height(108)
         .width('100%')
 
+      Row({ space: 12 }) {
+        Text($r('app.string.mobile_goal_rounds'))
+          .fontSize(14)
+          .fontColor(Light.TEXT)
+        Blank()
+        TextInput({ text: this.goalRoundsDraft, placeholder: $r('app.string.mobile_goal_rounds_hint') })
+          .type(InputType.Number)
+          .maxLength(16)
+          .fontSize(14)
+          .fontColor(Light.TEXT)
+          .placeholderColor(Light.TEXT_TERTIARY)
+          .textAlign(TextAlign.End)
+          .width(154)
+          .height(40)
+          .backgroundColor(Light.SURFACE_ALT)
+          .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
+          .onChange((value: string): void => { this.goalRoundsDraft = value; })
+      }
+      .width('100%')
+      if (!this.goalRoundsValid()) {
+        Text($r('app.string.mobile_goal_invalid'))
+          .fontSize(12)
+          .fontColor(Light.DANGER)
+          .width('100%')
+      }
+      if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0) {
+        Row({ space: 10 }) {
+          Button(this.canResumeGoal() ? $r('app.string.mobile_goal_resume') : $r('app.string.mobile_goal_pause'))
+            .fontColor(Light.ACCENT)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontSize(14)
+            .height(44)
+            .layoutWeight(1)
+            .enabled(!this.goalExhausted())
+            .onClick((): void => {
+              this.submitSessionGoal(this.canResumeGoal() ? 'resume' : 'pause').catch((_err: Object) => {});
+            })
+          Button($r('app.string.mobile_goal_clear'))
+            .fontColor(Light.DANGER)
+            .backgroundColor(Light.SURFACE_ALT)
+            .fontSize(14)
+            .height(44)
+            .layoutWeight(1)
+            .onClick((): void => { this.confirmClearGoal(); })
+        }
+        .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
+        .width('100%')
+      }
+
       Button() {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(15)
             .fontColor([Light.ON_ACCENT])
-          Text('设定目标')
+          Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
             .fontSize(15)
             .fontWeight(600)
             .fontColor(Light.ON_ACCENT)
@@ -14763,8 +15364,8 @@ export struct MobileShell {
       .systemMaterial(tintedMaterial('thick', true,
         this.nativeDark ? '#997AA7FF' : '#992A5CE6', true))
       .shadow({ radius: 18, color: Light.SHADOW_CARD, offsetX: 0, offsetY: 6 })
-      .enabled(!this.sessionGoalBusy && this.homeGoalDraft.trim().length > 0)
-      .opacity(this.homeGoalDraft.trim().length > 0 ? 1 : 0.4)
+      .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
+      .opacity(this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid() ? 1 : 0.4)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
       .onClick(() => {
         if (this.sheet === 'sessionGoal') {
@@ -19969,6 +20570,15 @@ export struct MobileShell {
         this.ComposerMenuSheetContent()
       } else if (this.sheet === 'goal' || this.sheet === 'sessionGoal') {
         this.HomeGoalSheetContent()
+      } else if (this.sheet === 'capture') {
+        Column({ space: 4 }) {
+          this.CaptureTools(!this.detailOpen)
+        }
+        .width('100%')
+        .padding({ left: 9, right: 9 })
+      } else if (this.sheet === 'terminal' && this.detailOpen && this.snap.selectedSessionId.length > 0) {
+        MobileTerminalPanel({ sessionId: this.snap.selectedSessionId, hostId: this.activeHostId })
+          .layoutWeight(1)
       } else if (this.sheet === 'files') {
         this.FilesSheetContent()
       } else if (this.sheet === 'settings') {
@@ -20456,12 +21066,13 @@ export struct MobileShell {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'
-            ? SheetKeyboardAvoidMode.NONE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
+            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'terminal'
+              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
-            : (this.sheet === 'composer'
+            : this.sheet === 'capture' ? 358 : (this.sheet === 'composer'
               ? 566
-              : ((this.sheet === 'goal' || this.sheet === 'sessionGoal') ? 420 : (this.accountWebVisible() ? 760 : 620))),
+              : ((this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.editingGoalId ? 502 : 444) : (this.accountWebVisible() ? 760 : 620))),
           dragBar: false,
           showClose: false,
           systemMaterial: this.sheetSystemMaterial(),
@@ -20478,6 +21089,20 @@ export struct MobileShell {
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.aboutOpen, this.ProjectAboutSheet(), this.aboutSheetOptions())
+
+      if (this.scanMode.length > 0) {
+        MobileScanner({
+          mode: this.scanMode,
+          requestId: this.scanRequestId,
+          onResult: (id: number, result: MobileScanResult): void => {
+            this.finishScan(id, result).catch((_err: Object) => {});
+          }
+        })
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Light.SURFACE)
+          .zIndex(60)
+      }
     }
     .width('100%')
     .height('100%')

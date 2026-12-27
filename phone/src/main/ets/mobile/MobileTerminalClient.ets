@@ -1,0 +1,305 @@
+/**
+ * One user-created, session-scoped shell. Retain and attach belong to a
+ * single physical connection. Never replay a write after a lost response.
+ */
+import { util } from '@kit.ArkTS';
+import { SessionHub } from 'appstate';
+import { Connection, getBoolean, getNumber, getRecord, getString, randomUuid } from 'connection';
+import type { DuplexStream, RpcResult, StreamSink } from 'connection';
+import { buildArgs } from 'dshcompat';
+import { KEY_ACTIVE_HOST_ID } from 'platform';
+
+const OUTPUT_LIMIT: number = 24576;
+const INPUT_LIMIT: number = 4096;
+
+/** Command output only: ignore terminal control strings, including split OSC sequences. */
+class MobileTerminalOutput {
+  text: string = '';
+  private escape: number = 0;
+  private carriage: boolean = false;
+
+  append(chunk: string): void {
+    let text: string = this.text;
+    for (let i = 0; i < chunk.length; i++) {
+      const ch: string = chunk.charAt(i);
+      const code: number = chunk.charCodeAt(i);
+      if (this.escape === 1) {
+        this.escape = ch === '[' ? 2 : (ch === ']' || ch === 'P' || ch === '_' || ch === '^' ? 3 : 0);
+      } else if (this.escape === 2) {
+        if (code >= 64 && code <= 126) this.escape = 0;
+      } else if (this.escape === 3 || this.escape === 4) {
+        this.escape = code === 7 || (this.escape === 4 && ch === '\\') ? 0 : (code === 27 ? 4 : 3);
+      } else if (code === 27) {
+        this.escape = 1;
+      } else if (ch === '\r') {
+        this.carriage = true;
+      } else if (ch === '\n') {
+        text += '\n';
+        this.carriage = false;
+      } else if (ch === '\b') {
+        if (text.length > 0 && !text.endsWith('\n')) text = text.slice(0, -1);
+      } else if (ch === '\t' || (code >= 32 && code !== 127)) {
+        if (this.carriage) text = text.slice(0, text.lastIndexOf('\n') + 1);
+        this.carriage = false;
+        text += ch;
+      }
+    }
+    this.text = text.length > OUTPUT_LIMIT ? text.slice(-OUTPUT_LIMIT) : text;
+  }
+}
+
+export class MobileTerminalClient {
+  status: string = 'starting';
+  directory: string = '';
+  writable: boolean = false;
+  pending: boolean = false;
+  acknowledged: number = 0;
+  private readonly id: string = randomUuid();
+  private readonly hub: SessionHub = SessionHub.shared();
+  private readonly connection: Connection = this.hub.terminalConnection();
+  private readonly revision: number = this.hub.terminalHostRevision();
+  private readonly sessionId: string;
+  private readonly hostId: string;
+  private readonly changed: () => void;
+  private readonly output: MobileTerminalOutput = new MobileTerminalOutput();
+  private hold: (() => void) | undefined = undefined;
+  private stream: DuplexStream | undefined = undefined;
+  private alive: boolean = true;
+  private allocated: boolean = false;
+  private inputBytes: number = INPUT_LIMIT;
+  private frameBytes: number = INPUT_LIMIT * 4;
+  private inputSequence: number = 0;
+  private outputSequence: number = -1;
+  private deadline: number = -1;
+  private publishTimer: number = -1;
+
+  constructor(sessionId: string, hostId: string, changed: () => void) {
+    this.sessionId = sessionId;
+    this.hostId = hostId;
+    this.changed = changed;
+  }
+
+  transcript(): string {
+    return this.output.text;
+  }
+
+  private sameHost(): boolean {
+    return this.revision === this.hub.terminalHostRevision() &&
+      this.hostId === (AppStorage.get<string>(KEY_ACTIVE_HOST_ID) ?? '') &&
+      this.connection === this.hub.terminalConnection();
+  }
+
+  private current(): boolean {
+    return this.alive && this.sessionId.length > 0 && this.sameHost() &&
+      this.hub.snapshot().selectedSessionId === this.sessionId;
+  }
+
+  private clearDeadline(): void {
+    if (this.deadline >= 0) {
+      clearTimeout(this.deadline);
+      this.deadline = -1;
+    }
+  }
+
+  private waitForReply(): void {
+    this.clearDeadline();
+    this.deadline = setTimeout((): void => {
+      this.deadline = -1;
+      this.fail();
+    }, 15000);
+  }
+
+  private fail(): void {
+    if (this.alive) {
+      this.stop(this.pending ? 'uncertain' : 'failed').catch((_err: Object): void => {});
+    }
+  }
+
+  private async call(method: string, body: Record<string, Object>): Promise<RpcResult | undefined> {
+    const args: Object | undefined = buildArgs(method, body);
+    if (args === undefined) return undefined;
+    try {
+      return await this.connection.call(method, args, { timeoutMs: 30000, allowAuthRetry: false });
+    } catch (err) {
+      return undefined;
+    }
+  }
+
+  async open(): Promise<void> {
+    if (!this.current() || !this.hub.snapshot().connected) {
+      this.fail();
+      return;
+    }
+    const env: RpcResult | undefined = await this.call('terminal/environment', { 'agentId': this.sessionId });
+    if (!this.current() || !env?.ok || env.value === undefined) {
+      this.fail();
+      return;
+    }
+    this.directory = getString(env.value, 'cwd') ?? '';
+    this.inputBytes = Math.min(INPUT_LIMIT, getNumber(env.value, 'maxInputBytes') ?? 0);
+    this.frameBytes = Math.min(this.frameBytes, getNumber(env.value, 'maxBufferedBytes') ?? 0);
+    const request: Record<string, Object> = {
+      'id': this.id,
+      'cols': Math.min(80, getNumber(env.value, 'maxCols') ?? 80),
+      'rows': Math.min(24, getNumber(env.value, 'maxRows') ?? 24)
+    };
+    // close also owns a pending allocation, even when the create reply is lost.
+    this.allocated = true;
+    const created: RpcResult | undefined = await this.call('terminal/create',
+      { 'agentId': this.sessionId, 'request': request });
+    if (!this.current() || !created?.ok || getString(created.value, 'id') !== this.id ||
+      getString(created.value, 'origin') !== 'user') {
+      this.fail();
+      return;
+    }
+    this.directory = getString(created.value, 'cwd') ?? this.directory;
+    this.waitForReply();
+    const sink: StreamSink = {
+      onItem: (value: Object): void => {
+        if (!this.current() || getString(value, 'type') !== 'retained') {
+          this.fail();
+        } else if (this.stream === undefined) {
+          this.attach();
+        }
+      },
+      onError: (_code: string, _message: string): void => { this.fail(); },
+      onEnd: (): void => { this.fail(); }
+    };
+    const requestHold: Record<string, Object> = { 'sessionId': this.sessionId, 'id': this.id };
+    const args: Object | undefined = buildArgs('terminal/retain', requestHold);
+    if (args !== undefined) this.hold = this.connection.openStream('terminal/retain', args, sink);
+    if (this.hold === undefined) this.fail();
+  }
+
+  private attach(): void {
+    const sink: StreamSink = {
+      onItem: (value: Object): void => { this.receive(value); },
+      onError: (_code: string, _message: string): void => { this.fail(); },
+      onEnd: (): void => { this.fail(); }
+    };
+    const requestAttach: Record<string, Object> = { 'agentId': this.sessionId, 'id': this.id };
+    const args: Object | undefined = buildArgs('terminal/attach', requestAttach);
+    if (args !== undefined) this.stream = this.connection.openDuplexStream('terminal/attach', args, sink);
+    if (this.stream === undefined) this.fail();
+  }
+
+  private receive(value: Object): void {
+    if (!this.current()) {
+      this.fail();
+      return;
+    }
+    const type: string = getString(value, 'type') ?? '';
+    const sequence: number = getNumber(value, 'sequence') ?? -1;
+    if (this.outputSequence < 0 && type !== 'snapshot') {
+      this.fail();
+      return;
+    }
+    if (type === 'snapshot' || type === 'state') {
+      const info: Object | undefined = getRecord(value, 'info');
+      if (getString(info, 'id') !== this.id || getString(info, 'origin') !== 'user') {
+        this.fail();
+        return;
+      }
+      if (type === 'snapshot') {
+        if (this.outputSequence >= 0 || !Number.isSafeInteger(sequence) || sequence < 0) {
+          this.fail();
+          return;
+        }
+        this.clearDeadline();
+        const windowInfo: Object | undefined = getRecord(value, 'inputWindow');
+        if (windowInfo !== undefined) {
+          this.frameBytes = Math.min(this.frameBytes, (getNumber(windowInfo, 'maxBytes') ?? 0)
+            - (getNumber(windowInfo, 'frameOverheadBytes') ?? 0));
+        }
+        this.outputSequence = sequence;
+        this.output.append(getString(value, 'screen') ?? '');
+      }
+      if (getString(info, 'state') !== 'running') {
+        this.stop('closed').catch((_err: Object): void => {});
+        return;
+      }
+      this.writable = getBoolean(value, 'writable') === true;
+      this.status = this.writable ? 'ready' : 'readonly';
+    } else if (type === 'output') {
+      if (sequence !== this.outputSequence + 1) {
+        this.fail();
+        return;
+      }
+      this.outputSequence = sequence;
+      this.output.append(getString(value, 'data') ?? '');
+      // UML echoes individual characters. Coalesce paint updates, never the wire sequence.
+      if (this.publishTimer < 0) {
+        this.publishTimer = setTimeout((): void => {
+          this.publishTimer = -1;
+          if (this.current()) this.changed();
+        }, 32);
+      }
+      return;
+    } else if (type === 'ack') {
+      if (!this.pending || sequence !== this.inputSequence) {
+        this.fail();
+        return;
+      }
+      this.clearDeadline();
+      this.pending = false;
+      if (getString(value, 'refusal') !== undefined) {
+        this.writable = false;
+        this.status = 'readonly';
+      } else {
+        this.acknowledged = sequence;
+      }
+    }
+    this.changed();
+  }
+
+  async send(line: string): Promise<void> {
+    const stream: DuplexStream | undefined = this.stream;
+    if (stream === undefined || !this.writable || this.pending || !this.current() || !line.trim()) return;
+    const command: Record<string, Object> = {
+      'type': 'write', 'sequence': this.inputSequence + 1, 'typed': true, 'data': line + '\r'
+    };
+    const encoder: util.TextEncoder = new util.TextEncoder();
+    if (/[\x00-\x1f\x7f]/.test(line) || encoder.encodeInto(line + '\r').length > this.inputBytes ||
+      encoder.encodeInto(JSON.stringify(command)).length > this.frameBytes) {
+      this.status = 'invalid';
+      this.changed();
+      return;
+    }
+    this.inputSequence++;
+    this.pending = true;
+    this.status = 'ready';
+    this.waitForReply();
+    this.changed();
+    if (!await stream.send(command) && this.pending) this.fail();
+  }
+
+  async stop(result: string = 'closed'): Promise<void> {
+    if (!this.alive && this.status !== 'closeFailed') return;
+    this.alive = false;
+    this.writable = false;
+    this.pending = false;
+    this.clearDeadline();
+    if (this.publishTimer >= 0) {
+      clearTimeout(this.publishTimer);
+      this.publishTimer = -1;
+    }
+    this.stream?.close();
+    this.stream = undefined;
+    this.hold?.();
+    this.hold = undefined;
+    if (this.allocated) {
+      this.status = 'stopping';
+      this.changed();
+      const closed: RpcResult | undefined = this.sameHost() ?
+        await this.call('terminal/close', { 'agentId': this.sessionId, 'id': this.id }) : undefined;
+      if (!closed?.ok) {
+        this.status = 'closeFailed';
+        this.changed();
+        return;
+      }
+      this.allocated = false;
+    }
+    this.status = result;
+    this.changed();
+  }
+}

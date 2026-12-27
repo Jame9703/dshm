@@ -463,7 +463,24 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
     return false;
   }
   if (a.role === 'user') {
-    return a.body === b.body;
+    if (a.body !== b.body) {
+      return false;
+    }
+    const left = a.item.userAttachments;
+    const right = b.item.userAttachments;
+    if (left === right) {
+      return true;
+    }
+    if (left === undefined || right === undefined || left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i++) {
+      if (left[i].name !== right[i].name || left[i].kind !== right[i].kind ||
+        left[i].mediaType !== right[i].mediaType || left[i].bytes !== right[i].bytes) {
+        return false;
+      }
+    }
+    return true;
   }
   if (a.role === 'item') {
     return sameConversationItem(a.item, b.item);
@@ -553,8 +570,12 @@ export function activitySummary(item: TrajectoryItem, context: common.Context): 
   }
   const title: string = activityLine(item.title) || activityLine(item.subagentName) || activityLine(item.fileName);
   if (item.kind === TrajectoryKind.SUBAGENT || item.kind === TrajectoryKind.GOAL) {
-    const label: string = localized(context, item.kind === TrajectoryKind.SUBAGENT
-      ? $r('app.string.chat_activity_agent') : $r('app.string.chat_activity_goal'));
+    const label: string = localized(context, item.kind === TrajectoryKind.SUBAGENT ? $r('app.string.chat_activity_agent')
+      : item.progress === 'complete' ? $r('app.string.mobile_goal_ended')
+      : item.progress === 'blocked' ? $r('app.string.mobile_goal_stopped')
+      : item.progress === 'paused' ? $r('app.string.mobile_goal_halted')
+      : item.progress === 'active' ? $r('app.string.mobile_goal_active')
+      : title.length === 0 && !item.progress ? $r('app.string.mobile_goal_removed') : $r('app.string.chat_activity_goal'));
     return title.length > 0 && title !== label ? label + ' · ' + title : label;
   }
   if (title.length > 0) {

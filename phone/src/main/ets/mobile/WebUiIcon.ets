@@ -25,6 +25,10 @@ export enum WebUiGlyph {
   SKILL = 'skill',
   SLIDERS_TWO = 'sliders-two',
   TERMINAL = 'terminal',
+  FORK = 'fork',
+  DOCUMENT_SCAN = 'document-scan',
+  SHEET = 'sheet',
+  TEXT_SCAN = 'text-scan',
   MODEL = 'model',
   PLUGIN = 'plugin',
   SETTINGS = 'settings',
@@ -188,6 +192,10 @@ const ME_SKILL_FILL: string =
 const ME_SLIDERS_TWO_STROKE: string =
   'M1.5 5H8.5M11.5 5H14.5M1.5 11H4.5M7.5 11H14.5 M8.5 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0Z M4.5 11a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0' +
   'Z';
+const SCAN_CORNERS: string = 'M1.5 5V3Q1.5 1.5 3 1.5H5 M11 1.5H13Q14.5 1.5 14.5 3V5 M14.5 11V13Q14.5 14.5 13 14.5H11 M5 14.5H3Q1.5 14.5 1.5 13V11';
+const SCAN_PAGE: string = 'M5 4H9L11 6V12H5Z M7 8H9 M7 10H9';
+const SCAN_TEXT: string = 'M5 6V5H11V6 M8 5V11 M6.5 11H9.5';
+const SCAN_TABLE: string = 'M3 2H13Q14.5 2 14.5 3.5V12.5Q14.5 14 13 14H3Q1.5 14 1.5 12.5V3.5Q1.5 2 3 2Z M1.5 6H14.5 M1.5 10H14.5 M6 6V14';
 const ME_TERMINAL_STROKE: string =
   'M3.5 2.5H12.5A2 2 0 0 1 14.5 4.5V11.5A2 2 0 0 1 12.5 13.5H3.5A2 2 0 0 1 1.5 11.5V4.5A2 2 0 0 1 3.5 2.5Z M4.5 6L6.75 8L4.5 10 M8 10H11.2' +
   '5';
@@ -246,6 +254,14 @@ export struct WebUiIcon {
           Path().commands(ME_SKILL_FILL).fill(this.color).fillOpacity(1).strokeOpacity(0)
         } else if (this.glyph === WebUiGlyph.SLIDERS_TWO) {
           Path().commands(ME_SLIDERS_TWO_STROKE).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.DOCUMENT_SCAN || this.glyph === WebUiGlyph.TEXT_SCAN) {
+          Path().commands(SCAN_CORNERS).fillOpacity(0).stroke(this.color)
+          Path().commands(this.glyph === WebUiGlyph.DOCUMENT_SCAN ? SCAN_PAGE : SCAN_TEXT).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.SHEET) {
+          Path().commands(SCAN_TABLE).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.FORK) {
+          Path().commands('M4 2V10.5 M4 9C4 6 12 10 12 5.5 M4 10.5a2 2 0 1 0 0 4a2 2 0 1 0 0 -4 M12 1.5a2 2 0 1 0 0 4a2 2 0 1 0 0 -4')
+            .fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.TERMINAL) {
           Path().commands(ME_TERMINAL_STROKE).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.SETTINGS) {

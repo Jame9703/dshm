@@ -247,6 +247,11 @@ export const FILE_UPLOAD_ENDPOINT: string = 'fileUploads/upload';
 export const GOALS_GET_ENDPOINT: string = 'goals/get';
 /** 创建目标 */
 export const GOALS_CREATE_ENDPOINT: string = 'goals/create';
+/** 目标变更需要当前目标的 id 和 revision。 */
+export const GOALS_EDIT_ENDPOINT: string = 'goals/edit';
+export const GOALS_PAUSE_ENDPOINT: string = 'goals/pause';
+export const GOALS_RESUME_ENDPOINT: string = 'goals/resume';
+export const GOALS_CLEAR_ENDPOINT: string = 'goals/clear';
 /** 记录会话反馈 */
 export const SESSION_FEEDBACK_RECORD_ENDPOINT: string = 'sessionFeedback/record';
 
@@ -306,6 +311,8 @@ export const READONLY_PROBE_ENDPOINTS: string[] = [
  * 端点在兼容表里（`Endpoints.ets:683`，`shape: REQUEST`、`params: ['request']`）。
  */
 export const SESSION_SELECT_MODEL_ENDPOINT: string = 'session/selectModel';
+/** 仅对可继续的子智能体发起用户模型选择。 */
+export const SUBAGENT_SELECT_MODEL_ENDPOINT: string = 'subagents/selectModelByUser';
 
 /**
  * 一个发生改名的参数。

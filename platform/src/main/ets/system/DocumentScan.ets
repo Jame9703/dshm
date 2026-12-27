@@ -12,13 +12,17 @@
  *   → 本模块把临时 URI 复制进 `<filesDir>/dsh/scans/`
  *   → `event.result.handleFileList(沙箱 URI[])` → 网页侧按 input[type=file] 正常接收。
  *
- * 【不申请任何新权限】扫描由系统组件自己拉起相机/相册；本模块只做沙箱内文件复制。
- * 权限面维持 entry 19 / phone 9。
+ * 【不申请任何新权限】扫描由系统组件自己拉起相机/相册。
+ * 原生消息页无需把路径交给 ArkWeb，直接读取文件描述符，不在沙箱中留下副本。
  */
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { PickOutcome, readScanAttachment } from './FilePicker';
+import type { PickedFile } from './FilePicker';
+import { OcrService } from './OcrService';
 
 const DOMAIN: number = 0xD5A1;
 const TAG: string = 'platform/docscan';
@@ -51,6 +55,147 @@ export function scanExtension(kind: ScanSaveKind): string {
     return 'pdf';
   }
   return 'jpg';
+}
+
+/** 与移动端 Web 入口使用相同的单次拍摄上限。 */
+export const SCAN_PAGE_LIMIT: number = 10;
+
+export interface ScanSelection {
+  status: string;
+  files: PickedFile[];
+  text: string;
+  failedCount: number;
+}
+
+/** 仅随当前附件草稿存在的缩略图。原图已交给上传字段，预览只接收重新编码的小图。 */
+async function scanJpegPreview(fd: number): Promise<string> {
+  const maxSide: number = 160;
+  const maxBytes: number = 24 * 1024;
+  try {
+    // readScanAttachment 已经读到末尾；不可寻址的来源仍可正常发送。
+    fs.lseek(fd, 0);
+    const source: image.ImageSource = image.createImageSource(fd);
+    try {
+      const info: image.ImageInfo = await source.getImageInfo();
+      const longest: number = Math.max(info.size.width, info.size.height);
+      if (info.size.width <= 0 || info.size.height <= 0) {
+        return '';
+      }
+      const scale: number = Math.min(1, maxSide / longest);
+      const size: image.Size = {
+        width: Math.max(1, Math.round(info.size.width * scale)),
+        height: Math.max(1, Math.round(info.size.height * scale))
+      };
+      const decode: image.DecodingOptions = { desiredSize: size, desiredPixelFormat: image.PixelMapFormat.RGBA_8888 };
+      const pixels: image.PixelMap = await source.createPixelMap(decode);
+      try {
+        const actual: image.ImageInfo = await pixels.getImageInfo();
+        if (actual.size.width > maxSide || actual.size.height > maxSide) {
+          return '';
+        }
+        const packer: image.ImagePacker = image.createImagePacker();
+        try {
+          const options: image.PackingOption = {
+            format: 'image/jpeg', quality: 72, bufferSize: maxBytes + 1, needsPackProperties: false
+          };
+          const data: ArrayBuffer = await packer.packToData(pixels, options);
+          if (data.byteLength === 0 || data.byteLength > maxBytes) {
+            return '';
+          }
+          const encoded: string = await new util.Base64Helper().encodeToString(new Uint8Array(data));
+          return 'data:image/jpeg;base64,' + encoded;
+        } finally {
+          await packer.release();
+        }
+      } finally {
+        await pixels.release();
+      }
+    } finally {
+      await source.release();
+    }
+  } catch (err) {
+    // 可选的预览失败时继续使用已读好的原始附件。
+    return '';
+  }
+}
+
+/**
+ * 扫描组件返回的临时 URI 仅用于打开文件。在本轮回调中取得全部描述符后再异步处理，
+ * 避免组件关闭导致后续页失效。按原顺序逐页编码或识别，取消时也释放未读描述符。
+ */
+export async function readScanSelection(uris: string[], kind: ScanSaveKind, recognize: boolean,
+  current: () => boolean): Promise<ScanSelection> {
+  const result: ScanSelection = { status: 'failed', files: [], text: '', failedCount: 0 };
+  if (!current()) {
+    return { status: 'cancelled', files: [], text: '', failedCount: 0 };
+  }
+  if (uris.length === 0 || uris.length > SCAN_PAGE_LIMIT || (recognize && kind !== ScanSaveKind.JPG)) {
+    result.failedCount = uris.length;
+    return result;
+  }
+  const sources: fs.File[] = [];
+  const pages: string[] = [];
+  let large: number = 0;
+  let blank: number = 0;
+  try {
+    for (const uri of uris) {
+      try {
+        sources.push(fs.openSync(uri, fs.OpenMode.READ_ONLY));
+      } catch (err) {
+        result.failedCount++;
+      }
+    }
+    for (const file of sources) {
+      if (!current()) {
+        return { status: 'cancelled', files: [], text: '', failedCount: 0 };
+      }
+      try {
+        if (recognize) {
+          const text: string = await OcrService.recognizeFile(file.fd);
+          if (text.trim().length > 0) {
+            pages.push(text);
+          } else {
+            result.failedCount++;
+            blank++;
+          }
+        } else {
+          const name: string = `scan-${util.generateRandomUUID()}.${scanExtension(kind)}`;
+          const picked: PickedFile = await readScanAttachment(file.fd, name);
+          if (picked.outcome === PickOutcome.PICKED) {
+            if (kind === ScanSaveKind.JPG && current()) {
+              picked.uri = await scanJpegPreview(file.fd);
+            }
+            result.files.push(picked);
+          } else {
+            result.failedCount++;
+            if (picked.outcome === PickOutcome.TOO_LARGE) {
+              large++;
+            }
+          }
+        }
+      } catch (err) {
+        result.failedCount++;
+      }
+    }
+  } finally {
+    for (const file of sources) {
+      try {
+        fs.closeSync(file);
+      } catch (err) { /* 继续释放其余描述符 */ }
+    }
+  }
+  if (!current()) {
+    return { status: 'cancelled', files: [], text: '', failedCount: 0 };
+  }
+  result.text = pages.join('\n\n');
+  if (result.files.length > 0 || pages.length > 0) {
+    result.status = result.failedCount > 0 ? 'partial' : 'ok';
+  } else if (large === uris.length) {
+    result.status = 'too-large';
+  } else if (blank === uris.length) {
+    result.status = 'empty';
+  }
+  return result;
 }
 
 /**

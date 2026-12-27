@@ -103,6 +103,12 @@ export interface StreamSink {
   onEnd: () => void;
 }
 
+/** send 只确认载体接受帧，业务确认由对应流的 onItem 处理。 */
+export interface DuplexStream {
+  send: (item: Object) => Promise<boolean>;
+  close: () => void;
+}
+
 /** 请求可选项 */
 export interface CallOptions {
   /** 超时毫秒数；缺省使用 ConnectionOptions.defaultTimeoutMs */

@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+/** 在隔离 VM 内回放目标、计划与命令回执。不会连接 Host、创建真实目标或发送提示词。 */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const activity = read('appstate/src/main/ets/model/SessionActivity.ets');
+const json = read('connection/src/main/ets/protocol/JsonValue.ets');
+const wire = read('appstate/src/main/ets/model/Wire.ets');
+const aliases = read('dshcompat/src/main/ets/Aliases.ets');
+const registry = read('dshcompat/src/main/ets/Endpoints.ets');
+const events = read('dshcompat/src/main/ets/RemoteEvents.ets');
+
+function body(source, name, method = false) {
+  const prefix = method ? '^  (?:private )?(?:async )?' : 'function ';
+  const found = source.match(new RegExp(prefix + name + '\\([\\s\\S]*?^' + (method ? '  ' : '') + '\\}', 'm'));
+  assert.ok(found, '缺少方法 ' + name);
+  return found[0];
+}
+
+function compile(service, model) {
+  const constants = [
+    ...aliases.match(/^export const (?:GOALS_\w+|COMMANDS_EXECUTE)_ENDPOINT:.*$/gm),
+    ...events.match(/^export const (?:PROJECTION_\w+|EVENT_(?:SETTINGS_DOCUMENT_UPDATED|CREDENTIALS_REFERENCE_UPDATED|COMMANDS_CHANGE|PERMISSION_CATALOG_CHANGED|GOAL_ACTIVATION_CHANGED)):.*$/gm)
+  ];
+  const text = [
+    ...constants, json, model.replace(/^import .*;$/gm, ''),
+    ...['commandsExecutePayload', 'commandsExecuteEndpoint', 'filePart'].map(n => body(wire, n)),
+    ...['notice', 'noticeWith', 'firstStringOf', 'goalTextFromReply'].map(n => body(service, n)),
+    'class Hub {',
+    ...['refreshGoal', 'writeGoal', 'createGoal', 'editGoal', 'pauseGoal', 'resumeGoal', 'clearGoal',
+      'handleForwardedEvent', 'executeCommand', 'consumeSubmittedFiles'].map(n => body(service, n, true)),
+    '}', '({SessionActivity, Hub})'
+  ].join('\n').replaceAll('export ', '');
+  return runInNewContext(stripTypeScriptTypes(text), {
+    isSessionListEvent: () => false, RemoteEventFrameType: { EMIT: 'emit' },
+    friendlyFailure: (code, message) => message || code,
+    argsFor: (endpoint, input) => {
+      const pos = registry.indexOf('#' + endpoint + "'");
+      assert.ok(pos >= 0 && registry.slice(pos, pos + 180).includes('shape: ArgsShape.NAMED'), endpoint);
+      return input;
+    }
+  });
+}
+
+const goal = (revision, phase = 'active', activation = 'armed') => ({
+  id: 'g', revision, phase, activation, objective: '任务' + revision, maxGoalRounds: 9, roundsStarted: 2
+});
+const copy = value => JSON.parse(JSON.stringify(value));
+const ok = value => ({ ok: true, value });
+function fixture(classes) {
+  const calls = [], replies = [];
+  const api = Object.assign(new classes.Hub(), {
+    activity: new classes.SessionActivity(), controlReady: true, unaryReady: true, hostRevision: 1,
+    selectedSessionId: 'A', mobileHostId: 'local', attachmentList: [], attachmentRevision: 0,
+    parkedAttachments: new Map(), record() {}, notify() {},
+    conn: { async call(endpoint, args) {
+      calls.push([endpoint, copy(args)]);
+      assert.ok(replies.length > 0, '意外的 RPC ' + endpoint);
+      return replies.shift();
+    } }
+  });
+  return { api, calls, replies };
+}
+
+function verifyAutomaticSources(service) {
+  const branch = service.match(/  item\.internal = !isConversationVisibleEvent\(eventType\);[\s\S]*?(?=\n  if \(shape === undefined\))/)?.[0];
+  assert.ok(branch, 'missing structured notice filter');
+  const code = "const Speaker = { USER: 'user' }; (source) => { const item = { speaker:'user', body:'<goal_round>demo' };" +
+    "const eventType = 'user/message', data = { source }; " + branch + " return item.internal; }";
+  const hidden = runInNewContext(stripTypeScriptTypes(code), {
+    isConversationVisibleEvent: () => true, getRecord: (v, k) => v?.[k], getString: (v, k) => v?.[k], getNumber: (v, k) => v?.[k],
+  });
+  assert.equal(hidden({ kind: 'goal', goalId: 'g', round: 1 }), true);
+  assert.equal(hidden({ kind: 'goal', round: 1 }), false);
+  assert.equal(hidden({ kind: 'user' }), false, 'literal user tags must survive');
+  assert.equal(hidden(undefined), false);
+  for (const kind of ['plan-mode', 'tool-goal']) {
+    assert.equal(hidden({ kind, form: 'notice' }), true);
+    assert.equal(hidden({ kind }), false);
+  }
+}
+
+async function verify(service, model) {
+  verifyAutomaticSources(service);
+  const classes = compile(service, model);
+  const { api, calls, replies } = fixture(classes);
+  const state = api.activity;
+  // 与 control 和 follow 相同，按投影键各自维护 seq。
+  const update = (seq, key, val) => state.update({ seq, changes: [{ key, val }] });
+  state.snapshot({ asOfSeq: 1, values: { plan: { active: false, pending: false }, goal: null } });
+  for (const [index, [active, pending]] of [[false, true], [true, false], [true, true], [false, false]].entries()) {
+    assert.ok(update(index + 2, 'plan', { active, pending }));
+    assert.deepEqual([state.planActive, state.planPending], [active, pending]);
+  }
+  assert.equal(update(4, 'plan', { active: true, pending: true }), false);
+  assert.equal(update(6, 'plan', { pending: true }), false);
+  assert.ok(update(2, 'goal', { goal: goal(1), roundsStarted: 2 }));
+  assert.equal(state.goalText, '任务1');
+  assert.equal(state.goalRoundsStarted, 2);
+  assert.equal(state.goalMaxRounds, 9);
+  const delayed = Promise.withResolvers();
+  replies.push(delayed.promise);
+  const waiting = api.refreshGoal();
+  update(3, 'goal', { goal: { ...goal(2, 'blocked'), blockedReason: { message: '额度不足' } } });
+  delayed.resolve(ok(goal(1)));
+  await waiting;
+  assert.equal(state.goalBlockedReason, '额度不足');
+  assert.equal(state.goalRevision, 2);
+  assert.equal(update(2, 'goal', null), false);
+  assert.equal(state.goalPhase, 'blocked');
+  update(4, 'goal', { goal: goal(3, 'complete') });
+  assert.equal(state.goalText, '');
+  assert.ok(update(5, 'goal', null));
+  assert.equal(state.goalId, '');
+  replies.push(ok(undefined));
+  await api.refreshGoal();
+  assert.equal(api.goalNote, '', '无目标是合法空态');
+
+  replies.push(ok({ ref: { id: 'g', revision: 1 } }));
+  assert.equal((await api.createGoal('  目标  ', 1)).code, 'goal.created');
+  assert.deepEqual(calls.at(-1), ['goals/create', { agentId: 'A', request: { objective: '目标', maxGoalRounds: 1 } }]);
+  assert.equal(state.goalText, '目标');
+  const before = calls.length;
+  assert.equal((await api.editGoal('修改', 'g', 7)).code, 'goal.stale');
+  for (const n of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal((await api.editGoal('修改', 'g', 1, n)).code, 'goal.invalid-limit');
+  }
+  assert.equal(calls.length, before);
+  replies.push(ok(goal(2)));
+  assert.equal((await api.editGoal('任务2', 'g', 1, 9)).code, 'goal.edited');
+  assert.deepEqual(calls.at(-1), ['goals/edit', {
+    agentId: 'A', ref: { id: 'g', revision: 1 }, request: { objective: '任务2', maxGoalRounds: 9 }
+  }]);
+  assert.equal((await api.editGoal('修改', 'g', 2, 1)).code, 'goal.invalid-limit');
+  replies.push(ok(goal(3)));
+  await api.editGoal('任务3', 'g', 2);
+  assert.deepEqual(calls.at(-1)[1].request, { objective: '任务3' });
+  for (const [method, operation, code, value] of [
+    ['pauseGoal', 'pause', 'goal.paused', goal(4, 'paused', 'disarmed')],
+    ['resumeGoal', 'resume', 'goal.resumed', goal(5)],
+    ['clearGoal', 'clear', 'goal.cleared', { id: 'g', revision: 6 }]
+  ]) {
+    const revision = state.goalRevision;
+    replies.push(ok(value));
+    assert.equal((await api[method]('g', revision)).code, code);
+    assert.deepEqual(calls.at(-1), ['goals/' + operation, { agentId: 'A', ref: { id: 'g', revision } }]);
+    assert.equal(state.goalPhase, value.phase ?? '');
+  }
+
+  const late = Promise.withResolvers();
+  replies.push(late.promise);
+  const creating = api.createGoal('不可重复');
+  assert.equal((await api.createGoal('不可重复')).code, 'goal.busy');
+  assert.deepEqual(calls.at(-1)[1].request, { objective: '不可重复' });
+  // 会话 A → B → A：仅判断会话 id 无法隔离旧世代。
+  api.activity = new classes.SessionActivity();
+  late.resolve(ok({ ref: { id: 'old', revision: 1 } }));
+  assert.equal((await creating).code, 'goal.needs-session');
+  assert.equal(api.activity.goalId, '');
+
+  const racing = Promise.withResolvers();
+  replies.push(racing.promise);
+  const oldCreate = api.createGoal('已被其他端清空');
+  api.activity.update({ seq: 10, changes: [{ key: 'goal', val: { goal: goal(1) } }] });
+  api.activity.update({ seq: 11, changes: [{ key: 'goal', val: null }] });
+  racing.resolve(ok({ ref: { id: 'g', revision: 1 } }));
+  await oldCreate;
+  assert.equal(api.activity.goalId, '', '迟到的创建回执不能复活已清空的目标');
+  replies.push(ok(undefined), ok(undefined));
+  assert.equal((await api.createGoal('空回执')).code, 'goal.failed');
+  assert.equal(api.activity.goalId, '');
+  replies.push(ok({ ref: { id: 'g', revision: 0 } }), ok(undefined));
+  assert.equal((await api.createGoal('错误版本')).code, 'goal.failed');
+  assert.equal(api.activity.goalId, '');
+
+  replies.push(ok(goal(8)));
+  await api.refreshGoal();
+  const read = Promise.withResolvers();
+  replies.push(read.promise);
+  const pending = api.refreshGoal();
+  api.handleForwardedEvent({ type: 'emit', event: 'goal/activation-changed',
+    args: [{ sessionId: 'A', goal: { id: 'g', revision: 8, activation: 'disarmed' } }] });
+  read.resolve(ok(goal(8)));
+  await pending;
+  assert.equal(api.activity.goalActivation, 'disarmed', '晚到读取不能覆盖激活事件');
+  replies.push({ ok: false, error: { code: 'goal.stale', message: '已过期' } }, ok(goal(9)));
+  assert.equal((await api.pauseGoal('g', 8)).code, 'goal.failed');
+  assert.deepEqual(calls.slice(-2).map(c => c[0]), ['goals/pause', 'goals/get'], '冲突只回读，不自动重放动作');
+  await Promise.resolve();
+  assert.equal(api.activity.goalRevision, 9);
+
+  const file = { receiptId: 'one' }, added = { receiptId: 'two' };
+  api.attachmentList = [file];
+  replies.push(ok(undefined), ok({ result: { kind: 'error', text: '命令被拒' } }));
+  assert.notEqual((await api.executeCommand('/plan')).code, 'command.executed');
+  assert.equal((await api.executeCommand('/plan off', [file])).params.reason, '命令被拒');
+  assert.deepEqual(api.attachmentList, [file]);
+  const ack = Promise.withResolvers();
+  replies.push(ack.promise);
+  const submitting = api.executeCommand('/plan 检查', [file]);
+  assert.deepEqual(calls.at(-1), ['commands/execute', {
+    agentId: 'A', line: '/plan 检查', submittedAttachments: [{ type: 'file', receiptId: 'one' }]
+  }]);
+  api.attachmentList = [file, added];
+  ack.resolve(ok({ commandId: 'c', result: { kind: 'success' } }));
+  assert.equal((await submitting).code, 'command.executed');
+  assert.deepEqual([...api.attachmentList], [added]);
+  const lateAck = Promise.withResolvers();
+  replies.push(lateAck.promise);
+  const another = api.executeCommand('/plan 附件', [added]);
+  api.parkedAttachments.set('5:local:A', [added]);
+  api.mobileHostId = 'other';
+  api.hostRevision++;
+  api.attachmentList = [file];
+  lateAck.resolve(ok({ commandId: 'c2', result: { kind: 'success' } }));
+  await another;
+  assert.equal(api.parkedAttachments.size, 0);
+  assert.deepEqual(api.attachmentList, [file], '同名会话的晚到命令只移除原主机的回执');
+}
+
+await verify(hub, activity);
+if (process.argv.includes('--self-test')) {
+  for (const [from, to] of [
+    ["origin === 'tool-goal'", "origin === 'user'"],
+    ["origin === 'goal' && getString(source, 'goalId')", "origin === 'goal'"],
+    ['owner.goalRevision !== revision', 'false'],
+    ['owner.goalChangeId === before', 'true'],
+    ["getNumber(ref, 'revision') !== revision + 1", 'false'],
+    ['owner.goalWriting) { return', 'false) { return'],
+    ['owner !== this.activity || agent !== this.selectedSessionId', 'agent !== this.selectedSessionId'],
+    ['read !== owner.goalReadId', 'false'],
+    ["getString(settled, 'kind') !== 'success'", 'false'],
+    ['commandsExecutePayload(agent, name, attachments)', 'commandsExecutePayload(agent, name)'],
+    ['this.consumeSubmittedFiles(scopeHost, agent, files)', 'this.notify()']
+  ]) {
+    const mutant = hub.replace(from, to);
+    assert.notEqual(mutant, hub, '变异未生效 ' + from);
+    await assert.rejects(verify(mutant, activity), assert.AssertionError, '未能检出 ' + from);
+  }
+  for (const [from, to] of [['seq <= (this.revisions.get(key) ?? -1)', 'false'],
+    ['this.planPending = pending', 'this.planPending = false'], ['this.goalText = phase', 'this.goalText = false && phase']]) {
+    const mutant = activity.replace(from, to);
+    assert.notEqual(mutant, activity);
+    await assert.rejects(verify(hub, mutant), assert.AssertionError, '未能检出 ' + from);
+  }
+}
+console.log('PASS 手机目标生命周期、计划投影、命令业务回执与附件隔离');

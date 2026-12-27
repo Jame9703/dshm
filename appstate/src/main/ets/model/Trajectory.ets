@@ -35,6 +35,15 @@ export enum TrajectoryKind {
   ERROR = 'error'
 }
 
+/** 用户消息里的只读附件摘要。禁止携带回执、存储标识、路径及原始数据。 */
+export interface MessageAttachment {
+  kind: string;
+  name: string;
+  /** 未知大小为 -1，零字节文件为 0。 */
+  bytes: number;
+  mediaType: string;
+}
+
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
 export interface TrajectoryItem {
   id: string;
@@ -43,6 +52,9 @@ export interface TrajectoryItem {
   at: number;
   /** 正文（Markdown；仅 MESSAGE / REASONING / ERROR 使用） */
   body: string;
+  /** 仅含附件的用户消息为 ''；未拆分附件的旧消息仍用 body。 */
+  userText?: string;
+  userAttachments?: MessageAttachment[];
   /**
    * 思考内容（仅 MESSAGE；E107）。
    *
@@ -153,7 +165,13 @@ export function makeItem(id: string, kind: TrajectoryKind, at: number): Trajecto
  */
 export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryItem): TrajectoryItem {
   const merged: TrajectoryItem = makeItem(previous.id, next.kind, Math.max(previous.at, next.at));
-  merged.body = next.body.length > 0 ? next.body : previous.body;
+  // 与正文采用同一来源，防止新正文复用旧附件，也不能把仅附件消息当空正文丢掉。
+  const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ? next : previous;
+  merged.body = source.body;
+  if (source.userAttachments !== undefined) {
+    merged.userAttachments = source.userAttachments;
+    merged.userText = source.userText;
+  }
   // 思考内容与内部标记同样需要保留：合并重复事件时不能把 reasoning 丢掉
   merged.reasoning = next.reasoning.length > 0 ? next.reasoning : previous.reasoning;
   merged.speaker = next.speaker;

@@ -36,7 +36,7 @@ import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
-import { SessionActivity } from '../model/SessionActivity';
+import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getNumber, getRecord, getString, readPath } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
@@ -55,6 +55,7 @@ import {
   EventFamily,
   EVENT_CREDENTIALS_REFERENCE_UPDATED,
   EVENT_COMMANDS_CHANGE,
+  EVENT_GOAL_ACTIVATION_CHANGED,
   EVENT_PERMISSION_CATALOG_CHANGED,
   EVENT_SETTINGS_DOCUMENT_UPDATED,
   EVENT_TURN_END,
@@ -89,6 +90,7 @@ import {
   SESSION_CONTROL_ENDPOINT,
   SESSION_CREATE_ENDPOINT,
   SESSION_FOLLOW_ENDPOINT,
+  SESSION_FORK_ENDPOINT,
   SESSION_LIST_ENDPOINT,
   SESSION_PROMPT_ENDPOINT,
   SESSION_UPDATE_QUEUE_ENDPOINT,
@@ -105,6 +107,10 @@ import {
   WORKSPACE_FILES_CHANGES_ENDPOINT,
   GOALS_GET_ENDPOINT,
   GOALS_CREATE_ENDPOINT,
+  GOALS_EDIT_ENDPOINT,
+  GOALS_PAUSE_ENDPOINT,
+  GOALS_RESUME_ENDPOINT,
+  GOALS_CLEAR_ENDPOINT,
   MESSAGE_FEEDBACK_DELETE_ENDPOINT,
   MESSAGE_FEEDBACK_LIST_ENDPOINT,
   MESSAGE_FEEDBACK_PUT_ENDPOINT,
@@ -140,7 +146,7 @@ import {
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { PendingChoice, PendingItem, TrajectoryItem } from '../model/Trajectory';
+import type { MessageAttachment, PendingChoice, PendingItem, TrajectoryItem } from '../model/Trajectory';
 import {
   projectCredentials,
   projectSettingsEntries,
@@ -199,10 +205,12 @@ import {
   projectFileReferences,
   projectFileUpload,
   projectQueuedItems,
+  projectSessionFork,
   projectSessionPrompt,
   projectSessionReferences,
   projectSessionPage,
   sessionCursorOf,
+  sessionForkPayload,
   followSubagentAddress,
   sessionPageEndpoint,
   sessionPagePayload,
@@ -239,6 +247,7 @@ import type {
   QueuedItem,
   QueueActionBody,
   ReferenceCandidate,
+  SessionForkValue,
   SessionPageValue,
   WorkspaceBytesWire
 } from '../model/Wire';
@@ -358,6 +367,10 @@ export interface HubSnapshot {
   models: ModelOption[];
   /** Host 为未配置会话准备的默认模型选择（无则 undefined，界面保持当前选择） */
   defaultSelection: ModelSelection | undefined;
+  /** 当前会话下一步选择。没有投影时不从默认模型或上个会话补造选择。 */
+  sessionSelection: ModelSelection | undefined;
+  sessionModelSelectable: boolean;
+  sessionModelUsesDefault: boolean;
   /**
    * 宿主报告的权限组合（E124）：`currentValue` 当前访问模式，`options` 可选集合。
    * 空串 / 空数组表示宿主没有投影它（那时界面不显示这一行，而不是编一个默认值）。
@@ -384,6 +397,8 @@ export interface HubSnapshot {
   permissionSaving: boolean;
   /** 会话统计与 Token 用量（E125；字段缺失一律 0，表示"没有"而不是"未探测"） */
   replyTokens: Map<string, number>;
+  /** 主会话最后一条助手消息的轨迹 id → 对应的已完成轮次结束序号。 */
+  replyForkSeq: Map<string, number>;
   statsTurns: number;
   statsSteps: number;
   statsLlmMs: number;
@@ -440,9 +455,17 @@ export interface HubSnapshot {
   settingsStates: SettingsNamespaceState[];
   /** 斜杠命令目录（**全部来自 Host**；未连接或未拉到时为空数组） */
   commands: CommandCandidate[];
+  commandsFor?: string;
   /** 长期任务目标（E242：`goals/get`；空串=该会话没有目标） */
   goalText: string;
   goalNote: string;
+  goalId: string;
+  goalRevision: number;
+  goalPhase: string;
+  goalActivation: string;
+  goalBlockedReason: string;
+  goalRoundsStarted: number;
+  goalMaxRounds: number;
   /** 计划模式（E201：`plan` 投影的 active/pending） */
   planActive: boolean;
   planPending: boolean;
@@ -532,6 +555,29 @@ interface HubPressPrefetchEntry {
   pending: Promise<RpcResult | undefined> | undefined;
 }
 
+interface GoalEditRequest {
+  objective: string;
+  maxGoalRounds?: number;
+}
+
+interface GoalVersionRef {
+  id: string;
+  revision: number;
+}
+
+interface CreatedGoalView extends GoalVersionRef {
+  objective: string;
+  maxGoalRounds: number;
+  phase: string;
+  activation: string;
+}
+
+interface GoalWriteArgs {
+  agentId: string;
+  ref?: GoalVersionRef;
+  request?: GoalEditRequest;
+}
+
 export class SessionHub {
   private static instance: SessionHub | undefined;
 
@@ -544,6 +590,16 @@ export class SessionHub {
   }
 
   private conn: Connection;
+
+  /** 供用户主动打开的终端复用当前连接。 */
+  terminalConnection(): Connection {
+    return this.conn;
+  }
+
+  terminalHostRevision(): number {
+    return this.hostRevision;
+  }
+
   private listeners: HubSubscriber[] = [];
 
   // ── 状态 ──
@@ -650,6 +706,8 @@ export class SessionHub {
       this.dropPressPrefetch();
     }
     this.hostRevision++;
+    this.models = [];
+    this.defaultSelection = undefined;
     this.presetRows = [];
     this.presetNote = '';
     this.settingsGroups = [];
@@ -684,7 +742,6 @@ export class SessionHub {
     this.sessions = [];
     this.commands = [];
     this.commandsFor = '';
-    this.goalText = '';
     this.goalNote = '';
     this.trajectoryList = [];
     this.pendingList = [];
@@ -697,6 +754,7 @@ export class SessionHub {
   }
   private models: ModelOption[] = [];
   private defaultSelection: ModelSelection | undefined = undefined;
+  private catalogRequest: Object | undefined = undefined;
   private plugins: PluginItem[] = [];
   private credentials: CredentialItem[] = [];
   /**
@@ -781,15 +839,6 @@ export class SessionHub {
   private commands: CommandCandidate[] = [];
   /** 命令目录是为哪个会话拉的（切会话后必须重拉，否则命令集是别人的） */
   private commandsFor: string = '';
-  /**
-   * 计划模式状态（E201：宿主计算的 `plan` 投影）。
-   *
-   * 官方 `ui-plan` 的 chip 判据是"**生效目标**是计划模式"=`pending ? !active : active`
-   * （`pending` = 用户刚切换、等宿主确认）。我们原样读这两个布尔值，由视图层用同一条公式推导显示。
-   * **没有专用端点**：切换走 `plan` 命令（命令面板已能执行，E190）。
-   */
-  private planActive: boolean = false;
-  private planPending: boolean = false;
   /** `@` 引用候选（来自 `fileReferences/list` + `sessionReferenceResolver/candidates`） */
   private references: ReferenceCandidate[] = [];
   /** 引用候选对应的查询串（回包只对得上这个查询，用于丢弃过期回包） */
@@ -802,13 +851,7 @@ export class SessionHub {
   private fileTreeFor: string = '';
   /** 文件变更流的取消句柄（E226：`workspaceFiles/changes`） */
   private cancelFileChanges: (() => void) | undefined = undefined;
-  /**
-   * 长期任务目标（E242：官方 `ui-goal` 的目标栏数据源）。
-   *
-   * 契约（已核对）：`goals/get` 参数只有 `agentId`；同一族还有 `create/edit/pause/complete/clear`
-   * （`agentId` + `ref`/`request`）。**回复形状未确证** ⇒ 解析容忍多种可能，都不中就把真实顶层键记账（不猜）。
-   */
-  private goalText: string = '';
+  /** 目标与计划的值由 SessionActivity 按会话及投影序号维护。 */
   private goalNote: string = '';
   /** 消息级反馈（E253：`messageFeedback/list`；按 messageId 查） */
   private feedbackRows: FeedbackRow[] = [];
@@ -1233,6 +1276,9 @@ export class SessionHub {
       unknownEventTypes: this.unknownTypes,
       models: this.models,
       defaultSelection: this.defaultSelection,
+      sessionSelection: this.activity.sessionSelection,
+      sessionModelSelectable: this.selectedSubagentParentId.length === 0 || this.selectedSubagentMode === 'continuable',
+      sessionModelUsesDefault: this.selectedSubagentParentId.length === 0,
       permissionsCurrent: this.permissionsCurrent,
       permissionsOptions: this.permissionsOptions,
       permissionOptions: this.permissionCatalog.options,
@@ -1247,6 +1293,7 @@ export class SessionHub {
       permissionError: this.permissionError,
       permissionSaving: this.permissionSaving,
       replyTokens: this.activity.replyTokens,
+      replyForkSeq: this.replyForks(),
       statsTurns: this.activity.statsTurns,
       statsSteps: this.activity.statsSteps,
       statsLlmMs: this.activity.statsLlmMs,
@@ -1275,10 +1322,18 @@ export class SessionHub {
       piAiProviders: this.piAiViews,
       piAiProtocols: this.piAiProtocolList,
       commands: this.commands,
-      goalText: this.goalText,
-      goalNote: this.goalNote,
-      planActive: this.planActive,
-      planPending: this.planPending,
+      commandsFor: this.commandsFor,
+      goalText: this.activity.goalText,
+      goalNote: this.activity.goalText.length > 0 ? '' : this.goalNote,
+      goalId: this.activity.goalId,
+      goalRevision: this.activity.goalRevision,
+      goalPhase: this.activity.goalPhase,
+      goalActivation: this.activity.goalActivation,
+      goalBlockedReason: this.activity.goalBlockedReason,
+      goalRoundsStarted: this.activity.goalRoundsStarted,
+      goalMaxRounds: this.activity.goalMaxRounds,
+      planActive: this.activity.planActive,
+      planPending: this.activity.planPending,
       references: this.references,
       fileNodes: this.fileNodes,
       fileTruncated: this.fileTruncated,
@@ -1364,6 +1419,11 @@ export class SessionHub {
       if (name === EVENT_SETTINGS_DOCUMENT_UPDATED || name === EVENT_CREDENTIALS_REFERENCE_UPDATED) {
         this.scheduleSettingsRefresh();
       }
+      // .52 后台保存默认模型；命令回应不能证明持久化成功，等实际变更通知再重读目录。
+      if (name === EVENT_SETTINGS_DOCUMENT_UPDATED && this.unaryReady
+        && readPath(raw, 'args.0') === 'agent-default-model') {
+        this.loadHostFacts(true).catch((_err: Object): void => {});
+      }
       // 命令目录是插件装的：插件启用/禁用后命令集会变。上游为此发了
       // `commands/change`。不接它，用户会一直看到一批已经失效的命令。
       if (name === EVENT_COMMANDS_CHANGE) {
@@ -1371,6 +1431,18 @@ export class SessionHub {
       }
       if (name === EVENT_PERMISSION_CATALOG_CHANGED) {
         this.refreshPermissionCatalog();
+      }
+      if (name === EVENT_GOAL_ACTIVATION_CHANGED) {
+        const change: Object | undefined = readPath(raw, 'args.0');
+        if (this.selectedSessionId.length > 0 && getString(change, 'sessionId') === this.selectedSessionId) {
+          const goal: Object | undefined = getRecord(change, 'goal');
+          if (goal !== undefined && this.activity.setGoalActivation(goal)) {
+            this.notify();
+          } else {
+            // 激活通知可能在对应的持久投影之前到达，按当前会话回读确认。
+            this.refreshGoal().catch((_err: Object): void => {});
+          }
+        }
       }
       return;
     }
@@ -1595,24 +1667,35 @@ export class SessionHub {
    * 「对应页面为空 + 可解释」，而不是让整个连接失败。
    */
   async loadStaticFacts(): Promise<void> {
+    await this.loadHostFacts(false);
+  }
+
+  private async loadHostFacts(catalogOnly: boolean): Promise<void> {
     const host: number = this.hostRevision;
     const empty: Record<string, Object> = {};
 
     const catalogArgs: Object | undefined = argsFor(MODEL_CATALOG_ENDPOINT, empty as Object);
     if (catalogArgs !== undefined) {
+      this.catalogRequest = catalogArgs;
       let result: RpcResult = await this.conn.call(MODEL_CATALOG_ENDPOINT, catalogArgs);
+      if (host !== this.hostRevision) { return; }
       // 两版目录都是无参只读。仅路径不存在时回退，避免重复请求或掩盖鉴权失败。
-      if (!result.ok && result.error?.httpStatus === 404) {
+      if (this.catalogRequest === catalogArgs && !result.ok && result.error?.httpStatus === 404) {
         result = await this.conn.call(LEGACY_MODEL_CATALOG_ENDPOINT, catalogArgs);
       }
-      if (result.ok) {
+      if (host !== this.hostRevision) { return; }
+      if (this.catalogRequest === catalogArgs && result.ok) {
         this.models = projectModelCatalog(result.value);
         this.defaultSelection = projectDefaultSelection(result.value);
         this.record(`modelCatalog ok ${this.models.length} 个模型`);
-      } else {
+      } else if (this.catalogRequest === catalogArgs) {
         const f = result.error;
         this.record(`modelCatalog fail ${f === undefined ? '?' : f.code}`);
       }
+    }
+    if (catalogOnly) {
+      this.notify();
+      return;
     }
 
     const pluginArgs: Object | undefined = argsFor(PLUGIN_INVENTORY_ENDPOINT, empty as Object);
@@ -1871,6 +1954,7 @@ export class SessionHub {
    * 换模型时把旧档位带过去可能不被接受，所以调用方应在换模型时给出该模型支持的档位。
    */
   async setDefaultModel(provider: string, model: string, effort: string): Promise<string> {
+    const host: number = this.hostRevision;
     if (provider.length === 0 || model.length === 0) {
       return '未选择模型：provider 与 model 都不能为空。';
     }
@@ -1883,6 +1967,8 @@ export class SessionHub {
     const done: string[] = [];
     for (let i = 0; i < fields.length; i++) {
       const res: SettingsWriteResult = await this.writeSetting(`agent-default-model.${fields[i]}`, values[i]);
+      // 中途切换主机后，绝不能把剩余字段写到新的设置命名空间。
+      if (host !== this.hostRevision) { return ''; }
       if (res.outcome !== SettingsWriteOutcome.OK) {
         this.lastError = res.message;
         this.notify();
@@ -1892,6 +1978,7 @@ export class SessionHub {
     }
     // 默认模型变了 ⇒ 模型目录里的 defaultSelection 也会变：重拉静态事实让界面同步
     await this.loadStaticFacts();
+    if (host !== this.hostRevision) { return ''; }
     this.record(`默认模型 → ${provider}/${model}${effort.length > 0 ? ` · ${effort}` : ''}`);
     this.notify();
     return `默认模型已设为 ${provider} / ${model}${effort.length > 0 ? ` · 推理强度 ${effort}` : ''}。新会话会用它。`;
@@ -2763,6 +2850,52 @@ export class SessionHub {
     this.refreshSessions();
   }
 
+  /** 只允许明确出现在主会话列表中的普通会话。子智能体、侧话题、回退记录不提供入口。 */
+  private replyForks(): Map<string, number> {
+    const cuts: Map<string, number> = this.activity.replyForkSeq;
+    if (cuts.size === 0) { return cuts; }
+    if (this.unaryReady && this.selectedSessionId.length > 0 && this.selectedSubagentParentId.length === 0
+      && this.sessions.some((row: SessionListItem): boolean => row.id === this.selectedSessionId
+        && row.origin === '' && row.parentSessionId === '')) {
+      return cuts;
+    }
+    return new Map<string, number>();
+  }
+
+  /** 仅创建分支，打开子会话由仍在原页面的调用方决定。绝不回退为省略 atSeq 的最新轮次。 */
+  async forkReply(itemId: string, atSeq: number, expectedSessionId: string = ''): Promise<string> {
+    const parent: string = this.selectedSessionId;
+    const owner: SessionActivity = this.activity;
+    if (owner.forkPending || (expectedSessionId.length > 0 && parent !== expectedSessionId)
+      || !Number.isSafeInteger(atSeq) || atSeq < 0 || this.replyForks().get(itemId) !== atSeq) {
+      return '';
+    }
+    const message: TrajectoryItem | undefined = this.trajectoryList.find(
+      (row: TrajectoryItem): boolean => row.id === itemId);
+    if (message === undefined || message.kind !== TrajectoryKind.MESSAGE || message.speaker !== Speaker.ASSISTANT
+      || message.internal || message.streaming || message.body.trim().length === 0) {
+      return '';
+    }
+    const args: Object | undefined = sessionForkPayload(SESSION_FORK_ENDPOINT, parent, atSeq);
+    if (args === undefined) { return ''; }
+    const host: number = this.hostRevision;
+    const epoch: number = this.followEpoch;
+    owner.forkPending = true;
+    try {
+      const result: RpcResult = await this.conn.call(SESSION_FORK_ENDPOINT, args);
+      if (!result.ok || parent !== this.selectedSessionId || owner !== this.activity
+        || host !== this.hostRevision || epoch !== this.followEpoch || this.replyForks().get(itemId) !== atSeq) {
+        return '';
+      }
+      const child: SessionForkValue | undefined = projectSessionFork(result.value);
+      return child !== undefined && child.sessionId !== parent ? child.sessionId : '';
+    } catch (err) {
+      return '';
+    } finally {
+      owner.forkPending = false;
+    }
+  }
+
   /**
    * 选中会话并打开它的轨迹流。
    *
@@ -2846,10 +2979,7 @@ export class SessionHub {
       this.trajectoryList = [];
       this.commands = [];
       this.commandsFor = '';
-      this.goalText = '';
       this.goalNote = '';
-      this.planActive = false;
-      this.planPending = false;
       if (this.mobileAttachmentScoped === true) {
         // 手机端按「主机 + 会话」暂存回执：离开时挂到原会话，回来时取回；其它会话/主机的草稿互不可见。
         const knownDrafts: Map<string, PendingAttachment[]> | undefined = this.parkedAttachments;
@@ -2874,6 +3004,10 @@ export class SessionHub {
       // 排队项同理：它是**每个会话各自**的队列。切会话后旧列表必须清空，
       // 否则用户会对着 A 会话的队列项在 B 会话上点"插话"。
       this.activity = new SessionActivity();
+      // 用当前会话自己的列表快照填充首屏，控制流和 follow 再按各投影的 seq 补新值。
+      const selected: SessionListItem | undefined = this.sessions?.find(
+        (row: SessionListItem): boolean => row.id === sessionId);
+      if (selected !== undefined) { this.activity.snapshot(getRecord(selected.raw, 'projections')); }
       // 后台任务同样是**每个会话各自**的注册表：切会话后不清空会把 A 会话的任务显示在 B 上
       this.jobs = [];
     }
@@ -3295,8 +3429,9 @@ export class SessionHub {
       return;
     }
     const revision: number = this.hostRevision;
+    const owner: SessionActivity = this.activity;
     const result: RpcResult = await this.conn.call(commandsListEndpoint(), payload);
-    if (revision !== this.hostRevision || this.selectedSessionId !== agentId) {
+    if (owner !== this.activity || revision !== this.hostRevision || this.selectedSessionId !== agentId) {
       return;
     }
     if (!result.ok) {
@@ -3731,18 +3866,6 @@ export class SessionHub {
      * 这里按结构取出来（`options` 允许缺失：缺失表示这一档没有可选集合），
      * 让界面显示**宿主真正报告的档位**。
      */
-    /*
-     * E201：`plan` 投影（计划模式）。
-     *
-     * 官方 chip 的判据是"**生效目标**是计划模式"=`pending ? !active : active`
-     * （`pending` 表示用户刚切换、等宿主确认）。我们原样读这两个布尔值，
-     * 由视图层用同一条公式推导显示——**不自己发明状态**。
-     */
-    const plan: Object | undefined = typed['plan'];
-    if (plan !== undefined) {
-      this.planActive = getBoolean(plan, 'active') === true;
-      this.planPending = getBoolean(plan, 'pending') === true;
-    }
     const permissions: Object | undefined = typed[PROJECTION_PERMISSIONS];
     if (permissions !== undefined) {
       const current: string = getString(permissions, 'currentValue') ?? '';
@@ -4262,7 +4385,7 @@ export class SessionHub {
     return noticeWith('permission.session.set', 'preset', preset);
   }
 
-  async executeCommand(name: string): Promise<ActionNotice> {
+  async executeCommand(name: string, files: PendingAttachment[] = []): Promise<ActionNotice> {
     if (!this.unaryReady) {
       return noticeWith('offline', 'action', 'commands.execute');
     }
@@ -4274,7 +4397,17 @@ export class SessionHub {
     if (name.length === 0) {
       return notice('command.no-name');
     }
-    const payload: Object | undefined = commandsExecutePayload(agent, name);
+    const owner: SessionActivity = this.activity;
+    const revision: number = this.hostRevision;
+    const scopeHost: string = this.mobileHostId;
+    const attachments: PromptContentPart[] = [];
+    for (const file of files) {
+      if (this.attachmentList.indexOf(file) < 0) {
+        return notice('command.not-loaded');
+      }
+      attachments.push(filePart(file.receiptId));
+    }
+    const payload: Object | undefined = commandsExecutePayload(agent, name, attachments);
     if (payload === undefined) {
       return noticeWith('contract.missing', 'endpoint', commandsExecuteEndpoint());
     }
@@ -4286,7 +4419,24 @@ export class SessionHub {
       this.record('commands/execute fail ' + code + ' ' + (f === undefined ? '' : f.message));
       return noticeWith('command.failed', 'reason', why);
     }
-    this.record('commands/execute ok ' + name);
+    // 命令未注册时返回 undefined；处理器拒绝时 RPC 仍然成功，但 result.kind 为 error。
+    const settled: Object | undefined = getRecord(result.value, 'result');
+    if (getString(settled, 'kind') !== 'success') {
+      const reason: string = getString(settled, 'text') ?? '';
+      return reason.length > 0 ? noticeWith('command.failed', 'reason', reason) : notice('command.not-loaded');
+    }
+    if (files.length > 0) {
+      this.consumeSubmittedFiles(scopeHost, agent, files);
+    }
+    if (owner === this.activity && revision === this.hostRevision && this.selectedSessionId === agent) {
+      // 控制流不可用时用列表投影补齐状态，不重复发送命令。
+      if (/^\/goal(?:\s|$)/.test(name)) {
+        this.refreshGoal().catch((_err: Object): void => {});
+      } else if (/^\/plan(?:\s|$)/.test(name) && !this.controlReady) {
+        this.refreshSessions().catch((_err: Object): void => {});
+      }
+    }
+    this.record('commands/execute ok');
     return noticeWith('command.executed', 'name', name);
   }
   /**
@@ -4311,11 +4461,24 @@ export class SessionHub {
     if (provider.length === 0 || model.length === 0) {
       return notice('model.incomplete');
     }
-    const payload: Object | undefined = sessionSelectModelPayload(scope, provider, model, effort);
-    if (payload === undefined) {
-      return noticeWith('contract.missing', 'endpoint', sessionSelectModelEndpoint());
+    const child: boolean = this.selectedSubagentParentId.length > 0;
+    if (child && this.selectedSubagentMode !== 'continuable') {
+      return notice('model.select.failed');
     }
-    const result: RpcResult = await this.conn.call(sessionSelectModelEndpoint(), payload);
+    const owner: SessionActivity = this.activity;
+    const host: number = this.hostRevision;
+    const epoch: number = this.followEpoch;
+    const request: number = ++owner.modelWriteId;
+    const endpoint: string = sessionSelectModelEndpoint(child);
+    const payload: Object | undefined = sessionSelectModelPayload(scope, provider, model, effort, child);
+    if (payload === undefined) {
+      return noticeWith('contract.missing', 'endpoint', endpoint);
+    }
+    const result: RpcResult = await this.conn.call(endpoint, payload);
+    if (host !== this.hostRevision || epoch !== this.followEpoch || owner !== this.activity
+      || scope !== this.selectedSessionId || request !== owner.modelWriteId) {
+      return notice('model.needs-session');
+    }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -4323,109 +4486,156 @@ export class SessionHub {
       this.record('session/selectModel fail ' + code + ' ' + (f === undefined ? '' : f.message));
       return noticeWith('model.select.failed', 'reason', why);
     }
+    const selected: ModelSelection | undefined = sessionModelSelection(getRecord(result.value, 'selected'));
+    if (selected === undefined || selected.provider !== provider || selected.modelId !== model || selected.effort !== effort) {
+      return notice('model.select.failed');
+    }
+    // 回执不带投影序号。不得用它覆盖更晚的控制帧，缺失时只回读，不重发选择。
+    const projected: ModelSelection | undefined = owner.sessionSelection;
+    if (!child && (projected === undefined || projected.provider !== provider
+      || projected.modelId !== model || projected.effort !== effort)) {
+      this.refreshSessions().catch((_err: Object): void => {});
+    }
     this.record('session/selectModel ok ' + provider + '/' + model + ' effort=' + effort);
     return noticeWith('model.selected', 'model', provider + '/' + model);
   }
 
-  /**
-   * 读取**长期任务目标**（E242：官方 `ui-goal` 的目标栏）。
-   *
-   * 与 commands/list 相同，agentId 取发起时选中的会话。
-   * 【形状未确证】回复可能是 `{goal:{…}}`、`{goal:"…"}` 或直接含 `text/objective/title`
-   * ⇒ 三种都试；都不中就把**真实顶层键**记账并如实告知，**不猜键名**。
-   */
+  /** 无目标的合法结果是 undefined。目标变更、激活事件或切换会话会使在途读取过期。 */
   async refreshGoal(): Promise<void> {
-    if (!this.unaryReady) {
-      this.goalNote = '尚未连接 Host，目标未读取。';
-      this.notify();
-      return;
-    }
     const agent: string = this.selectedSessionId;
-    if (agent.length === 0) {
-      this.goalText = '';
-      this.goalNote = '目标取决于具体会话：请先选中一个会话。';
-      this.notify();
+    if (!this.unaryReady || agent.length === 0) {
       return;
     }
-    const inner: Record<string, Object> = {};
-    inner['agentId'] = agent;
-    const args: Object | undefined = argsFor(GOALS_GET_ENDPOINT, inner as Object);
+    const owner: SessionActivity = this.activity;
+    const revision: number = this.hostRevision;
+    const body: GoalWriteArgs = { agentId: agent };
+    const args: Object | undefined = argsFor(GOALS_GET_ENDPOINT, body);
     if (args === undefined) {
       this.goalNote = '兼容面缺少目标端点的参数契约。';
       this.notify();
       return;
     }
-    const revision: number = this.hostRevision;
+    const read: number = ++owner.goalReadId;
     const result: RpcResult = await this.conn.call(GOALS_GET_ENDPOINT, args);
-    if (revision !== this.hostRevision || agent !== this.selectedSessionId) {
+    if (revision !== this.hostRevision || agent !== this.selectedSessionId ||
+      owner !== this.activity || read !== owner.goalReadId) {
       return;
     }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
-      this.goalText = '';
       this.goalNote = '目标读取失败：' + friendlyFailure(code, f === undefined ? '' : f.message);
       this.record('goals/get fail ' + code);
-      this.notify();
-      return;
+    } else if (owner.setGoal(result.value)) {
+      this.goalNote = '';
+    } else if (owner.goalId.length === 0) {
+      // 早期 Host 仅返回文本。可展示，未提供版本时不发带 ref 的修改。
+      owner.goalText = goalTextFromReply(result.value) ?? '';
     }
-    const value: Object | undefined = result.value;
-    const parsed: string | undefined = goalTextFromReply(value);
-    if (parsed === undefined) {
-      const keys: string = value === undefined ? '(空回复)' : Object.keys(value as Record<string, Object>).join(', ');
-      this.goalText = '';
-      this.goalNote = '宿主返回的目标形状未识别（顶层键：' + keys + '）；已记账，待按真实形状收紧解析。';
-      this.record('goals/get shape unknown keys=' + keys);
-      this.notify();
-      return;
-    }
-    this.goalText = parsed;
-    // 空串是**合法结果**（该会话没有设定目标），不是错误——如实说明，别让用户以为坏了
-    this.goalNote = parsed.length === 0 ? '该会话当前没有长期目标。' : '';
-    this.record('goals/get ok len=' + parsed.length);
     this.notify();
   }
 
-  /** 创建当前会话的长期目标（官方 `goals/create` 路径）。 */
-  async createGoal(objective: string): Promise<ActionNotice> {
-    const text: string = objective.trim();
-    if (!this.unaryReady) {
-      return noticeWith('offline', 'action', 'goal.create');
-    }
+  async createGoal(objective: string, maxRounds: number = 0): Promise<ActionNotice> {
+    return this.writeGoal(GOALS_CREATE_ENDPOINT, 'goal.created', '', 0, objective, maxRounds);
+  }
+
+  async editGoal(objective: string, id: string, revision: number, maxRounds: number = 0): Promise<ActionNotice> {
+    return this.writeGoal(GOALS_EDIT_ENDPOINT, 'goal.edited', id, revision, objective, maxRounds);
+  }
+
+  async pauseGoal(id: string, revision: number): Promise<ActionNotice> {
+    return this.writeGoal(GOALS_PAUSE_ENDPOINT, 'goal.paused', id, revision);
+  }
+
+  async resumeGoal(id: string, revision: number): Promise<ActionNotice> {
+    return this.writeGoal(GOALS_RESUME_ENDPOINT, 'goal.resumed', id, revision);
+  }
+
+  async clearGoal(id: string, revision: number): Promise<ActionNotice> {
+    return this.writeGoal(GOALS_CLEAR_ENDPOINT, 'goal.cleared', id, revision);
+  }
+
+  /** 更新使用打开编辑器时的 ref，拒绝基于过期版本覆写。写失败只回读，不自动重放动作。 */
+  private async writeGoal(endpoint: string, success: string, id: string, revision: number,
+    objective: string = '', maxRounds: number = 0): Promise<ActionNotice> {
     const agent: string = this.selectedSessionId;
-    if (agent.length === 0) {
-      return notice('goal.needs-session');
+    const owner: SessionActivity = this.activity;
+    const host: number = this.hostRevision;
+    if (!this.unaryReady) {
+      return noticeWith('offline', 'action', endpoint);
     }
-    if (text.length === 0) {
-      return noticeWith('goal.empty', 'action', 'goal.create');
+    if (!agent) { return notice('goal.needs-session'); }
+    if (owner.goalWriting) { return notice('goal.busy'); }
+    const creating: boolean = endpoint === GOALS_CREATE_ENDPOINT;
+    const text: string = objective.trim();
+    const body: GoalWriteArgs = { agentId: agent };
+    if (!creating) {
+      if (!id || revision < 1 || owner.goalId !== id || owner.goalRevision !== revision) {
+        return notice('goal.stale');
+      }
+      body.ref = { id: id, revision: revision };
     }
-    const request: Record<string, string> = { 'objective': text };
-    const inner: Record<string, Object> = {
-      'agentId': agent,
-      'request': request as Object
-    };
-    const args: Object | undefined = argsFor(GOALS_CREATE_ENDPOINT, inner as Object);
+    if (creating || endpoint === GOALS_EDIT_ENDPOINT) {
+      if (!text) { return notice('goal.empty'); }
+      if (!Number.isSafeInteger(maxRounds) || maxRounds < 0 ||
+        (!creating && maxRounds > 0 && maxRounds < owner.goalRoundsStarted)) {
+        return notice('goal.invalid-limit');
+      }
+      const request: GoalEditRequest = { objective: text };
+      if (maxRounds > 0) { request.maxGoalRounds = maxRounds; }
+      body.request = request;
+    }
+    const args: Object | undefined = argsFor(endpoint, body);
     if (args === undefined) {
-      return noticeWith('contract.missing', 'endpoint', GOALS_CREATE_ENDPOINT);
+      return noticeWith('contract.missing', 'endpoint', endpoint);
     }
-    const revision: number = this.hostRevision;
-    const result: RpcResult = await this.conn.call(GOALS_CREATE_ENDPOINT, args);
-    if (revision !== this.hostRevision || agent !== this.selectedSessionId) {
-      return notice('goal.needs-session');
+    owner.goalWriting = true;
+    owner.goalReadId++;
+    const before: number = owner.goalChangeId;
+    try {
+      const result: RpcResult = await this.conn.call(endpoint, args);
+      if (host !== this.hostRevision || owner !== this.activity || agent !== this.selectedSessionId) {
+        return notice('goal.needs-session');
+      }
+      owner.goalReadId++;
+      if (!result.ok) {
+        const f = result.error;
+        const code: string = f === undefined ? 'unknown' : f.code;
+        this.refreshGoal().catch((_err: Object): void => {});
+        return noticeWith('goal.failed', 'reason', friendlyFailure(code, f === undefined ? '' : f.message));
+      }
+      // create 返回 ref，clear 返回墓碑 ref，其他修改返回带新版本的完整视图。
+      const ref: Object | undefined = creating ? getRecord(result.value, 'ref') : result.value;
+      const updatedId: string = getString(ref, 'id') ?? '';
+      if (!updatedId || (!creating && updatedId !== id) || getNumber(ref, 'revision') !== revision + 1) {
+        this.refreshGoal().catch((_err: Object): void => {});
+        return notice('goal.failed');
+      }
+      if (creating && owner.goalChangeId === before) {
+        // 控制流可能先于创建回执发布更新或清除事件，此时保留较新的状态。
+        const goal: CreatedGoalView = {
+          id: updatedId,
+          revision: 1,
+          objective: text,
+          maxGoalRounds: maxRounds,
+          phase: 'active',
+          activation: 'armed'
+        };
+        owner.setGoal(goal);
+      } else if (!creating && owner.goalId === id && owner.goalRevision === revision) {
+        if (endpoint === GOALS_CLEAR_ENDPOINT) {
+          owner.setGoal(undefined);
+        } else if (!owner.setGoal(result.value)) {
+          this.refreshGoal().catch((_err: Object): void => {});
+          return notice('goal.failed');
+        }
+      }
+      this.goalNote = '';
+      this.notify();
+      return noticeWith(success, 'objective', owner.goalText);
+    } finally {
+      owner.goalWriting = false;
     }
-    if (!result.ok) {
-      const f = result.error;
-      const code: string = f === undefined ? 'unknown' : f.code;
-      const why: string = friendlyFailure(code, f === undefined ? '' : f.message);
-      this.record('goals/create fail ' + code + ' ' + (f === undefined ? '' : f.message));
-      return noticeWith('goal.failed', 'reason', why);
-    }
-    const parsed: string | undefined = goalTextFromReply(result.value);
-    this.goalText = parsed !== undefined && parsed.length > 0 ? parsed : text;
-    this.goalNote = '';
-    this.record('goals/create ok len=' + this.goalText.length);
-    this.notify();
-    return noticeWith('goal.created', 'objective', this.goalText);
   }
 
   /**
@@ -4920,7 +5130,10 @@ export class SessionHub {
         bytes: uploadedInScope.file.bytes > 0 ? uploadedInScope.file.bytes : bytes,
         mediaType: mediaType
       };
-      if (mediaType.startsWith('image/') && previewUri !== undefined && previewUri.startsWith('file://')) {
+      // 仅存本地预览，扫描缩略图上限 24 KiB。上传与提示词只使用原文件及回执。
+      if (mediaType.startsWith('image/') && previewUri !== undefined &&
+        (previewUri.startsWith('file://') || (mediaType === 'image/jpeg' && previewUri.length <= 32791
+          && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(previewUri)))) {
         pendingInScope.previewUri = previewUri;
       }
       const sameHost: boolean = scopeHost === this.mobileHostId;
@@ -5229,28 +5442,9 @@ export class SessionHub {
     return this.sendPromptNow(requestId, sessionId, text, PromptMode.QUEUE, files);
   }
 
-  private async sendPromptNow(requestId: string, sessionId: string, text: string,
-    mode: PromptMode = PromptMode.QUEUE, staged?: PendingAttachment[]): Promise<boolean> {
-    const revision: number = this.hostRevision;
-    const scopeHost: string = this.mobileHostId;
-    const scoped: boolean = this.mobileAttachmentScoped === true && staged === undefined;
-    const files: PendingAttachment[] = staged ?? this.attachmentList;
-    // 只把「属于本次会话」的附件带上：会话可能在入队后切换过，
-    // 而回执绑定会话——带上别的会话的回执会被 Host 判为未知回执。
-    const content: PromptContentPart[] = [textPart(text)];
-    for (let i = 0; i < files.length; i++) {
-      content.push(filePart(files[i].receiptId));
-    }
-    const args: Object | undefined =
-      promptPayload(requestId, sessionId, mode, content, '');
-    if (args === undefined) {
-      this.lastError = '兼容面缺少提示词端点的参数契约';
-      this.notify();
-      return false;
-    }
-    const result: RpcResult = await this.conn.call(SESSION_PROMPT_ENDPOINT, args);
-    const accepted: boolean = result.ok && projectSessionPrompt(result.value).accepted;
-    if (accepted && scoped && files.length > 0) {
+  /** 提示词与斜杠命令均只在收到成功回执后消费本次提交的附件。 */
+  private consumeSubmittedFiles(scopeHost: string, sessionId: string, files: PendingAttachment[]): void {
+    if (files.length > 0) {
       // 发送成功只消费本次发出的那批回执；即使切换会话/主机后才收到迟到确认，
       // 也只从发起时的主机+会话草稿里移除这些对象，不影响新加附件或其它会话。
       const activeTarget: boolean = scopeHost === this.mobileHostId && sessionId === this.selectedSessionId;
@@ -5285,6 +5479,32 @@ export class SessionHub {
           }
         }
       }
+    }
+  }
+
+  private async sendPromptNow(requestId: string, sessionId: string, text: string,
+    mode: PromptMode = PromptMode.QUEUE, staged?: PendingAttachment[]): Promise<boolean> {
+    const revision: number = this.hostRevision;
+    const scopeHost: string = this.mobileHostId;
+    const scoped: boolean = this.mobileAttachmentScoped === true && staged === undefined;
+    const files: PendingAttachment[] = staged ?? this.attachmentList;
+    // 只把「属于本次会话」的附件带上：会话可能在入队后切换过，
+    // 而回执绑定会话——带上别的会话的回执会被 Host 判为未知回执。
+    const content: PromptContentPart[] = [textPart(text)];
+    for (let i = 0; i < files.length; i++) {
+      content.push(filePart(files[i].receiptId));
+    }
+    const args: Object | undefined =
+      promptPayload(requestId, sessionId, mode, content, '');
+    if (args === undefined) {
+      this.lastError = '兼容面缺少提示词端点的参数契约';
+      this.notify();
+      return false;
+    }
+    const result: RpcResult = await this.conn.call(SESSION_PROMPT_ENDPOINT, args);
+    const accepted: boolean = result.ok && projectSessionPrompt(result.value).accepted;
+    if (accepted && scoped && files.length > 0) {
+      this.consumeSubmittedFiles(scopeHost, sessionId, files);
     }
     if (revision !== this.hostRevision || sessionId !== this.selectedSessionId) {
       return accepted;
@@ -6139,6 +6359,16 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
    * "助手"的角色）。判定用 `dshcompat` 的结构化白名单，视图只读结论。
    */
   item.internal = !isConversationVisibleEvent(eventType);
+  // 用户角色也承载 Host 向模型注入的模式通知，按结构区分，绝不按正文前缀过滤真实输入。
+  if (item.speaker === Speaker.USER) {
+    const source: Object | undefined = getRecord(data, 'source');
+    const origin: string = getString(source, 'kind') ?? '';
+    if ((origin === 'tool-goal' || origin === 'plan-mode') && getString(source, 'form') === 'notice') {
+      item.internal = true;
+    } else if (origin === 'goal' && getString(source, 'goalId') && (getNumber(source, 'round') ?? 0) > 0) {
+      item.internal = true;
+    }
+  }
 
   if (shape === undefined) {
     // 未识别类型：如实呈现原始载荷（不是猜测，也不丢弃）
@@ -6149,9 +6379,13 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const text: ResolvedSlot = resolveSlot(data, shape, ContentSlot.CONTENT_BLOCKS);
   if (text.found) {
     // E107：按块类型拆分——思考进 `reasoning`（折叠块），正文进 `body`
-    const split: BlockText = splitBlocks(text.value);
+    const split: BlockText = splitBlocks(text.value, item.speaker === Speaker.USER);
     item.reasoning = split.reasoning;
     item.body = split.body;
+    if (split.userAttachments !== undefined) {
+      item.userAttachments = split.userAttachments;
+      item.userText = split.userText;
+    }
   }
   const model: ResolvedSlot = resolveSlot(data, shape, ContentSlot.MODEL);
   if (model.found) {
@@ -6411,6 +6645,36 @@ function resolveSlot(data: Object | undefined, shape: SessionEventShape,
 interface BlockText {
   reasoning: string;
   body: string;
+  userText?: string;
+  userAttachments?: MessageAttachment[];
+}
+
+/** 只接受显示名，兼容旧记录里的两种路径分隔符，不解码 URL 或附件内容。 */
+function attachmentLeaf(raw: string): string {
+  if (!raw || raw.length > 1024 || /(?:^|\s)(?:data|blob|https?|file|content|sha256):|base64,|%2f|%5c/i.test(raw)) {
+    return '';
+  }
+  const start: number = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')) + 1;
+  const leaf: string = raw.substring(start).replace(/[\u0000-\u001F\u007F-\u009F\u2028-\u202E\u2066-\u2069]/g, '').trim();
+  if (!leaf || leaf === '.' || leaf === '..' || /[:?#]/.test(leaf)
+    || /^[A-Za-z0-9+_-]{48,}={0,2}$/.test(leaf)) {
+    return '';
+  }
+  return leaf.length <= 120 ? leaf : leaf.substring(0, 119).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
+/** .52 已落盘的 file/image 块共用 attachment 引用，仅投影允许展示的三个字段。 */
+function messageAttachment(kind: string, block: Object): MessageAttachment {
+  const ref: Object | undefined = getRecord(block, 'attachment');
+  const bytes: number = getNumber(ref, 'bytes') ?? -1;
+  const mime: string = getString(ref, 'mediaType') ?? '';
+  return {
+    kind: kind,
+    name: attachmentLeaf(getString(ref, 'name') ?? ''),
+    bytes: bytes >= 0 && Number.isSafeInteger(bytes) ? bytes : -1,
+    mediaType: mime.length <= 128 &&
+      /^(application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9.+_-]*$/i.test(mime) ? mime : ''
+  };
 }
 
 /**
@@ -6431,19 +6695,38 @@ function isReasoningBlock(type: string): boolean {
  * 把它们**拼成一段**，于是界面上"思考"和"回答"糊在同一个气泡里（截图可见：先一段英文自述、
  * 再一句回答）。官方 web 把思考收进**折叠块**、正文单独成段；这里先把两者分开。
  */
-function splitBlocks(value: Object | undefined): BlockText {
+function splitBlocks(value: Object | undefined, user: boolean = false): BlockText {
   if (typeof value === 'string') {
     return { reasoning: '', body: value as string };
   }
   if (!Array.isArray(value)) {
+    if (user && value !== undefined && (getString(value, 'type') === 'file' || getString(value, 'type') === 'image')) {
+      const single: Object[] = [value];
+      return splitBlocks(single, true);
+    }
     return { reasoning: '', body: asText(value) };
   }
   const blocks: Object[] = value as Object[];
   const reasoning: string[] = [];
   const body: string[] = [];
+  let attachments: MessageAttachment[] | undefined = undefined;
+  let userText: string[] | undefined = undefined;
   for (let i = 0; i < blocks.length; i++) {
     const block: Object = blocks[i];
     const blockType: string = getString(block, 'type') ?? '';
+    if (user && (blockType === 'file' || blockType === 'image')) {
+      if (attachments === undefined) {
+        attachments = [];
+        userText = body.slice();
+      }
+      const file: MessageAttachment = messageAttachment(blockType, block);
+      attachments.push(file);
+      // 旧视图只消费 body，按原顺序留下安全提示。结构化视图只画 userText 和附件。
+      const icon: string = blockType === 'image' ? '🖼' : '📎';
+      const label: string = file.name || file.mediaType;
+      body.push(label.length > 0 ? icon + ' ' + label : icon);
+      continue;
+    }
     if (isReasoningBlock(blockType)) {
       const text: string | undefined = getString(block, 'text');
       if (text !== undefined && text.length > 0) {
@@ -6461,20 +6744,28 @@ function splitBlocks(value: Object | undefined): BlockText {
       const inner: string = textFromBlocks(nested);
       if (inner.length > 0) {
         body.push(inner);
+        userText?.push(inner);
       }
       continue;
     }
     const text: string | undefined = getString(block, 'text');
     if (text !== undefined) {
       body.push(text);
+      userText?.push(text);
       continue;
     }
     if (blockType.length > 0 && blockType !== 'text') {
       // 非文本块：显示类型占位，不猜内部结构
       body.push(`[${blockType}]`);
+      userText?.push(`[${blockType}]`);
     }
   }
-  return { reasoning: reasoning.join('\n'), body: body.join('\n') };
+  const result: BlockText = { reasoning: reasoning.join('\n'), body: body.join('\n') };
+  if (attachments !== undefined && userText !== undefined) {
+    result.userAttachments = attachments;
+    result.userText = userText.join('\n');
+  }
+  return result;
 }
 
 /**

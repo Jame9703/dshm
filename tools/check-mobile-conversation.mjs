@@ -23,7 +23,7 @@ function block(source, start, end) {
 
 function fixture(shell, data, helperSource = helpers) {
   const logic = ['applySnapshot', 'conversationEntries', 'pendingForSelected',
-    'usageSpeed', 'usageCacheRate', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
+    'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
     .map(name => block(shell, '  private ' + name + '(', '\n  }'));
@@ -236,6 +236,11 @@ async function run(shell, data) {
   assert.equal(state.turnIsFolded(work), true);
   assert.equal(state.turnIsFolded({...work, errors: 'keep error'}), false);
   assert.equal(state.turnIsFolded({...work, tools: [{toolState: 'failed'}]}), false);
+  const revision = {toolState: 'failed', toolName: 'exit_plan_mode',
+    toolOutput: 'Error: The user chose to keep planning; revise the plan and present it again.'};
+  assert.equal(state.turnIsFolded({...work, tools: [revision]}), true);
+  assert.equal(state.turnIsFolded({...work, tools: [{...revision, toolOutput: 'PLAN_REVIEW_INTERRUPTED'}]}), false);
+  assert.equal(state.turnIsFolded({...work, tools: [{...revision, toolName: 'bash'}]}), false);
   assert.equal(state.turnIsFolded({...work, tools: [{toolState: 'pending'}]}), false);
   assert.equal(state.turnIsFolded({...work, parts:work.parts.slice(0, 2)}), false, '工具前的进度不是最终回复');
   state.chatViewMode = 'verbose';
@@ -556,7 +561,7 @@ async function verifyNavigation(shell) {
   const select = async target => { id = target; };
   Object.assign(state, {
     readingEntryId: '', readTimer: -1, keyboardOpen: false,
-    snap: snap(), pendingSnapshot: snap(), snapshotFlushTimer: 77, active: true,
+    snap: snap(), pendingSnapshot: snap(), snapshotFlushTimer: 77, active: true, scanMode: '',
     tab: 'sessions', detailOpen: false, sheet: '', hostPickerOpen: false, featureSheetVisible: false,
     cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, cancelSessionPressPrefetch() {}, clearSessionPressTimers() {},
     cancelSessionSearchTimers() {}, syncHomeViewportCompact() {}, stopReadAloud() {}, resetSheetState() { this.sheet = ''; this.resets = (this.resets ?? 0) + 1; }, onNeedLightChrome() {},

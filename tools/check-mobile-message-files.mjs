@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+/** 在内存中执行真实消息投影，验证用户附件只保留允许呈现的字段。 */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const model = read('appstate/src/main/ets/model/Trajectory.ets');
+const json = read('connection/src/main/ets/protocol/JsonValue.ets');
+const events = read('dshcompat/src/main/ets/RemoteEvents.ets');
+const schemas = read('dshcompat/src/main/ets/EventShape.ets');
+assert.match(read('appstate/src/main/ets/Index.ets'), /export type \{\s*MessageAttachment,/);
+
+function extract(source, name) {
+  const found = source.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'));
+  assert.ok(found, '缺少函数 ' + name);
+  return found[0];
+}
+function verify(source, trajectory) {
+  const parts = [
+    json,
+    ...['makeItem', 'mergeTrajectoryItem'].map(n => extract(trajectory, n)),
+    ...['isUserAuthoredEvent', 'isSystemAuthoredEvent', 'isConversationVisibleEvent'].map(n => extract(events, n)),
+    extract(schemas, 'slotBinding'),
+    ...['projectWireRecord', 'resolveSlot', 'isReasoningBlock', 'isToolCallBlock', 'asText',
+      'messageAttachment', 'attachmentLeaf', 'splitBlocks', 'textFromBlocks'].map(n => extract(source, n)),
+    '({ projectWireRecord, mergeTrajectoryItem })'
+  ];
+  const { projectWireRecord, mergeTrajectoryItem } = runInNewContext(
+    stripTypeScriptTypes(parts.join('\n').replaceAll('export ', '')), {
+      ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
+      TrajectoryKind: { MESSAGE: 'message' }, ContentSlot: { CONTENT_BLOCKS: 'content', MODEL: 'model' },
+      classifyEventType: () => 'message', familyKind: family => family, isAuditEventType: () => false,
+      eventShapeOf: type => ({ standalone: true,
+        slots: [{ slot: 'content', path: type === 'user/message' ? 'content' : 'message.content' }] })
+    });
+  const user = content => projectWireRecord({ type: 'event', event: { type: 'user/message', seq: 7,
+    data: { source: { kind: 'user' }, content } } });
+  const text = value => ({ type: 'text', text: value });
+  const marker = 'private-marker';
+  const file = { type: 'file', attachment: { attachmentId: 'sha256:' + marker, name: 'C:\\private-marker\\报告.pdf',
+    path: '/private-marker/report', bytes: 1234, data: marker }, receiptId: marker, text: marker };
+  const image = { type: 'image', attachment: { attachmentId: marker, name: '/private-marker/图.png',
+    mediaType: 'image/png', bytes: 321, width: 2, height: 3, previewUri: marker }, data: marker };
+  const mixed = user([text('开头'), file, text('中间'), image, text('末尾')]);
+  assert.equal(mixed.userText, '开头\n中间\n末尾');
+  assert.deepEqual(JSON.parse(JSON.stringify(mixed.userAttachments)), [
+    { kind: 'file', name: '报告.pdf', bytes: 1234, mediaType: '' },
+    { kind: 'image', name: '图.png', bytes: 321, mediaType: 'image/png' }
+  ]);
+  assert.doesNotMatch(JSON.stringify(mixed), /private-marker|\[file\]|\[image\]|attachmentId|receiptId|previewUri|data:/);
+  assert.match(mixed.body, /开头[\s\S]+报告\.pdf[\s\S]+中间[\s\S]+图\.png[\s\S]+末尾/, '未使用结构化附件的视图仍应显示正文');
+  for (const content of [[file], file]) {
+    const only = user(content);
+    assert.equal(only.userText, '');
+    assert.ok(only.body.length > 0);
+    assert.doesNotMatch(JSON.stringify(only), /private-marker/);
+  }
+  const anonymous = user([{ type: 'file', attachment: { attachmentId: marker } },
+    { type: 'image', data: marker, receiptId: marker }]);
+  assert.equal(anonymous.userText, '');
+  assert.equal(anonymous.userAttachments[0].kind, 'file');
+  assert.equal(anonymous.userAttachments[1].kind, 'image');
+  assert.doesNotMatch(JSON.stringify(anonymous), /private-marker/);
+  const plain = user([text('原文 [file]')]);
+  assert.equal(plain.body, '原文 [file]');
+  assert.equal(plain.userAttachments, undefined);
+  assert.equal(user('旧版正文').body, '旧版正文');
+  const cleaned = user([{ type: 'file', attachment: {
+    name: '\u202E名\n称.pdf', bytes: 0, mediaType: 'application/pdf'
+  }}]).userAttachments[0];
+  assert.equal(cleaned.name, '名称.pdf');
+  assert.equal(cleaned.bytes, 0);
+  assert.equal(cleaned.mediaType, 'application/pdf');
+  const long = user([{ type: 'file', attachment: { name: '长'.repeat(118) + '🌈.pdf' } }]).userAttachments[0].name;
+  assert.ok(long.length <= 120 && long.isWellFormed());
+  for (const name of ['data:image/png;base64,private-marker', 'file:///private-marker', 'sha256:private-marker',
+    'folder%2Fprivate-marker', 'A'.repeat(72) + '==', '..']) {
+    const bad = user([{ type: 'file', attachment: { name, mediaType: 'private-marker/path', bytes: -4 } }]);
+    const attachment = bad.userAttachments[0];
+    assert.equal(attachment.name, '');
+    assert.equal(attachment.mediaType, '');
+    assert.equal(attachment.bytes, -1);
+  }
+  assert.equal(mergeTrajectoryItem(mixed, user([])).userText, mixed.userText);
+  assert.equal(mergeTrajectoryItem(mixed, plain).userAttachments, undefined);
+  assert.equal(mergeTrajectoryItem(plain, mixed).userAttachments.length, 2);
+  const assistant = projectWireRecord({ type: 'event', event: { type: 'assistant/message',
+    data: { message: { content: [text('回答'), { type: 'reasoning', text: '思考' }] } } } });
+  assert.equal(assistant.body, '回答');
+  assert.equal(assistant.reasoning, '思考');
+  assert.equal(assistant.userAttachments, undefined);
+}
+
+verify(hub, model);
+if (process.argv.includes('--self-test')) {
+  for (const [from, to] of [
+    ["splitBlocks(text.value, item.speaker === Speaker.USER)", 'splitBlocks(text.value)'],
+    ["getRecord(block, 'attachment')", 'block'],
+    ["attachmentLeaf(getString(ref, 'name') ?? '')", "getString(ref, 'name') ?? ''"],
+    ['userText?.push(text);', ''], ['bytes >= 0 && Number.isSafeInteger(bytes)', 'true']
+  ]) {
+    const mutant = hub.replace(from, to);
+    assert.notEqual(mutant, hub);
+    assert.throws(() => verify(mutant, model), assert.AssertionError, from);
+  }
+  assert.throws(() => verify(hub, model.replace('merged.userText = source.userText;', '')), assert.AssertionError);
+}
+console.log('PASS 用户消息附件：原文、混合块顺序、可读回退、字段白名单、重放合并与匿名引用');

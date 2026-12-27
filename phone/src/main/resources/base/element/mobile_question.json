@@ -6,6 +6,14 @@
     { "name": "mobile_question_extra", "value": "补充说明或自定义回答" },
     { "name": "mobile_question_submit", "value": "提交回答" },
     { "name": "mobile_question_sending", "value": "正在提交…" },
-    { "name": "mobile_question_failed", "value": "提交失败，回答已保留，请重试。" }
+    { "name": "mobile_question_failed", "value": "提交失败，回答已保留，请重试。" },
+    { "name": "mobile_plan_feedback", "value": "填写修改意见将继续规划" },
+    { "name": "mobile_plan_send_feedback", "value": "发送意见并继续规划" },
+    { "name": "mobile_plan_review", "value": "审核计划" },
+    { "name": "mobile_plan_question", "value": "是否批准方案并退出计划模式？" },
+    { "name": "mobile_plan_approve", "value": "批准方案" },
+    { "name": "mobile_plan_keep", "value": "继续规划" },
+    { "name": "mobile_plan_approve_detail", "value": "退出计划模式，从下一步开始执行。" },
+    { "name": "mobile_plan_keep_detail", "value": "保留计划模式，将修改意见发给模型。" }
   ]
 }

@@ -444,6 +444,12 @@ export const PROJECTION_TOKEN_USAGE: string = 'tokenUsage';
 export const PROJECTION_AGENT_PRESET: string = 'agentPreset';
 /** 会话待发队列所在的投影键（`dsh-session` 的 inbox 投影） */
 export const PROJECTION_INBOX: string = 'inbox';
+/** 当前目标的持久状态，清除或未创建时为 null。 */
+export const PROJECTION_GOAL: string = 'goal';
+/** 计划模式的已提交状态与待生效选择。 */
+export const PROJECTION_PLAN: string = 'plan';
+/** 下一次请求的会话模型由 Host 折叠出的 next 决定。 */
+export const PROJECTION_MODEL_SELECTION: string = 'modelSelection';
 
 /** 查一条事件是否在转发白名单内 */
 export function isForwardedEvent(name: string): boolean {

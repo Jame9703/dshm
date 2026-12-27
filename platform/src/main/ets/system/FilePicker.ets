@@ -956,6 +956,29 @@ async function readPickedFile(uri: string): Promise<PickedFile> {
   }
 }
 
+/** 扫描组件只授予临时读取能力。调用方持有描述符，返回的草稿不保存临时 URI。 */
+export async function readScanAttachment(fd: number, name: string): Promise<PickedFile> {
+  const size: number = fs.statSync(fd).size;
+  if (size > MAX_ATTACHMENT_BYTES) {
+    return outcomeOf(PickOutcome.TOO_LARGE, '', '');
+  }
+  if (!Number.isSafeInteger(size) || size <= 0) {
+    return outcomeOf(PickOutcome.FAILED, '', '');
+  }
+  const buffer: ArrayBuffer = new ArrayBuffer(size);
+  const read: number = await fs.read(fd, buffer);
+  if (read !== size) {
+    // 不能把缺页的 PDF 或截断的工作簿作为完整附件上传。
+    return outcomeOf(PickOutcome.FAILED, '', '');
+  }
+  const helper: util.Base64Helper = new util.Base64Helper();
+  const encoded: string = await helper.encodeToString(new Uint8Array(buffer));
+  return {
+    outcome: PickOutcome.PICKED, uri: '', name: name, mediaType: mediaTypeOf(name),
+    bytes: read, base64: encoded, reason: ''
+  };
+}
+
 /** 从 URI 末段取展示名并解码百分号转义。 */
 function nameOfUri(uri: string): string {
   let end: number = uri.length;
@@ -1000,6 +1023,9 @@ function mediaTypeOf(name: string): string {
   }
   if (ext === 'pdf') {
     return 'application/pdf';
+  }
+  if (ext === 'xlsx') {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   }
   return 'application/octet-stream';
 }

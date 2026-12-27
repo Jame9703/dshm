@@ -35,6 +35,222 @@
     {
       "name": "mobile_add_goal_failed",
       "value": "设定目标失败，请重试"
+    },
+    {
+      "name": "mobile_goal_unapplied",
+      "value": "消息已发送，目标未生效，已将目标保留在首页"
+    },
+    {
+      "name": "mobile_goal_rounds",
+      "value": "轮次上限"
+    },
+    {
+      "name": "mobile_goal_rounds_hint",
+      "value": "默认"
+    },
+    {
+      "name": "mobile_goal_invalid",
+      "value": "请输入正整数，不能低于已执行的轮数"
+    },
+    {
+      "name": "mobile_goal_pause",
+      "value": "暂停目标"
+    },
+    {
+      "name": "mobile_goal_resume",
+      "value": "继续目标"
+    },
+    {
+      "name": "mobile_goal_clear",
+      "value": "清除目标"
+    },
+    {
+      "name": "mobile_goal_clear_tip",
+      "value": "清除后将不再自动推进此目标，聊天记录将保留。"
+    },
+    {
+      "name": "mobile_goal_update",
+      "value": "保存更改"
+    },
+    {
+      "name": "mobile_goal_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "mobile_goal_blocked",
+      "value": "受阻"
+    },
+    {
+      "name": "mobile_goal_ready",
+      "value": "待继续"
+    },
+    {
+      "name": "mobile_plan_off",
+      "value": "退出计划模式"
+    },
+    {
+      "name": "mobile_plan_pending",
+      "value": "切换中"
+    },
+    {
+      "name": "mobile_goal_running",
+      "value": "进行中"
+    },
+    {
+      "name": "mobile_goal_round_count",
+      "value": "已执行 %d 轮"
+    },
+    {
+      "name": "mobile_goal_set",
+      "value": "设定目标"
+    },
+    {
+      "name": "mobile_goal_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_add_document",
+      "value": "扫描文档"
+    },
+    {
+      "name": "mobile_add_sheet",
+      "value": "扫描表格"
+    },
+    {
+      "name": "mobile_add_ocr",
+      "value": "提取图片文字"
+    },
+    {
+      "name": "mobile_add_recognize",
+      "value": "识别文档文字"
+    },
+    {
+      "name": "mobile_scan_empty",
+      "value": "未识别到文字，请选择更清晰的图片"
+    },
+    {
+      "name": "mobile_scan_large",
+      "value": "文件太大，请减少页数后再试"
+    },
+    {
+      "name": "mobile_scan_unsupported",
+      "value": "当前设备不支持这项识别功能"
+    },
+    {
+      "name": "mobile_scan_partial",
+      "value": "有 %d 项未能添加，请检查输入框"
+    },
+    {
+      "name": "mobile_scan_failed",
+      "value": "识别失败，请重试"
+    },
+    {
+      "name": "mobile_add_terminal",
+      "value": "终端"
+    },
+    {
+      "name": "mobile_terminal_scope",
+      "value": "使用当前会话的工作区"
+    },
+    {
+      "name": "mobile_command_unavailable",
+      "value": "命令目录暂不可用，草稿已保留"
+    },
+    {
+      "name": "mobile_command_no_files",
+      "value": "此命令不支持附件，请先移除附件"
+    },
+    {
+      "name": "mobile_command_no_args",
+      "value": "此命令不支持参数，已保留原草稿"
+    },
+    {
+      "name": "mobile_add_scan",
+      "value": "扫描与识别"
+    },
+    {
+      "name": "mobile_capture_hint",
+      "value": "扫描为附件，或将识别的文字插入草稿"
+    },
+    {
+      "name": "mobile_fork",
+      "value": "从此回复创建分支"
+    },
+    {
+      "name": "mobile_fork_failed",
+      "value": "未能创建分支，请检查连接和当前会话"
+    },
+    {
+      "name": "mobile_fork_created",
+      "value": "已创建分支，可在会话列表中打开"
+    },
+    {
+      "name": "mobile_user_copy",
+      "value": "复制消息"
+    },
+    {
+      "name": "mobile_user_reuse",
+      "value": "添加到输入框"
+    },
+    {
+      "name": "mobile_model_auto",
+      "value": "自动"
+    },
+    {
+      "name": "mobile_message_file",
+      "value": "文件"
+    },
+    {
+      "name": "mobile_message_image",
+      "value": "图片"
+    },
+    {
+      "name": "mobile_goal_stale",
+      "value": "目标已变更，请关闭后重新打开。"
+    },
+    {
+      "name": "mobile_goal_done",
+      "value": "已完成"
+    },
+    {
+      "name": "mobile_goal_changed",
+      "value": "目标已更新"
+    },
+    {
+      "name": "mobile_goal_exhausted",
+      "value": "已到轮次上限，请调高上限并保存后再继续。"
+    },
+    {
+      "name": "mobile_goal_ended",
+      "value": "目标已完成"
+    },
+    {
+      "name": "mobile_goal_stopped",
+      "value": "目标受阻"
+    },
+    {
+      "name": "mobile_goal_halted",
+      "value": "目标已暂停"
+    },
+    {
+      "name": "mobile_goal_active",
+      "value": "目标进行中"
+    },
+    {
+      "name": "mobile_goal_removed",
+      "value": "目标已清除"
+    },
+    {
+      "name": "mobile_revision_requested",
+      "value": "已请求修改方案"
+    },
+    {
+      "name": "mobile_plan_reviewed",
+      "value": "已审核方案"
+    },
+    {
+      "name": "mobile_plan_waiting",
+      "value": "等待审核方案"
     }
   ]
 }

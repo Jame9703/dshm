@@ -1,0 +1,72 @@
+{
+  "string": [
+    {
+      "name": "mobile_terminal_idle",
+      "value": "打开当前会话的终端，关闭面板时会释放终端。"
+    },
+    {
+      "name": "mobile_terminal_starting",
+      "value": "正在启动终端，首次启动可能需要一些时间。"
+    },
+    {
+      "name": "mobile_terminal_stopping",
+      "value": "正在关闭终端。已提交的命令可能仍在运行。"
+    },
+    {
+      "name": "mobile_terminal_closed",
+      "value": "终端已关闭"
+    },
+    {
+      "name": "mobile_terminal_uncertain",
+      "value": "未收到输入确认，命令可能已执行。请先核对结果，避免重复执行。"
+    },
+    {
+      "name": "mobile_terminal_close_failed",
+      "value": "未能确认终端已释放，请检查连接后重试关闭。"
+    },
+    {
+      "name": "mobile_terminal_failed",
+      "value": "终端连接失败。请检查主机连接、工作区授权和终端运行环境。"
+    },
+    {
+      "name": "mobile_terminal_invalid",
+      "value": "请一次输入一行命令，不含控制字符，长度需在主机允许的范围内。"
+    },
+    {
+      "name": "mobile_terminal_readonly",
+      "value": "当前终端只读"
+    },
+    {
+      "name": "mobile_terminal_waiting",
+      "value": "正在等待主机确认输入"
+    },
+    {
+      "name": "mobile_terminal_ready",
+      "value": "终端已连接"
+    },
+    {
+      "name": "mobile_terminal_local",
+      "value": "本机使用虚拟机逐行执行，仅运行你信任的命令。关闭面板不会立即中断已提交的命令。"
+    },
+    {
+      "name": "mobile_terminal_remote",
+      "value": "命令会在当前远程主机上以用户权限执行。仅运行你信任的命令。"
+    },
+    {
+      "name": "mobile_terminal_open",
+      "value": "打开终端"
+    },
+    {
+      "name": "mobile_terminal_stop",
+      "value": "关闭并释放终端"
+    },
+    {
+      "name": "mobile_terminal_run",
+      "value": "执行"
+    },
+    {
+      "name": "mobile_terminal_placeholder",
+      "value": "输入单行命令"
+    }
+  ]
+}

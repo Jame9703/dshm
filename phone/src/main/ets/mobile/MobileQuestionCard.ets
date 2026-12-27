@@ -60,6 +60,7 @@ export struct MobileQuestionCard {
   @State draft: MobileQuestionDraft = new MobileQuestionDraft();
   @Prop choices: PendingChoice[] = [];
   @Prop multiSelect: boolean = false;
+  @Prop planReview: boolean = false;
   @Prop allowFreeText: boolean = false;
   sendAnswer: (selected: string[], custom: string) => Promise<boolean> =
     (_selected: string[], _custom: string): Promise<boolean> => Promise.resolve(false);
@@ -73,12 +74,14 @@ export struct MobileQuestionCard {
         ForEach(this.choices, (choice: PendingChoice) => {
           Row({ space: 10 }) {
             Column({ space: 3 }) {
-              Text(choice.label)
+              Text(this.planReview && choice.label === 'Approve' ? $r('app.string.mobile_plan_approve')
+                : this.planReview && choice.label === 'Keep planning' ? $r('app.string.mobile_plan_keep') : choice.label)
                 .fontSize(14)
                 .fontWeight(500)
                 .fontColor(Light.TEXT)
               if (choice.detail.length > 0) {
-                Text(choice.detail)
+                Text(this.planReview && choice.label === 'Approve' ? $r('app.string.mobile_plan_approve_detail')
+                  : this.planReview && choice.label === 'Keep planning' ? $r('app.string.mobile_plan_keep_detail') : choice.detail)
                   .fontSize(12)
                   .fontColor(Light.TEXT_SECONDARY)
               }
@@ -114,7 +117,8 @@ export struct MobileQuestionCard {
       if (this.allowFreeText) {
         TextArea({
           text: this.draft.custom,
-          placeholder: this.choices.length > 0 ? $r('app.string.mobile_question_extra') : $r('app.string.mobile_question_input')
+          placeholder: this.planReview ? $r('app.string.mobile_plan_feedback')
+            : this.choices.length > 0 ? $r('app.string.mobile_question_extra') : $r('app.string.mobile_question_input')
         })
           .width('100%')
           .constraintSize({ minHeight: 52, maxHeight: 144 })
@@ -132,7 +136,9 @@ export struct MobileQuestionCard {
           .fontSize(12)
           .fontColor(Light.DANGER)
       }
-      Button(this.draft.submitting ? $r('app.string.mobile_question_sending') : $r('app.string.mobile_question_submit'))
+      Button(this.draft.submitting ? $r('app.string.mobile_question_sending')
+        : this.planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')
+        : $r('app.string.mobile_question_submit'))
         .width('100%')
         .constraintSize({ minHeight: 44 })
         .fontSize(14)

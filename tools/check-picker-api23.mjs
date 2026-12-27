@@ -34,6 +34,28 @@ function read(relativePath) {
   }
 }
 
+// DevEco 会将 JSON5 重写为裸键、单引号和尾逗号。先分离字符串与注释，避免拿注释当成有效版本。
+function supportsApi23(text) {
+  try {
+    const json = text.replace(/^\uFEFF/, '').replace(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[\w$]+(?=\s*:)/g, token => {
+        if (token.startsWith('/')) return ' '
+        if (token.startsWith('"')) return token
+        if (token.startsWith("'")) {
+          return '"' + token.slice(1, -1).replace(/\\.|"/g, part =>
+            part === "\\'" ? "'" : (part === '"' ? '\\"' : part)) + '"'
+        }
+        return JSON.stringify(token)
+      }).replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/g, token => token === ',' ? '' : token)
+    const products = JSON.parse(json)?.app?.products
+    return Array.isArray(products) && products.length > 0 &&
+      products.every(product => product?.compatibleSdkVersion === '6.1.0(23)')
+  } catch {
+    // 不回显可能包含本机签名信息的解析错误。
+    return false
+  }
+}
+
 /** 收集兼容性契约；返回空数组才表示可发布。 */
 export function collectProblems(sources = Object.fromEntries(
   Object.entries(FILES).map(([key, path]) => [key, read(path)])
@@ -44,19 +66,11 @@ export function collectProblems(sources = Object.fromEntries(
       problems.push(`${label}：缺少 ${JSON.stringify(text)}`)
     }
   }
-  const rejectText = (key, label, text) => {
-    if (sources[key].includes(text)) {
-      problems.push(`${label}：不应再出现 ${JSON.stringify(text)}`)
+  for (const key of ['localProfile', 'templateProfile']) {
+    if (key === 'localProfile' && sources[key] === '') continue
+    if (!supportsApi23(sources[key])) {
+      problems.push(FILES[key] + ' 的所有产品都必须声明 compatibleSdkVersion 6.1.0(23)')
     }
-  }
-
-  if (sources.localProfile.trim() !== '') {
-    requireText('localProfile', FILES.localProfile, '"compatibleSdkVersion": "6.1.0(23)"')
-    rejectText('localProfile', FILES.localProfile, '"compatibleSdkVersion": "6.1.1(24)"')
-  }
-  for (const key of ['templateProfile']) {
-    requireText(key, FILES[key], '"compatibleSdkVersion": "6.1.0(23)"')
-    rejectText(key, FILES[key], '"compatibleSdkVersion": "6.1.1(24)"')
   }
 
   requireText('picker', FILES.picker,
@@ -101,13 +115,27 @@ const sources = Object.fromEntries(
 )
 
 if (process.argv.includes('--self-test')) {
+  const baseline = collectProblems(sources)
+  if (baseline.length) {
+    console.error(baseline.join('\n'))
+    process.exit(1)
+  }
+  const single = "{app:{products:[{compatibleSdkVersion:'6.1.0(23)',},],},}"
+  const double = '{"app":{"products":[{"compatibleSdkVersion":"6.1.0(23)"}]}}'
+  if (!supportsApi23(single) || !supportsApi23(double)) throw new Error('合法 JSON5 产品配置未通过')
   const arms = [
-    ...(sources.localProfile.length > 0 ? [{
-      name: '兼容面退回 API 24',
-      sources: mutate(sources, 'localProfile',
-        '"compatibleSdkVersion": "6.1.0(23)"',
-        '"compatibleSdkVersion": "6.1.1(24)"')
-    }] : []),
+    ...[single, double].map((sample, i) => ({
+      name: (i === 0 ? '单引号' : '双引号') + '兼容面退回 API 24',
+      sources: { ...sources, localProfile: sample.replace('6.1.0(23)', '6.1.1(24)') }
+    })),
+    {
+      name: '另一产品退回 API 24',
+      sources: { ...sources, templateProfile: single.replace('},]', "},{compatibleSdkVersion:'6.1.1(24)'}]") }
+    },
+    {
+      name: '仅注释中包含正确配置',
+      sources: { ...sources, localProfile: "{app:{products:[{/* compatibleSdkVersion:'6.1.0(23)' */}]}}" }
+    },
     {
       name: '移除 FolderSelection 能力预检',
       sources: mutate(sources, 'picker',

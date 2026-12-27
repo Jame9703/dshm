@@ -2,8 +2,9 @@
  * 同一会话的 follow 快照与 control 增量可能交错。不同投影并不在同一事件更新，
  * 因此各自记录 seq，旧快照可以补缺项但不能回滚已有数据。
  */
-import { getArray, getField, getNumber, getRecord, getString, isRecord } from 'connection';
-import { PROJECTION_AGENT_PRESET, PROJECTION_INBOX, PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE } from 'dshcompat';
+import { getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord } from 'connection';
+import { PROJECTION_AGENT_PRESET, PROJECTION_GOAL, PROJECTION_INBOX, PROJECTION_MODEL_SELECTION, PROJECTION_PLAN, PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE } from 'dshcompat';
+import type { ModelSelection } from './Settings';
 import { projectQueuedItems } from './Wire';
 import type { QueuedItem, SessionQueuedItem } from './Wire';
 
@@ -55,24 +56,55 @@ function sampleTotal(data: Object): number | undefined {
   return total !== undefined && Number.isSafeInteger(total) && total >= sum ? total : undefined;
 }
 
+/** 分支只挂到最后一步的可见助手正文，不能挂在思考、工具请求或内部上下文上。 */
+function hasForkReply(data: Object | undefined): boolean {
+  const message: Object | undefined = getRecord(data, 'message');
+  const content: Object[] | undefined = getArray(message, 'content');
+  if (content === undefined) {
+    const text: string = (getString(message, 'content') ?? '').trimStart();
+    return text.length > 0 && !text.startsWith('<system-reminder>');
+  }
+  let visible: boolean = false;
+  for (const part of content) {
+    const kind: string = getString(part, 'type') ?? '';
+    if (kind === 'tool-call' || kind === 'tool_call' || kind === 'tool-use' || kind === 'tool_use') {
+      return false;
+    }
+    if (!visible && kind === 'text') {
+      const text: string = (getString(part, 'text') ?? '').trimStart();
+      if (text.startsWith('<system-reminder>')) { return false; }
+      visible = text.length > 0;
+    }
+  }
+  return visible;
+}
+
 class TurnMeter {
   private turn: number = -1;
   private step: number = -1;
   private stage: string = '';
   private sum: number = 0;
+  private metered: boolean = true;
+  private canFork: boolean = false;
   private reply: number = -1;
   private lastSeq: number = -1;
 
-  accept(event: Object, totals: Map<string, number>): void {
+  accept(event: Object, totals: Map<string, number>, forks: Map<string, number>): void {
     const type = getString(event, 'type');
     const data = getRecord(event, 'data');
     const seq: number = getNumber(event, 'seq') ?? -1;
     const turn: number = getNumber(data, 'turn') ?? -1;
     const step: number = getNumber(data, 'step') ?? -1;
+    if (!Number.isSafeInteger(seq) || seq < 0) {
+      this.turn = -1;
+      return;
+    }
     if (type === 'turn/start') {
-      this.turn = turn;
+      this.turn = Number.isSafeInteger(turn) ? turn : -1;
       this.stage = 'idle';
       this.sum = 0;
+      this.metered = true;
+      this.canFork = false;
       this.reply = -1;
       this.lastSeq = seq;
       return;
@@ -84,28 +116,38 @@ class TurnMeter {
     }
     this.lastSeq = seq;
     if (type === 'turn/end') {
-      if (turn === this.turn && this.stage === 'idle' && this.reply >= 0 && this.sum > 0 &&
+      if (turn === this.turn && this.stage === 'idle' && this.reply >= 0 &&
         getString(getRecord(data, 'reason'), 'kind') === 'completed') {
-        totals.set(`ev-${this.reply}`, this.sum);
+        const id: string = `ev-${this.reply}`;
+        if (this.metered && this.sum > 0) { totals.set(id, this.sum); }
+        // atSeq 是闭区间的结束事件，不能用助手消息的序号替代。
+        if (this.canFork) { forks.set(id, seq); }
       }
       this.turn = -1;
       return;
     }
-    if (type === 'step/start' && this.stage === 'idle' && turn === this.turn && step >= 0) {
+    if (type === 'step/start' && this.stage === 'idle' && turn === this.turn && step >= 0 && Number.isSafeInteger(step)) {
       this.step = step;
       this.reply = -1;
+      this.canFork = false;
       this.stage = 'open';
     } else if (type === 'llm/retry-started' && this.stage === 'retry' && step === this.step && turn === this.turn) {
       this.stage = 'open';
     } else if (type === 'assistant/message' || type === 'assistant/attempt') {
       const total = data === undefined ? undefined : sampleTotal(data);
-      if (turn !== this.turn || step !== this.step || this.stage !== 'open' || total === undefined) {
+      if (turn !== this.turn || step !== this.step || this.stage !== 'open') {
         this.turn = -1;
         return;
       }
-      this.sum += total;
+      // 用量不是 Host 必填字段。缺失时只隐藏统计，不丢失已验证的轮次边界。
+      if (total === undefined) {
+        this.metered = false;
+      } else {
+        this.sum += total;
+      }
       if (type === 'assistant/message') {
         this.reply = seq;
+        this.canFork = hasForkReply(data);
         this.stage = 'answered';
       } else {
         this.stage = 'attempt';
@@ -116,14 +158,30 @@ class TurnMeter {
       this.stage = 'idle';
     } else if (type === 'tool/call') {
       this.reply = -1;
+    } else if (type === 'tool/result' || type === 'user/message') {
+      this.canFork = false;
     } else if (type === 'step/start' || type === 'step/end' || type === 'llm/retry' || type === 'llm/retry-started') {
       this.turn = -1;
     }
   }
 }
 
+/** 会话投影和选择回执共用同一份模型结构，缺省强度由适配器决定。 */
+export function sessionModelSelection(value: Object | undefined): ModelSelection | undefined {
+  const provider: string = getString(value, 'provider') ?? '';
+  const model: string = getString(value, 'model') ?? '';
+  const effort: string = getString(value, 'reasoningEffort') ?? '';
+  if (!provider.trim() || !model.trim() ||
+    (getField(value, 'reasoningEffort') !== undefined && !effort.trim())) {
+    return undefined;
+  }
+  return { provider: provider, modelId: model, effort: effort };
+}
+
 export class SessionActivity {
   readonly replyTokens: Map<string, number> = new Map<string, number>();
+  readonly replyForkSeq: Map<string, number> = new Map<string, number>();
+  forkPending: boolean = false;
   private live: TurnMeter = new TurnMeter();
 
   history(records: Object[] | undefined, follow: boolean): void {
@@ -133,12 +191,12 @@ export class SessionActivity {
     if (records === undefined) { return; }
     for (const record of records) {
       const event = getRecord(record, 'event');
-      if (event !== undefined) { meter.accept(event, this.replyTokens); }
+      if (event !== undefined) { meter.accept(event, this.replyTokens, this.replyForkSeq); }
     }
   }
 
   event(value: Object): void {
-    this.live.accept(value, this.replyTokens);
+    this.live.accept(value, this.replyTokens, this.replyForkSeq);
   }
 
   statsTurns: number = 0;
@@ -154,8 +212,70 @@ export class SessionActivity {
   tokensCacheRead: number = 0;
   tokensCacheWrite: number = 0;
   agentPreset: string = '';
+  sessionSelection: ModelSelection | undefined = undefined;
+  modelWriteId: number = 0;
   queued: QueuedItem[] = [];
+  planActive: boolean = false;
+  planPending: boolean = false;
+  goalText: string = '';
+  goalId: string = '';
+  goalRevision: number = 0;
+  goalPhase: string = '';
+  goalActivation: string = '';
+  goalBlockedReason: string = '';
+  goalRoundsStarted: number = 0;
+  goalMaxRounds: number = 0;
+  /** 读取开始后若目标或激活状态已推进，旧回包不得覆盖新状态。 */
+  goalReadId: number = 0;
+  /** 同一会话可能在 create 回执前又被其他客户端修改或清空。 */
+  goalChangeId: number = 0;
+  goalWriting: boolean = false;
   private revisions: Map<string, number> = new Map<string, number>();
+
+  /** 持久投影把目标放在 goal 下，goals/get 和修改回包直接返回 GoalView。 */
+  setGoal(value: Object | null | undefined): boolean {
+    const empty: boolean = value === undefined || value === null;
+    const goal: Object | null | undefined = getRecord(value, 'goal') ?? value;
+    const id: string = getString(goal, 'id') ?? '';
+    const revision: number = getNumber(goal, 'revision') ?? 0;
+    const text: string = getString(goal, 'objective') ?? '';
+    const phase: string = getString(goal, 'phase') ?? '';
+    if (!empty && (!id || !Number.isSafeInteger(revision) || revision < 1 || !text ||
+      (phase !== 'active' && phase !== 'blocked' && phase !== 'paused' && phase !== 'complete'))) {
+      return false;
+    }
+    if (id.length > 0 && id === this.goalId && revision < this.goalRevision) {
+      return false;
+    }
+    const same: boolean = id === this.goalId && revision === this.goalRevision;
+    const samePhase: boolean = id === this.goalId && phase === this.goalPhase;
+    const activation: string = getString(value, 'activation') ?? (samePhase ? this.goalActivation : '');
+    if (!same || activation !== this.goalActivation) {
+      this.goalReadId++;
+      this.goalChangeId++;
+    }
+    this.goalId = id;
+    this.goalRevision = revision;
+    this.goalText = phase === 'complete' ? '' : text;
+    this.goalPhase = phase;
+    this.goalActivation = activation;
+    this.goalBlockedReason = getString(getRecord(goal, 'blockedReason'), 'message') ?? '';
+    this.goalRoundsStarted = Math.max(same ? this.goalRoundsStarted : 0, getNumber(value, 'roundsStarted') ?? 0);
+    this.goalMaxRounds = getNumber(goal, 'maxGoalRounds') ?? 0;
+    return true;
+  }
+
+  /** activation 仅存在于当前进程，不能从 active 阶段推断。 */
+  setGoalActivation(goal: Object): boolean {
+    const activation: string = getString(goal, 'activation') ?? '';
+    if (!this.goalId || getString(goal, 'id') !== this.goalId || getNumber(goal, 'revision') !== this.goalRevision
+      || (activation !== 'armed' && activation !== 'disarmed')) {
+      return false;
+    }
+    this.goalReadId++;
+    this.goalActivation = activation;
+    return true;
+  }
 
   private apply(key: string, value: Object | undefined, seq: number): boolean {
     if (value === undefined || seq <= (this.revisions.get(key) ?? -1)) { return false; }
@@ -175,8 +295,22 @@ export class SessionActivity {
       this.tokensCacheWrite = getNumber(value, 'cacheWriteTokens') ?? 0;
     } else if (key === PROJECTION_AGENT_PRESET) {
       this.agentPreset = typeof value === 'string' ? String(value) : '';
+    } else if (key === PROJECTION_MODEL_SELECTION && isRecord(value) && Number.isSafeInteger(seq)) {
+      // wire.next 已经是 pending ?? lastUsed。只有明确的 null 才撤销会话路由。
+      const next: Object | null | undefined = getField(value, 'next');
+      const selection: ModelSelection | undefined = next === null ? undefined : sessionModelSelection(next);
+      if (next !== null && selection === undefined) { return false; }
+      this.sessionSelection = selection;
     } else if (key === PROJECTION_INBOX && isRecord(value)) {
       this.queued = inboxRows(value);
+    } else if (key === PROJECTION_GOAL) {
+      if (!this.setGoal(value)) { return false; }
+    } else if (key === PROJECTION_PLAN) {
+      const active: boolean | undefined = getBoolean(value, 'active');
+      const pending: boolean | undefined = getBoolean(value, 'pending');
+      if (active === undefined || pending === undefined) { return false; }
+      this.planActive = active;
+      this.planPending = pending;
     } else {
       return false;
     }
@@ -188,7 +322,8 @@ export class SessionActivity {
     const values = getRecord(block, 'values');
     if (values === undefined) { return; }
     const seq = getNumber(block, 'asOfSeq') ?? 0;
-    for (const key of [PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_AGENT_PRESET, PROJECTION_INBOX]) {
+    for (const key of [PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_AGENT_PRESET, PROJECTION_INBOX,
+      PROJECTION_GOAL, PROJECTION_PLAN, PROJECTION_MODEL_SELECTION]) {
       this.apply(key, getField(values, key), seq);
     }
   }

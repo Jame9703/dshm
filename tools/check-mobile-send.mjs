@@ -11,6 +11,7 @@ const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8'
 const mobile = read('phone/src/main/ets/mobile/MobileShell.ets');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const helpers = read('phone/src/main/ets/mobile/MobileHelpers.ets');
+const wire = read('appstate/src/main/ets/model/Wire.ets');
 const method = (source, name) => {
   const m = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
   assert.ok(m, 'missing method ' + name);
@@ -23,23 +24,28 @@ function compile(shellSource, hubSource) {
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
-    'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
+    'currentCommandTarget', 'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
+    'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
-    'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'newPromptId',
+    'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
     'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
     .map(n => method(hubSource, n));
-  const source = [text, home, actionError, 'class Shell {', ...shellMethods, '}', 'class Hub {',
+  const commandWire = ['projectCommands', 'readString', 'commandsExecutePayload'].map(name =>
+    wire.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0]);
+  const source = [text, home, actionError, ...commandWire, 'class Shell {', ...shellMethods, '}', 'class Hub {',
     ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
-    SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
+    Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
-    GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x.objective,
-    commandsListEndpoint: () => 'catalog', commandsListPayload: agentId => ({ agentId }), projectCommands: x => x,
-    commandsExecuteEndpoint: () => 'command', commandsExecutePayload: (agentId, line) => ({ agentId, line }),
+    GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x?.objective,
+    commandsListEndpoint: () => 'catalog', commandsListPayload: agentId => ({ agentId }),
+    commandsExecuteEndpoint: () => 'command', COMMANDS_EXECUTE_ENDPOINT: 'command',
+    getField: (obj, key) => obj?.[key], getArray: (obj, key) => obj?.[key],
     notice: code => ({ code, params: {} }), noticeWith: (code, key, value) => ({ code, params: { [key]: value } }),
     getContext: () => ({}), localized: (_, id) => id, $r: id => id,
-    argsFor: (_, args) => args, getString: (obj, key) => obj[key], mintRequestId: () => 'r' + ++sequence,
+    argsFor: (_, args) => args, getString: (obj, key) => obj?.[key], getNumber: (obj, key) => obj?.[key],
+    mintRequestId: () => 'r' + ++sequence,
     projectSessionList: x => x, projectFileUpload: x => x, projectSessionPrompt: x => x,
     fileUploadEndpoint: () => 'upload', fileUploadPayload: (sid, _, name) => ({ sid, name }),
     textPart: text => text, filePart: receipt => receipt,
@@ -74,10 +80,15 @@ function fixture(classes) {
       case 'create': value = { sessionId: 'new-' + (events(name).length + 1) }; break;
       case 'list': value = { items: [{ id: 'new-1' }] }; break;
       case 'upload': value = { file: file(args.name), receiptId: 'file-' + (events(name).length + 1) }; break;
-      case 'catalog': value = [args.agentId]; break;
-      case 'command': value = {}; break;
-      case 'getGoal': value = { objective: 'goal of ' + args.agentId }; break;
-      case 'goal': value = { objective: args.request.objective }; break;
+      case 'catalog': value = [
+        { name: 'command', description: args.agentId, input: { hint: '[value]', attachments: true } },
+        { name: '/plan', definitionId: '@deepseek-ai/dsh-plan-mode', input: { hint: '[off|message]', attachments: true } },
+        { name: 'compact', input: { hint: '[summary]' } },
+        { name: 'status' }
+      ]; break;
+      case 'command': value = { commandId: 'cmd', result: { kind: 'success' } }; break;
+      case 'getGoal': value = { id: 'g', revision: 1, phase: 'active', objective: 'goal of ' + args.agentId }; break;
+      case 'goal': value = { ref: { id: 'g', revision: 1 } }; break;
       case 'prompt': value = { accepted: true }; break;
       default: throw new Error('unexpected endpoint ' + name);
     }
@@ -85,6 +96,7 @@ function fixture(classes) {
   }
   function select(id) {
     if (id !== api.selectedSessionId) {
+      api.activity = new SessionActivity();
       api.attachmentList = [];
       api.running = false;
     }
@@ -101,12 +113,12 @@ function fixture(classes) {
   Object.assign(api, {
     activity: new SessionActivity(),
     mobileHostId: '', hostRevision: 0, selectedSessionId: '', workspaceId: '', defaultWorkspace: '',
-    unaryReady: true, lastError: '', outboxList: [], attachmentList: [], parkedOutboxes: new Map(),
+    unaryReady: true, controlReady: true, lastError: '', outboxList: [], attachmentList: [], parkedOutboxes: new Map(),
     followEpoch: 0, conn: { call: rpc }, selectSession: select, snapshot: () => ({ ...api, attachments: api.attachmentList }),
     stopRunWatch() {}, startRunWatch() {}, captureRunStart() {}, notify() {}, record() {},
     selectSessionModel: () => perform('model', api.selectedSessionId, { code: 'model.selected' }),
     setSessionPermission: preset => perform('permission', preset, { code: 'permission.session.set' }),
-    commandsFor: '', commands: [], goalText: '', goalNote: ''
+    commandsFor: '', commands: [], goalNote: '', attachmentRevision: 0
   });
   Object.assign(ui, {
     hub: api, active: true, tab: 'home', sending: false, snap: { phase: 'live' }, connectGeneration: 1,
@@ -116,12 +128,14 @@ function fixture(classes) {
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
     currentModelProvider: 'provider', currentModelId: 'model', currentModelEffort: '',
-    busySendSteers: () => false, findCommandForText: t => t.startsWith('/') ? {} : undefined,
+    busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
+    sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; },
     prepareWorkspaceForNewSession: () => true, flushSnapshotNow() {}, scrollConversationToBottomNow() {},
-    beginDetailOpen: () => perform('open', api.selectedSessionId)
+    beginDetailOpen: () => perform('open', api.selectedSessionId),
+    getUIContext: () => ({ getPromptAction: () => ({ showToast: ({ message }) => perform('toast', message) }) })
   });
   select('A');
-  return { ui, api, events, pause, hooks, select, changeHost };
+  return { ui, api, events, pause, hooks, select, changeHost, log };
 }
 
 async function verify(shellSource, hubSource) {
@@ -130,6 +144,147 @@ async function verify(shellSource, hubSource) {
   assert.match(method(shellSource, 'onActiveHostStorageChanged'), /this\.bindComposerHost\(\)/);
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
+
+  {
+    const { ui, select, events } = make();
+    ui.detailOpen = true;
+    ui.sessionInput.edit('draft');
+    let respond;
+    ui.getUIContext = () => ({ getPromptAction: () => ({
+      showActionMenu: () => new Promise(resolve => { respond = resolve; })
+    }) });
+    const reuse = ui.userMessageActions({ body: 'message' });
+    respond({ index: 1 });
+    await reuse;
+    assert.equal(ui.sessionInput.text, 'draft\nmessage');
+    const late = ui.userMessageActions({ body: 'private A' });
+    select('B');
+    respond({ index: 1 });
+    await late;
+    assert.equal(ui.sessionInput.text, '', 'late reuse must never fill B');
+    assert.equal(events('prompt').length, 0, 'message reuse never auto sends');
+  }
+
+  {
+    const { ui, api, events, select } = make();
+    ui.homeInput.edit('home');
+    ui.sessionInput.edit('preserve A');
+    ui.openCommandsSheet();
+    assert.equal(events('catalog').length, 0, 'home must never borrow selected session commands');
+    assert.equal(ui.sheet, '');
+    ui.detailOpen = true;
+    ui.openCommandsSheet();
+    await nextTurn();
+    const command = api.commands[0];
+    assert.equal(command.name, '/command');
+    assert.equal(command.args, '[value]');
+    assert.equal(command.acceptsInput, true);
+    assert.equal(command.acceptsAttachments, true);
+    ui.chooseCommand(command);
+    assert.equal(ui.sessionInput.text, '/command preserve A', 'selection must preserve text as arguments');
+    assert.equal(ui.homeInput.text, 'home');
+    assert.equal(events('command').length + events('prompt').length, 0, 'selection must not auto-submit');
+    ui.openCommandsSheet();
+    await nextTurn();
+    ui.chooseCommand(command);
+    assert.equal(ui.sessionInput.text, '/command preserve A', 'selecting twice must not duplicate token');
+    ui.openCommandsSheet();
+    await nextTurn();
+    select('B');
+    ui.sessionInput.edit('keep B');
+    await api.refreshCommands();
+    ui.chooseCommand(command);
+    assert.equal(ui.sessionInput.text, 'keep B', 'stale sheet must not edit a new session');
+    select('A');
+    assert.equal(ui.sessionInput.text, '/command preserve A');
+    assert.equal(ui.homeInput.text, 'home');
+  }
+  {
+    const { ui, api, events } = make();
+    ui.detailOpen = true;
+    ui.sessionInput.edit('existing');
+    ui.openCommandsSheet();
+    await nextTurn();
+    ui.chooseCommand(api.commands.find(c => c.name === '/status'));
+    assert.equal(ui.sessionInput.text, 'existing');
+    assert.equal(ui.notice, 'app.string.mobile_command_no_args');
+    ui.sessionInput.edit('/status unexpected');
+    await ui.sendDraft();
+    assert.equal(ui.sessionInput.text, '/status unexpected');
+    assert.equal(ui.notice, 'app.string.mobile_command_no_args');
+    api.attachmentList = [{ receiptId: 'keep' }];
+    ui.sessionInput.edit('/compact summary');
+    await ui.sendDraft();
+    assert.equal(events('command').length + events('prompt').length, 0, 'unsupported attachments must not submit');
+    assert.equal(ui.notice, 'app.string.mobile_command_no_files');
+    assert.equal(api.attachmentList[0].receiptId, 'keep');
+    assert.equal(ui.sessionInput.text, '/compact summary');
+  }
+  for (const [draft, line] of [
+    ['/plan off', '/plan off'], ['/plan\toff', '/plan off'], ['/plan\none\n  two  ', '/plan one\n  two  '],
+    ['/计划  off', '/plan  off'], ['/status', '/status']
+  ]) {
+    const { ui, events } = make();
+    ui.detailOpen = true;
+    ui.sessionInput.edit(draft);
+    await ui.sendDraft();
+    assert.equal(events('prompt').length, 0, 'a known command must never reach the model');
+    assert.equal(events('catalog').length, 1, 'cold catalog must be loaded on demand');
+    assert.equal(events('command')[0].line, line);
+    assert.equal(events('command')[0].agentId, 'A');
+    assert.equal(ui.sessionInput.text, '');
+  }
+  {
+    const { ui, api, hooks, events } = make();
+    ui.detailOpen = true;
+    hooks.set('catalog', () => ({ ok: true, value: { items: [
+      { name: 'plan', definitionId: 'other', input: { hint: 'description' } }
+    ] } }));
+    await api.refreshCommands();
+    for (const draft of ['/planning', '/plan/path', '/计划', '/tmp/source']) {
+      ui.sessionInput.edit(draft);
+      await ui.sendDraft();
+    }
+    assert.equal(events('command').length, 0, 'prefix or third-party alias collision');
+    assert.deepEqual(events('prompt').map(x => x.parts[0]), ['/planning', '/plan/path', '/计划', '/tmp/source']);
+    hooks.set('catalog', () => failure);
+    await api.refreshCommands();
+    ui.sessionInput.edit('/command secret');
+    await ui.sendDraft();
+    assert.equal(events('prompt').length, 4, 'failed catalog must not forward command arguments');
+    assert.equal(ui.sessionInput.text, '/command secret');
+    assert.equal(ui.notice, 'app.string.mobile_command_unavailable');
+  }
+  {
+    const { ui, api, hooks, events } = make();
+    ui.detailOpen = true;
+    ui.openCommandsSheet();
+    await nextTurn();
+    ui.chooseCommand(api.commands[0]);
+    ui.sessionInput.edit('/command private');
+    hooks.set('catalog', () => ({ ok: true, value: [] }));
+    await api.refreshCommands();
+    await ui.sendDraft();
+    assert.equal(events('command').length + events('prompt').length, 0, 'removed command must not become a prompt');
+    assert.equal(ui.sessionInput.text, '/command private');
+  }
+  for (const boundary of ['edit', 'session', 'host', 'files', 'close']) {
+    const { ui, api, pause, events, select, changeHost } = make();
+    ui.detailOpen = true;
+    ui.sessionInput.edit('/command private');
+    const resolve = pause('catalog');
+    const sending = ui.sendDraft();
+    assert.equal(events('catalog').length, 1);
+    if (boundary === 'edit') ui.sessionInput.edit('more');
+    if (boundary === 'session') select('B');
+    if (boundary === 'host') { changeHost('remote'); select('A'); }
+    if (boundary === 'files') api.attachmentList.push({ receiptId: 'later' });
+    if (boundary === 'close') ui.detailOpen = false;
+    resolve();
+    await sending;
+    assert.equal(events('prompt').length + events('command').length, 0, 'catalog race at ' + boundary);
+    assert.equal(ui.sending, false);
+  }
 
   {
     const { ui, select, pause } = make();
@@ -173,7 +328,7 @@ async function verify(shellSource, hubSource) {
     for (const call of ['command', 'goal', 'getGoal']) {
       assert.deepEqual(events(call).map(x => x.agentId), ['B'], call + ' used stale command catalog');
     }
-    assert.equal(api.goalText, 'goal of B');
+    assert.equal(api.activity.goalText, 'goal of B');
     release();
     await pending;
     assert.equal(api.commandsFor, 'B');
@@ -186,17 +341,19 @@ async function verify(shellSource, hubSource) {
     select(otherHost ? 'A' : 'B');
     await api.refreshCommands();
     await api.createGoal('current');
-    releaseList({ ok: true, value: ['stale'] });
+    releaseList({ ok: true, value: [{ name: 'stale' }] });
     releaseGet();
     await Promise.all([list, get]);
-    assert.deepEqual(Array.from(api.commands), [api.selectedSessionId], 'late catalog replaced current commands');
-    assert.equal(api.goalText, 'current', 'late goals/get overwrote current session');
+    assert.equal(api.commands[0].detail, api.selectedSessionId, 'late catalog replaced current commands');
+    assert.equal(api.activity.goalText, 'current', 'late goals/get overwrote current session');
     releaseCreate();
     await create;
-    assert.equal(api.goalText, 'current', 'late goals/create overwrote current session');
+    assert.equal(api.activity.goalText, 'current', 'late goals/create overwrote current session');
   }
   for (const text of ['send', '/command']) {
-    const { ui, pause, events } = make();
+    const { ui, api, pause, events } = make();
+    ui.detailOpen = true;
+    await api.refreshCommands();
     ui.sessionInput.edit(text);
     const kind = text.startsWith('/') ? 'command' : 'prompt';
     const accept = pause(kind);
@@ -209,6 +366,31 @@ async function verify(shellSource, hubSource) {
     assert.equal(events(kind).length, 1, 'double tap');
     assert.equal(ui.sessionInput.text, text, 'draft version changed despite identical text');
     assert.equal(ui.sending, false);
+  }
+  {
+    const { ui, api, events, pause } = make();
+    ui.detailOpen = true;
+    await api.refreshCommands();
+    ui.sessionInput.edit('/command');
+    const receipt = { receiptId: 'submitted' };
+    api.attachmentList = [receipt];
+    const reject = pause('command');
+    const denied = ui.sendDraft();
+    reject({ ok: true, value: { commandId: 'cmd', result: { kind: 'error', text: 'denied' } } });
+    await denied;
+    assert.equal(ui.sessionInput.text, '/command', 'command refusal must preserve text');
+    assert.equal(api.attachmentList[0], receipt, 'command refusal must preserve receipt');
+    assert.match(ui.notice, /denied/);
+    const finish = pause('command');
+    const accepted = ui.sendDraft();
+    const later = { receiptId: 'new' };
+    api.attachmentList.push(later);
+    finish();
+    await accepted;
+    assert.deepEqual(events('command').map(x => Array.from(x.submittedAttachments)), [['submitted'], ['submitted']]);
+    assert.equal(ui.sessionInput.text, '');
+    assert.deepEqual(api.attachmentList, [later], 'command success consumes only submitted receipts');
+    assert.equal(events('prompt').length, 0);
   }
   {
     const { ui, api, events, hooks } = make();
@@ -314,25 +496,35 @@ async function verify(shellSource, hubSource) {
     assert.equal(ui.homeInput.text, 'local');
   }
   {
-    const { ui, api, hooks, pause, events } = make();
+    const { ui, api, hooks, pause, events, log } = make();
     ui.homeInput.edit('text');
     ui.newPermissionPreset = 'preset';
-    Object.assign(ui.homeInput, { files: [file('a'), file('b')], goal: 'goal', plan: true });
+    Object.assign(ui.homeInput, { files: [file('a'), file('b')], goal: 'goal', goalRounds: 4, plan: true });
     hooks.set('upload', reply => events('upload').length === 2 ? failure : reply);
     await ui.quickSend();
     assert.match(ui.notice, /b/);
     assert.equal(events('prompt').length, 0);
+    assert.equal(events('command').length, 0, 'plan must wait for every upload');
+    assert.equal(events('goal').length, 0, 'goal must wait for prompt acceptance');
+    assert.equal(ui.homeInput.text, 'text', 'failed upload must preserve home text');
+    assert.equal(ui.homeInput.goal, 'goal');
+    assert.equal(ui.homeInput.plan, true);
     assert.equal(api.attachmentList.length, 0, 'staging polluted detail');
     assert.equal(ui.homeInput.files.length, 2, 'second upload must preserve both files');
     hooks.set('prompt', () => ({ ok: true, value: { accepted: false } }));
     await ui.quickSend();
     assert.equal(ui.homeInput.text, 'text');
     assert.equal(ui.homeInput.files.length, 2, 'unaccepted send must preserve both files');
+    assert.equal(ui.homeInput.goal, 'goal');
+    assert.equal(ui.homeInput.plan, true);
+    assert.equal(events('goal').length, 0, 'a rejected prompt must never activate a goal');
+    assert.equal(events('command').length, 1);
     assert.equal(events('open').length, 0);
     assert.equal(api.outboxList.length, 0);
     const finish = pause('prompt');
     const pending = ui.quickSend();
     await nextTurn();
+    assert.equal(events('goal').length, 0, 'goal must wait for prompt acceptance');
     ui.homeInput.edit('next');
     ui.homeInput.files.push(file('c'));
     finish();
@@ -340,7 +532,16 @@ async function verify(shellSource, hubSource) {
     assert.equal(events('create').length, 1, 'retry reuses session');
     assert.deepEqual(events('permission'), ['preset']);
     assert.deepEqual(events('goal').map(x => x.request.objective), ['goal']);
+    assert.equal(events('goal')[0].request.maxGoalRounds, 4);
+    assert.equal(api.activity.goalText, 'goal');
+    assert.equal(api.activity.goalMaxRounds, 4);
+    assert.equal(ui.homeInput.goal, '');
+    assert.equal(ui.homeInput.goalRounds, 0);
+    assert.equal(ui.homeInput.plan, false);
     assert.deepEqual(events('command').map(x => x.line), ['/plan']);
+    assert.deepEqual(log.map(x => x.name).filter(x => ['upload', 'command', 'prompt', 'goal', 'open'].includes(x)),
+      ['upload', 'upload', 'upload', 'upload', 'command', 'prompt', 'upload', 'upload', 'prompt', 'goal', 'open'],
+      'home must upload, enable plan once, send, then create goal');
     assert.deepEqual(events('upload').map(x => x.name), ['a', 'b', 'a', 'b', 'a', 'b']);
     assert.deepEqual(events('prompt').map(x => x.parts), [
       ['text', 'file-3', 'file-4'], ['text', 'file-5', 'file-6']
@@ -349,6 +550,70 @@ async function verify(shellSource, hubSource) {
     assert.deepEqual(events('open'), ['new-1']);
     assert.equal(ui.homeInput.text, 'next');
     assert.deepEqual(Array.from(ui.homeInput.files, x => x.name), ['c']);
+  }
+  {
+    const { ui, api, hooks, events } = make();
+    const attachment = file('one');
+    ui.homeInput.edit('plan and goal');
+    Object.assign(ui.homeInput, { files: [attachment], goal: 'finish', plan: true });
+    hooks.set('command', () => ({ ok: true, value: { commandId: 'cmd', result: { kind: 'error', text: 'blocked' } } }));
+    await ui.quickSend();
+    assert.equal(events('upload').length, 1);
+    assert.equal(events('prompt').length, 0, 'rejected plan must block prompt');
+    assert.equal(events('goal').length, 0);
+    assert.equal(ui.homeInput.text, 'plan and goal');
+    assert.equal(ui.homeInput.files[0], attachment);
+    assert.equal(ui.homeInput.plan, true);
+    assert.equal(ui.homeInput.appliedPlan, false);
+    assert.equal(ui.homeInput.goal, 'finish');
+    assert.equal(ui.sending, false);
+    hooks.clear();
+    await ui.quickSend();
+    assert.equal(events('create').length, 1);
+    assert.equal(events('command').length, 2);
+    assert.deepEqual(events('prompt')[0].parts, ['plan and goal', 'file-2']);
+    assert.equal(api.activity.goalText, 'finish');
+  }
+  for (const offline of [false, true]) {
+    const { ui, hooks, events, log } = make();
+    ui.homeInput.edit('accepted first');
+    Object.assign(ui.homeInput, { files: [file('one')], goal: 'keep for later', goalRounds: 3, plan: true });
+    hooks.set('getGoal', () => ({ ok: true, value: undefined }));
+    hooks.set('goal', () => {
+      if (offline) throw Error('goal unavailable');
+      return failure;
+    });
+    await ui.quickSend();
+    assert.deepEqual(log.map(x => x.name).filter(x => ['upload', 'command', 'prompt', 'goal', 'open'].includes(x)),
+      ['upload', 'command', 'prompt', 'goal', 'open'], 'goal failure must not suppress already accepted message');
+    assert.equal(ui.homeInput.text, '', 'accepted prompt must be acknowledged even if goal creation fails');
+    assert.equal(ui.homeInput.files.length, 0);
+    assert.equal(ui.homeInput.plan, false);
+    assert.equal(ui.homeInput.retrySession, '');
+    assert.equal(ui.homeInput.goal, 'keep for later', 'failed goal remains editable');
+    assert.equal(ui.homeInput.goalRounds, 3);
+    assert.equal(ui.sending, false);
+    assert.deepEqual(events('toast'), ['app.string.mobile_goal_unapplied']);
+    await ui.quickSend();
+    assert.equal(events('create').length, 1);
+    assert.equal(events('goal').length, 1);
+    assert.equal(events('prompt').length, 1, 'failed goal must not replay accepted prompt');
+  }
+  {
+    const { ui, pause, events } = make();
+    ui.homeInput.edit('initial');
+    ui.homeInput.goal = 'initial objective';
+    const release = pause('goal');
+    const pending = ui.quickSend();
+    await nextTurn();
+    assert.equal(events('goal').length, 1);
+    assert.equal(ui.homeInput.text, '', 'acknowledge before waiting for goal');
+    ui.homeInput.edit('follow-up');
+    ui.homeInput.goal = 'new objective';
+    release();
+    await pending;
+    assert.equal(ui.homeInput.text, 'follow-up');
+    assert.equal(ui.homeInput.goal, 'new objective', 'late success must not erase edited goal');
   }
   {
     const { ui, hooks, events } = make();
@@ -427,6 +692,41 @@ async function verify(shellSource, hubSource) {
 
 await verify(mobile, hub);
 if (process.argv.includes('--self-test')) {
+  for (const [from, to] of [
+    ['this.active && this.detailOpen && !this.connectBusy && !this.dictationActive()', 'this.active'],
+    ['this.composerKey !== this.commandSheetKey', 'false'],
+    ["this.sessionInput.edit(`${cmd.name} ${draft}`);", "this.sessionInput.edit(`${cmd.name} `);"],
+    ['const end: number = trimmed.search(/\\s/);', "const end: number = trimmed.indexOf(' ');"],
+    ['hasAttachments && !command.acceptsAttachments', 'false'],
+    ['latest.commandsFor !== sid', 'false'],
+    ['input !== this.sessionInput || input.version !== version', 'input !== this.sessionInput'],
+    ['chosen !== undefined && chosen.name === this.commandToken(text)', 'false']
+  ]) {
+    const mutant = mobile.replace(from, to);
+    assert.notEqual(mutant, mobile, 'missing slash mutant ' + from);
+    await assert.rejects(verify(mutant, hub), assert.AssertionError, 'undetected slash regression ' + from);
+  }
+  const home = method(mobile, 'submitHome');
+  for (const [from, to, expected] of [
+    ['const receipts: PendingAttachment[] = [];',
+      "if (plan) { await this.hub.executeCommand('/plan'); }\n    const receipts: PendingAttachment[] = [];",
+      /plan must wait for every upload/],
+    ['if (!outcome.ok) {', 'if (!outcome.ok) { input.acknowledge(version);', /failed upload must preserve/],
+    ['if (planErr.length > 0) {', 'if (false) {', /rejected plan must block/],
+    ['const ok: boolean = await this.hub.sendPreparedPrompt',
+      'await this.hub.createGoal(goal, goalRounds);\n    const ok: boolean = await this.hub.sendPreparedPrompt',
+      /rejected prompt must never activate/],
+    ['goalFailed = actionError(note,', 'await this.hub.sendPreparedPrompt(id, promptText, receipts, requestId);\n        goalFailed = actionError(note,',
+      /home must upload, enable plan once/],
+    ['if (!goalFailed && input.goal.trim() === goal', 'if (input.goal.trim() === goal', /failed goal remains editable/],
+    ['input.goal.trim() === goal && input.goalRounds === goalRounds', 'true', /late success must not erase/]
+  ]) {
+    const changed = home.replace(from, to);
+    assert.notEqual(changed, home, 'missing home mutant anchor ' + from);
+    await assert.rejects(verify(mobile.replace(home, () => changed), hub), expected);
+  }
+  await assert.rejects(verify(mobile, hub.replace("if (getString(settled, 'kind') !== 'success')", 'if (false)')),
+    /command refusal must preserve text/);
   await assert.rejects(verify(mobile.replace('input.promptId(this.hub);', 'this.hub.newPromptId();'), hub),
     /fresh receipts/);
   await assert.rejects(verify(mobile, hub.replace('const agent: string = this.selectedSessionId;',
@@ -438,4 +738,4 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(mobile, hub.replace('entry.text, PromptMode.QUEUE, []', 'entry.text, PromptMode.QUEUE')),
     /offline text leaked receipts/);
 }
-console.log('PASS phone drafts, delayed replies, scoped goals and commands, retry ids and offline attachments');
+console.log('PASS phone drafts, command receipts, upload/plan/prompt/goal order, delayed replies and offline retries');

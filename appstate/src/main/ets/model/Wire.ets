@@ -32,6 +32,7 @@ import {
   COMMANDS_LIST_ENDPOINT,
   COMMANDS_EXECUTE_ENDPOINT,
   SESSION_SELECT_MODEL_ENDPOINT,
+  SUBAGENT_SELECT_MODEL_ENDPOINT,
   FILE_REFERENCES_LIST_ENDPOINT,
   FILE_UPLOAD_ENDPOINT,
   SESSION_CANCEL_ENDPOINT,
@@ -2130,6 +2131,10 @@ export interface CommandCandidate {
   args: string;
   /** 说明（Host 未提供时为空串） */
   detail: string;
+  /** 由 Host 描述符确定输入能力，不能根据 hint 文本猜测。 */
+  acceptsInput?: boolean;
+  acceptsAttachments?: boolean;
+  definitionId?: string;
 }
 
 /** 输入区 `@` 引用候选 */
@@ -2173,8 +2178,8 @@ export function commandsListEndpoint(): string {
  * ⇒ 这条端点要的是 **agentId**（不是 sessionId），命令本身叫 **line**，并带一个附件数组。
  * 【教训】"同族推论"不能替代契约；能生成契约时就去生成（本项目本来就有这个工具）。
  */
-export function commandsExecutePayload(agentId: string, line: string): Object | undefined {
-  const attachments: Object[] = [];
+export function commandsExecutePayload(agentId: string, line: string,
+  attachments: PromptContentPart[] = []): Object | undefined {
   const body: Record<string, Object> = {
     'agentId': agentId,
     'line': line,
@@ -2208,22 +2213,31 @@ export function commandsExecuteEndpoint(): string {
  * 不是 `selected` 嵌套；Host 的 strict schema `additionalProperties: false`，多一层会直接
  * 返回 `gateway/arguments-invalid`。`reasoningEffort` 可选，未选强度时不发送空串。
  */
-export function sessionSelectModelPayload(sessionId: string, provider: string, model: string,
-  effort: string): Object | undefined {
-  const body: Record<string, Object> = {
-    'sessionId': sessionId,
-    'provider': provider,
-    'model': model
-  };
-  if (effort.length > 0) {
-    body['reasoningEffort'] = effort;
-  }
-  return argsFor(SESSION_SELECT_MODEL_ENDPOINT, body as Object);
+interface SessionModelRequest {
+  sessionId?: string;
+  childSessionId?: string;
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
 }
 
-/** `session/selectModel` 的端点。 */
-export function sessionSelectModelEndpoint(): string {
-  return SESSION_SELECT_MODEL_ENDPOINT;
+export function sessionSelectModelPayload(sessionId: string, provider: string, model: string,
+  effort: string, subagent: boolean = false): Object | undefined {
+  const body: SessionModelRequest = { provider: provider, model: model };
+  if (subagent) {
+    body.childSessionId = sessionId;
+  } else {
+    body.sessionId = sessionId;
+  }
+  if (effort.length > 0) {
+    body.reasoningEffort = effort;
+  }
+  return argsFor(sessionSelectModelEndpoint(subagent), body);
+}
+
+/** 主会话和可继续子智能体使用独立的模型选择端点。 */
+export function sessionSelectModelEndpoint(subagent: boolean = false): string {
+  return subagent ? SUBAGENT_SELECT_MODEL_ENDPOINT : SESSION_SELECT_MODEL_ENDPOINT;
 }
 /**
  * 投影命令目录。
@@ -2253,7 +2267,10 @@ export function projectCommands(value: Object | undefined): CommandCandidate[] {
     out.push({
       name: name,
       args: input !== undefined ? readString(input, 'hint') : '',
-      detail: readString(item, 'description')
+      detail: readString(item, 'description'),
+      acceptsInput: input !== undefined,
+      acceptsAttachments: input !== undefined && getField(input, 'attachments') === true,
+      definitionId: readString(item, 'definitionId')
     });
   }
   return out;
