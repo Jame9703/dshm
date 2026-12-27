@@ -268,8 +268,9 @@ function conversationChecks(page) {
       answer.includes('copyMobileText(this.getUIContext(),this.finalReply(entry))') &&
       ['chat_read', 'chat_read_stop', 'chat_share', 'chat_copy_reply'].every(id => answer.includes('app.string.' + id)),
     '精简消息卡保留朗读、停止和分享及读屏标签'],
-    [title.includes('mainTitle:this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
-      && title.includes('menu:{value:items') && title.includes('if(this.snap.running){items.push(')
+    [title.includes('mainTitle:this.snap.subagentParentId&&this.activeChildTitle?this.activeChildTitle:this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
+      && title.includes('menu:{value:items') && title.includes('if(this.snap.running&&!this.snap.subagentReadOnly){items.push(')
+      && title.includes("this.openTurnPanel('agentRoster')") && title.includes('this.returnToParent()')
       && title.includes('this.stopTurn()') && title.includes('this.archiveCurrentSession()')
       && !title.includes('stackBuilder:') && !title.includes('bottomBuilder:'),
     '详情标题、副标题和操作菜单由系统标题栏承载'],
@@ -316,7 +317,9 @@ function conversationChecks(page) {
       && menuOptions.includes('focusable:false')
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
-      && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'terminal'")
+      && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY")
+      && page.includes("this.sheet === 'messageSearch' ? SheetSize.LARGE")
+      && page.includes("this.sheet === 'terminal' || this.sheet === 'turnQueue'")
       && page.includes('? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
       && get('onFeatureSheetDisappear').includes('this.restoreComposerFocus();')
       && !get('onFeatureSheetDisappear').includes('this.scheduleComposerFocusRestore(')
@@ -473,6 +476,7 @@ if (process.argv.includes('--self-test')) {
     ["this.onComposerChip('camera')", ''],
     ['app.string.chat_read_stop', 'app.string.chat_read'],
     ['HdsNavDestinationTitleMode.MINI', 'HdsNavDestinationTitleMode.FULL'],
+    ["this.openTurnPanel('agentRoster')", 'this.returnToParent()'],
     ['subTitle: this.composerHint()', "subTitle: ''"],
     ['menu: { value: items', 'menu: { value: []'],
     ['NavigationSystemTransitionType.DEFAULT', 'NavigationSystemTransitionType.NONE'],
@@ -516,7 +520,9 @@ must(has(shell, 'openPermissionSheet') && has(shell, 'PermissionSheetContent') &
 must(has(shell, 'executeCommand') && has(shell, 'CommandSheetContent') && has(shell, 'findCommandForText'), '原生输入区支持斜杠命令面板与直接执行');
 must(has(shell, 'openWorkspace') && has(shell, 'toggleDirectory') && has(shell, 'openFile') && has(shell, 'FilesSheetContent'), '原生会话支持工作区文件树与文本预览');
 must(has(shell, 'pickDocument') && has(shell, 'attachLocalFile') && has(shell, 'removeAttachment'), '原生输入区支持附件选择/上传/移除');
-must(has(shell, 'steerQueuedItem') && has(shell, 'removeQueuedItem') && has(shell, 'queued.slice(0, 2)'), '原生会话支持排队项插话与移除');
+must(has(shell, 'steerQueuedItem') && has(shell, 'removeQueuedItem') && has(shell, 'editQueuedItem') &&
+  has(shell, 'MobileQueuePanel') && has(shell, 'items: this.snap.queued') && !has(shell, 'queued.slice(0, 2)'),
+  '原生会话提供完整队列，可编辑、插话或移除');
 must(has(shell, 'refreshGoal') && has(shell, 'goalText'), '原生会话读取并展示当前目标');
 must(has(shell, 'togglePlan') && has(shell, 'planActive'), '原生会话支持计划模式切换');
 must(has(shell, 'onComposerChip') && has(shell, 'FeatureSheetLayer'), '原生输入区工具条与功能 Sheet 已接入');

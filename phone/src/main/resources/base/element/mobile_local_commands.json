@@ -1,0 +1,10 @@
+{
+  "string": [
+    { "name": "mobile_local_command_model", "value": "选择当前会话的模型" },
+    { "name": "mobile_local_command_file", "value": "从本机选择文件作为附件" },
+    { "name": "mobile_local_command_permission", "value": "查看或选择当前会话的权限预设" },
+    { "name": "mobile_local_command_feedback", "value": "会话反馈请在 WebUI 中提交" },
+    { "name": "mobile_local_feedback_unavailable", "value": "手机端暂不支持会话反馈。草稿已保留，请在 WebUI 中确认后提交。" },
+    { "name": "mobile_local_permission_args", "value": "请单独输入 /permission，再在面板中选择权限。权限未更改，草稿已保留。" }
+  ]
+}

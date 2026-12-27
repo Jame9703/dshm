@@ -1,0 +1,128 @@
+{
+  "string": [
+    {
+      "name": "chat_quote",
+      "value": "引用"
+    },
+    {
+      "name": "mobile_agent_title",
+      "value": "子智能体"
+    },
+    {
+      "name": "mobile_agent_parent",
+      "value": "返回主会话"
+    },
+    {
+      "name": "mobile_agent_external",
+      "value": "外部代理，仅可查看摘要"
+    },
+    {
+      "name": "mobile_agent_plain",
+      "value": "子智能体仅支持普通文本，无法使用斜杠命令"
+    },
+    {
+      "name": "mobile_agent_back",
+      "value": "此会话只读，返回主会话"
+    },
+    {
+      "name": "mobile_task_title",
+      "value": "任务清单"
+    },
+    {
+      "name": "mobile_task_active",
+      "value": "进行中"
+    },
+    {
+      "name": "mobile_task_done",
+      "value": "已完成"
+    },
+    {
+      "name": "mobile_task_pending",
+      "value": "待处理"
+    },
+    {
+      "name": "mobile_queue_title",
+      "value": "消息队列"
+    },
+    {
+      "name": "mobile_queue_hint",
+      "value": "在执行前修改、插话或移除消息"
+    },
+    {
+      "name": "mobile_queue_pending",
+      "value": "排队中"
+    },
+    {
+      "name": "mobile_queue_steering",
+      "value": "插话中"
+    },
+    {
+      "name": "mobile_queue_steer",
+      "value": "插话"
+    },
+    {
+      "name": "mobile_queue_edit",
+      "value": "编辑"
+    },
+    {
+      "name": "mobile_queue_remove",
+      "value": "移除"
+    },
+    {
+      "name": "mobile_queue_save",
+      "value": "保存修改"
+    },
+    {
+      "name": "mobile_queue_remove_ask",
+      "value": "从队列移除这条消息？"
+    },
+    {
+      "name": "mobile_queue_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_queue_stale",
+      "value": "消息已执行或发生变化，修改未提交。可先复制编辑内容。"
+    },
+    {
+      "name": "mobile_queue_copy",
+      "value": "复制内容"
+    },
+    {
+      "name": "mobile_queue_failed",
+      "value": "操作未确认，请检查队列后重试。"
+    },
+    {
+      "name": "mobile_queue_empty",
+      "value": "没有待发送的消息"
+    },
+    {
+      "name": "mobile_agent_task",
+      "value": "主会话交办"
+    },
+    {
+      "name": "mobile_agent_report",
+      "value": "子智能体已回复"
+    },
+    {
+      "name": "mobile_agent_update",
+      "value": "子智能体进度"
+    },
+    {
+      "name": "mobile_agent_return_hint",
+      "value": "续聊的结果会送回主会话，可能触发主会话继续回复。"
+    },
+    {
+      "name": "mobile_question_late",
+      "value": "工作已继续，仍可补答"
+    },
+    {
+      "name": "mobile_search_small",
+      "value": "搜消息"
+    },
+    {
+      "name": "mobile_message_gone",
+      "value": "这条消息已不在当前会话中，请重新查找。"
+    }
+  ]
+}

@@ -14,6 +14,42 @@ import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { repairMobileLinkTargets, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
 
+// 非回答视图仍使用完整的系统菜单，不为每段文字创建引用回调。
+const SYSTEM_TEXT_MENU: EditMenuOptions = {
+  onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => items,
+  onMenuItemClick: (_item: TextMenuItem, _range: TextRange): boolean => false
+};
+
+/** TextRange 落在实际绘制的 Text / Span 文本上，不包含 Markdown 标记和链接地址。 */
+function selectedBlockText(block: MdBlock, range: TextRange): string {
+  const first: number = range.start ?? -1;
+  const last: number = range.end ?? -1;
+  const start: number = Math.min(first, last);
+  const end: number = Math.max(first, last);
+  if (start < 0 || start === end || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+    return '';
+  }
+  let selected: string = '';
+  if (block.kind === MdBlockKind.CODE) {
+    // 未闭合围栏后缀的空格与光标只用于展示。
+    if (end > block.text.length + (block.closed ? 0 : 2)) { return ''; }
+    selected = block.text.substring(start, end);
+  } else {
+    let offset: number = 0;
+    for (const span of block.spans) {
+      const limit: number = offset + span.text.length;
+      if (limit > start) {
+        selected += span.text.substring(Math.max(0, start - offset), Math.min(span.text.length, end - offset));
+      }
+      offset = limit;
+      if (offset >= end) { break; }
+    }
+    if (offset < end) { return ''; }
+  }
+  if (!selected.trim() || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)) { return ''; }
+  return selected;
+}
+
 export function copyMobileText(ui: UIContext, value: string): void {
   if (!value) { return; }
   copyText(value).then((ok: boolean): void => {
@@ -38,6 +74,8 @@ export struct MarkdownView {
   @Prop codeFamily: string = 'monospace';
   @Prop workspace: string = '';
   @Prop streaming: boolean = false;
+  @Prop quoteEnabled: boolean = false;
+  onQuote?: (selectedText: string) => void;
   onFileLink: (target: MobileFileLink) => void = (_target: MobileFileLink): void => {};
 
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
@@ -124,6 +162,35 @@ export struct MarkdownView {
     return `${index}:${this.blockVersions[index] ?? 0}:${this.bodySize}:${this.codeSize}`;
   }
 
+  private quoteMenu(block: MdBlock): EditMenuOptions {
+    if (!this.quoteEnabled || this.streaming || this.onQuote === undefined || !block.text.length) {
+      return SYSTEM_TEXT_MENU;
+    }
+    const quoteId: TextMenuItemId = TextMenuItemId.of('chat.reply.quote');
+    const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
+      const menu: TextMenuItem[] = items.filter((item: TextMenuItem): boolean => !item.id.equals(quoteId));
+      const copy: number = menu.findIndex((item: TextMenuItem): boolean => item.id.equals(TextMenuItemId.COPY));
+      if (copy >= 0 && this.quoteEnabled && !this.streaming && this.onQuote !== undefined) {
+        const action: TextMenuItem = { id: quoteId, content: $r('app.string.chat_quote') };
+        menu.splice(copy + 1, 0, action);
+      }
+      return menu;
+    };
+    const options: EditMenuOptions = {
+      onCreateMenu: prepare,
+      onPrepareMenu: prepare,
+      onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
+        if (!item.id.equals(quoteId)) { return false; }
+        if (this.quoteEnabled && !this.streaming && this.onQuote !== undefined) {
+          const selected: string = selectedBlockText(block, range);
+          if (selected) { this.onQuote(selected); }
+        }
+        return true;
+      }
+    };
+    return options;
+  }
+
   build() {
     Column({ space: 8 }) {
       ForEach(this.blocksFor(this.text), (block: MdBlock) => {
@@ -168,6 +235,7 @@ export struct MarkdownView {
         .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
         .textAlign(TextAlign.Start)
         .copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.quoteMenu(block))
     } else {
       this.richTextBlock(block, size, weight, color)
     }
@@ -212,6 +280,7 @@ export struct MarkdownView {
     .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
     .textAlign(TextAlign.Start)
     .copyOption(CopyOptions.LocalDevice)
+    .editMenuOptions(this.quoteMenu(block))
   }
 
   @Builder
@@ -243,6 +312,7 @@ export struct MarkdownView {
         .width('100%')
         .textAlign(TextAlign.Start)
         .copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.quoteMenu(block))
     }
     .width('100%')
     .padding(10)

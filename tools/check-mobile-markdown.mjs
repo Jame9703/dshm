@@ -99,6 +99,12 @@ function verify(view) {
   assert.match(list, /Text\(block\.marker\)[\s\S]*\.width\(24\)\s*this\.inlineText\(block,/);
   assert.doesNotMatch(list, /Column\(/, '列表项正文直接参与行布局');
   const rich = view.match(/  richTextBlock\([^\n]+\{([\s\S]+?)\n  \}/)[1];
+  const code = view.match(/  codeBlock\(block: MdBlock\) \{([\s\S]+?)\n  \}/)[1];
+  for (const content of [plain, rich, code]) {
+    assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.quoteMenu\(block\)\)/,
+      '普通、富文本和代码块均扩展系统选区菜单');
+    assert.doesNotMatch(content, /\.bindSelectionMenu\(|\.onTouch\(|\.gesture\(/, '不替换系统手势');
+  }
   for (const part of [plain, rich]) {
     assert.match(part, /\.layoutWeight\(block\.kind === MdBlockKind\.LIST_ITEM \? 1 : 0\)/);
     assert.match(part, /\.copyOption\(CopyOptions\.LocalDevice\)/);
@@ -134,6 +140,7 @@ function verify(view) {
 verify(source);
 if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
+    ['.editMenuOptions(this.quoteMenu(block))', ''],
     ['a.text === b.text', 'a.text.length === b.text.length'],
     ['a.closed === b.closed', 'true'],
     ['a.marker === b.marker', 'true'],

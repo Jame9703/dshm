@@ -14,6 +14,24 @@
     { "name": "mobile_plan_approve", "value": "批准方案" },
     { "name": "mobile_plan_keep", "value": "继续规划" },
     { "name": "mobile_plan_approve_detail", "value": "退出计划模式，从下一步开始执行。" },
-    { "name": "mobile_plan_keep_detail", "value": "保留计划模式，将修改意见发给模型。" }
+    { "name": "mobile_plan_keep_detail", "value": "保留计划模式，将修改意见发给模型。" },
+    { "name": "mobile_questions_title", "value": "需要回答" },
+    { "name": "mobile_questions_next", "value": "下一题" },
+    { "name": "mobile_questions_previous", "value": "上一题" },
+    { "name": "mobile_questions_skip", "value": "跳过" },
+    { "name": "mobile_questions_skipped", "value": "已跳过" },
+    { "name": "mobile_questions_recommended", "value": "推荐" },
+    { "name": "mobile_questions_minimize", "value": "收起问题卡片" },
+    { "name": "mobile_questions_expand", "value": "展开问题卡片" },
+    { "name": "mobile_questions_discard", "value": "放弃本组问题？" },
+    { "name": "mobile_questions_discard_message", "value": "将关闭这组问题，已填写的答案不会提交。" },
+    { "name": "mobile_questions_keep", "value": "继续回答" },
+    { "name": "mobile_questions_cancel", "value": "放弃回答" },
+    { "name": "mobile_approval_once", "value": "允许一次" },
+    { "name": "mobile_approval_no", "value": "拒绝" },
+    { "name": "mobile_approval_hint", "value": "需要授权" },
+    { "name": "mobile_approval_title", "value": "执行前需要确认" },
+    { "name": "mobile_approval_failed", "value": "授权结果未确认，请检查连接后重试。" },
+    { "name": "mobile_approval_missing", "value": "未取得完整命令，请核实操作后再决定。" }
   ]
 }

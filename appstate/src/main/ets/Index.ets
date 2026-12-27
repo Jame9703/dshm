@@ -87,6 +87,7 @@ export {
 export type {
   MessageAttachment,
   PendingChoice,
+  PendingQuestion,
   PendingItem,
   TrajectoryItem
 } from './model/Trajectory';
@@ -120,7 +121,7 @@ export {
   PreviewKind,
   previewKindOf
 } from './model/Workspace';
-export type { ReplyUsage, ReplyUsageRoute, ReplyCounts } from './model/SessionActivity';
+export type { ReplyUsage, ReplyUsageRoute, ReplyCounts, TurnTodo } from './model/SessionActivity';
 export type { FileNode, FilePreview, WorkspaceItem } from './model/Workspace';
 /** E132：工作区注册表行（带 workspaceId；声明在 SessionHub，这里对外转出） */
 export type { WorkspaceRow } from './store/SessionHub';

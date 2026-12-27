@@ -66,6 +66,7 @@ import {
   SessionHub,
   SettingKind,
   subagentMetaLabel,
+  subagentModeLabel,
   SubagentRowState,
   Speaker,
   ToolState,
@@ -75,6 +76,7 @@ import type {
   AccountOverview,
   AccountWallet,
   ActionNotice,
+  AskUserQuestionAnswerItem,
   AgentPresetRow,
   AttachOutcome,
   CommandCandidate,
@@ -173,6 +175,8 @@ import { MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
+import { MobileMessageSearch } from './MobileMessageSearch';
+import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -827,6 +831,15 @@ export struct MobileShell {
   @State private sessionGoalBusy: boolean = false;
   @State private goalRoundsDraft: string = '';
   @State private planSwitchBusy: boolean = false;
+  @State private pendingApprovalTicket: number = -1;
+  private inlineParent: string = '';
+  private inlineHost: string = '';
+  @State private activeChildTitle: string = '';
+  private turnPanelOwner: string = '';
+  private turnPanelGeneration: number = -1;
+  @State private locatedEntryId: string = '';
+  private locateEpoch: number = 0;
+  private locateTimer: number = -1;
   private forking: boolean = false;
   private editingGoalId: string = '';
   private editingGoalRevision: number = 0;
@@ -1367,6 +1380,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    this.clearLocatedMessage();
     this.cancelMobileScan();
     this.cancelSessionPressPrefetch();
     this.cancelComposerFocusRestore();
@@ -1456,6 +1470,10 @@ export struct MobileShell {
       return;
     }
     if (this.detailOpen) {
+      if (this.inlineParent && this.inlineHost === this.activeHostId && this.inlineParent === this.snap.subagentParentId) {
+        this.returnToParent();
+        return;
+      }
       this.closeDetail();
       return;
     }
@@ -1466,6 +1484,9 @@ export struct MobileShell {
   }
 
   private closeDetail(): void {
+    this.clearLocatedMessage();
+    this.inlineParent = '';
+    this.activeChildTitle = '';
     this.cancelComposerFocusRestore();
     this.conversationComposerFocused = false;
     this.cancelDictation();
@@ -2906,7 +2927,9 @@ export struct MobileShell {
     const tasksChanged: boolean = !previous || previous.sessions !== snapshot.sessions ||
       previous.running !== snapshot.running || (snapshot.running && historyChanged);
     if (selectionChanged) {
-      if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback') {
+      if (this.locatedEntryId) { this.clearLocatedMessage(); }
+      if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
+        || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
       this.cachedEntries = [];
@@ -2926,6 +2949,9 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (this.sheet === 'turnTodos' && snapshot.todos.length === 0) {
+      this.closeSheet();
+    }
     if (selectionChanged || !previous || previous.sessions !== snapshot.sessions) {
       this.messageWorkspace = this.selectedSession()?.cwd ?? '';
     }
@@ -4351,9 +4377,10 @@ export struct MobileShell {
       return;
     }
     if (row.subagentMode === 'external') {
-      this.openSubagentParentById(parentId);
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_agent_external') });
       return;
     }
+    this.activeChildTitle = row.title;
     const selected: Promise<void> = this.hub.selectSubagent(parentId, childId, row.subagentMode);
     this.showSelectedConversation(childId, true, selected);
   }
@@ -5132,9 +5159,26 @@ export struct MobileShell {
     const sid: string = this.composerSession;
     const pendingAttachments: PendingAttachment[] = this.hub.snapshot().attachments.slice();
     const hasAttachments: boolean = pendingAttachments.length > 0;
+    if (this.snap.subagentReadOnly || (this.snap.subagentParentId && hasAttachments)) {
+      return;
+    }
     if ((!text && !hasAttachments) || !sid || this.sending || this.attachBusy || this.connectBusy ||
       sid !== this.snap.selectedSessionId || sid !== this.hub.snapshot().selectedSessionId) {
       return;
+    }
+    if (text.startsWith('/')) {
+      if (this.snap.subagentParentId || this.hub.snapshot().subagentParentId) {
+        this.notice = localized(getContext(this), $r('app.string.mobile_agent_plain'));
+        return;
+      }
+      // 客户端命令不依赖 Host 目录。系统文件选择器会检查 sending，必须在取得发送锁之前分流。
+      const local = this.localCommand(this.commandToken(text));
+      if (local) {
+        if (!this.sheet && this.currentCommandTarget(sid, this.connectGeneration)) {
+          this.openLocalCommand(local, text);
+        }
+        return;
+      }
     }
     this.sending = true;
     this.notice = '';
@@ -5168,6 +5212,12 @@ export struct MobileShell {
         }
         if (command !== undefined) {
           const token: string = this.commandToken(text);
+          // 第三方作用域可能给官方定义改名，仍按定义处理，不能绕过本地权限和反馈入口。
+          const local = this.localCommand(token, command);
+          if (local) {
+            this.openLocalCommand(local, text);
+            return;
+          }
           if (text.length > token.length && !command.acceptsInput) {
             this.notice = localized(getContext(this), $r('app.string.mobile_command_no_args'));
             return;
@@ -5391,9 +5441,28 @@ export struct MobileShell {
     await this.hub.cancelTurn();
   }
 
-  private decidePending(item: PendingItem, allow: boolean): void {
-    if (item.kind === PendingKind.APPROVAL) {
-      this.hub.decideApproval(item.id, allow, false).catch((_err: Object) => {});
+  private async decidePending(item: PendingItem, allow: boolean): Promise<void> {
+    const ticket: number | undefined = item.approvalTicket;
+    if (item.kind !== PendingKind.APPROVAL || ticket === undefined || this.pendingApprovalTicket >= 0 ||
+      !this.detailOpen || this.composerHost !== this.activeHostId || (item.sessionId && item.sessionId !== this.composerSession)) {
+      return;
+    }
+    const generation: number = this.connectGeneration;
+    const scope: string = this.composerKey;
+    this.pendingApprovalTicket = ticket;
+    let ok: boolean = false;
+    try {
+      ok = await this.hub.decideApproval(item.id, allow, false, ticket);
+    } catch (err) {
+      ok = false;
+    } finally {
+      if (this.pendingApprovalTicket === ticket) {
+        this.pendingApprovalTicket = -1;
+      }
+      if (!ok && this.detailOpen && scope === this.composerKey && generation === this.connectGeneration &&
+        this.hub.snapshot().pending.some((row: PendingItem): boolean => row.approvalTicket === ticket && row.id === item.id)) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_approval_failed') });
+      }
     }
   }
 
@@ -5542,6 +5611,8 @@ export struct MobileShell {
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
+    this.turnPanelOwner = '';
+    this.turnPanelGeneration = -1;
     if (this.sheet === 'files') {
       this.filesOwner = '';
       this.filesGeneration = -1;
@@ -5727,6 +5798,18 @@ export struct MobileShell {
     if (this.sheet === 'terminal') {
       return localized(getContext(this), $r('app.string.mobile_add_terminal'));
     }
+    if (this.sheet === 'messageSearch') {
+      return localized(getContext(this), $r('app.string.mobile_message_search_title'));
+    }
+    if (this.sheet === 'turnQueue') {
+      return localized(getContext(this), $r('app.string.mobile_queue_title'));
+    }
+    if (this.sheet === 'turnTodos') {
+      return localized(getContext(this), $r('app.string.mobile_task_title'));
+    }
+    if (this.sheet === 'agentRoster') {
+      return localized(getContext(this), $r('app.string.mobile_agent_title'));
+    }
     if (this.sheet === 'replyFeedback') {
       return localized(getContext(this), $r('app.string.mobile_feedback_title'));
     }
@@ -5848,6 +5931,18 @@ export struct MobileShell {
     }
     if (this.sheet === 'terminal') {
       return localized(getContext(this), $r('app.string.mobile_terminal_scope'));
+    }
+    if (this.sheet === 'messageSearch') {
+      return this.activeHostLabel();
+    }
+    if (this.sheet === 'turnQueue') {
+      return localized(getContext(this), $r('app.string.mobile_queue_hint'));
+    }
+    if (this.sheet === 'turnTodos') {
+      return todoSummary(this.snap.todos);
+    }
+    if (this.sheet === 'agentRoster') {
+      return this.snap.selectedTitle;
     }
     if (this.sheet === 'replyFeedback') {
       return localized(getContext(this), $r('app.string.mobile_feedback_desc'));
@@ -7914,14 +8009,77 @@ export struct MobileShell {
   private chosenCommands: WeakMap<MobileTextDraft, CommandCandidate> = new WeakMap<MobileTextDraft, CommandCandidate>();
 
   private currentCommandTarget(sid: string, generation: number): boolean {
+    const snapshot = this.hub.snapshot();
     return this.active && this.detailOpen && !this.connectBusy && !this.dictationActive()
       && generation === this.connectGeneration && this.activeHostId === this.composerHost
       && sid.length > 0 && sid === this.composerSession && sid === this.snap.selectedSessionId
-      && sid === this.hub.snapshot().selectedSessionId;
+      && sid === snapshot.selectedSessionId && !snapshot.subagentParentId && !this.snap.subagentParentId;
+  }
+
+  /** /model 和 /file 来自客户端。手机也接受中文菜单名；权限和反馈只打开安全的本地入口。 */
+  private localCommand(token: string, cmd?: CommandCandidate): string {
+    if (token === '/model' || token === '/模型') { return 'model'; }
+    if (token === '/file' || token === '/文件') { return 'file'; }
+    if (token === '/feedback' || token === '/反馈' ||
+      cmd?.definitionId === '@deepseek-ai/dsh-command-feedback') { return 'feedback'; }
+    if (token === '/permission' || token === '/权限' ||
+      cmd?.definitionId === '@deepseek-ai/dsh-permission-presets') { return 'permission'; }
+    return '';
+  }
+
+  private localCommandItems(): CommandCandidate[] {
+    const ctx = getContext(this);
+    const items: CommandCandidate[] = [
+      { name: '/file', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_file')) },
+      { name: '/model', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_model')) },
+      { name: '/permission', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_permission')) },
+      { name: '/feedback', args: '', detail: localized(ctx, $r('app.string.mobile_local_command_feedback')) }
+    ];
+    if (this.snap.commandsFor === this.composerSession) {
+      for (const cmd of this.snap.commands) {
+        if (!this.localCommand(cmd.name, cmd)) { items.push(cmd); }
+      }
+    }
+    return items;
+  }
+
+  private openLocalCommand(local: string, typed: string = ''): void {
+    if (local === 'feedback') {
+      this.notice = localized(getContext(this), $r('app.string.mobile_local_feedback_unavailable'));
+      return;
+    }
+    if (typed.length > this.commandToken(typed).length) {
+      this.notice = localized(getContext(this), local === 'permission'
+        ? $r('app.string.mobile_local_permission_args') : $r('app.string.mobile_command_no_args'));
+      return;
+    }
+    const snapshot = this.hub.snapshot();
+    if (typed && local !== 'file' && snapshot.attachments.length > 0) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_command_no_files'));
+      return;
+    }
+    if (local === 'model' && (snapshot.sessionModelSelectable === false || this.snap.sessionModelSelectable === false)) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+      return;
+    }
+    // 只消费本次输入的完整命令。菜单打开面板时保留已有正文、附件与未提交的命令。
+    if (typed) {
+      this.chosenCommands.delete(this.sessionInput);
+      this.acknowledgeSessionInput(this.sessionInput, this.sessionInput.version);
+    }
+    this.notice = '';
+    if (local === 'model') {
+      this.openModelSheet('session');
+    } else if (local === 'permission') {
+      this.openPermissionSheet('session');
+    } else if (local === 'file') {
+      if (this.sheet === 'commands') { this.closeSheet(); }
+      this.addAttachment().catch((_err: Object) => {});
+    }
   }
 
   private openCommandsSheet(): void {
-    if (this.sending || !this.currentCommandTarget(this.composerSession, this.connectGeneration)) {
+    if (this.sending || this.attachBusy || !this.currentCommandTarget(this.composerSession, this.connectGeneration)) {
       return;
     }
     this.commandSheetKey = this.composerKey;
@@ -7937,8 +8095,14 @@ export struct MobileShell {
   }
 
   private chooseCommand(cmd: CommandCandidate): void {
-    if (this.sheet !== 'commands' || this.sending || this.composerKey !== this.commandSheetKey ||
+    if (this.sheet !== 'commands' || this.sending || this.attachBusy || this.composerKey !== this.commandSheetKey ||
       !this.currentCommandTarget(this.composerSession, this.commandSheetGeneration)) {
+      return;
+    }
+    const local = this.localCommand(cmd.name, cmd);
+    if (local) {
+      const draft = this.sessionInput.text.trim();
+      this.openLocalCommand(local, this.commandToken(draft) === cmd.name ? draft : '');
       return;
     }
     const current: CommandCandidate | undefined = this.findCommandForText(cmd.name);
@@ -8715,19 +8879,137 @@ export struct MobileShell {
     this.hub.removeAttachment(receiptId);
   }
 
-  private async steerQueued(item: QueuedItem): Promise<void> {
-    const ok: boolean = await this.hub.steerQueuedItem(item.id);
-    if (!ok) {
-      const fresh: HubSnapshot = this.hub.snapshot();
-      this.notice = fresh.lastError.length > 0 ? fresh.lastError : '插话失败';
+  private clearLocatedMessage(): void {
+    this.locateEpoch++;
+    if (this.locateTimer >= 0) {
+      clearTimeout(this.locateTimer);
+      this.locateTimer = -1;
     }
+    this.locatedEntryId = '';
   }
 
-  private async removeQueued(item: QueuedItem): Promise<void> {
-    const ok: boolean = await this.hub.removeQueuedItem(item.id);
-    if (!ok) {
-      const fresh: HubSnapshot = this.hub.snapshot();
-      this.notice = fresh.lastError.length > 0 ? fresh.lastError : '移除排队项失败';
+  private locateMessage(item: SessionListItem, messageId: string): void {
+    const generation: number = this.connectGeneration;
+    const key: string = this.composerKey;
+    if (!messageId || this.sheet !== 'messageSearch' || !this.messageSessionCurrent(key, generation) ||
+      this.composerSession !== item.id) {
+      return;
+    }
+    const entries: ConversationEntry[] = this.conversationEntries();
+    const entry: ConversationEntry | undefined = entries.find((row: ConversationEntry): boolean =>
+      row.role === 'user' ? !row.item.relayKind && row.item.id === messageId
+        : row.role === 'assistant' && row.parts.some((part: ConversationPart): boolean =>
+          part.kind === 'text' && part.item.id === messageId));
+    if (!entry) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_message_gone') });
+      return;
+    }
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.closeSheet();
+    this.clearLocatedMessage();
+    this.locatedEntryId = entry.id;
+    this.detailAtBottom = false;
+    this.detailStackFromEnd = false;
+    this.detailScrollFrame = undefined;
+    this.jumpAnchorId = entry.id;
+    const epoch: number = this.locateEpoch;
+    const motion: number = ++this.historyMotion;
+    this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+      if (epoch !== this.locateEpoch || !this.messageSessionCurrent(key, generation) || motion !== this.historyMotion) {
+        return;
+      }
+      const index: number = this.conversationEntries().findIndex((row: ConversationEntry): boolean => row.id === entry.id);
+      if (index < 0) { return; }
+      try {
+        this.detailScroller.scrollToIndex(index, false, ScrollAlign.START);
+      } catch (err) { return; }
+      if (entry.role === 'assistant') {
+        // 助手同一轮可能有多段正文，定位到实际命中的那一段。
+        this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+          if (epoch !== this.locateEpoch || motion !== this.historyMotion || !this.messageSessionCurrent(key, generation)) {
+            return;
+          }
+          const y: number | undefined = this.visibleBodyY(messageId);
+          if (y !== undefined && y > 112) {
+            try { this.detailScroller.scrollBy(0, y - 112); } catch (_) { /* 页面已切换 */ }
+          }
+        }));
+      }
+    }));
+    this.locateTimer = setTimeout((): void => {
+      if (epoch === this.locateEpoch) { this.clearLocatedMessage(); }
+    }, 2100);
+  }
+
+  private openMessageSearch(): void {
+    if (this.connectBusy || this.activeHostId !== this.composerHost || this.sending || this.attachBusy) {
+      return;
+    }
+    this.notice = '';
+    this.cancelSessionSearchTimers();
+    this.showSheet('messageSearch');
+  }
+
+  private openTurnPanel(name: string): void {
+    if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
+      return;
+    }
+    this.turnPanelOwner = this.composerKey;
+    this.turnPanelGeneration = this.connectGeneration;
+    this.notice = '';
+    this.showSheet(name);
+  }
+
+  private async changeQueued(action: string, item: QueuedItem, text: string): Promise<boolean> {
+    if (this.sheet !== 'turnQueue' || !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)) {
+      return false;
+    }
+    if (action === 'steer' && this.snap.running && item.placement === 'queued') {
+      return this.hub.steerQueuedItem(item.id, item);
+    }
+    if (action === 'remove') {
+      return this.hub.removeQueuedItem(item.id, item);
+    }
+    if (action === 'edit' && text.trim() && item.editableText !== undefined && item.placement === 'queued') {
+      return this.hub.editQueuedItem(item.id, text, item);
+    }
+    return false;
+  }
+
+  private currentChildren(): SubagentRosterRow[] {
+    const parent: SessionListItem | undefined = this.selectedSession();
+    if (!parent || this.snap.subagentParentId) {
+      return [];
+    }
+    const roster: SubagentRosterResult = buildSubagentRoster([parent], this.snap.sessions, Date.now());
+    return roster.rows.filter((row: SubagentRosterRow): boolean => row.parentId === parent.id);
+  }
+
+  private openChild(row: SubagentRosterRow): void {
+    if (this.sheet !== 'agentRoster' || !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)
+      || row.parentId !== this.composerSession || row.mode === 'external' || !row.id || this.attachBusy || this.sending) {
+      return;
+    }
+    this.inlineParent = row.parentId;
+    this.inlineHost = this.activeHostId;
+    this.activeChildTitle = row.title || row.name;
+    this.closeSheet();
+    const selected: Promise<void> = this.hub.selectSubagent(row.parentId, row.id, row.mode);
+    this.showSelectedConversation(row.id, this.tab === TAB_TASKS, selected);
+  }
+
+  private returnToParent(): void {
+    const parent: string = this.snap.subagentParentId;
+    this.inlineParent = '';
+    if (!parent || this.composerHost !== this.activeHostId || this.snap.selectedSessionId !== this.hub.snapshot().selectedSessionId) {
+      return;
+    }
+    const target: SessionListItem | undefined = this.snap.sessions.find((item: SessionListItem): boolean => item.id === parent);
+    if (target !== undefined) {
+      this.openSession(target, this.tab === TAB_TASKS);
+    } else {
+      this.closeDetail();
     }
   }
 
@@ -8797,7 +9079,7 @@ export struct MobileShell {
           current = undefined;
         }
         const entry: ConversationEntry = newConversationEntry(`user:${item.id}`, 'user', item.at, item);
-        entry.body = item.userText ?? item.body;
+        entry.body = item.relayKind ? item.body : item.userText ?? item.body;
         out.push(entry);
         continue;
       }
@@ -10368,6 +10650,13 @@ export struct MobileShell {
               this.onSessionQueryChanged();
             })
           }
+          Button($r('app.string.mobile_search_small'))
+            .fontSize(13)
+            .height(39)
+            .backgroundColor(Color.Transparent)
+            .fontColor(Light.ACCENT)
+            .padding({ left: 8, right: 8 })
+            .onClick((): void => { this.openMessageSearch(); })
         }
         .width('100%')
         .height(44)
@@ -10731,92 +11020,93 @@ export struct MobileShell {
 
   @Builder
   PendingCard(item: PendingItem) {
-    Column({ space: 10 }) {
-      Row({ space: 10 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph(item.kind === PendingKind.APPROVAL
-            ? $r('sys.symbol.exclamationmark_circle')
-            : $r('sys.symbol.questionmark_circle'))
-            .fontSize(19)
-            .fontColor([Light.WARNING])
-        }
-        .width(38)
-        .height(38)
-        .borderRadius(13)
-        .backgroundColor(Light.WARNING_SOFT)
-
-        Column({ space: 2 }) {
-          Text(item.kind === PendingKind.APPROVAL ? '需要授权'
-            : item.id.endsWith('#plan-review') ? $r('app.string.mobile_plan_review') : '需要回答')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.WARNING)
-          Text(item.kind === PendingKind.QUESTION && item.id.endsWith('#plan-review')
-            ? $r('app.string.mobile_plan_question') : item.title.length > 0 ? item.title : '执行前需要确认')
-            .fontSize(14)
-            .fontWeight(600)
-            .fontColor(Light.TEXT)
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      if (item.kind === PendingKind.QUESTION && item.id.endsWith('#plan-review') && item.detail.length > 0) {
-        this.AnswerText(item.detail, false, item.id)
-      } else if (item.detail.length > 0) {
-        Text(item.detail)
-          .fontSize(12)
-          .lineHeight(18)
-          .fontColor(Light.TEXT_SECONDARY)
-          .width('100%')
-      }
+    Column({ space: 12 }) {
       if (item.kind === PendingKind.APPROVAL) {
         Row({ space: 10 }) {
-          Button('拒绝')
+          SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+            .fontSize(20)
+            .fontColor([Light.WARNING])
+          Text($r('app.string.mobile_approval_hint'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Light.WARNING)
+          Blank()
+          if (this.pendingApprovalTicket === item.approvalTicket) {
+            LoadingProgress().width(17).height(17).color(Light.ACCENT)
+          }
+        }
+        .width('100%')
+        Text(item.title || $r('app.string.mobile_approval_title'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .width('100%')
+        if (item.detail.length > 0) {
+          Text(item.detail)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+        }
+        if (this.hub.approvalCommand(item)) {
+          Text(this.hub.approvalCommand(item))
             .fontSize(13)
-            .fontWeight(500)
+            .lineHeight(19)
+            .fontFamily(this.chatCodeFamily)
+            .fontColor(Light.TEXT)
+            .wordBreak(WordBreak.BREAK_ALL)
+            .width('100%')
+            .padding(12)
+            .borderRadius(12)
+            .backgroundColor(Light.PRESS_BG)
+        } else if (item.title === 'bash' || item.title === 'terminal_send') {
+          Text($r('app.string.mobile_approval_missing'))
+            .fontSize(13)
+            .fontColor(Light.WARNING)
+            .width('100%')
+        }
+        Row({ space: 10 }) {
+          Button($r('app.string.mobile_approval_no'))
+            .fontSize(14)
             .constraintSize({ minHeight: 44 })
             .layoutWeight(1)
-            .backgroundColor(Light.SURFACE_ALT)
-            .fontColor(Light.TEXT_SECONDARY)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-            .onClick(() => {
-              this.decidePending(item, false);
-            })
-          Button('允许')
-            .fontSize(13)
-            .fontWeight(600)
+            .backgroundColor(Light.PRESS_BG)
+            .fontColor(Light.TEXT)
+            .onClick(() => { this.decidePending(item, false); })
+          Button($r('app.string.mobile_approval_once'))
+            .fontSize(14)
             .constraintSize({ minHeight: 44 })
             .layoutWeight(1)
             .backgroundColor(Light.ACCENT)
             .fontColor(Light.ON_ACCENT)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-            .onClick(() => {
-              this.decidePending(item, true);
-            })
+            .onClick(() => { this.decidePending(item, true); })
         }
         .width('100%')
+        .enabled(this.pendingApprovalTicket < 0 && item.approvalTicket !== undefined)
       } else {
+        if (item.questionContinued) {
+          Text($r('app.string.mobile_question_late')).fontSize(13).fontColor(Light.WARNING).width('100%')
+        }
         MobileQuestionCard({
           draft: questionDraftFor(item),
-          planReview: item.id.endsWith('#plan-review'),
-          choices: item.choices,
-          multiSelect: item.multiSelect,
-          allowFreeText: item.allowFreeText,
-          sendAnswer: (selected: string[], custom: string): Promise<boolean> => {
-            return this.hub.answerQuestion(item.id, selected, custom);
-          }
+          canCancel: item.questionCanCancel === true,
+          bodyFamily: this.chatTextFamily,
+          codeFamily: this.chatCodeFamily,
+          bodySize: this.chatBodyFontSize,
+          codeSize: this.chatCodeFontSize,
+          sendAnswer: (answers: AskUserQuestionAnswerItem[]): Promise<boolean> => {
+            return this.hub.answerQuestionGroup(item, answers);
+          },
+          cancelGroup: (): Promise<boolean> => this.hub.cancelQuestionGroup(item)
         })
       }
     }
     .width('100%')
     .padding(14)
-    .borderRadius(18)
-    .backgroundColor(Light.SURFACE)
-    .border({ width: 1, color: Light.WARNING_BORDER })
-    .shadow({ radius: 8, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 2 })
+    .borderRadius(20)
+    .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE)
+    .systemMaterial(tintedMaterial('regular', false, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
+    .border({ width: 0.5, color: item.kind === PendingKind.APPROVAL ? Light.WARNING_BORDER : Light.TILE_BORDER })
   }
 
   private pendingForSelected(): PendingItem[] {
@@ -10837,6 +11127,9 @@ export struct MobileShell {
   }
 
   private composerHint(): string {
+    if (this.snap.subagentParentId) {
+      return this.activeHostLabel() + ' · ' + subagentModeLabel(this.snap.subagentMode);
+    }
     const current: string = this.sessionPermissionValue();
     if (current.length > 0) {
       return `${this.activeHostLabel()} · ${this.permissionLabelForTarget(current, 'session')}`;
@@ -10990,6 +11283,25 @@ export struct MobileShell {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private quoteAction(messageId: string): (selection: string) => void {
+    const owner: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const draft: MobileTextDraft = this.sessionInput;
+    return (selection: string): void => {
+      if (!selection.trim() || draft !== this.sessionInput || !this.messageSessionCurrent(owner, generation)
+        || this.snap.subagentReadOnly || this.sending || this.dictationActive() || this.sheet
+        || !this.snap.trajectory.some((item: TrajectoryItem): boolean => item.id === messageId && !item.streaming
+          && item.speaker === Speaker.ASSISTANT && item.kind === TrajectoryKind.MESSAGE && !item.internal)) {
+        return;
+      }
+      const quote: string = selection.replace(/\r\n?/g, '\n').split('\n').map((line: string): string => '> ' + line).join('\n');
+      const before: string = draft.text && !draft.text.endsWith('\n\n') ? (draft.text.endsWith('\n') ? '\n' : '\n\n') : '';
+      this.editSessionInput(draft.text + before + quote + '\n\n');
+      this.syncEditor();
+      this.getUIContext().getFocusController().requestFocus(COMPOSER_INPUT_ID_CONVERSATION);
+    };
+  }
+
   @Builder
   AnswerText(body: string, streaming: boolean = false, messageId: string = '') {
     MarkdownView({
@@ -10997,6 +11309,8 @@ export struct MobileShell {
       workspace: this.messageWorkspace,
       streaming: streaming,
       onFileLink: this.fileLinkAction(),
+      quoteEnabled: !streaming && !this.snap.subagentReadOnly && messageId.length > 0,
+      onQuote: this.quoteAction(messageId),
       textColor: Light.TEXT,
       secondaryColor: Light.TEXT_SECONDARY,
       accentColor: Light.ACCENT,
@@ -11380,8 +11694,44 @@ export struct MobileShell {
   }
 
   @Builder
+  AgentRelay(entry: ConversationEntry) {
+    Column({ space: 7 }) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.person')).fontSize(15).fontColor([Light.ACCENT])
+        Text(entry.item.relayKind === 'agent-message' ? $r('app.string.mobile_agent_task')
+          : entry.item.relayReason === 'completed' ? $r('app.string.mobile_agent_report') : $r('app.string.mobile_agent_update'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT_SECONDARY)
+        Blank()
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(12)
+          .fontColor([Light.TEXT_SECONDARY])
+          .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
+      }
+      .width('100%')
+      Text(entry.body)
+        .fontSize(14)
+        .lineHeight(21)
+        .fontColor(Light.TEXT)
+        .maxLines(this.isToolExpanded(entry.id) ? 10000 : 3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .copyOption(CopyOptions.LocalDevice)
+        .width('100%')
+    }
+    .padding(13)
+    .width('100%')
+    .borderRadius(16)
+    .backgroundColor(Light.PRESS_BG)
+    .alignItems(HorizontalAlign.Start)
+    .onClick((): void => { this.toggleTool(entry.id); })
+  }
+
+  @Builder
   ConversationEntryRow(entry: ConversationEntry) {
-    if (entry.role === 'user') {
+    if (entry.item.relayKind) {
+      this.AgentRelay(entry)
+    } else if (entry.role === 'user') {
       Row() {
         Column({ space: 9 }) {
           if (entry.item.userAttachments !== undefined) {
@@ -11571,7 +11921,7 @@ export struct MobileShell {
   /** 标题、返回键和菜单交给目的页，分别参与系统导航转场。 */
   private detailTitleBarContent(): TitleBarContentOptions {
     const items: HdsNavigationMenuItemOptions[] = [];
-    if (this.snap.running) {
+    if (this.snap.running && !this.snap.subagentReadOnly) {
       items.push({
         content: {
           icon: new SymbolGlyphModifier($r('sys.symbol.stop_circle')).fontColor([Light.DANGER]),
@@ -11580,13 +11930,32 @@ export struct MobileShell {
         }
       });
     }
-    items.push({
-      content: {
-        icon: new SymbolGlyphModifier($r('sys.symbol.archivebox')).fontColor([Light.ICON]),
-        label: $r('app.string.mobile_archive_session'),
-        action: (): void => { this.archiveCurrentSession().catch((_err: Object): void => {}); }
+    if (this.snap.subagentParentId) {
+      items.push({
+        content: {
+          icon: new SymbolGlyphModifier($r('sys.symbol.person')).fontColor([Light.ICON]),
+          label: $r('app.string.mobile_agent_parent'),
+          action: (): void => { this.returnToParent(); }
+        }
+      });
+    } else {
+      items.push({
+        content: {
+          icon: new SymbolGlyphModifier($r('sys.symbol.archivebox')).fontColor([Light.ICON]),
+          label: $r('app.string.mobile_archive_session'),
+          action: (): void => { this.archiveCurrentSession().catch((_err: Object): void => {}); }
+        }
+      });
+      if ((this.selectedSession()?.subagentCatalog.length ?? 0) > 0) {
+        items.push({
+          content: {
+            icon: new SymbolGlyphModifier($r('sys.symbol.person')).fontColor([Light.ICON]),
+            label: $r('app.string.mobile_agent_title'),
+            action: (): void => { this.openTurnPanel('agentRoster'); }
+          }
+        });
       }
-    });
+    }
     items.push({
       content: {
         icon: new SymbolGlyphModifier($r('sys.symbol.arrow_up')).fontColor([Light.ICON]),
@@ -11599,6 +11968,13 @@ export struct MobileShell {
         icon: new SymbolGlyphModifier($r('sys.symbol.arrow_down')).fontColor([Light.ICON]),
         label: $r('app.string.chat_next_turn'),
         action: (): void => { this.jumpChatTurn(1); }
+      }
+    });
+    items.push({
+      content: {
+        icon: new SymbolGlyphModifier($r('sys.symbol.magnifyingglass')).fontColor([Light.ICON]),
+        label: $r('app.string.mobile_message_search_title'),
+        action: (): void => { this.openMessageSearch(); }
       }
     });
     if (this.snap.historyHasMore) {
@@ -11619,7 +11995,8 @@ export struct MobileShell {
     });
     return {
       title: {
-        mainTitle: this.snap.selectedTitle.length > 0 ? this.snap.selectedTitle : $r('app.string.mobile_conversation'),
+        mainTitle: this.snap.subagentParentId && this.activeChildTitle ? this.activeChildTitle
+          : this.snap.selectedTitle.length > 0 ? this.snap.selectedTitle : $r('app.string.mobile_conversation'),
         subTitle: this.composerHint()
       },
       menu: { value: items, maxCount: 2 }
@@ -12220,6 +12597,17 @@ export struct MobileShell {
           .hitTestBehavior(HitTestMode.None)
           .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)
         Row({ space: 5 }) {
+          if (this.snap.subagentParentId) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.person')).fontSize(19).fontColor([Light.TEXT])
+            }
+            .width(38)
+            .height(38)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText($r('app.string.mobile_agent_parent'))
+            .focusOnTouch(false)
+            .onClick((): void => { this.returnToParent(); })
+          } else {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus'))
               .fontSize(21)
@@ -12270,6 +12658,7 @@ export struct MobileShell {
           .enabled(this.expandedComposer())
           .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
           .onClick(() => { this.onComposerChip('permission'); })
+          }
           Blank()
           Row({ space: 4 }) {
             Text(this.conversationModelLabel())
@@ -12477,6 +12866,34 @@ export struct MobileShell {
   }
 
   @Builder
+  TurnChip(icon: Resource, tint: string, name: string) {
+    Row({ space: 6 }) {
+      SymbolGlyph(icon).fontSize(15).fontColor([tint])
+      Text(name === 'turnTodos'
+        ? localized(getContext(this), $r('app.string.mobile_task_title')) + '  ' + todoSummary(this.snap.todos)
+        : localized(getContext(this), $r('app.string.mobile_queue_title')) + '  ' + this.snap.queued.length
+          + '  ' + (this.snap.queued[0]?.text ?? ''))
+        .fontSize(13)
+        .fontColor(Light.TEXT)
+        .fontWeight(FontWeight.Medium)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([Light.TEXT_TERTIARY])
+    }
+    .height(40)
+    .layoutWeight(1)
+    .padding({ left: 13, right: 12 })
+    .borderRadius(20)
+    .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+    .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
+    .accessibilityGroup(true)
+    .focusOnTouch(false)
+    .stateStyles({ pressed: { .opacity(0.7) } })
+    .onClick((): void => { this.openTurnPanel(name); })
+  }
+
+  @Builder
   ConversationView() {
     Stack({ alignContent: Alignment.TopStart }) {
       // 独立不透明底色，避免转场透出上一页。
@@ -12518,6 +12935,8 @@ export struct MobileShell {
             ListItem() {
               this.ConversationRowItem(row)
             }
+            .borderRadius(15)
+            .backgroundColor(this.locatedEntryId && this.locatedEntryId === row.entry?.id ? Light.ACCENT_SOFT : Color.Transparent)
           }, (row: ConversationRow) => row.key)
           // 底部输入浮层占位：用尾部留白项撑起滚动空间，避免 List padding 裁掉输入卡下方内容
           ListItem() {
@@ -12649,65 +13068,18 @@ export struct MobileShell {
 
       // 状态条随输入框一起避让键盘。
       Column({ space: 8 }) {
-        if (this.notice.length > 0 || this.snap.queued.length > 0) {
+        if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0) {
           Column({ space: 8 }) {
             if (this.notice.length > 0) {
               this.StatusHint()
             }
-            if (this.snap.queued.length > 0) {
-              Column({ space: 6 }) {
-                ForEach(this.snap.queued.slice(0, 2), (item: QueuedItem) => {
-                  Row({ space: 8 }) {
-                    Column({ space: 2 }) {
-                      Text(item.placement === 'steering' ? '插话中' : '排队中')
-                        .fontSize(12)
-                        .fontWeight(600)
-                        .fontColor(Light.WARNING)
-                      Text(item.text)
-                        .fontSize(12)
-                        .lineHeight(17)
-                        .fontColor(Light.TEXT)
-                        .maxLines(2)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    }
-                    .alignItems(HorizontalAlign.Start)
-                    .layoutWeight(1)
-                    if (this.snap.running && item.placement === 'queued') {
-                      Text('插话')
-                        .fontSize(12)
-                        .fontWeight(600)
-                        .fontColor(Light.ACCENT)
-                        .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                        .borderRadius(10)
-                        .backgroundColor(Light.ACCENT_SOFT)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-                        .onClick(() => {
-                          this.steerQueued(item).catch((_err: Object) => {});
-                        })
-                    }
-                    Text('移除')
-                      .fontSize(12)
-                      .fontColor(Light.TEXT_SECONDARY)
-                      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                      .borderRadius(10)
-                      .backgroundColor(Light.SURFACE_ALT)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-                      .onClick(() => {
-                        this.removeQueued(item).catch((_err: Object) => {});
-                      })
-                  }
-                  .width('100%')
-                  .padding({ left: 10, right: 8, top: 8, bottom: 8 })
-                  .borderRadius(RADIUS_PILL)
-                  .backgroundColor(Light.WARNING_SOFT)
-                  .alignItems(VerticalAlign.Top)
-                }, (item: QueuedItem) => `queued:${item.id}:${item.placement}:${item.text}`)
-                if (this.snap.queued.length > 2) {
-                  Text(`另有 ${this.snap.queued.length - 2} 条排队消息`)
-                    .fontSize(12)
-                    .fontColor(Light.TEXT_TERTIARY)
-                    .width('100%')
-                    .padding({ left: 4 })
+            if (this.snap.todos.length > 0 || this.snap.queued.length > 0) {
+              Row({ space: 8 }) {
+                if (this.snap.todos.length > 0) {
+                  this.TurnChip($r('sys.symbol.list_bullet'), Light.ACCENT, 'turnTodos')
+                }
+                if (this.snap.queued.length > 0) {
+                  this.TurnChip($r('sys.symbol.clock'), Light.WARNING, 'turnQueue')
                 }
               }
               .width('100%')
@@ -12716,7 +13088,19 @@ export struct MobileShell {
           .width('100%')
           .padding({ left: 12, right: 12 })
         }
-        this.ConversationComposer()
+        if (this.snap.subagentReadOnly) {
+          Button($r('app.string.mobile_agent_back'))
+            .fontSize(14)
+            .fontColor(Light.TEXT)
+            .height(50)
+            .padding({ left: 19, right: 19 })
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+            .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
+            .margin({ bottom: this.conversationBottomInset() })
+            .onClick((): void => { this.returnToParent(); })
+        } else {
+          this.ConversationComposer()
+        }
       }
       .width('100%')
       .padding({ left: 0, right: 0, top: 6, bottom: 0 })
@@ -15926,51 +16310,47 @@ export struct MobileShell {
   CommandSheetContent() {
     Scroll() {
       Column({ space: 8 }) {
-        if (this.snap.commands.length === 0) {
-          EmptyCard($r('sys.symbol.code'), '暂无可用命令', '当前会话没有返回斜杠命令目录。')
-        } else {
-          ForEach(this.snap.commands, (cmd: CommandCandidate) => {
-            Row({ space: 10 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.code'))
-                  .fontSize(16)
-                  .fontColor([Light.ACCENT])
-              }
-              .width(36)
-              .height(36)
-              .borderRadius(12)
-              .backgroundColor(Light.ACCENT_SOFT)
-              Column({ space: 3 }) {
-                Text(`${cmd.name}${cmd.args.length > 0 ? ' ' + cmd.args : ''}`)
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Light.TEXT)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                if (cmd.detail.length > 0) {
-                  Text(cmd.detail)
-                    .fontSize(12)
-                    .lineHeight(17)
-                    .fontColor(Light.TEXT_SECONDARY)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(13)
-                .fontColor([Light.TEXT_TERTIARY])
+        ForEach(this.localCommandItems(), (cmd: CommandCandidate) => {
+          Row({ space: 10 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.code'))
+                .fontSize(16)
+                .fontColor([Light.ACCENT])
             }
-            .width('100%')
-            .padding(12)
-            .borderRadius(RADIUS_TILE)
-            .backgroundColor(Light.SURFACE_ALT)
-            .stateStyles({ pressed: { .opacity(0.65) } })
-            .animation({ duration: 120, curve: Curve.EaseOut })
-            .onClick(() => { this.chooseCommand(cmd); })
-          }, (cmd: CommandCandidate) => `${cmd.name}|${cmd.args}`)
-        }
+            .width(36)
+            .height(36)
+            .borderRadius(12)
+            .backgroundColor(Light.ACCENT_SOFT)
+            Column({ space: 3 }) {
+              Text(`${cmd.name}${cmd.args.length > 0 ? ' ' + cmd.args : ''}`)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Light.TEXT)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (cmd.detail.length > 0) {
+                Text(cmd.detail)
+                  .fontSize(12)
+                  .lineHeight(17)
+                  .fontColor(Light.TEXT_SECONDARY)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Light.TEXT_TERTIARY])
+          }
+          .width('100%')
+          .padding(12)
+          .borderRadius(RADIUS_TILE)
+          .backgroundColor(Light.SURFACE_ALT)
+          .stateStyles({ pressed: { .opacity(0.65) } })
+          .animation({ duration: 120, curve: Curve.EaseOut })
+          .onClick(() => { this.chooseCommand(cmd); })
+        }, (cmd: CommandCandidate) => `${cmd.name}|${cmd.args}|${cmd.definitionId ?? ''}|${cmd.detail}`)
       }
       .width('100%')
       .padding({ left: 16, right: 16, bottom: 20 })
@@ -15984,6 +16364,58 @@ export struct MobileShell {
   private workspaceLabelOfSelected(): string {
     const selected: SessionListItem | undefined = this.selectedSession();
     return selected !== undefined ? sessionCwdLabel(selected.cwd) : '当前会话';
+  }
+
+  @Builder
+  ChildAgentPanel() {
+    List({ space: 8 }) {
+      ListItem() {
+        Text($r('app.string.mobile_agent_return_hint'))
+          .fontSize(13)
+          .lineHeight(19)
+          .fontColor(Light.TEXT_SECONDARY)
+          .padding({ left: 5, right: 5 })
+      }
+      ForEach(this.currentChildren(), (item: SubagentRosterRow) => {
+        ListItem() {
+          Row({ space: 11 }) {
+            SymbolGlyph($r('sys.symbol.person'))
+              .fontSize(19)
+              .fontColor([item.state === SubagentRowState.RUNNING ? Light.SUCCESS : Light.ACCENT])
+            Column({ space: 4 }) {
+              Text(item.title || item.name || $r('app.string.mobile_agent_title'))
+                .fontSize(15)
+                .fontColor(Light.TEXT)
+                .fontWeight(FontWeight.Medium)
+                .maxLines(3)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(item.mode === 'external' ? $r('app.string.mobile_agent_external') :
+                subagentModeLabel(item.mode) + '  ' + subagentMetaLabel(item.durationMs, item.tokensTotal))
+                .fontSize(12)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            if (item.mode !== 'external') {
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Light.TEXT_TERTIARY])
+            }
+          }
+          .padding(14)
+          .width('100%')
+          .borderRadius(16)
+          .backgroundColor(Light.PRESS_BG)
+          .stateStyles({ pressed: { .opacity(0.75) } })
+          .accessibilityGroup(true)
+          .enabled(item.mode !== 'external')
+          .onClick((): void => { this.openChild(item); })
+        }
+      }, (item: SubagentRosterRow) => JSON.stringify([item.parentId, item.id, item.mode, item.title, item.state,
+        item.durationMs, item.tokensTotal]))
+    }
+    .layoutWeight(1)
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 6, bottom: 18 })
   }
 
   @Builder
@@ -20998,6 +21430,31 @@ export struct MobileShell {
       } else if (this.sheet === 'terminal' && this.detailOpen && this.snap.selectedSessionId.length > 0) {
         MobileTerminalPanel({ sessionId: this.snap.selectedSessionId, hostId: this.activeHostId })
           .layoutWeight(1)
+      } else if (this.sheet === 'messageSearch') {
+        MobileMessageSearch({
+          active: this.sheet === 'messageSearch',
+          owner: JSON.stringify([this.activeHostId, this.connectGeneration, this.snap.selectedSessionId]),
+          seedQuery: this.detailOpen ? '' : this.sessionQuery,
+          currentConversation: this.detailOpen,
+          archivedOnly: this.showArchived,
+          onLocate: (item: SessionListItem, messageId: string): void => { this.locateMessage(item, messageId); },
+          onOpen: (item: SessionListItem): void => {
+            if (this.sheet === 'messageSearch' && !this.connectBusy && this.activeHostId === this.composerHost) {
+              this.closeSheet();
+              this.getUIContext().getFocusController().clearFocus();
+              this.openSession(item);
+            }
+          }
+        })
+      } else if (this.sheet === 'turnQueue') {
+        MobileQueuePanel({
+          items: this.snap.queued, running: this.snap.running,
+          perform: (operation: string, item: QueuedItem, text: string): Promise<boolean> => this.changeQueued(operation, item, text)
+        })
+      } else if (this.sheet === 'turnTodos') {
+        MobileTodoPanel({ todos: this.snap.todos })
+      } else if (this.sheet === 'agentRoster') {
+        this.ChildAgentPanel()
       } else if (this.sheet === 'replyFeedback' && this.selectedFeedback !== undefined) {
         MobileFeedback({
           original: this.selectedFeedback,
@@ -21494,10 +21951,14 @@ export struct MobileShell {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'
-            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'terminal'
+            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY
+            : this.sheet === 'terminal' || this.sheet === 'turnQueue'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
+            : this.sheet === 'messageSearch' ? SheetSize.LARGE
+            : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
+            : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
             : this.sheet === 'capture' ? 358 : (this.sheet === 'composer'
               ? 566

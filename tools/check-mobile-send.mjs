@@ -24,7 +24,8 @@ function compile(shellSource, hubSource) {
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
-    'currentCommandTarget', 'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
+    'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand',
+    'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
     'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
@@ -130,6 +131,11 @@ function fixture(classes) {
     currentModelProvider: 'provider', currentModelId: 'model', currentModelEffort: '',
     busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
     sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; },
+    openModelSheet(target) { this.sheet = 'model'; perform('modelSheet', target); },
+    openPermissionSheet(target) { this.sheet = 'permission'; perform('permissionSheet', target); },
+    async addAttachment() {
+      if (!this.attachBusy && !this.sending && !this.connectBusy) { perform('filePicker', this.composerSession); }
+    },
     prepareWorkspaceForNewSession: () => true, flushSnapshotNow() {}, scrollConversationToBottomNow() {},
     beginDetailOpen: () => perform('open', api.selectedSessionId),
     getUIContext: () => ({ getPromptAction: () => ({ showToast: ({ message }) => perform('toast', message) }) })
@@ -144,6 +150,135 @@ async function verify(shellSource, hubSource) {
   assert.match(method(shellSource, 'onActiveHostStorageChanged'), /this\.bindComposerHost\(\)/);
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
+
+  assert.match(shellSource, /CommandSheetContent\(\)\s*\{\s*Scroll\(\)\s*\{\s*Column\(.*\)\s*\{\s*ForEach\(this\.localCommandItems\(\),/);
+  const localNames = ['/file', '/model', '/permission', '/feedback'];
+  const rpcFree = ({ log }) => assert.deepEqual(log.filter(call => ![
+    'catalog', 'modelSheet', 'permissionSheet', 'filePicker'
+  ].includes(call.name)), [], 'a local action cannot execute a command, write settings or submit a prompt');
+  for (const [token, action] of [
+    ['/model', 'modelSheet'], ['/模型', 'modelSheet'], ['/file', 'filePicker'], ['/文件', 'filePicker'],
+    ['/permission', 'permissionSheet'], ['/权限', 'permissionSheet'], ['/feedback', ''], ['/反馈', '']
+  ]) {
+    const local = make();
+    const { ui, api, events } = local;
+    ui.detailOpen = true;
+    ui.homeInput.edit('keep home');
+    ui.sessionInput.edit('  ' + token + ' \t');
+    await ui.sendDraft();
+    assert.equal(events('catalog').length, 0, 'client commands must work without a Host catalog');
+    assert.equal(ui.homeInput.text, 'keep home');
+    if (action) {
+      assert.deepEqual(events(action), [action === 'filePicker' ? 'A' : 'session'], token);
+      assert.equal(ui.sessionInput.text, '', 'only consume a complete typed command');
+    } else {
+      assert.equal(ui.notice, 'app.string.mobile_local_feedback_unavailable');
+      assert.equal(ui.sessionInput.text, '  ' + token + ' \t');
+      assert.equal(ui.sheet, '');
+      assert.equal(local.log.length, 0, 'session feedback cannot become app feedback or a reply rating');
+    }
+    ui.sheet = '';
+    ui.sessionInput.edit(token + '\n  sensitive argument ');
+    const count = local.log.length;
+    await ui.sendDraft();
+    assert.equal(local.log.length, count, 'local arguments must not be applied');
+    assert.equal(ui.sessionInput.text, token + '\n  sensitive argument ');
+    assert.equal(ui.notice, 'app.string.' + (!action ? 'mobile_local_feedback_unavailable'
+      : action === 'permissionSheet' ? 'mobile_local_permission_args' : 'mobile_command_no_args'));
+    ui.sessionInput.edit(token);
+    const file = { receiptId: 'keep' };
+    api.attachmentList = [file];
+    await ui.sendDraft();
+    assert.equal(api.attachmentList[0], file, 'existing attachments must survive a client action');
+    assert.equal(ui.sessionInput.text, action === 'filePicker' ? '' : token);
+    if (action === 'filePicker') assert.equal(events(action).length, 2);
+    else assert.equal(local.log.length, count);
+    rpcFree(local);
+  }
+  for (const name of localNames) {
+    const local = make();
+    const { ui, api, hooks, events } = local;
+    ui.detailOpen = true;
+    ui.sessionInput.edit('keep menu draft');
+    const version = ui.sessionInput.version;
+    hooks.set('catalog', () => failure);
+    ui.openCommandsSheet();
+    await nextTurn();
+    Object.assign(ui.snap, api.snapshot());
+    const items = ui.localCommandItems();
+    assert.deepEqual(Array.from(items, c => c.name), localNames);
+    ui.chooseCommand(items.find(c => c.name === name));
+    if (name === '/feedback') assert.equal(ui.notice, 'app.string.mobile_local_feedback_unavailable');
+    else if (name === '/file') {
+      assert.equal(ui.sheet, '');
+      assert.deepEqual(events('filePicker'), ['A']);
+    } else {
+      assert.equal(ui.sheet, name.substring(1));
+    }
+    assert.equal(ui.sessionInput.version, version);
+    assert.equal(ui.sessionInput.text, 'keep menu draft');
+    rpcFree(local);
+  }
+  {
+    const local = make();
+    const { ui, api, hooks, events } = local;
+    ui.detailOpen = true;
+    hooks.set('catalog', () => ({ ok: true, value: [
+      { name: 'remark', definitionId: '@deepseek-ai/dsh-command-feedback', input: { hint: '<text>' } },
+      { name: 'policy', definitionId: '@deepseek-ai/dsh-permission-presets', input: { hint: '<preset>' } },
+      ...localNames.map(name => ({ name, definitionId: 'other', input: { hint: '<text>' } })),
+      { name: 'ordinary' }
+    ] }));
+    await api.refreshCommands();
+    Object.assign(ui.snap, api.snapshot());
+    assert.deepEqual(Array.from(ui.localCommandItems(), c => c.name), [...localNames, '/ordinary']);
+    ui.sessionInput.edit('/policy');
+    await ui.sendDraft();
+    assert.deepEqual(events('permissionSheet'), ['session']);
+    ui.sheet = '';
+    for (const line of ['/remark', '/policy changed', '/remark note', '/feedback note', '/permission changed']) {
+      ui.sessionInput.edit(line);
+      await ui.sendDraft();
+      assert.equal(ui.sessionInput.text, line);
+      assert.ok(ui.notice);
+    }
+    assert.equal(events('permissionSheet').length, 1);
+    rpcFree(local);
+  }
+  for (const boundary of ['session', 'host', 'generation', 'dictation', 'subagent', 'closed']) {
+    const local = make();
+    const { ui, select, changeHost, api, log } = local;
+    ui.detailOpen = true;
+    ui.openCommandsSheet();
+    await nextTurn();
+    const item = ui.localCommandItems().find(c => c.name === '/file');
+    if (boundary === 'session') select('B');
+    if (boundary === 'host') { changeHost('remote'); select('A'); }
+    if (boundary === 'generation') ui.connectGeneration++;
+    if (boundary === 'dictation') ui.dictationActive = () => true;
+    if (boundary === 'subagent') api.subagentParentId = 'parent';
+    if (boundary === 'closed') ui.detailOpen = false;
+    ui.sessionInput.edit('keep');
+    const count = log.length;
+    ui.chooseCommand(item);
+    assert.equal(log.length, count, 'stale menu target at ' + boundary);
+    assert.equal(ui.sessionInput.text, 'keep');
+    rpcFree(local);
+  }
+  for (const blocker of ['subagent', 'readOnly', 'modelUnavailable', 'host', 'dictation', 'sheet']) {
+    const { ui, api, log } = make();
+    ui.detailOpen = true;
+    if (blocker === 'subagent') api.subagentParentId = 'parent';
+    if (blocker === 'readOnly') ui.snap.subagentReadOnly = true;
+    if (blocker === 'modelUnavailable') api.sessionModelSelectable = false;
+    if (blocker === 'host') ui.activeHostId = 'other';
+    if (blocker === 'dictation') ui.dictationActive = () => true;
+    if (blocker === 'sheet') ui.sheet = 'settings';
+    ui.sessionInput.edit('/model');
+    await ui.sendDraft();
+    assert.equal(log.length, 0, blocker);
+    assert.equal(ui.sessionInput.text, '/model');
+  }
 
   {
     const { ui } = make();
@@ -706,7 +841,13 @@ if (process.argv.includes('--self-test')) {
     ['hasAttachments && !command.acceptsAttachments', 'false'],
     ['latest.commandsFor !== sid', 'false'],
     ['input !== this.sessionInput || input.version !== version', 'input !== this.sessionInput'],
-    ['chosen !== undefined && chosen.name === this.commandToken(text)', 'false']
+    ['chosen !== undefined && chosen.name === this.commandToken(text)', 'false'],
+    ["token === '/model'", 'false'],
+    ["token === '/反馈'", 'false'],
+    ["cmd?.definitionId === '@deepseek-ai/dsh-permission-presets'", 'false'],
+    ['typed.length > this.commandToken(typed).length', 'false'],
+    ["if (local === 'feedback')", 'if (false)'],
+    ["if (typed && local !== 'file' && snapshot.attachments.length > 0)", 'if (false)']
   ]) {
     const mutant = mobile.replace(from, to);
     assert.notEqual(mutant, mobile, 'missing slash mutant ' + from);

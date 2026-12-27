@@ -3,12 +3,12 @@
  * 因此各自记录 seq，旧快照可以补缺项但不能回滚已有数据。
  */
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord } from 'connection';
-import { PROJECTION_AGENT_PRESET, PROJECTION_CONVERSATION_CONTINUATION, PROJECTION_GOAL, PROJECTION_INBOX, PROJECTION_MODEL_SELECTION, PROJECTION_PLAN, PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE } from 'dshcompat';
+import { PROJECTION_AGENT_PRESET, PROJECTION_CONVERSATION_CONTINUATION, PROJECTION_GOAL, PROJECTION_INBOX, PROJECTION_MODEL_SELECTION, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_USER_QUESTIONS } from 'dshcompat';
 import type { ModelSelection } from './Settings';
 import { projectQueuedItems } from './Wire';
 import type { QueuedItem, SessionQueuedItem } from './Wire';
 
-function inboxRows(value: Object): QueuedItem[] {
+function inboxRows(value: Object, owner: number): QueuedItem[] {
   const rows: SessionQueuedItem[] = [];
   for (const lane of ['next-step', 'next-turn']) {
     const items = getArray(value, lane);
@@ -20,7 +20,7 @@ function inboxRows(value: Object): QueuedItem[] {
       rows.push({ id: id, placement: lane === 'next-turn' ? 'queued' : 'steering', message: message });
     }
   }
-  return projectQueuedItems(rows);
+  return projectQueuedItems(rows, owner);
 }
 
 /** inputTokens 仅含未命中缓存的部分。推理已计入输出，不能再次加进总量。 */
@@ -313,7 +313,23 @@ export function sessionModelSelection(value: Object | undefined): ModelSelection
   return { provider: provider, modelId: model, effort: effort };
 }
 
+export interface TurnTodo {
+  content: string;
+  status: string;
+}
+
 export class SessionActivity {
+  todos: TurnTodo[] = [];
+
+  /** session/list 不带清单，按事件序号合并 follow、page 和 control，禁止前插覆盖最新轮次。 */
+  private acceptTodoEvent(event: Object): void {
+    const type = getString(event, 'type');
+    if (type !== 'turn/start' && type !== 'todo/write') { return; }
+    const seq = getNumber(event, 'seq') ?? -1;
+    const todos: Object[] | undefined = type === 'turn/start' ? [] : getArray(getRecord(event, 'data'), 'todos');
+    this.apply(PROJECTION_TODOS, todos, seq);
+  }
+
   readonly replyTokens: Map<string, number> = new Map<string, number>();
   readonly replyUsage: Map<string, ReplyUsage> = new Map<string, ReplyUsage>();
   readonly replyForkSeq: Map<string, number> = new Map<string, number>();
@@ -353,6 +369,7 @@ export class SessionActivity {
     for (const record of records) {
       const event = getRecord(record, 'event');
       if (event === undefined) { continue; }
+      this.acceptTodoEvent(event);
       if (this.headOpen) { this.rememberHead(event); }
       meter.accept(event, this.replyTokens, this.replyForkSeq, this.replyUsage);
     }
@@ -371,6 +388,7 @@ export class SessionActivity {
   }
 
   event(value: Object): void {
+    this.acceptTodoEvent(value);
     // follow 可能先于 control 到达；新一轮已开始时不要再呈现上一轮的重试入口。
     if (getString(value, 'type') === 'turn/start') {
       this.retireRetry(getNumber(value, 'seq') ?? -1);
@@ -394,7 +412,51 @@ export class SessionActivity {
   agentPreset: string = '';
   sessionSelection: ModelSelection | undefined = undefined;
   modelWriteId: number = 0;
+  private static nextQueueOwner: number = 0;
+  readonly queueOwner: number = ++SessionActivity.nextQueueOwner;
   queued: QueuedItem[] = [];
+  /** 只保留可补答请求，不把已结算答案或收件箱正文留在题卡缓存中。 */
+  continuedQuestions: Object[] = [];
+  queuedQuestionCalls: Set<string> = new Set<string>();
+  answeredQuestionCalls: Set<string> = new Set<string>();
+  questionRevision: number = 0;
+
+  private projectQuestions(value: Object): void {
+    const active = getArray(value, 'active');
+    const rows: Object[] = [];
+    const seen: Set<string> = new Set<string>();
+    if (active !== undefined) {
+      for (const row of active) {
+        const id = getString(row, 'callId') ?? '';
+        if (!id || seen.has(id)) {
+          rows.length = 0;
+          break;
+        }
+        seen.add(id);
+        if (getString(row, 'state') === 'continued') { rows.push(row); }
+      }
+    }
+    this.continuedQuestions = rows;
+    this.answeredQuestionCalls.forEach((id: string): void => {
+      if (!seen.has(id)) { this.answeredQuestionCalls.delete(id); }
+    });
+    this.questionRevision++;
+  }
+
+  private projectQueuedQuestions(value: Object): void {
+    const queued: Set<string> = new Set<string>();
+    for (const lane of ['next-step', 'next-turn']) {
+      const messages = getArray(value, lane);
+      if (messages === undefined) { continue; }
+      for (const message of messages) {
+        const source = getRecord(message, 'source');
+        const id = getString(source, 'callId');
+        if (id && getString(source, 'kind') === 'user-question-reply') { queued.add(id); }
+      }
+    }
+    this.queuedQuestionCalls = queued;
+    this.questionRevision++;
+  }
   retryFailureSeq: number = -1;
   retryPending: boolean = false;
   retryRequestId: string = '';
@@ -501,7 +563,11 @@ export class SessionActivity {
         value > this.retryRetiredThrough && value <= seq ? value : -1;
       if (ending !== this.retryFailureSeq) { this.retryRequestId = ''; }
       this.retryFailureSeq = ending;
+    } else if (key === PROJECTION_USER_QUESTIONS) {
+      if (!Number.isSafeInteger(seq) || seq < 0) { return false; }
+      this.projectQuestions(value);
     } else if (key === PROJECTION_INBOX) {
+      this.projectQueuedQuestions(value);
       // 显示队列过滤了系统消息，但 Host 会拒绝任何 next-turn 和用户插话。
       const turns = getArray(value, 'next-turn');
       const steps = getArray(value, 'next-step');
@@ -510,9 +576,25 @@ export class SessionActivity {
           const kind = getString(getRecord(message, 'source'), 'kind');
           return kind !== undefined && kind.length > 0 && kind !== 'user';
         });
-      if (isRecord(value)) { this.queued = inboxRows(value); }
+      if (isRecord(value)) { this.queued = inboxRows(value, this.queueOwner); }
     } else if (key === PROJECTION_GOAL) {
       if (!this.setGoal(value)) { return false; }
+    } else if (key === PROJECTION_TODOS) {
+      if (!Number.isSafeInteger(seq) || seq < 0 || value !== null && !Array.isArray(value)) {
+        return false;
+      }
+      const list: TurnTodo[] = [];
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          const text: string = getString(value[i], 'content')?.trim() ?? '';
+          const status: string = getString(value[i], 'status') ?? '';
+          if (!text || (status !== 'pending' && status !== 'in_progress' && status !== 'completed')) {
+            return false;
+          }
+          list.push({ content: text, status: status });
+        }
+      }
+      this.todos = list;
     } else if (key === PROJECTION_PLAN) {
       const active: boolean | undefined = getBoolean(value, 'active');
       const pending: boolean | undefined = getBoolean(value, 'pending');
@@ -531,7 +613,8 @@ export class SessionActivity {
     if (values === undefined) { return; }
     const seq = getNumber(block, 'asOfSeq') ?? 0;
     for (const key of [PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_AGENT_PRESET, PROJECTION_INBOX,
-      PROJECTION_GOAL, PROJECTION_PLAN, PROJECTION_MODEL_SELECTION, PROJECTION_CONVERSATION_CONTINUATION]) {
+      PROJECTION_GOAL, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_MODEL_SELECTION, PROJECTION_CONVERSATION_CONTINUATION,
+      PROJECTION_USER_QUESTIONS]) {
       this.apply(key, getField(values, key), seq);
     }
   }

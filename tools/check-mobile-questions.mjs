@@ -18,10 +18,9 @@ function checkView(page, component) {
   assert.match(pending, /this\.decidePending\(item, true\)/);
   assert.match(pending, /MobileQuestionCard\(\{/);
   assert.match(pending, /draft: questionDraftFor\(item\)/);
-  assert.match(pending, /choices: item\.choices,/);
-  assert.match(pending, /multiSelect: item\.multiSelect,/);
-  assert.match(pending, /allowFreeText: item\.allowFreeText,/);
-  assert.match(pending, /return this\.hub\.answerQuestion\(item\.id, selected, custom\)/);
+  assert.match(pending, /canCancel: item\.questionCanCancel === true,/);
+  assert.match(pending, /return this\.hub\.answerQuestionGroup\(item, answers\)/);
+  assert.match(pending, /cancelGroup:[^\n]+this\.hub\.cancelQuestionGroup\(item\)/);
   const conversation = page.match(/^  ConversationView\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   // 取出实际分支条件。加载中和空态均不能覆盖已有审批或提问。
   const branches = conversation.match(/if\s*\(([^\n]+)\)\s*\{\s*LoadingProgress\(\)[\s\S]*?\}\s*else if\s*\(([^\n]+)\)\s*\{\s*Column\([\s\S]*?\}\s*else\s*\{\s*List\([\s\S]*?LazyForEach\(this\.conversationRowSource,/);
@@ -37,72 +36,249 @@ function checkView(page, component) {
       }
     }
   }
-  assert.match(component, /ForEach\(this\.choices,/, '全部选项可见');
-  assert.match(component, /this\.draft\.toggle\(choice\.id, this\.multiSelect\)/);
-  assert.match(component, /if \(this\.allowFreeText\) \{\s+TextArea\(/);
-  assert.match(component, /this\.draft\.custom = text/);
-  assert.match(component, /this\.draft\.submit\(this\.sendAnswer\)/);
-  assert.match(component, /if \(this\.draft\.failed\)/);
+  const content = component.match(/^  QuestionContent\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  assert.match(content, /ForEach\(this\.draft\.current\(\)\.choices,[\s\S]*?this\.Choice\(choice\)/, '全部选项可见');
+  assert.match(component, /this\.draft\.toggle\(choice\.id\)/);
+  assert.match(content, /if \(this\.draft\.current\(\)\.allowFreeText\) \{\s+TextArea\(/);
+  assert.match(content, /text: this\.draft\.custom,/);
+  assert.match(content, /this\.draft\.edit\(text\)/);
+  assert.match(content, /this\.draft\.index > 0[\s\S]*?this\.draft\.previous\(\)/);
+  assert.match(content, /this\.draft\.current\(\)\.canSkip && !this\.draft\.current\(\)\.planReview[\s\S]*?this\.draft\.submit\(this\.sendAnswer, true\)/);
+  assert.match(content, /this\.draft\.index \+ 1 < this\.draft\.questions\.length \? \$r\('app\.string\.mobile_questions_next'\)/);
+  assert.match(content, /\.enabled\(this\.draft\.canSubmit\(\)\)[\s\S]*?this\.draft\.submit\(this\.sendAnswer\)/);
+  assert.match(content, /if \(this\.draft\.failed\)/);
+  assert.match(component, /if \(this\.canCancel\)[\s\S]*?this\.confirmDiscard\(\)/);
+  assert.match(component, /if \(!this\.draft\.minimized\)[\s\S]*?this\.QuestionContent\(\)/);
   const names = new Set(strings.filter(entry => entry.value.trim()).map(entry => entry.name));
   for (const [, name] of component.matchAll(/\$r\('app\.string\.(\w+)'\)/g)) {
     assert(names.has(name), '缺失文案 ' + name);
   }
 }
 
+function compile(source) {
+  const start = source.indexOf('interface SavedQuestion');
+  const end = source.indexOf('@Component');
+  assert.ok(start >= 0 && end > start);
+  const model = source.slice(start, end).replace('@Observed', '').replaceAll('export ', '');
+  // 运行正式的确认弹窗事件回调，不执行设备组件或连接 Host。
+  const methods = ['aboutToAppear', 'aboutToDisappear', 'confirmDiscard', 'choiceTitle'].map(name => {
+    const method = source.match(new RegExp('^  (?:private )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
+    assert.ok(method, name);
+    return method[0];
+  });
+  const program = [model, 'class Panel {', ...methods, '}', '({ questionDraftFor, Panel })'].join('\n');
+  return runInNewContext(stripTypeScriptTypes(program), { Light: { DANGER: 'danger' }, $r: key => key });
+}
+
+const plain = value => JSON.parse(JSON.stringify(value));
+const choices = (...labels) => labels.map(label => ({ id: label, label, detail: '' }));
+const question = (id, patch = {}) => ({
+  id, title: id, detail: '', header: '', choices: choices('first', 'second', 'third', 'fourth'),
+  canSkip: true, allowFreeText: true, multiSelect: false, planReview: false, approveLabel: '', ...patch
+});
+const itemFor = (...questions) => ({ id: 'event#' + questions[0].id, questions });
+const selected = draft => [...draft.selected];
+
 async function checkDraft(source) {
-  const model = source.slice(source.indexOf('export class MobileQuestionDraft'), source.indexOf('@Component'));
-  const draftFor = runInNewContext(stripTypeScriptTypes(model.replaceAll('export ', '')) + '\nquestionDraftFor');
-  const item = { id: 'event#question' };
+  const { questionDraftFor: draftFor, Panel } = compile(source);
+  const ordinary = question('single');
+  const multi = question('multiple', { multiSelect: true });
+  const free = question('free', { choices: [] });
+  const item = itemFor(ordinary, multi, free);
   const draft = draftFor(item);
   assert.equal(draftFor(item), draft, '同一待答滚出后保留草稿');
-  assert.notEqual(draftFor({ id: item.id }), draft, '不同请求间隔离');
-  draft.custom = '   ';
-  let calls = 0;
-  await draft.submit(async () => { calls++; return true; });
-  assert.equal(calls, 0, '禁止空白提交');
-  draft.toggle('first', false);
-  draft.toggle('fourth', false);
-  assert.deepEqual([...draft.selected], ['fourth'], '单选互斥');
-  draft.toggle('fourth', false);
-  assert.equal(draft.canSubmit(), false);
-  draft.toggle('first', true);
-  draft.toggle('second', true);
-  draft.toggle('fourth', true);
-  draft.toggle('second', true);
-  assert.deepEqual([...draft.selected], ['first', 'fourth'], '多选可取消其中一项');
+  assert.notEqual(draftFor({ ...item }), draft, '同名不同请求隔离');
+  const sent = [];
+  const send = async answers => { sent.push(plain(answers)); return true; };
 
-  draft.custom = '  补充  ';
-  let finish;
-  const response = new Promise(resolve => { finish = resolve; });
-  const send = () => { calls++; return response; };
-  const saving = draft.submit(send);
-  draft.toggle('second', true);
-  const duplicate = draft.submit(send);
-  finish(false);
-  await Promise.all([saving, duplicate]);
-  assert.equal(calls, 1, '提交中防重');
+  draft.previous();
+  draft.edit('   ');
+  draft.toggle('unknown');
+  await draft.submit(send);
+  assert.equal(draft.index, 0, '空白不能继续');
+  assert.equal(sent.length, 0);
+  draft.toggle('first');
+  draft.toggle('fourth');
+  assert.deepEqual(selected(draft), ['fourth'], '单选互斥');
+  draft.toggle('fourth');
+  assert.equal(draft.canSubmit(), false);
+  draft.toggle('first');
+  draft.edit('  自定义  ');
+  assert.deepEqual(selected(draft), [], '单选自定义替代选项');
+  draft.toggle('third');
+  assert.equal(draft.custom, '', '单选选项覆盖自定义');
+  await draft.submit(send);
+  assert.equal(draft.current().id, multi.id);
+  draft.toggle('first');
+  draft.toggle('second');
+  draft.toggle('fourth');
+  draft.toggle('second');
+  assert.deepEqual(selected(draft), ['first', 'fourth'], '多选可单独取消');
+  draft.edit('  补充  ');
+  await draft.submit(send);
+  draft.edit('  仅文字  ');
+  draft.previous();
+  assert.equal(draft.current().id, multi.id);
+  assert.equal(draft.custom, '  补充  ');
+  assert.deepEqual(selected(draft), ['first', 'fourth']);
+  draft.previous();
+  assert.deepEqual(selected(draft), ['third']);
+  draft.edit('  改写第一题  ');
+  await draft.submit(send);
+  await draft.submit(send);
+  assert.equal(draft.custom, '  仅文字  ', '回填第一题不得覆盖其他题目');
+  assert.equal(sent.length, 0, '最后一题前不外发部分答案');
+
+  const expected = [
+    { id: 'single', selected: [], custom: '改写第一题' },
+    { id: 'multiple', selected: ['first', 'fourth'], custom: '补充' },
+    { id: 'free', selected: [], custom: '仅文字' }
+  ];
+  const finish = Promise.withResolvers();
+  const submit = answers => { sent.push(plain(answers)); return finish.promise; };
+  const saving = draft.submit(submit);
+  assert.equal(draft.canSubmit(), false);
+  draft.previous();
+  draft.edit('不应覆盖');
+  assert.equal(draft.current().id, free.id);
+  await draft.submit(submit, true);
+  let cancellations = 0;
+  await draft.cancel(async () => { cancellations++; return true; });
+  assert.equal(cancellations, 0);
+  assert.deepEqual(sent, [expected], '整组在途锁定，提交、跳过和放弃不能重入');
+  finish.resolve(false);
+  await saving;
   assert.equal(draft.failed, true);
   assert.equal(draft.canSubmit(), true);
-  await draft.submit(async () => { throw Error('offline'); });
+  await draft.submit(async answers => { sent.push(plain(answers)); throw Error('offline'); });
   assert.equal(draft.failed, true);
-  assert.deepEqual([...draft.selected], ['first', 'fourth']);
-  assert.equal(draft.custom, '  补充  ', '失败保留原始输入');
-  const answers = [];
-  const success = async (selected, custom) => {
-    answers.push({ selected: [...selected], custom });
-    return true;
-  };
-  await draft.submit(success);
-  await draft.submit(success);
+  assert.equal(draft.custom, '  仅文字  ');
+  draft.previous();
+  assert.equal(draft.custom, '  补充  ', '失败保留各题原始输入');
+  assert.deepEqual(selected(draft), ['first', 'fourth']);
+  await draft.submit(send);
+  await draft.submit(send);
+  await draft.submit(send);
+  assert.deepEqual(sent, [expected, expected, expected], '重试整组，发送成功后不重复');
   assert.equal(draft.failed, false);
-  assert.equal(draft.canSubmit(), false, '成功后卡片移除前防重');
-  const free = draftFor({ id: 'event#free' });
-  free.custom = '没有选项';
-  await free.submit(success);
-  assert.deepEqual(answers, [
-    { selected: ['first', 'fourth'], custom: '补充' },
-    { selected: [], custom: '没有选项' }
+  assert.equal(draft.canSubmit(), false);
+
+  const recommend = choices('first (recommended)', 'second', 'third（推荐）', 'fourth');
+  const recommendedSingle = question('one', { choices: recommend });
+  const recommendedMulti = question('many', { choices: recommend, multiSelect: true });
+  const group = draftFor(itemFor(recommendedSingle, recommendedMulti, free));
+  const panel = Object.assign(new Panel(), { draft: group });
+  assert.equal(panel.choiceTitle(recommend[0]), 'first');
+  assert.deepEqual(selected(group), [recommend[0].id], '单选仅首项推荐时初选');
+  assert.deepEqual(selected(draftFor(itemFor(question('later', { choices: recommend.slice(1) })))), []);
+  await group.submit(send, true);
+  assert.deepEqual(selected(group), [recommend[0].id, recommend[2].id], '多选可初选多个推荐');
+  group.previous();
+  assert.equal(group.skipped, true);
+  assert.deepEqual(selected(group), []);
+  group.toggle('fourth');
+  assert.equal(group.skipped, false);
+  await group.submit(send);
+  group.edit('跳过时清空');
+  await group.submit(send, true);
+  group.previous();
+  assert.equal(group.skipped, true);
+  assert.deepEqual(selected(group), []);
+  assert.equal(group.custom, '');
+  group.edit('  回填  ');
+  assert.equal(group.skipped, false);
+  group.toggle('second');
+  await group.submit(send);
+  assert.equal(sent.length, 3);
+  await group.submit(send, true);
+  assert.deepEqual(sent.at(-1), [
+    { id: 'one', selected: ['fourth'] }, { id: 'many', selected: ['second'], custom: '回填' },
+    { id: 'free', selected: [] }
   ]);
+
+  for (const planReview of [false, true]) {
+    const sensitive = question(planReview ? 'plan-review' : 'approval', {
+      choices: recommend.slice(0, 2), allowFreeText: planReview, canSkip: false,
+      planReview, approveLabel: recommend[0].id
+    });
+    const guard = draftFor(itemFor(sensitive));
+    assert.deepEqual(selected(guard), [], '授权与计划审核不能预选推荐动作');
+    assert.equal(guard.canSubmit(), false);
+    const before = sent.length;
+    await guard.submit(send, true);
+    assert.equal(sent.length, before, '授权与计划审核不能跳过');
+    guard.toggle(recommend[0].id);
+    guard.edit('  请改方案  ');
+    assert.deepEqual(selected(guard), planReview ? [] : [recommend[0].id]);
+    assert.equal(guard.custom, planReview ? '  请改方案  ' : '');
+    await guard.submit(send);
+    assert.deepEqual(sent.at(-1), [planReview
+      ? { id: sensitive.id, selected: [], custom: '请改方案' }
+      : { id: sensitive.id, selected: [recommend[0].id] }]);
+  }
+
+  const fallback = draftFor({ ...multi, id: 'event#legacy' });
+  assert.equal(fallback.current().id, 'legacy');
+  fallback.toggle('fourth');
+  fallback.edit('  补充  ');
+  const hold = Promise.withResolvers();
+  const frozen = fallback.submit(() => hold.promise);
+  fallback.toggle('first');
+  hold.resolve(false);
+  await frozen;
+  assert.deepEqual(selected(fallback), ['fourth']);
+  assert.equal(fallback.custom, '  补充  ');
+  await fallback.submit(send);
+  assert.deepEqual(sent.at(-1), [{ id: 'legacy', selected: ['fourth'], custom: '补充' }]);
+
+  const cancelDraft = draftFor(itemFor(ordinary, multi));
+  cancelDraft.toggle('first');
+  await cancelDraft.submit(send);
+  cancelDraft.edit('保留');
+  const discarded = Promise.withResolvers();
+  const discard = async () => { cancellations++; return discarded.promise; };
+  let alert;
+  Object.assign(panel, { draft: cancelDraft, canCancel: false, cancelGroup: discard,
+    getUIContext: () => ({ showAlertDialog: config => { alert = config; } }) });
+  panel.aboutToAppear();
+  panel.confirmDiscard();
+  assert.equal(alert, undefined, '禁止取消的请求没有放弃入口');
+  panel.canCancel = true;
+  panel.confirmDiscard();
+  assert.equal(alert.primaryButton.value, 'app.string.mobile_questions_keep');
+  alert.primaryButton.action();
+  panel.confirmDiscard();
+  panel.aboutToDisappear();
+  alert.secondaryButton.action();
+  panel.aboutToAppear();
+  panel.confirmDiscard();
+  panel.draft = draftFor(itemFor(ordinary));
+  alert.secondaryButton.action();
+  panel.draft = cancelDraft;
+  panel.confirmDiscard();
+  panel.canCancel = false;
+  alert.secondaryButton.action();
+  assert.equal(cancellations, 0, '保留、关闭、切换卡片和取消资格变化均不得放弃');
+  panel.canCancel = true;
+  panel.confirmDiscard();
+  alert.secondaryButton.action();
+  alert.secondaryButton.action();
+  await cancelDraft.submit(send);
+  assert.equal(cancellations, 1);
+  assert.equal(cancelDraft.submitting, true);
+  discarded.resolve(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelDraft.failed, true);
+  assert.equal(cancelDraft.custom, '保留');
+  cancelDraft.previous();
+  assert.deepEqual(selected(cancelDraft), ['first']);
+  await cancelDraft.cancel(async () => { throw Error('offline'); });
+  assert.equal(cancelDraft.failed, true);
+  assert.equal(cancelDraft.canSubmit(), true);
+  await cancelDraft.cancel(async () => { cancellations++; return true; });
+  await cancelDraft.cancel(discard);
+  assert.equal(cancellations, 2);
+  assert.equal(cancelDraft.canSubmit(), false, '成功放弃后移除前防重');
 }
 
 checkView(shell, card);
@@ -111,7 +287,12 @@ if (process.argv.includes('--self-test')) {
   assert.throws(() => checkView(shell.replace('this.PendingCard(row.pending)', ''), card), assert.AssertionError);
   const missing = shell.replace('this.decidePending(item, true);', '') + '\n  this.decidePending(item, true);';
   assert.throws(() => checkView(missing, card), assert.AssertionError, '其他位置的同名调用不能冒充审批按钮');
-  assert.throws(() => checkView(shell, card.replace('ForEach(this.choices,', 'ForEach(this.choices.slice(0, 3),')));
+  assert.throws(() => checkView(shell, card.replace('ForEach(this.draft.current().choices,',
+    'ForEach(this.draft.current().choices.slice(0, 3),')), assert.AssertionError);
+  assert.throws(() => checkView(shell.replace('this.hub.answerQuestionGroup(item, answers)',
+    'this.hub.answerQuestionGroup(item, answers.slice(0, 1))'), card), assert.AssertionError);
+  assert.throws(() => checkView(shell.replace('this.hub.cancelQuestionGroup(item)', 'Promise.resolve(true)'), card),
+    assert.AssertionError);
   assert.throws(() => checkView(shell, card.replace('TextArea(', 'Text(')));
   for (const guard of ['if (this.snap.historyLoading === true && ', 'else if (']) {
     const prefix = guard + 'this.snap.trajectory.length === 0';
@@ -120,8 +301,20 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => checkView(mutant, card), assert.AssertionError);
   }
   assert.throws(() => checkView(shell.replace('if (this.snap.historyLoading === true && this.snap.trajectory', 'if (false && this.snap.trajectory'), card), assert.AssertionError);
-  await assert.rejects(checkDraft(card.replace('multi ?', 'false ?')), assert.AssertionError);
-  await assert.rejects(checkDraft(card.replace('!this.submitting &&', '')), assert.AssertionError);
-  await assert.rejects(checkDraft(card.replace('this.failed = true;', "this.custom = ''; this.failed = true;")), assert.AssertionError);
+  for (const [before, after] of [
+    ['question.multiSelect ?', 'false ?'],
+    ['!this.submitting &&', ''],
+    ['this.failed = true;', "this.custom = ''; this.failed = true;"],
+    ['this.restore(this.index - 1);', 'this.restore(0);'],
+    ['question.canSkip && !question.planReview', 'true'],
+    ['this.skipped = true;', 'this.skipped = false;'],
+    ['if (!question.multiSelect && text.trim().length > 0)', 'if (false)'],
+    ['if (await send(answers))', 'if (await send(answers.slice(0, 1)))'],
+    ['this.active && this.canCancel && current === this.draft', 'true']
+  ]) {
+    const mutant = card.replace(before, after);
+    assert.notEqual(mutant, card, before);
+    await assert.rejects(checkDraft(mutant), assert.AssertionError, before);
+  }
 }
-console.log('PASS 手机待答卡：完整选项、多选、自由输入、提交防重、失败保留、空轨迹可见');
+console.log('PASS 手机待答卡：组题导航、跳过回填、推荐与审批、自由输入、整组防重及失败重试、取消确认、空轨迹可见');

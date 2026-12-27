@@ -463,7 +463,8 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
     return false;
   }
   if (a.role === 'user') {
-    if (a.body !== b.body) {
+    if (a.body !== b.body || a.item.relayKind !== b.item.relayKind || a.item.relaySender !== b.item.relaySender ||
+      a.item.relayReason !== b.item.relayReason) {
       return false;
     }
     const left = a.item.userAttachments;

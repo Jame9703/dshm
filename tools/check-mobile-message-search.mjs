@@ -1,0 +1,475 @@
+#!/usr/bin/env node
+/** 离线运行真实的面板状态机、Hub 查询和 HTTP 脱敏逻辑，不接触历史记录或设备。 */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const phone = 'phone/src/main/ets/mobile/';
+const protocol = 'connection/src/main/ets/protocol/';
+const compat = 'dshcompat/src/main/ets/';
+const panel = read(phone + 'MobileMessageSearch.ets');
+const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const http = read(protocol + 'HttpClient.ets');
+const connection = read(protocol + 'Connection.ets');
+const aliases = read(compat + 'Aliases.ets');
+const descriptor = read(compat + 'Endpoints.ets');
+const names = read(compat + 'Index.ets');
+const resources = JSON.parse(read('phone/src/main/resources/base/element/mobile_message_search.json')).string;
+const noLogs = /\b(?:console|hilog)\s*\.|this\.(?:record|notify)\(|this\.lastError\s*=/;
+const clone = value => JSON.parse(JSON.stringify(value));
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function code(text, name, member = false) {
+  const start = member ? '^  (?:private )?(?:async )?' : 'function ';
+  const found = text.match(new RegExp(start + name + '\\([\\s\\S]*?^' + (member ? '  ' : '') + '\\}', 'm'));
+  assert.ok(found, '找不到方法 ' + name);
+  return found[0];
+}
+
+function verifyPrivacy(client, transport) {
+  const log = client.match(/const safeUrl:[\s\S]+?\+\s*bodyForLog\);/);
+  assert.ok(log);
+  // 直接拦截实际请求日志。即使后续更换参数名，搜索端点也要整包脱敏。
+  for (const [url, body] of [
+    ['/api/session/search', '{"request":{"q":"private-test"}}'],
+    ['/remote/api/session/search?other=1', '{"q":"private-test"}'],
+    ['/api/other', '{"args":{"request":{"query":"private-test"}}}'],
+    ['/api/other?query=private-test', undefined],
+    ['/api/other', '{"token":"private-test"}'],
+    ['/api/other', '{"value":"private-test"}']
+  ]) {
+    const lines = [];
+    runInNewContext(stripTypeScriptTypes(log[0]), {
+      url, body, post: true, header: {}, cookie: undefined, console: { info: line => lines.push(line) }
+    });
+    assert.equal(lines.length, 1);
+    assert.doesNotMatch(lines[0], /private-test/);
+    if (body) assert.match(lines[0], /body=\[redacted\]/);
+  }
+  // 响应路径不能记录原始正文，包括非 200 响应的错误文本。
+  for (const text of [client.slice(log.index + log[0].length), code(transport, 'call', true),
+    code(transport, 'callOnce', true), read(protocol + 'Envelope.ets')]) {
+    assert.doesNotMatch(text, noLogs);
+  }
+}
+
+const root = { id: 'root', origin: '', cwd: '/project', title: '测试会话' };
+const rewind = { ...root, id: 'rewind', origin: 'rewind', title: '另一会话' };
+const side = { ...root, id: 'side', origin: 'side' };
+const child = { ...root, id: 'child', origin: 'subagent' };
+const hidden = { ...root, id: 'hidden', cwd: '' };
+const hit = (sessionId = root.id, snippet = '示例正文') => ({ sessionId, snippet });
+const ok = (items = [hit()], hasMore = false) => ({ ok: true, value: { items, hasMore } });
+
+function fixture(source, service, currentConversation = false, seedQuery = '', protocolAliases = aliases) {
+  const method = code(service, 'searchSessionMessages', true);
+  assert.doesNotMatch(source + method, noLogs);
+  assert.doesNotMatch(source + method, /sendPrompt|openSession|selectSession|readFile|\.raw\b|session\/(?:page|follow)|AppStorage|PersistentStorage|preferences|loadOlder/);
+  assert.match(source, /@Prop @Watch\('reset'\) owner:/);
+  assert.match(source, /@Prop @Watch\('reset'\) active:/);
+  assert.match(source, /onChange\([^\n]+this\.change\(text, false\)/);
+  assert.match(source, /onSubmit\([^\n]+this\.change\(text, true\)/);
+  assert.match(source, /onClick\([^\n]+this\.choose\(hit\)/);
+  assert.match(source, /Text\(hit\.snippet\)/);
+  assert.match(source, /=> hit\.generation \+ '\/' \+ \(hit\.messageId \?\? hit\.id\)\)/);
+  assert.match(source, /@Prop @Watch\('reset'\) currentConversation:/);
+  assert.match(source, /this\.setScope\(false\)/);
+  assert.match(source, /this\.setScope\(true\)/);
+  const script = [
+    aliases.match(/^export const SESSION_SEARCH_ENDPOINT:.*$/m)[0],
+    code(aliases, 'argsFor'), code(protocolAliases, 'sessionSearchUnavailable'),
+    code(read(compat + 'CompatIndex.ets'), 'buildArgs'), read(protocol + 'JsonValue.ets'),
+    code(read(phone + 'MobileHelpers.ets'), 'sessionTitle'), code(read(phone + 'MobileHelpers.ets'), 'sessionCwdLabel'),
+    'const hub = new class {', method, '}; const SessionHub = {shared() {return hub;}};',
+    source.slice(source.indexOf('interface MessageHit'), source.indexOf('  build()'))
+      .replace('@Component', '').replace('export struct', 'class').replaceAll('@State ', '')
+      .replaceAll("@Prop @Watch('reset') ", '').replaceAll('@Prop ', ''),
+    '} ({ui: new MobileMessageSearch(), hub: hub})'
+  ].join('\n').replaceAll('export ', '');
+  const tasks = new Map(), calls = [], opened = [], located = [];
+  let next = 0;
+  const { ui, hub: api } = runInNewContext(stripTypeScriptTypes(script), {
+    ArgsShape: { REQUEST: 'REQUEST' },
+    TrajectoryKind: { MESSAGE: 'message' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
+    endpointOf(key) {
+      const row = descriptor.split('  },').find(s => s.includes('#' + key + "'"));
+      return { shape: row.match(/shape: ArgsShape\.(\w+)/)[1] };
+    },
+    setTimeout(fn, ms) { assert.ok(ms >= 150 && ms <= 500); tasks.set(++next, fn); return next; },
+    clearTimeout(id) { tasks.delete(id); }
+  });
+  Object.assign(api, {
+    hostRevision: 1, activity: {}, selectedSessionId: root.id, unaryReady: true,
+    sessions: [root, rewind, hidden, side, child],
+    trajectory: [], workspaceRows: [], archivedSessionIds: [],
+    snapshot() { return { connected: this.unaryReady, selectedSessionId: this.selectedSessionId, sessions: this.sessions,
+      trajectory: this.trajectory, workspaceRows: this.workspaceRows, archivedSessionIds: this.archivedSessionIds }; },
+    terminalHostRevision() { return this.hostRevision; },
+    conn: { call(endpoint, args, options) {
+      const pending = Promise.withResolvers();
+      calls.push({ endpoint, args: clone(args), options: clone(options), ...pending });
+      return pending.promise;
+    } }
+  });
+  Object.assign(ui, { active: true, owner: 'owner', currentConversation, seedQuery,
+    onOpen: item => opened.push(item), onLocate: (item, id) => located.push([item, id]) });
+  ui.aboutToAppear();
+  return { ui, api, tasks, calls, opened, located, tick() {
+    assert.equal(tasks.size, 1);
+    for (const [key, fn] of tasks) { tasks.delete(key); fn(); }
+  } };
+}
+
+async function verify(source, service) {
+  const start = () => fixture(source, service);
+  const { ui, api, tasks, calls, opened } = start();
+  for (const invalid of ['   ', 'a\u0000b', '😀'.repeat(251)]) {
+    ui.change(invalid, true);
+    assert.equal(await api.searchSessionMessages(invalid), undefined);
+    assert.equal(ui.phase, invalid.trim() ? 'invalid' : 'idle');
+  }
+  for (const text of ['a', 'ab', ' abc ']) ui.change(text, false);
+  assert.equal(tasks.size, 1);
+  assert.equal(calls.length, 0);
+  ui.change(' abc ', true);
+  ui.change(' abc ', true);
+  assert.equal(tasks.size, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].endpoint, 'session/search');
+  assert.deepEqual(calls[0].args, { request: { query: 'abc' } });
+  assert.equal(calls[0].options.allowAuthRetry, false);
+  ui.change('😀'.repeat(250), true);
+  const snippet = '😀'.repeat(240);
+  calls[1].resolve(ok([hit('rewind', snippet), hit('root'), hit('missing'), hit('root'), hit('child'),
+    hit('side'), hit('hidden')], true));
+  await flush();
+  assert.equal(ui.phase, 'ready');
+  assert.equal(ui.more, true);
+  assert.deepEqual(clone(ui.hits.map(row => row.id)), ['rewind', 'root']);
+  assert.equal(ui.hits[0].snippet, snippet);
+  calls[0].resolve(ok([]));
+  await flush();
+  assert.equal(ui.phase, 'ready', '旧查询晚到不覆盖新结果');
+  assert.equal(opened.length, 0);
+  const previous = ui.hits[0];
+  ui.change('另一次查询', true);
+  calls[2].resolve(ok());
+  await flush();
+  ui.choose(previous);
+  assert.equal(opened.length, 0);
+  const chosen = ui.hits[0];
+  ui.choose(chosen);
+  ui.choose(chosen);
+  assert.deepEqual(opened, [root]);
+  assert.equal(ui.query, '');
+  assert.equal(ui.hits.length, 0);
+
+  for (const [response, phase] of [
+    [ok([]), 'empty'], [ok([hit('missing')]), 'unlisted'], [ok([hit('root', 42)]), 'failed'],
+    [ok(Array(21).fill(hit())), 'failed'], [{ ok: true, value: { items: [] } }, 'failed'],
+    [{ ok: false, error: { httpStatus: 404 } }, 'unsupported'],
+    [{ ok: false, error: { code: 'gateway/invocation-unavailable' } }, 'unsupported'],
+    [{ ok: false, error: { code: 'gateway/lookup-failed' } }, 'failed'],
+    [{ ok: false, error: { code: 'gateway/internal', message: 'session search is unavailable: test' } }, 'unsupported'],
+    [{ ok: false, error: { code: 'gateway/internal', message: 'private-test' } }, 'failed']
+  ]) {
+    const test = start();
+    test.ui.change('hello', true);
+    test.calls.at(-1).resolve(response);
+    await flush();
+    assert.equal(test.ui.phase, phase);
+    assert.equal(test.ui.hits.length, 0);
+  }
+  ui.change('hello', true);
+  calls.at(-1).reject(new Error('private-test'));
+  await flush();
+  assert.equal(ui.phase, 'failed');
+  assert.equal(ui.query, 'hello');
+  const removed = start();
+  removed.ui.change('test', true);
+  removed.calls[0].resolve(ok());
+  await flush();
+  removed.api.sessions = [rewind];
+  removed.ui.choose(removed.ui.hits[0]);
+  assert.equal(removed.opened.length, 0, '会话列表刷新后不能把结果指向其他会话');
+  assert.equal(removed.ui.phase, 'unlisted');
+  assert.equal(removed.ui.query, 'test');
+  for (const sessions of [[], [side, hidden, child]]) {
+    const inst = start();
+    inst.api.sessions = sessions;
+    inst.ui.change('test', true);
+    assert.equal(inst.ui.phase, 'unlisted');
+    assert.equal(inst.calls.length, 0);
+  }
+
+  for (const change of [
+    f => { f.api.hostRevision++; },
+    f => { f.api.selectedSessionId = 'other'; },
+    f => { f.api.unaryReady = false; },
+    f => { f.api.sessions = []; },
+    f => { f.ui.active = false; },
+    f => { f.ui.aboutToDisappear(); },
+    f => { f.ui.owner = 'other'; f.ui.reset(); }
+  ]) {
+    const delayed = start();
+    delayed.ui.change('test', false);
+    change(delayed);
+    if (delayed.tasks.size) delayed.tick();
+    assert.equal(delayed.calls.length, 0, '等待防抖时上下文已失效');
+    const pending = start();
+    pending.ui.change('test', false);
+    pending.tick();
+    change(pending);
+    pending.calls[0].resolve(ok());
+    await flush();
+    assert.equal(pending.ui.hits.length, 0, '不能渲染失效的搜索响应');
+    const finished = start();
+    finished.ui.change('test', true);
+    finished.calls[0].resolve(ok());
+    await flush();
+    const stale = finished.ui.hits[0];
+    change(finished);
+    finished.ui.choose(stale);
+    assert.equal(finished.opened.length, 0, '不能打开旧卡片');
+  }
+
+  for (const change of [
+    api => { api.hostRevision++; }, api => { api.selectedSessionId = 'other'; },
+    api => { api.activity = {}; }, api => { api.unaryReady = false; }
+  ]) {
+    const f = start();
+    const result = f.api.searchSessionMessages('test');
+    change(f.api);
+    f.calls[0].resolve(ok());
+    assert.equal(await result, undefined, 'Hub 只返回同一主机与会话的结果');
+  }
+}
+
+const disabled = { ok: false, error: { code: 'gateway/internal',
+  message: 'session search failed: SessionQueryError: session search is disabled: '
+    + 'this deployment configures the session-query index with openAt "never"' } };
+const message = (id, fields = {}) => ({ id, kind: 'message', speaker: 'user', internal: false,
+  body: '正文 [A.*] 片段', ...fields });
+
+async function verifyLocal(source, endpoint = aliases) {
+  const local = () => fixture(source, hub, true);
+  const f = local();
+  const { ui, api, located, calls } = f;
+  api.trajectory = [
+    message('earlier', { body: '[file]', userText: '正文 [A.*] 片段' }),
+    message('later', { speaker: 'assistant' }), message('duplicate'),
+    message('hidden', { internal: true }), message('tool', { kind: 'tool' }),
+    message('agent', { relayKind: 'agent-message' }), message('system', { speaker: 'system' }),
+    message('reason', { kind: 'reasoning' }), message('error', { kind: 'error' }),
+    message('attachment', { userText: '' }), message('aside', { body: '  <system-reminder>[A.*]' }),
+    message('attachment-note', { userText: '<system-reminder>[A.*]' }),
+    message('unrelated', { body: 'AA', reasoning: '[A.*]', userAttachments: [{ name: '[A.*]' }] })
+  ];
+  ui.change('[a.*]', false);
+  f.tick();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(clone(ui.hits.map(item => item.messageId)), ['duplicate', 'later', 'earlier']);
+  const target = ui.hits[1];
+  ui.choose(target);
+  ui.choose(target);
+  assert.deepEqual(located, [[root, 'later']]);
+  assert.equal(f.opened.length, 0);
+  ui.change('未匹配', true);
+  assert.equal(ui.phase, 'empty');
+  api.trajectory = Array.from({ length: 21 }, (_, i) => message('m' + i, { body: '😀'.repeat(80) + 'a' + '😀'.repeat(180) }));
+  ui.change('a', true);
+  assert.equal(ui.hits.length, 20);
+  assert.equal(ui.more, true);
+  assert.ok(ui.hits.every(row => row.snippet.length <= 236 && row.snippet.isWellFormed() && row.snippet.includes('a')));
+  const stale = ui.hits[0];
+  api.trajectory = [];
+  ui.choose(stale);
+  assert.equal(ui.phase, 'empty');
+  assert.equal(located.length, 1);
+  ui.setScope(false);
+  assert.equal(ui.query, '', '切到主机搜索不能自动外传本机搜索词');
+  assert.equal(calls.length, 0);
+  assert.equal(f.tasks.size, 0);
+  ui.change('全局', true);
+  assert.equal(calls.length, 1);
+  ui.setScope(true);
+  calls[0].resolve(ok());
+  await flush();
+  f.tick();
+  assert.equal(ui.phase, 'empty', '主机迟到响应不能覆盖本地结果');
+  assert.equal(calls.length, 1);
+
+  for (const change of [
+    api => { api.hostRevision++; }, api => { api.selectedSessionId = rewind.id; },
+    api => { api.trajectory[0].internal = true; }, api => { api.trajectory[0].body = '不同的内容'; }
+  ]) {
+    const item = local();
+    item.api.trajectory = [message('same')];
+    item.ui.change('正文', true);
+    const old = item.ui.hits[0];
+    change(item.api);
+    item.ui.choose(old);
+    assert.equal(item.located.length, 0);
+    assert.equal(item.calls.length, 0);
+  }
+
+  for (const response of [disabled, { ok: false, error: { code: 'SESSION_QUERY_SEARCH_DISABLED' } }]) {
+    const item = fixture(source, hub, false, '测试', endpoint);
+    item.api.trajectory = [message('background')];
+    item.api.sessions.push({ ...root, id: 'empty', blank: true }, { ...root, id: 'archived' });
+    item.api.archivedSessionIds = ['archived'];
+    item.api.workspaceRows = [{ path: '/project', title: 'Research' }];
+    assert.deepEqual(item.calls[0].args, { request: { query: '测试' } });
+    item.calls[0].resolve(response);
+    await flush();
+    assert.equal(item.ui.phase, 'ready');
+    assert.equal(item.ui.noIndex, true);
+    assert.deepEqual(clone(item.ui.hits.map(row => row.id)), [root.id]);
+    assert.equal(item.ui.hits[0].snippet, 'Research');
+    item.ui.change('正文', true);
+    assert.equal(item.ui.phase, 'unsupported', '列表不应查找后台的会话正文');
+    item.ui.change('reSEARch', true);
+    assert.deepEqual(clone(item.ui.hits.map(row => row.id)), ['root', 'rewind']);
+    assert.equal(item.calls.length, 1, '本次搜索面板中禁用索引后仅匹配本地目录');
+    item.ui.choose(item.ui.hits[1]);
+    assert.deepEqual(item.opened, [rewind]);
+    item.ui.archivedOnly = true;
+    item.ui.reset();
+    item.ui.change('archived', true);
+    item.calls[1].resolve(disabled);
+    await flush();
+    assert.deepEqual(clone(item.ui.hits.map(row => row.id)), ['archived']);
+  }
+  const unrelated = fixture(source, hub, false, '测试', endpoint);
+  unrelated.calls[0].resolve({ ok: false, error: { code: 'gateway/internal', message: 'unrelated search is disabled' } });
+  await flush();
+  assert.equal(unrelated.ui.phase, 'failed', '不能把无关内部异常当成禁用索引');
+}
+
+async function verifyRegistry(service) {
+  const registry = ['bindMobileHost', 'refreshWorkspaceRegistry', 'openWorkspaceStream', 'stopWorkspaceStream',
+    'handleWorkspaceFrame', 'ensureWorkspace', 'deleteWorkspace', 'archiveSession', 'unarchiveSession'];
+  const src = [
+    ...aliases.match(/^export const WORKSPACE_\w+_ENDPOINT:.*$/gm),
+    read(protocol + 'JsonValue.ets'), ...['projectWorkspaceRows', 'projectWorkspaceRow', 'getStringArray']
+      .map(name => code(service, name)),
+    'new class {', ...registry.map(name => code(service, name, true)), '}'
+  ].join('\n').replaceAll('export ', '');
+  const api = runInNewContext(stripTypeScriptTypes(src), {
+    argsFor: (_name, args) => args, SessionActivity: class {},
+    notice: code => ({ code }), noticeWith: code => ({ code }), friendlyFailure: code => code
+  });
+  const streams = [], calls = [];
+  let reopen = false;
+  Object.assign(api, {
+    mobileHostId: 'first', hostRevision: 1, workspaceEpoch: 0, unaryReady: true, followEpoch: 0,
+    workspaceRows: [], archivedIds: [], workspaceId: 'selected', workspacePath: '/selected', defaultWorkspace: '/default',
+    outboxList: [], selectedSessionId: '', parkedOutboxes: new Map(), attachmentList: [], lastError: '',
+    stopRunWatch() {}, notify() {}, record() {},
+    conn: {
+      openStream(_endpoint, _args, sink) {
+        const stream = { sink, stopped: 0 };
+        streams.push(stream);
+        if (reopen) {
+          reopen = false;
+          api.refreshWorkspaceRegistry();
+        }
+        return () => { stream.stopped++; sink.onError('stopped', 'stale'); };
+      },
+      call() {
+        const pending = Promise.withResolvers();
+        calls.push(pending);
+        return pending.promise;
+      }
+    }
+  });
+  const baseline = id => ({ type: 'baseline', value: {
+    items: [{ workspaceId: 'same', path: '/project', title: id }], archivedSessionIds: [id] } });
+  api.refreshWorkspaceRegistry();
+  streams[0].sink.onItem(baseline('first'));
+  api.bindMobileHost('first');
+  assert.equal(api.workspaceRows[0].title, 'first');
+  const late = [api.ensureWorkspace('/other'), api.deleteWorkspace('same'), api.archiveSession('same'),
+    api.unarchiveSession('same')];
+  api.bindMobileHost('second');
+  assert.equal(api.workspaceRows.length, 0);
+  assert.equal(api.archivedIds.length, 0);
+  assert.equal(streams[0].stopped, 1);
+  api.refreshWorkspaceRegistry();
+  streams[1].sink.onItem(baseline('second'));
+  streams[0].sink.onItem(baseline('stale'));
+  streams[0].sink.onError('closed', 'old');
+  for (const call of calls) call.resolve({ ok: true, value: { archivedSessionIds: ['stale'], workspace: { workspaceId: 'stale' } } });
+  await Promise.all(late);
+  assert.equal(api.workspaceRows[0]?.title, 'second');
+  assert.deepEqual(clone(api.archivedIds), ['second']);
+  assert.deepEqual([api.workspaceId, api.workspacePath, api.defaultWorkspace], ['selected', '/selected', '/default']);
+  assert.equal(api.lastError, '');
+  reopen = true;
+  api.refreshWorkspaceRegistry();
+  assert.equal(streams[1].stopped, 1);
+  assert.equal(streams[2].stopped, 1, '旧的 openStream 返回不能覆盖刚装上的新取消函数');
+  assert.equal(streams[3].stopped, 0);
+  streams[3].sink.onItem(baseline('latest'));
+  streams[1].sink.onItem(baseline('stale'));
+  streams[2].sink.onError('closed', 'stale');
+  assert.equal(api.workspaceRows[0]?.title, 'latest');
+  assert.equal(api.lastError, '');
+  api.stopWorkspaceStream();
+  assert.equal(streams[3].stopped, 1);
+}
+
+assert.match(names, /\bSESSION_SEARCH_ENDPOINT,/);
+assert.match(names, /\bsessionSearchUnavailable,/);
+for (const label of ['mobile_message_search_title', ...Array.from(panel.matchAll(/app\.string\.(\w+)/g), m => m[1])]) {
+  assert.ok(resources.some(resource => resource.name === label && resource.value.trim()), '缺少界面资源 ' + label);
+}
+verifyPrivacy(http, connection);
+await verify(panel, hub);
+await verifyLocal(panel);
+await verifyRegistry(hub);
+
+if (process.argv.includes('--self-test')) {
+  for (const [source, service] of [
+    [panel.replace('generation !== this.generation', 'false'), hub],
+    [panel.replace('this.host !== this.hub.terminalHostRevision()', 'false'), hub],
+    [panel.replace('entry.id === hit.id', 'true'), hub],
+    [panel.replace('clearTimeout(this.timer)', 'void 0'), hub],
+    [panel, hub.replace('this.activity === owner && this.selectedSessionId === selected', 'this.selectedSessionId === selected')],
+    [panel, hub.replace("const body: Record<string, string> = { 'query': text }", "const body = { 'text': text }")]
+  ]) {
+    assert.ok(source !== panel || service !== hub);
+    await assert.rejects(verify(source, service), assert.AssertionError);
+  }
+  for (const [client, transport] of [
+    [http.replace('uri|query', 'uri'), connection],
+    [http.replace('/\\/search(?:[?#]|$)/i.test(url)', 'false'), connection],
+    [http, connection.replace('if (!outcome.responded) {', 'console.info(outcome.body); if (!outcome.responded) {')]
+  ]) {
+    assert.ok(client !== http || transport !== connection);
+    assert.throws(() => verifyPrivacy(client, transport), assert.AssertionError);
+  }
+  for (const source of [
+    panel.replace('|| item.internal', ''), panel.replace('|| item.relayKind', ''),
+    panel.replace('item.userText ?? item.body', 'item.body'),
+    panel.replace("local ? this.query : ''", 'this.query'),
+    panel.replace('this.localOnly = this.currentConversation', 'this.localOnly = false')
+  ]) {
+    assert.notEqual(source, panel);
+    await assert.rejects(verifyLocal(source), assert.AssertionError);
+  }
+  await assert.rejects(verifyLocal(panel, aliases.replace('session search failed: SessionQueryError:', 'other:')),
+    assert.AssertionError);
+  for (const source of [
+    hub.replace('this.workspaceRows = [];', ''), hub.replace('this.archivedIds = [];', ''),
+    hub.replace('if (current()) { this.handleWorkspaceFrame(value); }', 'this.handleWorkspaceFrame(value);'),
+    hub.replace('this.workspaceEpoch === epoch', 'true')
+  ]) {
+    assert.notEqual(source, hub);
+    await assert.rejects(verifyRegistry(source), assert.AssertionError);
+  }
+  console.log('PASS 消息搜索自测检出 19 项回归');
+}
+console.log('PASS 消息搜索协议、查询防抖、响应乱序、上下文隔离、降级及日志脱敏');

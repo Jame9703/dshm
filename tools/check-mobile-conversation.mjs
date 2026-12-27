@@ -549,7 +549,7 @@ function verifyOrderedParts(shell, helperSource) {
 
 async function verifyNavigation(shell) {
   const funcs = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'releaseImeUnderlayHold', 'cancelImeUnderlayTimer', 'onChromeLayoutChanged', 'showSelectedConversation', 'beginDetailOpen',
-    'openSession', 'openSubagentSession', 'closeDetail', 'flushSnapshotNow',
+    'openSession', 'openSubagentSession', 'closeDetail', 'clearLocatedMessage', 'flushSnapshotNow',
     'onShellBackTick'].map(n => block(shell, '  private ' + n + '(', '\n  }'));
   const log = [];
   const state = runInNewContext(stripTypeScriptTypes('new class {\n' + funcs.join('\n') + '\n}'), {

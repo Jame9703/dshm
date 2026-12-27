@@ -7,7 +7,7 @@ const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'ut
 const wire = read('appstate/src/main/ets/model/Wire.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const names = read('dshcompat/src/main/ets/RemoteEvents.ets')
-  .match(/^export const PROJECTION_(?:SESSION_STATS|INBOX|AGENT_PRESET|TOKEN_USAGE|GOAL|PLAN|MODEL_SELECTION|CONVERSATION_CONTINUATION):.*$/gm);
+  .match(/^export const PROJECTION_(?:SESSION_STATS|INBOX|USER_QUESTIONS|AGENT_PRESET|TOKEN_USAGE|GOAL|PLAN|TODOS|MODEL_SELECTION|CONVERSATION_CONTINUATION):.*$/gm);
 export const activitySource = read('appstate/src/main/ets/model/SessionActivity.ets');
 
 export function compileActivity(source = activitySource) {

@@ -444,12 +444,16 @@ export const PROJECTION_TOKEN_USAGE: string = 'tokenUsage';
 export const PROJECTION_AGENT_PRESET: string = 'agentPreset';
 /** 会话待发队列所在的投影键（`dsh-session` 的 inbox 投影） */
 export const PROJECTION_INBOX: string = 'inbox';
+/** .52 的限时提问投影，只有 active 中的 continued 项可以经 RPC 补答。 */
+export const PROJECTION_USER_QUESTIONS: string = 'userQuestions';
 /** .52：可手动继续的失败 turn/end 序号；明确的 null 表示不可继续。 */
 export const PROJECTION_CONVERSATION_CONTINUATION: string = 'conversationContinuation';
 /** 当前目标的持久状态，清除或未创建时为 null。 */
 export const PROJECTION_GOAL: string = 'goal';
 /** 计划模式的已提交状态与待生效选择。 */
 export const PROJECTION_PLAN: string = 'plan';
+/** .52 只在打开的会话发布完整任务清单。 */
+export const PROJECTION_TODOS: string = 'todos';
 /** 下一次请求的会话模型由 Host 折叠出的 next 决定。 */
 export const PROJECTION_MODEL_SELECTION: string = 'modelSelection';
 

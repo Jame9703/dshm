@@ -39,8 +39,8 @@ import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
-import type { ReplyUsage } from '../model/SessionActivity';
-import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, readPath } from 'connection';
+import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
+import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson, readPath } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
   ACCOUNT_GET_PROFILE_ENDPOINT,
@@ -90,11 +90,15 @@ import {
   SETTINGS_REJECTED,
   RemoteEventFrameType,
   SESSION_CANCEL_ENDPOINT,
+  SUBAGENT_INTERRUPT_ENDPOINT,
+  SUBAGENT_PROMPT_ENDPOINT,
   SESSION_CONTROL_ENDPOINT,
   SESSION_CREATE_ENDPOINT,
   SESSION_FOLLOW_ENDPOINT,
   SESSION_FORK_ENDPOINT,
+  USER_QUESTIONS_ANSWER_ENDPOINT,
   SESSION_LIST_ENDPOINT,
+  SESSION_SEARCH_ENDPOINT,
   SESSION_PROMPT_ENDPOINT,
   SESSION_UPDATE_QUEUE_ENDPOINT,
   slotBinding,
@@ -134,7 +138,7 @@ import {
   withdrawalKeysForPending
 } from '../model/Notify';
 import type { NotifyInput } from '../model/Notify';
-import type { SessionListItem } from '../model/SessionList';
+import type { SessionListItem, SubagentCatalogEntry } from '../model/SessionList';
 import {
   APPROVAL_CHOICE_ALLOW,
   APPROVAL_CHOICE_ALLOW_ALWAYS,
@@ -148,7 +152,8 @@ import {
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { MessageAttachment, PendingChoice, PendingItem, TrajectoryItem } from '../model/Trajectory';
+import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, TrajectoryItem } from '../model/Trajectory';
+import { normalizedAnswers, pendingQuestions } from '../model/QuestionGroup';
 import {
   projectCredentials,
   projectSettingsEntries,
@@ -203,11 +208,17 @@ import {
   fileReferencesPayload,
   fileUploadEndpoint,
   fileUploadPayload,
+  outcomeRejected,
+  outcomeResult,
+  questionAnswerItem,
   projectCommands,
   projectFileReferences,
   projectFileUpload,
   projectQueuedItems,
   projectSessionFork,
+  subagentInterruptPayload,
+  subagentPromptAccepted,
+  subagentPromptPayload,
   projectSessionPrompt,
   projectSessionReferences,
   projectSessionPage,
@@ -230,6 +241,9 @@ import {
   textPart
 } from '../model/Wire';
 import type {
+  AskUserQuestionAnswer,
+  AskUserQuestionAnswerItem,
+  WireError,
   CommandCandidate,
   ControlFrame,
   FollowSubagentAddress,
@@ -342,6 +356,9 @@ export interface HubSnapshot {
   feedbackRatings: Map<string, string>;
   selectedSessionId: string;
   selectedTitle: string;
+  subagentParentId: string;
+  subagentMode: string;
+  subagentReadOnly: boolean;
   running: boolean;
   /** `$events` 是否已收到 ready 帧 */
   eventsReady: boolean;
@@ -468,6 +485,7 @@ export interface HubSnapshot {
   goalBlockedReason: string;
   goalRoundsStarted: number;
   goalMaxRounds: number;
+  todos: TurnTodo[];
   /** 计划模式（E201：`plan` 投影的 active/pending） */
   planActive: boolean;
   planPending: boolean;
@@ -550,6 +568,29 @@ interface HubHistoryWindow {
   hasMore: boolean;
   loading: boolean;
   failed: boolean;
+}
+
+/** 同名审批和问题可在不同主机或事件流重复出现，不能从 UI 卡片 ID 反推网关事件。 */
+interface WaterfallDelivery {
+  eventId: string;
+  clientId: string;
+  hostRevision: number;
+  sessionId: string;
+  sending: boolean;
+  callId?: string;
+}
+
+interface ContinuedAnswerArgs {
+  agentId: string;
+  callId: string;
+  answer: AskUserQuestionAnswer;
+}
+
+interface QuestionCardsSnapshot {
+  owner: SessionActivity;
+  revision: number;
+  foreground: PendingItem[];
+  cards: PendingItem[];
 }
 /**
  * 按下预读的节奏与边界：延迟发起避开滚动，单条在途/缓存，短期有效。
@@ -721,6 +762,9 @@ export class SessionHub {
       this.dropPressPrefetch();
     }
     this.hostRevision++;
+    if (this.cancelWorkspace !== undefined) { this.stopWorkspaceStream(); }
+    this.workspaceRows = [];
+    this.archivedIds = [];
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
     this.models = [];
@@ -762,7 +806,11 @@ export class SessionHub {
     this.commandsFor = '';
     this.goalNote = '';
     this.trajectoryList = [];
-    this.pendingList = [];
+    if (this.waterfallEventIds?.size) {
+      this.clearWaterfalls();
+    } else {
+      this.pendingList = [];
+    }
     this.attachmentList = [];
     this.activity = new SessionActivity();
     this.jobs = [];
@@ -830,6 +878,7 @@ export class SessionHub {
   /** 注册表全局的**归档集合**（`workspace/follow` 基线与 `workspace/archiveSession` 回复都给） */
   private archivedIds: string[] = [];
   private cancelWorkspace: (() => void) | undefined = undefined;
+  private workspaceEpoch: number = 0;
   /** 技能清单（E135：来自 `skills/list`；失败或形状未知时为空 + 一条诊断记录） */
   private skillRows: SkillRow[] = [];
   /** 技能清单的读取结论（面向界面的一句话，空串=未读/正常） */
@@ -898,6 +947,12 @@ export class SessionHub {
 
   /** waterfall 待答项：eventId → 呈现项 id（应答时必须原样带回 eventId） */
   private waterfallEventIds: Map<string, string> = new Map();
+  private questionSerial: number = 0;
+  private questionDeliveries: WeakMap<PendingItem, WaterfallDelivery> = new WeakMap<PendingItem, WaterfallDelivery>();
+  private questionCardsSnapshot?: QuestionCardsSnapshot;
+  private approvalSequence: number = 0;
+  private approvalDeliveries: WeakMap<PendingItem, WaterfallDelivery> = new WeakMap<PendingItem, WaterfallDelivery>();
+  private queueWriter: SessionActivity | undefined = undefined;
   /**
    * 逻辑流的取消闭包（`Connection.openStream` 的返回值）。
    *
@@ -1062,7 +1117,9 @@ export class SessionHub {
     this.lastError = '';
     this.notify();
 
+    const eventHost: number = this.hostRevision;
     const auth = await this.conn.authenticate();
+    if (eventHost !== this.hostRevision) { return false; }
     if (!auth.ok) {
       this.connecting = false;
       this.enterDegradedOrGrace(
@@ -1072,14 +1129,19 @@ export class SessionHub {
 
     const sink: EventSink = {
       onReady: (facts: HostFacts) => {
+        if (eventHost !== this.hostRevision) { return; }
+        // 重新订阅后，仍待处理的请求由网关重新投递，旧卡不能用本次 clientId 应答。
+        this.clearWaterfalls();
         this.eventsReady = true;
         this.record(`events ready clientId=${facts.clientId.substring(0, 8)} home=${facts.home}`);
         this.notify();
       },
       onEvent: (event: Object) => {
+        if (eventHost !== this.hostRevision) { return; }
         this.handleForwardedEvent(event);
       },
       onEnd: (error?: string) => {
+        if (eventHost !== this.hostRevision) { return; }
         this.eventsReady = false;
         if (error !== undefined && error.length > 0) {
           this.lastError = `事件流终止：${error}`;
@@ -1091,6 +1153,7 @@ export class SessionHub {
     };
 
     const started = await this.conn.start(sink);
+    if (eventHost !== this.hostRevision) { return false; }
     if (!started) {
       this.connecting = false;
       this.enterDegradedOrGrace(
@@ -1197,6 +1260,7 @@ export class SessionHub {
     this.dropPressPrefetch();
     this.cancelFollow();
     this.cancelControl();
+    this.stopWorkspaceStream();
     this.controlRetries = 0;
     await this.conn.stop();
     this.connecting = false;
@@ -1282,7 +1346,7 @@ export class SessionHub {
       hostName: this.hostName,
       authority: this.authority,
       sessions: this.sessions,
-      pending: this.pendingList,
+      pending: this.pendingCards(),
       trajectory: this.trajectoryList,
       historyLoading: this.historyLoading,
       historyHasMore: this.historyWindow?.hasMore === true,
@@ -1293,6 +1357,9 @@ export class SessionHub {
       feedbackRatings: feedbackRevision < 0 ? new Map<string, string>() : this.feedbackRatings,
       selectedSessionId: this.selectedSessionId,
       selectedTitle: this.titleOf(this.selectedSessionId),
+      subagentParentId: this.selectedSubagentParentId,
+      subagentMode: this.selectedSubagentMode,
+      subagentReadOnly: this.selectedSubagentParentId.length > 0 && this.selectedSubagentMode !== 'continuable',
       running: this.running,
       eventsReady: this.eventsReady,
       controlReady: this.controlReady,
@@ -1361,6 +1428,7 @@ export class SessionHub {
       goalBlockedReason: this.activity.goalBlockedReason,
       goalRoundsStarted: this.activity.goalRoundsStarted,
       goalMaxRounds: this.activity.goalMaxRounds,
+      todos: this.activity.todos,
       planActive: this.activity.planActive,
       planPending: this.activity.planPending,
       references: this.references,
@@ -1507,13 +1575,23 @@ export class SessionHub {
   }
 
   private addApprovalPending(eventId: string, agentId: string, request: Object): void {
+    const clientId = this.conn.getHostFactsClientId();
+    if (!clientId || !eventId || this.waterfallEventIds.has(eventId)) { return; }
+    if (!agentId || !getString(request, 'toolName')) {
+      this.declineToHandle(eventId).catch((_err: Object): void => {});
+      return;
+    }
     const toolName: string = getString(request, 'toolName') ?? '未知操作';
-    const reason: string = getString(request, 'reason') ?? '';
+    const display = getRecord(request, 'displayReason');
+    const reason = getString(display, 'zh') || getString(display, 'zh-CN') ||
+      getString(request, 'reason') || getString(display, 'en') || '';
     const callId: string = getString(request, 'callId') ?? '';
 
     const item: PendingItem = {
       id: eventId,
       kind: PendingKind.APPROVAL,
+      approvalCallId: callId,
+      approvalTicket: ++this.approvalSequence,
       // agentId 在根会话上等于会话 id（实测形态待真机审批场景确认，见 D4 POC-8）
       sessionId: agentId,
       sessionTitle: this.titleOf(agentId),
@@ -1526,101 +1604,237 @@ export class SessionHub {
       allowFreeText: false,
       at: Date.now()
     };
-    this.upsertPending(item);
+    const delivery: WaterfallDelivery = {
+      eventId: eventId, clientId: clientId, hostRevision: this.hostRevision, sessionId: agentId, sending: false
+    };
+    this.approvalDeliveries.set(item, delivery);
     this.waterfallEventIds.set(eventId, eventId);
+    this.upsertPending(item);
     this.record(`waterfall approval eventId=${eventId.substring(0, 8)} tool=${toolName} callId=${callId.length > 0 ? callId.substring(0, 8) : '-'}`);
   }
 
   private addQuestionPending(eventId: string, agentId: string, request: Object): void {
-    const questions: Object[] | undefined = getArray(request, 'questions');
-    if (questions === undefined || questions.length === 0) {
-      // 没有问题的请求无法呈现：交还链条比造一张空卡片更正确
-      this.declineToHandle(eventId);
-      this.noteUnknown(`waterfall:${WATERFALL_QUESTION}:no-questions`);
+    if (this.waterfallEventIds.has(eventId)) { return; }
+    const clientId: string = this.conn.getHostFactsClientId() ?? '';
+    if (!clientId || !eventId) { return; }
+    const questions: PendingQuestion[] | undefined = pendingQuestions(request);
+    if (!agentId || questions === undefined) {
+      this.declineToHandle(eventId).catch((_err: Object): void => {});
+      this.noteUnknown(`waterfall:${WATERFALL_QUESTION}:invalid-group`);
       return;
     }
-    const first: Object = questions[0];
-    const qid: string = getString(first, 'id') ?? 'q0';
-    const text: string = getString(first, 'question') ?? '';
-    const detail: string = getString(first, 'detail') ?? '';
-    const header: string = getString(first, 'header') ?? '';
-    const multi: boolean = getBoolean(first, 'multiSelect') === true;
+    const delivery: WaterfallDelivery = {
+      eventId: eventId, clientId: clientId, sessionId: agentId, hostRevision: this.hostRevision,
+      callId: getString(getRecord(request, 'wait'), 'callId'), sending: false
+    };
+    const item = this.questionCard(delivery, questions, JSON.stringify(request));
+    this.waterfallEventIds.set(eventId, item.id);
+    this.upsertPending(item);
+    this.record(`waterfall questions count=${questions.length}`);
+  }
 
-    const choices: PendingChoice[] = [];
-    const options: Object[] | undefined = getArray(first, 'options');
-    if (options !== undefined) {
-      for (let i = 0; i < options.length; i++) {
-        const opt: Object = options[i];
-        choices.push({
-          id: getString(opt, 'label') ?? `option-${i}`,
-          label: getString(opt, 'label') ?? `选项 ${i + 1}`,
-          detail: getString(opt, 'description') ?? ''
-        });
-      }
-    }
-
+  private questionCard(delivery: WaterfallDelivery, questions: PendingQuestion[], raw: string): PendingItem {
+    const first: PendingQuestion = questions[0];
+    this.questionSerial++;
     const item: PendingItem = {
-      // 同一 waterfall 可能带多个问题：用 eventId + 问题 id 组合，应答时按 question id 回填
-      id: `${eventId}#${qid}`,
+      id: `question:${this.questionSerial}#${first.id}`,
       kind: PendingKind.QUESTION,
-      sessionId: agentId,
-      sessionTitle: this.titleOf(agentId),
-      title: text.length > 0 ? text : (header.length > 0 ? header : '需要你回答'),
-      detail: detail,
-      raw: JSON.stringify(first),
+      sessionId: delivery.sessionId,
+      sessionTitle: this.titleOf(delivery.sessionId),
+      title: first.title,
+      detail: first.detail,
+      raw: raw,
       risk: RiskLevel.NORMAL,
-      choices: choices,
-      multiSelect: multi,
-      allowFreeText: true,
+      choices: first.choices,
+      multiSelect: first.multiSelect,
+      allowFreeText: first.allowFreeText,
+      questions: questions,
+      questionCanCancel: delivery.callId === undefined,
+      questionContinued: delivery.eventId.length === 0,
       at: Date.now()
     };
-    this.upsertPending(item);
-    this.waterfallEventIds.set(eventId, item.id);
-    this.record(`waterfall question eventId=${eventId.substring(0, 8)} qid=${qid} options=${choices.length} multi=${multi}`);
+    this.questionDeliveries.set(item, delivery);
+    return item;
+  }
+
+  /** 前台投递优先。限时问题仅在原会话投影确认 continued 且收件箱没有答复时提供补答。 */
+  private pendingCards(): PendingItem[] {
+    const owner = this.activity;
+    const sid = this.selectedSessionId;
+    if (!sid || this.selectedSubagentParentId || owner.continuedQuestions.length === 0) {
+      this.questionCardsSnapshot = undefined;
+      return this.pendingList;
+    }
+    const previous = this.questionCardsSnapshot;
+    if (previous !== undefined && previous.owner === owner && previous.revision === owner.questionRevision &&
+      previous.foreground === this.pendingList) {
+      return previous.cards;
+    }
+    const cards: PendingItem[] = this.pendingList.slice();
+    for (const request of owner.continuedQuestions) {
+      const call = getString(request, 'callId');
+      if (!call || owner.queuedQuestionCalls.has(call) || owner.answeredQuestionCalls.has(call) ||
+        this.pendingList.some((item: PendingItem): boolean => item.sessionId === sid &&
+          this.questionDeliveries.get(item)?.callId === call)) {
+        continue;
+      }
+      const raw: string = JSON.stringify(request);
+      const saved = previous !== undefined && previous.owner === owner
+        ? previous.cards.find((item: PendingItem): boolean => item.questionContinued === true &&
+          item.sessionId === sid && item.raw === raw) : undefined;
+      if (saved !== undefined) {
+        cards.push(saved);
+        continue;
+      }
+      const questions = pendingQuestions(request);
+      // 审批和方案评审只能经原始 waterfall 作答，不能从普通会话投影恢复为补答入口。
+      if (questions === undefined || questions.some((q: PendingQuestion): boolean => !q.canSkip)) { continue; }
+      const delivery: WaterfallDelivery = {
+        eventId: '', clientId: '', hostRevision: this.hostRevision, sessionId: sid, callId: call, sending: false
+      };
+      cards.push(this.questionCard(delivery, questions, raw));
+    }
+    this.questionCardsSnapshot = {
+      owner: owner, revision: owner.questionRevision, foreground: this.pendingList, cards: cards
+    };
+    return cards;
   }
 
   // ───────────────────────── 应答（核心价值路径） ─────────────────────────
 
-  /**
-   * 答复审批。
-   *
-   * 词汇纪律（`dshcompat.APPROVAL_OUTCOMES`）：上游只有 `allowed-once` / `rejected` /
-   * `cancelled` / `unavailable`，**没有**「始终允许」。
-   * 因此 `allowAlways` 在当前实现里只影响**本地**不再重复打扰的策略，
-   * 发到 Host 的仍然是 `allowed-once`——绝不伪造一个上游不认识的词。
-   */
-  async decideApproval(pendingId: string, allow: boolean, allowAlways: boolean): Promise<boolean> {
-    const outcome: string = allow ? APPROVAL_ALLOWED_ONCE : APPROVAL_REJECTED;
-    if (allowAlways) {
-      this.record('注意：上游无持久授权词汇，本次仍按 allowed-once 上报');
+  /** 按 WebUI 的同会话 callId 显示命令。只读所需参数，不复制到 pending、通知或日志。 */
+  approvalCommand(item: PendingItem): string {
+    if (!item.approvalCallId || !item.sessionId || item.sessionId !== this.selectedSessionId ||
+      item.approvalTicket === undefined || !this.pendingList.some((row: PendingItem): boolean =>
+        row.kind === PendingKind.APPROVAL && row.id === item.id && row.approvalTicket === item.approvalTicket &&
+        row.sessionId === item.sessionId && row.approvalCallId === item.approvalCallId && row.title === item.title)) {
+      return '';
     }
-    const ok: boolean = await this.answerWaterfall(pendingId, outcome);
-    if (ok) {
+    const tool = this.trajectoryList.find((row: TrajectoryItem): boolean =>
+      row.kind === TrajectoryKind.TOOL && row.callId === item.approvalCallId && row.toolName === item.title &&
+      row.toolState === ToolState.RUNNING);
+    if (tool === undefined) { return ''; }
+    const args = parseJson(tool.toolArgs);
+    const text = getString(args, tool.toolName === 'terminal_send' ? 'text' : 'command') ?? '';
+    // 保留换行和制表符。控制字符与双向排版字符必须可见，避免改变命令的阅读顺序。
+    return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
+      (ch: string): string => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+  }
+
+  /** 旧壳保留三参数入口。授权仅限本次，手机还须核对发起点击的卡片。 */
+  async decideApproval(pendingId: string, allow: boolean, allowAlways: boolean,
+    observedTicket?: number): Promise<boolean> {
+    const row = this.pendingList.find((item: PendingItem): boolean =>
+      item.id === pendingId && item.kind === PendingKind.APPROVAL);
+    if (row === undefined || row.approvalTicket === undefined || !this.unaryReady ||
+      (observedTicket !== undefined && row.approvalTicket !== observedTicket) ||
+      (this.mobileAttachmentScoped && (!row.sessionId || row.sessionId !== this.selectedSessionId ||
+        observedTicket === undefined))) { return false; }
+    const delivery = this.approvalDeliveries.get(row);
+    if (delivery === undefined || delivery.sending || row.sessionId !== delivery.sessionId) { return false; }
+    const current = (): boolean => this.eventsReady && delivery.hostRevision === this.hostRevision && this.pendingList.includes(row) &&
+      delivery.clientId === this.conn.getHostFactsClientId() && this.waterfallEventIds.get(delivery.eventId) === row.id;
+    // .52 的服务直接读取 outcome.value，嵌套 {value: ...} 会被当作 unavailable。
+    const value: string = allow ? APPROVAL_ALLOWED_ONCE : APPROVAL_REJECTED;
+    if (allowAlways) { this.record('审批仅支持单次授权'); }
+    delivery.sending = true;
+    try {
+      if (!await this.answerWithResultValue(delivery.eventId, value, current) || !current()) { return false; }
+      this.waterfallEventIds.delete(pendingId);
       this.resolvePending(pendingId, allow ? '已允许' : '已拒绝');
+      return true;
+    } catch (err) {
+      return false;
+    } finally {
+      delivery.sending = false;
     }
-    return ok;
   }
 
   /** 答复提问（结构化答案：选中项 + 可选自由文本） */
   async answerQuestion(pendingId: string, selected: string[], custom: string): Promise<boolean> {
-    const hash: number = pendingId.indexOf('#');
-    const eventId: string = hash > 0 ? pendingId.substring(0, hash) : pendingId;
-    const qid: string = hash > 0 ? pendingId.substring(hash + 1) : 'q0';
-    const answers: Object[] = [];
-    const one: Record<string, Object> = {};
-    one['id'] = qid;
-    one['selected'] = selected;
-    if (custom.length > 0) {
-      one['custom'] = custom;
+    const item = this.pendingCards().find((row: PendingItem): boolean => row.id === pendingId);
+    if (item === undefined || item.questions === undefined || item.questions.length !== 1) { return false; }
+    const answer: AskUserQuestionAnswerItem = questionAnswerItem(item.questions[0].id, selected, custom);
+    // 旧桌面待答列表可跨会话作答，但仍需当前 Host、原始投递及单问校验。
+    return this.submitQuestions(item, [answer], this.mobileAttachmentScoped === true);
+  }
+
+  async answerQuestionGroup(item: PendingItem, answers: AskUserQuestionAnswerItem[]): Promise<boolean> {
+    return this.submitQuestions(item, answers, true);
+  }
+
+  async cancelQuestionGroup(item: PendingItem): Promise<boolean> {
+    return this.submitQuestions(item, undefined, true);
+  }
+
+  private async submitQuestions(item: PendingItem, answers: AskUserQuestionAnswerItem[] | undefined,
+    selectedOnly: boolean): Promise<boolean> {
+    const delivery = this.questionDeliveries.get(item);
+    if (delivery === undefined || delivery.sending || item.kind !== PendingKind.QUESTION ||
+      item.questions === undefined || (selectedOnly && this.selectedSessionId !== delivery.sessionId)) {
+      return false;
     }
-    answers.push(one as Object);
-    const value: Record<string, Object> = {};
-    value['answers'] = answers;
-    const ok: boolean = await this.answerWithResultValue(eventId, value as Object);
-    if (ok) {
-      this.resolvePending(pendingId, '已回答');
+    if (delivery.eventId.length === 0) {
+      if (answers === undefined) { return false; }
+      const answer = normalizedAnswers(item.questions, answers);
+      return answer !== undefined && await this.answerContinued(item, delivery, answer);
     }
-    return ok;
+    const current = (): boolean => this.eventsReady && this.hostRevision === delivery.hostRevision &&
+      this.conn.getHostFactsClientId() === delivery.clientId && item.sessionId === delivery.sessionId &&
+      this.waterfallEventIds.get(delivery.eventId) === item.id && this.pendingList.indexOf(item) >= 0;
+    if (!current()) { return false; }
+    let outcome: Object;
+    if (answers === undefined) {
+      if (item.questionCanCancel !== true) { return false; }
+      const error: WireError = {
+        name: 'UserQuestionError', code: 'ASK_CANCELLED', message: 'the user cancelled ask_user_question'
+      };
+      outcome = outcomeRejected(error);
+    } else {
+      const value = normalizedAnswers(item.questions, answers);
+      if (value === undefined) { return false; }
+      outcome = outcomeResult(value);
+    }
+    delivery.sending = true;
+    try {
+      const ok: boolean = await this.sendEventResult(delivery.eventId, outcome, current);
+      if (!ok || !current()) { return false; }
+      this.resolvePendingById(delivery.eventId, answers === undefined ? '已取消' : '已回答');
+      return true;
+    } catch (err) {
+      return false;
+    } finally {
+      delivery.sending = false;
+    }
+  }
+
+  private async answerContinued(item: PendingItem, delivery: WaterfallDelivery,
+    answer: AskUserQuestionAnswer): Promise<boolean> {
+    const owner = this.activity;
+    const call = delivery.callId;
+    const current = (): boolean => owner === this.activity && delivery.hostRevision === this.hostRevision &&
+      delivery.sessionId === this.selectedSessionId && !this.selectedSubagentParentId &&
+      this.pendingCards().indexOf(item) >= 0;
+    if (!call || !this.unaryReady || !current()) { return false; }
+    const body: ContinuedAnswerArgs = { agentId: delivery.sessionId, callId: call, answer: answer };
+    const args = argsFor(USER_QUESTIONS_ANSWER_ENDPOINT, body);
+    if (args === undefined) { return false; }
+    delivery.sending = true;
+    try {
+      const result = await this.conn.call(USER_QUESTIONS_ANSWER_ENDPOINT, args, { allowAuthRetry: false });
+      if (!current()) { return false; }
+      // true 表示已入队，false 表示请求已不再开放。网络异常或缺少明确确认时原地保留草稿。
+      if ((result.ok && typeof result.value === 'boolean') || result.error?.code === 'REPLY_QUEUED') {
+        owner.answeredQuestionCalls.add(call);
+        owner.questionRevision++;
+        this.notify();
+      }
+      return result.ok && result.value === true;
+    } catch (err) {
+      return false;
+    } finally {
+      delivery.sending = false;
+    }
   }
 
   /**
@@ -1636,12 +1850,6 @@ export class SessionHub {
     return await this.sendEventResult(eventId, outcome as Object);
   }
 
-  private async answerWaterfall(pendingId: string, outcomeValue: string): Promise<boolean> {
-    const value: Record<string, Object> = {};
-    value['value'] = outcomeValue;
-    return await this.answerWithResultValue(pendingId, value as Object);
-  }
-
   /**
    * 发送 `$events/result`。
    *
@@ -1651,17 +1859,19 @@ export class SessionHub {
    * 重连后 clientId 会变，用旧值会被 Host 拒绝（`identifies no active event stream`）。
    * 因此这里每次都向连接层现取。
    */
-  private async answerWithResultValue(eventId: string, value: Object): Promise<boolean> {
+  private async answerWithResultValue(eventId: string, value: Object, current?: () => boolean): Promise<boolean> {
     if (eventId.length === 0) {
       return false;
     }
     const outcome: Record<string, Object> = {};
     outcome['kind'] = 'result';
     outcome['value'] = value;
-    return await this.sendEventResult(eventId, outcome as Object);
+    return await this.sendEventResult(eventId, outcome, current);
   }
 
-  private async sendEventResult(eventId: string, outcome: Object): Promise<boolean> {
+  private async sendEventResult(eventId: string, outcome: Object, current?: () => boolean): Promise<boolean> {
+    if (current !== undefined && !current()) { return false; }
+    const owner = this.activity;
     const clientId: string | undefined = this.conn.getHostFactsClientId();
     if (clientId === undefined || clientId.length === 0) {
       this.lastError = '事件流尚未就绪，无法应答；请等待连接恢复后重试';
@@ -1673,15 +1883,16 @@ export class SessionHub {
     args['eventId'] = eventId;
     args['outcome'] = outcome;
 
-    const result: RpcResult = await this.conn.call(EVENTS_RESULT_ENDPOINT, args as Object);
+    const result: RpcResult = await this.conn.call(EVENTS_RESULT_ENDPOINT, args, { allowAuthRetry: false });
+    if (clientId !== this.conn.getHostFactsClientId() || (current !== undefined && !current())) { return false; }
     if (result.ok) {
       this.record(`result ok eventId=${eventId.substring(0, 8)}`);
       return true;
     }
+    if (owner !== this.activity) { return false; }
     const failure = result.error;
     const code: string = failure === undefined ? 'unknown' : failure.code;
-    const message: string = failure === undefined ? '应答未被 Host 接受' : failure.message;
-    this.lastError = `应答失败：${code} ${message}`;
+    this.lastError = '应答未被 Host 接受，请确认待处理项仍有效。';
     this.record(`result fail ${code}`);
     this.notify();
     return false;
@@ -2437,7 +2648,9 @@ export class SessionHub {
     if (args === undefined) {
       return '兼容面缺少工作区注册端点的参数契约（上表未生成？）。';
     }
+    const host: number = this.hostRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_CREATE_ENDPOINT, args);
+    if (host !== this.hostRevision) { return ''; }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -2468,14 +2681,6 @@ export class SessionHub {
     if (!this.unaryReady) {
       return;
     }
-    if (this.cancelWorkspace !== undefined) {
-      try {
-        this.cancelWorkspace();
-      } catch (e) {
-        // 旧流已结束：忽略
-      }
-      this.cancelWorkspace = undefined;
-    }
     this.openWorkspaceStream();
   }
 
@@ -2494,7 +2699,7 @@ export class SessionHub {
     this.traceLines = [];
     this.unknownTypes = [];
     this.trajectoryList = [];
-    this.pendingList = [];
+    this.clearWaterfalls();
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
     this.record('已清理本机缓存');
@@ -2940,8 +3145,21 @@ export class SessionHub {
    * 被写两遍，且抓包会看到多于一条 follow 流，直接违反 D1 §7.7.5b 的验收点。
    */
   async selectSession(sessionId: string): Promise<void> {
+    // 通知或链接可能只给出子会话 id。没有可靠的父级地址时不能当作普通会话续聊。
+    const child: SessionListItem | undefined = this.sessions?.find(
+      (row: SessionListItem): boolean => row.id === sessionId && row.origin === 'subagent');
+    if (child !== undefined) {
+      const parent: SessionListItem | undefined = this.sessions.find(
+        (row: SessionListItem): boolean => row.id === child.parentSessionId);
+      const entry: SubagentCatalogEntry | undefined = parent?.subagentCatalog.find(
+        (item: SubagentCatalogEntry): boolean => item.id === sessionId);
+      await this.selectSubagent(child.parentSessionId, sessionId, entry?.mode ?? 'unknown');
+      return;
+    }
     if (this.selectedSessionId === sessionId && this.selectedSubagentParentId.length > 0) {
-      this.cancelFollow();
+      // 当前子会话可能只出现在父级目录里，不可因普通列表缺项而退回主会话地址。
+      await this.selectSubagent(this.selectedSubagentParentId, sessionId, this.selectedSubagentMode);
+      return;
     }
     this.selectedSubagentParentId = '';
     this.selectedSubagentMode = '';
@@ -2953,11 +3171,21 @@ export class SessionHub {
    * 重连与失序重开时保持同一地址，不会退化成普通会话地址。
    */
   async selectSubagent(parentSessionId: string, childSessionId: string, mode: string): Promise<void> {
-    if (parentSessionId.length === 0 || childSessionId.length === 0) {
+    if (!parentSessionId || !childSessionId || parentSessionId === childSessionId || mode === 'external') {
       return;
     }
-    const followMode: string = mode === 'continuable' ? 'continuable' : 'one-shot';
-    if (this.selectedSessionId === childSessionId && this.selectedSubagentParentId.length === 0) {
+    const child: SessionListItem | undefined = this.sessions?.find((row: SessionListItem): boolean => row.id === childSessionId);
+    if (child !== undefined && (child.origin !== 'subagent' || child.parentSessionId !== parentSessionId)) {
+      return;
+    }
+    const parent: SessionListItem | undefined = this.sessions?.find((row: SessionListItem): boolean => row.id === parentSessionId);
+    const known: SubagentCatalogEntry | undefined = parent?.subagentCatalog?.find(
+      (item: SubagentCatalogEntry): boolean => item.id === childSessionId);
+    if (known?.mode === 'external') { return; }
+    const agreed: boolean = known === undefined || known.mode === mode;
+    const followMode: string = agreed && (mode === 'continuable' || mode === 'one-shot') ? mode : 'unknown';
+    if (this.selectedSessionId === childSessionId &&
+      (this.selectedSubagentParentId !== parentSessionId || this.selectedSubagentMode !== followMode)) {
       this.cancelFollow();
     }
     this.selectedSubagentParentId = parentSessionId;
@@ -3907,6 +4135,17 @@ export class SessionHub {
 
   // ───────────────────────── 控制流（队列/作业/投影） ─────────────────────────
 
+  /** 先断开旧回调，再取消旧流。取消的同步回调不能覆盖刚订阅的新流。 */
+  private stopWorkspaceStream(): number {
+    const epoch: number = ++this.workspaceEpoch;
+    const cancel: (() => void) | undefined = this.cancelWorkspace;
+    this.cancelWorkspace = undefined;
+    if (cancel !== undefined) {
+      try { cancel(); } catch { /* 流已经关闭 */ }
+    }
+    return epoch;
+  }
+
   /**
    * 工作区注册表变更流（E132）。
    *
@@ -3920,6 +4159,10 @@ export class SessionHub {
    * 不该让整个客户端连不上——所以这里失败只记账，不改 phase。
    */
   private openWorkspaceStream(): void {
+    const host: number = this.hostRevision;
+    const epoch: number = this.stopWorkspaceStream();
+    const current = (): boolean => this.hostRevision === host && this.workspaceEpoch === epoch;
+    if (!current()) { return; }
     // ArkTS 禁止无类型的空对象字面量：先声明再传
     const empty: Record<string, Object> = {};
     const args: Object | undefined = argsFor(WORKSPACE_FOLLOW_ENDPOINT, empty as Object);
@@ -3929,18 +4172,24 @@ export class SessionHub {
     }
     const sink: StreamSink = {
       onItem: (value: Object) => {
-        this.handleWorkspaceFrame(value);
+        if (current()) { this.handleWorkspaceFrame(value); }
       },
       onError: (code: string, message: string) => {
+        if (!current()) { return; }
         this.record(`workspace follow error ${code}`);
         this.lastError = `工作区注册表流异常：${friendlyFailure(code, message)}`;
         this.notify();
       },
       onEnd: () => {
-        this.record('workspace follow end');
+        if (current()) { this.record('workspace follow end'); }
       }
     };
-    this.cancelWorkspace = this.conn.openStream(WORKSPACE_FOLLOW_ENDPOINT, args, sink);
+    const cancel: (() => void) | undefined = this.conn.openStream(WORKSPACE_FOLLOW_ENDPOINT, args, sink);
+    if (!current()) {
+      try { cancel?.(); } catch { /* 开流期间已切换 */ }
+      return;
+    }
+    this.cancelWorkspace = cancel;
     /*
      * E164：**开流本身也要记账**。此前只有失败分支有记录，于是设备上"没有 baseline 也没有 error"
      * 时无法判断到底是"流没开"还是"开了但没送数据"——这正是归档集在重启后为空、
@@ -4016,7 +4265,9 @@ export class SessionHub {
     if (args === undefined) {
       return noticeWith('contract.missing', 'endpoint', WORKSPACE_DELETE_ENDPOINT);
     }
+    const host: number = this.hostRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_DELETE_ENDPOINT, args);
+    if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'workspace.delete'); }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -4056,7 +4307,9 @@ export class SessionHub {
     if (args === undefined) {
       return noticeWith('contract.missing', 'endpoint', WORKSPACE_ARCHIVE_SESSION_ENDPOINT);
     }
+    const host: number = this.hostRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, args);
+    if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'session.archive'); }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -4090,7 +4343,9 @@ export class SessionHub {
     if (args === undefined) {
       return noticeWith('contract.missing', 'endpoint', WORKSPACE_UNARCHIVE_SESSION_ENDPOINT);
     }
+    const host: number = this.hostRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_UNARCHIVE_SESSION_ENDPOINT, args);
+    if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'session.unarchive'); }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -4379,6 +4634,7 @@ export class SessionHub {
   }
 
   async executeCommand(name: string, files: PendingAttachment[] = []): Promise<ActionNotice> {
+    if (this.selectedSubagentParentId) { return notice('command.not-loaded'); }
     if (!this.unaryReady) {
       return noticeWith('offline', 'action', 'commands.execute');
     }
@@ -4954,7 +5210,8 @@ export class SessionHub {
           if (frame.baseline !== undefined && this.selectedSessionId.length > 0) {
             const block = getRecord(frame.baseline.projections, this.selectedSessionId);
             if (getRecord(getRecord(block, 'values'), PROJECTION_INBOX) === undefined) {
-              this.activity.queued = projectQueuedItems(queuedItemsOf(frame.baseline.queues, this.selectedSessionId));
+              this.activity.queued = projectQueuedItems(queuedItemsOf(frame.baseline.queues, this.selectedSessionId),
+                this.activity.queueOwner);
             }
             this.activity.snapshot(block);
           }
@@ -4970,7 +5227,7 @@ export class SessionHub {
           // 队列帧是**整份替换**（不是增量），因此直接整体覆盖。
           // 只接受当前会话的帧：别的会话的队列与正在看的这一屏无关。
           if (frame.sessionId === this.selectedSessionId) {
-            this.activity.queued = projectQueuedItems(frame.items);
+            this.activity.queued = projectQueuedItems(frame.items, this.activity.queueOwner);
             this.record(`control queue ${frame.items.length} 条`);
             this.notify();
           }
@@ -5041,6 +5298,9 @@ export class SessionHub {
    */
   async attachLocalFile(name: string, base64: string, bytes: number,
     mediaType: string, staged?: PendingAttachment[], previewUri?: string, workspaceCopy?: string): Promise<AttachOutcome> {
+    if (this.selectedSubagentParentId) {
+      return { ok: false, name: name, reason: '子智能体会话不接受文件附件。' };
+    }
     const revision: number = this.hostRevision;
     const agentId: string = this.selectedSessionId;
     if (agentId.length === 0) {
@@ -5269,9 +5529,12 @@ export class SessionHub {
    * 两份一旦不一致（例如 Host 拒绝了这次编辑），界面就会停在错误的状态上，
    * 而用户以为自己改成功了。等 Host 的回帧是唯一不会说谎的做法。
    */
-  private async updateQueue(action: QueueActionBody, itemId: string): Promise<boolean> {
-    const sessionId: string = this.selectedSessionId;
-    if (sessionId.length === 0 || itemId.length === 0) {
+  private async updateQueue(action: QueueActionBody, itemId: string, observed?: QueuedItem): Promise<boolean> {
+    const sessionId = this.selectedSessionId;
+    const owner = this.activity;
+    const host = this.hostRevision;
+    if (!sessionId || !itemId || this.queueWriter === owner ||
+      (this.selectedSubagentParentId && this.selectedSubagentMode !== 'continuable')) {
       return false;
     }
     if (!this.unaryReady) {
@@ -5279,52 +5542,62 @@ export class SessionHub {
       this.notify();
       return false;
     }
-    const payload: Object | undefined = sessionUpdateQueuePayload(sessionId, itemId, action);
+    const row = owner.queued.find((item: QueuedItem): boolean => item.id === itemId);
+    if (row === undefined || (row.placement !== 'queued' && row.placement !== 'steering') ||
+      (observed !== undefined && (observed.id !== itemId || observed.placement !== row.placement ||
+        observed.queueOwner !== row.queueOwner || observed.text !== row.text || observed.editableText !== row.editableText)) ||
+      (action.kind === 'edit' && (row.placement !== 'queued' || row.editableText === undefined)) ||
+      (action.kind === 'steer' && (row.placement !== 'queued' || !this.running))) {
+      this.lastError = '待发消息或当前轮次已变化，请重新确认。';
+      this.notify();
+      return false;
+    }
+    const payload = sessionUpdateQueuePayload(sessionId, itemId, action);
     if (payload === undefined) {
       this.lastError = '兼容面缺少队列更新端点的参数契约';
       this.notify();
       return false;
     }
-    const result: RpcResult = await this.conn.call(SESSION_UPDATE_QUEUE_ENDPOINT, payload);
-    if (!result.ok) {
-      const failure = result.error;
-      const code: string = failure === undefined ? 'unknown' : failure.code;
-      this.lastError = `修改待发队列失败：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`;
-      this.record(`updateQueue fail ${code}`);
+    const current = (): boolean => this.activity === owner && this.hostRevision === host &&
+      this.selectedSessionId === sessionId;
+    this.queueWriter = owner;
+    try {
+      const result = await this.conn.call(SESSION_UPDATE_QUEUE_ENDPOINT, payload, { allowAuthRetry: false });
+      // 收件箱投影可能先于 RPC 到达，成功不要求原行仍在，也不本地重写或删除行。
+      if (!current()) { return false; }
+      if (result.ok && getBoolean(result.value, 'accepted') === true) { return true; }
+      this.lastError = '未能确认队列变更，请查看最新待发消息。';
       this.notify();
       return false;
+    } catch (err) {
+      if (current()) {
+        this.lastError = '未能确认队列变更，请查看最新待发消息。';
+        this.notify();
+      }
+      return false;
+    } finally {
+      if (this.queueWriter === owner) { this.queueWriter = undefined; }
     }
-    this.record(`updateQueue ok ${action.kind}`);
-    return true;
   }
 
   /** 移除一个排队项。 */
-  async removeQueuedItem(itemId: string): Promise<boolean> {
-    return await this.updateQueue(queueRemoveAction(), itemId);
+  async removeQueuedItem(itemId: string, observed?: QueuedItem): Promise<boolean> {
+    return await this.updateQueue(queueRemoveAction(), itemId, observed);
   }
 
   /** 将下一轮的用户输入提前到当前轮的下一个步骤。 */
-  async steerQueuedItem(itemId: string): Promise<boolean> {
-    return await this.updateQueue(queueSteerAction(), itemId);
+  async steerQueuedItem(itemId: string, observed?: QueuedItem): Promise<boolean> {
+    return await this.updateQueue(queueSteerAction(), itemId, observed);
   }
 
-  /**
-   * 改写排队项的正文。
-   *
-   * 「取回编辑」的实现方式（先移除、再把文本放进输入框）**不用**这个函数：
-   * 那是一次本地动作 + 一次移除，不需要把文本回传 Host。
-   * 本函数留给"就地改一行、直接提交"的路径（当前 UI 未使用，但契约在此，
-   * 避免将来有人绕开 `queueEditAction` 自己拼块）。
-   */
-  async editQueuedItem(itemId: string, text: string): Promise<boolean> {
-    const trimmed: string = text.trim();
-    if (trimmed.length === 0) {
-      // 上游要求 `content` 非空（D2b）：发空内容必然被拒，不如提前说清楚
-      this.lastError = '排队项内容不能为空（Host 拒绝空内容的编辑）。';
+  /** 原地编辑纯文本项，保留缩进、换行和尾部空格。 */
+  async editQueuedItem(itemId: string, text: string, observed?: QueuedItem): Promise<boolean> {
+    if (!text.trim()) {
+      this.lastError = '排队项内容不能为空。';
       this.notify();
       return false;
     }
-    return await this.updateQueue(queueEditAction([trimmed]), itemId);
+    return await this.updateQueue(queueEditAction([text]), itemId, observed);
   }
 
   // ───────────────────────── 发送与取消 ─────────────────────────
@@ -5349,6 +5622,12 @@ export class SessionHub {
       return false;
     }
     const requestId: string = retryId.length > 0 ? retryId : mintRequestId();
+    if (this.selectedSubagentParentId) {
+      return this.sendSubagentPrompt(requestId, sessionId, trimmed, steerWhileBusy);
+    }
+    if (this.sessions?.some((row: SessionListItem): boolean => row.id === sessionId && row.origin === 'subagent')) {
+      return false;
+    }
     if (!this.unaryReady) {
       // 手机保留整份图文草稿。纯文本队列不能代替带附件的请求。
       if (this.mobileAttachmentScoped && this.attachmentList.length > 0) {
@@ -5372,6 +5651,51 @@ export class SessionHub {
     }
     const mode: PromptMode = steerWhileBusy && this.running ? PromptMode.STEER : PromptMode.QUEUE;
     return await this.sendPromptNow(requestId, sessionId, trimmed, mode);
+  }
+
+  /** 子会话没有普通会话的离线补发语义，失败时保留原子会话草稿。 */
+  private async sendSubagentPrompt(requestId: string, childId: string, text: string,
+    steerWhileBusy: boolean): Promise<boolean> {
+    const parent: string = this.selectedSubagentParentId;
+    if (!parent || childId !== this.selectedSessionId || this.selectedSubagentMode !== 'continuable') {
+      this.lastError = '此子智能体会话只支持查看。';
+      this.notify();
+      return false;
+    }
+    if (!this.unaryReady || this.attachmentList.length > 0) {
+      this.lastError = this.unaryReady ? '子智能体会话不接受文件附件。' : '当前离线，已保留子智能体会话的草稿。';
+      this.notify();
+      return false;
+    }
+    const mode: PromptMode = steerWhileBusy && this.running ? PromptMode.STEER : PromptMode.QUEUE;
+    const args: Object | undefined = subagentPromptPayload(requestId, childId, mode, text);
+    if (args === undefined) { return false; }
+    const host: number = this.hostRevision;
+    const epoch: number = this.followEpoch;
+    const seq: number = this.followLastSeq;
+    const result: RpcResult = await this.conn.call(SUBAGENT_PROMPT_ENDPOINT, args);
+    const accepted: boolean = result.ok && subagentPromptAccepted(result.value);
+    // 迟到的成功仍可确认原草稿，但不得写入当前会话的运行状态或失败信息。
+    if (host !== this.hostRevision || epoch !== this.followEpoch ||
+      parent !== this.selectedSubagentParentId || childId !== this.selectedSessionId) {
+      return accepted;
+    }
+    if (!accepted) {
+      const failure: RemoteFailure | undefined = result.error;
+      this.lastError = failure === undefined ? '子智能体未确认接收消息。'
+        : friendlyFailure(failure.code, failure.message);
+      this.notify();
+      return false;
+    }
+    // 若 follow 已经推进，以实际事件为准，避免快速完成后被迟到的回执重新点亮。
+    if (!this.running && this.followLastSeq === seq) {
+      this.captureRunStart(text);
+      this.running = true;
+      this.startRunWatch();
+    }
+    this.scheduleSessionRefresh();
+    this.notify();
+    return true;
   }
 
   /** 最近一次 sendPrompt 是否进了离线待发队列。 */
@@ -5439,6 +5763,7 @@ export class SessionHub {
 
   /** 首页重试沿用原会话和独立的附件清单，未送达时由首页保管，避免同时进离线队列。 */
   async sendPreparedPrompt(sessionId: string, text: string, files: PendingAttachment[], requestId: string): Promise<boolean> {
+    if (this.selectedSubagentParentId) { return false; }
     if (!this.unaryReady || sessionId.length === 0 || this.selectedSessionId !== sessionId || text.trim().length === 0) {
       return false;
     }
@@ -5569,19 +5894,34 @@ export class SessionHub {
     const target: string = sessionIdOverride !== undefined && sessionIdOverride.length > 0
       ? sessionIdOverride : this.selectedSessionId;
     const sessionId: string = target;
-    if (sessionId.length === 0) {
+    if (sessionId.length === 0 || !this.unaryReady) {
       return false;
     }
+    const child: boolean = sessionId === this.selectedSessionId && this.selectedSubagentParentId.length > 0;
+    if (child && this.selectedSubagentMode !== 'continuable') { return false; }
+    if (!child && this.sessions.some((row: SessionListItem): boolean => row.id === sessionId && row.origin === 'subagent')) {
+      return false;
+    }
+    const host: number = this.hostRevision;
+    const epoch: number = this.followEpoch;
     const request: Record<string, Object> = {};
     request['sessionId'] = sessionId;
     // 【E101】同前：不要手工包 `request`（`argsFor` 按端点形态自己包）
-    const args: Object | undefined = argsFor(SESSION_CANCEL_ENDPOINT, request as Object);
+    const args: Object | undefined = child ? subagentInterruptPayload(sessionId) : argsFor(SESSION_CANCEL_ENDPOINT, request);
     if (args === undefined) {
       return false;
     }
-    const result: RpcResult = await this.conn.call(SESSION_CANCEL_ENDPOINT, args);
-    if (result.ok) {
-      if (sessionId === this.selectedSessionId) {
+    const endpoint: string = child ? SUBAGENT_INTERRUPT_ENDPOINT : SESSION_CANCEL_ENDPOINT;
+    const result: RpcResult = await this.conn.call(endpoint, args);
+    const accepted: boolean = result.ok && (!child || getBoolean(result.value, 'accepted') === true);
+    if (host !== this.hostRevision || epoch !== this.followEpoch || sessionId !== this.selectedSessionId) {
+      return accepted;
+    }
+    if (accepted) {
+      if (child) {
+        // interruptByUser 仅确认中断信号送达，真正结束以 Host 事件为准。
+        this.scheduleSessionRefresh();
+      } else {
         this.running = false;
         this.turnSettling = false;
         this.runAnchor = '';
@@ -5615,6 +5955,16 @@ export class SessionHub {
       }
     }
     return '';
+  }
+
+  private clearWaterfalls(): void {
+    const previous = this.pendingList;
+    this.pendingList = [];
+    this.waterfallEventIds.clear();
+    const hooks = this.notifyHooks;
+    if (hooks !== undefined) {
+      for (const item of previous) { hooks.onPendingResolved(withdrawalKeysForPending(item)); }
+    }
   }
 
   private upsertPending(item: PendingItem): void {
@@ -5891,6 +6241,23 @@ export class SessionHub {
     this.unknownTypes = next;
     this.record(`unknown ${kind}`);
     this.notify();
+  }
+
+  /** 搜索词和命中片段仅在当前搜索面板内使用，不入快照、诊断或会话轨迹。 */
+  async searchSessionMessages(query: string): Promise<RpcResult | undefined> {
+    const text: string = query.trim();
+    if (!this.unaryReady || this.sessions.length === 0 || !text || text.length > 500 || text.includes('\u0000')) {
+      return undefined;
+    }
+    const owner: SessionActivity = this.activity;
+    const host: number = this.hostRevision;
+    const selected: string = this.selectedSessionId;
+    const body: Record<string, string> = { 'query': text };
+    const args: Object | undefined = argsFor(SESSION_SEARCH_ENDPOINT, body);
+    if (args === undefined) { return undefined; }
+    const result: RpcResult = await this.conn.call(SESSION_SEARCH_ENDPOINT, args, { allowAuthRetry: false });
+    return this.unaryReady && this.hostRevision === host && this.activity === owner && this.selectedSessionId === selected
+      ? result : undefined;
   }
 }
 
@@ -6389,9 +6756,40 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const text: ResolvedSlot = resolveSlot(data, shape, ContentSlot.CONTENT_BLOCKS);
   if (text.found) {
     // E107：按块类型拆分——思考进 `reasoning`（折叠块），正文进 `body`
+    const source: Object | undefined = item.speaker === Speaker.USER ? getRecord(data, 'source') : undefined;
+    const attribution: string = getString(source, 'kind') ?? '';
+    const sender: string = getString(source, 'senderSessionId') ?? '';
+    const form: string = getString(source, 'form') ?? '';
+    if (sender && ((attribution === 'agent-message' && form === 'relay')
+      || (attribution === 'subagent-settled' && form === 'notice'))) {
+      item.relayKind = attribution;
+      item.relaySender = sender;
+      item.relayReason = getString(source, 'stopReason') ?? '';
+    }
     const split: BlockText = splitBlocks(text.value, item.speaker === Speaker.USER);
     item.reasoning = split.reasoning;
     item.body = split.body;
+    if (item.relayKind && Array.isArray(text.value)) {
+      // 仅对已验证的 .52 传话帧去掉已知包装块。保留附件、正文及未知格式。
+      const blocks: Object[] = text.value;
+      const first: string = getString(blocks[0], 'text') ?? '';
+      const last: string = getString(blocks[blocks.length - 1], 'text') ?? '';
+      let start: number = 0;
+      let end: number = blocks.length;
+      if (item.relayKind === 'agent-message') {
+        if (/^Agent .+ sent a message: $/.test(first) && end > 1) { start = 1; }
+        if (end - start > 1 && last.startsWith('Your final answer is delivered automatically if your parent is still online.')
+          && last.endsWith('the completion notice omits your final answer; include the result and relevant evidence in that message.')) {
+          end--;
+        }
+      } else if (first === getString(source, 'summary') && end > 1) {
+        start = 1;
+        if (end > 2 && getString(blocks[1], 'text') === 'Its closing message:') { start = 2; }
+      }
+      if (start > 0 || end < blocks.length) {
+        item.body = splitBlocks(blocks.slice(start, end), true).body;
+      }
+    }
     if (split.userAttachments !== undefined) {
       item.userAttachments = split.userAttachments;
       item.userText = split.userText;

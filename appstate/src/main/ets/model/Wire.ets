@@ -33,6 +33,8 @@ import {
   COMMANDS_EXECUTE_ENDPOINT,
   SESSION_SELECT_MODEL_ENDPOINT,
   SUBAGENT_SELECT_MODEL_ENDPOINT,
+  SUBAGENT_PROMPT_ENDPOINT,
+  SUBAGENT_INTERRUPT_ENDPOINT,
   FILE_REFERENCES_LIST_ENDPOINT,
   FILE_UPLOAD_ENDPOINT,
   SESSION_CANCEL_ENDPOINT,
@@ -481,7 +483,42 @@ export function promptPayload(requestId: string, sessionId: string, mode: Prompt
   return argsFor(SESSION_PROMPT_ENDPOINT, body);
 }
 
-/** `session/prompt` 回复值：上游是字面量 `true`（不是对象），表示「已进 Agent 收件箱」。 */
+interface SubagentPromptRequest {
+  requestId: string;
+  childSessionId: string;
+  delivery: string;
+  content: PromptContentPart[];
+}
+
+interface SubagentInterruptRequest {
+  childSessionId: string;
+}
+
+/** 子会话不接受主会话的文件回执。此接口只构造用户实际提交的文本。 */
+export function subagentPromptPayload(requestId: string, childSessionId: string, mode: PromptMode,
+  text: string): Object | undefined {
+  if (!requestId || !childSessionId || !text.trim()) { return undefined; }
+  const body: SubagentPromptRequest = {
+    requestId: requestId,
+    childSessionId: childSessionId,
+    delivery: mode === PromptMode.STEER ? 'steer' : 'queue',
+    content: [textPart(text)]
+  };
+  return argsFor(SUBAGENT_PROMPT_ENDPOINT, body);
+}
+
+/** 子智能体发送回执是持久消息 id，普通会话使用的 accepted 字段在此无效。 */
+export function subagentPromptAccepted(value: Object | undefined): boolean {
+  return (getString(value, 'messageId') ?? '').trim().length > 0;
+}
+
+export function subagentInterruptPayload(childSessionId: string): Object | undefined {
+  if (!childSessionId) { return undefined; }
+  const body: SubagentInterruptRequest = { childSessionId: childSessionId };
+  return argsFor(SUBAGENT_INTERRUPT_ENDPOINT, body);
+}
+
+/** `session/prompt` 回复值，表示「已进 Agent 收件箱」。 */
 export interface SessionPromptValue {
   accepted: boolean;
 }
@@ -823,6 +860,10 @@ export interface QueuedItem {
   placement: string;
   /** 正文（纯文本部分拼接；没有文本时给出一句如实的说明，不给空串） */
   text: string;
+  /** 仅下一轮的纯文本可改写。按原顺序拼接，不混入展示换行或附件占位。 */
+  editableText?: string;
+  /** 只在客户端使用，用于拒绝从另一会话或主机保留的操作。 */
+  queueOwner?: number;
 }
 
 /** 从基线里的 `queues`（sessionId → 条目数组）取某个会话的排队项。 */
@@ -832,14 +873,18 @@ export function queuedItemsOf(queues: Object | undefined, sessionId: string): Se
 }
 
 /** 投影成呈现层条目。 */
-export function projectQueuedItems(items: SessionQueuedItem[]): QueuedItem[] {
+export function projectQueuedItems(items: SessionQueuedItem[], owner?: number): QueuedItem[] {
   const out: QueuedItem[] = [];
-  for (let i = 0; i < items.length; i++) {
-    out.push({
-      id: items[i].id,
-      placement: items[i].placement,
-      text: queuedTextOf(items[i].message)
-    });
+  for (const item of items) {
+    if (item.placement === 'context') { continue; }
+    const row: QueuedItem = { id: item.id, placement: item.placement, text: queuedTextOf(item.message), queueOwner: owner };
+    const parts = getArray(item.message, 'content');
+    if (item.placement === 'queued' && parts !== undefined && parts.length > 0 &&
+      parts.every((block: Object): boolean => getString(block, 'type') === 'text' &&
+        getString(block, 'text') !== undefined)) {
+      row.editableText = parts.map((block: Object): string => readString(block, 'text')).join('');
+    }
+    out.push(row);
   }
   return out;
 }
@@ -888,7 +933,7 @@ export interface FollowSubagentAddress {
   kind: string;
   parentSessionId: string;
   childSessionId: string;
-  /** `'one-shot'` 或 `'continuable'`；两种模式的续跑语义不同 */
+  /** one-shot / continuable / unknown。仅 continuable 可以续聊。 */
   mode: string;
 }
 
@@ -1251,7 +1296,7 @@ function readQueuedArray(raw: Object[]): SessionQueuedItem[] {
       id: id,
       placement: readString(item, 'placement'),
       rpcId: optionalString(item, 'rpcId'),
-      message: message !== undefined ? message : emptyBagObject()
+      message: message ?? item
     });
   }
   return out;

@@ -97,11 +97,12 @@ export class HttpClient {
      * 用 `console.info` 而不是 `hilog`：本文件没有 hilog 导入，而 console 同样进 hilog
      * （此前几轮因"用了没导入的 hilog"把构建打挂过两次，这里避开该坑）。
      */
-    const safeUrl: string = url.replace(/([?&](?:token|dshToken|key|code)=)[^&]*/gi, '$1***');
-    /* 日志纪律：配对 URI / 启动令牌 / 凭据请求体不得进日志；普通诊断体只保留前 120 字节。 */
+    const safeUrl: string = url.replace(/([?&](?:token|dshToken|key|code|query)=)[^&]*/gi, '$1***');
+    /* 搜索接口整包隐藏，即使请求参数改名也不能记录查询内容。 */
     const sensitiveBody: boolean = body !== undefined &&
-      (/token|secret|password|passwd|api[_-]?key|credential|authorization|dshkit:|qrText/i.test(body)
-        || /"(?:key|value|uri)"\s*:/i.test(body));
+      (/\/search(?:[?#]|$)/i.test(url)
+        || /token|secret|password|passwd|api[_-]?key|credential|authorization|dshkit:|qrText/i.test(body)
+        || /"(?:key|value|uri|query)"\s*:/i.test(body));
     const bodyForLog: string = body === undefined ? '' :
       (sensitiveBody ? ' body=[redacted]' : ` body=${body.substring(0, 120)}`);
     console.info(`DSHM-REQ ${post ? 'POST' : 'GET'} ${safeUrl}`

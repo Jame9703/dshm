@@ -49,6 +49,10 @@ export interface TrajectoryItem {
   id: string;
   /** 仅来自实际追加的助手消息，不能使用轨迹行的 ev- 序号提交反馈。 */
   feedbackMessageId?: string;
+  /** 只从已标明来源的委派帧生成，普通用户输入不参与推断。 */
+  relayKind?: string;
+  relaySender?: string;
+  relayReason?: string;
   kind: TrajectoryKind;
   /** 稳定排序键（毫秒时间戳） */
   at: number;
@@ -171,6 +175,9 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ? next : previous;
   merged.body = source.body;
   merged.feedbackMessageId = source.feedbackMessageId;
+  merged.relayKind = source.relayKind;
+  merged.relaySender = source.relaySender;
+  merged.relayReason = source.relayReason;
   if (source.userAttachments !== undefined) {
     merged.userAttachments = source.userAttachments;
     merged.userText = source.userText;
@@ -266,6 +273,20 @@ export interface PendingChoice {
   detail: string;
 }
 
+/** 同一次 user-questions/request 中的一道题。选项 ID 保留 Host 的原始 label。 */
+export interface PendingQuestion {
+  id: string;
+  title: string;
+  header: string;
+  detail: string;
+  choices: PendingChoice[];
+  multiSelect: boolean;
+  allowFreeText: boolean;
+  planReview: boolean;
+  approveLabel: string;
+  canSkip: boolean;
+}
+
 /**
  * 审批三选的**稳定 id 契约**。
  *
@@ -290,6 +311,9 @@ export const APPROVAL_CHOICE_DENY: string = 'deny';
 export interface PendingItem {
   id: string;
   kind: PendingKind;
+  /** 审批对应的工具调用，以及本次投递的本地序号。相同 eventId 重放时序号仍会变化。 */
+  approvalCallId?: string;
+  approvalTicket?: number;
   /** 所属会话 id */
   sessionId: string;
   /** 所属会话标题（聚合页展示） */
@@ -308,6 +332,12 @@ export interface PendingItem {
   multiSelect: boolean;
   /** 是否允许自由文本（仅提问） */
   allowFreeText: boolean;
+  /** 每组只占一个待答项和通知；旧单问界面仍可使用上面的首题字段。 */
+  questions?: PendingQuestion[];
+  /** 带 wait.callId 的请求由 Host 管理等待，关闭 UI 不等于取消工具调用。 */
+  questionCanCancel?: boolean;
+  /** 前台等待已结束，Host 仍允许在原会话显式补答。 */
+  questionContinued?: boolean;
   /** 入队时间 */
   at: number;
 }

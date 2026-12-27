@@ -92,11 +92,26 @@ function verify(source, trajectory) {
   assert.equal(assistant.body, '回答');
   assert.equal(assistant.reasoning, '思考');
   assert.equal(assistant.userAttachments, undefined);
+  const projectAgent = (source, content) => projectWireRecord({type:'event',event:{type:'user/message',seq:43,data:{source,content}}});
+  const relay = {kind:'agent-message',form:'relay',senderSessionId:'lead'};
+  const envelope = [text('Agent lead sent a message: '),text('Test task'),text('Your final answer is delivered automatically if your parent is still online. Test text, the completion notice omits your final answer; include the result and relevant evidence in that message.')];
+  assert.equal(projectAgent(relay,envelope).body,'Test task');
+  assert.equal(projectAgent(relay,envelope).relaySender,'lead');
+  assert.equal(projectAgent({...relay,senderSessionId:''},envelope).relayKind,undefined);
+  assert.match(user(envelope).body,/Agent lead/);
+  const result = projectAgent({kind:'subagent-settled',form:'notice',senderSessionId:'child',summary:'result',stopReason:'completed'},
+    [text('result'),text('Its closing message:'),text('Value')]);
+  assert.equal(result.body,'Value');
+  assert.equal(result.relayReason,'completed');
+  assert.equal(mergeTrajectoryItem(result,user([])).relayKind,'subagent-settled');
+  assert.equal(mergeTrajectoryItem(result,plain).relayKind,undefined);
 }
 
 verify(hub, model);
 if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
+    ["if (sender && ((attribution", "if (true && ((attribution"],
+    ["if (item.relayKind && Array.isArray(text.value))", "if (false)"],
     ["splitBlocks(text.value, item.speaker === Speaker.USER)", 'splitBlocks(text.value)'],
     ["getRecord(block, 'attachment')", 'block'],
     ["attachmentLeaf(getString(ref, 'name') ?? '')", "getString(ref, 'name') ?? ''"],

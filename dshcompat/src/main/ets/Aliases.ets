@@ -10,6 +10,7 @@
  * （否则会把「字段不存在」误判成「值就是空」）。
  */
 
+import type { RemoteFailure } from 'connection';
 import { FieldAliases } from './CompatTypes';
 import { buildArgs } from './CompatIndex';
 
@@ -63,6 +64,8 @@ export const FIELD_ALIASES: FieldAliasTable = {
 
 /** 会话列表（可取消；参数为 `_request`） */
 export const SESSION_LIST_ENDPOINT: string = 'session/list';
+/** 消息正文搜索（参数为 request，只返回会话标识与片段） */
+export const SESSION_SEARCH_ENDPOINT: string = 'session/search';
 /** 会话创建 */
 export const SESSION_CREATE_ENDPOINT: string = 'session/create';
 /** 发送提示词 */
@@ -73,6 +76,8 @@ export const SESSION_CANCEL_ENDPOINT: string = 'session/cancel';
 export const SESSION_RENAME_ENDPOINT: string = 'session/rename';
 /** 会话分叉（从某个事件序号起复制出一个新会话） */
 export const SESSION_FORK_ENDPOINT: string = 'session/fork';
+/** .52 对已结束前台等待、仍可补答的整组问题提交一次答复。 */
+export const USER_QUESTIONS_ANSWER_ENDPOINT: string = 'userQuestions/answer';
 /** 修改待发队列中的某一项（编辑 / 移除 / 转为插话） */
 export const SESSION_UPDATE_QUEUE_ENDPOINT: string = 'session/updateQueue';
 /**
@@ -313,6 +318,9 @@ export const READONLY_PROBE_ENDPOINTS: string[] = [
 export const SESSION_SELECT_MODEL_ENDPOINT: string = 'session/selectModel';
 /** 仅对可继续的子智能体发起用户模型选择。 */
 export const SUBAGENT_SELECT_MODEL_ENDPOINT: string = 'subagents/selectModelByUser';
+/** 子智能体续聊与用户发起的中断使用子会话身份。 */
+export const SUBAGENT_PROMPT_ENDPOINT: string = 'subagents/prompt';
+export const SUBAGENT_INTERRUPT_ENDPOINT: string = 'subagents/interruptByUser';
 
 /**
  * 一个发生改名的参数。
@@ -417,6 +425,16 @@ function legacyNameOf(list: ParamAlias[], key: string, round: number): string {
 /** 会话列表的 args 载荷（参数形态由生成上表决定，禁止按方法名猜） */
 export function sessionListArgs(body: Object): Object | undefined {
   return buildArgs(SESSION_LIST_ENDPOINT, body);
+}
+
+/** 默认 openAt: never。控制器会把 SessionQueryError 包装为 gateway/internal，省去内层 code。 */
+export function sessionSearchUnavailable(error: RemoteFailure | undefined): boolean {
+  if (error === undefined) { return false; }
+  if (error.httpStatus === 404 || error.code === 'gateway/invocation-unavailable'
+    || error.code === 'SESSION_QUERY_SEARCH_DISABLED') { return true; }
+  return error.code === 'gateway/internal' && (error.message.startsWith('session search is unavailable:')
+    || error.message === 'session search failed: SessionQueryError: session search is disabled: '
+      + 'this deployment configures the session-query index with openAt "never"');
 }
 
 /** 任意 endpoint 的 args 载荷 */

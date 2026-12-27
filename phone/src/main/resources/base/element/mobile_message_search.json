@@ -1,0 +1,25 @@
+{
+  "string": [
+    { "name": "mobile_message_search_title", "value": "搜索消息" },
+    { "name": "mobile_message_search_placeholder", "value": "搜索会话中的消息" },
+    { "name": "mobile_message_search_metadata", "value": "搜索会话标题、工作区或会话 ID" },
+    { "name": "mobile_message_search_hint", "value": "将搜索词发送给当前主机查找提问和回复。点击结果打开对应会话。" },
+    { "name": "mobile_message_search_current", "value": "当前会话" },
+    { "name": "mobile_message_search_all", "value": "所有会话" },
+    { "name": "mobile_message_search_local_hint", "value": "仅在本机查找当前会话已加载的提问和回复，点击结果定位消息。" },
+    { "name": "mobile_message_search_local_scope", "value": "仅查找当前会话已加载的消息，最新的在前" },
+    { "name": "mobile_message_search_local_empty", "value": "已加载的消息中没有匹配项" },
+    { "name": "mobile_message_search_question", "value": "你的提问" },
+    { "name": "mobile_message_search_reply", "value": "助手回复" },
+    { "name": "mobile_message_search_loading", "value": "正在搜索消息" },
+    { "name": "mobile_message_search_empty", "value": "没有找到匹配的消息" },
+    { "name": "mobile_message_search_invalid", "value": "请缩短搜索词或去除特殊控制字符" },
+    { "name": "mobile_message_search_offline", "value": "连接主机后即可搜索消息" },
+    { "name": "mobile_message_search_unlisted", "value": "当前列表中没有可打开的会话，请刷新会话列表后重试" },
+    { "name": "mobile_message_search_fallback", "value": "主机未启用全文搜索，仅查找列表中的会话标题、工作区和会话 ID" },
+    { "name": "mobile_message_search_unsupported", "value": "列表中没有匹配项。打开会话后可查找已加载的消息。" },
+    { "name": "mobile_message_search_failed", "value": "暂时无法搜索消息" },
+    { "name": "mobile_message_search_retry", "value": "重试" },
+    { "name": "mobile_message_search_more", "value": "搜索结果有数量限制，可添加关键词缩小范围" }
+  ]
+}
