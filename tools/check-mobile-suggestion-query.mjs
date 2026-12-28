@@ -199,12 +199,28 @@ function testShellWiring() {
   assert.ok(pick.includes('suggestionDraftVersion !== draft.version') && pick.includes('substring(this.suggestionStart, this.suggestionEnd)'),
     '点击写回前必须校验票号上下文与草稿版本');
   assert.ok(!pick.includes('sendDraft()') && !pick.includes('sendPrompt('), '点击建议只能写回，不能自动发送');
-  const composer = shellSource.slice(shellSource.indexOf('  ConversationComposer() {'));
+  const composerStart = shellSource.indexOf('  ConversationComposer() {');
+  const composerEnd = shellSource.indexOf('\n  @Builder', composerStart);
+  const composer = composerEnd > composerStart ? shellSource.slice(composerStart, composerEnd) : shellSource.slice(composerStart);
   assert.ok(composer.includes('.onTextSelectionChange(('), '输入框必须监听光标位置');
-  assert.ok(composer.includes('.caretPosition(this.composerCaretForEditor(this.editorRevision))'), '写回后必须保持中间光标');
+  const caretSchedule = method(shellSource, 'scheduleConversationEditorCaret');
+  assert.ok(caretSchedule.includes('this.conversationEditorController.caretPosition(this.composerCaretForEditor(revision))')
+    && caretSchedule.includes('revision !== this.editorRevision'),
+    '写回后必须通过文本域控制器保持中间光标并校验版本');
+  assert.ok(composer.includes('controller: this.conversationEditorController'), 'TextArea 必须绑定文本域控制器以恢复光标');
   assert.ok(composer.includes('.onBlur((): void => {') && composer.includes('this.clearSuggestions();'), '失焦必须清建议');
-  assert.ok(composer.includes('TextInput({ text: this.editorText(this.editorRevision), placeholder: \'给 DSH 发消息…\' })'),
-    '保留原 TextInput 绑定');
+  assert.ok(composer.includes("TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',\n        controller: this.conversationEditorController })"),
+    '会话输入框必须为实际 TextArea 多行绑定');
+  assert.ok(composer.includes('.enterKeyType(EnterKeyType.NEW_LINE)'), '回车必须换行');
+  assert.ok(!composer.includes('TextInput('), '会话输入框不得退回单行 TextInput');
+  const inputChain = composer.slice(composer.indexOf('TextArea('), composer.indexOf('\n    }', composer.indexOf('TextArea(')));
+  const inputHeight = inputChain.match(/\.height\(([^()]*(?:\([^()]*\)[^()]*)*)\)/);
+  assert.ok(inputHeight && /this\.[A-Za-z0-9_]+\(/.test(inputHeight[1]) && !/^44$/.test(inputHeight[1].trim()),
+    '输入框高度必须随内容动态计算，不能写死 44vp');
+  assert.ok(!composer.includes('.onSubmit('), '回车必须换行，不得保留 onSubmit 发送');
+  const surface = shellSource.slice(shellSource.indexOf('  ConversationBarSurface() {'));
+  assert.ok(surface.includes('ConversationSendButton({') && surface.includes('submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }'),
+    '发送按钮必须独立于输入框并单独触发 sendDraft');
   assert.ok(shellSource.includes('mobileReferences(query: string)') || shellSource.includes('this.hub.mobileReferences(query)'));
   assert.ok(shellSource.includes('skillPrompt') && shellSource.includes('isAvailableSkillToken(text)'),
     '发送时不能把可用技能误当错误命令');

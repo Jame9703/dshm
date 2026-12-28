@@ -24,7 +24,7 @@ function compile(shellSource, hubSource) {
   const home = shellSource.match(/^class MobileHomeDraft [\s\S]*?^\}/m)?.[0];
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
-  const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
+  const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret', 'editSessionInput', 'acknowledgeSessionInput',
     'pickHomeAgentPreset', 'clearHomeAgentPreset', 'agentPresetSheetSelected', 'openHomeAgentPresetSheet',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
@@ -50,7 +50,7 @@ function compile(shellSource, hubSource) {
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
     setTimeout, clearTimeout,
-    Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
+    ConversationFrame: class { constructor(callback) { this.callback = callback; } }, Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
     GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x?.objective,
     commandsListEndpoint: () => 'catalog', commandsListPayload: agentId => ({ agentId }),
@@ -74,6 +74,7 @@ const failure = { ok: false, error: { code: 'simulated', message: '' } };
 const file = name => ({ name, bytes: 1, mediaType: 'text/plain', base64: 'YQ==' });
 
 function fixture(classes) {
+  const frames = [];
   const api = new classes.Hub(), ui = new classes.Shell();
   const log = [], hooks = new Map();
   const events = name => log.filter(x => x.name === name).map(x => x.args);
@@ -177,11 +178,11 @@ function fixture(classes) {
     },
     prepareWorkspaceForNewSession: () => true, flushSnapshotNow() {}, scrollConversationToBottomNow() {},
     beginDetailOpen: () => perform('open', api.selectedSessionId),
-    getUIContext: () => ({ getPromptAction: () => ({ showToast: ({ message }) => perform('toast', message) }),
+    getUIContext: () => ({ postFrameCallback: frame => frames.push(frame), getPromptAction: () => ({ showToast: ({ message }) => perform('toast', message) }),
       getFocusController: () => ({ requestFocus: () => {} }) })
   });
   select('A');
-  return { ui, api, events, pause, hooks, select, changeHost, log };
+  return { ui, api, events, pause, hooks, select, changeHost, log, frames };
 }
 
 async function verify(shellSource, hubSource) {
@@ -664,7 +665,8 @@ async function verify(shellSource, hubSource) {
     ui.detailOpen = true;
     ui.sessionInput.edit('draft');
     let respond;
-    ui.getUIContext = () => ({ getPromptAction: () => ({
+    const frames = [];
+    ui.getUIContext = () => ({ postFrameCallback: frame => frames.push(frame), getPromptAction: () => ({
       showActionMenu: () => new Promise(resolve => { respond = resolve; })
     }) });
     const reuse = ui.userMessageActions({ body: 'message' });

@@ -342,6 +342,16 @@ const COMPOSER_FOCUS_HOME: string = 'home';
 const COMPOSER_FOCUS_CONVERSATION: string = 'conversation';
 const COMPOSER_FOCUS_RESTORE_DELAY_MS: number = 72;
 
+/** 会话多行输入：字号 16fp，行高 22vp，上下各 11vp 内边距使首行仍占 44vp。 */
+const COMPOSER_EDITOR_LINE_HEIGHT: number = 22;
+const COMPOSER_EDITOR_VERTICAL_PADDING: number = 11;
+const COMPOSER_EDITOR_BASE_HEIGHT: number = COMPOSER_EDITOR_LINE_HEIGHT + COMPOSER_EDITOR_VERTICAL_PADDING * 2;
+/** 键盘展开/收起时普通手机可见约 5 / 7 行，超出由原生文本域内部滚动。 */
+const COMPOSER_EDITOR_IME_LINES: number = 5;
+const COMPOSER_EDITOR_REST_LINES: number = 7;
+/** 首页软键盘展开时输入区高度（vp），约 2-3 行；默认空白态仍沿用原高度。 */
+const HOME_COMPOSER_INPUT_IME_HEIGHT: number = 80;
+
 /** 输入建议：主机引用查询防抖、候选上限与建议身份分隔符。 */
 const MOBILE_SUGGESTION_DEBOUNCE_MS: number = 160;
 const MOBILE_SUGGESTION_REFERENCE_LIMIT: number = 20;
@@ -766,6 +776,10 @@ export struct MobileShell {
   private suggestionItems: MobileSuggestion[] = [];
   private suggestionItemSignature: string = '';
   private composerCaret: number = -1;
+  /** 会话多行编辑器：原生 TextArea 真实布局行数换算出的增量高度，仅行数变化时写状态。 */
+  @State private conversationEditorExtra: number = 0;
+  private conversationEditorController: TextAreaController = new TextAreaController();
+  private conversationEditorMeasurePending: boolean = false;
   /** 系统相机/选图/文件选择器与权限设置进行中：保留凭据，回到前台/返回后恢复，不抢弹窗焦点。 */
   private systemPickerActive: boolean = false;
   private dictationPermissionDialogOpen: boolean = false;
@@ -1556,6 +1570,7 @@ export struct MobileShell {
     this.cancelSessionPressPrefetch();
     this.cancelComposerFocusRestore();
     this.releaseImeUnderlayHold();
+    this.conversationEditorMeasurePending = false;
     this.pendingNativeLaunch = undefined;
     this.hub.unsubscribe(this.listener);
     this.cancelSessionSearchTimers();
@@ -3418,6 +3433,7 @@ export struct MobileShell {
       return;
     }
     this.syncRootKeyboardOpen();
+    this.scheduleConversationEditorMeasure();
     if (this.active && this.detailOpen && this.detailAtBottom) {
       this.scrollConversationToBottom();
     }
@@ -3440,7 +3456,77 @@ export struct MobileShell {
   }
 
   private conversationCardHeight(): number {
-    return this.expandedComposer() ? 102 + this.conversationAttachmentStripExtra() : 56;
+    return this.expandedComposer()
+      ? 102 + this.conversationEditorExtraHeight() + this.conversationAttachmentStripExtra()
+      : 56;
+  }
+
+  /** 多行增量：展开态按原生文本域行数增加，键盘展开最多 5 行、收起最多 7 行。 */
+  private conversationEditorVisibleLines(): number {
+    return this.imeLayoutOpen() ? COMPOSER_EDITOR_IME_LINES : COMPOSER_EDITOR_REST_LINES;
+  }
+
+  private conversationEditorMaxExtraHeight(): number {
+    return (this.conversationEditorVisibleLines() - 1) * COMPOSER_EDITOR_LINE_HEIGHT;
+  }
+
+  private conversationEditorExtraHeight(): number {
+    if (!this.expandedComposer()) {
+      return 0;
+    }
+    const maxExtra: number = this.conversationEditorMaxExtraHeight();
+    const extra: number = this.conversationEditorExtra;
+    return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;
+  }
+
+  private conversationEditorHeight(): number {
+    return COMPOSER_EDITOR_BASE_HEIGHT + this.conversationEditorExtraHeight();
+  }
+
+  private scheduleConversationEditorMeasure(): void {
+    if (!this.detailOpen || !this.active || this.conversationEditorMeasurePending) {
+      return;
+    }
+    this.conversationEditorMeasurePending = true;
+    const frame: ConversationFrame = new ConversationFrame((): void => {
+      this.conversationEditorMeasurePending = false;
+      this.measureConversationEditorHeight();
+    });
+    this.getUIContext().postFrameCallback(frame);
+  }
+
+  /** 读取 TextArea 原生正文真实行数，按固定行高决定 44vp 以上的增量，不做字符数估测。 */
+  private measureConversationEditorHeight(): void {
+    if (!this.detailOpen || !this.active) {
+      return;
+    }
+    let extra: number = 0;
+    if (this.expandedComposer()) {
+      const rawLines: number = this.conversationEditorController.getTextContentLineCount();
+      const lines: number = rawLines > 1 ? Math.floor(rawLines) : 1;
+      const visible: number = Math.min(lines, this.conversationEditorVisibleLines());
+      extra = Math.max(0, visible - 1) * COMPOSER_EDITOR_LINE_HEIGHT;
+    }
+    if (Math.abs(extra - this.conversationEditorExtra) > 0.5) {
+      this.conversationEditorExtra = extra;
+    }
+  }
+
+  /** 程序改写正文（切会话、建议替换、听写、发送清空）后在新帧恢复原生光标。 */
+  private scheduleConversationEditorCaret(): void {
+    if (!this.detailOpen || !this.active) {
+      return;
+    }
+    const revision: number = this.editorRevision;
+    const frame: ConversationFrame = new ConversationFrame((): void => {
+      if (!this.detailOpen || !this.active || revision !== this.editorRevision) {
+        return;
+      }
+      try {
+        this.conversationEditorController.caretPosition(this.composerCaretForEditor(revision));
+      } catch (err) { /* 文本域尚未挂载时保留草稿状态 */ }
+    });
+    this.getUIContext().postFrameCallback(frame);
   }
 
   private conversationBarHeight(): number {
@@ -3459,14 +3545,18 @@ export struct MobileShell {
 
   /** 顶部扩展量在一次键盘过渡内保持不变，读历史时首行不会跟随输入框高度移动。 */
   private conversationTopExtension(): number {
-    // 最大输入卡（正文和工具条 + 附件）+ 目标条 + 底部边距和安全区。
-    return 102 + 92 + 44 + 8 + this.bottomInset;
+    // 最大输入卡（多行正文和工具条 + 附件）+ 目标条 + 底部边距和安全区。
+    return 102 + (COMPOSER_EDITOR_REST_LINES - 1) * COMPOSER_EDITOR_LINE_HEIGHT + 92 + 44 + 8 + this.bottomInset;
   }
 
   /** 输入浮层占位高度：扣除承载层顶部为阴影预留的透明区，保持列表末尾位置不变。 */
   private detailComposerContentHeight(): number {
-    return this.detailComposerHeight > 0 ? Math.max(0, this.detailComposerHeight - COMPOSER_SHADOW_TOP_ROOM)
-      : this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM + 6;
+    const estimated: number = this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM + 6;
+    if (this.detailComposerHeight <= 0) {
+      return estimated;
+    }
+    // 编辑区增高当帧即抬高占位与建议浮层，实测值随后收敛；状态条等额外高度仍由实测保留。
+    return Math.max(Math.max(0, this.detailComposerHeight - COMPOSER_SHADOW_TOP_ROOM), estimated);
   }
 
   /** 首帧由 initialIndex 定位。贴底长会话交给 List 原生末尾布局跟随 RESIZE；其余变化每帧至多跟随一次，手势开始立即作废。 */
@@ -5465,12 +5555,20 @@ export struct MobileShell {
     this.composerSession = id;
     this.sessionInput = this.sessionDrafts.get(key) ?? new MobileTextDraft();
     this.sessionDrafts.delete(key);
+    if (this.conversationEditorExtra !== 0) {
+      this.conversationEditorExtra = 0;
+    }
     this.syncEditor();
   }
 
   private syncEditor(): void {
     this.sessionHasText = this.sessionInput.text.trim().length > 0;
     this.editorRevision++;
+    if (this.sessionInput.text.length === 0 && this.conversationEditorExtra !== 0) {
+      this.conversationEditorExtra = 0;
+    }
+    this.scheduleConversationEditorMeasure();
+    this.scheduleConversationEditorCaret();
   }
 
   private editSessionInput(text: string): void {
@@ -5489,6 +5587,7 @@ export struct MobileShell {
     if (this.sessionInput.version !== previousVersion) {
       this.composerCaret = nextCaret;
       this.refreshSuggestionsOnDraft();
+      this.scheduleConversationEditorMeasure();
     }
     const ready: boolean = text.trim().length > 0;
     if (this.sessionHasText !== ready) {
@@ -9432,9 +9531,21 @@ export struct MobileShell {
     }
   }
 
-  /** 紧凑布局减少 36vp 输入高度和 10vp 工具条间距；附件条 90vp + 12vp 间距，计划/目标 34vp + 12vp 间距。 */
+  /** 紧凑布局减少输入高度和 10vp 工具条间距；软键盘展开时保留可查看多行的输入高度。 */
+  private homeComposerInputHeight(): number {
+    if (!this.compactHome()) {
+      return 88;
+    }
+    return this.homeLayoutVisible() && this.imeLayoutOpen() ? HOME_COMPOSER_INPUT_IME_HEIGHT : 52;
+  }
+
+  private homeComposerInputExtra(): number {
+    return this.homeComposerInputHeight() - (this.compactHome() ? 52 : 88);
+  }
+
   private homeComposerBlockHeight(): number {
-    return (this.compactHome() ? 198 : 244) + this.homeComposerAttachmentExtra() + this.homeComposerChipExtra();
+    return (this.compactHome() ? 198 : 244) + this.homeComposerInputExtra()
+      + this.homeComposerAttachmentExtra() + this.homeComposerChipExtra();
   }
 
   private homeComposerBarHeight(): number {
@@ -11162,7 +11273,7 @@ export struct MobileShell {
             .backgroundColor(Color.Transparent)
             .borderRadius(0)
             .padding({ left: 4, right: 4 })
-            .height(this.compactHome() ? 52 : 88)
+            .height(this.homeComposerInputHeight())
             .width('100%')
 
           if (this.homeInput.plan || this.homeInput.goal.length > 0 || this.homeInput.agentPreset.length > 0) {
@@ -14279,6 +14390,8 @@ export struct MobileShell {
           this.writeHomeDictationPreview(next);
         } else {
           this.editorRevision++;
+          this.scheduleConversationEditorCaret();
+          this.scheduleConversationEditorMeasure();
         }
       },
       onFinished: (text: string, cancelled: boolean, code: string): void => {
@@ -14410,6 +14523,8 @@ export struct MobileShell {
       active.cancel();
     }
     this.editorRevision++;
+    this.scheduleConversationEditorCaret();
+    this.scheduleConversationEditorMeasure();
   }
 
   private onDictationFinished(text: string, cancelled: boolean, code: string): void {
@@ -14423,6 +14538,8 @@ export struct MobileShell {
     this.dictationTargetDraft = undefined;
     this.dictationTargetHome = false;
     this.editorRevision++;
+    this.scheduleConversationEditorCaret();
+    this.scheduleConversationEditorMeasure();
     this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
     if (cancelled) {
       if (targetHome) {
@@ -14705,7 +14822,7 @@ export struct MobileShell {
         }
         Row()
           .width('100%')
-          .height(44)
+          .height(this.conversationEditorHeight())
           .hitTestBehavior(HitTestMode.None)
           .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)
         Row({ space: 5 }) {
@@ -14853,34 +14970,43 @@ export struct MobileShell {
       .barBackgroundBlurStyle(BlurStyle.NONE)
       .focusOnTouch(false)
 
-      TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…' })
+      TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',
+        controller: this.conversationEditorController })
         .id(COMPOSER_INPUT_ID_CONVERSATION)
         .enableKeyboardOnFocus(true)
         .stopBackPress(true)
+        .enterKeyType(EnterKeyType.NEW_LINE)
         .onFocus((): void => {
           this.conversationComposerFocused = true;
         })
         .onBlur((): void => {
           this.conversationComposerFocused = false;
           this.clearSuggestions();
+          this.scheduleConversationEditorMeasure();
         })
         .onTextSelectionChange((selectionStart: number, selectionEnd: number): void => {
           this.onComposerSelection(selectionStart, selectionEnd);
         })
-        .caretPosition(this.composerCaretForEditor(this.editorRevision))
         .onChange((text: string): void => { this.editSessionInput(text); })
         .accessibilityText('消息输入框')
         .fontSize(16)
+        .lineHeight(COMPOSER_EDITOR_LINE_HEIGHT)
         .fontColor(Light.TEXT)
         .placeholderColor(Light.TEXT_TERTIARY)
         .backgroundColor(Color.Transparent)
         .borderRadius(0)
-        .padding({ left: 3, right: 3 })
-        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })
+        .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
         .width(this.expandedComposer() ? 'calc(100% - 52vp)' : 'calc(100% - 128vp)')
-        .height(44)
+        .height(this.conversationEditorHeight())
         .position({ x: this.expandedComposer() ? 26 : 64,
           y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 + this.conversationAttachmentStripExtra() })
+        .onAreaChange((oldArea: Area, newArea: Area): void => {
+          const oldWidth: number = Number(oldArea.width);
+          const newWidth: number = Number(newArea.width);
+          if (!(oldWidth > 0) || Math.abs(newWidth - oldWidth) > 0.5) {
+            this.scheduleConversationEditorMeasure();
+          }
+        })
     }
     .width('100%')
     .height(this.conversationBarHeight())

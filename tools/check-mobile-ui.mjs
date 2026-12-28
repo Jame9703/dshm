@@ -218,13 +218,24 @@ function conversationChecks(page) {
     '目标和计划位于输入浮层上方，可查看完整目标，预留高度同步变化'],
     [view.includes('this.ConversationComposer()') && !view.includes('HdsTabs()')
       && composer.includes('HdsTabs(){TabContent(){}.tabBar(this.ConversationBarSurface())}')
-      && /\.barBackgroundBlurStyle\(BlurStyle\.NONE\)(?:\.focusOnTouch\(false\))?TextInput\(\{text:this\.editorText\(this\.editorRevision\),placeholder:/.test(composer)
+      && /\.barBackgroundBlurStyle\(BlurStyle\.NONE\)(?:\.focusOnTouch\(false\))?TextArea\(\{text:this\.editorText\(this\.editorRevision\),placeholder:/.test(composer)
       && composer.includes('.id(COMPOSER_INPUT_ID_CONVERSATION)')
       && composer.includes('.enableKeyboardOnFocus(true)')
-      && composer.includes('this.editSessionInput(text)') && composer.includes('this.sendDraft()')
-      && !surface.includes('TextInput(') && get('editorText').includes('this.sessionInput.text')
-      && composer.includes('.onSubmit(') && composer.includes('.onChange('),
-    '原生输入框独立覆盖在 HDS 底栏上，保留编辑和键盘提交'],
+      && composer.includes('this.editSessionInput(text)')
+      && !composer.includes('TextInput(') && !composer.includes('this.sendDraft()')
+      && !surface.includes('TextInput(') && !surface.includes('TextArea(') && get('editorText').includes('this.sessionInput.text')
+      && !composer.includes('.onSubmit(') && composer.includes('.onChange('),
+    '原生多行 TextArea 独立覆盖在 HDS 底栏上，保留编辑与键盘输入、回车换行而非提交'],
+    [/\.height\(this\.[A-Za-z0-9_]+(?:\([^)]*\))?\)/.test(composer) && !composer.includes('.height(44)')
+      && composer.includes('.height(this.conversationEditorHeight())') && composer.includes('.enterKeyType(EnterKeyType.NEW_LINE)')
+      && get('conversationEditorHeight').includes('returnCOMPOSER_EDITOR_BASE_HEIGHT+this.conversationEditorExtraHeight();')
+      && get('conversationEditorExtraHeight').includes('this.conversationEditorMaxExtraHeight()')
+      && get('conversationEditorExtraHeight').includes('extra>maxExtra?maxExtra:extra')
+      && get('measureConversationEditorHeight').includes('this.conversationEditorController.getTextContentLineCount()')
+      && surface.includes('ConversationSendButton({')
+      && surface.includes('submit:():void=>{this.sendDraft().catch((_err:Object)=>{});}')
+      && !composer.includes('ConversationSendButton('),
+    '多行输入框高度随原生行数增长，发送按钮保持独立并显式触发 sendDraft'],
     [/\.bindPopup\(this\.chatToolsVisible,this\.addMenuOptions\(false\)\)/.test(surface)
       && surface.includes('ConversationSendButton({')
       && surface.includes('this.sendDraft()') && surface.includes(".systemMaterial(tintedMaterial('regular',false,")
@@ -236,7 +247,7 @@ function conversationChecks(page) {
       && (surface.match(/\.visibility\(this\.expandedComposer\(\)\?Visibility\.Visible:Visibility\.None\)/g) || []).length === 3
       && (surface.match(/\.hitTestBehavior\(this\.expandedComposer\(\)\?HitTestMode\.Default:HitTestMode\.None\)/g) || []).length === 2
       && surface.includes('.enabled(this.expandedComposer())')
-      && surface.includes("Row().width('100%').height(44).hitTestBehavior(HitTestMode.None).visibility(this.expandedComposer()?Visibility.Visible:Visibility.None)")
+      && surface.includes("Row().width('100%').height(this.conversationEditorHeight()).hitTestBehavior(HitTestMode.None).visibility(this.expandedComposer()?Visibility.Visible:Visibility.None)")
       && surface.includes('composerExpanded:this.expandedComposer(),')
       && sendButton.includes('.enabled(this.composerExpanded&&this.ready)')
       && sendButton.includes('.visibility(this.composerExpanded?Visibility.Visible:Visibility.None)')
@@ -535,7 +546,7 @@ if (process.argv.includes('--self-test')) {
     ['  private onChromeLayoutChanged(): void {', '  private onChromeLayoutChanged(): void {\n    setTimeout(() => {}, 16);'],
     ['initialIndex: this.conversationRowSource.totalCount()', 'initialIndex: 0'],
     ['this.detailScrollFrame !== undefined', 'false'],
-    ['.postFrameCallback(', '.postDelayedFrameCallback('],
+    ['    this.detailScrollFrame = frame;\n    this.getUIContext().postFrameCallback(frame);', '    this.detailScrollFrame = frame;\n    this.getUIContext().postDelayedFrameCallback(frame);'],
     ['this.HomeDictationButton()', ''],
     ["$r('sys.symbol.mic')", "$r('sys.symbol.mic_fill')"],
     ['this.toggleHomeDictation();', 'this.toggleDictation();'],
@@ -545,8 +556,8 @@ if (process.argv.includes('--self-test')) {
     ['!this.sending, () => { this.toggleHomePlanNext(); })', "true, () => { this.notice = ''; })"],
     ["kind === 'goal'", "kind === 'goal-removed'"],
     ['        if (this.snap.attachments.length > 0) {\n          this.ConversationAttachmentStrip()', '        if (this.expandedComposer() && this.snap.attachments.length > 0) {\n          this.ConversationAttachmentStrip()'],
-    ['          .height(44)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(44)\n          .hitTestBehavior(HitTestMode.Default)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],
-    ['          .height(44)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(40)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],
+    ['          .height(this.conversationEditorHeight())\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(this.conversationEditorHeight())\n          .hitTestBehavior(HitTestMode.Default)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],
+    ['          .height(this.conversationEditorHeight())\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)', '          .height(44)\n          .hitTestBehavior(HitTestMode.None)\n          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)'],
     ['          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n        Row({ space: 5 }) {', '          .visibility(Visibility.Visible)\n        Row({ space: 5 }) {'],
     ['          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())', '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(HitTestMode.Default)\n          .enabled(this.expandedComposer())'],
     ['          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())', '          .visibility(Visibility.Visible)\n          .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)\n          .enabled(this.expandedComposer())'],
@@ -555,7 +566,15 @@ if (process.argv.includes('--self-test')) {
     ['composerExpanded: this.expandedComposer(),', 'composerExpanded: true,'],
     ['.enabled(this.composerExpanded && this.ready)', '.enabled(this.ready)'],
     ['.visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)', '.visibility(Visibility.Visible)'],
-    ['.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)', '.hitTestBehavior(HitTestMode.Default)']
+    ['.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)', '.hitTestBehavior(HitTestMode.Default)'],
+    ["TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',",
+      "TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',"],
+    ['        .onChange((text: string): void => { this.editSessionInput(text); })',
+      '        .onChange((text: string): void => { this.editSessionInput(text); })\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })'],
+    ['        .position({ x: this.expandedComposer() ? 26 : 64,',
+      '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'],
+    ['submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}'],
+    ['return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;', 'return 0;']
   ];
   for (const [before, after] of regressions) {
     const mutant = shell.replace(before, after);

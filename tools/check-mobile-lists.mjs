@@ -34,7 +34,8 @@ function checkView(page) {
   assert.match(page, /if \(!this\.compactHome\(\)\) \{[\s\S]*?greetingForHour/);
   assert.match(page, /homeComposerTopY\(Number\(newArea\.position\.y\)\)/);
   assert.match(page, /\.barHeight\(this\.homeComposerBarHeight\(\)\)/);
-  assert.match(page, /\.height\(this\.compactHome\(\) \? 52 : 88\)/);
+  assert.match(page, /\.height\(this\.homeComposerInputHeight\(\)\)/);
+  assert.match(page, /const HOME_COMPOSER_INPUT_IME_HEIGHT: number = 80;/);
   assert.match(page, /this\.syncHomeViewportCompact\(\);\s*this\.scheduleComposerFocusRestore\(/);
   assert.match(page, /this\.syncRootKeyboardOpen\(\);\s*this\.syncHomeViewportCompact\(\);/);
   assert.match(page, /if \(this\.homeComposerY >= 0 && !this\.homeLayoutVisible\(\)\) \{/);
@@ -48,7 +49,7 @@ function checkLogic(page) {
     'isGroupCollapsed', 'toggleGroupCollapsed', 'setShowArchived', 'cancelSessionSearchTimers',
     'applySessionQuery', 'onSessionQueryChanged', 'imeLayoutOpen', 'homeLayoutVisible', 'compactHome',
     'syncHomeViewportCompact', 'homeComposerAttachmentExtra', 'homeComposerChipExtra',
-    'homeComposerBlockHeight', 'homeComposerBarHeight'].map(name => block(page, '  private ' + name + '(', '\n  }'));
+    'homeComposerInputHeight', 'homeComposerInputExtra', 'homeComposerBlockHeight', 'homeComposerBarHeight'].map(name => block(page, '  private ' + name + '(', '\n  }'));
   const homeRootArea = block(page,
     '    .onAreaChange((_oldArea: Area, newArea: Area) => {\n      const nextHeight: number = Number(newArea.height);', '\n    })');
   const homeRootMethod = '  homeRootAreaChanged(_oldArea: Area, newArea: Area): void {\n'
@@ -66,7 +67,7 @@ function checkLogic(page) {
   const clock = {
     localized: (_ctx, id) => id, getContext: () => ({}), $r: id => id,
     getRecord: (obj, key) => obj?.[key], getBoolean: (obj, key) => obj?.[key],
-    TAB_SESSIONS: 'sessions', TAB_HOME: 'home', Curve: { FastOutSlowIn: 0 },
+    HOME_COMPOSER_INPUT_IME_HEIGHT: 80, TAB_SESSIONS: 'sessions', TAB_HOME: 'home', Curve: { FastOutSlowIn: 0 },
     setTimeout(fn) { timers.set(++serial, fn); return serial; },
     clearTimeout(id) { timers.delete(id); }
   };
@@ -178,7 +179,7 @@ function checkLogic(page) {
   assert.equal(state.homeComposerBlockHeight(), 244);
   state.keyboardOpen = true;
   assert.equal(state.compactHome(), true, '可见首页响应键盘进入紧凑布局');
-  assert.equal(state.homeComposerBlockHeight(), 198);
+  assert.equal(state.homeComposerBlockHeight(), 226);
   state.detailOpen = true;
   assert.equal(state.homeLayoutVisible(), false);
   assert.equal(state.compactHome(), false, '详情页覆盖时隐藏首页不因键盘重排');
@@ -233,11 +234,11 @@ function checkLogic(page) {
   state.homeInput.files = [];
   state.homeInput.goal = '';
   state.homeInput.plan = true;
-  assert.equal(state.homeComposerBlockHeight(), 244);
-  assert.equal(state.homeComposerBarHeight(), 274);
+  assert.equal(state.homeComposerBlockHeight(), 272);
+  assert.equal(state.homeComposerBarHeight(), 302);
   state.homeInput.files = [{ name: 'a' }];
-  assert.equal(state.homeComposerBlockHeight(), 346, '附件预览条增加 102vp');
-  assert.equal(state.homeComposerBarHeight(), 376);
+  assert.equal(state.homeComposerBlockHeight(), 374, '附件预览条增加 102vp');
+  assert.equal(state.homeComposerBarHeight(), 404);
   state.keyboardOpen = false;
   assert.equal(state.homeComposerBlockHeight(), 392);
   assert.equal(state.homeComposerBarHeight(), 442, '非紧凑输入卡也计入附件条');
@@ -251,8 +252,8 @@ function checkLogic(page) {
   assert.equal(state.homeComposerBlockHeight(), 290, '单独会话预设条增加 46vp');
   assert.equal(state.homeComposerBarHeight(), 340);
   state.keyboardOpen = true;
-  assert.equal(state.homeComposerBlockHeight(), 244, '紧凑布局下单独预设条增加 46vp');
-  assert.equal(state.homeComposerBarHeight(), 274);
+  assert.equal(state.homeComposerBlockHeight(), 272, '紧凑布局下单独预设条增加 46vp');
+  assert.equal(state.homeComposerBarHeight(), 302);
   state.keyboardOpen = false;
   state.homeInput.goal = '目标';
   assert.equal(state.homeComposerBlockHeight(), 290, '预设与目标共用一个条，不重复加高');
@@ -265,8 +266,8 @@ function checkLogic(page) {
   assert.equal(state.homeComposerBlockHeight(), 392, '预设与附件条叠加');
   assert.equal(state.homeComposerBarHeight(), 442);
   state.keyboardOpen = true;
-  assert.equal(state.homeComposerBlockHeight(), 346, '紧凑布局下预设与附件条叠加');
-  assert.equal(state.homeComposerBarHeight(), 376);
+  assert.equal(state.homeComposerBlockHeight(), 374, '紧凑布局下预设与附件条叠加');
+  assert.equal(state.homeComposerBarHeight(), 404);
   for (const top of [18, 193, 270]) assert.equal(homeComposerTopY(top) + 15, top);
 }
 

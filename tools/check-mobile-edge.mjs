@@ -10,6 +10,7 @@
  * 支持 --self-test（内存变异体必须全部判红）与 --source=<path>（校验指定副本，默认当前源码）。
  */
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -90,34 +91,108 @@ function extractMethodBody(source, signature) {
   return '';
 }
 
-function compileMethod(source, signature, name) {
+function numericConstants(source) {
+  const constants = { COMPOSER_SHADOW_TOP_ROOM: FADE_ROOM };
+  for (const match of source.matchAll(/^\s*(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*number\s*=\s*([^;\n]+);/gm)) {
+    try {
+      const names = Object.keys(constants);
+      const value = new Function(...names, 'return (' + match[2] + ');')(...names.map(name => constants[name]));
+      if (typeof value === 'number' && Number.isFinite(value)) constants[match[1]] = value;
+    } catch (error) { /* 非常量表达式不注入 */ }
+  }
+  return constants;
+}
+
+function stripMethodTypes(body) {
+  try {
+    const wrapped = stripTypeScriptTypes('function __composerMethod() {' + body + '\n}');
+    const open = wrapped.indexOf('{');
+    const close = wrapped.lastIndexOf('}');
+    return open >= 0 && close > open ? wrapped.slice(open + 1, close) : body;
+  } catch (error) {
+    return body;
+  }
+}
+
+function compileMethod(source, signature, name, constants) {
   const body = extractMethodBody(source, signature);
   if (!body) return null;
   try {
-    return new Function('COMPOSER_SHADOW_TOP_ROOM',
-      'return function ' + name + '() {' + body + '\n};')(FADE_ROOM);
+    const consts = constants === undefined ? {} : constants;
+    const names = Object.keys(consts);
+    return new Function(...names,
+      'return function ' + name + '() {' + stripMethodTypes(body) + '\n};')(...names.map(key => consts[key]));
   } catch (error) {
     return null;
   }
 }
 
-function makeFadeState(source, options) {
+function numericMethodNames(source) {
+  const names = [];
+  for (const match of source.matchAll(/^  private ([A-Za-z0-9_]+)\(\): number \{/gm)) names.push(match[1]);
+  return names;
+}
+
+function declaredFields(source) {
+  const fields = {};
+  for (const match of source.matchAll(/^\s*(?:@State\s+|@StorageLink\([^)]*\)\s+|@StorageProp\([^)]*\)\s+)?private ([A-Za-z0-9_]+): (number|string|boolean) = ([^;\n]+);/gm)) {
+    try {
+      const value = new Function('return (' + match[3] + ');')();
+      if (match[2] === 'number' && typeof value === 'number' && Number.isFinite(value)) fields[match[1]] = value;
+      else if (match[2] === 'string' && typeof value === 'string') fields[match[1]] = value;
+      else if (match[2] === 'boolean' && typeof value === 'boolean') fields[match[1]] = value;
+    } catch (error) { /* 忽略非字面量初值 */ }
+  }
+  return fields;
+}
+
+let cachedCompileSource = null;
+let cachedCompileData = null;
+
+function compiledFor(source) {
+  if (cachedCompileSource === source && cachedCompileData !== null) return cachedCompileData;
+  const constants = numericConstants(source);
   const fns = {};
+  let complete = true;
   for (const [signature, name] of FADE_METHODS) {
-    const fn = compileMethod(source, signature, name);
-    if (!fn) return null;
+    const fn = compileMethod(source, signature, name, constants);
+    if (!fn) {
+      complete = false;
+      break;
+    }
     fns[name] = fn;
   }
+  const extras = [];
+  if (complete) {
+    for (const name of numericMethodNames(source)) {
+      if (fns[name] !== undefined) continue;
+      const fn = compileMethod(source, '  private ' + name + '(): number {', name, constants);
+      if (fn) extras.push([name, fn]);
+    }
+  }
+  cachedCompileSource = source;
+  cachedCompileData = { complete, fns, extras, fields: declaredFields(source) };
+  return cachedCompileData;
+}
+
+function makeFadeState(source, options) {
+  const compiled = compiledFor(source);
+  if (!compiled.complete) return null;
+  const fns = compiled.fns;
   const opts = options === undefined ? {} : options;
   const attachments = opts.attachments === undefined ? 0 : opts.attachments;
   const attachmentList = [];
   for (let i = 0; i < attachments; i++) attachmentList.push(i);
+  const inputText = opts.inputText === undefined ? (opts.hasText === true ? 'x' : '') : opts.inputText;
   const state = {
     keyboardOpen: opts.keyboardOpen === true,
-    sessionHasText: opts.hasText === true,
+    sessionHasText: opts.hasText === true || inputText.length > 0,
     bottomInset: opts.bottomInset === undefined ? 0 : opts.bottomInset,
     goal: opts.goal === true,
     snap: { attachments: attachmentList },
+    sessionInput: { text: inputText },
+    editorRevision: 0,
+    editorText() { return this.sessionInput.text; },
     imeLayoutOpen: fns.imeLayoutOpen,
     imeUnderlayHeight: opts.held ? 520 : 0,
     expandedComposer: fns.expandedComposer,
@@ -129,6 +204,12 @@ function makeFadeState(source, options) {
     conversationFadeLength: fns.conversationFadeLength,
     conversationTopExtension: fns.conversationTopExtension
   };
+  for (const [name, fn] of compiled.extras) {
+    if (state[name] === undefined) state[name] = fn;
+  }
+  for (const name of Object.keys(compiled.fields)) {
+    if (state[name] === undefined) state[name] = compiled.fields[name];
+  }
   if (opts.overrides !== undefined) Object.assign(state, opts.overrides);
   return state;
 }
@@ -220,10 +301,80 @@ function verifyFadeGeometry(source) {
       }
     }
   }
+  // 多行输入增长：单行仍维持既有 102/56 几何，行数或高度状态增长后输入卡、会话栏与渐隐必须同步增加，且顶部扩展覆盖最大增长。
+  const reserved = new Set(['keyboardOpen', 'sessionHasText', 'bottomInset', 'goal', 'snap', 'sessionInput', 'editorRevision',
+    'editorText', 'imeLayoutOpen', 'imeUnderlayHeight', 'expandedComposer', 'goalStripHeight', 'conversationBottomInset',
+    'conversationAttachmentStripExtra', 'conversationCardHeight', 'conversationBarHeight', 'conversationFadeLength',
+    'conversationTopExtension']);
+  const baseState = makeFadeState(source, { keyboardOpen: false, hasText: true, attachments: 0, goal: false, bottomInset: 0 });
+  const baseCard = baseState ? baseState.conversationCardHeight() : NaN;
+  const driverResults = [];
+  for (const field of Object.keys(declaredFields(source))) {
+    if (reserved.has(field)) continue;
+    const samples = [];
+    for (const value of [0, 1, 2, 3, 5, 8, 12, 20, 44, 100]) {
+      const state = makeFadeState(source, { keyboardOpen: false, hasText: true, attachments: 0, goal: false, bottomInset: 0 });
+      if (!state) break;
+      state[field] = value;
+      samples.push({ label: `${field}=${value}`, card: state.conversationCardHeight(), state, field, value });
+    }
+    if (samples.length > 0 && samples.some(sample => Math.abs(sample.card - baseCard) > 0.001)) {
+      driverResults.push({ name: field, samples });
+    }
+  }
+  const textSamples = [];
+  for (const lines of [1, 2, 3, 5, 8, 12, 20, 40]) {
+    const text = new Array(lines).fill('多行正文').join('\n');
+    const state = makeFadeState(source, { keyboardOpen: false, hasText: true, attachments: 0, goal: false, bottomInset: 0, inputText: text });
+    if (!state) break;
+    textSamples.push({ label: `输入${lines}行`, card: state.conversationCardHeight(), state, text });
+  }
+  if (textSamples.length > 0 && textSamples.some(sample => Math.abs(sample.card - baseCard) > 0.001)) {
+    driverResults.push({ name: '多行正文', samples: textSamples });
+  }
+  if (driverResults.length === 0) {
+    problems.push('缺少多行输入高度增长：TextArea 行数或高度状态变化后输入卡高度必须随之增长');
+  }
+  for (const driver of driverResults) {
+    let maxFade = 0;
+    let grown = false;
+    for (const sample of driver.samples) {
+      const scenarios = [{ label: sample.label, state: sample.state, goal: false, bottomInset: 0 }];
+      const crowded = makeFadeState(source, { keyboardOpen: false, hasText: true, attachments: 2, goal: true, bottomInset: 48 });
+      if (crowded) {
+        if (sample.field !== undefined) crowded[sample.field] = sample.value;
+        if (sample.text !== undefined) crowded.sessionInput.text = sample.text;
+        scenarios.push({ label: sample.label + ' 附件2目标安全区48', state: crowded, goal: true, bottomInset: 48 });
+      }
+      for (const scenario of scenarios) {
+        const state = scenario.state;
+        const card = state.conversationCardHeight();
+        const bar = state.conversationBarHeight();
+        const fade = state.conversationFadeLength();
+        const topExt = state.conversationTopExtension();
+        const goalHeight = scenario.goal ? 44 : 0;
+        const expectedBar = card + goalHeight + FADE_ROOM + 8 + scenario.bottomInset;
+        const expectedFade = Math.max(28, card + goalHeight + 8 + scenario.bottomInset);
+        if (!Number.isFinite(card) || card < baseCard - 0.001) {
+          problems.push(`多行增长不得低于单行输入卡基线（${driver.name} ${scenario.label}）：基线 ${baseCard}，实际 ${card}`);
+        }
+        if (Math.abs(card - baseCard) > 0.001) grown = true;
+        if (Math.abs(bar - expectedBar) > 0.001) {
+          problems.push(`多行增长时会话栏高度未同步（${driver.name} ${scenario.label}）：期望 ${expectedBar}，实际 ${bar}`);
+        }
+        if (Math.abs(fade - expectedFade) > 0.001) {
+          problems.push(`多行增长时渐隐长度未贴合输入区上沿（${driver.name} ${scenario.label}）：期望 ${expectedFade}，实际 ${fade}`);
+        }
+        if (!(topExt >= fade - 0.001)) {
+          problems.push(`多行增长时顶部扩展量未覆盖最大渐隐（${driver.name} ${scenario.label}）：扩展 ${topExt}，渐隐 ${fade}`);
+        }
+        if (fade > maxFade) maxFade = fade;
+      }
+    }
+    if (!grown) problems.push(`多行增长未真正抬高输入卡高度：${driver.name}`);
+  }
   return problems;
 }
-
-/** 校验移除顶部手动遮罩后的列表顶部扩展、等量负偏移、外层裁切与 contentStartOffset 补偿。 */
 function verifyTopFadeLayout(view, attrs) {
   const problems = [];
   const compactView = compactCode(view);
@@ -357,8 +508,8 @@ export function judge(source) {
   const sendButton = block(source, 'struct ConversationSendButton {', '\n}');
   require(!/if\s*\(\s*this\.expandedComposer\(\)\s*\)\s*\{/.test(surface),
     '输入栏控件必须常驻，不得按 expandedComposer 条件挂载重建');
-  require(/Row\(\)\s*\.width\('100%'\)\s*\.height\(44\)\s*\.hitTestBehavior\(HitTestMode\.None\)\s*\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)/.test(surface),
-    '输入卡 44vp 占位行必须常驻、HitTestMode.None 不拦触摸，并仅在展开时占位');
+  require(/Row\(\)\s*\.width\('100%'\)\s*\.height\(this\.conversationEditorHeight\(\)\)\s*\.hitTestBehavior\(HitTestMode\.None\)\s*\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)/.test(surface),
+    '输入卡占位行必须常驻、随编辑区多行高度增长、HitTestMode.None 不拦触摸，并仅在展开时占位');
   const hiddenVisibility = surface.match(/\.visibility\(this\.expandedComposer\(\) \? Visibility\.Visible : Visibility\.None\)/g) || [];
   const hiddenHitTest = surface.match(/\.hitTestBehavior\(this\.expandedComposer\(\) \? HitTestMode\.Default : HitTestMode\.None\)/g) || [];
   require(hiddenVisibility.length === 3 && hiddenHitTest.length === 2
@@ -415,10 +566,20 @@ export function judge(source) {
   require(compactView.endsWith(".hitTestBehavior(HitTestMode.Transparent)}.width('100%').height('100%').backgroundColor(this.nativeDark?'#101010':'#FFFFFF')}"),
     '输入浮层外层结构、滚动穿透与不透明底色不得改动或追加蒙层');
   require(composer.includes('this.ConversationBarSurface()')
-    && composer.includes("TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…' })")
+    && composer.includes("TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',\n        controller: this.conversationEditorController })")
+    && !composer.includes('TextInput(')
+    && composer.includes('.enterKeyType(EnterKeyType.NEW_LINE)')
     && composer.includes('this.editSessionInput(text);')
-    && composer.includes('this.sendDraft()'),
-    '输入浮层与草稿编辑/发送接线不得被渐隐改动');
+    && !composer.includes('.onSubmit(')
+    && !composer.includes('this.sendDraft()'),
+    '输入浮层与草稿编辑接线不得被渐隐改动：必须为多行 TextArea 且回车换行，不得触发 onSubmit 发送');
+  const compactComposer = compactCode(composer);
+  require(/\.height\(this\.[A-Za-z0-9_]+(?:\([^)]*\))?\)/.test(compactComposer)
+    && !/\.height\(44\)/.test(compactComposer),
+    '多行输入框高度必须随内容动态增长，不得写死单行 44vp');
+  require(surface.includes('ConversationSendButton({')
+    && surface.includes('submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }'),
+    '发送按钮必须保持独立并显式触发 sendDraft');
 
   // 6. 贴底判定、键盘避让与顶部标题栏/系统转场保持既有实现。
   require(attrs.includes('.onAreaChange((oldArea: Area, newArea: Area) => {')
@@ -480,6 +641,17 @@ function selfTest(shell) {
   const inComposer = (source, from, to) => replaceIn(source, '  ConversationComposer() {', '\n  }', from, to);
   const inHelper = (expression) => replaceOnce(shell,
     'return Math.max(28, this.conversationBarHeight() - COMPOSER_SHADOW_TOP_ROOM);', expression);
+  const inNumberMethod = (name, from, to) => replaceIn(shell, '  private ' + name + '(): number {', '\n  }', from, to);
+  const mutateTopExtension = (build) => {
+    const start = shell.indexOf('  private conversationTopExtension(): number {');
+    const end = start >= 0 ? shell.indexOf('\n  }', start) : -1;
+    if (end < 0) return shell;
+    const region = shell.slice(start, end);
+    const match = region.match(/return [^;]+;/);
+    if (!match) return shell;
+    return shell.slice(0, start) + region.replace(match[0], 'return ' + build(match[0].replace(/^return\s+/, '').replace(/;$/, '')) + ';')
+      + shell.slice(end);
+  };
   const viewportAnchor = "      }\n      .width('100%')\n      .height('100%')\n      .clip(true)";
   const withInsertedNode = (node) => replaceOnce(shell, viewportAnchor, node + '\n' + viewportAnchor);
   const arms = [
@@ -537,11 +709,9 @@ function selfTest(shell) {
       '  private conversationFadeLength(): number {', '  private conversationFadeLengthRemoved(): number {')],
     ['缺少 conversationTopExtension 方法', () => replaceOnce(shell,
       '  private conversationTopExtension(): number {', '  private conversationTopExtensionRemoved(): number {')],
-    ['顶部扩展量写死 64vp', () => replaceOnce(shell, 'return 102 + 92 + 44 + 8 + this.bottomInset;', 'return 64;')],
-    ['顶部扩展量随键盘变化', () => replaceOnce(shell, 'return 102 + 92 + 44 + 8 + this.bottomInset;',
-      'return 102 + 92 + 44 + 8 + this.conversationBottomInset();')],
-    ['顶部扩展量未覆盖底部安全区', () => replaceOnce(shell, 'return 102 + 92 + 44 + 8 + this.bottomInset;',
-      'return 102 + 92 + 44 + 8;')],
+    ['顶部扩展量写死 64vp', () => mutateTopExtension(() => '64')],
+    ['顶部扩展量随键盘变化', () => mutateTopExtension(expr => expr.replace('this.bottomInset', 'this.conversationBottomInset()'))],
+    ['顶部扩展量未覆盖底部安全区', () => mutateTopExtension(expr => expr.replace(/\s*\+\s*this\.bottomInset/, ''))],
     ['渐隐长度写死 64vp', () => inHelper('return 64;')],
     ['渐隐忽略展开高度', () => inHelper(
       'return Math.max(28, 56 + this.goalStripHeight() + 8 + this.conversationBottomInset());')],
@@ -562,18 +732,26 @@ function selfTest(shell) {
     ['输入栏底部安全区避让被移除', () => replaceOnce(shell,
       '.padding({ left: 12, right: 12, top: COMPOSER_SHADOW_TOP_ROOM, bottom: 8 + this.conversationBottomInset() })',
       '.padding({ left: 12, right: 12, top: COMPOSER_SHADOW_TOP_ROOM, bottom: 8 })')],
-    ['输入卡展开高度偏离 102vp', () => replaceOnce(shell,
-      'return this.expandedComposer() ? 102 + this.conversationAttachmentStripExtra() : 56;',
-      'return this.expandedComposer() ? 96 + this.conversationAttachmentStripExtra() : 56;')],
+    ['输入卡展开高度偏离 102vp', () => inNumberMethod('conversationCardHeight', '102', '96')],
     ['有附件时未计入附件条高度', () => replaceOnce(shell,
       'return this.snap.attachments.length > 0 ? 92 : 0;', 'return 0;')],
     ['无附件时仍叠加附件条高度', () => replaceOnce(shell,
       'return this.snap.attachments.length > 0 ? 92 : 0;', 'return 92;')],
     ['附件条额外高度偏离 92vp', () => replaceOnce(shell,
       'return this.snap.attachments.length > 0 ? 92 : 0;', 'return this.snap.attachments.length > 0 ? 90 : 0;')],
-    ['输入卡高度忽略附件条增量', () => replaceOnce(shell,
-      'return this.expandedComposer() ? 102 + this.conversationAttachmentStripExtra() : 56;',
-      'return this.expandedComposer() ? 102 : 56;')],
+    ['输入卡高度忽略附件条增量', () => inNumberMethod('conversationCardHeight',
+      ' + this.conversationAttachmentStripExtra()', '')],
+    ['输入框退回单行 TextInput', () => replaceOnce(shell,
+      "TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',",
+      "TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',")],
+    ['回车仍触发 onSubmit 发送', () => replaceOnce(shell,
+      '        .onChange((text: string): void => { this.editSessionInput(text); })',
+      '        .onChange((text: string): void => { this.editSessionInput(text); })\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })')],
+    ['多行输入框高度写死 44vp', () => replaceOnce(shell,
+      '        .position({ x: this.expandedComposer() ? 26 : 64,',
+      '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,')],
+    ['发送按钮不再独立触发发送', () => replaceOnce(shell,
+      'submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}')],
     ['附件条无条件挂载（无附件也占位）', () => inSurface(shell,
       'if (this.snap.attachments.length > 0) {', 'if (true) {')],
     ['附件条条件退回随展开态切换', () => inSurface(shell,
@@ -583,11 +761,11 @@ function selfTest(shell) {
     ['输入栏退回固定展开高度', () => replaceOnce(shell,
       '.height(this.conversationCardHeight())', '.height(this.expandedComposer() ? 102 : 56)')],
     ['占位行仍可拦触摸', () => inSurface(shell,
-      '          .height(44)\n          .hitTestBehavior(HitTestMode.None)',
-      '          .height(44)\n          .hitTestBehavior(HitTestMode.Default)')],
-    ['占位行高度偏离 44vp', () => inSurface(shell,
-      '          .height(44)\n          .hitTestBehavior(HitTestMode.None)',
-      '          .height(40)\n          .hitTestBehavior(HitTestMode.None)')],
+      '          .height(this.conversationEditorHeight())\n          .hitTestBehavior(HitTestMode.None)',
+      '          .height(this.conversationEditorHeight())\n          .hitTestBehavior(HitTestMode.Default)')],
+    ['占位行高度未随多行编辑区增长', () => inSurface(shell,
+      '          .height(this.conversationEditorHeight())\n          .hitTestBehavior(HitTestMode.None)',
+      '          .height(44)\n          .hitTestBehavior(HitTestMode.None)')],
     ['占位行收起仍占位', () => inSurface(shell,
       '          .visibility(this.expandedComposer() ? Visibility.Visible : Visibility.None)\n        Row({ space: 5 }) {',
       '          .visibility(Visibility.Visible)\n        Row({ space: 5 }) {')],

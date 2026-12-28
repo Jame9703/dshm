@@ -788,8 +788,20 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
   need(surface.includes("tintedMaterial('regular', false,"), 'S13 输入栏材质参数被破坏');
 
   const composer = extractMethod(shell, 'ConversationComposer');
-  need(composer.includes("TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…' })"),
-    'S14 输入框原始绑定/占位不得改动');
+  need(composer.includes("TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',\n        controller: this.conversationEditorController })")
+    && composer.includes('.enterKeyType(EnterKeyType.NEW_LINE)')
+    && composer.includes('.lineHeight(COMPOSER_EDITOR_LINE_HEIGHT)')
+    && !composer.includes('TextInput('),
+    'S14 输入框必须改为实际 TextArea 多行绑定并保留原始占位与回车换行');
+  const inputChain = composer.slice(composer.indexOf('TextArea('), composer.indexOf('\n    }', composer.indexOf('TextArea(')));
+  need(/\.height\(this\.[A-Za-z0-9_]+(?:\([^)]*\))?\)/.test(inputChain)
+    && !/\.height\(44\)/.test(inputChain),
+    'S14a 输入框高度必须随多行内容增长动态计算，不得写死单行 44vp');
+  need(!composer.includes('.onSubmit('),
+    'S14c 回车必须换行，不得保留 onSubmit 发送');
+  need(surface.includes('ConversationSendButton({')
+    && surface.includes('submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }'),
+    'S14d 发送按钮须保持独立并由按钮显式触发 sendDraft');
   const badMaterials = shell.split('\n').filter((line) => line.includes('.systemMaterial(this.')
     && !line.includes('modelDefaultDone') && !line.includes('permissionDone'));
   need(badMaterials.length === 0, 'S15 不得新增无效的 .systemMaterial(this.*) 条件材质');
@@ -1180,6 +1192,34 @@ async function main() {
         label: '语音按钮收起被隐藏',
         shell: shell.replace('    .onClick(() => { this.toggleDictation(); })',
           '    .onClick(() => { this.toggleDictation(); })\n    .visibility(Visibility.None)'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '输入框退回单行 TextInput',
+        shell: shell.replace("TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',",
+          "TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',"),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '回车仍触发发送',
+        shell: shell.replace('        .onChange((text: string): void => { this.editSessionInput(text); })',
+          '        .onChange((text: string): void => { this.editSessionInput(text); })\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '输入框高度写死单行',
+        shell: shell.replace('        .position({ x: this.expandedComposer() ? 26 : 64,',
+          '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: '发送按钮不再独立触发发送',
+        shell: shell.replace('submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }',
+          'submit: (): void => {}'),
         dictation: dictationSource,
         strings: stringsRaw,
       }

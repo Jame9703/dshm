@@ -47,7 +47,7 @@ function fixture(shell, data, helperSource = helpers) {
     'questionReceiptCarrier', 'sameQuestionParts',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
-    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom'];
+    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom'];
   const logic = expandPrivate(shell, logicSeeds).map(name => privateBlock(shell, name));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
@@ -431,6 +431,8 @@ async function run(shell, data) {
   assert.equal(state.detailAtBottom, true);
   assert.equal(state.detailHasOverflow, true, '贴底长会话记录已溢出');
   assert.equal(state.detailStackFromEnd, true, '贴底长会话切换为栈底对齐');
+  // 文本域测量已在独立帧中排队，只统计消息列表的滚动帧。
+  state.conversationEditorMeasurePending = true;
   state.onAreaChange({ height: 800 }, { height: 460 });
   state.onComposerKeyboardChanged();
   assert.equal(timers.size, 0, '栈底对齐后键盘变化不安排第二次滚动');
@@ -947,7 +949,7 @@ function verifySheetKeyboard(source) {
     'showSheet', 'closeSheet', 'armSheetTouchGuard', 'clearSheetTouchGuard', 'isSheetGuardTap',
     'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem',
     'pendingSheetItems', 'syncPendingSheet', 'hidePendingSheet', 'pendingForSelected',
-    'onComposerKeyboardChanged', 'onFeatureSheetWillDisappear', 'onFeatureSheetDisappear',
+    'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'onFeatureSheetWillDisappear', 'onFeatureSheetDisappear',
     'composerFocusContextFor', 'armComposerFocusRestore', 'clearComposerFocusTimer',
     'clearComposerFocusArm', 'cancelComposerFocusRestore', 'composerFocusBlocked',
     'restoreComposerFocus', 'expandedComposer', 'homeLayoutVisible', 'compactHome', 'conversationBottomInset']);
@@ -975,7 +977,7 @@ function verifySheetKeyboard(source) {
       huaweiAccountOpen: false, cloudSyncOpen: false, systemPickerActive: false, dictationPermissionBusy: false,
       dictationPermissionDialogOpen: false,
       hub: {snapshot: () => state.snap}, tab: home ? 'home' : 'sessions', detailOpen: !home,
-      closingSheetCount: 0, sheet: 'model', featureSheetVisible: true, sheetDismissing: false,
+      conversationEditorMeasurePending: true, closingSheetCount: 0, sheet: 'model', featureSheetVisible: true, sheetDismissing: false,
       imeUnderlayHeight: 0, imeUnderlayTimer: -1, shellHeight: 512, keyboardOpen,
       composerFocusToken: 0, composerFocusTimer: -1, composerFocusTarget: '',
       sessionHasText: false, shortHomeViewport: false, bottomInset: 28,
