@@ -8,6 +8,8 @@
  */
 
 import type { ToolDiff } from './ToolDiff';
+import { mergeQuestionReply } from './QuestionReply';
+import type { AnsweredQuestion } from './QuestionReply';
 
 /** 角色 */
 export enum Speaker {
@@ -102,6 +104,8 @@ export interface TrajectoryItem {
   submittedPlanTitle?: string;
   /** .52 submittedPlan 投影的完整计划 Markdown。 */
   submittedPlanMarkdown?: string;
+  /** .52 已结算问答回执（普通提问/PTC/迟到回复；无回执时保留通用工具卡）。 */
+  questionReply?: AnsweredQuestion[];
   /** 工具状态（仅 TOOL） */
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
@@ -237,6 +241,10 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   merged.streaming = next.streaming;
   merged.expanded = next.expanded || previous.expanded;
   merged.internal = next.internal || previous.internal;
+  const questionReply: AnsweredQuestion[] | undefined = mergeQuestionReply(previous, next, merged);
+  if (questionReply !== undefined) {
+    merged.questionReply = questionReply;
+  }
   return merged;
 }
 

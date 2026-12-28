@@ -40,6 +40,8 @@ import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
+import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
+import type { AnsweredQuestion } from '../model/QuestionReply';
 import type { SessionDownload } from 'connection';
 import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson, readPath } from 'connection';
@@ -7580,6 +7582,34 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     }
   }
 
+  // PTC 的 ask_user_question 子调用按 .52 question-reply 契约投影到 subCallId 对应的工具卡。
+  if ((eventType === 'tool/ptc-dispatch-start' || eventType === 'tool/ptc-dispatch')
+    && data !== undefined && getString(data, 'name') === 'ask_user_question') {
+    const subCallId: string | undefined = getString(data, 'subCallId');
+    if (subCallId !== undefined && subCallId.length > 0) {
+      const ptc: TrajectoryItem = makeItem(`ev-call-${subCallId}`, TrajectoryKind.TOOL, time);
+      ptc.speaker = Speaker.ASSISTANT;
+      ptc.internal = false;
+      ptc.callId = subCallId;
+      ptc.toolName = 'ask_user_question';
+      ptc.toolArgs = asText(getField(data, 'arguments'));
+      if (eventType === 'tool/ptc-dispatch-start') {
+        ptc.toolState = ToolState.RUNNING;
+      } else {
+        const blocks: Object[] | undefined = getArray(data, 'content');
+        ptc.toolOutput = blocks === undefined ? '' : textFromBlocks(blocks);
+        if (getBoolean(data, 'isError') === true) {
+          ptc.toolState = ToolState.FAILED;
+          ptc.expanded = true;
+        } else {
+          ptc.toolState = ToolState.SUCCESS;
+        }
+      }
+      applyQuestionEvent(ptc, eventType, event, data, seq);
+      return ptc;
+    }
+  }
+
   // 审计类事件不进轨迹：它们没有用户可读内容，放进去只会淹没对话
   if (isAuditEventType(eventType)) {
     return undefined;
@@ -7740,6 +7770,14 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     if (retry.found) {
       item.title = `重试 ${asText(retry.value)}`;
     }
+  }
+  if (kind === TrajectoryKind.TOOL) {
+    applyQuestionEvent(item, eventType, event, data, seq);
+  }
+  const lateReply: AnsweredQuestion[] | undefined = lateQuestionReply(eventType, event, data);
+  if (lateReply !== undefined) {
+    item.questionReply = lateReply;
+    item.internal = false;
   }
   return item;
 }

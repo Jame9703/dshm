@@ -6,8 +6,8 @@
  * WebApp 热切换与账号菜单入口、远端代理路径前缀与 Origin 兼容。
  * 用法：node tools/check-mobile-ui.mjs [--self-test]
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -871,6 +871,303 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     const questionMutant = questionSource.replace('canSkip: false', 'canSkip: true');
     const rowsMutant = planPreviewChecks(previewSource, shell, panelsSource, questionMutant);
     must(baseline.some(([ok], index) => ok && !rowsMutant[index][0]), '检出计划审批可跳过语义回归');
+  }
+}
+
+// 历史已答题只读卡片：共享字段、组件只读渲染（展开/复制/标记跳过）与消息页接入，并保留审批/计划入口。
+{
+  const replyPath = 'phone/src/main/ets/mobile/MobileQuestionReply.ets';
+  const replyExists = existsSync(join(ROOT, replyPath));
+  const replySource = replyExists ? read(replyPath) : '';
+  const trajectorySource = read('appstate/src/main/ets/model/Trajectory.ets');
+  const appIndexSource = read('appstate/src/main/ets/Index.ets');
+  const shellSource = read('phone/src/main/ets/mobile/MobileShell.ets');
+  const panelsSource = read('phone/src/main/ets/mobile/MobileTurnPanels.ets');
+  const questionSource = read('phone/src/main/ets/mobile/MobileQuestionCard.ets');
+  const planSource = read('phone/src/main/ets/mobile/MobilePlanPreview.ets');
+  const stripComments2 = (source) => {
+    let out = '';
+    let i = 0;
+    while (i < source.length) {
+      const ch = source[i];
+      const next = source[i + 1];
+      if (ch === '"' || ch === "'" || ch === '`') {
+        const quote = ch;
+        out += ch;
+        i++;
+        while (i < source.length) {
+          const c = source[i];
+          out += c;
+          if (c === '\\' && i + 1 < source.length) {
+            out += source[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          if (c === quote) break;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        while (i < source.length && source[i] !== '\n') i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  };
+  const stripStrings2 = (code) => code.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, "''");
+  const resourceDir = join(ROOT, 'phone/src/main/resources/base/element');
+  const mobileStrings = new Map();
+  if (existsSync(resourceDir)) {
+    for (const name of readdirSync(resourceDir)) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        const data = JSON.parse(readFileSync(join(resourceDir, name), 'utf8'));
+        for (const entry of Array.isArray(data.string) ? data.string : []) {
+          if (entry && typeof entry.name === 'string' && typeof entry.value === 'string') {
+            mobileStrings.set(entry.name, entry.value);
+          }
+        }
+      } catch { /* 非文案资源不影响本块判定。 */ }
+    }
+  }
+  const appTexts = [];
+  const appRoot = join(ROOT, 'appstate/src/main/ets');
+  const collectApp = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) collectApp(full);
+      else if (entry.isFile() && full.endsWith('.ets')) {
+        appTexts.push({ rel: full.slice(appRoot.length + 1).split(sep).join('/'), text: stripComments2(readFileSync(full, 'utf8')) });
+      }
+    }
+  };
+  collectApp(appRoot);
+  const methodsOf = (code) => {
+    const map = new Map();
+    for (const [body, name] of code.matchAll(/^  (?:private )?(?:async )?(\w+)\([^\n]*\)[^{}\n]*\{[\s\S]*?^  \}/gm)) {
+      map.set(name, body);
+    }
+    return map;
+  };
+  const nearSkipCondition = (text, index) => {
+    const window = text.slice(Math.max(0, index - 900), index + 900);
+    return /length\s*(?:===|==|!==|!=|>|<)\s*0|length\s*$|\.length\s*>\s*0|skipped|empty|!\s*[\w.]+\.length/i.test(window);
+  };
+  const replyViewChecks = (input) => {
+    const reply = stripComments2(input.reply);
+    const shellCode = stripComments2(input.shell);
+    const panelsCode = stripComments2(input.panels);
+    const trajectory = stripComments2(input.trajectory);
+    const appIndex = stripComments2(input.index);
+    const questionCode = stripComments2(input.question);
+    const planCode = stripComments2(input.plan);
+    const appTextsNow = input.appTexts;
+    const replyCodeOnly = stripStrings2(reply);
+
+    const trajectoryBody = trajectory.match(/function mergeTrajectoryItem\([\s\S]*?^}/m)?.[0] ?? '';
+    const answeredInterface = appTextsNow.map(file => {
+      const match = file.text.match(/export\s+interface\s+AnsweredQuestion\b[^{]*\{([\s\S]*?)\n\}/);
+      if (!match) return undefined;
+      const fields = [...match[1].matchAll(/^\s*(\w+)\??\s*:/gm)].map(item => item[1]);
+      return { rel: file.rel, fields };
+    }).find(item => item !== undefined);
+    const answeredFields = answeredInterface?.fields ?? [];
+    const questionField = answeredFields.includes('question') ? 'question' : answeredFields.includes('title') ? 'title' : '';
+    const answerFields = ['answers', 'answer', 'answerText', 'selected', 'custom', 'values', 'skipped', 'reply', 'text'];
+    const presentAnswerFields = answerFields.filter(field => answeredFields.includes(field));
+    const trajectoryContract = /questionReply\s*\?\s*:\s*AnsweredQuestion\[\]\s*;/.test(trajectory)
+      && answeredInterface !== undefined
+      && /\bAnsweredQuestion\b/.test(appIndex)
+      && questionField.length > 0
+      && presentAnswerFields.length > 0
+      && /merged\.questionReply\s*=/.test(trajectoryBody)
+      && trajectoryBody.includes('questionReply');
+
+    const projectionText = appTextsNow.filter(file => file.rel !== 'model/Trajectory.ets').map(file => file.text).join('\n');
+    const projectionWritten = /(?:\.questionReply\s*=|questionReply\s*:)/.test(projectionText)
+      && /(?:user-question-reply|question-reply|answered-user-question)/.test(projectionText);
+    const readOnlyForbidden = /\b(?:answerQuestionGroup|answerQuestion|cancelQuestionGroup|decideApproval|questionDraftFor|sendAnswer|PendingQuestion|MobileQuestionCard|MobilePlanPreview|TextInput|TextArea|Checkbox|Radio|Toggle)\b/.test(reply)
+      || /\bhub\s*\./.test(reply)
+      || /@ts-ignore/.test(reply);
+    const strictArkTs = !/:\s*any\b|\bas\s+any\b|\bunknown\b|\bas\s+[A-Za-z_$]/.test(replyCodeOnly)
+      && !/\b(?:const|let|var)\s*[\{\[]/.test(replyCodeOnly);
+    const componentContract = /@Component[\s\S]{0,200}?export\s+struct\s+MobileQuestionReply\b/.test(reply)
+      && /import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*'appstate'/.test(reply)
+      && /\bAnsweredQuestion\b/.test((reply.match(/import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*'appstate'/) || ['', ''])[1])
+      && /@Prop\s+(?:private\s+)?questions\s*:\s*AnsweredQuestion\[\]/.test(reply)
+      && /@Prop\s+(?:private\s+)?at\s*:\s*number/.test(reply);
+
+    const eachQuestion = reply.match(/ForEach\s*\(\s*this\.questions\s*,\s*\(\s*(\w+)\s*:\s*AnsweredQuestion\b/);
+    const questionVar = eachQuestion ? eachQuestion[1] : '';
+    const questionRendered = questionVar.length > 0
+      && new RegExp('\\b' + questionVar + '\\.' + questionField + '\\b').test(reply);
+    const headerRendered = !answeredFields.includes('header')
+      || (questionVar.length > 0 && new RegExp('\\b' + questionVar + '\\.header\\b').test(reply));
+    const answerRendered = presentAnswerFields.some(field => new RegExp('\\.' + field + '\\b').test(reply));
+    const referencedKeys = [...new Set([...reply.matchAll(/\$r\('app\.string\.(\w+)'\)/g)].map(match => match[1]))];
+    const resourcesComplete = referencedKeys.every(key => mobileStrings.has(key));
+    const skipKeys = referencedKeys.filter(key => /skip|跳过/i.test(key + ' ' + (mobileStrings.get(key) ?? '')));
+    let skipMarked = false;
+    for (const key of skipKeys) {
+      const needle = "$r('app.string." + key + "')";
+      let cursor = 0;
+      while ((cursor = reply.indexOf(needle, cursor)) >= 0) {
+        if (nearSkipCondition(reply, cursor)) skipMarked = true;
+        cursor += needle.length;
+      }
+    }
+    if (!skipMarked) {
+      const literalSkip = /(['"])\s*(?:已跳过|跳过)\s*\1/g;
+      for (const match of reply.matchAll(literalSkip)) {
+        if (nearSkipCondition(reply, match.index ?? 0)) skipMarked = true;
+      }
+    }
+    const renderOk = questionRendered && headerRendered && answerRendered && resourcesComplete && skipMarked;
+
+    const toggleNames = [...reply.matchAll(/@State\s+(?:private\s+)?(\w+)\s*:\s*boolean\s*=\s*false\b/g)].map(match => match[1]);
+    const expandToggle = toggleNames.some(name => {
+      const flipped = new RegExp('this\\.' + name + '\\s*=\\s*!\\s*this\\.' + name).test(reply)
+        || new RegExp('this\\.' + name + '\\s*=\\s*(?:true|false)').test(reply);
+      const conditional = new RegExp('if\\s*\\(\\s*(?:!\\s*)?this\\.' + name + '\\b|this\\.' + name + '\\s*\\?|visibility\\(\\s*this\\.' + name + '\\b|maxLines\\(\\s*this\\.' + name + '\\b').test(reply);
+      return flipped && conditional;
+    });
+    const literalText = [...reply.matchAll(/'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"/g)]
+      .map(match => match[1] ?? match[2] ?? '').join('\n');
+    const labelPool = literalText + '\n' + referencedKeys.map(key => mobileStrings.get(key) ?? '').join('\n');
+    const expandLabels = /展开|expand/i.test(labelPool) && /收起|collapse|minimize|fold/i.test(labelPool);
+    const expandOk = expandToggle && expandLabels && /\.onClick\s*\(/.test(reply);
+
+    const copyImport = reply.match(/import\s*\{([^}]*)\}\s*from\s*'\.\/MarkdownView'/);
+    const copyImportOk = copyImport !== undefined && /\bcopyMobileText\b/.test(copyImport[1]);
+    const replyMethods = methodsOf(reply);
+    let copyCallOk = false;
+    let copyContentOk = false;
+    for (const arg of callArgs(reply, 'copyMobileText')) {
+      const value = arg.match(/^\s*this\.getUIContext\(\)\s*,\s*([\s\S]+?)\s*$/);
+      if (!value) continue;
+      const expression = value[1];
+      if (/^(?:''|""|``)$/.test(expression)) continue;
+      copyCallOk = true;
+      const helper = expression.match(/^this\.(\w+)\(/);
+      const copyBody = helper && replyMethods.has(helper[1]) ? replyMethods.get(helper[1]) : reply;
+      if (/question|header|title|answer|skipped/i.test(copyBody) && /join\s*\(|\\n/.test(copyBody)) {
+        copyContentOk = true;
+      }
+    }
+    const copyOk = copyImportOk && copyCallOk && copyContentOk && /\.onClick\s*\(/.test(reply);
+
+    const importedReply = [shellCode, panelsCode].some(code =>
+      /import\s*\{[^}]*\bMobileQuestionReply\b[^}]*\}\s*from\s*'\.\/MobileQuestionReply'/.test(code));
+    const shellMethods = new Map([...methodsOf(shellCode), ...methodsOf(panelsCode)]);
+    const conversationRow = shellMethods.get('ConversationEntryRow') ?? '';
+    const assistantCard = shellMethods.get('AssistantTurnCard') ?? '';
+    const questionPartsMethod = shellMethods.get('questionParts') ?? '';
+    const appendReceipt = shellCode.match(/^  (?:private )?(?:async )?appendQuestionReceipt\([\s\S]*?^  \}/m)?.[0] ?? '';
+    const hasReceipt = shellMethods.get('hasQuestionReceipt') ?? '';
+    const entriesBuilder = shellMethods.get('conversationEntries') ?? '';
+    const replyCalls = callArgs(assistantCard, 'MobileQuestionReply');
+    const replyCallOk = replyCalls.length > 0 && replyCalls.some(arg =>
+      /\bquestions\s*:/.test(arg) && /\bat\s*:/.test(arg) && /\bquestionReply\b/.test(arg)
+      && !/\bquestions\s*:\s*\[\s*\]/.test(arg) && !/\bat\s*:\s*0\b/.test(arg));
+    const questionCardGuard = /if\s*\(\s*this\.questionParts\(entry\)\.length\s*>\s*0\s*\)/.test(assistantCard)
+      && /ForEach\s*\(\s*this\.questionParts\(entry\)\s*,\s*\(\s*part\s*:\s*ConversationPart\s*\)/.test(assistantCard)
+      && assistantCard.indexOf('MobileQuestionReply(') > assistantCard.indexOf('this.questionParts(entry)');
+    const receiptFlow = /entry\.parts\[i\]\.kind\s*===\s*'question'/.test(questionPartsMethod)
+      && /questionReply/.test(hasReceipt)
+      && /questionReply/.test(appendReceipt)
+      && /kind\s*:\s*'question'/.test(appendReceipt)
+      && /entry\.parts\.splice\(/.test(appendReceipt)
+      && /questionReceiptCarrier\(/.test(entriesBuilder)
+      && /appendQuestionReceipt\(/.test(entriesBuilder)
+      && /hasQuestionReceipt\(/.test(entriesBuilder)
+      && /pendingReceipts/.test(entriesBuilder);
+    const ordinaryUserBubble = /entry\.role\s*===\s*'user'/.test(conversationRow)
+      && /Text\(entry\.body\)/.test(conversationRow)
+      && /this\.AssistantTurnCard\(entry\)/.test(conversationRow);
+    const historyWired = importedReply && replyCallOk && questionCardGuard && receiptFlow && ordinaryUserBubble;
+    const planWired = [shellCode, panelsCode].some(code =>
+      /import\s*\{[^}]*\b(?:MobilePlanTile|MobilePlanPreview)\b[^}]*\}\s*from\s*'\.\/MobilePlanPreview'/.test(code)
+      && /\b(?:MobilePlanTile|MobilePlanPreview)\s*\(/.test(code));
+    const approvalPlanPreserved = shellCode.includes('decideApproval(')
+      && shellCode.includes('answerQuestionGroup(')
+      && /MobileQuestionCard\s*\(\s*\{/.test(shellCode)
+      && /this\.PendingCard\(row\.pending\)/.test(shellCode)
+      && questionCode.includes("planReview: item.id.endsWith('#plan-review'), approveLabel: 'Approve', canSkip: false")
+      && questionCode.includes('if (this.draft.current().canSkip && !this.draft.current().planReview)')
+      && planWired
+      && /@Component[\s\S]*?export\s+struct\s+MobilePlanTile\b/.test(planCode)
+      && /@Component[\s\S]*?export\s+struct\s+MobilePlanPreview\b/.test(planCode);
+
+    return [
+      [trajectoryContract, '已答题历史字段：TrajectoryItem.questionReply?: AnsweredQuestion[] 已导出且合并保留'],
+      [projectionWritten, '历史提问投影：appstate 写入 questionReply 并识别 question-reply/user-question-reply'],
+      [componentContract, 'MobileQuestionReply 按约定导出并接收 questions: AnsweredQuestion[] 与 at: number'],
+      [!readOnlyForbidden && strictArkTs, 'MobileQuestionReply 只读且符合严格 ArkTS 子集（无 any/unknown/as、无提交/输入控件）'],
+      [renderOk, '已答题卡片逐题展示题目与答案，缺失答案标记跳过且文案资源齐全'],
+      [expandOk, '已答题卡片默认收起，可点击展开/收起'],
+      [copyOk, '已答题卡片复制完整题目与答案文本'],
+      [importedReply && historyWired, '手机壳接入 MobileQuestionReply({questions,at})，历史已答分支先于普通用户气泡'],
+      [approvalPlanPreserved, '保留待处理审批/提问与计划预览原有链路'],
+    ];
+  };
+  const baseInput = {
+    reply: replySource, shell: shellSource, panels: panelsSource, trajectory: trajectorySource,
+    index: appIndexSource, question: questionSource, plan: planSource, appTexts,
+  };
+  const rows = replyViewChecks(baseInput);
+  must(replyExists && rows[0][0], '已答题历史字段：TrajectoryItem.questionReply?: AnsweredQuestion[] 已导出且合并保留');
+  for (const [condition, label] of rows.slice(1)) must(replyExists && condition, label);
+  if (process.argv.includes('--self-test') && replyExists && rows.every(([ok]) => ok)) {
+    const mutants = [];
+    const addMutant = (input, label) => {
+      const after = replyViewChecks(input);
+      must(rows.some(([ok], index) => ok && !after[index][0]), label);
+    };
+    const mutatedReply = (source) => source !== replySource;
+    let candidate = replySource.replace(/export\s+struct\s+MobileQuestionReply\b/, '// export struct MobileQuestionReply');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出 MobileQuestionReply 导出缺失');
+    candidate = replySource.replace(/questions\s*:\s*AnsweredQuestion\[\]/, 'questions: string[]');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出 MobileQuestionReply questions 契约漂移');
+    candidate = replySource.replace(/build\s*\(\s*\)\s*\{/, 'build() {\n    this.hub.answerQuestionGroup();');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出已答题卡片写操作/非只读回归');
+    candidate = replySource.replace('@Component', 'const leaked: any = 1;\n@Component');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出严格 ArkTS 子集回归');
+    candidate = replySource.replace(/(this\.\w+)\s*=\s*!\s*\1/, '$1 = $1');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出展开/收起切换回归');
+    candidate = replySource.replaceAll('copyMobileText(', 'noCopy(');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出复制入口缺失');
+    candidate = replySource.replace(/\$r\('app\.string\.[^']*skip[^']*'\)/gi, "$r('app.string.mobile_questions_expand')")
+      .replace(/(['"])\s*(?:已跳过|跳过)\s*\1/g, "$1—$1");
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出跳过标记缺失');
+    candidate = trajectorySource.replace(/questionReply\s*\?\s*:\s*AnsweredQuestion\[\]\s*;/, 'legacyReply?: AnsweredQuestion[];');
+    if (candidate !== trajectorySource) addMutant({ ...baseInput, trajectory: candidate }, '检出 TrajectoryItem.questionReply 字段缺失');
+    candidate = trajectorySource.replace(/(function mergeTrajectoryItem\([\s\S]*?^})/m, body => body.replaceAll('questionReply', 'legacyReply'));
+    if (candidate !== trajectorySource) addMutant({ ...baseInput, trajectory: candidate }, '检出合并轨迹丢失 questionReply');
+    const brokenProjection = appTexts.map(file => file.rel === 'model/Trajectory.ets'
+      ? file : { ...file, text: file.text.replaceAll('questionReply', 'legacyReply') });
+    if (brokenProjection.some((file, i) => file.text !== appTexts[i].text)) {
+      addMutant({ ...baseInput, appTexts: brokenProjection }, '检出历史已答题投影缺失');
+    }
+    candidate = shellSource.replaceAll('MobileQuestionReply(', 'LegacyReply(');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出 MobileQuestionReply 接线缺失');
+    candidate = shellSource.replace("kind: 'question'", "kind: 'tool'");
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出已答题回执部件未进入只读卡片链路');
+    candidate = shellSource.replace('if (this.questionParts(entry).length > 0) {', 'if (false) {');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出已答题卡片渲染条件缺失');
+    candidate = shellSource.replaceAll('decideApproval(', 'legacyApproval(');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出原有审批入口回归');
+    candidate = shellSource.replaceAll("from './MobilePlanPreview'", "from './LegacyPlanPreview'");
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出原有计划预览入口回归');
   }
 }
 

@@ -1,0 +1,52 @@
+{
+  "string": [
+    {
+      "name": "mobile_question_reply_answered",
+      "value": "已回答"
+    },
+    {
+      "name": "mobile_question_reply_count",
+      "value": "已回答 %d 题"
+    },
+    {
+      "name": "mobile_question_reply_skipped_count",
+      "value": "已跳过 %d 题"
+    },
+    {
+      "name": "mobile_question_reply_mixed",
+      "value": "已答 %d 题 · 跳过 %d 题"
+    },
+    {
+      "name": "mobile_question_reply_skipped",
+      "value": "已跳过"
+    },
+    {
+      "name": "mobile_question_reply_answer_label",
+      "value": "回答："
+    },
+    {
+      "name": "mobile_question_reply_copy",
+      "value": "复制回答"
+    },
+    {
+      "name": "mobile_question_reply_copy_group_aria",
+      "value": "复制整组问答"
+    },
+    {
+      "name": "mobile_question_reply_copy_item_aria",
+      "value": "复制此题回答"
+    },
+    {
+      "name": "mobile_question_reply_expand",
+      "value": "展开全部问答"
+    },
+    {
+      "name": "mobile_question_reply_collapse",
+      "value": "收起问答"
+    },
+    {
+      "name": "mobile_question_reply_empty",
+      "value": "暂无可显示的回答"
+    }
+  ]
+}

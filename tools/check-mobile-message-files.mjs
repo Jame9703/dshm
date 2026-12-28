@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const model = read('appstate/src/main/ets/model/Trajectory.ets');
+const replies = read('appstate/src/main/ets/model/QuestionReply.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const events = read('dshcompat/src/main/ets/RemoteEvents.ets');
 const schemas = read('dshcompat/src/main/ets/EventShape.ets');
@@ -26,6 +27,7 @@ function extractMethod(source, name) {
 async function verify(source, trajectory) {
   const parts = [
     json,
+    replies.replace(/^import .*$/gm, ''),
     ...['makeItem', 'mergeTrajectoryItem'].map(n => extract(trajectory, n)),
     ...['isUserAuthoredEvent', 'isSystemAuthoredEvent', 'isConversationVisibleEvent'].map(n => extract(events, n)),
     extract(schemas, 'slotBinding'),

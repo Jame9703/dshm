@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const trajectory = read('appstate/src/main/ets/model/Trajectory.ets');
+const replies = read('appstate/src/main/ets/model/QuestionReply.ets');
 const shapes = read('dshcompat/src/main/ets/EventShape.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const labels = read('appstate/src/main/ets/model/Present.ets');
@@ -26,7 +27,7 @@ function verify(service, model) {
   const table = shapes.match(/export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m)?.[0];
   assert.ok(table);
   const source = [
-    json, table, method(shapes, 'slotBinding'), method(labels, 'toolStateLabel'),
+    json, replies.replace(/^import .*$/gm, ''), table, method(shapes, 'slotBinding'), method(labels, 'toolStateLabel'),
     ...['makeItem', 'mergeTrajectoryItem'].map(name => method(model, name)),
     ...['projectWireRecord', 'resolveSlot', 'splitBlocks', 'isToolCallBlock', 'isReasoningBlock',
       'submittedPlanOf', 'boolSlot', 'applyToolSlots', 'textFromBlocks', 'asText'].map(name => method(service, name)),

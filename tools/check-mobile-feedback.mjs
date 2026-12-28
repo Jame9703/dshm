@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const model = read('appstate/src/main/ets/model/Trajectory.ets');
+const replies = read('appstate/src/main/ets/model/QuestionReply.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const compat = file => read('dshcompat/src/main/ets/' + file + '.ets');
 const aliases = compat('Aliases');
@@ -24,7 +25,7 @@ function extract(source, name, member = false) {
 
 function compile(source) {
   const parts = [
-    json, extract(compat('EventShape'), 'slotBinding'),
+    json, replies.replace(/^import .*$/gm, ''), extract(compat('EventShape'), 'slotBinding'),
     ...['makeItem', 'mergeTrajectoryItem'].map(n => extract(model, n)),
     ...['isUserAuthoredEvent', 'isSystemAuthoredEvent', 'isConversationVisibleEvent'].map(n => extract(events, n)),
     ...aliases.match(/^export const (?:SESSION|MESSAGE)_FEEDBACK_\w+_ENDPOINT:.*$/gm),

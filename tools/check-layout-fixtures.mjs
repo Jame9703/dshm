@@ -43,6 +43,8 @@ const PURE_FILES = [
   'appstate/src/main/ets/ui/NavigationController.ets',
   // 回合模型（§8）：纯逻辑，可在本机直接执行
   'appstate/src/main/ets/model/Trajectory.ets',
+  // 已结算问答回执投影（Trajectory 合并时需要）；仅依赖 connection 的 JsonValue 纯函数
+  'appstate/src/main/ets/model/QuestionReply.ets',
   'appstate/src/main/ets/model/Turns.ets',
   'appstate/src/main/ets/model/Search.ets',
   'appstate/src/main/ets/model/Markdown.ets',
@@ -184,6 +186,23 @@ function buildAndLoad() {
   // 只给 tsc 一个类型入口（.d.ts 不产 JS），真身仍是被编译的 platform.ts。
   writeFileSync(join(platformDir, 'index.d.ts'), "export * from '../../platform';\n", 'utf8');
 
+  /*
+   * QuestionReply.ets 从 'connection' 取 JSON 安全取值（getArray/getBoolean/getField/getRecord/getString/parseJson）。
+   * connection 的协议层依赖 @kit.NetworkKit 等设备 API，无法在本机 TS 编译；但这些取值工具全部位于
+   * 零 import 的 `connection/src/main/ets/protocol/JsonValue.ets`。这里把**同一份真实源文件**原样编译，
+   * 再像 platform 一样让裸模块 `connection` 指向它——不是手写桩，取值语义漂移会被断言如实抓到。
+   */
+  const connectionJson = join(ROOT, 'connection/src/main/ets/protocol/JsonValue.ets');
+  if (!existsSync(connectionJson)) {
+    console.error('缺文件：connection/src/main/ets/protocol/JsonValue.ets（fixture 的 JSON 取值来源）');
+    process.exit(2);
+  }
+  const connectionDir = join(SRC, 'node_modules', 'connection');
+  mkdirSync(connectionDir, { recursive: true });
+  cpSync(connectionJson, join(SRC, 'JsonValue.ts'));
+  tsFiles.push(join(SRC, 'JsonValue.ts'));
+  writeFileSync(join(connectionDir, 'index.d.ts'), "export * from '../../JsonValue';\n", 'utf8');
+
   try {
     execFileSync(process.execPath, [
       tsc,
@@ -211,6 +230,13 @@ function buildAndLoad() {
   writeFileSync(join(outPlatform, 'package.json'),
     `${JSON.stringify({ name: 'platform', version: '0.0.0', main: 'index.js' }, null, 2)}\n`, 'utf8');
   writeFileSync(join(outPlatform, 'index.js'), "module.exports = require('../../platform.js');\n", 'utf8');
+
+  // connection 运行期同样落回已编译的真实 JsonValue.js（而非另写一份实现）。
+  const outConnection = join(OUT, 'node_modules', 'connection');
+  mkdirSync(outConnection, { recursive: true });
+  writeFileSync(join(outConnection, 'package.json'),
+    `${JSON.stringify({ name: 'connection', version: '0.0.0', main: 'index.js' }, null, 2)}\n`, 'utf8');
+  writeFileSync(join(outConnection, 'index.js'), "module.exports = require('../../JsonValue.js');\n", 'utf8');
 
   // 运行时垫片：`Tokens.ets` 在**模块顶层**就调 ArkUI 全局 `$r(...)` 取系统资源，
   // 而 Node 里没有这个全局（实测：直接 require 会 `ReferenceError: $r is not defined`）。

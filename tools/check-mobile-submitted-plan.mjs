@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const model = read('appstate/src/main/ets/model/Trajectory.ets');
+const replies = read('appstate/src/main/ets/model/QuestionReply.ets');
 const shapes = read('dshcompat/src/main/ets/EventShape.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -24,7 +25,7 @@ function enumOf(source, name) {
 
 function compile(service, trajectory) {
   const code = [
-    json,
+    json, replies.replace(/^import .*$/gm, ''),
     shapes.match(/export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m)[0],
     extract(shapes, 'slotBinding'),
     'const eventShapeOf = type => SESSION_EVENT_SHAPES.find(row => row.type === type);',
@@ -189,7 +190,10 @@ async function verify(service, trajectory) {
   const ptcOther = frame('tool/ptc-dispatch-start', { ...startData, name: 'ask_user_question' }, 31);
   assert.equal(ptcOther.submittedPlanTitle, undefined);
   assert.equal(ptcOther.submittedPlanMarkdown, undefined);
-  assert.notEqual(ptcOther.id, 'ev-call-' + subCallId);
+  assert.equal(ptcOther.questionReply, undefined);
+  // .52 问答 PTC 已有独立工具卡投影，但仍绝不附带计划字段。
+  assert.equal(ptcOther.toolName, 'ask_user_question');
+  assert.equal(ptcOther.id, 'ev-call-' + subCallId);
 
   // Forged or malformed plan events are ignored and never throw.
   const badCalls = [

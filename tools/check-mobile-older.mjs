@@ -10,6 +10,7 @@ const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8'
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
 const model = read('appstate/src/main/ets/model/Trajectory.ets');
+const replies = read('appstate/src/main/ets/model/QuestionReply.ets');
 const shapes = read('dshcompat/src/main/ets/EventShape.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 
@@ -33,7 +34,7 @@ function compile(source, api) {
     assert.match(method(source, name), /this\.historyWindow = undefined/, '切换或清理未取消旧窗口');
   }
   const code = [
-    json, extract(shapes, /export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m), fn(shapes, 'slotBinding'),
+    json, replies.replace(/^import .*$/gm, ''), extract(shapes, /export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m), fn(shapes, 'slotBinding'),
     'const eventShapeOf = type => SESSION_EVENT_SHAPES.find(shape => shape.type === type);',
     ...['makeItem', 'mergeTrajectoryItem', 'indexOfItem'].map(name => fn(model, name)),
     ...['sessionPagePayload', 'sessionPageEndpoint', 'projectSessionPage', 'emptyObjectList',

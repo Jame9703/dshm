@@ -78,6 +78,7 @@ import type {
   AccountOverview,
   AccountWallet,
   ActionNotice,
+  AnsweredQuestion,
   AskUserQuestionAnswerItem,
   AgentPresetRow,
   AttachOutcome,
@@ -203,6 +204,7 @@ import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
+import { MobileQuestionReply } from './MobileQuestionReply';
 import { AboutPanel } from '../view/AboutPanel';
 
 import {
@@ -10224,6 +10226,105 @@ export struct MobileShell {
     return undefined;
   }
 
+  private hasQuestionReceipt(item: TrajectoryItem): boolean {
+    const reply: AnsweredQuestion[] | undefined = item.questionReply;
+    return reply !== undefined && reply.length > 0;
+  }
+
+  private sameQuestionReceiptValues(left: AnsweredQuestion[] | undefined,
+    right: AnsweredQuestion[] | undefined): boolean {
+    if (left === right) {
+      return true;
+    }
+    if (left === undefined || right === undefined || left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i++) {
+      const a: AnsweredQuestion = left[i];
+      const b: AnsweredQuestion = right[i];
+      if (a.id !== b.id || a.header !== b.header || a.question !== b.question ||
+        a.values.length !== b.values.length) {
+        return false;
+      }
+      for (let j = 0; j < a.values.length; j++) {
+        if (a.values[j] !== b.values[j]) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private questionReceiptKey(item: TrajectoryItem): string {
+    return item.callId.length > 0 ? `question:call:${item.callId}` : `question:item:${item.id}`;
+  }
+
+  private appendQuestionReceipt(entry: ConversationEntry, item: TrajectoryItem,
+    seen: TrajectoryItem[] | undefined = undefined): void {
+    if (!this.hasQuestionReceipt(item)) {
+      return;
+    }
+    if (seen !== undefined) {
+      for (let i = 0; i < seen.length; i++) {
+        const prior: TrajectoryItem = seen[i];
+        if ((prior.callId.length > 0 && item.callId.length > 0 && prior.callId === item.callId) ||
+          ((prior.callId.length === 0 || item.callId.length === 0) &&
+            this.sameQuestionReceiptValues(prior.questionReply, item.questionReply))) {
+          return;
+        }
+      }
+    }
+    const key: string = this.questionReceiptKey(item);
+    let insertAt: number = 0;
+    for (let i = 0; i < entry.parts.length; i++) {
+      const part: ConversationPart = entry.parts[i];
+      if (part.kind !== 'question') {
+        continue;
+      }
+      insertAt = i + 1;
+      if (part.id === key || this.sameQuestionReceiptValues(part.item.questionReply, item.questionReply)) {
+        return;
+      }
+    }
+    entry.parts.splice(insertAt, 0, { id: key, kind: 'question', text: '', item: item });
+    if (seen !== undefined) {
+      seen.push(item);
+    }
+  }
+
+  private questionReceiptCarrier(items: TrajectoryItem[],
+    seen: TrajectoryItem[] | undefined = undefined): ConversationEntry | undefined {
+    if (items.length === 0) {
+      return undefined;
+    }
+    const first: TrajectoryItem = items[0];
+    const last: TrajectoryItem = items[items.length - 1];
+    const entry: ConversationEntry = newConversationEntry(`assistant:question:${first.id}`, 'assistant', last.at, first);
+    for (let i = 0; i < items.length; i++) {
+      this.appendQuestionReceipt(entry, items[i], seen);
+    }
+    entry.at = last.at;
+    return conversationEntryHasContent(entry) ? entry : undefined;
+  }
+
+  private sameQuestionParts(left: ConversationEntry, right: ConversationEntry): boolean {
+    if (left.parts.length !== right.parts.length) {
+      return false;
+    }
+    for (let i = 0; i < left.parts.length; i++) {
+      const a: ConversationPart = left.parts[i];
+      const b: ConversationPart = right.parts[i];
+      if (a.kind !== 'question') {
+        continue;
+      }
+      if (b.kind !== 'question' || a.id !== b.id ||
+        !this.sameQuestionReceiptValues(a.item.questionReply, b.item.questionReply)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * 对话视图条目：同一用户消息之后、下一条用户消息之前的助手消息 / 思考 / 工具 / 错误
    * 合并到一张助手卡，避免 Host 分步落盘的大模型输出显示成很多段。
@@ -10235,10 +10336,22 @@ export struct MobileShell {
     }
     const out: ConversationEntry[] = [];
     let current: ConversationEntry | undefined = undefined;
+    const pendingReceipts: TrajectoryItem[] = [];
+    const seenReceipts: TrajectoryItem[] = [];
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
     for (let i = 0; i < trajectory.length; i++) {
       const item: TrajectoryItem = trajectory[i];
+      const hasReceipt: boolean = this.hasQuestionReceipt(item);
       if (item.internal) {
+        if (hasReceipt && item.kind === TrajectoryKind.MESSAGE) {
+          if (current !== undefined) {
+            if (conversationEntryHasContent(current)) {
+              out.push(current);
+            }
+            current = undefined;
+          }
+          pendingReceipts.push(item);
+        }
         continue;
       }
       // 系统注入的上下文提醒不是用户可见对话（官方 Web 会话区同样不展示）
@@ -10247,11 +10360,28 @@ export struct MobileShell {
         continue;
       }
       if (item.kind === TrajectoryKind.MESSAGE && item.speaker === Speaker.USER) {
+        if (hasReceipt) {
+          if (current !== undefined) {
+            if (conversationEntryHasContent(current)) {
+              out.push(current);
+            }
+            current = undefined;
+          }
+          pendingReceipts.push(item);
+          continue;
+        }
         if (current !== undefined) {
           if (conversationEntryHasContent(current)) {
             out.push(current);
           }
           current = undefined;
+        }
+        if (pendingReceipts.length > 0) {
+          const carrier: ConversationEntry | undefined = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+          pendingReceipts.length = 0;
+          if (carrier !== undefined) {
+            out.push(carrier);
+          }
         }
         const entry: ConversationEntry = newConversationEntry(`user:${item.id}`, 'user', item.at, item);
         entry.body = item.relayKind ? item.body : item.userText ?? item.body;
@@ -10262,11 +10392,18 @@ export struct MobileShell {
         || item.kind === TrajectoryKind.TOOL || item.kind === TrajectoryKind.ERROR) {
         if (current === undefined) {
           current = newConversationEntry(`assistant:${item.id}`, 'assistant', item.at, item);
+          for (let pending = 0; pending < pendingReceipts.length; pending++) {
+            this.appendQuestionReceipt(current, pendingReceipts[pending], seenReceipts);
+          }
+          pendingReceipts.length = 0;
         }
         if (item.at > current.at) {
           current.at = item.at;
         }
         if (item.kind === TrajectoryKind.MESSAGE) {
+          if (hasReceipt) {
+            this.appendQuestionReceipt(current, item, seenReceipts);
+          }
           if (item.reasoning.length > 0) {
             current.reasoning = joinConversationText(current.reasoning, item.reasoning);
           }
@@ -10283,8 +10420,12 @@ export struct MobileShell {
         } else if (item.kind === TrajectoryKind.REASONING) {
           current.reasoning = joinConversationText(current.reasoning, item.body);
         } else if (item.kind === TrajectoryKind.TOOL) {
-          current.tools.push(item);
-          current.parts.push({ id: `tool:${item.id}`, kind: 'tool', text: '', item: item });
+          if (hasReceipt) {
+            this.appendQuestionReceipt(current, item, seenReceipts);
+          } else {
+            current.tools.push(item);
+            current.parts.push({ id: `tool:${item.id}`, kind: 'tool', text: '', item: item });
+          }
         } else {
           const detail: string = item.title.length > 0 && item.title !== item.body
             ? joinConversationText(item.title, item.body) : item.body;
@@ -10300,12 +10441,27 @@ export struct MobileShell {
         }
         current = undefined;
       }
+      if (pendingReceipts.length > 0) {
+        const carrier: ConversationEntry | undefined = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+        pendingReceipts.length = 0;
+        if (carrier !== undefined) {
+          out.push(carrier);
+        }
+      }
       const standalone: ConversationEntry = newConversationEntry(`item:${item.id}`, 'item', item.at, item);
       standalone.item = item;
       out.push(standalone);
     }
     if (current !== undefined && conversationEntryHasContent(current)) {
       out.push(current);
+      current = undefined;
+    }
+    if (pendingReceipts.length > 0) {
+      const carrier: ConversationEntry | undefined = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+      pendingReceipts.length = 0;
+      if (carrier !== undefined) {
+        out.push(carrier);
+      }
     }
     // 同位置和追加直接比较；前插、移除或重排时才索引剩余历史，保证未变条目的键稳定。
     let shifted: Map<string, ConversationEntry> | undefined = undefined;
@@ -10322,7 +10478,7 @@ export struct MobileShell {
       if (shifted !== undefined) {
         prior = shifted.get(next.id);
       }
-      if (prior !== undefined && sameConversationEntry(prior, next)) {
+      if (prior !== undefined && sameConversationEntry(prior, next) && this.sameQuestionParts(prior, next)) {
         out[i] = prior;
       } else {
         // 助手卡收到新工具结果或正文时 ID 不变，必须换键；无需再拼接和哈希整段内容。
@@ -12684,9 +12840,19 @@ export struct MobileShell {
         .lineHeight(21)
         .width('100%')
         .copyOption(CopyOptions.LocalDevice)
-    } else {
+    } else if (part.kind === 'text') {
       this.AnswerText(part.text, part.item.streaming, part.item.id)
     }
+  }
+
+  private questionParts(entry: ConversationEntry): ConversationPart[] {
+    const parts: ConversationPart[] = [];
+    for (let i = 0; i < entry.parts.length; i++) {
+      if (entry.parts[i].kind === 'question') {
+        parts.push(entry.parts[i]);
+      }
+    }
+    return parts;
   }
 
   @Builder
@@ -12866,6 +13032,17 @@ export struct MobileShell {
       }
       if (this.showCodeWork && this.foldableTurn(entry)) {
         this.WorkSteps(entry)
+      }
+      if (this.questionParts(entry).length > 0) {
+        Column({ space: 8 }) {
+          ForEach(this.questionParts(entry), (part: ConversationPart) => {
+            MobileQuestionReply({
+              questions: part.item.questionReply ?? [],
+              at: part.item.at
+            })
+          }, (part: ConversationPart): string => part.id)
+        }
+        .width('100%')
       }
       if (this.turnIsFolded(entry)) {
         if (this.chatFinalOnly && this.showCodeWork && !this.activeWork(entry)) {

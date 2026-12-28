@@ -91,6 +91,7 @@ export type {
   PendingItem,
   TrajectoryItem
 } from './model/Trajectory';
+export type { AnsweredQuestion } from './model/QuestionReply';
 
 // ── 呈现层纯函数 ──
 export {

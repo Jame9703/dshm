@@ -23,6 +23,8 @@ function block(source, start, end) {
 
 function fixture(shell, data, helperSource = helpers) {
   const logic = ['applySnapshot', 'selectedSession', 'conversationEntries', 'pendingForSelected',
+    'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
+    'questionReceiptCarrier', 'sameQuestionParts',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
@@ -595,6 +597,88 @@ function verifyOrderedParts(shell, helperSource) {
   assert.equal(rows.getData(1).entry.parts[0].text, '重试 2');
 }
 
+function verifyQuestionReceipts(shell, helperSource) {
+  assert.match(shell, /import \{ MobileQuestionReply \} from '\.\/MobileQuestionReply';/);
+  const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
+  const receiptAt = card.indexOf('MobileQuestionReply({');
+  const bodyAt = card.indexOf('if (this.turnIsFolded(entry))');
+  assert.ok(receiptAt > card.indexOf('this.WorkSteps(entry)') && receiptAt < bodyAt,
+    '回执应在工作步骤外、正文折叠分支上方显示');
+  const steps = block(shell, '  WorkSteps(entry: ConversationEntry) {', '\n  }');
+  assert.ok(!steps.includes('MobileQuestionReply'), '折叠工作步骤内不得重复渲染回执');
+  const partView = block(shell, '  ConversationPartView(part: ConversationPart) {', '\n  }');
+  assert.ok(!partView.includes('MobileQuestionReply') && partView.includes("part.kind === 'text'"),
+    '展开片段不得重复回执，且普通文本仍需显示');
+
+  const { state, rows, tick } = fixture(shell, models, helperSource);
+  const apply = trajectory => {
+    state.applySnapshot({ phase: 'live', selectedSessionId: 'q', running: false,
+      trajectory, pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+  };
+  const reply = [{ id: 'q1', header: '方式', question: '继续吗', values: ['继续'] }];
+  const user = message(0);
+  const before = { ...message(1), body: '先说明', reasoning: '思考问题' };
+  const ask = { ...message(2), kind: 'tool', body: '', toolName: 'ask_user_question',
+    toolArgs: '{"questions":[{"id":"q1","question":"继续吗"}]}', toolState: 'success', callId: 'ask-1',
+    toolOutput: '{"answers":[{"id":"q1","selected":["继续"]}]}', questionReply: reply };
+  const after = { ...message(3), body: '完成' };
+  apply([user, before, ask, after]);
+  assert.equal(rows.totalCount(), 2);
+  const row = rows.getData(1);
+  let entry = row.entry;
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question', 'text', 'text']);
+  assert.equal(entry.parts[0].id, 'question:call:ask-1', '回执 key 按 callId 稳定生成');
+  assert.equal(entry.parts[0].item, ask);
+  assert.equal(entry.tools.length, 0, '已完成问答工具不得在工作步骤重复计数');
+  assert.equal(entry.reasoning, '思考问题');
+  assert.equal(entry.body, '先说明\n\n完成');
+  apply([user, { ...before }, { ...ask }, { ...after }]);
+  assert.equal(rows.getData(1), row, '等价回执重投影复用行缓存');
+  apply([user, { ...before }, { ...ask, questionReply: [{ ...reply[0], values: ['停止'] }] }, { ...after }]);
+  assert.notEqual(rows.getData(1).key, row.key, '回执内容变化必须更新行键');
+  assert.equal(rows.getData(1).entry.parts[0].item.questionReply[0].values[0], '停止');
+
+  const normal = { ...message(4), kind: 'tool', body: '', toolName: 'read', toolState: 'success',
+    callId: 'read-1', toolOutput: 'ok' };
+  const failed = { ...message(5), kind: 'tool', body: '', toolName: 'ask_user_question', toolState: 'failed',
+    callId: 'ask-bad', toolOutput: '{"answers":[bad' };
+  apply([user, normal, failed, after]);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.tools.length, 2, '普通工具与失败 JSON 继续走原工具行');
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['tool', 'tool', 'text']);
+
+  apply([user, ask]);
+  assert.equal(rows.totalCount(), 2, '单独工具回合也保留回执卡');
+  entry = rows.getData(1).entry;
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question']);
+  assert.equal(entry.tools.length, 0);
+
+  const late = { ...message(2), speaker: 'user', body: '{"kind":"answer_to_pending_question"}',
+    questionReply: reply };
+  const pendingAsk = { ...ask, toolOutput: '{"pending":true}', questionReply: undefined };
+  apply([user, pendingAsk, late, after]);
+  assert.equal(rows.totalCount(), 3);
+  assert.equal(rows.getData(1).entry.role, 'assistant');
+  assert.equal(rows.getData(1).entry.tools.length, 1, '待答超时工具保留原步骤');
+  entry = rows.getData(2).entry;
+  assert.equal(entry.role, 'assistant');
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question', 'text']);
+  assert.equal(entry.parts[0].id, 'question:item:2');
+  assert.equal(entry.parts[1].text, '完成');
+
+  apply([user, ask, { ...late, callId: 'ask-1' }, after]);
+  const receipts = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i).entry)
+    .flatMap(item => item.parts.filter(part => part.kind === 'question'));
+  assert.equal(receipts.length, 1, '同一次问答的工具结果与迟到来源只显示一次');
+
+  apply([user, { ...late, internal: true }]);
+  assert.equal(rows.totalCount(), 2, '迟到来源无后续正文时仍能独立显示');
+  entry = rows.getData(1).entry;
+  assert.equal(entry.role, 'assistant');
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question']);
+}
+
 async function verifyNavigation(shell) {
   const funcs = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'releaseImeUnderlayHold', 'cancelImeUnderlayTimer', 'onChromeLayoutChanged', 'showSelectedConversation', 'beginDetailOpen',
     'openSession', 'openSubagentSession', 'closeDetail', 'clearLocatedMessage', 'flushSnapshotNow',
@@ -954,6 +1038,7 @@ await verifyNavigation(page);
 await run(page, models);
 verifyComplexRows(page, helpers);
 verifyOrderedParts(page, helpers);
+verifyQuestionReceipts(page, helpers);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verifySheetKeyboard(page.replace('this.sheetGuardArmed = fresh;', 'this.sheetGuardArmed = false;')), /同处连击/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.featureSheetVisible || !this.sheetDismissing', 'false')), /旧面板不能提前解除新面板的布局约束/);
@@ -978,6 +1063,8 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutant, helpers);
     assert.throws(() => verifyComplexRows(page, mutant), assert.AssertionError, '未检出错误比较 ' + from);
   }
+  assert.throws(() => verifyQuestionReceipts(page.replace('&& this.sameQuestionParts(prior, next)', ''), helpers),
+    assert.AssertionError, '未检出回执变化后的缓存失效');
   assert.throws(() => verifyComplexRows(page.replace('shifted.get(next.id)', 'undefined'), helpers),
     assert.AssertionError, '错位时不能丢弃未变记录');
   assert.throws(() => verifyComplexRows(page.replace('this.conversationRevision++;',

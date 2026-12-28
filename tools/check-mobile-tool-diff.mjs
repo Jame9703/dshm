@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const model = read('appstate/src/main/ets/model/Trajectory.ets');
+const replies = read('appstate/src/main/ets/model/QuestionReply.ets');
 const diff = read('appstate/src/main/ets/model/ToolDiff.ets');
 const card = read('phone/src/main/ets/mobile/MobileToolDiff.ets');
 const shapes = read('dshcompat/src/main/ets/EventShape.ets');
@@ -27,7 +28,7 @@ function enumOf(source, name) {
 }
 function compile(service, trajectory, view) {
   const code = [
-    json, shapes.match(/export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m)[0], extract(shapes, 'slotBinding'),
+    json, replies.replace(/^import .*$/gm, ''), shapes.match(/export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m)[0], extract(shapes, 'slotBinding'),
     'const eventShapeOf = type => SESSION_EVENT_SHAPES.find(row => row.type === type);',
     ...['makeItem', 'mergeTrajectoryItem'].map(name => extract(trajectory, name)),
     ...['projectWireRecord', 'resolveSlot', 'splitBlocks', 'isToolCallBlock', 'isReasoningBlock',
