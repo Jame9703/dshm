@@ -412,7 +412,7 @@ function conversationChecks(page) {
       && ["camera", "picture", "doc_text", "folder", "code"].every(k => conversationMenu.includes("$r('sys.symbol." + k + "')"))
       && conversationMenu.includes("this.AddToolItem(WebUiGlyph.GOAL,$r('app.string.mobile_add_goal'),true,()=>{this.onComposerChip('goal');})")
       && conversationMenu.includes("this.AddToolItem(WebUiGlyph.PLAN,this.planEnabled()?$r('app.string.mobile_plan_off'):$r('app.string.mobile_add_plan'),!this.planSwitchBusy&&!this.sending,()=>{this.onComposerChip('plan');})")
-      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.TERMINAL,$r('app.string.mobile_add_terminal'),")
+      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.TERMINAL,this.terminalShelf.tabs.length>0?$r('app.string.mobile_terminal_resume'):$r('app.string.mobile_add_terminal'),")
       && !conversationMenu.includes("sys.symbol.scope") && !conversationMenu.includes("sys.symbol.list_bullet")
       && webGlyphReady
       && conversationMenu.includes("$r('app.string.mobile_add_workspace')")
@@ -631,6 +631,7 @@ if (process.argv.includes('--self-test')) {
     ["this.planEnabled() ? '/plan off' : '/plan'", "'/plan'"],
     ["this.openCaptureTools(true)", "this.openCaptureTools(false)"],
     ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],
+    ["$r('app.string.mobile_terminal_resume')", "$r('app.string.mobile_add_terminal')"],
     ["this.scanDraft === this.sessionInput", "true"],
     ['keyboardAvoidMode: KeyboardAvoidMode.DEFAULT', 'keyboardAvoidMode: KeyboardAvoidMode.NONE'],
     ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],

@@ -229,6 +229,64 @@ async function runLogic(source) {
     assert.equal(h.tabs[0].title, '终端 1');
   }
 
+  const Shelf = runInNewContext(stripTypeScriptTypes(sliceBlock(source, 'class MobileTerminalShelf {')) + '\nMobileTerminalShelf', {});
+  for (const mismatch of ['', 'hostId', 'sessionId', 'revision', 'scope', 'release']) {
+    instances.length = 0;
+    const shelf = new Shelf();
+    const h = fresh();
+    let dismissed = 0;
+    const owner = { shelf, revision: 7, canMinimize: () => true, dismiss: () => { dismissed++; } };
+    Object.assign(h, owner);
+    h.aboutToAppear();
+    assert.equal(instances.length, 0);
+    h.startTerminal();
+    const a = instances[0];
+    a.emitReady('first');
+    h.setActiveLine('unsent');
+    h.startTerminal();
+    const b = instances[1];
+    b.emitReady('second');
+    h.setActiveLine('echo marker');
+    h.submit();
+    h.renaming = true;
+    h.minimize();
+    assert.equal(shelf.tabs.length, 0);
+    h.renaming = false;
+    h.minimize();
+    h.aboutToDisappear();
+    assert.equal(shelf.tabs.length, 2);
+    assert.equal(dismissed, 1);
+    assert.equal(a.stopCalls + b.stopCalls, 0);
+    b.acknowledged++;
+    b.emitReady('completed in background');
+    assert.equal(h.transcript, '');
+    const next = Object.assign(fresh(), owner);
+    if (mismatch === 'scope') next.canMinimize = () => false;
+    else if (mismatch === 'release') shelf.release();
+    else if (mismatch) next[mismatch] = mismatch === 'revision' ? 8 : 'other';
+    next.aboutToAppear();
+    assert.equal(shelf.tabs.length, 0);
+    assert.equal(instances.length, 2);
+    assert.equal(b.sendCalls.length, 1, 'restoring must never reissue input');
+    if (mismatch) {
+      assert.equal(next.tabs.length, 0, 'no recovery across ' + mismatch);
+      assert.equal(a.stopCalls + b.stopCalls, 2);
+    } else {
+      assert.equal(next.tabs.length, 2);
+      assert.equal(next.activeClient(), b);
+      assert.equal(next.transcript, 'completed in background');
+      assert.equal(next.line, '');
+      b.emitReady('updated');
+      assert.equal(next.transcript, 'updated');
+      next.selectTab(next.tabs[0].id);
+      assert.equal(next.line, 'unsent');
+      next.startTerminal();
+      assert.equal(next.activeId, 'terminal-3');
+      next.aboutToDisappear();
+      assert.equal(a.stopCalls + b.stopCalls, 2);
+    }
+  }
+
   // 切换保留输出、草稿、待确认和历史；旧 onChange 与回包不串标签；ack 只清对应命令。
   {
     instances.length = 0;
@@ -639,7 +697,11 @@ function verifyStatic(source, table) {
   ]) assert.ok(names.has(name), 'missing ' + name);
   assert.match(source, /const MAX_TERMINALS: number = 8;/);
   assert.match(source, /aboutToDisappear\(\): void \{\s*this\.release\(\);/);
-  assert.doesNotMatch(source, /aboutToAppear\(/, 'must not allocate terminal on mount');
+  const mount = sliceBlock(source, 'aboutToAppear(): void');
+  assert.doesNotMatch(mount, /new MobileTerminalClient|startTerminal\(|openClient\(|\.send\(/, 'mount may only resume held clients');
+  assert.match(mount, /shelf\.matches\(this.sessionId, this.hostId, this.revision\)/);
+  assert.match(source, /mobile_terminal_minimize/);
+  assert.match(source, /mobile_terminal_resume|this\.dismiss\(\)/);
   assert.match(source, /Text\('\+'\)/, 'plus button retained');
   assert.match(source, /\.maxLength\(TITLE_LIMIT\)/, 'rename input uses shared title limit');
   assert.match(source, /current\.rename\(value\)\.then\(\(ok: boolean\): void =>/, 'rename waits for backend boolean');
@@ -684,6 +746,8 @@ async function main() {
   verifyStatic(panel, resources);
   await runLogic(panel);
   if (process.argv.includes('--self-test')) {
+    const stale = panel.replace('this.revision === revision', 'true');
+    await assert.rejects(runLogic(stale), /no recovery across revision/);
     const ackCleared = panel.replace('if (tab.line === tab.submitted) tab.line = \'\';', 'tab.line = \'\';');
     assert.notEqual(ackCleared, panel);
     await assert.rejects(runLogic(ackCleared), /ack must not clear a different draft/);

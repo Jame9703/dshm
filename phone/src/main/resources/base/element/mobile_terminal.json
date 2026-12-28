@@ -2,7 +2,15 @@
   "string": [
     {
       "name": "mobile_terminal_idle",
-      "value": "关闭浮窗会释放全部终端。"
+      "value": "收起可保留终端，关闭浮窗或离开会话会释放全部终端。"
+    },
+    {
+      "name": "mobile_terminal_minimize",
+      "value": "收起"
+    },
+    {
+      "name": "mobile_terminal_resume",
+      "value": "继续终端"
     },
     {
       "name": "mobile_terminal_starting",

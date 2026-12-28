@@ -1,6 +1,6 @@
 import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
-import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint } from './MobileTheme';
+import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
 import { MobileTerminalClient } from './MobileTerminalClient';
 import { nativeFontList } from './MobileSettingsCopy';
 
@@ -34,6 +34,7 @@ class MobileTerminalTab {
   browsing: boolean = false;
   followEnd: boolean = true;
   lastAck: number = 0;
+  notify?: () => void;
   client: MobileTerminalClient | undefined = undefined;
 
   constructor(id: string, title: string) {
@@ -42,10 +43,49 @@ class MobileTerminalTab {
   }
 }
 
+// Only an explicit minimize transfers these live manual terminals to the message page.
+// No terminal id, output or unsubmitted command is written to disk.
+export class MobileTerminalShelf {
+  tabs: MobileTerminalTab[] = [];
+  active: string = '';
+  serial: number = 0;
+  titleSerial: number = 0;
+  session: string = '';
+  host: string = '';
+  revision: number = -1;
+
+  matches(session: string, host: string, revision: number): boolean {
+    return !!session && session === this.session && host === this.host && this.revision === revision;
+  }
+
+  take(): MobileTerminalTab[] {
+    const tabs = this.tabs;
+    this.tabs = [];
+    this.active = '';
+    this.session = '';
+    this.host = '';
+    this.revision = -1;
+    return tabs;
+  }
+
+  release(): void {
+    for (const tab of this.take()) {
+      tab.notify = undefined;
+      const client = tab.client;
+      tab.client = undefined;
+      client?.stop().catch((_err: Object): void => {});
+    }
+  }
+}
+
 @Component
 export struct MobileTerminalPanel {
   @Prop @Watch('onTargetChanged') sessionId: string = '';
   @Prop @Watch('onTargetChanged') hostId: string = '';
+  shelf?: MobileTerminalShelf;
+  revision: number = -1;
+  canMinimize: () => boolean = (): boolean => false;
+  dismiss: () => void = (): void => {};
   @Prop terminalSize: number = 13;
   @Prop terminalFamily: string = '';
   @State private tabs: MobileTerminalTab[] = [];
@@ -70,6 +110,49 @@ export struct MobileTerminalPanel {
   private tabScroller: Scroller = new Scroller();
   private tabScrollToken: number = 0;
 
+  aboutToAppear(): void {
+    const shelf = this.shelf;
+    if (!shelf || !shelf.tabs.length) { return; }
+    if (!shelf.matches(this.sessionId, this.hostId, this.revision) || !this.canMinimize()) {
+      shelf.release();
+      return;
+    }
+    this.serial = shelf.serial;
+    this.titleSerial = shelf.titleSerial;
+    const active = shelf.active;
+    const restored: MobileTerminalTab[] = [];
+    for (const tab of shelf.take()) {
+      if (!tab.client || tab.client.status === 'closed') { continue; }
+      this.syncTab(tab);
+      tab.notify = (): void => { this.onClientChanged(tab); };
+      restored.push(tab);
+    }
+    this.tabs = restored;
+    if (!restored.length) { return; }
+    const current = this.tabById(active) ?? restored[0];
+    this.activeId = current.id;
+    this.applyActive(current);
+    this.revealTab(current.id);
+  }
+
+  private minimize(): void {
+    const shelf = this.shelf;
+    if (!shelf || shelf.tabs.length || !this.tabs.length || this.renaming ||
+      this.editingId.length || !this.canMinimize()) { return; }
+    this.tabScrollToken++;
+    for (const tab of this.tabs) { tab.notify = undefined; }
+    shelf.session = this.sessionId;
+    shelf.host = this.hostId;
+    shelf.revision = this.revision;
+    shelf.active = this.activeId;
+    shelf.serial = this.serial;
+    shelf.titleSerial = this.titleSerial;
+    shelf.tabs = this.tabs.slice();
+    this.tabs = [];
+    this.activeId = '';
+    this.dismiss();
+  }
+
   aboutToDisappear(): void {
     this.release();
   }
@@ -84,6 +167,7 @@ export struct MobileTerminalPanel {
     this.resetView();
     for (let i: number = 0; i < all.length; i++) {
       const current: MobileTerminalClient | undefined = all[i].client;
+      all[i].notify = undefined;
       all[i].client = undefined;
       current?.stop().catch((_err: Object): void => {});
     }
@@ -178,9 +262,8 @@ export struct MobileTerminalPanel {
   }
 
   private attachClient(tab: MobileTerminalTab): void {
-    tab.client = new MobileTerminalClient(this.sessionId, this.hostId, (): void => {
-      this.onClientChanged(tab);
-    });
+    tab.notify = (): void => { this.onClientChanged(tab); };
+    tab.client = new MobileTerminalClient(this.sessionId, this.hostId, (): void => { tab.notify?.(); });
   }
 
   private openClient(tab: MobileTerminalTab): void {
@@ -842,20 +925,30 @@ export struct MobileTerminalPanel {
         }, (tabId: string): string => tabId)
       }
 
-      Button() {
-        Text(this.canStart() ? $r('app.string.mobile_terminal_open') : $r('app.string.mobile_terminal_stop'))
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(Color.White)
-      }
-      .height(44)
-      .width('100%')
-      .padding(0)
-      .backgroundColor(immersiveMaterialSupported() ? (this.canStart() ? accentTint() : dangerTint())
-        : (this.canStart() ? Light.ACCENT : Light.DANGER))
-      .systemMaterial(actionButtonMaterial(this.canStart() ? accentTint() : dangerTint()))
-      .enabled(this.phase !== 'stopping' && !this.renaming && (!this.canStart() || this.sessionId.length > 0))
-      .onClick((): void => { this.handleAction(); })
+      Row({ space: 10 }) {
+        if (this.shelf && this.tabs.length > 0) {
+          Button($r('app.string.mobile_terminal_minimize'))
+            .layoutWeight(1).height(44).fontSize(15).fontColor(neutralText())
+            .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(!this.renaming && !this.editingId.length)
+            .onClick((): void => { this.minimize(); })
+        }
+        Button() {
+          Text(this.canStart() ? $r('app.string.mobile_terminal_open') : $r('app.string.mobile_terminal_stop'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(44)
+        .layoutWeight(2)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? (this.canStart() ? accentTint() : dangerTint())
+          : (this.canStart() ? Light.ACCENT : Light.DANGER))
+        .systemMaterial(actionButtonMaterial(this.canStart() ? accentTint() : dangerTint()))
+        .enabled(this.phase !== 'stopping' && !this.renaming && (!this.canStart() || this.sessionId.length > 0))
+        .onClick((): void => { this.handleAction(); })
+      }.width('100%')
     }
     .width('100%')
     .height('100%')

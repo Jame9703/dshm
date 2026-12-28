@@ -183,7 +183,7 @@ import { nativeFontList, terminalFontSize, transcriptMode } from './MobileSettin
 import { importableDocument, importDocumentCopy } from './MobileDocumentImport';
 import { MobileScanner, mobileScanAvailable } from './MobileScan';
 import type { MobileScanResult } from './MobileScan';
-import { MobileTerminalPanel } from './MobileTerminalPanel';
+import { MobileTerminalPanel, MobileTerminalShelf } from './MobileTerminalPanel';
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileFeedback } from './MobileFeedback';
 import { MobilePlanPreview, MobilePlanTile } from './MobilePlanPreview';
@@ -801,6 +801,7 @@ export struct MobileShell {
   @State private showCodeWork: boolean = true;
   @State private chatTextFamily: string = '';
   @State private chatCodeFamily: string = 'monospace';
+  private terminalShelf: MobileTerminalShelf = new MobileTerminalShelf();
   @State private chatTerminalFamily: string = 'monospace';
   @State private expandedTurns: string[] = [];
   @State private latestAssistantId: string = '';
@@ -1700,6 +1701,7 @@ export struct MobileShell {
 
   aboutToDisappear(): void {
     this.cancelDictation();
+    this.terminalShelf?.release();
     if (this.mobileDraftStore !== undefined) {
       this.persistActiveMobileDrafts();
       this.flushMobileDraftsNow();
@@ -1825,6 +1827,7 @@ export struct MobileShell {
   }
 
   private closeDetail(): void {
+    this.terminalShelf?.release();
     if (typeof this.clearSuggestions === 'function') {
       this.clearSuggestions();
     }
@@ -3282,6 +3285,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    this.terminalShelf?.release();
     this.clearPresetPreview();
     this.bindComposerHost();
     this.pendingNativeLaunch = undefined;
@@ -3338,6 +3342,10 @@ export struct MobileShell {
     const parentNow: string = snapshot.subagentParentId ?? '';
     const archiveInputBlocked: boolean = archivedNow.includes(selectedNow) ||
       (parentNow.length > 0 && archivedNow.includes(parentNow));
+    if (this.terminalShelf?.tabs.length && (!snapshot.connected || !this.detailOpen || archiveInputBlocked ||
+      !this.terminalShelf.matches(selectedNow, this.activeHostId, this.hub.terminalHostRevision()))) {
+      this.terminalShelf.release();
+    }
     if (archiveInputBlocked && this.lastArchiveInputState === 0) {
       this.clearSuggestions();
       this.conversationComposerFocused = false;
@@ -12026,6 +12034,16 @@ export struct MobileShell {
     this.notice = '';
     this.cancelSessionSearchTimers();
     this.showSheet('messageSearch');
+  }
+
+  private terminalGuard(): () => boolean {
+    const host = this.activeHostId;
+    const session = this.snap.selectedSessionId;
+    const revision = this.hub.terminalHostRevision();
+    return (): boolean => this.sheet === 'terminal' && this.detailOpen && this.snap.connected &&
+      this.activeHostId === host && this.hub.terminalHostRevision() === revision &&
+      this.hub.snapshot().selectedSessionId === session && this.snap.selectedSessionId === session &&
+      !this.snap.archivedSessionIds.includes(session) && !this.snap.archivedSessionIds.includes(this.snap.subagentParentId ?? '');
   }
 
   private scheduleGuard(): () => boolean {
@@ -20742,7 +20760,8 @@ export struct MobileShell {
           this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
           !this.planSwitchBusy && !this.sending, () => { this.onComposerChip('plan'); })
         this.AddToolDivider()
-        this.AddToolItem(WebUiGlyph.TERMINAL, $r('app.string.mobile_add_terminal'),
+        this.AddToolItem(WebUiGlyph.TERMINAL, this.terminalShelf.tabs.length > 0
+          ? $r('app.string.mobile_terminal_resume') : $r('app.string.mobile_add_terminal'),
           !this.connectBusy && this.snap.selectedSessionId.length > 0, () => { this.onComposerChip('terminal'); })
         this.AddToolItem(WebUiGlyph.DOCUMENT_SCAN, $r('app.string.mobile_add_scan'),
           !this.attachBusy && !this.sending, () => { this.openCaptureTools(false); })
@@ -27227,6 +27246,9 @@ export struct MobileShell {
         .padding({ left: 9, right: 9 })
       } else if (this.sheet === 'terminal' && this.detailOpen && this.snap.selectedSessionId.length > 0) {
         MobileTerminalPanel({
+          shelf: this.terminalShelf, revision: this.hub.terminalHostRevision(),
+          canMinimize: this.terminalGuard(),
+          dismiss: (): void => { this.closeSheet(); },
           sessionId: this.snap.selectedSessionId, hostId: this.activeHostId,
           terminalSize: this.chatTerminalSize, terminalFamily: this.chatTerminalFamily
         })
