@@ -15020,13 +15020,31 @@ export struct MobileShell {
     };
   }
 
-  /** 仅视口内缩略图调用：原始 file 对象交给 Hub 做身份校验，迟到/跨上下文或非受信 data URL 一律丢弃。 */
+  /** 仅缩略图可见首帧同步命中：沿用加载闭包的上下文快照，命中才复用缓存，否则返回空串走既有异步加载。 */
+  private thumbnailPeek(file: MessageAttachment): () => string {
+    const owner: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const host: string = this.composerHost;
+    const session: string = this.composerSession;
+    return (): string => {
+      if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)) {
+        return '';
+      }
+      const uri: string = this.hub.peekSessionThumbnail(file);
+      if (uri.indexOf('data:image/') !== 0) {
+        return '';
+      }
+      return uri;
+    };
+  }
+
+  /** 仅视口内缩略图调用：显式请求缩略图，原始 file 对象交给 Hub 做身份校验，迟到/跨上下文或非受信 data URL 一律丢弃。 */
   private loadThumbnailImage(file: MessageAttachment, owner: string, generation: number, host: string,
     session: string): Promise<string> {
     if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)) {
       return Promise.resolve('');
     }
-    return this.hub.loadSessionImage(file).then((uri: string): string => {
+    return this.hub.loadSessionImage(file, true).then((uri: string): string => {
       if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)
         || uri.indexOf('data:image/') !== 0) {
         return '';
@@ -15218,6 +15236,7 @@ export struct MobileShell {
       widthVp: this.messageThumbnailWidthVp(single),
       heightVp: single ? MESSAGE_SINGLE_IMAGE_HEIGHT_VP : MESSAGE_THUMBNAIL_HEIGHT_VP,
       load: this.thumbnailLoader(file),
+      cached: this.thumbnailPeek(file),
       onOpen: (): void => { this.openHistoryImage(file); }
     })
   }
@@ -15273,6 +15292,7 @@ export struct MobileShell {
       heightVp: TOOL_THUMBNAIL_HEIGHT_VP,
       aspect: file.imageAspect ?? 1,
       load: this.thumbnailLoader(file),
+      cached: this.thumbnailPeek(file),
       onOpen: (): void => { this.openHistoryImage(file); }
     })
   }
@@ -15288,6 +15308,7 @@ export struct MobileShell {
         widthVp: TOOL_THUMBNAIL_WIDTH_VP,
         heightVp: TOOL_THUMBNAIL_HEIGHT_VP,
         load: this.thumbnailLoader(file),
+        cached: this.thumbnailPeek(file),
         onOpen: (): void => { this.openToolImage(item); }
       })
       if (this.toolFileTarget(item) !== undefined) {

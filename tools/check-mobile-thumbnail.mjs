@@ -80,6 +80,7 @@ function verifyStatic(source, parityText) {
     [/@Prop\s+heightVp\s*:\s*number/, '缺少 heightVp 参数'],
     [/@Prop\s+aspect\s*:\s*number\s*=\s*1/, '缺少 aspect 参数（默认 1）'],
     [/load\s*:\s*\(\)\s*=>\s*Promise<string>/, 'load 回调签名必须为 () => Promise<string>'],
+    [/cached\s*:\s*\(\)\s*=>\s*string\s*=\s*\(\)\s*:\s*string\s*=>\s*'';/, 'cached 回调签名必须为 () => string 且默认空串'],
     [/onOpen\s*:\s*\(\)\s*=>\s*void/, 'onOpen 回调签名必须为 () => void']
   ];
   for (const [pattern, label] of props) assert.match(source, pattern, label);
@@ -110,6 +111,15 @@ function verifyStatic(source, parityText) {
   assert.ok(methodBlock(source, 'isCurrent').includes('this.mounted && ticket === this.ticket && identity === this.identity'),
     '回包需同时校验存活、票据与 identity');
   assert.ok(source.includes("uri.indexOf('data:image/') === 0"), '必须校验受信 data URL');
+  const tryCachedBlock = methodBlock(source, 'tryCached');
+  assert.ok(tryCachedBlock.includes('this.cached()'), '同步缓存需读取 cached 回调');
+  assert.ok(tryCachedBlock.includes('catch (_err)'), '同步缓存异常需吞掉并回退');
+  assert.ok(tryCachedBlock.includes('this.isTrustedDataUrl(uri)'), '同步缓存仅接受受信 data URL');
+  assert.ok(tryCachedBlock.includes('this.phase = PHASE_READY;'), '同步缓存命中需直接就绪');
+  const scheduleBlock = methodBlock(source, 'scheduleLoad');
+  assert.ok(scheduleBlock.includes('this.tryCached()'), 'scheduleLoad 需尝试同步缓存');
+  assert.ok(scheduleBlock.indexOf('this.tryCached()') < scheduleBlock.indexOf('setTimeout('),
+    '仅在延迟队列前尝试同步缓存');
 
   assert.ok(/PHONE_ONLY[\s\S]*?['"]mobile\/MobileThumbnail\.ets['"]/.test(parityText), '双壳门禁 PHONE_ONLY 需登记 MobileThumbnail.ets');
 }
@@ -180,7 +190,7 @@ function createDeferred() {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function createHarness(js) {
-  const mon = { loads: [], opens: [], timers: new Map(), nextTimer: 1, active: 0, maxActive: 0 };
+  const mon = { loads: [], opens: [], timers: new Map(), nextTimer: 1, active: 0, maxActive: 0, cachedCalls: 0 };
   const sandbox = {
     setTimeout(fn, delay) {
       const id = mon.nextTimer++;
@@ -199,13 +209,17 @@ function createHarness(js) {
       entry.fn();
     }
   };
-  const make = (identity = 'img-1', label = 'photo.png', widthVp = 96, heightVp = 64, loadImpl) => {
+  const make = (identity = 'img-1', label = 'photo.png', widthVp = 96, heightVp = 64, loadImpl, cachedImpl) => {
     const inst = new api.MobileThumbnail();
     inst.identity = identity;
     inst.label = label;
     inst.widthVp = widthVp;
     inst.heightVp = heightVp;
     inst.onOpen = () => { mon.opens.push(inst.phase); };
+    inst.cached = () => {
+      mon.cachedCalls++;
+      return cachedImpl ? cachedImpl() : '';
+    };
     if (loadImpl) {
       inst.load = loadImpl;
     } else {
@@ -577,6 +591,109 @@ async function verifyBehavior(js) {
     assert.equal(tiny.displayWidth(), 20);
     assert.equal(tiny.displayHeight(), 20, '最小点击区不得超过 widthVp/heightVp 上限');
   }
+
+  // 8. 同步缓存：冷启动未命中回退延迟、可见当帧命中直接就绪、换图/过期/非法/异常回退、销毁后不再读取。
+  {
+    const h = createHarness(js);
+    const P = h.api;
+    // 冷启动：默认空缓存不改变延迟队列与异步加载。
+    const cold = h.make('cold', 'cold.png', 96, 64, undefined, () => '');
+    cold.handleVisibility(true, 1);
+    assert.equal(h.mon.cachedCalls, 1, '进入视口先同步查询缓存');
+    assert.equal(cold.phase, P.PHASE_IDLE);
+    assert.equal(cold.imageUri, '');
+    assert.equal(h.mon.timers.size, 1, '冷启动未命中仍需延迟');
+    assert.equal(h.mon.loads.length, 0, '未命中的延迟期不得提前加载');
+    h.fireTimers();
+    assert.equal(h.mon.loads.length, 1);
+    assert.equal(cold.phase, P.PHASE_LOADING);
+    h.mon.loads[0].resolve(URL_A);
+    await flush();
+    assert.equal(cold.phase, P.PHASE_READY);
+    assert.equal(cold.imageUri, URL_A);
+
+    // 立即命中：可见当帧同步就绪，不建定时器、不进队列、不调用 load。
+    let hotUri = URL_A;
+    const hot = h.make('hot', 'hot.png', 96, 64, undefined, () => hotUri);
+    hot.handleVisibility(true, 1);
+    assert.equal(hot.phase, P.PHASE_READY, '命中缓存需在可见当帧直接就绪');
+    assert.equal(hot.imageUri, URL_A);
+    assert.equal(h.mon.timers.size, 0, '命中后不得再起延迟定时器');
+    assert.equal(h.mon.loads.length, 1, '命中后不得再走异步加载');
+    assert.equal(P.thumbnailScheduler.queuedCount(), 0);
+    hot.handleVisibility(false, 0);
+    assert.equal(hot.phase, P.PHASE_READY, '已就绪缓存图离屏保留');
+    hot.handleVisibility(true, 1);
+    assert.equal(h.mon.cachedCalls, 2, '已就绪回屏不重复查询缓存');
+    assert.equal(h.mon.timers.size, 0);
+
+    // 过期命中与换图：缓存失效后清旧图并沿用延迟队列重新加载。
+    hotUri = URL_B;
+    hot.identity = 'hot-2';
+    hot.onIdentityChanged();
+    assert.equal(hot.phase, P.PHASE_READY, '换图命中缓存直接就绪');
+    assert.equal(hot.imageUri, URL_B);
+    assert.equal(h.mon.timers.size, 0);
+    hotUri = '';
+    hot.identity = 'hot-3';
+    hot.onIdentityChanged();
+    assert.equal(hot.phase, P.PHASE_IDLE, '缓存过期不得复用旧图');
+    assert.equal(hot.imageUri, '');
+    assert.equal(h.mon.timers.size, 1, '过期后沿用原有延迟');
+    h.fireTimers();
+    assert.equal(h.mon.loads.length, 2, '过期后走异步队列');
+    h.mon.loads[1].resolve(URL_B);
+    await flush();
+    assert.equal(hot.phase, P.PHASE_READY);
+    assert.equal(hot.imageUri, URL_B);
+
+    // 非受信 data URL 与同步异常均视为未命中，回退延迟队列且不污染状态。
+    const untrusted = h.make('untrusted', 'u.png', 96, 64, undefined, () => 'https://example.com/a.png');
+    untrusted.handleVisibility(true, 1);
+    assert.equal(untrusted.phase, P.PHASE_IDLE, '非受信缓存地址不得直接展示');
+    assert.equal(untrusted.imageUri, '');
+    assert.equal(h.mon.timers.size, 1, '非受信缓存回退延迟');
+    const broken = h.make('broken', 'b.png', 96, 64, undefined, () => { throw new Error('cache boom'); });
+    broken.handleVisibility(true, 1);
+    assert.equal(broken.phase, P.PHASE_IDLE, '缓存异常回退延迟');
+    assert.equal(broken.imageUri, '');
+    assert.equal(h.mon.timers.size, 2);
+    h.fireTimers();
+    assert.equal(h.mon.loads.length, 4, '异常/未命中仍进入并发队列');
+    for (;;) {
+      const pending = h.mon.loads.find((call) => !call.settled);
+      if (!pending) break;
+      pending.resolve(URL_A);
+      await flush();
+    }
+    assert.equal(untrusted.phase, P.PHASE_READY);
+    assert.equal(untrusted.imageUri, URL_A);
+    assert.equal(broken.phase, P.PHASE_READY);
+    assert.equal(broken.imageUri, URL_A);
+    assert.equal(P.thumbnailScheduler.activeCount(), 0);
+
+    // 销毁与离屏：不得读取缓存或重新就绪。
+    const dead = h.make('dead', 'd.png', 96, 64, undefined, () => URL_A);
+    dead.handleVisibility(true, 1);
+    assert.equal(dead.phase, P.PHASE_READY);
+    dead.aboutToDisappear();
+    assert.equal(dead.imageUri, '', '销毁需清空缓存命中图');
+    assert.equal(dead.phase, P.PHASE_IDLE);
+    const callsBefore = h.mon.cachedCalls;
+    dead.handleVisibility(true, 1);
+    dead.scheduleLoad();
+    assert.equal(h.mon.cachedCalls, callsBefore, '销毁后不得再读取缓存');
+    assert.equal(dead.phase, P.PHASE_IDLE);
+    assert.equal(dead.imageUri, '');
+    assert.equal(h.mon.timers.size, 0, '销毁后不得回退延迟加载');
+
+    const hidden = h.make('hidden', 'h.png', 96, 64, undefined, () => URL_A);
+    hidden.scheduleLoad();
+    assert.equal(h.mon.cachedCalls, callsBefore, '未可见不得读取缓存');
+    assert.equal(hidden.phase, P.PHASE_IDLE);
+    assert.equal(hidden.imageUri, '');
+    assert.equal(h.mon.timers.size, 0, '未可见不得调度加载');
+  }
 }
 
 async function verify(source, resourceText, parityText) {
@@ -641,7 +758,15 @@ if (process.argv.includes('--self-test')) {
     ['return Math.max(1, Math.min(THUMBNAIL_MAX_SOURCE_PX, width));',
       'return Math.min(THUMBNAIL_MAX_SOURCE_PX, width);', 'sourceWidth 非零'],
     ['return Math.max(1, Math.min(THUMBNAIL_MAX_SOURCE_PX, height));',
-      'return Math.min(THUMBNAIL_MAX_SOURCE_PX, height);', 'sourceHeight 非零']
+      'return Math.min(THUMBNAIL_MAX_SOURCE_PX, height);', 'sourceHeight 非零'],
+    ["  cached: () => string = (): string => '';", "  cached: () => string = (): string => 'data:image/png;base64,AAAA';", '缓存默认空串'],
+    ['if (!this.isTrustedDataUrl(uri)) {\n      return false;\n    }\n    this.imageUri = uri;',
+      'if (uri.length === 0) {\n      return false;\n    }\n    this.imageUri = uri;', '同步缓存 data URL 校验'],
+    ['if (this.tryCached()) {\n      return;\n    }', 'this.tryCached();', '同步命中不再延迟'],
+    ["    try {\n      uri = this.cached();\n    } catch (_err) {\n      return false;\n    }",
+      "    try {\n      uri = this.cached();\n    } catch (_err) {\n      uri = 'data:image/png;base64,AAAA';\n    }", '缓存异常回退'],
+    ['    if (!this.mounted || !this.visible || this.phase !== PHASE_IDLE\n      || this.identity.length === 0 || this.timerId >= 0) {',
+      '    if (!this.visible || this.phase !== PHASE_IDLE\n      || this.identity.length === 0 || this.timerId >= 0) {', '销毁缓存守卫']
   ];
   for (const [before, after, label] of cases) {
     await expectFail(mutate(source, before, after, label), label);

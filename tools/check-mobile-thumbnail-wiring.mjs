@@ -89,11 +89,29 @@ function verifyStatic(source) {
   }
   assert.doesNotMatch(loader, /sheet|historyImage|sessionInput/, '缩略图加载闭包不得绑定浮窗或草稿状态');
 
+  const peek = method(source, 'thumbnailPeek');
+  for (const part of ['const owner: string = this.composerKey;', 'const generation: number = this.connectGeneration;',
+    'const host: string = this.composerHost;', 'const session: string = this.composerSession;',
+    'if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)) {',
+    'const uri: string = this.hub.peekSessionThumbnail(file);', "if (uri.indexOf('data:image/') !== 0) {"]) {
+    assert.ok(peek.includes(part), '缩略图同步命中闭包缺少 ' + part);
+  }
+  assert.ok(peek.indexOf('this.thumbnailContextCurrent(owner, generation, host, session)')
+    < peek.indexOf('this.hub.peekSessionThumbnail(file)'), '同步命中必须先校验上下文再调用 Hub');
+  assert.ok(peek.indexOf('this.previewableImage(file)') < peek.indexOf('this.hub.peekSessionThumbnail(file)'),
+    '同步命中必须先校验可预览性再调用 Hub');
+  assert.ok(peek.indexOf("uri.indexOf('data:image/') !== 0") > peek.indexOf('this.hub.peekSessionThumbnail(file)'),
+    '同步命中必须过滤非受信 data:image 结果');
+  assert.doesNotMatch(peek, /loadThumbnailImage|loadSessionImage|sheet|historyImage|sessionInput|hilog|console\.|writeFile|fetch\(|http:\/\/|https:\/\//,
+    '同步命中不得触发异步加载、绑定浮窗或日志/网络/写盘');
+  const peekCalls = [...source.matchAll(/\.peekSessionThumbnail\(/g)];
+  assert.equal(peekCalls.length, 1, '仅缩略图同步命中可读取缓存');
+
   const load = method(source, 'loadThumbnailImage');
   assert.ok(load.includes('if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)) {'),
     '调用 Hub 前必须校验可预览性与当前上下文');
-  assert.ok(load.includes('return this.hub.loadSessionImage(file).then((uri: string): string => {'),
-    '必须将原始 file 对象交给 Hub');
+  assert.ok(load.includes('return this.hub.loadSessionImage(file, true).then((uri: string): string => {'),
+    '必须将原始 file 对象交给 Hub 并显式请求缩略图');
   assert.ok(load.includes('if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)'),
     '迟到结果返回前必须再次校验上下文');
   assert.ok(load.includes("|| uri.indexOf('data:image/') !== 0"), '只接受受信 data:image URL');
@@ -102,12 +120,19 @@ function verifyStatic(source) {
     'sheet', 'historyImage']) {
     assert.ok(!load.includes(bad), '缩略图加载禁止日志/网络/写盘或绑定浮窗：' + bad);
   }
+  const preview = method(source, 'requestHistoryImage');
+  assert.ok(preview.includes('this.hub.loadSessionImage(file).then((uri: string): void => {'),
+    '完整预览必须按默认 file 参数请求原图');
+  assert.ok(!preview.includes('loadSessionImage(file, true)'), '完整预览不得复用缩略图请求');
+  const imageLoads = [...source.matchAll(/this\.hub\.loadSessionImage\(([^)]*)\)/g)].map((match) => match[1].trim()).sort();
+  assert.deepEqual(imageLoads, ['file', 'file, true'],
+    '仅缩略图接线传 thumbnail=true，完整预览保持默认 file 参数');
 
   const wires = [...source.matchAll(/MobileThumbnail\(\{[\s\S]*?\}\)/g)].map((match) => match[0]);
   assert.equal(wires.length, 3, '缺少用户与工具缩略图接线');
   for (const wire of wires) {
     for (const part of ['identity: this.thumbnailIdentityOf(file),', 'label: this.toolImageName(file.name),',
-      'aspect: file.imageAspect ?? 1,', 'load: this.thumbnailLoader(file),']) {
+      'aspect: file.imageAspect ?? 1,', 'load: this.thumbnailLoader(file),', 'cached: this.thumbnailPeek(file),']) {
       assert.ok(wire.includes(part), 'MobileThumbnail 接线缺少 ' + part);
     }
     assert.ok(wire.includes('onOpen: (): void => { this.openHistoryImage(file); }')
@@ -293,7 +318,7 @@ class FakeDraft {
 function compile(source) {
   const names = ['previewableImage', 'itemHasPreviewImage', 'hasTurnToolImages',
     'thumbnailIdentityOf', 'imageForEachKey', 'toolImageItemKey', 'thumbnailContextCurrent', 'thumbnailLoader',
-    'loadThumbnailImage', 'messageSessionCurrent', 'userMessageSingleImage', 'userImageAvailableWidth',
+    'thumbnailPeek', 'loadThumbnailImage', 'messageSessionCurrent', 'userMessageSingleImage', 'userImageAvailableWidth',
     'messageThumbnailWidthVp', 'hasAssistantImages', 'assistantMessageSingleImage'];
   const code = [constantsCode(source), 'class Shell {', ...names.map((name) => method(source, name)), '}', 'Shell'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), { Promise });
@@ -301,15 +326,23 @@ function compile(source) {
 
 function fixture(Shell) {
   const ui = new Shell();
-  const calls = { images: [], snapshots: 0 };
+  const calls = { images: [], thumbnailFlags: [], peeks: [], snapshots: 0 };
   const hub = {
     selectedSessionId: 'sess-a',
     snapshot() {
       calls.snapshots++;
       return { selectedSessionId: this.selectedSessionId };
     },
-    loadSessionImage(file) {
+    peekSessionThumbnail(file) {
+      calls.peeks.push(file);
+      if (typeof ui.nextPeek === 'function') {
+        return ui.nextPeek(file);
+      }
+      return ui.peekUri;
+    },
+    loadSessionImage(file, thumbnail) {
       calls.images.push(file);
+      calls.thumbnailFlags.push(thumbnail);
       if (typeof ui.nextImage === 'function') {
         return ui.nextImage(file);
       }
@@ -320,6 +353,8 @@ function fixture(Shell) {
     hub,
     calls,
     nextImage: undefined,
+    nextPeek: undefined,
+    peekUri: '',
     active: true,
     detailOpen: true,
     activeHostId: 'host-a',
@@ -461,7 +496,7 @@ async function verifyBehavior(source) {
     assert.equal(ui.calls.images.length, 0, '判定图片展示框不得提前请求 Hub');
   }
 
-  // 加载闭包捕获原始 file 对象并返回 Hub 的受信 data URL。
+  // 加载闭包捕获原始 file 对象并以 thumbnail=true 请求 Hub 受信 data URL。
   {
     const ui = fixture(Shell);
     const load = ui.thumbnailLoader(fileA);
@@ -469,6 +504,79 @@ async function verifyBehavior(source) {
     assert.equal(await load(), 'data:image/png;base64,AAAA');
     assert.equal(ui.calls.images.length, 1);
     assert.equal(ui.calls.images[0], fileA, '必须传原始 file 对象');
+    assert.deepEqual(ui.calls.thumbnailFlags, [true], '缩略图加载必须显式传 thumbnail=true');
+  }
+
+  // 同步命中缓存：构造闭包不探测；命中立即返回受信 data URL 且不触发异步加载，未命中返回空串交给既有加载。
+  {
+    const ui = fixture(Shell);
+    ui.peekUri = 'data:image/png;base64,AAAA';
+    const peek = ui.thumbnailPeek(fileA);
+    assert.equal(typeof peek, 'function', 'cached 必须是可按需调用的函数');
+    assert.equal(ui.calls.peeks.length, 0, '构造 cached 闭包不得提前探测缓存');
+    assert.equal(peek(), 'data:image/png;base64,AAAA');
+    assert.equal(ui.calls.peeks.length, 1);
+    assert.equal(ui.calls.peeks[0], fileA, '必须传原始 file 对象探测缓存');
+    assert.equal(ui.calls.images.length, 0, '同步命中不得再触发异步加载');
+    assert.ok(ui.calls.snapshots >= 1, '同步命中必须执行既有上下文校验');
+    assert.equal(peek(), 'data:image/png;base64,AAAA', '重复命中保持同一受信结果');
+    assert.equal(ui.calls.peeks.length, 2);
+    assert.equal(ui.calls.images.length, 0);
+
+    ui.peekUri = '';
+    assert.equal(peek(), '', '未命中返回空串交由异步加载');
+    assert.equal(ui.calls.images.length, 0, '未命中不得在 cached 内触发异步加载');
+  }
+
+  // 同步命中只接受受信 data:image；非预览对象与非受信/空结果一律返回空串。
+  {
+    for (const file of [plainImg, wrongKind, plainText, { ...fileA, previewable: false }]) {
+      const ui = fixture(Shell);
+      ui.peekUri = 'data:image/png;base64,AAAA';
+      assert.equal(ui.thumbnailPeek(file)(), '', '非 previewable 不得命中缓存');
+      assert.equal(ui.calls.peeks.length, 0, '非 previewable 不得调用 Hub 探测');
+    }
+    for (const [label, uri] of [
+      ['external', 'https://example.test/a.png'],
+      ['non-image data', 'data:text/html;base64,AAAA'],
+      ['empty', '']
+    ]) {
+      const ui = fixture(Shell);
+      ui.peekUri = uri;
+      assert.equal(ui.thumbnailPeek(fileA)(), '', label + ' 不得作为缓存命中返回');
+      assert.equal(ui.calls.peeks.length, 1);
+      assert.equal(ui.calls.images.length, 0);
+    }
+  }
+
+  // 同步命中沿用加载闭包的上下文快照：捕获后任一会话/代际/主机/选中态变化即拒绝且不得探测 Hub。
+  {
+    const guards = [
+      ['composerKey', (ui) => { ui.composerKey = '5:host-a:sess-b'; }],
+      ['composerSession', (ui) => { ui.composerSession = 'sess-b'; }],
+      ['connectGeneration', (ui) => { ui.connectGeneration++; }],
+      ['composerHost', (ui) => { ui.composerHost = 'host-b'; }],
+      ['activeHostId', (ui) => { ui.activeHostId = 'host-b'; }],
+      ['host and session switched', (ui) => {
+        ui.composerHost = 'host-b'; ui.activeHostId = 'host-b'; ui.composerSession = 'sess-b';
+        ui.composerKey = '5:host-b:sess-b'; ui.hub.selectedSessionId = 'sess-b'; ui.snap.selectedSessionId = 'sess-b';
+      }],
+      ['hub selectedSessionId', (ui) => { ui.hub.selectedSessionId = 'sess-b'; }],
+      ['snap selectedSessionId', (ui) => { ui.snap.selectedSessionId = 'sess-b'; }],
+      ['active', (ui) => { ui.active = false; }],
+      ['detailOpen', (ui) => { ui.detailOpen = false; }],
+      ['connectBusy', (ui) => { ui.connectBusy = true; }],
+      ['empty session', (ui) => { ui.composerSession = ''; }]
+    ];
+    for (const [label, mutate] of guards) {
+      const ui = fixture(Shell);
+      ui.peekUri = 'data:image/png;base64,AAAA';
+      const peek = ui.thumbnailPeek(fileA);
+      mutate(ui);
+      assert.equal(peek(), '', label + ' 变化后同步命中必须拒绝');
+      assert.equal(ui.calls.peeks.length, 0, label + ' 变化后不得探测 Hub');
+      assert.equal(ui.calls.images.length, 0, label + ' 变化后不得回退异步加载');
+    }
   }
 
   // 展开完整预览/OCR 浮窗不能使既有缩略图加载失效；关闭释放历史图状态也不清对象标识。
@@ -488,6 +596,7 @@ async function verifyBehavior(source) {
     assert.equal(await load(), 'data:image/png;base64,AAAA');
     assert.equal(ui.calls.images.length, 2);
     assert.equal(ui.calls.images[1], fileA);
+    assert.deepEqual(ui.calls.thumbnailFlags, [true, true], '预览浮窗开合不改变缩略图请求标记');
     ui.historyImageTicket++;
     ui.historyImageFile = undefined;
     ui.historyImageUri = '';
@@ -511,6 +620,10 @@ async function verifyBehavior(source) {
       ['connectGeneration', (ui) => { ui.connectGeneration++; }],
       ['composerHost', (ui) => { ui.composerHost = 'host-b'; }],
       ['activeHostId', (ui) => { ui.activeHostId = 'host-b'; }],
+      ['host and session switched', (ui) => {
+        ui.composerHost = 'host-b'; ui.activeHostId = 'host-b'; ui.composerSession = 'sess-b';
+        ui.composerKey = '5:host-b:sess-b'; ui.hub.selectedSessionId = 'sess-b'; ui.snap.selectedSessionId = 'sess-b';
+      }],
       ['hub selectedSessionId', (ui) => { ui.hub.selectedSessionId = 'sess-b'; }],
       ['snap selectedSessionId', (ui) => { ui.snap.selectedSessionId = 'sess-b'; }],
       ['active', (ui) => { ui.active = false; }],
@@ -524,6 +637,7 @@ async function verifyBehavior(source) {
       mutate(ui);
       assert.equal(await load(), '', label + ' 应拒绝返回图片');
       assert.equal(ui.calls.images.length, 0, label + ' 不得调用 Hub');
+      assert.equal(ui.calls.thumbnailFlags.length, 0, label + ' 不应留下缩略图请求标记');
     }
   }
 
@@ -532,7 +646,13 @@ async function verifyBehavior(source) {
     const staleChecks = [
       ['connectGeneration', (ui) => { ui.connectGeneration++; }],
       ['composerHost', (ui) => { ui.composerHost = 'host-b'; }],
+      ['activeHostId', (ui) => { ui.activeHostId = 'host-b'; }],
+      ['composerKey', (ui) => { ui.composerKey = '5:host-a:sess-b'; }],
       ['composerSession', (ui) => { ui.composerSession = 'sess-b'; }],
+      ['host and session switched', (ui) => {
+        ui.composerHost = 'host-b'; ui.activeHostId = 'host-b'; ui.composerSession = 'sess-b';
+        ui.composerKey = '5:host-b:sess-b'; ui.hub.selectedSessionId = 'sess-b'; ui.snap.selectedSessionId = 'sess-b';
+      }],
       ['hub selectedSessionId', (ui) => { ui.hub.selectedSessionId = 'sess-b'; }]
     ];
     for (const [label, mutate] of staleChecks) {
@@ -542,6 +662,7 @@ async function verifyBehavior(source) {
       const pending = ui.thumbnailLoader(fileA)();
       assert.equal(ui.calls.images.length, 1);
       assert.equal(ui.calls.images[0], fileA);
+      assert.deepEqual(ui.calls.thumbnailFlags, [true], label + ' 请求必须带 thumbnail=true');
       mutate(ui);
       resolveImage('data:image/png;base64,AAAA');
       assert.equal(await pending, '', label + ' 迟到结果必须丢弃');
@@ -576,9 +697,23 @@ if (process.argv.includes('--self-test')) {
     ['thumbnailIdentityOf', 'this.thumbnailIdentitySeq++;', 'this.thumbnailIdentitySeq += 0;'],
     ['imageForEachKey', "return index + ':thumb:' + this.thumbnailIdentityOf(file);", "return index + ':' + file.name;"],
     ['thumbnailLoader', 'const generation: number = this.connectGeneration;', 'const generation: number = 0;'],
+    ['thumbnailPeek', 'const owner: string = this.composerKey;', "const owner: string = '';"],
+    ['thumbnailPeek', 'const generation: number = this.connectGeneration;', 'const generation: number = 0;'],
+    ['thumbnailPeek', 'const host: string = this.composerHost;', "const host: string = '';"],
+    ['thumbnailPeek', 'const session: string = this.composerSession;', "const session: string = '';"],
+    ['thumbnailPeek', 'if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)) {',
+      'if (false) {'],
+    ['thumbnailPeek', "if (uri.indexOf('data:image/') !== 0) {", 'if (false) {'],
+    ['thumbnailPeek', 'const uri: string = this.hub.peekSessionThumbnail(file);',
+      "const uri: string = 'data:image/png;base64,AAAA';"],
     ['thumbnailContextCurrent', '|| host !== this.activeHostId', '|| false'],
+    ['thumbnailContextCurrent', '|| session !== this.composerSession', '|| false'],
     ['loadThumbnailImage', 'if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)) {',
       'if (!this.thumbnailContextCurrent(owner, generation, host, session)) {'],
+    ['loadThumbnailImage', "return this.hub.loadSessionImage(file, true).then((uri: string): string => {",
+      "return this.hub.loadSessionImage(file).then((uri: string): string => {"],
+    ['requestHistoryImage', "this.hub.loadSessionImage(file).then((uri: string): void => {",
+      "this.hub.loadSessionImage(file, true).then((uri: string): void => {"],
     ['loadThumbnailImage', 'if (!this.previewableImage(file) || !this.thumbnailContextCurrent(owner, generation, host, session)\n        || uri.indexOf(\'data:image/\') !== 0) {',
       'if (uri.indexOf(\'data:image/\') !== 0) {'],
     ['loadThumbnailImage', "|| uri.indexOf('data:image/') !== 0", '|| false'],
@@ -603,6 +738,7 @@ if (process.argv.includes('--self-test')) {
   }
   const sourceMutations = [
     ['load: this.thumbnailLoader(file),', "load: (): Promise<string> => Promise.resolve(''),"],
+    ['cached: this.thumbnailPeek(file),', "cached: (): string => '',"],
     ['if (this.hasTurnToolImages(entry)) {\n          this.FoldedToolImages(entry)\n        }', 'if (false) {\n          this.FoldedToolImages(entry)\n        }'],
     ['if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }\n      if (this.isToolExpanded(item.id)) {',
       'if (this.isToolExpanded(item.id)) {'],
@@ -628,4 +764,4 @@ if (process.argv.includes('--self-test')) {
   }
 }
 
-console.log('PASS 消息图片缩略图接线：aspect 比例透传、单张 190x170/多张 96x108/工具 200x148、小屏收敛、原始 file 透传、WeakMap 对象身份键、预览浮窗不影响、会话/代际/主机守卫、普通附件/多图/定位并排与折叠直显；助手 assistantImages 纯图/图文/折叠/仅最终回复复用缩略图，historyImage 键盘避让与 OCR 返回重测');
+console.log('PASS 消息图片缩略图接线：aspect 比例透传、单张 190x170/多张 96x108/工具 200x148、小屏收敛、原始 file 透传、缩略图 thumbnail=true 与完整预览默认参数分离、三处 cached 同步命中闭包捕获会话/代际/主机/选中态且命中不触发异步加载、未命中交回既有加载、WeakMap 对象身份键、预览浮窗不影响、会话/代际/主机守卫、普通附件/多图/定位并排与折叠直显；助手 assistantImages 纯图/图文/折叠/仅最终回复复用缩略图，historyImage 键盘避让与 OCR 返回重测');

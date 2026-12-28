@@ -24,7 +24,13 @@ function extractMethod(source, name) {
   assert.ok(found, '缺少方法 ' + name);
   return found[0];
 }
+function extractConst(source, name) {
+  const found = source.match(new RegExp('^const ' + name + ': number = [^;]+;', 'm'));
+  assert.ok(found, '缺少常量 ' + name);
+  return found[0];
+}
 async function verify(source, trajectory) {
+  let now = 1000000;
   const parts = [
     json,
     replies.replace(/^import .*$/gm, ''),
@@ -33,13 +39,26 @@ async function verify(source, trajectory) {
     extract(schemas, 'slotBinding'),
     ...['projectWireRecord', 'resolveSlot', 'isReasoningBlock', 'isToolCallBlock', 'asText',
       'submittedPlanOf', 'messageAttachment', 'attachmentLeaf', 'splitBlocks', 'textFromBlocks'].map(n => extract(source, n)),
+    extractConst(source, 'SESSION_IMAGE_CACHE_TTL_MS'),
+    extractConst(source, 'SESSION_IMAGE_CACHE_MAX_ENTRIES'),
+    extractConst(source, 'SESSION_IMAGE_CACHE_MAX_CHARS'),
     'const SESSION_IMAGE_REFS = new WeakMap();',
-    'class SessionImageReader {', extractMethod(source, 'loadSessionImage'), '}',
+    'class SessionImageReader {',
+    '  sessionImageScope = undefined;',
+    '  sessionImageCache = new Map();',
+    '  sessionImageCacheOrder = [];',
+    '  sessionImageCacheChars = 0;',
+    '  sessionImagePending = new Map();',
+    ...['invalidateSessionImageCache', 'ensureSessionImageScope', 'sessionImageContextCurrent',
+      'sessionImageScopeCurrent', 'sessionImageOwned', 'sessionImageCacheKey', 'pruneSessionImageCache',
+      'touchSessionImageCache', 'removeSessionImageCacheKey', 'storeSessionImageCache',
+      'fetchSessionImageThumbnail', 'readSessionImage', 'loadSessionImage', 'peekSessionThumbnail'].map(n => extractMethod(source, n)),
+    '}',
     '({ projectWireRecord, mergeTrajectoryItem, makeItem, SessionImageReader, SESSION_IMAGE_REFS })'
   ];
   const { projectWireRecord, mergeTrajectoryItem, makeItem, SessionImageReader, SESSION_IMAGE_REFS: imageRefs } = runInNewContext(
     stripTypeScriptTypes(parts.join('\n').replaceAll('export ', '')), {
-      WeakMap, ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
+      WeakMap, Map, Date: { now: () => now }, ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
       TrajectoryKind: { MESSAGE: 'message' }, ContentSlot: { CONTENT_BLOCKS: 'content', MODEL: 'model' },
       EventFamily: { TOOL: 'tool', SUBAGENT: 'subagent', GOAL: 'goal', JOB: 'job',
         DELIVERABLE: 'deliverable', ERROR: 'error' },
@@ -240,6 +259,316 @@ async function verify(source, trajectory) {
   assert.equal(await reader.loadSessionImage({ ...assistantImage }), '', '助手图片必须按对象身份授权');
   reader.trajectoryList = [persistent];
   assert.equal(await reader.loadSessionImage(assistantImage), '', '非当前轨迹中的助手图片不得读取');
+  // 缩略图短时内存缓存与并发合并：仅 thumbnail=true 生效，按受信 ref 五字段严格键控。
+  const dataUri = 'data:image/png;base64,' + pngData;
+  const makeImage = (attachmentId, bytes = 8, width = 2, height = 3, name = '图.png', mediaType = 'image/png') =>
+    user([{ type: 'image', attachment: { attachmentId, name, mediaType, bytes, width, height } }]);
+  const okReply = (ref, data = pngData) => ({ ok: true, value: { data, attachment: {
+    attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height } } });
+  const freshReader = (items) => {
+    const created = new SessionImageReader();
+    created.selectedSessionId = 'session-a';
+    created.hostRevision = 1;
+    created.mobileHostId = 'host-a';
+    created.activity = {};
+    created.conn = { async readSessionImage(sessionId, ref) { return okReply(ref); } };
+    created.trajectoryList = items;
+    return created;
+  };
+  const proj1 = makeImage(imageId);
+  const proj2 = makeImage(imageId, 8, 2, 3, '同图另一投影.png');
+  const img1 = proj1.userAttachments[0];
+  const img2 = proj2.userAttachments[0];
+  assert.notEqual(img1, img2);
+  const keyFields = ref => ({ attachmentId: ref.attachmentId, mediaType: ref.mediaType,
+    bytes: ref.bytes, width: ref.width, height: ref.height });
+  assert.deepEqual(JSON.parse(JSON.stringify(keyFields(imageRefs.get(img1)))),
+    JSON.parse(JSON.stringify(keyFields(imageRefs.get(img2)))), '同一图片不同投影对象的受信ref五字段应一致');
+  const cacheReader = freshReader([proj1, proj2]);
+  let cacheCalls = 0;
+  cacheReader.conn = { async readSessionImage(sessionId, ref) { cacheCalls++; return okReply(ref); } };
+  assert.equal(await cacheReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(cacheCalls, 1);
+  assert.equal(await cacheReader.loadSessionImage(img2, true), dataUri, '同一图不同投影对象应共享缩略图缓存');
+  assert.equal(cacheCalls, 1);
+  assert.equal(await cacheReader.loadSessionImage(img1), dataUri, '默认完整预览仍走原始读取');
+  assert.equal(cacheCalls, 2, '默认完整预览不得命中缩略图缓存');
+  assert.equal(await cacheReader.loadSessionImage(img1, 1), dataUri, '仅thumbnail=true可使用缓存');
+  assert.equal(cacheCalls, 3);
+  const outsider = makeImage(imageId, 8, 2, 3, '未归属.png').userAttachments[0];
+  assert.equal(await cacheReader.loadSessionImage(outsider, true), '', '非当前轨迹对象不得命中缓存');
+  assert.equal(cacheCalls, 3);
+  const peekReader = freshReader([proj1, proj2]);
+  let peekCalls = 0;
+  peekReader.conn = { async readSessionImage(sessionId, ref) { peekCalls++; return okReply(ref); } };
+  const peekActivity = peekReader.activity;
+  const peekConn = peekReader.conn;
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '未加载前peek不得命中');
+  assert.equal(peekCalls, 0, 'peek未命中不得发起请求');
+  assert.equal(await peekReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(peekCalls, 1);
+  assert.equal(peekReader.peekSessionThumbnail(img1), dataUri, '当前作用域与原对象peek应命中');
+  assert.equal(peekReader.peekSessionThumbnail(img2), dataUri, '轨迹内同ref投影对象应可peek命中');
+  assert.equal(peekCalls, 1, 'peek命中不得发起请求');
+  assert.equal(peekReader.peekSessionThumbnail(outsider), '', '非当前轨迹对象peek不得命中');
+  assert.equal(peekReader.peekSessionThumbnail({ ...img1 }), '', '复制对象非原附件peek不得命中');
+  assert.equal(peekCalls, 1, 'peek未命中不得发起请求');
+  peekReader.selectedSessionId = 'session-b';
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '跨会话peek不得命中');
+  peekReader.selectedSessionId = 'session-a';
+  peekReader.hostRevision = 2;
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '主机世代变化peek不得命中');
+  peekReader.hostRevision = 1;
+  peekReader.mobileHostId = 'host-b';
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '主机变化peek不得命中');
+  peekReader.mobileHostId = 'host-a';
+  peekReader.activity = {};
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '活动对象变化peek不得命中');
+  peekReader.activity = peekActivity;
+  peekReader.conn = { async readSessionImage(sessionId, ref) { peekCalls++; return okReply(ref); } };
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '连接变化peek不得命中');
+  peekReader.conn = peekConn;
+  assert.equal(peekReader.peekSessionThumbnail(img1), dataUri, '恢复原范围后缓存仍可命中');
+  peekReader.trajectoryList = [];
+  assert.equal(peekReader.peekSessionThumbnail(img1), '', '轨迹移除后peek不得命中');
+  peekReader.trajectoryList = [proj1, proj2];
+  assert.equal(peekReader.peekSessionThumbnail(img1), dataUri);
+  assert.equal(peekCalls, 1, 'peek全流程不得发起请求');
+  const dimItem = makeImage(imageId, 8, 3, 3, '宽度不同.png');
+  const mediaItem = makeImage(imageId, 8, 2, 3, '类型不同.png', 'image/jpeg');
+  const keyReader = freshReader([proj1, dimItem, mediaItem]);
+  let keyCalls = 0;
+  keyReader.conn = { async readSessionImage(sessionId, ref) { keyCalls++; return okReply(ref); } };
+  assert.equal(await keyReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(await keyReader.loadSessionImage(dimItem.userAttachments[0], true), dataUri);
+  assert.equal(await keyReader.loadSessionImage(mediaItem.userAttachments[0], true),
+    'data:image/jpeg;base64,' + pngData);
+  assert.equal(keyCalls, 3, '受信ref尺寸或类型不同不得共用缓存键');
+  const scopeReader = freshReader([proj1, proj2]);
+  const seenSessions = [];
+  let scopeCalls = 0;
+  scopeReader.conn = { async readSessionImage(sessionId, ref) {
+    scopeCalls++; seenSessions.push(sessionId); return okReply(ref);
+  } };
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 1);
+  scopeReader.selectedSessionId = 'session-b';
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 2, '跨会话不得复用缓存');
+  assert.equal(seenSessions[1], 'session-b');
+  scopeReader.selectedSessionId = 'session-a';
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 3, '跨会话返回原会话不得复用旧缓存');
+  scopeReader.hostRevision = 2;
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 4, '主机世代变化必须失效');
+  scopeReader.mobileHostId = 'host-b';
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 5, '主机变化必须失效');
+  scopeReader.activity = {};
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 6, '活动对象变化必须失效');
+  scopeReader.conn = { async readSessionImage(sessionId, ref) { scopeCalls++; return okReply(ref); } };
+  assert.equal(await scopeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(scopeCalls, 7, '连接变化必须失效');
+  const expReader = freshReader([proj1]);
+  let expCalls = 0;
+  expReader.conn = { async readSessionImage(sessionId, ref) { expCalls++; return okReply(ref); } };
+  now = 2000000;
+  assert.equal(await expReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(expCalls, 1);
+  now += 29999;
+  assert.equal(expReader.peekSessionThumbnail(img1), dataUri, 'TTL内peek应命中');
+  assert.equal(await expReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(expCalls, 1, 'TTL内应命中且peek不续期');
+  now += 1;
+  assert.equal(expReader.peekSessionThumbnail(img1), '', 'TTL过期peek不得命中');
+  assert.equal(expCalls, 1, '过期peek不得发起请求');
+  assert.equal(expReader.sessionImageCache.size, 0, '过期条目应由peek清理');
+  assert.equal(await expReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(expCalls, 2, 'TTL约30秒过期后必须重新读取');
+  const failReader = freshReader([proj1]);
+  let failAttempt = 0;
+  failReader.conn = { async readSessionImage(sessionId, ref) {
+    failAttempt++;
+    if (failAttempt === 1) throw new Error('boom');
+    if (failAttempt === 2) return okReply(ref, 'iVBORw0KGg==');
+    if (failAttempt === 3) return { ok: false };
+    return okReply(ref);
+  } };
+  assert.equal(await failReader.loadSessionImage(img1, true), '');
+  assert.equal(await failReader.loadSessionImage(img1, true), '');
+  assert.equal(await failReader.loadSessionImage(img1, true), '');
+  assert.equal(failAttempt, 3);
+  assert.equal(failReader.sessionImageCache.size, 0, '失败不得缓存');
+  assert.equal(await failReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(failAttempt, 4);
+  assert.equal(await failReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(failAttempt, 4, '成功后才可命中缓存');
+  const mergeReader = freshReader([proj1, proj2]);
+  let mergeCalls = 0;
+  let releaseMerge = () => {};
+  mergeReader.conn = { readSessionImage(sessionId, ref) {
+    mergeCalls++;
+    return new Promise(resolve => { releaseMerge = () => resolve(okReply(ref)); });
+  } };
+  const mergePending1 = mergeReader.loadSessionImage(img1, true);
+  const mergePending2 = mergeReader.loadSessionImage(img2, true);
+  assert.equal(mergeCalls, 1, '同ref并发请求必须合并');
+  releaseMerge();
+  assert.equal(await mergePending1, dataUri);
+  assert.equal(await mergePending2, dataUri);
+  assert.equal(mergeCalls, 1);
+  assert.equal(mergeReader.sessionImagePending.size, 0);
+  const mergeReader2 = freshReader([proj1, proj2]);
+  let mergeCalls2 = 0;
+  let releaseMerge2 = () => {};
+  mergeReader2.conn = { readSessionImage(sessionId, ref) {
+    mergeCalls2++;
+    return new Promise(resolve => { releaseMerge2 = () => resolve(okReply(ref)); });
+  } };
+  const mergeOwned = mergeReader2.loadSessionImage(img1, true);
+  const mergeUnlisted = mergeReader2.loadSessionImage(img2, true);
+  assert.equal(mergeCalls2, 1);
+  mergeReader2.trajectoryList = [proj1];
+  releaseMerge2();
+  assert.equal(await mergeOwned, dataUri);
+  assert.equal(await mergeUnlisted, '', '合并请求返回时仍须校验各自对象归属当前轨迹');
+  const lateReader = freshReader([proj1]);
+  let lateCalls = 0;
+  let releaseLate = () => {};
+  lateReader.conn = { readSessionImage(sessionId, ref) {
+    lateCalls++;
+    return new Promise(resolve => { releaseLate = () => resolve(okReply(ref)); });
+  } };
+  const latePending = lateReader.loadSessionImage(img1, true);
+  assert.equal(lateCalls, 1);
+  lateReader.selectedSessionId = 'session-b';
+  releaseLate();
+  assert.equal(await latePending, '', '读取途中切换会话的迟到结果不得回放');
+  lateReader.selectedSessionId = 'session-a';
+  const retryPending = lateReader.loadSessionImage(img1, true);
+  assert.equal(lateCalls, 2, '迟到结果不得缓存');
+  releaseLate();
+  assert.equal(await retryPending, dataUri);
+  const cycleReader = freshReader([proj1]);
+  const resolvers = [];
+  cycleReader.conn = { readSessionImage(sessionId, ref) {
+    return new Promise(resolve => { resolvers.push(data => resolve(okReply(ref, data))); });
+  } };
+  const oldPending = cycleReader.loadSessionImage(img1, true);
+  assert.equal(resolvers.length, 1);
+  cycleReader.selectedSessionId = 'session-b';
+  cycleReader.invalidateSessionImageCache();
+  cycleReader.selectedSessionId = 'session-a';
+  const newPending = cycleReader.loadSessionImage(img1, true);
+  assert.equal(resolvers.length, 2, '会话往返后旧在途请求不得复用');
+  resolvers[1](pngData);
+  assert.equal(await newPending, dataUri);
+  resolvers[0]('AAAAAAAAAAA=');
+  assert.equal(await oldPending, '', '旧作用域迟到结果不得返回');
+  assert.equal(await cycleReader.loadSessionImage(img1, true), dataUri, '旧迟到结果不得覆盖新作用域缓存');
+  assert.equal(resolvers.length, 2);
+  const holdReader = freshReader([proj1]);
+  let holdCalls = 0;
+  holdReader.conn = { async readSessionImage(sessionId, ref) { holdCalls++; return okReply(ref); } };
+  assert.equal(await holdReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(holdReader.sessionImageCache.size, 1);
+  assert.equal(holdReader.sessionImagePending.size, 0);
+  assert.equal(Object.keys(holdReader.sessionImageScope).sort().join(','), 'activity,conn,hostId,hostRevision,sessionId');
+  assert.equal(holdReader.sessionImageScope.activity, holdReader.activity);
+  assert.equal(holdReader.sessionImageScope.conn, holdReader.conn);
+  const heldValues = [...holdReader.sessionImageCache.values()];
+  assert.equal(heldValues.length, 1);
+  assert.equal(Object.keys(heldValues[0]).sort().join(','), 'expiresAt,uri');
+  assert.equal(JSON.stringify(holdReader.sessionImageScope).includes('trajectory'), false);
+  holdReader.trajectoryList = [];
+  assert.equal(await holdReader.loadSessionImage(img1, true), '', '轨迹清空后未归属对象不得命中缓存');
+  assert.equal(holdCalls, 1);
+  holdReader.trajectoryList = [proj1];
+  holdReader.invalidateSessionImageCache();
+  assert.equal(holdReader.sessionImageCache.size, 0, '清空缓存必须释放条目');
+  assert.equal(holdReader.sessionImageCacheChars, 0);
+  assert.equal(holdReader.sessionImagePending.size, 0);
+  assert.equal(await holdReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(holdCalls, 2, '清空后必须重新读取');
+  const lruIds = Array.from({ length: 17 }, (_, i) => 'sha256:' + (i + 1).toString(16).padStart(64, '0'));
+  const lruItem = user(lruIds.map(id => ({ type: 'image', attachment: {
+    attachmentId: id, name: id.slice(-4) + '.png', mediaType: 'image/png', bytes: 8, width: 2, height: 3 } })));
+  const lruFiles = lruItem.userAttachments;
+  assert.equal(lruFiles.length, 17);
+  const lruReader = freshReader([lruItem]);
+  let lruCalls = 0;
+  lruReader.conn = { async readSessionImage(sessionId, ref) { lruCalls++; return okReply(ref); } };
+  for (let i = 0; i < 16; i++) {
+    assert.equal(await lruReader.loadSessionImage(lruFiles[i], true), dataUri);
+  }
+  assert.equal(lruCalls, 16);
+  assert.equal(lruReader.sessionImageCache.size, 16);
+  assert.equal(await lruReader.loadSessionImage(lruFiles[0], true), dataUri);
+  assert.equal(lruCalls, 16, '重复读取应命中');
+  assert.equal(await lruReader.loadSessionImage(lruFiles[16], true), dataUri);
+  assert.equal(lruCalls, 17, '超过16项应淘汰最久未使用');
+  assert.equal(await lruReader.loadSessionImage(lruFiles[0], true), dataUri);
+  assert.equal(lruCalls, 17, '刚使用的第1项不应被淘汰');
+  assert.equal(await lruReader.loadSessionImage(lruFiles[1], true), dataUri);
+  assert.equal(lruCalls, 18, '最久未使用的第2项应被淘汰');
+  const peekLruReader = freshReader([lruItem]);
+  let peekLruCalls = 0;
+  peekLruReader.conn = { async readSessionImage(sessionId, ref) { peekLruCalls++; return okReply(ref); } };
+  for (let i = 0; i < 16; i++) {
+    assert.equal(await peekLruReader.loadSessionImage(lruFiles[i], true), dataUri);
+  }
+  assert.equal(peekLruReader.peekSessionThumbnail(lruFiles[0]), dataUri, 'peek命中应返回缓存');
+  assert.equal(peekLruCalls, 16, 'peek不得发起请求');
+  assert.equal(await peekLruReader.loadSessionImage(lruFiles[16], true), dataUri);
+  assert.equal(peekLruCalls, 17);
+  assert.equal(peekLruReader.peekSessionThumbnail(lruFiles[0]), dataUri, 'peek命中应touch LRU不得淘汰第1项');
+  assert.equal(peekLruReader.peekSessionThumbnail(lruFiles[1]), '', '最久未使用第2项应被淘汰');
+  assert.equal(peekLruCalls, 17, 'peek未命中不得发起请求');
+  const bigLen = 900000;
+  const bigData = 'A'.repeat(bigLen);
+  const bigBytes = Math.floor(bigLen / 4) * 3;
+  const bigIds = [1, 2, 3, 4].map(n => 'sha256:' + (100 + n).toString(16).padStart(64, '0'));
+  const bigItem = user(bigIds.map(id => ({ type: 'image', attachment: {
+    attachmentId: id, name: '大图.png', mediaType: 'image/png', bytes: bigBytes, width: 2, height: 3 } })));
+  const bigFiles = bigItem.userAttachments;
+  const bigReader = freshReader([bigItem]);
+  let bigCalls = 0;
+  bigReader.conn = { async readSessionImage(sessionId, ref) { bigCalls++; return okReply(ref, bigData); } };
+  const bigUri = 'data:image/png;base64,' + bigData;
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await bigReader.loadSessionImage(bigFiles[i], true), bigUri);
+  }
+  assert.equal(bigCalls, 3);
+  assert.equal(bigReader.sessionImageCache.size, 2, '合计超过2Mi字符应淘汰最旧项');
+  assert.ok(bigReader.sessionImageCacheChars <= 2 * 1024 * 1024);
+  assert.equal(await bigReader.loadSessionImage(bigFiles[2], true), bigUri);
+  assert.equal(bigCalls, 3, '保留的最新大图应命中');
+  assert.equal(await bigReader.loadSessionImage(bigFiles[0], true), bigUri);
+  assert.equal(bigCalls, 4, '被淘汰的最旧大图应重新读取');
+  assert.ok(bigReader.sessionImageCacheChars <= 2 * 1024 * 1024);
+  const hugeLen = 2 * 1024 * 1024;
+  const hugeBytes = Math.floor(hugeLen / 4) * 3;
+  const hugeId = 'sha256:' + (999).toString(16).padStart(64, '0');
+  const hugeItem = makeImage(hugeId, hugeBytes, 2, 3, '超大.png');
+  const hugeFile = hugeItem.userAttachments[0];
+  const hugeReader = freshReader([proj1, hugeItem]);
+  let hugeCalls = 0;
+  hugeReader.conn = { async readSessionImage(sessionId, ref) {
+    hugeCalls++;
+    return okReply(ref, ref.bytes === hugeBytes ? 'A'.repeat(hugeLen) : pngData);
+  } };
+  assert.equal(await hugeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(hugeReader.sessionImageCache.size, 1);
+  const hugeUri = await hugeReader.loadSessionImage(hugeFile, true);
+  assert.equal(hugeUri.length, 'data:image/png;base64,'.length + hugeLen);
+  assert.equal(hugeCalls, 2);
+  assert.equal(hugeReader.sessionImageCache.size, 1, '单图超过2Mi字符不得缓存也不得挤掉已有条目');
+  assert.equal(await hugeReader.loadSessionImage(hugeFile, true), hugeUri);
+  assert.equal(hugeCalls, 3, '超限单图每次都应原始读取');
+  assert.equal(await hugeReader.loadSessionImage(img1, true), dataUri);
+  assert.equal(hugeCalls, 3, '已有小图缓存保持命中');
   const projectAgent = (source, content) => projectWireRecord({type:'event',event:{type:'user/message',seq:43,data:{source,content}}});
   const notice = projectAgent({kind:'tool-jobs', form:'notice', summary:'test done'},[text('full output')]);
   assert.equal(notice.relayKind, 'tool-jobs');
@@ -281,7 +610,7 @@ if (process.argv.includes('--self-test')) {
     ["if (!user && assistantMessage && blockType === 'image') {", "if (false) {"],
     ["if (projected.previewable === true) {", "if (projected.previewable !== false) {"],
     ["result.assistantImages = assistantImages;", ""],
-    ["if (assistantImages[mi] === file) { owned = true; break; }", "if (false) { owned = true; break; }"],
+    ["if (assistantImages[mi] === file) { return true; }", "if (false) { return true; }"],
     ["getRecord(block, 'attachment')", 'block'],
     ["attachmentLeaf(getString(ref, 'name') ?? '')", "getString(ref, 'name') ?? ''"],
     ['userText?.push(text);', ''], ['bytes >= 0 && Number.isSafeInteger(bytes)', 'true'],
@@ -290,7 +619,16 @@ if (process.argv.includes('--self-test')) {
     ['summary.imageAspect = width / height;', 'summary.imageAspect = width;'],
     ["} else if (origin === 'skill-invocation') {", "} else if (false) {"],
     ['SESSION_IMAGE_REFS.set(summary, stored);', ''],
-    ["if (decoded !== bytes) { return ''; }", '']
+    ["if (decoded !== bytes) { return ''; }", ''],
+    ["if (uri.length === 0 || uri.length > SESSION_IMAGE_CACHE_MAX_CHARS) {", "if (false) {"],
+    ['return cached.uri;', "return '';"],
+    ['return entry.uri;', "return '';"],
+    ["if (scope === undefined || !this.sessionImageScopeCurrent(scope)) { return ''; }",
+      "if (scope === undefined) { return ''; }"],
+    ['existing.activity === owner && existing.conn === conn', 'true'],
+    ["ref.bytes + ':' + ref.width + ':' + ref.height", "ref.bytes + ':' + ref.height"],
+    ['const pending: SessionImagePendingEntry | undefined = this.sessionImagePending.get(key);',
+      'const pending: SessionImagePendingEntry | undefined = undefined;']
   ]) {
     const mutant = hub.replace(from, to);
     assert.notEqual(mutant, hub);

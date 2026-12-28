@@ -734,6 +734,30 @@ interface SessionImageRef {
 
 const SESSION_IMAGE_REFS: WeakMap<MessageAttachment, SessionImageRef> = new WeakMap<MessageAttachment, SessionImageRef>();
 
+/** 手机消息缩略图短时内存缓存：默认完整预览不使用，仅在 thumbnail=true 时生效。 */
+const SESSION_IMAGE_CACHE_TTL_MS: number = 30000;
+const SESSION_IMAGE_CACHE_MAX_ENTRIES: number = 16;
+/** 总字符串上限按 UTF-16 保守估算约 4 MB（2 Mi 字符）。 */
+const SESSION_IMAGE_CACHE_MAX_CHARS: number = 2 * 1024 * 1024;
+
+/** 缩略图缓存作用域：主机世代、主机、会话、活动对象与连接任一变化都不得复用。 */
+interface SessionImageCacheScope {
+  hostRevision: number;
+  hostId: string;
+  sessionId: string;
+  activity: SessionActivity;
+  conn: Connection;
+}
+
+interface SessionImageCacheEntry {
+  uri: string;
+  expiresAt: number;
+}
+
+interface SessionImagePendingEntry {
+  promise: Promise<string>;
+}
+
 export class SessionHub {
   private static instance: SessionHub | undefined;
 
@@ -867,6 +891,13 @@ export class SessionHub {
   private pressPrefetchTimer: number = -1;
   private pressPrefetchGeneration: number = 0;
   private pressPrefetchLastAt: number = -1000000;
+  /** 缩略图短时内存缓存与在途合并；仅保存受信 ref 对应的 data URL，不写轨迹、快照、日志或磁盘。 */
+  private sessionImageScope: SessionImageCacheScope | undefined = undefined;
+  private sessionImageCache: Map<string, SessionImageCacheEntry> = new Map<string, SessionImageCacheEntry>();
+  private sessionImageCacheOrder: string[] = [];
+  private sessionImageCacheChars: number = 0;
+  private sessionImagePending: Map<string, SessionImagePendingEntry> =
+    new Map<string, SessionImagePendingEntry>();
 
   /** 切换手机代理目标时隔离待发文本与回执。相同主机重连保留会话和草稿。 */
   bindMobileHost(id: string): void {
@@ -875,6 +906,7 @@ export class SessionHub {
     if (id === this.mobileHostId) {
       return;
     }
+    if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     // 只有确有预读/定时器时才清理，保持仅提取 bindMobileHost 的旧检查无需感知预读字段。
     if (this.pressPrefetch !== undefined || this.pressPrefetchTimer >= 0) {
       this.dropPressPrefetch();
@@ -1449,6 +1481,7 @@ export class SessionHub {
     this.presetNote = '';
     this.presetHost = -1;
     this.dropPressPrefetch();
+    if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     this.cancelFollow();
     this.cancelControl();
     this.stopWorkspaceStream();
@@ -2960,6 +2993,7 @@ export class SessionHub {
     this.traceLines = [];
     this.unknownTypes = [];
     this.trajectoryList = [];
+    if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
     this.compactionTurnEndAt = -1;
     if (this.pendingWorkflows !== undefined) { this.pendingWorkflows.clear(); }
@@ -3561,6 +3595,7 @@ export class SessionHub {
     this.selectedSessionId = sessionId;
     this.liveAssistant?.reset(sessionId);
     if (changed) {
+      if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
       this.visibleCompletedTurn = 0;
       this.sessionReadingEnteredId = sessionId;
       this.sessionReadingAttempts = new Map<string, string>();
@@ -7689,54 +7724,169 @@ export class SessionHub {
     }
   }
 
-  /**
-   * 读取当前会话轨迹中受信图片摘要对应的原图 data URL。
-   * 仅接受本会话轨迹对象；主机/会话变更、校验失败或超过 16 MiB 均返回空串，不写日志也不写入轨迹。
-   */
-  async loadSessionImage(file: MessageAttachment): Promise<string> {
+  /** 清理缩略图内存缓存与在途合并，不触碰轨迹、草稿或磁盘。 */
+  private invalidateSessionImageCache(): void {
+    if (this.sessionImageCache.size > 0) {
+      this.sessionImageCache.clear();
+    }
+    this.sessionImageCacheOrder = [];
+    this.sessionImageCacheChars = 0;
+    if (this.sessionImagePending.size > 0) {
+      this.sessionImagePending.clear();
+    }
+    this.sessionImageScope = undefined;
+  }
+
+  private sessionImageContextCurrent(sessionId: string, host: number, hostId: string,
+    owner: SessionActivity, conn: Connection): boolean {
+    return this.selectedSessionId === sessionId && this.hostRevision === host && this.mobileHostId === hostId &&
+      this.activity === owner && this.conn === conn;
+  }
+
+  private sessionImageScopeCurrent(scope: SessionImageCacheScope): boolean {
+    return this.sessionImageScope === scope &&
+      this.sessionImageContextCurrent(scope.sessionId, scope.hostRevision, scope.hostId, scope.activity, scope.conn);
+  }
+
+  private ensureSessionImageScope(sessionId: string, host: number, hostId: string,
+    owner: SessionActivity, conn: Connection): SessionImageCacheScope {
+    const existing: SessionImageCacheScope | undefined = this.sessionImageScope;
+    if (existing !== undefined && existing.sessionId === sessionId && existing.hostRevision === host &&
+      existing.hostId === hostId && existing.activity === owner && existing.conn === conn) {
+      return existing;
+    }
+    this.invalidateSessionImageCache();
+    const scope: SessionImageCacheScope = {
+      hostRevision: host,
+      hostId: hostId,
+      sessionId: sessionId,
+      activity: owner,
+      conn: conn
+    };
+    this.sessionImageScope = scope;
+    return scope;
+  }
+
+  /** 以对象身份确认图片附件仍属于当前会话轨迹；缓存命中前与异步返回时都必须通过。 */
+  private sessionImageOwned(file: MessageAttachment): boolean {
+    if (file === undefined || file === null || file.kind !== 'image' || file.previewable !== true) {
+      return false;
+    }
+    const items: TrajectoryItem[] = this.trajectoryList;
+    for (let i = 0; i < items.length; i++) {
+      const item: TrajectoryItem = items[i];
+      const attachments: MessageAttachment[] | undefined = item.userAttachments;
+      if (attachments !== undefined) {
+        for (let j = 0; j < attachments.length; j++) {
+          if (attachments[j] === file) { return true; }
+        }
+      }
+      const images: MessageAttachment[] | undefined = item.toolImages;
+      if (images !== undefined) {
+        for (let k = 0; k < images.length; k++) {
+          if (images[k] === file) { return true; }
+        }
+      }
+      const assistantImages: MessageAttachment[] | undefined = item.assistantImages;
+      if (assistantImages !== undefined) {
+        for (let mi = 0; mi < assistantImages.length; mi++) {
+          if (assistantImages[mi] === file) { return true; }
+        }
+      }
+    }
+    return false;
+  }
+
+  /** 仅按受信 SessionImageRef 的五个稳定字段建键，不依赖投影对象身份，也不暴露到轨迹。 */
+  private sessionImageCacheKey(ref: SessionImageRef): string {
+    const id: string = ref.attachmentId;
+    const mediaType: string = ref.mediaType;
+    return id.length + ':' + id + ':' + mediaType.length + ':' + mediaType + ':' +
+      ref.bytes + ':' + ref.width + ':' + ref.height;
+  }
+
+  private pruneSessionImageCache(now: number): void {
+    const order: string[] = this.sessionImageCacheOrder;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const key: string = order[i];
+      const entry: SessionImageCacheEntry | undefined = this.sessionImageCache.get(key);
+      if (entry === undefined || now >= entry.expiresAt) {
+        order.splice(i, 1);
+        if (entry !== undefined) {
+          this.sessionImageCache.delete(key);
+          this.sessionImageCacheChars -= entry.uri.length;
+        }
+      }
+    }
+    if (this.sessionImageCacheChars < 0) { this.sessionImageCacheChars = 0; }
+  }
+
+  private touchSessionImageCache(key: string): void {
+    const order: string[] = this.sessionImageCacheOrder;
+    const index: number = order.indexOf(key);
+    if (index < 0) { return; }
+    order.splice(index, 1);
+    order.push(key);
+  }
+
+  private removeSessionImageCacheKey(key: string): void {
+    const order: string[] = this.sessionImageCacheOrder;
+    const index: number = order.indexOf(key);
+    if (index >= 0) { order.splice(index, 1); }
+  }
+
+  private storeSessionImageCache(key: string, uri: string, now: number): void {
+    if (uri.length === 0 || uri.length > SESSION_IMAGE_CACHE_MAX_CHARS) {
+      return;
+    }
+    this.pruneSessionImageCache(now);
+    const previous: SessionImageCacheEntry | undefined = this.sessionImageCache.get(key);
+    if (previous !== undefined) {
+      this.sessionImageCache.delete(key);
+      this.removeSessionImageCacheKey(key);
+      this.sessionImageCacheChars -= previous.uri.length;
+      if (this.sessionImageCacheChars < 0) { this.sessionImageCacheChars = 0; }
+    }
+    while (this.sessionImageCacheOrder.length >= SESSION_IMAGE_CACHE_MAX_ENTRIES ||
+      this.sessionImageCacheChars + uri.length > SESSION_IMAGE_CACHE_MAX_CHARS) {
+      const oldest: string | undefined = this.sessionImageCacheOrder.shift();
+      if (oldest === undefined) { break; }
+      const evicted: SessionImageCacheEntry | undefined = this.sessionImageCache.get(oldest);
+      this.sessionImageCache.delete(oldest);
+      if (evicted !== undefined) {
+        this.sessionImageCacheChars -= evicted.uri.length;
+      }
+      if (this.sessionImageCacheChars < 0) { this.sessionImageCacheChars = 0; }
+    }
+    if (this.sessionImageCacheChars + uri.length > SESSION_IMAGE_CACHE_MAX_CHARS) {
+      return;
+    }
+    const entry: SessionImageCacheEntry = { uri: uri, expiresAt: now + SESSION_IMAGE_CACHE_TTL_MS };
+    this.sessionImageCache.set(key, entry);
+    this.sessionImageCacheOrder.push(key);
+    this.sessionImageCacheChars += uri.length;
+  }
+
+  private async fetchSessionImageThumbnail(ref: SessionImageRef, sessionId: string, host: number, hostId: string,
+    owner: SessionActivity, conn: Connection, scope: SessionImageCacheScope, key: string): Promise<string> {
     try {
-      if (file === undefined || file === null || file.kind !== 'image' || file.previewable !== true) {
+      const uri: string = await this.readSessionImage(ref, sessionId, host, hostId, owner, conn);
+      if (uri.length === 0 || !this.sessionImageScopeCurrent(scope)) {
         return '';
       }
-      const sessionId: string = this.selectedSessionId;
-      if (sessionId.length === 0) { return ''; }
-      let owned: boolean = false;
-      const items: TrajectoryItem[] = this.trajectoryList;
-      for (let i = 0; i < items.length && !owned; i++) {
-        const item: TrajectoryItem = items[i];
-        const attachments: MessageAttachment[] | undefined = item.userAttachments;
-        if (attachments !== undefined) {
-          for (let j = 0; j < attachments.length; j++) {
-            if (attachments[j] === file) { owned = true; break; }
-          }
-        }
-        if (owned) { break; }
-        const images: MessageAttachment[] | undefined = item.toolImages;
-        if (images !== undefined) {
-          for (let k = 0; k < images.length; k++) {
-            if (images[k] === file) { owned = true; break; }
-          }
-        }
-        if (owned) { break; }
-        const assistantImages: MessageAttachment[] | undefined = item.assistantImages;
-        if (assistantImages !== undefined) {
-          for (let mi = 0; mi < assistantImages.length; mi++) {
-            if (assistantImages[mi] === file) { owned = true; break; }
-          }
-        }
-      }
-      if (!owned) { return ''; }
-      const ref: SessionImageRef | undefined = SESSION_IMAGE_REFS.get(file);
-      if (ref === undefined) { return ''; }
+      this.storeSessionImageCache(key, uri, Date.now());
+      return uri;
+    } catch (err) {
+      return '';
+    }
+  }
+
+  private async readSessionImage(ref: SessionImageRef, sessionId: string, host: number, hostId: string,
+    owner: SessionActivity, conn: Connection): Promise<string> {
+    try {
       const limit: number = 16 * 1024 * 1024;
-      if (!Number.isSafeInteger(ref.bytes) || ref.bytes < 1 || ref.bytes > limit) { return ''; }
-      const host: number = this.hostRevision;
-      const hostId: string = this.mobileHostId;
-      const owner: SessionActivity = this.activity;
-      const conn: Connection = this.conn;
       const result: RpcResult = await conn.readSessionImage(sessionId, ref);
-      if (this.selectedSessionId !== sessionId || this.hostRevision !== host || this.mobileHostId !== hostId ||
-        this.activity !== owner || this.conn !== conn) {
+      if (!this.sessionImageContextCurrent(sessionId, host, hostId, owner, conn)) {
         return '';
       }
       if (result === undefined || result === null || result.ok !== true || result.value === undefined) {
@@ -7779,6 +7929,94 @@ export class SessionHub {
       const decoded: number = Math.floor(data.length / 4) * 3 - padding;
       if (decoded !== bytes) { return ''; }
       return 'data:' + mediaType + ';base64,' + data;
+    } catch (err) {
+      return '';
+    }
+  }
+
+  /**
+   * 读取当前会话轨迹中受信图片摘要对应的原图 data URL。
+   * 仅接受本会话轨迹对象；主机/会话/活动对象/连接变更、校验失败或超过 16 MiB 均返回空串，不写日志也不写入轨迹。
+   * 仅 thumbnail=true 时使用短时内存 LRU 与并发合并；完整预览默认走原始读取路径。
+   */
+  async loadSessionImage(file: MessageAttachment, thumbnail: boolean = false): Promise<string> {
+    try {
+      if (!this.sessionImageOwned(file)) { return ''; }
+      const sessionId: string = this.selectedSessionId;
+      if (sessionId.length === 0) { return ''; }
+      const ref: SessionImageRef | undefined = SESSION_IMAGE_REFS.get(file);
+      if (ref === undefined) { return ''; }
+      const limit: number = 16 * 1024 * 1024;
+      if (!Number.isSafeInteger(ref.bytes) || ref.bytes < 1 || ref.bytes > limit) { return ''; }
+      const host: number = this.hostRevision;
+      const hostId: string = this.mobileHostId;
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      if (thumbnail !== true) {
+        const uri: string = await this.readSessionImage(ref, sessionId, host, hostId, owner, conn);
+        if (!this.sessionImageContextCurrent(sessionId, host, hostId, owner, conn) || !this.sessionImageOwned(file)) {
+          return '';
+        }
+        return uri;
+      }
+      const scope: SessionImageCacheScope = this.ensureSessionImageScope(sessionId, host, hostId, owner, conn);
+      const key: string = this.sessionImageCacheKey(ref);
+      const now: number = Date.now();
+      this.pruneSessionImageCache(now);
+      const cached: SessionImageCacheEntry | undefined = this.sessionImageCache.get(key);
+      if (cached !== undefined) {
+        this.touchSessionImageCache(key);
+        if (!this.sessionImageScopeCurrent(scope) || !this.sessionImageOwned(file)) { return ''; }
+        return cached.uri;
+      }
+      const pending: SessionImagePendingEntry | undefined = this.sessionImagePending.get(key);
+      if (pending !== undefined) {
+        const merged: string = await pending.promise;
+        if (!this.sessionImageScopeCurrent(scope) || !this.sessionImageOwned(file)) { return ''; }
+        return merged;
+      }
+      const task: Promise<string> = this.fetchSessionImageThumbnail(ref, sessionId, host, hostId,
+        owner, conn, scope, key);
+      const entry: SessionImagePendingEntry = { promise: task };
+      this.sessionImagePending.set(key, entry);
+      task.then((): void => {
+        if (this.sessionImagePending.get(key) === entry) {
+          this.sessionImagePending.delete(key);
+        }
+      }, (): void => {
+        if (this.sessionImagePending.get(key) === entry) {
+          this.sessionImagePending.delete(key);
+        }
+      });
+      const loaded: string = await task;
+      if (this.sessionImagePending.get(key) === entry) {
+        this.sessionImagePending.delete(key);
+      }
+      if (!this.sessionImageScopeCurrent(scope) || !this.sessionImageOwned(file)) { return ''; }
+      return loaded;
+    } catch (err) {
+      return '';
+    }
+  }
+
+  /**
+   * 同步窥视当前缩略图缓存：仅命中当前作用域、当前会话/主机、仍在轨迹中的对象且未过期的条目。
+   * 未命中返回空串，不发起请求、不续期；命中仅 touch LRU 顺序。
+   */
+  peekSessionThumbnail(file: MessageAttachment): string {
+    try {
+      const scope: SessionImageCacheScope | undefined = this.sessionImageScope;
+      if (scope === undefined || !this.sessionImageScopeCurrent(scope)) { return ''; }
+      if (!this.sessionImageOwned(file)) { return ''; }
+      const ref: SessionImageRef | undefined = SESSION_IMAGE_REFS.get(file);
+      if (ref === undefined) { return ''; }
+      const key: string = this.sessionImageCacheKey(ref);
+      const now: number = Date.now();
+      this.pruneSessionImageCache(now);
+      const entry: SessionImageCacheEntry | undefined = this.sessionImageCache.get(key);
+      if (entry === undefined) { return ''; }
+      this.touchSessionImageCache(key);
+      return entry.uri;
     } catch (err) {
       return '';
     }

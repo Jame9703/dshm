@@ -93,6 +93,7 @@ export struct MobileThumbnail {
   /** 已校验的原图宽高比 width/height；非法值回退 1:1。 */
   @Prop aspect: number = 1;
   load: () => Promise<string> = (): Promise<string> => Promise.resolve('');
+  cached: () => string = (): string => '';
   onOpen: () => void = (): void => {};
   @State private phase: number = PHASE_IDLE;
   @State private imageUri: string = '';
@@ -162,9 +163,28 @@ export struct MobileThumbnail {
     }
   }
 
+  /** 同步读取 Hub 受信缩略图缓存；仅受信 data URL 可直接就绪，其余交回延迟队列。 */
+  private tryCached(): boolean {
+    let uri: string = '';
+    try {
+      uri = this.cached();
+    } catch (_err) {
+      return false;
+    }
+    if (!this.isTrustedDataUrl(uri)) {
+      return false;
+    }
+    this.imageUri = uri;
+    this.phase = PHASE_READY;
+    return true;
+  }
+
   private scheduleLoad(): void {
     if (!this.mounted || !this.visible || this.phase !== PHASE_IDLE
       || this.identity.length === 0 || this.timerId >= 0) {
+      return;
+    }
+    if (this.tryCached()) {
       return;
     }
     this.timerId = setTimeout((): void => {
