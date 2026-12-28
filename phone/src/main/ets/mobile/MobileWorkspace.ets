@@ -1,4 +1,5 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
 import { FrameCallback } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
 import type { FileNode, FilePreview } from 'appstate';
@@ -254,6 +255,8 @@ export struct MobileFileReader {
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
+  insertPdf: (path: string, text: string) => boolean = (_path: string, _text: string): boolean => false;
+  readPdf: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
   onSaveFile: () => void = (): void => {};
   @State private imageFailed: boolean = false;
   @State private materialSupported: boolean = false;
@@ -274,6 +277,11 @@ export struct MobileFileReader {
 
   aboutToDisappear(): void {
     this.live = false;
+  }
+
+  private pdf(): boolean {
+    return !this.page.note && this.page.kind === PreviewKind.BINARY &&
+      this.page.name.toLowerCase().endsWith('.pdf') && canShowPdf();
   }
 
   private canRender(): boolean {
@@ -391,6 +399,14 @@ export struct MobileFileReader {
           .borderRadius(14)
           .autoResize(true)
           .onError((): void => { this.imageFailed = true; })
+      } else if (this.pdf()) {
+        ForEach([this.page.path], (path: string) => {
+          MobilePdfPreview({
+            byteSize: this.page.size,
+            insert: (text: string): boolean => this.insertPdf(path, text),
+            read: (): Promise<Uint8Array | undefined> => this.readPdf(path)
+          }).layoutWeight(1)
+        }, (path: string): string => path)
       } else if (this.page.kind === PreviewKind.BINARY || this.imageFailed) {
         Column({ space: 12 }) {
           SymbolGlyph($r('sys.symbol.doc_text')).fontSize(44).fontColor([Light.ACCENT])
@@ -467,6 +483,7 @@ export struct MobileFileReader {
       }
       .width('100%')
       .height(40)
+      .visibility(this.pdf() ? Visibility.None : Visibility.Visible)
       if (!this.page.note) {
         Row({ space: 10 }) {
           Button() {

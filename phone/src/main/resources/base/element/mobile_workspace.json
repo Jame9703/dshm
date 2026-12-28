@@ -1,8 +1,25 @@
 {
   "string": [
-    { "name": "mobile_files_save_original", "value": "保存原件" },
-    { "name": "mobile_files_saved", "value": "文件已保存" },
-    { "name": "mobile_files_read_failed", "value": "无法读取原件，请刷新后重试" },
+    {
+      "name": "mobile_pdf_failed",
+      "value": "无法预览此 PDF，请重新打开文件或保存原件后查看。"
+    },
+    {
+      "name": "mobile_pdf_password",
+      "value": "此 PDF 需要密码，请保存原件后在阅读器中打开。"
+    },
+    {
+      "name": "mobile_files_save_original",
+      "value": "保存原件"
+    },
+    {
+      "name": "mobile_files_saved",
+      "value": "文件已保存"
+    },
+    {
+      "name": "mobile_files_read_failed",
+      "value": "无法读取原件，请刷新后重试"
+    },
     {
       "name": "mobile_files_at_line",
       "value": "第 %d 行"
@@ -226,6 +243,50 @@
     {
       "name": "mobile_feedback_withdrawn",
       "value": "已撤回评价"
+    },
+    {
+      "name": "mobile_pdf_extract",
+      "value": "提取文字"
+    },
+    {
+      "name": "mobile_pdf_working",
+      "value": "识别中…"
+    },
+    {
+      "name": "mobile_pdf_one",
+      "value": "第 %d 页"
+    },
+    {
+      "name": "mobile_pdf_all",
+      "value": "全部 %d 页"
+    },
+    {
+      "name": "mobile_pdf_choose",
+      "value": "提取到输入框，可编辑后发送"
+    },
+    {
+      "name": "mobile_pdf_empty",
+      "value": "未识别到文字"
+    },
+    {
+      "name": "mobile_pdf_limit",
+      "value": "文字过长，请按页提取"
+    },
+    {
+      "name": "mobile_pdf_error",
+      "value": "提取失败，请重新打开文档后重试"
+    },
+    {
+      "name": "mobile_pdf_page",
+      "value": "第 %d 页"
+    },
+    {
+      "name": "mobile_pdf_copy_ref",
+      "value": "附件 %d 的 PDF 副本为 ./%s。当前主机的 doc_read 不支持 PDF。"
+    },
+    {
+      "name": "mobile_pdf_path_ref",
+      "value": "附件 %d 是工作区内的 PDF %s。当前主机的 doc_read 不支持 PDF。"
     }
   ]
 }

@@ -1,0 +1,77 @@
+import { pdfService } from '@kit.PDFKit';
+import { textRecognition } from '@kit.CoreVisionKit';
+import { image } from '@kit.ImageKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { taskpool, util } from '@kit.ArkTS';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import fileIO from '@ohos.fileio';
+
+// PdfDocument's text API is synchronous and path-based. Never use a workspace name or URI here.
+@Concurrent
+export async function readPdfPages(cache: string, bytes: ArrayBuffer, first: number, limit: number): Promise<string> {
+  if (!cache.startsWith('/') || cache === '/' || !Number.isInteger(first) || first < 0 ||
+    !Number.isInteger(limit) || limit <= first || limit - first > 20 || bytes.byteLength > 16777216) { return ''; }
+  const path = cache + '/dshm-text-' + util.generateRandomUUID() + '.pdf';
+  const fd = fileIO.openSync(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | 0o200 | fs.OpenMode.NOFOLLOW, 0o600);
+  if (fd < 0) { return ''; }
+  try {
+    try {
+      if (fs.writeSync(fd, bytes) !== bytes.byteLength) { return ''; }
+    } finally { fs.closeSync(fd); }
+    const doc = new pdfService.PdfDocument();
+    try {
+      if (doc.loadDocument(path) !== pdfService.ParseResult.PARSE_SUCCESS || limit > doc.getPageCount()) { return ''; }
+      const pages: string[] = [];
+      let total: number = 0;
+      for (let i = first; i < limit; i++) {
+        if (taskpool.Task.isCanceled()) { return ''; }
+        const page = doc.getPage(i);
+        try {
+          let text: string = '';
+          if (deviceInfo.sdkApiVersion >= 23) {
+            try { text = page.getTextContent().trim(); } catch (_err) { /* Try image recognition. */ }
+          }
+          if (!text && canIUse('SystemCapability.AI.OCR.TextRecognition')) {
+            const width = page.getWidth();
+            const height = page.getHeight();
+            if (!(width > 0 && height > 0 && Number.isFinite(width + height))) { return ''; }
+            const scale = Math.min(1600 / width, 2000 / height);
+            const matrix = new pdfService.PdfMatrix();
+            matrix.width = Math.max(1, Math.floor(width * scale));
+            matrix.height = Math.max(1, Math.floor(height * scale));
+            matrix.x = 0;
+            matrix.y = 0;
+            matrix.rotate = 0;
+            const bitmap = page.getAreaPixelMap(matrix, matrix.width, matrix.height, false, false);
+            // PDFKit's native bitmap is rejected by VisionKit on device. Normalize it
+            // through ImageKit, releasing the source before allocating the OCR image.
+            let encoded: ArrayBuffer;
+            try {
+              const packer = image.createImagePacker();
+              try {
+                encoded = await packer.packToData(bitmap, {
+                  format: 'image/png', quality: 100, bufferSize: 16 * 1024 * 1024, needsPackProperties: false
+                });
+              } finally { await packer.release(); }
+            } finally { await bitmap.release(); }
+            if (taskpool.Task.isCanceled()) { return ''; }
+            const source = image.createImageSource(encoded);
+            try {
+              const pixels = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+              try {
+                const result = await textRecognition.recognizeText({ pixelMap: pixels });
+                text = result.value.trim();
+              } finally { await pixels.release(); }
+            } finally { await source.release(); }
+          }
+          total += text.length;
+          if (total > 32000) { return 'limit'; }
+          pages.push(text);
+        } finally { page.release(); }
+      }
+      return JSON.stringify(pages);
+    } finally { doc.releaseDocument(); }
+  } finally {
+    try { fs.unlinkSync(path); } catch (_err) { /* Private cache may have been evicted. */ }
+  }
+}

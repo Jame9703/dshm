@@ -10672,6 +10672,35 @@ export struct MobileShell {
     }
   }
 
+  private pdfDraftTarget(): (path: string, text: string) => boolean {
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const page = this.snap.filePreview;
+    const draft = this.sessionInput;
+    return (path: string, text: string): boolean => {
+      if (!text.trim() || !page || page.path !== path || page !== this.hub.snapshot().filePreview ||
+        this.sheet !== 'files' || !this.messageSessionCurrent(owner, generation) || this.sessionInput !== draft ||
+        this.sending || this.attachBusy || this.dictationActive() || this.connectBusy) { return false; }
+      const prefix = draft.text && !draft.text.endsWith('\n') ? draft.text + '\n' : draft.text;
+      this.editSessionInput(prefix + text);
+      this.syncEditor();
+      this.closeSheet();
+      return true;
+    };
+  }
+
+  private async readWorkspacePdf(path: string): Promise<Uint8Array | undefined> {
+    const page = this.snap.filePreview;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
+      this.hub.snapshot().filePreview === page && this.snap.filePreview === page;
+    if (!page || page.path !== path || page.note || !page.name.toLowerCase().endsWith('.pdf') ||
+      page.size < 8 || page.size > 16 * 1024 * 1024 || !current()) { return undefined; }
+    const bytes = await this.hub.workspaceOriginal(page);
+    return current() ? bytes : undefined;
+  }
+
   private async saveWorkspaceOriginal(): Promise<void> {
     const page = this.snap.filePreview;
     const owner = this.filesOwner;
@@ -10987,10 +11016,14 @@ export struct MobileShell {
     for (let i = 0; i < count; i++) {
       const name: string = i < copies.length ? copies[i] : '';
       if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx)$/.test(name)) {
-        result += '\n' + getContext(this).resourceManager.getStringSync($r('app.string.mobile_import_ref').id, i + 1, name);
+        const label = name.endsWith('.pdf') ? $r('app.string.mobile_pdf_copy_ref') : $r('app.string.mobile_import_ref');
+        result += '\n' + getContext(this).resourceManager.getStringSync(label.id, i + 1, name);
       }
       const document: string = i < docs.length ? this.safeWorkspaceDocument(docs[i]) : '';
-      if (document.length > 0) {
+      if (document.toLowerCase().endsWith('.pdf')) {
+        result += '\n' + getContext(this).resourceManager.getStringSync(
+          $r('app.string.mobile_pdf_path_ref').id, i + 1, JSON.stringify('./' + document));
+      } else if (document.length > 0) {
         result += '\n' + getContext(this).resourceManager.getStringSync(
           $r('app.string.mobile_workspace_document_ref').id, i + 1, JSON.stringify('./' + document));
       }
@@ -22239,6 +22272,8 @@ export struct MobileShell {
             loading: this.snap.fileLoading,
             bodyFamily: this.chatTextFamily,
             codeFamily: this.chatCodeFamily,
+            insertPdf: this.pdfDraftTarget(),
+            readPdf: (path: string): Promise<Uint8Array | undefined> => this.readWorkspacePdf(path),
             onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
             onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
             attaching: this.attachBusy || this.sending,
