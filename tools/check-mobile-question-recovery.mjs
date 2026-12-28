@@ -42,6 +42,12 @@ async function run(model) {
       questions: [question('first'), question('second'), question('third')], ...patch };
     return create(item).attach(item, host, storage, ready);
   }
+  // The local host is represented by an empty string in MobileShell.
+  const local = mount({}, '');
+  local.edit('local only');
+  assert.equal(mount({}, '').custom, 'local only');
+  assert.equal(mount().custom, '');
+  db.clear();
   const d = mount();
   const unused = () => assert.fail('unexpected submission');
   d.toggle('Red');

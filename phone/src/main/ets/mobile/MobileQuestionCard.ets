@@ -127,7 +127,7 @@ export class MobileQuestionDraft {
   // Host call IDs survive re-delivery. Local card IDs, question titles and event IDs do not.
   attach(item: PendingItem, host: string, store?: MobileDraftStore, opening?: Promise<void>): MobileQuestionDraft {
     const call = item.questionCallId;
-    if (this.saveProgress || this.changed || !host || !item.sessionId || !call?.trim() || !store ||
+    if (this.saveProgress || this.changed || typeof host !== 'string' || !item.sessionId || !call?.trim() || !store ||
       !this.questions.length || this.questions.some((q: PendingQuestion): boolean =>
         !!q.approvalKind || q.planReview || !q.canSkip)) { return this; }
     const key = JSON.stringify([item.sessionId, call]);
