@@ -36,7 +36,7 @@ function fixture(shell, data, helperSource = helpers) {
   }
   const util = ['newConversationEntry', 'joinConversationText', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
-  for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize', 'nativeFontList', 'transcriptMode']) {
+  for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize', 'terminalFontSize', 'nativeFontList', 'transcriptMode']) {
     util.push(block(settings, 'function ' + name + '(', '\n}'));
   }
   const source = [...util, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
@@ -73,7 +73,8 @@ function fixture(shell, data, helperSource = helpers) {
     detailOpen: true, detailAtBottom: true, detailHasNew: false, detailScrollFrame: undefined, detailScrollKey: '',
     detailStackFromEnd: false, detailHasOverflow: false,
     lastSelectedSession: '', pendingCreatedSessionPermissionId: '', snapshotVersion: 0,
-    chatBodyFontSize: 15, chatCodeFontSize: 13, permissionBootRefreshed: true,
+    chatBodyFontSize: 15, chatCodeFontSize: 13, chatTerminalSize: 13,
+    chatTextFamily: '', chatCodeFamily: 'monospace', chatTerminalFamily: 'monospace', permissionBootRefreshed: true,
     active: true, tab: 'sessions', launchUrl: 'fixture', conversationRowSource: rows, cancelComposerFocusRestore() {}, scheduleComposerFocusRestore() {},
     getUIContext: () => ({ postFrameCallback(frame) { timers.set(++serial, () => frame.onFrame(0)); } }),
     detailScroller: {
@@ -302,6 +303,7 @@ async function run(shell, data) {
   expectEvents();
   const historyRevision = state.conversationRevision;
   let key = rows.getData(0).key;
+  const defaultKey = key;
   for (const font of ['fontSize', 'codeFontSize']) {
     const items = state.snap.settings.flatMap(group => group.items);
     items.push({ key: 'ui-theme.' + font, textValue: '17' });
@@ -310,7 +312,53 @@ async function run(shell, data) {
     key = rows.getData(0).key;
     expectEvents('reload');
   }
+  assert.equal(state.chatBodyFontSize, 18, '正文字号变化同步状态');
+  assert.equal(state.chatCodeFontSize, 18, '代码字号变化同步状态');
+  assert.equal(state.chatTerminalSize, 13, '未配置终端字号保持默认');
+  assert.equal(state.chatTextFamily, '');
+  assert.equal(state.chatCodeFamily, 'monospace');
+  assert.equal(state.chatTerminalFamily, 'monospace');
   assert.equal(state.conversationRevision, historyRevision, '仅字号变化复用正文版本');
+  assert.equal(timers.size, 0);
+
+  const typography = items => apply({ settings: [{ items }] });
+  typography([
+    { key: 'ui-theme.fontSize', textValue: '16' },
+    { key: 'ui-theme.codeFontSize', textValue: '12' },
+    { key: 'ui-theme.terminalFontSize', textValue: '18' },
+    { key: 'ui-theme.textFontFamily', textValue: '"HarmonyOS Sans", "Noto Sans"' },
+    { key: 'ui-theme.codeFontFamily', textValue: '"JetBrains Mono", "Fira Code"' },
+    { key: 'ui-theme.terminalFontFamily', textValue: '"Fira Code", "Cascadia Mono"' }
+  ]);
+  assert.equal(state.chatBodyFontSize, 17, '正文字号设置同步状态');
+  assert.equal(state.chatCodeFontSize, 14, '代码字号设置同步状态');
+  assert.equal(state.chatTerminalSize, 18, '终端字号设置同步状态');
+  assert.equal(state.chatTextFamily, 'HarmonyOS Sans,Noto Sans', '正文字体设置同步状态');
+  assert.equal(state.chatCodeFamily, 'JetBrains Mono,Fira Code,monospace', '代码字体设置同步状态');
+  assert.equal(state.chatTerminalFamily, 'Fira Code,Cascadia Mono,monospace', '终端字体设置同步状态');
+  assert.notEqual(rows.getData(0).key, key, '正文字号变化更新可见行');
+  key = rows.getData(0).key;
+  expectEvents('reload');
+  assert.equal(state.conversationRevision, historyRevision, '字号与字体同步复用正文版本');
+
+  typography(state.snap.settings[0].items.map(item =>
+    item.key === 'ui-theme.terminalFontSize' ? { ...item, textValue: '11' }
+      : item.key === 'ui-theme.terminalFontFamily' ? { ...item, textValue: '"Iosevka"' } : item));
+  assert.equal(state.chatTerminalSize, 11, '仅终端字号变化同步状态');
+  assert.equal(state.chatTerminalFamily, 'Iosevka,monospace', '仅终端字体变化同步状态');
+  assert.equal(rows.getData(0).key, key, '仅终端字形变化不重建正文行');
+  expectEvents();
+
+  typography([]);
+  assert.equal(state.chatBodyFontSize, 15, '正文字号还原默认');
+  assert.equal(state.chatCodeFontSize, 13, '代码字号还原默认');
+  assert.equal(state.chatTerminalSize, 13, '终端字号非法或缺失还原默认');
+  assert.equal(state.chatTextFamily, '', '正文字体还原默认');
+  assert.equal(state.chatCodeFamily, 'monospace', '代码字体还原等宽兜底');
+  assert.equal(state.chatTerminalFamily, 'monospace', '终端字体还原等宽兜底');
+  assert.equal(rows.getData(0).key, defaultKey, '字号字体还原后恢复默认行键');
+  expectEvents('reload');
+  assert.equal(state.conversationRevision, historyRevision, '字号与字体还原不分配新的正文版本');
   assert.equal(timers.size, 0);
 
   const approval = { id: 'approve', sessionId: 'A', kind: 'approval', title: 'check' };
@@ -965,6 +1013,11 @@ if (process.argv.includes('--self-test')) {
     [models, 'count: added', 'count: 1'],
     [models, 'a.pending === b.pending', 'true'],
     [page, 'oldCode !== this.chatCodeFontSize', 'false'],
+    [page, 'terminal !== this.chatTerminalSize', 'false'],
+    [page, "this.chatTerminalFamily = nativeFontList(this.settingTextValue('ui-theme.terminalFontFamily'), true);",
+      "this.chatTerminalFamily = 'monospace';"],
+    [page, 'this.chatTextFamily = nativeFontList(this.settingTextValue(\'ui-theme.textFontFamily\'), false);',
+      "this.chatTextFamily = '';"],
     [page, 'this.hub.resumeAfterForeground()', 'this.scrollConversationToBottomNow(); this.hub.resumeAfterForeground()'],
     [page, 'this.detailHasNew = true;', 'this.detailHasNew = false;'],
   ];

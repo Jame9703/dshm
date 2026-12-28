@@ -2382,7 +2382,7 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   const {
     generalSettingVisible, generalGroupLabel, generalGroupSummary, generalGroupIconKind,
     generalItemLabel, generalItemHint, generalChoiceText, generalSettingValueText,
-    conversationBodyFontSize, conversationCodeFontSize, busyEnterSteers
+    conversationBodyFontSize, conversationCodeFontSize, terminalFontSize, busyEnterSteers
   } = MSC;
 
   // 只显示有原生消费逻辑的设置，所有值仍来自 Host。
@@ -2397,10 +2397,10 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   t.eq('可见：ui-theme.codeFontSize 保留', generalSettingVisible('ui-theme.codeFontSize'), true);
   t.eq('可见：ui-conversation.busyEnter 保留', generalSettingVisible('ui-conversation.busyEnter'), true);
   t.eq('隐藏：ui-theme.preference（外观行另有入口）', generalSettingVisible('ui-theme.preference'), false);
-  t.eq('隐藏：终端字号（仅 WebUI 侧栏终端）', generalSettingVisible('ui-theme.terminalFontSize'), false);
+  t.eq('可见：终端字号（原生终端已消费）', generalSettingVisible('ui-theme.terminalFontSize'), true);
   t.eq('可见：正文字体', generalSettingVisible('ui-theme.textFontFamily'), true);
   t.eq('可见：代码字体', generalSettingVisible('ui-theme.codeFontFamily'), true);
-  t.eq('隐藏：终端字体（仅 WebUI 侧栏终端）', generalSettingVisible('ui-theme.terminalFontFamily'), false);
+  t.eq('可见：终端字体（原生终端已消费）', generalSettingVisible('ui-theme.terminalFontFamily'), true);
   t.eq('隐藏：区域偏好（仅 WebUI 界面语言）', generalSettingVisible('locale.preference'), false);
   t.eq('隐藏：并发上传文件数（WebUI 内部配置）', generalSettingVisible('ui-conversation.maxConcurrentFileUploads'), false);
   t.eq('可见：对话显示密度', generalSettingVisible('ui-chat.transcriptView'), true);
@@ -2415,9 +2415,14 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
 
   // 分组标题与摘要
   t.eq('分组：ui-theme 中文标题', generalGroupLabel('ui-theme'), '字体与显示');
-  t.eq('分组：ui-theme 摘要不再提终端', generalGroupSummary('ui-theme'), '会话内容与代码的字体和字号');
+  t.eq('分组：ui-theme 摘要含终端', generalGroupSummary('ui-theme'), '会话内容、代码与终端的字体和字号');
   t.eq('分组：ui-conversation 中文标题', generalGroupLabel('ui-conversation'), '会话交互');
   t.eq('分组：ui-conversation 摘要', generalGroupSummary('ui-conversation'), '繁忙时的发送行为');
+  t.eq('分组：ui-chat 中文标题', generalGroupLabel('ui-chat'), '对话显示');
+  t.eq('分组：ui-chat 摘要', generalGroupSummary('ui-chat'), '工作步骤、回复与用量');
+  t.eq('分组：其它修改项标题原样返回', generalGroupLabel('其他已修改项'), '其他已修改项');
+  t.eq('分组：其它修改项摘要', generalGroupSummary('其他已修改项'), '用户改过的其它 Host 设置');
+  t.eq('分组：未知摘要回退通用说明', generalGroupSummary('custom-ns'), 'Host 通用设置分组');
   t.eq('分组：未知标题原样返回', generalGroupLabel('custom-ns'), 'custom-ns');
   t.eq('分组图标：ui-theme', generalGroupIconKind('ui-theme'), 'general:ui-theme');
   t.eq('分组图标：ui-conversation', generalGroupIconKind('ui-conversation'), 'general:ui-conversation');
@@ -2426,10 +2431,16 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   // 文案取自 WebUI zh 字典
   t.eq('标签：字号大小', generalItemLabel('ui-theme.fontSize', 'Font size'), '字号大小');
   t.eq('标签：代码字号', generalItemLabel('ui-theme.codeFontSize', 'Code font size'), '代码字号');
+  t.eq('标签：终端字号', generalItemLabel('ui-theme.terminalFontSize', 'Terminal font size'), '终端字号');
+  t.eq('标签：终端字体', generalItemLabel('ui-theme.terminalFontFamily', 'Terminal font family'), '终端字体');
   t.eq('标签：繁忙时的发送行为', generalItemLabel('ui-conversation.busyEnter', 'Busy enter'), '繁忙时的发送行为');
   t.eq('标签：未知项回退 Host 文案', generalItemLabel('agent-loop.maxParallelToolCalls', 'Max parallel tool calls'), 'Max parallel tool calls');
   t.eq('说明：字号大小', generalItemHint('ui-theme.fontSize', 'Font size; Host 设置项 ui-theme.fontSize'), '仅影响会话内容的字号');
   t.eq('说明：代码字号', generalItemHint('ui-theme.codeFontSize', ''), '用于代码块、行内代码与工具输出');
+  t.eq('说明：终端字号含范围', generalItemHint('ui-theme.terminalFontSize', ''),
+    '用于终端输出与命令输入，可选 10 到 20 px');
+  t.eq('说明：终端字体使用系统等宽兜底', generalItemHint('ui-theme.terminalFontFamily', ''),
+    '用于终端输出与命令输入。多个字体用英文逗号分隔，留空使用系统等宽字体。');
   t.eq('说明：繁忙时的发送行为', generalItemHint('ui-conversation.busyEnter', ''),
     '智能体运行时发送新消息的处理方式');
   t.eq('说明：未知项仍剥离 Host 设置项尾注', generalItemHint('agent-loop.maxParallelToolCalls', '并行工具调用数；Host 设置项 agent-loop.maxParallelToolCalls'),
@@ -2440,6 +2451,8 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   t.eq('选项：无显示名回退原值', generalChoiceText('custom.choice', 'x', ''), 'x');
   t.eq('当前值：字号带 px', generalSettingValueText('ui-theme.fontSize', '14'), '14 px');
   t.eq('当前值：代码字号带 px', generalSettingValueText('ui-theme.codeFontSize', '11'), '11 px');
+  t.eq('当前值：终端字号带 px', generalSettingValueText('ui-theme.terminalFontSize', '17'), '17 px');
+  t.eq('当前值：终端字号空值不带 px', generalSettingValueText('ui-theme.terminalFontSize', ''), '');
   t.eq('当前值：未知项原样返回', generalSettingValueText('custom.value', 'raw'), 'raw');
 
   // 原生会话字号换算（Host 默认 14 / 11 → 原生默认 15 / 13）
@@ -2452,6 +2465,28 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   t.eq('代码字号换算：最大 16 → 18', conversationCodeFontSize('16'), 18);
   t.eq('代码字号换算：最小 10 → 12', conversationCodeFontSize('10'), 12);
   t.eq('代码字号换算：缺省值回退 13', conversationCodeFontSize(''), 13);
+  t.eq('终端字号：默认 13', terminalFontSize('13'), 13);
+  t.eq('终端字号：下界 10', terminalFontSize('10'), 10);
+  t.eq('终端字号：上界 20', terminalFontSize('20'), 20);
+  t.eq('终端字号：值 17', terminalFontSize('17'), 17);
+  t.eq('终端字号：两侧空白修剪', terminalFontSize(' 16 '), 16);
+  t.eq('终端字号：低于下界钳到 10', terminalFontSize('5'), 10);
+  t.eq('终端字号：高于上界钳到 20', terminalFontSize('25'), 20);
+  t.eq('终端字号：空串回退 13', terminalFontSize(''), 13);
+  t.eq('终端字号：纯空白回退 13', terminalFontSize('   '), 13);
+  t.eq('终端字号：非法文本回退 13', terminalFontSize('abc'), 13);
+  t.eq('终端字号：NaN 文本回退 13', terminalFontSize('NaN'), 13);
+  t.eq('终端字号：零值回退 13', terminalFontSize('0'), 13);
+  t.eq('终端字号：负值回退 13', terminalFontSize('-3'), 13);
+  t.eq('终端字号：Infinity 回退 13', terminalFontSize('Infinity'), 13);
+  t.eq('终端字号：小数四舍五入 13.7 → 14', terminalFontSize('13.7'), 14);
+  t.eq('终端字号：小数四舍五入 10.2 → 10', terminalFontSize('10.2'), 10);
+  t.eq('终端字号：小数四舍五入后钳上界 20.5 → 20', terminalFontSize('20.5'), 20);
+  t.eq('终端字号：科学计数钳上界 1e3 → 20', terminalFontSize('1e3'), 20);
+  for (const raw of ['0', '-3', '5', '9.4', '10.2', '13.7', '19.9', '20.6', '25', '1e3']) {
+    const size = terminalFontSize(raw);
+    t.eq(`终端字号：${raw} 为 10..20 整数`, Number.isInteger(size) && size >= 10 && size <= 20, true);
+  }
   t.eq('繁忙发送：steer 插话', busyEnterSteers('steer'), true);
   t.eq('繁忙发送：queue 排队', busyEnterSteers('queue'), false);
   t.eq('繁忙发送：空值回落排队', busyEnterSteers(''), false);

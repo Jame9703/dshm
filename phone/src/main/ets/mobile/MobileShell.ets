@@ -168,7 +168,7 @@ import {
   MobileDictationSystemEnv
 } from './MobileDictation';
 import type { MobileDictationListener } from './MobileDictation';
-import { nativeFontList, transcriptMode } from './MobileSettingsCopy';
+import { nativeFontList, terminalFontSize, transcriptMode } from './MobileSettingsCopy';
 import { importableDocument, importDocumentCopy } from './MobileDocumentImport';
 import { MobileScanner, mobileScanAvailable } from './MobileScan';
 import type { MobileScanResult } from './MobileScan';
@@ -699,6 +699,7 @@ export struct MobileShell {
   @State private showCodeWork: boolean = true;
   @State private chatTextFamily: string = '';
   @State private chatCodeFamily: string = 'monospace';
+  @State private chatTerminalFamily: string = 'monospace';
   @State private expandedTurns: string[] = [];
   @State private latestAssistantId: string = '';
   private detailFirstVisible: number = 0;
@@ -1000,6 +1001,7 @@ export struct MobileShell {
   /** 原生会话字号：由 Host 通用设置「字号大小」「代码字号」换算，仅作用于会话内容。 */
   @State private chatBodyFontSize: number = 15;
   @State private chatCodeFontSize: number = 13;
+  @State private chatTerminalSize: number = 13;
   @State private generalRefreshing: boolean = false;
   /** 诊断与日志子页标识：'' = 首页，status = 连接状态，events = 未识别事件，logs = 运行日志。 */
   @State private diagnosticsPage: string = '';
@@ -1861,13 +1863,18 @@ export struct MobileShell {
     }
     this.chatTextFamily = nativeFontList(this.settingTextValue('ui-theme.textFontFamily'), false);
     this.chatCodeFamily = nativeFontList(this.settingTextValue('ui-theme.codeFontFamily'), true);
+    this.chatTerminalFamily = nativeFontList(this.settingTextValue('ui-theme.terminalFontFamily'), true);
     const body: number = conversationBodyFontSize(this.settingTextValue('ui-theme.fontSize'));
     const code: number = conversationCodeFontSize(this.settingTextValue('ui-theme.codeFontSize'));
+    const terminal: number = terminalFontSize(this.settingTextValue('ui-theme.terminalFontSize'));
     if (body !== this.chatBodyFontSize) {
       this.chatBodyFontSize = body;
     }
     if (code !== this.chatCodeFontSize) {
       this.chatCodeFontSize = code;
+    }
+    if (terminal !== this.chatTerminalSize) {
+      this.chatTerminalSize = terminal;
     }
   }
 
@@ -13057,32 +13064,44 @@ export struct MobileShell {
     if (entry.item.relayKind) {
       this.AgentRelay(entry)
     } else if (entry.role === 'user') {
-      Row() {
-        Column({ space: 9 }) {
-          if (entry.item.userAttachments !== undefined) {
-            ForEach(entry.item.userAttachments, (file: MessageAttachment) => {
-              this.SentAttachment(file)
-            }, (file: MessageAttachment, index: number): string => index + ':' + file.name + ':' + file.bytes + ':' + file.mediaType)
+      Column({ space: 4 }) {
+        Row() {
+          Column({ space: 9 }) {
+            if (entry.item.userAttachments !== undefined) {
+              ForEach(entry.item.userAttachments, (file: MessageAttachment) => {
+                this.SentAttachment(file)
+              }, (file: MessageAttachment, index: number): string => index + ':' + file.name + ':' + file.bytes + ':' + file.mediaType)
+            }
+            if (entry.body.length > 0) {
+              Text(entry.body)
+                .fontFamily(this.chatTextFamily)
+                .fontSize(this.chatBodyFontSize)
+                .lineHeight(this.chatBodyFontSize + 7)
+                .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
+            }
           }
-          if (entry.body.length > 0) {
-            Text(entry.body)
-              .fontFamily(this.chatTextFamily)
-              .fontSize(this.chatBodyFontSize)
-              .lineHeight(this.chatBodyFontSize + 7)
-              .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
-          }
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 15, right: 15, top: 11, bottom: 11 })
+            .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 6 })
+            .backgroundColor(this.nativeDark ? '#292929' : '#F0F3F9')
+            .constraintSize({ maxWidth: '82%' })
+            .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
+              this.userMessageActions(entry).catch((_err: Object) => {});
+            }))
         }
-          .alignItems(HorizontalAlign.Start)
-          .padding({ left: 15, right: 15, top: 11, bottom: 11 })
-          .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 6 })
-          .backgroundColor(this.nativeDark ? '#292929' : '#F0F3F9')
-          .constraintSize({ maxWidth: '82%' })
-          .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
-            this.userMessageActions(entry).catch((_err: Object) => {});
-          }))
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        if (entry.at > 0) {
+          Text(messageTime(entry.at))
+            .fontSize(11)
+            .lineHeight(15)
+            .fontColor(Light.TEXT_TERTIARY)
+            .maxLines(1)
+            .textAlign(TextAlign.End)
+        }
       }
       .width('100%')
-      .justifyContent(FlexAlign.End)
+      .alignItems(HorizontalAlign.End)
     } else if (entry.role === 'item') {
       this.InlineToolRow(entry.item)
     } else {
@@ -22816,7 +22835,10 @@ export struct MobileShell {
         .width('100%')
         .padding({ left: 9, right: 9 })
       } else if (this.sheet === 'terminal' && this.detailOpen && this.snap.selectedSessionId.length > 0) {
-        MobileTerminalPanel({ sessionId: this.snap.selectedSessionId, hostId: this.activeHostId })
+        MobileTerminalPanel({
+          sessionId: this.snap.selectedSessionId, hostId: this.activeHostId,
+          terminalSize: this.chatTerminalSize, terminalFamily: this.chatTerminalFamily
+        })
           .layoutWeight(1)
       } else if (this.sheet === 'messageSearch') {
         MobileMessageSearch({

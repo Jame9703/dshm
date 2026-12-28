@@ -1,11 +1,14 @@
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, RADIUS_TILE, accentTint, dangerTint } from './MobileTheme';
 import { MobileTerminalClient } from './MobileTerminalClient';
+import { nativeFontList } from './MobileSettingsCopy';
 
 @Component
 export struct MobileTerminalPanel {
   @Prop @Watch('onTargetChanged') sessionId: string = '';
   @Prop @Watch('onTargetChanged') hostId: string = '';
+  @Prop terminalSize: number = 13;
+  @Prop terminalFamily: string = '';
   @State private phase: string = 'idle';
   @State private transcript: string = '';
   @State private directory: string = '';
@@ -55,6 +58,24 @@ export struct MobileTerminalPanel {
       this.lastAck = current.acknowledged;
       this.line = '';
     }
+  }
+
+  private terminalTextSize(): number {
+    const parsed: number = Number(this.terminalSize);
+    if (parsed !== parsed || parsed <= 0 || parsed === Infinity) return 13;
+    let size: number = Math.round(parsed);
+    if (size < 10) size = 10;
+    if (size > 20) size = 20;
+    return size;
+  }
+
+  private terminalLineHeight(): number {
+    return Math.round(this.terminalTextSize() * 1.5);
+  }
+
+  private terminalTextFamily(): string {
+    const list: string = nativeFontList(this.terminalFamily, true);
+    return list.length > 0 ? list : 'monospace';
   }
 
   private canStart(): boolean {
@@ -193,9 +214,9 @@ export struct MobileTerminalPanel {
           if (this.transcript.length > 0) {
             Text(this.transcript)
               .width('100%')
-              .fontFamily('monospace')
-              .fontSize(13)
-              .lineHeight(19)
+              .fontFamily(this.terminalTextFamily())
+              .fontSize(this.terminalTextSize())
+              .lineHeight(this.terminalLineHeight())
               .fontColor(Light.TEXT)
               .copyOption(CopyOptions.LocalDevice)
               .wordBreak(WordBreak.BREAK_ALL)
@@ -223,11 +244,14 @@ export struct MobileTerminalPanel {
       if (this.canWrite || this.phase === 'readonly') {
         Row({ space: 8 }) {
           TextInput({ text: this.line, placeholder: $r('app.string.mobile_terminal_placeholder') })
-            .height(44)
+            .constraintSize({ minHeight: 44 })
             .layoutWeight(1)
             .borderRadius(RADIUS_TILE)
+            .fontFamily(this.terminalTextFamily())
+            .fontSize(this.terminalTextSize())
             .fontColor(Light.TEXT)
             .backgroundColor(Light.SURFACE_ALT)
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .enabled(this.canWrite && !this.waiting)
             .enterKeyType(EnterKeyType.Send)
             .onChange((value: string): void => { this.line = value; })

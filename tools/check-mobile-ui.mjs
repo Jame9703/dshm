@@ -154,6 +154,12 @@ function conversationChecks(page) {
   const sendEnd = sendStart >= 0 ? page.indexOf('\n}', sendStart) : -1;
   const sendButton = (sendStart >= 0 && sendEnd > sendStart ? page.slice(sendStart, sendEnd) : '')
     .replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').replace(/\s+/g, '');
+  const bodyStart = row.indexOf('Text(entry.body)');
+  const bodyEnd = bodyStart >= 0 ? row.indexOf('}', bodyStart) : -1;
+  const bodyText = bodyStart >= 0 && bodyEnd > bodyStart ? row.slice(bodyStart, bodyEnd) : '';
+  const timeStart = row.indexOf('Text(messageTime(entry.at))');
+  const timeEnd = timeStart >= 0 ? row.indexOf('}', timeStart) : -1;
+  const timeText = timeStart >= 0 && timeEnd > timeStart ? row.slice(timeStart, timeEnd) : '';
   const contentOffsetCompensated = view.includes('.contentStartOffset(68+this.conversationTopExtension())')
     || view.includes('.contentStartOffset(this.conversationTopExtension()+68)');
   const topExtension = hasTopExtensionLayout(view);
@@ -232,13 +238,19 @@ function conversationChecks(page) {
       && sendButton.includes('.visibility(this.composerExpanded?Visibility.Visible:Visibility.None)')
       && sendButton.includes('.hitTestBehavior(this.composerExpanded?HitTestMode.Default:HitTestMode.None)'),
     '输入栏常驻控件收起仅隐藏并脱离命中，占位行不抢触摸、发送按钮随展开态显隐与禁用'],
-    [row.includes('Text(entry.body)') && row.includes('.fontSize(this.chatBodyFontSize)')
+    [row.includes('Text(entry.body)') && bodyText.includes('.fontSize(this.chatBodyFontSize)')
+      && !bodyText.includes('.maxLines(')
       && row.includes(".backgroundColor(this.nativeDark?'#292929':'#F0F3F9')")
       && row.includes('.gesture(LongPressGesture(') && row.includes('this.userMessageActions(entry)')
       && get('userMessageActions').includes('this.sessionInput!==draft')
-      && get('userMessageActions').includes('copyMobileText(this.getUIContext(),entry.body)') && !row.includes('.maxLines(')
-      && row.includes('this.AssistantTurnCard(entry)'),
-    '用户消息使用明暗中性底色，保留完整正文、字号和复制'],
+      && get('userMessageActions').includes('copyMobileText(this.getUIContext(),entry.body)')
+      && row.includes('this.AssistantTurnCard(entry)')
+      && row.includes('if(entry.at>0){Text(messageTime(entry.at))')
+      && timeText.includes('.fontSize(11)') && timeText.includes('.lineHeight(15)')
+      && timeText.includes('.fontColor(Light.TEXT_TERTIARY)') && timeText.includes('.maxLines(1)')
+      && timeText.includes('.textAlign(TextAlign.End)')
+      && /export function messageTime\(at: number\): string \{\s*if \(at <= 0\) \{\s*return '';\s*\}/.test(helpers),
+    '用户消息使用明暗中性底色，保留完整正文、字号和复制，时间入口有守卫并右对齐显示'],
     [answer.includes('if(entry.reasoning.length>0){this.ConversationReasoning(entry)}')
       && answer.indexOf('this.ConversationReasoning(entry)') < answer.indexOf('this.WorkSteps(entry)')
       && answer.includes('this.turnIsFolded(entry)')
@@ -472,6 +484,9 @@ if (process.argv.includes('--self-test')) {
     ['  ConversationBarSurface() {', '  ConversationBarSurface() {\n    TextInput({})'],
     ['  ConversationView() {', '  ConversationView() {\n    Column().backdropBlur(12)'],
     ["'#292929' : '#F0F3F9'", "'#0000FF' : '#0000FF'"],
+    ['Text(entry.body)', 'Text(entry.body).maxLines(3)'],
+    ['if (entry.at > 0) {\n          Text(messageTime(entry.at))', 'Text(messageTime(entry.at))'],
+    ['          Text(messageTime(entry.at))\n            .fontSize(11)', '          Text(messageTime(entry.at))\n            .fontSize(12)'],
     ['this.ConversationReasoning(entry)', ''],
     ['copyMobileText(this.getUIContext(), this.finalReply(entry))', ''],
     ['if (this.isReasoningExpanded(entry.id))', 'if (true)'],

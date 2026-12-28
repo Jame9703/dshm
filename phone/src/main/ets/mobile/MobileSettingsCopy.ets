@@ -15,7 +15,8 @@ export function generalSettingVisible(key: string): boolean {
   }
   if (key.startsWith('ui-theme.')) {
     return key === 'ui-theme.fontSize' || key === 'ui-theme.codeFontSize' ||
-      key === 'ui-theme.textFontFamily' || key === 'ui-theme.codeFontFamily';
+      key === 'ui-theme.textFontFamily' || key === 'ui-theme.codeFontFamily' ||
+      key === 'ui-theme.terminalFontSize' || key === 'ui-theme.terminalFontFamily';
   }
   if (key.startsWith('locale.')) {
     return false;
@@ -56,7 +57,7 @@ export function generalGroupLabel(title: string): string {
 
 export function generalGroupSummary(title: string): string {
   if (title === 'ui-theme') {
-    return '会话内容与代码的字体和字号';
+    return '会话内容、代码与终端的字体和字号';
   }
   if (title === 'ui-conversation') {
     return '繁忙时的发送行为';
@@ -76,6 +77,12 @@ export function generalItemLabel(key: string, fallback: string): string {
   }
   if (key === 'ui-theme.codeFontFamily') {
     return '代码字体';
+  }
+  if (key === 'ui-theme.terminalFontFamily') {
+    return '终端字体';
+  }
+  if (key === 'ui-theme.terminalFontSize') {
+    return '终端字号';
   }
   if (key === 'ui-chat.transcriptView') {
     return '工作步骤展示';
@@ -111,6 +118,9 @@ export function generalItemHint(key: string, rawHint: string): string {
   if (key === 'ui-theme.codeFontFamily') {
     return '用于代码和工具输出。用英文逗号分隔多个字体，留空使用等宽字体。';
   }
+  if (key === 'ui-theme.terminalFontFamily') {
+    return '用于终端输出与命令输入。多个字体用英文逗号分隔，留空使用系统等宽字体。';
+  }
   if (key === 'ui-chat.transcriptView') {
     return '设置工具调用和历史工作步骤的详细程度。';
   }
@@ -131,6 +141,9 @@ export function generalItemHint(key: string, rawHint: string): string {
   }
   if (key === 'ui-theme.codeFontSize') {
     return '用于代码块、行内代码与工具输出';
+  }
+  if (key === 'ui-theme.terminalFontSize') {
+    return '用于终端输出与命令输入，可选 10 到 20 px';
   }
   if (key === 'ui-conversation.busyEnter') {
     return '智能体运行时发送新消息的处理方式';
@@ -180,7 +193,8 @@ export function generalChoiceText(key: string, value: string, fallback: string):
 
 /** 纯文本值的显示文案：字号类补上 WebUI 的 px 单位。 */
 export function generalSettingValueText(key: string, textValue: string): string {
-  if ((key === 'ui-theme.fontSize' || key === 'ui-theme.codeFontSize') && textValue.length > 0) {
+  if ((key === 'ui-theme.fontSize' || key === 'ui-theme.codeFontSize' ||
+    key === 'ui-theme.terminalFontSize') && textValue.length > 0) {
     return `${textValue} px`;
   }
   return textValue;
@@ -224,6 +238,25 @@ export function conversationCodeFontSize(settingText: string): number {
     nativeSize = 18;
   }
   return Math.round(nativeSize);
+}
+
+/** 安全转换 Host 终端字号（范围 10–20 px，默认 13）为原生终端字号。 */
+export function terminalFontSize(raw: string): number {
+  const trimmed: string = raw.trim();
+  if (trimmed.length > 0) {
+    const parsed: number = Number(trimmed);
+    if (parsed === parsed && parsed > 0 && parsed !== Infinity) {
+      let size: number = Math.round(parsed);
+      if (size < 10) {
+        size = 10;
+      }
+      if (size > 20) {
+        size = 20;
+      }
+      return size;
+    }
+  }
+  return 13;
 }
 
 /** 繁忙时是否采用插话发送（ui-conversation.busyEnter = steer）。 */
