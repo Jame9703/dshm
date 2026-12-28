@@ -225,6 +225,8 @@ import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
 import { MobileReferenceEditor } from './MobileReferenceEditor';
+import { maskedDisplay, needsMask } from './MobileSecretDisplay';
+import { MobileMaskedMessage } from './MobileMaskedMessage';
 import { MobileReferenceText } from './MobileReferenceText';
 import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
@@ -13091,7 +13093,7 @@ export struct MobileShell {
 
       Column({ space: 3 }) {
         Row({ space: 6 }) {
-          Text(sessionTitle(item))
+          Text(maskedDisplay(sessionTitle(item)))
             .fontSize(15)
             .fontWeight(500)
             .letterSpacing(0.1)
@@ -13145,7 +13147,7 @@ export struct MobileShell {
   @Builder
   SessionCompactRow(item: SessionListItem, first: boolean, last: boolean) {
     Row({ space: 10 }) {
-      Text(sessionTitle(item))
+      Text(maskedDisplay(sessionTitle(item)))
         .fontSize(15)
         .fontWeight(500)
         .letterSpacing(0.1)
@@ -16800,7 +16802,15 @@ export struct MobileShell {
               .constraintSize({ maxWidth: '100%' })
             }
             if (entry.body.length > 0) {
-              if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {
+              if (needsMask(entry.body)) {
+                MobileMaskedMessage({
+                  text: entry.body,
+                  labels: entry.sessionLabels ?? [],
+                  family: this.chatTextFamily,
+                  bodySize: this.chatBodyFontSize,
+                  dark: this.nativeDark
+                })
+              } else if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {
                 MobileReferenceText({
                   text: entry.body,
                   labels: entry.sessionLabels,
@@ -17341,7 +17351,7 @@ export struct MobileShell {
     return {
       title: {
         mainTitle: this.snap.subagentParentId && this.activeChildTitle ? this.activeChildTitle
-          : this.snap.selectedTitle.length > 0 ? this.snap.selectedTitle : $r('app.string.mobile_conversation'),
+          : this.snap.selectedTitle.length > 0 ? maskedDisplay(this.snap.selectedTitle) : $r('app.string.mobile_conversation'),
         subTitle: this.composerHint()
       },
       menu: { value: items, maxCount: 2 }

@@ -47,7 +47,7 @@ function buildApi(source) {
       error(...args) { logs.push(args); }
     }
   };
-  const compiled = stripTypeScriptTypes(extract(source), { mode: 'strip' });
+  const compiled = stripTypeScriptTypes(read('phone/src/main/ets/mobile/MobileSecretDisplay.ets').replaceAll('export ', '') + '\n' + extract(source), { mode: 'strip' });
   const api = runInNewContext(compiled + '\n;({ MobileTurnOutline, cleanTurnPreview, normalizeTurnMarks, filterTurnMarks, '
     + 'displayTurnMarks, nextTurnSeq, turnMarkMatches })', sandbox);
   return { api, logs };
@@ -130,6 +130,8 @@ async function verify(source, strings) {
   const longList = Array.from({length: 5001}, (_, i) => ({turn:i+1,seq:i*2,prompt:'',response:''}));
   assert.equal(api.normalizeTurnMarks(longList).length, 5001, '不得截掉最新轮次');
   // 纯函数：校验、顺序、筛选与原始顺序下一条。
+  const hidden = api.normalizeTurnMarks([{turn:1,seq:2,prompt:'https://guest:DEMO@example.invalid',response:'demo'}]);
+  assert.equal(hidden[0].prompt, 'https://guest:****@example.invalid');
   const normalized = api.normalizeTurnMarks([
     { turn: 1, seq: 10, prompt: ' A\n B ', response: ' R   Text ' },
     { turn: -1, seq: 2, prompt: 'x', response: 'y' },

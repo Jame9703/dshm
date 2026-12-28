@@ -6,6 +6,7 @@
  */
 import type { MobileTurnMark } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
+import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint } from './MobileTheme';
 
 const TURN_PAGE_SIZE: number = 20;
@@ -46,8 +47,8 @@ function normalizeTurnMarks(input: MobileTurnMark[]): MobileTurnMark[] {
     out.push({
       turn: raw.turn,
       seq: raw.seq,
-      prompt: cleanTurnPreview(raw.prompt),
-      response: cleanTurnPreview(raw.response)
+      prompt: cleanTurnPreview(maskedDisplay(raw.prompt)),
+      response: cleanTurnPreview(maskedDisplay(raw.response))
     });
   }
   return out;

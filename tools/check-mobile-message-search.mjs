@@ -78,6 +78,7 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
   assert.match(source, /this\.setScope\(false\)/);
   assert.match(source, /this\.setScope\(true\)/);
   const script = [
+    read(phone + 'MobileSecretDisplay.ets').replaceAll('export ', ''),
     aliases.match(/^export const SESSION_SEARCH_ENDPOINT:.*$/m)[0],
     code(aliases, 'argsFor'), code(protocolAliases, 'sessionSearchUnavailable'),
     code(read(compat + 'CompatIndex.ets'), 'buildArgs'), read(protocol + 'JsonValue.ets'),
@@ -276,6 +277,9 @@ async function verifyLocal(source, endpoint = aliases) {
   ui.choose(target);
   assert.deepEqual(located, [[root, 'later']]);
   assert.equal(f.opened.length, 0);
+  api.trajectory = [message('masked', { body: 'https://guest:FICTIONAL421@example.invalid/test' })];
+  ui.change('guest', true);
+  assert.equal(ui.hits[0].snippet, 'https://guest:************@example.invalid/test');
   ui.change('未匹配', true);
   assert.equal(ui.phase, 'empty');
   api.trajectory = Array.from({ length: 21 }, (_, i) => message('m' + i, { body: '😀'.repeat(80) + 'a' + '😀'.repeat(180) }));

@@ -66,6 +66,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileReplyUsage.ets',
   'mobile/MobileHelpers.ets',
   'mobile/MobileHistoryImage.ets',
+  'mobile/MobileMaskedMessage.ets',
+  'mobile/MobileSecretDisplay.ets',
   'mobile/MobileImageActions.ets',
   'mobile/MobileHostClient.ets',
   'mobile/MobileLiveAssistant.ets',

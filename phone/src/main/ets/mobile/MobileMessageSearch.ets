@@ -5,6 +5,7 @@ import { getArray, getBoolean, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { sessionSearchUnavailable } from 'dshcompat';
 import { sessionCwdLabel, sessionTitle } from './MobileHelpers';
+import { maskedDisplay } from './MobileSecretDisplay';
 import { Light } from './MobileTheme';
 
 interface MessageHit {
@@ -43,7 +44,7 @@ function matchedSnippet(item: TrajectoryItem, pattern: RegExp): string {
   let end: number = Math.min(text.length, start + 232);
   if (start > 0 && /[\uDC00-\uDFFF]/.test(text.charAt(start))) { start--; }
   if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) { end++; }
-  return (start > 0 ? '…' : '') + text.substring(start, end) + (end < text.length ? '…' : '');
+  return (start > 0 ? '…' : '') + maskedDisplay(text).substring(start, end) + (end < text.length ? '…' : '');
 }
 
 @Component
@@ -195,7 +196,7 @@ export struct MobileMessageSearch {
         this.more = true;
         break;
       }
-      hits.push({ id: session.id, title: sessionTitle(session), snippet: snippet, generation: generation,
+      hits.push({ id: session.id, title: maskedDisplay(sessionTitle(session)), snippet: snippet, generation: generation,
         messageId: item.id, speaker: item.speaker });
     }
     this.hits = hits;
@@ -222,7 +223,7 @@ export struct MobileMessageSearch {
         this.more = true;
         break;
       }
-      hits.push({ id: item.id, title: sessionTitle(item), snippet: label, generation: generation });
+      hits.push({ id: item.id, title: maskedDisplay(sessionTitle(item)), snippet: maskedDisplay(label), generation: generation });
     }
     this.hits = hits;
     this.phase = hits.length > 0 ? 'ready' : 'unsupported';
@@ -246,7 +247,7 @@ export struct MobileMessageSearch {
       const item: SessionListItem | undefined = snapshot.sessions.find((entry: SessionListItem): boolean =>
         entry.id === id && searchableSession(entry));
       if (item && !hits.some((previous: MessageHit): boolean => previous.id === id)) {
-        hits.push({ id: id, title: sessionTitle(item), snippet: snippet, generation: generation });
+        hits.push({ id: id, title: maskedDisplay(sessionTitle(item)), snippet: maskedDisplay(snippet), generation: generation });
       }
     }
     this.hits = hits;
