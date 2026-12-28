@@ -101,6 +101,7 @@ import type {
   PluginItem,
   QueuedItem,
   QuestionWait,
+  ReferenceCandidate,
   SessionJob,
   SettingChoice,
   SettingGroup,
@@ -179,6 +180,18 @@ import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
 import { MobileMessageSearch } from './MobileMessageSearch';
+import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
+import {
+  adjustMobileCaretAfterEdit,
+  applyMobileSuggestionEdit,
+  detectMobileSuggestion,
+  filterMobileSuggestionOptions,
+  mobileSuggestionInsertFor,
+  mobileSuggestionSafeInsert,
+  MobileSuggestionEdit,
+  MobileSuggestionOption,
+  MobileSuggestionTrigger
+} from './MobileSuggestionQuery';
 import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
 import { MobileSessionActions } from './MobileSessionActions';
 import { picker } from '@kit.CoreFileKit';
@@ -322,6 +335,11 @@ const COMPOSER_FOCUS_NONE: string = '';
 const COMPOSER_FOCUS_HOME: string = 'home';
 const COMPOSER_FOCUS_CONVERSATION: string = 'conversation';
 const COMPOSER_FOCUS_RESTORE_DELAY_MS: number = 72;
+
+/** 输入建议：主机引用查询防抖、候选上限与建议身份分隔符。 */
+const MOBILE_SUGGESTION_DEBOUNCE_MS: number = 160;
+const MOBILE_SUGGESTION_REFERENCE_LIMIT: number = 20;
+const MOBILE_SUGGESTION_SEPARATOR: string = '\u0001';
 
 /** 底部模型/权限浮层打开时临时锁住底层视口；关闭后等待输入法回弹，超时即恢复完整视口。 */
 const IME_UNDERLAY_RESTORE_TIMEOUT_MS: number = 600;
@@ -549,6 +567,70 @@ struct MobileAttachmentPreview {
   }
 }
 
+/** 建议状态只下发给独立浮层组件，避免逐键写 MobileShell @State 触发整页重建。 */
+class MobileSuggestionBridge {
+  private sink: ((items: MobileSuggestion[]) => void) | undefined = undefined;
+  private pending: MobileSuggestion[] = [];
+  private visible: boolean = false;
+
+  bind(sink: (items: MobileSuggestion[]) => void): void {
+    this.sink = sink;
+    sink(this.pending);
+  }
+
+  unbind(): void {
+    this.sink = undefined;
+  }
+
+  show(items: MobileSuggestion[]): void {
+    this.pending = items;
+    this.visible = items.length > 0;
+    const sink: ((items: MobileSuggestion[]) => void) | undefined = this.sink;
+    if (sink !== undefined) {
+      sink(items);
+    }
+  }
+
+  hide(): void {
+    if (!this.visible && this.pending.length === 0) {
+      return;
+    }
+    this.show([]);
+  }
+}
+
+@Component
+struct ConversationSuggestionOverlay {
+  bridge: MobileSuggestionBridge = new MobileSuggestionBridge();
+  @Prop lift: number = 0;
+  onPick: (item: MobileSuggestion) => void = (_item: MobileSuggestion): void => {};
+  onClose: () => void = (): void => {};
+  @State private suggestions: MobileSuggestion[] = [];
+
+  aboutToAppear(): void {
+    this.bridge.bind((items: MobileSuggestion[]): void => {
+      this.suggestions = items;
+    });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      if (this.suggestions.length > 0) {
+        MobileSuggestions({
+          items: this.suggestions,
+          onPick: (item: MobileSuggestion): void => { this.onPick(item); },
+          onClose: (): void => { this.onClose(); }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12, bottom: this.lift })
+    .zIndex(1)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+}
+
 @Component
 export struct MobileShell {
   /** 当前是否显示原生界面（由 WebApp 按界面风格传入）；隐藏时保留状态 */
@@ -654,6 +736,25 @@ export struct MobileShell {
   private composerFocusTimer: number = -1;
   private homeComposerFocused: boolean = false;
   private conversationComposerFocused: boolean = false;
+  /** 已选会话输入框 @ 引用 / 命令技能建议：全部为普通字段，逐键不写 @State。 */
+  private suggestionBridge: MobileSuggestionBridge = new MobileSuggestionBridge();
+  private suggestionTicket: number = 0;
+  private suggestionTimer: number = -1;
+  private suggestionTrigger: string = '';
+  private suggestionStart: number = -1;
+  private suggestionEnd: number = -1;
+  private suggestionQuery: string = '';
+  private suggestionRaw: string = '';
+  private suggestionOwnerKey: string = '';
+  private suggestionOwnerHost: string = '';
+  private suggestionOwnerGeneration: number = -1;
+  private suggestionDraft: MobileTextDraft | undefined = undefined;
+  private suggestionDraftVersion: number = -1;
+  private suggestionSignature: string = '';
+  private suggestionDismissed: string = '';
+  private suggestionItems: MobileSuggestion[] = [];
+  private suggestionItemSignature: string = '';
+  private composerCaret: number = -1;
   /** 系统相机/选图/文件选择器与权限设置进行中：保留凭据，回到前台/返回后恢复，不抢弹窗焦点。 */
   private systemPickerActive: boolean = false;
   private dictationPermissionDialogOpen: boolean = false;
@@ -1409,6 +1510,8 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    this.clearSuggestions();
+    this.suggestionBridge.unbind();
     if (this.jobDetailMounted) {
       this.jobDetailMounted = false;
       this.hub.unwatchBackgroundJobs();
@@ -1522,6 +1625,9 @@ export struct MobileShell {
   }
 
   private closeDetail(): void {
+    if (typeof this.clearSuggestions === 'function') {
+      this.clearSuggestions();
+    }
     this.clearLocatedMessage();
     this.inlineParent = '';
     this.activeChildTitle = '';
@@ -5124,6 +5230,8 @@ export struct MobileShell {
 
   private bindComposerHost(): void {
     if (this.composerHost !== this.activeHostId) {
+      this.clearSuggestions();
+      this.suggestionDismissed = '';
       this.dismissHistoryImage();
       this.cancelComposerFocusRestore();
       this.homeComposerFocused = false;
@@ -5148,6 +5256,9 @@ export struct MobileShell {
     if (this.composerKey === key) {
       return;
     }
+    this.clearSuggestions();
+    this.suggestionDismissed = '';
+    this.composerCaret = -1;
     this.cancelComposerFocusRestore();
     if (this.dictation !== undefined || this.dictationPermissionBusy) {
       this.cancelDictation();
@@ -5190,11 +5301,562 @@ export struct MobileShell {
       // 用户在听写期间手动编辑：取消听写并保留用户输入，避免合并冲突覆盖草稿。
       this.cancelDictation();
     }
+    const previousText: string = this.sessionInput.text;
+    const previousVersion: number = this.sessionInput.version;
+    const previousCaret: number = this.composerCaret;
+    const nextCaret: number = adjustMobileCaretAfterEdit(previousText, text, previousCaret);
     this.sessionInput.edit(text);
+    if (this.sessionInput.version !== previousVersion) {
+      this.composerCaret = nextCaret;
+      this.refreshSuggestionsOnDraft();
+    }
     const ready: boolean = text.trim().length > 0;
     if (this.sessionHasText !== ready) {
       this.sessionHasText = ready;
     }
+  }
+
+  /** 建议浮层底边贴在输入卡上沿外侧，只覆盖消息区，不改变输入浮层测量高度。 */
+  private conversationSuggestionLift(): number {
+    return this.detailComposerContentHeight() + COMPOSER_SHADOW_TOP_ROOM + 4;
+  }
+
+  private composerCaretForEditor(_revision: number): number {
+    const text: string = this.editorText(_revision);
+    if (this.composerCaret < 0) {
+      return text.length;
+    }
+    return this.composerCaret > text.length ? text.length : this.composerCaret;
+  }
+
+  private composerCurrentCaret(text: string): number {
+    if (this.composerCaret < 0) {
+      return text.length;
+    }
+    return this.composerCaret > text.length ? text.length : this.composerCaret;
+  }
+
+  private onComposerSelection(_selectionStart: number, selectionEnd: number): void {
+    const length: number = this.sessionInput.text.length;
+    let caret: number = selectionEnd;
+    if (caret < 0) {
+      caret = 0;
+    }
+    if (caret > length) {
+      caret = length;
+    }
+    this.composerCaret = caret;
+    this.refreshSuggestionsOnDraft();
+  }
+
+  /** 技能清单按当前会话从 Host 按需读取（hub 按会话缓存），不读取设置页遗留的 snap.skills。 */
+  private async availableSkills(): Promise<SkillRow[]> {
+    try {
+      const rows: SkillRow[] = await this.hub.mobileSkills();
+      return rows;
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  private suggestionTargetAvailable(): boolean {
+    if (!this.active || !this.detailOpen || this.sending || this.attachBusy || this.connectBusy) {
+      return false;
+    }
+    if (this.snap.subagentReadOnly || this.snap.subagentParentId) {
+      return false;
+    }
+    if (this.sheet.length > 0) {
+      return false;
+    }
+    if (this.dictation !== undefined && this.dictationActive()) {
+      return false;
+    }
+    if (this.composerHost !== this.activeHostId || this.composerSession.length === 0 || this.composerKey.length === 0) {
+      return false;
+    }
+    const sid: string = this.composerSession;
+    if (sid !== this.snap.selectedSessionId) {
+      return false;
+    }
+    const snapshot: HubSnapshot = this.hub.snapshot();
+    if (sid !== snapshot.selectedSessionId || snapshot.subagentParentId) {
+      return false;
+    }
+    return true;
+  }
+
+  private suggestionIdentityAt(text: string, caretInput: number, version: number): string {
+    if (caretInput < 0 || caretInput > text.length) {
+      return '';
+    }
+    const trigger: MobileSuggestionTrigger | undefined = detectMobileSuggestion(text, caretInput);
+    if (trigger === undefined) {
+      return '';
+    }
+    const raw: string = text.substring(trigger.start, trigger.end);
+    return trigger.trigger + MOBILE_SUGGESTION_SEPARATOR + trigger.start + MOBILE_SUGGESTION_SEPARATOR + trigger.end
+      + MOBILE_SUGGESTION_SEPARATOR + trigger.query + MOBILE_SUGGESTION_SEPARATOR + raw
+      + MOBILE_SUGGESTION_SEPARATOR + version;
+  }
+
+  private invalidateSuggestionTimer(): number {
+    if (this.suggestionTimer >= 0) {
+      clearTimeout(this.suggestionTimer);
+      this.suggestionTimer = -1;
+    }
+    this.suggestionTicket++;
+    return this.suggestionTicket;
+  }
+
+  /** 显式清除建议、防抖计时器与票号；不改变草稿。 */
+  private clearSuggestions(): void {
+    if (this.suggestionTimer >= 0) {
+      clearTimeout(this.suggestionTimer);
+      this.suggestionTimer = -1;
+    }
+    this.suggestionTicket++;
+    this.suggestionTrigger = '';
+    this.suggestionStart = -1;
+    this.suggestionEnd = -1;
+    this.suggestionQuery = '';
+    this.suggestionRaw = '';
+    this.suggestionOwnerKey = '';
+    this.suggestionOwnerHost = '';
+    this.suggestionOwnerGeneration = -1;
+    this.suggestionDraft = undefined;
+    this.suggestionDraftVersion = -1;
+    this.suggestionSignature = '';
+    this.suggestionItems = [];
+    this.suggestionItemSignature = '';
+    this.suggestionBridge.hide();
+  }
+
+  private onSuggestionClose(): void {
+    if (this.suggestionSignature.length > 0) {
+      this.suggestionDismissed = this.suggestionSignature;
+    }
+    this.clearSuggestions();
+  }
+
+  private showSuggestionItems(items: MobileSuggestion[]): void {
+    let signature: string = '';
+    for (let i: number = 0; i < items.length; i++) {
+      const item: MobileSuggestion = items[i];
+      signature = signature + item.kind + MOBILE_SUGGESTION_SEPARATOR + item.title + MOBILE_SUGGESTION_SEPARATOR
+        + item.detail + MOBILE_SUGGESTION_SEPARATOR + item.insert + '\n';
+    }
+    if (signature === this.suggestionItemSignature) {
+      this.suggestionItems = items;
+      return;
+    }
+    this.suggestionItemSignature = signature;
+    this.suggestionItems = items;
+    this.suggestionBridge.show(items);
+  }
+
+  private slashSuggestionItems(query: string, skills: SkillRow[] = []): MobileSuggestion[] {
+    const options: MobileSuggestionOption[] = [];
+    const commands: CommandCandidate[] = this.localCommandItems();
+    for (let i: number = 0; i < commands.length; i++) {
+      const cmd: CommandCandidate = commands[i];
+      options.push({
+        kind: 'command',
+        title: cmd.name,
+        detail: cmd.detail ?? '',
+        insert: cmd.name
+      });
+    }
+    for (let i: number = 0; i < skills.length; i++) {
+      const skill: SkillRow = skills[i];
+      const rawName: string = skill.name.startsWith('/') ? skill.name.substring(1) : skill.name;
+      const name: string = rawName.trim();
+      if (name.length === 0) {
+        continue;
+      }
+      const description: string = skill.description.trim();
+      const whenToUse: string = skill.whenToUse.trim();
+      const detail: string = description.length > 0 ? description : whenToUse;
+      const title: string = '/' + name;
+      options.push({ kind: 'skill', title: title, detail: detail, insert: title });
+    }
+    const filtered: MobileSuggestionOption[] = filterMobileSuggestionOptions(query, options);
+    const items: MobileSuggestion[] = [];
+    for (let i: number = 0; i < filtered.length; i++) {
+      const option: MobileSuggestionOption = filtered[i];
+      items.push({ kind: option.kind, title: option.title, detail: option.detail, insert: option.insert });
+    }
+    return items;
+  }
+
+  private referenceSuggestionItems(candidates: ReferenceCandidate[]): MobileSuggestion[] {
+    const items: MobileSuggestion[] = [];
+    for (let i: number = 0; i < candidates.length && items.length < MOBILE_SUGGESTION_REFERENCE_LIMIT; i++) {
+      const candidate: ReferenceCandidate = candidates[i];
+      const insert: string = mobileSuggestionSafeInsert(candidate.insert);
+      if (insert.length === 0) {
+        continue;
+      }
+      items.push({
+        kind: candidate.kind.length > 0 ? candidate.kind : 'file',
+        title: candidate.label.length > 0 ? candidate.label : insert,
+        detail: candidate.detail,
+        insert: insert
+      });
+    }
+    return items;
+  }
+
+  private suggestionContextCurrent(ticket: number, draft: MobileTextDraft, version: number, start: number, end: number,
+    query: string, ownerKey: string, ownerHost: string, generation: number): boolean {
+    if (ticket !== this.suggestionTicket) {
+      return false;
+    }
+    if (!this.suggestionTargetAvailable()) {
+      return false;
+    }
+    if (draft !== this.sessionInput || draft.version !== version || this.suggestionDraft !== draft
+      || this.suggestionDraftVersion !== version) {
+      return false;
+    }
+    if (this.composerKey !== ownerKey || this.composerHost !== ownerHost || this.connectGeneration !== generation
+      || this.suggestionOwnerKey !== ownerKey || this.suggestionOwnerHost !== ownerHost
+      || this.suggestionOwnerGeneration !== generation) {
+      return false;
+    }
+    if (this.suggestionTrigger !== '@' || this.suggestionStart !== start || this.suggestionEnd !== end
+      || this.suggestionQuery !== query) {
+      return false;
+    }
+    if (start < 0 || end < start || end > draft.text.length) {
+      return false;
+    }
+    if (draft.text.substring(start, end) !== this.suggestionRaw) {
+      return false;
+    }
+    return true;
+  }
+
+  /** / 技能异步回包校验：原票据、输入框焦点、绑定主机/会话/代际与草稿上下文必须全部一致。 */
+  private slashSuggestionContextCurrent(ticket: number, draft: MobileTextDraft, version: number, start: number,
+    end: number, query: string, ownerKey: string, ownerHost: string, generation: number): boolean {
+    if (ticket !== this.suggestionTicket || !this.conversationComposerFocused) {
+      return false;
+    }
+    if (!this.suggestionTargetAvailable()) {
+      return false;
+    }
+    if (draft !== this.sessionInput || draft.version !== version || this.suggestionDraft !== draft
+      || this.suggestionDraftVersion !== version) {
+      return false;
+    }
+    if (this.composerKey !== ownerKey || this.composerHost !== ownerHost || this.connectGeneration !== generation
+      || this.suggestionOwnerKey !== ownerKey || this.suggestionOwnerHost !== ownerHost
+      || this.suggestionOwnerGeneration !== generation) {
+      return false;
+    }
+    if (this.suggestionTrigger !== '/' || this.suggestionStart !== start || this.suggestionEnd !== end
+      || this.suggestionQuery !== query) {
+      return false;
+    }
+    if (start < 0 || end < start || end > draft.text.length) {
+      return false;
+    }
+    if (draft.text.substring(start, end) !== this.suggestionRaw) {
+      return false;
+    }
+    return true;
+  }
+
+  /** / 触发先展示现有命令，再异步加载当前会话实际技能并用同一票据与焦点守卫刷新条目。 */
+  private async requestSlashSuggestions(ticket: number, query: string, draft: MobileTextDraft, version: number,
+    start: number, end: number, ownerKey: string, ownerHost: string, generation: number): Promise<void> {
+    const skills: SkillRow[] = await this.availableSkills();
+    if (!this.slashSuggestionContextCurrent(ticket, draft, version, start, end, query, ownerKey, ownerHost, generation)) {
+      return;
+    }
+    this.showSuggestionItems(this.slashSuggestionItems(query, skills));
+  }
+
+  /**
+   * 手机 @ 引用按需调用 hub.mobileReferences(query)（带防抖与票号），
+   * 不重复 WebUI 的 refreshReferences(query) 全量通知，也不读取 snapshot.references 旧查询快照。
+   */
+  private async requestReferenceSuggestions(ticket: number, query: string, draft: MobileTextDraft, version: number,
+    start: number, end: number, ownerKey: string, ownerHost: string, generation: number): Promise<void> {
+    try {
+      const candidates: ReferenceCandidate[] = await this.hub.mobileReferences(query);
+      if (!this.suggestionContextCurrent(ticket, draft, version, start, end, query, ownerKey, ownerHost, generation)) {
+        return;
+      }
+      this.showSuggestionItems(this.referenceSuggestionItems(candidates));
+    } catch (_err) {
+      if (this.suggestionContextCurrent(ticket, draft, version, start, end, query, ownerKey, ownerHost, generation)) {
+        this.showSuggestionItems([]);
+      }
+    }
+  }
+
+  /** 输入或光标变化后重算触发；普通正文直接清空且不发任何主机请求。 */
+  private refreshSuggestionsOnDraft(): void {
+    const text: string = this.sessionInput.text;
+    const caret: number = this.composerCurrentCaret(text);
+    const hasSuggestionState: boolean = this.suggestionTimer >= 0 || this.suggestionTrigger.length > 0
+      || this.suggestionSignature.length > 0 || this.suggestionStart >= 0 || this.suggestionEnd >= 0
+      || this.suggestionQuery.length > 0 || this.suggestionRaw.length > 0 || this.suggestionOwnerKey.length > 0
+      || this.suggestionOwnerHost.length > 0 || this.suggestionOwnerGeneration >= 0
+      || this.suggestionDraft !== undefined || this.suggestionDraftVersion >= 0
+      || this.suggestionItems.length > 0 || this.suggestionItemSignature.length > 0;
+    if (caret <= 0 || caret > text.length) {
+      if (hasSuggestionState) {
+        this.clearSuggestions();
+      }
+      return;
+    }
+    // 廉价本地预判：只在光标附近有限窗口寻找候选触发，普通长文本不扫描全文也不查主机状态。
+    let candidate: boolean = false;
+    let lead: number = 0;
+    while (lead < caret) {
+      const leadChar: string = text.charAt(lead);
+      if (leadChar !== ' ' && leadChar !== '\n' && leadChar !== '\r' && leadChar !== '\t'
+        && leadChar !== '\u00A0' && leadChar !== '\u3000') {
+        break;
+      }
+      lead++;
+    }
+    if (lead < caret && text.charAt(lead) === '/') {
+      candidate = true;
+    } else if (this.suggestionSignature.length > 0 || this.suggestionTrigger.length > 0) {
+      candidate = true;
+    } else {
+      const scanStart: number = caret > 256 ? caret - 256 : 0;
+      let tokenStart: number = caret;
+      let hitBoundary: boolean = false;
+      while (tokenStart > scanStart) {
+        const prev: string = text.charAt(tokenStart - 1);
+        if (prev === ' ' || prev === '\n' || prev === '\r' || prev === '\t' || prev === '\u00A0' || prev === '\u3000') {
+          hitBoundary = true;
+          break;
+        }
+        tokenStart--;
+      }
+      if (tokenStart < caret && (tokenStart === 0 || hitBoundary) && text.charAt(tokenStart) === '@') {
+        candidate = true;
+      }
+      if (!candidate) {
+        let quoteIndex: number = -1;
+        for (let i: number = caret - 1; i >= scanStart; i--) {
+          const ch: string = text.charAt(i);
+          if (ch === '"') {
+            quoteIndex = i;
+            break;
+          }
+          if (ch === '\n' || ch === '\r') {
+            break;
+          }
+        }
+        if (quoteIndex >= 1 && text.charAt(quoteIndex - 1) === '@') {
+          const startIndex: number = quoteIndex - 1;
+          if (startIndex === 0) {
+            candidate = true;
+          } else {
+            const before: string = text.charAt(startIndex - 1);
+            if (before === ' ' || before === '\n' || before === '\r' || before === '\t'
+              || before === '\u00A0' || before === '\u3000') {
+              candidate = true;
+            }
+          }
+        }
+      }
+    }
+    if (!candidate) {
+      if (hasSuggestionState) {
+        this.clearSuggestions();
+      }
+      return;
+    }
+    const trigger: MobileSuggestionTrigger | undefined = detectMobileSuggestion(text, caret);
+    if (trigger === undefined) {
+      if (!hasSuggestionState) {
+        return;
+      }
+      this.clearSuggestions();
+      return;
+    }
+    if (!this.suggestionTargetAvailable()) {
+      if (hasSuggestionState) {
+        this.clearSuggestions();
+      }
+      return;
+    }
+    const raw: string = text.substring(trigger.start, trigger.end);
+    const identity: string = trigger.trigger + MOBILE_SUGGESTION_SEPARATOR + trigger.start
+      + MOBILE_SUGGESTION_SEPARATOR + trigger.end + MOBILE_SUGGESTION_SEPARATOR + trigger.query
+      + MOBILE_SUGGESTION_SEPARATOR + raw + MOBILE_SUGGESTION_SEPARATOR + this.sessionInput.version;
+    if (this.suggestionDismissed.length > 0 && identity === this.suggestionDismissed) {
+      this.clearSuggestions();
+      return;
+    }
+    if (this.suggestionDismissed.length > 0) {
+      this.suggestionDismissed = '';
+    }
+    if (identity === this.suggestionSignature && this.suggestionDraft === this.sessionInput
+      && this.suggestionOwnerKey === this.composerKey && this.suggestionOwnerHost === this.composerHost
+      && this.suggestionOwnerGeneration === this.connectGeneration
+      && this.suggestionDraftVersion === this.sessionInput.version && trigger.trigger === this.suggestionTrigger) {
+      return;
+    }
+    const ticket: number = this.invalidateSuggestionTimer();
+    this.suggestionTrigger = trigger.trigger;
+    this.suggestionStart = trigger.start;
+    this.suggestionEnd = trigger.end;
+    this.suggestionQuery = trigger.query;
+    this.suggestionRaw = raw;
+    this.suggestionOwnerKey = this.composerKey;
+    this.suggestionOwnerHost = this.composerHost;
+    this.suggestionOwnerGeneration = this.connectGeneration;
+    this.suggestionDraft = this.sessionInput;
+    this.suggestionDraftVersion = this.sessionInput.version;
+    this.suggestionSignature = identity;
+    const draft: MobileTextDraft = this.sessionInput;
+    const version: number = draft.version;
+    const start: number = trigger.start;
+    const end: number = trigger.end;
+    const query: string = trigger.query;
+    const ownerKey: string = this.composerKey;
+    const ownerHost: string = this.composerHost;
+    const generation: number = this.connectGeneration;
+    if (trigger.trigger === '/') {
+      // 先同步展示已有命令，再异步加载当前会话实际技能刷新；普通输入与 @ 不查询技能。
+      this.showSuggestionItems(this.slashSuggestionItems(query));
+      this.requestSlashSuggestions(ticket, query, draft, version, start, end, ownerKey, ownerHost, generation)
+        .catch((_err: Object): void => {});
+      return;
+    }
+    // 主机引用查询防抖：新查询立即作废旧列表与旧票号，空闲后再发一次请求。
+    this.showSuggestionItems([]);
+    this.suggestionTimer = setTimeout((): void => {
+      this.suggestionTimer = -1;
+      if (ticket !== this.suggestionTicket) {
+        return;
+      }
+      this.requestReferenceSuggestions(ticket, query, draft, version, start, end, ownerKey, ownerHost, generation)
+        .catch((_err: Object): void => {});
+    }, MOBILE_SUGGESTION_DEBOUNCE_MS);
+  }
+
+  private findSuggestionCommand(title: string): CommandCandidate | undefined {
+    const items: CommandCandidate[] = this.localCommandItems();
+    for (let i: number = 0; i < items.length; i++) {
+      if (items[i].name === title) {
+        return items[i];
+      }
+    }
+    return undefined;
+  }
+
+  /** 选中技能或命令写回草稿，不自动发送；本地命令和技能不会被误当成待执行主机命令。 */
+  private pickSuggestion(item: MobileSuggestion): void {
+    if (!this.suggestionTargetAvailable() || this.suggestionTrigger.length === 0) {
+      this.clearSuggestions();
+      return;
+    }
+    const draft: MobileTextDraft = this.sessionInput;
+    if (this.suggestionDraft !== draft || this.suggestionDraftVersion !== draft.version
+      || this.suggestionOwnerKey !== this.composerKey || this.suggestionOwnerHost !== this.composerHost
+      || this.suggestionOwnerGeneration !== this.connectGeneration) {
+      this.clearSuggestions();
+      return;
+    }
+    const text: string = draft.text;
+    if (this.suggestionStart < 0 || this.suggestionEnd < this.suggestionStart || this.suggestionEnd > text.length
+      || this.suggestionStart > text.length) {
+      this.clearSuggestions();
+      return;
+    }
+    if (text.substring(this.suggestionStart, this.suggestionEnd) !== this.suggestionRaw) {
+      this.clearSuggestions();
+      return;
+    }
+    const trigger: string = this.suggestionTrigger;
+    let insert: string = mobileSuggestionSafeInsert(item.insert);
+    if (insert.length === 0) {
+      return;
+    }
+    if (trigger === '/') {
+      insert = mobileSuggestionInsertFor('/', insert);
+      if (insert.length === 0) {
+        return;
+      }
+    }
+    if (trigger === '/' && item.kind === 'command') {
+      const command: CommandCandidate | undefined = this.findSuggestionCommand(item.title);
+      if (command === undefined) {
+        this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
+        this.clearSuggestions();
+        return;
+      }
+      if (!this.localCommand(command.name, command)) {
+        const trailing: string = text.substring(this.suggestionEnd);
+        if (!command.acceptsInput && trailing.trim().length > 0) {
+          this.notice = localized(getContext(this), $r('app.string.mobile_command_no_args'));
+          this.clearSuggestions();
+          return;
+        }
+        if (!command.acceptsAttachments && this.hub.snapshot().attachments.length > 0) {
+          this.notice = localized(getContext(this), $r('app.string.mobile_command_no_files'));
+          this.clearSuggestions();
+          return;
+        }
+      }
+    }
+    const edit: MobileSuggestionEdit = applyMobileSuggestionEdit(text, this.suggestionStart, this.suggestionEnd, insert);
+    if (edit.text === text) {
+      return;
+    }
+    draft.edit(edit.text);
+    this.composerCaret = edit.caret;
+    if (trigger === '/' && item.kind === 'command') {
+      const chosen: CommandCandidate | undefined = this.findSuggestionCommand(item.title);
+      if (chosen !== undefined) {
+        if (this.localCommand(chosen.name, chosen)) {
+          this.chosenCommands.delete(draft);
+        } else {
+          this.chosenCommands.set(draft, chosen);
+        }
+      }
+    } else if (trigger === '/' && item.kind === 'skill') {
+      this.chosenCommands.delete(draft);
+    }
+    this.suggestionDismissed = this.suggestionIdentityAt(edit.text, edit.caret, draft.version);
+    this.clearSuggestions();
+    this.syncEditor();
+    try {
+      this.getUIContext().getFocusController().requestFocus(COMPOSER_INPUT_ID_CONVERSATION);
+    } catch (_err) {
+      // 焦点恢复失败不影响已写回的草稿与光标位置。
+    }
+  }
+
+  /** 文本开头的 /name 是否为当前会话实际可用技能：发送时不应因命令目录失败把技能误判成错误命令。 */
+  private async isAvailableSkillToken(text: string): Promise<boolean> {
+    const trimmed: string = text.trim();
+    if (trimmed.length <= 1 || !trimmed.startsWith('/')) {
+      return false;
+    }
+    const token: string = this.commandToken(trimmed);
+    const name: string = token.startsWith('/') ? token.substring(1) : token;
+    if (name.length === 0) {
+      return false;
+    }
+    const skills: SkillRow[] = await this.availableSkills();
+    for (let i = 0; i < skills.length; i++) {
+      const rawName: string = skills[i].name.startsWith('/') ? skills[i].name.substring(1) : skills[i].name;
+      if (rawName.trim() === name) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** 首页输入框回流：听写中忽略预览回流；用户主动编辑则取消听写并保留其输入与附件。 */
@@ -5230,6 +5892,10 @@ export struct MobileShell {
     if (this.dictation !== undefined && this.dictationActive()) {
       return;
     }
+    if (this.suggestionSignature.length > 0) {
+      this.suggestionDismissed = this.suggestionSignature;
+    }
+    this.clearSuggestions();
     const input: MobileTextDraft = this.sessionInput;
     const text: string = input.text.trim();
     const version: number = input.version;
@@ -5273,8 +5939,16 @@ export struct MobileShell {
             return;
           }
           const latest: HubSnapshot = this.hub.snapshot();
-          if (latest.commandsFor !== sid || latest.attachments.length !== pendingAttachments.length ||
-            pendingAttachments.some((item: PendingAttachment, index: number): boolean => latest.attachments[index] !== item)) {
+          let skillPrompt: boolean = false;
+          if (latest.commandsFor !== sid) {
+            skillPrompt = await this.isAvailableSkillToken(text);
+            if (!this.currentCommandTarget(sid, generation) || input !== this.sessionInput || input.version !== version) {
+              return;
+            }
+          }
+          const settled: HubSnapshot = this.hub.snapshot();
+          if ((settled.commandsFor !== sid && !skillPrompt) || settled.attachments.length !== pendingAttachments.length ||
+            pendingAttachments.some((item: PendingAttachment, index: number): boolean => settled.attachments[index] !== item)) {
             this.notice = localized(getContext(this), $r('app.string.mobile_command_unavailable'));
             return;
           }
@@ -5608,6 +6282,9 @@ export struct MobileShell {
   }
 
   private showSheet(name: string): void {
+    if (typeof this.clearSuggestions === 'function') {
+      this.clearSuggestions();
+    }
     if (name === 'settings' && this.settingsTab.length === 0) {
       this.settingsTab = 'theme';
     }
@@ -5690,6 +6367,9 @@ export struct MobileShell {
   }
 
   private resetSheetState(): void {
+    if (typeof this.clearSuggestions === 'function') {
+      this.clearSuggestions();
+    }
     this.releaseHistoryImage();
     if (this.sheet === 'backgroundJobs') { this.hub.closeJobOutput(); }
     this.actionItem = undefined;
@@ -13423,7 +14103,12 @@ export struct MobileShell {
         })
         .onBlur((): void => {
           this.conversationComposerFocused = false;
+          this.clearSuggestions();
         })
+        .onTextSelectionChange((selectionStart: number, selectionEnd: number): void => {
+          this.onComposerSelection(selectionStart, selectionEnd);
+        })
+        .caretPosition(this.composerCaretForEditor(this.editorRevision))
         .onChange((text: string): void => { this.editSessionInput(text); })
         .accessibilityText('消息输入框')
         .fontSize(16)
@@ -13707,6 +14392,13 @@ export struct MobileShell {
       .width('100%')
       .height('100%')
       .clip(true)
+
+      ConversationSuggestionOverlay({
+        bridge: this.suggestionBridge,
+        lift: this.conversationSuggestionLift(),
+        onPick: (item: MobileSuggestion): void => { this.pickSuggestion(item); },
+        onClose: (): void => { this.onSuggestionClose(); }
+      })
 
       // 底部输入浮层：覆盖在列表上方，让消息内容延伸到输入卡下方
       Column() {

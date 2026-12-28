@@ -690,6 +690,30 @@ must(has(plugin, 'platformSetActiveHost'), 'Web 主机插件切换后同步原�
 const transport = read('phone/src/main/ets/pages/WebApp.ets');
 must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.setItem(\'dshm.activeHostId\', id)'), '传输垫片在首次加载时采用原生当前主机');
 
+// 输入建议必须挂在原生消息页，并按当前输入卡高度避让。
+{
+  const suggestionSource = read('phone/src/main/ets/mobile/MobileSuggestions.ets');
+  const suggestionQuery = read('phone/src/main/ets/mobile/MobileSuggestionQuery.ets');
+  const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
+  const suggestionCode = stripComments(suggestionSource + '\n' + suggestionQuery);
+  const suggestionCombined = stripComments(shell) + '\n' + suggestionCode;
+  const suggestionShellCode = [...shell.matchAll(/^  (?:private )?(?:async )?(\w+)\([^\n]*\)[^{}\n]*\{[\s\S]*?^  \}/gm)]
+    .filter(match => /suggest|reference|mention|trigger/i.test(match[1]) || /suggest|reference|mention|trigger/i.test(match[0]))
+    .map(match => match[0]).join('\n');
+  must(/\bMobileSuggestions\s*\(/.test(shell), '@ 建议组件已接入手机原生壳入口');
+  must(/(["'`]@|@["'`]|\/@|@\$\{)/.test(stripComments(suggestionShellCode) + '\n' + suggestionCode)
+    && suggestionCombined.includes('await this.hub.mobileReferences(query)')
+    && suggestionCombined.includes('this.suggestionContextCurrent(ticket, draft, version')
+    && suggestionCombined.includes('@Prop lift: number')
+    && suggestionCombined.includes('this.detailComposerContentHeight() + COMPOSER_SHADOW_TOP_ROOM'),
+    '引用按需加载、过期回包隔离及输入卡高度避让');
+  const suggestionStealsFocus = /\.focusable\(\s*true\s*\)|\.defaultFocus\(\s*true\s*\)|\.focusOnTouch\(\s*true\s*\)/.test(suggestionCode);
+  const suggestionFocusGuard = /\.focusOnTouch\(\s*false\s*\)|\.focusable\(\s*false\s*\)|PressSurface\s*\(/.test(suggestionCode);
+  const suggestionRestoresFocus = /requestFocus\s*\(\s*(?:COMPOSER_INPUT_ID_|'mobile(?:Home|Conversation)ComposerInput')|restoreComposerFocus\s*\(|scheduleComposerFocusRestore\s*\(/.test(suggestionCode + '\n' + suggestionShellCode);
+  must(!suggestionStealsFocus && (suggestionFocusGuard || suggestionRestoresFocus),
+    '@ 建议入口保留输入框键盘焦点（建议项不抢焦点，选中后可恢复焦点）');
+}
+
 if (problems.length === 0) {
   console.log(`# 门禁：手机鸿蒙原生移动 UI\nPASS ${passed.length} 项：风格/默认策略、原生壳、热切换、主机切换、代理路径前缀与 Origin 兼容。`);
   process.exit(0);

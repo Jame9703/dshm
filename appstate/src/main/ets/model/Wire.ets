@@ -2344,10 +2344,33 @@ export function projectCommands(value: Object | undefined): CommandCandidate[] {
   return out;
 }
 
+/** 引用候选查询载荷（两个上游端点均为 NAMED 具名参数 `agentId` + `query`）。 */
+interface ReferenceQueryBody {
+  agentId: string;
+  query: string;
+}
+
+const REFERENCE_CONTROL_PATTERN: RegExp = /[\u0000-\u001f\u007f-\u009f]/;
+/** 手机端每个来源的候选上限：异常 Host 也不能让输入区拿到无界列表。 */
+const MAX_FILE_REFERENCE_CANDIDATES: number = 30;
+const MAX_SESSION_REFERENCE_CANDIDATES: number = 30;
+
+/** 构造具名参数；query 原样传给服务端筛选，不写入日志。控制字符/超长查询直接视为缺少契约。 */
+function referenceQueryBody(agentId: string, query: string): ReferenceQueryBody | undefined {
+  if (agentId.length === 0 || query.length > 1024 || REFERENCE_CONTROL_PATTERN.test(query)) {
+    return undefined;
+  }
+  const body: ReferenceQueryBody = { agentId: agentId, query: query };
+  return body;
+}
+
 /** `fileReferences/list` 的 args 载荷（具名参数 `agentId` + `query`）。 */
 export function fileReferencesPayload(agentId: string, query: string): Object | undefined {
-  const body: Record<string, Object> = { 'agentId': agentId, 'query': query };
-  return argsFor(FILE_REFERENCES_LIST_ENDPOINT, body as Object);
+  const body: ReferenceQueryBody | undefined = referenceQueryBody(agentId, query);
+  if (body === undefined) {
+    return undefined;
+  }
+  return argsFor(FILE_REFERENCES_LIST_ENDPOINT, body);
 }
 
 /** `fileReferences/list` 的端点。 */
@@ -2357,8 +2380,11 @@ export function fileReferencesEndpoint(): string {
 
 /** `sessionReferenceResolver/candidates` 的 args 载荷。 */
 export function sessionReferencesPayload(agentId: string, query: string): Object | undefined {
-  const body: Record<string, Object> = { 'agentId': agentId, 'query': query };
-  return argsFor(SESSION_REFERENCE_CANDIDATES_ENDPOINT, body as Object);
+  const body: ReferenceQueryBody | undefined = referenceQueryBody(agentId, query);
+  if (body === undefined) {
+    return undefined;
+  }
+  return argsFor(SESSION_REFERENCE_CANDIDATES_ENDPOINT, body);
 }
 
 /** `sessionReferenceResolver/candidates` 的端点。 */
@@ -2366,35 +2392,132 @@ export function sessionReferencesEndpoint(): string {
   return SESSION_REFERENCE_CANDIDATES_ENDPOINT;
 }
 
+/** 取候选数组（上游直接返回数组；容忍 `{items}` 容器）。 */
+function referenceCandidateList(value: Object | undefined): Object[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    const list: Object[] = [];
+    for (let i = 0; i < value.length; i++) {
+      list.push(value[i]);
+    }
+    return list;
+  }
+  return getArray(value, 'items');
+}
+
+/**
+ * 文件候选路径只允许目标会话工作区内的相对路径。
+ * 绝对路径、盘符、UNC、主目录与 `..` 越界一律丢弃，避免把未授权或其它会话路径插进草稿。
+ */
+function safeFileReferencePath(path: string): boolean {
+  if (path.length === 0 || path.length > 1024) {
+    return false;
+  }
+  if (REFERENCE_CONTROL_PATTERN.test(path) || path.includes('"')) {
+    return false;
+  }
+  if (path.startsWith('/') || path.startsWith('\\') || path.endsWith('/') || path.endsWith('\\')) {
+    return false;
+  }
+  if (/^[A-Za-z]:/.test(path) || path === '~' || path.startsWith('~/') || path.startsWith('~\\')) {
+    return false;
+  }
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(path) || /(^|[\\/])\.([\\/]|$)/.test(path)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 上游 `.52` `formatFileMention`：空白路径用 `@"..."` 引号语法；
+ * 目录结尾带 `/`，引号目录保留未闭合引号以便继续补全。
+ */
+function formatFileReferenceMention(path: string, isDirectory: boolean): string | undefined {
+  const mentionPath: string = isDirectory ? path + '/' : path;
+  if (REFERENCE_CONTROL_PATTERN.test(mentionPath) || mentionPath.includes('"')) {
+    return undefined;
+  }
+  const quoted: boolean = /\s/.test(mentionPath);
+  if (!quoted) {
+    return `@${mentionPath}`;
+  }
+  if (isDirectory) {
+    return `@"${mentionPath}`;
+  }
+  return `@"${mentionPath}"`;
+}
+
 /**
  * 投影文件候选（`FileReferenceCandidate[]` = `{path, kind}`）。
  *
- * 插入文本就是 `path`：上游的 `@` 提及语法对文件用的就是工作区相对路径。
+ * 插入文本按上游 `formatFileMention` 生成（含空白加引号、目录带尾部 `/`）；
+ * 非法 kind、越界路径与控制字符候选直接过滤，输出数量有上限。
  */
-export function projectFileReferences(value: Object | undefined): ReferenceCandidate[] {
+export function projectFileReferences(value: Object | undefined,
+  limit: number = MAX_FILE_REFERENCE_CANDIDATES): ReferenceCandidate[] {
   const out: ReferenceCandidate[] = [];
-  if (value === undefined) {
+  if (value === undefined || limit <= 0) {
     return out;
   }
-  const list: Object[] | undefined = Array.isArray(value) ? value as Object[] : getArray(value, 'items');
+  const list: Object[] | undefined = referenceCandidateList(value);
   if (list === undefined) {
     return out;
   }
-  for (let i = 0; i < list.length; i++) {
+  for (let i = 0; i < list.length && out.length < limit; i++) {
     const item: Object | undefined = list[i];
     const path: string = readString(item, 'path');
-    if (path.length === 0) {
+    const kind: string = readString(item, 'kind');
+    if ((kind !== 'file' && kind !== 'directory') || !safeFileReferencePath(path)) {
       continue;
     }
-    const isDir: boolean = readString(item, 'kind') === 'directory';
+    const isDir: boolean = kind === 'directory';
+    const insert: string | undefined = formatFileReferenceMention(path, isDir);
+    if (insert === undefined) {
+      continue;
+    }
     out.push({
       kind: isDir ? 'directory' : 'file',
       label: path,
-      insert: isDir ? `@${path}/` : `@${path}`,
+      insert: insert,
       detail: '工作区文件'
     });
   }
   return out;
+}
+
+/** 过滤控制字符并限长，避免 Host 文本污染输入区或占用过多内存。 */
+function sanitizeReferenceText(text: string, maxLength: number): string {
+  let out: string = '';
+  const bound: number = text.length < maxLength * 4 ? text.length : maxLength * 4;
+  for (let i = 0; i < bound && out.length < maxLength; i++) {
+    const code: number = text.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      continue;
+    }
+    out += text.charAt(i);
+  }
+  return out;
+}
+
+/** 只接受上游 `@[label](dsh-session:<base64url>)` 形态的会话 mention。 */
+function safeSessionReferenceMention(mention: string): boolean {
+  if (mention.length < 16 || mention.length > 4096) {
+    return false;
+  }
+  if (!mention.startsWith('@[') || !mention.endsWith(')')) {
+    return false;
+  }
+  if (REFERENCE_CONTROL_PATTERN.test(mention)) {
+    return false;
+  }
+  const marker: string = '](dsh-session:';
+  const at: number = mention.indexOf(marker);
+  if (at <= 2 || at !== mention.lastIndexOf(marker) || at + marker.length >= mention.length - 1) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -2403,27 +2526,43 @@ export function projectFileReferences(value: Object | undefined): ReferenceCandi
  * 【必须用上游给的 `mention`，不能自己拼 `@session:<id>`】
  * `mention` 是「可直接插入输入框」的文本，其语法由 Host 决定；
  * 自行拼装会在上游改语法时产出无法解析的提及（而错误只在发送后才暴露）。
+ * 当前会话自身永远被排除（上游同样排除），畸形 mention 与控制字符直接过滤。
  */
-export function projectSessionReferences(value: Object | undefined): ReferenceCandidate[] {
+export function projectSessionReferences(value: Object | undefined, selfSessionId: string = '',
+  limit: number = MAX_SESSION_REFERENCE_CANDIDATES): ReferenceCandidate[] {
   const out: ReferenceCandidate[] = [];
-  if (value === undefined) {
+  if (value === undefined || limit <= 0) {
     return out;
   }
-  const list: Object[] | undefined = Array.isArray(value) ? value as Object[] : getArray(value, 'items');
+  const list: Object[] | undefined = referenceCandidateList(value);
   if (list === undefined) {
     return out;
   }
-  for (let i = 0; i < list.length; i++) {
+  for (let i = 0; i < list.length && out.length < limit; i++) {
     const item: Object | undefined = list[i];
     const mention: string = readString(item, 'mention');
-    if (mention.length === 0) {
+    if (!safeSessionReferenceMention(mention)) {
+      continue;
+    }
+    const sessionId: string = readString(item, 'sessionId');
+    if (sessionId.length > 0 && selfSessionId.length > 0 && sessionId === selfSessionId) {
+      continue;
+    }
+    let label: string = sanitizeReferenceText(readString(item, 'displayTitle'), 200);
+    if (label.length === 0) {
+      label = sanitizeReferenceText(readString(item, 'label'), 200);
+    }
+    if (label.length === 0) {
+      label = sanitizeReferenceText(sessionId, 200);
+    }
+    if (label.length === 0) {
       continue;
     }
     out.push({
       kind: 'session',
-      label: readString(item, 'label'),
+      label: label,
       insert: mention,
-      detail: readString(item, 'cwd')
+      detail: sanitizeReferenceText(readString(item, 'cwd'), 300)
     });
   }
   return out;

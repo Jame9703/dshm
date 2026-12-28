@@ -76,10 +76,13 @@ const PHONE_ONLY = new Set([
   'mobile/MobileTerminalClient.ets',
   'mobile/MobileSettingsCopy.ets',
   'mobile/MobileShell.ets',
+  'mobile/MobileSuggestions.ets',
+  'mobile/MobileSuggestionQuery.ets',
   'mobile/MobileTheme.ets',
   'mobile/MobileWidgets.ets',
   'mobile/WebUiIcon.ets',
 ]);
+
 
 /** 已知分叉：带形态适配或历史版本差异，允许两端不同，但必须两端都在。 */
 const KNOWN_DIVERGENT = new Set([

@@ -154,6 +154,18 @@ async function verify(source, trajectory) {
   assert.equal(result.relayReason,'completed');
   assert.equal(mergeTrajectoryItem(result,user([])).relayKind,'subagent-settled');
   assert.equal(mergeTrajectoryItem(result,plain).relayKind,undefined);
+  const skillBody = '<skill_content name="ohos-document-view">\n<skill_resources>/data/storage/el2/private</skill_resources>\n<skill_instructions>私有技能指令</skill_instructions>\n</skill_content>';
+  const injection = projectAgent({kind:'skill-invocation',name:'ohos-document-view',form:'instructions'},[text(skillBody)]);
+  assert.equal(injection.internal,true,'结构化 skill-invocation 注入不得进入对话气泡');
+  assert.equal(projectAgent({kind:'skill-invocation'},[text(skillBody)]).internal,true);
+  const promptText = '/ohos-document-view QAREF182 检查文档';
+  const prompt = projectAgent({kind:'user'},[text(promptText)]);
+  assert.equal(prompt.internal,false);
+  assert.equal(prompt.body,promptText);
+  const handwritten = projectAgent({kind:'user'},[text(skillBody)]);
+  assert.equal(handwritten.internal,false,'用户手写同名 XML 必须保留');
+  assert.equal(handwritten.body,skillBody);
+  assert.equal(projectAgent(undefined,[text(skillBody)]).internal,false);
 }
 
 await verify(hub, model);
@@ -166,6 +178,7 @@ if (process.argv.includes('--self-test')) {
     ["attachmentLeaf(getString(ref, 'name') ?? '')", "getString(ref, 'name') ?? ''"],
     ['userText?.push(text);', ''], ['bytes >= 0 && Number.isSafeInteger(bytes)', 'true'],
     ['summary.previewable = true;', 'summary.previewable = false;'],
+    ["} else if (origin === 'skill-invocation') {", "} else if (false) {"],
     ['SESSION_IMAGE_REFS.set(summary, stored);', ''],
     ["if (decoded !== bytes) { return ''; }", '']
   ]) {

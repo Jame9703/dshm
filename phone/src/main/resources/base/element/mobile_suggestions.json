@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "mobile_suggestions_list", "value": "输入建议" },
+    { "name": "mobile_suggestions_close", "value": "关闭建议" }
+  ]
+}

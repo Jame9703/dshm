@@ -878,6 +878,9 @@ export class SessionHub {
     this.sessions = [];
     this.commands = [];
     this.commandsFor = '';
+    this.references = [];
+    this.referencesFor = '';
+    this.mobileReferenceTicket++;
     this.goalNote = '';
     this.trajectoryList = [];
     if (this.waterfallEventIds?.size) {
@@ -963,6 +966,11 @@ export class SessionHub {
   private skillRows: SkillRow[] = [];
   /** 技能清单的读取结论（面向界面的一句话，空串=未读/正常） */
   private skillNote: string = '';
+  /** 手机按需技能目录：仅按「主机世代 + 手机主机 + 会话」短缓存与合并在途请求，不写设置页快照 */
+  private mobileSkillCacheKey: string = '';
+  private mobileSkillCacheRows: SkillRow[] = [];
+  private mobileSkillCacheAt: number = 0;
+  private mobileSkillPending: Map<string, Promise<SkillRow[]>> = new Map<string, Promise<SkillRow[]>>();
   /** Agent 预设名单（E159）与其读取结论 */
   private presetRows: AgentPresetRow[] = [];
   private presetNote: string = '';
@@ -990,6 +998,8 @@ export class SessionHub {
   private references: ReferenceCandidate[] = [];
   /** 引用候选对应的查询串（回包只对得上这个查询，用于丢弃过期回包） */
   private referencesFor: string = '';
+  /** 手机端按需引用候选的递增票号：只接受最后一次请求的回包。 */
+  private mobileReferenceTicket: number = 0;
   private fileBrowser: WorkspaceFileBrowser | undefined = undefined;
   private readonly emptyFileTree: FileNode[] = [];
   /** 目标与计划的值由 SessionActivity 按会话及投影序号维护。 */
@@ -3400,6 +3410,9 @@ export class SessionHub {
       this.trajectoryList = [];
       this.commands = [];
       this.commandsFor = '';
+      this.references = [];
+      this.referencesFor = '';
+      this.mobileReferenceTicket++;
       this.goalNote = '';
       if (this.mobileAttachmentScoped === true) {
         // 手机端按「主机 + 会话」暂存回执：离开时挂到原会话，回来时取回；其它会话/主机的草稿互不可见。
@@ -3554,7 +3567,10 @@ export class SessionHub {
   private refreshSessionScoped(): void {
     this.refreshCommands();
     this.openWorkspace(this.selectedSessionId);
-    this.refreshReferences('');
+    // 手机端只在 @ 菜单按需调用 mobileReferences(query)，进入会话不再空查一轮全局快照。
+    if (this.mobileAttachmentScoped !== true) {
+      this.refreshReferences('');
+    }
   }
 
   // ─────────────────── 一元读回历史（长连接开不起来时的兜底） ───────────────────
@@ -3988,7 +4004,7 @@ export class SessionHub {
     if (sessionPayload !== undefined) {
       const sessions: RpcResult = await this.conn.call(sessionReferencesEndpoint(), sessionPayload);
       if (sessions.ok) {
-        const list: ReferenceCandidate[] = projectSessionReferences(sessions.value);
+        const list: ReferenceCandidate[] = projectSessionReferences(sessions.value, agentId);
         for (let i = 0; i < list.length; i++) {
           merged.push(list[i]);
         }
@@ -4002,6 +4018,140 @@ export class SessionHub {
     }
     this.references = merged;
     this.notify();
+  }
+
+  /**
+   * 手机端按需引用候选：并行请求文件与会话候选，直接返回结果，不写全局快照也不触发 notify。
+   *
+   * query 为 `@` 后的原始查询文本（不含 `@`），不落日志。
+   * 回包按调用时的 hostRevision/activity/会话/手机主机与递增票号校验，过期结果一律丢弃。
+   */
+  async mobileReferences(query: string): Promise<ReferenceCandidate[]> {
+    const agentId: string = this.selectedSessionId;
+    const host: number = this.hostRevision;
+    const owner: SessionActivity = this.activity;
+    const hostId: string = this.mobileHostId;
+    const ticket: number = ++this.mobileReferenceTicket;
+    if (!this.unaryReady || agentId.length === 0) {
+      return [];
+    }
+    const filePayload: Object | undefined = fileReferencesPayload(agentId, query);
+    const sessionPayload: Object | undefined = sessionReferencesPayload(agentId, query);
+    const empty: Promise<RpcResult | undefined> = Promise.resolve<RpcResult | undefined>(undefined);
+    const fileWork: Promise<RpcResult | undefined> = filePayload === undefined
+      ? empty : this.mobileReferenceCall(fileReferencesEndpoint(), filePayload, 'file');
+    const sessionWork: Promise<RpcResult | undefined> = sessionPayload === undefined
+      ? empty : this.mobileReferenceCall(sessionReferencesEndpoint(), sessionPayload, 'session');
+    const results: Array<RpcResult | undefined> = await Promise.all<RpcResult | undefined>([fileWork, sessionWork]);
+    if (ticket !== this.mobileReferenceTicket || host !== this.hostRevision || owner !== this.activity
+      || hostId !== this.mobileHostId || !this.unaryReady || agentId !== this.selectedSessionId) {
+      return [];
+    }
+    const merged: ReferenceCandidate[] = [];
+    const files: RpcResult | undefined = results[0];
+    if (files !== undefined && files.ok) {
+      const list: ReferenceCandidate[] = projectFileReferences(files.value);
+      for (let i = 0; i < list.length; i++) {
+        merged.push(list[i]);
+      }
+    }
+    const sessions: RpcResult | undefined = results[1];
+    if (sessions !== undefined && sessions.ok) {
+      const list: ReferenceCandidate[] = projectSessionReferences(sessions.value, agentId);
+      for (let i = 0; i < list.length; i++) {
+        merged.push(list[i]);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * 手机端 `/` 技能建议的按需目录：只读当前选中会话，走 .52 `skills/list`，
+   * 直接返回结果，不写设置页快照也不触发 notify。
+   * 同主机同会话短时缓存并合并并发；主机、会话或连接态变化后的迟到回包一律丢弃。
+   */
+  async mobileSkills(): Promise<SkillRow[]> {
+    const agentId: string = this.selectedSessionId;
+    if (!this.unaryReady || agentId.length === 0) {
+      return [];
+    }
+    const host: number = this.hostRevision;
+    const hostId: string = this.mobileHostId;
+    const owner: SessionActivity = this.activity;
+    const key: string = host + ':' + hostId + ':' + agentId;
+    const age: number = Date.now() - this.mobileSkillCacheAt;
+    if (this.mobileSkillCacheKey === key && age >= 0 && age < MOBILE_SKILL_CACHE_MS) {
+      return this.mobileSkillCacheRows.slice();
+    }
+    const pending: Promise<SkillRow[]> | undefined = this.mobileSkillPending.get(key);
+    if (pending !== undefined) {
+      return pending;
+    }
+    const work: Promise<SkillRow[]> = this.loadMobileSkills(key, agentId, host, hostId, owner);
+    this.mobileSkillPending.set(key, work);
+    work.then((_rows: SkillRow[]): void => {
+      if (this.mobileSkillPending.get(key) === work) {
+        this.mobileSkillPending.delete(key);
+      }
+    }, (_err: Object): void => {
+      if (this.mobileSkillPending.get(key) === work) {
+        this.mobileSkillPending.delete(key);
+      }
+    });
+    return work;
+  }
+
+  /** 单次手机技能目录读取：只认 .52 `{skills:[…]}`；失败或形状未知返回空且不污染缓存。 */
+  private async loadMobileSkills(key: string, agentId: string, host: number,
+    hostId: string, owner: SessionActivity): Promise<SkillRow[]> {
+    try {
+      const request: MobileSkillsRequest = { sessionId: agentId };
+      const args: Object | undefined = argsFor(SKILLS_LIST_ENDPOINT, request);
+      if (args === undefined) {
+        this.record('mobile skills/list args unavailable');
+        return [];
+      }
+      const result: RpcResult = await this.conn.call(SKILLS_LIST_ENDPOINT, args);
+      if (!this.unaryReady || this.selectedSessionId !== agentId || this.hostRevision !== host
+        || this.mobileHostId !== hostId || this.activity !== owner) {
+        return [];
+      }
+      if (!result.ok) {
+        const raw: string = result.error?.code ?? '';
+        const code: string = /^[A-Za-z0-9_./-]{1,64}$/.test(raw) ? raw : 'unknown';
+        this.record('mobile skills/list fail ' + code);
+        return [];
+      }
+      const value: Object | undefined = result.value;
+      const rows: SkillRow[] | undefined = value === undefined ? undefined : mobileSkillsFromReply(value);
+      if (rows === undefined) {
+        this.record('mobile skills/list shape unknown');
+        return [];
+      }
+      this.mobileSkillCacheKey = key;
+      this.mobileSkillCacheRows = rows;
+      this.mobileSkillCacheAt = Date.now();
+      return rows.slice();
+    } catch (err) {
+      this.record('mobile skills/list exception');
+      return [];
+    }
+  }
+
+  /** 单个引用端点调用：异常与失败只记录脱敏错误码，不记录 query，不向 UI 抛出。 */
+  private async mobileReferenceCall(endpoint: string, payload: Object, scope: string): Promise<RpcResult | undefined> {
+    try {
+      const result: RpcResult = await this.conn.call(endpoint, payload);
+      if (!result.ok) {
+        const raw: string = result.error?.code ?? '';
+        const code: string = /^[A-Za-z0-9_./-]{1,64}$/.test(raw) ? raw : 'unknown';
+        this.record(`refs(${scope}) fail ${code}`);
+      }
+      return result;
+    } catch (err) {
+      this.record(`refs(${scope}) fail exception`);
+      return undefined;
+    }
   }
 
   // ─────────────────── 工作区文件（workspaceFiles/*） ───────────────────
@@ -7014,6 +7164,14 @@ export interface SkillRow {
   provider: string;
 }
 
+/** .52 `skills/list` 的会话范围请求体（ArgsShape.REQUEST 参数契约）。 */
+interface MobileSkillsRequest {
+  sessionId: string;
+}
+
+/** 手机按需技能目录短缓存窗口（毫秒）。 */
+const MOBILE_SKILL_CACHE_MS: number = 15000;
+
 /**
  * Agent 预设名单的一行（E159 真机确证）。
  *
@@ -7065,6 +7223,39 @@ function presetsFromReply(value: Object): AgentPresetRow[] | undefined {
       trust: getString(one, 'trust') ?? (shipped ? 'system' : ''),
       broken: getString(one, 'broken') !== undefined,
       isDefault: getBoolean(one, 'isDefault') === true
+    });
+  }
+  return out;
+}
+
+/**
+ * 手机端 `/` 技能建议的投影：只认 .52 `skills/list` 的 `{skills:[…]}`。
+ * 宿主已按 isUserInvocable 过滤；这里仍防御性跳过显式禁用项，并保留
+ * `modelInvocable:false`（上游明确它仍是用户可调用的 `/name` 技能）。失败形状返回 undefined。
+ */
+function mobileSkillsFromReply(value: Object): SkillRow[] | undefined {
+  const raw: Object[] | undefined = getArray(value, 'skills');
+  if (raw === undefined) {
+    return undefined;
+  }
+  const out: SkillRow[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const one: Object = raw[i];
+    if (getBoolean(one, 'disabled') === true || getBoolean(one, 'enabled') === false
+      || getBoolean(one, 'userInvocable') === false) {
+      continue;
+    }
+    const name: string = (getString(one, 'name') ?? '').trim();
+    if (name.length === 0 || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    out.push({
+      name: name,
+      description: getString(one, 'description') ?? '',
+      whenToUse: getString(one, 'whenToUse') ?? '',
+      provider: getString(one, 'provider') ?? ''
     });
   }
   return out;
@@ -7271,6 +7462,10 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     if ((origin === 'tool-goal' || origin === 'plan-mode') && getString(source, 'form') === 'notice') {
       item.internal = true;
     } else if (origin === 'goal' && getString(source, 'goalId') && (getNumber(source, 'round') ?? 0) > 0) {
+      item.internal = true;
+    } else if (origin === 'skill-invocation') {
+      // .52 dsh-skill 以 user/message + source.kind=skill-invocation 注入技能正文；
+      // 仅按结构化来源隐藏，保留原始用户输入及手写同名 XML。
       item.internal = true;
     }
   }

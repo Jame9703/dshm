@@ -77,6 +77,9 @@ function verifyAutomaticSources(service) {
   assert.equal(hidden({ kind: 'goal', goalId: 'g', round: 1 }), true);
   assert.equal(hidden({ kind: 'goal', round: 1 }), false);
   assert.equal(hidden({ kind: 'user' }), false, 'literal user tags must survive');
+  assert.equal(hidden({ kind: 'user', form: 'instructions' }), false, '手写 XML 与用户输入不得按文本过滤');
+  assert.equal(hidden({ kind: 'skill-invocation', name: 'ohos-document-view', form: 'instructions' }), true);
+  assert.equal(hidden({ kind: 'skill-invocation' }), true);
   assert.equal(hidden(undefined), false);
   for (const kind of ['plan-mode', 'tool-goal']) {
     assert.equal(hidden({ kind, form: 'notice' }), true);

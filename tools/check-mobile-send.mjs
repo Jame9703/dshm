@@ -12,6 +12,7 @@ const mobile = read('phone/src/main/ets/mobile/MobileShell.ets');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const helpers = read('phone/src/main/ets/mobile/MobileHelpers.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
+const suggestionQuery = read('phone/src/main/ets/mobile/MobileSuggestionQuery.ets').replace(/^export /gm, '');
 const method = (source, name) => {
   const m = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
   assert.ok(m, 'missing method ' + name);
@@ -26,6 +27,12 @@ function compile(shellSource, hubSource) {
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
+    'conversationSuggestionLift', 'composerCaretForEditor', 'composerCurrentCaret', 'onComposerSelection',
+    'availableSkills', 'suggestionTargetAvailable', 'suggestionIdentityAt', 'invalidateSuggestionTimer', 'clearSuggestions',
+    'onSuggestionClose', 'showSuggestionItems', 'slashSuggestionItems', 'referenceSuggestionItems',
+    'suggestionContextCurrent', 'slashSuggestionContextCurrent', 'requestSlashSuggestions',
+    'requestReferenceSuggestions', 'refreshSuggestionsOnDraft',
+    'findSuggestionCommand', 'pickSuggestion', 'isAvailableSkillToken',
     'safeWorkspaceDocument', 'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
     'stillSendingHome', 'quickSend', 'submitHome', 'releaseHistoryImage', 'dismissHistoryImage'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
@@ -36,10 +43,12 @@ function compile(shellSource, hubSource) {
     wire.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0]);
   const documentPath = hubSource.match(/^function workspaceDocumentPath\([\s\S]*?^\}/m)?.[0];
   assert.ok(documentPath, 'missing workspaceDocumentPath');
-  const source = [text, home, actionError, ...commandWire, documentPath, 'class Shell {', ...shellMethods, '}', 'class Hub {',
-    ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
+  const suggestionConsts = [...shellSource.matchAll(/^const MOBILE_SUGGESTION_[A-Z_]+: (?:number|string) = .+;$/gm)].map(m => m[0]);
+  const source = [suggestionConsts.join('\n'), suggestionQuery, text, home, actionError, ...commandWire, documentPath,
+    'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
+    setTimeout, clearTimeout,
     Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
     GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x?.objective,
@@ -122,6 +131,9 @@ function fixture(classes) {
     unaryReady: true, controlReady: true, lastError: '', outboxList: [], attachmentList: [], parkedOutboxes: new Map(),
     followEpoch: 0, conn: { call: rpc }, selectSession: select, snapshot: () => ({ ...api, attachments: api.attachmentList }),
     stopRunWatch() {}, startRunWatch() {}, captureRunStart() {}, notify() {}, record() {},
+    mobileReferences: async query => { perform('references', query); return []; },
+    mobileSkillRows: [],
+    mobileSkills: async () => perform('skills', [], api.mobileSkillRows),
     selectSessionModel: () => perform('model', api.selectedSessionId, { code: 'model.selected' }),
     setSessionPermission: preset => perform('permission', preset, { code: 'permission.session.set' }),
     commandsFor: '', commands: [], goalNote: '', attachmentRevision: 0
@@ -133,8 +145,14 @@ function fixture(classes) {
     cancelComposerFocusRestore() {}, dictation: undefined, dictationTargetHome: false, dictationPermissionBusy: false,
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
+    suggestionBridge: { shown: [], show(items) { this.shown = items; }, hide() { this.shown = []; } },
+    suggestionTicket: 0, suggestionTimer: -1, suggestionTrigger: '', suggestionStart: -1, suggestionEnd: -1,
+    suggestionQuery: '', suggestionRaw: '', suggestionOwnerKey: '', suggestionOwnerHost: '', suggestionOwnerGeneration: -1,
+    suggestionDraft: undefined, suggestionDraftVersion: -1, suggestionSignature: '', suggestionDismissed: '',
+    suggestionItems: [], suggestionItemSignature: '', composerCaret: -1,
     currentModelProvider: 'provider', currentModelId: 'model', currentModelEffort: '',
-    feedbackTicket: 0, busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false, sheetCloses: 0,
+    feedbackTicket: 0, busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
+    conversationComposerFocused: true, sheetCloses: 0,
     historyImageTicket: 0, historyImageFile: undefined, historyImageOwner: '', historyImageGeneration: -1,
     historyImageUri: '', historyImageLoading: false, historyImageFailed: false,
     sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; this.sheetCloses++; this.releaseHistoryImage(); },
@@ -146,7 +164,8 @@ function fixture(classes) {
     },
     prepareWorkspaceForNewSession: () => true, flushSnapshotNow() {}, scrollConversationToBottomNow() {},
     beginDetailOpen: () => perform('open', api.selectedSessionId),
-    getUIContext: () => ({ getPromptAction: () => ({ showToast: ({ message }) => perform('toast', message) }) })
+    getUIContext: () => ({ getPromptAction: () => ({ showToast: ({ message }) => perform('toast', message) }),
+      getFocusController: () => ({ requestFocus: () => {} }) })
   });
   select('A');
   return { ui, api, events, pause, hooks, select, changeHost, log };
@@ -405,6 +424,138 @@ async function verify(shellSource, hubSource) {
     await ui.sendDraft();
     assert.equal(log.length, 0, blocker);
     assert.equal(ui.sessionInput.text, '/model');
+  }
+
+  {
+    const { ui, api, events } = make();
+    ui.detailOpen = true;
+    ui.snap.commandsFor = 'A';
+    ui.snap.commands = [{ name: '/command', args: '[value]', detail: 'host command' }];
+    ui.snap.skills = [{ name: 'stale', description: 'settings leftover', whenToUse: '', provider: 'p' }];
+    api.mobileSkillRows = [
+      { name: '/oh', description: 'oh skill', whenToUse: '', provider: 'p' },
+      { name: 'off', description: '', whenToUse: 'off skill', provider: 'p' }
+    ];
+    ui.editSessionInput('/');
+    assert.ok(events('skills').length === 1, 'slash trigger must start skill load');
+    const early = Array.from(ui.suggestionBridge.shown, x => x.title);
+    assert.ok(early.includes('/command') && early.includes('/file'), 'existing commands must show before skills resolve');
+    assert.ok(!early.includes('/oh') && !early.includes('/off') && !early.includes('/stale'),
+      'commands first without settings cache or async skills');
+    await nextTurn();
+    const titles = Array.from(ui.suggestionBridge.shown, x => x.title);
+    assert.ok(titles.includes('/command') && titles.includes('/file') && titles.includes('/oh') && titles.includes('/off'),
+      'actual skills refresh into existing commands');
+    assert.ok(!titles.includes('/stale'), 'settings page skills cache must never be used');
+    assert.ok(titles.indexOf('/command') < titles.indexOf('/oh'), 'commands stay ahead of skills');
+    const oh = ui.suggestionBridge.shown.find(x => x.kind === 'skill' && x.title === '/oh');
+    assert.ok(oh && oh.detail === 'oh skill' && oh.insert === '/oh');
+    const off = ui.suggestionBridge.shown.find(x => x.kind === 'skill' && x.title === '/off');
+    assert.ok(off && off.detail === 'off skill');
+    ui.chosenCommands.set(ui.sessionInput, { name: '/oh', args: '', detail: '', definitionId: 'old' });
+    ui.pickSuggestion(oh);
+    assert.equal(ui.sessionInput.text, '/oh ', 'picking a skill inserts it with a separator');
+    assert.equal(ui.chosenCommands.get(ui.sessionInput), undefined, 'picking a skill clears an old command choice');
+    assert.equal(events('prompt').length + events('command').length, 0, 'picking a skill must not send');
+    assert.deepEqual(ui.suggestionBridge.shown, []);
+  }
+  for (const boundary of ['edit', 'session', 'host', 'generation', 'focus', 'close']) {
+    const { ui, api, select, changeHost, pause, events } = make();
+    ui.detailOpen = true;
+    api.mobileSkillRows = [{ name: 'oh', description: 'oh skill', whenToUse: '', provider: 'p' }];
+    const release = pause('skills');
+    ui.editSessionInput('/');
+    assert.ok(!ui.suggestionBridge.shown.some(x => x.title === '/oh'), 'skills load asynchronously at ' + boundary);
+    if (boundary === 'edit') ui.editSessionInput('/x');
+    if (boundary === 'session') select('B');
+    if (boundary === 'host') { changeHost('remote'); select('A'); }
+    if (boundary === 'generation') ui.connectGeneration++;
+    if (boundary === 'focus') ui.conversationComposerFocused = false;
+    if (boundary === 'close') ui.onSuggestionClose();
+    release();
+    await nextTurn();
+    assert.ok(!ui.suggestionBridge.shown.some(x => x.title === '/oh'), 'stale skill result at ' + boundary);
+    assert.ok(events('skills').length >= 1);
+  }
+  {
+    const { ui, api, events } = make();
+    ui.detailOpen = true;
+    ui.editSessionInput('hello');
+    await nextTurn();
+    assert.equal(events('skills').length, 0, 'ordinary input must not query skills');
+    ui.editSessionInput('');
+    const at = make();
+    at.ui.detailOpen = true;
+    at.api.mobileSkillRows = [{ name: 'oh', description: '', whenToUse: '', provider: 'p' }];
+    at.ui.editSessionInput('@');
+    await nextTurn();
+    assert.equal(at.events('skills').length, 0, '@ reference must not query skills');
+    assert.equal(at.events('references').length, 0, '@ query remains debounced');
+    at.ui.editSessionInput('');
+  }
+  {
+    const { ui, api, events, hooks } = make();
+    ui.detailOpen = true;
+    api.mobileSkillRows = [{ name: '/off', description: 'off skill', whenToUse: '', provider: 'p' }];
+    ui.snap.skills = [{ name: 'stale', description: '', whenToUse: '', provider: 'p' }];
+    hooks.set('catalog', () => failure);
+    ui.sessionInput.edit('/off now');
+    await ui.sendDraft();
+    assert.equal(events('skills').length, 1, 'failed command catalog checks actual session skills');
+    assert.equal(events('prompt').length, 1, 'available skill must be sent as a normal prompt');
+    assert.deepEqual(events('prompt')[0].parts, ['/off now']);
+    assert.equal(events('command').length, 0);
+    assert.equal(ui.sessionInput.text, '');
+  }
+  {
+    const { ui, api, events, hooks } = make();
+    ui.detailOpen = true;
+    api.mobileSkillRows = [];
+    ui.snap.skills = [{ name: 'oh', description: '', whenToUse: '', provider: 'p' }];
+    hooks.set('catalog', () => failure);
+    ui.sessionInput.edit('/oh');
+    await ui.sendDraft();
+    assert.equal(events('skills').length, 1);
+    assert.equal(events('prompt').length + events('command').length, 0, 'stale settings skill must not bypass catalog failure');
+    assert.equal(ui.notice, 'app.string.mobile_command_unavailable');
+    assert.equal(ui.sessionInput.text, '/oh');
+  }
+  {
+    const { ui, api, hooks, events } = make();
+    ui.detailOpen = true;
+    api.mobileSkillRows = [{ name: 'oh', description: '', whenToUse: '', provider: 'p' }];
+    hooks.set('catalog', () => ({ ok: true, value: [
+      { name: 'oh', definitionId: 'host-command', input: { hint: '[arg]' } }
+    ] }));
+    ui.sessionInput.edit('/oh arg');
+    await ui.sendDraft();
+    assert.equal(events('command').length, 1, 'host command keeps priority over same-name skill');
+    assert.equal(events('command')[0].line, '/oh arg');
+    assert.equal(events('prompt').length, 0);
+    assert.equal(events('skills').length, 0, 'loaded command catalog needs no skill query');
+  }
+  {
+    const { ui, api, hooks, events } = make();
+    ui.detailOpen = true;
+    api.mobileSkillRows = [{ name: 'oh', description: '', whenToUse: '', provider: 'p' }];
+    hooks.set('catalog', () => failure);
+    ui.sessionInput.edit('/oh');
+    ui.chosenCommands.set(ui.sessionInput, { name: '/oh', args: '', detail: '', definitionId: 'old' });
+    await ui.sendDraft();
+    assert.equal(events('prompt').length + events('command').length, 0,
+      'old chosen command validation must still block even when a skill has the same name');
+    assert.equal(ui.notice, 'app.string.mobile_command_unavailable');
+    assert.equal(ui.sessionInput.text, '/oh');
+  }
+  {
+    const { ui, events, hooks } = make();
+    ui.detailOpen = true;
+    hooks.set('skills', () => Promise.reject(new Error('offline')));
+    ui.editSessionInput('/');
+    await nextTurn();
+    assert.equal(events('skills').length, 1);
+    const titles = Array.from(ui.suggestionBridge.shown, x => x.title);
+    assert.ok(titles.includes('/file') && !titles.includes('/oh'), 'skill failure keeps existing commands visible');
   }
 
   {
@@ -1074,7 +1225,12 @@ if (process.argv.includes('--self-test')) {
       "file.workspaceDocument ?? ''"],
     ["this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents)",
       "this.documentPrompt(text.length > 0 ? text : '请查看附件', copies)"],
-    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx)$/.test(name)) {', 'if (name.length > 0) {']
+    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx)$/.test(name)) {', 'if (name.length > 0) {'],
+    ['const rows: SkillRow[] = await this.hub.mobileSkills();', 'const rows: SkillRow[] = this.snap.skills ?? [];'],
+    ['const skills: SkillRow[] = await this.availableSkills();', 'const skills: SkillRow[] = [];'],
+    ['if (ticket !== this.suggestionTicket || !this.conversationComposerFocused) {', 'if (ticket !== this.suggestionTicket) {'],
+    ['if (!this.slashSuggestionContextCurrent(ticket, draft, version, start, end, query, ownerKey, ownerHost, generation)) {', 'if (false) {'],
+    ['if (latest.commandsFor !== sid) {', 'if (false) {']
   ]) {
     const mutant = mobile.replace(from, to);
     assert.notEqual(mutant, mobile, 'missing slash mutant ' + from);
