@@ -34,6 +34,8 @@ import { Connection } from 'connection';
 import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
 import type { JobOutput, SessionJob } from '../model/Jobs';
 import { BackgroundJobs } from './BackgroundJobs';
+import { LiveAssistant } from './LiveAssistant';
+import type { LiveAssistantView } from './LiveAssistant';
 import { emptyAccountOverview, projectAccountOverview } from '../model/Account';
 import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
@@ -877,6 +879,7 @@ export class SessionHub {
     this.parkedOutboxes.delete(id);
     this.stopRunWatch();
     this.followEpoch++;
+    this.liveAssistant?.reset('');
     this.historyLoading = false;
     this.historyWindow = undefined;
     this.selectedSessionId = '';
@@ -1078,6 +1081,7 @@ export class SessionHub {
    *   - `followResyncs`：断层次数上限，防止对端持续坏帧时把"重新快照"变成死循环。
    */
   private followEpoch: number = 0;
+  private liveAssistant: LiveAssistant = new LiveAssistant();
   private followLastSeq: number = -1;
   private followAwaitingSnapshot: boolean = true;
   private followResyncs: number = 0;
@@ -1387,6 +1391,7 @@ export class SessionHub {
   private cancelFollow(): void {
     // 先让旧流及其并发 page 失效，取消可能同步触发 onEnd。
     this.followEpoch++;
+    this.liveAssistant?.reset('');
     if (this.historyWindow !== undefined) {
       this.historyWindow.loading = false;
     }
@@ -1439,6 +1444,12 @@ export class SessionHub {
   subscribe(listener: HubSubscriber): void {
     this.listeners.push(listener);
     listener(this.snapshot());
+  }
+
+  /** 订阅当前助手实时预览（仅手机端使用），立即回调当前值，返回取消订阅闭包。 */
+  watchLiveAssistant(listener: (view: LiveAssistantView | undefined) => void): () => void {
+    const unsubscribe: () => void = this.liveAssistant.watch(listener);
+    return unsubscribe;
   }
 
   unsubscribe(listener: HubSubscriber): void {
@@ -3388,6 +3399,8 @@ export class SessionHub {
     }
     this.selectedSubagentParentId = '';
     this.selectedSubagentMode = '';
+    // 同会话且流仍存活时 openFollowSession 会早退，不能在守卫前清掉正在进行的实时预览；
+    // 换会话/断流重开统一由 openFollowSession 在守卫之后重置并绑定会话。
     await this.openFollowSession(sessionId, undefined);
   }
 
@@ -3458,6 +3471,7 @@ export class SessionHub {
     this.followLastSeq = -1;
     this.followAwaitingSnapshot = true;
     this.selectedSessionId = sessionId;
+    this.liveAssistant?.reset(sessionId);
     if (changed) {
       // 正在编辑时本地倒计时已暂停，不能靠下一次 tick 或旧列表项销毁释放计时流。
       if (this.waterfallEventIds?.size) { this.releaseQuestionWaits(); }
@@ -3576,6 +3590,7 @@ export class SessionHub {
         this.followCancel = undefined;
         this.lastError = `轨迹流失败：${code} ${message}`;
         this.record(`follow error ${code}`);
+        this.liveAssistant?.reset(this.selectedSessionId);
         // 流没了 ⇒ 立刻接管：这是设备上最常见的一条路径（开流帧发出后 ~40ms 就撞上载体死亡）
         this.ensurePageFallback();
         this.notify();
@@ -3588,6 +3603,7 @@ export class SessionHub {
         // 正常结束（上游会显式发 `end` 帧）：不是错误，不触发重连
         this.followCancel = undefined;
         this.record('follow end');
+        this.liveAssistant?.reset(this.selectedSessionId);
         this.ensurePageFallback();
         this.notify();
       }
@@ -3595,6 +3611,7 @@ export class SessionHub {
     const cancel = this.conn.openStream(SESSION_FOLLOW_ENDPOINT, args, sink);
     if (cancel === undefined) {
       this.lastError = '无法打开轨迹流：连接尚未就绪';
+      this.liveAssistant?.reset(sessionId);
       // 流开不起来 ⇒ 交给一元兜底（否则会话页会永远空白）
       this.ensurePageFallback();
       this.notify();
@@ -4337,6 +4354,7 @@ export class SessionHub {
       this.applySessionProjections(value);
       this.followLastSeq = maxSeqOfRecords(records);
       this.followResyncs = 0;
+      this.liveAssistant?.applySnapshot(this.selectedSessionId, getRecord(value, 'assistantStream'));
       this.record(`follow snapshot records=${records === undefined ? 0 : records.length} lastSeq=${this.followLastSeq}`);
       this.notify();
       return;
@@ -4382,6 +4400,7 @@ export class SessionHub {
       }
       const event: Object | undefined = getRecord(value, 'event');
       if (event !== undefined) {
+        this.liveAssistant?.applyDurable(event);
         this.activity.event(event);
         const eventType: string = getString(event, 'type') ?? '';
         // 未识别的事件类型要汇总到诊断页供回填形状表。
@@ -4419,7 +4438,7 @@ export class SessionHub {
       return;
     }
     if (type === 'assistant-stream') {
-      // 进行中的助手输出：当前只用于把「运行中」点亮，逐块文本渲染待事件契约确认后接入。
+      // 进行中的助手输出：点亮「运行中」；实时正文/思考走独立预览通道，不触发全量 notify。
       // 只在运行态真的翻转时 notify：逐块帧不携带已渲染的正文，每帧通知会让所有监听方
       // 反复重建快照与列表（原生壳实测每帧都会重扫会话）。
       if (!this.running) {
@@ -4427,6 +4446,14 @@ export class SessionHub {
         this.running = true;
         this.startRunWatch();
         this.notify();
+      }
+      const inner: Object | undefined = getRecord(value, 'frame');
+      if (inner !== undefined) {
+        const signal: string = this.liveAssistant?.acceptFrame(inner) ?? 'none';
+        if (signal === 'rebaseline') {
+          this.liveAssistant?.reset(this.selectedSessionId);
+          this.requestFollowResync('assistant-stream');
+        }
       }
       return;
     }
@@ -6545,6 +6572,7 @@ export class SessionHub {
         this.runAnchor = '';
         this.runBaselineId = '';
         this.stopRunWatch();
+        this.liveAssistant?.reset(this.selectedSessionId);
       }
       this.refreshPageSoon(sessionId, 250);
       this.record('cancel accepted');

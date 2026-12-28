@@ -12,6 +12,7 @@ const page = shellArg ? readFileSync(resolve(shellArg.slice('--shell='.length)),
 const models = read('MobileModels');
 const helpers = read('MobileHelpers');
 const settings = read('MobileSettingsCopy');
+const liveAssistant = read('MobileLiveAssistant');
 const hubSource = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
 
 function block(source, start, end) {
@@ -47,7 +48,8 @@ function fixture(shell, data, helperSource = helpers) {
     'questionReceiptCarrier', 'sameQuestionParts',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
-    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom'];
+    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
+    'visibleBodyY', 'preserveLiveReadingPosition', 'liveDurableTailBody', 'liveDurableTailReasoning', 'detailTailAtViewportEnd', 'onLiveAssistantGrow'];
   const logic = expandPrivate(shell, logicSeeds).map(name => privateBlock(shell, name));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
@@ -75,11 +77,13 @@ function fixture(shell, data, helperSource = helpers) {
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', FAILED: 'failed', REJECTED: 'rejected' },
     TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
+    px2vp: value => value, LengthMetrics: { vp: value => value },
     setTimeout() { throw Error('贴底不能用固定延时'); }
   });
   const events = [];
   const scrolls = [];
   const offsets = { y: 0 };
+  const rects = new Map();
   const listener = {
     onDatasetChange(operations) {
       assert.equal(operations.length, 1);
@@ -93,7 +97,8 @@ function fixture(shell, data, helperSource = helpers) {
   rows.setData = list => { counts.setData++; publish(list); };
   Object.assign(state, {
     detailOpen: true, detailAtBottom: true, detailHasNew: false, detailScrollFrame: undefined, detailScrollKey: '',
-    detailStackFromEnd: false, detailHasOverflow: false,
+    detailStackFromEnd: false, detailHasOverflow: false, detailListViewport: 0, detailScrolling: false,
+    historyTouch: false, historyMotion: 0, historyGesture: false, historyReachedStart: false,
     lastSelectedSession: '', pendingCreatedSessionPermissionId: '', snapshotVersion: 0,
     pendingSheetVisible: false, pendingSheetKey: '', pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
     pendingSheetTicket: 0, pendingSheetOpenTicket: 0, pendingSheetShowTicket: 0, pendingSheetFocusTicket: 0,
@@ -112,7 +117,13 @@ function fixture(shell, data, helperSource = helpers) {
     }),
     detailScroller: {
       currentOffset() { return { yOffset: offsets.y }; },
-      scrollToIndex(index, smooth, align) { scrolls.push([index, smooth, align]); }
+      getItemRect(index) {
+        const rect = rects.get(index);
+        if (rect === undefined) throw new Error('未测量行 ' + index);
+        return rect;
+      },
+      scrollToIndex(index, smooth, align) { scrolls.push([index, smooth, align]); },
+      scrollBy(x, y) { scrolls.push(['by', x, y]); }
     },
     hub: { async resumeAfterForeground() { counts.resume++; } },
     rebuildTaskRows() { counts.taskUpdates++; }
@@ -126,7 +137,7 @@ function fixture(shell, data, helperSource = helpers) {
   const tick = () => {
     for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
   };
-  return { state, rows, counts, tick, events, scrolls, listener, timers, offsets };
+  return { state, rows, counts, tick, events, scrolls, listener, timers, offsets, rects };
 }
 
 const message = i => ({
@@ -728,6 +739,523 @@ function verifyQuestionReceipts(shell, helperSource) {
   assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question']);
 }
 
+function verifyLiveTail(shell, data) {
+  const { state, tick, scrolls, timers, rects } = fixture(shell, data);
+  const snapshot = { phase: 'live', selectedSessionId: 'A', running: true, trajectory: [message(0), message(1)],
+    pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] };
+  state.applySnapshot(snapshot);
+  tick();
+  scrolls.splice(0);
+  assert.match(shell, /import \{ MobileLiveAssistant \} from '\.\/MobileLiveAssistant';/);
+  const view = block(shell, '  ConversationView() {', '\n  }');
+  assert.match(view, /MobileLiveAssistant\(\{[\s\S]*?sessionId: this\.snap\.selectedSessionId/);
+  assert.match(view, /hostKey: `\$\{this\.activeHostId\}:\$\{this\.connectGeneration\}`/);
+  assert.match(view, /visible: this\.active && this\.appForegroundActive && this\.detailOpen/);
+  assert.match(view, /durableBody: this\.liveDurableTailBody\(\)/);
+  assert.match(view, /durableReasoning: this\.liveDurableTailReasoning\(\)/);
+  assert.match(view, /onGrow: this\.liveAssistantGrow/);
+  assert.match(shell, /private liveAssistantGrow: \(\) => void = \(\): void => \{ this\.onLiveAssistantGrow\(\); \};/);
+
+  state.applySnapshot({ ...snapshot, trajectory: [message(0), { ...message(1), body: '回答正文', reasoning: '回答思考' }] });
+  tick();
+  assert.equal(state.liveDurableTailBody(), '回答正文');
+  assert.equal(state.liveDurableTailReasoning(), '回答思考');
+  state.applySnapshot({ ...snapshot, trajectory: [message(0), { ...message(1), body: '回答正文', reasoning: '回答思考' },
+    { ...message(2), speaker: 'user' }] });
+  tick();
+  assert.equal(state.liveDurableTailBody(), '', '最后一条是用户消息时不回退到上一轮助手正文');
+  assert.equal(state.liveDurableTailReasoning(), '', '最后一条是用户消息时不回退到上一轮助手思考');
+  state.applySnapshot(snapshot);
+  tick();
+  scrolls.splice(0);
+  state.applySnapshot({ ...snapshot, trajectory: Array.from({ length: 40 }, (_, i) => message(i)) });
+  tick();
+  scrolls.splice(0);
+  const total = state.conversationRowSource.totalCount();
+  assert.equal(total, 40);
+
+  const setVisible = (overrides = {}) => Object.assign(state, {
+    detailOpen: true, active: true, appForegroundActive: true, detailAtBottom: true, detailScrolling: false,
+    historyTouch: false, historyGesture: false, historyReachedStart: false, detailHasNew: false,
+    detailHasOverflow: true, detailStackFromEnd: false, detailScrollFrame: undefined, detailListViewport: 0, ...overrides
+  });
+
+  // 贴底流式增长强制尾随末尾占位，即使长会话已切换为栈底对齐。
+  setVisible({ detailStackFromEnd: true });
+  rects.clear();
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 1, '贴底流式增长安排尾随滚动帧');
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 1, '同帧多次增长合并为一次跟随');
+  tick();
+  assert.deepEqual(scrolls.splice(0), [[total, false, 'end']], '栈底对齐时流式增长仍强制尾随尾项');
+
+  // 列表视口高度与尾项实测底边。
+  setVisible({ detailAtBottom: false });
+  state.onAreaChange({ height: 800 }, { height: 640 });
+  assert.equal(state.detailListViewport, 640, '列表 onAreaChange 记录实时视口高度');
+  setVisible({ detailListViewport: 500 });
+  rects.set(total, { y: 420, height: 80 });
+  assert.equal(state.detailTailAtViewportEnd(), true, '尾项底边等于视口底边视为贴底');
+  rects.set(total, { y: 420, height: 82 });
+  assert.equal(state.detailTailAtViewportEnd(), true, '尾项底边在 2vp 容差内视为贴底');
+  rects.set(total, { y: 420, height: 83 });
+  assert.equal(state.detailTailAtViewportEnd(), false, '尾项底边超出视口容差不算贴底');
+  rects.set(total, { y: 600, height: 0 });
+  assert.equal(state.detailTailAtViewportEnd(), true, '行尚未测量时保留可跟随兜底');
+  rects.delete(total);
+  assert.equal(state.detailTailAtViewportEnd(), true, '读取行矩形失败时保留可跟随兜底');
+
+  setVisible({ detailListViewport: 500, detailAtBottom: true, detailStackFromEnd: true });
+  rects.set(total, { y: 420, height: 83 });
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 0, '索引贴底但尾部占位被视口裁切时不跟随');
+  rects.set(total, { y: 420, height: 82 });
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 1, '实测尾部回到视口内恢复跟随');
+  tick();
+  assert.deepEqual(scrolls.splice(0), [[total, false, 'end']]);
+
+  setVisible({ detailListViewport: 500, detailAtBottom: true, detailScrolling: true, detailStackFromEnd: false,
+    detailHasOverflow: true, detailHasNew: true });
+  rects.set(total, { y: 420, height: 83 });
+  state.onScrollIndex(total - 4, total + 1, total);
+  assert.equal(state.detailAtBottom, false, '滚动中索引到末行但实测尾项仍在视口外应解除贴底');
+  assert.equal(state.detailHasNew, true, '尾项未进视口不清除新回复提示');
+  assert.equal(state.detailStackFromEnd, false);
+  rects.set(total, { y: 420, height: 82 });
+  state.onScrollIndex(total - 4, total + 1, total);
+  assert.equal(state.detailAtBottom, true, '滚动回底且实测尾项进入视口恢复贴底');
+  assert.equal(state.detailHasNew, false, '实测回底清除新回复提示');
+  assert.equal(state.detailStackFromEnd, false, '滚动过程中不切换栈底对齐');
+  state.onScrollStop();
+  assert.equal(state.detailScrolling, false);
+  assert.equal(state.detailAtBottom, true, '停止滚动后按实测尾项确认贴底');
+  assert.equal(state.detailStackFromEnd, true, '停止滚动后溢出会话恢复栈底对齐');
+
+  setVisible({ detailListViewport: 500, detailAtBottom: true, detailScrolling: false, detailStackFromEnd: true,
+    detailHasOverflow: true, detailHasNew: true });
+  rects.set(total, { y: 420, height: 83 });
+  state.onScrollIndex(total - 4, total + 1, total);
+  assert.equal(state.detailAtBottom, true, '非手势布局变化不能把贴底误判为离底');
+  assert.equal(state.detailStackFromEnd, true);
+  assert.equal(state.detailHasNew, true);
+  state.detailScrolling = true;
+  state.onScrollStop();
+  assert.equal(state.detailAtBottom, false, '停止滚动按实测底边解除贴底');
+  assert.equal(state.detailStackFromEnd, false, '离底停止滚动退出栈底对齐');
+
+  setVisible({ detailListViewport: 500, detailAtBottom: true, detailScrolling: true, detailStackFromEnd: true,
+    detailHasOverflow: true });
+  rects.set(total, { y: 600, height: 0 });
+  state.onScrollStop();
+  assert.equal(state.detailAtBottom, true, '矩形未测量时保留索引贴底判定');
+  assert.equal(state.detailStackFromEnd, true);
+
+  // 手指按住、滚动中自主上滑都停止尾随；滚回底部恢复。
+  setVisible({ detailListViewport: 500, detailAtBottom: true, detailStackFromEnd: true, detailHasOverflow: true });
+  rects.set(total, { y: 420, height: 80 });
+  state.historyTouch = true;
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 0, '手指按住列表期间流式增长不抢滚动');
+  state.historyTouch = false;
+  state.detailScrolling = true;
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 0, '列表滚动期间流式增长不抢滚动');
+
+  setVisible({ detailListViewport: 500, detailAtBottom: true, detailStackFromEnd: true, detailHasOverflow: true });
+  state.historyTouch = true;
+  state.onScrollStart();
+  assert.equal(state.detailScrolling, true);
+  assert.equal(state.historyGesture, true, '真实触摸开始手势被标记为历史阅读手势');
+  assert.equal(state.detailStackFromEnd, false);
+  state.historyTouch = false;
+  rects.set(total, { y: 460, height: 120 });
+  state.onScrollIndex(total - 5, total + 1, total);
+  state.onScrollStop();
+  assert.equal(state.detailScrolling, false);
+  assert.equal(state.detailAtBottom, false, '上滑离开底部解除贴底');
+  assert.equal(state.historyGesture, false, '手势结束清理历史手势标记');
+  assert.deepEqual(scrolls.splice(0), [], '上滑不触发强制滚底');
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 0, '离底后流式增长停止尾随');
+
+  rects.set(total, { y: 400, height: 100 });
+  state.historyTouch = true;
+  state.onScrollStart();
+  state.historyTouch = false;
+  state.onScrollIndex(total - 3, total + 1, total);
+  assert.equal(state.detailAtBottom, true, '滚回底部且实测进入视口恢复贴底');
+  state.onScrollStop();
+  assert.equal(state.detailStackFromEnd, true, '滚回底部后溢出会话恢复栈底对齐');
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 1, '滚回底部后流式增长恢复尾随');
+  tick();
+  assert.deepEqual(scrolls.splice(0), [[total, false, 'end']], '滚回底部后强制尾随尾项');
+
+  // 退出详情、失活、退后台、切会话都隔离已排队或后续的流式滚动。
+  for (const [field, label] of [['detailOpen', '详情关闭'], ['active', '页面失活'], ['appForegroundActive', '应用后台']]) {
+    setVisible({ detailListViewport: 500, detailStackFromEnd: true, detailHasOverflow: true });
+    rects.set(total, { y: 420, height: 80 });
+    state[field] = false;
+    state.onLiveAssistantGrow();
+    assert.equal(timers.size, 0, label + '时流式增长不得安排滚动');
+    tick();
+    assert.deepEqual(scrolls.splice(0), [], label + '时流式增长不得滚动列表');
+  }
+  setVisible({ detailListViewport: 500, detailStackFromEnd: true, detailHasOverflow: true });
+  rects.set(total, { y: 420, height: 80 });
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 1);
+  state.detailOpen = false;
+  tick();
+  assert.deepEqual(scrolls.splice(0), [], '详情关闭后取消已排队的尾随滚动');
+  setVisible({ detailListViewport: 500, detailStackFromEnd: true, detailHasOverflow: true });
+  state.onLiveAssistantGrow();
+  assert.equal(timers.size, 1);
+  state.snap = { ...state.snap, selectedSessionId: 'B' };
+  tick();
+  assert.deepEqual(scrolls.splice(0), [], '切换会话后旧会话的尾随滚动帧不得执行');
+}
+
+function liveAssistantMethods(source) {
+  const start = source.indexOf('export struct MobileLiveAssistant');
+  const end = source.indexOf('\n  build()', start);
+  assert.ok(start >= 0 && end > start, '找不到 MobileLiveAssistant 组件');
+  const lines = source.slice(start, end).split('\n');
+  const methods = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^  (?:private\s+)?(?:async\s+)?\w+\([^\n]*\)[^{\n]*\{\s*$/.test(lines[i])) continue;
+    let j = i + 1;
+    while (j < lines.length && !/^  \}\s*$/.test(lines[j])) j++;
+    assert.ok(j < lines.length, '实时助手方法未闭合 ' + lines[i].trim());
+    methods.push(lines.slice(i, j + 1).join('\n'));
+    i = j;
+  }
+  assert.ok(methods.some(text => text.startsWith('  private onLiveView(')), '缺少 onLiveView');
+  return methods;
+}
+
+function liveAssistantDefaults(source) {
+  const start = source.indexOf('export struct MobileLiveAssistant');
+  const end = source.indexOf('\n  aboutToAppear()', start);
+  const fields = source.slice(start, end);
+  const defaults = {};
+  const re = /^  (?:(?:@\w+(?:\([^)]*\))?\s+)+)?(?:private\s+|public\s+)?(\w+)\s*:\s*(string|number|boolean|Scroller)\s*=\s*([^;]+);/gm;
+  for (const match of fields.matchAll(re)) {
+    const value = match[3].trim();
+    if (value === 'true') defaults[match[1]] = true;
+    else if (value === 'false') defaults[match[1]] = false;
+    else if (value === "''" || value === '""') defaults[match[1]] = '';
+    else if (/^-?\d+(?:\.\d+)?$/.test(value)) defaults[match[1]] = Number(value);
+    else if (/^new\s+Scroller\s*\(\s*\)$/.test(value)) defaults[match[1]] = 'scroller';
+  }
+  return defaults;
+}
+
+function liveAssistantConstants(source) {
+  const constants = {};
+  for (const match of source.matchAll(/^const\s+(\w+)\s*:\s*number\s*=\s*([^;]+);/gm)) {
+    assert.match(match[2].trim(), /^\d+(?:\.\d+)?$/);
+    constants[match[1]] = Number(match[2]);
+  }
+  return constants;
+}
+
+function liveAssistantFixture(source) {
+  const methods = liveAssistantMethods(source);
+  const timers = new Map();
+  let serial = 0;
+  const watches = [];
+  const scrolls = [];
+  const scroller = {
+    scrollEdge(edge) { scrolls.push(edge); },
+    scrollTo() {},
+    scrollBy() {},
+    isAtEnd() { return true; },
+    currentOffset() { return { xOffset: 0, yOffset: 0 }; }
+  };
+  const hub = {
+    current: undefined,
+    watchLiveAssistant(listener) {
+      const entry = { listener, unsubscribed: false };
+      watches.push(entry);
+      listener(hub.current);
+      return () => { entry.unsubscribed = true; };
+    }
+  };
+  const inst = runInNewContext(stripTypeScriptTypes('new class {\n' + methods.join('\n') + '\n}'), {
+    ...liveAssistantConstants(source),
+    Edge: { Bottom: 'bottom', Top: 'top', Start: 'start', End: 'end' },
+    setTimeout(fn, ms) { const id = ++serial; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  const defaults = liveAssistantDefaults(source);
+  for (const name of Object.keys(defaults)) {
+    if (defaults[name] === 'scroller') defaults[name] = scroller;
+  }
+  Object.assign(inst, defaults, {
+    hub,
+    sessionId: 'A', hostKey: 'H:1', visible: true, bodyFamily: '', codeFamily: 'monospace', bodySize: 15, codeSize: 13,
+    workspace: '', durableBody: '', durableReasoning: '',
+    pendingAttempt: '', pendingBody: '', pendingReasoning: '', baselineDurableBody: '', baselineDurableReasoning: '', latestReasoning: '',
+    disposeWatch: undefined, watching: false, boundSession: '', boundHost: '', watchToken: 0, graceTimer: -1, graceToken: 0,
+    growCount: 0,
+    onGrow() { this.growCount++; },
+    getUIContext: () => ({
+      postFrameCallback(frame) { const id = ++serial; timers.set(id, { fn: () => frame.onFrame ? frame.onFrame(0) : frame(0), ms: 0 }); },
+      animateTo(options, action) { if (typeof action === 'function') action(); },
+      getFocusController: () => ({ clearFocus() {}, requestFocus() {} }),
+      getPromptAction: () => ({ showToast() {} })
+    })
+  });
+  const tick = () => {
+    for (const [id, timer] of [...timers]) {
+      timers.delete(id);
+      timer.fn();
+    }
+  };
+  return { inst, hub, watches, timers, tick, scroller, scrolls };
+}
+
+function verifyLiveAssistant(source) {
+  assert.match(source, /LIVE_HANDOFF_GRACE_MS: number = 400/);
+  assert.doesNotMatch(source, /replace\(\/\\s\+\/g/, '不得对每个 chunk 正则全量比对正文');
+  assert.doesNotMatch(source, /pending(?:Body|Reasoning)\.trim\(\)/, '不得对每个 chunk 拷贝整段长文');
+  const tails = liveAssistantFixture(source).inst;
+  assert.equal(tails.durableEndsWith('甲\n\n乙内容足够长', '甲 乙内容足够长'), true, '空白差异由有界尾部特征兜底');
+  assert.equal(tails.durableEndsWith('旧回复内容', '新回复内容'), false);
+  assert.equal(tails.durableEndsWith('', '正文'), false);
+  assert.equal(tails.durableEndsWith('甲'.repeat(300) + '乙'.repeat(92) + '尾段特征', '乙'.repeat(92) + '尾段特征'), true, '长文按有界尾部确认');
+  assert.equal(tails.durableEndsWith('甲'.repeat(300) + '旧尾段', '乙'.repeat(200) + '新尾段'), false);
+  const first = liveAssistantFixture(source);
+  const { inst, hub, watches, scrolls } = first;
+  hub.current = { sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '先想' };
+  inst.aboutToAppear();
+  assert.equal(watches.length, 1, '尾部组件进入后订阅实时助手');
+  assert.equal(inst.watching, true);
+  assert.equal(inst.disposeWatch !== undefined, true);
+  assert.equal(inst.liveAttempt, 'att-1');
+  assert.equal(inst.liveBody, '');
+  assert.equal(inst.hasReasoning, true);
+  assert.equal(inst.liveReasonOpen, true, '仅思考流式到达时默认展开');
+  assert.equal(inst.liveReasoning, '先想', '默认展开直接显示思考内容');
+  assert.equal(inst.growCount, 1, '首次流式内容触发布局增长');
+  assert.equal(inst.showsLive(), true);
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '先想' });
+  assert.equal(inst.growCount, 1, '相同思考帧不重复增长');
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '先想更多' });
+  assert.equal(inst.liveReasonOpen, true, '思考增长期间保持默认展开');
+  assert.equal(inst.liveReasoning, '先想更多');
+  assert.equal(scrolls.at(-1), 'bottom', '思考预览增长时内部滚到底部');
+  watches[0].listener({ sessionId: 'B', attemptId: 'att-x', body: '串台', reasoning: '' });
+  assert.equal(inst.liveReasoning, '先想更多', '其他会话视图不得写入当前组件');
+  const beforeBody = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好', reasoning: '先想更多' });
+  assert.equal(inst.liveBody, '你好');
+  assert.equal(inst.liveReasonOpen, false, '正文开始后思考自动收起');
+  assert.ok(inst.growCount > beforeBody, '正文开始触发布局增长');
+  const bodyGrow = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多' });
+  assert.equal(inst.liveBody, '你好世界');
+  assert.equal(inst.liveReasonOpen, false, '正文增长期间保持自动收起');
+  assert.ok(inst.growCount > bodyGrow, '流式正文增长触发布局增长');
+  const afterBodyGrow = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多' });
+  assert.equal(inst.growCount, afterBodyGrow, '相同内容不重复增长');
+  inst.toggleReasoning();
+  assert.equal(inst.liveReasonOpen, true);
+  assert.equal(inst.liveReasoning, '先想更多', '正文开始后可手动展开重看完整思考');
+  assert.ok(inst.growCount > afterBodyGrow, '手动展开思考触发布局增长');
+  const expandedGrow = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多' });
+  assert.equal(inst.growCount, expandedGrow, '手动展开后相同帧不重复增长');
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多结尾' });
+  assert.equal(inst.liveReasonOpen, true, '手动展开后不因正文已开始再次自动收起');
+  assert.equal(inst.liveReasoning, '先想更多结尾');
+  inst.toggleReasoning();
+  assert.equal(inst.liveReasonOpen, false);
+  const foldedGrow = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '折叠后不显示' });
+  assert.equal(inst.growCount, foldedGrow, '折叠思考变化不触发布局增长');
+  assert.equal(inst.liveReasoning, '', '折叠后不保留不可见思考文本');
+
+  inst.aboutToDisappear();
+  assert.equal(watches[0].unsubscribed, true, '组件退场必须取消实时订阅');
+  assert.equal(inst.watching, false);
+  assert.equal(inst.disposeWatch, undefined);
+  assert.equal(inst.boundSession, '');
+  assert.equal(inst.boundHost, '');
+  const bodyAfterExit = inst.liveBody;
+  assert.equal(bodyAfterExit, '', '组件退场必须清空旧流式正文');
+  assert.equal(inst.liveAttempt, '', '组件退场必须清空旧尝试标识');
+  assert.equal(inst.hasReasoning, false);
+  const growAfterExit = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '退出后迟到', reasoning: '迟到' });
+  assert.equal(inst.liveBody, bodyAfterExit, '退出后旧订阅迟到帧不得改正文');
+  assert.equal(inst.growCount, growAfterExit, '退出后旧订阅迟到帧不得触发布局增长');
+  hub.current = { sessionId: 'A', attemptId: 'att-2', body: '重新进入', reasoning: '' };
+  inst.aboutToAppear();
+  assert.equal(watches.length, 2, '重新进入建立新订阅');
+  assert.equal(watches[1].unsubscribed, false);
+  assert.equal(inst.liveAttempt, 'att-2');
+  assert.equal(inst.liveBody, '重新进入');
+  const growReentered = inst.growCount;
+  watches[0].listener({ sessionId: 'A', attemptId: 'att-old', body: '旧订阅串台', reasoning: '' });
+  assert.equal(inst.liveBody, '重新进入', '重新进入后旧订阅仍不得写入');
+  assert.equal(inst.liveAttempt, 'att-2');
+  assert.equal(inst.growCount, growReentered);
+
+  const hidden = liveAssistantFixture(source);
+  hidden.hub.current = { sessionId: 'A', attemptId: 'att-1', body: '可见', reasoning: '' };
+  hidden.inst.aboutToAppear();
+  const hiddenListener = hidden.watches[0].listener;
+  const hiddenGrow = hidden.inst.growCount;
+  hidden.inst.visible = false;
+  hidden.inst.onContextChanged();
+  assert.equal(hidden.watches[0].unsubscribed, true, '隐藏尾部组件立即退订');
+  assert.equal(hidden.inst.watching, false);
+  assert.equal(hidden.inst.liveBody, '', '隐藏后清空流式正文');
+  assert.equal(hidden.inst.liveAttempt, '');
+  assert.equal(hidden.inst.showsLive(), false);
+  hiddenListener({ sessionId: 'A', attemptId: 'att-1', body: '隐藏后迟到', reasoning: '' });
+  assert.equal(hidden.inst.liveBody, '', '隐藏后旧订阅迟到帧不得复活正文');
+  assert.equal(hidden.inst.growCount, hiddenGrow);
+  hidden.inst.onLiveView({ sessionId: 'A', attemptId: 'att-2', body: '隐藏直写', reasoning: '' });
+  assert.equal(hidden.inst.liveBody, '', '隐藏状态直接回调也被忽略');
+  hidden.inst.visible = true;
+  hidden.hub.current = { sessionId: 'A', attemptId: 'att-2', body: 'A2', reasoning: '' };
+  hidden.inst.onContextChanged();
+  assert.equal(hidden.watches.length, 2);
+  const switchListener = hidden.watches[1].listener;
+  switchListener({ sessionId: 'A', attemptId: 'att-2', body: 'A2+', reasoning: '' });
+  assert.equal(hidden.inst.liveBody, 'A2+');
+  hidden.inst.sessionId = 'B';
+  hidden.hub.current = undefined;
+  hidden.inst.onContextChanged();
+  assert.equal(hidden.watches[1].unsubscribed, true, '切换会话退订旧会话实时通道');
+  assert.equal(hidden.watches.length, 3);
+  assert.equal(hidden.inst.boundSession, 'B');
+  assert.equal(hidden.inst.liveBody, '');
+  switchListener({ sessionId: 'A', attemptId: 'att-2', body: 'A迟到', reasoning: '' });
+  assert.equal(hidden.inst.liveBody, '', '切换会话后旧会话帧不得写入');
+  hidden.inst.hostKey = 'H:2';
+  hidden.inst.onContextChanged();
+  assert.equal(hidden.watches.length, 4, '切换 Host 重新订阅实时通道');
+  assert.equal(hidden.watches[2].unsubscribed, true, '切换 Host 退订旧通道');
+
+  const grace = liveAssistantFixture(source);
+  grace.inst.aboutToAppear();
+  const graceListener = grace.watches[0].listener;
+  graceListener({ sessionId: 'A', attemptId: 'att-1', body: '半边', reasoning: '' });
+  assert.equal(grace.inst.liveBody, '半边');
+  graceListener(undefined);
+  assert.equal(grace.timers.size, 1, '流式结束但官方尚未落盘时启动宽限清理');
+  assert.equal([...grace.timers.values()][0].ms, 400);
+  grace.tick();
+  assert.equal(grace.inst.liveBody, '', '宽限结束清掉流式占位');
+  assert.equal(grace.inst.showsLive(), false);
+  graceListener({ sessionId: 'A', attemptId: 'att-1', body: '落盘', reasoning: '' });
+  assert.equal(grace.inst.liveBody, '落盘');
+  grace.inst.durableBody = '前言\n\n落盘';
+  grace.inst.onDurableChanged();
+  assert.equal(grace.inst.liveBody, '', '正式行覆盖流式内容后立即让位');
+  assert.equal(grace.inst.showsLive(), false);
+
+  const cancelGrace = liveAssistantFixture(source);
+  cancelGrace.inst.aboutToAppear();
+  cancelGrace.watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '待落盘', reasoning: '' });
+  cancelGrace.watches[0].listener(undefined);
+  assert.equal(cancelGrace.timers.size, 1);
+  cancelGrace.inst.visible = false;
+  cancelGrace.inst.onContextChanged();
+  assert.equal(cancelGrace.timers.size, 0, '隐藏时取消宽限计时器');
+  assert.equal(cancelGrace.inst.liveBody, '');
+  cancelGrace.tick();
+  assert.equal(cancelGrace.inst.liveBody, '');
+
+  // 退场后回到页面立即回放 undefined 且无 pending 时不得残留旧正文。
+  const replay = liveAssistantFixture(source);
+  replay.hub.current = { sessionId: 'A', attemptId: 'att-1', body: '旧正文', reasoning: '旧思考' };
+  replay.inst.aboutToAppear();
+  assert.equal(replay.inst.liveBody, '旧正文');
+  replay.inst.aboutToDisappear();
+  assert.equal(replay.inst.liveBody, '');
+  assert.equal(replay.inst.liveAttempt, '');
+  assert.equal(replay.inst.showsLive(), false);
+  replay.hub.current = undefined;
+  replay.inst.aboutToAppear();
+  assert.equal(replay.watches.length, 2);
+  assert.equal(replay.watches[1].unsubscribed, false);
+  assert.equal(replay.inst.liveBody, '', '回放 undefined 且无 pending 不得显示旧正文');
+  assert.equal(replay.inst.liveAttempt, '');
+  assert.equal(replay.inst.hasReasoning, false);
+  assert.equal(replay.inst.showsLive(), false);
+  assert.equal(replay.timers.size, 0);
+  const stale = liveAssistantFixture(source);
+  Object.assign(stale.inst, { liveBody: '残留正文', liveAttempt: 'att-old', liveReasoning: '残留思考', hasReasoning: true, liveReasonOpen: true });
+  stale.inst.onLiveView(undefined);
+  assert.equal(stale.inst.liveBody, '', '无 pending 的回放 undefined 直接清掉残留正文');
+  assert.equal(stale.inst.liveReasoning, '');
+  assert.equal(stale.inst.liveAttempt, '');
+  assert.equal(stale.inst.hasReasoning, false);
+  assert.equal(stale.inst.liveReasonOpen, false);
+  assert.equal(stale.inst.showsLive(), false);
+  assert.equal(stale.timers.size, 0, '残留清理不启动宽限计时');
+
+  // 与上一轮完全相同的 repeated identical reply：旧 durable 不得吞掉当前 attempt 流式内容。
+  const repeated = liveAssistantFixture(source);
+  repeated.inst.durableBody = '好的';
+  repeated.inst.durableReasoning = '同样的思考';
+  repeated.hub.current = { sessionId: 'A', attemptId: 'att-same', body: '好的', reasoning: '同样的思考' };
+  repeated.inst.aboutToAppear();
+  assert.equal(repeated.inst.liveAttempt, 'att-same');
+  assert.equal(repeated.inst.liveBody, '好的', '重相同回复仍显示当前 attempt 流式正文');
+  assert.equal(repeated.inst.hasReasoning, true);
+  assert.equal(repeated.inst.liveReasonOpen, false, '首帧已带正文时思考自动收起');
+  assert.equal(repeated.inst.showsLive(), true, '旧正式正文与当前流式相同也不能提前让位');
+  const repeatedGrow = repeated.inst.growCount;
+  repeated.watches[0].listener({ sessionId: 'A', attemptId: 'att-same', body: '好的', reasoning: '同样的思考' });
+  assert.equal(repeated.inst.growCount, repeatedGrow, '相同重复帧不重复增长');
+  repeated.inst.toggleReasoning();
+  assert.equal(repeated.inst.liveReasonOpen, true);
+  assert.equal(repeated.inst.liveReasoning, '同样的思考');
+  assert.equal(repeated.inst.growCount, repeatedGrow + 1, '展开重复思考仍触发布局增长');
+  repeated.watches[0].listener({ sessionId: 'A', attemptId: 'att-same', body: '好的，继续', reasoning: '同样的思考' });
+  assert.equal(repeated.inst.liveBody, '好的，继续', '旧 durable 前缀不吞当前更长流式正文');
+  assert.equal(repeated.inst.liveReasonOpen, true, '手动展开后正文继续仍保持展开');
+  assert.equal(repeated.inst.showsLive(), true);
+  repeated.inst.durableBody = '好的，继续';
+  repeated.inst.onDurableChanged();
+  assert.equal(repeated.inst.liveBody, '', '新正式回包确认覆盖后立即卸下');
+  assert.equal(repeated.inst.hasReasoning, false);
+  assert.equal(repeated.inst.liveReasonOpen, false);
+  assert.equal(repeated.inst.showsLive(), false);
+
+  const exactRepeated = liveAssistantFixture(source);
+  exactRepeated.inst.durableBody = '好的';
+  exactRepeated.inst.durableReasoning = '';
+  exactRepeated.hub.current = { sessionId: 'A', attemptId: 'att-same2', body: '好的', reasoning: '' };
+  exactRepeated.inst.aboutToAppear();
+  assert.equal(exactRepeated.inst.liveBody, '好的');
+  assert.equal(exactRepeated.inst.showsLive(), true);
+  exactRepeated.watches[0].listener(undefined);
+  assert.equal(exactRepeated.inst.liveBody, '', '官方回包可确认时立即卸下相同重复回复');
+  assert.equal(exactRepeated.inst.showsLive(), false);
+  assert.equal(exactRepeated.timers.size, 0, '相同重复回复不得再保留 400ms 造成重复显示');
+
+  const reasoningRepeat = liveAssistantFixture(source);
+  reasoningRepeat.inst.durableBody = '';
+  reasoningRepeat.inst.durableReasoning = '旧思考';
+  reasoningRepeat.hub.current = { sessionId: 'A', attemptId: 'att-think', body: '', reasoning: '旧思考' };
+  reasoningRepeat.inst.aboutToAppear();
+  assert.equal(reasoningRepeat.inst.hasReasoning, true);
+  assert.equal(reasoningRepeat.inst.liveReasonOpen, true, '重复旧思考也不得被旧 durable 吞掉默认展开');
+  assert.equal(reasoningRepeat.inst.liveReasoning, '旧思考');
+  assert.equal(reasoningRepeat.inst.showsLive(), true, '相同旧思考不得吞掉当前思考占位');
+  assert.equal(reasoningRepeat.inst.growCount, 1, '仅思考可见时也触发布局增长');
+}
+
 async function verifyNavigation(shell) {
   const funcs = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'releaseImeUnderlayHold', 'cancelImeUnderlayTimer', 'onChromeLayoutChanged', 'showSelectedConversation', 'beginDetailOpen',
     'openSession', 'openSubagentSession', 'closeDetail', 'clearLocatedMessage', 'flushSnapshotNow',
@@ -1109,6 +1637,8 @@ await run(page, models);
 verifyComplexRows(page, helpers);
 verifyOrderedParts(page, helpers);
 verifyQuestionReceipts(page, helpers);
+verifyLiveTail(page, models);
+verifyLiveAssistant(liveAssistant);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verifySheetKeyboard(page.replace('this.sheetGuardArmed = fresh;', 'this.sheetGuardArmed = false;')), /同处连击/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.featureSheetVisible || !this.sheetDismissing', 'false')), /旧面板不能提前解除新面板的布局约束/);
@@ -1163,7 +1693,7 @@ if (process.argv.includes('--self-test')) {
       '          this.detailScrolling = true;\n          this.detailScrollFrame = undefined;'],
     [page, 'const anchorEnd: boolean = this.detailAtBottom && this.detailHasOverflow === true;',
       'const anchorEnd: boolean = this.detailHasOverflow === true;'],
-    [page, 'if (atBottom && !this.detailScrolling &&', 'if (false &&'],
+    [page, 'if (tailAtBottom && !this.detailScrolling &&', 'if (false &&'],
     [page, 'if (historyChanged) {', 'if (tasksChanged) {'],
     [page, 'this.detailOpen && (historyChanged || pendingChanged', 'this.detailOpen && (tasksChanged || pendingChanged'],
     [models, 'type: DataOperationType.CHANGE', 'type: DataOperationType.RELOAD'],
@@ -1184,5 +1714,63 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(run(source === page ? mutant : page, source === models ? mutant : models),
       { code: 'ERR_ASSERTION' }, '未检出回归 ' + oldText);
   }
+  assert.throws(() => verifyLiveTail(page.replace(
+    'if (!this.detailOpen || !this.active || !this.appForegroundActive) {',
+    'if (false) {'), models), assert.AssertionError, '未检出实时尾随退出后隔离');
+  assert.throws(() => verifyLiveTail(page.replace(
+    'if (!this.detailAtBottom || this.detailScrolling || this.historyTouch) {',
+    'if (false) {'), models), assert.AssertionError, '未检出上滑或手势停止尾随');
+  assert.throws(() => verifyLiveTail(page.replace(
+    'if (!this.detailTailAtViewportEnd()) {',
+    'if (false) {'), models), assert.AssertionError, '未检出视口实测裁切阻止尾随');
+  assert.throws(() => verifyLiveTail(page.replace(
+    'this.detailListViewport = Number(newArea.height);',
+    'this.detailListViewport = 0;'), models), assert.AssertionError, '未检出视口高度测量');
+  assert.throws(() => verifyLiveTail(page.replace(
+    'tailAtBottom = rect.y + rect.height <= this.detailListViewport + 2;',
+    'tailAtBottom = atBottom;'), models), assert.AssertionError, '未检出滚动索引视口实测');
+  assert.throws(() => verifyLiveTail(page.replace(
+    'this.detailAtBottom = rect.y + rect.height <= this.detailListViewport + 2;',
+    'this.detailAtBottom = true;'), models), assert.AssertionError, '未检出停止滚动视口实测');
+  assert.throws(() => verifyLiveTail(page.replace(
+    '    if (!this.detailTailAtViewportEnd()) {\n      return;\n    }\n    this.scrollConversationToBottom(true);',
+    '    if (!this.detailTailAtViewportEnd()) {\n      return;\n    }\n    this.scrollConversationToBottom();'), models),
+    assert.AssertionError, '未检出流式尾随强制跳底');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '  aboutToDisappear(): void {\n    this.stopWatch(true);',
+    '  aboutToDisappear(): void {\n    // noop')), assert.AssertionError, '未检出退出退订');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '  aboutToDisappear(): void {\n    this.stopWatch(true);\n  }',
+    '  aboutToDisappear(): void {\n    this.stopWatch(false);\n  }')), assert.AssertionError, '未检出退场清理流式状态');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    'if (this.pendingAttempt.length === 0 || (this.pendingBody.length === 0 && this.pendingReasoning.length === 0)) {',
+    'if (false) {')), assert.AssertionError, '未检出无 pending 回放清掉旧正文');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '      this.pendingAttempt = view.attemptId;\n      this.baselineDurableBody = this.durableBody;',
+    "      this.pendingAttempt = view.attemptId;\n      this.baselineDurableBody = '';")), assert.AssertionError, '未检出 repeated identical reply 不吞流式内容');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '      if (this.officialCoversLive(false)) {\n        this.clearLiveNow();\n        return;\n      }',
+    '      if (false) {\n        this.clearLiveNow();\n        return;\n      }')), assert.AssertionError, '未检出可确认官方回包立即卸下');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    'if (token !== this.watchToken || !this.visible || this.boundSession !== this.sessionId) {',
+    'if (false) {')), assert.AssertionError, '未检出退出后旧订阅隔离');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '    if (clearState) {\n      this.resetLiveState();\n    }',
+    '    if (false) {\n      this.resetLiveState();\n    }')), assert.AssertionError, '未检出隐藏后清空流式状态');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '    if (this.visible && this.officialCoversLive()) {\n      this.clearLiveNow();\n    }',
+    '    if (false) {\n      this.clearLiveNow();\n    }')), assert.AssertionError, '未检出正式行覆盖后让位');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '      this.scheduleGraceClear();\n      return;',
+    '      return;')), assert.AssertionError, '未检出宽限清理');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '    this.stopWatch(true);\n    this.startWatch();',
+    '    this.startWatch();')), assert.AssertionError, '未检出切换会话重置订阅');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '    if (grew) {\n      this.onGrow();\n    }',
+    '    if (false) {\n      this.onGrow();\n    }')), assert.AssertionError, '未检出流式增长回调');
+  assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
+    '  private onLiveView(view: LiveAssistantView | undefined): void {\n    if (!this.visible) {',
+    '  private onLiveView(view: LiveAssistantView | undefined): void {\n    if (false) {')), assert.AssertionError, '未检出隐藏状态回调拦截');
 }
 console.log('通过手机会话检查，200 条 × 1024 字符，首屏行键逐字扫描 0 次，运行态切换 10 次，列表重载 0 次；覆盖隐藏首页不重排、栈底对齐键盘变化不滚第二次、手势阅读历史保留与显式跳底。');

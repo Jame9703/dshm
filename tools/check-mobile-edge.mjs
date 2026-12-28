@@ -458,8 +458,21 @@ export function judge(source) {
     && list.includes('this.ConversationRowItem(row)')
     && list.includes('}, (row: ConversationRow) => row.key)'),
     '消息列表必须继续用 LazyForEach 按 row.key 渲染');
-  require(/ListItem\(\) \{\s*Column\(\)\s*\.width\('100%'\)\s*\.height\(this\.detailComposerContentHeight\(\) \+ 12\)\s*\}/.test(list),
-    '尾部输入浮层留白占位必须保留 detailComposerContentHeight() + 12');
+  require(/ListItem\(\) \{\s*Column\(\) \{\s*MobileLiveAssistant\(\{[\s\S]*?\}\)\s*Column\(\)\s*\.width\('100%'\)\s*\.height\(this\.detailComposerContentHeight\(\) \+ 12\)\s*\}\s*\.width\('100%'\)\s*\}/.test(list)
+    && list.includes('hub: this.hub,')
+    && list.includes('sessionId: this.snap.selectedSessionId,')
+    && list.includes('hostKey: `${this.activeHostId}:${this.connectGeneration}`,')
+    && list.includes('visible: this.active && this.appForegroundActive && this.detailOpen,')
+    && list.includes('durableBody: this.liveDurableTailBody(),')
+    && list.includes('durableReasoning: this.liveDurableTailReasoning(),')
+    && list.includes('onGrow: this.liveAssistantGrow'),
+    '尾部输入浮层留白占位必须保留 detailComposerContentHeight() + 12，并挂载绑定当前会话、可见态与增长回调的 MobileLiveAssistant 实时占位');
+  require(source.includes('private onLiveAssistantGrow(): void {')
+    && source.includes('if (!this.detailTailAtViewportEnd()) {\n      return;\n    }\n    this.scrollConversationToBottom(true);')
+    && source.includes('private detailTailAtViewportEnd(): boolean {')
+    && source.includes('this.detailScroller.getItemRect(total);')
+    && source.includes('return rect.y + rect.height <= this.detailListViewport + 2;'),
+    '尾部实时占位增长必须复核列表尾端在视口内再贴底跟随，避免旧索引误判');
 
   const builderClose = list.indexOf('\n        }\n');
   const attrs = builderClose >= 0 ? list.slice(builderClose + '\n        }\n'.length) : '';
@@ -676,6 +689,19 @@ function selfTest(shell) {
       '      Column() {\n        Column({ space: 8 }) {',
       '      Column().height(28).linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [Color.White, 1]] })\n      Column() {\n        Column({ space: 8 }) {')],
     ['尾部占位高度改小', () => inView(shell, '.height(this.detailComposerContentHeight() + 12)', '.height(this.detailComposerContentHeight())')],
+    ['尾部实时占位未挂载', () => inView(shell, 'MobileLiveAssistant({', 'Column({')],
+    ['尾部实时占位会话绑定丢失', () => inView(shell,
+      '                sessionId: this.snap.selectedSessionId,', "                sessionId: '',")],
+    ['尾部实时占位脱离可见态', () => inView(shell,
+      'visible: this.active && this.appForegroundActive && this.detailOpen,', 'visible: false,')],
+    ['尾部实时占位失去增长跟随', () => inView(shell,
+      'onGrow: this.liveAssistantGrow', 'onGrow: (): void => {}')],
+    ['尾部实时占位未传正式落盘正文', () => inView(shell,
+      'durableBody: this.liveDurableTailBody(),', "durableBody: '',")],
+    ['尾部实时占位未传正式落盘思考', () => inView(shell,
+      'durableReasoning: this.liveDurableTailReasoning(),', "durableReasoning: '',")],
+    ['尾部实时占位丢失尾端贴底复核', () => replaceOnce(shell,
+      'if (!this.detailTailAtViewportEnd()) {', 'if (false) {')],
     ['列表顶部扩展缺失（退回满高）', () => inView(shell, '.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', ".height('100%')")],
     ['列表顶部扩展量写死', () => inView(shell, '.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', '.height(`calc(100% + 64vp)`)')],
     ['列表顶部扩展方向错误', () => inView(shell, '.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', '.height(`calc(100% - ${this.conversationTopExtension()}vp)`)')],

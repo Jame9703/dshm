@@ -312,8 +312,21 @@ function conversationChecks(page) {
     '标题与内容使用同一系统转场，移除手写分层位移和延时淡入'],
     [/List\(\{[^}]*initialIndex:this\.conversationRowSource\.totalCount\(\)/.test(view)
       && view.includes('scroller:this.detailScroller')
-      && /LazyForEach\(this\.conversationRowSource,[\s\S]*?ListItem\(\)\{Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)/.test(view),
+      && /LazyForEach\(this\.conversationRowSource,[\s\S]*?,\(row:ConversationRow\)=>row\.key\)ListItem\(\)\{Column\(\)\{MobileLiveAssistant\(\{[\s\S]*?\}\)Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)\}\.width\('100%'\)\}/.test(view),
     '会话从末尾输入浮层留白项开始排版，避免首屏先出现历史顶部'],
+    [view.includes('MobileLiveAssistant({hub:this.hub,sessionId:this.snap.selectedSessionId,hostKey:`${this.activeHostId}:${this.connectGeneration}`,visible:this.active&&this.appForegroundActive&&this.detailOpen,')
+      && view.includes('workspace:this.messageWorkspace,durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
+      && get('liveDurableTailBody').includes("if(entries[i].role==='user'){return'';}")
+      && get('liveDurableTailBody').includes("if(entries[i].role==='assistant'){returnentries[i].body;}")
+      && get('liveDurableTailReasoning').includes("if(entries[i].role==='user'){return'';}")
+      && get('liveDurableTailReasoning').includes("if(entries[i].role==='assistant'){returnentries[i].reasoning;}")
+      && get('onLiveAssistantGrow').includes('if(!this.detailOpen||!this.active||!this.appForegroundActive){return;}')
+      && get('onLiveAssistantGrow').includes('if(!this.detailAtBottom||this.detailScrolling||this.historyTouch){return;}')
+      && get('onLiveAssistantGrow').includes('if(!this.detailTailAtViewportEnd()){return;}')
+      && get('onLiveAssistantGrow').includes('this.scrollConversationToBottom(true);')
+      && get('detailTailAtViewportEnd').includes('this.detailScroller.getItemRect(total)')
+      && get('detailTailAtViewportEnd').includes('rect.y+rect.height<=this.detailListViewport+2'),
+    '尾部实时助手挂载在留白占位内并绑定当前会话与前后台可见态，增长仅在贴底未手势阅读时跟随'],
     [scroll.includes('this.detailScrollFrame=frame;this.getUIContext().postFrameCallback(frame)')
       && scroll.includes('this.detailScrollFrame!==undefined') && scroll.includes('this.detailScrollFrame!==frame')
       && scroll.includes('!this.detailAtBottom') && scroll.includes('sessionId!==this.snap.selectedSessionId')
@@ -1197,6 +1210,201 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出待答问题卡可放弃回归');
     candidate = shellSource.replaceAll("from './MobilePlanPreview'", "from './LegacyPlanPreview'");
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出原有计划预览入口回归');
+  }
+}
+
+// 会话尾部实时助手占位（MobileLiveAssistant）：真实代码挂载、当前会话绑定、流式展示、正式落盘交接与旧占位高度保护。
+{
+  const livePath = 'phone/src/main/ets/mobile/MobileLiveAssistant.ets';
+  const liveExists = existsSync(join(ROOT, livePath));
+  const liveSource = liveExists ? read(livePath) : '';
+  const shellSource = read('phone/src/main/ets/mobile/MobileShell.ets');
+  const stripLiveComments = (source) => {
+    let out = '';
+    let i = 0;
+    while (i < source.length) {
+      const ch = source[i];
+      const next = source[i + 1];
+      if (ch === '"' || ch === "'" || ch === '`') {
+        const quote = ch;
+        out += ch;
+        i++;
+        while (i < source.length) {
+          const c = source[i];
+          out += c;
+          if (c === '\\' && i + 1 < source.length) {
+            out += source[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          if (c === quote) break;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        while (i < source.length && source[i] !== '\n') i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  };
+  const liveChecks = (shellRaw, liveRaw) => {
+    const shellCode = stripLiveComments(shellRaw);
+    const live = stripLiveComments(liveRaw);
+    const compactLive = live.replace(/\s+/g, '');
+    const compactShell = shellCode.replace(/\s+/g, '');
+    const viewStart = shellCode.indexOf('  ConversationView() {');
+    const viewEnd = viewStart >= 0 ? shellCode.indexOf('\n  }', viewStart) : -1;
+    const view = viewStart >= 0 && viewEnd > viewStart
+      ? shellCode.slice(viewStart, viewEnd).replace(/\s+/g, '')
+      : '';
+    const tailWired = shellCode.includes("import { MobileLiveAssistant } from './MobileLiveAssistant';")
+      && shellCode.includes('private liveAssistantGrow: () => void = (): void => { this.onLiveAssistantGrow(); };')
+      && view.includes('MobileLiveAssistant({hub:this.hub,sessionId:this.snap.selectedSessionId,hostKey:`${this.activeHostId}:${this.connectGeneration}`,visible:this.active&&this.appForegroundActive&&this.detailOpen,')
+      && view.includes('bodyFamily:this.chatTextFamily,codeFamily:this.chatCodeFamily,bodySize:this.chatBodyFontSize,codeSize:this.chatCodeFontSize,workspace:this.messageWorkspace,durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
+      && /ListItem\(\)\{Column\(\)\{MobileLiveAssistant\(\{[\s\S]*?\}\)Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)\}\.width\('100%'\)\}/.test(view)
+      && /initialIndex:this\.conversationRowSource\.totalCount\(\)/.test(view);
+    const componentWired = /@Component[\s\S]*?export\s+struct\s+MobileLiveAssistant\b/.test(live)
+      && /import\s*\{\s*SessionHub\s*\}\s*from\s*'appstate'/.test(live)
+      && /import\s+type\s*\{\s*LiveAssistantView\s*\}\s*from\s*'appstate'/.test(live)
+      && /import\s*\{\s*MarkdownView\s*\}\s*from\s*'\.\/MarkdownView'/.test(live);
+    const sessionBound = /@Prop\s+@Watch\('onContextChanged'\)\s+private\s+sessionId:\s*string\s*=\s*'';/.test(live)
+      && /@Prop\s+@Watch\('onContextChanged'\)\s+private\s+hostKey:\s*string\s*=\s*'';/.test(live)
+      && /@Prop\s+@Watch\('onContextChanged'\)\s+private\s+visible:\s*boolean\s*=\s*false;/.test(live)
+      && live.includes('aboutToAppear(): void {\n    this.syncWatch();')
+      && live.includes('aboutToDisappear(): void {\n    this.stopWatch(true);')
+      && live.includes('this.disposeWatch = this.hub.watchLiveAssistant((view: LiveAssistantView | undefined): void => {')
+      && live.includes('if (token !== this.watchToken || !this.visible || this.boundSession !== this.sessionId) {')
+      && live.includes('this.boundSession = this.sessionId;')
+      && live.includes('this.boundHost = this.hostKey;')
+      && live.includes('if (view.sessionId !== this.sessionId) {')
+      && live.includes('this.disposeWatch = undefined;')
+      && live.includes('stop();')
+      && live.includes('clearTimeout(this.graceTimer);');
+    const paceConstants = /const\s+STREAM_PACE_FRAME_MS:\s*number\s*=\s*16;/.test(live)
+      && /const\s+STREAM_PACE_MAX_FRAMES:\s*number\s*=\s*4;/.test(live)
+      && /const\s+STREAM_PACE_IMMEDIATE_CHARS:\s*number\s*=\s*8;/.test(live)
+      && /const\s+STREAM_PACE_LONG_BACKFILL:\s*number\s*=\s*192;/.test(live);
+    const pacedBody = live.includes('if (this.liveBody !== body) {')
+      && live.includes('if (this.applyStreamBody(body, priorTarget, attemptChanged)) {')
+      && /private\s+applyStreamBody\(nextBody:\s*string,\s*priorTarget:\s*string,\s*attemptChanged:\s*boolean\):\s*boolean\s*\{/.test(live)
+      && live.includes('this.liveBody = nextBody;')
+      && live.includes('return this.advancePaceFrame();')
+      && /private\s+advancePaceFrame\(\):\s*boolean\s*\{/.test(live)
+      && live.includes('const cut: number = this.safeStreamCut(target, current.length, current.length + stepRaw);')
+      && live.includes('this.liveBody = target.substring(0, cut);')
+      && live.includes('this.paceFramesLeft = STREAM_PACE_MAX_FRAMES;')
+      && live.includes('this.paceFramesLeft = frames - 1;')
+      && live.includes('this.schedulePaceTimer();')
+      && /private\s+schedulePaceTimer\(\):\s*void\s*\{\s*if\s*\(this\.paceTimer\s*>=\s*0\)\s*\{\s*return;\s*\}/.test(live)
+      && /this\.paceTimer = setTimeout\(\(\):\s*void\s*=>\s*\{[\s\S]*?if\s*\(token !== this\.paceToken \|\| !this\.visible\)\s*\{\s*return;\s*\}[\s\S]*?if\s*\(this\.advancePaceFrame\(\)\)\s*\{[\s\S]*?this\.onGrow\(\);[\s\S]*?\},\s*STREAM_PACE_FRAME_MS\);/.test(live)
+      && /private\s+cancelPacing\(\):\s*void\s*\{[\s\S]*?this\.paceToken\+\+;[\s\S]*?clearTimeout\(this\.paceTimer\);[\s\S]*?this\.paceTimer = -1;[\s\S]*?this\.paceFramesLeft = 0;/.test(live)
+      && live.includes('this.clearGraceTimer();\n    this.cancelPacing();')
+      && live.includes('private convergePacedBody(): boolean {')
+      && /private\s+convergePacedBody\(\):\s*boolean\s*\{[\s\S]*?this\.cancelPacing\(\);[\s\S]*?const target:\s*string = this\.pendingBody;[\s\S]*?this\.liveBody = target;/.test(live)
+      && live.includes('if (this.convergePacedBody()) {');
+    const streamingLive = /@State\s+private\s+liveBody:\s*string\s*=\s*'';/.test(live)
+      && /@State\s+private\s+liveReasoning:\s*string\s*=\s*'';/.test(live)
+      && /@State\s+private\s+hasReasoning:\s*boolean\s*=\s*false;/.test(live)
+      && paceConstants
+      && pacedBody
+      && live.includes('this.liveReasoning = reasoning;')
+      && live.includes('this.onGrow();')
+      && live.includes('if (!this.visible) {\n      return;\n    }')
+      && /if\s*\(\s*this\.showsLive\(\)\s*\)\s*\{/.test(live)
+      && /MarkdownView\(\{[\s\S]*?text:\s*this\.liveBody,[\s\S]*?streaming:\s*true,/.test(live)
+      && /if\s*\(this\.liveBody\.length\s*>\s*0\)\s*\{/.test(live)
+      && live.includes('Text(this.liveReasoning)')
+      && /private\s+showsLive\(\):\s*boolean\s*\{[\s\S]*?if\s*\(!this\.visible\)\s*\{\s*return\s+false;\s*\}[\s\S]*?this\.liveBody\.length === 0 && !this\.hasReasoning/.test(live);
+    const handoff = /@Prop\s+@Watch\('onDurableChanged'\)\s+private\s+durableBody:\s*string\s*=\s*'';/.test(live)
+      && /@Prop\s+@Watch\('onDurableChanged'\)\s+private\s+durableReasoning:\s*string\s*=\s*'';/.test(live)
+      && /private\s+officialCoversLive\([^)]*\):\s*boolean\s*\{/.test(live)
+      && live.includes('if (this.officialCoversLive()) {')
+      && live.includes('this.scheduleGraceClear();')
+      && live.includes('const LIVE_HANDOFF_GRACE_MS: number = 400;')
+      && live.includes('this.durableBody === this.baselineDurableBody')
+      && live.includes('this.durableReasoning === this.baselineDurableReasoning');
+    const helpersWired = shellCode.includes('private liveDurableTailBody(): string {')
+      && shellCode.includes('private liveDurableTailReasoning(): string {')
+      && shellCode.includes('private detailTailAtViewportEnd(): boolean {')
+      && shellCode.includes('private onLiveAssistantGrow(): void {')
+      && compactShell.includes("if(entries[i].role==='user'){return'';}")
+      && compactShell.includes("if(entries[i].role==='assistant'){returnentries[i].body;}")
+      && compactShell.includes("if(entries[i].role==='assistant'){returnentries[i].reasoning;}")
+      && compactShell.includes('if(!this.detailOpen||!this.active||!this.appForegroundActive){return;}')
+      && compactShell.includes('if(!this.detailAtBottom||this.detailScrolling||this.historyTouch){return;}')
+      && compactShell.includes('if(!this.detailTailAtViewportEnd()){return;}')
+      && compactShell.includes('this.scrollConversationToBottom(true);')
+      && compactShell.includes('this.detailScroller.getItemRect(total)')
+      && compactShell.includes('rect.y+rect.height<=this.detailListViewport+2');
+    return [
+      [tailWired, '会话尾部留白占位挂载 MobileLiveAssistant 并保留完整 detailComposerContentHeight() + 12 高度'],
+      [componentWired && sessionBound, 'MobileLiveAssistant 独立订阅 Hub 实时视图，绑定当前会话与宿主并随消失释放'],
+      [streamingLive, 'MobileLiveAssistant 流式正文与思考随帧局部刷新并复用 MarkdownView 流式渲染'],
+      [handoff, 'MobileLiveAssistant 以正式落盘内容交接让位并设宽限清理，避免重复展示'],
+      [helpersWired, '手机壳尾部实时占位仅在贴底未手势阅读且尾端在视口内时跟随增长'],
+    ];
+  };
+  const rows = liveChecks(shellSource, liveSource);
+  for (const [condition, label] of rows) must(liveExists && condition, label);
+  if (process.argv.includes('--self-test') && liveExists && rows.every(([ok]) => ok)) {
+    const detect = (nextShell, nextLive, label) => {
+      const after = liveChecks(nextShell, nextLive);
+      must(after.some(([ok], index) => rows[index][0] && !ok), label);
+    };
+    let candidate = liveSource.replace('this.hub.watchLiveAssistant((view: LiveAssistantView | undefined): void => {', '((view: LiveAssistantView | undefined): void => {');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 未订阅实时视图');
+    candidate = liveSource.replace('if (view.sessionId !== this.sessionId) {', 'if (false) {');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 会话过滤缺失');
+    candidate = liveSource.replace('streaming: true,', 'streaming: false,');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 关闭流式渲染');
+    candidate = liveSource.replace('if (this.applyStreamBody(body, priorTarget, attemptChanged)) {', 'if (false) {');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 流式正文不刷新');
+    candidate = liveSource.replaceAll('this.schedulePaceTimer();', '');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 逐帧推进链断裂');
+    candidate = liveSource.replace('const STREAM_PACE_MAX_FRAMES: number = 4;', 'const STREAM_PACE_MAX_FRAMES: number = 400;');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 逐帧推进预算失界');
+    candidate = liveSource.replace('clearTimeout(this.paceTimer);', '');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 逐帧链定时器未释放');
+    candidate = liveSource.replace('if (this.convergePacedBody()) {', 'if (false) {');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 结束未收敛完整正文');
+    candidate = liveSource.replace('this.liveReasoning = reasoning;', "this.liveReasoning = '';");
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 流式思考不刷新');
+    candidate = liveSource.replaceAll('this.onGrow();', '');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 增长回调丢失');
+    candidate = liveSource.replace('this.disposeWatch = this.hub.watchLiveAssistant(', 'this.hub.watchLiveAssistant(');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 订阅释放句柄丢失');
+    candidate = liveSource.replace('clearTimeout(this.graceTimer);', '');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 宽限清理定时器未释放');
+    candidate = liveSource.replace('  aboutToDisappear(): void {\n    this.stopWatch(true);\n  }', '  aboutToDisappear(): void {\n    this.stopWatch(false);\n  }');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 离场未清理流式状态');
+    candidate = liveSource.replace('this.durableBody === this.baselineDurableBody', 'false');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 MobileLiveAssistant 重复回复基线保护丢失');
+    candidate = shellSource.replace('MobileLiveAssistant({', 'Column({');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时助手未挂载');
+    candidate = shellSource.replace('                hub: this.hub,\n                sessionId: this.snap.selectedSessionId,', "                hub: this.hub,\n                sessionId: '',");
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时助手未绑定当前会话');
+    candidate = shellSource.replace('visible: this.active && this.appForegroundActive && this.detailOpen,', 'visible: false,');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时助手脱离可见态');
+    candidate = shellSource.replace('onGrow: this.liveAssistantGrow', 'onGrow: (): void => {}');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时助手增长回调未接线');
+    candidate = shellSource.replace('.height(this.detailComposerContentHeight() + 12)', '.height(this.detailComposerContentHeight())');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部占位高度被缩短');
+    candidate = shellSource.replace('durableBody: this.liveDurableTailBody(),', "durableBody: '',");
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时占位未接收正式落盘正文');
+    candidate = shellSource.replace('durableReasoning: this.liveDurableTailReasoning(),', "durableReasoning: '',");
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时占位未接收正式落盘思考');
+    candidate = shellSource.replace('if (!this.detailTailAtViewportEnd()) {', 'if (false) {');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时占位丢失尾端贴底复核');
   }
 }
 

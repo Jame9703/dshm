@@ -9,7 +9,7 @@
 
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
 import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
-import { UIContext } from '@kit.ArkUI';
+import { FrameCallback, UIContext } from '@kit.ArkUI';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { repairMobileLinkTargets, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
@@ -57,6 +57,205 @@ export function copyMobileText(ui: UIContext, value: string): void {
   }).catch((_err: Object) => {});
 }
 
+const STREAM_FADE_DURATION_MS: number = 150;
+const STREAM_FADE_START_ALPHA: string = '#66';
+
+/** 流式新增片段先用同色低透明度显示，随后由原生属性动画过渡到最终颜色。 */
+function streamFadeStartColor(color: string): string {
+  let hex: string = color.startsWith('#') ? color.substring(1) : color;
+  if (hex.length === 8) {
+    hex = hex.substring(2);
+  }
+  if (hex.length !== 6 || !/^[0-9a-fA-F]{6}$/.test(hex)) {
+    return color;
+  }
+  return STREAM_FADE_START_ALPHA + hex;
+}
+
+function fadeSpan(text: string): MdSpan {
+  const out: MdSpan = {
+    text: text, bold: false, italic: false, code: false, strike: false, href: ''
+  };
+  return out;
+}
+
+function fadeSpanCopy(source: MdSpan, text: string): MdSpan {
+  const out: MdSpan = {
+    text: text, bold: source.bold, italic: source.italic, code: source.code,
+    strike: source.strike, href: source.href
+  };
+  return out;
+}
+
+class FadeRun {
+  span: MdSpan;
+  faded: boolean;
+
+  constructor(span: MdSpan, faded: boolean) {
+    this.span = span;
+    this.faded = faded;
+  }
+}
+
+class FadeSpanSplit {
+  runs: FadeRun[] = [];
+}
+
+function splitFadeSpans(spans: MdSpan[], split: number, suffixText: string): FadeSpanSplit {
+  const result: FadeSpanSplit = new FadeSpanSplit();
+  let offset: number = 0;
+  for (const sp of spans) {
+    const length: number = sp.text.length;
+    const end: number = offset + length;
+    if (split <= offset) {
+      result.runs.push(new FadeRun(sp, true));
+    } else if (split >= end) {
+      result.runs.push(new FadeRun(sp, false));
+    } else {
+      const cut: number = split - offset;
+      if (cut > 0) {
+        result.runs.push(new FadeRun(fadeSpanCopy(sp, sp.text.substring(0, cut)), false));
+      }
+      if (cut < length) {
+        result.runs.push(new FadeRun(fadeSpanCopy(sp, sp.text.substring(cut)), true));
+      }
+    }
+    offset = end;
+  }
+  if (suffixText.length > 0) {
+    result.runs.push(new FadeRun(fadeSpan(suffixText), false));
+  }
+  return result;
+}
+
+class StreamFadeFrame extends FrameCallback {
+  private readonly run: () => void;
+
+  constructor(run: () => void) {
+    super();
+    this.run = run;
+  }
+
+  onFrame(_frameTimeInNano: number): void {
+    this.run();
+  }
+}
+
+/**
+ * 仅承载当前块末尾新增片段的原生颜色渐显。
+ * 前缀与尾部仍排在同一 Text 的 Span 流中，字号、行高、字体、换行和复制选区与原先一致；
+ * 只有尾部 Span 的 fontColor 绑定小型 @State，在 onAppear 的下一帧用 animateTo 过渡；
+ * 不使用组件级透明度或位移，动画只改颜色，不改变文本高度，也不触发整页重排。
+ */
+@Component
+struct StreamFadeText {
+  @Prop spans: MdSpan[] = [];
+  @Prop split: number = 0;
+  @Prop suffixText: string = '';
+  @Prop textSize: number = 15;
+  @Prop lineHeightValue: number = 23;
+  @Prop inlineSize: number = 14;
+  @Prop weight: FontWeight = FontWeight.Normal;
+  @Prop color: string = '#1B2028';
+  @Prop accentColor: string = '#0A59F7';
+  @Prop bodyFamily: string = '';
+  @Prop codeFamily: string = 'monospace';
+  onOpenLink: (href: string) => void = (_href: string): void => {};
+  @State private tailColor: string = '';
+  @State private tailAccentColor: string = '';
+  private fadeStarted: boolean = false;
+  private fadeAlive: boolean = true;
+  private splitCache: FadeSpanSplit | undefined = undefined;
+
+  private splitViews(): FadeSpanSplit {
+    const cached: FadeSpanSplit | undefined = this.splitCache;
+    if (cached !== undefined) {
+      return cached;
+    }
+    const built: FadeSpanSplit = splitFadeSpans(this.spans, this.split, this.suffixText);
+    this.splitCache = built;
+    return built;
+  }
+
+  private startFade(): void {
+    if (this.fadeStarted) {
+      // 已开始过（例如移出视口后再出现）直接落到终态，不重放旧尾部动画。
+      this.tailColor = this.color;
+      this.tailAccentColor = this.accentColor;
+      return;
+    }
+    this.fadeStarted = true;
+    this.fadeAlive = true;
+    this.tailColor = streamFadeStartColor(this.color);
+    this.tailAccentColor = streamFadeStartColor(this.accentColor);
+    const ui: UIContext = this.getUIContext();
+    ui.postFrameCallback(new StreamFadeFrame((): void => {
+      if (!this.fadeAlive) {
+        return;
+      }
+      ui.animateTo({ duration: STREAM_FADE_DURATION_MS, curve: Curve.EaseOut }, (): void => {
+        this.tailColor = this.color;
+        this.tailAccentColor = this.accentColor;
+      });
+    }));
+  }
+
+  aboutToDisappear(): void {
+    this.fadeAlive = false;
+  }
+
+  build() {
+    Text() {
+      ForEach(this.splitViews().runs, (run: FadeRun, index: number) => {
+        if (run.span.href.length > 0 && isOpenableUrl(run.span.href)) {
+          Span(run.span.text)
+            .fontSize(run.span.code ? this.inlineSize : this.textSize)
+            .fontWeight(run.span.bold ? FontWeight.Bold : this.weight)
+            .fontStyle(run.span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(run.faded
+              ? (this.tailAccentColor.length > 0 ? this.tailAccentColor : streamFadeStartColor(this.accentColor))
+              : this.accentColor)
+            .decoration({
+              type: run.span.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
+              color: run.faded
+                ? (this.tailAccentColor.length > 0 ? this.tailAccentColor : streamFadeStartColor(this.accentColor))
+                : this.accentColor
+            })
+            .fontFamily(run.span.code ? this.codeFamily : this.bodyFamily)
+            .onClick((): void => { this.onOpenLink(run.span.href); })
+        } else {
+          Span(run.span.text)
+            .fontSize(run.span.code ? this.inlineSize : this.textSize)
+            .fontWeight(run.span.bold ? FontWeight.Bold : this.weight)
+            .fontStyle(run.span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(run.faded
+              ? (run.span.code
+                ? (this.tailAccentColor.length > 0 ? this.tailAccentColor : streamFadeStartColor(this.accentColor))
+                : (this.tailColor.length > 0 ? this.tailColor : streamFadeStartColor(this.color)))
+              : (run.span.code ? this.accentColor : this.color))
+            .decoration({
+              type: run.span.strike ? TextDecorationType.LineThrough : TextDecorationType.None,
+              color: run.faded
+                ? (run.span.code
+                  ? (this.tailAccentColor.length > 0 ? this.tailAccentColor : streamFadeStartColor(this.accentColor))
+                  : (this.tailColor.length > 0 ? this.tailColor : streamFadeStartColor(this.color)))
+                : this.color
+            })
+            .fontFamily(run.span.code ? this.codeFamily : this.bodyFamily)
+        }
+      }, (run: FadeRun, index: number): string =>
+        `${run.faded ? 't' : 'p'}|${index}|${run.span.text.length}|${run.span.href.length}|${run.span.code ? 1 : 0}`)
+    }
+    .fontSize(this.textSize)
+    .lineHeight(this.lineHeightValue)
+    .width('100%')
+    .textAlign(TextAlign.Start)
+    .copyOption(CopyOptions.LocalDevice)
+    .editMenuOptions(SYSTEM_TEXT_MENU)
+    .onAppear((): void => { this.startFade(); })
+  }
+}
+
 @Component
 export struct MarkdownView {
   @Prop text: string = '';
@@ -82,12 +281,68 @@ export struct MarkdownView {
   private parsedText: string = '';
   private blocks: MdBlock[] = [];
   private blockVersions: number[] = [];
+  private blockFadeStart: number[] = [];
   private textVersion: number = 0;
+
+  private visibleTextOf(block: MdBlock): string {
+    if (block.kind === MdBlockKind.CODE) {
+      return block.text;
+    }
+    let out: string = '';
+    for (const span of block.spans) {
+      out += span.text;
+    }
+    return out;
+  }
+
+  private fadeStartFor(previous: MdBlock[], block: MdBlock, index: number): number {
+    const visible: string = this.visibleTextOf(block);
+    if (visible.length === 0) {
+      return -1;
+    }
+    if (index >= previous.length) {
+      return 0;
+    }
+    const beforeBlock: MdBlock = previous[index];
+    if (beforeBlock.kind !== block.kind) {
+      return -1;
+    }
+    const before: string = this.visibleTextOf(beforeBlock);
+    if (before.length === 0) {
+      return 0;
+    }
+    if (visible.length <= before.length || !visible.startsWith(before)) {
+      return -1;
+    }
+    let split: number = before.length;
+    // 不在 UTF-16 代理对中间切分；旧文本末尾若是半个 emoji，补齐后的低位代理留在前段，保持完整字形。
+    const prevUnit: string = visible.substring(split - 1, split);
+    const nextUnit: string = visible.substring(split, split + 1);
+    if (/^[\uD800-\uDBFF]$/.test(prevUnit) && /^[\uDC00-\uDFFF]$/.test(nextUnit)) {
+      split++;
+    }
+    return split < visible.length ? split : -1;
+  }
+
+  private fadeStartOf(block: MdBlock): number {
+    if (this.streaming !== true || this.blockFadeStart.length === 0) {
+      return -1;
+    }
+    const index: number = this.blocks.indexOf(block);
+    if (index < 0) {
+      return -1;
+    }
+    const start: number = this.blockFadeStart[index] ?? -1;
+    return start >= 0 && start < this.visibleTextOf(block).length ? start : -1;
+  }
 
   private blocksFor(text: string): MdBlock[] {
     if (text === this.parsedText) {
+      this.blockFadeStart = [];
       return this.blocks;
     }
+    const previousBlocks: MdBlock[] = this.blocks;
+    const previousText: string = this.parsedText;
     const next: MdBlock[] = parseMarkdown(text);
     if (text.includes('](')) {
       for (const block of next) {
@@ -110,6 +365,17 @@ export struct MarkdownView {
       }
       this.blockVersions = versions;
     }
+    const fades: number[] = [];
+    const appendOnly: boolean = this.streaming === true && previousBlocks.length > 0 && previousText.length > 0
+      && text.length > previousText.length && text.startsWith(previousText);
+    if (appendOnly) {
+      // ForEach 保留的历史块不需要拆分或重复拼接行内文字。
+      for (let i: number = 0; i < next.length; i++) {
+        fades.push(this.blockVersions[i] === this.textVersion
+          ? this.fadeStartFor(previousBlocks, next[i], i) : -1);
+      }
+    }
+    this.blockFadeStart = fades;
     this.parsedText = text;
     this.blocks = next;
     return next;
@@ -223,7 +489,9 @@ export struct MarkdownView {
 
   @Builder
   inlineText(block: MdBlock, size: number, weight: FontWeight, color: string) {
-    if (this.isPlainText(block)) {
+    if (this.fadeStartOf(block) >= 0) {
+      this.fadeInlineText(block, size, weight, color)
+    } else if (this.isPlainText(block)) {
       // 使用已处理转义的片段；普通文字无需额外的 Span、ForEach 和点击回调。
       Text(block.spans[0].text)
         .fontSize(size)
@@ -284,6 +552,26 @@ export struct MarkdownView {
   }
 
   @Builder
+  fadeInlineText(block: MdBlock, size: number, weight: FontWeight, color: string) {
+    StreamFadeText({
+      spans: block.spans,
+      split: this.fadeStartOf(block),
+      suffixText: '',
+      textSize: size,
+      lineHeightValue: size * 1.55,
+      inlineSize: this.inlineCodeSize(size),
+      weight: weight,
+      color: color,
+      accentColor: this.accentColor,
+      bodyFamily: this.bodyFamily,
+      codeFamily: this.codeFamily,
+      onOpenLink: (href: string): void => { this.openLink(href); }
+    })
+      .width('100%')
+      .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
+  }
+
+  @Builder
   codeBlock(block: MdBlock) {
     Column({ space: 4 }) {
       Row() {
@@ -304,15 +592,19 @@ export struct MarkdownView {
         .onClick(() => { copyMobileText(this.getUIContext(), block.text); })
       }
       .width('100%')
-      Text(block.closed ? block.text : block.text + ' ▌')
-        .fontSize(this.codeSize)
-        .lineHeight(this.codeLineHeight())
-        .fontFamily(this.codeFamily)
-        .fontColor(this.bodyColor())
-        .width('100%')
-        .textAlign(TextAlign.Start)
-        .copyOption(CopyOptions.LocalDevice)
-        .editMenuOptions(this.quoteMenu(block))
+      if (this.fadeStartOf(block) >= 0) {
+        this.fadeCodeText(block)
+      } else {
+        Text(block.closed ? block.text : block.text + ' ▌')
+          .fontSize(this.codeSize)
+          .lineHeight(this.codeLineHeight())
+          .fontFamily(this.codeFamily)
+          .fontColor(this.bodyColor())
+          .width('100%')
+          .textAlign(TextAlign.Start)
+          .copyOption(CopyOptions.LocalDevice)
+          .editMenuOptions(this.quoteMenu(block))
+      }
     }
     .width('100%')
     .padding(10)
@@ -320,6 +612,25 @@ export struct MarkdownView {
     .backgroundColor(this.codeBackground)
     .border({ width: 0.5, color: this.dividerColor })
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  fadeCodeText(block: MdBlock) {
+    StreamFadeText({
+      spans: [fadeSpan(block.text)],
+      split: this.fadeStartOf(block),
+      suffixText: block.closed ? '' : ' ▌',
+      textSize: this.codeSize,
+      lineHeightValue: this.codeLineHeight(),
+      inlineSize: this.codeSize + 1,
+      weight: FontWeight.Normal,
+      color: this.bodyColor(),
+      accentColor: this.accentColor,
+      bodyFamily: this.codeFamily,
+      codeFamily: this.codeFamily,
+      onOpenLink: (href: string): void => { this.openLink(href); }
+    })
+      .width('100%')
   }
 
   @Builder

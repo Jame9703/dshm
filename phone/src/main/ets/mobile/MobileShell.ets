@@ -184,6 +184,7 @@ import type { MobileFileLink } from './MobileFileLink';
 import { MobileMessageSearch } from './MobileMessageSearch';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
+import { MobileLiveAssistant } from './MobileLiveAssistant';
 import {
   adjustMobileCaretAfterEdit,
   applyMobileSuggestionEdit,
@@ -723,6 +724,8 @@ export struct MobileShell {
   @State private expandedTurns: string[] = [];
   @State private latestAssistantId: string = '';
   private detailFirstVisible: number = 0;
+  private detailListViewport: number = 0;
+  private liveAssistantGrow: () => void = (): void => { this.onLiveAssistantGrow(); };
   private historyTouch: boolean = false;
   private historyGesture: boolean = false;
   private historyReachedStart: boolean = false;
@@ -3557,6 +3560,56 @@ export struct MobileShell {
     }
     // 编辑区增高当帧即抬高占位与建议浮层，实测值随后收敛；状态条等额外高度仍由实测保留。
     return Math.max(Math.max(0, this.detailComposerHeight - COMPOSER_SHADOW_TOP_ROOM), estimated);
+  }
+
+  /** 当前轮已落盘的助手正文，用于流式占位与正式行交接，避免重复展示。 */
+  private liveDurableTailBody(): string {
+    const entries: ConversationEntry[] = this.cachedEntries;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].role === 'user') { return ''; }
+      if (entries[i].role === 'assistant') { return entries[i].body; }
+    }
+    return '';
+  }
+
+  private liveDurableTailReasoning(): string {
+    const entries: ConversationEntry[] = this.cachedEntries;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].role === 'user') { return ''; }
+      if (entries[i].role === 'assistant') { return entries[i].reasoning; }
+    }
+    return '';
+  }
+
+  /** 尾部占位被长流式正文撑高后，索引仍在末行不代表贴底；以实测底边兜底。 */
+  private detailTailAtViewportEnd(): boolean {
+    if (!(this.detailListViewport > 0)) {
+      return true;
+    }
+    try {
+      const total: number = this.conversationRowSource.totalCount();
+      const rect: RectResult = this.detailScroller.getItemRect(total);
+      if (rect.height <= 0) {
+        return true;
+      }
+      return rect.y + rect.height <= this.detailListViewport + 2;
+    } catch (err) {
+      return true;
+    }
+  }
+
+  /** 流式助手增长时只在贴底且未手势阅读时跟随；上滑查看历史不抢位置。 */
+  private onLiveAssistantGrow(): void {
+    if (!this.detailOpen || !this.active || !this.appForegroundActive) {
+      return;
+    }
+    if (!this.detailAtBottom || this.detailScrolling || this.historyTouch) {
+      return;
+    }
+    if (!this.detailTailAtViewportEnd()) {
+      return;
+    }
+    this.scrollConversationToBottom(true);
   }
 
   /** 首帧由 initialIndex 定位。贴底长会话交给 List 原生末尾布局跟随 RESIZE；其余变化每帧至多跟随一次，手势开始立即作废。 */
@@ -10673,6 +10726,10 @@ export struct MobileShell {
       !this.detailAtBottom && !this.detailScrolling) {
       this.preserveOlderAnchor(rows, oldCount);
     }
+    if (!this.detailAtBottom && this.detailListViewport > 0 && !this.olderRequestKey &&
+      rows.length > 0 && oldCount > 0 && rows[rows.length - 1] !== this.conversationRowSource.getData(oldCount - 1)) {
+      this.preserveLiveReadingPosition(rows, oldCount);
+    }
     this.conversationRowSource.setData(rows);
   }
 
@@ -13994,6 +14051,49 @@ export struct MobileShell {
     return undefined;
   }
 
+  /** 流式正文从尾部占位移入正式消息时，用正文的屏幕坐标保留用户阅读位置。 */
+  private preserveLiveReadingPosition(rows: ConversationRow[], oldCount: number): void {
+    const index = rows.length - 1;
+    const entry = rows[index].entry;
+    if (!entry || entry.role !== 'assistant' || this.historyTouch || this.detailScrolling) { return; }
+    const part = entry.parts[entry.parts.length - 1];
+    if (!part || part.kind !== 'text' || !part.item.id) { return; }
+    const target = this.visibleBodyY('live-preview');
+    if (target === undefined || target > 90) { return; }
+    try {
+      const rect = this.detailScroller.getItemRect(oldCount);
+      if (rect.height <= 0 || rect.y + rect.height <= this.detailListViewport + 2) { return; }
+    } catch (err) { return; }
+    const owner = this.composerKey;
+    const motion = this.historyMotion;
+    const key = rows[index].key;
+    const bodyId = part.item.id;
+    const active = (): boolean => this.detailOpen && this.active && this.appForegroundActive &&
+      this.composerKey === owner && this.historyMotion === motion && !this.historyTouch &&
+      !this.detailScrolling && this.conversationRowSource.getData(index)?.key === key;
+    this.detailScrollFrame = undefined;
+    this.detailStackFromEnd = false;
+    this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+      if (!active()) { return; }
+      try {
+        this.detailAtBottom = false;
+        const y = this.visibleBodyY(bodyId);
+        if (y === undefined) {
+          this.detailScroller.scrollToIndex(index, false, ScrollAlign.START, { extraOffset: LengthMetrics.vp(68 - target) });
+        } else if (Math.abs(y - target) > 1) {
+          this.detailScroller.scrollBy(0, y - target);
+        }
+        this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+          if (!active()) { return; }
+          const finalY = this.visibleBodyY(bodyId);
+          if (finalY !== undefined && Math.abs(finalY - target) > 1) {
+            this.detailScroller.scrollBy(0, finalY - target);
+          }
+        }));
+      } catch (err) { /* 导航切换后不再定位 */ }
+    }));
+  }
+
   /** 纯前插由 List 保位。跨页时同一个答复可能从正文开头变成工具开头，此时用末段正文 id 对齐。 */
   private preserveOlderAnchor(rows: ConversationRow[], count: number): void {
     const added: number = rows.length - count;
@@ -15187,9 +15287,26 @@ export struct MobileShell {
           }, (row: ConversationRow) => row.key)
           // 底部输入浮层占位：用尾部留白项撑起滚动空间，避免 List padding 裁掉输入卡下方内容
           ListItem() {
-            Column()
-              .width('100%')
-              .height(this.detailComposerContentHeight() + 12)
+            Column() {
+              MobileLiveAssistant({
+                hub: this.hub,
+                sessionId: this.snap.selectedSessionId,
+                hostKey: `${this.activeHostId}:${this.connectGeneration}`,
+                visible: this.active && this.appForegroundActive && this.detailOpen,
+                bodyFamily: this.chatTextFamily,
+                codeFamily: this.chatCodeFamily,
+                bodySize: this.chatBodyFontSize,
+                codeSize: this.chatCodeFontSize,
+                workspace: this.messageWorkspace,
+                durableBody: this.liveDurableTailBody(),
+                durableReasoning: this.liveDurableTailReasoning(),
+                onGrow: this.liveAssistantGrow
+              })
+              Column()
+                .width('100%')
+                .height(this.detailComposerContentHeight() + 12)
+            }
+            .width('100%')
           }
         }
         .width('100%')
@@ -15214,6 +15331,7 @@ export struct MobileShell {
           }
         })
         .onAreaChange((oldArea: Area, newArea: Area) => {
+          this.detailListViewport = Number(newArea.height);
           // RESIZE 会先缩短列表再通知键盘高度；仅手动滚动可以解除贴底。
           if (this.detailAtBottom && !this.detailScrolling && Number(oldArea.height) > 0 && Number(oldArea.height) !== Number(newArea.height)) {
             this.scrollConversationToBottom();
@@ -15226,6 +15344,15 @@ export struct MobileShell {
         })
         .onScrollStop(() => {
           this.detailScrolling = false;
+          if (this.detailListViewport > 0) {
+            try {
+              const tailIndex: number = this.conversationRowSource.totalCount();
+              const rect: RectResult = this.detailScroller.getItemRect(tailIndex);
+              if (rect.height > 0) {
+                this.detailAtBottom = rect.y + rect.height <= this.detailListViewport + 2;
+              }
+            } catch (err) { /* 列表未完成布局时保留索引判定 */ }
+          }
           if (this.historyGesture && this.historyReachedStart && this.snap.historyHasMore) {
             this.requestOlder(false).catch((_err: Object) => {});
           }
@@ -15248,10 +15375,19 @@ export struct MobileShell {
           const total: number = this.conversationRowSource.totalCount();
           // 末尾还有一项输入浮层留白占位（下标为 total）
           const atBottom: boolean = total <= 0 || end >= total;
-          if (atBottom !== this.detailAtBottom && (atBottom || this.detailScrolling)) {
-            this.detailAtBottom = atBottom;
+          let tailAtBottom: boolean = atBottom;
+          if (tailAtBottom && this.detailListViewport > 0) {
+            try {
+              const rect: RectResult = this.detailScroller.getItemRect(total);
+              if (rect.height > 0) {
+                tailAtBottom = rect.y + rect.height <= this.detailListViewport + 2;
+              }
+            } catch (err) { /* 布局未完成时沿用索引判定 */ }
           }
-          if (atBottom && this.detailHasNew) {
+          if (tailAtBottom !== this.detailAtBottom && (tailAtBottom || this.detailScrolling)) {
+            this.detailAtBottom = tailAtBottom;
+          }
+          if (tailAtBottom && this.detailHasNew) {
             this.detailHasNew = false;
           }
           // 以键盘收起时的视口为准，避免只有键盘展开时才超过一屏的短会话被永久推到底部。
@@ -15264,7 +15400,7 @@ export struct MobileShell {
             }
             this.detailHasOverflow = overflow;
           }
-          if (atBottom && !this.detailScrolling && this.detailStackFromEnd !== this.detailHasOverflow) {
+          if (tailAtBottom && !this.detailScrolling && this.detailStackFromEnd !== this.detailHasOverflow) {
             this.detailStackFromEnd = this.detailHasOverflow;
           }
         })

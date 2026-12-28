@@ -17,26 +17,252 @@ const { parseMarkdown, parseInline } = runInNewContext(stripTypeScriptTypes(pars
 const links = read('phone/src/main/ets/mobile/MobileFileLink.ets').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 const repairMobileLinkTargets = runInNewContext(stripTypeScriptTypes(links) + '\nrepairMobileLinkTargets');
 
+function skipQuoted(text, index) {
+  const quote = text[index];
+  let i = index + 1;
+  while (i < text.length) {
+    if (text[i] === '\\') { i += 2; continue; }
+    if (text[i] === quote) return i + 1;
+    i++;
+  }
+  return i;
+}
+
+function skipRegex(text, index) {
+  let i = index + 1;
+  let inClass = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '[') { inClass = true; }
+    else if (ch === ']') { inClass = false; }
+    else if (ch === '/' && !inClass) {
+      i++;
+      while (i < text.length && /[a-z]/i.test(text[i])) i++;
+      return i;
+    } else if (ch === '\n') {
+      return i;
+    }
+    i++;
+  }
+  return i;
+}
+
+function regexAllowed(prev) {
+  return !prev || /[=(:,;!&|?{}\[\]\n]/.test(prev);
+}
+
+/** 从 open 位置的 { 找到配对的 }，跳过字符串、模板、注释和正则字面量。 */
+function findMatchingBrace(text, open) {
+  assert.equal(text[open], '{', '配对起点不是左花括号');
+  let depth = 0;
+  let prev = '';
+  let i = open;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '/' && text[i + 1] === '/') {
+      const next = text.indexOf('\n', i + 2);
+      i = next < 0 ? text.length : next + 1;
+      prev = '\n';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const next = text.indexOf('*/', i + 2);
+      assert.ok(next >= 0, '块注释未闭合');
+      i = next + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      i = skipQuoted(text, i);
+      prev = '"';
+      continue;
+    }
+    if (ch === '/' && regexAllowed(prev)) {
+      i = skipRegex(text, i);
+      prev = '/';
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      prev = '{';
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      prev = '}';
+      if (depth === 0) return i;
+      i++;
+      continue;
+    }
+    if (!/\s/.test(ch)) prev = ch;
+    i++;
+  }
+  throw new Error('花括号未闭合');
+}
+
+/** 按组件名提取 struct 内部，不依赖缩进，也不会先撞到前面的子组件。 */
+function extractStructBody(text, name) {
+  const match = new RegExp('(?:^|[^\\w$])struct\\s+' + name + '\\b').exec(text);
+  assert.ok(match, '找不到组件 ' + name);
+  const open = text.indexOf('{', match.index + match[0].length);
+  assert.ok(open >= 0, '组件缺少左花括号 ' + name);
+  const close = findMatchingBrace(text, open);
+  return text.slice(open + 1, close);
+}
+
+function stripDecorators(header) {
+  let out = header;
+  for (let guard = 0; guard < 20; guard++) {
+    const next = out.replace(/^\s*@[\w$]+(?:\([^)]*\))?\s*/, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/** 提取结构体顶层成员方法，头部与闭合由括号配对决定，与缩进无关。 */
+function topLevelMethods(body) {
+  const methods = new Map();
+  let header = '';
+  let headerStart = 0;
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (ch === '/' && body[i + 1] === '/') {
+      const next = body.indexOf('\n', i + 2);
+      i = next < 0 ? body.length : next + 1;
+      header += '\n';
+      continue;
+    }
+    if (ch === '/' && body[i + 1] === '*') {
+      const next = body.indexOf('*/', i + 2);
+      assert.ok(next >= 0, '块注释未闭合');
+      i = next + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const next = skipQuoted(body, i);
+      header += '""';
+      i = next;
+      continue;
+    }
+    if (ch === '{') {
+      const close = findMatchingBrace(body, i);
+      const cleaned = stripDecorators(header).trim();
+      const match = cleaned.match(/^(?:(?:private|public|protected|static|readonly|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>{}]*>)?\s*\(/);
+      if (match && !['if', 'for', 'while', 'switch', 'catch', 'function'].includes(match[1])) {
+        methods.set(match[1], {
+          name: match[1],
+          text: body.slice(headerStart, close + 1),
+          inner: body.slice(i + 1, close),
+          builder: /@Builder\b/.test(header)
+        });
+      }
+      i = close + 1;
+      header = '';
+      headerStart = i;
+      continue;
+    }
+    if (ch === ';') {
+      i++;
+      header = '';
+      headerStart = i;
+      continue;
+    }
+    if (header.length === 0 && /\s/.test(ch)) {
+      i++;
+      headerStart = i;
+      continue;
+    }
+    header += ch;
+    i++;
+  }
+  return methods;
+}
+
+function methodOf(body, name, label) {
+  const method = topLevelMethods(body).get(name);
+  assert.ok(method, label + ' 缺少方法 ' + name);
+  return method;
+}
+
+/** 提取源码顶层函数或类声明，结束位置由配对花括号确定。 */
+function topLevelDeclaration(text, pattern, label) {
+  const match = pattern.exec(text);
+  assert.ok(match, '缺少顶层声明 ' + label);
+  const open = text.indexOf('{', match.index + match[0].length);
+  assert.ok(open >= 0, '顶层声明缺少花括号 ' + label);
+  const close = findMatchingBrace(text, open);
+  return text.slice(match.index, close + 1);
+}
+
+function fadeLibrary(view) {
+  const helpers = [
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*function\s+streamFadeStartColor\s*\(/, 'streamFadeStartColor'),
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*function\s+fadeSpan\s*\(/, 'fadeSpan'),
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*function\s+fadeSpanCopy\s*\(/, 'fadeSpanCopy'),
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*class\s+FadeRun\b/, 'FadeRun'),
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*class\s+FadeSpanSplit\b/, 'FadeSpanSplit'),
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*function\s+splitFadeSpans\s*\(/, 'splitFadeSpans'),
+    topLevelDeclaration(view, /(?:^|\n)[ \t]*class\s+StreamFadeFrame\b/, 'StreamFadeFrame')
+  ].join('\n');
+  const durationMatch = view.match(/(?:^|\n)[ \t]*const\s+STREAM_FADE_DURATION_MS\s*:\s*number\s*=\s*([^;]+);/);
+  assert.ok(durationMatch, '缺少 STREAM_FADE_DURATION_MS');
+  const duration = Number(durationMatch[1]);
+  assert.ok(Number.isFinite(duration) && duration > 0, '渐显时长必须为正数');
+  const alphaMatch = view.match(/(?:^|\n)[ \t]*const\s+STREAM_FADE_START_ALPHA\s*:\s*string\s*=\s*'([^']*)';/);
+  assert.ok(alphaMatch, '缺少 STREAM_FADE_START_ALPHA');
+  const startAlpha = alphaMatch[1];
+  assert.match(startAlpha, /^#[0-9a-fA-F]{2}$/, '渐显起始透明度必须是两位十六进制颜色前缀');
+  const lib = runInNewContext(stripTypeScriptTypes(helpers) +
+    '\n({ streamFadeStartColor, fadeSpan, fadeSpanCopy, splitFadeSpans, FadeRun, FadeSpanSplit, StreamFadeFrame })',
+    { FrameCallback: class {}, STREAM_FADE_START_ALPHA: startAlpha });
+  return { lib, duration, startAlpha };
+}
+
 function verify(view) {
-  assert.match(view, /@Prop text: string/);
-  assert.ok(view.includes('copyMobileText(this.getUIContext(), block.text)'));
-  assert.ok(view.includes('.fontFamily(this.codeFamily)') && view.includes('.fontFamily(this.bodyFamily)'));
-  assert.match(view, /ForEach\(this\.blocksFor\(this\.text\),/);
-  assert.doesNotMatch(view, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
-  const methods = view.slice(view.indexOf('  private parsedText:'), view.indexOf('  build()'));
+  const markdown = extractStructBody(view, 'MarkdownView');
+  const fade = extractStructBody(view, 'StreamFadeText');
+  const markdownBuild = methodOf(markdown, 'build', 'MarkdownView').inner;
+  assert.match(markdown, /@Prop text: string/);
+  assert.ok(markdown.includes('copyMobileText(this.getUIContext(), block.text)'));
+  assert.ok(markdown.includes('.fontFamily(this.codeFamily)') && markdown.includes('.fontFamily(this.bodyFamily)'));
+  assert.match(markdownBuild, /ForEach\(this\.blocksFor\(this\.text\),/);
+  assert.match(markdownBuild, /this\.blockView\(block\)/);
+  assert.match(markdownBuild, /=> this\.blockKey\(index\)/);
+  assert.doesNotMatch(markdown, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
+  const markdownMethods = topLevelMethods(markdown);
+  for (const needed of ['fadeStartFor', 'fadeStartOf', 'blocksFor', 'sameBlock', 'isPlainText', 'blockKey', 'quoteMenu']) {
+    assert.ok(markdownMethods.has(needed), 'MarkdownView 缺少方法 ' + needed);
+  }
+  const methods = Array.from(markdownMethods.values())
+    .filter(method => method.name !== 'build' && !method.builder)
+    .map(method => method.text).join('\n');
   let parses = 0;
   const create = runInNewContext(stripTypeScriptTypes('() => new class {\n' + methods + '\n}'), {
     parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets
   });
-  const state = create();
-  Object.assign(state, { text: '普通段落\n\n普通段落', bodySize: 15, codeSize: 13,
-    textColor: '#12151B', secondaryColor: '#5B6475', muted: false });
+  function newState(streaming) {
+    const state = create();
+    Object.assign(state, {
+      parsedText: '', blocks: [], blockVersions: [], blockFadeStart: [], textVersion: 0,
+      text: '普通段落\n\n普通段落', bodySize: 15, codeSize: 13,
+      textColor: '#12151B', secondaryColor: '#5B6475', muted: false, streaming
+    });
+    return state;
+  }
+  const state = newState(false);
   const first = state.blocksFor(state.text);
   assert.equal(first.length, 2);
   assert.equal(state.blockVersions.length, 0, '首次挂载无需填充版本表');
   assert.equal(state.blocksFor(state.text), first, '相同正文复用当前视图解析结果');
   assert.equal(parses, 1);
   const another = create();
+  Object.assign(another, {
+    parsedText: '', blocks: [], blockVersions: [], blockFadeStart: [], textVersion: 0,
+    text: '', bodySize: 15, codeSize: 13, textColor: '#12151B', secondaryColor: '#5B6475', muted: false, streaming: false
+  });
   assert.notEqual(another.blocksFor(state.text), first, '不同视图不共享可变块');
   assert.equal(parses, 2);
   const keys = () => Array.from(state.blocks, (_, index) => state.blockKey(index));
@@ -76,13 +302,16 @@ function verify(view) {
   const longKey = update('~~~ts\n' + 'x'.repeat(65536) + '\n~~~')[0];
   assert.ok(longKey.length < 64);
   assert.doesNotMatch(methods, /charCodeAt|codePointAt/, '生成块键不再逐字扫描正文');
-  assert.match(view, /=> this\.blockKey\(index\)/);
 
   update('# 标题\n\n段落\n\n- 列表\n\n> 引用\n\n\\*原文\\*');
   assert.equal(state.blocks.length, 5);
   assert.ok(state.blocks.every(block => state.isPlainText(block)));
   assert.equal(state.blocks[4].spans[0].text, '*原文*');
-  const plain = view.match(/if \(this\.isPlainText\(block\)\) \{([\s\S]*?)\} else \{/)[1];
+
+  const inlineText = methodOf(markdown, 'inlineText', 'MarkdownView').inner;
+  assert.match(inlineText,
+    /if \(this\.fadeStartOf\(block\) >= 0\) \{\s*this\.fadeInlineText\(block, size, weight, color\)\s*\} else if \(this\.isPlainText\(block\)\)/);
+  const plain = inlineText.match(/if \(this\.isPlainText\(block\)\) \{([\s\S]*?)\} else \{/)[1];
   for (const attr of ['Text(block.spans[0].text)', '.fontSize(size)', '.fontWeight(weight)', '.fontColor(color)',
     '.lineHeight(size * 1.55)', ".width('100%')", '.textAlign(TextAlign.Start)', '.copyOption(CopyOptions.LocalDevice)']) {
     assert.ok(plain.includes(attr), '普通文本保留 ' + attr);
@@ -92,14 +321,14 @@ function verify(view) {
     update(text);
     assert.equal(state.isPlainText(state.blocks[0]), false, '保留富文本：' + text);
   }
-  assert.match(view, /this\.richTextBlock\(block, size, weight, color\)/);
-  assert.match(view, /this\.openLink\(sp\.href\)/);
-  const list = view.match(/  listRow\(block: MdBlock\) \{([\s\S]+?)\n  \}/)[1];
+  assert.match(inlineText, /this\.richTextBlock\(block, size, weight, color\)/);
+  assert.match(markdown, /this\.openLink\(sp\.href\)/);
+  const list = methodOf(markdown, 'listRow', 'MarkdownView').inner;
   assert.match(list, /Row\(\{ space: 8 \}\)/);
   assert.match(list, /Text\(block\.marker\)[\s\S]*\.width\(24\)\s*this\.inlineText\(block,/);
   assert.doesNotMatch(list, /Column\(/, '列表项正文直接参与行布局');
-  const rich = view.match(/  richTextBlock\([^\n]+\{([\s\S]+?)\n  \}/)[1];
-  const code = view.match(/  codeBlock\(block: MdBlock\) \{([\s\S]+?)\n  \}/)[1];
+  const rich = methodOf(markdown, 'richTextBlock', 'MarkdownView').inner;
+  const code = methodOf(markdown, 'codeBlock', 'MarkdownView').inner;
   for (const content of [plain, rich, code]) {
     assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.quoteMenu\(block\)\)/,
       '普通、富文本和代码块均扩展系统选区菜单');
@@ -118,7 +347,7 @@ function verify(view) {
   assert.doesNotMatch(styledSpan, /\.onClick\(|openLink\(/, '普通样式片段不注册点击回调');
   for (const attr of ['.fontSize(sp.code ? this.inlineCodeSize(size) : size)',
     '.fontWeight(sp.bold ? FontWeight.Bold : weight)', '.fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)',
-    ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)"]) {
+    '.fontFamily(sp.code ? this.codeFamily : this.bodyFamily)']) {
     assert.ok(linkedSpan.includes(attr), '链接片段保留 ' + attr);
     assert.ok(styledSpan.includes(attr), '普通样式片段保留 ' + attr);
   }
@@ -135,6 +364,210 @@ function verify(view) {
   assert.equal(state.blockVersions.length, 0);
   assert.equal(update('重新输入').length, 1);
   assert.equal(state.blocks[0].text, '重新输入');
+
+  assert.match(code, /if \(this\.fadeStartOf\(block\) >= 0\) \{\s*this\.fadeCodeText\(block\)\s*\} else \{\s*Text\(block\.closed \? block\.text : block\.text \+ ' ▌'\)/);
+  const fadeInline = methodOf(markdown, 'fadeInlineText', 'MarkdownView').inner;
+  assert.match(fadeInline, /StreamFadeText\(\{[\s\S]*spans: block\.spans,\s*split: this\.fadeStartOf\(block\),\s*suffixText: ''/);
+  assert.match(fadeInline, /\.width\('100%'\)/);
+  assert.match(fadeInline, /\.layoutWeight\(block\.kind === MdBlockKind\.LIST_ITEM \? 1 : 0\)/);
+  const fadeCode = methodOf(markdown, 'fadeCodeText', 'MarkdownView').inner;
+  assert.match(fadeCode, /StreamFadeText\(\{[\s\S]*spans: \[fadeSpan\(block\.text\)\],\s*split: this\.fadeStartOf\(block\),\s*suffixText: block\.closed \? '' : ' ▌'/);
+  assert.match(fadeCode, /bodyFamily: this\.codeFamily[\s\S]*codeFamily: this\.codeFamily/);
+  assert.match(fadeCode, /\.width\('100%'\)/);
+  assert.match(fade, /@Prop spans: MdSpan\[\] = \[\]/);
+  assert.match(fade, /\.fontColor\(run\.faded/);
+  assert.match(fade, /\.copyOption\(CopyOptions\.LocalDevice\)/);
+  assert.match(fade, /\.editMenuOptions\(SYSTEM_TEXT_MENU\)/);
+  assert.match(fade, /\.onAppear\(\(\): void => \{ this\.startFade\(\); \}\)/);
+  assert.doesNotMatch(fade, /\.opacity\(|\.translate\(|\.scale\(|\.height\(/, '动画只改颜色，不使用整组件透明度、位移或固定高度');
+
+  const { lib, duration, startAlpha } = fadeLibrary(view);
+  assert.equal(lib.streamFadeStartColor('#12151B'), startAlpha + '12151B');
+  assert.equal(lib.streamFadeStartColor('#80123456'), startAlpha + '123456');
+  assert.equal(lib.streamFadeStartColor('red'), 'red');
+  assert.equal(lib.streamFadeStartColor('#123'), '#123');
+
+  function newStreamState() {
+    return newState(true);
+  }
+  const streaming = newStreamState();
+  const history = '第一段\n\n历史正文';
+  const historyBlocks = streaming.blocksFor(history);
+  const historyKey = streaming.blockKey(0);
+  assert.ok(Array.from(streaming.blockFadeStart).every(value => value < 0), '首次挂载静态历史不渐显');
+  for (const block of historyBlocks) assert.equal(streaming.fadeStartOf(block), -1);
+  const grown = streaming.blocksFor(history + '新增');
+  assert.deepEqual(Array.from(streaming.blockFadeStart), [-1, 4], '仅末尾追加块标记新增起点');
+  assert.equal(streaming.fadeStartOf(grown[0]), -1, '历史块不渐显');
+  assert.equal(streaming.fadeStartOf(grown[1]), 4, '仅新增部分从旧长度起渐显');
+  assert.equal(grown[1].spans[0].text, '历史正文新增');
+  assert.equal(streaming.blockKey(0), historyKey, '历史块键保持稳定');
+  const sameAgain = streaming.blocksFor(history + '新增');
+  assert.equal(streaming.blockFadeStart.length, 0, '相同正文再次取值清空渐显队列');
+  assert.equal(streaming.fadeStartOf(sameAgain[1]), -1, '同文重取不重放渐显');
+  const newBlock = streaming.blocksFor(history + '新增\n\n全新段落');
+  assert.deepEqual(Array.from(streaming.blockFadeStart), [-1, -1, 0], '新增整块从头渐显');
+  assert.equal(streaming.fadeStartOf(newBlock[0]), -1);
+  assert.equal(streaming.fadeStartOf(newBlock[1]), -1);
+  assert.equal(streaming.fadeStartOf(newBlock[2]), 0);
+  const staleBlock = newBlock[2];
+  streaming.streaming = false;
+  const stopped = streaming.blocksFor(history + '新增\n\n全新段落继续');
+  assert.ok(Array.from(streaming.blockFadeStart).every(value => value === -1), '非流式追加不渐显');
+  assert.equal(streaming.fadeStartOf(stopped[2]), -1);
+  streaming.blocks = [];
+  streaming.blockFadeStart = [0];
+  assert.equal(streaming.fadeStartOf(staleBlock), -1, '视图外块不渐显');
+
+  const staticState = newState(false);
+  staticState.blocksFor(history);
+  const staticGrown = staticState.blocksFor(history + '追加');
+  assert.ok(Array.from(staticState.blockFadeStart).every(value => value === -1), '静态历史追加不渐显');
+  for (const block of staticGrown) assert.equal(staticState.fadeStartOf(block), -1);
+  staticState.blockFadeStart = [0, 0];
+  assert.equal(staticState.fadeStartOf(staticGrown[1]), -1, 'streaming 关闭时强制不渐显');
+
+  for (const [before, after] of [
+    ['旧段落', '新段落更长'], ['abcd', 'abce'], ['abcd', 'abc'],
+    ['abcd', 'abXYef'], ['abcd', '**abcd**ef']
+  ]) {
+    const stateForReplace = newStreamState();
+    stateForReplace.blocksFor(before);
+    const afterBlocks = stateForReplace.blocksFor(after);
+    assert.ok(Array.from(stateForReplace.blockFadeStart).every(value => value === -1), '替换不渐显：' + before + '→' + after);
+    for (const block of afterBlocks) assert.equal(stateForReplace.fadeStartOf(block), -1);
+  }
+  const afterReplace = newStreamState();
+  afterReplace.blocksFor('abcd');
+  afterReplace.blocksFor('abXYef');
+  const replacedThenAppended = afterReplace.blocksFor('abXYef追加');
+  assert.deepEqual(Array.from(afterReplace.blockFadeStart), [6], '替换后的新基准再追加仅渐显新增');
+  assert.equal(afterReplace.fadeStartOf(replacedThenAppended[0]), 6);
+
+  const richState = newStreamState();
+  richState.blocksFor('**历史**');
+  const richAppended = richState.blocksFor('**历史**新增');
+  assert.deepEqual(Array.from(richState.blockFadeStart), [2], '富文本仅渐显追加文字');
+  assert.equal(richAppended[0].spans[0].bold, true);
+  const richRuns = lib.splitFadeSpans(richAppended[0].spans, 2, '');
+  assert.deepEqual(Array.from(richRuns.runs, run => [run.span.text, run.faded, run.span.bold]),
+    [['历史', false, true], ['新增', true, false]]);
+
+  const codeState = newStreamState();
+  const codeBefore = '```ts\nconst a =';
+  const codeAfter = '```ts\nconst a = 1';
+  const codeOld = codeState.blocksFor(codeBefore);
+  assert.equal(codeOld[0].kind, MdBlockKind.CODE);
+  const codeNew = codeState.blocksFor(codeAfter);
+  assert.equal(codeNew[0].kind, MdBlockKind.CODE);
+  assert.deepEqual(Array.from(codeState.blockFadeStart), [9], '流式代码块仅标记追加字符');
+  assert.equal(codeState.fadeStartOf(codeNew[0]), 9);
+  const codeRuns = lib.splitFadeSpans([lib.fadeSpan(codeNew[0].text)], codeState.fadeStartOf(codeNew[0]), ' ▌');
+  assert.deepEqual(Array.from(codeRuns.runs, run => [run.span.text, run.faded]),
+    [['const a =', false], [' 1', true], [' ▌', false]], '代码块已显示前缀与光标后缀不渐显');
+  const closedCode = codeState.blocksFor(codeAfter + '\n```');
+  assert.equal(closedCode[0].closed, true);
+  assert.deepEqual(Array.from(codeState.blockFadeStart), [-1], '闭合围栏不渐显静态代码');
+  assert.equal(codeState.fadeStartOf(closedCode[0]), -1);
+
+  function splitOf(before, after) {
+    const stateForUnicode = newStreamState();
+    stateForUnicode.blocksFor(before);
+    const next = stateForUnicode.blocksFor(after);
+    assert.equal(next.length, 1);
+    assert.equal(next[0].kind, MdBlockKind.PARAGRAPH);
+    return stateForUnicode.blockFadeStart[0];
+  }
+  assert.equal(splitOf('A', 'A\uD83D\uDE00'), 1, '完整 emoji 追加从边界起渐显');
+  assert.equal(splitOf('A\uD83D', 'A\uD83D\uDE00'), -1, '旧尾半个代理补齐时不拆代理对也不渐显半个字形');
+  assert.equal(splitOf('A\uD83D', 'A\uD83D\uDE00X'), 3, '补齐代理对后仅渐显其后的字符');
+  assert.equal(splitOf('A\uD83D\uDE00', 'A\uD83D\uDE00B'), 3, '已有 emoji 后的新字符从边界渐显');
+  assert.equal(splitOf('A\uD83D\uDE00', 'A\uD83D\uDE00\uD83D\uDE00'), 3, '追加完整 emoji 不拆代理对');
+  const unicodeState = newStreamState();
+  unicodeState.blocksFor('A\uD83D');
+  const unicodeNext = unicodeState.blocksFor('A\uD83D\uDE00X');
+  const unicodeRuns = lib.splitFadeSpans(unicodeNext[0].spans, unicodeState.fadeStartOf(unicodeNext[0]), '');
+  assert.deepEqual(Array.from(unicodeRuns.runs, run => [run.span.text, run.faded]),
+    [['A\uD83D\uDE00', false], ['X', true]]);
+
+  const fadeMethods = ['splitViews', 'startFade', 'aboutToDisappear']
+    .map(name => methodOf(fade, name, 'StreamFadeText').text).join('\n');
+  const createFade = runInNewContext(stripTypeScriptTypes('() => new class {\n' + fadeMethods + '\n}'), {
+    ...lib,
+    STREAM_FADE_DURATION_MS: duration,
+    Curve: { EaseOut: 'ease-out' },
+    FrameCallback: class {}
+  });
+  function fadeHarness(overrides) {
+    const frames = [];
+    const animations = [];
+    const ui = {
+      postFrameCallback(callback) { frames.push(callback); },
+      animateTo(options, action) {
+        animations.push({ options, action });
+        action();
+      }
+    };
+    const instance = createFade();
+    Object.assign(instance, {
+      spans: [], split: 0, suffixText: '', textSize: 15, lineHeightValue: 23, inlineSize: 14,
+      weight: 'normal', color: '#12151B', accentColor: '#0A59F7', bodyFamily: '',
+      codeFamily: 'monospace', tailColor: '', tailAccentColor: '', fadeStarted: false,
+      fadeAlive: true, splitCache: undefined
+    }, overrides);
+    instance.getUIContext = () => ui;
+    return {
+      state: instance,
+      frames,
+      animations,
+      flushFrames() {
+        const pending = frames.splice(0);
+        for (const callback of pending) callback.onFrame(0);
+      }
+    };
+  }
+
+  const splitHarness = fadeHarness({ spans: parseInline('**加粗**后续'), split: 1, suffixText: '' });
+  const splitResult = splitHarness.state.splitViews();
+  assert.deepEqual(Array.from(splitResult.runs, run => [run.span.text, run.faded, run.span.bold]),
+    [['加', false, true], ['粗', true, true], ['后续', true, false]], '同一 Text 内仅切分新增片段');
+  assert.equal(splitHarness.state.splitViews(), splitResult, '同视图复用拆分缓存');
+  const suffixHarness = fadeHarness({ spans: [lib.fadeSpan('code')], split: 2, suffixText: ' ▌' });
+  assert.deepEqual(Array.from(suffixHarness.state.splitViews().runs, run => [run.span.text, run.faded]),
+    [['co', false], ['de', true], [' ▌', false]]);
+
+  const anim = fadeHarness({ spans: parseInline('历史新增'), split: 2 });
+  anim.state.startFade();
+  assert.equal(anim.state.fadeStarted, true);
+  assert.equal(anim.state.fadeAlive, true);
+  assert.equal(anim.state.tailColor, startAlpha + '12151B', '新增尾部先落到低透明度起始色');
+  assert.equal(anim.state.tailAccentColor, startAlpha + '0A59F7');
+  assert.equal(anim.frames.length, 1, 'onAppear 仅登记下一帧回调');
+  assert.equal(anim.animations.length, 0, '下一帧前尚未启动动画');
+  anim.flushFrames();
+  assert.equal(anim.animations.length, 1, '下一帧启动一次颜色过渡');
+  assert.equal(anim.animations[0].options.duration, duration);
+  assert.equal(anim.animations[0].options.curve, 'ease-out');
+  assert.equal(anim.state.tailColor, '#12151B', '动画结束回到最终正文颜色');
+  assert.equal(anim.state.tailAccentColor, '#0A59F7');
+  anim.state.startFade();
+  assert.equal(anim.frames.length, 0, '重复出现不登记新帧');
+  assert.equal(anim.animations.length, 1, '不重放已消费的尾部动画');
+  assert.equal(anim.state.tailColor, '#12151B');
+
+  const cancelled = fadeHarness({ spans: parseInline('历史新增'), split: 2 });
+  cancelled.state.startFade();
+  assert.equal(cancelled.frames.length, 1);
+  cancelled.state.aboutToDisappear();
+  assert.equal(cancelled.state.fadeAlive, false);
+  cancelled.flushFrames();
+  assert.equal(cancelled.animations.length, 0, '离屏后待执行帧取消，不启动动画');
+  assert.equal(cancelled.state.tailColor, startAlpha + '12151B');
+  cancelled.state.startFade();
+  assert.equal(cancelled.frames.length, 0);
+  assert.equal(cancelled.animations.length, 0, '再次出现不重放动画');
+  assert.equal(cancelled.state.tailColor, '#12151B');
+  assert.equal(cancelled.state.tailAccentColor, '#0A59F7');
 }
 
 verify(source);
@@ -155,11 +588,24 @@ if (process.argv.includes('--self-test')) {
     [".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n            .onClick(() => {\n              this.openLink(sp.href);\n            })",
       ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)"],
     [".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n        }\n      }, (sp: MdSpan",
-      ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n            .onClick(() => {})\n        }\n      }, (sp: MdSpan"]
+      ".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n            .onClick(() => {})\n        }\n      }, (sp: MdSpan"],
+    ['const appendOnly: boolean = this.streaming === true && previousBlocks.length > 0 && previousText.length > 0',
+      'const appendOnly: boolean = previousBlocks.length > 0 && previousText.length > 0'],
+    ['&& text.length > previousText.length && text.startsWith(previousText)',
+      '&& text.length > previousText.length'],
+    ['if (/^[\\uD800-\\uDBFF]$/.test(prevUnit) && /^[\\uDC00-\\uDFFF]$/.test(nextUnit))', 'if (false)'],
+    ['if (block.kind === MdBlockKind.CODE) {\n      return block.text;',
+      "if (block.kind === MdBlockKind.CODE) {\n      return '';"],
+    ['result.runs.push(new FadeRun(sp, false));', 'result.runs.push(new FadeRun(sp, true));'],
+    ['if (this.fadeStarted) {', 'if (false) {'],
+    ['if (!this.fadeAlive) {', 'if (false) {']
   ]) {
     const mutant = source.replace(from, to);
     assert.notEqual(mutant, source, '变异未生效 ' + from);
     assert.throws(() => verify(mutant), assert.AssertionError, '未检出回归 ' + from);
   }
+  const reindented = source.replace(/^ +/gm, spaces => ' '.repeat((spaces.length * 2) % 7 + 1));
+  assert.notEqual(reindented, source, '缩进变异未生效');
+  verify(reindented);
 }
-console.log('PASS 手机 Markdown 实例缓存、块键复用、等长替换、字号、配色、围栏、链接、仅链接片段点击、列表和复制');
+console.log('PASS 手机 Markdown 实例缓存、块键复用、等长替换、字号、配色、围栏、链接、仅链接片段点击、列表、复制与流式尾部渐显');

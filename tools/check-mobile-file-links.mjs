@@ -14,12 +14,26 @@ const kinds = model.match(/export enum MdBlockKind \{([^}]+)\}/)[1];
 const MdBlockKind = Object.fromEntries([...kinds.matchAll(/(\w+) = '([^']+)'/g)].map(m => [m[1], m[2]]));
 const web = read('platform/src/main/ets/system/OpenLink.ets').match(/function isOpenableUrl\([\s\S]+?^\}/m)[0];
 
+function markdownViewOf(source) {
+  const start = source.indexOf('export struct MarkdownView {');
+  assert.notEqual(start, -1, '缺少 MarkdownView 组件');
+  const end = source.indexOf('\n}', start);
+  assert.notEqual(end, -1, 'MarkdownView 组件未闭合');
+  return source.slice(start, end + 2);
+}
+
 function verify(links, component) {
+  component = markdownViewOf(component);
   assert.doesNotMatch(links, /openExternalUrl|openFile\(|fs\.|fileIo|sendPrompt|fetch\(/);
   assert.match(component, /if \(sp\.href\.length > 0 && this\.linkAvailable\(sp\.href\)\)/);
   assert.match(component, /\.onClick\(\(\) => \{\s*this\.openLink\(sp\.href\);\s*\}\)/);
-  const methods = component.slice(component.indexOf('  private parsedText:'), component.indexOf('  build()'));
-  const click = component.slice(component.indexOf('  private linkAvailable('), component.lastIndexOf('\n}'));
+  const methodsAt = component.indexOf('  private parsedText:');
+  const buildAt = component.indexOf('\n  build() {') + 1;
+  assert(methodsAt > 0 && buildAt > methodsAt, '缺少 MarkdownView 方法边界');
+  const methods = component.slice(methodsAt, buildAt);
+  const clickAt = component.indexOf('\n  private linkAvailable(') + 1;
+  assert(clickAt > 0, '缺少 linkAvailable 方法');
+  const click = component.slice(clickAt, component.lastIndexOf('\n}'));
   const code = [json, web, model.slice(model.indexOf('function span(')), links, 'class View {', methods, click, '}',
     '({ View, resolveMobileFileLink, resolveToolFileLink })'].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
   const external = [], opened = [];
