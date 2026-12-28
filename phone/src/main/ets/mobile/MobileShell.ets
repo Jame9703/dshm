@@ -222,6 +222,7 @@ import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
+import { MobileReferenceEditor } from './MobileReferenceEditor';
 import { MobileReferenceText } from './MobileReferenceText';
 import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
@@ -859,6 +860,11 @@ export struct MobileShell {
   @State private conversationEditorExtra: number = 0;
   private conversationEditorController: TextAreaController = new TextAreaController();
   private conversationEditorMeasurePending: boolean = false;
+  /** 编辑器 raw/display 映射缓存与本次编辑前的可见选区（用于同名引用精确解绑）。 */
+  private composerEditorCacheRaw: string = '';
+  private composerEditorCache: MobileReferenceEditor | undefined = undefined;
+  private composerSelectionStart: number = -1;
+  private composerSelectionEnd: number = -1;
   /** 系统相机/选图/文件选择器与权限设置进行中：保留凭据，回到前台/返回后恢复，不抢弹窗焦点。 */
   private systemPickerActive: boolean = false;
   private dictationPermissionDialogOpen: boolean = false;
@@ -6245,6 +6251,8 @@ export struct MobileShell {
   private syncEditor(): void {
     this.sessionMissingAttachments = this.sessionInput.restoredNeedsAttachments;
     this.sessionHasText = this.sessionInput.text.trim().length > 0;
+    this.composerSelectionStart = -1;
+    this.composerSelectionEnd = -1;
     this.editorRevision++;
     if (this.sessionInput.text.length === 0) {
       this.sessionInput.caret = -1;
@@ -6278,6 +6286,8 @@ export struct MobileShell {
     const nextCaret: number = adjustMobileCaretAfterEdit(previousText, text, previousCaret);
     this.sessionInput.edit(text);
     if (this.sessionInput.version !== previousVersion) {
+      this.composerSelectionStart = -1;
+      this.composerSelectionEnd = -1;
       this.sessionInput.caret = nextCaret;
       this.sessionInput.caretPending = false;
       if (this.sessionInput.text.length === 0) {
@@ -6298,20 +6308,142 @@ export struct MobileShell {
     }
   }
 
+  /** TextArea 可见文本编辑入口：仅草稿当前会话与修订号匹配时把显示编辑换回 raw 串。 */
+  private editSessionFromEditor(draft: MobileTextDraft, revision: number, displayText: string): void {
+    if (draft !== this.sessionInput || revision !== this.editorRevision) {
+      return;
+    }
+    if (this.dictation !== undefined && this.dictationActive() && !this.dictationTargetHome) {
+      const previewDisplay: string = this.editorForRaw(this.dictationPreview).display;
+      if (displayText === previewDisplay) {
+        return;
+      }
+      // 用户在听写期间手动编辑：取消听写并保留用户输入。
+      this.cancelDictation();
+    }
+    const previousRaw: string = draft.text;
+    const editor: MobileReferenceEditor = this.editorForRaw(previousRaw);
+    const oldDisplay: string = editor.display;
+    if (displayText === oldDisplay) {
+      // 程序回流或无差异回调：不重复写草稿、不递增版本。
+      return;
+    }
+    const previousVersion: number = draft.version;
+    let oldCaretDisplay: number = oldDisplay.length;
+    if (draft.caret >= 0) {
+      oldCaretDisplay = editor.toDisplay(draft.caret);
+      if (oldCaretDisplay > oldDisplay.length) {
+        oldCaretDisplay = oldDisplay.length;
+      }
+    }
+    const nextRaw: string = editor.edit(displayText, this.composerSelectionStart, this.composerSelectionEnd);
+    if (nextRaw === previousRaw) {
+      return;
+    }
+    const nextEditor: MobileReferenceEditor = this.editorForRaw(nextRaw);
+    const nextCaretDisplay: number = adjustMobileCaretAfterEdit(oldDisplay, nextEditor.display, oldCaretDisplay);
+    draft.edit(nextRaw);
+    if (draft.version !== previousVersion) {
+      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);
+      if (caretRaw < 0) {
+        caretRaw = 0;
+      }
+      if (caretRaw > nextRaw.length) {
+        caretRaw = nextRaw.length;
+      }
+      draft.caret = caretRaw;
+      draft.caretPending = false;
+      let caretDisplay: number = nextCaretDisplay;
+      if (caretDisplay < 0) {
+        caretDisplay = 0;
+      }
+      if (caretDisplay > nextEditor.display.length) {
+        caretDisplay = nextEditor.display.length;
+      }
+      if (nextEditor.display !== displayText) {
+        this.syncEditor();
+      }
+      this.composerSelectionStart = caretDisplay;
+      this.composerSelectionEnd = caretDisplay;
+      if (draft.text.length === 0) {
+        draft.editorExtra = 0;
+        if (this.conversationEditorExtra !== 0) {
+          this.conversationEditorExtra = 0;
+        }
+      }
+      this.refreshSuggestionsOnDraft();
+      this.scheduleConversationEditorMeasure();
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(draft);
+      }
+    }
+    const ready: boolean = nextRaw.trim().length > 0;
+    if (this.sessionHasText !== ready) {
+      this.sessionHasText = ready;
+    }
+  }
+
+  private composerEditSink(draft: MobileTextDraft, revision: number): (text: string) => void {
+    return (text: string): void => {
+      this.editSessionFromEditor(draft, revision, text);
+    };
+  }
+
+  private editorForRaw(raw: string): MobileReferenceEditor {
+    if (this.composerEditorCache !== undefined && this.composerEditorCacheRaw === raw) {
+      return this.composerEditorCache;
+    }
+    const editor: MobileReferenceEditor = new MobileReferenceEditor(raw);
+    this.composerEditorCacheRaw = raw;
+    this.composerEditorCache = editor;
+    return editor;
+  }
+
+  private composerRawText(): string {
+    if (this.dictation !== undefined && this.dictationActive() && !this.dictationTargetHome) {
+      return this.dictationPreview;
+    }
+    return this.sessionInput.text;
+  }
+
+  private composerDisplayCaret(editor: MobileReferenceEditor): number {
+    const caret: number = this.sessionInput.caret;
+    if (caret < 0) {
+      return editor.display.length;
+    }
+    let displayCaret: number = editor.toDisplay(caret);
+    if (displayCaret < 0) {
+      displayCaret = 0;
+    }
+    if (displayCaret > editor.display.length) {
+      displayCaret = editor.display.length;
+    }
+    return displayCaret;
+  }
+
+  private displayRangeEditable(editor: MobileReferenceEditor, start: number, end: number): boolean {
+    if (start < 0 || end < start || end > editor.display.length) {
+      return false;
+    }
+    for (let i: number = start; i < end; i++) {
+      if (editor.toWire(i + 1) !== editor.toWire(i) + 1) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** 建议浮层底边贴在输入卡上沿外侧，只覆盖消息区，不改变输入浮层测量高度。 */
   private conversationSuggestionLift(): number {
     return this.detailComposerContentHeight() + COMPOSER_SHADOW_TOP_ROOM + 4;
   }
 
   private composerCaretForEditor(_revision: number): number {
-    const text: string = this.editorText(_revision);
-    const caret: number = this.sessionInput.caret;
-    if (caret < 0) {
-      return text.length;
-    }
-    return caret > text.length ? text.length : caret;
+    const editor: MobileReferenceEditor = this.editorForRaw(this.composerRawText());
+    return this.composerDisplayCaret(editor);
   }
 
+  /** 保留旧契约辅助：按给定文本长度夹取草稿光标（显示边界热路径改用 composerDisplayCaret）。 */
   private composerCurrentCaret(text: string): number {
     const caret: number = this.sessionInput.caret;
     if (caret < 0) {
@@ -6334,8 +6466,26 @@ export struct MobileShell {
     if (draft !== this.sessionInput || revision !== this.editorRevision) {
       return;
     }
+    const editor: MobileReferenceEditor = this.editorForRaw(this.composerRawText());
+    const displayLength: number = editor.display.length;
+    let displayStart: number = selectionStart;
+    if (displayStart < 0) {
+      displayStart = 0;
+    }
+    if (displayStart > displayLength) {
+      displayStart = displayLength;
+    }
+    let displayEnd: number = selectionEnd;
+    if (displayEnd < 0) {
+      displayEnd = 0;
+    }
+    if (displayEnd > displayLength) {
+      displayEnd = displayLength;
+    }
+    this.composerSelectionStart = displayStart;
+    this.composerSelectionEnd = displayEnd;
     const length: number = draft.text.length;
-    let caret: number = selectionEnd;
+    let caret: number = editor.toWire(displayEnd);
     if (caret < 0) {
       caret = 0;
     }
@@ -6343,8 +6493,11 @@ export struct MobileShell {
       caret = length;
     }
     if (draft.caretPending) {
-      const cached: number = draft.caret < 0 ? length : (draft.caret > length ? length : draft.caret);
-      const edgeReset: boolean = caret === 0 || caret === length;
+      let cached: number = draft.caret < 0 ? length : draft.caret;
+      if (cached > length) {
+        cached = length;
+      }
+      const edgeReset: boolean = displayEnd === 0 || displayEnd === displayLength;
       if (caret !== cached && edgeReset && (draft.caretPendingFocused || !this.conversationComposerFocused)) {
         return;
       }
@@ -6501,16 +6654,105 @@ export struct MobileShell {
 
   private referenceSuggestionItems(candidates: ReferenceCandidate[]): MobileSuggestion[] {
     const items: MobileSuggestion[] = [];
-    for (let i: number = 0; i < candidates.length && items.length < MOBILE_SUGGESTION_REFERENCE_LIMIT; i++) {
+    const picked: ReferenceCandidate[] = [];
+    const inserts: string[] = [];
+    const titles: string[] = [];
+    const kinds: string[] = [];
+    for (let i: number = 0; i < candidates.length && picked.length < MOBILE_SUGGESTION_REFERENCE_LIMIT; i++) {
       const candidate: ReferenceCandidate = candidates[i];
       const insert: string = mobileSuggestionSafeInsert(candidate.insert);
       if (insert.length === 0) {
         continue;
       }
+      picked.push(candidate);
+      inserts.push(insert);
+      kinds.push(candidate.kind.length > 0 ? candidate.kind : 'file');
+      titles.push(candidate.label.length > 0 ? candidate.label : insert);
+    }
+    const sessionTitleCounts: Map<string, number> = new Map<string, number>();
+    for (let i: number = 0; i < picked.length; i++) {
+      if (kinds[i] === 'session') {
+        const count: number = sessionTitleCounts.get(titles[i]) ?? 0;
+        sessionTitleCounts.set(titles[i], count + 1);
+      }
+    }
+    const now: Date = new Date();
+    const timeTexts: string[] = [];
+    const timeCounts: Map<string, number> = new Map<string, number>();
+    for (let i: number = 0; i < picked.length; i++) {
+      let timeText: string = '';
+      const createdAt: number | undefined = picked[i].createdAt;
+      if (kinds[i] === 'session' && (sessionTitleCounts.get(titles[i]) ?? 0) > 1
+        && createdAt !== undefined && Number.isFinite(createdAt) && createdAt > 0
+        && createdAt <= 8640000000000000) {
+        const created: Date = new Date(createdAt);
+        if (!Number.isNaN(created.getTime())) {
+          const hourNum: number = created.getHours();
+          const minuteNum: number = created.getMinutes();
+          const secondNum: number = created.getSeconds();
+          const hour: string = hourNum < 10 ? `0${hourNum}` : `${hourNum}`;
+          const minute: string = minuteNum < 10 ? `0${minuteNum}` : `${minuteNum}`;
+          const second: string = secondNum < 10 ? `0${secondNum}` : `${secondNum}`;
+          timeText = `${hour}:${minute}:${second}`;
+          if (created.getFullYear() !== now.getFullYear() || created.getMonth() !== now.getMonth()
+            || created.getDate() !== now.getDate()) {
+            const monthNum: number = created.getMonth() + 1;
+            const dayNum: number = created.getDate();
+            const month: string = monthNum < 10 ? `0${monthNum}` : `${monthNum}`;
+            const day: string = dayNum < 10 ? `0${dayNum}` : `${dayNum}`;
+            timeText = `${month}-${day} ${timeText}`;
+          }
+          const timeKey: string = titles[i] + MOBILE_SUGGESTION_SEPARATOR + timeText;
+          const count: number = timeCounts.get(timeKey) ?? 0;
+          timeCounts.set(timeKey, count + 1);
+        }
+      }
+      timeTexts.push(timeText);
+    }
+    const timeSeen: Map<string, number> = new Map<string, number>();
+    const undatedSeen: Map<string, number> = new Map<string, number>();
+    for (let i: number = 0; i < picked.length; i++) {
+      const candidate: ReferenceCandidate = picked[i];
+      const kind: string = kinds[i];
+      const title: string = titles[i];
+      const insert: string = inserts[i];
+      let detail: string = candidate.detail;
+      if (kind === 'session') {
+        const sameName: boolean = (sessionTitleCounts.get(title) ?? 0) > 1;
+        if (sameName) {
+          const timeText: string = timeTexts[i];
+          if (timeText.length > 0) {
+            const timeKey: string = title + MOBILE_SUGGESTION_SEPARATOR + timeText;
+            if ((timeCounts.get(timeKey) ?? 0) > 1) {
+              const ordinal: number = (timeSeen.get(timeKey) ?? 0) + 1;
+              timeSeen.set(timeKey, ordinal);
+              detail = `${timeText} #${ordinal}`;
+            } else {
+              detail = timeText;
+            }
+          } else {
+            const ordinal: number = (undatedSeen.get(title) ?? 0) + 1;
+            undatedSeen.set(title, ordinal);
+            detail = `#${ordinal}`;
+          }
+        } else if (candidate.sameWorkspace === true) {
+          detail = '';
+        } else {
+          let tail: string = candidate.detail;
+          while (tail.length > 1 && (tail.endsWith('/') || tail.endsWith('\\'))) {
+            tail = tail.substring(0, tail.length - 1);
+          }
+          const slash: number = Math.max(tail.lastIndexOf('/'), tail.lastIndexOf('\\'));
+          if (slash >= 0 && slash < tail.length - 1) {
+            tail = tail.substring(slash + 1);
+          }
+          detail = tail;
+        }
+      }
       items.push({
-        kind: candidate.kind.length > 0 ? candidate.kind : 'file',
-        title: candidate.label.length > 0 ? candidate.label : insert,
-        detail: candidate.detail,
+        kind: kind,
+        title: title,
+        detail: detail,
         insert: insert
       });
     }
@@ -6541,7 +6783,8 @@ export struct MobileShell {
     if (start < 0 || end < start || end > draft.text.length) {
       return false;
     }
-    if (draft.text.substring(start, end) !== this.suggestionRaw) {
+    const display: string = this.editorForRaw(draft.text).display;
+    if (end > display.length || display.substring(start, end) !== this.suggestionRaw) {
       return false;
     }
     return true;
@@ -6572,7 +6815,8 @@ export struct MobileShell {
     if (start < 0 || end < start || end > draft.text.length) {
       return false;
     }
-    if (draft.text.substring(start, end) !== this.suggestionRaw) {
+    const slashDisplay: string = this.editorForRaw(draft.text).display;
+    if (end > slashDisplay.length || slashDisplay.substring(start, end) !== this.suggestionRaw) {
       return false;
     }
     return true;
@@ -6609,8 +6853,9 @@ export struct MobileShell {
 
   /** 输入或光标变化后重算触发；普通正文直接清空且不发任何主机请求。 */
   private refreshSuggestionsOnDraft(): void {
-    const text: string = this.sessionInput.text;
-    const caret: number = this.composerCurrentCaret(text);
+    const editor: MobileReferenceEditor = this.editorForRaw(this.sessionInput.text);
+    const text: string = editor.display;
+    const caret: number = this.composerDisplayCaret(editor);
     const hasSuggestionState: boolean = this.suggestionTimer >= 0 || this.suggestionTrigger.length > 0
       || this.suggestionSignature.length > 0 || this.suggestionStart >= 0 || this.suggestionEnd >= 0
       || this.suggestionQuery.length > 0 || this.suggestionRaw.length > 0 || this.suggestionOwnerKey.length > 0
@@ -6686,7 +6931,7 @@ export struct MobileShell {
       return;
     }
     const trigger: MobileSuggestionTrigger | undefined = detectMobileSuggestion(text, caret);
-    if (trigger === undefined) {
+    if (trigger === undefined || !this.displayRangeEditable(editor, trigger.start, trigger.end)) {
       if (!hasSuggestionState) {
         return;
       }
@@ -6778,7 +7023,8 @@ export struct MobileShell {
       this.clearSuggestions();
       return;
     }
-    const text: string = draft.text;
+    const editor: MobileReferenceEditor = this.editorForRaw(draft.text);
+    const text: string = editor.display;
     if (this.suggestionStart < 0 || this.suggestionEnd < this.suggestionStart || this.suggestionEnd > text.length
       || this.suggestionStart > text.length) {
       this.clearSuggestions();
@@ -6824,8 +7070,43 @@ export struct MobileShell {
     if (edit.text === text) {
       return;
     }
-    draft.edit(edit.text);
-    draft.caret = edit.caret;
+    let nextRaw: string = '';
+    let sessionCaretDisplay: number = -1;
+    if (trigger === '@' && item.kind === 'session') {
+      const probe: MobileReferenceEditor = new MobileReferenceEditor(insert);
+      if (probe.toWire(1) !== 2 || probe.toWire(probe.display.length) !== insert.length) {
+        return;
+      }
+      const baseLength: number = text.length - (this.suggestionEnd - this.suggestionStart);
+      let pieceLength: number = edit.text.length - baseLength;
+      if (pieceLength < insert.length) {
+        pieceLength = insert.length;
+      }
+      let spaced: string = insert;
+      for (let i: number = insert.length; i < pieceLength; i++) {
+        spaced += ' ';
+      }
+      const wireStart: number = editor.toWire(this.suggestionStart);
+      const wireEnd: number = editor.toWire(this.suggestionEnd);
+      const rawText: string = draft.text;
+      nextRaw = rawText.substring(0, wireStart) + spaced + rawText.substring(wireEnd);
+      sessionCaretDisplay = this.suggestionStart + probe.display.length + (pieceLength - insert.length);
+    } else {
+      nextRaw = editor.edit(edit.text, this.suggestionStart, this.suggestionEnd);
+    }
+    if (nextRaw === draft.text) {
+      return;
+    }
+    const nextEditor: MobileReferenceEditor = this.editorForRaw(nextRaw);
+    draft.edit(nextRaw);
+    let nextCaretDisplay: number = sessionCaretDisplay >= 0 ? sessionCaretDisplay : edit.caret;
+    if (nextCaretDisplay < 0) {
+      nextCaretDisplay = 0;
+    }
+    if (nextCaretDisplay > nextEditor.display.length) {
+      nextCaretDisplay = nextEditor.display.length;
+    }
+    draft.caret = nextEditor.toWire(nextCaretDisplay);
     if (trigger === '/' && item.kind === 'command') {
       const chosen: CommandCandidate | undefined = this.findSuggestionCommand(item.title);
       if (chosen !== undefined) {
@@ -6838,9 +7119,11 @@ export struct MobileShell {
     } else if (trigger === '/' && item.kind === 'skill') {
       this.chosenCommands.delete(draft);
     }
-    this.suggestionDismissed = this.suggestionIdentityAt(edit.text, edit.caret, draft.version);
+    this.suggestionDismissed = this.suggestionIdentityAt(nextEditor.display, nextCaretDisplay, draft.version);
     this.clearSuggestions();
     this.syncEditor();
+    this.composerSelectionStart = nextCaretDisplay;
+    this.composerSelectionEnd = nextCaretDisplay;
     if (this.mobileDraftStore !== undefined) {
       this.persistMobileDraft(draft);
     }
@@ -16891,12 +17174,12 @@ export struct MobileShell {
     };
   }
 
-  // 显式订阅外部修订号；普通按键由原生编辑器持有，不逐键重设文本。
+  // 显式订阅外部修订号；普通按键由原生编辑器持有，不逐键重设文本；只向 TextArea 暴露引用显示文本。
   private editorText(_revision: number): string {
     if (this.dictation !== undefined && this.dictationActive() && !this.dictationTargetHome) {
-      return this.dictationPreview;
+      return this.editorForRaw(this.dictationPreview).display;
     }
-    return this.sessionInput.text;
+    return this.editorForRaw(this.sessionInput.text).display;
   }
 
   private dictationActive(): boolean {
@@ -17264,10 +17547,14 @@ export struct MobileShell {
       return;
     }
     if (targetDraft.text === this.dictationBaseText) {
-      targetDraft.edit(this.dictationBaseText + text);
+      const baseEditor: MobileReferenceEditor = this.editorForRaw(this.dictationBaseText);
+      const baseDisplay: string = baseEditor.display;
+      targetDraft.edit(baseEditor.edit(baseDisplay + text, baseDisplay.length, baseDisplay.length));
     } else if (targetDraft.text.startsWith(this.dictationBaseText)) {
       // 听写期间用户在末尾继续输入：保留并追加，不覆盖并发编辑。
-      targetDraft.edit(targetDraft.text + text);
+      const currentEditor: MobileReferenceEditor = this.editorForRaw(targetDraft.text);
+      const currentDisplay: string = currentEditor.display;
+      targetDraft.edit(currentEditor.edit(currentDisplay + text, currentDisplay.length, currentDisplay.length));
     } else {
       this.showDictationNotice('draft-changed');
       return;
@@ -17816,7 +18103,7 @@ export struct MobileShell {
         })
         .onTextSelectionChange((this.composerSelectionSink(this.sessionInput, this.editorRevision)))
         .onAppear((): void => { this.onConversationEditorAppear(); })
-        .onChange((text: string): void => { this.editSessionInput(text); })
+        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))
         .accessibilityText('消息输入框')
         .fontSize(16)
         .lineHeight(COMPOSER_EDITOR_LINE_HEIGHT)

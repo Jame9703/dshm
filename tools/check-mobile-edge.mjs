@@ -578,14 +578,25 @@ export function judge(source) {
     '仅保留输入浮层 HitTestMode.Transparent 的滚动穿透，顶部手动遮罩移除后不得残留 HitTestMode.None 拦截层');
   require(compactView.endsWith(".hitTestBehavior(HitTestMode.Transparent)}.width('100%').height('100%').backgroundColor(this.nativeDark?'#101010':'#FFFFFF')}"),
     '输入浮层外层结构、滚动穿透与不透明底色不得改动或追加蒙层');
+  const editSinkBinding = '.onChange(this.composerEditSink(this.sessionInput, this.editorRevision))';
+  const editSinkBody = extractMethodBody(source, 'private composerEditSink(');
+  const editFromEditorBody = extractMethodBody(source, 'private editSessionFromEditor(');
   require(composer.includes('this.ConversationBarSurface()')
     && composer.includes("TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',\n        controller: this.conversationEditorController })")
     && !composer.includes('TextInput(')
     && composer.includes('.enterKeyType(EnterKeyType.NEW_LINE)')
-    && composer.includes('this.editSessionInput(text);')
+    && composer.includes(editSinkBinding)
+    && (composer.match(/\.onChange\(/g) || []).length === 1
+    && !composer.includes('this.editSessionInput(')
+    && editSinkBody.includes('this.editSessionFromEditor(draft, revision, text);')
+    && editSinkBody.includes('(text: string): void => {')
+    && !editSinkBody.includes('editSessionInput(')
+    && editFromEditorBody.includes('draft.edit(nextRaw);')
+    && !editFromEditorBody.includes('sendDraft')
+    && !editFromEditorBody.includes('sendPrompt')
     && !composer.includes('.onSubmit(')
     && !composer.includes('this.sendDraft()'),
-    '输入浮层与草稿编辑接线不得被渐隐改动：必须为多行 TextArea 且回车换行，不得触发 onSubmit 发送');
+    '输入浮层与草稿编辑接线不得被渐隐改动：必须为多行 TextArea 且回车换行，onChange 须经 composerEditSink → editSessionFromEditor 真正回调链写入草稿，不得触发 onSubmit 发送');
   const compactComposer = compactCode(composer);
   require(/\.height\(this\.[A-Za-z0-9_]+(?:\([^)]*\))?\)/.test(compactComposer)
     && !/\.height\(44\)/.test(compactComposer),
@@ -771,8 +782,14 @@ function selfTest(shell) {
       "TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',",
       "TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',")],
     ['回车仍触发 onSubmit 发送', () => replaceOnce(shell,
-      '        .onChange((text: string): void => { this.editSessionInput(text); })',
-      '        .onChange((text: string): void => { this.editSessionInput(text); })\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })')],
+      '        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))',
+      '        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })')],
+    ['onChange 绕过 composerEditSink', () => inComposer(shell,
+      '.onChange(this.composerEditSink(this.sessionInput, this.editorRevision))',
+      '.onChange((text: string): void => { this.editSessionInput(text); })')],
+    ['composerEditSink 未转交 editSessionFromEditor', () => replaceOnce(shell,
+      '      this.editSessionFromEditor(draft, revision, text);',
+      '      this.editSessionInput(text);')],
     ['多行输入框高度写死 44vp', () => replaceOnce(shell,
       '        .position({ x: this.expandedComposer() ? 26 : 64,',
       '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,')],

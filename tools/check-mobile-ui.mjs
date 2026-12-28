@@ -136,6 +136,8 @@ function conversationChecks(page) {
   const title = get('detailTitleBarContent');
   const scroll = get('scrollConversationToBottom');
   const composer = get('ConversationComposer');
+  const composerEditSink = get('composerEditSink');
+  const editSessionFromEditor = get('editSessionFromEditor');
   const surface = get('ConversationBarSurface');
   const banner = get('ConversationGoalBanner');
   const tools = get('conversationTools');
@@ -221,7 +223,14 @@ function conversationChecks(page) {
       && /\.barBackgroundBlurStyle\(BlurStyle\.NONE\)(?:\.focusOnTouch\(false\))?TextArea\(\{text:this\.editorText\(this\.editorRevision\),placeholder:/.test(composer)
       && composer.includes('.id(COMPOSER_INPUT_ID_CONVERSATION)')
       && composer.includes('.enableKeyboardOnFocus(true)')
-      && composer.includes('this.editSessionInput(text)')
+      && composer.includes('.onChange(this.composerEditSink(this.sessionInput,this.editorRevision))')
+      && !composer.includes('this.editSessionInput(text)')
+      && composerEditSink.includes('this.editSessionFromEditor(draft,revision,text)')
+      && editSessionFromEditor.includes('if(draft!==this.sessionInput||revision!==this.editorRevision){return;}')
+      && editSessionFromEditor.includes('constpreviousVersion:number=draft.version;')
+      && editSessionFromEditor.includes('draft.edit(nextRaw)')
+      && editSessionFromEditor.includes('if(draft.version!==previousVersion){')
+      && editSessionFromEditor.includes('this.persistMobileDraft(draft)')
       && !composer.includes('TextInput(') && !composer.includes('this.sendDraft()')
       && !surface.includes('TextInput(') && !surface.includes('TextArea(') && get('editorText').includes('this.sessionInput.text')
       && !composer.includes('.onSubmit(') && composer.includes('.onChange('),
@@ -714,8 +723,14 @@ if (process.argv.includes('--self-test')) {
     ['.hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)', '.hitTestBehavior(HitTestMode.Default)'],
     ["TextArea({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',",
       "TextInput({ text: this.editorText(this.editorRevision), placeholder: '给 DSH 发消息…',"],
-    ['        .onChange((text: string): void => { this.editSessionInput(text); })',
-      '        .onChange((text: string): void => { this.editSessionInput(text); })\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })'],
+    ['        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))',
+      '        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })'],
+    ['        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))',
+      '        .onChange((text: string): void => { this.editSessionInput(text); })'],
+    ['  private editSessionFromEditor(draft: MobileTextDraft, revision: number, displayText: string): void {\n    if (draft !== this.sessionInput || revision !== this.editorRevision) {',
+      '  private editSessionFromEditor(draft: MobileTextDraft, revision: number, displayText: string): void {\n    if (false) {'],
+    ['    if (draft.version !== previousVersion) {\n      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);',
+      '    if (true) {\n      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);'],
     ['        .position({ x: this.expandedComposer() ? 26 : 64,',
       '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'],
     ['submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}'],

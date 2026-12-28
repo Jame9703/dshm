@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * 门禁：手机端 `@` 引用按需查询（mobileReferences）与 Wire 投影。
  *
@@ -60,9 +60,10 @@ function compile(hub, wire) {
   const wireNames = ['referenceQueryBody', 'referenceCandidateList', 'safeFileReferencePath',
     'formatFileReferenceMention', 'sanitizeReferenceText', 'safeSessionReferenceMention',
     'fileReferencesPayload', 'fileReferencesEndpoint', 'sessionReferencesPayload', 'sessionReferencesEndpoint',
-    'projectFileReferences', 'projectSessionReferences'];
+    'projectFileReferences', 'projectSessionReferences', 'safeSessionCreatedAt'];
   const wireCode = [
-    ...['REFERENCE_CONTROL_PATTERN', 'MAX_FILE_REFERENCE_CANDIDATES', 'MAX_SESSION_REFERENCE_CANDIDATES']
+    ...['REFERENCE_CONTROL_PATTERN', 'MAX_FILE_REFERENCE_CANDIDATES', 'MAX_SESSION_REFERENCE_CANDIDATES',
+      'MAX_SESSION_CREATED_AT']
       .map(n => takeConst(wire, n)),
     ...wireNames.map(n => takeFunction(wire, n)),
     takeFunction(wire, 'readString')
@@ -210,6 +211,60 @@ async function verify(hub = hubSource, wire = wireSource) {
   const manySessions = Array.from({ length: 100 }, (_, i) =>
     ({ sessionId: 's' + i, label: 'T' + i, mention: mention('T' + i, 's' + i), cwd: '/w' }));
   assert.equal(api.projectSessionReferences(manySessions).length, 30);
+  assert.equal('createdAt' in sessions[0] || 'sameWorkspace' in sessions[0], false, 'Host 未提供可选字段时不得凭空设置');
+
+  // 3b) createdAt / sameWorkspace：仅 Host 字段合法时附加，既有 insert/label/detail 与过滤规则不变。
+  const fresh = (extra, id = 'S2', label = 'Other') =>
+    Object.assign({ sessionId: id, label, mention: mention(label, id), cwd: '/w' }, extra);
+  const rich = api.projectSessionReferences([
+    fresh({ createdAt: 1700000000000, sameWorkspace: true }, 'A', 'A'),
+    fresh({ createdAt: 1, sameWorkspace: false }, 'B', 'B'),
+    fresh({ createdAt: 8640000000000000 }, 'C', 'C'),
+    fresh({ createdAt: 8640000000000001, sameWorkspace: 'true' }, 'D', 'D'),
+    fresh({ createdAt: 0, sameWorkspace: 1 }, 'E', 'E'),
+    fresh({ createdAt: -1, sameWorkspace: null }, 'F', 'F'),
+    fresh({ createdAt: 1.5, sameWorkspace: undefined }, 'G', 'G'),
+    fresh({ createdAt: Number.MAX_SAFE_INTEGER, sameWorkspace: new Date() }, 'H', 'H'),
+    fresh({ createdAt: NaN, sameWorkspace: {} }, 'I', 'I'),
+    fresh({ createdAt: Infinity, sameWorkspace: [] }, 'J', 'J'),
+    fresh({ createdAt: '1700000000000', sameWorkspace: true }, 'K', 'K'),
+    fresh({ createdAt: true, sameWorkspace: true }, 'L', 'L'),
+    fresh({ createdAt: null, sameWorkspace: true }, 'M', 'M'),
+    fresh({ sameWorkspace: true }, 'N', 'N'),
+    fresh({ createdAt: 1700000000000 }, 'O', 'O')
+  ]);
+  assert.deepEqual(plain(rich.map(x => [x.label, x.insert, x.detail])),
+    'ABCDEFGHIJKLMNO'.split('').map(c => [c, mention(c, c), '/w']));
+  assert.deepEqual(plain(rich[0]).createdAt, 1700000000000);
+  assert.equal(rich[0].sameWorkspace, true);
+  assert.equal(rich[1].createdAt, 1);
+  assert.equal(rich[1].sameWorkspace, false);
+  assert.equal(rich[2].createdAt, 8640000000000000, 'Date 可表示的最大毫秒仍合法');
+  assert.equal('sameWorkspace' in rich[2], false);
+  for (let i = 3; i <= 11; i++) {
+    assert.equal('createdAt' in rich[i], false, '非法 createdAt 不得设置：' + rich[i].label);
+  }
+  for (const i of [3, 4, 5, 6, 7, 8, 9]) {
+    assert.equal('sameWorkspace' in rich[i], false, '非法 sameWorkspace 不得设置：' + rich[i].label);
+  }
+  assert.equal(rich[10].sameWorkspace, true);
+  assert.equal(rich[11].sameWorkspace, true);
+  assert.equal('createdAt' in rich[12], false);
+  assert.equal(rich[12].sameWorkspace, true);
+  assert.equal('createdAt' in rich[13], false, '缺失 createdAt 不得默认 0');
+  assert.equal(rich[13].sameWorkspace, true);
+  assert.equal(rich[14].createdAt, 1700000000000);
+  assert.equal('sameWorkspace' in rich[14], false, '缺失 sameWorkspace 不得默认 false');
+  const projectedFiles = files.find(x => x.label === 'src/main.ts');
+  assert.equal('createdAt' in projectedFiles || 'sameWorkspace' in projectedFiles, false);
+  const rejected = api.projectSessionReferences([
+    fresh({ createdAt: 1700000000000, sameWorkspace: true }, 'self', 'Self'),
+    fresh({ createdAt: 1700000000000, sameWorkspace: true }, 'X', 'bad')
+  ].map(x => x.sessionId === 'X' ? Object.assign({}, x, { mention: '@session:X' }) : x), 'self');
+  assert.equal(rejected.length, 0);
+  assert.equal(api.projectSessionReferences(manySessions.map(x => Object.assign({}, x, {
+    createdAt: 1700000000000, sameWorkspace: true
+  }))).length, 30, '附加字段不改变上限');
 
   // 4) 手机按需并行、直接返回、不更新全局快照、不 notify、不记录 query。
   {
@@ -402,7 +457,14 @@ if (process.argv.includes('--self-test')) {
     ['文件候选数量无上限', 'for (let i = 0; i < list.length && out.length < limit; i++) {',
       'for (let i = 0; i < list.length; i++) {'],
     ['query 控制字符未拦截', 'if (agentId.length === 0 || query.length > 1024 || REFERENCE_CONTROL_PATTERN.test(query)) {',
-      'if (agentId.length === 0) {']
+      'if (agentId.length === 0) {'],
+    ['createdAt 非正数未过滤', '!Number.isSafeInteger(value) || value <= 0 ||',
+      '!Number.isSafeInteger(value) ||'],
+    ['createdAt 超 Date 范围未过滤',
+      'value > MAX_SESSION_CREATED_AT) {\n    return undefined;\n  }\n  const date: Date = new Date(value);\n  return date.getTime() === value ? value : undefined;',
+      'false) {\n    return undefined;\n  }\n  return value;'],
+    ['sameWorkspace 非布尔未过滤', "if (typeof sameWorkspace === 'boolean') {", 'if (typeof sameWorkspace !== \'undefined\') {'],
+    ['可选字段缺失时默认填充', 'if (createdAt !== undefined) {', 'if (true) {']
   ];
   for (const [name, from, to] of WIRE_MUTANTS) {
     assert.ok(wireSource.includes(from), '自测变异锚点缺失：' + name);

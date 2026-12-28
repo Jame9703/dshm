@@ -109,7 +109,14 @@ for (const mod of mods) {
 const mobileShell = read('phone/src/main/ets/mobile/MobileShell.ets');
 ok(mobileShell.includes('TextArea({ text: $$this.homeInput.text') &&
   mobileShell.includes('TextArea({ text: this.editorText(this.editorRevision)') &&
-  mobileShell.includes('this.editSessionInput(text)') && mobileShell.includes('this.syncEditor()') &&
+  mobileShell.includes('.onChange(this.composerEditSink(this.sessionInput, this.editorRevision))') &&
+  !mobileShell.includes('.onChange((text: string): void => { this.editSessionInput(text); })') &&
+  mobileShell.includes('this.editSessionFromEditor(draft, revision, text)') &&
+  mobileShell.includes('if (draft !== this.sessionInput || revision !== this.editorRevision) {') &&
+  mobileShell.includes('const previousVersion: number = draft.version;') &&
+  mobileShell.includes('if (draft.version !== previousVersion) {') &&
+  mobileShell.includes('this.editSessionInput(draft.text + before + quote') &&
+  mobileShell.includes('this.syncEditor()') &&
   !mobileShell.includes('$$this.sessionInput.text'),
   'phone 首页双向绑定，详情输入由原生控件持有，切换和回执按版本同步');
 

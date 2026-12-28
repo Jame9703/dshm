@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL = 'phone/src/main/ets/mobile/MobileShell.ets';
+const EDITOR = 'phone/src/main/ets/mobile/MobileReferenceEditor.ets';
 const STORE = 'phone/src/main/ets/mobile/MobileDraftStore.ets';
 const STRINGS = 'phone/src/main/resources/base/element/mobile_draft_recovery.json';
 const UPSTREAM = 'dist/core/work/dsh-core-0.3.0-rc.5+dshm.52/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/stores.ts';
@@ -59,11 +60,12 @@ function stripTs(source) {
     let line = raw;
     line = line.replace(/\(([^()]*)\)\s*:\s*[A-Za-z0-9_$.<>\[\]|\s]+\s*=>/g,
       (_m, params) => '(' + stripParams(params) + ') =>');
-    const method = line.match(/^(\s*)(?:export\s+)?(?:private\s+|public\s+|protected\s+)?(?:async\s+)?([A-Za-z_$][\w$]*)\s*\((.*)\)\s*(?::\s*[A-Za-z0-9_$.<>\[\]|\s]+)?\s*\{\s*$/);
+    const method = line.match(/^(\s*)((?:export\s+)?(?:private\s+|public\s+|protected\s+)?(?:async\s+)?(?:function\s+)?)([A-Za-z_$][\w$]*)\s*\((.*)\)\s*(?::\s*[A-Za-z0-9_$.<>\[\]|\s]+)?\s*\{\s*$/);
     if (method) {
       const keywords = new Set(['if', 'while', 'for', 'switch', 'catch', 'else', 'do']);
-      if (!keywords.has(method[2])) {
-        line = method[1] + method[2] + '(' + stripParams(method[3]) + ') {';
+      if (!keywords.has(method[3])) {
+        line = method[1] + method[2].replace(/\b(?:private|public|protected)\s+/g, '') +
+          method[3] + '(' + stripParams(method[4]) + ') {';
       }
     }
     line = line.replace(
@@ -72,9 +74,38 @@ function stripTs(source) {
     line = line.replace(
       /^(\s*)(?:export\s+)?(const|let)\s+([A-Za-z_$][\w$]*)\s*:\s*[A-Za-z0-9_$.<>\[\]|\s]+?\s*(=|;)/,
       '$1$2 $3$4');
+    line = line.replace(
+      /\b(const|let)\s+([A-Za-z_$][\w$]*)\s*:\s*[A-Za-z0-9_$.<>\[\]|\s]+?\s*(=|;)/g,
+      '$1 $2$3');
     out.push(line);
   }
   return out.join('\n');
+}
+
+function collapseMethodHeaders(source) {
+  const lines = source.replace(/\r/g, '').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (/^\s+(?:(?:private|public|protected)\s+)?(?:constructor|[A-Za-z_$][\w$]*)\s*\(/.test(line) &&
+      !/\)\s*(?::\s*[A-Za-z0-9_$.<>\[\]|\s]+)?\s*\{\s*$/.test(line)) {
+      let joined = line;
+      while (i + 1 < lines.length && !/\)\s*(?::\s*[A-Za-z0-9_$.<>\[\]|\s]+)?\s*\{\s*$/.test(joined)) {
+        i++;
+        joined += ' ' + lines[i].trim();
+      }
+      line = joined;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+/** 编译真实来源 MobileReferenceEditor，供草稿恢复自测走 raw/display 映射。 */
+function loadReferenceEditor() {
+  const source = collapseMethodHeaders(read(EDITOR));
+  const js = stripTs(source).replace(/^export\s+/gm, '');
+  return vm.runInNewContext(js + '\n;({ MobileReferenceEditor })', {}).MobileReferenceEditor;
 }
 
 function staticChecks() {
@@ -321,7 +352,8 @@ function buildHarness() {
     'noteSessionDraftAttachmentAdded', 'persistMobileDraft', 'persistActiveMobileDrafts',
     'clearMobileDraftRow', 'restoreMobileDraft', 'flushMobileDraftsNow', 'selectComposer',
     'editSessionInput', 'editHomeInput', 'acknowledgeSessionInput', 'removeAttachment',
-    'writeHomeDictationPreview', 'restoreHomeDictationPreview', 'applyComposerSelection'];
+    'writeHomeDictationPreview', 'restoreHomeDictationPreview', 'editorForRaw', 'composerRawText',
+    'composerDisplayCaret', 'displayRangeEditable', 'applyComposerSelection'];
   const methods = names.map((name) => extractMethod(body, name)).join('\n\n');
   const code = [
     'function adjustMobileCaretAfterEdit(prev, next, caret) { return next.length; }',
@@ -333,6 +365,7 @@ function buildHarness() {
     MobileDraftStore: FakeStore,
     MobileTextDraft: FakeDraft,
     MobileHomeDraft: FakeDraft,
+    MobileReferenceEditor: loadReferenceEditor(),
     getContext: () => ({}),
     localized: (_ctx, res) => res,
     $r: (name) => name,
@@ -355,6 +388,8 @@ function makeShell(store) {
     latestAssistantId: '', detailFirstVisible: 0, jumpAnchorId: '', historyGesture: false,
     historyReachedStart: false, historyTouch: false, olderRequestKey: '', olderTicket: 0,
     conversationEditorExtra: 0, sessionHasText: false, editorRevision: 0,
+    composerEditorCacheRaw: '', composerEditorCache: undefined,
+    composerSelectionStart: -1, composerSelectionEnd: -1,
     editCalls: 0, flushNow: 0, sent: 0,
     snap: { selectedSessionId: '', attachments: [] },
     hub: {
@@ -689,6 +724,24 @@ function selfTest() {
     ui.restoreHomeDictationPreview(ui.homeInput, '临时听写预览', '基线');
     assert.equal(ui.homeInput.text, '基线');
     assert.equal(store.puts.length, putsBefore, '听写回滚不得触发入库');
+  }
+
+  // 12. 真实 MobileReferenceEditor 接线：草稿保持 raw 引用，选区刷新不得写成 display。
+  {
+    const store = new FakeStore();
+    const mention = '@[同名](dsh-session:' + Buffer.from(JSON.stringify('id-a')).toString('base64url') + ')';
+    const raw = '前' + mention + '后';
+    const display = '前@同名后';
+    store.seed('h', 's', raw, 1, false);
+    const ui = makeShell(store);
+    ui.setHostSession('h', 's');
+    ui.sessionInput.draftHost = 'h'; ui.sessionInput.draftSession = 's';
+    assert.equal(ui.restoreMobileDraft(ui.sessionInput, 'h', 's', false), true);
+    assert.equal(ui.editorForRaw(raw).display, display, '应使用真实来源 MobileReferenceEditor');
+    assert.equal(ui.composerRawText(), raw);
+    ui.applyComposerSelection(display.length, display.length, ui.sessionInput, ui.editorRevision);
+    assert.equal(store.read('h', 's').text, raw, '选区刷新必须保留 raw 引用原文');
+    assert.equal(store.read('h', 's').caret, raw.length, '选区终点按显示坐标映射回 raw 光标');
   }
 }
 

@@ -9,6 +9,7 @@ import { SessionActivity, getRecord } from './lib/mobile-session-activity.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const mobile = read('phone/src/main/ets/mobile/MobileShell.ets');
+const referenceEditor = read('phone/src/main/ets/mobile/MobileReferenceEditor.ets');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const helpers = read('phone/src/main/ets/mobile/MobileHelpers.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
@@ -26,7 +27,7 @@ const method = (source, name) => {
   return m[0];
 };
 
-function compile(shellSource, hubSource) {
+function compile(shellSource, hubSource, editorSource = referenceEditor) {
   const text = shellSource.match(/^class MobileTextDraft [\s\S]*?^\}/m)?.[0];
   const home = shellSource.match(/^class MobileHomeDraft [\s\S]*?^\}/m)?.[0];
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
@@ -35,6 +36,7 @@ function compile(shellSource, hubSource) {
     'measureConversationEditorHeight', 'onConversationEditorAppear', 'composerSelectionSink', 'applyComposerSelection',
     'conversationEditorVisibleLines', 'conversationEditorMaxExtraHeight', 'conversationEditorExtraHeight', 'conversationEditorHeight',
     'expandedComposer', 'imeLayoutOpen', 'editorText', 'editSessionInput', 'acknowledgeSessionInput',
+    'editSessionFromEditor', 'composerEditSink', 'editorForRaw', 'composerRawText', 'composerDisplayCaret', 'displayRangeEditable',
     'pickHomeAgentPreset', 'clearHomeAgentPreset', 'agentPresetSheetSelected', 'openHomeAgentPresetSheet',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
@@ -73,7 +75,8 @@ function compile(shellSource, hubSource) {
   const suggestionConsts = [...shellSource.matchAll(/^const MOBILE_SUGGESTION_[A-Z_]+: (?:number|string) = .+;$/gm)].map(m => m[0]);
   const composerConsts = [...shellSource.matchAll(/^const COMPOSER_EDITOR_[A-Z_]+: (?:number|string) = .+;$/gm)].map(m => m[0]);
   assert.equal(composerConsts.length, 5, 'missing composer editor constants');
-  const source = [suggestionConsts.join('\n'), composerConsts.join('\n'), suggestionQuery, text, home, actionError, ...commandWire, documentPath,
+  const referenceEditorSource = editorSource.replace(/^export /gm, '');
+  const source = [suggestionConsts.join('\n'), composerConsts.join('\n'), referenceEditorSource, suggestionQuery, text, home, actionError, ...commandWire, documentPath,
     'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
@@ -193,6 +196,7 @@ function fixture(classes) {
     cancelComposerFocusRestore() {}, dictation: undefined, dictationTargetHome: false, dictationPermissionBusy: false,
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
+    composerEditorCacheRaw: '', composerEditorCache: undefined, composerSelectionStart: -1, composerSelectionEnd: -1,
     keyboardOpen: false, imeUnderlayHeight: 0, detailComposerHeight: 0, conversationEditorExtra: 0,
     conversationEditorMeasurePending: false, conversationEditorController: controller,
     suggestionBridge: { shown: [], show(items) { this.shown = items; }, hide() { this.shown = []; } },
@@ -2023,7 +2027,8 @@ if (process.argv.includes('--self-test')) {
     ['if (Math.abs(extra - this.conversationEditorExtra) > 0.5) {', 'if (false) {', 'editor measured state'],
     ['if (!this.detailOpen || !this.active || revision !== this.editorRevision) {',
       'if (!this.detailOpen || !this.active) {', 'stale caret frame'],
-    ['if (draft !== this.sessionInput || revision !== this.editorRevision) {', 'if (false) {', 'stale selection source'],
+    ['if (draft !== this.sessionInput || revision !== this.editorRevision) {\n      return;\n    }\n    const editor: MobileReferenceEditor = this.editorForRaw(this.composerRawText());',
+      'if (false) {\n      return;\n    }\n    const editor: MobileReferenceEditor = this.editorForRaw(this.composerRawText());', 'stale selection source'],
     ['if (caret !== cached && edgeReset && (draft.caretPendingFocused || !this.conversationComposerFocused)) {',
       'if (false) {', 'pending edge selection'],
     ['this.conversationEditorController.caretPosition(this.composerCaretForEditor(revision));',

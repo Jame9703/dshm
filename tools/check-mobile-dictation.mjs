@@ -797,8 +797,20 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
   need(/\.height\(this\.[A-Za-z0-9_]+(?:\([^)]*\))?\)/.test(inputChain)
     && !/\.height\(44\)/.test(inputChain),
     'S14a 输入框高度必须随多行内容增长动态计算，不得写死单行 44vp');
-  need(!composer.includes('.onSubmit('),
-    'S14c 回车必须换行，不得保留 onSubmit 发送');
+  const editSinkBinding = '.onChange(this.composerEditSink(this.sessionInput, this.editorRevision))';
+  const editSink = extractMethod(shell, 'composerEditSink');
+  const editFromEditor = extractMethod(shell, 'editSessionFromEditor');
+  need(!composer.includes('.onSubmit(')
+    && composer.includes(editSinkBinding)
+    && (composer.match(/\.onChange\(/g) || []).length === 1
+    && !composer.includes('this.editSessionInput(')
+    && editSink.includes('this.editSessionFromEditor(draft, revision, text);')
+    && editSink.includes('(text: string): void => {')
+    && !editSink.includes('editSessionInput(')
+    && editFromEditor.includes('draft.edit(nextRaw);')
+    && !editFromEditor.includes('sendDraft')
+    && !editFromEditor.includes('sendPrompt'),
+    'S14c 回车必须换行，不得保留 onSubmit 发送，onChange 须经 composerEditSink → editSessionFromEditor 真正回调链写入草稿');
   need(surface.includes('ConversationSendButton({')
     && surface.includes('submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }'),
     'S14d 发送按钮须保持独立并由按钮显式触发 sendDraft');
@@ -1204,8 +1216,22 @@ async function main() {
       },
       {
         label: '回车仍触发发送',
-        shell: shell.replace('        .onChange((text: string): void => { this.editSessionInput(text); })',
-          '        .onChange((text: string): void => { this.editSessionInput(text); })\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })'),
+        shell: shell.replace('        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))',
+          '        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))\n        .onSubmit(() => { this.sendDraft().catch((_err: Object) => {}); })'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: 'onChange 绕过 composerEditSink',
+        shell: shell.replace('        .onChange(this.composerEditSink(this.sessionInput, this.editorRevision))',
+          '        .onChange((text: string): void => { this.editSessionInput(text); })'),
+        dictation: dictationSource,
+        strings: stringsRaw,
+      },
+      {
+        label: 'composerEditSink 未转交 editSessionFromEditor',
+        shell: shell.replace('      this.editSessionFromEditor(draft, revision, text);',
+          '      this.editSessionInput(text);'),
         dictation: dictationSource,
         strings: stringsRaw,
       },

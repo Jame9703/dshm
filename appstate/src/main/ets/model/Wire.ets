@@ -2215,6 +2215,10 @@ export interface ReferenceCandidate {
   insert: string;
   /** 次要说明 */
   detail: string;
+  /** 会话创建时间（Unix 毫秒）；仅 Host 提供合法正安全整数时存在，文件候选不设置 */
+  createdAt?: number;
+  /** 是否与请求方同工作区；仅 Host 提供布尔值时存在，文件候选不设置 */
+  sameWorkspace?: boolean;
 }
 
 /** `commands/list` 的 args 载荷（具名参数 `agentId`）。 */
@@ -2501,6 +2505,19 @@ function sanitizeReferenceText(text: string, maxLength: number): string {
   return out;
 }
 
+/** ECMAScript Date 可表示的最大时间戳（±8.64e15 毫秒）。 */
+const MAX_SESSION_CREATED_AT: number = 8640000000000000;
+
+/** 仅接受 Millisecond 正安全整数且落在合法 Date 范围内的 Host createdAt。 */
+function safeSessionCreatedAt(value: Object | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 ||
+    value > MAX_SESSION_CREATED_AT) {
+    return undefined;
+  }
+  const date: Date = new Date(value);
+  return date.getTime() === value ? value : undefined;
+}
+
 /** 只接受上游 `@[label](dsh-session:<base64url>)` 形态的会话 mention。 */
 function safeSessionReferenceMention(mention: string): boolean {
   if (mention.length < 16 || mention.length > 4096) {
@@ -2558,12 +2575,21 @@ export function projectSessionReferences(value: Object | undefined, selfSessionI
     if (label.length === 0) {
       continue;
     }
-    out.push({
+    const candidate: ReferenceCandidate = {
       kind: 'session',
       label: label,
       insert: mention,
       detail: sanitizeReferenceText(readString(item, 'cwd'), 300)
-    });
+    };
+    const createdAt: number | undefined = safeSessionCreatedAt(getField(item, 'createdAt'));
+    if (createdAt !== undefined) {
+      candidate.createdAt = createdAt;
+    }
+    const sameWorkspace: Object | undefined = getField(item, 'sameWorkspace');
+    if (typeof sameWorkspace === 'boolean') {
+      candidate.sameWorkspace = sameWorkspace;
+    }
+    out.push(candidate);
   }
   return out;
 }
