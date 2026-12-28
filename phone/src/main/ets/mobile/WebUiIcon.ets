@@ -39,6 +39,8 @@ export enum WebUiGlyph {
   PERMISSION_AUTO_REVIEW = 'permission-auto-review',
   PLAN = 'plan',
   GOAL = 'goal',
+  PLAY = 'play',
+  PAUSE = 'pause',
   API_OUTLINE = 'api-outline'
 }
 
@@ -104,6 +106,18 @@ const GOAL_ARC_INNER: string =
 const GOAL_HANDLE: string = 'M8.00024 7.99976L11.2 4.80005';
 const GOAL_FLAG: string =
   'M12.4719 5.62245C12.4246 5.66972 12.3569 5.69025 12.2913 5.67715L10.7814 5.37555C10.7022 5.35972 10.6402 5.29781 10.6244 5.2186L10.3228 3.70866C10.3097 3.6431 10.3302 3.57533 10.3775 3.52806L12.1826 1.723C12.2863 1.61929 12.4627 1.65879 12.5122 1.79684L12.9271 2.95225C12.9472 3.00847 12.9915 3.05272 13.0477 3.07291L14.2031 3.48774C14.3412 3.5373 14.3807 3.71368 14.277 3.81739L12.4719 5.62245Z';
+
+// artwork.ts > play-outline（regular）
+const PLAY_OUTLINE_RING: string =
+  'M8 14.5C11.5899 14.5 14.5 11.5899 14.5 8C14.5 4.41015 11.5899 1.5 8 1.5C4.41015 1.5 1.5 4.41015 1.5 8C1.5 11.5899 4.41015 14.5 8 14.5Z';
+const PLAY_OUTLINE_TRIANGLE: string =
+  'M10.3329 7.91346C10.3996 7.95195 10.3996 8.04818 10.3329 8.08667L6.78304 10.1362C6.71638 10.1747 6.63304 10.1266 6.63304 10.0496L6.63304 5.95055C6.63304 5.87357 6.71638 5.82546 6.78304 5.86395L10.3329 7.91346Z';
+
+// artwork.ts > pause-outline（regular）
+const PAUSE_OUTLINE_RING: string =
+  'M8 14.5C11.5899 14.5 14.5 11.5899 14.5 8C14.5 4.41015 11.5899 1.5 8 1.5C4.41015 1.5 1.5 4.41015 1.5 8C1.5 11.5899 4.41015 14.5 8 14.5Z';
+const PAUSE_OUTLINE_BAR_LEFT: string = 'M6.5 5V11';
+const PAUSE_OUTLINE_BAR_RIGHT: string = 'M9.5 5V11';
 
 // PermissionIcon.tsx
 const PERMISSION_SHIELD: string =
@@ -294,6 +308,13 @@ export struct WebUiIcon {
           Path().commands(GOAL_ARC_INNER).fillOpacity(0).stroke(this.color)
           Path().commands(GOAL_HANDLE).fillOpacity(0).stroke(this.color)
           Path().commands(GOAL_FLAG).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.PLAY) {
+          Path().commands(PLAY_OUTLINE_RING).fillOpacity(0).stroke(this.color)
+          Path().commands(PLAY_OUTLINE_TRIANGLE).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.PAUSE) {
+          Path().commands(PAUSE_OUTLINE_RING).fillOpacity(0).stroke(this.color)
+          Path().commands(PAUSE_OUTLINE_BAR_LEFT).fillOpacity(0).stroke(this.color)
+          Path().commands(PAUSE_OUTLINE_BAR_RIGHT).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.PERMISSION_AUTO_REVIEW) {
           Path().commands(PERMISSION_SHIELD).fillOpacity(0).stroke(this.color)
           Path().commands(PERMISSION_AUTO_REVIEW_MARK).fillOpacity(0).stroke(this.color)

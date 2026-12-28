@@ -1065,6 +1065,7 @@ export struct MobileShell {
   private goalHost: string = '';
   private goalGeneration: number = -1;
   private goalRequest: number = 0;
+  @State private goalActionPendingKeys: string[] = [];
   @State private homeToolsVisible: boolean = false;
   @State private chatToolsVisible: boolean = false;
   /** 添加菜单逐项入场进度（0..6）。 */
@@ -10404,6 +10405,147 @@ export struct MobileShell {
       || this.snap.goalPhase === 'active' && this.snap.goalActivation === 'disarmed';
   }
 
+  private goalToggleVisible(): boolean {
+    return this.snap.goalText.length > 0 && this.snap.goalId.length > 0
+      && this.snap.goalPhase !== 'complete';
+  }
+
+  private goalHasRoundLimit(): boolean {
+    return this.snap.goalMaxRounds > 0;
+  }
+
+  private goalProgressText(): string {
+    if (!this.goalHasRoundLimit()) {
+      return '';
+    }
+    return `${Math.max(0, this.snap.goalRoundsStarted)}/${this.snap.goalMaxRounds}`;
+  }
+
+  private goalCanPause(): boolean {
+    return this.snap.goalPhase === 'active' && this.snap.goalActivation === 'armed';
+  }
+
+  /** 渲染态只读自身响应式快照，不探测 hub。 */
+  private goalWriteBlockedLocal(): boolean {
+    if (this.snap.subagentReadOnly || (this.snap.subagentParentId ?? '').length > 0) {
+      return true;
+    }
+    const selected: string = this.snap.selectedSessionId ?? '';
+    const archived: string[] = this.snap.archivedSessionIds ?? [];
+    return selected.length === 0 || archived.includes(selected);
+  }
+
+  private goalWriteBlocked(): boolean {
+    return this.goalWriteBlockedIn(this.hub.snapshot());
+  }
+
+  private goalWriteBlockedIn(hubSnap: HubSnapshot): boolean {
+    if (this.snap.subagentReadOnly || hubSnap.subagentReadOnly) {
+      return true;
+    }
+    if ((this.snap.subagentParentId ?? '').length > 0 || (hubSnap.subagentParentId ?? '').length > 0) {
+      return true;
+    }
+    const selected: string = this.snap.selectedSessionId ?? '';
+    const hubSelected: string = hubSnap.selectedSessionId ?? '';
+    const archived: string[] = this.snap.archivedSessionIds ?? [];
+    const hubArchived: string[] = hubSnap.archivedSessionIds ?? [];
+    return selected.length === 0 || hubSelected.length === 0
+      || archived.includes(selected) || hubArchived.includes(hubSelected) || hubArchived.includes(selected);
+  }
+
+  private goalActionKeyFor(session: string, host: string, generation: number, id: string,
+    revision: number): string {
+    return `${host.length}:${host}:${generation}:${session.length}:${session}:${id.length}:${id}:${revision}`;
+  }
+
+  private goalTogglePending(): boolean {
+    const key: string = this.goalActionKeyFor(this.snap.selectedSessionId, this.activeHostId,
+      this.connectGeneration, this.snap.goalId, this.snap.goalRevision);
+    return key.length > 0 && this.goalActionPendingKeys.indexOf(key) >= 0;
+  }
+
+  private goalToggleEnabled(): boolean {
+    if (!this.goalToggleVisible() || this.goalEditorStale() || this.goalWriteBlockedLocal()
+      || this.sessionGoalBusy || this.goalTogglePending()) {
+      return false;
+    }
+    if (!this.detailOpen || this.activeHostId !== this.composerHost
+      || this.snap.selectedSessionId.length === 0) {
+      return false;
+    }
+    return this.canResumeGoal() ? !this.goalExhausted() : this.goalCanPause();
+  }
+
+  private goalToggleLabel(): Resource {
+    return this.canResumeGoal() ? $r('app.string.mobile_goal_resume') : $r('app.string.mobile_goal_pause');
+  }
+
+  private goalToggleHint(): Resource {
+    if (this.canResumeGoal()) {
+      return this.goalExhausted() ? $r('app.string.mobile_goal_exhausted') : $r('app.string.mobile_goal_resume');
+    }
+    if (this.snap.goalPhase === 'active' && this.snap.goalActivation !== 'armed') {
+      return $r('app.string.mobile_goal_pause_pending');
+    }
+    return $r('app.string.mobile_goal_pause');
+  }
+
+  private goalBarStateLabel(): Resource {
+    return this.goalExhausted() ? $r('app.string.mobile_goal_limit_reached') : this.goalStateLabel();
+  }
+
+  private goalContextCurrent(session: string, host: string, generation: number): boolean {
+    return this.goalContextCurrentIn(this.hub.snapshot(), session, host, generation);
+  }
+
+  private goalContextCurrentIn(hubSnap: HubSnapshot, session: string, host: string,
+    generation: number): boolean {
+    return this.detailOpen && this.activeHostId === host && this.composerHost === host
+      && this.connectGeneration === generation && session.length > 0
+      && this.snap.selectedSessionId === session && hubSnap.selectedSessionId === session
+      && !this.goalWriteBlockedIn(hubSnap);
+  }
+
+  private goalRevisionNear(current: number, base: number): boolean {
+    return current === base || current === base + 1;
+  }
+
+  private goalTargetCurrent(session: string, host: string, generation: number, id: string,
+    revision: number): boolean {
+    return this.goalTargetCurrentIn(this.hub.snapshot(), session, host, generation, id, revision);
+  }
+
+  private goalTargetCurrentIn(hubSnap: HubSnapshot, session: string, host: string, generation: number,
+    id: string, revision: number): boolean {
+    if (!this.goalContextCurrentIn(hubSnap, session, host, generation)) {
+      return false;
+    }
+    return this.snap.goalId === id && hubSnap.goalId === id
+      && this.snap.goalRevision === revision && hubSnap.goalRevision === revision
+      && this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete';
+  }
+
+  private goalActionStillOwned(session: string, host: string, generation: number, id: string,
+    revision: number): boolean {
+    const hubSnap: HubSnapshot = this.hub.snapshot();
+    if (!this.goalContextCurrentIn(hubSnap, session, host, generation)) {
+      return false;
+    }
+    return this.snap.goalId === id && hubSnap.goalId === id
+      && this.goalRevisionNear(this.snap.goalRevision, revision)
+      && this.goalRevisionNear(hubSnap.goalRevision, revision)
+      && this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete';
+  }
+
+  private goalClearedStillOwned(session: string, host: string, generation: number, id: string): boolean {
+    const hubSnap: HubSnapshot = this.hub.snapshot();
+    if (!this.goalContextCurrentIn(hubSnap, session, host, generation)) {
+      return false;
+    }
+    return hubSnap.goalId.length === 0 || hubSnap.goalId === id;
+  }
+
   private goalRoundsValid(): boolean {
     if (this.goalRoundsDraft.length === 0) {
       return true;
@@ -10416,7 +10558,8 @@ export struct MobileShell {
   private async submitSessionGoal(operation: string = 'save'): Promise<void> {
     const request: number = this.goalRequest;
     const objective: string = this.homeGoalDraft.trim();
-    if (this.sessionGoalBusy || this.goalEditorStale() || operation === 'resume' && this.goalExhausted()
+    if (this.sessionGoalBusy || this.goalTogglePending() || this.goalWriteBlocked()
+      || this.goalEditorStale() || operation === 'resume' && this.goalExhausted()
       || operation === 'save' && (!objective || !this.goalRoundsValid())) {
       return;
     }
@@ -10424,10 +10567,17 @@ export struct MobileShell {
       this.closeSheet();
       return;
     }
+    const id: string = this.editingGoalId;
+    const revision: number = this.editingGoalRevision;
+    const session: string = this.goalSession;
+    const host: string = this.goalHost;
+    const generation: number = this.goalGeneration;
+    if (id.length > 0 && !this.goalTargetCurrent(session, host, generation, id, revision)) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_goal_stale') });
+      return;
+    }
     this.sessionGoalBusy = true;
     try {
-      const id: string = this.editingGoalId;
-      const revision: number = this.editingGoalRevision;
       const rounds: number = Number(this.goalRoundsDraft);
       let note: ActionNotice;
       if (!id) {
@@ -10444,6 +10594,16 @@ export struct MobileShell {
       if (!this.currentGoalEditor(request)) {
         return;
       }
+      if (id.length > 0) {
+        const owned: boolean = operation === 'clear'
+          ? this.goalClearedStillOwned(session, host, generation, id)
+          : this.goalActionStillOwned(session, host, generation, id, revision);
+        if (!owned) {
+          return;
+        }
+      } else if (!this.goalContextCurrent(session, host, generation)) {
+        return;
+      }
       const error: string = actionError(note, ['goal.created', 'goal.edited', 'goal.paused', 'goal.resumed', 'goal.cleared']);
       if (error.length > 0) {
         this.getUIContext().getPromptAction().showToast({ message: error });
@@ -10452,13 +10612,68 @@ export struct MobileShell {
       this.closeSheet();
       this.hub.refreshGoal().catch((_err: Object) => {});
     } catch (e) {
-      if (this.currentGoalEditor(request)) {
+      if (this.currentGoalEditor(request) && this.goalContextCurrent(session, host, generation)) {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_add_goal_failed') });
       }
     } finally {
-      if (this.goalRequest === request) {
-        this.sessionGoalBusy = false;
+      if (this.goalRequest === request) { this.sessionGoalBusy = false; }
+    }
+  }
+
+  private async toggleGoalFromBar(): Promise<void> {
+    const resume: boolean = this.canResumeGoal();
+    if (!this.goalToggleVisible()) {
+      return;
+    }
+    const hubSnap: HubSnapshot = this.hub.snapshot();
+    if (this.goalWriteBlockedIn(hubSnap)) {
+      return;
+    }
+    if (resume && this.goalExhausted()) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_goal_exhausted') });
+      return;
+    }
+    if (!this.goalToggleEnabled()) {
+      return;
+    }
+    const session: string = this.snap.selectedSessionId;
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
+    const id: string = this.snap.goalId;
+    const revision: number = this.snap.goalRevision;
+    if (!this.goalTargetCurrentIn(hubSnap, session, host, generation, id, revision)) {
+      return;
+    }
+    const key: string = this.goalActionKeyFor(session, host, generation, id, revision);
+    if (this.goalActionPendingKeys.indexOf(key) >= 0) {
+      return;
+    }
+    const sheet: string = this.sheet;
+    this.goalActionPendingKeys.push(key);
+    try {
+      let note: ActionNotice;
+      if (resume) {
+        note = await this.hub.resumeGoal(id, revision);
+      } else {
+        note = await this.hub.pauseGoal(id, revision);
       }
+      if (!this.goalActionStillOwned(session, host, generation, id, revision)) {
+        return;
+      }
+      const error: string = actionError(note, [resume ? 'goal.resumed' : 'goal.paused']);
+      if (error.length > 0) {
+        if (this.sheet === sheet) {
+          this.getUIContext().getPromptAction().showToast({ message: error });
+        }
+        return;
+      }
+      this.hub.refreshGoal().catch((_err: Object) => {});
+    } catch (e) {
+      if (this.sheet === sheet && this.goalActionStillOwned(session, host, generation, id, revision)) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_add_goal_failed') });
+      }
+    } finally {
+      this.goalActionPendingKeys = this.goalActionPendingKeys.filter((item: string): boolean => item !== key);
     }
   }
 
@@ -14429,9 +14644,13 @@ export struct MobileShell {
     } else {
       Column({ space: 4 }) {
       Row({ space: 6 }) {
-        SymbolGlyph(this.activitySymbol(item))
-          .fontSize(15)
-          .fontColor([this.activityColor(item)])
+        if (item.kind === TrajectoryKind.GOAL) {
+          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })
+        } else {
+          SymbolGlyph(this.activitySymbol(item))
+            .fontSize(15)
+            .fontColor([this.activityColor(item)])
+        }
         Text(this.activityLabel(item, false))
           .fontSize(14)
           .fontColor(this.activityColor(item))
@@ -16611,7 +16830,7 @@ export struct MobileShell {
 
   @Builder
   ConversationGoalBanner() {
-    if (this.snap.goalText.length > 0 || this.planEnabled()) {
+    if ((this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete') || this.planEnabled()) {
       Row({ space: 8 }) {
         if (this.planEnabled()) {
           Row({ space: 5 }) {
@@ -16629,40 +16848,91 @@ export struct MobileShell {
           .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
           .onClick(() => { this.onComposerChip('plan'); })
         }
-        if (this.snap.goalText.length > 0) {
-          Row({ space: 5 }) {
-            WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: Light.TEXT, strokeWidth: 1.25 })
-            Text(this.canResumeGoal() ? this.goalStateLabel() : $r('app.string.chat_goal_label'))
-              .fontSize(13)
-              .fontWeight(500)
-              .fontColor(Light.TEXT)
-            Text(this.snap.goalText)
-              .fontSize(13)
-              .fontColor(Light.TEXT_SECONDARY)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(48, Math.min(248, this.shellWidth - (this.planEnabled() ? 240 : 148))) })
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(10)
-              .fontColor([Light.TEXT_SECONDARY])
+        if (this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete') {
+          Row({ space: 2 }) {
+            Row({ space: 5 }) {
+              WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 14, color: Light.TEXT, strokeWidth: 1.25 })
+              Text(this.goalBarStateLabel())
+                .fontSize(12)
+                .fontWeight(500)
+                .fontColor(Light.TEXT)
+                .maxLines(1)
+              if (this.goalHasRoundLimit()) {
+                Text(this.goalProgressText())
+                  .fontSize(11)
+                  .fontWeight(500)
+                  .fontColor(this.goalExhausted() ? Light.WARNING : Light.TEXT_SECONDARY)
+                  .maxLines(1)
+                  .height(18)
+                  .padding({ left: 4, right: 4 })
+                  .borderRadius(9)
+                  .backgroundColor(this.materialSupported ? Light.ACCENT_SOFT_2 : Light.SURFACE_ALT)
+                  .accessibilityText($r('app.string.mobile_goal_progress_aria',
+                    this.snap.goalRoundsStarted, this.snap.goalMaxRounds))
+              }
+              Text(this.snap.goalText)
+                .fontSize(13)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+                .constraintSize({ minWidth: 0 })
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(10)
+                .fontColor([Light.TEXT_SECONDARY])
+            }
+            .layoutWeight(1)
+            .height(34)
+            .padding({ left: 10, right: 2 })
+            .focusOnTouch(false)
+            .accessibilityGroup(true)
+            .onClick(() => {
+              this.armComposerFocusRestore(COMPOSER_FOCUS_CONVERSATION);
+              this.openSessionGoalEditor();
+            })
+            Button({ type: ButtonType.Circle }) {
+              WebUiIcon({
+                glyph: this.canResumeGoal() ? WebUiGlyph.PLAY : WebUiGlyph.PAUSE,
+                iconSize: 14,
+                color: this.goalToggleEnabled()
+                  ? (this.canResumeGoal() ? Light.ACCENT : Light.TEXT) : Light.TEXT_TERTIARY,
+                strokeWidth: 1.25
+              })
+            }
+            .width(30)
+            .height(30)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(tintedMaterial('thin', true, Light.GLASS_FILL, true,
+              topControlLightColor(this.nativeDark)))
+            .borderRadius(15)
+            .stateStyles({
+              pressed: {
+                .backgroundColor(Light.PRESS_BG)
+              }
+            })
+            .focusOnTouch(false)
+            .accessibilityText(this.goalToggleLabel())
+            .accessibilityDescription(this.goalToggleHint())
+            .enabled(this.goalToggleEnabled())
+            .opacity(this.goalToggleEnabled() ? 1 : 0.4)
+            .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+            .onClick(() => { this.toggleGoalFromBar().catch((_err: Object) => {}); })
           }
+          .layoutWeight(1)
           .height(34)
-          .padding({ left: 11, right: 11 })
+          .padding({ left: 0, right: 2 })
           .borderRadius(17)
           .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
-          .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
-          .accessibilityGroup(true)
-          .focusOnTouch(false)
-          .onClick(() => {
-            this.armComposerFocusRestore(COMPOSER_FOCUS_CONVERSATION);
-            this.openSessionGoalEditor();
-          })
+          .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true,
+            topControlLightColor(this.nativeDark)))
+          .alignItems(VerticalAlign.Center)
         }
       }
       .width('100%')
       .height(44)
       .alignItems(VerticalAlign.Top)
-      .padding({ left: 4 })
+      .padding({ left: 4, right: 4 })
     }
   }
 
@@ -20608,27 +20878,35 @@ export struct MobileShell {
           .fontColor(Light.DANGER)
           .width('100%')
       }
-      if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0) {
+      if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0 && this.snap.goalPhase !== 'complete') {
         Row({ space: 10 }) {
-          Button(this.canResumeGoal() ? $r('app.string.mobile_goal_resume') : $r('app.string.mobile_goal_pause'))
+          Button(this.goalToggleLabel())
             .fontColor(Light.ACCENT)
-            .backgroundColor(Light.ACCENT_SOFT)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+            .systemMaterial(tintedMaterial('thin', true, Light.GLASS_FILL, true,
+              topControlLightColor(this.nativeDark)))
             .fontSize(14)
             .height(44)
             .layoutWeight(1)
-            .enabled(!this.goalExhausted())
+            .accessibilityDescription(this.goalToggleHint())
+            .enabled(this.goalToggleEnabled())
+            .opacity(this.goalToggleEnabled() ? 1 : 0.4)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
             .onClick((): void => {
               this.submitSessionGoal(this.canResumeGoal() ? 'resume' : 'pause').catch((_err: Object) => {});
             })
           Button($r('app.string.mobile_goal_clear'))
             .fontColor(Light.DANGER)
-            .backgroundColor(Light.SURFACE_ALT)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(tintedMaterial('thin', true, Light.GLASS_FILL, true,
+              topControlLightColor(this.nativeDark)))
             .fontSize(14)
             .height(44)
             .layoutWeight(1)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
             .onClick((): void => { this.confirmClearGoal(); })
         }
-        .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
+        .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
         .width('100%')
       }
 

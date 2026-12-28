@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mobile_goal_progress_aria",
+      "value": "已执行 %d 轮，上限 %d 轮"
+    },
+    {
+      "name": "mobile_goal_limit_reached",
+      "value": "已达上限"
+    },
+    {
+      "name": "mobile_goal_pause_pending",
+      "value": "目标激活后可暂停"
+    }
+  ]
+}
