@@ -18,8 +18,10 @@ const OCR_PHASE_FAILED: number = 4;
 @Component
 export struct MobileHistoryImage {
   @Prop @Watch('onSourceChanged') source: string = '';
+  @Prop actionBusy: boolean = false;
   onDecodeFailed: () => void = (): void => {};
   onInsertText: (text: string) => boolean = (_text: string): boolean => false;
+  onImageAction: (action: string) => void = (_action: string): void => {};
   @State private scaleValue: number = HISTORY_MIN_SCALE;
   @State private offsetX: number = 0;
   @State private offsetY: number = 0;
@@ -236,6 +238,24 @@ export struct MobileHistoryImage {
     this.ocrText = value;
   }
 
+  /** 仅在用户显式点击复制/保存时向宿主发起一次图片操作，忙态由宿主维护。 */
+  private requestImageAction(action: string): void {
+    if (this.actionBusy || this.source.length === 0) {
+      return;
+    }
+    if (action !== 'copy' && action !== 'save') {
+      return;
+    }
+    if (this.ocrPhase !== OCR_PHASE_IDLE) {
+      return;
+    }
+    try {
+      this.onImageAction(action);
+    } catch (_err) {
+      return;
+    }
+  }
+
   private copyResult(): void {
     if (this.ocrPhase !== OCR_PHASE_READY || this.ocrText.trim().length === 0) {
       return;
@@ -439,12 +459,13 @@ export struct MobileHistoryImage {
       }
 
       if (this.ocrPhase === OCR_PHASE_IDLE) {
-        Row({ space: 10 }) {
+        Row({ space: 8 }) {
           Button() {
             Text(this.zoomed() ? $r('app.string.mobile_history_image_zoom_out') : $r('app.string.mobile_history_image_zoom_in'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(neutralText())
+              .maxLines(1)
           }
           .height(44)
           .layoutWeight(1)
@@ -453,13 +474,42 @@ export struct MobileHistoryImage {
           .systemMaterial(actionButtonMaterial(neutralTint()))
           .onClick((): void => { this.toggleZoom(); })
           Button() {
+            Text($r('app.string.mobile_image_action_copy'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(neutralText())
+              .maxLines(1)
+          }
+          .height(44)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(!this.actionBusy)
+          .accessibilityText($r('app.string.mobile_image_action_copy_a11y'))
+          .onClick((): void => { this.requestImageAction('copy'); })
+          Button() {
+            Text($r('app.string.mobile_image_action_save'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(neutralText())
+              .maxLines(1)
+          }
+          .height(44)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(!this.actionBusy)
+          .accessibilityText($r('app.string.mobile_image_action_save_a11y'))
+          .onClick((): void => { this.requestImageAction('save'); })
+          Button() {
             Text($r('app.string.mobile_image_ocr_extract'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)
+              .maxLines(1)
           }
           .height(44)
-          .layoutWeight(1)
+          .layoutWeight(2)
           .padding(0)
           .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint()))

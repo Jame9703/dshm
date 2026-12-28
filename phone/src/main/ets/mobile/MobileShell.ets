@@ -213,6 +213,7 @@ import type { SessionDownload } from 'connection';
 import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileHistoryImage } from './MobileHistoryImage';
+import { runImageAction } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
@@ -1471,6 +1472,9 @@ export struct MobileShell {
   private historyImageTicket: number = 0;
   private historyImageInserting: boolean = false;
   private historyImageDraftInserted: boolean = false;
+  @State private historyImageActionBusy: boolean = false;
+  private historyImageActionTicket: number = 0;
+  private historyImageSaving: boolean = false;
   /** 消息缩略图按图片对象身份分配稳定标识；重投影替换图片对象时键与加载闭包同步更新。 */
   private thumbnailIdentities: WeakMap<MessageAttachment, number> = new WeakMap<MessageAttachment, number>();
   private thumbnailIdentitySeq: number = 0;
@@ -3135,7 +3139,8 @@ export struct MobileShell {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
     if (!this.appForegroundActive) {
-      this.dismissHistoryImage();
+      // DocumentViewPicker may background the app while the owner sheet remains open.
+      if (!this.historyImageSaving) { this.dismissHistoryImage(); }
       this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
       this.cancelDictation();
@@ -15015,6 +15020,9 @@ export struct MobileShell {
 
   /** 清理图片引用与在途请求票据；只释放内存状态，不写盘、不记录标识。 */
   private releaseHistoryImage(): void {
+    this.historyImageActionTicket++;
+    this.historyImageSaving = false;
+    this.historyImageActionBusy = false;
     this.historyImageTicket++;
     this.historyImageFile = undefined;
     this.historyImageOwner = '';
@@ -15033,6 +15041,9 @@ export struct MobileShell {
   }
 
   private requestHistoryImage(file: MessageAttachment, owner: string, generation: number): void {
+    this.historyImageActionTicket++;
+    this.historyImageSaving = false;
+    this.historyImageActionBusy = false;
     const ticket: number = ++this.historyImageTicket;
     this.historyImageUri = '';
     this.historyImageFailed = false;
@@ -15090,6 +15101,9 @@ export struct MobileShell {
       || !this.historyImageCurrent(this.historyImageOwner, this.historyImageGeneration)) {
       return;
     }
+    this.historyImageActionTicket++;
+    this.historyImageSaving = false;
+    this.historyImageActionBusy = false;
     this.historyImageTicket++;
     this.historyImageUri = '';
     this.historyImageFailed = true;
@@ -15139,6 +15153,79 @@ export struct MobileShell {
     }
     this.dismissHistoryImage();
     return true;
+  }
+
+  /** 校验图片操作上下文：票据、图片对象、来源、会话、主机、连接代际与本机当前浮层任一变化即失效。 */
+  private historyImageActionCurrent(actionTicket: number, ticket: number, file: MessageAttachment | undefined,
+    source: string, owner: string, generation: number, host: string, session: string, connection: number): boolean {
+    return this.historyImageActionBusy && actionTicket === this.historyImageActionTicket
+      && ticket === this.historyImageTicket && this.historyImageFile === file && this.historyImageUri === source
+      && this.historyImageOwner === owner && this.historyImageGeneration === generation
+      && host === this.composerHost && session === this.composerSession && connection === this.connectGeneration
+      && this.activeHostId === host && this.sheet === 'historyImage'
+      && this.historyImageCurrent(owner, generation);
+  }
+
+  private applyHistoryImageActionResult(result: string): void {
+    if (result === 'saved') {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_image_action_saved') });
+    } else if (result === 'copied') {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_image_action_copied') });
+    } else if (result === 'too-large') {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_image_action_too_large') });
+    } else if (result === 'failed') {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_image_action_failed') });
+    }
+  }
+
+  /** 仅由用户显式点击复制/保存触发；异步前后均校验当前上下文，取消静默，过期回包无任何副作用。 */
+  private async onHistoryImageAction(action: string): Promise<void> {
+    if (action !== 'save' && action !== 'copy') {
+      return;
+    }
+    if (this.historyImageActionBusy) {
+      return;
+    }
+    const ticket: number = this.historyImageTicket;
+    const file: MessageAttachment | undefined = this.historyImageFile;
+    const source: string = this.historyImageUri;
+    const owner: string = this.historyImageOwner;
+    const generation: number = this.historyImageGeneration;
+    const host: string = this.composerHost;
+    const session: string = this.composerSession;
+    const connection: number = this.connectGeneration;
+    if (file === undefined || source.length === 0 || source.indexOf('data:image/') !== 0
+      || !this.historyImageCurrent(owner, generation)) {
+      return;
+    }
+    const name: string = file.name;
+    const context: common.Context | undefined = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      this.applyHistoryImageActionResult('failed');
+      return;
+    }
+    const actionTicket: number = ++this.historyImageActionTicket;
+    this.historyImageSaving = action === 'save';
+    this.historyImageActionBusy = true;
+    let result: string = 'failed';
+    try {
+      result = await runImageAction(action, source, name, context,
+        (): boolean => this.historyImageActionCurrent(actionTicket, ticket, file, source, owner, generation,
+          host, session, connection));
+    } catch (_err) {
+      result = 'failed';
+    }
+    if (actionTicket !== this.historyImageActionTicket) {
+      return;
+    }
+    const current: boolean = this.historyImageActionCurrent(actionTicket, ticket, file, source, owner, generation,
+      host, session, connection);
+    this.historyImageSaving = false;
+    this.historyImageActionBusy = false;
+    if (!current || result === 'cancelled') {
+      return;
+    }
+    this.applyHistoryImageActionResult(result);
   }
 
   /** 仅可预览图片允许生成缩略图或请求原图，普通附件继续按原卡片展示。 */
@@ -15624,8 +15711,10 @@ export struct MobileShell {
       } else {
         MobileHistoryImage({
           source: this.historyImageUri,
+          actionBusy: this.historyImageActionBusy,
           onDecodeFailed: (): void => { this.onHistoryImageDecodeFailed(); },
-          onInsertText: this.historyImageInsertSink()
+          onInsertText: this.historyImageInsertSink(),
+          onImageAction: (action: string): void => { this.onHistoryImageAction(action); }
         })
           .width('100%')
           .layoutWeight(1)

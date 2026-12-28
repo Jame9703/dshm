@@ -1928,7 +1928,7 @@ if (process.argv.includes('--self-test')) {
     ['this.hub.terminalHostRevision() === this.actionHost && this.selectedFeedback', 'this.selectedFeedback'],
     ["if (typed && local !== 'file' && snapshot.attachments.length > 0)", 'if (false)'],
     ["private dismissHistoryImage(): void {\n    if (this.sheet === 'historyImage') {", "private dismissHistoryImage(): void {\n    if (true) {"],
-    ["private releaseHistoryImage(): void {\n    this.historyImageTicket++;", "private releaseHistoryImage(): void {\n    this.historyImageTicket += 0;"],
+    ["this.historyImageTicket++;\n    this.historyImageFile = undefined;", "this.historyImageTicket += 0;\n    this.historyImageFile = undefined;"],
     ['const docs: string[] = documents ?? [];', 'const docs: string[] = [];'],
     ['const count: number = Math.max(copies.length, docs.length);', 'const count: number = copies.length;'],
     ['this.safeWorkspaceDocument(docs[i])', "docs[i] ?? ''"],

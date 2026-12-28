@@ -3380,6 +3380,12 @@ function verifyFirstHistory(shell) {
   assert.equal(state.historyImageLoading, false);
   state.sheet = 'historyImage';
   fillImage(6);
+  state.historyImageSaving = true;
+  state.onForegroundActiveChanged();
+  assert.equal(state.sheet, 'historyImage', '系统选择保存位置时保留请求所属图片');
+  assert.equal(state.historyImageTicket, 6);
+  assert.equal(state.sheetCloses, 0);
+  state.historyImageSaving = false;
   state.onForegroundActiveChanged();
   assert.equal(state.sheet, '', '退后台应关闭历史图片弹层');
   assert.equal(state.sheetCloses, 1);

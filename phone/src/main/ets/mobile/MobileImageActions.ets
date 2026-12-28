@@ -1,0 +1,370 @@
+/** 已加载历史图片的显式复制/保存。仅接收本机 data URL，不联网、不记录、不自动写入。 */
+import { util } from '@kit.ArkTS';
+import { picker } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import type { BusinessError } from '@kit.BasicServicesKit';
+import type { common } from '@kit.AbilityKit';
+import { writeExport } from './MobileSessionExport';
+
+const MAX_SOURCE_BYTES: number = 16 * 1024 * 1024;
+const MAX_COPY_PIXELS: number = 12000000;
+const MAX_NAME_BYTES: number = 255;
+
+interface ImagePayload {
+  mediaType: string;
+  extension: string;
+  payload: string;
+  byteLength: number;
+}
+
+function stillCurrent(current: () => boolean): boolean {
+  try {
+    return current() === true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+/** 系统保存框用户取消的已知错误码（含部分 ROM 的取消文案），只用于 picker，不用于写入。 */
+function pickerCancelled(err: BusinessError): boolean {
+  if (err.code === 13900020 || err.code === 0) {
+    return true;
+  }
+  const message: string = err.message ?? '';
+  return message.toLowerCase().indexOf('cancel') >= 0;
+}
+
+function parseSource(source: string): ImagePayload | undefined {
+  let mediaType: string = '';
+  let extension: string = '';
+  let start: number = -1;
+  if (source.startsWith('data:image/png;base64,')) {
+    mediaType = 'png';
+    extension = 'png';
+    start = 'data:image/png;base64,'.length;
+  } else if (source.startsWith('data:image/jpeg;base64,')) {
+    mediaType = 'jpeg';
+    extension = 'jpeg';
+    start = 'data:image/jpeg;base64,'.length;
+  } else if (source.startsWith('data:image/gif;base64,')) {
+    mediaType = 'gif';
+    extension = 'gif';
+    start = 'data:image/gif;base64,'.length;
+  } else if (source.startsWith('data:image/webp;base64,')) {
+    mediaType = 'webp';
+    extension = 'webp';
+    start = 'data:image/webp;base64,'.length;
+  }
+  if (start < 0) {
+    return undefined;
+  }
+  const payload: string = source.substring(start);
+  if (payload.length === 0 || payload.length % 4 !== 0) {
+    return undefined;
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
+    return undefined;
+  }
+  let padding: number = 0;
+  if (payload.endsWith('==')) {
+    padding = 2;
+  } else if (payload.endsWith('=')) {
+    padding = 1;
+  }
+  const byteLength: number = (payload.length / 4) * 3 - padding;
+  if (byteLength <= 0) {
+    return undefined;
+  }
+  return { mediaType: mediaType, extension: extension, payload: payload, byteLength: byteLength };
+}
+
+function trimNameSpaces(value: string): string {
+  let begin: number = 0;
+  let end: number = value.length;
+  while (begin < end && (value.charAt(begin) === '.' || value.charAt(begin) === ' ')) {
+    begin++;
+  }
+  while (end > begin && (value.charAt(end - 1) === '.' || value.charAt(end - 1) === ' ')) {
+    end--;
+  }
+  return value.substring(begin, end);
+}
+
+function suffixCompatible(mediaType: string, suffix: string): boolean {
+  const lower: string = suffix.toLowerCase();
+  if (mediaType === 'jpeg') {
+    return lower === 'jpg' || lower === 'jpeg' || lower === 'jpe';
+  }
+  return lower === mediaType;
+}
+
+function utf8Length(value: string): number {
+  let bytes: number = 0;
+  let index: number = 0;
+  while (index < value.length) {
+    const code: number = value.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xD800 && code <= 0xDBFF && index + 1 < value.length) {
+      const next: number = value.charCodeAt(index + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4;
+        index++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    index++;
+  }
+  return bytes;
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let result: string = '';
+  let bytes: number = 0;
+  let index: number = 0;
+  while (index < value.length) {
+    const code: number = value.charCodeAt(index);
+    let size: number = 1;
+    let units: number = 1;
+    if (code < 0x80) {
+      size = 1;
+    } else if (code < 0x800) {
+      size = 2;
+    } else if (code >= 0xD800 && code <= 0xDBFF && index + 1 < value.length) {
+      const next: number = value.charCodeAt(index + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        size = 4;
+        units = 2;
+      } else {
+        size = 3;
+      }
+    } else {
+      size = 3;
+    }
+    if (bytes + size > maxBytes) {
+      break;
+    }
+    result += value.substring(index, index + units);
+    bytes += size;
+    index += units;
+  }
+  return result;
+}
+
+/** 去掉路径与控制字符，修正常见非法字符；后缀必须对应实际媒体类型。 */
+function safeFileName(name: string, mediaType: string): string {
+  let value: string = name;
+  let slash: number = value.lastIndexOf('/');
+  const backslash: number = value.lastIndexOf('\\');
+  if (backslash > slash) {
+    slash = backslash;
+  }
+  if (slash >= 0) {
+    value = value.substring(slash + 1);
+  }
+  value = value.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_');
+  value = value.replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '');
+  value = trimNameSpaces(value);
+  if (value.length === 0) {
+    value = 'image';
+  }
+  const dot: number = value.lastIndexOf('.');
+  let stem: string = value;
+  let suffix: string = '';
+  if (dot > 0 && dot < value.length - 1) {
+    stem = value.substring(0, dot);
+    suffix = value.substring(dot + 1);
+  }
+  let extension: string = mediaType;
+  let cleanStem: string = stem;
+  if (suffix.length > 0 && suffixCompatible(mediaType, suffix)) {
+    extension = suffix;
+  } else if (dot > 0 && dot < value.length - 1) {
+    cleanStem = value.substring(0, dot);
+  }
+  if (cleanStem.length === 0) {
+    cleanStem = 'image';
+  }
+  let clean: string = cleanStem + '.' + extension;
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean)) {
+    clean = '_' + clean;
+  }
+  const tailDot: number = clean.lastIndexOf('.');
+  const tail: string = tailDot > 0 ? clean.substring(tailDot) : '';
+  const head: string = tailDot > 0 ? clean.substring(0, tailDot) : clean;
+  const tailBytes: number = utf8Length(tail);
+  const budget: number = MAX_NAME_BYTES - tailBytes > 0 ? MAX_NAME_BYTES - tailBytes : 0;
+  const shortHead: string = truncateUtf8(head, budget);
+  if (shortHead.length === 0) {
+    return 'image' + tail;
+  }
+  return shortHead + tail;
+}
+
+async function saveImage(mediaType: string, bytes: ArrayBuffer, name: string, context: common.Context,
+  current: () => boolean): Promise<string> {
+  try {
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    const fileName: string = safeFileName(name, mediaType);
+    const view: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    const uris: string[] = await view.save({ newFileNames: [fileName] }).catch(
+      (err: BusinessError): string[] => {
+        if (pickerCancelled(err)) {
+          return [];
+        }
+        throw new Error('Document picker failed: ' + err.code);
+      });
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    if (uris.length === 0) {
+      return 'cancelled';
+    }
+    if (uris.length !== 1 || !uris[0]) {
+      return 'failed';
+    }
+    const saved: boolean = await writeExport(uris[0], bytes, (): boolean => stillCurrent(current));
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    return saved ? 'saved' : 'failed';
+  } catch (_err) {
+    return stillCurrent(current) ? 'failed' : 'cancelled';
+  }
+}
+
+async function copyImage(bytes: ArrayBuffer, current: () => boolean): Promise<string> {
+  let source: image.ImageSource | undefined = undefined;
+  let pixelMap: image.PixelMap | undefined = undefined;
+  try {
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    source = image.createImageSource(bytes);
+    if (source === undefined) {
+      return 'failed';
+    }
+    const info: image.ImageInfo = await source.getImageInfo();
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    if (info.size.width <= 0 || info.size.height <= 0) {
+      return 'failed';
+    }
+    if (info.size.width * info.size.height > MAX_COPY_PIXELS) {
+      return 'too-large';
+    }
+    pixelMap = await source.createPixelMap();
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    if (pixelMap === undefined) {
+      return 'failed';
+    }
+    const decoded: image.ImageInfo = await pixelMap.getImageInfo();
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    if (decoded.size.width <= 0 || decoded.size.height <= 0) {
+      return 'failed';
+    }
+    if (decoded.size.width * decoded.size.height > MAX_COPY_PIXELS) {
+      return 'too-large';
+    }
+    const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, pixelMap);
+    const options: pasteboard.PasteDataProperty = data.getProperty();
+    options.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+    data.setProperty(options);
+    await pasteboard.getSystemPasteboard().setData(data);
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    return 'copied';
+  } catch (_err) {
+    return stillCurrent(current) ? 'failed' : 'cancelled';
+  } finally {
+    if (pixelMap !== undefined) {
+      try {
+        await pixelMap.release();
+      } catch (_err) {
+        // PixelMap already released or invalidated; nothing else to do.
+      }
+    }
+    if (source !== undefined) {
+      try {
+        await source.release();
+      } catch (_err) {
+        // ImageSource already released or invalidated; nothing else to do.
+      }
+    }
+  }
+}
+
+/**
+ * action 仅接受 save/copy；source 必须是 Hub 已校验的本机 data URL。
+ * 所有异步边界重新校验 current；未保存/未复制时绝不返回成功值。
+ */
+export async function runImageAction(action: string, source: string, name: string,
+  context: common.Context, current: () => boolean): Promise<string> {
+  try {
+    if (action !== 'save' && action !== 'copy') {
+      return 'failed';
+    }
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    const parsed: ImagePayload | undefined = parseSource(source);
+    if (parsed === undefined) {
+      return 'failed';
+    }
+    if (parsed.byteLength > MAX_SOURCE_BYTES) {
+      return 'too-large';
+    }
+    if (!context) {
+      return 'failed';
+    }
+    let decoded: Uint8Array = new Uint8Array(0);
+    try {
+      decoded = await new util.Base64Helper().decode(parsed.payload);
+    } catch (_err) {
+      return stillCurrent(current) ? 'failed' : 'cancelled';
+    }
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    if (decoded.byteLength !== parsed.byteLength || decoded.byteLength <= 0) {
+      return 'failed';
+    }
+    if (decoded.byteLength > MAX_SOURCE_BYTES) {
+      return 'too-large';
+    }
+    const backing = decoded.buffer;
+    let buffer: ArrayBuffer;
+    if (backing instanceof ArrayBuffer && decoded.byteOffset === 0 && backing.byteLength === decoded.byteLength) {
+      buffer = backing;
+    } else {
+      buffer = new ArrayBuffer(decoded.byteLength);
+      new Uint8Array(buffer).set(decoded);
+    }
+    if (!stillCurrent(current)) {
+      return 'cancelled';
+    }
+    if (action === 'save') {
+      return await saveImage(parsed.mediaType, buffer, name, context, current);
+    }
+    return await copyImage(buffer, current);
+  } catch (_err) {
+    return stillCurrent(current) ? 'failed' : 'cancelled';
+  }
+}
