@@ -32,7 +32,7 @@ function extract(source, pattern) {
 function compile(source) {
   const methods = ['selectSession', 'selectSubagent', 'openFollowSession', 'cancelFollow', 'bindMobileHost',
     'mobileAttachmentDraftRevision', 'attachLocalFile', 'removeAttachment', 'clearAttachments', 'hasMobileAttachmentDraft',
-    'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'consumeSubmittedFiles',
+    'sendPrompt', 'archiveBlocksSend', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'consumeSubmittedFiles',
     'flushOutbox', 'newPromptId']
     .map((name) => extract(source, new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm')));
   const constants = ['FOLLOW_MAX_MESSAGES', 'PAGE_FALLBACK_INTERVAL_MS']

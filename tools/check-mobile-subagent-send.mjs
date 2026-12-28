@@ -28,7 +28,7 @@ function create(service, protocol) {
     ...['subagentPromptPayload', 'subagentPromptAccepted', 'subagentInterruptPayload', 'followSubagentAddress',
       'textPart', 'filePart', 'promptPayload', 'projectSessionPrompt', 'readBoolean'].map(n => code(protocol, n)),
     'new class { snapshot() { return {', ...fields, '}; }',
-    ...['selectSession', 'selectSubagent', 'sendPrompt', 'sendSubagentPrompt', 'sendPromptNow', 'sendPreparedPrompt',
+    ...['selectSession', 'selectSubagent', 'sendPrompt', 'archiveBlocksSend', 'sendSubagentPrompt', 'sendPromptNow', 'sendPreparedPrompt',
       'cancelTurn', 'attachLocalFile', 'executeCommand'].map(n => code(service, n, true)), '}'
   ].join('\n').replaceAll('export ', '');
   const api = runInNewContext(stripTypeScriptTypes(src), {

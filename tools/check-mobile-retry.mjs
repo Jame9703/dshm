@@ -28,7 +28,8 @@ function fixture(service, activity) {
   const { SessionActivity } = compileActivity(activity);
   const source = [json, block(aliases, 'argsFor'), block(compat, 'buildArgs'),
     block(wire, 'readBoolean'), block(wire, 'projectSessionPrompt'), block(wire, 'promptPayload'),
-    'class Hub {', block(service, 'retryableFailure', true), block(service, 'retryGeneration', true), '}', 'Hub']
+    'class Hub {', block(service, 'archiveBlocksSend', true), block(service, 'retryableFailure', true),
+    block(service, 'retryGeneration', true), '}', 'Hub']
     .join('\n').replaceAll('export ', '');
   const Hub = runInNewContext(stripTypeScriptTypes(source), {
     ArgsShape: { REQUEST: 'request' }, HubPhase: { LIVE: 'live' },
@@ -41,7 +42,7 @@ function fixture(service, activity) {
     const state = Object.assign(new Hub(), {
       hostRevision: 1, followEpoch: 1, selectedSessionId: 'A', selectedSubagentParentId: '',
       phase: 'live', unaryReady: true, controlReady: true, historyLoading: false, running: false,
-      sessions: [{ id: 'A', running: false, origin: '' }], archivedIds: [], attachmentList: [],
+      sessions: [{ id: 'A', running: false, origin: '' }], archivedIds: [], pendingArchiveIds: [], attachmentList: [],
       pendingList: [], outboxList: [], activity: new SessionActivity(), watched: 0, lastError: '',
       notify() {}, startRunWatch() { this.watched++; }, captureRunStart() {},
       newPromptId: () => 'manual-' + ++sequence,
@@ -96,13 +97,14 @@ async function verify(service, activity) {
     { unaryReady: false }, { phase: 'degraded' }, { controlReady: false }, { historyLoading: true },
     { sessions: [] }, { running: true }, { sessions: [{ id: 'A', running: true }] },
     { selectedSubagentParentId: 'parent' }, { sessions: [{ id: 'A', origin: 'subagent' }] },
-    { archivedIds: ['A'] }, { pendingList: [{ sessionId: 'A' }] }, { pendingList: [{ sessionId: '' }] },
+    { archivedIds: ['A'] }, { pendingArchiveIds: ['A'] },
+    { pendingList: [{ sessionId: 'A' }] }, { pendingList: [{ sessionId: '' }] },
     { attachmentList: [{ receiptId: 'keep' }] }, { outboxList: [{ text: 'keep' }] }
   ]) {
     const { state, calls, seed } = make();
     seed();
     Object.assign(state, patch);
-    assert.equal(state.retryableFailure(), -1);
+    assert.equal(state.retryableFailure(), -1, 'archived or archive pending');
     assert.equal(await state.retryGeneration('A', 5, true), false);
     assert.equal(calls.length, 0);
   }
@@ -198,6 +200,10 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(method, mutated);
     await assert.rejects(verify(hub.replace(method, mutated), activitySource), expected);
   }
+  const retryable = block(hub, 'retryableFailure', true);
+  const mutatedRetryable = retryable.replace('this.pendingArchiveIds?.includes(sessionId) === true ||', 'false ||');
+  assert.notEqual(retryable, mutatedRetryable);
+  await assert.rejects(verify(hub.replace(retryable, mutatedRetryable), activitySource), /archived or archive pending/);
   await assert.rejects(verify(hub, activitySource.replace('turns.length === 0', 'true')), /next-turn system/);
 }
 console.log('PASS manual continuation: Host projection, empty queue request, no replay and stale reply isolation');

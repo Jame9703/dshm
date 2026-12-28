@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "mobile_archive_readonly_title",
+      "value": "已归档，只读查看"
+    },
+    {
+      "name": "mobile_archive_readonly_hint",
+      "value": "此会话已归档，历史消息仍可查看。取消归档后可继续输入和发送，草稿与附件会保留。"
+    },
+    {
+      "name": "mobile_archive_restore_action",
+      "value": "取消归档"
+    },
+    {
+      "name": "mobile_archive_restore_retry",
+      "value": "重试取消归档"
+    },
+    {
+      "name": "mobile_archive_restoring",
+      "value": "正在取消归档…"
+    },
+    {
+      "name": "mobile_archive_restore_failed",
+      "value": "取消归档失败"
+    },
+    {
+      "name": "mobile_archive_restore_retry_hint",
+      "value": "请检查连接后重试"
+    },
+    {
+      "name": "mobile_archive_send_blocked",
+      "value": "会话已归档，请先取消归档再发送"
+    },
+    {
+      "name": "mobile_archive_parent_title",
+      "value": "上级会话已归档"
+    },
+    {
+      "name": "mobile_archive_parent_blocked",
+      "value": "父会话已归档，请返回主会话取消归档后再操作"
+    }
+  ]
+}

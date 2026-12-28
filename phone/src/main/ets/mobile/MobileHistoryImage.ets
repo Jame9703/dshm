@@ -27,9 +27,13 @@ export struct MobileHistoryImage {
   @State private ocrPhase: number = OCR_PHASE_IDLE;
   @State private ocrText: string = '';
   @State private editing: boolean = false;
-  private pinchStartScale: number = HISTORY_MIN_SCALE;
-  private panStartX: number = 0;
-  private panStartY: number = 0;
+  private imageAspect: number = 0;
+  private firstId: number = -1;
+  private secondId: number = -1;
+  private focusX: number = 0;
+  private focusY: number = 0;
+  private distance: number = 0;
+  private multiTouch: boolean = false;
   private viewWidth: number = 0;
   private viewHeight: number = 0;
   private mounted: boolean = false;
@@ -48,6 +52,7 @@ export struct MobileHistoryImage {
 
   private onSourceChanged(): void {
     this.resetOcrState();
+    this.imageAspect = 0;
     this.restore();
   }
 
@@ -55,15 +60,78 @@ export struct MobileHistoryImage {
     return this.scaleValue > 1.01;
   }
 
-  private maxOffset(span: number): number {
-    return Math.max(0, (span * (this.scaleValue - 1)) / 2);
-  }
-
+  /** Only the visible pixels of a contained image may travel beyond the viewport. */
   private clampOffset(): void {
-    const maxX: number = this.maxOffset(this.viewWidth);
-    const maxY: number = this.maxOffset(this.viewHeight);
+    if (this.viewWidth <= 0 || this.viewHeight <= 0) { return; }
+    const aspect: number = this.imageAspect;
+    const width: number = aspect > 0 ? Math.min(this.viewWidth, this.viewHeight * aspect) : this.viewWidth;
+    const height: number = aspect > 0 ? Math.min(this.viewHeight, this.viewWidth / aspect) : this.viewHeight;
+    const maxX: number = Math.max(0, (width * this.scaleValue - this.viewWidth) / 2);
+    const maxY: number = Math.max(0, (height * this.scaleValue - this.viewHeight) / 2);
     this.offsetX = Math.max(-maxX, Math.min(maxX, this.offsetX));
     this.offsetY = Math.max(-maxY, Math.min(maxY, this.offsetY));
+  }
+
+  private resetTouches(): void {
+    this.firstId = -1;
+    this.secondId = -1;
+    this.distance = 0;
+  }
+
+  // Use untransformed viewport coordinates. Changing the finger set establishes
+  // a new origin without altering the last rendered scale or position.
+  private handleImageTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Cancel) {
+      this.resetTouches();
+      return;
+    }
+    let first: TouchObject | undefined = undefined;
+    let second: TouchObject | undefined = undefined;
+    for (const point of event.touches) {
+      if (event.type === TouchType.Up && event.changedTouches.some((up: TouchObject): boolean => up.id === point.id)) {
+        continue;
+      }
+      if (first === undefined) {
+        first = point;
+      } else {
+        second = point;
+        break;
+      }
+    }
+    if (first === undefined) {
+      this.resetTouches();
+      return;
+    }
+    if (event.type === TouchType.Down && this.firstId < 0) { this.multiTouch = false; }
+    if (second !== undefined) { this.multiTouch = true; }
+    const x: number = second === undefined ? first.x : (first.x + second.x) * 0.5;
+    const y: number = second === undefined ? first.y : (first.y + second.y) * 0.5;
+    const span: number = second === undefined ? 0 : Math.hypot(second.x - first.x, second.y - first.y);
+    const a: number = second === undefined ? first.id : Math.min(first.id, second.id);
+    const b: number = second === undefined ? -1 : Math.max(first.id, second.id);
+    if (event.type === TouchType.Move && this.firstId === a && this.secondId === b) {
+      const scale: number = this.scaleValue;
+      const target: number = span >= 6 && this.distance >= 6 ? scale * span / this.distance : scale;
+      const next: number = Math.max(HISTORY_MIN_SCALE, Math.min(HISTORY_MAX_SCALE, target));
+      if (next > HISTORY_MIN_SCALE) {
+        const ratio: number = next / scale;
+        const cx: number = this.viewWidth * 0.5;
+        const cy: number = this.viewHeight * 0.5;
+        this.offsetX = x - cx - (this.focusX - cx - this.offsetX) * ratio;
+        this.offsetY = y - cy - (this.focusY - cy - this.offsetY) * ratio;
+        this.scaleValue = next;
+        this.clampOffset();
+      } else if (scale !== HISTORY_MIN_SCALE) {
+        this.scaleValue = HISTORY_MIN_SCALE;
+        this.resetOffset();
+      }
+    }
+    // Update even at the edge so reversing direction moves immediately.
+    this.firstId = a;
+    this.secondId = b;
+    this.focusX = x;
+    this.focusY = y;
+    this.distance = span;
   }
 
   private resetOffset(): void {
@@ -71,16 +139,8 @@ export struct MobileHistoryImage {
     this.offsetY = 0;
   }
 
-  private setScale(value: number): void {
-    this.scaleValue = Math.max(HISTORY_MIN_SCALE, Math.min(HISTORY_MAX_SCALE, value));
-    if (this.zoomed()) {
-      this.clampOffset();
-    } else {
-      this.resetOffset();
-    }
-  }
-
   private restore(): void {
+    this.resetTouches();
     this.scaleValue = HISTORY_MIN_SCALE;
     this.resetOffset();
   }
@@ -260,46 +320,28 @@ export struct MobileHistoryImage {
             .objectFit(ImageFit.Contain)
             .scale({ x: this.scaleValue, y: this.scaleValue })
             .translate({ x: this.offsetX, y: this.offsetY })
-            .onAreaChange((_oldArea: Area, newArea: Area): void => {
-              this.viewWidth = Number(newArea.width);
-              this.viewHeight = Number(newArea.height);
-              this.clampOffset();
+            .onComplete((info) => {
+              if (info && info.width > 0 && info.height > 0) {
+                this.imageAspect = info.width / info.height;
+                this.clampOffset();
+              }
             })
             .onError((): void => { this.onDecodeFailed(); })
-            .gesture(
-              GestureGroup(GestureMode.Parallel,
-                PanGesture({ fingers: 1, direction: PanDirection.All, distance: 4 })
-                  .onActionStart((_event: GestureEvent): void => {
-                    if (this.zoomed()) {
-                      this.panStartX = this.offsetX;
-                      this.panStartY = this.offsetY;
-                    }
-                  })
-                  .onActionUpdate((event: GestureEvent): void => {
-                    if (!this.zoomed()) {
-                      return;
-                    }
-                    const maxX: number = this.maxOffset(this.viewWidth);
-                    const maxY: number = this.maxOffset(this.viewHeight);
-                    this.offsetX = Math.max(-maxX, Math.min(maxX, this.panStartX + event.offsetX));
-                    this.offsetY = Math.max(-maxY, Math.min(maxY, this.panStartY + event.offsetY));
-                  })
-                  .onActionEnd((): void => { this.clampOffset(); })
-                  .onActionCancel((): void => { this.clampOffset(); }),
-                PinchGesture({ fingers: 2 })
-                  .onActionStart((): void => { this.pinchStartScale = this.scaleValue; })
-                  .onActionUpdate((event: GestureEvent): void => {
-                    this.setScale(this.pinchStartScale * event.scale);
-                  })
-                  .onActionEnd((): void => { this.pinchStartScale = this.scaleValue; }),
-                TapGesture({ count: 2 })
-                  .onAction((): void => { this.toggleZoom(); })
-              )
-            )
+            .hitTestBehavior(HitTestMode.None)
         }
         .width('100%')
+        .onAreaChange((_oldArea: Area, newArea: Area): void => {
+          this.viewWidth = Number(newArea.width);
+          this.viewHeight = Number(newArea.height);
+          this.clampOffset();
+        })
+        .monopolizeEvents(true)
+        .onTouch((event: TouchEvent): void => { this.handleImageTouch(event); })
+        // 限制双击的触点移动距离，防止连续短拖触发还原。
+        .gesture(TapGesture({ count: 2, distanceThreshold: 3 }).onAction((): void => {
+          if (!this.multiTouch) { this.toggleZoom(); }
+        }))
         .layoutWeight(1)
-        .padding(10)
         .borderRadius(18)
         .backgroundColor(Light.SURFACE_ALT)
         .clip(true)

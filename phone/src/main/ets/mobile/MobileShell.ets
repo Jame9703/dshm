@@ -1399,6 +1399,11 @@ export struct MobileShell {
   private lastGroupsArchivedKey: string = '';
   private lastGroupsLocalKey: string = '';
   private archiveSnackBar: HdsSnackBar | undefined = undefined;
+  private archiveRestoreTicket: number = 0;
+  @State private archiveRestoreBusyKey: string = '';
+  @State private archiveRestoreError: string = '';
+  private archiveRestoreErrorKey: string = '';
+  private lastArchiveInputState: number = 0;
   private connectedKey: string = '';
   private cachedLocalWorkspace: string = '';
   private cachedLocalWorkspaceRead: boolean = false;
@@ -3265,6 +3270,19 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    const archivedNow: string[] = snapshot.archivedSessionIds ?? [];
+    const selectedNow: string = snapshot.selectedSessionId ?? '';
+    const parentNow: string = snapshot.subagentParentId ?? '';
+    const archiveInputBlocked: boolean = archivedNow.includes(selectedNow) ||
+      (parentNow.length > 0 && archivedNow.includes(parentNow));
+    if (archiveInputBlocked && this.lastArchiveInputState === 0) {
+      this.clearSuggestions();
+      this.conversationComposerFocused = false;
+      if (this.dictation !== undefined && this.dictationActive() && !this.dictationTargetHome) {
+        this.cancelDictation();
+      }
+    }
+    this.lastArchiveInputState = archiveInputBlocked ? 1 : 0;
     if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {
       this.closeSheet();
     }
@@ -5635,6 +5653,147 @@ export struct MobileShell {
     }
   }
 
+  /** 0 正常；1 当前会话已归档；2 子代理自身或祖先已归档（独立 fork 不继承）。 */
+  private archiveBlockStateFor(snapshot: HubSnapshot): number {
+    const selected: string = snapshot.selectedSessionId ?? '';
+    if (selected.length === 0) {
+      return 0;
+    }
+    const archived: string[] = snapshot.archivedSessionIds ?? [];
+    const sessions: SessionListItem[] = snapshot.sessions ?? [];
+    const parent: string = snapshot.subagentParentId ?? '';
+    let selectedRow: SessionListItem | undefined = undefined;
+    for (let i: number = 0; i < sessions.length; i++) {
+      if (sessions[i].id === selected) {
+        selectedRow = sessions[i];
+        break;
+      }
+    }
+    const selectedOrigin: string = selectedRow !== undefined ? (selectedRow.origin ?? '') : '';
+    const selectedParent: string = selectedRow !== undefined ? (selectedRow.parentSessionId ?? '') : '';
+    const forkRow: boolean = selectedOrigin !== 'subagent' && selectedParent.length > 0;
+    const subagent: boolean = selectedOrigin === 'subagent' || (parent.length > 0 && !forkRow);
+    if (!subagent) {
+      return archived.includes(selected) ? 1 : 0;
+    }
+    if (archived.includes(selected)) {
+      return 2;
+    }
+    let cursor: string = parent.length > 0 ? parent : (selectedOrigin === 'subagent' ? selectedParent : '');
+    const visited: string[] = [];
+    while (cursor.length > 0 && visited.indexOf(cursor) < 0) {
+      if (archived.includes(cursor)) {
+        return 2;
+      }
+      visited.push(cursor);
+      let next: string = '';
+      for (let i: number = 0; i < sessions.length; i++) {
+        const row: SessionListItem = sessions[i];
+        const rowOrigin: string = row.origin ?? '';
+        const rowParent: string = row.parentSessionId ?? '';
+        if (row.id === cursor && rowOrigin === 'subagent' && rowParent.length > 0) {
+          next = rowParent;
+          break;
+        }
+      }
+      cursor = next;
+    }
+    return 0;
+  }
+
+  private archiveSendBlocked(): boolean {
+    return this.archiveBlockStateFor(this.snap) !== 0 || this.archiveBlockStateFor(this.hub.snapshot()) !== 0;
+  }
+
+  private archiveRestoreKeyFor(host: string, sid: string, generation: number): string {
+    return `${host.length}:${host}:${sid.length}:${sid}:${generation}`;
+  }
+
+  private archiveRestoreCurrentKey(): string {
+    return this.archiveRestoreKeyFor(this.composerHost, this.composerSession, this.connectGeneration);
+  }
+
+  private archiveRestoreBusyCurrent(): boolean {
+    return this.archiveRestoreBusyKey.length > 0 && this.archiveRestoreBusyKey === this.archiveRestoreCurrentKey();
+  }
+
+  private archiveRestoreErrorText(): string {
+    if (this.archiveRestoreErrorKey !== this.archiveRestoreCurrentKey()) {
+      return '';
+    }
+    return this.archiveRestoreError;
+  }
+
+  private archiveRestoreOwnerCurrent(host: string, sid: string, generation: number): boolean {
+    return this.active && this.detailOpen && host === this.activeHostId && host === this.composerHost &&
+      sid.length > 0 && sid === this.composerSession && sid === this.snap.selectedSessionId &&
+      sid === this.hub.snapshot().selectedSessionId && generation === this.connectGeneration &&
+      this.archiveRestoreCurrentKey() === this.archiveRestoreKeyFor(host, sid, generation) &&
+      (this.snap.subagentParentId ?? '').length === 0 &&
+      (this.hub.snapshot().subagentParentId ?? '').length === 0;
+  }
+
+  /** 仅用户点击取消归档按钮触发；不发送草稿、不主动补发，失败保留状态可重试。 */
+  private async restoreArchivedCurrent(): Promise<void> {
+    const sid: string = this.composerSession;
+    const host: string = this.composerHost;
+    const generation: number = this.connectGeneration;
+    const key: string = this.archiveRestoreKeyFor(host, sid, generation);
+    if (this.archiveRestoreBusyKey === key) {
+      return;
+    }
+    if (!this.active || !this.detailOpen || this.connectBusy || this.sending || this.attachBusy ||
+      host !== this.activeHostId || sid.length === 0 || sid !== this.snap.selectedSessionId ||
+      sid !== this.hub.snapshot().selectedSessionId || (this.snap.subagentParentId ?? '').length > 0 ||
+      (this.hub.snapshot().subagentParentId ?? '').length > 0 ||
+      this.archiveBlockStateFor(this.snap) !== 1 || this.archiveBlockStateFor(this.hub.snapshot()) !== 1) {
+      return;
+    }
+    const request: number = ++this.archiveRestoreTicket;
+    this.archiveRestoreBusyKey = key;
+    this.archiveRestoreError = '';
+    this.archiveRestoreErrorKey = '';
+    this.notice = '';
+    try {
+      const note: ActionNotice = await this.hub.unarchiveSession(sid);
+      const sameHostGeneration: boolean = this.activeHostId === host && this.composerHost === host &&
+        this.connectGeneration === generation;
+      const currentOwner: boolean = request === this.archiveRestoreTicket &&
+        this.archiveRestoreBusyKey === key && this.archiveRestoreOwnerCurrent(host, sid, generation);
+      if (note.code === 'session.unarchived') {
+        if (sameHostGeneration) {
+          this.pendingArchivedIds = this.pendingArchivedIds.filter((id: string): boolean => id !== sid);
+          this.pendingUnarchivedIds = this.pendingUnarchivedIds.filter((id: string): boolean => id !== sid);
+          if (this.archiveSnackBar !== undefined) {
+            this.archiveSnackBar.dismiss();
+          }
+        }
+        if (currentOwner) {
+          this.archiveRestoreError = '';
+          this.archiveRestoreErrorKey = '';
+          this.flushSnapshotNow();
+          this.hub.refreshSessions().catch((_err: Object): void => {});
+        }
+      } else if (currentOwner) {
+        const reason: string = note.params['reason'] ?? note.code;
+        this.archiveRestoreError = localized(getContext(this), $r('app.string.mobile_archive_restore_failed')) + '：' + reason;
+        this.archiveRestoreErrorKey = key;
+      }
+    } catch (_err) {
+      const currentOwner: boolean = request === this.archiveRestoreTicket &&
+        this.archiveRestoreBusyKey === key && this.archiveRestoreOwnerCurrent(host, sid, generation);
+      if (currentOwner) {
+        this.archiveRestoreError = localized(getContext(this), $r('app.string.mobile_archive_restore_failed'))
+          + '：' + localized(getContext(this), $r('app.string.mobile_archive_restore_retry_hint'));
+        this.archiveRestoreErrorKey = key;
+      }
+    } finally {
+      if (request === this.archiveRestoreTicket && this.archiveRestoreBusyKey === key) {
+        this.archiveRestoreBusyKey = '';
+      }
+    }
+  }
+
   private async saveCredential(): Promise<void> {
     if (this.credentialBusy || this.credentialEditing.length === 0) {
       return;
@@ -5882,6 +6041,9 @@ export struct MobileShell {
     }
     const snapshot: HubSnapshot = this.hub.snapshot();
     if (sid !== snapshot.selectedSessionId || snapshot.subagentParentId) {
+      return false;
+    }
+    if (this.archiveSendBlocked()) {
       return false;
     }
     return true;
@@ -6401,6 +6563,7 @@ export struct MobileShell {
     const text: string = input.text.trim();
     const version: number = input.version;
     const sendHost: string = this.composerHost;
+    const sendGeneration: number = this.connectGeneration;
     const sid: string = this.composerSession;
     const pendingAttachments: PendingAttachment[] = this.hub.snapshot().attachments.slice();
     const hasAttachments: boolean = pendingAttachments.length > 0;
@@ -6409,6 +6572,10 @@ export struct MobileShell {
     }
     if ((!text && !hasAttachments) || !sid || this.sending || this.attachBusy || this.connectBusy ||
       sid !== this.snap.selectedSessionId || sid !== this.hub.snapshot().selectedSessionId) {
+      return;
+    }
+    if (this.archiveSendBlocked()) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_archive_send_blocked'));
       return;
     }
     if (text.startsWith('/')) {
@@ -6436,14 +6603,18 @@ export struct MobileShell {
         // 目录加载失败不能把原本要在本地执行的指令当普通提问发给模型。
         if (this.hub.snapshot().commandsFor !== sid) {
           await this.hub.refreshCommands();
-          if (!this.currentCommandTarget(sid, generation) || input !== this.sessionInput || input.version !== version) {
+          if (!this.currentCommandTarget(sid, generation) || input !== this.sessionInput || input.version !== version ||
+            sendHost !== this.composerHost || sendGeneration !== this.connectGeneration ||
+            this.archiveSendBlocked()) {
             return;
           }
           const latest: HubSnapshot = this.hub.snapshot();
           let skillPrompt: boolean = false;
           if (latest.commandsFor !== sid) {
             skillPrompt = await this.isAvailableSkillToken(text);
-            if (!this.currentCommandTarget(sid, generation) || input !== this.sessionInput || input.version !== version) {
+            if (!this.currentCommandTarget(sid, generation) || input !== this.sessionInput || input.version !== version ||
+              sendHost !== this.composerHost || sendGeneration !== this.connectGeneration ||
+              this.archiveSendBlocked()) {
               return;
             }
           }
@@ -6482,6 +6653,12 @@ export struct MobileShell {
           // 与 WebUI 一样只替换第一个分隔符，保留参数内部换行、缩进及尾空格。
           const line: string = text.length > token.length
             ? command.name + ' ' + input.text.trimStart().substring(token.length + 1) : command.name;
+          if (sendHost !== this.composerHost ||
+            sendGeneration !== this.connectGeneration || sid !== this.composerSession ||
+            sid !== this.snap.selectedSessionId || sid !== this.hub.snapshot().selectedSessionId ||
+            this.archiveSendBlocked()) {
+            return;
+          }
           const note: ActionNotice = await this.hub.executeCommand(line, pendingAttachments);
           const err: string = actionError(note, ['command.executed']);
           if (err.length === 0) {
@@ -6498,6 +6675,12 @@ export struct MobileShell {
       const documents: string[] = pendingAttachments.map((file: PendingAttachment): string =>
         this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : '');
       const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents);
+      if (sendHost !== this.composerHost ||
+        sendGeneration !== this.connectGeneration || sid !== this.composerSession ||
+        sid !== this.snap.selectedSessionId || sid !== this.hub.snapshot().selectedSessionId ||
+        this.archiveSendBlocked()) {
+        return;
+      }
       const ok: boolean = await this.hub.sendPrompt(promptText, this.busySendSteers(), input.promptId(this.hub, attachments));
       if (ok || this.hub.promptWasQueuedOffline()) {
         this.acknowledgeSessionInput(input, version);
@@ -6717,7 +6900,11 @@ export struct MobileShell {
   private async decidePending(item: PendingItem, allow: boolean): Promise<void> {
     const ticket: number | undefined = item.approvalTicket;
     if (item.kind !== PendingKind.APPROVAL || ticket === undefined || this.pendingApprovalTicket >= 0 ||
-      !this.detailOpen || this.composerHost !== this.activeHostId || (item.sessionId && item.sessionId !== this.composerSession)) {
+      !this.detailOpen || this.composerHost !== this.activeHostId || (item.sessionId && item.sessionId !== this.composerSession) ||
+      (this.snap.archivedSessionIds ?? []).includes(this.composerSession) ||
+      (this.hub.snapshot().archivedSessionIds ?? []).includes(this.composerSession) ||
+      (this.snap.archivedSessionIds ?? []).includes(this.snap.subagentParentId ?? '') ||
+      (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().subagentParentId ?? '')) {
       return;
     }
     const generation: number = this.connectGeneration;
@@ -10302,7 +10489,11 @@ export struct MobileShell {
   private async togglePlan(): Promise<void> {
     const sid: string = this.snap.selectedSessionId;
     const generation: number = this.connectGeneration;
-    if (!sid || !this.detailOpen || this.planSwitchBusy || this.sending || sid !== this.hub.snapshot().selectedSessionId) {
+    if (!sid || !this.detailOpen || this.planSwitchBusy || this.sending || sid !== this.hub.snapshot().selectedSessionId ||
+      (this.snap.archivedSessionIds ?? []).includes(sid) ||
+      (this.hub.snapshot().archivedSessionIds ?? []).includes(sid) ||
+      (this.snap.archivedSessionIds ?? []).includes(this.snap.subagentParentId ?? '') ||
+      (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().subagentParentId ?? '')) {
       return;
     }
     this.planSwitchBusy = true;
@@ -13729,6 +13920,12 @@ export struct MobileShell {
           bodySize: this.chatBodyFontSize,
           codeSize: this.chatCodeFontSize,
           sendAnswer: (answers: AskUserQuestionAnswerItem[]): Promise<boolean> => {
+            if ((this.snap.archivedSessionIds ?? []).includes(this.snap.selectedSessionId) ||
+              (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().selectedSessionId) ||
+              (this.snap.archivedSessionIds ?? []).includes(this.snap.subagentParentId ?? '') ||
+              (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().subagentParentId ?? '')) {
+              return Promise.resolve(false);
+            }
             return this.hub.answerQuestionGroup(item, answers);
           },
           cancelGroup: (): Promise<boolean> => this.hub.cancelQuestionGroup(item)
@@ -14348,6 +14545,10 @@ export struct MobileShell {
     return (selection: string): void => {
       if (!selection.trim() || draft !== this.sessionInput || !this.messageSessionCurrent(owner, generation)
         || this.snap.subagentReadOnly || this.sending || this.dictationActive() || this.sheet
+        || (this.snap.archivedSessionIds ?? []).includes(this.snap.selectedSessionId ?? '')
+        || (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().selectedSessionId ?? '')
+        || (this.snap.archivedSessionIds ?? []).includes(this.snap.subagentParentId ?? '')
+        || (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().subagentParentId ?? '')
         || !this.snap.trajectory.some((item: TrajectoryItem): boolean => item.id === messageId && !item.streaming
           && item.speaker === Speaker.ASSISTANT && item.kind === TrajectoryKind.MESSAGE && !item.internal)) {
         return;
@@ -15799,13 +16000,15 @@ export struct MobileShell {
         }
       });
     } else {
-      items.push({
-        content: {
-          icon: new SymbolGlyphModifier($r('sys.symbol.archivebox')).fontColor([Light.ICON]),
-          label: $r('app.string.mobile_archive_session'),
-          action: (): void => { this.archiveCurrentSession().catch((_err: Object): void => {}); }
-        }
-      });
+      if (this.archiveBlockStateFor(this.snap) === 0) {
+        items.push({
+          content: {
+            icon: new SymbolGlyphModifier($r('sys.symbol.archivebox')).fontColor([Light.ICON]),
+            label: $r('app.string.mobile_archive_session'),
+            action: (): void => { this.archiveCurrentSession().catch((_err: Object): void => {}); }
+          }
+        });
+      }
       if ((this.selectedSession()?.subagentCatalog.length ?? 0) > 0) {
         items.push({
           content: {
@@ -16621,6 +16824,111 @@ export struct MobileShell {
   }
 
   @Builder
+  ArchivedComposerNotice() {
+    Column() {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.archivebox'))
+            .fontSize(18)
+            .fontColor([Light.TEXT_SECONDARY])
+          Column({ space: 2 }) {
+            Text($r('app.string.mobile_archive_readonly_title'))
+              .fontSize(14)
+              .fontWeight(600)
+              .fontColor(Light.TEXT)
+              .width('100%')
+            Text($r('app.string.mobile_archive_readonly_hint'))
+              .fontSize(13)
+              .lineHeight(19)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        if (this.archiveRestoreErrorText().length > 0) {
+          Text(this.archiveRestoreErrorText())
+            .fontSize(12)
+            .fontColor(Light.DANGER)
+            .width('100%')
+        }
+        Button() {
+          Text(this.archiveRestoreBusyCurrent()
+            ? $r('app.string.mobile_archive_restoring')
+            : (this.archiveRestoreErrorText().length > 0
+              ? $r('app.string.mobile_archive_restore_retry') : $r('app.string.mobile_archive_restore_action')))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .width('100%')
+        .height(46)
+        .padding({ left: 16, right: 16 })
+        .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)
+        .focusOnTouch(false)
+        .onClick((): void => { this.restoreArchivedCurrent().catch((_err: Object): void => {}); })
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(26)
+      .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+      .border({ width: this.materialSupported ? 0 : 0.5, color: Light.CARD_BORDER })
+      .systemMaterial(tintedMaterial('regular', false,
+        this.nativeDark ? '#9E29292C' : '#B5FFFFFF', true, topControlLightColor(this.nativeDark)))
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, bottom: 8 + this.conversationBottomInset() })
+  }
+
+  @Builder
+  ArchivedSubagentNotice() {
+    Column() {
+      Column({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text($r('app.string.mobile_archive_parent_title'))
+            .fontSize(14)
+            .fontWeight(600)
+            .fontColor(Light.TEXT)
+            .width('100%')
+          Text($r('app.string.mobile_archive_parent_blocked'))
+            .fontSize(13)
+            .lineHeight(19)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        Button() {
+          Text($r('app.string.mobile_agent_parent'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .width('100%')
+        .height(46)
+        .padding({ left: 16, right: 16 })
+        .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .focusOnTouch(false)
+        .onClick((): void => { this.returnToParent(); })
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(26)
+      .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+      .border({ width: this.materialSupported ? 0 : 0.5, color: Light.CARD_BORDER })
+      .systemMaterial(tintedMaterial('regular', false,
+        this.nativeDark ? '#9E29292C' : '#B5FFFFFF', true, topControlLightColor(this.nativeDark)))
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, bottom: 8 + this.conversationBottomInset() })
+  }
+
+  @Builder
   ConversationComposer() {
     Stack({ alignContent: Alignment.TopStart }) {
       HdsTabs() {
@@ -16695,7 +17003,11 @@ export struct MobileShell {
   private async retryFailure(session: string, seq: number, generation: number): Promise<void> {
     if (!this.detailOpen || !session || session !== this.composerSession || session !== this.snap.selectedSessionId ||
       seq < 0 || seq !== this.snap.retryFailureSeq || generation !== this.connectGeneration ||
-      this.composerHost !== this.activeHostId || !this.retryInputClear()) {
+      this.composerHost !== this.activeHostId || !this.retryInputClear() ||
+      (this.snap.archivedSessionIds ?? []).includes(session) ||
+      (this.hub.snapshot().archivedSessionIds ?? []).includes(session) ||
+      (this.snap.archivedSessionIds ?? []).includes(this.snap.subagentParentId ?? '') ||
+      (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().subagentParentId ?? '')) {
       return;
     }
     this.sending = true;
@@ -17058,6 +17370,10 @@ export struct MobileShell {
             .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
             .margin({ bottom: this.conversationBottomInset() })
             .onClick((): void => { this.returnToParent(); })
+        } else if (this.archiveBlockStateFor(this.snap) === 2) {
+          this.ArchivedSubagentNotice()
+        } else if (this.archiveBlockStateFor(this.snap) === 1) {
+          this.ArchivedComposerNotice()
         } else {
           this.ConversationComposer()
         }

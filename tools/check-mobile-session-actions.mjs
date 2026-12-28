@@ -55,7 +55,7 @@ function fixture(Hub) {
   const calls = [], streams = [], logs = [];
   const api = Object.assign(new Hub(), {
     mobileHostId: 'first', hostRevision: 1, workspaceEpoch: 0, unaryReady: true, followEpoch: 0,
-    workspaceRows: [], archivedIds: [], pinnedIds: [], pinRevision: 0, archiveRevision: 0, sessionPinReady: false,
+    workspaceRows: [], archivedIds: [], pendingArchiveIds: [], pinnedIds: [], pinRevision: 0, archiveRevision: 0, sessionPinReady: false,
     activity: { snapshot() {} }, selectedSessionId: 'A', selectedSubagentParentId: '', sessions: [row('A'), row('B')],
     outboxList: [], parkedOutboxes: new Map(), attachmentList: [], lastError: '', confirmedTitles: new Map(),
     stopRunWatch() {}, notify() {}, record(line) { logs.push(line); },
@@ -198,7 +198,10 @@ async function verify(source) {
     await lost(ok(pins('A')), 'session.action-unavailable');
     await sendPin()(ok(pins('A', 'B')), 'session.pinned');
     const archive = () => request(() => api.archiveSession('A'), 'workspace/archiveSession', { sessionId: 'A' });
-    await archive()(ok(archived('A')), 'session.archived');
+    const pendingArchive = archive();
+    await blocked(() => api.archiveSession('A'), 'archive.failed');
+    await pendingArchive(ok(archived('A')), 'session.archived');
+    assert.deepEqual(plain(api.pendingArchiveIds), []);
     assert.deepEqual(plain(api.snapshot().pinnedSessionIds), ['B']);
     emit('archived', archived());
     const stale = archive();
@@ -241,6 +244,7 @@ if (process.argv.includes('--self-test')) {
     ['seq <= state.seq && accepted', 'false && accepted'],
     ['new Set<string>(ids).size !== ids.length', 'false'],
     ['if (this.pinRevision === revision)', 'if (true)'],
+    ['if (this.pendingArchiveIds.includes(sessionId))', 'if (false)'],
     ['if (this.archiveRevision === archiveRevision)', 'if (true)'],
     ['if (this.sessionActionWriter === args)', 'if (true)']
   ]) {

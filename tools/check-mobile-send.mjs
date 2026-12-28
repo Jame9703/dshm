@@ -64,7 +64,7 @@ function compile(shellSource, hubSource) {
   const shellMethods = Array.from(shellMap.values());
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
-    'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
+    'sendPrompt', 'archiveBlocksSend', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
     .map(n => method(hubSource, n));
   const commandWire = ['projectCommands', 'readString', 'commandsExecutePayload'].map(name =>
     wire.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0]);
@@ -2006,7 +2006,7 @@ if (process.argv.includes('--self-test')) {
     /fresh receipts/);
   await assert.rejects(verify(mobile, hub.replace('const agent: string = this.selectedSessionId;',
     'const agent: string = this.commandsFor;')), /stale command catalog/);
-  await assert.rejects(verify(mobile, hub.replace('queue[0] === entry', 'true')), /late outbox ack/);
+  await assert.rejects(verify(mobile, hub.replace('queue[cursor] === entry', 'true')), /late outbox ack/);
   await assert.rejects(verify(mobile.replace('this.version === version', 'true'), hub), /draft version/);
   await assert.rejects(verify(mobile, hub.replace('agentId !== this.selectedSessionId) {\n      return { ok: false, name',
     'false) {\n      return { ok: false, name')), /late attachment/);

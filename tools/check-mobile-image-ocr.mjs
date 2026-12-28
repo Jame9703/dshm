@@ -83,12 +83,27 @@ function verifyStatic(source) {
   assert.ok(!/\b(?:const|let)\s*[{[]/.test(source), '禁止解构赋值');
   assert.ok(!/console|hilog/.test(source), '禁止日志');
 
-  // 历史图片放大、双击/双指/拖动与解码失败回传必须原样保留。
-  for (const part of ['Image(this.source)', 'PanGesture(', 'PinchGesture({ fingers: 2 })', 'TapGesture({ count: 2 })',
-    'this.toggleZoom()', 'onDecodeFailed', 'mobile_history_image_zoom_in', 'mobile_history_image_zoom_out',
-    'HISTORY_MIN_SCALE', 'HISTORY_MAX_SCALE']) {
+  // 历史图片固定视口触摸手势、双击缩放与图片宽高校准必须保留，不再使用 PanGesture/PinchGesture。
+  for (const part of ['Image(this.source)', 'TapGesture({ count: 2, distanceThreshold: 3 })', 'this.toggleZoom()',
+    'onDecodeFailed', 'mobile_history_image_zoom_in', 'mobile_history_image_zoom_out',
+    'HISTORY_MIN_SCALE', 'HISTORY_MAX_SCALE', 'private handleImageTouch(event: TouchEvent): void {',
+    '.monopolizeEvents(true)', '.onTouch((event: TouchEvent): void => { this.handleImageTouch(event); })',
+    '.scale({ x: this.scaleValue, y: this.scaleValue })',
+    '.translate({ x: this.offsetX, y: this.offsetY })']) {
     assert.ok(source.includes(part), '历史图片缩放与手势回归缺失：' + part);
   }
+  assert.ok(!/\b(?:PanGesture|PinchGesture)\s*\(/.test(source), '不得在变换后的 Image 上绑定 PanGesture/PinchGesture');
+  assert.match(source, /Stack\(\{ alignContent: Alignment\.Center \}\)[\s\S]*?\.monopolizeEvents\(true\)[\s\S]*?\.onTouch\(\(event: TouchEvent\): void => \{ this\.handleImageTouch\(event\); \}\)/,
+    '固定视口 Stack 必须绑定单指/双指统一触摸处理');
+  const touchBlock = methodBlock(source, 'handleImageTouch');
+  for (const part of ['event.touches', 'event.changedTouches', '.x', '.y', '.id', '.type',
+    'TouchType.Down', 'TouchType.Move', 'TouchType.Up', 'TouchType.Cancel']) {
+    assert.ok(touchBlock.includes(part), 'handleImageTouch 触点处理缺失：' + part);
+  }
+  for (const field of ['scaleValue', 'offsetX', 'offsetY', 'viewWidth', 'viewHeight', 'imageAspect']) {
+    assert.match(source, new RegExp('\\b' + field + '\\s*:\\s*number'), '缺少图片手势字段：' + field);
+  }
+  assert.match(source, /imageAspect\s*=\s*[^;\n]*\.width\s*\/\s*[^;\n]*\.height/, 'imageAspect 必须取原图宽除以高');
   assert.match(source, /@Prop\s+@Watch\('onSourceChanged'\)\s+source\s*:\s*string/, 'source 需监听换图并清理 OCR 状态');
   assert.match(source, /onInsertText\s*:\s*\(text\s*:\s*string\)\s*=>\s*boolean/, 'onInsertText 回调签名必须为 (text: string) => boolean');
 
@@ -362,7 +377,7 @@ async function verifyBehavior(js) {
   {
     const { api, mon, inst } = boot(SOURCE_A);
     const P = api;
-    inst.setScale(2.5);
+    inst.toggleZoom();
     inst.offsetX = 12;
     inst.startOcr();
     const first = mon.calls[0];
@@ -525,8 +540,8 @@ if (process.argv.includes('--self-test')) {
       'return this.mounted && this.source === source', '票据校验'],
     ['  aboutToDisappear(): void {\n    this.mounted = false;\n    this.resetOcrState();\n  }',
       '  aboutToDisappear(): void {\n    this.mounted = false;\n  }', '关闭清理'],
-    ['  private onSourceChanged(): void {\n    this.resetOcrState();\n    this.restore();\n  }',
-      '  private onSourceChanged(): void {\n    this.restore();\n  }', '换图清理'],
+    ['  private onSourceChanged(): void {\n    this.resetOcrState();\n    this.imageAspect = 0;\n    this.restore();\n  }',
+      '  private onSourceChanged(): void {\n    this.imageAspect = 0;\n    this.restore();\n  }', '换图清理'],
     ['  private updateOcrText(value: string): void {\n    if (this.ocrPhase !== OCR_PHASE_READY) {\n      return;\n    }\n    this.ocrText = value;\n  }',
       '  private updateOcrText(value: string): void {\n    this.ocrText = value;\n  }', '非就绪态禁止编辑回写'],
     ['    this.ocrText = value;\n    this.editing = false;\n    this.ocrPhase = OCR_PHASE_READY;',

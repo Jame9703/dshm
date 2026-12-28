@@ -920,6 +920,7 @@ export class SessionHub {
     this.workspacePath = '';
     this.workspaceSelectionEpoch++;
     this.archivedIds = [];
+    this.pendingArchiveIds = [];
     this.pinnedIds = [];
     this.sessionPinReady = false;
     this.pinRevision = 0;
@@ -1061,6 +1062,8 @@ export class SessionHub {
   private workspaceRows: WorkspaceRow[] = [];
   /** 注册表全局的**归档集合**（`workspace/follow` 基线与 `workspace/archiveSession` 回复都给） */
   private archivedIds: string[] = [];
+  /** 已发起但尚未收到回执的归档目标；发包前保守拒绝，失败回执后解除，绝不自动取消归档。 */
+  private pendingArchiveIds: string[] = [];
   private pinnedIds: string[] = [];
   private sessionPinReady: boolean = false;
   private pinRevision: number = 0;
@@ -5551,22 +5554,30 @@ export class SessionHub {
     }
     const host: number = this.hostRevision;
     const archiveRevision = this.archiveRevision;
-    const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, args);
-    if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'session.archive'); }
-    if (!result.ok) {
-      const f = result.error;
-      const code: string = f === undefined ? 'unknown' : f.code;
-      this.record(`workspace/archiveSession fail ${code}`);
-      return noticeWith('archive.failed', 'reason',
-        friendlyFailure(code, f === undefined ? '' : f.message));
+    if (this.pendingArchiveIds.includes(sessionId)) { return notice('archive.failed'); }
+    this.pendingArchiveIds.push(sessionId);
+    try {
+      const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, args);
+      if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'session.archive'); }
+      if (!result.ok) {
+        const f = result.error;
+        const code: string = f === undefined ? 'unknown' : f.code;
+        this.record(`workspace/archiveSession fail ${code}`);
+        return noticeWith('archive.failed', 'reason',
+          friendlyFailure(code, f === undefined ? '' : f.message));
+      }
+      const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+      if (archived === undefined || !archived.includes(sessionId)) { return notice('archive.failed'); }
+      if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+      if (!this.archivedIds.includes(sessionId)) { return notice('archive.failed'); }
+      this.record(`archive ok ${sessionId.substring(0, 12)}（归档集 ${this.archivedIds.length}）`);
+      this.notify();
+      return notice('session.archived');
+    } finally {
+      if (host === this.hostRevision) {
+        this.pendingArchiveIds = this.pendingArchiveIds.filter((id: string): boolean => id !== sessionId);
+      }
     }
-    const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
-    if (archived === undefined || !archived.includes(sessionId)) { return notice('archive.failed'); }
-    if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
-    if (!this.archivedIds.includes(sessionId)) { return notice('archive.failed'); }
-    this.record(`archive ok ${sessionId.substring(0, 12)}（归档集 ${this.archivedIds.length}）`);
-    this.notify();
-    return notice('session.archived');
   }
 
 
@@ -6936,6 +6947,39 @@ export class SessionHub {
 
   // ───────────────────────── 发送与取消 ─────────────────────────
 
+  /** 会话或其子代理祖先已归档/归档在途时返回 true；独立 fork 等非子代理不追溯。 */
+  private archiveBlocksSend(sessionId: string, archiveHint: string): boolean {
+    let archiveCursor: string = sessionId;
+    const archiveSeen: string[] = [];
+    while (archiveCursor.length > 0 && archiveSeen.indexOf(archiveCursor) < 0) {
+      if (this.archivedIds?.includes(archiveCursor) === true ||
+        this.pendingArchiveIds?.includes(archiveCursor) === true) {
+        return true;
+      }
+      archiveSeen.push(archiveCursor);
+      const archiveRow: SessionListItem | undefined =
+        this.sessions?.find((item: SessionListItem): boolean => item.id === archiveCursor);
+      let archiveOrigin: string = '';
+      let archiveNext: string = '';
+      if (archiveRow === undefined) {
+        if (archiveHint.length > 0) {
+          archiveOrigin = 'subagent';
+          archiveNext = archiveHint;
+        }
+      } else {
+        archiveOrigin = archiveRow.origin ? archiveRow.origin : '';
+        archiveNext = archiveRow.parentSessionId ? archiveRow.parentSessionId : '';
+        if (archiveOrigin === 'subagent' && archiveNext.length === 0 && archiveHint.length > 0) {
+          archiveNext = archiveHint;
+        }
+      }
+      if (archiveOrigin !== 'subagent' || archiveNext.length === 0) { break; }
+      archiveHint = '';
+      archiveCursor = archiveNext;
+    }
+    return false;
+  }
+
   /**
    * 发送提示词。
    *
@@ -6953,6 +6997,14 @@ export class SessionHub {
     }
     const trimmed: string = text;
     if (trimmed.trim().length === 0) {
+      return false;
+    }
+    const archiveHint: string = sessionId === this.selectedSessionId && this.selectedSubagentParentId
+      ? this.selectedSubagentParentId : '';
+    if (this.archiveBlocksSend(sessionId, archiveHint)) {
+      this.lastError = '该会话已归档或正在归档，无法发送。请先取消归档后再试。';
+      this.record(`prompt blocked archived ${sessionId.substring(0, 12)}`);
+      this.notify();
       return false;
     }
     const requestId: string = retryId.length > 0 ? retryId : mintRequestId();
@@ -6993,6 +7045,12 @@ export class SessionHub {
     const parent: string = this.selectedSubagentParentId;
     if (!parent || childId !== this.selectedSessionId || this.selectedSubagentMode !== 'continuable') {
       this.lastError = '此子智能体会话只支持查看。';
+      this.notify();
+      return false;
+    }
+    if (this.archiveBlocksSend(childId, parent)) {
+      this.lastError = '该会话已归档或正在归档，无法发送。请先取消归档后再试。';
+      this.record(`subagent prompt blocked archived ${childId.substring(0, 12)}`);
       this.notify();
       return false;
     }
@@ -7048,6 +7106,7 @@ export class SessionHub {
       !this.unaryReady || this.phase !== HubPhase.LIVE || !this.controlReady || this.historyLoading ||
       !sessionId || this.selectedSubagentParentId.length > 0 || this.running || activity.queued.length > 0 ||
       this.attachmentList.length > 0 || this.outboxList.length > 0 || this.archivedIds.includes(sessionId) ||
+      this.pendingArchiveIds?.includes(sessionId) === true ||
       this.pendingList.some((item: PendingItem): boolean => !item.sessionId || item.sessionId === sessionId)) {
       return -1;
     }
@@ -7059,6 +7118,11 @@ export class SessionHub {
   async retryGeneration(sessionId: string, failureSeq: number, inputClear: boolean): Promise<boolean> {
     if (!inputClear || sessionId !== this.selectedSessionId || !Number.isSafeInteger(failureSeq) ||
       failureSeq < 0 || this.retryableFailure() !== failureSeq) {
+      return false;
+    }
+    if (this.archiveBlocksSend(sessionId, this.selectedSubagentParentId ? this.selectedSubagentParentId : '')) {
+      this.lastError = '该会话已归档或正在归档，无法继续生成。请先取消归档后再试。';
+      this.notify();
       return false;
     }
     const owner = this.activity;
@@ -7148,6 +7212,16 @@ export class SessionHub {
     mode: PromptMode = PromptMode.QUEUE, staged?: PendingAttachment[]): Promise<boolean> {
     const revision: number = this.hostRevision;
     const scopeHost: string = this.mobileHostId;
+    const archiveHint: string = sessionId === this.selectedSessionId && this.selectedSubagentParentId
+      ? this.selectedSubagentParentId : '';
+    if (this.archiveBlocksSend(sessionId, archiveHint)) {
+      if (revision === this.hostRevision && sessionId === this.selectedSessionId) {
+        this.lastError = '该会话已归档或正在归档，无法发送。请先取消归档后再试。';
+        this.notify();
+      }
+      this.record(`prompt blocked archived ${sessionId.substring(0, 12)}`);
+      return false;
+    }
     const scoped: boolean = this.mobileAttachmentScoped === true && staged === undefined;
     const files: PendingAttachment[] = staged ?? this.attachmentList;
     // 只把「属于本次会话」的附件带上：会话可能在入队后切换过，
@@ -7207,14 +7281,33 @@ export class SessionHub {
     }
     const queue: OutboxEntry[] = this.outboxList;
     const revision: number = this.hostRevision;
-    while (queue.length > 0 && revision === this.hostRevision && this.unaryReady) {
-      const entry: OutboxEntry = queue[0];
+    // Keep archived sessions queued without blocking unrelated sessions or rescanning the prefix.
+    let cursor: number = 0;
+    const archiveBlocked = (targetId: string): boolean => {
+      const hint: string = targetId === this.selectedSessionId && this.selectedSubagentParentId
+        ? this.selectedSubagentParentId : '';
+      return this.archiveBlocksSend(targetId, hint);
+    };
+    while (cursor < queue.length && revision === this.hostRevision && this.unaryReady) {
+      const entry: OutboxEntry = queue[cursor];
+      if (archiveBlocked(entry.sessionId)) {
+        cursor++;
+        continue;
+      }
       const ok: boolean = await this.sendPromptNow(entry.requestId, entry.sessionId, entry.text, PromptMode.QUEUE, []);
       if (!ok) {
+        if (archiveBlocked(entry.sessionId)) {
+          cursor++;
+          continue;
+        }
         break;
       }
-      if (queue[0] === entry) {
-        queue.shift();
+      if (queue[cursor] === entry) {
+        queue.splice(cursor, 1);
+      } else {
+        const at: number = queue.indexOf(entry);
+        if (at >= 0) { queue.splice(at, 1); }
+        cursor = 0;
       }
     }
     this.notify();

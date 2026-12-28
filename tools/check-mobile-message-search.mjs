@@ -365,7 +365,7 @@ async function verifyRegistry(service) {
   let reopen = false;
   Object.assign(api, {
     mobileHostId: 'first', hostRevision: 1, workspaceEpoch: 0, workspaceSelectionEpoch: 0, unaryReady: true, followEpoch: 0,
-    workspaceRows: [], archivedIds: [], workspaceId: 'selected', workspacePath: '/selected', defaultWorkspace: '/default',
+    workspaceRows: [], archivedIds: [], pendingArchiveIds: [], workspaceId: 'selected', workspacePath: '/selected', defaultWorkspace: '/default',
     outboxList: [], selectedSessionId: '', parkedOutboxes: new Map(), attachmentList: [], lastError: '',
     stopRunWatch() {}, notify() {}, record() {},
     conn: {
