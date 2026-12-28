@@ -68,7 +68,7 @@ function fixture(shell, data, helperSource = helpers) {
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
   }
   const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'compactionInfoValid', 'compactionHasSummary',
-    'sameCompactionInfo', 'workflowStatusValid', 'workflowInfoValid', 'sameWorkflowInfo', 'sameChangeAnchors', 'sameConversationItem', 'sameConversationEntry',
+    'sameCompactionInfo', 'workflowStatusValid', 'workflowInfoValid', 'sameWorkflowInfo', 'sameChangeAnchors', 'sameAttachmentList', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent', 'isChangeRecordItem', 'isChangeAnchorItem', 'isToolChangeAnchorItem'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
   const fileUtil = ['safeSegments', 'workspaceFile', 'resolveMobileFileLink'].map(name =>
     block(fileLink, 'function ' + name + '(', '\n}'));
@@ -621,6 +621,122 @@ function verifyComplexRows(shell, helperSource) {
   assert.deepEqual(apply(clone(), 'B'), ['reload']);
   assert.notEqual(rows.getData(0).key, oldKey, '不同会话即使记录 ID 相同也不能串用节点');
   assert.equal(counts.charReads, 0);
+}
+
+function verifySessionImageAttachments(shell, helperSource) {
+  const { state, rows, tick, events } = fixture(shell, models, helperSource);
+  const apply = trajectory => {
+    state.applySnapshot({ phase: 'live', selectedSessionId: 'img', running: false,
+      trajectory, pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    return events.splice(0);
+  };
+  const imgA = { kind: 'image', name: 'a.png', bytes: 12, mediaType: 'image/png', previewable: true };
+  const txtA = { kind: 'file', name: 'a.txt', bytes: 5, mediaType: 'text/plain' };
+  const toolImgA = { kind: 'image', name: 'b.png', bytes: 8, mediaType: 'image/png', previewable: true };
+  const user = { ...message(0), body: '', userText: '', userAttachments: [imgA, txtA] };
+  const tool = { ...message(1), kind: 'tool', body: '', toolName: 'read_image', toolState: 'success',
+    toolArgs: 'b.png', toolOutput: '[image]', callId: 'c1', toolImages: [toolImgA] };
+  assert.deepEqual(apply([user, tool]), ['reload']);
+  assert.equal(rows.totalCount(), 2);
+  const userRow = rows.getData(0);
+  const toolRow = rows.getData(1);
+  assert.equal(userRow.entry.item.userAttachments[0], imgA);
+  assert.equal(toolRow.entry.parts[0].item.toolImages[0], toolImgA);
+
+  // 纯文本与不可预览附件即使重建对象、同名同尺寸也继续复用旧行。
+  const plainClone = [
+    { ...user, userAttachments: [imgA, { ...txtA }] },
+    { ...tool, toolImages: [toolImgA] }
+  ];
+  assert.deepEqual(apply(plainClone), [], '文本附件重投影复用行');
+  assert.equal(rows.getData(0), userRow);
+  assert.equal(rows.getData(1), toolRow);
+
+  // 可预览用户图片换新对象（同名同尺寸）必须重建行，避免 loadSessionImage 持有过期引用。
+  const imgB = { ...imgA };
+  const freshUser = { ...user, userAttachments: [imgB, { ...txtA }] };
+  assert.deepEqual(apply([freshUser, { ...tool, toolImages: [toolImgA] }]), ['change:0'], '用户图片引用更换必须重建行');
+  const freshUserRow = rows.getData(0);
+  assert.equal(freshUserRow.entry.item.userAttachments[0], imgB);
+  assert.notEqual(freshUserRow.key, userRow.key);
+  assert.equal(rows.getData(1), toolRow);
+  assert.deepEqual(apply([freshUser, { ...tool, toolImages: [toolImgA] }]), [], '同一用户图片引用继续复用');
+
+  // 可预览工具图片换新对象同样必须重建行。
+  const toolImgB = { ...toolImgA };
+  assert.deepEqual(apply([freshUser, { ...tool, toolImages: [toolImgB] }]), ['change:1'], '工具图片引用更换必须重建行');
+  const freshToolRow = rows.getData(1);
+  assert.equal(freshToolRow.entry.parts[0].item.toolImages[0], toolImgB);
+  assert.notEqual(freshToolRow.key, toolRow.key);
+  assert.equal(rows.getData(0), freshUserRow);
+  assert.deepEqual(apply([freshUser, { ...tool, toolImages: [toolImgB] }]), [], '同一工具图片引用继续复用');
+
+  // 旧无预览新有预览与反向都必须重建，不能因字段相同误复用。
+  const plainImg = { kind: 'image', name: 'a.png', bytes: 12, mediaType: 'image/png' };
+  const plainToolImg = { kind: 'image', name: 'b.png', bytes: 8, mediaType: 'image/png' };
+  const plainUser = { ...user, userAttachments: [plainImg, { ...txtA }] };
+  assert.deepEqual(apply([plainUser, { ...tool, toolImages: [toolImgB] }]), ['change:0'], '旧有预览新无预览必须重建行');
+  const plainUserRow = rows.getData(0);
+  assert.equal(plainUserRow.entry.item.userAttachments[0], plainImg);
+  assert.deepEqual(apply([freshUser, { ...tool, toolImages: [toolImgB] }]), ['change:0'], '旧无预览新有预览必须重建行');
+  assert.equal(rows.getData(0).entry.item.userAttachments[0], imgB);
+  assert.deepEqual(apply([plainUser, { ...tool, toolImages: [plainToolImg] }]), ['reload'], '用户与工具反向切换均重建行');
+  assert.equal(rows.getData(1).entry.parts[0].item.toolImages[0], plainToolImg);
+  assert.deepEqual(apply([plainUser, { ...tool, toolImages: [toolImgB] }]), ['change:1'], '工具旧无预览新有预览必须重建行');
+  assert.equal(rows.getData(1).entry.parts[0].item.toolImages[0], toolImgB);
+  const finalToolRow = rows.getData(1);
+  assert.deepEqual(apply([plainUser, { ...tool, toolImages: [toolImgB] }]), [], '不可预览用户附件与相同工具图片继续复用');
+  assert.equal(rows.getData(1), finalToolRow);
+  const plainRenamed = { ...plainUser, userAttachments: [{ ...plainImg }, { ...txtA, name: 'c.txt' }] };
+  const plainRow = rows.getData(0);
+  assert.deepEqual(apply([plainRenamed, { ...tool, toolImages: [toolImgB] }]), ['change:0'], '不可预览附件字段变化仍更新行');
+  assert.notEqual(rows.getData(0).key, plainRow.key);
+  assert.equal(rows.getData(1), finalToolRow);
+
+  // 纯图助手回复：正文为空时仍须保留成卡，并按 assistantImages 引用身份复用/重建行。
+  const assistantImgA = { kind: 'image', name: 'reply-a.png', bytes: 20, mediaType: 'image/png', previewable: true };
+  const pureImage = { ...message(11), speaker: 'assistant', body: '', reasoning: '', assistantImages: [assistantImgA] };
+  assert.deepEqual(apply([pureImage]), ['reload'], '纯图助手回复不得被内容过滤丢弃');
+  assert.equal(rows.totalCount(), 1);
+  const pureImageRow = rows.getData(0);
+  assert.equal(pureImageRow.entry.role, 'assistant');
+  assert.equal(pureImageRow.entry.item.assistantImages[0], assistantImgA);
+  assert.deepEqual(apply([{ ...pureImage }]), [], '纯图回复相同图片引用复用行');
+  assert.equal(rows.getData(0), pureImageRow);
+  const assistantImgB = { ...assistantImgA };
+  const freshPureImage = { ...pureImage, assistantImages: [assistantImgB] };
+  assert.deepEqual(apply([freshPureImage]), ['change:0'], '纯图回复图片引用更换必须重建行');
+  assert.equal(rows.getData(0).entry.item.assistantImages[0], assistantImgB);
+  assert.notEqual(rows.getData(0).key, pureImageRow.key);
+
+  // 同一助手回合的后续正文消息携带 assistantImages：片段比较也必须按引用失效旧行。
+  const turnTool = { ...message(21), kind: 'tool', body: '', toolName: 'read_image', toolState: 'success',
+    toolArgs: 'c', toolOutput: '[image]', callId: 'c3' };
+  const replyImgA = { kind: 'image', name: 'reply-b.png', bytes: 24, mediaType: 'image/png', previewable: true };
+  const reply = { ...message(23), speaker: 'assistant', body: '看图', reasoning: '', assistantImages: [replyImgA] };
+  assert.deepEqual(apply([turnTool, reply]), ['change:0'], '工具与带图正文合并为同一助手卡');
+  assert.equal(rows.totalCount(), 1);
+  assert.equal(rows.getData(0).entry.parts[1].item.assistantImages[0], replyImgA);
+  assert.deepEqual(apply([{ ...turnTool }, { ...reply }]), [], '带图正文相同引用继续复用');
+  const replyImgB = { ...replyImgA };
+  assert.deepEqual(apply([{ ...turnTool }, { ...reply, assistantImages: [replyImgB] }]), ['change:0'],
+    '回合内助手图片引用更换必须重建行');
+  assert.equal(rows.getData(0).entry.parts[1].item.assistantImages[0], replyImgB);
+
+  // 仅有不可预览助手图片时不会生成片段，条目级比较仍须按字段失效旧行。
+  const bareImgA = { kind: 'image', name: 'bare-a.png', bytes: 16, mediaType: 'image/png' };
+  const bare = { ...message(25), speaker: 'assistant', body: '', reasoning: '', assistantImages: [bareImgA] };
+  assert.deepEqual(apply([bare]), ['change:0'], '不可预览助手图片仍须成卡');
+  assert.equal(rows.getData(0).entry.parts.length, 0);
+  assert.equal(rows.getData(0).entry.item.assistantImages[0], bareImgA);
+  const bareRow = rows.getData(0);
+  assert.deepEqual(apply([{ ...bare, assistantImages: [{ ...bareImgA }] }]), [], '不可预览助手图片字段相同复用行');
+  assert.equal(rows.getData(0), bareRow);
+  assert.deepEqual(apply([{ ...bare, assistantImages: [{ ...bareImgA, name: 'bare-b.png' }] }]), ['change:0'],
+    '不可预览助手图片字段变化必须重建行');
+  assert.notEqual(rows.getData(0).key, bareRow.key);
+  assert.equal(rows.getData(0).entry.item.assistantImages[0].name, 'bare-b.png');
 }
 
 function verifyOrderedParts(shell, helperSource) {
@@ -3483,6 +3599,7 @@ verifyComposerHeight(page);
 await verifyNavigation(page);
 await run(page, models);
 verifyComplexRows(page, helpers);
+verifySessionImageAttachments(page, helpers);
 verifyOrderedParts(page, helpers);
 verifyQuestionReceipts(page, helpers);
 verifyDeliverables(page, helpers);
@@ -3534,6 +3651,19 @@ if (process.argv.includes('--self-test')) {
     const mutant = helpers.replace(from, to);
     assert.notEqual(mutant, helpers);
     assert.throws(() => verifyComplexRows(page, mutant), assert.AssertionError, '未检出错误比较 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (l.previewable === true || r.previewable === true) {', 'if (false) {'],
+    ['if (l !== r) {', 'if (false) {'],
+    ['&& sameAttachmentList(a.toolImages, b.toolImages)', ''],
+    ['&& sameAttachmentList(a.assistantImages, b.assistantImages)', ''],
+    ['if (!sameAttachmentList(a.item.assistantImages, b.item.assistantImages)) {\n    return false;\n  }\n  ', ''],
+    ['|| (entry.item.assistantImages !== undefined && entry.item.assistantImages.length > 0)', ''],
+    ['if (l.name !== r.name || l.kind !== r.kind || l.mediaType !== r.mediaType || l.bytes !== r.bytes) {', 'if (false) {']
+  ]) {
+    const mutant = helpers.replace(from, to);
+    assert.notEqual(mutant, helpers, '附件复用变异未生效 ' + from);
+    assert.throws(() => verifySessionImageAttachments(page, mutant), assert.AssertionError, '未检出图片引用复用回归 ' + from);
   }
   assert.throws(() => verifyQuestionReceipts(page.replace('&& this.sameQuestionParts(prior, next)', ''), helpers),
     assert.AssertionError, '未检出回执变化后的缓存失效');

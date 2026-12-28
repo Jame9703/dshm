@@ -67,6 +67,8 @@ export interface MessageAttachment {
   mediaType: string;
   /** 当前会话可经 SessionHub.loadSessionImage 读取的受信图片摘要。 */
   previewable?: boolean;
+  /** 仅 previewable 图片提供：已校验 width / height，供缩略图按比例显示。 */
+  imageAspect?: number;
 }
 
 /** .52 `deliverables/presented` 的单个交付文件（保序、按路径去重）。 */
@@ -103,6 +105,8 @@ export interface TrajectoryItem {
   /** 仅含附件的用户消息为 ''；未拆分附件的旧消息仍用 body。 */
   userText?: string;
   userAttachments?: MessageAttachment[];
+  /** 仅正规 assistant/message 中通过严格校验的 image 块，按出现顺序保留对象身份。 */
+  assistantImages?: MessageAttachment[];
   /**
    * 思考内容（仅 MESSAGE；E107）。
    *
@@ -249,7 +253,8 @@ export function makeItem(id: string, kind: TrajectoryKind, at: number): Trajecto
 export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryItem): TrajectoryItem {
   const merged: TrajectoryItem = makeItem(previous.id, next.kind, Math.max(previous.at, next.at));
   // 与正文采用同一来源，防止新正文复用旧附件，也不能把仅附件消息当空正文丢掉。
-  const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ? next : previous;
+  const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ||
+    next.assistantImages !== undefined ? next : previous;
   merged.body = source.body;
   merged.feedbackMessageId = source.feedbackMessageId;
   merged.relayKind = source.relayKind;
@@ -259,6 +264,8 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
     merged.userAttachments = source.userAttachments;
     merged.userText = source.userText;
   }
+  // 纯图助手消息正文为空，仍须按原对象身份保留已投影图片。
+  merged.assistantImages = next.assistantImages !== undefined ? next.assistantImages : previous.assistantImages;
   // 思考内容与内部标记同样需要保留：合并重复事件时不能把 reasoning 丢掉
   merged.reasoning = next.reasoning.length > 0 ? next.reasoning : previous.reasoning;
   merged.speaker = next.speaker;

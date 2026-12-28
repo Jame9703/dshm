@@ -14,6 +14,7 @@ import type {
   ActionNotice,
   CompactionInfo,
   HubSnapshot,
+  MessageAttachment,
   PermissionOption,
   PresentedDocument,
   SessionListItem,
@@ -601,6 +602,34 @@ export function sameWorkflowInfo(a: WorkflowInfo | undefined, b: WorkflowInfo | 
   return true;
 }
 
+/**
+ * 附件列表复用判定：SessionHub 只按对象身份校验可预览图片引用，
+ * 因此 previewable=true 的引用一旦更换（含旧无新有、反向及同名同尺寸重建）必须重建行；
+ * 其余纯文本与不可预览项仍按字段比较以保留复用性能。
+ */
+function sameAttachmentList(left: MessageAttachment[] | undefined, right: MessageAttachment[] | undefined): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === undefined || right === undefined || left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i++) {
+    const l: MessageAttachment = left[i];
+    const r: MessageAttachment = right[i];
+    if (l.previewable === true || r.previewable === true) {
+      if (l !== r) {
+        return false;
+      }
+      continue;
+    }
+    if (l.name !== r.name || l.kind !== r.kind || l.mediaType !== r.mediaType || l.bytes !== r.bytes) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** 轨迹全量重投影会替换对象，工具和独立事件只有实际字段变化才需要更新。 */
 function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
   return a === b || (a.id === b.id && a.kind === b.kind && a.at === b.at && a.speaker === b.speaker
@@ -614,6 +643,8 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput
     && a.presentedTurn === b.presentedTurn && a.changeSeq === b.changeSeq && a.changeTurn === b.changeTurn
     && a.toolChangeSeq === b.toolChangeSeq && a.toolChangeTurn === b.toolChangeTurn
+    && sameAttachmentList(a.assistantImages, b.assistantImages)
+    && sameAttachmentList(a.toolImages, b.toolImages)
     && sameCompactionInfo(a.compaction, b.compaction)
     && sameWorkflowInfo(a.workflow, b.workflow)
     && samePresentedDocuments(a.presentedDocuments, b.presentedDocuments));
@@ -646,21 +677,7 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
       a.item.relayReason !== b.item.relayReason) {
       return false;
     }
-    const left = a.item.userAttachments;
-    const right = b.item.userAttachments;
-    if (left === right) {
-      return true;
-    }
-    if (left === undefined || right === undefined || left.length !== right.length) {
-      return false;
-    }
-    for (let i = 0; i < left.length; i++) {
-      if (left[i].name !== right[i].name || left[i].kind !== right[i].kind ||
-        left[i].mediaType !== right[i].mediaType || left[i].bytes !== right[i].bytes) {
-        return false;
-      }
-    }
-    return true;
+    return sameAttachmentList(a.item.userAttachments, b.item.userAttachments);
   }
   if (a.role === 'compaction') {
     return sameConversationItem(a.item, b.item);
@@ -670,6 +687,10 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
   }
   if (a.role === 'item') {
     return sameConversationItem(a.item, b.item);
+  }
+  // 纯图回复没有正文片段，仍需按引用比较助手图片，避免更换引用后复用旧行。
+  if (!sameAttachmentList(a.item.assistantImages, b.item.assistantImages)) {
+    return false;
   }
   // 只比较按序片段的来源，不重复扫描拼接后的全文。工具与正文换位也要让旧行失效。
   for (let i = 0; i < a.parts.length; i++) {
@@ -684,7 +705,8 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
 
 export function conversationEntryHasContent(entry: ConversationEntry): boolean {
   return entry.parts.length > 0 || entry.reasoning.length > 0 || entry.streaming || entry.deliverables.length > 0
-    || entry.changes.length > 0;
+    || entry.changes.length > 0
+    || (entry.item.assistantImages !== undefined && entry.item.assistantImages.length > 0);
 }
 
 /** 折叠时只检查短名称和命令参数。大段输出、正文及原始参数留到展开时读取。 */

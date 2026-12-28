@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mobile_thumbnail_label",
+      "value": "图片"
+    },
+    {
+      "name": "mobile_thumbnail_loading",
+      "value": "正在加载图片"
+    },
+    {
+      "name": "mobile_thumbnail_open",
+      "value": "查看图片"
+    }
+  ]
+}

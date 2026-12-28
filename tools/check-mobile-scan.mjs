@@ -40,10 +40,14 @@ function fixture(view, scan, files, text) {
   const released = [];
   const opened = [];
   const previewSizes = [];
+  const decodeSizes = [];
+  const sources = [];
+  const recognizeCalls = [];
   const rewound = new Set();
   const config = { sheet: true, sdkApiVersion: 26, ocr: true, doc: true, selected: ['photo'] };
   let serial = 0;
   let chooserCalls = 0;
+  let decodeCalls = 0;
   const system = {
     deviceInfo: config,
     canIUse: name => name === 'SystemCapability.AI.Component.DocScan' ? config.doc :
@@ -99,24 +103,57 @@ function fixture(view, scan, files, text) {
       closeSync(file) { assert(active.delete(file.fd), '不得重复关闭文件'); }
     },
     util: { generateRandomUUID: () => String(++serial),
-      Base64Helper: class { async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); } } },
+      Base64Helper: class {
+        async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
+        decodeSync() { throw Error('不得同步解码'); }
+        async decode(text) {
+          decodeCalls++;
+          const bytes = Buffer.from(text, 'base64');
+          const zero = bytes.indexOf(0);
+          const marker = (zero >= 0 ? bytes.subarray(0, zero) : bytes).toString('utf8');
+          if (config.afterDecode !== undefined) { config.afterDecode(marker); }
+          if (config.decodeFail === marker || config.decodeFail === true) throw Error('decode');
+          if (config.decodeShort === marker) return new Uint8Array(bytes.length - 1);
+          return new Uint8Array(bytes);
+        }
+      } },
     image: {
       PixelMapFormat: { RGBA_8888: 3 },
-      createImageSource(fd) {
-        const uri = active.get(fd);
+      createImageSource(input) {
+        let uri;
+        if (typeof input === 'number') {
+          uri = active.get(input);
+        } else {
+          assert(input !== undefined && input !== null && typeof input !== 'number' &&
+            typeof input.byteLength === 'number', '仅接受内存图片缓冲区');
+          const view = new Uint8Array(input);
+          const head = Buffer.from(view.subarray(0, Math.min(view.length, 64)));
+          const zero = head.indexOf(0);
+          const marker = (zero >= 0 ? head.subarray(0, zero) : head).toString('utf8');
+          uri = 'mem-' + (marker.length > 0 ? marker : 'big');
+          sources.push(uri);
+          if (config.sourceFail === marker) throw Error('source');
+        }
+        const key = uri.startsWith('mem-') ? uri.slice(4) : uri;
         return {
           async getImageInfo() {
-            return { size: uri === 'wide' ? { width: 8000, height: 4000 } : { width: 6000, height: 8000 } };
+            if (key === 'info-error') throw Error('info');
+            if (key === 'invalid-size') return { size: { width: 0, height: 100 } };
+            if (key === 'small') return { size: { width: 100, height: 50 } };
+            if (key === 'tall') return { size: { width: 1, height: 20000000 } };
+            return { size: key === 'wide' ? { width: 8000, height: 4000 } : { width: 6000, height: 8000 } };
           },
           async createPixelMap(options) {
             assert.equal(options.desiredPixelFormat, 3);
-            assert(options.desiredSize.width * options.desiredSize.height <= 12 * 1024 * 1024);
-            if (uri === 'decode') throw Error('decode');
+            assert(options.desiredSize === undefined || options.desiredSize.width * options.desiredSize.height <= 12 * 1024 * 1024);
+            if (key === 'decode') throw Error('decode');
             const size = options.desiredSize;
+            decodeSizes.push([uri, size === undefined ? null : [size.width, size.height]]);
+            if (config.afterPixelMap !== undefined) { config.afterPixelMap(key); }
             return {
-              uri, fd, size,
+              uri, fd: input, size,
               async getImageInfo() {
-                return { size: uri === 'unscaled' ? { width: 6000, height: 8000 } : size };
+                return { size: key === 'unscaled' ? { width: 6000, height: 8000 } : size };
               },
               async release() { released.push('pixels-' + uri); }
             };
@@ -146,18 +183,22 @@ function fixture(view, scan, files, text) {
     },
     textRecognition: {
       async recognizeText({pixelMap}) {
-        if (pixelMap.uri === 'error') throw Error('ocr');
-        return { value: pixelMap.uri === 'blank' ? ' ' : 'text-' + pixelMap.uri };
+        const key = pixelMap.uri.startsWith('mem-') ? pixelMap.uri.slice(4) : pixelMap.uri;
+        recognizeCalls.push(pixelMap.uri);
+        if (key === 'error') throw Error('ocr');
+        const value = key === 'blank' ? ' ' : key === 'spaced' ? '  原文\n' : 'text-' + key;
+        if (config.afterRecognize !== undefined) { config.afterRecognize(key); }
+        return { value: key === 'empty' ? undefined : value };
       }
     }
   };
   return { ...runInNewContext(stripTypeScriptTypes(src), system), config, opened, released, active, previewSizes,
-    chooserCalls: () => chooserCalls };
+    decodeSizes, sources, recognizeCalls, decodeCalls: () => decodeCalls, chooserCalls: () => chooserCalls };
 }
 
 async function verify(view = page, scan = scans, files = picker, text = ocr) {
   const f = fixture(view, scan, files, text);
-  const { config, mobileScanAvailable, scanConfig, MobileScanner } = f;
+  const { config, mobileScanAvailable, scanConfig, MobileScanner, OcrService } = f;
   assert.equal(f.chooserCalls(), 0);
   assert.equal(mobileScanAvailable('unknown'), false);
   config.sheet = false;
@@ -273,6 +314,128 @@ async function verify(view = page, scan = scans, files = picker, text = ocr) {
     assert.deepEqual(responses.splice(0), [[42, status, value]]);
   }
   assert.equal(f.active.size, 0, '所有异常和取消路径都关闭文件');
+
+  const dataUrl = (marker, mediaType = 'image/png') =>
+    'data:' + mediaType + ';base64,' + Buffer.from(marker).toString('base64');
+  const dataStart = text.indexOf('static async recognizeDataUrl(');
+  const dataEnd = text.indexOf('/** 校验 data URL', dataStart);
+  assert(dataStart >= 0 && dataEnd > dataStart, '缺少内存图片识别入口');
+  const dataSource = text.slice(dataStart);
+  assert.doesNotMatch(dataSource, /fs\.|fileIo|openSync|write|copyFile|hilog|console|fetch|http|upload|persist|decodeSync|createImageSource\(fd\)/);
+  assert.match(dataSource, /new util\.Base64Helper\(\)\.decode\(payload\)/);
+
+  f.released.length = 0;
+  f.decodeSizes.length = 0;
+  f.sources.length = 0;
+  f.recognizeCalls.length = 0;
+  for (const key of ['decodeFail', 'decodeShort', 'sourceFail', 'afterDecode', 'afterPixelMap', 'afterRecognize']) {
+    config[key] = undefined;
+  }
+  for (const [mediaType, marker, expected] of [
+    ['image/png', 'normal', 'text-normal'],
+    ['image/jpeg', 'wide', 'text-wide'],
+    ['image/webp', 'spaced', '  原文\n'],
+    ['image/gif', 'small', 'text-small']
+  ]) {
+    const beforeRelease = f.released.length;
+    const uri = 'mem-' + marker;
+    assert.equal(await OcrService.recognizeDataUrl(dataUrl(marker, mediaType), () => true), expected);
+    assert.deepEqual(f.released.slice(beforeRelease), ['pixels-' + uri, 'source-' + uri]);
+  }
+  assert.deepEqual(f.decodeSizes[0], ['mem-normal', [3072, 4096]], '大图等比缩放到 48 MiB 内');
+  const wideSize = f.decodeSizes[1][1];
+  assert(wideSize[0] * wideSize[1] <= 12 * 1024 * 1024 && Math.abs(wideSize[0] / wideSize[1] - 2) < 0.01,
+    '宽图保持比例且不超像素上限');
+  assert.equal(f.decodeSizes[3][1], null, '小图不放缩');
+  f.released.length = 0;
+  assert.equal(await OcrService.recognizeDataUrl(dataUrl('blank'), () => true), '', '仅空白视为无文字');
+  assert.equal(await OcrService.recognizeDataUrl(dataUrl('empty'), () => true), '', '识别结果缺省视为无文字');
+  assert.deepEqual(f.released.splice(0), ['pixels-mem-blank', 'source-mem-blank',
+    'pixels-mem-empty', 'source-mem-empty']);
+  f.decodeSizes.length = 0;
+  let tallText = '';
+  try {
+    tallText = await OcrService.recognizeDataUrl(dataUrl('tall'), () => true);
+  } catch (err) {
+    assert.fail('极端长图识别异常: ' + err.message);
+  }
+  assert.equal(tallText, 'text-tall');
+  assert.deepEqual(f.decodeSizes, [['mem-tall', [1, 12 * 1024 * 1024]]], '极端长图也不超过 12M 像素');
+  assert.deepEqual(f.released.splice(0), ['pixels-mem-tall', 'source-mem-tall']);
+
+  const decodesBeforeInvalid = f.decodeCalls();
+  for (const bad of [
+    '', 'http://example.com/a.png', 'data:image/svg+xml;base64,AAAA', 'data:image/bmp;base64,AAAA',
+    'data:image/PNG;base64,AAAA', 'data:image/png;charset=utf-8;base64,AAAA', 'data:image/png;base64,',
+    'data:image/png;base64,AAA', 'data:image/png;base64,AAAA=', 'data:image/png;base64,AA=A',
+    'data:image/png;base64,AAA AAAAAA', 'data:image/png;base64,AAA\nAAAAA',
+    'data:image/png;base64,A-_AAAAA', 'data:image/png;base64,AB==', 'data:image/png;base64,AAB=',
+    'data:image/png;base64,===='
+  ]) {
+    await assert.rejects(OcrService.recognizeDataUrl(bad, () => true), /Invalid|failed/, '拒绝非法 data URL ' + JSON.stringify(bad));
+  }
+  const maxChars = Math.ceil((16 * 1024 * 1024) / 3) * 4;
+  await assert.rejects(OcrService.recognizeDataUrl('data:image/png;base64,' + 'A'.repeat(maxChars + 4), () => true),
+    /Invalid|failed/, '超长 data URL 拒绝');
+  await assert.rejects(OcrService.recognizeDataUrl('data:image/png;base64,' + 'A'.repeat(maxChars), () => true),
+    /Invalid|failed/, '解码后超过 16 MiB 拒绝');
+  assert.equal(f.decodeCalls(), decodesBeforeInvalid, '格式或容量非法时不得解码');
+  assert.equal(f.released.length, 0);
+  f.sources.length = 0;
+
+  config.decodeFail = true;
+  await assert.rejects(OcrService.recognizeDataUrl(dataUrl('normal'), () => true), /Invalid|failed/, 'Base64 解码异常');
+  config.decodeFail = undefined;
+  assert.equal(f.sources.length, 0, '解码失败不创建来源');
+  config.decodeShort = 'normal';
+  await assert.rejects(OcrService.recognizeDataUrl(dataUrl('normal'), () => true), /Invalid|failed/, '解码长度不符');
+  config.decodeShort = undefined;
+  assert.equal(f.sources.length, 0);
+  for (const [marker, expected] of [
+    ['info-error', ['source-mem-info-error']],
+    ['decode', ['source-mem-decode']],
+    ['error', ['pixels-mem-error', 'source-mem-error']],
+    ['invalid-size', ['source-mem-invalid-size']]
+  ]) {
+    await assert.rejects(OcrService.recognizeDataUrl(dataUrl(marker), () => true), /Invalid|failed/, '失败 ' + marker);
+    assert.deepEqual(f.released.splice(0), expected, '失败路径释放 ' + marker);
+  }
+  config.sourceFail = 'source-fail';
+  await assert.rejects(OcrService.recognizeDataUrl(dataUrl('source-fail'), () => true), /Invalid|failed/, '图片来源创建失败');
+  config.sourceFail = undefined;
+  assert.equal(f.released.length, 0);
+  const decodesBeforeCancel = f.decodeCalls();
+
+  let live = true;
+  f.sources.length = 0;
+  f.recognizeCalls.length = 0;
+  assert.equal(await OcrService.recognizeDataUrl(dataUrl('normal'), () => false), '');
+  let expiredBad = '';
+  try {
+    expiredBad = await OcrService.recognizeDataUrl('data:image/svg+xml;base64,AAAA', () => false);
+  } catch (err) {
+    assert.fail('过期优先返回空: ' + err.message);
+  }
+  assert.equal(expiredBad, '', '过期优先返回空');
+  assert.equal(f.decodeCalls(), decodesBeforeCancel, '过期请求不解码');
+  assert.equal(f.sources.length, 0);
+  assert.equal(f.released.length, 0);
+  config.afterDecode = () => { live = false; };
+  assert.equal(await OcrService.recognizeDataUrl(dataUrl('normal'), () => live), '', '解码后过期返回空');
+  config.afterDecode = undefined;
+  assert.equal(f.sources.length, 0, '过期后不创建 ImageSource');
+  live = true;
+  config.afterPixelMap = () => { live = false; };
+  assert.equal(await OcrService.recognizeDataUrl(dataUrl('normal'), () => live), '', '解码位图后过期返回空');
+  config.afterPixelMap = undefined;
+  assert.deepEqual(f.released.splice(0), ['pixels-mem-normal', 'source-mem-normal']);
+  assert.equal(f.recognizeCalls.length, 0, '过期后不调用文字识别');
+  live = true;
+  config.afterRecognize = () => { live = false; };
+  assert.equal(await OcrService.recognizeDataUrl(dataUrl('normal'), () => live), '', '识别后过期返回空');
+  config.afterRecognize = undefined;
+  assert.equal(f.recognizeCalls.length, 1);
+  assert.deepEqual(f.released.splice(0), ['pixels-mem-normal', 'source-mem-normal']);
 }
 
 await verify();
@@ -295,7 +458,11 @@ if (process.argv.includes('--self-test')) {
     [2, 'if (read !== size)', 'if (false)'],
     [2, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/octet-stream'],
     [3, 'await source.release();', ''],
-    [3, 'await pixelMap.release();', '']
+    [3, 'await pixelMap.release();', ''],
+    [3, 'if (!current()) {', 'if (false) {'],
+    [3, 'decoded.byteLength !== expected', 'false'],
+    [3, 'bytes > maxBytes', 'false'],
+    [3, 'targetWidth * targetHeight > maxPixels', 'false']
   ]) {
     const args = [page, scans, picker, ocr];
     assert(args[index].includes(before), '变异未命中 ' + before);

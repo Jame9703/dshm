@@ -87,6 +87,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileSuggestions.ets',
   'mobile/MobileSuggestionQuery.ets',
   'mobile/MobileTheme.ets',
+  'mobile/MobileThumbnail.ets',
   'mobile/MobileWidgets.ets',
   'mobile/MobileWorkflowPanel.ets',
   'mobile/WebUiIcon.ets',

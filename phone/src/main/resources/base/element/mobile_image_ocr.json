@@ -1,0 +1,60 @@
+{
+  "string": [
+    {
+      "name": "mobile_image_ocr_extract",
+      "value": "提取文字"
+    },
+    {
+      "name": "mobile_image_ocr_busy",
+      "value": "正在提取文字…"
+    },
+    {
+      "name": "mobile_image_ocr_empty",
+      "value": "未识别到文字"
+    },
+    {
+      "name": "mobile_image_ocr_empty_hint",
+      "value": "图片中可能没有文字，可以重试"
+    },
+    {
+      "name": "mobile_image_ocr_failed",
+      "value": "文字提取失败"
+    },
+    {
+      "name": "mobile_image_ocr_failed_hint",
+      "value": "请重试，或返回图片手动查看"
+    },
+    {
+      "name": "mobile_image_ocr_result_title",
+      "value": "识别结果"
+    },
+    {
+      "name": "mobile_image_ocr_result_hint",
+      "value": "可编辑"
+    },
+    {
+      "name": "mobile_image_ocr_placeholder",
+      "value": "识别结果将显示在这里"
+    },
+    {
+      "name": "mobile_image_ocr_back",
+      "value": "返回图片"
+    },
+    {
+      "name": "mobile_image_ocr_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_image_ocr_copy",
+      "value": "复制"
+    },
+    {
+      "name": "mobile_image_ocr_insert",
+      "value": "插入草稿"
+    },
+    {
+      "name": "mobile_image_ocr_insert_unavailable",
+      "value": "当前无法插入草稿"
+    }
+  ]
+}

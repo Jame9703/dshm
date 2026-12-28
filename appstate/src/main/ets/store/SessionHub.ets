@@ -3269,7 +3269,8 @@ export class SessionHub {
       return true;
     }
     if (last.kind === TrajectoryKind.MESSAGE && last.speaker === Speaker.ASSISTANT) {
-      return last.body.trim().length > 0 || last.reasoning.trim().length > 0;
+      return last.body.trim().length > 0 || last.reasoning.trim().length > 0
+        || (last.assistantImages !== undefined && last.assistantImages.length > 0);
     }
     return false;
   }
@@ -7716,6 +7717,13 @@ export class SessionHub {
             if (images[k] === file) { owned = true; break; }
           }
         }
+        if (owned) { break; }
+        const assistantImages: MessageAttachment[] | undefined = item.assistantImages;
+        if (assistantImages !== undefined) {
+          for (let mi = 0; mi < assistantImages.length; mi++) {
+            if (assistantImages[mi] === file) { owned = true; break; }
+          }
+        }
       }
       if (!owned) { return ''; }
       const ref: SessionImageRef | undefined = SESSION_IMAGE_REFS.get(file);
@@ -8726,6 +8734,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     item.expanded = true;
     return item;
   }
+  const assistantMessage: boolean = eventType === 'assistant/message';
   const text: ResolvedSlot = resolveSlot(data, shape, ContentSlot.CONTENT_BLOCKS);
   if (text.found) {
     // E107：按块类型拆分——思考进 `reasoning`（折叠块），正文进 `body`
@@ -8743,7 +8752,11 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       item.relaySender = sender;
       item.relayReason = getString(source, 'stopReason') ?? '';
     }
-    const split: BlockText = splitBlocks(text.value, item.speaker === Speaker.USER);
+    // 仅正式 assistant/message 投影 content 图片块，不影响 user、工具、内部或流式条目。
+    const formalAssistant: boolean = assistantMessage &&
+      item.kind === TrajectoryKind.MESSAGE && item.speaker === Speaker.ASSISTANT &&
+      !item.internal && !item.streaming;
+    const split: BlockText = splitBlocks(text.value, item.speaker === Speaker.USER, formalAssistant);
     item.reasoning = split.reasoning;
     item.body = split.body;
     if (item.relayKind && Array.isArray(text.value)) {
@@ -8771,9 +8784,12 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       item.userAttachments = split.userAttachments;
       item.userText = split.userText;
     }
+    if (formalAssistant && split.assistantImages !== undefined) {
+      item.assistantImages = split.assistantImages;
+    }
   }
   const model: ResolvedSlot = resolveSlot(data, shape, ContentSlot.MODEL);
-  if (eventType === 'assistant/message' && getString(event, 'surfaceOp') === 'append' &&
+  if (assistantMessage && getString(event, 'surfaceOp') === 'append' &&
     !item.internal && !item.streaming && item.body.trim().length > 0) {
     const message = getRecord(data, 'message');
     const messageId = getString(message, 'id');
@@ -9287,6 +9303,7 @@ interface BlockText {
   body: string;
   userText?: string;
   userAttachments?: MessageAttachment[];
+  assistantImages?: MessageAttachment[];
 }
 
 /** 只接受显示名，兼容旧记录里的两种路径分隔符，不解码 URL 或附件内容。 */
@@ -9346,6 +9363,7 @@ function messageAttachment(kind: string, block: Object): MessageAttachment {
     stored.originalDimensions = { width: ow, height: oh };
   }
   summary.previewable = true;
+  summary.imageAspect = width / height;
   SESSION_IMAGE_REFS.set(summary, stored);
   return summary;
 }
@@ -9368,7 +9386,8 @@ function isReasoningBlock(type: string): boolean {
  * 把它们**拼成一段**，于是界面上"思考"和"回答"糊在同一个气泡里（截图可见：先一段英文自述、
  * 再一句回答）。官方 web 把思考收进**折叠块**、正文单独成段；这里先把两者分开。
  */
-function splitBlocks(value: Object | undefined, user: boolean = false): BlockText {
+function splitBlocks(value: Object | undefined, user: boolean = false,
+  assistantMessage: boolean = false): BlockText {
   if (typeof value === 'string') {
     return { reasoning: '', body: value as string };
   }
@@ -9383,6 +9402,7 @@ function splitBlocks(value: Object | undefined, user: boolean = false): BlockTex
   const reasoning: string[] = [];
   const body: string[] = [];
   let attachments: MessageAttachment[] | undefined = undefined;
+  let assistantImages: MessageAttachment[] | undefined = undefined;
   let userText: string[] | undefined = undefined;
   for (let i = 0; i < blocks.length; i++) {
     const block: Object = blocks[i];
@@ -9399,6 +9419,17 @@ function splitBlocks(value: Object | undefined, user: boolean = false): BlockTex
       const label: string = file.name || file.mediaType;
       body.push(label.length > 0 ? icon + ' ' + label : icon);
       continue;
+    }
+    // 仅正规 assistant/message 的结构化 image 块投影为缩略图；校验失败仍保留 [image] 占位。
+    if (!user && assistantMessage && blockType === 'image') {
+      const projected: MessageAttachment = messageAttachment('image', block);
+      if (projected.previewable === true) {
+        if (assistantImages === undefined) {
+          assistantImages = [];
+        }
+        assistantImages.push(projected);
+        continue;
+      }
     }
     if (isReasoningBlock(blockType)) {
       const text: string | undefined = getString(block, 'text');
@@ -9437,6 +9468,9 @@ function splitBlocks(value: Object | undefined, user: boolean = false): BlockTex
   if (attachments !== undefined && userText !== undefined) {
     result.userAttachments = attachments;
     result.userText = userText.join('\n');
+  }
+  if (assistantImages !== undefined) {
+    result.assistantImages = assistantImages;
   }
   return result;
 }
