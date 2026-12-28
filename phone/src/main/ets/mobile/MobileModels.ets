@@ -31,7 +31,7 @@ export interface TurnChangeAnchor {
 /** 对话列表展示条目：把同一轮里被 Host 分成多段的助手输出收拢成一张卡 */
 export interface ConversationEntry {
   id: string;
-  /** 'user' | 'assistant' | 'item'（item = 目标/任务/子代理等独立后续条目） */
+  /** 'user' | 'assistant' | 'item'（item = 目标/任务/子代理等独立后续条目）| 'compaction'（上下文压缩标记） */
   role: string;
   at: number;
   model: string;

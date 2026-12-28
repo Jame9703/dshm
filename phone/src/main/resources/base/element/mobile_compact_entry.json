@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "mobile_compact_entry_title",
+      "value": "上下文摘要"
+    },
+    {
+      "name": "mobile_compact_entry_subtitle",
+      "value": "只读查看压缩摘要"
+    }
+  ]
+}

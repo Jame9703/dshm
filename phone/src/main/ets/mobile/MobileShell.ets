@@ -83,6 +83,7 @@ import type {
   AgentPresetRow,
   AttachOutcome,
   CommandCandidate,
+  CompactionInfo,
   CredentialItem,
   CredentialWriteResult,
   FeedbackRow,
@@ -213,6 +214,7 @@ import { MobileHistoryImage } from './MobileHistoryImage';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
+import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -266,6 +268,8 @@ import {
   busyEnterSteers,
   cachedPermissionOptionsForDisk,
   clockLabel,
+  compactionHasSummary,
+  compactionInfoValid,
   conversationBodyFontSize,
   conversationCodeFontSize,
   conversationEntryHasContent,
@@ -1345,6 +1349,15 @@ export struct MobileShell {
   private changeReviewHost: string = '';
   private changeReviewHostRevision: number = -1;
   private changeReviewSession: string = '';
+  /** 上下文压缩摘要浮窗：只读，绑定会话/主机/连接代际与票据，关闭即作废在途回包。 */
+  private compactPreviewId: string = '';
+  private compactPreviewSeq: number = -1;
+  private compactPreviewTicket: number = 0;
+  private compactPreviewOwner: string = '';
+  private compactPreviewGeneration: number = -1;
+  private compactPreviewHost: string = '';
+  private compactPreviewHostRevision: number = -1;
+  private compactPreviewSession: string = '';
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
   private feedbackTicket: number = 0;
   private feedbackSession: string = '';
@@ -3205,6 +3218,7 @@ export struct MobileShell {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
         || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
+        || this.sheet === 'compactPreview'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
@@ -3229,6 +3243,9 @@ export struct MobileShell {
       this.closeSheet();
     }
     if (this.sheet === 'changeReview' && !this.changeReviewCurrent(this.changeReviewTicket)) {
+      this.closeSheet();
+    }
+    if (this.sheet === 'compactPreview' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {
       this.closeSheet();
     }
     if (this.jobDetailMounted && (selectionChanged || previous?.connected !== snapshot.connected)) {
@@ -6877,6 +6894,15 @@ export struct MobileShell {
     this.changeReviewHost = '';
     this.changeReviewHostRevision = -1;
     this.changeReviewSession = '';
+    // 压缩摘要只清理自身票据与上下文，不触碰其它浮层状态。
+    this.compactPreviewTicket++;
+    this.compactPreviewId = '';
+    this.compactPreviewSeq = -1;
+    this.compactPreviewOwner = '';
+    this.compactPreviewGeneration = -1;
+    this.compactPreviewHost = '';
+    this.compactPreviewHostRevision = -1;
+    this.compactPreviewSession = '';
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
@@ -7111,6 +7137,9 @@ export struct MobileShell {
       return this.changeReviewSummary !== undefined && this.changeReviewSummary.toolOnly === true
         ? '工具改动记录' : '本轮改动';
     }
+    if (this.sheet === 'compactPreview') {
+      return localized(getContext(this), $r('app.string.mobile_compact_entry_title'));
+    }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
@@ -7271,6 +7300,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'changeReview') {
       return this.changeReviewSubtitle();
+    }
+    if (this.sheet === 'compactPreview') {
+      return localized(getContext(this), $r('app.string.mobile_compact_entry_subtitle'));
     }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
@@ -11029,6 +11061,28 @@ export struct MobileShell {
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
     for (let i = 0; i < trajectory.length; i++) {
       const item: TrajectoryItem = trajectory[i];
+      // 上下文压缩在历史位置独立成行：不并入助手气泡、用户消息或思考，也不触发摘要读取。
+      if (item.kind === TrajectoryKind.COMPACTION) {
+        const info: CompactionInfo | undefined = item.compaction;
+        if (!compactionInfoValid(info)) {
+          continue;
+        }
+        if (current !== undefined) {
+          if (conversationEntryHasContent(current)) {
+            out.push(current);
+          }
+          current = undefined;
+        }
+        if (pendingReceipts.length > 0) {
+          const carrier: ConversationEntry | undefined = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+          pendingReceipts.length = 0;
+          if (carrier !== undefined) {
+            out.push(carrier);
+          }
+        }
+        out.push(newConversationEntry(`compaction:${item.id}`, 'compaction', item.at, item));
+        continue;
+      }
       const hasReceipt: boolean = this.hasQuestionReceipt(item);
       if (item.internal) {
         if (hasReceipt && item.kind === TrajectoryKind.MESSAGE) {
@@ -13547,6 +13601,122 @@ export struct MobileShell {
     return undefined;
   }
 
+  /** 压缩摘要只读上下文：本机或远程主机、会话、连接代际与当前快照全部一致才允许打开/读取。 */
+  private compactContextCurrent(key: string, generation: number, host: string, hostRevision: number,
+    session: string): boolean {
+    if (key.length === 0 || session.length === 0 || hostRevision < 0) {
+      return false;
+    }
+    if (!this.messageSessionCurrent(key, generation)) {
+      return false;
+    }
+    const hubSnap: HubSnapshot = this.hub.snapshot();
+    return this.activeHostId === host && this.composerHost === host
+      && hubSnap.connected === true && this.snap.connected === true
+      && hubSnap.selectedSessionId === session && this.snap.selectedSessionId === session
+      && this.snap.sessionActionHost === hostRevision && this.hub.terminalHostRevision() === hostRevision;
+  }
+
+  /** 当前轨迹仍存在同 id/摘要位置且结构有效的压缩标记。 */
+  private compactMarkerAllowed(id: string, summarySeq: number): boolean {
+    if (id.length === 0 || !Number.isSafeInteger(summarySeq) || summarySeq < 0) {
+      return false;
+    }
+    const trajectory: TrajectoryItem[] = this.snap.trajectory;
+    for (let i = 0; i < trajectory.length; i++) {
+      const item: TrajectoryItem = trajectory[i];
+      if (item.kind !== TrajectoryKind.COMPACTION) {
+        continue;
+      }
+      const info: CompactionInfo | undefined = item.compaction;
+      if (info !== undefined && info.id === id && info.summarySeq === summarySeq && compactionHasSummary(info)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private compactPreviewCurrent(ticket: number): boolean {
+    if (this.sheet !== 'compactPreview' || ticket <= 0 || ticket !== this.compactPreviewTicket
+      || this.compactPreviewId.length === 0 || !Number.isSafeInteger(this.compactPreviewSeq)
+      || this.compactPreviewSeq < 0) {
+      return false;
+    }
+    if (!this.compactContextCurrent(this.compactPreviewOwner, this.compactPreviewGeneration, this.compactPreviewHost,
+      this.compactPreviewHostRevision, this.compactPreviewSession)) {
+      return false;
+    }
+    return this.compactPreviewSession === this.snap.selectedSessionId
+      && this.compactMarkerAllowed(this.compactPreviewId, this.compactPreviewSeq);
+  }
+
+  /** 点击历史压缩标记后只打开只读浮窗；不发送消息、不自动触发压缩。 */
+  private openCompactPreview(item: TrajectoryItem): void {
+    const info: CompactionInfo | undefined = item.compaction;
+    if (item.kind !== TrajectoryKind.COMPACTION || info === undefined || !compactionHasSummary(info)) {
+      return;
+    }
+    if (this.sheet.length > 0 || this.connectBusy) {
+      return;
+    }
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const host: string = this.activeHostId;
+    const hostRevision: number = this.hub.terminalHostRevision();
+    const session: string = this.snap.selectedSessionId;
+    if (!this.compactContextCurrent(key, generation, host, hostRevision, session)) {
+      return;
+    }
+    if (!this.compactMarkerAllowed(info.id, info.summarySeq)) {
+      return;
+    }
+    const ticket: number = ++this.compactPreviewTicket;
+    this.compactPreviewId = info.id;
+    this.compactPreviewSeq = info.summarySeq;
+    this.compactPreviewOwner = key;
+    this.compactPreviewGeneration = generation;
+    this.compactPreviewHost = host;
+    this.compactPreviewHostRevision = hostRevision;
+    this.compactPreviewSession = session;
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('compactPreview');
+    if (!this.compactPreviewCurrent(ticket)) {
+      this.closeSheet();
+    }
+  }
+
+  /** 摘要仅在浮窗挂载后按需读取；主机/会话/代际/关闭后的旧回包一律丢弃。 */
+  private compactPreviewLoader(ticket: number): () => Promise<string> {
+    const id: string = this.compactPreviewId;
+    const seq: number = this.compactPreviewSeq;
+    const owner: string = this.compactPreviewOwner;
+    const generation: number = this.compactPreviewGeneration;
+    const host: string = this.compactPreviewHost;
+    const hostRevision: number = this.compactPreviewHostRevision;
+    const session: string = this.compactPreviewSession;
+    return (): Promise<string> => {
+      if (ticket <= 0 || ticket !== this.compactPreviewTicket || id.length === 0
+        || !Number.isSafeInteger(seq) || seq < 0) {
+        return Promise.resolve('');
+      }
+      const allowed = (): boolean => this.sheet === 'compactPreview' && ticket === this.compactPreviewTicket
+        && this.compactContextCurrent(owner, generation, host, hostRevision, session)
+        && this.compactPreviewSession === this.snap.selectedSessionId
+        && this.compactMarkerAllowed(id, seq);
+      if (!allowed()) {
+        return Promise.resolve('');
+      }
+      return this.hub.readCompactionSummary(id, seq).then((text: string): string => {
+        if (!allowed()) {
+          return '';
+        }
+        return typeof text === 'string' ? text : '';
+      });
+    };
+  }
+
   private planPreviewCurrent(ticket: number): boolean {
     return this.sheet === 'planPreview' && ticket > 0 && ticket === this.planPreviewTicket
       && this.planPreviewTitle.length > 0 && this.planPreviewMarkdown.length > 0
@@ -14774,7 +14944,9 @@ export struct MobileShell {
 
   @Builder
   ConversationEntryRow(entry: ConversationEntry) {
-    if (entry.item.relayKind) {
+    if (entry.role === 'compaction') {
+      this.ConversationCompactMarker(entry)
+    } else if (entry.item.relayKind) {
       this.AgentRelay(entry)
     } else if (entry.role === 'user') {
       Column({ space: 4 }) {
@@ -14823,6 +14995,16 @@ export struct MobileShell {
       }
     } else {
       this.AssistantTurnCard(entry)
+    }
+  }
+
+  @Builder
+  ConversationCompactMarker(entry: ConversationEntry) {
+    if (entry.item.compaction !== undefined && compactionInfoValid(entry.item.compaction)) {
+      MobileCompactMarker({
+        info: entry.item.compaction,
+        onOpen: (): void => { this.openCompactPreview(entry.item); }
+      })
     }
   }
 
@@ -24777,6 +24959,16 @@ export struct MobileShell {
           .layoutWeight(1)
       } else if (this.sheet === 'historyImage') {
         this.HistoryImageSheetContent()
+      } else if (this.sheet === 'compactPreview' && this.compactPreviewCurrent(this.compactPreviewTicket)) {
+        MobileCompactPreview({
+          load: this.compactPreviewLoader(this.compactPreviewTicket),
+          bodyFamily: this.chatTextFamily,
+          codeFamily: this.chatCodeFamily,
+          bodySize: this.chatBodyFontSize,
+          codeSize: this.chatCodeFontSize
+        })
+          .width('100%')
+          .layoutWeight(1)
       } else if (this.sheet === 'files') {
         this.FilesSheetContent()
       } else if (this.sheet === 'settings') {
@@ -25278,6 +25470,7 @@ export struct MobileShell {
             ? 384
             : (this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
+            : this.sheet === 'compactPreview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)

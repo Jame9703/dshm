@@ -37,7 +37,22 @@ export enum TrajectoryKind {
   DELIVERABLE = 'deliverable',
   GOAL = 'goal',
   JOB = 'job',
-  ERROR = 'error'
+  ERROR = 'error',
+  COMPACTION = 'compaction'
+}
+
+/** .52 上下文压缩事务呈现信息；摘要正文不进入轨迹，仅保存可定位元数据。 */
+export interface CompactionInfo {
+  id: string;
+  /** running / complete / failed / interrupted；成功只以 replacement compact-checkpoint 为准。 */
+  status: string;
+  manual: boolean;
+  /** 被压缩条目数；未知为 -1。 */
+  itemCount: number;
+  /** 被压缩 token 数；未知为 -1。 */
+  tokenCount: number;
+  /** 对应 compaction/summary 的事件 seq；无摘要为 -1。 */
+  summarySeq: number;
 }
 
 /** 用户消息里的只读附件摘要。禁止携带回执、存储标识、路径及原始数据。 */
@@ -124,6 +139,8 @@ export interface TrajectoryItem {
   submittedPlanMarkdown?: string;
   /** .52 已结算问答回执（普通提问/PTC/迟到回复；无回执时保留通用工具卡）。 */
   questionReply?: AnsweredQuestion[];
+  /** .52 手动/自动上下文压缩事务元数据；COMPACTION 条目使用，正文恒为空。 */
+  compaction?: CompactionInfo;
   /** 工具状态（仅 TOOL） */
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
@@ -424,6 +441,58 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   const questionReply: AnsweredQuestion[] | undefined = mergeQuestionReply(previous, next, merged);
   if (questionReply !== undefined) {
     merged.questionReply = questionReply;
+  }
+  // 压缩事务按 id 与来源关联；成功只认 checkpoint，终态不回退到 running，已知计数不被未知覆盖。
+  const previousCompaction: CompactionInfo | undefined = previous.compaction;
+  const nextCompaction: CompactionInfo | undefined = next.compaction;
+  if (previousCompaction !== undefined && nextCompaction === undefined) {
+    merged.compaction = {
+      id: previousCompaction.id,
+      status: previousCompaction.status,
+      manual: previousCompaction.manual,
+      itemCount: previousCompaction.itemCount,
+      tokenCount: previousCompaction.tokenCount,
+      summarySeq: previousCompaction.summarySeq
+    };
+  } else if (previousCompaction === undefined && nextCompaction !== undefined) {
+    merged.compaction = {
+      id: nextCompaction.id,
+      status: nextCompaction.status,
+      manual: nextCompaction.manual,
+      itemCount: nextCompaction.itemCount,
+      tokenCount: nextCompaction.tokenCount,
+      summarySeq: nextCompaction.summarySeq
+    };
+  } else if (previousCompaction !== undefined && nextCompaction !== undefined) {
+    if (previousCompaction.id !== nextCompaction.id || previousCompaction.manual !== nextCompaction.manual) {
+      merged.compaction = {
+        id: nextCompaction.id,
+        status: nextCompaction.status,
+        manual: nextCompaction.manual,
+        itemCount: nextCompaction.itemCount,
+        tokenCount: nextCompaction.tokenCount,
+        summarySeq: nextCompaction.summarySeq
+      };
+    } else {
+      let status: string = 'running';
+      if (previousCompaction.status === 'complete' || nextCompaction.status === 'complete') {
+        status = 'complete';
+      } else if (previousCompaction.status === 'failed' || nextCompaction.status === 'failed') {
+        status = 'failed';
+      } else if (previousCompaction.status === 'interrupted' || nextCompaction.status === 'interrupted') {
+        status = 'interrupted';
+      } else {
+        status = nextCompaction.status;
+      }
+      merged.compaction = {
+        id: nextCompaction.id,
+        status: status,
+        manual: nextCompaction.manual,
+        itemCount: nextCompaction.itemCount >= 0 ? nextCompaction.itemCount : previousCompaction.itemCount,
+        tokenCount: nextCompaction.tokenCount >= 0 ? nextCompaction.tokenCount : previousCompaction.tokenCount,
+        summarySeq: nextCompaction.summarySeq >= 0 ? nextCompaction.summarySeq : previousCompaction.summarySeq
+      };
+    }
   }
   return merged;
 }

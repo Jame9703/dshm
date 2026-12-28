@@ -53,6 +53,8 @@ function fixture(shell, data, helperSource = helpers) {
     'appendChangeAnchor', 'changeReviewSubtitle', 'changeSummaryValid',
     'changeContextCurrent', 'changeReviewCurrent', 'changeEntryAllows', 'changeSummaryLoader', 'changeOpenAction',
     'changeDiffAction',
+    'compactContextCurrent', 'compactMarkerAllowed', 'compactPreviewCurrent', 'openCompactPreview',
+    'compactPreviewLoader',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
@@ -65,7 +67,8 @@ function fixture(shell, data, helperSource = helpers) {
     const callback = block(view, '.' + handler + '(', '\n        })');
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
   }
-  const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'sameChangeAnchors', 'sameConversationItem', 'sameConversationEntry',
+  const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'compactionInfoValid', 'compactionHasSummary',
+    'sameCompactionInfo', 'sameChangeAnchors', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent', 'isChangeRecordItem', 'isChangeAnchorItem', 'isToolChangeAnchorItem'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
   const fileUtil = ['safeSegments', 'workspaceFile', 'resolveMobileFileLink'].map(name =>
     block(fileLink, 'function ' + name + '(', '\n}'));
@@ -84,7 +87,7 @@ function fixture(shell, data, helperSource = helpers) {
   const { state, rows, anchorGuards } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
-    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable' },
+    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     px2vp: value => value, LengthMetrics: { vp: value => value },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -1513,6 +1516,295 @@ async function verifyTurnChanges(shell, helperSource) {
   assert.equal(state.sheet, '', '事件更新后旧锚点回调失效');
 }
 
+async function verifyCompaction(shell, helperSource) {
+  assert.ok(shell.includes("import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';"),
+    '压缩标记与摘要预览从独立文件导入');
+  const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
+  assert.match(row, /if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.item\.relayKind\)/,
+    '压缩条目独立成行，不进用户/助手/工具分支');
+  const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
+  assert.ok(!card.includes('MobileCompactMarker') && !card.includes('ConversationCompactMarker'),
+    '压缩标记不进入助手气泡、思考或工作步骤');
+  const marker = block(shell, '  ConversationCompactMarker(entry: ConversationEntry) {', '\n  }');
+  assert.match(marker, /MobileCompactMarker\(\{[\s\S]*?info: entry\.item\.compaction,[\s\S]*?onOpen: \(\): void => \{ this\.openCompactPreview\(entry\.item\); \}/,
+    '标记只传结构信息与点击回调');
+  assert.ok(!/showSheet|readCompactionSummary|send|write/.test(marker), '标记渲染不自动打开浮窗、不主动读取摘要');
+  const layer = block(shell, '  FeatureSheetLayer() {', '\n  }');
+  const compactBranch = layer.slice(layer.indexOf("this.sheet === 'compactPreview'"),
+    layer.indexOf("this.sheet === 'files'"));
+  assert.match(compactBranch, /this\.sheet === 'compactPreview' && this\.compactPreviewCurrent\(this\.compactPreviewTicket\)[\s\S]*?MobileCompactPreview\(\{[\s\S]*?load: this\.compactPreviewLoader\(this\.compactPreviewTicket\),[\s\S]*?bodyFamily: this\.chatTextFamily,[\s\S]*?codeFamily: this\.chatCodeFamily,[\s\S]*?bodySize: this\.chatBodyFontSize,[\s\S]*?codeSize: this\.chatCodeFontSize/,
+    '现有沉浸式大浮窗承载只读压缩摘要');
+  assert.ok(!/write|openFile|delete|rename|sendMessage|submitPrompt/.test(compactBranch), '摘要浮窗只读且不触发新任务');
+  const title = block(shell, '  private sheetTitle(): string {', '\n  }');
+  const subtitle = block(shell, '  private sheetSubtitle(): string {', '\n  }');
+  assert.match(title, /this\.sheet === 'compactPreview'\) \{\s*return localized\(getContext\(this\), \$r\('app\.string\.mobile_compact_entry_title'\)\);/);
+  assert.match(subtitle, /this\.sheet === 'compactPreview'\) \{\s*return localized\(getContext\(this\), \$r\('app\.string\.mobile_compact_entry_subtitle'\)\);/);
+  const reset = block(shell, '  private resetSheetState(): void {', '\n  }');
+  const resetCleanup = reset.match(/\/\/ 压缩摘要只清理自身票据与上下文[\s\S]*?this\.compactPreviewSession = '';/);
+  assert.ok(resetCleanup, '浮窗关闭统一作废压缩摘要票据并清空上下文');
+  assert.ok(!/planPreview|changeReview|usageDetail|selectedFeedback|sheet\s*=/.test(resetCleanup[0]),
+    '清理压缩摘要不得触碰其它浮层状态');
+  const openMethod = block(shell, '  private openCompactPreview(', '\n  }');
+  assert.match(openMethod, /if \(this\.sheet\.length > 0 \|\| this\.connectBusy\) \{\s*return;\s*\}/, '已有浮窗或连接中不得覆盖');
+  assert.match(openMethod, /this\.showSheet\('compactPreview'\);/);
+  const loaderMethod = block(shell, '  private compactPreviewLoader(', '\n  }');
+  assert.ok(loaderMethod.includes('this.hub.readCompactionSummary(id, seq)'), '摘要只走 hub.readCompactionSummary 只读通道');
+  assert.ok(!/write|send|dsh-command-compact|submitPrompt/.test(loaderMethod), '读取路径不得触发写入或压缩命令');
+  assert.equal((shell.match(/readCompactionSummary/g) ?? []).length, 1,
+    '摘要仅在点击打开浮窗后按需读取，不展示系统提示也不主动加载');
+  assert.ok(shell.includes("if (token === '/压缩' || token === '/compact') { definition = '@deepseek-ai/dsh-command-compact'; }"),
+    '保留 /compact 与 /压缩 现有发送');
+
+  const guards = runInNewContext(stripTypeScriptTypes([
+    block(helperSource, 'function compactionInfoValid(', '\n}'),
+    block(helperSource, 'function compactionHasSummary(', '\n}'),
+    '({ compactionInfoValid, compactionHasSummary })'
+  ].join('\n')), {});
+  const info = { id: 'cmp-1', status: 'complete', manual: false, itemCount: 12, tokenCount: 345, summarySeq: 9 };
+  const zeroInfo = { id: 'c0', status: 'complete', manual: true, itemCount: 0, tokenCount: 0, summarySeq: 0 };
+  assert.equal(guards.compactionInfoValid(zeroInfo), true, '计数与摘要位置 0 是合法边界');
+  assert.equal(guards.compactionHasSummary(zeroInfo), true);
+  assert.equal(guards.compactionInfoValid({ ...info, itemCount: -1, tokenCount: -1, summarySeq: -1 }),
+    true, '-1 表示未知但结构合法');
+  assert.equal(guards.compactionHasSummary({ ...info, summarySeq: -1 }), false, '摘要未知不可打开');
+  assert.equal(guards.compactionHasSummary({ ...info, status: 'running', summarySeq: 9 }), false,
+    '未完成压缩不可打开摘要');
+  for (const bad of [undefined, { ...info, id: '' }, { ...info, status: 'unknown' }, { ...info, manual: 'yes' },
+    { ...info, itemCount: -2 }, { ...info, tokenCount: -2 }, { ...info, summarySeq: -2 },
+    { ...info, summarySeq: 1.5 }, { ...info, itemCount: Number.MAX_SAFE_INTEGER + 1 }]) {
+    assert.equal(guards.compactionInfoValid(bad), false, '非法压缩信息必须拒绝：' + JSON.stringify(bad));
+    assert.equal(guards.compactionHasSummary(bad), false);
+  }
+
+  const { state, rows, events, tick } = fixture(shell, models, helperSource);
+  const sessions = [{ id: 'A', cwd: '/ws' }, { id: 'B', cwd: '/ws2' }];
+  let hostRevision = 5;
+  const hubCalls = [];
+  let readImpl = (id, seq) => Promise.resolve('# 摘要\n' + id + ':' + seq);
+  state.hub = {
+    snapshot: () => state.snap,
+    terminalHostRevision: () => hostRevision,
+    readCompactionSummary(id, seq) { hubCalls.push(['compaction', id, seq]); return readImpl(id, seq); }
+  };
+  const apply = (trajectory, selectedSessionId = 'A') => {
+    state.applySnapshot({ phase: 'live', selectedSessionId, connected: true, sessionActionHost: 5, trajectory,
+      pending: [], running: false, sessions, settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    return events.splice(0);
+  };
+  const user = { ...message(0), speaker: 'user', at: 1, body: '你好' };
+  const front = { ...message(1), speaker: 'assistant', at: 2, body: '前文' };
+  const back = { ...message(3), speaker: 'assistant', at: 4, body: '后文' };
+  const compact = { ...message(2), kind: 'compaction', internal: true, speaker: 'assistant', at: 3,
+    body: '', reasoning: '', compaction: info };
+  apply([user, front, compact, back]);
+  let entries = state.conversationEntries();
+  assert.equal(entries.length, 4, '压缩标记在历史位置独立成行');
+  assert.equal(entries[1].role, 'assistant');
+  assert.equal(entries[1].body, '前文');
+  assert.deepEqual(Array.from(entries[1].parts, part => part.kind), ['text']);
+  assert.equal(entries[2].role, 'compaction');
+  assert.equal(entries[2].body, '');
+  assert.equal(entries[2].reasoning, '');
+  assert.equal(entries[2].parts.length, 0);
+  assert.equal(entries[2].item.kind, 'compaction');
+  assert.equal(entries[2].item.compaction, info);
+  assert.equal(entries[3].role, 'assistant');
+  assert.equal(entries[3].body, '后文', '压缩后的助手内容另起气泡，不并入压缩标记');
+  assert.deepEqual(Array.from(entries[3].parts, part => part.text), ['后文']);
+  assert.ok(!entries[1].body.includes('compaction') && !entries[3].body.includes('compaction'),
+    '压缩信息不写入正文或思考');
+  assert.equal(rows.getData(2).entry.role, 'compaction');
+  hubCalls.length = 0;
+  assert.deepEqual(hubCalls, [], '展示历史标记不得主动加载摘要');
+
+  for (const bad of [undefined, { ...info, id: '' }, { ...info, status: 'bogus' }, { ...info, manual: 'x' },
+    { ...info, itemCount: -2 }, { ...info, summarySeq: -2 }]) {
+    apply([user, front, { ...compact, compaction: bad }, back]);
+    const badEntries = state.conversationEntries();
+    assert.equal(badEntries.length, 2, '结构非法压缩标记不得成为行');
+    assert.ok(badEntries.every(entry => entry.role !== 'compaction'));
+  }
+  const running = { id: 'cmp-run', status: 'running', manual: true, itemCount: -1, tokenCount: -1, summarySeq: -1 };
+  apply([user, { ...compact, id: 'run', compaction: running }, back]);
+  entries = state.conversationEntries();
+  assert.equal(entries.length, 3);
+  assert.equal(entries[1].role, 'compaction', '进行中压缩以紧凑标记展示');
+  assert.equal(entries[1].item.compaction, running);
+  apply([user, front, compact, back]);
+  entries = state.conversationEntries();
+  const markerRow = rows.getData(2);
+  const markerKey = markerRow.key;
+  const markerRevision = state.conversationRevision;
+  const sameEvents = apply([user, { ...front }, { ...compact, compaction: { ...info } }, { ...back }]);
+  assert.deepEqual(sameEvents, [], '等价压缩投影不刷新列表');
+  assert.equal(rows.getData(2), markerRow, '等价压缩投影复用原行对象');
+  assert.equal(state.conversationRevision, markerRevision, '等价压缩投影不分配新版本');
+  apply([user, front, { ...compact, compaction: { ...info, tokenCount: 346 } }, back]);
+  assert.notEqual(rows.getData(2).key, markerKey, '压缩计数变化必须更新行键');
+  assert.equal(rows.getData(2).entry.item.compaction.tokenCount, 346);
+  apply([user, front, { ...compact, compaction: running }, back]);
+  const runningKey = rows.getData(2).key;
+  apply([user, front, compact, back]);
+  assert.notEqual(rows.getData(2).key, runningKey, '压缩完成且摘要可用后行键更新');
+
+  Object.assign(state, {
+    active: true, detailOpen: true, connectBusy: false, composerKey: 'H:A', composerHost: 'H',
+    composerSession: 'A', activeHostId: 'H', connectGeneration: 7, messageWorkspace: '/ws',
+    sheet: '', sheetDismissing: false, featureSheetVisible: false, notice: '旧提示',
+    compactPreviewId: '', compactPreviewSeq: -1, compactPreviewTicket: 0, compactPreviewOwner: '',
+    compactPreviewGeneration: -1, compactPreviewHost: '', compactPreviewHostRevision: -1, compactPreviewSession: ''
+  });
+  const opened = [];
+  state.closeCalls = 0;
+  state.closeSheet = () => { state.closeCalls++; state.sheet = ''; };
+  state.showSheet = name => { opened.push(name); state.sheet = name; state.featureSheetVisible = true; state.sheetDismissing = false; };
+  hubCalls.length = 0;
+  state.sheet = 'usageDetail';
+  state.openCompactPreview(compact);
+  assert.equal(state.sheet, 'usageDetail', '已有浮窗时不得覆盖');
+  assert.deepEqual(opened, []);
+  state.sheet = '';
+  for (const badItem of [
+    { ...compact, compaction: { ...info, summarySeq: -1 } },
+    { ...compact, compaction: { ...info, status: 'running', summarySeq: 9 } },
+    { ...compact, compaction: { ...info, status: 'failed', summarySeq: 9 } },
+    { ...compact, compaction: { ...info, status: 'interrupted' } },
+    { ...compact, compaction: { ...info, id: '' } },
+    { ...compact, compaction: { ...info, summarySeq: 1.5 } },
+    { ...compact, kind: 'message' },
+    { ...compact, compaction: undefined }
+  ]) {
+    state.openCompactPreview(badItem);
+    assert.equal(state.sheet, '', '无摘要或非法压缩项不得打开浮窗');
+    assert.deepEqual(opened, []);
+  }
+  for (const staleItem of [{ ...compact, compaction: { ...info, id: 'other' } },
+    { ...compact, compaction: { ...info, summarySeq: 10 } }]) {
+    state.openCompactPreview(staleItem);
+    assert.equal(state.sheet, '', '当前轨迹不存在对应压缩标记时不得打开');
+  }
+  Object.assign(state, { composerSession: 'B' });
+  state.openCompactPreview(compact);
+  assert.equal(state.sheet, '', '会话上下文不一致时不得打开');
+  Object.assign(state, { composerSession: 'A' });
+  state.openCompactPreview(compact);
+  assert.deepEqual(opened, ['compactPreview'], '点按通过 showSheet compactPreview 打开现有大浮窗');
+  assert.equal(state.closeCalls, 0);
+  assert.equal(state.compactPreviewId, 'cmp-1');
+  assert.equal(state.compactPreviewSeq, 9);
+  assert.equal(state.compactPreviewOwner, 'H:A');
+  assert.equal(state.compactPreviewGeneration, 7);
+  assert.equal(state.compactPreviewHost, 'H');
+  assert.equal(state.compactPreviewHostRevision, 5);
+  assert.equal(state.compactPreviewSession, 'A');
+  assert.equal(state.notice, '');
+  assert.equal(state.compactPreviewCurrent(state.compactPreviewTicket), true);
+  assert.deepEqual(hubCalls, [], '打开浮窗本身不读取摘要');
+  state.openCompactPreview(compact);
+  assert.equal(opened.length, 1, '重复点击不叠加浮窗');
+
+  const ticket = state.compactPreviewTicket;
+  const load = state.compactPreviewLoader(ticket);
+  assert.equal(await load(), '# 摘要\ncmp-1:9');
+  assert.deepEqual(hubCalls.splice(0), [['compaction', 'cmp-1', 9]], '按压缩 id 与摘要序号只读读取');
+  readImpl = () => Promise.resolve('');
+  assert.equal(await load(), '');
+  readImpl = () => Promise.resolve(42);
+  assert.equal(await load(), '', '非字符串回包丢弃');
+  readImpl = () => Promise.resolve('   ');
+  hubCalls.length = 0;
+  state.sheet = 'usageDetail';
+  assert.equal(await load(), '', '浮窗切换后旧加载器丢弃回包');
+  assert.deepEqual(hubCalls, [], '浮窗切换后旧加载器不发起读取');
+  state.sheet = 'compactPreview';
+  readImpl = () => Promise.resolve('# 摘要\ncmp-1:9');
+  hubCalls.length = 0;
+  state.snap = { ...state.snap, connected: false };
+  assert.equal(await load(), '', '快照断连后旧加载器失效');
+  state.snap = { ...state.snap, connected: true };
+  state.connectGeneration = 8;
+  assert.equal(await load(), '', '连接代际变化后旧加载器失效');
+  state.connectGeneration = 7;
+  hostRevision = 6;
+  assert.equal(await load(), '', '主机代际变化后旧加载器失效');
+  hostRevision = 5;
+  state.activeHostId = 'H2';
+  assert.equal(await load(), '', '主机变化后旧加载器失效');
+  state.activeHostId = 'H';
+  state.hub.snapshot = () => ({ ...state.snap, selectedSessionId: 'B' });
+  assert.equal(await load(), '', '会话变化后旧加载器失效');
+  state.hub.snapshot = () => state.snap;
+  assert.deepEqual(hubCalls, [], '所有过期加载器均不得发起读取');
+  readImpl = () => Promise.reject(new Error('offline'));
+  await assert.rejects(() => load(), /offline/, '当前上下文的读取失败交由浮窗展示重试');
+  readImpl = (id, seq) => Promise.resolve('# 摘要\n' + id + ':' + seq);
+
+  state.closeCalls = 0;
+  apply([user, back]);
+  assert.equal(state.closeCalls, 1, '标记从当前轨迹消失后自动关闭摘要浮窗');
+  assert.equal(state.sheet, '');
+  apply([user, front, compact, back]);
+  state.sheet = '';
+  state.openCompactPreview(compact);
+  assert.equal(state.sheet, 'compactPreview');
+  const oldTicket = state.compactPreviewTicket;
+  const oldLoad = state.compactPreviewLoader(oldTicket);
+  state.planPreviewTitle = '保留计划';
+  state.planPreviewMarkdown = '保留正文';
+  state.changeReviewSummary = { keep: true };
+  state.usageDetail = '保留用量';
+  const cleanupVm = runInNewContext(stripTypeScriptTypes('new class { clear() { ' + resetCleanup[0] + ' } }'), {});
+  cleanupVm.clear.call(state);
+  assert.equal(state.compactPreviewTicket, oldTicket + 1);
+  assert.equal(state.compactPreviewId, '');
+  assert.equal(state.compactPreviewSeq, -1);
+  assert.equal(state.compactPreviewOwner, '');
+  assert.equal(state.compactPreviewGeneration, -1);
+  assert.equal(state.compactPreviewHost, '');
+  assert.equal(state.compactPreviewHostRevision, -1);
+  assert.equal(state.compactPreviewSession, '');
+  assert.equal(state.planPreviewTitle, '保留计划', '清理压缩摘要不触碰计划预览');
+  assert.equal(state.planPreviewMarkdown, '保留正文');
+  assert.equal(state.changeReviewSummary.keep, true, '清理压缩摘要不触碰改动审阅');
+  assert.equal(state.usageDetail, '保留用量', '清理压缩摘要不触碰其它浮层数据');
+  assert.equal(state.compactPreviewCurrent(oldTicket), false);
+  hubCalls.length = 0;
+  assert.equal(await oldLoad(), '', '关闭后的旧加载器不返回内容');
+  assert.deepEqual(hubCalls, [], '关闭后的旧加载器不发起读取');
+
+  let resolveRead;
+  readImpl = () => new Promise(resolve => { resolveRead = resolve; });
+  state.sheet = '';
+  state.openCompactPreview(compact);
+  const pendingTicket = state.compactPreviewTicket;
+  const pendingLoad = state.compactPreviewLoader(pendingTicket);
+  const pendingResult = pendingLoad();
+  assert.deepEqual(hubCalls.splice(0), [['compaction', 'cmp-1', 9]]);
+  cleanupVm.clear.call(state);
+  state.sheet = '';
+  resolveRead('# 旧摘要');
+  assert.equal(await pendingResult, '', '关闭后在途旧回包必须丢弃');
+  readImpl = () => Promise.resolve('# 新摘要');
+  state.openCompactPreview(compact);
+  const newTicket = state.compactPreviewTicket;
+  assert.notEqual(newTicket, pendingTicket);
+  assert.equal(await pendingLoad(), '', '重开后旧票据加载器失效');
+  assert.equal(await state.compactPreviewLoader(newTicket)(), '# 新摘要');
+
+  readImpl = () => new Promise(resolve => { resolveRead = resolve; });
+  state.sheet = '';
+  state.openCompactPreview(compact);
+  const switchingLoad = state.compactPreviewLoader(state.compactPreviewTicket);
+  const switchingResult = switchingLoad();
+  hubCalls.splice(0);
+  apply([user, back], 'B');
+  assert.equal(state.sheet, '', '会话切换关闭摘要浮窗');
+  resolveRead('# 旧会话摘要');
+  assert.equal(await switchingResult, '', '会话切换后在途旧回包必须丢弃');
+  apply([user, front, compact, back], 'A');
+}
+
 function verifyLiveTail(shell, data) {
   const { state, tick, scrolls, timers, rects } = fixture(shell, data);
   const snapshot = { phase: 'live', selectedSessionId: 'A', running: true, trajectory: [message(0), message(1)],
@@ -2721,6 +3013,7 @@ verifyOrderedParts(page, helpers);
 verifyQuestionReceipts(page, helpers);
 verifyDeliverables(page, helpers);
 await verifyTurnChanges(page, helpers);
+await verifyCompaction(page, helpers);
 verifyLiveTail(page, models);
 verifyLiveAssistant(liveAssistant);
 if (process.argv.includes('--self-test')) {
@@ -2861,6 +3154,32 @@ if (process.argv.includes('--self-test')) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, '改动审阅变异未生效 ' + from);
     await assert.rejects(verifyTurnChanges(mutant, helpers), { code: 'ERR_ASSERTION' }, '未检出改动审阅回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (item.kind === TrajectoryKind.COMPACTION) {\n        const info', 'if (false) {\n        const info'],
+    ['if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.item.relayKind) {',
+      'if (entry.item.relayKind) {'],
+    ['if (this.sheet === \'compactPreview\' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {\n      this.closeSheet();\n    }', ''],
+    ['        if (!allowed()) {\n          return \'\';\n        }\n        return typeof text', '        return typeof text'],
+    ['    return this.compactPreviewSession === this.snap.selectedSessionId\n      && this.compactMarkerAllowed(this.compactPreviewId, this.compactPreviewSeq);', '    return true;'],
+    ['if (this.sheet.length > 0 || this.connectBusy) {\n      return;\n    }', ''],
+    ['    this.compactPreviewTicket++;\n    this.compactPreviewId = \'\';', '    this.compactPreviewId = \'\';']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '压缩摘要变异未生效 ' + from);
+    await assert.rejects(verifyCompaction(mutant, helpers), { code: 'ERR_ASSERTION' }, '未检出压缩摘要回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['return a.id === b.id && a.status === b.status && a.manual === b.manual\n    && a.itemCount === b.itemCount && a.tokenCount === b.tokenCount && a.summarySeq === b.summarySeq;',
+      'return a.id === b.id && a.status === b.status && a.manual === b.manual;'],
+    ['&& sameCompactionInfo(a.compaction, b.compaction)', ''],
+    ['if (info.id.length === 0 || info.id.length > 512) {', 'if (false) {'],
+    ['return info.status === \'complete\' && info.summarySeq >= 0;', 'return true;'],
+    ['if (info.status !== \'running\' && info.status !== \'complete\' && info.status !== \'failed\'\n    && info.status !== \'interrupted\') {', 'if (false) {']
+  ]) {
+    const mutant = helpers.replace(from, to);
+    assert.notEqual(mutant, helpers, '压缩标记变异未生效 ' + from);
+    await assert.rejects(verifyCompaction(page, mutant), { code: 'ERR_ASSERTION' }, '未检出压缩标记回归 ' + from);
   }
   const mutations = [
     [page, 'statsDecodeTokens * 1000 / ms', 'statsDecodeTokens / ms'],

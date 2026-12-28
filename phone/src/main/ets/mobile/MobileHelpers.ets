@@ -12,6 +12,7 @@ import {
 import type {
   AccountWallet,
   ActionNotice,
+  CompactionInfo,
   HubSnapshot,
   PermissionOption,
   PresentedDocument,
@@ -492,6 +493,48 @@ function samePresentedDocuments(a: PresentedDocument[] | undefined, b: Presented
   return true;
 }
 
+/** 压缩标记结构校验：状态限定四种，-1 表示未知计数/摘要位置。 */
+export function compactionInfoValid(info: CompactionInfo | undefined): boolean {
+  if (info === undefined) {
+    return false;
+  }
+  if (info.id.length === 0 || info.id.length > 512) {
+    return false;
+  }
+  if (info.status !== 'running' && info.status !== 'complete' && info.status !== 'failed'
+    && info.status !== 'interrupted') {
+    return false;
+  }
+  if (info.manual !== true && info.manual !== false) {
+    return false;
+  }
+  if (!Number.isSafeInteger(info.itemCount) || info.itemCount < -1
+    || !Number.isSafeInteger(info.tokenCount) || info.tokenCount < -1
+    || !Number.isSafeInteger(info.summarySeq) || info.summarySeq < -1) {
+    return false;
+  }
+  return true;
+}
+
+/** 只有已完成的压缩且存在可读取摘要位置（summarySeq >= 0）才允许打开只读摘要。 */
+export function compactionHasSummary(info: CompactionInfo | undefined): boolean {
+  if (info === undefined || !compactionInfoValid(info)) {
+    return false;
+  }
+  return info.status === 'complete' && info.summarySeq >= 0;
+}
+
+function sameCompactionInfo(a: CompactionInfo | undefined, b: CompactionInfo | undefined): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  return a.id === b.id && a.status === b.status && a.manual === b.manual
+    && a.itemCount === b.itemCount && a.tokenCount === b.tokenCount && a.summarySeq === b.summarySeq;
+}
+
 /** 轨迹全量重投影会替换对象，工具和独立事件只有实际字段变化才需要更新。 */
 function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
   return a === b || (a.id === b.id && a.kind === b.kind && a.at === b.at && a.speaker === b.speaker
@@ -504,6 +547,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput
     && a.presentedTurn === b.presentedTurn && a.changeSeq === b.changeSeq && a.changeTurn === b.changeTurn
     && a.toolChangeSeq === b.toolChangeSeq && a.toolChangeTurn === b.toolChangeTurn
+    && sameCompactionInfo(a.compaction, b.compaction)
     && samePresentedDocuments(a.presentedDocuments, b.presentedDocuments));
 }
 
@@ -549,6 +593,9 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
       }
     }
     return true;
+  }
+  if (a.role === 'compaction') {
+    return sameConversationItem(a.item, b.item);
   }
   if (a.role === 'item') {
     return sameConversationItem(a.item, b.item);

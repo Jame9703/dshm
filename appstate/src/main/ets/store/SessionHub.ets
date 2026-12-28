@@ -164,7 +164,8 @@ import {
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, TrajectoryItem } from '../model/Trajectory';
+import type { CompactionInfo, MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, TrajectoryItem } from '../model/Trajectory';
+import { compactionSummaryEndpoint, compactionSummaryText } from '../model/Compaction';
 import { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from '../model/TurnChanges';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeSummary } from '../model/TurnChanges';
 import { buildRecordedDiff, buildRecordedSummary } from '../model/RecordedEdits';
@@ -241,6 +242,7 @@ import {
   projectSessionPage,
   sessionCursorOf,
   sessionForkPayload,
+  followSessionAddress,
   followSubagentAddress,
   sessionPageEndpoint,
   sessionPagePayload,
@@ -630,6 +632,14 @@ interface HubHistoryWindow {
   failed: boolean;
 }
 
+/** 单个 compaction/summary 的关联补丁；仅在内存中保存计数与 seq，不保存摘要文本。 */
+interface PendingCompactionSummary {
+  itemId: string;
+  itemCount: number;
+  tokenCount: number;
+  summarySeq: number;
+}
+
 /** 同名审批和问题可在不同主机或事件流重复出现，不能从 UI 卡片 ID 反推网关事件。 */
 interface WaterfallDelivery {
   eventId: string;
@@ -775,7 +785,14 @@ export class SessionHub {
   private sessions: SessionListItem[] = [];
   private pendingList: PendingItem[] = [];
   private trajectoryList: TrajectoryItem[] = [];
-  /** .52 workspace/changes 摘要短缓存与在途去重（键含主机世代/主机/选中会话/事件坐标）。 */
+  private pendingCompactionSummaries: Map<string, PendingCompactionSummary> | undefined =
+    new Map<string, PendingCompactionSummary>();
+  /** 已观察到的最近 turn/end 时间；旧页补载时用于把此前遗留的 running 压缩标为 interrupted。 */
+  private compactionTurnEndAt: number = -1;
+  /**
+ * `.52 workspace/changes` 摘要短缓存与在途去重（键含主机世代/主机/选中会话/事件坐标）。
+ * 压缩临时状态与工具摘要缓存同处会话缓存层，切主机/清理/换会话时必须一并清空。
+ */
   private turnChangeSummaries: Map<string, TurnChangeSummary> = new Map<string, TurnChangeSummary>();
   private turnChangePending: Map<string, Promise<TurnChangeSummary | undefined>> =
     new Map<string, Promise<TurnChangeSummary | undefined>>();
@@ -919,6 +936,8 @@ export class SessionHub {
     this.mobileReferenceTicket++;
     this.goalNote = '';
     this.trajectoryList = [];
+    if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
+    this.compactionTurnEndAt = -1;
     if (this.waterfallEventIds?.size) {
       this.clearWaterfalls();
     } else {
@@ -2921,6 +2940,8 @@ export class SessionHub {
     this.traceLines = [];
     this.unknownTypes = [];
     this.trajectoryList = [];
+    if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
+    this.compactionTurnEndAt = -1;
     this.visibleCompletedTurn = 0;
     this.clearWaterfalls();
     this.fileBrowser?.dispose();
@@ -3541,6 +3562,8 @@ export class SessionHub {
       this.followResyncs = 0;
       this.historyWindow = undefined;
       this.trajectoryList = [];
+      if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
+      this.compactionTurnEndAt = -1;
       this.commands = [];
       this.commandsFor = '';
       this.references = [];
@@ -3809,6 +3832,7 @@ export class SessionHub {
     }
     if (keepTail && prior !== undefined && page.first >= prior.first) { return false; }
     let latestVisibleTurn: number = 0;
+    let latestTurnEndTime: number = -1;
     for (let i: number = 0; i < records.length; i++) {
       const rec: Object = records[i];
       if (getString(rec, 'type') !== 'event') { continue; }
@@ -3817,8 +3841,19 @@ export class SessionHub {
       const data: Object | undefined = getRecord(ev, 'data');
       const turn: number | undefined = data === undefined ? undefined : getNumber(data, 'turn');
       if (turn !== undefined && Number.isSafeInteger(turn) && turn > latestVisibleTurn) { latestVisibleTurn = turn; }
+      const endTime: number | undefined = getNumber(ev, 'time');
+      if (endTime !== undefined && Number.isFinite(endTime) && endTime > latestTurnEndTime) {
+        latestTurnEndTime = endTime;
+      }
     }
     if (latestVisibleTurn > (this.visibleCompletedTurn ?? 0)) { this.visibleCompletedTurn = latestVisibleTurn; }
+    if (latestTurnEndTime >= 0) {
+      const priorEnd: number = Number.isFinite(this.compactionTurnEndAt) ? this.compactionTurnEndAt : -1;
+      if (latestTurnEndTime > priorEnd) { this.compactionTurnEndAt = latestTurnEndTime; }
+    }
+    // 仅同一会话已有历史窗口时复用其已保存的 turn/end 时间；缺失 turn/end 的补页仍须关闭旧 running。
+    const endCutoff: number = prior !== undefined && Number.isFinite(this.compactionTurnEndAt)
+      ? Math.max(this.compactionTurnEndAt, latestTurnEndTime) : latestTurnEndTime;
     const items: TrajectoryItem[] = projectHistory(records);
     if (overlap && prior !== undefined) {
       if (keepTail) {
@@ -3827,8 +3862,18 @@ export class SessionHub {
         this.trajectoryList = historyWithPrefix(this.trajectoryList, items);
       } else {
         this.trajectoryList = items;
+        if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
       }
       if (page.first >= prior.first) {
+        if (endCutoff >= 0) {
+          const current: TrajectoryItem[] = this.trajectoryList;
+          for (let k: number = 0; k < current.length; k++) {
+            const info: CompactionInfo | undefined = current[k].compaction;
+            if (info !== undefined && info.status === 'running' && current[k].at <= endCutoff) {
+              info.status = 'interrupted';
+            }
+          }
+        }
         prior.last = Math.max(prior.last, page.last);
         if (page.first === prior.first) { prior.hasMore = page.hasMore; }
         return true;
@@ -3836,6 +3881,16 @@ export class SessionHub {
       page.last = Math.max(page.last, prior.last);
     } else {
       this.trajectoryList = items;
+      if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
+    }
+    if (endCutoff >= 0) {
+      const merged: TrajectoryItem[] = this.trajectoryList;
+      for (let k: number = 0; k < merged.length; k++) {
+        const info: CompactionInfo | undefined = merged[k].compaction;
+        if (info !== undefined && info.status === 'running' && merged[k].at <= endCutoff) {
+          info.status = 'interrupted';
+        }
+      }
     }
     this.historyWindow = page;
     return true;
@@ -3883,6 +3938,15 @@ export class SessionHub {
         }
       }
       const joined: TrajectoryItem[] = historyWithPrefix(prefix, this.trajectoryList);
+      const endAt: number = Number.isFinite(this.compactionTurnEndAt) ? this.compactionTurnEndAt : -1;
+      if (endAt >= 0) {
+        for (let k: number = 0; k < joined.length; k++) {
+          const info: CompactionInfo | undefined = joined[k].compaction;
+          if (info !== undefined && info.status === 'running' && joined[k].at <= endAt) {
+            info.status = 'interrupted';
+          }
+        }
+      }
       this.activity.history(page.records, false);
       older.last = window.last;
       this.trajectoryList = joined;
@@ -4478,15 +4542,132 @@ export class SessionHub {
         }
       }
       // E112：一条事件可能展开成多条（消息 + 夹带的工具调用）
+      const liveEvent: Object | undefined = getRecord(value, 'event');
+      const liveType: string = getString(liveEvent, 'type') ?? '';
       const projected: TrajectoryItem[] = projectWireRecords(value);
-      if (projected.length > 0) {
-        const next: TrajectoryItem[] = this.trajectoryList.slice();
-        for (let i = 0; i < projected.length; i++) {
-          appendOrMerge(next, projected[i]);
-        }
-        this.trajectoryList = next;
+      const needsTrajectory: boolean = projected.length > 0 || liveType === 'compaction/summary' ||
+        liveType === EVENT_TURN_END;
+      let nextTrajectory: TrajectoryItem[] | undefined = undefined;
+      if (needsTrajectory) {
+        nextTrajectory = this.trajectoryList.slice();
       }
-      const event: Object | undefined = getRecord(value, 'event');
+      if (nextTrajectory !== undefined && liveType === 'compaction/summary') {
+        const sData: Object | undefined = liveEvent === undefined ? undefined : getRecord(liveEvent, 'data');
+        const sSeq: number = liveEvent === undefined ? -1 : (getNumber(liveEvent, 'seq') ?? -1);
+        if (sData !== undefined && Number.isSafeInteger(sSeq) && sSeq >= 0) {
+          const rawId: string | undefined = getString(sData, 'compactionId');
+          let valid: boolean = rawId !== undefined && rawId.length > 0 && rawId.length <= 256 &&
+            !/[\s\u0000-\u001f\u007f-\u009f]/.test(rawId);
+          let sourceCommandId: string = '';
+          if (valid) {
+            const commandField: Object | undefined = getField(sData, 'sourceCommandId');
+            if (commandField !== undefined) {
+              const command: string | undefined = getString(sData, 'sourceCommandId');
+              if (command === undefined || command.length === 0 || command.length > 256 ||
+                /[\s\u0000-\u001f\u007f-\u009f]/.test(command)) {
+                valid = false;
+              } else {
+                sourceCommandId = command;
+              }
+            }
+          }
+          if (valid && rawId !== undefined) {
+            let itemCount: number = -1;
+            const shadowed: Object[] | undefined = getArray(sData, 'shadowedSeqs');
+            if (shadowed !== undefined) {
+              let seqsOk: boolean = true;
+              for (let k = 0; k < shadowed.length; k++) {
+                const value: Object = shadowed[k];
+                if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+                  seqsOk = false;
+                  break;
+                }
+              }
+              if (seqsOk) {
+                itemCount = shadowed.length;
+              }
+            }
+            let tokenCount: number = -1;
+            const tokenRaw: number | undefined = getNumber(sData, 'shadowedTokenCount');
+            if (tokenRaw !== undefined && Number.isSafeInteger(tokenRaw) && tokenRaw >= 0) {
+              tokenCount = tokenRaw;
+            }
+            const itemKey: string = 'ev-compaction-' + sourceCommandId.length + ':' + sourceCommandId + ':' + rawId;
+            let applied: boolean = false;
+            for (let k = 0; k < nextTrajectory.length; k++) {
+              if (nextTrajectory[k].id === itemKey) {
+                const info: CompactionInfo | undefined = nextTrajectory[k].compaction;
+                if (info !== undefined) {
+                  if (itemCount >= 0) { info.itemCount = itemCount; }
+                  if (tokenCount >= 0) { info.tokenCount = tokenCount; }
+                  info.summarySeq = sSeq;
+                  applied = true;
+                }
+                break;
+              }
+            }
+            if (!applied && this.pendingCompactionSummaries !== undefined) {
+              this.pendingCompactionSummaries.set(itemKey, {
+                itemId: itemKey,
+                itemCount: itemCount,
+                tokenCount: tokenCount,
+                summarySeq: sSeq
+              });
+            }
+          }
+        }
+      }
+      if (nextTrajectory !== undefined && projected.length > 0) {
+        for (let i = 0; i < projected.length; i++) {
+          const incoming: TrajectoryItem = projected[i];
+          const incomingInfo: CompactionInfo | undefined = incoming.compaction;
+          if (incomingInfo !== undefined) {
+            if (this.pendingCompactionSummaries !== undefined) {
+              const patch: PendingCompactionSummary | undefined = this.pendingCompactionSummaries.get(incoming.id);
+              if (patch !== undefined) {
+                if (patch.itemCount >= 0) { incomingInfo.itemCount = patch.itemCount; }
+                if (patch.tokenCount >= 0) { incomingInfo.tokenCount = patch.tokenCount; }
+                incomingInfo.summarySeq = patch.summarySeq;
+                this.pendingCompactionSummaries.delete(incoming.id);
+              }
+            }
+            let priorAt: number = -1;
+            for (let k = 0; k < nextTrajectory.length; k++) {
+              if (nextTrajectory[k].id === incoming.id) {
+                priorAt = k;
+                break;
+              }
+            }
+            if (priorAt >= 0 && incomingInfo.status === 'complete') {
+              const priorInfo: CompactionInfo | undefined = nextTrajectory[priorAt].compaction;
+              if (priorInfo !== undefined && priorInfo.status !== 'complete') {
+                if (incomingInfo.itemCount < 0) { incomingInfo.itemCount = priorInfo.itemCount; }
+                if (incomingInfo.tokenCount < 0) { incomingInfo.tokenCount = priorInfo.tokenCount; }
+                if (incomingInfo.summarySeq < 0) { incomingInfo.summarySeq = priorInfo.summarySeq; }
+                nextTrajectory.splice(priorAt, 1);
+              }
+            }
+          }
+          appendOrMerge(nextTrajectory, incoming);
+        }
+      }
+      if (nextTrajectory !== undefined && liveType === EVENT_TURN_END) {
+        for (let i = 0; i < nextTrajectory.length; i++) {
+          const info: CompactionInfo | undefined = nextTrajectory[i].compaction;
+          if (info !== undefined && info.status === 'running') {
+            info.status = 'interrupted';
+          }
+        }
+        const endTime: number | undefined = liveEvent === undefined ? undefined : getNumber(liveEvent, 'time');
+        if (endTime !== undefined && Number.isFinite(endTime)) {
+          const priorEnd: number = Number.isFinite(this.compactionTurnEndAt) ? this.compactionTurnEndAt : -1;
+          if (endTime > priorEnd) { this.compactionTurnEndAt = endTime; }
+        }
+      }
+      if (nextTrajectory !== undefined) {
+        this.trajectoryList = nextTrajectory;
+      }
+      const event: Object | undefined = liveEvent;
       if (event !== undefined) {
         this.liveAssistant?.applyDurable(event);
         this.activity.event(event);
@@ -7247,6 +7428,88 @@ export class SessionHub {
   }
 
   /**
+   * 按 WebUI 正式 `session/events` 读取当前轨迹中压缩记录的摘要 Markdown。
+   * 仅当前主机/会话/轨迹仍归属同一 compaction id 与 summarySeq 时发起，保留当前 subagent 地址；
+   * 回包严格校验 seq/id 并只接收 text 块；失败或上下文变化返回空串，不记录日志也不写回轨迹。
+   */
+  async readCompactionSummary(id: string, seq: number): Promise<string> {
+    try {
+      if (id.length === 0 || id.length > 256 || /[\s\u0000-\u001f\u007f-\u009f]/.test(id)) {
+        return '';
+      }
+      if (!Number.isSafeInteger(seq) || seq < 0) {
+        return '';
+      }
+      if (this.unaryReady !== true) {
+        return '';
+      }
+      const sessionId: string = this.selectedSessionId;
+      if (sessionId.length === 0) {
+        return '';
+      }
+      const parentId: string = this.selectedSubagentParentId;
+      const mode: string = this.selectedSubagentMode;
+      let owned: boolean = false;
+      const items: TrajectoryItem[] = this.trajectoryList;
+      for (let i = 0; i < items.length; i++) {
+        const info: CompactionInfo | undefined = items[i].compaction;
+        if (items[i].kind === TrajectoryKind.COMPACTION && info !== undefined &&
+          info.id === id && info.summarySeq === seq) {
+          owned = true;
+          break;
+        }
+      }
+      if (!owned) {
+        return '';
+      }
+      const host: number = this.hostRevision;
+      const hostId: string = this.mobileHostId;
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      const address: Object = parentId.length > 0
+        ? followSubagentAddress(parentId, sessionId, mode) : followSessionAddress(sessionId);
+      const endpoint: string = compactionSummaryEndpoint(sessionPageEndpoint());
+      if (endpoint.length === 0) {
+        return '';
+      }
+      const request: Record<string, Object> = {
+        'address': address,
+        'throughSeq': seq,
+        'maxMessages': 1
+      };
+      const args: Object | undefined = argsFor(endpoint, request);
+      if (args === undefined) {
+        return '';
+      }
+      const result: RpcResult = await conn.call(endpoint, args);
+      if (this.selectedSessionId !== sessionId || this.hostRevision !== host || this.mobileHostId !== hostId ||
+        this.activity !== owner || this.conn !== conn || this.selectedSubagentParentId !== parentId ||
+        this.selectedSubagentMode !== mode || this.unaryReady !== true) {
+        return '';
+      }
+      if (result === undefined || result === null || result.ok !== true || result.value === undefined) {
+        return '';
+      }
+      let stillOwned: boolean = false;
+      const currentItems: TrajectoryItem[] = this.trajectoryList;
+      for (let i = 0; i < currentItems.length; i++) {
+        const info: CompactionInfo | undefined = currentItems[i].compaction;
+        if (currentItems[i].kind === TrajectoryKind.COMPACTION && info !== undefined &&
+          info.id === id && info.summarySeq === seq) {
+          stillOwned = true;
+          break;
+        }
+      }
+      if (!stillOwned) {
+        return '';
+      }
+      return compactionSummaryText(result.value, id, seq);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /**
    * 读取当前会话轨迹中受信图片摘要对应的原图 data URL。
    * 仅接受本会话轨迹对象；主机/会话变更、校验失败或超过 16 MiB 均返回空串，不写日志也不写入轨迹。
    */
@@ -7567,6 +7830,16 @@ export function projectWireRecords(record: Object): TrajectoryItem[] {
   const out: TrajectoryItem[] = [];
   if (primary !== undefined) {
     out.push(primary);
+  }
+  const wireEvent: Object | undefined = getRecord(record, 'event');
+  const wireType: string = getString(wireEvent, 'type') ?? '';
+  const wireData: Object | undefined = wireEvent === undefined ? undefined : getRecord(wireEvent, 'data');
+  const wireSource: Object | undefined = getRecord(wireData, 'source');
+  if (wireType === 'compaction/start' || wireType === 'compaction/summary' || wireType === 'compaction/end' ||
+    (wireType === 'user/message' && wireSource !== undefined &&
+      getString(wireSource, 'kind') === 'compact-checkpoint')) {
+    // 压缩事件与 checkpoint 不展开任何工具卡，非法载荷也不得回退成普通消息或工具。
+    return out;
   }
   const tools: TrajectoryItem[] = toolItemsOfRecord(record);
   for (let i = 0; i < tools.length; i++) {
@@ -8070,6 +8343,83 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
 
+  // .52 上下文压缩：仅真实事务事件与替换型 compact-checkpoint 参与；摘要永不进入正文。
+  if (eventType === 'compaction/start' || eventType === 'compaction/summary' || eventType === 'compaction/end') {
+    if (eventType === 'compaction/summary' || data === undefined || !Number.isSafeInteger(seq) || seq < 0) {
+      return undefined;
+    }
+    const rawId: string | undefined = getString(data, 'compactionId');
+    if (rawId === undefined || rawId.length === 0 || rawId.length > 256 ||
+      /[\s\u0000-\u001f\u007f-\u009f]/.test(rawId)) {
+      return undefined;
+    }
+    let sourceCommandId: string = '';
+    const commandField: Object | undefined = getField(data, 'sourceCommandId');
+    if (commandField !== undefined) {
+      const command: string | undefined = getString(data, 'sourceCommandId');
+      if (command === undefined || command.length === 0 || command.length > 256 ||
+        /[\s\u0000-\u001f\u007f-\u009f]/.test(command)) {
+        return undefined;
+      }
+      sourceCommandId = command;
+    }
+    const compactionItemId: string = 'ev-compaction-' + sourceCommandId.length + ':' + sourceCommandId + ':' + rawId;
+    const compactionItem: TrajectoryItem = makeItem(compactionItemId, TrajectoryKind.COMPACTION, time);
+    compactionItem.internal = true;
+    compactionItem.body = '';
+    compactionItem.compaction = {
+      id: rawId,
+      status: eventType === 'compaction/start' ? 'running' : 'failed',
+      manual: sourceCommandId.length > 0,
+      itemCount: -1,
+      tokenCount: -1,
+      summarySeq: -1
+    };
+    return compactionItem;
+  }
+  if (eventType === 'user/message') {
+    const compactSource: Object | undefined = getRecord(data, 'source');
+    if (compactSource !== undefined && getString(compactSource, 'kind') === 'compact-checkpoint') {
+      const surface: Object | undefined = getField(event, 'surfaceOp');
+      let replacement: boolean = false;
+      if (surface !== undefined) {
+        const surfaceText: string | undefined = getString(event, 'surfaceOp');
+        replacement = surfaceText !== undefined ? surfaceText !== 'append' : isRecord(surface);
+      }
+      if (!replacement || !Number.isSafeInteger(seq) || seq < 0) {
+        return undefined;
+      }
+      const rawId: string | undefined = getString(compactSource, 'compactionId');
+      if (rawId === undefined || rawId.length === 0 || rawId.length > 256 ||
+        /[\s\u0000-\u001f\u007f-\u009f]/.test(rawId)) {
+        return undefined;
+      }
+      let sourceCommandId: string = '';
+      const commandField: Object | undefined = getField(compactSource, 'sourceCommandId');
+      if (commandField !== undefined) {
+        const command: string | undefined = getString(compactSource, 'sourceCommandId');
+        if (command === undefined || command.length === 0 || command.length > 256 ||
+          /[\s\u0000-\u001f\u007f-\u009f]/.test(command)) {
+          return undefined;
+        }
+        sourceCommandId = command;
+      }
+      const checkpointId: string = 'ev-compaction-' + sourceCommandId.length + ':' + sourceCommandId + ':' + rawId;
+      const checkpointItem: TrajectoryItem = makeItem(checkpointId, TrajectoryKind.COMPACTION, time);
+      checkpointItem.internal = true;
+      checkpointItem.body = '';
+      checkpointItem.compaction = {
+        id: rawId,
+        status: 'complete',
+        manual: sourceCommandId.length > 0,
+        itemCount: -1,
+        tokenCount: -1,
+        summarySeq: -1
+      };
+      return checkpointItem;
+    }
+  }
+
   // .52 workspace/changes：独立只读改动记录，不进入普通交付物/工具字段，也不得伪造坐标。
   if (eventType === 'workspace/changes') {
     return projectTurnChangeEvent(seq, time, data);
@@ -8469,16 +8819,110 @@ function projectHistory(records: Object[] | undefined): TrajectoryItem[] {
     return items;
   }
   const positions: Map<string, number> = new Map<string, number>();
+  const summaries: Map<string, PendingCompactionSummary> = new Map<string, PendingCompactionSummary>();
   for (let i = 0; i < records.length; i++) {
+    const recEvent: Object | undefined = getRecord(records[i], 'event');
+    const recType: string = getString(recEvent, 'type') ?? '';
+    if (recType === 'compaction/summary') {
+      const sData: Object | undefined = recEvent === undefined ? undefined : getRecord(recEvent, 'data');
+      const sSeq: number = recEvent === undefined ? -1 : (getNumber(recEvent, 'seq') ?? -1);
+      if (sData !== undefined && Number.isSafeInteger(sSeq) && sSeq >= 0) {
+        const rawId: string | undefined = getString(sData, 'compactionId');
+        let valid: boolean = rawId !== undefined && rawId.length > 0 && rawId.length <= 256 &&
+          !/[\s\u0000-\u001f\u007f-\u009f]/.test(rawId);
+        let sourceCommandId: string = '';
+        if (valid) {
+          const commandField: Object | undefined = getField(sData, 'sourceCommandId');
+          if (commandField !== undefined) {
+            const command: string | undefined = getString(sData, 'sourceCommandId');
+            if (command === undefined || command.length === 0 || command.length > 256 ||
+              /[\s\u0000-\u001f\u007f-\u009f]/.test(command)) {
+              valid = false;
+            } else {
+              sourceCommandId = command;
+            }
+          }
+        }
+        if (valid && rawId !== undefined) {
+          let itemCount: number = -1;
+          const shadowed: Object[] | undefined = getArray(sData, 'shadowedSeqs');
+          if (shadowed !== undefined) {
+            let seqsOk: boolean = true;
+            for (let k = 0; k < shadowed.length; k++) {
+              const value: Object = shadowed[k];
+              if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+                seqsOk = false;
+                break;
+              }
+            }
+            if (seqsOk) {
+              itemCount = shadowed.length;
+            }
+          }
+          let tokenCount: number = -1;
+          const tokenRaw: number | undefined = getNumber(sData, 'shadowedTokenCount');
+          if (tokenRaw !== undefined && Number.isSafeInteger(tokenRaw) && tokenRaw >= 0) {
+            tokenCount = tokenRaw;
+          }
+          const itemKey: string = 'ev-compaction-' + sourceCommandId.length + ':' + sourceCommandId + ':' + rawId;
+          const at: number | undefined = positions.get(itemKey);
+          if (at !== undefined) {
+            const info: CompactionInfo | undefined = items[at].compaction;
+            if (info !== undefined) {
+              if (itemCount >= 0) { info.itemCount = itemCount; }
+              if (tokenCount >= 0) { info.tokenCount = tokenCount; }
+              info.summarySeq = sSeq;
+            }
+          }
+          summaries.set(itemKey, {
+            itemId: itemKey,
+            itemCount: itemCount,
+            tokenCount: tokenCount,
+            summarySeq: sSeq
+          });
+        }
+      }
+      continue;
+    }
+    if (recType === 'turn/end') {
+      for (let k = 0; k < items.length; k++) {
+        const info: CompactionInfo | undefined = items[k].compaction;
+        if (info !== undefined && info.status === 'running') {
+          info.status = 'interrupted';
+        }
+      }
+    }
     const projected: TrajectoryItem[] = projectWireRecords(records[i]);
     for (let j = 0; j < projected.length; j++) {
       const item: TrajectoryItem = projected[j];
+      const freshInfo: CompactionInfo | undefined = item.compaction;
+      if (freshInfo !== undefined) {
+        const patch: PendingCompactionSummary | undefined = summaries.get(item.id);
+        if (patch !== undefined) {
+          if (patch.itemCount >= 0) { freshInfo.itemCount = patch.itemCount; }
+          if (patch.tokenCount >= 0) { freshInfo.tokenCount = patch.tokenCount; }
+          freshInfo.summarySeq = patch.summarySeq;
+        }
+      }
       const at: number | undefined = positions.get(item.id);
       if (at === undefined) {
         positions.set(item.id, items.length);
         items.push(item);
       } else {
-        items[at] = mergeTrajectoryItem(items[at], item);
+        const previousInfo: CompactionInfo | undefined = items[at].compaction;
+        const mergedItem: TrajectoryItem = mergeTrajectoryItem(items[at], item);
+        if (previousInfo !== undefined && freshInfo !== undefined &&
+          previousInfo.status !== 'complete' && freshInfo.status === 'complete') {
+          // 成功压缩节点与上游一致落在 checkpoint 事件位置，而非早期 start 锚点。
+          items.splice(at, 1);
+          for (let k = at; k < items.length; k++) {
+            positions.set(items[k].id, k);
+          }
+          positions.set(mergedItem.id, items.length);
+          items.push(mergedItem);
+        } else {
+          items[at] = mergedItem;
+        }
       }
     }
   }
@@ -8515,7 +8959,24 @@ function historyWithPrefix(older: TrajectoryItem[], live: TrajectoryItem[]): Tra
     if (at === undefined) {
       output.push(item);
     } else {
-      output[at] = item.callId ? mergeTrajectoryItem(output[at], item) : item;
+      const previous: TrajectoryItem = output[at];
+      const previousInfo: CompactionInfo | undefined = previous.compaction;
+      const incomingInfo: CompactionInfo | undefined = item.compaction;
+      if (previousInfo !== undefined && incomingInfo !== undefined &&
+        previousInfo.status !== 'complete' && incomingInfo.status === 'complete') {
+        // 跨页到账的成功 checkpoint 落在 live 页中的 checkpoint 位置，同时保留旧页计数。
+        const mergedItem: TrajectoryItem = mergeTrajectoryItem(previous, item);
+        output.splice(at, 1);
+        for (let k = at; k < output.length; k++) {
+          positions.set(output[k].id, k);
+        }
+        output.push(mergedItem);
+        positions.set(mergedItem.id, output.length - 1);
+      } else {
+        const mergeNeeded: boolean = item.callId !== undefined && item.callId.length > 0 ||
+          item.compaction !== undefined || previous.compaction !== undefined;
+        output[at] = mergeNeeded ? mergeTrajectoryItem(previous, item) : item;
+      }
     }
   }
   return output;

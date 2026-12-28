@@ -38,7 +38,8 @@ export enum WebUiGlyph {
   PERMISSION_FULL_ACCESS = 'permission-full-access',
   PERMISSION_AUTO_REVIEW = 'permission-auto-review',
   PLAN = 'plan',
-  GOAL = 'goal'
+  GOAL = 'goal',
+  API_OUTLINE = 'api-outline'
 }
 
 /** 原生权限值 → WebUI 对应权限自定义图标。 */
@@ -200,6 +201,9 @@ const ME_TERMINAL_STROKE: string =
   'M3.5 2.5H12.5A2 2 0 0 1 14.5 4.5V11.5A2 2 0 0 1 12.5 13.5H3.5A2 2 0 0 1 1.5 11.5V4.5A2 2 0 0 1 3.5 2.5Z M4.5 6L6.75 8L4.5 10 M8 10H11.2' +
   '5';
 
+// artwork.ts > api-outline
+const API_OUTLINE_STROKE: string = 'M2 3L7 8L2 13 M9 13H14';
+
 // artwork.ts > copy-outline
 const COPY_FRONT: string = 'M3.52075 4.07373H9.91395A2 2 0 0 1 11.91395 6.07373V12.46693A2 2 0 0 1 9.91395 14.46693H3.52075A2 2 0 0 1 1.52075 12.46693V6.07373A2 2 0 0 1 3.52075 4.07373Z';
 const COPY_BACK: string = 'M11.9792 1.53296C13.36 1.53296 14.4792 2.65225 14.4792 4.03296V9.42847C14.4792 10.3756 13.9521 11.1987 13.1755 11.6228V10.3298C13.3652 10.0787 13.4792 9.7674 13.4792 9.42847V4.03296C13.4792 3.20453 12.8077 2.53296 11.9792 2.53296H6.58374C6.27966 2.53301 5.99684 2.6235 5.7605 2.77905H4.42358C4.85652 2.03463 5.66056 1.53304 6.58374 1.53296H11.9792Z';
@@ -241,6 +245,8 @@ export struct WebUiIcon {
           Path().commands(ME_INFO_STROKE).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.LAYERS) {
           Path().commands(ME_LAYERS_STROKE).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.API_OUTLINE) {
+          Path().commands(API_OUTLINE_STROKE).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.LIGHT) {
           Path().commands(ME_LIGHT_STROKE).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.LINK) {

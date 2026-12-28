@@ -92,6 +92,7 @@ export type {
   PresentedDocument,
   TrajectoryItem
 } from './model/Trajectory';
+export type { CompactionInfo } from './model/Trajectory';
 export type { AnsweredQuestion } from './model/QuestionReply';
 export { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from './model/TurnChanges';
 export type {

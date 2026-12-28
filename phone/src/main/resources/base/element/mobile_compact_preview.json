@@ -1,0 +1,128 @@
+{
+  "string": [
+    {
+      "name": "mobile_compact_title",
+      "value": "上下文已压缩"
+    },
+    {
+      "name": "mobile_compact_running",
+      "value": "正在压缩…"
+    },
+    {
+      "name": "mobile_compact_failed",
+      "value": "压缩失败"
+    },
+    {
+      "name": "mobile_compact_interrupted",
+      "value": "压缩已中断"
+    },
+    {
+      "name": "mobile_compact_unknown",
+      "value": "压缩状态未知"
+    },
+    {
+      "name": "mobile_compact_detail",
+      "value": "%s 条 · 约 %s Token"
+    },
+    {
+      "name": "mobile_compact_items_only",
+      "value": "%s 条"
+    },
+    {
+      "name": "mobile_compact_tokens_only",
+      "value": "约 %s Token"
+    },
+    {
+      "name": "mobile_compact_aria_title",
+      "value": "上下文已压缩"
+    },
+    {
+      "name": "mobile_compact_aria_counts",
+      "value": "已压缩 %s 条历史记录，约 %s Token"
+    },
+    {
+      "name": "mobile_compact_aria_items",
+      "value": "已压缩 %s 条历史记录"
+    },
+    {
+      "name": "mobile_compact_aria_tokens",
+      "value": "约 %s Token"
+    },
+    {
+      "name": "mobile_compact_open_aria",
+      "value": "已压缩 %s 条历史记录，约 %s Token，点按查看压缩摘要"
+    },
+    {
+      "name": "mobile_compact_open_items_aria",
+      "value": "已压缩 %s 条历史记录，点按查看压缩摘要"
+    },
+    {
+      "name": "mobile_compact_open_tokens_aria",
+      "value": "约 %s Token，点按查看压缩摘要"
+    },
+    {
+      "name": "mobile_compact_open_only_aria",
+      "value": "上下文已压缩，点按查看压缩摘要"
+    },
+    {
+      "name": "mobile_compact_running_aria",
+      "value": "正在压缩上下文"
+    },
+    {
+      "name": "mobile_compact_failed_aria",
+      "value": "上下文压缩失败"
+    },
+    {
+      "name": "mobile_compact_interrupted_aria",
+      "value": "上下文压缩已中断"
+    },
+    {
+      "name": "mobile_compact_unknown_aria",
+      "value": "上下文压缩状态未知"
+    },
+    {
+      "name": "mobile_compact_preview_copy",
+      "value": "复制 Markdown"
+    },
+    {
+      "name": "mobile_compact_preview_copy_aria",
+      "value": "复制压缩摘要 Markdown 全文"
+    },
+    {
+      "name": "mobile_compact_preview_raw",
+      "value": "原文"
+    },
+    {
+      "name": "mobile_compact_preview_formatted",
+      "value": "排版"
+    },
+    {
+      "name": "mobile_compact_preview_show_raw_aria",
+      "value": "切换为原文显示"
+    },
+    {
+      "name": "mobile_compact_preview_show_formatted_aria",
+      "value": "切换为排版显示"
+    },
+    {
+      "name": "mobile_compact_preview_empty",
+      "value": "暂无压缩摘要"
+    },
+    {
+      "name": "mobile_compact_preview_loading",
+      "value": "正在加载压缩摘要…"
+    },
+    {
+      "name": "mobile_compact_preview_failed",
+      "value": "无法读取压缩摘要"
+    },
+    {
+      "name": "mobile_compact_preview_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_compact_preview_retry_aria",
+      "value": "重新加载压缩摘要"
+    }
+  ]
+}

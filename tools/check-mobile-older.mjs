@@ -244,7 +244,7 @@ if (process.argv.includes('--self-test')) {
     [hub, 'seq !== first + i', 'false'],
     [hub, 'window === this.historyWindow', 'true'],
     [hub, 'this.historyWindow = older;', ''],
-    [hub, 'item.callId ? mergeTrajectoryItem(output[at], item) : item', 'item'],
+    [hub, 'mergeNeeded ? mergeTrajectoryItem(previous, item) : item', 'item'],
     [hub, 'historyWithPrefix(this.trajectoryList, items)', 'items']
   ]) {
     const mutant = code.replace(before, after);
