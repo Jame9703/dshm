@@ -153,6 +153,7 @@ function makeSandbox(instances) {
     MobileTerminalClient: FakeClient,
     FrameCallback: class {},
     Edge: { Bottom: 'bottom' },
+    ScrollSource: { DRAG: 0, FLING: 1, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, OTHER_USER_INPUT: 3, SCROLLER: 6 },
     ScrollAlign: { AUTO: 'AUTO', START: 'START', CENTER: 'CENTER', END: 'END' },
     $r: name => name,
     getContext: () => ({}),
@@ -186,7 +187,16 @@ function makePanel(Harness) {
   h.titleSerial = 0;
   h.followEnd = true;
   h.scrollCalls = 0;
-  h.transcriptScroller = { scrollEdge: () => { h.scrollCalls++; } };
+  h.readingToken = 0;
+  h.movingTab = '';
+  h.position = 0;
+  h.end = true;
+  h.transcriptScroller = {
+    scrollEdge: () => { h.scrollCalls++; h.end = true; },
+    scrollTo: ({yOffset}) => { h.position = yOffset; h.end = false; },
+    currentOffset: () => ({yOffset: h.position}),
+    isAtEnd: () => h.end
+  };
   h.tabScrollToken = 0;
   h.tabScrollCalls = [];
   h.tabScrollFrames = [];
@@ -285,6 +295,73 @@ async function runLogic(source) {
       next.aboutToDisappear();
       assert.equal(a.stopCalls + b.stopCalls, 2);
     }
+  }
+
+  // Non-following tabs hold a stable reading snapshot, including across a panel remount.
+  {
+    instances.length = 0;
+    const h = fresh();
+    const shelf = new Shelf();
+    const owner = { shelf, revision: 4, canMinimize: () => true, dismiss() {} };
+    Object.assign(h, owner);
+    h.startTerminal();
+    const a = instances[0];
+    a.emitReady('old');
+    flushFrames(h);
+    h.end = false;
+    h.position = 310;
+    h.beginMove(sandbox.ScrollSource.SCROLLER);
+    h.recordPosition();
+    assert.equal(h.followEnd, true, 'layout is not a drag');
+    h.beginMove(sandbox.ScrollSource.DRAG);
+    h.recordPosition();
+    assert.equal(h.followEnd, false);
+    a.emitReady('after wrap');
+    assert.equal(h.transcript, 'old', 'reading snapshot must not change');
+    assert.equal(h.newer, true);
+    h.startTerminal();
+    const b = instances[1];
+    b.emitReady('another');
+    flushFrames(h);
+    h.position = 0;
+    h.selectTab('terminal-1');
+    flushFrames(h);
+    assert.equal(h.position, 310, 'tab resumes at original offset');
+    h.minimize();
+    h.aboutToDisappear();
+    a.emitReady('new tail');
+    const next = Object.assign(fresh(), owner);
+    next.aboutToAppear();
+    flushFrames(next);
+    assert.equal(next.position, 310);
+    assert.equal(next.transcript, 'old');
+    assert.equal(next.newer, true);
+    next.resumeOutput();
+    assert.equal(next.transcript, 'new tail');
+    assert.equal(next.followEnd, true);
+    assert.equal(next.newer, false);
+    next.selectTab('terminal-2');
+    next.position = 42;
+    next.end = false;
+    next.beginMove(sandbox.ScrollSource.FLING);
+    next.recordPosition();
+    const before = next.scrollCalls;
+    flushFrames(next);
+    assert.equal(next.scrollCalls, before, 'late frame cannot resume following');
+    assert.equal(next.position, 42);
+    b.emitReady('replacement');
+    next.end = true;
+    next.beginMove(sandbox.ScrollSource.DRAG);
+    next.recordPosition();
+    assert.equal(next.transcript, 'replacement');
+    assert.equal(next.followEnd, true);
+    next.end = false;
+    next.beginMove(sandbox.ScrollSource.SCROLL_BAR);
+    next.recordPosition();
+    next.clearDisplay();
+    assert.equal(next.transcript, '');
+    assert.equal(next.followEnd, true);
+    next.aboutToDisappear();
   }
 
   // 切换保留输出、草稿、待确认和历史；旧 onChange 与回包不串标签；ack 只清对应命令。
@@ -746,6 +823,9 @@ async function main() {
   verifyStatic(panel, resources);
   await runLogic(panel);
   if (process.argv.includes('--self-test')) {
+    await assert.rejects(runLogic(panel.replace('if (tab.followEnd) { tab.transcript = latest; }', 'tab.transcript = latest;')),
+      /reading snapshot must not change/);
+    await assert.rejects(runLogic(panel.replace('yOffset: tab.readingY', 'yOffset: 0')), /tab resumes at original offset/);
     const stale = panel.replace('this.revision === revision', 'true');
     await assert.rejects(runLogic(stale), /no recovery across revision/);
     const ackCleared = panel.replace('if (tab.line === tab.submitted) tab.line = \'\';', 'tab.line = \'\';');

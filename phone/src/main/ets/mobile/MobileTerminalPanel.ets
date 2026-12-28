@@ -33,6 +33,8 @@ class MobileTerminalTab {
   historyCount: number = 0;
   browsing: boolean = false;
   followEnd: boolean = true;
+  readingY: number = 0;
+  newer: boolean = false;
   lastAck: number = 0;
   notify?: () => void;
   client: MobileTerminalClient | undefined = undefined;
@@ -105,7 +107,10 @@ export struct MobileTerminalPanel {
   private renameToken: number = 0;
   private serial: number = 0;
   private titleSerial: number = 0;
-  private followEnd: boolean = true;
+  @State private followEnd: boolean = true;
+  @State private newer: boolean = false;
+  private movingTab: string = '';
+  private readingToken: number = 0;
   private transcriptScroller: Scroller = new Scroller();
   private tabScroller: Scroller = new Scroller();
   private tabScrollToken: number = 0;
@@ -174,6 +179,9 @@ export struct MobileTerminalPanel {
   }
 
   private resetView(): void {
+    this.movingTab = '';
+    this.readingToken++;
+    this.newer = false;
     this.phase = 'idle';
     this.transcript = '';
     this.directory = '';
@@ -237,6 +245,8 @@ export struct MobileTerminalPanel {
   private revealTab(id: string, resized: boolean = false): void {
     this.tabScrollToken++;
     const token: number = this.tabScrollToken;
+    const reading = this.readingToken;
+    this.movingTab = '';
     if (this.activeId !== id || this.indexOfTab(id) < 0) return;
     this.getUIContext().postFrameCallback(new TerminalTabScrollFrame((): void => {
       if (token !== this.tabScrollToken || this.activeId !== id) return;
@@ -244,7 +254,57 @@ export struct MobileTerminalPanel {
       if (index < 0) return;
       // AUTO can see the old chip as fully visible while a rename widens it.
       this.tabScroller.scrollToIndex(index, false, resized ? ScrollAlign.CENTER : ScrollAlign.AUTO);
+      if (!resized && reading === this.readingToken) { this.positionTranscript(); }
     }));
+  }
+
+  private positionTranscript(): void {
+    const tab = this.activeTab();
+    if (!tab || this.movingTab) { return; }
+    if (tab.followEnd) {
+      this.transcriptScroller.scrollEdge(Edge.Bottom);
+    } else {
+      this.transcriptScroller.scrollTo({ xOffset: 0, yOffset: tab.readingY, animation: false });
+    }
+  }
+
+  private beginMove(source: ScrollSource): void {
+    if (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
+      source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING ||
+      source === ScrollSource.OTHER_USER_INPUT) {
+      this.movingTab = this.activeId;
+      this.readingToken++;
+    } else {
+      this.movingTab = '';
+    }
+  }
+
+  private recordPosition(): void {
+    if (!this.movingTab || this.movingTab !== this.activeId) { return; }
+    this.movingTab = '';
+    const tab = this.activeTab();
+    if (!tab) { return; }
+    if (this.transcriptScroller.isAtEnd()) {
+      if (!tab.followEnd) { this.resumeOutput(); }
+      return;
+    }
+    tab.readingY = Math.max(0, this.transcriptScroller.currentOffset().yOffset);
+    if (tab.followEnd) {
+      tab.followEnd = false;
+      this.followEnd = false;
+    }
+  }
+
+  private resumeOutput(): void {
+    const tab = this.activeTab();
+    if (!tab) { return; }
+    this.readingToken++;
+    this.movingTab = '';
+    tab.followEnd = true;
+    tab.readingY = 0;
+    this.syncTab(tab);
+    this.applyActive(tab);
+    this.transcriptScroller.scrollEdge(Edge.Bottom);
   }
 
   private resetTab(tab: MobileTerminalTab): void {
@@ -258,6 +318,8 @@ export struct MobileTerminalPanel {
     tab.historyCount = 0;
     tab.browsing = false;
     tab.followEnd = true;
+    tab.readingY = 0;
+    tab.newer = false;
     tab.lastAck = 0;
   }
 
@@ -279,7 +341,10 @@ export struct MobileTerminalPanel {
     if (current === undefined) return;
     tab.phase = current.status;
     tab.directory = current.directory;
-    tab.transcript = current.transcript();
+    // Hold a bounded snapshot while reading. The client's live tail can wrap independently.
+    const latest = current.transcript();
+    if (tab.followEnd) { tab.transcript = latest; }
+    tab.newer = !tab.followEnd && latest !== tab.transcript;
     tab.canWrite = current.writable;
     tab.waiting = current.pending;
     tab.historyCount = current.historyCount();
@@ -301,6 +366,7 @@ export struct MobileTerminalPanel {
     this.historyCount = tab.historyCount;
     this.browsing = tab.browsing;
     this.followEnd = tab.followEnd;
+    this.newer = tab.newer;
   }
 
   private onClientChanged(tab: MobileTerminalTab): void {
@@ -339,7 +405,6 @@ export struct MobileTerminalPanel {
     this.applyActive(target);
     this.tabs = remaining.slice();
     this.revealTab(target.id);
-    if (target.followEnd) this.transcriptScroller.scrollEdge(Edge.Bottom);
   }
 
   private startTerminal(): void {
@@ -359,7 +424,6 @@ export struct MobileTerminalPanel {
     this.tabs = this.tabs.slice();
     this.openClient(tab);
     this.revealTab(tab.id);
-    this.transcriptScroller.scrollEdge(Edge.Bottom);
   }
 
   private restartActive(tab: MobileTerminalTab): void {
@@ -385,7 +449,6 @@ export struct MobileTerminalPanel {
     this.applyActive(target);
     this.tabs = this.tabs.slice();
     this.revealTab(id);
-    if (target.followEnd) this.transcriptScroller.scrollEdge(Edge.Bottom);
   }
 
   private closeActive(): void {
@@ -475,6 +538,8 @@ export struct MobileTerminalPanel {
   private clearDisplay(): void {
     const current: MobileTerminalClient | undefined = this.activeClient();
     if (current === undefined) return;
+    const tab = this.activeTab();
+    if (tab) { tab.followEnd = true; tab.readingY = 0; }
     current.clearScreen();
   }
 
@@ -485,8 +550,7 @@ export struct MobileTerminalPanel {
     const current: MobileTerminalClient | undefined = tab.client;
     if (current === undefined) return;
     tab.submitted = this.line;
-    tab.followEnd = true;
-    this.followEnd = true;
+    if (!tab.followEnd) { this.resumeOutput(); }
     current.send(this.line).catch((_err: Object): void => {
       current.stop('uncertain').catch((_stopError: Object): void => {});
     });
@@ -815,7 +879,13 @@ export struct MobileTerminalPanel {
 
       if (this.showHistoryToolbar()) {
         Row({ space: 6 }) {
-          if (this.phase === 'ready') {
+          if (!this.followEnd) {
+            Button(this.newer ? $r('app.string.mobile_terminal_latest') : $r('app.string.mobile_terminal_bottom'))
+              .layoutWeight(1).height(28).padding({ left: 4, right: 4 })
+              .fontSize(13).fontColor(Light.ACCENT)
+              .backgroundColor(Light.SURFACE_ALT).focusOnTouch(false)
+              .onClick((): void => { this.resumeOutput(); })
+          } else if (this.phase === 'ready') {
             Text(this.statusLabel())
               .layoutWeight(1)
               .fontSize(14)
@@ -891,7 +961,7 @@ export struct MobileTerminalPanel {
               .copyOption(CopyOptions.LocalDevice)
               .wordBreak(WordBreak.BREAK_ALL)
               .onAreaChange((_oldArea: Area, _newArea: Area): void => {
-                if (this.followEnd) this.transcriptScroller.scrollEdge(Edge.Bottom);
+                if (_oldArea.height !== _newArea.height) { this.positionTranscript(); }
               })
           }
         }
@@ -906,17 +976,12 @@ export struct MobileTerminalPanel {
       .border({ width: 0.5, color: Light.TILE_BORDER })
       .borderRadius(RADIUS_TILE)
       .padding(14)
-      .onTouch((event: TouchEvent): void => {
-        if (event.type === TouchType.Down) {
-          this.followEnd = false;
-          const tab: MobileTerminalTab | undefined = this.activeTab();
-          if (tab !== undefined) tab.followEnd = false;
-        }
+      .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource): void => {
+        this.beginMove(source);
       })
-      .onReachEnd((): void => {
-        this.followEnd = true;
-        const tab: MobileTerminalTab | undefined = this.activeTab();
-        if (tab !== undefined) tab.followEnd = true;
+      .onDidScroll((_x: number, _y: number, _state: ScrollState): void => { this.recordPosition(); })
+      .onAreaChange((before: Area, after: Area): void => {
+        if (before.height !== after.height) { this.positionTranscript(); }
       })
 
       if (this.canWrite || this.phase === 'readonly') {

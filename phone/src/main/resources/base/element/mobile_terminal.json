@@ -1,6 +1,14 @@
 {
   "string": [
     {
+      "name": "mobile_terminal_latest",
+      "value": "最新输出 ↓"
+    },
+    {
+      "name": "mobile_terminal_bottom",
+      "value": "回到底部 ↓"
+    },
+    {
       "name": "mobile_terminal_idle",
       "value": "收起可保留终端，关闭浮窗或离开会话会释放全部终端。"
     },
