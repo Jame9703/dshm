@@ -1,5 +1,8 @@
 {
   "string": [
+    { "name": "mobile_files_save_original", "value": "保存原件" },
+    { "name": "mobile_files_saved", "value": "文件已保存" },
+    { "name": "mobile_files_read_failed", "value": "无法读取原件，请刷新后重试" },
     {
       "name": "mobile_files_at_line",
       "value": "第 %d 行"

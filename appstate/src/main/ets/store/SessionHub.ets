@@ -5727,6 +5727,13 @@ export class SessionHub {
     return { ok: true, name: uploaded.file.name, reason: '' };
   }
 
+  async workspaceOriginal(page: FilePreview): Promise<Uint8Array | undefined> {
+    const browser = this.fileBrowser;
+    if (!browser || browser.scope !== this.selectedSessionId || browser.preview !== page) { return undefined; }
+    const data = await browser.original(page);
+    return browser === this.fileBrowser && browser.valid() && browser.preview === page ? data : undefined;
+  }
+
   /** 用户在当前工作区文件树上明确选择附件。浏览范围和会话不一致时不跨会话转发。 */
   async attachWorkspaceFile(path: string, name: string, bytes: number): Promise<AttachOutcome> {
     const browser: WorkspaceFileBrowser | undefined = this.fileBrowser;
@@ -5741,7 +5748,7 @@ export class SessionHub {
       const content: WorkspaceBytesWire | undefined = await browser.attachment(path, name, MAX_ATTACHMENT_BYTES);
       if (browser !== this.fileBrowser || !browser.valid() || content === undefined ||
         (this.mobileAttachmentScoped && browser.preview?.path !== path)) {
-        return { ok: false, name: name, reason: '无法确认完整的 UTF-8 文本原件，请刷新后重试或选择本地文件。' };
+        return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };
       }
       return await this.attachLocalFile(name, content.data, content.bytes, '');
     } catch (err) {

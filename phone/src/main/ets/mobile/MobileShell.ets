@@ -181,7 +181,8 @@ import type { MobileFileLink } from './MobileFileLink';
 import { MobileMessageSearch } from './MobileMessageSearch';
 import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
 import { MobileSessionActions } from './MobileSessionActions';
-import { MobileSessionExport } from './MobileSessionExport';
+import { picker } from '@kit.CoreFileKit';
+import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { SessionDownload } from 'connection';
 import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
@@ -8315,6 +8316,45 @@ export struct MobileShell {
     } else {
       const line: number = node.path === this.snap.fileFocusPath ? Math.max(1, this.fileLinkLine) : 1;
       this.hub.openFile(node.path, node.name, line).catch((_err: Object) => {});
+    }
+  }
+
+  private async saveWorkspaceOriginal(): Promise<void> {
+    const page = this.snap.filePreview;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
+      this.hub.snapshot().filePreview === page;
+    if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
+    this.attachBusy = true;
+    let writing = false;
+    try {
+      const data = await this.hub.workspaceOriginal(page);
+      if (!current()) { return; }
+      if (!data || data.byteLength !== page.size || data.buffer.byteLength !== page.size) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+        return;
+      }
+      const context = this.getUIContext().getHostContext();
+      if (!context) { return; }
+      const view = new picker.DocumentViewPicker(context);
+      const uris = await view.save({ newFileNames: [page.name] });
+      if (!current() || uris.length !== 1 || !uris[0]) { return; }
+      writing = true;
+      const buffer = data.buffer;
+      if (!(buffer instanceof ArrayBuffer)) { return; }
+      const saved = await writeExport(uris[0], buffer, current);
+      if (current()) {
+        this.getUIContext().getPromptAction().showToast({ message: saved
+          ? $r('app.string.mobile_files_saved') : $r('app.string.mobile_export_save_failed') });
+      }
+    } catch (err) {
+      if (current()) {
+        this.getUIContext().getPromptAction().showToast({ message: writing
+          ? $r('app.string.mobile_export_save_failed') : $r('app.string.mobile_files_read_failed') });
+      }
+    } finally {
+      this.attachBusy = false;
     }
   }
 
@@ -16715,6 +16755,7 @@ export struct MobileShell {
           loading: this.snap.fileLoading,
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
+          onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
           onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
           attaching: this.attachBusy || this.sending,
           onPageRequest: (line: number) => { this.pageFile(line); }

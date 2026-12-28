@@ -253,6 +253,8 @@ export struct MobileFileReader {
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
+  onSaveFile: () => void = (): void => {};
+  @State private imageFailed: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
   onPageRequest: (line: number) => void = (_line: number): void => {};
@@ -378,7 +380,21 @@ export struct MobileFileReader {
           .width('100%')
           .copyOption(CopyOptions.LocalDevice)
       }
-      if (this.markdown) {
+      if (this.page.imageSource && !this.imageFailed) {
+        Image(this.page.imageSource)
+          .objectFit(ImageFit.Contain)
+          .width('100%')
+          .layoutWeight(1)
+          .borderRadius(14)
+          .autoResize(true)
+          .onError((): void => { this.imageFailed = true; })
+      } else if (this.page.kind === PreviewKind.BINARY || this.imageFailed) {
+        Column({ space: 12 }) {
+          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(44).fontColor([Light.ACCENT])
+          Text(this.page.name).maxLines(2).fontColor(Light.TEXT).textAlign(TextAlign.Center)
+          Text(formatBytes(this.page.size)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+        }.layoutWeight(1).justifyContent(FlexAlign.Center)
+      } else if (this.markdown) {
         Scroll() {
           MarkdownView({
             text: this.page.text,
@@ -449,14 +465,24 @@ export struct MobileFileReader {
       .width('100%')
       .height(40)
       if (!this.page.note) {
-        Button($r('app.string.mobile_files_attach'))
+        Row({ space: 10 }) {
+          Button($r('app.string.mobile_files_save_original'))
+            .fontSize(15)
+            .height(44)
+            .layoutWeight(1)
+            .fontColor(Light.TEXT)
+            .backgroundColor(Light.PRESS_BG)
+            .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
+            .onClick((): void => { this.onSaveFile(); })
+          Button($r('app.string.mobile_files_attach'))
           .fontSize(15)
           .height(44)
-          .width('100%')
+          .layoutWeight(1)
           .fontColor(Light.ACCENT)
           .backgroundColor(Light.ACCENT_SOFT)
           .enabled(!this.loading && !this.attaching)
           .onClick((): void => { this.onAttachFile(); })
+        }.width('100%')
       }
     }
     .width('100%')

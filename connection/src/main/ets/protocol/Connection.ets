@@ -15,6 +15,7 @@ import {
 import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
+import { workspacePost } from './WorkspacePart';
 import { startSessionDownload } from './SessionDownload';
 import type { SessionDownload } from './SessionDownload';
 import { AuthOutcome, AuthSession, isAuthFailureStatus } from './AuthSession';
@@ -259,6 +260,23 @@ export class Connection {
   /** 是否已持有可用 cookie */
   hasSession(): boolean {
     return this.auth?.hasCookie() ?? false;
+  }
+
+  async workspaceBytes(scope: string, path: string, absolute: string, version: string,
+    size: number): Promise<Uint8Array | undefined> {
+    const address = this.address;
+    const mux = this.mux;
+    if (!address || !scope || !version || !absolute || !path) { return undefined; }
+    const cookie = this.jar.headerFor(address.authority);
+    const id = randomUuid();
+    const endpoint = 'workspaceFiles/readBytes';
+    const options: Record<string, Object> = {};
+    const args: Record<string, Object> = { 'workspaceFileScopeId': scope, 'path': path, 'options': options };
+    const body = buildBody(id, endpoint, args);
+    if (!cookie || !body) { return undefined; }
+    const data = await workspacePost(address.baseUrl + this.surface.apiChannel + '/' + endpoint,
+      body, cookie, id, absolute, version, size);
+    return this.address === address && this.mux === mux ? data : undefined;
   }
 
   /** 只接受会话标识与固定导出格式。连接重配、断开或调用方作用域失效时丢弃结果。 */

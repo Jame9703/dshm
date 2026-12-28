@@ -2,7 +2,7 @@ import { util } from '@kit.ArkTS';
 import { Connection, getArray, getBoolean, getNumber, getString } from 'connection';
 import type { RpcResult, StreamSink } from 'connection';
 import { argsFor, WORKSPACE_FILES_CHANGES_ENDPOINT, WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
-import { NodeKind } from '../model/Workspace';
+import { NodeKind, PreviewKind } from '../model/Workspace';
 import type { FileNode, FilePreview } from '../model/Workspace';
 import {
   projectWorkspaceFailure, projectWorkspaceListing, projectWorkspaceText, workspaceListEndpoint,
@@ -409,6 +409,31 @@ export class WorkspaceFileBrowser {
       if ((paging && expected.version !== this.previewVersion) || !this.listed(path, name)) {
         throw new Error(FILE_CHANGED);
       }
+      const raster = /\.(png|jpe?g|webp|gif)$/i.test(name);
+      if (!paging && line === 1 && (raster || /\.(pdf|docx?|xlsx?|pptx?|zip|gz|7z|bin|mp[34]|wav|apk|hap)$/i.test(name))) {
+        if (expected.bytes <= 0 || expected.bytes > 16 * 1024 * 1024) { throw new Error(BAD_PAGE); }
+        const binary: FilePreview = { path: path, name: name, kind: PreviewKind.BINARY, text: '',
+          size: expected.bytes, language: '', note: '', truncated: false };
+        if (raster) {
+          const raw = await this.readOriginal(path, name, expected, serial);
+          if (!raw) { throw new Error(FILE_CHANGED); }
+          let mime: string = '';
+          if (raw[0] === 0xff && raw[1] === 0xd8 && raw[2] === 0xff) { mime = 'jpeg'; }
+          if (raw[0] === 137 && raw[1] === 80 && raw[2] === 78 && raw[3] === 71) { mime = 'png'; }
+          if (raw[0] === 71 && raw[1] === 73 && raw[2] === 70 && raw[3] === 56) { mime = 'gif'; }
+          if (raw[0] === 82 && raw[1] === 73 && raw[2] === 70 && raw[3] === 70 &&
+            raw[8] === 87 && raw[9] === 69 && raw[10] === 66 && raw[11] === 80) { mime = 'webp'; }
+          if (mime) {
+            const data = await new util.Base64Helper().encodeToString(raw);
+            if (!this.valid() || serial !== this.previewRead) { return; }
+            binary.imageSource = 'data:image/' + mime + ';base64,' + data;
+            binary.kind = PreviewKind.IMAGE;
+          }
+        }
+        this.previewVersion = expected.version;
+        this.preview = binary;
+        return;
+      }
       const value: Object = await this.request(workspaceReadEndpoint(), workspaceReadPayload(this.scope, path, limit, offset));
       if (!this.valid() || serial !== this.previewRead) { return; }
       this.checkIdentity(value, expected);
@@ -442,7 +467,29 @@ export class WorkspaceFileBrowser {
     }
   }
 
-  /** 用户主动选择的文本原件。readBytes 的 multipart 二进制不能交给 JSON RPC 解析。 */
+  private async readOriginal(path: string, name: string, expected: WorkspaceFileIdentity,
+    serial: number): Promise<Uint8Array | undefined> {
+    if (!this.valid() || serial !== this.previewRead || !this.listed(path, name)) { return undefined; }
+    const data = await this.conn.workspaceBytes(this.scope, path, expected.absolutePath, expected.version, expected.bytes);
+    if (!data || data.byteLength !== expected.bytes || !this.valid() || serial !== this.previewRead) { return undefined; }
+    const finalStat = await this.stat(path);
+    if (!this.valid() || serial !== this.previewRead || !this.listed(path, name) ||
+      finalStat.version !== expected.version || finalStat.bytes !== data.byteLength ||
+      finalStat.absolutePath !== expected.absolutePath) { return undefined; }
+    return data;
+  }
+
+  async original(page: FilePreview): Promise<Uint8Array | undefined> {
+    if (page !== this.preview || page.note || !this.valid() || this.reading || this.attaching ||
+      !this.listed(page.path, page.name)) { return undefined; }
+    const serial = this.previewRead;
+    const expected = await this.stat(page.path);
+    if (page !== this.preview || expected.version !== this.previewVersion || expected.bytes !== page.size) {
+      return undefined;
+    }
+    return this.readOriginal(page.path, page.name, expected, serial);
+  }
+
   async attachment(path: string, name: string, maxBytes: number): Promise<WorkspaceBytesWire | undefined> {
     if (!this.valid() || !this.listed(path, name) || this.attaching || this.reading) { return undefined; }
     const serial: number = this.previewRead;
@@ -453,6 +500,14 @@ export class WorkspaceFileBrowser {
       if (!this.valid() || serial !== this.previewRead || !Number.isSafeInteger(expected.bytes)
         || expected.bytes <= 0 || expected.bytes > maxBytes ||
         (this.preview?.path === path && this.previewVersion !== expected.version)) { return undefined; }
+      if (this.preview?.kind === PreviewKind.BINARY || this.preview?.kind === PreviewKind.IMAGE) {
+        const raw = await this.readOriginal(path, name, expected, serial);
+        if (!raw) { return undefined; }
+        const encoded = await new util.Base64Helper().encodeToString(raw);
+        if (!this.valid() || serial !== this.previewRead || !this.listed(path, name)) { return undefined; }
+        return { absolutePath: expected.absolutePath, version: expected.version, bytes: raw.length,
+          offset: 0, data: encoded, eof: true };
+      }
       const bytes: Uint8Array = new Uint8Array(expected.bytes);
       const encoder: util.TextEncoder = new util.TextEncoder();
       let used: number = 0;

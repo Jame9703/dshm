@@ -5,7 +5,7 @@ import { formatBytes } from 'appstate';
 import { Light } from './MobileTheme';
 
 /** 系统保存框已授权的目标。所有权改变、短写、同步或关闭失败都不报告成功。 */
-async function writeExport(uri: string, bytes: ArrayBuffer, current: () => boolean): Promise<boolean> {
+export async function writeExport(uri: string, bytes: ArrayBuffer, current: () => boolean): Promise<boolean> {
   if (!uri || !bytes.byteLength || !current()) { return false; }
   const file = await fs.open(uri, fs.OpenMode.WRITE_ONLY);
   try {

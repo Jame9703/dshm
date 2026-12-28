@@ -50,6 +50,7 @@ export enum PreviewKind {
 
 /** 文件预览结果 */
 export interface FilePreview {
+  imageSource?: string;
   path: string;
   name: string;
   /** 以行计数的文本预览，行号从 1 开始，未提供的翻页目标不可跳转。 */
