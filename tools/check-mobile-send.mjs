@@ -31,7 +31,10 @@ function compile(shellSource, hubSource) {
   const home = shellSource.match(/^class MobileHomeDraft [\s\S]*?^\}/m)?.[0];
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
-  const shellMethodNames = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret', 'editSessionInput', 'acknowledgeSessionInput',
+  const shellMethodNames = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret',
+    'measureConversationEditorHeight', 'onConversationEditorAppear', 'composerSelectionSink', 'applyComposerSelection',
+    'conversationEditorVisibleLines', 'conversationEditorMaxExtraHeight', 'conversationEditorExtraHeight', 'conversationEditorHeight',
+    'expandedComposer', 'imeLayoutOpen', 'editorText', 'editSessionInput', 'acknowledgeSessionInput',
     'pickHomeAgentPreset', 'clearHomeAgentPreset', 'agentPresetSheetSelected', 'openHomeAgentPresetSheet',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
@@ -68,7 +71,9 @@ function compile(shellSource, hubSource) {
   const documentPath = hubSource.match(/^function workspaceDocumentPath\([\s\S]*?^\}/m)?.[0];
   assert.ok(documentPath, 'missing workspaceDocumentPath');
   const suggestionConsts = [...shellSource.matchAll(/^const MOBILE_SUGGESTION_[A-Z_]+: (?:number|string) = .+;$/gm)].map(m => m[0]);
-  const source = [suggestionConsts.join('\n'), suggestionQuery, text, home, actionError, ...commandWire, documentPath,
+  const composerConsts = [...shellSource.matchAll(/^const COMPOSER_EDITOR_[A-Z_]+: (?:number|string) = .+;$/gm)].map(m => m[0]);
+  assert.equal(composerConsts.length, 5, 'missing composer editor constants');
+  const source = [suggestionConsts.join('\n'), composerConsts.join('\n'), suggestionQuery, text, home, actionError, ...commandWire, documentPath,
     'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
@@ -98,6 +103,12 @@ const file = name => ({ name, bytes: 1, mediaType: 'text/plain', base64: 'YQ==' 
 
 function fixture(classes) {
   const frames = [];
+  const controller = {
+    lines: 1,
+    caretCalls: [],
+    getTextContentLineCount() { return this.lines; },
+    caretPosition(value) { this.caretCalls.push(value); }
+  };
   const api = new classes.Hub(), ui = new classes.Shell();
   const log = [], hooks = new Map();
   const events = name => log.filter(x => x.name === name).map(x => x.args);
@@ -175,13 +186,15 @@ function fixture(classes) {
     ]
   });
   Object.assign(ui, {
-    hub: api, active: true, tab: 'home', sending: false, snap: { phase: 'live' }, connectGeneration: 1,
+    hub: api, active: true, tab: 'home', sending: false, snap: { phase: 'live', attachments: [] }, connectGeneration: 1,
     activeHostId: '', composerHost: '', composerKey: '', notice: '', newPermissionPreset: '',
     agentPresetDraft: undefined, agentPresetHost: '', agentPresetGeneration: -1,
     expandedReasons: [], expandedTools: [], sessionDrafts: new Map(), homeDrafts: new Map(), selectedWorkspacePath: 'workspace',
     cancelComposerFocusRestore() {}, dictation: undefined, dictationTargetHome: false, dictationPermissionBusy: false,
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
+    keyboardOpen: false, imeUnderlayHeight: 0, detailComposerHeight: 0, conversationEditorExtra: 0,
+    conversationEditorMeasurePending: false, conversationEditorController: controller,
     suggestionBridge: { shown: [], show(items) { this.shown = items; }, hide() { this.shown = []; } },
     suggestionTicket: 0, suggestionTimer: -1, suggestionTrigger: '', suggestionStart: -1, suggestionEnd: -1,
     suggestionQuery: '', suggestionRaw: '', suggestionOwnerKey: '', suggestionOwnerHost: '', suggestionOwnerGeneration: -1,
@@ -205,8 +218,13 @@ function fixture(classes) {
       getFocusController: () => ({ requestFocus: () => {} }) })
   });
   select('A');
-  return { ui, api, events, pause, hooks, select, changeHost, log, frames };
+  return { ui, api, events, pause, hooks, select, changeHost, log, frames, controller };
 }
+const runFrames = frames => {
+  const pending = frames.splice(0);
+  for (const frame of pending) frame.callback();
+  return pending.length;
+};
 
 async function verify(shellSource, hubSource) {
   assert.match(method(shellSource, 'startOrRefresh'), /hub\.bindMobileHost\(hostId\)/);
@@ -856,6 +874,171 @@ async function verify(shellSource, hubSource) {
     await ui.sendDraft();
     assert.equal(ui.editorRevision, revision + 3, 'current acknowledgement must clear IME');
     assert.equal(ui.sessionHasText, false);
+  }
+
+  {
+    const { ui, frames, controller } = make();
+    ui.detailOpen = true;
+    ui.snap.attachments = [];
+    ui.keyboardOpen = false;
+    ui.editSessionInput('1\n2\n3');
+    controller.lines = 99;
+    runFrames(frames);
+    assert.equal(ui.sessionInput.editorExtra, (7 - 1) * 22, 'native line count must clamp to rest lines');
+    assert.equal(ui.conversationEditorExtra, 132);
+    assert.equal(ui.conversationEditorHeight(), 44 + 132);
+    ui.keyboardOpen = true;
+    ui.editSessionInput('1\n2\n3\n4');
+    controller.lines = 99;
+    runFrames(frames);
+    assert.equal(ui.sessionInput.editorExtra, (5 - 1) * 22, 'IME visible lines must clamp to five');
+    assert.equal(ui.conversationEditorExtra, 88);
+    controller.lines = 1;
+    ui.editSessionInput('single line');
+    runFrames(frames);
+    assert.equal(ui.sessionInput.editorExtra, 0, 'single line has no extra height');
+    assert.equal(ui.conversationEditorExtra, 0);
+    controller.lines = 3.9;
+    ui.editSessionInput('fractional\nlines\nreported');
+    runFrames(frames);
+    assert.equal(ui.sessionInput.editorExtra, 2 * 22, 'fractional native line counts floor to whole lines');
+    ui.editSessionInput('');
+    assert.equal(ui.sessionInput.editorExtra, 0);
+    assert.equal(ui.conversationEditorExtra, 0, 'empty draft clears measured extra height');
+  }
+
+  {
+    const { ui, select, frames, controller } = make();
+    ui.detailOpen = true;
+    ui.snap.attachments = [];
+    ui.keyboardOpen = true;
+    ui.editSessionInput('one\ntwo\nthree\nfour');
+    controller.lines = 6;
+    runFrames(frames);
+    assert.equal(ui.sessionInput.editorExtra, 88);
+    ui.onComposerSelection(4, 4);
+    assert.equal(ui.sessionInput.caret, 4);
+    const draftA = ui.sessionInput;
+    ui.syncEditor();
+    controller.caretCalls.length = 0;
+    select('B');
+    controller.lines = 1;
+    runFrames(frames);
+    assert.deepEqual(controller.caretCalls, [], 'stale caret frame from A must not touch B');
+    assert.equal(ui.sessionInput.text, '');
+    assert.equal(ui.sessionInput.editorExtra, 0);
+    assert.equal(ui.conversationEditorExtra, 0);
+    select('A');
+    assert.equal(ui.sessionInput, draftA);
+    assert.equal(draftA.text, 'one\ntwo\nthree\nfour');
+    assert.equal(draftA.caret, 4);
+    assert.equal(ui.conversationEditorExtra, 88, 'remembered multiline height restored on switch');
+    controller.lines = 4;
+    controller.caretCalls.length = 0;
+    runFrames(frames);
+    assert.equal(draftA.editorExtra, 66, 'frame remeasures restored draft');
+    assert.equal(ui.conversationEditorExtra, 66);
+    assert.deepEqual(controller.caretCalls, [4], 'frame restores remembered caret');
+    assert.equal(draftA.caretPending, false);
+  }
+
+  {
+    const { ui, frames, controller } = make();
+    ui.detailOpen = true;
+    ui.snap.attachments = [];
+    ui.keyboardOpen = true;
+    ui.editSessionInput('row1\nrow2\nrow3');
+    controller.lines = 3;
+    runFrames(frames);
+    assert.equal(ui.conversationEditorExtra, 44);
+    ui.onComposerSelection(5, 5);
+    const draft = ui.sessionInput;
+    const revision = ui.editorRevision;
+    controller.caretCalls.length = 0;
+    ui.selectComposer('A');
+    assert.equal(ui.sessionInput, draft, 'same key keeps draft');
+    assert.equal(draft.text, 'row1\nrow2\nrow3');
+    assert.equal(draft.caret, 5);
+    assert.equal(ui.conversationEditorExtra, 44);
+    assert.equal(ui.editorRevision, revision, 'same key remount must not rebind editor');
+    ui.conversationComposerFocused = false;
+    ui.onConversationEditorAppear();
+    assert.equal(ui.editorRevision, revision, 'editor appear keeps revision');
+    assert.equal(draft.caretPending, true);
+    assert.equal(draft.caretPendingFocused, false, 'blurred remount records unfocused pending');
+    assert.equal(frames.length, 2, 'remount schedules measure and caret frames');
+    controller.lines = 4;
+    runFrames(frames);
+    assert.equal(draft.editorExtra, 66, 'same key remount restores measured height');
+    assert.equal(ui.conversationEditorExtra, 66);
+    assert.deepEqual(controller.caretCalls, [5], 'same key remount restores caret');
+    assert.equal(draft.caretPending, false);
+  }
+
+  {
+    const { ui, select, frames, controller } = make();
+    ui.detailOpen = true;
+    ui.snap.attachments = [];
+    controller.lines = 2;
+    ui.editSessionInput('alpha\nbeta');
+    runFrames(frames);
+    const draftA = ui.sessionInput;
+    const mounted = ui.composerSelectionSink(draftA, ui.editorRevision);
+    mounted(6, 6);
+    assert.equal(draftA.caret, 6);
+    ui.composerSelectionSink(new classes.MobileTextDraft(), ui.editorRevision)(1, 1);
+    assert.equal(draftA.caret, 6, 'selection from another draft rejected');
+    select('B');
+    mounted(0, 0);
+    assert.equal(ui.sessionInput.caret, -1, 'old draft selection must not touch B');
+    assert.equal(draftA.caret, 6);
+    select('A');
+    runFrames(frames);
+    controller.caretCalls.length = 0;
+    ui.syncEditor();
+    mounted(0, 0);
+    assert.equal(draftA.caret, 6, 'selection from old revision rejected');
+    assert.equal(draftA.caretPending, true);
+    assert.equal(draftA.caretPendingFocused, true);
+    ui.onComposerSelection(0, 0);
+    assert.equal(draftA.caret, 6, 'pending focused edge reset ignored');
+    ui.onComposerSelection(draftA.text.length, draftA.text.length);
+    assert.equal(draftA.caret, 6, 'pending focused end edge reset ignored');
+    ui.onComposerSelection(2, 2);
+    assert.equal(draftA.caret, 2, 'pending non-edge selection accepted');
+    controller.caretCalls.length = 0;
+    runFrames(frames);
+    assert.deepEqual(controller.caretCalls, [2], 'frame restores accepted selection');
+    assert.equal(draftA.caretPending, false);
+  }
+
+  {
+    const { ui, frames, controller } = make();
+    ui.detailOpen = true;
+    ui.snap.attachments = [];
+    ui.keyboardOpen = true;
+    controller.lines = 2;
+    ui.editSessionInput('first\nsecond');
+    runFrames(frames);
+    ui.onComposerSelection(8, 8);
+    const draft = ui.sessionInput;
+    for (const edge of [0, draft.text.length]) {
+      controller.caretCalls.length = 0;
+      ui.conversationComposerFocused = false;
+      ui.onConversationEditorAppear();
+      assert.equal(draft.caretPending, true);
+      assert.equal(draft.caretPendingFocused, false);
+      ui.onComposerSelection(edge, edge);
+      assert.equal(draft.caret, 8, 'unfocused pending edge selection ignored');
+      ui.conversationComposerFocused = true;
+      ui.onComposerSelection(edge, edge);
+      assert.equal(draft.caret, edge, 'user tap at edge after blur wins');
+      runFrames(frames);
+      assert.deepEqual(controller.caretCalls, [edge], 'frame uses user clicked caret');
+      assert.equal(draft.caret, edge);
+      assert.equal(draft.caretPending, false);
+      if (edge === 0) ui.onComposerSelection(8, 8);
+    }
   }
 
   {
@@ -1833,5 +2016,22 @@ if (process.argv.includes('--self-test')) {
     'const documentPath: string = workspaceDocument;')), /不得保留绝对路径/);
   await assert.rejects(verify(mobile, hub.replace('if (!scopeHost && workspaceDocument !== undefined) {',
     'if (workspaceDocument !== undefined) {')), /远端主机不保留工作区文档相对路径/);
+  for (const [from, to, label] of [
+    ['const restoredExtra: number = this.sessionInput.text.length > 0 ? this.sessionInput.editorExtra : 0;',
+      'const restoredExtra: number = 0;', 'restored editor height'],
+    ['this.sessionInput.editorExtra = extra;', 'this.sessionInput.editorExtra = 0;', 'editor height memory'],
+    ['if (Math.abs(extra - this.conversationEditorExtra) > 0.5) {', 'if (false) {', 'editor measured state'],
+    ['if (!this.detailOpen || !this.active || revision !== this.editorRevision) {',
+      'if (!this.detailOpen || !this.active) {', 'stale caret frame'],
+    ['if (draft !== this.sessionInput || revision !== this.editorRevision) {', 'if (false) {', 'stale selection source'],
+    ['if (caret !== cached && edgeReset && (draft.caretPendingFocused || !this.conversationComposerFocused)) {',
+      'if (false) {', 'pending edge selection'],
+    ['this.conversationEditorController.caretPosition(this.composerCaretForEditor(revision));',
+      'this.conversationEditorController.caretPosition(this.sessionInput.text.length);', 'caret restore target']
+  ]) {
+    const mutant = mobile.replace(from, to);
+    assert.notEqual(mutant, mobile, 'missing composer mutant ' + label);
+    await assert.rejects(verify(mutant, hub), assert.AssertionError, 'undetected composer regression ' + label);
+  }
 }
 console.log('PASS phone drafts, command receipts, upload/plan/prompt/goal order, delayed replies and offline retries');

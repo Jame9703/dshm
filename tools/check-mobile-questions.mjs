@@ -36,7 +36,11 @@ function checkView(page, component) {
   assert.match(mount, /enableOutsideInteractive: false/, '待答浮窗关闭外侧透传');
   assert.match(mount, /systemMaterial: this\.sheetSystemMaterial\(\)/);
   assert.match(mount, /keyboardAvoidMode: SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/);
-  assert.match(mount, /onDisappear: \(\): void => \{ this\.onPendingSheetDisappear\(\); \}/);
+  const disappear = mount.match(/onDisappear:\s*\(\): void => \{\s*this\.onPendingSheetDisappear\([^;]*\);\s*\}/);
+  assert.ok(disappear, '待答浮窗退场需交由重入安全的 onPendingSheetDisappear 归一');
+  assert.doesNotMatch(stripComments(disappear[0]), /hidePendingSheet|pendingSheetVisible\s*=(?!=)/,
+    '退场回调不得直接收起浮窗或清掉当前待答');
+  assert.match(page, /^  private onPendingSheetDisappear\(\): void \{/m, '缺少待答浮窗退场归一方法');
   const willDismiss = mount.match(/onWillDismiss:[^\n]*\{([\s\S]*?)\n\s*\},/)?.[1] ?? '';
   assert(willDismiss.length > 0, '待答浮窗需注册关闭守卫');
   assert.doesNotMatch(stripComments(willDismiss), /\.dismiss\(|hidePendingSheet|onPendingSheetDisappear/,
@@ -376,6 +380,15 @@ if (process.argv.includes('--self-test')) {
     assert.AssertionError);
   assert.throws(() => checkView(shell.replace(
     '    if (this.pendingSheetVisible) {\n      return;\n    }\n', ''), card), assert.AssertionError);
+  const disappearRoute = shell.match(/onDisappear:\s*\(\): void => \{\s*this\.onPendingSheetDisappear\([^;]*\);\s*\}/)?.[0];
+  assert.ok(disappearRoute, '缺少待答浮窗退场回调');
+  assert.throws(() => checkView(shell.replace(disappearRoute, 'onDisappear: (): void => { this.hidePendingSheet(); }'), card),
+    assert.AssertionError, '退场回调绕过重入归一时必须失败');
+  const layerBlock = shell.match(/^  PendingSheetLayer\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  assert.ok(layerBlock.length > 0, '缺少待答浮窗层');
+  assert.throws(() => checkView(shell.replace(layerBlock,
+    layerBlock.replace('(item: PendingItem): string => this.pendingSheetItemKey(item)', '(item: PendingItem): string => item.id')), card),
+    assert.AssertionError, '浮窗条目键退化为 id 时必须失败');
   const missing = shell.replace('this.decidePending(item, true);', '') + '\n  this.decidePending(item, true);';
   assert.throws(() => checkView(missing, card), assert.AssertionError, '其他位置的同名调用不能冒充审批按钮');
   assert.throws(() => checkView(shell, card.replace('ForEach(this.draft.current().choices,',

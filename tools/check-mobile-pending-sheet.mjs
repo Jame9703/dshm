@@ -48,7 +48,9 @@ function verifyView(source, resources) {
   assert.match(mount, /enableOutsideInteractive: false/, '浮窗关闭外侧交互透传');
   assert.match(mount, /systemMaterial: this\.sheetSystemMaterial\(\)/, '浮窗使用系统沉浸材质');
   assert.match(mount, /keyboardAvoidMode: SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/, '浮窗必须避让键盘');
-  assert.match(mount, /onDisappear: \(\): void => \{ this\.onPendingSheetDisappear\(\); \}/);
+  const disappear = mount.match(/onDisappear:\s*\(\): void => \{\s*this\.onPendingSheetDisappear\([^;]*\);\s*\}/);
+  assert.ok(disappear, '待答浮窗退场必须交由重入安全的 onPendingSheetDisappear 归一');
+  assert.doesNotMatch(stripComments(disappear[0]), /hidePendingSheet|pendingSheetVisible\s*=(?!=)/, '退场回调不得直接收起或清掉浮窗状态');
   const dismiss = mount.match(/onWillDismiss:[^\n]*\{([\s\S]*?)\n\s*\},/);
   assert.ok(dismiss, '缺少 onWillDismiss 关闭守卫');
   const dismissBody = stripComments(dismiss[1]);
@@ -135,9 +137,22 @@ function collectMethods(source, seeds) {
   return names;
 }
 
+function scalarFields(source) {
+  const out = new Map();
+  const pattern = /^  (?:@\w+(?:\([^)]*\))?\s+)*(?:private\s+|public\s+)?([A-Za-z_]\w*)\s*:\s*(?:number|boolean|string)\s*=\s*([^;\n]+);/gm;
+  for (const match of source.matchAll(pattern)) {
+    const value = match[2].trim();
+    if (/^(?:-?\d+(?:\.\d+)?|true|false|'[^']*'|"[^"]*")$/.test(value) && !out.has(match[1])) {
+      out.set(match[1], match[1] + ' = ' + value + ';');
+    }
+  }
+  return [...out.values()];
+}
+
 function compileSheet(source) {
   const names = collectMethods(source, SHEET_METHODS);
-  const code = 'class Shell {\n' + names.map(name => methodBlock(source, name)).join('\n') + '\n}\nShell';
+  const code = 'class Shell {\n' + scalarFields(source).join('\n') + '\n' +
+    names.map(name => methodBlock(source, name)).join('\n') + '\n}\nShell';
   return runInNewContext(stripTypeScriptTypes(code), {
     PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     HubPhase: { LIVE: 'live' }
@@ -431,6 +446,195 @@ async function verifyStaleTicket(Shell) {
   assert.equal(calls.length, 3);
 }
 
+function traceSheet(state) {
+  const events = [];
+  let visible = state.pendingSheetVisible;
+  let key = state.pendingSheetKey;
+  Object.defineProperty(state, 'pendingSheetVisible', {
+    configurable: true, enumerable: true,
+    get: () => visible,
+    set: value => { if (value !== visible) { events.push('visible:' + String(value)); visible = value; } }
+  });
+  Object.defineProperty(state, 'pendingSheetKey', {
+    configurable: true, enumerable: true,
+    get: () => key,
+    set: value => { if (value !== key) { events.push('key:' + String(value)); key = value; } }
+  });
+  return { events, reset() { events.length = 0; } };
+}
+
+function verifyReentry(Shell) {
+  {
+    const q1 = question('seq1', { at: 11 });
+    const state = makeState(Shell, { snap: { pending: [q1] } });
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, true);
+    assert.equal(state.focusClears, 1);
+    const trace = traceSheet(state);
+    const q2 = question('seq2', { at: 12 });
+    setPending(state, [q2]);
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, true, '连续提问切换时浮窗保持显示');
+    assert.deepEqual(plain(state.pendingSheetItems()), [q2]);
+    assert.equal(state.focusClears, 1, '同一浮窗内换题不得重复清焦点');
+    const key2 = state.pendingSheetKey;
+    trace.reset();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '旧退场回调不得隐藏新问题');
+    assert.equal(state.pendingSheetKey, key2, '旧退场回调不得改写新问题键');
+    assert.deepEqual(plain(state.pendingSheetItems()), [q2]);
+    assert.deepEqual(trace.events, [], '旧退场回调不得清键或造成隐藏再显示闪断');
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '重复旧退场回调不得隐藏新问题');
+    assert.equal(state.pendingSheetKey, key2);
+    assert.deepEqual(trace.events, [], '重复旧退场回调必须幂等无闪断');
+
+    setPending(state, []);
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, false);
+    const q3 = question('seq3', { at: 13 });
+    setPending(state, [q3]);
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, true);
+    const key3 = state.pendingSheetKey;
+    const focus3 = state.focusClears;
+    trace.reset();
+    state.onPendingSheetDisappear();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '旧浮窗退场回调迟到不得清掉随后到达的新问题');
+    assert.equal(state.pendingSheetKey, key3);
+    assert.deepEqual(plain(state.pendingSheetItems()), [q3]);
+    assert.equal(state.focusClears, focus3, '迟到退场回调不得重开浮窗或重复清焦点');
+    assert.deepEqual(trace.events, [], '迟到退场回调不得造成短暂闪断');
+  }
+  {
+    const q1 = question('fg1', { at: 21 });
+    const state = makeState(Shell, { snap: { pending: [q1] } });
+    state.syncPendingSheet();
+    const trace = traceSheet(state);
+    state.appForegroundActive = false;
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, false, '退到后台隐藏待答浮窗');
+    assert.deepEqual(plain(state.pendingSheetItems()), []);
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, false, '后台旧退场回调不得弹出浮窗');
+    const q2 = question('fg2', { at: 22 });
+    setPending(state, [q2]);
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, false, '后台新到问题不得弹出浮窗');
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, false, '后台重复退场回调不得弹出浮窗');
+    state.appForegroundActive = true;
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, true, '回到前台展示最新待答');
+    assert.deepEqual(plain(state.pendingSheetItems()), [q2]);
+    const key2 = state.pendingSheetKey;
+    const focus2 = state.focusClears;
+    trace.reset();
+    state.onPendingSheetDisappear();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '后台旧浮窗迟到回调不得清掉前台新问题');
+    assert.equal(state.pendingSheetKey, key2);
+    assert.deepEqual(plain(state.pendingSheetItems()), [q2]);
+    assert.equal(state.focusClears, focus2);
+    assert.deepEqual(trace.events, [], '前后台切换后的迟到退场回调不得造成闪断');
+  }
+  {
+    const item = question('fg-same', { at: 23 });
+    const state = makeState(Shell, { snap: { pending: [item] } });
+    state.syncPendingSheet();
+    const key = state.pendingSheetKey;
+    traceSheet(state);
+    state.appForegroundActive = false;
+    state.syncPendingSheet();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, false);
+    state.appForegroundActive = true;
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, true, '前后台往返后同一待答不得丢失');
+    assert.equal(state.pendingSheetKey, key);
+    assert.deepEqual(plain(state.pendingSheetItems()), [item]);
+    const focus = state.focusClears;
+    const trace = traceSheet(state);
+    state.onPendingSheetDisappear();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '后台残留退场回调不得清掉同一待答');
+    assert.equal(state.pendingSheetKey, key);
+    assert.deepEqual(plain(state.pendingSheetItems()), [item]);
+    assert.equal(state.focusClears, focus);
+    assert.deepEqual(trace.events, [], '后台残留退场回调不得造成重新打开闪断');
+  }
+  {
+    const item = question('recycle', { at: 31 });
+    const state = makeState(Shell, { snap: { pending: [item] } });
+    state.syncPendingSheet();
+    const key = state.pendingSheetKey;
+    traceSheet(state);
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '系统正常回收后仍有待答时重新展示');
+    assert.equal(state.pendingSheetKey, key, '同一待答正常回收后保持唯一键');
+    assert.deepEqual(plain(state.pendingSheetItems()), [item]);
+    state.pendingSheetVisible = false;
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '绑定回写隐藏后正常回收不得丢掉同一待答');
+    assert.equal(state.pendingSheetKey, key);
+    assert.deepEqual(plain(state.pendingSheetItems()), [item]);
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true);
+    assert.deepEqual(plain(state.pendingSheetItems()), [item]);
+  }
+  {
+    const qa = question('qa', { sessionId: 'sessA', at: 41 });
+    const state = makeState(Shell, { snap: { pending: [qa] } });
+    state.syncPendingSheet();
+    state.composerSession = 'sessB';
+    state.snap.selectedSessionId = 'sessB';
+    setPending(state, []);
+    state.pendingReady = false;
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, false);
+    const qb = question('qb', { sessionId: 'sessB', at: 42 });
+    setPending(state, [qb]);
+    state.syncPendingSheet();
+    assert.equal(state.pendingSheetVisible, true);
+    const keyB = state.pendingSheetKey;
+    const focusB = state.focusClears;
+    const trace = traceSheet(state);
+    state.onPendingSheetDisappear();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true, '切会话后旧会话浮窗迟到回调不得清掉新会话待答');
+    assert.equal(state.pendingSheetKey, keyB);
+    assert.deepEqual(plain(state.pendingSheetItems()), [qb]);
+    assert.equal(state.focusClears, focusB);
+    assert.deepEqual(trace.events, []);
+  }
+  {
+    const oldItem = question('same', { at: 50 });
+    const state = makeState(Shell, { snap: { pending: [oldItem] } });
+    state.syncPendingSheet();
+    const oldKey = state.pendingSheetKey;
+    const newItem = question('same', { at: 51 });
+    setPending(state, [newItem]);
+    state.syncPendingSheet();
+    const newKey = state.pendingSheetKey;
+    assert.notEqual(newKey, oldKey, '同 id 新条目必须刷新浮窗键');
+    const trace = traceSheet(state);
+    state.onPendingSheetDisappear();
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, true);
+    assert.equal(state.pendingSheetKey, newKey, '旧条目退场回调不得清掉新条目键');
+    assert.deepEqual(plain(state.pendingSheetItems()), [newItem], '不得复活旧条目');
+    assert.deepEqual(trace.events, []);
+    setPending(state, []);
+    state.syncPendingSheet();
+    const traceEmpty = traceSheet(state);
+    state.onPendingSheetDisappear();
+    assert.equal(state.pendingSheetVisible, false, '无待答时旧退场回调不得重新弹出');
+    assert.deepEqual(plain(state.pendingSheetItems()), []);
+    assert.equal(traceEmpty.events.includes('visible:true'), false);
+  }
+}
+
 function compileBack(source) {
   const code = 'class Shell {\n' + methodBlock(source, 'onShellBackTick') + '\n}\nShell';
   return runInNewContext(stripTypeScriptTypes(code), {
@@ -484,7 +688,9 @@ function verifyBackGuard(source) {
 
 function verify(source, resources) {
   verifyView(source, resources);
-  verifySheetState(compileSheet(source));
+  const Shell = compileSheet(source);
+  verifySheetState(Shell);
+  verifyReentry(Shell);
   verifyBackGuard(source);
 }
 
@@ -539,6 +745,27 @@ if (process.argv.includes('--self-test')) {
     }
     return mutateInMethod(source, 'decidePending', '        this.pendingApprovalTicket = -1;', '');
   };
+  const mutateDisappearRoute = source => {
+    const route = source.match(/onDisappear:\s*\(\): void => \{\s*this\.onPendingSheetDisappear\([^;]*\);\s*\}/)?.[0];
+    assert.ok(route, '缺少待答浮窗退场回调变异点');
+    return mutate(source, route, 'onDisappear: (): void => { this.hidePendingSheet(); }');
+  };
+  const mutateDisappearBody = source => mutate(source, methodBlock(source, 'onPendingSheetDisappear'),
+    '  private onPendingSheetDisappear(): void {\n' +
+    '    this.pendingSheetVisible = false;\n' +
+    '    this.pendingSheetKey = \'\';\n' +
+    '    this.syncPendingSheet();\n' +
+    '  }');
+  const mutateDropRecycle = source => mutate(source, methodBlock(source, 'onPendingSheetDisappear'),
+    '  private onPendingSheetDisappear(): void {\n' +
+    '    this.pendingSheetVisible = false;\n' +
+    '    this.pendingSheetKey = \'\';\n' +
+    '  }');
+  const mutateStaleKey = source => mutate(source, methodBlock(source, 'onPendingSheetDisappear'),
+    '  private onPendingSheetDisappear(): void {\n' +
+    '    this.pendingSheetKey = \'\';\n' +
+    '    this.syncPendingSheet();\n' +
+    '  }');
   const cases = [
     ['检出浮窗外侧交互透传回归', source => mutate(source, '          enableOutsideInteractive: false,\n', '          enableOutsideInteractive: true,\n')],
     ['检出浮窗下拉关闭回归', source => mutate(source,
@@ -549,8 +776,10 @@ if (process.argv.includes('--self-test')) {
       '          dragBar: false,\n          showClose: true,\n          enableOutsideInteractive: false,')],
     ['检出关闭守卫放行 dismiss', source => mutate(source,
       '// 不调用 action.dismiss()：阻止点外侧、下拉与返回键误关，避免待答请求被无声撤回。', '_action.dismiss();')],
-    ['检出 onDisappear 归一缺失', source => mutate(source,
-      'onDisappear: (): void => { this.onPendingSheetDisappear(); }', 'onDisappear: (): void => { this.hidePendingSheet(); }')],
+    ['检出 onDisappear 归一缺失', mutateDisappearRoute],
+    ['检出迟到退场回调清掉新问题', mutateDisappearBody],
+    ['检出迟到退场回调造成闪断', mutateStaleKey],
+    ['检出正常回收丢失同一待答', mutateDropRecycle],
     ['检出待答问题卡可放弃回归', source => mutate(source, '          canCancel: false,', '          canCancel: true,')],
     ['检出等待提示脱离浮窗可见性', source => mutate(source,
       'waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,',

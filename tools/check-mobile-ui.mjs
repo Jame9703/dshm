@@ -650,7 +650,7 @@ if (process.argv.includes('--self-test')) {
     ['this.hub.createGoal(objective, rounds)', 'this.hub.createGoal(other)'],
     ['this.goalStripHeight() + COMPOSER_SHADOW_TOP_ROOM', 'COMPOSER_SHADOW_TOP_ROOM'],
     ['.tabBar(this.ConversationBarSurface())', '.tabBar(this.ConversationComposer())'],
-    ['this.editorText(this.editorRevision)', 'this.sessionInput.text'],
+    ['TextArea({ text: this.editorText(this.editorRevision)', 'TextArea({ text: this.sessionInput.text', 'this.editorText(this.editorRevision)'],
     ['  ConversationBarSurface() {', '  ConversationBarSurface() {\n    TextInput({})'],
     ['  ConversationView() {', '  ConversationView() {\n    Column().backdropBlur(12)'],
     ["'#292929' : '#F0F3F9'", "'#0000FF' : '#0000FF'"],
@@ -720,10 +720,10 @@ if (process.argv.includes('--self-test')) {
     ['submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}'],
     ['return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;', 'return 0;']
   ];
-  for (const [before, after] of regressions) {
+  for (const [before, after, name] of regressions) {
     const mutant = shell.replace(before, after);
     must(mutant !== shell && conversationChecks(mutant).some(([ok, label]) => !ok && passed.includes(label)),
-      '检出会话回归 ' + before);
+      '检出会话回归 ' + (name ?? before));
   }
 }
 must(has(shell, "from '@kit.UIDesignKit'"), '原生壳使用 HDS / ArkUI API 26 能力');

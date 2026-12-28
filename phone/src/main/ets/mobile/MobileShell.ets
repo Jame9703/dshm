@@ -388,6 +388,13 @@ interface MobileSessionLaunch {
 class MobileTextDraft {
   text: string = '';
   version: number = 0;
+  /** 草稿最近一次确认的光标位置；-1 表示未记录，恢复时落到末尾。 */
+  caret: number = -1;
+  /** 该草稿上次由原生多行编辑器测得的额外高度，切会话或重开时立即还原。 */
+  editorExtra: number = 0;
+  /** 程序改写正文后等待下一帧恢复光标，期间忽略迟到的旧 selection。 */
+  caretPending: boolean = false;
+  caretPendingFocused: boolean = false;
   private requestId: string = '';
   private requestFiles: string = '';
 
@@ -419,6 +426,9 @@ class MobileTextDraft {
   acknowledge(version: number): boolean {
     if (this.version === version) {
       this.edit('');
+      this.caret = -1;
+      this.editorExtra = 0;
+      this.caretPending = false;
       return true;
     }
     return false;
@@ -799,7 +809,6 @@ export struct MobileShell {
   private suggestionDismissed: string = '';
   private suggestionItems: MobileSuggestion[] = [];
   private suggestionItemSignature: string = '';
-  private composerCaret: number = -1;
   /** 会话多行编辑器：原生 TextArea 真实布局行数换算出的增量高度，仅行数变化时写状态。 */
   @State private conversationEditorExtra: number = 0;
   private conversationEditorController: TextAreaController = new TextAreaController();
@@ -1410,6 +1419,9 @@ export struct MobileShell {
   @State private pendingSheetKey: string = '';
   private pendingSheetIdentity: WeakMap<PendingItem, number> = new WeakMap<PendingItem, number>();
   private pendingSheetIdentitySeq: number = 0;
+  /** 待答浮窗绑定身份：每次重新展示递增；退场只允许清理对应票据，不能误伤后续浮窗。 */
+  private pendingSheetShowTicket: number = 0;
+  private pendingSheetTicket: number = 0;
   /** 历史图片预览：原始附件对象只保存在非状态字段，供给 Host 做身份校验。 */
   @State private historyImageUri: string = '';
   @State private historyImageLoading: boolean = false;
@@ -3530,6 +3542,9 @@ export struct MobileShell {
     if (!this.detailOpen || !this.active || this.conversationEditorMeasurePending) {
       return;
     }
+    if (this.sessionInput.text.length === 0 && this.editorText(this.editorRevision).length === 0) {
+      return;
+    }
     this.conversationEditorMeasurePending = true;
     const frame: ConversationFrame = new ConversationFrame((): void => {
       this.conversationEditorMeasurePending = false;
@@ -3550,6 +3565,11 @@ export struct MobileShell {
       const visible: number = Math.min(lines, this.conversationEditorVisibleLines());
       extra = Math.max(0, visible - 1) * COMPOSER_EDITOR_LINE_HEIGHT;
     }
+    if (this.sessionInput.text.length > 0) {
+      this.sessionInput.editorExtra = extra;
+    } else if (this.sessionInput.editorExtra !== 0) {
+      this.sessionInput.editorExtra = 0;
+    }
     if (Math.abs(extra - this.conversationEditorExtra) > 0.5) {
       this.conversationEditorExtra = extra;
     }
@@ -3561,15 +3581,33 @@ export struct MobileShell {
       return;
     }
     const revision: number = this.editorRevision;
+    if (this.editorText(revision).length === 0) {
+      return;
+    }
+    const draft: MobileTextDraft = this.sessionInput;
     const frame: ConversationFrame = new ConversationFrame((): void => {
       if (!this.detailOpen || !this.active || revision !== this.editorRevision) {
         return;
       }
       try {
         this.conversationEditorController.caretPosition(this.composerCaretForEditor(revision));
+        if (draft === this.sessionInput) {
+          draft.caretPending = false;
+        }
       } catch (err) { /* 文本域尚未挂载时保留草稿状态 */ }
     });
     this.getUIContext().postFrameCallback(frame);
+  }
+
+  /** 输入控件挂载或重挂后按草稿恢复高度与光标，不请求焦点、不弹键盘；空草稿无操作。 */
+  private onConversationEditorAppear(): void {
+    if (!this.detailOpen || !this.active || this.sessionInput.text.length === 0) {
+      return;
+    }
+    this.sessionInput.caretPending = true;
+    this.sessionInput.caretPendingFocused = this.conversationComposerFocused;
+    this.scheduleConversationEditorMeasure();
+    this.scheduleConversationEditorCaret();
   }
 
   private conversationBarHeight(): number {
@@ -5628,7 +5666,6 @@ export struct MobileShell {
     }
     this.clearSuggestions();
     this.suggestionDismissed = '';
-    this.composerCaret = -1;
     this.cancelComposerFocusRestore();
     if (this.dictation !== undefined || this.dictationPermissionBusy) {
       this.cancelDictation();
@@ -5655,8 +5692,9 @@ export struct MobileShell {
     this.composerSession = id;
     this.sessionInput = this.sessionDrafts.get(key) ?? new MobileTextDraft();
     this.sessionDrafts.delete(key);
-    if (this.conversationEditorExtra !== 0) {
-      this.conversationEditorExtra = 0;
+    const restoredExtra: number = this.sessionInput.text.length > 0 ? this.sessionInput.editorExtra : 0;
+    if (this.conversationEditorExtra !== restoredExtra) {
+      this.conversationEditorExtra = restoredExtra;
     }
     this.syncEditor();
   }
@@ -5664,8 +5702,19 @@ export struct MobileShell {
   private syncEditor(): void {
     this.sessionHasText = this.sessionInput.text.trim().length > 0;
     this.editorRevision++;
-    if (this.sessionInput.text.length === 0 && this.conversationEditorExtra !== 0) {
-      this.conversationEditorExtra = 0;
+    if (this.sessionInput.text.length === 0) {
+      this.sessionInput.caret = -1;
+      this.sessionInput.editorExtra = 0;
+      this.sessionInput.caretPending = false;
+      if (this.conversationEditorExtra !== 0) {
+        this.conversationEditorExtra = 0;
+      }
+    } else {
+      if (this.sessionInput.caret > this.sessionInput.text.length) {
+        this.sessionInput.caret = this.sessionInput.text.length;
+      }
+      this.sessionInput.caretPending = true;
+      this.sessionInput.caretPendingFocused = this.conversationComposerFocused;
     }
     this.scheduleConversationEditorMeasure();
     this.scheduleConversationEditorCaret();
@@ -5681,11 +5730,18 @@ export struct MobileShell {
     }
     const previousText: string = this.sessionInput.text;
     const previousVersion: number = this.sessionInput.version;
-    const previousCaret: number = this.composerCaret;
+    const previousCaret: number = this.sessionInput.caret;
     const nextCaret: number = adjustMobileCaretAfterEdit(previousText, text, previousCaret);
     this.sessionInput.edit(text);
     if (this.sessionInput.version !== previousVersion) {
-      this.composerCaret = nextCaret;
+      this.sessionInput.caret = nextCaret;
+      this.sessionInput.caretPending = false;
+      if (this.sessionInput.text.length === 0) {
+        this.sessionInput.editorExtra = 0;
+        if (this.conversationEditorExtra !== 0) {
+          this.conversationEditorExtra = 0;
+        }
+      }
       this.refreshSuggestionsOnDraft();
       this.scheduleConversationEditorMeasure();
     }
@@ -5702,21 +5758,36 @@ export struct MobileShell {
 
   private composerCaretForEditor(_revision: number): number {
     const text: string = this.editorText(_revision);
-    if (this.composerCaret < 0) {
+    const caret: number = this.sessionInput.caret;
+    if (caret < 0) {
       return text.length;
     }
-    return this.composerCaret > text.length ? text.length : this.composerCaret;
+    return caret > text.length ? text.length : caret;
   }
 
   private composerCurrentCaret(text: string): number {
-    if (this.composerCaret < 0) {
+    const caret: number = this.sessionInput.caret;
+    if (caret < 0) {
       return text.length;
     }
-    return this.composerCaret > text.length ? text.length : this.composerCaret;
+    return caret > text.length ? text.length : caret;
   }
 
-  private onComposerSelection(_selectionStart: number, selectionEnd: number): void {
-    const length: number = this.sessionInput.text.length;
+  private onComposerSelection(selectionStart: number, selectionEnd: number): void {
+    this.applyComposerSelection(selectionStart, selectionEnd, this.sessionInput, this.editorRevision);
+  }
+
+  private composerSelectionSink(draft: MobileTextDraft, revision: number): (selectionStart: number, selectionEnd: number) => void {
+    return (selectionStart: number, selectionEnd: number): void => {
+      this.applyComposerSelection(selectionStart, selectionEnd, draft, revision);
+    };
+  }
+
+  private applyComposerSelection(selectionStart: number, selectionEnd: number, draft: MobileTextDraft, revision: number): void {
+    if (draft !== this.sessionInput || revision !== this.editorRevision) {
+      return;
+    }
+    const length: number = draft.text.length;
     let caret: number = selectionEnd;
     if (caret < 0) {
       caret = 0;
@@ -5724,7 +5795,14 @@ export struct MobileShell {
     if (caret > length) {
       caret = length;
     }
-    this.composerCaret = caret;
+    if (draft.caretPending) {
+      const cached: number = draft.caret < 0 ? length : (draft.caret > length ? length : draft.caret);
+      const edgeReset: boolean = caret === 0 || caret === length;
+      if (caret !== cached && edgeReset && (draft.caretPendingFocused || !this.conversationComposerFocused)) {
+        return;
+      }
+    }
+    draft.caret = caret;
     this.refreshSuggestionsOnDraft();
   }
 
@@ -6194,7 +6272,7 @@ export struct MobileShell {
       return;
     }
     draft.edit(edit.text);
-    this.composerCaret = edit.caret;
+    draft.caret = edit.caret;
     if (trigger === '/' && item.kind === 'command') {
       const chosen: CommandCandidate | undefined = this.findSuggestionCommand(item.title);
       if (chosen !== undefined) {
@@ -13167,6 +13245,7 @@ export struct MobileShell {
           // 首次弹出前主动收回主输入框恢复计划并清焦点；已弹出后的输入焦点保持不动。
           this.cancelComposerFocusRestore();
           this.pendingSheetKey = key;
+          this.pendingSheetShowTicket++;
           this.pendingSheetVisible = true;
           try {
             this.getUIContext().getFocusController().clearFocus();
@@ -13193,17 +13272,32 @@ export struct MobileShell {
 
   private hidePendingSheet(): void {
     if (this.pendingSheetVisible) {
+      this.pendingSheetTicket = this.pendingSheetShowTicket;
       this.pendingSheetVisible = false;
       this.readingAckAttempt = '';
     }
   }
 
+  private onPendingSheetWillDisappear(): void {
+    // 只记录当前可见绑定的退场开始票据；旧绑定残留票据不覆盖新绑定。
+    if (this.pendingSheetTicket === 0 || this.pendingSheetTicket === this.pendingSheetShowTicket) {
+      this.pendingSheetTicket = this.pendingSheetShowTicket;
+    }
+  }
+
   private onPendingSheetDisappear(): void {
+    if (this.pendingSheetVisible && this.pendingSheetTicket !== this.pendingSheetShowTicket
+      && this.pendingSheetAllowed() && this.firstPendingSheetItem() !== undefined) {
+      // 旧绑定退场回调迟到或尚未确认对应绑定：保留当前可见性与键，绝不闪断后续问题。
+      this.pendingSheetTicket = 0;
+      return;
+    }
     if (this.pendingSheetVisible) {
       // 系统已收回浮窗时归一本地状态，避免 visible 残留导致假显示死锁。
       this.pendingSheetVisible = false;
     }
     this.pendingSheetKey = '';
+    this.pendingSheetTicket = 0;
     this.syncPendingSheet();
   }
 
@@ -15802,9 +15896,8 @@ export struct MobileShell {
           this.clearSuggestions();
           this.scheduleConversationEditorMeasure();
         })
-        .onTextSelectionChange((selectionStart: number, selectionEnd: number): void => {
-          this.onComposerSelection(selectionStart, selectionEnd);
-        })
+        .onTextSelectionChange((this.composerSelectionSink(this.sessionInput, this.editorRevision)))
+        .onAppear((): void => { this.onConversationEditorAppear(); })
         .onChange((text: string): void => { this.editSessionInput(text); })
         .accessibilityText('消息输入框')
         .fontSize(16)
@@ -25227,6 +25320,7 @@ export struct MobileShell {
           onWillDismiss: (_action: DismissSheetAction): void => {
             // 不调用 action.dismiss()：阻止点外侧、下拉与返回键误关，避免待答请求被无声撤回。
           },
+          onWillDisappear: (): void => { this.onPendingSheetWillDisappear(); },
           onDisappear: (): void => { this.onPendingSheetDisappear(); }
         })
 
