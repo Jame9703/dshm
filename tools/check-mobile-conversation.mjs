@@ -116,6 +116,8 @@ function fixture(shell, data, helperSource = helpers) {
     pendingSheetTicket: 0, pendingSheetOpenTicket: 0, pendingSheetShowTicket: 0, pendingSheetFocusTicket: 0,
     pendingApprovalTicket: -1, connectGeneration: 0, composerKey: '',
     pendingReady: false, cachedPending: [], connectBusy: false, composerHost: '', composerSession: '', activeHostId: '',
+    sessionInput: { text: '', version: 0, caret: -1, editorExtra: 0, caretPending: false, caretPendingFocused: false,
+      draftHost: '', draftSession: '', restoredNeedsAttachments: false, draftHasAttachments: false, draftAttachmentKnown: false },
     scanMode: '', sheet: '', sheetDismissing: false, featureSheetVisible: false, hostPickerOpen: false, aboutOpen: false,
     huaweiAccountOpen: false, cloudSyncOpen: false, systemPickerActive: false, dictationPermissionBusy: false,
     dictationPermissionDialogOpen: false, keyboardOpen: false, appForegroundActive: true,
@@ -418,6 +420,26 @@ async function run(shell, data) {
   assert.equal(timers.size, 0);
 
   Object.assign(state, { activeHostId: 'H', composerHost: 'H', composerSession: 'A' });
+  const draft = state.sessionInput;
+  Object.assign(draft, { draftHost: 'H', draftSession: 'A', draftAttachmentKnown: false,
+    draftHasAttachments: true, restoredNeedsAttachments: true });
+  for (const mismatch of [{ draftHost: 'OTHER' }, { draftSession: 'B' }]) {
+    Object.assign(draft, mismatch);
+    apply({ attachments: [] });
+    assert.equal(draft.draftAttachmentKnown, false, '非当前草稿快照不得写附件状态');
+    assert.equal(draft.draftHasAttachments, true);
+    assert.equal(draft.restoredNeedsAttachments, true);
+    Object.assign(draft, { draftHost: 'H', draftSession: 'A' });
+  }
+  apply({ attachments: [] });
+  assert.equal(draft.draftAttachmentKnown, true, '匹配快照确认草稿附件状态');
+  assert.equal(draft.draftHasAttachments, false);
+  assert.equal(draft.restoredNeedsAttachments, true, '空附件快照不清理待重加提示');
+  apply({ attachments: [{ receiptId: 'draft', previewUri: 'file://draft' }] });
+  assert.equal(draft.draftHasAttachments, true);
+  assert.equal(draft.restoredNeedsAttachments, false, '新附件落地清除待重加提示');
+  Object.assign(draft, { draftHost: '', draftSession: '', draftAttachmentKnown: false,
+    draftHasAttachments: false, restoredNeedsAttachments: false });
   const approval = { id: 'approve', sessionId: 'A', kind: 'approval', title: 'check' };
   const other = { ...approval, id: 'foreign', sessionId: 'B' };
   apply({ pending: [other], connected: true });
@@ -3876,6 +3898,13 @@ if (process.argv.includes('--self-test')) {
       "this.chatTextFamily = '';"],
     [page, 'this.hub.resumeAfterForeground()', 'this.scrollConversationToBottomNow(); this.hub.resumeAfterForeground()'],
     [page, 'this.detailHasNew = true;', 'this.detailHasNew = false;'],
+    [page, 'this.sessionInput.draftAttachmentKnown = true;', 'this.sessionInput.draftAttachmentKnown = false;'],
+    [page, 'this.sessionInput.draftHasAttachments = snapshot.attachments.length > 0;',
+      'this.sessionInput.draftHasAttachments = true;'],
+    [page, 'if (snapshot.attachments.length > 0) {\n        this.sessionInput.restoredNeedsAttachments = false;\n        this.sessionMissingAttachments = false;\n      }',
+      'this.sessionInput.restoredNeedsAttachments = false;'],
+    [page, 'this.sessionInput.draftHost === this.composerHost && this.sessionInput.draftSession === this.composerSession',
+      'true'],
   ];
   for (const [source, oldText, replacement] of mutations) {
     const mutant = source.replace(oldText, replacement);

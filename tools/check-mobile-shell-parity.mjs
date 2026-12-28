@@ -59,6 +59,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileDeliverables.ets',
   'mobile/MobileDictation.ets',
   'mobile/MobileDocumentImport.ets',
+  'mobile/MobileDraftStore.ets',
   'mobile/MobileFileLink.ets',
   'mobile/MobileFeedback.ets',
   'mobile/MobileWorkspace.ets',

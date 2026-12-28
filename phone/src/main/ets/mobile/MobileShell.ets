@@ -189,6 +189,8 @@ import { MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
+import { MobileDraftStore } from './MobileDraftStore';
+import type { SavedMobileDraft } from './MobileDraftStore';
 import { MobileMessageSearch } from './MobileMessageSearch';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
@@ -423,6 +425,15 @@ class MobileTextDraft {
   caretPendingFocused: boolean = false;
   private requestId: string = '';
   private requestFiles: string = '';
+  /** 草稿归属（仅内存）：用于草稿恢复按主机与会话隔离存取。 */
+  draftHost: string = '';
+  draftSession: string = '';
+  /** 恢复时带附件但附件未随恢复保留；用户重新添加附件前保持提示位。 */
+  restoredNeedsAttachments: boolean = false;
+  /** 当前草稿是否持有待发附件；由匹配快照或附件增删事件维护。 */
+  draftHasAttachments: boolean = false;
+  /** 附件状态是否已由匹配快照或附件事件确认，热路径不读 Hub。 */
+  draftAttachmentKnown: boolean = false;
 
   markEdited(): void {
     this.version++;
@@ -804,9 +815,13 @@ export struct MobileShell {
   private sessionInput: MobileTextDraft = new MobileTextDraft();
   @State private editorRevision: number = 0;
   @State private sessionHasText: boolean = false;
+  @State private sessionMissingAttachments: boolean = false;
   @State private homeInput: MobileHomeDraft = new MobileHomeDraft();
   private sessionDrafts: Map<string, MobileTextDraft> = new Map<string, MobileTextDraft>();
   private homeDrafts: Map<string, MobileHomeDraft> = new Map<string, MobileHomeDraft>();
+  /** 草稿恢复存储：挂载后异步打开；未就绪时保持原有内存草稿行为。 */
+  private mobileDraftStore: MobileDraftStore | undefined = undefined;
+  private mobileDraftOpenToken: number = 0;
   private composerKey: string = '';
   private composerHost: string = '';
   private composerSession: string = '';
@@ -1495,6 +1510,7 @@ export struct MobileShell {
     this.backgroundTransferEnabled = BackgroundTransfer.enabled();
     this.syncRootKeyboardOpen();
     this.bindComposerHost();
+    this.openMobileDraftStore();
     this.hub.subscribe(this.listener);
     this.applySnapshot(this.hub.snapshot());
     this.startTaskPoll();
@@ -1659,6 +1675,12 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    this.cancelDictation();
+    if (this.mobileDraftStore !== undefined) {
+      this.persistActiveMobileDrafts();
+      this.flushMobileDraftsNow();
+    }
+    this.mobileDraftOpenToken++;
     this.clearSuggestions();
     this.suggestionBridge.unbind();
     if (this.jobDetailMounted) {
@@ -1692,7 +1714,6 @@ export struct MobileShell {
       clearInterval(this.floatingPollTimer);
       this.floatingPollTimer = -1;
     }
-    this.cancelDictation();
     this.stopReadAloud();
     this.cancelEffortAutoSave();
     this.stopEffortSnapMotion();
@@ -3115,6 +3136,10 @@ export struct MobileShell {
       if (!this.systemPickerActive && !this.dictationPermissionBusy) {
         this.cancelComposerFocusRestore();
       }
+      if (this.mobileDraftStore !== undefined) {
+        this.persistActiveMobileDrafts();
+        this.flushMobileDraftsNow();
+      }
       this.pendingNativeLaunch = undefined;
       this.stopReadAloud();
       this.stopEffortStarTimer();
@@ -3148,6 +3173,10 @@ export struct MobileShell {
       if (!this.systemPickerActive && !this.dictationPermissionBusy) {
         this.cancelComposerFocusRestore();
       }
+      if (this.mobileDraftStore !== undefined) {
+        this.persistActiveMobileDrafts();
+        this.flushMobileDraftsNow();
+      }
       if (this.snapshotFlushTimer >= 0) {
         clearTimeout(this.snapshotFlushTimer);
         this.snapshotFlushTimer = -1;
@@ -3162,6 +3191,10 @@ export struct MobileShell {
       return;
     }
     this.flushSnapshotNow();
+    if (this.mobileDraftStore !== undefined) {
+      this.persistActiveMobileDrafts();
+      this.flushMobileDraftsNow();
+    }
     this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
     this.syncEffortStarTimer();
   }
@@ -3315,6 +3348,16 @@ export struct MobileShell {
       this.fileListingRevision++;
     }
     this.selectComposer(snapshot.selectedSessionId);
+    if (this.composerHost === this.activeHostId && this.composerSession.length > 0 &&
+      snapshot.selectedSessionId === this.composerSession &&
+      this.sessionInput.draftHost === this.composerHost && this.sessionInput.draftSession === this.composerSession) {
+      this.sessionInput.draftAttachmentKnown = true;
+      this.sessionInput.draftHasAttachments = snapshot.attachments.length > 0;
+      if (snapshot.attachments.length > 0) {
+        this.sessionInput.restoredNeedsAttachments = false;
+        this.sessionMissingAttachments = false;
+      }
+    }
     const oldBody: number = this.chatBodyFontSize;
     const oldCode: number = this.chatCodeFontSize;
     if (!previous || previous.plugins !== snapshot.plugins) {
@@ -5838,6 +5881,270 @@ export struct MobileShell {
     }
   }
 
+  /** 挂载时以私有 cacheDir 异步打开草稿存储；打开完成前不读取旧草稿，也不阻塞首屏。 */
+  private openMobileDraftStore(): void {
+    const token: number = this.mobileDraftOpenToken + 1;
+    this.mobileDraftOpenToken = token;
+    const store: MobileDraftStore = new MobileDraftStore();
+    this.mobileDraftStore = store;
+    try {
+      const context: common.Context = getContext(this);
+      const cacheDir: string = context.cacheDir;
+      store.open(cacheDir).then((): void => {
+        if (token !== this.mobileDraftOpenToken || this.mobileDraftStore !== store) {
+          return;
+        }
+        this.restoreCurrentMobileDrafts();
+        this.flushMobileDraftsNow();
+      }).catch((_err: Object): void => {});
+    } catch (_err) {
+      // 缓存目录暂不可用时保持纯内存草稿，不影响输入与发送。
+    }
+  }
+
+  /** 仅恢复当前仍从未编辑过的草稿对象，避免异步打开后覆盖新输入、清空或跨主机迟到。 */
+  private restoreCurrentMobileDrafts(): void {
+    if (this.mobileDraftStore === undefined) {
+      return;
+    }
+    const host: string = this.composerHost;
+    if (this.homeInput.draftHost === host && this.homeInput.draftSession.length === 0) {
+      this.restoreMobileDraft(this.homeInput, host, '', true);
+    }
+    if (this.composerSession.length > 0 && this.sessionInput.draftHost === host &&
+      this.sessionInput.draftSession === this.composerSession) {
+      if (this.restoreMobileDraft(this.sessionInput, host, this.composerSession, false)) {
+        this.syncEditor();
+        this.refreshSuggestionsOnDraft();
+      }
+    }
+  }
+
+  private activeDraftNeedsAttachments(draft: MobileTextDraft): boolean {
+    if (draft === this.homeInput && draft.draftHost === this.composerHost && draft.draftSession.length === 0) {
+      return this.homeInput.files.length > 0 || draft.restoredNeedsAttachments;
+    }
+    if (draft === this.sessionInput && this.composerSession.length > 0 && draft.draftHost === this.composerHost &&
+      draft.draftSession === this.composerSession) {
+      if (draft.restoredNeedsAttachments) {
+        return true;
+      }
+      if (draft.draftAttachmentKnown) {
+        return draft.draftHasAttachments;
+      }
+      if (this.composerHost !== this.activeHostId) {
+        return false;
+      }
+      const snap: HubSnapshot = this.snap;
+      if (snap.selectedSessionId === this.composerSession) {
+        return snap.attachments.length > 0;
+      }
+      return false;
+    }
+    if (draft.restoredNeedsAttachments) {
+      return true;
+    }
+    if (draft.draftAttachmentKnown) {
+      return draft.draftHasAttachments;
+    }
+    const store: MobileDraftStore | undefined = this.mobileDraftStore;
+    if (store === undefined) {
+      return false;
+    }
+    const existing: SavedMobileDraft | undefined = store.read(draft.draftHost, draft.draftSession);
+    return existing !== undefined ? existing.needsAttachments === true : false;
+  }
+
+  /** 附件增删或异步回执落地后同步当前草稿的附件态并写入草稿行，避免读其他会话附件。 */
+  private noteMobileDraftAttachments(draft: MobileTextDraft, host: string, session: string, has: boolean): void {
+    if (draft.draftHost !== host || draft.draftSession !== session) {
+      return;
+    }
+    const changed: boolean = !draft.draftAttachmentKnown || draft.draftHasAttachments !== has ||
+      (has && draft.restoredNeedsAttachments);
+    if (has) {
+      draft.restoredNeedsAttachments = false;
+    }
+    if (draft === this.sessionInput && has) { this.sessionMissingAttachments = false; }
+    draft.draftHasAttachments = has;
+    draft.draftAttachmentKnown = true;
+    if (changed) {
+      draft.markEdited();
+    }
+    if (this.mobileDraftStore !== undefined) {
+      this.persistMobileDraft(draft);
+    }
+  }
+
+  /** 异步上传回执落到发起时的主机/会话草稿；若当前或暂存已有同一归属的新草稿则更新其草稿行。 */
+  private noteSessionDraftAttachmentAdded(target: MobileTextDraft, host: string, session: string): void {
+    if (session.length === 0) {
+      return;
+    }
+    let owner: MobileTextDraft = target;
+    if (this.composerHost === host && this.composerSession === session) {
+      owner = this.sessionInput;
+    } else {
+      const key: string = host.length + ':' + host + ':' + session;
+      const parked: MobileTextDraft | undefined = this.sessionDrafts.get(key);
+      if (parked !== undefined) {
+        owner = parked;
+      }
+    }
+    this.noteMobileDraftAttachments(owner, host, session, true);
+  }
+
+  /** 只写入文本、光标与是否需重新添加附件；请求标识、附件数据、预设、目标和计划均不入库。 */
+  private persistMobileDraft(draft: MobileTextDraft): void {
+    const store: MobileDraftStore | undefined = this.mobileDraftStore;
+    if (store === undefined) {
+      return;
+    }
+    if (draft === this.sessionInput && this.composerSession.length === 0 && draft.draftSession.length === 0) {
+      return;
+    }
+    if (draft === this.homeInput && this.dictation !== undefined && this.dictationTargetHome && this.dictationActive()) {
+      return;
+    }
+    const needsAttachments: boolean = this.activeDraftNeedsAttachments(draft);
+    if (draft.version === 0 && draft.text.length === 0 && !needsAttachments) {
+      return;
+    }
+    const row: SavedMobileDraft = {
+      host: draft.draftHost,
+      session: draft.draftSession,
+      text: draft.text,
+      caret: draft.caret,
+      needsAttachments: needsAttachments
+    };
+    store.put(row);
+  }
+
+  private persistActiveMobileDrafts(): void {
+    if (this.mobileDraftStore === undefined) {
+      return;
+    }
+    this.persistMobileDraft(this.homeInput);
+    if (this.composerSession.length > 0) {
+      this.persistMobileDraft(this.sessionInput);
+    }
+  }
+
+  /** 发送确认后按草稿自身归属清掉对应主机/会话记录；迟到确认不得误删已有新草稿。 */
+  private clearMobileDraftRow(draft: MobileTextDraft, expectedText: string | undefined = undefined, expectedNeeds: boolean = false): void {
+    const store: MobileDraftStore | undefined = this.mobileDraftStore;
+    if (store === undefined) {
+      return;
+    }
+    const host: string = draft.draftHost;
+    const session: string = draft.draftSession;
+    if (draft === this.sessionInput && this.composerSession.length === 0 && session.length === 0) {
+      return;
+    }
+    if (session.length === 0) {
+      if (host === this.composerHost && draft !== this.homeInput) {
+        return;
+      }
+      const parkedHome: MobileHomeDraft | undefined = this.homeDrafts.get(host);
+      if (parkedHome !== undefined && parkedHome !== draft) {
+        return;
+      }
+    } else {
+      if (host === this.composerHost && session === this.composerSession && draft !== this.sessionInput) {
+        return;
+      }
+      const mapKey: string = host.length + ':' + host + ':' + session;
+      const parked: MobileTextDraft | undefined = this.sessionDrafts.get(mapKey);
+      if (parked !== undefined && parked !== draft) {
+        return;
+      }
+    }
+    const expected: string = expectedText === undefined ? draft.text : expectedText;
+    const needs: boolean = expectedNeeds === true;
+    const existing: SavedMobileDraft | undefined = store.read(host, session);
+    if (existing !== undefined) {
+      if (existing.host !== host || existing.session !== session || existing.text !== expected ||
+        existing.needsAttachments !== needs) {
+        return;
+      }
+      const row: SavedMobileDraft = {
+        host: host,
+        session: session,
+        text: '',
+        caret: -1,
+        needsAttachments: false
+      };
+      store.put(row);
+    }
+    draft.restoredNeedsAttachments = false;
+    draft.draftHasAttachments = false;
+    draft.draftAttachmentKnown = true;
+    this.flushMobileDraftsNow();
+  }
+
+  /** 从内存命中读取并恢复到未编辑草稿；带附件草稿只提示重新添加，绝不自动发送。 */
+  private restoreMobileDraft(draft: MobileTextDraft, host: string, session: string, home: boolean): boolean {
+    const store: MobileDraftStore | undefined = this.mobileDraftStore;
+    if (store === undefined) {
+      return false;
+    }
+    if (draft.draftHost !== host || draft.draftSession !== session) {
+      return false;
+    }
+    if (draft.version !== 0 || draft.text.length > 0 || draft.caretPending) {
+      return false;
+    }
+    if (this.dictation !== undefined && this.dictationActive()) {
+      return false;
+    }
+    if (home) {
+      if (draft !== this.homeInput || this.composerHost !== host) {
+        return false;
+      }
+    } else if (session.length === 0 || draft !== this.sessionInput || this.composerHost !== host ||
+      this.composerSession !== session) {
+      return false;
+    }
+    const saved: SavedMobileDraft | undefined = store.read(host, session);
+    if (saved === undefined || saved.host !== host || saved.session !== session) {
+      return false;
+    }
+    if (saved.text.length === 0 && !saved.needsAttachments) {
+      return false;
+    }
+    let caret: number = saved.caret;
+    if (caret < 0 || caret > saved.text.length) {
+      caret = saved.text.length;
+    }
+    draft.restoredNeedsAttachments = saved.needsAttachments === true;
+    draft.draftHasAttachments = false;
+    draft.draftAttachmentKnown = true;
+    if (home) {
+      this.homeDraftEchoPending = true;
+      this.homeDraftEchoText = saved.text;
+      draft.text = saved.text;
+      draft.caret = caret;
+      draft.markEdited();
+    } else {
+      draft.edit(saved.text);
+      if (draft.version === 0) {
+        draft.markEdited();
+      }
+      draft.caret = caret;
+    }
+    if (!home) { this.sessionMissingAttachments = draft.restoredNeedsAttachments; }
+    return true;
+  }
+
+  /** 显式 flush 仅用于生命周期、发送确认与必要的主机/会话切换；逐键 put 由存储层防抖。 */
+  private flushMobileDraftsNow(): void {
+    const store: MobileDraftStore | undefined = this.mobileDraftStore;
+    if (store === undefined) {
+      return;
+    }
+    store.flush().catch((_err: Object): void => {});
+  }
+
   private bindComposerHost(): void {
     if (this.composerHost !== this.activeHostId) {
       this.clearSuggestions();
@@ -5849,9 +6156,18 @@ export struct MobileShell {
       if (this.dictation !== undefined || this.dictationPermissionBusy || this.dictationPermissionHome) {
         this.cancelDictation();
       }
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(this.homeInput);
+        if (this.composerSession.length > 0) {
+          this.persistMobileDraft(this.sessionInput);
+        }
+        this.flushMobileDraftsNow();
+      }
       this.homeDrafts.set(this.composerHost, this.homeInput);
       this.composerHost = this.activeHostId;
       this.homeInput = this.homeDrafts.get(this.composerHost) ?? new MobileHomeDraft();
+      this.homeInput.draftHost = this.composerHost;
+      this.homeInput.draftSession = '';
       this.homeDrafts.delete(this.composerHost);
       this.homeGoalDraft = '';
       this.newPermissionPreset = '';
@@ -5872,6 +6188,10 @@ export struct MobileShell {
     const key: string = this.composerHost.length + ':' + this.composerHost + ':' + id;
     if (this.composerKey === key) {
       return;
+    }
+    if (this.mobileDraftStore !== undefined && this.composerSession.length > 0) {
+      this.persistMobileDraft(this.sessionInput);
+      this.flushMobileDraftsNow();
     }
     this.clearSuggestions();
     this.suggestionDismissed = '';
@@ -5901,6 +6221,15 @@ export struct MobileShell {
     this.composerSession = id;
     this.sessionInput = this.sessionDrafts.get(key) ?? new MobileTextDraft();
     this.sessionDrafts.delete(key);
+    this.sessionInput.draftHost = this.composerHost;
+    this.sessionInput.draftSession = id;
+    if (this.mobileDraftStore !== undefined) {
+      if (id.length > 0) {
+        this.restoreMobileDraft(this.sessionInput, this.composerHost, id, false);
+      } else {
+        this.restoreMobileDraft(this.homeInput, this.composerHost, '', true);
+      }
+    }
     const restoredExtra: number = this.sessionInput.text.length > 0 ? this.sessionInput.editorExtra : 0;
     if (this.conversationEditorExtra !== restoredExtra) {
       this.conversationEditorExtra = restoredExtra;
@@ -5909,6 +6238,7 @@ export struct MobileShell {
   }
 
   private syncEditor(): void {
+    this.sessionMissingAttachments = this.sessionInput.restoredNeedsAttachments;
     this.sessionHasText = this.sessionInput.text.trim().length > 0;
     this.editorRevision++;
     if (this.sessionInput.text.length === 0) {
@@ -5953,6 +6283,9 @@ export struct MobileShell {
       }
       this.refreshSuggestionsOnDraft();
       this.scheduleConversationEditorMeasure();
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(this.sessionInput);
+      }
     }
     const ready: boolean = text.trim().length > 0;
     if (this.sessionHasText !== ready) {
@@ -6013,6 +6346,9 @@ export struct MobileShell {
     }
     draft.caret = caret;
     this.refreshSuggestionsOnDraft();
+    if (this.mobileDraftStore !== undefined) {
+      this.persistMobileDraft(draft);
+    }
   }
 
   /** 技能清单按当前会话从 Host 按需读取（hub 按会话缓存），不读取设置页遗留的 snap.skills。 */
@@ -6500,6 +6836,9 @@ export struct MobileShell {
     this.suggestionDismissed = this.suggestionIdentityAt(edit.text, edit.caret, draft.version);
     this.clearSuggestions();
     this.syncEditor();
+    if (this.mobileDraftStore !== undefined) {
+      this.persistMobileDraft(draft);
+    }
     try {
       this.getUIContext().getFocusController().requestFocus(COMPOSER_INPUT_ID_CONVERSATION);
     } catch (_err) {
@@ -6549,15 +6888,34 @@ export struct MobileShell {
       this.homeInput.text = text;
     }
     this.homeInput.markEdited();
+    if (this.mobileDraftStore !== undefined) {
+      this.persistMobileDraft(this.homeInput);
+    }
   }
 
-  private acknowledgeSessionInput(input: MobileTextDraft, version: number): void {
-    if (input.acknowledge(version) && input === this.sessionInput) {
+  private acknowledgeSessionInput(input: MobileTextDraft, version: number, consumedAttachments: boolean = false): void {
+    const sentText: string = input.text;
+    const sentNeeds: boolean = consumedAttachments || this.activeDraftNeedsAttachments(input);
+    const cleared: boolean = input.acknowledge(version);
+    if (consumedAttachments === true) {
+      input.restoredNeedsAttachments = false;
+      input.draftHasAttachments = false;
+      input.draftAttachmentKnown = true;
+    }
+    if (this.mobileDraftStore !== undefined) {
+      if (cleared) {
+        this.clearMobileDraftRow(input, sentText, sentNeeds);
+      } else if (input === this.sessionInput) {
+        this.persistMobileDraft(input);
+      }
+    }
+    if (cleared && input === this.sessionInput) {
       this.syncEditor();
     }
   }
 
   private async sendDraft(): Promise<void> {
+    if (this.sessionInput.restoredNeedsAttachments) { return; }
     if (this.dictation !== undefined && this.dictationActive()) {
       return;
     }
@@ -6669,7 +7027,7 @@ export struct MobileShell {
           const err: string = actionError(note, ['command.executed']);
           if (err.length === 0) {
             this.chosenCommands.delete(input);
-            this.acknowledgeSessionInput(input, version);
+            this.acknowledgeSessionInput(input, version, hasAttachments);
           } else if (this.sessionInput === input) {
             this.notice = `命令执行失败：${err}`;
           }
@@ -6689,7 +7047,7 @@ export struct MobileShell {
       }
       const ok: boolean = await this.hub.sendPrompt(promptText, this.busySendSteers(), input.promptId(this.hub, attachments));
       if (ok || this.hub.promptWasQueuedOffline()) {
-        this.acknowledgeSessionInput(input, version);
+        this.acknowledgeSessionInput(input, version, hasAttachments);
         if (this.composerHost === sendHost && this.locallyStartedSessions && this.locallyStartedSessions.indexOf(sid) < 0) {
           this.locallyStartedSessions.push(sid);
         }
@@ -6858,9 +7216,19 @@ export struct MobileShell {
     if (this.homeInput === input && this.locallyStartedSessions && this.locallyStartedSessions.indexOf(id) < 0) {
       this.locallyStartedSessions.push(id);
     }
-    input.acknowledge(version);
-    input.clearPromptKey();
+    const sentHomeText: string = input.text;
+    const sentHomeNeeds: boolean = this.activeDraftNeedsAttachments(input);
+    const homeCleared: boolean = input.acknowledge(version);
     input.files = input.files.filter((file: PickedFile): boolean => files.indexOf(file) < 0);
+    input.restoredNeedsAttachments = false;
+    if (this.mobileDraftStore !== undefined) {
+      if (homeCleared) {
+        this.clearMobileDraftRow(input, sentHomeText, sentHomeNeeds);
+      } else if (input === this.homeInput) {
+        this.persistMobileDraft(input);
+      }
+    }
+    input.clearPromptKey();
     input.retrySession = '';
     input.agentPreset = '';
     input.createdAgentPreset = '';
@@ -9735,6 +10103,9 @@ export struct MobileShell {
     if (!filled) {
       this.sessionInput.edit(`${cmd.name} ${draft}`);
       this.syncEditor();
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(this.sessionInput);
+      }
     }
     this.chosenCommands.set(this.sessionInput, current);
     const hint: string = cmd.args.trim();
@@ -10018,8 +10389,14 @@ export struct MobileShell {
       return;
     }
     this.attachBusy = true;
+    const targetDraft: MobileTextDraft = this.sessionInput;
+    const draftHost: string = this.composerHost;
+    const draftSession: string = this.composerSession;
     try {
       const result: AttachOutcome = await this.hub.attachWorkspaceFile(page.path, page.name, page.size);
+      if (result.ok) {
+        this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
+      }
       if (this.sheet === 'files' && this.messageSessionCurrent(owner, generation) && this.snap.filePreview?.path === page.path) {
         if (result.ok) {
           this.closeSheet();
@@ -10175,6 +10552,7 @@ export struct MobileShell {
   }
 
   private homeCanSend(): boolean {
+    if (this.homeInput.restoredNeedsAttachments) { return false; }
     return (this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0
       || this.homeInput.goal.trim().length > 0)
       && !(this.dictation !== undefined && this.dictationActive())
@@ -10300,7 +10678,11 @@ export struct MobileShell {
     next.push(picked);
     this.getUIContext().animateTo({ curve: curves.springMotion(0.34, 0.86) }, (): void => {
       this.homeInput.markEdited();
+      this.homeInput.restoredNeedsAttachments = false;
       this.homeInput.files = next;
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(this.homeInput);
+      }
     });
     this.notice = `已添加「${picked.name}」`;
   }
@@ -10313,7 +10695,11 @@ export struct MobileShell {
     next.splice(index, 1);
     this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
       this.homeInput.markEdited();
+      this.homeInput.restoredNeedsAttachments = false;
       this.homeInput.files = next;
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(this.homeInput);
+      }
     });
   }
 
@@ -10816,6 +11202,9 @@ export struct MobileShell {
         if (!this.scanHome) {
           this.syncEditor();
         }
+        if (this.mobileDraftStore !== undefined) {
+          this.persistMobileDraft(draft);
+        }
       }
       let failed: number = result.failedCount;
       for (let i = 0; i < result.files.length; i++) {
@@ -10831,13 +11220,18 @@ export struct MobileShell {
         } else {
           const outcome: AttachOutcome = await this.hub.attachLocalFile(file.name, file.base64,
             file.bytes, file.mediaType, undefined, file.uri, file.workspaceCopy);
-          if (!outcome.ok) {
+          if (outcome.ok) {
+            this.noteSessionDraftAttachmentAdded(draft, draft.draftHost, draft.draftSession);
+          } else {
             failed++;
           }
         }
       }
       if (!this.scanCurrent(id)) {
         return;
+      }
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(draft);
       }
       if (result.status !== 'ok' || failed > 0) {
         const message: Resource = result.status === 'empty' ? $r('app.string.mobile_scan_empty')
@@ -10872,6 +11266,9 @@ export struct MobileShell {
     const generation: number = this.connectGeneration;
     const targetHost: string = this.activeHostId || this.composerHost || '';
     const sid: string = this.snap.selectedSessionId;
+    const targetDraft: MobileTextDraft = this.sessionInput;
+    const draftHost: string = this.composerHost;
+    const draftSession: string = this.composerSession;
     this.attachBusy = true;
     this.systemPickerActive = true;
     try {
@@ -10898,6 +11295,9 @@ export struct MobileShell {
         ? 'image/jpeg' : picked.mediaType;
       const outcome: AttachOutcome = await this.hub.attachLocalFile(picked.name, picked.base64,
         picked.bytes, mediaType, undefined, picked.uri, picked.workspaceCopy);
+      if (outcome.ok) {
+        this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
+      }
       const visible: boolean = generation === this.connectGeneration
         && targetHost === (this.activeHostId || this.composerHost || '')
         && sid === this.hub.snapshot().selectedSessionId;
@@ -10928,6 +11328,9 @@ export struct MobileShell {
     const generation: number = this.connectGeneration;
     const targetHost: string = this.activeHostId || this.composerHost || '';
     const sid: string = this.snap.selectedSessionId;
+    const targetDraft: MobileTextDraft = this.sessionInput;
+    const draftHost: string = this.composerHost;
+    const draftSession: string = this.composerSession;
     this.attachBusy = true;
     this.systemPickerActive = true;
     try {
@@ -10947,6 +11350,9 @@ export struct MobileShell {
       }
       const outcome: AttachOutcome = await this.hub.attachLocalFile(picked.name, picked.base64,
         picked.bytes, picked.mediaType, undefined, picked.uri);
+      if (outcome.ok) {
+        this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
+      }
       const visible: boolean = generation === this.connectGeneration
         && targetHost === (this.activeHostId || this.composerHost || '')
         && sid === this.hub.snapshot().selectedSessionId;
@@ -10966,7 +11372,21 @@ export struct MobileShell {
   }
 
   private removeAttachment(receiptId: string): void {
+    const draft: MobileTextDraft = this.sessionInput;
+    const host: string = this.composerHost;
+    const session: string = this.composerSession;
     this.hub.removeAttachment(receiptId);
+    if (this.mobileDraftStore === undefined || session.length === 0) {
+      return;
+    }
+    if (host !== this.activeHostId || draft.draftHost !== host || draft.draftSession !== session) {
+      return;
+    }
+    const current: HubSnapshot = this.hub.snapshot();
+    if (current.selectedSessionId !== session) {
+      return;
+    }
+    this.noteMobileDraftAttachments(draft, host, session, current.attachments.length > 0);
   }
 
   private clearLocatedMessage(): void {
@@ -12570,11 +12990,50 @@ export struct MobileShell {
     .scrollBar(BarState.Off)
   }
 
+  private discardMissingAttachments(draft: MobileTextDraft): void {
+    if ((draft !== this.homeInput && draft !== this.sessionInput) ||
+      draft.draftHost !== this.composerHost || !draft.restoredNeedsAttachments) {
+      return;
+    }
+    draft.restoredNeedsAttachments = false;
+    if (draft === this.sessionInput) { this.sessionMissingAttachments = false; }
+    draft.markEdited();
+    this.persistMobileDraft(draft);
+    this.flushMobileDraftsNow();
+  }
+
+  @Builder
+  MissingDraftAttachments(draft: MobileTextDraft) {
+    Row({ space: 8 }) {
+      SymbolGlyph($r('sys.symbol.doc_text')).fontSize(15).fontColor([Light.WARNING])
+      Text($r('app.string.mobile_draft_restored_attachments'))
+        .fontSize(13)
+        .fontColor(Light.TEXT)
+        .layoutWeight(1)
+      Button($r('app.string.mobile_draft_without_attachments'))
+        .height(32)
+        .fontSize(13)
+        .fontColor(Light.ACCENT)
+        .padding({ left: 12, right: 12 })
+        .backgroundColor(Light.ACCENT_SOFT)
+        .focusOnTouch(false)
+        .onClick((): void => { this.discardMissingAttachments(draft); })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 6, top: 5, bottom: 5 })
+    .borderRadius(20)
+    .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+    .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
+  }
+
   @Builder
   HomeComposerBlock() {
     Column({ space: this.compactHome() ? 10 : 20 }) {
         // 悬浮输入卡
         Column({ space: 12 }) {
+          if (this.homeInput.restoredNeedsAttachments) {
+            this.MissingDraftAttachments(this.homeInput)
+          }
           if (this.homeInput.files.length > 0) {
             this.HomeAttachmentStrip()
           }
@@ -15366,6 +15825,9 @@ export struct MobileShell {
       }
       draft.caret = next.length;
       this.syncEditor();
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(draft);
+      }
       this.historyImageDraftInserted = true;
     } finally {
       this.historyImageInserting = false;
@@ -16759,6 +17221,9 @@ export struct MobileShell {
       } else {
         targetDraft.edit(nextText);
       }
+      if (this.mobileDraftStore !== undefined) {
+        this.persistMobileDraft(this.homeInput);
+      }
       if (code.length > 0) {
         this.showDictationNotice(code);
       }
@@ -16783,6 +17248,9 @@ export struct MobileShell {
     this.syncEditor();
     if (code.length > 0) {
       this.showDictationNotice(code);
+    }
+    if (this.mobileDraftStore !== undefined) {
+      this.persistMobileDraft(this.sessionInput);
     }
   }
 
@@ -17155,7 +17623,7 @@ export struct MobileShell {
           this.ConversationDictationButton()
           ConversationSendButton({
             composerExpanded: this.expandedComposer(),
-            ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy,
+            ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments,
             tint: this.systemAccentTint(),
             onControlTouch: (event: TouchEvent): void => { this.onComposerControlTouch(false, event); },
             submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }
@@ -17696,6 +18164,9 @@ export struct MobileShell {
 
       // 状态条随输入框一起避让键盘。
       Column({ space: 8 }) {
+        if (this.sessionMissingAttachments && !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0) {
+          this.MissingDraftAttachments(this.sessionInput)
+        }
         if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0 || liveJobCount(this.snap.jobs) > 0) {
           Column({ space: 8 }) {
             if (this.notice.length > 0) {

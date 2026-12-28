@@ -287,11 +287,13 @@ function verifyStatic(source) {
   assert.ok(source.includes(": this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,"),
     'historyImage 浮窗必须与 terminal 相同使用 TRANSLATE_AND_RESIZE');
   const insert = method(source, 'insertHistoryImageText');
-  assert.ok(insert.includes('      this.syncEditor();\n      this.historyImageDraftInserted = true;\n    } finally {'),
-    'OCR 草稿插入成功后必须记录待重测标记');
-  assert.ok(insert.indexOf('this.syncEditor();') < insert.indexOf('this.historyImageDraftInserted = true;')
+  assert.match(insert,
+    /      this\.syncEditor\(\);\n      if \(this\.mobileDraftStore !== undefined\) \{\n        this\.persistMobileDraft\(draft\);\n      \}\n      this\.historyImageDraftInserted = true;\n    \} finally \{\n      this\.historyImageInserting = false;\n    \}/,
+    'OCR 草稿插入成功后必须同步输入框、写入草稿缓存并记录待重测标记');
+  assert.ok(insert.indexOf('this.syncEditor();') < insert.indexOf('this.persistMobileDraft(draft);')
+    && insert.indexOf('this.persistMobileDraft(draft);') < insert.indexOf('this.historyImageDraftInserted = true;')
     && insert.indexOf('this.historyImageDraftInserted = true;') < insert.indexOf('this.dismissHistoryImage();'),
-    'OCR 待重测标记必须在同步输入框之后、关闭浮窗之前设置');
+    'OCR 待重测标记必须在同步输入框并写入草稿缓存之后、关闭浮窗之前设置');
   const disappear = method(source, 'onFeatureSheetDisappear');
   for (const part of [
     'this.restoreComposerFocus();',

@@ -429,7 +429,7 @@ function conversationChecks(page) {
       && get('sendDraft').includes('if(text.length>0){constcommand:CommandCandidate|undefined=this.findCommandForText(text);')
       && get('sendDraft').includes("constpromptText:string=this.documentPrompt(text.length>0?text:'请查看附件',")
       && get('sendDraft').includes('this.hub.sendPrompt(promptText,')
-      && surface.includes('ready:(this.sessionHasText||this.snap.attachments.length>0)&&!this.dictationActive()&&!this.sending&&!this.attachBusy&&!this.connectBusy')
+      && surface.includes('ready:(this.sessionHasText||this.snap.attachments.length>0)&&!this.dictationActive()&&!this.sending&&!this.attachBusy&&!this.connectBusy&&!this.sessionMissingAttachments')
       && get('homeCanSend').includes('return(this.homeInput.text.trim().length>0||this.homeInput.files.length>0||this.homeInput.goal.trim().length>0)&&!(this.dictation!==undefined&&this.dictationActive())&&!this.homeAttachBusy&&!this.connectBusy&&this.composerHost===this.activeHostId&&!this.sending&&this.snap.phase===HubPhase.LIVE;'),
     '消息允许仅附件无文字发送，听写、上传与发送中禁用']
   ];
@@ -640,7 +640,8 @@ if (process.argv.includes('--self-test')) {
     ['options.popupColor = Light.CARD_STRONG;', 'options.backgroundColor = Light.CARD_STRONG;'],
     ['          this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);\n        }\n      }\n    };', '          this.scheduleComposerFocusRestore(0);\n        }\n      }\n    };'],
     ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive()', 'ready: this.sessionHasText && !this.dictationActive()'],
-    ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy,', 'ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.connectBusy,'],
+    ['&& !this.connectBusy && !this.sessionMissingAttachments,', '&& !this.connectBusy,'],
+    ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments,', 'ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.connectBusy && !this.sessionMissingAttachments,'],
     ["const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',", 'const promptText: string = this.documentPrompt(text,'],
     ['this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0', 'this.homeInput.text.trim().length > 0'],
     ['this.homeInput.files.length > 0\n      || this.homeInput.goal.trim().length > 0)', 'this.homeInput.files.length > 0)'],
