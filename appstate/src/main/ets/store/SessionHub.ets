@@ -34,6 +34,8 @@ import { Connection } from 'connection';
 import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
 import type { JobOutput, SessionJob } from '../model/Jobs';
 import { BackgroundJobs } from './BackgroundJobs';
+import { SessionReadingModel, SESSION_READING_FOLLOW_ENDPOINT, SESSION_READING_MARK_ENDPOINT } from './SessionReading';
+import type { SessionReadingRow } from './SessionReading';
 import { LiveAssistant } from './LiveAssistant';
 import type { LiveAssistantView } from './LiveAssistant';
 import { emptyAccountOverview, projectAccountOverview } from '../model/Account';
@@ -484,6 +486,12 @@ export interface HubSnapshot {
   sessionPinReady: boolean;
   /** 会话菜单打开时记录，提交时校验，避免同名会话跨主机操作。 */
   sessionActionHost: number;
+  /** Host 确认的已读记录（sessionStatus/follow 投影；请求回执不写这里）。 */
+  sessionReading: Map<string, SessionReadingRow>;
+  /** 当前主机已有完整已读 baseline，可以发送显式或自动已读标记。 */
+  sessionReadingReady: boolean;
+  /** 当前会话已加载历史正文中实际出现的 turn/end 最新编号；不用服务端未送达的进度。 */
+  visibleCompletedTurn: number;
   /** 技能清单（E135）与其读取结论（结论非空时界面必须显示它，不能假装"没有技能"） */
   skills: SkillRow[];
   skillNote: string;
@@ -852,6 +860,17 @@ export class SessionHub {
     this.pinRevision = 0;
     this.archiveRevision = 0;
     this.sessionActionWriter = undefined;
+    this.readingEpoch = (this.readingEpoch ?? 0) + 1;
+    const cancelReading: (() => void) | undefined = this.cancelSessionReading;
+    this.cancelSessionReading = undefined;
+    if (cancelReading !== undefined) {
+      try { cancelReading(); } catch { /* 流已经关闭 */ }
+    }
+    if (this.readingModel !== undefined) { this.readingModel.reset(); }
+    this.sessionReadingWriter = new Map<string, number>();
+    this.sessionReadingAttempts = new Map<string, string>();
+    this.sessionReadingEnteredId = '';
+    this.visibleCompletedTurn = 0;
     this.confirmedTitles = new Map<string, SessionTitleState>();
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
@@ -979,6 +998,15 @@ export class SessionHub {
   private confirmedTitles: Map<string, SessionTitleState> = new Map<string, SessionTitleState>();
   private cancelWorkspace: (() => void) | undefined = undefined;
   private workspaceEpoch: number = 0;
+  /** 会话已读状态流（与 workspace/follow 同生命周期）；不进连接主路径。 */
+  private readingModel: SessionReadingModel | undefined = new SessionReadingModel();
+  private readingEpoch: number = 0;
+  private readingSerial: number = 0;
+  private cancelSessionReading: (() => void) | undefined = undefined;
+  private sessionReadingWriter: Map<string, number> = new Map<string, number>();
+  private sessionReadingAttempts: Map<string, string> = new Map<string, string>();
+  private sessionReadingEnteredId: string = '';
+  private visibleCompletedTurn: number = 0;
   /** 工作区选择世代：切换主机、清除选择或发起新的注册时递增，丢弃迟到的注册回包。 */
   private workspaceSelectionEpoch: number = 0;
   /** 技能清单（E135：来自 `skills/list`；失败或形状未知时为空 + 一条诊断记录） */
@@ -1279,6 +1307,7 @@ export class SessionHub {
     this.openControlStream();
     // E132：工作区注册表变更流——删除与归档都以它的 id 为键
     this.openWorkspaceStream();
+    this.openSessionReadingStream();
     this.clearGrace();
     this.connecting = false;
     this.everLive = true;
@@ -1384,6 +1413,7 @@ export class SessionHub {
     this.cancelFollow();
     this.cancelControl();
     this.stopWorkspaceStream();
+    this.stopSessionReadingStream();
     this.controlRetries = 0;
     await this.conn.stop();
     this.connecting = false;
@@ -1538,6 +1568,10 @@ export class SessionHub {
       pinnedSessionIds: this.pinnedIds,
       sessionPinReady: this.sessionPinReady,
       sessionActionHost: this.hostRevision,
+      sessionReading: this.readingModel === undefined
+        ? new Map<string, SessionReadingRow>() : this.readingModel.rowsSnapshot(),
+      sessionReadingReady: this.readingModel === undefined ? false : this.readingModel.ready,
+      visibleCompletedTurn: this.visibleCompletedTurn ?? 0,
       skills: this.skillRows,
       skillNote: this.skillNote,
       presets: this.presetRows,
@@ -2887,6 +2921,7 @@ export class SessionHub {
     this.traceLines = [];
     this.unknownTypes = [];
     this.trajectoryList = [];
+    this.visibleCompletedTurn = 0;
     this.clearWaterfalls();
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
@@ -3480,6 +3515,15 @@ export class SessionHub {
     this.selectedSessionId = sessionId;
     this.liveAssistant?.reset(sessionId);
     if (changed) {
+      this.visibleCompletedTurn = 0;
+      this.sessionReadingEnteredId = sessionId;
+      this.sessionReadingAttempts = new Map<string, string>();
+      if (this.readingModel !== undefined && this.readingModel.ready === true) {
+        const enteredRow: SessionReadingRow | undefined = this.readingModel.row(sessionId);
+        if (enteredRow === undefined || !enteredRow.manualUnread) {
+          this.sessionReadingEnteredId = '';
+        }
+      }
       // 正在编辑时本地倒计时已暂停，不能靠下一次 tick 或旧列表项销毁释放计时流。
       if (this.waterfallEventIds?.size) { this.releaseQuestionWaits(); }
       this.backgroundJobs?.dispose();
@@ -3764,6 +3808,17 @@ export class SessionHub {
       this.activity.history(records, follow);
     }
     if (keepTail && prior !== undefined && page.first >= prior.first) { return false; }
+    let latestVisibleTurn: number = 0;
+    for (let i: number = 0; i < records.length; i++) {
+      const rec: Object = records[i];
+      if (getString(rec, 'type') !== 'event') { continue; }
+      const ev: Object | undefined = getRecord(rec, 'event');
+      if (ev === undefined || getString(ev, 'type') !== 'turn/end') { continue; }
+      const data: Object | undefined = getRecord(ev, 'data');
+      const turn: number | undefined = data === undefined ? undefined : getNumber(data, 'turn');
+      if (turn !== undefined && Number.isSafeInteger(turn) && turn > latestVisibleTurn) { latestVisibleTurn = turn; }
+    }
+    if (latestVisibleTurn > (this.visibleCompletedTurn ?? 0)) { this.visibleCompletedTurn = latestVisibleTurn; }
     const items: TrajectoryItem[] = projectHistory(records);
     if (overlap && prior !== undefined) {
       if (keepTail) {
@@ -3816,6 +3871,17 @@ export class SessionHub {
         return false;
       }
       const prefix: TrajectoryItem[] = projectHistory(page.records);
+      for (let i: number = 0; i < page.records.length; i++) {
+        const rec: Object = page.records[i];
+        if (getString(rec, 'type') !== 'event') { continue; }
+        const ev: Object | undefined = getRecord(rec, 'event');
+        if (ev === undefined || getString(ev, 'type') !== 'turn/end') { continue; }
+        const data: Object | undefined = getRecord(ev, 'data');
+        const turn: number | undefined = data === undefined ? undefined : getNumber(data, 'turn');
+        if (turn !== undefined && Number.isSafeInteger(turn) && turn > (this.visibleCompletedTurn ?? 0)) {
+          this.visibleCompletedTurn = turn;
+        }
+      }
       const joined: TrajectoryItem[] = historyWithPrefix(prefix, this.trajectoryList);
       this.activity.history(page.records, false);
       older.last = window.last;
@@ -4439,6 +4505,11 @@ export class SessionHub {
           this.scheduleSessionRefresh();
         }
         if (eventType === EVENT_TURN_END) {
+          const turnData: Object | undefined = getRecord(event, 'data');
+          const endedTurn: number | undefined = turnData === undefined ? undefined : getNumber(turnData, 'turn');
+          if (endedTurn !== undefined && Number.isSafeInteger(endedTurn) && endedTurn > (this.visibleCompletedTurn ?? 0)) {
+            this.visibleCompletedTurn = endedTurn;
+          }
           /**
            * 轮次结束是**唯一**可靠的"跑完了"信号，而在此之前中枢从没处理过它：
            * `running` 只在「发送被接受」时置真、「取消」时置假，
@@ -4738,6 +4809,206 @@ export class SessionHub {
      * 归档会话"复活"的取证卡点。加上这一行，一次真机运行就能分清。
      */
     this.record(`workspace follow opened cancel=${this.cancelWorkspace === undefined ? 'none' : 'ok'}`);
+  }
+
+  /** 停止已读状态流：递增世代并清空在途写回，旧帧与旧回执全部失效。 */
+  private stopSessionReadingStream(): number {
+    const epoch: number = (this.readingEpoch ?? 0) + 1;
+    this.readingEpoch = epoch;
+    if (this.readingModel !== undefined) { this.readingModel.disconnect(); }
+    this.sessionReadingWriter = new Map<string, number>();
+    this.sessionReadingAttempts = new Map<string, string>();
+    const cancel: (() => void) | undefined = this.cancelSessionReading;
+    this.cancelSessionReading = undefined;
+    if (cancel !== undefined) {
+      try { cancel(); } catch { /* 流已经关闭 */ }
+    }
+    return epoch;
+  }
+
+  /**
+   * sessionStatus/follow：首帧 baseline 整表替换，后续 changed 按会话替换。
+   * 与 workspace/follow 同生命周期；失败只关闭已读写开关，不改连接阶段或会话主路径。
+   */
+  private openSessionReadingStream(): void {
+    const host: number = this.hostRevision;
+    const epoch: number = this.stopSessionReadingStream();
+    const current = (): boolean => host === this.hostRevision && epoch === this.readingEpoch;
+    if (!current()) { return; }
+    const model: SessionReadingModel | undefined = this.readingModel;
+    if (model === undefined) { return; }
+    const empty: Record<string, Object> = {};
+    const args: Object | undefined = argsFor(SESSION_READING_FOLLOW_ENDPOINT, empty as Object);
+    if (args === undefined) {
+      this.record('sessionStatus/follow 不在兼容上表');
+      model.disconnect();
+      return;
+    }
+    const sink: StreamSink = {
+      onItem: (value: Object) => {
+        if (!current()) { return; }
+        const beforeReady: boolean = model.ready;
+        if (!model.applyFrame(value)) {
+          this.record('sessionStatus/follow 丢弃无效或乱序帧');
+          return;
+        }
+        if (!beforeReady && model.ready) {
+          this.sessionReadingAttempts = new Map<string, string>();
+        }
+        if (model.ready && this.sessionReadingEnteredId.length > 0) {
+          const enteredRow: SessionReadingRow | undefined = model.row(this.sessionReadingEnteredId);
+          if (enteredRow === undefined || !enteredRow.manualUnread) {
+            this.sessionReadingEnteredId = '';
+          }
+        }
+        this.notify();
+      },
+      onError: (code: string, message: string) => {
+        if (!current()) { return; }
+        model.disconnect();
+        this.cancelSessionReading = undefined;
+        this.record(`sessionStatus/follow error ${code}`);
+        this.notify();
+      },
+      onEnd: () => {
+        if (!current()) { return; }
+        model.disconnect();
+        this.cancelSessionReading = undefined;
+        this.record('sessionStatus/follow end');
+        this.notify();
+      }
+    };
+    const cancel: (() => void) | undefined = this.conn.openStream(SESSION_READING_FOLLOW_ENDPOINT, args, sink);
+    if (!current()) {
+      try { cancel?.(); } catch { /* 开流期间已切换 */ }
+      return;
+    }
+    if (cancel === undefined) {
+      model.disconnect();
+      this.record('sessionStatus/follow unavailable');
+      this.notify();
+      return;
+    }
+    this.cancelSessionReading = cancel;
+    this.record(`sessionStatus/follow opened cancel=${this.cancelSessionReading === undefined ? 'none' : 'ok'}`);
+  }
+
+  /**
+   * 显式标记已读/未读（对齐 .52 SessionReadModel.mark）。
+   * 请求回执不写投影；只有 follow changed 帧能改变记录。同会话在途请求去重，失败不自动重放。
+   */
+  async markSessionReading(id: string, host: number, unread: boolean): Promise<boolean> {
+    const model: SessionReadingModel | undefined = this.readingModel;
+    if (model === undefined || !model.ready || !this.unaryReady) { return false; }
+    if (host !== this.hostRevision) { return false; }
+    if (typeof unread !== 'boolean') { return false; }
+    if (typeof id !== 'string' || id.length === 0 || id.length > 512) { return false; }
+    let known: boolean = this.selectedSessionId === id;
+    if (!known) {
+      const rows: SessionListItem[] = this.sessions ?? [];
+      for (let i: number = 0; i < rows.length; i++) {
+        if (rows[i].id === id) { known = true; break; }
+      }
+    }
+    if (!known && model.row(id) === undefined) { return false; }
+    const currentPending: Map<string, number> = this.sessionReadingWriter ?? new Map<string, number>();
+    this.sessionReadingWriter = currentPending;
+    if (currentPending.has(id)) { return false; }
+    const row: SessionReadingRow | undefined = model.row(id);
+    const throughTurn: number = row === undefined ? 0 : row.completedTurn;
+    if (!Number.isSafeInteger(throughTurn) || throughTurn < 0) { return false; }
+    const action: Record<string, Object> = {};
+    if (unread === true) {
+      action['type'] = 'unread';
+    } else {
+      action['type'] = 'read';
+      action['throughTurn'] = throughTurn;
+    }
+    const body: Record<string, Object> = {};
+    body['sessionId'] = id;
+    body['action'] = action as Object;
+    const args: Object | undefined = argsFor(SESSION_READING_MARK_ENDPOINT, body as Object);
+    if (args === undefined) { return false; }
+    const epoch: number = this.readingEpoch ?? 0;
+    const token: number = (this.readingSerial ?? 0) + 1;
+    this.readingSerial = token;
+    const pendingOwner: Map<string, number> = currentPending;
+    pendingOwner.set(id, token);
+    let result: RpcResult | undefined = undefined;
+    try {
+      result = await this.conn.call(SESSION_READING_MARK_ENDPOINT, args, { allowAuthRetry: false });
+    } catch (e) {
+      result = undefined;
+    }
+    if (pendingOwner.get(id) === token) { pendingOwner.delete(id); }
+    const alive: boolean = host === this.hostRevision && epoch === (this.readingEpoch ?? 0)
+      && this.readingModel === model && model.ready && this.sessionReadingWriter === pendingOwner;
+    if (!alive) { return false; }
+    if (result === undefined || !result.ok) {
+      const code: string = result === undefined || result.error === undefined ? 'unknown' : result.error.code;
+      this.record(`sessionStatus/mark fail ${code}`);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 消息页可见时由界面显式通知的已读确认（对齐 .52 acknowledge.ts）。
+   * 只确认当前选中会话已加载到正文的轮次；显式手动提醒仅在新进入该会话后确认时才清除。
+   */
+  async acknowledgeReading(id: string, host: number, throughTurn: number, entered: boolean): Promise<boolean> {
+    const model: SessionReadingModel | undefined = this.readingModel;
+    if (model === undefined || !model.ready || !this.unaryReady) { return false; }
+    if (host !== this.hostRevision) { return false; }
+    if (typeof id !== 'string' || id.length === 0 || id.length > 512) { return false; }
+    if (this.selectedSessionId !== id) { return false; }
+    if (!Number.isSafeInteger(throughTurn) || throughTurn < 0) { return false; }
+    const visible: number = this.visibleCompletedTurn ?? 0;
+    if (throughTurn !== visible) { return false; }
+    const row: SessionReadingRow | undefined = model.row(id);
+    if (row === undefined) { return false; }
+    const clearing: boolean = entered === true && this.sessionReadingEnteredId === id;
+    if (!clearing && row.completedTurn <= row.readTurn) { return false; }
+    if (row.completedTurn !== 0 && row.completedTurn > visible) { return false; }
+    const currentPending: Map<string, number> = this.sessionReadingWriter ?? new Map<string, number>();
+    this.sessionReadingWriter = currentPending;
+    if (currentPending.has(id)) { return false; }
+    const attempts: Map<string, string> = this.sessionReadingAttempts ?? new Map<string, string>();
+    this.sessionReadingAttempts = attempts;
+    const attemptKey: string = host + ':' + row.completedTurn;
+    if (attempts.get(id) === attemptKey) { return false; }
+    const action: Record<string, Object> = {};
+    action['type'] = clearing ? 'read' : 'acknowledge';
+    action['throughTurn'] = throughTurn;
+    const body: Record<string, Object> = {};
+    body['sessionId'] = id;
+    body['action'] = action as Object;
+    const args: Object | undefined = argsFor(SESSION_READING_MARK_ENDPOINT, body as Object);
+    if (args === undefined) { return false; }
+    const epoch: number = this.readingEpoch ?? 0;
+    const token: number = (this.readingSerial ?? 0) + 1;
+    this.readingSerial = token;
+    const pendingOwner: Map<string, number> = currentPending;
+    pendingOwner.set(id, token);
+    attempts.set(id, attemptKey);
+    if (clearing) { this.sessionReadingEnteredId = ''; }
+    let result: RpcResult | undefined = undefined;
+    try {
+      result = await this.conn.call(SESSION_READING_MARK_ENDPOINT, args, { allowAuthRetry: false });
+    } catch (e) {
+      result = undefined;
+    }
+    if (pendingOwner.get(id) === token) { pendingOwner.delete(id); }
+    const alive: boolean = host === this.hostRevision && epoch === (this.readingEpoch ?? 0)
+      && this.readingModel === model && model.ready && this.sessionReadingWriter === pendingOwner
+      && this.selectedSessionId === id;
+    if (!alive) { return false; }
+    if (result === undefined || !result.ok) {
+      const code: string = result === undefined || result.error === undefined ? 'unknown' : result.error.code;
+      this.record(`sessionStatus/ack fail ${code}`);
+      return false;
+    }
+    return true;
   }
 
   /** 处理注册表帧：基线整表替换，增量按 id upsert */

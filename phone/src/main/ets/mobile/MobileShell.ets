@@ -102,6 +102,7 @@ import type {
   PiAiProviderView,
   PluginItem,
   QueuedItem,
+  PendingQuestion,
   QuestionWait,
   ReferenceCandidate,
   SessionJob,
@@ -109,6 +110,7 @@ import type {
   SettingGroup,
   SettingItem,
   SessionListItem,
+  SessionReadingRow,
   SkillRow,
   SubagentRosterResult,
   SubagentRosterRow,
@@ -201,6 +203,7 @@ import {
 } from './MobileSuggestionQuery';
 import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
 import { MobileSessionActions } from './MobileSessionActions';
+import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { SessionDownload } from 'connection';
@@ -829,6 +832,11 @@ export struct MobileShell {
   @State private notice: string = '';
   @State private sessionGroups: SessionGroup[] = [];
   private sessionGroupSource: SessionGroupDataSource = new SessionGroupDataSource();
+  /** 已读自动确认：新进入会话的手动提醒清除标记、当前会话与界面侧去重（Host 仍二次校验）。 */
+  private readingEnteredSessionId: string = '';
+  private readingAckSelected: string = '';
+  private readingAckAttempt: string = '';
+  private readingAckBusy: boolean = false;
   private conversationRowSource: ConversationRowDataSource = new ConversationRowDataSource();
   private taskRunSource: RowListDataSource<TaskRow> = new RowListDataSource<TaskRow>();
   private taskSubSource: RowListDataSource<TaskRow> = new RowListDataSource<TaskRow>();
@@ -4769,6 +4777,8 @@ export struct MobileShell {
     this.clearSessionPressTimers();
     this.pressPrefetchTarget = '';
     this.pressPrefetchCancelled = false;
+    this.readingEnteredSessionId = item.id;
+    this.readingAckAttempt = '';
     const selected: Promise<void> = this.hub.selectSession(item.id);
     // 预读已在 selectSession 内同步消费；这里只清理未被点击消费的残留，不影响正常回退。
     this.hub.cancelPressPrefetch();
@@ -4800,6 +4810,8 @@ export struct MobileShell {
       return;
     }
     this.activeChildTitle = row.title;
+    this.readingEnteredSessionId = '';
+    this.readingAckAttempt = '';
     const selected: Promise<void> = this.hub.selectSubagent(parentId, childId, row.subagentMode);
     this.showSelectedConversation(childId, true, selected);
   }
@@ -10502,6 +10514,161 @@ export struct MobileShell {
     this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_export_saved') });
   }
 
+  private sessionActionUnread(): boolean {
+    const item: SessionListItem | undefined = this.actionItem;
+    if (item === undefined) { return false; }
+    const row: SessionReadingRow | undefined = this.snap.sessionReading.get(item.id);
+    return row !== undefined && row.unread === true;
+  }
+
+  private sessionActionReadingReady(): boolean {
+    if (this.actionItem === undefined) { return false; }
+    return this.actionHost >= 0 && this.snap.sessionReadingReady && this.snap.connected &&
+      this.snap.sessionActionHost === this.actionHost && this.hub.terminalHostRevision() === this.actionHost;
+  }
+
+  private sessionRowRunning(item: SessionListItem): boolean {
+    if (item.running === true) { return true; }
+    return item.id.length > 0 && item.id === this.snap.selectedSessionId && this.snap.running === true;
+  }
+
+  /** 仅映射已知对应 sessionId 的待答项：审批优先，其次方案复核，最后普通问题。 */
+  private sessionPendingKind(id: string): string {
+    if (id.length === 0) { return ''; }
+    let plan: boolean = false;
+    let question: boolean = false;
+    const pending: PendingItem[] = this.snap.pending;
+    for (let i: number = 0; i < pending.length; i++) {
+      const item: PendingItem = pending[i];
+      if (item.sessionId !== id) { continue; }
+      if (item.kind === PendingKind.APPROVAL) { return 'approval'; }
+      if (item.kind !== PendingKind.QUESTION) { continue; }
+      if (this.pendingItemIsPlanReview(item)) {
+        plan = true;
+      } else {
+        question = true;
+      }
+    }
+    if (plan) { return 'plan'; }
+    return question ? 'question' : '';
+  }
+
+  private pendingItemIsPlanReview(item: PendingItem): boolean {
+    if (item.id.endsWith('#plan-review')) { return true; }
+    const questions: PendingQuestion[] | undefined = item.questions;
+    if (questions !== undefined) {
+      for (let i: number = 0; i < questions.length; i++) {
+        if (questions[i].planReview === true) { return true; }
+      }
+    }
+    return false;
+  }
+
+  /** 列表行未读：手动提醒始终显示；自然完成未读在消息页正展示该会话时隐藏，语义对齐 .52。 */
+  private sessionRowUnread(id: string): boolean {
+    if (id.length === 0) { return false; }
+    const row: SessionReadingRow | undefined = this.snap.sessionReading.get(id);
+    if (row === undefined) { return false; }
+    if (row.manualUnread === true) { return true; }
+    const viewing: string = this.readingPageVisible() ? this.snap.selectedSessionId : '';
+    return viewing !== id && row.completedTurn > row.readTurn;
+  }
+
+  private sessionRowFailed(id: string): boolean {
+    if (!this.sessionRowUnread(id)) { return false; }
+    const row: SessionReadingRow | undefined = this.snap.sessionReading.get(id);
+    return row !== undefined && row.failed === true;
+  }
+
+  /** 当前前台消息页已展示且未被其它页面/浮层覆盖；列表、后台与预取均不满足。 */
+  private readingPageVisible(): boolean {
+    if (!this.active || !this.appForegroundActive || !this.detailOpen || this.connectBusy) {
+      return false;
+    }
+    if (this.composerHost !== this.activeHostId || this.composerSession.length === 0 ||
+      this.composerSession !== this.snap.selectedSessionId) {
+      return false;
+    }
+    if (!this.snap.connected || this.snap.phase !== HubPhase.LIVE) {
+      return false;
+    }
+    if (this.pendingSheetVisible || this.featureSheetVisible || this.sheetDismissing || this.sheet.length > 0 ||
+      this.hostPickerOpen || this.aboutOpen || this.scanMode.length > 0 || this.huaweiAccountOpen ||
+      this.cloudSyncOpen || this.systemPickerActive || this.dictationPermissionBusy ||
+      this.dictationPermissionDialogOpen) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 对齐 .52 acknowledge.ts：只确认当前正展示会话的已读。
+   * 新进入会话首次确认清除手动提醒（entered=true）；后续可见时只确认正文已收到的最新完成轮次。
+   */
+  private syncReadingAck(): void {
+    const snapshot: HubSnapshot = this.snap;
+    const selected: string = snapshot.selectedSessionId || '';
+    if (selected !== this.readingAckSelected) {
+      this.readingAckSelected = selected;
+      this.readingAckAttempt = '';
+    }
+    if (this.readingEnteredSessionId.length > 0 && this.readingEnteredSessionId !== selected) {
+      this.readingEnteredSessionId = '';
+    }
+    if (!this.readingPageVisible()) {
+      this.readingAckAttempt = '';
+      return;
+    }
+    if (this.readingAckBusy || !snapshot.sessionReadingReady) {
+      return;
+    }
+    const id: string = selected;
+    if (id.length === 0 || id !== this.composerSession) {
+      return;
+    }
+    if (this.readingEnteredSessionId === id) {
+      const enteredRow: SessionReadingRow | undefined = snapshot.sessionReading.get(id);
+      if (enteredRow === undefined || !enteredRow.manualUnread) {
+        this.readingEnteredSessionId = '';
+      }
+    }
+    const row: SessionReadingRow | undefined = snapshot.sessionReading.get(id);
+    if (row === undefined) {
+      if (this.readingEnteredSessionId === id) { this.readingEnteredSessionId = ''; }
+      return;
+    }
+    const clearing: boolean = this.readingEnteredSessionId === id && row.manualUnread === true;
+    const pendingTurn: boolean = row.completedTurn > row.readTurn;
+    if (!clearing && !pendingTurn) {
+      if (this.readingEnteredSessionId === id) { this.readingEnteredSessionId = ''; }
+      return;
+    }
+    const visible: number = snapshot.visibleCompletedTurn;
+    if (row.completedTurn !== 0 && row.completedTurn > visible) {
+      return;
+    }
+    const host: number = snapshot.sessionActionHost;
+    if (host !== this.hub.terminalHostRevision()) {
+      return;
+    }
+    const key: string = `${host}:${id}:${row.completedTurn}:${visible}`;
+    if (this.readingAckAttempt === key) {
+      return;
+    }
+    this.readingAckAttempt = key;
+    this.readingAckBusy = true;
+    if (this.readingEnteredSessionId === id) {
+      this.readingEnteredSessionId = '';
+    }
+    this.hub.acknowledgeReading(id, host, visible, clearing).then((_ok: boolean): void => {
+      this.readingAckBusy = false;
+      this.syncReadingAck();
+    }).catch((_err: Object): void => {
+      this.readingAckBusy = false;
+      this.syncReadingAck();
+    });
+  }
+
   private showSessionActions(item: SessionListItem | undefined): void {
     if (!item || item.origin || item.parentSessionId || !item.id || this.connectBusy ||
       this.snap.archivedSessionIds.includes(item.id) || !this.snap.connected) {
@@ -10519,9 +10686,26 @@ export struct MobileShell {
     const item: SessionListItem | undefined = this.actionItem;
     const ticket: number = this.actionTicket;
     const host: number = this.actionHost;
+    const readingAction: boolean = action === 'read' || action === 'unread';
     if (!item || this.sheet !== 'sessionActions' || !this.active || this.hub.terminalHostRevision() !== host ||
-      this.composerHost !== this.activeHostId || (action !== 'rename' && action !== 'pin' && action !== 'unpin')) {
+      this.composerHost !== this.activeHostId ||
+      (readingAction
+        ? (!this.snap.sessionReadingReady || !this.snap.connected || this.snap.sessionActionHost !== host)
+        : (action !== 'rename' && action !== 'pin' && action !== 'unpin'))) {
       return false;
+    }
+    if (readingAction) {
+      const marked: boolean = await this.hub.markSessionReading(item.id, host, action === 'unread');
+      if (ticket !== this.actionTicket || this.sheet !== 'sessionActions' || this.actionHost !== host ||
+        this.hub.terminalHostRevision() !== host || this.actionItem?.id !== item.id) {
+        return false;
+      }
+      if (!marked) {
+        return false;
+      }
+      this.flushSnapshotNow();
+      this.closeSheet();
+      return true;
     }
     const result: ActionNotice = action === 'rename' ? await this.hub.renameSession(item, title, host)
       : await this.hub.setSessionPinned(item, action === 'pin', host);
@@ -10593,6 +10777,8 @@ export struct MobileShell {
     this.inlineHost = this.activeHostId;
     this.activeChildTitle = row.title || row.name;
     this.closeSheet();
+    this.readingEnteredSessionId = '';
+    this.readingAckAttempt = '';
     const selected: Promise<void> = this.hub.selectSubagent(row.parentId, row.id, row.mode);
     this.showSelectedConversation(row.id, this.tab === TAB_TASKS, selected);
   }
@@ -11436,6 +11622,13 @@ export struct MobileShell {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
+      MobileSessionIndicator({
+        unread: this.sessionRowUnread(item.id),
+        failed: this.sessionRowFailed(item.id),
+        running: this.sessionRowRunning(item),
+        pending: this.sessionPendingKind(item.id)
+      })
+
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(12)
         .fontColor([Light.TEXT_TERTIARY])
@@ -11470,6 +11663,12 @@ export struct MobileShell {
           .backgroundColor(Light.TILE_BG)
           .maxLines(1)
       }
+      MobileSessionIndicator({
+        unread: this.sessionRowUnread(item.id),
+        failed: this.sessionRowFailed(item.id),
+        running: this.sessionRowRunning(item),
+        pending: this.sessionPendingKind(item.id)
+      })
       Text(timeLabel(item.updatedAt))
         .fontSize(12)
         .fontColor(Light.TEXT_SECONDARY)
@@ -12983,6 +13182,9 @@ export struct MobileShell {
       }
     }
     this.hidePendingSheet();
+    if (typeof this.syncReadingAck === 'function') {
+      this.syncReadingAck();
+    }
   }
 
   private onPendingGuardChanged(): void {
@@ -12992,6 +13194,7 @@ export struct MobileShell {
   private hidePendingSheet(): void {
     if (this.pendingSheetVisible) {
       this.pendingSheetVisible = false;
+      this.readingAckAttempt = '';
     }
   }
 
@@ -24394,6 +24597,8 @@ export struct MobileShell {
           item: this.actionItem,
           pinned: this.snap.pinnedSessionIds.includes(this.actionItem.id),
           pinReady: this.snap.sessionPinReady,
+          unread: this.sessionActionUnread(),
+          readingReady: this.sessionActionReadingReady(),
           perform: (action: string, title: string): Promise<boolean> => this.performSessionAction(action, title)
         })
       } else if (this.sheet === 'sessionExport') {
@@ -24980,7 +25185,7 @@ export struct MobileShell {
             ? 384
             : (this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
-            : this.sheet === 'sessionActions' ? 372 : this.sheet === 'sessionExport' ? 530
+            : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)

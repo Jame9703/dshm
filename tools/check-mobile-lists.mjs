@@ -39,6 +39,25 @@ function checkView(page) {
   assert.match(page, /this\.syncHomeViewportCompact\(\);\s*this\.scheduleComposerFocusRestore\(/);
   assert.match(page, /this\.syncRootKeyboardOpen\(\);\s*this\.syncHomeViewportCompact\(\);/);
   assert.match(page, /if \(this\.homeComposerY >= 0 && !this\.homeLayoutVisible\(\)\) \{/);
+  assert.match(page, /import \{ MobileSessionIndicator \} from '\.\/MobileSessionIndicator';/);
+  const compactRow = block(page, '  SessionCompactRow(item: SessionListItem, first: boolean, last: boolean) {', '\n  }');
+  assert.match(compactRow, /MobileSessionIndicator\(\{/);
+  assert.match(compactRow, /unread: this\.sessionRowUnread\(item\.id\)/);
+  assert.match(compactRow, /failed: this\.sessionRowFailed\(item\.id\)/);
+  assert.match(compactRow, /running: this\.sessionRowRunning\(item\)/);
+  assert.match(compactRow, /pending: this\.sessionPendingKind\(item\.id\)/);
+  assert.ok(compactRow.indexOf('MobileSessionIndicator({') < compactRow.indexOf('Text(timeLabel(item.updatedAt))'),
+    '状态指示位于时间之前');
+  assert.match(compactRow, /\.height\(52\)/, '状态指示不改变行高');
+  assert.match(page, /unread: this\.sessionActionUnread\(\),\s*readingReady: this\.sessionActionReadingReady\(\),/);
+  assert.match(page, /this\.sheet === 'sessionActions' \? 438 :/, '新增已读操作行必须增加浮窗高度');
+  assert.match(page, /this\.hub\.markSessionReading\(item\.id, host, action === 'unread'\)/);
+  assert.doesNotMatch(block(page, '  private rebuildGroups(', '\n  }'),
+    /sessionReading|sessionRowUnread|sessionPendingKind/, '已读状态不得触发分组重建');
+  assert.doesNotMatch(block(page, '  private sessionItemLazyKey(', '\n  }'),
+    /sessionReading|sessionRow|sessionPending/, '状态变化不得重排行键');
+  assert.doesNotMatch(block(page, '  private sameSessionGroupRow(', '\n  }'),
+    /sessionReading|sessionRow|sessionPending/, '状态变化不得重建组内列表');
 }
 
 function checkLogic(page) {
@@ -271,8 +290,150 @@ function checkLogic(page) {
   for (const top of [18, 193, 270]) assert.equal(homeComposerTopY(top) + 15, top);
 }
 
+function checkReadingState(page) {
+  const names = ['sessionRowUnread', 'sessionRowFailed', 'sessionRowRunning', 'sessionPendingKind',
+    'pendingItemIsPlanReview', 'readingPageVisible', 'sessionActionUnread', 'sessionActionReadingReady'];
+  const methods = names.map(name => block(page, '  private ' + name + '(', '\n  }'));
+  const source = ['class Shell {', ...methods, '}',
+    '({ shell: new Shell() })'].join('\n');
+  const { shell: state } = runInNewContext(stripTypeScriptTypes(source), {
+    PendingKind: { APPROVAL: 'approval', QUESTION: 'question' }, HubPhase: { LIVE: 'live' }
+  });
+  const row = (id, fields) => ({ sessionId: id, completedTurn: 0, readTurn: 0, manualUnread: false,
+    failed: false, unread: false, ...fields });
+  const reading = new Map();
+  reading.set('A', row('A', { completedTurn: 2, readTurn: 1, manualUnread: true, failed: true, unread: true }));
+  reading.set('B', row('B', { completedTurn: 3, readTurn: 2, manualUnread: false, failed: true, unread: true }));
+  reading.set('C', row('C', { completedTurn: 2, readTurn: 2, manualUnread: false, failed: false, unread: false }));
+  reading.set('D', row('D', { completedTurn: 0, readTurn: 0, manualUnread: true, failed: false, unread: true }));
+  reading.set('E', row('E', { completedTurn: 1, readTurn: 1, manualUnread: false, failed: true, unread: false }));
+  Object.assign(state, {
+    active: true, appForegroundActive: true, detailOpen: true, connectBusy: false,
+    composerHost: 'H', activeHostId: 'H', composerSession: 'A',
+    pendingSheetVisible: false, featureSheetVisible: false, sheetDismissing: false, sheet: '',
+    hostPickerOpen: false, aboutOpen: false, scanMode: '', huaweiAccountOpen: false, cloudSyncOpen: false,
+    systemPickerActive: false, dictationPermissionBusy: false, dictationPermissionDialogOpen: false,
+    actionItem: { id: 'A' }, actionHost: 7,
+    hub: { terminalHostRevision: () => 7 },
+    snap: { selectedSessionId: 'A', connected: true, phase: 'live', running: false,
+      sessionReading: reading, sessionReadingReady: true, sessionActionHost: 7, pending: [] }
+  });
+  const item = (id, fields = {}) => ({ id, running: false, ...fields });
+  assert.equal(state.sessionRowRunning(item('X')), false);
+  assert.equal(state.sessionRowRunning(item('X', { running: true })), true, '列表运行标记');
+  assert.equal(state.sessionRowRunning(item('A')), false, '未运行会话不借用运行态');
+  state.snap.running = true;
+  assert.equal(state.sessionRowRunning(item('A')), true, '当前选中会话以 Hub 实际运行态补充');
+  assert.equal(state.sessionRowRunning(item('B')), false, '运行态只归属对应会话');
+  assert.equal(state.sessionRowRunning(item('')), false);
+  state.snap.running = false;
+
+  assert.equal(state.sessionRowUnread('A'), true, '手动未读');
+  assert.equal(state.sessionRowFailed('A'), true, '未读失败点');
+  assert.equal(state.sessionRowUnread('B'), true, '自然完成未读');
+  assert.equal(state.sessionRowFailed('B'), true, '完成失败点');
+  assert.equal(state.sessionRowUnread('C'), false);
+  assert.equal(state.sessionRowFailed('C'), false);
+  assert.equal(state.sessionRowUnread('D'), true, '手动提醒不依赖完成轮次');
+  assert.equal(state.sessionRowUnread('E'), false);
+  assert.equal(state.sessionRowFailed('E'), false, '非未读不显示失败');
+  assert.equal(state.sessionRowUnread('missing'), false);
+  assert.equal(state.sessionRowUnread(''), false);
+  state.composerSession = 'B';
+  state.snap.selectedSessionId = 'B';
+  assert.equal(state.sessionRowUnread('B'), false, '正查看会话隐藏自然完成未读');
+  assert.equal(state.sessionRowFailed('B'), false, '正查看隐藏失败点');
+  assert.equal(state.sessionRowUnread('A'), true, '手动提醒在查看其它会话时仍显示');
+  state.detailOpen = false;
+  assert.equal(state.sessionRowUnread('B'), true, '列表显示未读');
+  state.detailOpen = true;
+  state.active = false;
+  assert.equal(state.readingPageVisible(), false, '后台不视为可见');
+  assert.equal(state.sessionRowUnread('B'), true, '后台显示未读');
+  state.active = true;
+  state.appForegroundActive = false;
+  assert.equal(state.readingPageVisible(), false, '非前台不视为可见');
+  state.appForegroundActive = true;
+  for (const [key, value] of [['sheet', 'model'], ['featureSheetVisible', true], ['sheetDismissing', true],
+    ['pendingSheetVisible', true], ['hostPickerOpen', true], ['aboutOpen', true], ['scanMode', 'qr'],
+    ['huaweiAccountOpen', true], ['cloudSyncOpen', true], ['systemPickerActive', true],
+    ['dictationPermissionBusy', true], ['dictationPermissionDialogOpen', true], ['connectBusy', true],
+    ['detailOpen', false]]) {
+    const before = state[key];
+    state[key] = value;
+    assert.equal(state.readingPageVisible(), false, '覆盖或隐藏时不可确认已读 ' + key);
+    state[key] = before;
+  }
+  assert.equal(state.readingPageVisible(), true);
+  state.composerHost = 'OTHER';
+  assert.equal(state.readingPageVisible(), false, '主机不一致');
+  state.composerHost = 'H';
+  state.composerSession = '';
+  assert.equal(state.readingPageVisible(), false, '会话为空');
+  state.composerSession = 'A';
+  state.snap.selectedSessionId = 'B';
+  assert.equal(state.readingPageVisible(), false, '选中会话不一致');
+  state.snap.selectedSessionId = 'A';
+  state.snap.connected = false;
+  assert.equal(state.readingPageVisible(), false);
+  state.snap.connected = true;
+  state.snap.phase = 'connecting';
+  assert.equal(state.readingPageVisible(), false);
+  state.snap.phase = 'live';
+  assert.equal(state.readingPageVisible(), true);
+
+  state.actionItem = { id: 'A' };
+  assert.equal(state.sessionActionUnread(), true);
+  state.actionItem = { id: 'C' };
+  assert.equal(state.sessionActionUnread(), false);
+  state.actionItem = undefined;
+  assert.equal(state.sessionActionUnread(), false);
+  assert.equal(state.sessionActionReadingReady(), false, '未选操作项不可标记已读');
+  state.actionItem = { id: 'A' };
+  assert.equal(state.sessionActionReadingReady(), true);
+  state.snap.sessionReadingReady = false;
+  assert.equal(state.sessionActionReadingReady(), false, '已读基线未就绪');
+  state.snap.sessionReadingReady = true;
+  state.snap.connected = false;
+  assert.equal(state.sessionActionReadingReady(), false, '断连不可标记');
+  state.snap.connected = true;
+  state.snap.sessionActionHost = 8;
+  assert.equal(state.sessionActionReadingReady(), false, '主机修订不一致');
+  state.snap.sessionActionHost = 7;
+  state.actionHost = -1;
+  assert.equal(state.sessionActionReadingReady(), false, '无主机票据');
+  state.actionHost = 7;
+
+  state.snap.pending = [
+    { sessionId: 'A', kind: 'question', id: 'q-a', questions: [{ planReview: false }] },
+    { sessionId: 'B', kind: 'question', id: 'p#plan-review' },
+    { sessionId: 'C', kind: 'approval', id: 'approval-c' },
+    { sessionId: '', kind: 'approval', id: 'global' },
+    { sessionId: 'D', kind: 'question', id: 'q-d', questions: [{ planReview: false }, { planReview: true }] }
+  ];
+  assert.equal(state.sessionPendingKind('A'), 'question');
+  assert.equal(state.sessionPendingKind('B'), 'plan');
+  assert.equal(state.sessionPendingKind('C'), 'approval');
+  assert.equal(state.sessionPendingKind('D'), 'plan');
+  assert.equal(state.sessionPendingKind('E'), '', '未知 sessionId 不匹配');
+  assert.equal(state.sessionPendingKind(''), '', '空 sessionId 不匹配');
+  assert.equal(state.sessionPendingKind('global'), '', '全局待答不映射到会话行');
+  state.snap.pending.push({ sessionId: 'A', kind: 'question', id: 'p-a2', questions: [{ planReview: true }] });
+  assert.equal(state.sessionPendingKind('A'), 'plan', '方案复核优先于普通问题');
+  state.snap.pending.push({ sessionId: 'A', kind: 'approval', id: 'approval-a' });
+  assert.equal(state.sessionPendingKind('A'), 'approval', '审批优先于方案与问题');
+  state.snap.pending = [
+    { sessionId: 'B', kind: 'question', id: 'q-b', questions: [{ planReview: false }] },
+    { sessionId: 'B', kind: 'question', id: 'plan-b', questions: [{ planReview: true }] }
+  ];
+  assert.equal(state.sessionPendingKind('B'), 'plan');
+  state.snap.pending = [];
+  assert.equal(state.sessionPendingKind('A'), '');
+}
+
 checkView(shell);
 checkLogic(shell);
+checkReadingState(shell);
 if (process.argv.includes('--self-test')) {
   const mutations = [
     [checkView, 'LazyForEach(group.rows,', 'ForEach(group.sessions,'],
@@ -291,12 +452,29 @@ if (process.argv.includes('--self-test')) {
     [checkLogic, '|| this.homeInput.agentPreset.length > 0 ? 46 : 0', '? 46 : 0'],
     [checkLogic, 'return this.homeInput.plan || this.homeInput.goal.length > 0 || this.homeInput.agentPreset.length > 0 ? 46 : 0;',
       'return (this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0) + (this.homeInput.agentPreset.length > 0 ? 46 : 0);'],
-    [checkLogic, 'attachHub.mobileAttachmentDraftRevision()', '0']
+    [checkLogic, 'attachHub.mobileAttachmentDraftRevision()', '0'],
+    [checkView, 'this.sheet === \'sessionActions\' ? 438 :', 'this.sheet === \'sessionActions\' ? 372 :']
   ];
   for (const [check, before, after] of mutations) {
     const mutant = shell.replace(before, after);
     assert.notEqual(mutant, shell, '变异未生效 ' + before);
     assert.throws(() => check(mutant), '未检出回归 ' + before);
   }
+  for (const [before, after] of [
+    ['if (row.manualUnread === true) { return true; }', ''],
+    ['return viewing !== id && row.completedTurn > row.readTurn;', 'return row.completedTurn > row.readTurn;'],
+    ['if (item.sessionId !== id) { continue; }', 'if (item.sessionId.length === 0) { continue; }'],
+    ["if (item.id.endsWith('#plan-review')) { return true; }", ''],
+    ["if (item.kind === PendingKind.APPROVAL) { return 'approval'; }", ''],
+    ['if (!this.sessionRowUnread(id)) { return false; }', ''],
+    ['return this.actionHost >= 0 && this.snap.sessionReadingReady && this.snap.connected &&',
+      'return this.actionHost >= 0 && this.snap.connected &&'],
+    ['if (this.pendingSheetVisible || this.featureSheetVisible || this.sheetDismissing || this.sheet.length > 0 ||',
+      'if (this.featureSheetVisible || this.sheetDismissing || this.sheet.length > 0 ||']
+  ]) {
+    const mutant = shell.replace(before, after);
+    assert.notEqual(mutant, shell, '变异未生效 ' + before);
+    assert.throws(() => checkReadingState(mutant), '未检出状态回归 ' + before);
+  }
 }
-console.log('通过手机会话搜索、归档与折叠、组内懒加载、紧凑输入卡及隐藏首页不重排检查');
+console.log('通过手机会话搜索、归档与折叠、组内懒加载、紧凑输入卡、隐藏首页不重排及会话已读状态指示检查');

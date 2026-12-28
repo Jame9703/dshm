@@ -8,6 +8,8 @@ export struct MobileSessionActions {
   @Prop item: SessionListItem;
   @Prop pinned: boolean = false;
   @Prop pinReady: boolean = false;
+  @Prop unread: boolean = false;
+  @Prop readingReady: boolean = false;
   @Prop initialRename: boolean = false;
   perform: (action: string, title: string) => Promise<boolean> = (_action: string, _title: string) => Promise.resolve(false);
   @State private editing: boolean = false;
@@ -24,14 +26,25 @@ export struct MobileSessionActions {
 
   aboutToDisappear(): void { this.mounted = false; }
 
+  private actionReady(action: string): boolean {
+    if (action === 'rename') {
+      return this.title.trim().length > 0;
+    }
+    if (action === 'read' || action === 'unread') {
+      return this.readingReady;
+    }
+    return this.pinReady;
+  }
+
   private async submit(action: string): Promise<void> {
-    if (this.busy || !this.mounted || (action === 'rename' ? !this.title.trim() : !this.pinReady)) {
+    if (this.busy || !this.mounted || !this.actionReady(action)) {
       return;
     }
     this.busy = true;
     this.failed = false;
+    const title: string = action === 'read' || action === 'unread' ? '' : this.title.trim();
     try {
-      if (!await this.perform(action, this.title.trim()) && this.mounted) {
+      if (!await this.perform(action, title) && this.mounted) {
         this.failed = true;
       }
     } catch (err) {
@@ -116,6 +129,11 @@ export struct MobileSessionActions {
         if (this.pinReady) {
           this.Option(this.pinned ? $r('app.string.mobile_session_unpin') : $r('app.string.mobile_session_pin'),
             $r('sys.symbol.pin'), (): void => { this.submit(this.pinned ? 'unpin' : 'pin'); })
+        }
+        if (this.readingReady) {
+          this.Option(this.unread ? $r('app.string.mobile_session_mark_read') : $r('app.string.mobile_session_mark_unread'),
+            this.unread ? $r('sys.symbol.envelope_open') : $r('sys.symbol.envelope'),
+            (): void => { this.submit(this.unread ? 'read' : 'unread'); })
         }
       }
       if (this.busy) {

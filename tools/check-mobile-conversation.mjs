@@ -2090,6 +2090,313 @@ async function verifyNavigation(shell) {
   await Promise.resolve();
 }
 
+async function verifyReadingAck(shell) {
+  assert.match(shell, /import \{ MobileSessionIndicator \} from '\.\/MobileSessionIndicator';/);
+  const openMethod = privateBlock(shell, 'openSession');
+  assert.match(openMethod, /this\.readingEnteredSessionId = item\.id;/);
+  assert.match(privateBlock(shell, 'openSubagentSession'), /this\.readingEnteredSessionId = '';/);
+  assert.match(privateBlock(shell, 'openChild'), /this\.readingEnteredSessionId = '';/);
+  const sync = privateBlock(shell, 'syncReadingAck');
+  assert.match(sync, /this\.hub\.acknowledgeReading\(id, host, visible, clearing\)/);
+  assert.match(sync, /snapshot\.sessionActionHost/);
+  assert.match(sync, /this\.readingEnteredSessionId === id && row\.manualUnread === true/);
+  assert.doesNotMatch(sync, /\.sessions|markSessionReading|prefetch/, '自动已读不得遍历列表、手动标记或预取');
+  const pendingSync = privateBlock(shell, 'syncPendingSheet');
+  assert.match(pendingSync, /this\.syncReadingAck\(\);/, '可见性/浮层收敛后需同步自动已读');
+  assert.match(privateBlock(shell, 'hidePendingSheet'), /this\.readingAckAttempt = '';/);
+  assert.match(privateBlock(shell, 'performSessionAction'),
+    /await this\.hub\.markSessionReading\(item\.id, host, action === 'unread'\)/);
+
+  const OpenCtor = runInNewContext(stripTypeScriptTypes('class Open {\n' + openMethod + '\n}\nOpen'), {});
+  const openState = new OpenCtor();
+  const opened = [];
+  Object.assign(openState, {
+    readingEnteredSessionId: '', readingAckAttempt: 'old', pressPrefetchTarget: 'old', pressPrefetchCancelled: true,
+    cleared: 0, prefetchCancels: 0, shown: null,
+    clearSessionPressTimers() { openState.cleared++; },
+    hub: {
+      selectSession(id) { opened.push(id); return Promise.resolve(); },
+      cancelPressPrefetch() { openState.prefetchCancels++; }
+    },
+    showSelectedConversation(id, fromTasks) { openState.shown = [id, fromTasks]; }
+  });
+  openState.openSession({ id: 'S1' }, true);
+  assert.equal(opened[0], 'S1');
+  assert.deepEqual(openState.shown, ['S1', true]);
+  assert.equal(openState.readingEnteredSessionId, 'S1', '打开会话记录新进入标记');
+  assert.equal(openState.readingAckAttempt, '');
+  assert.equal(openState.cleared, 1);
+  openState.openSession({ id: 'S2' });
+  assert.equal(openState.readingEnteredSessionId, 'S2', '新进入会话以最新目标为准');
+
+  const ackRow = fields => ({ sessionId: 'A', completedTurn: 0, readTurn: 0, manualUnread: false,
+    failed: false, unread: false, ...fields });
+  const ackMap = rows => new Map(rows.map(item => [item.sessionId, item]));
+  const ReadingAck = runInNewContext(stripTypeScriptTypes('class ReadingAck {\n'
+    + ['syncReadingAck', 'readingPageVisible'].map(name => privateBlock(shell, name)).join('\n')
+    + '\n}\nReadingAck'), { HubPhase: { LIVE: 'live' } });
+  const baseSnap = (extra = {}) => ({
+    selectedSessionId: 'A', connected: true, phase: 'live', running: false,
+    sessionReadingReady: true, sessionActionHost: 7, visibleCompletedTurn: 3,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 3, readTurn: 1 })]), ...extra
+  });
+  const make = () => {
+    const calls = [];
+    const control = { revision: 7, result: true };
+    const state = new ReadingAck();
+    Object.assign(state, {
+      active: true, appForegroundActive: true, detailOpen: true, connectBusy: false,
+      composerHost: 'H', activeHostId: 'H', composerSession: 'A',
+      pendingSheetVisible: false, featureSheetVisible: false, sheetDismissing: false, sheet: '',
+      hostPickerOpen: false, aboutOpen: false, scanMode: '', huaweiAccountOpen: false, cloudSyncOpen: false,
+      systemPickerActive: false, dictationPermissionBusy: false, dictationPermissionDialogOpen: false,
+      readingEnteredSessionId: '', readingAckSelected: '', readingAckAttempt: '', readingAckBusy: false,
+      snap: baseSnap(),
+      hub: {
+        terminalHostRevision: () => control.revision,
+        acknowledgeReading(id, host, throughTurn, entered) {
+          calls.push({ id, host, throughTurn, entered });
+          return Promise.resolve(control.result);
+        }
+      }
+    });
+    const setSnap = patch => { state.snap = { ...state.snap, ...patch }; };
+    const flush = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+    return { state, calls, control, setSnap, flush };
+  };
+
+  const blockedCases = [
+    ['列表页', s => { s.detailOpen = false; }],
+    ['后台', s => { s.active = false; }],
+    ['非前台', s => { s.appForegroundActive = false; }],
+    ['主机不一致', s => { s.composerHost = 'OTHER'; }],
+    ['活动主机不一致', s => { s.activeHostId = 'OTHER'; }],
+    ['会话为空', s => { s.composerSession = ''; }],
+    ['会话不一致', s => { s.composerSession = 'B'; }],
+    ['选中会话不一致', s => { s.snap.selectedSessionId = 'B'; }],
+    ['连接断开', s => { s.snap.connected = false; }],
+    ['未就绪阶段', s => { s.snap.phase = 'connecting'; }],
+    ['连接忙碌', s => { s.connectBusy = true; }],
+    ['已读基线未就绪', s => { s.snap.sessionReadingReady = false; }],
+    ['主机修订不一致', s => { s.control.revision = 8; }],
+    ['正文未收到完成轮次', s => { s.setSnap({ visibleCompletedTurn: 2 }); }],
+    ['已读完成', s => { s.setSnap({ sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 3, readTurn: 3 })]) }); }],
+    ['会话无已读记录', s => { s.setSnap({ sessionReading: ackMap([]) }); }],
+    ['模型浮层覆盖', s => { s.sheet = 'model'; }],
+    ['功能浮层覆盖', s => { s.featureSheetVisible = true; }],
+    ['浮层退场中', s => { s.sheetDismissing = true; }],
+    ['待答浮窗覆盖', s => { s.pendingSheetVisible = true; }],
+    ['主机选择覆盖', s => { s.hostPickerOpen = true; }],
+    ['关于浮层覆盖', s => { s.aboutOpen = true; }],
+    ['扫码覆盖', s => { s.scanMode = 'qr'; }],
+    ['华为账号覆盖', s => { s.huaweiAccountOpen = true; }],
+    ['云同步覆盖', s => { s.cloudSyncOpen = true; }],
+    ['系统选择器覆盖', s => { s.systemPickerActive = true; }],
+    ['语音权限忙碌', s => { s.dictationPermissionBusy = true; }],
+    ['语音权限弹窗', s => { s.dictationPermissionDialogOpen = true; }]
+  ];
+  for (const [label, mutate] of blockedCases) {
+    const f = make();
+    f.state.control = f.control;
+    f.state.setSnap = f.setSnap;
+    mutate(f.state);
+    f.state.syncReadingAck();
+    await f.flush();
+    assert.equal(f.calls.length, 0, label + '时不得自动确认已读');
+  }
+
+  const natural = make();
+  natural.setSnap({ visibleCompletedTurn: 2 });
+  natural.state.syncReadingAck();
+  await natural.flush();
+  assert.equal(natural.calls.length, 0, '正文未收到最新完成轮次不确认');
+  natural.setSnap({ visibleCompletedTurn: 3 });
+  natural.state.syncReadingAck();
+  await natural.flush();
+  assert.deepEqual(natural.calls, [{ id: 'A', host: 7, throughTurn: 3, entered: false }],
+    '正文收到后确认最新完成轮次');
+  assert.equal(natural.state.readingAckBusy, false);
+  natural.state.syncReadingAck();
+  await natural.flush();
+  assert.equal(natural.calls.length, 1, '同轮次不重复发送');
+  natural.setSnap({ visibleCompletedTurn: 5,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 4, readTurn: 3 })]) });
+  natural.state.syncReadingAck();
+  await natural.flush();
+  assert.equal(natural.calls.length, 2);
+  assert.deepEqual(natural.calls[1], { id: 'A', host: 7, throughTurn: 5, entered: false },
+    '后续可见只确认正文最新完成轮次');
+  natural.setSnap({ sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 4, readTurn: 5 })]) });
+  natural.state.syncReadingAck();
+  await natural.flush();
+  assert.equal(natural.calls.length, 2, '已读完成后不再发送');
+
+  const manual = make();
+  manual.setSnap({ visibleCompletedTurn: 2,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 2, readTurn: 2, manualUnread: true })]) });
+  manual.state.readingEnteredSessionId = 'A';
+  manual.state.syncReadingAck();
+  await manual.flush();
+  assert.deepEqual(manual.calls, [{ id: 'A', host: 7, throughTurn: 2, entered: true }],
+    '新进入首次确认清除手动提醒');
+  assert.equal(manual.state.readingEnteredSessionId, '');
+  manual.setSnap({ visibleCompletedTurn: 4,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 4, readTurn: 2 })]) });
+  manual.state.syncReadingAck();
+  await manual.flush();
+  assert.equal(manual.calls.length, 2);
+  assert.deepEqual(manual.calls[1], { id: 'A', host: 7, throughTurn: 4, entered: false },
+    '后续可见确认不得再以 entered 清除');
+
+  const noManual = make();
+  noManual.setSnap({ visibleCompletedTurn: 2,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 2, readTurn: 1, manualUnread: false })]) });
+  noManual.state.readingEnteredSessionId = 'A';
+  noManual.state.syncReadingAck();
+  await noManual.flush();
+  assert.deepEqual(noManual.calls, [{ id: 'A', host: 7, throughTurn: 2, entered: false }],
+    '无手动提醒时新进入不传 entered=true');
+  assert.equal(noManual.state.readingEnteredSessionId, '');
+
+  const settled = make();
+  settled.setSnap({ visibleCompletedTurn: 3,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 3, readTurn: 3, manualUnread: false })]) });
+  settled.state.readingEnteredSessionId = 'A';
+  settled.state.syncReadingAck();
+  await settled.flush();
+  assert.equal(settled.calls.length, 0);
+  assert.equal(settled.state.readingEnteredSessionId, '');
+
+  const stale = make();
+  stale.setSnap({ visibleCompletedTurn: 3,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 3, readTurn: 2 })]) });
+  stale.state.readingEnteredSessionId = 'B';
+  stale.state.syncReadingAck();
+  await stale.flush();
+  assert.equal(stale.state.readingEnteredSessionId, '');
+  assert.deepEqual(stale.calls, [{ id: 'A', host: 7, throughTurn: 3, entered: false }],
+    '旧进入标记不得作用于其它会话');
+
+  const missing = make();
+  missing.setSnap({ sessionReading: ackMap([]) });
+  missing.state.readingEnteredSessionId = 'A';
+  missing.state.syncReadingAck();
+  await missing.flush();
+  assert.equal(missing.calls.length, 0);
+  assert.equal(missing.state.readingEnteredSessionId, '');
+
+  const waiting = make();
+  waiting.setSnap({ visibleCompletedTurn: 1,
+    sessionReading: ackMap([ackRow({ sessionId: 'A', completedTurn: 3, readTurn: 1, manualUnread: true })]) });
+  waiting.state.readingEnteredSessionId = 'A';
+  waiting.state.syncReadingAck();
+  await waiting.flush();
+  assert.equal(waiting.calls.length, 0, '进入后正文未收到也不提前确认');
+  assert.equal(waiting.state.readingEnteredSessionId, 'A', '等待正文期间保留进入标记');
+  waiting.setSnap({ visibleCompletedTurn: 3 });
+  waiting.state.syncReadingAck();
+  await waiting.flush();
+  assert.deepEqual(waiting.calls, [{ id: 'A', host: 7, throughTurn: 3, entered: true }]);
+
+  const failed = make();
+  failed.control.result = false;
+  failed.state.syncReadingAck();
+  await failed.flush();
+  assert.equal(failed.calls.length, 1);
+  failed.state.syncReadingAck();
+  await failed.flush();
+  assert.equal(failed.calls.length, 1, '失败后同一可见态不循环重试');
+  failed.state.detailOpen = false;
+  failed.state.syncReadingAck();
+  failed.state.detailOpen = true;
+  failed.state.syncReadingAck();
+  await failed.flush();
+  assert.equal(failed.calls.length, 2, '重新可见后允许重新尝试一次');
+  failed.state.syncReadingAck();
+  await failed.flush();
+  assert.equal(failed.calls.length, 2);
+
+  const Perform = runInNewContext(stripTypeScriptTypes('class Perform {\n'
+    + privateBlock(shell, 'performSessionAction') + '\n}\nPerform'), { $r: key => key });
+  const marks = [];
+  const perf = new Perform();
+  Object.assign(perf, {
+    actionItem: { id: 'S1' }, actionTicket: 1, actionHost: 7, sheet: 'sessionActions', active: true,
+    composerHost: 'H', activeHostId: 'H', closed: 0, flushed: 0,
+    snap: { sessionReadingReady: true, connected: true, sessionActionHost: 7 },
+    hub: {
+      terminalHostRevision: () => 7,
+      markSessionReading(id, host, unread) { marks.push({ id, host, unread }); return Promise.resolve(true); }
+    },
+    flushSnapshotNow() { perf.flushed++; },
+    closeSheet() { perf.sheet = ''; perf.closed++; },
+    getUIContext() { return { getPromptAction: () => ({ showToast() {} }) }; }
+  });
+  assert.equal(await perf.performSessionAction('read', ''), true, '显式标为已读');
+  assert.deepEqual(marks, [{ id: 'S1', host: 7, unread: false }], '标为已读传 unread=false');
+  assert.equal(perf.sheet, '');
+  assert.equal(perf.flushed, 1);
+  assert.equal(perf.closed, 1);
+  perf.actionItem = { id: 'S2' };
+  perf.actionTicket++;
+  perf.sheet = 'sessionActions';
+  assert.equal(await perf.performSessionAction('unread', ''), true, '显式标为未读');
+  assert.deepEqual(marks[1], { id: 'S2', host: 7, unread: true }, '标为未读传 unread=true');
+  assert.equal(perf.closed, 2);
+  perf.actionItem = { id: 'S3' };
+  perf.actionTicket++;
+  perf.sheet = 'sessionActions';
+  perf.hub.markSessionReading = (id, host, unread) => {
+    marks.push({ id, host, unread });
+    return Promise.resolve(false);
+  };
+  assert.equal(await perf.performSessionAction('read', ''), false, '标记失败保持菜单');
+  assert.equal(perf.sheet, 'sessionActions');
+  assert.equal(perf.closed, 2);
+
+  const guardCases = [
+    s => { s.actionItem = undefined; },
+    s => { s.sheet = 'model'; },
+    s => { s.active = false; },
+    s => { s.composerHost = 'OTHER'; },
+    s => { s.snap.sessionReadingReady = false; },
+    s => { s.snap.connected = false; },
+    s => { s.snap.sessionActionHost = 8; },
+    s => { s.hub.terminalHostRevision = () => 8; }
+  ];
+  for (const mutate of guardCases) {
+    const g = new Perform();
+    Object.assign(g, {
+      actionItem: { id: 'G' }, actionTicket: 3, actionHost: 7, sheet: 'sessionActions', active: true,
+      composerHost: 'H', activeHostId: 'H', closed: 0, flushed: 0,
+      snap: { sessionReadingReady: true, connected: true, sessionActionHost: 7 },
+      hub: { terminalHostRevision: () => 7,
+        markSessionReading() { throw Error('守卫失效仍调用 Host'); } },
+      flushSnapshotNow() { g.flushed++; },
+      closeSheet() { g.closed++; },
+      getUIContext() { return { getPromptAction: () => ({ showToast() {} }) }; }
+    });
+    mutate(g);
+    assert.equal(await g.performSessionAction('read', ''), false, '未就绪不发送显式标记');
+    assert.equal(g.flushed + g.closed, 0);
+  }
+  const staleTicket = new Perform();
+  let staleMarks = 0;
+  Object.assign(staleTicket, {
+    actionItem: { id: 'T' }, actionTicket: 5, actionHost: 7, sheet: 'sessionActions', active: true,
+    composerHost: 'H', activeHostId: 'H', closed: 0, flushed: 0,
+    snap: { sessionReadingReady: true, connected: true, sessionActionHost: 7 },
+    hub: { terminalHostRevision: () => 7,
+      markSessionReading() { staleMarks++; staleTicket.actionTicket++; return Promise.resolve(true); } },
+    flushSnapshotNow() { staleTicket.flushed++; },
+    closeSheet() { staleTicket.closed++; },
+    getUIContext() { return { getPromptAction: () => ({ showToast() {} }) }; }
+  });
+  assert.equal(await staleTicket.performSessionAction('unread', ''), false, '过期票据不关闭菜单');
+  assert.equal(staleMarks, 1);
+  assert.equal(staleTicket.closed + staleTicket.flushed, 0);
+}
+
 function verifyFirstHistory(shell) {
   const listener = block(shell, '  private listener: HubSubscriber', '\n  };');
   const flush = block(shell, '  private flushSnapshotNow(', '\n  }');
@@ -2404,6 +2711,7 @@ function verifySheetKeyboard(source) {
 }
 
 verifySheetKeyboard(page);
+await verifyReadingAck(page);
 verifyFirstHistory(page);
 verifyComposerHeight(page);
 await verifyNavigation(page);
@@ -2420,6 +2728,25 @@ if (process.argv.includes('--self-test')) {
   assert.throws(() => verifySheetKeyboard(page.replace('this.featureSheetVisible || !this.sheetDismissing', 'false')), /旧面板不能提前解除新面板的布局约束/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.restoreComposerFocus(true);', '')), /退场开始/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.imeUnderlayHeight = this.shellHeight;', '')), /512/);
+  for (const [from, to] of [
+    ['const clearing: boolean = this.readingEnteredSessionId === id && row.manualUnread === true;',
+      'const clearing: boolean = false;'],
+    ['const key: string = `${host}:${id}:${row.completedTurn}:${visible}`;', "const key: string = 'fixed';"],
+    ['if (!this.readingPageVisible()) {\n      this.readingAckAttempt = \'\';\n      return;\n    }',
+      'if (false) {\n      return;\n    }'],
+    ['if (row.completedTurn !== 0 && row.completedTurn > visible) {\n      return;\n    }', ''],
+    ['const host: number = snapshot.sessionActionHost;', 'const host: number = 0;'],
+    ['await this.hub.markSessionReading(item.id, host, action === \'unread\')',
+      'await this.hub.markSessionReading(item.id, host, action === \'read\')'],
+    ['this.hub.acknowledgeReading(id, host, visible, clearing)', 'this.hub.acknowledgeReading(id, host, visible, false)'],
+    ['this.readingEnteredSessionId = item.id;', ''],
+    ['    if (typeof this.syncReadingAck === \'function\') {\n      this.syncReadingAck();\n    }', ''],
+    ['      this.pendingSheetVisible = false;\n      this.readingAckAttempt = \'\';', '      this.pendingSheetVisible = false;']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '变异未生效 ' + from);
+    await assert.rejects(() => verifyReadingAck(mutant), assert.AssertionError, '未检出已读确认回归 ' + from);
+  }
   for (const [from, to] of [
     ['if (next.length === 0) {', 'if (next.length === 0 || previous === next) {'],
     ['i < a.parts.length', 'i < 0']

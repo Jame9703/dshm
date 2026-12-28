@@ -1,0 +1,36 @@
+{
+  "string": [
+    {
+      "name": "mobile_session_mark_read",
+      "value": "标为已读"
+    },
+    {
+      "name": "mobile_session_mark_unread",
+      "value": "标为未读"
+    },
+    {
+      "name": "mobile_session_status_approval",
+      "value": "待审批"
+    },
+    {
+      "name": "mobile_session_status_question",
+      "value": "待回答"
+    },
+    {
+      "name": "mobile_session_status_plan",
+      "value": "计划待审"
+    },
+    {
+      "name": "mobile_session_status_running",
+      "value": "正在运行"
+    },
+    {
+      "name": "mobile_session_status_failed",
+      "value": "运行出错"
+    },
+    {
+      "name": "mobile_session_status_unread",
+      "value": "未读"
+    }
+  ]
+}

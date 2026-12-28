@@ -417,6 +417,7 @@ export type {
   OutboxEntry,
   PendingAttachment
 } from './store/SessionHub';
+export type { SessionReadingRow } from './store/SessionReading';
 
 // ── 通知策略（D3 §6：六类通知的标题/正文/优先级/点击目标 + 内容纪律 + 去重键） ──
 export {
