@@ -34,10 +34,12 @@ function source(clientSource, muxSource) {
   return stripTypeScriptTypes(code);
 }
 
-function mock(code) {
+function mock(code, firstId = 'new-terminal') {
   const timers = new Map(), messages = [], calls = [];
   let serial = 0;
-  const state = { revision: 1, session: 'S', host: 'host', online: true };
+  let nextUuid = firstId;
+  const uuids = new Set();
+  const state = { revision: 1, session: 'S', host: 'host', online: true, closeFails: false, renameFails: false };
   const hub = {
     terminalConnection: () => link, terminalHostRevision: () => state.revision,
     snapshot: () => ({ connected: state.online, selectedSessionId: state.session })
@@ -46,7 +48,8 @@ function mock(code) {
   const { Mux, Link, MobileTerminalClient } = runInNewContext(code, {
     stringifyJson: JSON.stringify, parseJson: JSON.parse,
     getString: field, getBoolean: field, getNumber: field, getRecord: field,
-    randomId: () => 'stream-' + ++serial, randomUuid: () => 'new-terminal',
+    randomId: () => 'stream-' + ++serial,
+    randomUuid: () => { uuids.add(nextUuid); return nextUuid; },
     SessionHub: { shared: () => hub }, MuxState: { OPEN: 'open' },
     KEY_ACTIVE_HOST_ID: 'host', AppStorage: { get: () => state.host },
     util: { TextEncoder: class { encodeInto(s) { return Buffer.from(s); } } },
@@ -62,7 +65,8 @@ function mock(code) {
   });
   const socket = { async send(text) { messages.push(JSON.parse(text)); return true; } };
   const carrier = Object.assign(new Mux(), { socket, state: 'open', streams: new Map(), isOpen: () => true });
-  const info = { id: 'new-terminal', state: 'running', origin: 'user', cwd: '/example' };
+  const infoFor = id => ({ id, state: 'running', origin: 'user', cwd: '/example' });
+  const info = infoFor(firstId);
   const link = Object.assign(new Link(), {
     mux: carrier,
     async call(endpoint, args, options) {
@@ -72,32 +76,57 @@ function mock(code) {
       if (endpoint === 'terminal/environment') return { ok: true, value: { cwd: '/example',
         maxInputBytes: 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20 } };
       if (endpoint === 'terminal/create') {
-        assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: info.id, cols: 70, rows: 20 });
-        return state.creation ?? { ok: true, value: info };
+        assert.ok(uuids.has(args.request.id), 'create must use a client-generated terminal id');
+        assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: args.request.id, cols: 70, rows: 20 });
+        return state.creation ?? { ok: true, value: infoFor(args.request.id) };
+      }
+      if (endpoint === 'terminal/rename') {
+        assert.ok(uuids.has(args.id), 'rename must target the owning user terminal');
+        assert.equal(typeof args.title, 'string');
+        if (state.renameBefore) await state.renameBefore(args);
+        if (state.renameThrows) throw new Error('rename rejected');
+        return { ok: !state.renameFails };
       }
       assert.equal(endpoint, 'terminal/close');
-      assert.equal(args.id, info.id);
+      assert.ok(uuids.has(args.id), 'close must target a created terminal');
+      if (state.closeFailIds?.has(args.id)) return { ok: false };
       return { ok: !state.closeFails };
     }
   });
-  const terminal = new MobileTerminalClient('S', 'host', () => {});
+  const createClient = (id, sessionId = 'S') => {
+    nextUuid = id;
+    return new MobileTerminalClient(sessionId, 'host', () => {});
+  };
+  const terminal = createClient(firstId);
+  const spawn = (id, sessionId = 'S') => createClient(id, sessionId);
   const inputs = () => messages.filter(m => m.type === 'item');
   const closes = () => calls.filter(c => c.endpoint === 'terminal/close');
+  const renames = () => calls.filter(c => c.endpoint === 'terminal/rename');
+  const openTerminal = async (target, terminalInfo) => {
+    const before = messages.length;
+    await target.open();
+    assert.equal(messages.length, before + 1);
+    const holdFrame = messages[before];
+    assert.equal(holdFrame.endpoint, 'terminal/retain');
+    assert.deepEqual(holdFrame.payload.args, { sessionId: 'S', id: terminalInfo.id });
+    const hold = carrier.streams.get(holdFrame.streamId).sink;
+    hold.onItem({ type: 'retained' });
+    assert.equal(messages.length, before + 2);
+    const attachFrame = messages[before + 1];
+    assert.equal(attachFrame.endpoint, 'terminal/attach');
+    assert.deepEqual(attachFrame.payload.args, { agentId: 'S', id: terminalInfo.id });
+    return { sink: carrier.streams.get(attachFrame.streamId).sink, holdId: holdFrame.streamId,
+      attachId: attachFrame.streamId };
+  };
   const open = async () => {
     assert.equal(calls.length + messages.length, 0, 'no automatic opening');
-    await terminal.open();
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].endpoint, 'terminal/retain');
-    assert.deepEqual(messages[0].payload.args, { sessionId: 'S', id: info.id });
-    const hold = carrier.streams.get(messages[0].streamId).sink;
-    hold.onItem({ type: 'retained' });
-    assert.equal(messages[1].endpoint, 'terminal/attach');
-    assert.deepEqual(messages[1].payload.args, { agentId: 'S', id: info.id });
+    const opened = await openTerminal(terminal, info);
     assert.equal(inputs().length, 0, 'opening never sends shell input');
-    return carrier.streams.get(messages[1].streamId).sink;
+    return opened.sink;
   };
   const baseline = { type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info };
-  return { terminal, carrier, messages, inputs, closes, calls, open, baseline, state, info, timers };
+  return { terminal, spawn, open, openTerminal, baseline, info, infoFor, state, carrier, messages, inputs, closes,
+    renames, calls, timers };
 }
 
 async function verify(clientSource, muxSource) {
@@ -273,6 +302,198 @@ async function verify(clientSource, muxSource) {
     await settle();
     assert.equal(terminal.historyCount(), 0, 'target change clears history');
   }
+  {
+    const { terminal, carrier, messages, inputs, calls, renames, open, baseline, state, info } = mock(code);
+    assert.equal(await terminal.rename('before-open'), false, 'rename before create rejected');
+    assert.equal(renames().length, 0, 'uncreated terminal sends no rename');
+    const sink = await open();
+    sink.onItem(baseline);
+    assert.equal(terminal.writable, true);
+    const callsBefore = calls.length;
+    const messagesBefore = messages.length;
+    assert.equal(await terminal.rename(''), false, 'blank title rejected');
+    assert.equal(await terminal.rename('   '), false, 'whitespace title rejected');
+    assert.equal(await terminal.rename('x'.repeat(121)), false, 'oversize title rejected');
+    assert.equal(renames().length, 0, 'invalid title sends nothing');
+    assert.equal(await terminal.rename('  build shell  '), true);
+    assert.deepEqual(JSON.parse(JSON.stringify(renames().map(c => ({ endpoint: c.endpoint, args: c.args })))),
+      [{ endpoint: 'terminal/rename', args: { agentId: 'S', id: info.id, title: 'build shell' } }]);
+    assert.equal(calls.length, callsBefore + 1, 'rename is one RPC');
+    assert.equal(messages.length, messagesBefore, 'rename never touches streams or input');
+    assert.equal(terminal.writable, true, 'rename keeps terminal ready');
+    assert.equal(terminal.transcript(), '$ ');
+    assert.equal(await terminal.rename('x'.repeat(120)), true, 'title limit inclusive');
+    assert.equal(renames().at(-1).args.title, 'x'.repeat(120));
+    state.renameFails = true;
+    assert.equal(await terminal.rename('rejected'), false, 'host rejection is not optimistic');
+    state.renameFails = false;
+    state.renameThrows = true;
+    assert.equal(await terminal.rename('throws'), false, 'transport error is not success');
+    state.renameThrows = false;
+    assert.equal(terminal.writable, true, 'failed rename keeps live shell');
+    await terminal.send('after');
+    assert.equal(inputs().length, 1, 'shell input works after rename');
+    assert.equal(messages.length, messagesBefore + 1);
+    await terminal.stop();
+    const afterStop = renames().length;
+    assert.equal(await terminal.rename('closed'), false, 'rename after close rejected');
+    assert.equal(renames().length, afterStop, 'closed terminal sends no rename');
+    assert.equal(carrier.streams.size, 0);
+  }
+  for (const change of ['session', 'revision', 'host', 'offline']) {
+    const { terminal, state, open, baseline, renames } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    if (change === 'offline') state.online = false;
+    else state[change] = change === 'revision' ? 2 : 'other';
+    assert.equal(await terminal.rename('stale'), false, 'stale target rename ' + change);
+    assert.equal(renames().length, 0, 'stale target sends no rename ' + change);
+  }
+  for (const change of ['session', 'revision', 'host', 'offline']) {
+    const { terminal, state, open, baseline, renames } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    const gate = Promise.withResolvers();
+    state.renameBefore = () => gate.promise;
+    const renaming = terminal.rename('late');
+    await settle();
+    assert.equal(renames().length, 1);
+    if (change === 'offline') state.online = false;
+    else state[change] = change === 'revision' ? 2 : 'other';
+    gate.resolve();
+    assert.equal(await renaming, false, 'late rename result ignored for ' + change);
+  }
+  {
+    const { terminal, state, open, baseline, renames, inputs, messages } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    const gate = Promise.withResolvers();
+    state.renameBefore = () => gate.promise;
+    const first = terminal.rename('first');
+    await settle();
+    assert.equal(renames().length, 1);
+    const secondAttempt = terminal.rename('second');
+    let secondResult = 'pending';
+    secondAttempt.then(value => { secondResult = value; });
+    await settle();
+    assert.equal(secondResult, false, 'concurrent rename rejected');
+    assert.equal(renames().length, 1, 'concurrent rename not sent');
+    gate.resolve();
+    assert.equal(await first, true);
+    assert.equal(await secondAttempt, false, 'concurrent rename stays rejected');
+    state.renameBefore = undefined;
+    assert.equal(await terminal.rename('third'), true, 'rename available after settle');
+    assert.deepEqual(renames().map(c => c.args.title), ['first', 'third']);
+    assert.equal(inputs().length, 0);
+    assert.equal(messages.length, 2);
+  }
+  {
+    const { terminal, state, open, baseline, renames, closes, carrier, timers } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    const gate = Promise.withResolvers();
+    state.renameBefore = () => gate.promise;
+    const renaming = terminal.rename('late-after-stop');
+    await settle();
+    assert.equal(renames().length, 1);
+    await terminal.stop();
+    assert.equal(closes().length, 1, 'close still releases while rename pending');
+    gate.resolve();
+    assert.equal(await renaming, false, 'rename late after stop rejected');
+    assert.equal(await terminal.rename('again'), false);
+    assert.equal(renames().length, 1, 'stopped client never renames');
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  {
+    const { terminal, state, open, baseline, renames, closes, info } = mock(code);
+    state.creation = { ok: true, value: { ...info, origin: 'agent' } };
+    await terminal.open();
+    await settle();
+    assert.equal(terminal.status, 'failed', 'agent-origin creation rejected');
+    assert.equal(await terminal.rename('agent'), false, 'cannot rename agent terminal');
+    assert.equal(renames().length, 0);
+    assert.equal(closes().length, 1, 'rejected agent create still released');
+  }
+  {
+    const { terminal, open, baseline, renames, closes } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    sink.onItem({ type: 'state', info: { ...baseline.info, origin: 'agent' }, writable: true });
+    await settle();
+    assert.equal(terminal.status, 'failed', 'agent ownership change closes user terminal');
+    assert.equal(await terminal.rename('agent-state'), false);
+    assert.equal(renames().length, 0);
+    assert.equal(closes().length, 1);
+  }
+  {
+    const { terminal, spawn, openTerminal, baseline, info, infoFor, state, carrier, messages, inputs,
+      closes, renames, calls, timers } = mock(code);
+    const second = spawn('second-terminal');
+    assert.notEqual(second, terminal);
+    const openedFirst = await openTerminal(terminal, info);
+    assert.equal(inputs().length, 0, 'opening first terminal sends no input');
+    const info2 = infoFor('second-terminal');
+    const openedSecond = await openTerminal(second, info2);
+    assert.equal(inputs().length, 0, 'opening second terminal sends no input');
+    assert.notEqual(openedFirst.attachId, openedSecond.attachId);
+    assert.notEqual(openedFirst.holdId, openedSecond.holdId);
+    assert.equal(carrier.streams.size, 4, 'two holds and two attachments stay isolated');
+    const baseline2 = { type: 'snapshot', sequence: 10, screen: '> ', writable: true, info: info2 };
+    openedFirst.sink.onItem(baseline);
+    openedSecond.sink.onItem(baseline2);
+    assert.equal(terminal.directory, '/example');
+    assert.equal(second.directory, '/example');
+    await terminal.send('first-cmd');
+    await second.send('second-cmd');
+    const items = inputs();
+    assert.equal(items.length, 2);
+    assert.equal(items[0].streamId, openedFirst.attachId);
+    assert.equal(items[1].streamId, openedSecond.attachId);
+    assert.equal(items[0].value.sequence, 1);
+    assert.equal(items[1].value.sequence, 1, 'input sequences independent');
+    openedFirst.sink.onItem({ type: 'ack', sequence: 1 });
+    openedSecond.sink.onItem({ type: 'ack', sequence: 1 });
+    assert.equal(terminal.acknowledged, 1);
+    assert.equal(second.acknowledged, 1);
+    openedFirst.sink.onItem({ type: 'output', sequence: 41, data: 'one\r\n' });
+    openedSecond.sink.onItem({ type: 'output', sequence: 11, data: 'two\r\n' });
+    assert.equal(terminal.transcript(), '$ one\n');
+    assert.equal(second.transcript(), '> two\n');
+    assert.equal(await terminal.rename('Shell A'), true);
+    assert.equal(await second.rename('Shell B'), true);
+    assert.deepEqual(renames().map(c => ({ id: c.args.id, title: c.args.title })), [
+      { id: info.id, title: 'Shell A' }, { id: info2.id, title: 'Shell B' }
+    ]);
+    assert.equal(calls.filter(c => c.endpoint === 'terminal/create').length, 2);
+    const cancelsBefore = messages.filter(m => m.type === 'cancel').length;
+    await terminal.stop();
+    const cancels = messages.filter(m => m.type === 'cancel').slice(cancelsBefore).map(m => m.streamId);
+    assert.equal(cancels.length, 2, 'closing first terminal cancels its two streams only');
+    assert.deepEqual(new Set(cancels), new Set([openedFirst.holdId, openedFirst.attachId]));
+    assert.deepEqual(closes().map(c => c.args.id), [info.id]);
+    assert.equal(carrier.streams.has(openedSecond.holdId), true);
+    assert.equal(carrier.streams.has(openedSecond.attachId), true);
+    assert.equal(second.writable, true, 'second terminal survives first close');
+    assert.equal(second.transcript(), '> two\n');
+    assert.equal(await second.rename('Shell B2'), true, 'rename second after first close');
+    assert.equal(renames().at(-1).args.id, info2.id);
+    await second.send('still-alive');
+    assert.equal(inputs().at(-1).streamId, openedSecond.attachId);
+    openedSecond.sink.onItem({ type: 'ack', sequence: 2 });
+    assert.equal(second.acknowledged, 2);
+    state.closeFailIds = new Set([info2.id]);
+    await second.stop();
+    assert.equal(second.status, 'closeFailed');
+    assert.equal(await second.rename('close-failed'), false, 'close-failed terminal cannot rename');
+    assert.equal(carrier.streams.size, 0, 'both stream pairs released');
+    state.closeFailIds = undefined;
+    await second.stop();
+    assert.equal(second.status, 'closed');
+    assert.equal(closes().length, 3);
+    assert.deepEqual(new Set(closes().map(c => c.args.id)), new Set([info.id, info2.id]));
+    assert.equal(carrier.streams.size, 0, 'closing every floating terminal releases all streams');
+    assert.equal(timers.size, 0);
+  }
 }
 
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
@@ -314,5 +535,20 @@ if (process.argv.includes('--self-test')) {
     /clear only local display buffer/);
   await assert.rejects(verify(client.replace('this.inflight = line;', 'this.inflight = line;\n    this.remember(line);'), mux),
     /not recorded before ack/);
+  await assert.rejects(verify(client.replace(
+    'if (this.renamePending || !this.canRename()) return false;',
+    'if (!this.canRename()) return false;'), mux), /concurrent rename rejected/);
+  await assert.rejects(verify(client.replace(
+    'if (title.length === 0 || value.length > 120) return false;',
+    'if (title.length === 0) return false;'), mux), /oversize title rejected|invalid title sends nothing/);
+  await assert.rejects(verify(client.replace(
+    'return this.owned && this.current() && this.hub.snapshot().connected;',
+    'return this.current() && this.hub.snapshot().connected;'), mux), /rename before create rejected/);
+  await assert.rejects(verify(client.replace(
+    'return renamed?.ok === true && this.canRename();',
+    'return renamed?.ok === true;'), mux), /late rename result ignored/);
+  await assert.rejects(verify(client.replace(
+    'return renamed?.ok === true && this.canRename();',
+    'return this.canRename();'), mux), /host rejection is not optimistic/);
 }
 console.log('PASS mobile terminal: create, hold, duplex input, output, acknowledgement, history and clear');

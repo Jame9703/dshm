@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "mobile_terminal_idle",
-      "value": "打开当前会话的终端，关闭面板时会释放终端。"
+      "value": "关闭浮窗会释放全部终端。"
     },
     {
       "name": "mobile_terminal_starting",
-      "value": "正在启动终端，首次启动可能需要一些时间。"
+      "value": "正在启动终端，首次可能较慢。"
     },
     {
       "name": "mobile_terminal_stopping",
-      "value": "正在关闭终端。已提交的命令可能仍在运行。"
+      "value": "正在关闭终端，已提交命令可能仍在运行。"
     },
     {
       "name": "mobile_terminal_closed",
@@ -18,19 +18,19 @@
     },
     {
       "name": "mobile_terminal_uncertain",
-      "value": "未收到输入确认，命令可能已执行。请先核对结果，避免重复执行。"
+      "value": "未收到确认，命令可能已执行，请先核对结果，避免重复执行。"
     },
     {
       "name": "mobile_terminal_close_failed",
-      "value": "未能确认终端已释放，请检查连接后重试关闭。"
+      "value": "终端可能未释放，请检查连接后重试。"
     },
     {
       "name": "mobile_terminal_failed",
-      "value": "终端连接失败。请检查主机连接、工作区授权和终端运行环境。"
+      "value": "终端连接失败，请检查主机连接、工作区授权和运行环境。"
     },
     {
       "name": "mobile_terminal_invalid",
-      "value": "请一次输入一行命令，不含控制字符，长度需在主机允许的范围内。"
+      "value": "只支持单行命令，不含控制字符，长度需在主机限制内。"
     },
     {
       "name": "mobile_terminal_readonly",
@@ -46,11 +46,11 @@
     },
     {
       "name": "mobile_terminal_local",
-      "value": "本机使用虚拟机逐行执行，仅运行你信任的命令。关闭面板不会立即中断已提交的命令。"
+      "value": "本机逐行执行，切换目录和设置变量仅对当前行有效。请只运行可信命令，关闭终端后命令可能仍在运行。"
     },
     {
       "name": "mobile_terminal_remote",
-      "value": "命令会在当前远程主机上以用户权限执行。仅运行你信任的命令。"
+      "value": "命令在当前远程主机上以用户权限执行，仅运行你信任的命令。"
     },
     {
       "name": "mobile_terminal_open",
@@ -91,6 +91,58 @@
     {
       "name": "mobile_terminal_clear_accessibility",
       "value": "清屏，仅清除当前显示，不发送指令"
+    },
+    {
+      "name": "mobile_terminal_default_title",
+      "value": "终端"
+    },
+    {
+      "name": "mobile_terminal_new",
+      "value": "新建终端"
+    },
+    {
+      "name": "mobile_terminal_limit_reached",
+      "value": "每个会话最多打开 8 个终端，请先关闭不用的终端"
+    },
+    {
+      "name": "mobile_terminal_limit_hint",
+      "value": "已达 8 个终端上限，请先关闭不用的终端"
+    },
+    {
+      "name": "mobile_terminal_tab_accessibility",
+      "value": "切换到终端 %s"
+    },
+    {
+      "name": "mobile_terminal_rename",
+      "value": "重命名"
+    },
+    {
+      "name": "mobile_terminal_rename_accessibility",
+      "value": "重命名当前终端"
+    },
+    {
+      "name": "mobile_terminal_rename_placeholder",
+      "value": "输入终端名称"
+    },
+    {
+      "name": "mobile_terminal_rename_confirm",
+      "value": "确定"
+    },
+    {
+      "name": "mobile_terminal_rename_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_terminal_rename_error_empty",
+      "value": "终端名称不能为空"
+    },
+    {
+      "name": "mobile_terminal_rename_error_long",
+      "value": "终端名称不能超过 120 个字符"
+    },
+    {
+      "name": "mobile_terminal_rename_error_failed",
+      "value": "重命名失败，请检查连接后重试"
     }
   ]
 }

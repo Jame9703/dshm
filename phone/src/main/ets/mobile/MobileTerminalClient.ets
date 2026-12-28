@@ -70,6 +70,9 @@ export class MobileTerminalClient {
   private hold: (() => void) | undefined = undefined;
   private stream: DuplexStream | undefined = undefined;
   private alive: boolean = true;
+  private owned: boolean = false;
+  private renamePending: boolean = false;
+  private renameToken: number = 0;
   private allocated: boolean = false;
   private inputBytes: number = INPUT_LIMIT;
   private frameBytes: number = INPUT_LIMIT * 4;
@@ -212,6 +215,7 @@ export class MobileTerminalClient {
       this.fail();
       return;
     }
+    this.owned = true;
     this.directory = getString(created.value, 'cwd') ?? this.directory;
     this.waitForReply();
     const sink: StreamSink = {
@@ -337,9 +341,30 @@ export class MobileTerminalClient {
     if (!await stream.send(command) && this.pending) this.fail();
   }
 
+  private canRename(): boolean {
+    return this.owned && this.current() && this.hub.snapshot().connected;
+  }
+
+  async rename(value: string): Promise<boolean> {
+    if (this.renamePending || !this.canRename()) return false;
+    const title: string = value.trim();
+    if (title.length === 0 || value.length > 120) return false;
+    const token: number = ++this.renameToken;
+    this.renamePending = true;
+    const renamed: RpcResult | undefined = await this.call('terminal/rename', {
+      'agentId': this.sessionId, 'id': this.id, 'title': title
+    });
+    if (token !== this.renameToken) return false;
+    this.renamePending = false;
+    return renamed?.ok === true && this.canRename();
+  }
+
   async stop(result: string = 'closed'): Promise<void> {
     if (!this.alive && this.status !== 'closeFailed') return;
     this.alive = false;
+    this.owned = false;
+    this.renameToken++;
+    this.renamePending = false;
     this.writable = false;
     this.pending = false;
     this.inflight = '';

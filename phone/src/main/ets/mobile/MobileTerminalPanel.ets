@@ -1,7 +1,46 @@
-import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
-import { Light, RADIUS_TILE, accentTint, dangerTint } from './MobileTheme';
+import { FrameCallback } from '@kit.ArkUI';
+import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
+import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint } from './MobileTheme';
 import { MobileTerminalClient } from './MobileTerminalClient';
 import { nativeFontList } from './MobileSettingsCopy';
+
+const MAX_TERMINALS: number = 8;
+const TITLE_LIMIT: number = 120;
+
+class TerminalTabScrollFrame extends FrameCallback {
+  private action: () => void;
+
+  constructor(action: () => void) {
+    super();
+    this.action = action;
+  }
+
+  onFrame(_frameTimeInNano: number): void {
+    this.action();
+  }
+}
+
+class MobileTerminalTab {
+  readonly id: string;
+  title: string;
+  phase: string = 'starting';
+  directory: string = '';
+  transcript: string = '';
+  line: string = '';
+  submitted: string = '';
+  canWrite: boolean = false;
+  waiting: boolean = false;
+  historyCount: number = 0;
+  browsing: boolean = false;
+  followEnd: boolean = true;
+  lastAck: number = 0;
+  client: MobileTerminalClient | undefined = undefined;
+
+  constructor(id: string, title: string) {
+    this.id = id;
+    this.title = title;
+  }
+}
 
 @Component
 export struct MobileTerminalPanel {
@@ -9,6 +48,12 @@ export struct MobileTerminalPanel {
   @Prop @Watch('onTargetChanged') hostId: string = '';
   @Prop terminalSize: number = 13;
   @Prop terminalFamily: string = '';
+  @State private tabs: MobileTerminalTab[] = [];
+  @State private activeId: string = '';
+  @State private editingId: string = '';
+  @State private renameDraft: string = '';
+  @State private renameError: string = '';
+  @State private renaming: boolean = false;
   @State private phase: string = 'idle';
   @State private transcript: string = '';
   @State private directory: string = '';
@@ -17,23 +62,48 @@ export struct MobileTerminalPanel {
   @State private waiting: boolean = false;
   @State private historyCount: number = 0;
   @State private browsing: boolean = false;
-  private client: MobileTerminalClient | undefined = undefined;
-  private lastAck: number = 0;
+  private renameToken: number = 0;
+  private serial: number = 0;
+  private titleSerial: number = 0;
   private followEnd: boolean = true;
   private transcriptScroller: Scroller = new Scroller();
+  private tabScroller: Scroller = new Scroller();
+  private tabScrollToken: number = 0;
 
   aboutToDisappear(): void {
     this.release();
   }
 
+  // Closing the floating panel releases every terminal it holds.
   private release(): void {
-    const current: MobileTerminalClient | undefined = this.client;
-    this.client = undefined;
-    current?.stop().catch((_err: Object): void => {});
+    this.tabScrollToken++;
+    const all: MobileTerminalTab[] = this.tabs;
+    this.tabs = [];
+    this.activeId = '';
+    this.clearRenameState();
+    this.resetView();
+    for (let i: number = 0; i < all.length; i++) {
+      const current: MobileTerminalClient | undefined = all[i].client;
+      all[i].client = undefined;
+      current?.stop().catch((_err: Object): void => {});
+    }
+  }
+
+  private resetView(): void {
+    this.phase = 'idle';
+    this.transcript = '';
+    this.directory = '';
+    this.line = '';
+    this.canWrite = false;
+    this.waiting = false;
+    this.historyCount = 0;
+    this.browsing = false;
+    this.followEnd = true;
   }
 
   private onTargetChanged(): void {
     this.release();
+    this.titleSerial = 0;
     this.line = '';
     this.directory = '';
     this.transcript = '';
@@ -42,22 +112,206 @@ export struct MobileTerminalPanel {
     this.waiting = false;
     this.historyCount = 0;
     this.browsing = false;
+    this.followEnd = true;
   }
 
-  private update(): void {
-    const current: MobileTerminalClient | undefined = this.client;
-    if (current === undefined) return;
-    this.phase = current.status;
-    this.directory = current.directory;
-    this.transcript = current.transcript();
-    this.canWrite = current.writable;
-    this.waiting = current.pending;
-    this.historyCount = current.historyCount();
-    this.browsing = current.browsingHistory();
-    if (current.acknowledged !== this.lastAck) {
-      this.lastAck = current.acknowledged;
-      this.line = '';
+  private activeTab(): MobileTerminalTab | undefined {
+    for (let i: number = 0; i < this.tabs.length; i++) {
+      if (this.tabs[i].id === this.activeId) return this.tabs[i];
     }
+    return undefined;
+  }
+
+  private activeClient(): MobileTerminalClient | undefined {
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab === undefined) return undefined;
+    return tab.client;
+  }
+
+  private tabById(id: string): MobileTerminalTab | undefined {
+    for (let i: number = 0; i < this.tabs.length; i++) {
+      if (this.tabs[i].id === id) return this.tabs[i];
+    }
+    return undefined;
+  }
+
+  private holdsTab(tab: MobileTerminalTab): boolean {
+    for (let i: number = 0; i < this.tabs.length; i++) {
+      if (this.tabs[i] === tab) return true;
+    }
+    return false;
+  }
+
+  private indexOfTab(id: string): number {
+    for (let i: number = 0; i < this.tabs.length; i++) {
+      if (this.tabs[i].id === id) return i;
+    }
+    return -1;
+  }
+
+  // One-shot reveal after the tab strip lays out; stale callbacks are ignored and output frames never scroll.
+  private revealTab(id: string, resized: boolean = false): void {
+    this.tabScrollToken++;
+    const token: number = this.tabScrollToken;
+    if (this.activeId !== id || this.indexOfTab(id) < 0) return;
+    this.getUIContext().postFrameCallback(new TerminalTabScrollFrame((): void => {
+      if (token !== this.tabScrollToken || this.activeId !== id) return;
+      const index: number = this.indexOfTab(id);
+      if (index < 0) return;
+      // AUTO can see the old chip as fully visible while a rename widens it.
+      this.tabScroller.scrollToIndex(index, false, resized ? ScrollAlign.CENTER : ScrollAlign.AUTO);
+    }));
+  }
+
+  private resetTab(tab: MobileTerminalTab): void {
+    tab.phase = 'starting';
+    tab.directory = '';
+    tab.transcript = '';
+    tab.line = '';
+    tab.submitted = '';
+    tab.canWrite = false;
+    tab.waiting = false;
+    tab.historyCount = 0;
+    tab.browsing = false;
+    tab.followEnd = true;
+    tab.lastAck = 0;
+  }
+
+  private attachClient(tab: MobileTerminalTab): void {
+    tab.client = new MobileTerminalClient(this.sessionId, this.hostId, (): void => {
+      this.onClientChanged(tab);
+    });
+  }
+
+  private openClient(tab: MobileTerminalTab): void {
+    const current: MobileTerminalClient | undefined = tab.client;
+    if (current === undefined) return;
+    current.open().catch((_err: Object): void => {
+      current.stop('failed').catch((_stopError: Object): void => {});
+    });
+  }
+
+  private syncTab(tab: MobileTerminalTab): void {
+    const current: MobileTerminalClient | undefined = tab.client;
+    if (current === undefined) return;
+    tab.phase = current.status;
+    tab.directory = current.directory;
+    tab.transcript = current.transcript();
+    tab.canWrite = current.writable;
+    tab.waiting = current.pending;
+    tab.historyCount = current.historyCount();
+    tab.browsing = current.browsingHistory();
+    if (current.acknowledged !== tab.lastAck) {
+      tab.lastAck = current.acknowledged;
+      if (tab.line === tab.submitted) tab.line = '';
+      tab.submitted = '';
+    }
+  }
+
+  private applyActive(tab: MobileTerminalTab): void {
+    this.phase = tab.phase;
+    this.directory = tab.directory;
+    this.transcript = tab.transcript;
+    this.line = tab.line;
+    this.canWrite = tab.canWrite;
+    this.waiting = tab.waiting;
+    this.historyCount = tab.historyCount;
+    this.browsing = tab.browsing;
+    this.followEnd = tab.followEnd;
+  }
+
+  private onClientChanged(tab: MobileTerminalTab): void {
+    if (!this.holdsTab(tab)) return;
+    this.syncTab(tab);
+    if (tab.phase === 'closed') {
+      this.removeTab(tab.id);
+      return;
+    }
+    if (this.activeId === tab.id) this.applyActive(tab);
+    this.tabs = this.tabs.slice();
+  }
+
+  private removeTab(id: string): void {
+    const index: number = this.indexOfTab(id);
+    if (index < 0) return;
+    const remaining: MobileTerminalTab[] = [];
+    for (let i: number = 0; i < this.tabs.length; i++) {
+      if (this.tabs[i].id !== id) remaining.push(this.tabs[i]);
+    }
+    const wasActive: boolean = this.activeId === id;
+    this.tabs = remaining;
+    if (this.editingId === id) this.clearRenameState();
+    if (!wasActive) return;
+    if (remaining.length === 0) {
+      this.tabScrollToken++;
+      this.activeId = '';
+      this.resetView();
+      return;
+    }
+    let next: number = index;
+    if (next >= remaining.length) next = remaining.length - 1;
+    const target: MobileTerminalTab = remaining[next];
+    this.activeId = target.id;
+    this.syncTab(target);
+    this.applyActive(target);
+    this.tabs = remaining.slice();
+    this.revealTab(target.id);
+    if (target.followEnd) this.transcriptScroller.scrollEdge(Edge.Bottom);
+  }
+
+  private startTerminal(): void {
+    if (this.sessionId.length === 0 || this.tabs.length >= MAX_TERMINALS || this.renaming) return;
+    if (this.editingId.length > 0) this.clearRenameState();
+    this.serial++;
+    this.titleSerial++;
+    const prefix: string = localizedOr(getContext(this), $r('app.string.mobile_terminal_default_title'), '终端');
+    const tab: MobileTerminalTab = new MobileTerminalTab('terminal-' + this.serial,
+      prefix + ' ' + this.titleSerial);
+    this.resetTab(tab);
+    this.tabs = this.tabs.concat([tab]);
+    this.activeId = tab.id;
+    this.attachClient(tab);
+    this.syncTab(tab);
+    this.applyActive(tab);
+    this.tabs = this.tabs.slice();
+    this.openClient(tab);
+    this.revealTab(tab.id);
+    this.transcriptScroller.scrollEdge(Edge.Bottom);
+  }
+
+  private restartActive(tab: MobileTerminalTab): void {
+    const previous: MobileTerminalClient | undefined = tab.client;
+    tab.client = undefined;
+    previous?.stop().catch((_err: Object): void => {});
+    this.resetTab(tab);
+    this.attachClient(tab);
+    this.syncTab(tab);
+    this.applyActive(tab);
+    this.tabs = this.tabs.slice();
+    this.openClient(tab);
+    this.transcriptScroller.scrollEdge(Edge.Bottom);
+  }
+
+  private selectTab(id: string): void {
+    if (this.renaming || id === this.activeId) return;
+    const target: MobileTerminalTab | undefined = this.tabById(id);
+    if (target === undefined) return;
+    if (this.editingId.length > 0) this.clearRenameState();
+    this.activeId = id;
+    this.syncTab(target);
+    this.applyActive(target);
+    this.tabs = this.tabs.slice();
+    this.revealTab(id);
+    if (target.followEnd) this.transcriptScroller.scrollEdge(Edge.Bottom);
+  }
+
+  private closeActive(): void {
+    if (this.renaming) return;
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab === undefined) return;
+    const current: MobileTerminalClient | undefined = tab.client;
+    if (current === undefined || current.status === 'stopping') return;
+    current.stop().catch((_err: Object): void => {});
   }
 
   private terminalTextSize(): number {
@@ -82,53 +336,175 @@ export struct MobileTerminalPanel {
     return this.phase === 'idle' || this.phase === 'failed' || this.phase === 'closed' || this.phase === 'uncertain';
   }
 
+  private showHistoryToolbar(): boolean {
+    if (this.phase === 'idle' || this.phase === 'closed') return false;
+    return this.transcript.length > 0 || this.historyCount > 0 || this.browsing;
+  }
+
   private handleAction(): void {
     if (this.canStart()) {
       if (this.sessionId.length === 0) return;
-      this.release();
-      this.followEnd = true;
-      this.lastAck = 0;
-      const terminal: MobileTerminalClient = new MobileTerminalClient(this.sessionId, this.hostId, (): void => {
-        this.update();
-      });
-      this.client = terminal;
-      this.update();
-      terminal.open().catch((_err: Object): void => {
-        terminal.stop('failed').catch((_stopError: Object): void => {});
-      });
+      const active: MobileTerminalTab | undefined = this.activeTab();
+      if (active === undefined) {
+        this.startTerminal();
+      } else {
+        this.restartActive(active);
+      }
     } else if (this.phase !== 'stopping') {
-      this.client?.stop().catch((_err: Object): void => {});
+      this.closeActive();
     }
   }
 
+  private setDraft(tabId: string, value: string): void {
+    if (tabId !== this.activeId) return;
+    const tab: MobileTerminalTab | undefined = this.tabById(tabId);
+    if (tab === undefined) return;
+    this.line = value;
+    tab.line = value;
+  }
+
+  private setActiveLine(value: string): void {
+    this.line = value;
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab !== undefined) tab.line = value;
+  }
+
   private recallPrevious(): void {
-    const current: MobileTerminalClient | undefined = this.client;
+    const current: MobileTerminalClient | undefined = this.activeClient();
     if (current === undefined) return;
     const recalled: string | undefined = current.historyUp(this.line);
-    if (recalled !== undefined) this.line = recalled;
+    if (recalled !== undefined) this.setActiveLine(recalled);
     this.browsing = current.browsingHistory();
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab !== undefined) tab.browsing = this.browsing;
   }
 
   private recallNext(): void {
-    const current: MobileTerminalClient | undefined = this.client;
+    const current: MobileTerminalClient | undefined = this.activeClient();
     if (current === undefined) return;
     const recalled: string | undefined = current.historyDown();
-    if (recalled !== undefined) this.line = recalled;
+    if (recalled !== undefined) this.setActiveLine(recalled);
     this.browsing = current.browsingHistory();
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab !== undefined) tab.browsing = this.browsing;
   }
 
   private clearDisplay(): void {
-    const current: MobileTerminalClient | undefined = this.client;
+    const current: MobileTerminalClient | undefined = this.activeClient();
     if (current === undefined) return;
     current.clearScreen();
   }
 
   private submit(): void {
     if (!this.canWrite || this.waiting || !this.line.trim()) return;
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab === undefined) return;
+    const current: MobileTerminalClient | undefined = tab.client;
+    if (current === undefined) return;
+    tab.submitted = this.line;
+    tab.followEnd = true;
     this.followEnd = true;
-    this.client?.send(this.line).catch((_err: Object): void => {
-      this.client?.stop('uncertain').catch((_stopError: Object): void => {});
+    current.send(this.line).catch((_err: Object): void => {
+      current.stop('uncertain').catch((_stopError: Object): void => {});
     });
+  }
+
+  private startRename(): void {
+    if (this.renaming) return;
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    if (tab === undefined) return;
+    this.editingId = tab.id;
+    this.renameDraft = tab.title;
+    this.renameError = '';
+  }
+
+  private clearRenameState(): void {
+    this.editingId = '';
+    this.renameDraft = '';
+    this.renameError = '';
+    this.renaming = false;
+    this.renameToken++;
+  }
+
+  private cancelRename(): void {
+    if (this.renaming) return;
+    this.clearRenameState();
+  }
+
+  private setRenameDraft(tabId: string, value: string): void {
+    if (this.renaming || tabId !== this.editingId) return;
+    this.renameDraft = value;
+    if (this.renameError.length > 0) this.renameError = '';
+  }
+
+  private confirmRename(): void {
+    if (this.renaming) return;
+    const tabId: string = this.editingId;
+    const tab: MobileTerminalTab | undefined = this.tabById(tabId);
+    if (tab === undefined) {
+      this.clearRenameState();
+      return;
+    }
+    const value: string = this.renameDraft.trim();
+    if (value.length === 0) {
+      this.renameError = 'empty';
+      return;
+    }
+    if (value.length > TITLE_LIMIT) {
+      this.renameError = 'long';
+      return;
+    }
+    if (value === tab.title) {
+      this.clearRenameState();
+      return;
+    }
+    const current: MobileTerminalClient | undefined = tab.client;
+    if (current === undefined) {
+      this.renameError = 'failed';
+      return;
+    }
+    this.renaming = true;
+    this.renameError = '';
+    this.renameToken++;
+    const token: number = this.renameToken;
+    current.rename(value).then((ok: boolean): void => {
+      this.finishRename(tabId, token, value, ok);
+    }).catch((_err: Object): void => {
+      this.finishRename(tabId, token, value, false);
+    });
+  }
+
+  private finishRename(tabId: string, token: number, value: string, ok: boolean): void {
+    if (token !== this.renameToken) return;
+    this.renaming = false;
+    const tab: MobileTerminalTab | undefined = this.tabById(tabId);
+    if (tab === undefined) {
+      this.clearRenameState();
+      return;
+    }
+    if (!ok) {
+      if (this.editingId === tabId) this.renameError = 'failed';
+      return;
+    }
+    tab.title = value;
+    this.tabs = this.tabs.slice();
+    if (this.editingId === tabId) this.clearRenameState();
+    this.revealTab(tabId, true);
+  }
+
+  private renameErrorText(): Resource {
+    if (this.renameError === 'empty') return $r('app.string.mobile_terminal_rename_error_empty');
+    if (this.renameError === 'long') return $r('app.string.mobile_terminal_rename_error_long');
+    return $r('app.string.mobile_terminal_rename_error_failed');
+  }
+
+  private tabStatusColor(tab: MobileTerminalTab): string {
+    if (tab.phase === 'ready') return tab.waiting ? Light.ACCENT : Light.SUCCESS;
+    if (tab.phase === 'starting' || tab.phase === 'stopping') return Light.ACCENT;
+    if (tab.phase === 'closeFailed' || tab.phase === 'failed' || tab.phase === 'uncertain') {
+      return Light.DANGER;
+    }
+    return Light.TEXT_TERTIARY;
   }
 
   private statusLabel(): Resource {
@@ -144,58 +520,269 @@ export struct MobileTerminalPanel {
     return this.waiting ? $r('app.string.mobile_terminal_waiting') : $r('app.string.mobile_terminal_ready');
   }
 
-  build() {
-    Column({ space: 10 }) {
+  @Builder
+  TerminalComposer(tabId: string) {
+    Row({ space: 8 }) {
+      TextInput({ text: this.line, placeholder: $r('app.string.mobile_terminal_placeholder') })
+        .constraintSize({ minHeight: 44 })
+        .layoutWeight(1)
+        .borderRadius(RADIUS_TILE)
+        .fontFamily(this.terminalTextFamily())
+        .fontSize(this.terminalTextSize())
+        .fontColor(Light.TEXT)
+        .backgroundColor(Light.SURFACE_ALT)
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .enabled(this.canWrite && !this.waiting)
+        .enterKeyType(EnterKeyType.Send)
+        .onChange((value: string): void => { this.setDraft(tabId, value); })
+        .onSubmit((): void => { this.submit(); })
+      Button() {
+        Text($r('app.string.mobile_terminal_run'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
+      }
+      .height(44)
+      .padding({ left: 16, right: 16 })
+      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+      .systemMaterial(actionButtonMaterial(accentTint()))
+      .focusOnTouch(false)
+      .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
+      .onClick((): void => { this.submit(); })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  TerminalTabChip(tab: MobileTerminalTab) {
+    Button() {
       Row({ space: 6 }) {
-        Text(this.statusLabel())
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
-          .layoutWeight(1)
+        Circle({ width: 6, height: 6 })
+          .fill(this.tabStatusColor(tab))
+        Text(tab.title)
+          .fontSize(13)
+          .fontWeight(tab.id === this.activeId ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(tab.id === this.activeId ? Light.ACCENT : Light.TEXT)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 120 })
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .height(32)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(tab.id === this.activeId ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+    .border({
+      width: tab.id === this.activeId ? 1 : 0.5,
+      color: tab.id === this.activeId ? Light.ACCENT : Light.TILE_BORDER
+    })
+    .borderRadius(RADIUS_PILL)
+    .focusOnTouch(false)
+    .enabled(!this.renaming)
+    .accessibilityText($r('app.string.mobile_terminal_tab_accessibility', tab.title))
+    .accessibilitySelected(tab.id === this.activeId)
+    .onClick((): void => { this.selectTab(tab.id); })
+  }
+
+  @Builder
+  TerminalTabs() {
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        List({ space: 6, scroller: this.tabScroller }) {
+          ForEach(this.tabs, (tab: MobileTerminalTab) => {
+            ListItem() {
+              this.TerminalTabChip(tab)
+            }
+          }, (tab: MobileTerminalTab): string => tab.id + ':' + tab.title + ':' + tab.phase + ':' +
+            (tab.waiting ? '1' : '0') + ':' + (tab.id === this.activeId ? '1' : '0'))
+        }
+        .listDirection(Axis.Horizontal)
+        .scrollBar(BarState.Off)
+        .alignListItem(ListItemAlign.Center)
+        .cachedCount(MAX_TERMINALS)
+        .layoutWeight(1)
+        .height(34)
+
         Button() {
-          Text($r('app.string.mobile_terminal_prev'))
+          Text($r('app.string.mobile_terminal_rename'))
             .fontSize(12)
             .fontColor(Light.TEXT_SECONDARY)
         }
-        .height(28)
-        .padding({ left: 10, right: 10 })
+        .height(32)
+        .padding({ left: 8, right: 8 })
         .backgroundColor(Light.SURFACE_ALT)
         .borderRadius(RADIUS_TILE)
         .focusOnTouch(false)
-        .enabled(this.historyCount > 0 && (this.canWrite || this.phase === 'readonly') && !this.waiting)
-        .accessibilityText($r('app.string.mobile_terminal_prev_accessibility'))
-        .onClick((): void => { this.recallPrevious(); })
+        .enabled(!this.renaming && this.editingId.length === 0 && this.tabs.length > 0)
+        .accessibilityText($r('app.string.mobile_terminal_rename_accessibility'))
+        .onClick((): void => { this.startRename(); })
+
         Button() {
-          Text($r('app.string.mobile_terminal_next'))
-            .fontSize(12)
+          Text('+')
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
             .fontColor(Light.TEXT_SECONDARY)
         }
-        .height(28)
-        .padding({ left: 10, right: 10 })
+        .width(32)
+        .height(32)
+        .padding(0)
         .backgroundColor(Light.SURFACE_ALT)
         .borderRadius(RADIUS_TILE)
         .focusOnTouch(false)
-        .enabled(this.browsing && (this.canWrite || this.phase === 'readonly') && !this.waiting)
-        .accessibilityText($r('app.string.mobile_terminal_next_accessibility'))
-        .onClick((): void => { this.recallNext(); })
-        Button() {
-          Text($r('app.string.mobile_terminal_clear'))
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-        }
-        .height(28)
-        .padding({ left: 10, right: 10 })
-        .backgroundColor(Light.SURFACE_ALT)
-        .borderRadius(RADIUS_TILE)
-        .focusOnTouch(false)
-        .enabled(this.transcript.length > 0)
-        .accessibilityText($r('app.string.mobile_terminal_clear_accessibility'))
-        .onClick((): void => { this.clearDisplay(); })
+        .enabled(!this.renaming && this.sessionId.length > 0 && this.tabs.length < MAX_TERMINALS)
+        .accessibilityText(this.tabs.length >= MAX_TERMINALS
+          ? $r('app.string.mobile_terminal_limit_reached')
+          : $r('app.string.mobile_terminal_new'))
+        .onClick((): void => { this.startTerminal(); })
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+
+      if (this.tabs.length >= MAX_TERMINALS) {
+        Text($r('app.string.mobile_terminal_limit_hint'))
+          .width('100%')
+          .fontSize(11)
+          .fontColor(Light.TEXT_TERTIARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  RenameEditor(tabId: string) {
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        TextInput({ text: this.renameDraft, placeholder: $r('app.string.mobile_terminal_rename_placeholder') })
+          .height(36)
+          .layoutWeight(1)
+          .maxLength(TITLE_LIMIT)
+          .borderRadius(RADIUS_TILE)
+          .fontSize(13)
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE_ALT)
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.renaming)
+          .enterKeyType(EnterKeyType.Done)
+          .accessibilityText($r('app.string.mobile_terminal_rename_accessibility'))
+          .onChange((value: string): void => { this.setRenameDraft(tabId, value); })
+          .onSubmit((): void => { this.confirmRename(); })
+        Button() {
+          Text($r('app.string.mobile_terminal_rename_confirm'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+        }
+        .height(36)
+        .padding({ left: 12, right: 12 })
+        .backgroundColor(Light.ACCENT)
+        .borderRadius(RADIUS_TILE)
+        .focusOnTouch(false)
+        .enabled(!this.renaming)
+        .accessibilityText($r('app.string.mobile_terminal_rename_confirm'))
+        .onClick((): void => { this.confirmRename(); })
+        Button() {
+          Text($r('app.string.mobile_terminal_rename_cancel'))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .height(36)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(Light.SURFACE_ALT)
+        .borderRadius(RADIUS_TILE)
+        .focusOnTouch(false)
+        .enabled(!this.renaming)
+        .accessibilityText($r('app.string.mobile_terminal_rename_cancel'))
+        .onClick((): void => { this.cancelRename(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.renameError.length > 0) {
+        Text(this.renameErrorText())
+          .width('100%')
+          .fontSize(12)
+          .fontColor(Light.DANGER)
+          .accessibilityText(this.renameErrorText())
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.tabs.length > 0) {
+        this.TerminalTabs()
+      }
+
+      if (this.editingId.length > 0) {
+        this.RenameEditor(this.editingId)
+      }
+
+      if (this.phase !== 'ready' || !this.showHistoryToolbar()) {
+        Text(this.statusLabel())
+          .width('100%')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+      }
+
+      if (this.showHistoryToolbar()) {
+        Row({ space: 6 }) {
+          if (this.phase === 'ready') {
+            Text(this.statusLabel())
+              .layoutWeight(1)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.SUCCESS)
+          }
+          Button() {
+            Text($r('app.string.mobile_terminal_prev'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          }
+          .height(28)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(Light.SURFACE_ALT)
+          .borderRadius(RADIUS_TILE)
+          .focusOnTouch(false)
+          .enabled(this.historyCount > 0 && (this.canWrite || this.phase === 'readonly') && !this.waiting)
+          .accessibilityText($r('app.string.mobile_terminal_prev_accessibility'))
+          .onClick((): void => { this.recallPrevious(); })
+          Button() {
+            Text($r('app.string.mobile_terminal_next'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          }
+          .height(28)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(Light.SURFACE_ALT)
+          .borderRadius(RADIUS_TILE)
+          .focusOnTouch(false)
+          .enabled(this.browsing && (this.canWrite || this.phase === 'readonly') && !this.waiting)
+          .accessibilityText($r('app.string.mobile_terminal_next_accessibility'))
+          .onClick((): void => { this.recallNext(); })
+          Button() {
+            Text($r('app.string.mobile_terminal_clear'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          }
+          .height(28)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(Light.SURFACE_ALT)
+          .borderRadius(RADIUS_TILE)
+          .focusOnTouch(false)
+          .enabled(this.transcript.length > 0)
+          .accessibilityText($r('app.string.mobile_terminal_clear_accessibility'))
+          .onClick((): void => { this.clearDisplay(); })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .alignItems(VerticalAlign.Center)
+      }
 
       Scroll(this.transcriptScroller) {
         Column({ space: 10 }) {
@@ -237,40 +824,22 @@ export struct MobileTerminalPanel {
       .borderRadius(RADIUS_TILE)
       .padding(14)
       .onTouch((event: TouchEvent): void => {
-        if (event.type === TouchType.Down) this.followEnd = false;
+        if (event.type === TouchType.Down) {
+          this.followEnd = false;
+          const tab: MobileTerminalTab | undefined = this.activeTab();
+          if (tab !== undefined) tab.followEnd = false;
+        }
       })
-      .onReachEnd((): void => { this.followEnd = true; })
+      .onReachEnd((): void => {
+        this.followEnd = true;
+        const tab: MobileTerminalTab | undefined = this.activeTab();
+        if (tab !== undefined) tab.followEnd = true;
+      })
 
       if (this.canWrite || this.phase === 'readonly') {
-        Row({ space: 8 }) {
-          TextInput({ text: this.line, placeholder: $r('app.string.mobile_terminal_placeholder') })
-            .constraintSize({ minHeight: 44 })
-            .layoutWeight(1)
-            .borderRadius(RADIUS_TILE)
-            .fontFamily(this.terminalTextFamily())
-            .fontSize(this.terminalTextSize())
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.SURFACE_ALT)
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .enabled(this.canWrite && !this.waiting)
-            .enterKeyType(EnterKeyType.Send)
-            .onChange((value: string): void => { this.line = value; })
-            .onSubmit((): void => { this.submit(); })
-          Button() {
-            Text($r('app.string.mobile_terminal_run'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(Color.White)
-          }
-          .height(44)
-          .padding({ left: 16, right: 16 })
-          .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
-          .focusOnTouch(false)
-          .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
-          .onClick((): void => { this.submit(); })
-        }
-        .width('100%')
+        ForEach([this.activeId], (tabId: string) => {
+          this.TerminalComposer(tabId)
+        }, (tabId: string): string => tabId)
       }
 
       Button() {
@@ -285,7 +854,7 @@ export struct MobileTerminalPanel {
       .backgroundColor(immersiveMaterialSupported() ? (this.canStart() ? accentTint() : dangerTint())
         : (this.canStart() ? Light.ACCENT : Light.DANGER))
       .systemMaterial(actionButtonMaterial(this.canStart() ? accentTint() : dangerTint()))
-      .enabled(this.phase !== 'stopping' && (!this.canStart() || this.sessionId.length > 0))
+      .enabled(this.phase !== 'stopping' && !this.renaming && (!this.canStart() || this.sessionId.length > 0))
       .onClick((): void => { this.handleAction(); })
     }
     .width('100%')

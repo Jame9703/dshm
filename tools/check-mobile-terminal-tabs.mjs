@@ -1,0 +1,711 @@
+#!/usr/bin/env node
+// 手机终端多标签回归：在内存中挂载 MobileTerminalPanel 的真实状态方法，
+// 用合成客户端验证新建、切换、重命名、关闭与释放，不触碰设备、网络或真实进程。
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import { setImmediate as settle } from 'node:timers/promises';
+
+const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
+const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
+const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
+const panel = read(panelPath);
+const resources = JSON.parse(read(resourcesPath)).string;
+const UI_METHODS = new Set(['TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
+
+function skipQuoted(text, index) {
+  const quote = text[index];
+  let i = index + 1;
+  while (i < text.length) {
+    if (text[i] === '\\') { i += 2; continue; }
+    if (text[i] === quote) return i + 1;
+    i++;
+  }
+  return i;
+}
+
+function balancedEnd(text, openIndex) {
+  const pairs = { '(': ')', '{': '}', '[': ']' };
+  const open = text[openIndex];
+  const close = pairs[open];
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'" || ch === '"' || ch === '`') { i = skipQuoted(text, i) - 1; continue; }
+    if (ch === '/' && text[i + 1] === '/') {
+      const nl = text.indexOf('\n', i);
+      if (nl < 0) return -1;
+      i = nl;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end < 0) return -1;
+      i = end + 1;
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function sliceBlock(source, marker) {
+  const start = source.indexOf(marker);
+  assert.ok(start >= 0, 'missing ' + marker);
+  const open = source.indexOf('{', start);
+  const close = balancedEnd(source, open);
+  assert.ok(close > open, 'unclosed ' + marker);
+  return source.slice(start, close + 1);
+}
+
+function extractMethods(source) {
+  const structStart = source.indexOf('export struct MobileTerminalPanel {');
+  assert.ok(structStart >= 0, 'missing MobileTerminalPanel');
+  const bodyOpen = source.indexOf('{', structStart);
+  const bodyClose = balancedEnd(source, bodyOpen);
+  const body = source.slice(bodyOpen + 1, bodyClose);
+  const re = /^  (?! )(?:private\s+)?(?:async\s+)?([A-Za-z0-9_]+)\([^\n]*\)[^\n]*\{/gm;
+  const methods = [];
+  let match;
+  while ((match = re.exec(body))) {
+    if (UI_METHODS.has(match[1])) continue;
+    const start = match.index;
+    const open = body.indexOf('{', start);
+    const close = balancedEnd(body, open);
+    assert.ok(close > open, 'unclosed method ' + match[1]);
+    methods.push(body.slice(start, close + 1));
+    re.lastIndex = close + 1;
+  }
+  return methods;
+}
+
+function buildHarness(source, sandbox) {
+  const constants = [...source.matchAll(/^const (MAX_TERMINALS|TITLE_LIMIT): number = \d+;/gm)].map(m => m[0]).join('\n');
+  assert.match(constants, /MAX_TERMINALS: number = 8/);
+  const tabClass = sliceBlock(source, 'class MobileTerminalTab {');
+  const frameClass = sliceBlock(source, 'class TerminalTabScrollFrame extends FrameCallback {');
+  const methods = extractMethods(source);
+  for (const name of [
+    'release', 'startTerminal', 'selectTab', 'closeActive', 'confirmRename', 'onClientChanged', 'removeTab', 'syncTab',
+    'revealTab', 'showHistoryToolbar'
+  ]) {
+    assert.ok(methods.some(m => new RegExp('\\b' + name + '\\(').test(m)), 'panel missing ' + name);
+  }
+  const code = [constants, tabClass, frameClass, 'class Harness {', ...methods, '}'].join('\n');
+  return runInNewContext(stripTypeScriptTypes(code) + '\n;({ Harness })', sandbox).Harness;
+}
+
+function makeSandbox(instances) {
+  let serial = 0;
+  class FakeClient {
+    constructor(sessionId, hostId, changed) {
+      this.serial = ++serial;
+      this.sessionId = sessionId;
+      this.hostId = hostId;
+      this.changed = changed;
+      this.status = 'starting';
+      this.directory = '';
+      this.writable = false;
+      this.pending = false;
+      this.acknowledged = 0;
+      this.openCalls = 0;
+      this.stopCalls = 0;
+      this.stopResults = [];
+      this.sendCalls = [];
+      this.renameCalls = [];
+      this.text = '';
+      this.historyCountValue = 0;
+      this.browsingValue = false;
+      this.historyUpValue = undefined;
+      this.historyDownValue = undefined;
+      this.renameHandler = undefined;
+      instances.push(this);
+    }
+    transcript() { return this.text; }
+    historyCount() { return this.historyCountValue; }
+    browsingHistory() { return this.browsingValue; }
+    async open() { this.openCalls++; }
+    async stop(result = 'closed') { this.stopCalls++; this.stopResults.push(result); }
+    async send(line) { this.sendCalls.push(line); }
+    clearScreen() { this.text = ''; this.emit(); }
+    historyUp() { return this.historyUpValue; }
+    historyDown() { return this.historyDownValue; }
+    async rename(value) {
+      this.renameCalls.push(value);
+      if (this.renameHandler !== undefined) return await this.renameHandler(value);
+      return true;
+    }
+    emit() { this.changed(); }
+    emitReady(text) {
+      this.status = 'ready';
+      this.writable = true;
+      this.pending = false;
+      this.text = text;
+      this.emit();
+    }
+  }
+  return {
+    MobileTerminalClient: FakeClient,
+    FrameCallback: class {},
+    Edge: { Bottom: 'bottom' },
+    ScrollAlign: { AUTO: 'AUTO', START: 'START', CENTER: 'CENTER', END: 'END' },
+    $r: name => name,
+    getContext: () => ({}),
+    localizedOr: (_ctx, _id, fallback) => fallback,
+    nativeFontList: () => 'monospace'
+  };
+}
+
+function makePanel(Harness) {
+  const h = new Harness();
+  h.sessionId = 'S';
+  h.hostId = '';
+  h.terminalSize = 13;
+  h.terminalFamily = '';
+  h.tabs = [];
+  h.activeId = '';
+  h.editingId = '';
+  h.renameDraft = '';
+  h.renameError = '';
+  h.renaming = false;
+  h.phase = 'idle';
+  h.transcript = '';
+  h.directory = '';
+  h.line = '';
+  h.canWrite = false;
+  h.waiting = false;
+  h.historyCount = 0;
+  h.browsing = false;
+  h.renameToken = 0;
+  h.serial = 0;
+  h.titleSerial = 0;
+  h.followEnd = true;
+  h.scrollCalls = 0;
+  h.transcriptScroller = { scrollEdge: () => { h.scrollCalls++; } };
+  h.tabScrollToken = 0;
+  h.tabScrollCalls = [];
+  h.tabScrollFrames = [];
+  h.tabScroller = {
+    scrollToIndex: (index, smooth, align) => {
+      h.tabScrollCalls.push({ index, smooth, align });
+    }
+  };
+  h.getUIContext = () => ({
+    postFrameCallback: frame => { h.tabScrollFrames.push(frame); }
+  });
+  return h;
+}
+
+function flushFrames(h, limit = h.tabScrollFrames.length) {
+  let remaining = limit;
+  while (h.tabScrollFrames.length > 0 && remaining > 0) {
+    h.tabScrollFrames.shift().onFrame(0);
+    remaining--;
+  }
+}
+
+async function runLogic(source) {
+  const instances = [];
+  const sandbox = makeSandbox(instances);
+  const Harness = buildHarness(source, sandbox);
+  const fresh = () => makePanel(Harness);
+
+  // 默认空闲，不自动分配；手动打开后才有第一个终端。
+  {
+    const h = fresh();
+    assert.equal(h.tabs.length, 0);
+    assert.equal(h.activeTab(), undefined);
+    assert.equal(h.canStart(), true);
+    h.handleAction();
+    await settle();
+    assert.equal(h.tabs.length, 1);
+    assert.equal(instances.length, 1);
+    assert.equal(instances[0].openCalls, 1);
+    assert.equal(h.tabs[0].title, '终端 1');
+  }
+
+  // 切换保留输出、草稿、待确认和历史；旧 onChange 与回包不串标签；ack 只清对应命令。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.handleAction();
+    await settle();
+    const first = h.tabs[0];
+    const c1 = first.client;
+    c1.directory = '/work';
+    c1.historyCountValue = 2;
+    c1.emitReady('first output');
+    h.setDraft(first.id, 'draft one');
+    h.startTerminal();
+    await settle();
+    assert.equal(h.tabs.length, 2);
+    const second = h.tabs[1];
+    const c2 = second.client;
+    assert.equal(h.activeId, second.id);
+    c2.emitReady('second output');
+    h.setDraft(second.id, 'cmd two');
+    h.submit();
+    assert.equal(c2.sendCalls[0], 'cmd two');
+    assert.equal(second.submitted, 'cmd two');
+    c2.pending = true;
+    c2.emit();
+    assert.equal(h.waiting, true);
+
+    h.selectTab(first.id);
+    assert.equal(h.activeId, first.id);
+    assert.equal(h.line, 'draft one');
+    assert.equal(h.transcript, 'first output');
+    assert.equal(h.directory, '/work');
+    assert.equal(h.historyCount, 2);
+    assert.equal(h.waiting, false);
+    // 旧标签的 onChange 迟到不得覆盖当前草稿。
+    h.setDraft(second.id, 'stale second');
+    assert.equal(h.line, 'draft one');
+    assert.equal(second.line, 'cmd two');
+    // 非活动标签的待确认与输出保留，且不得改动活动状态。
+    c2.text = 'second output more';
+    c2.emit();
+    assert.equal(h.transcript, 'first output');
+    assert.equal(h.line, 'draft one');
+    h.selectTab(second.id);
+    assert.equal(h.waiting, true);
+    assert.equal(h.transcript, 'second output more');
+    h.selectTab(first.id);
+    // 在等待期间写入的新草稿与已提交命令不同，ack 只能清掉对应的已确认命令。
+    h.selectTab(second.id);
+    h.setDraft(second.id, 'cmd two changed');
+    c2.pending = false;
+    c2.acknowledged = 1;
+    c2.emit();
+    assert.equal(second.line, 'cmd two changed', 'ack must not clear a different draft');
+    assert.equal(h.line, 'cmd two changed');
+    h.selectTab(first.id);
+    assert.equal(h.line, 'draft one', 'inactive ack must not touch active draft');
+    assert.equal(h.transcript, 'first output');
+
+    c1.historyUpValue = 'prev command';
+    h.recallPrevious();
+    assert.equal(h.line, 'prev command');
+    assert.equal(first.line, 'prev command');
+    assert.equal(c1.sendCalls.length, 0);
+    c1.historyDownValue = 'draft one';
+    h.recallNext();
+    assert.equal(h.line, 'draft one');
+    assert.equal(first.line, 'draft one');
+    h.clearDisplay();
+    assert.equal(h.transcript, '');
+    assert.equal(second.transcript.length > 0, true);
+    c1.emitReady('again');
+    assert.equal(h.transcript, 'again');
+  }
+
+  // 重命名：空值/超长校验、取消、确认、后端失败与异常均保留明确错误，不串到其他标签。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.handleAction();
+    await settle();
+    const first = h.tabs[0];
+    const client = first.client;
+    client.emitReady('ready');
+    h.startRename();
+    assert.equal(h.editingId, first.id);
+    assert.equal(h.renameDraft, '终端 1');
+    assert.equal(h.renameError, '');
+    h.setRenameDraft(first.id, '   ');
+    h.confirmRename();
+    assert.equal(h.renameError, 'empty');
+    assert.equal(client.renameCalls.length, 0);
+    h.setRenameDraft(first.id, 'x'.repeat(121));
+    h.confirmRename();
+    assert.equal(h.renameError, 'long');
+    assert.equal(client.renameCalls.length, 0);
+    h.setRenameDraft(first.id, '  改名后  ');
+    assert.equal(h.renameError, '');
+    h.confirmRename();
+    assert.equal(h.renaming, true);
+    assert.equal(client.renameCalls[0], '改名后');
+    await settle();
+    assert.equal(h.renaming, false);
+    assert.equal(first.title, '改名后');
+    assert.equal(h.editingId, '');
+    // 未修改标题不发请求。
+    h.startRename();
+    h.confirmRename();
+    assert.equal(client.renameCalls.length, 1);
+    assert.equal(h.editingId, '');
+    // 后端校验失败。
+    h.startRename();
+    client.renameHandler = () => false;
+    h.setRenameDraft(first.id, '失败标题');
+    h.confirmRename();
+    await settle();
+    assert.equal(h.renameError, 'failed');
+    assert.equal(first.title, '改名后');
+    assert.equal(h.editingId, first.id);
+    assert.equal(h.renaming, false);
+    h.setRenameDraft(first.id, '重试标题');
+    assert.equal(h.renameError, '');
+    // 请求异常同样提示失败，取消不提交且清状态。
+    client.renameHandler = () => Promise.reject(new Error('offline'));
+    h.confirmRename();
+    await settle();
+    assert.equal(h.renameError, 'failed');
+    h.cancelRename();
+    assert.equal(h.editingId, '');
+    assert.equal(h.renameDraft, '');
+    assert.equal(h.renameError, '');
+    client.renameHandler = () => true;
+    h.startRename();
+    h.setRenameDraft(first.id, '请求中');
+    const pending = Promise.withResolvers();
+    client.renameHandler = () => pending.promise;
+    h.confirmRename();
+    assert.equal(h.renaming, true);
+    h.startTerminal();
+    assert.equal(h.tabs.length, 1, 'renaming blocks new terminal');
+    h.cancelRename();
+    assert.equal(h.editingId, first.id, 'cancel is ignored while pending');
+    pending.resolve(true);
+    await settle();
+    assert.equal(first.title, '请求中');
+    assert.equal(h.editingId, '');
+  }
+
+  // 关闭当前终端保留其他标签；关闭失败保留并重试；最后一个关闭后可重新打开。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.handleAction();
+    await settle();
+    const first = h.tabs[0];
+    first.client.emitReady('one');
+    h.startTerminal();
+    await settle();
+    const second = h.tabs[1];
+    const c2 = second.client;
+    c2.emitReady('two');
+    h.closeActive();
+    assert.equal(c2.stopCalls, 1);
+    c2.status = 'stopping';
+    c2.emit();
+    assert.equal(h.phase, 'stopping');
+    c2.status = 'closed';
+    c2.emit();
+    assert.equal(h.tabs.length, 1);
+    assert.equal(h.activeId, first.id);
+    assert.equal(h.transcript, 'one');
+    assert.equal(h.phase, 'ready');
+
+    // 关闭失败：保留标签并允许再次关闭。
+    const c1 = first.client;
+    h.closeActive();
+    assert.equal(c1.stopCalls, 1);
+    c1.status = 'closeFailed';
+    c1.writable = false;
+    c1.emit();
+    assert.equal(h.tabs.length, 1);
+    assert.equal(h.phase, 'closeFailed');
+    assert.equal(h.canStart(), false);
+    h.closeActive();
+    assert.equal(c1.stopCalls, 2, 'close failure must allow retry');
+    c1.status = 'stopping';
+    c1.emit();
+    c1.status = 'closed';
+    c1.emit();
+    assert.equal(h.tabs.length, 0);
+    assert.equal(h.activeId, '');
+    assert.equal(h.phase, 'idle');
+    assert.equal(h.canStart(), true);
+    h.handleAction();
+    await settle();
+    assert.equal(h.tabs.length, 1);
+    assert.equal(h.tabs[0].title, '终端 3');
+    assert.equal(h.tabs[0].client.openCalls, 1);
+  }
+
+  // 单会话上限 8 个；空会话不允许创建。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.sessionId = '';
+    h.startTerminal();
+    assert.equal(h.tabs.length, 0);
+    h.sessionId = 'S';
+    for (let i = 0; i < 10; i++) h.startTerminal();
+    await settle();
+    assert.equal(h.tabs.length, 8);
+    assert.equal(instances.length, 8);
+    assert.equal(h.tabs[7].title, '终端 8');
+  }
+
+  // 关闭浮窗（release）与目标变化释放全部客户端并忽略迟到回调。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.startTerminal();
+    h.startTerminal();
+    h.startTerminal();
+    await settle();
+    const oldClients = instances.slice();
+    const oldTabs = Array.from(h.tabs);
+    h.sessionId = 'S2';
+    h.hostId = 'host-2';
+    h.onTargetChanged();
+    assert.equal(h.tabs.length, 0);
+    assert.equal(h.activeId, '');
+    assert.equal(h.phase, 'idle');
+    for (const client of oldClients) assert.equal(client.stopCalls, 1);
+    oldClients[0].emitReady('late output');
+    assert.equal(h.tabs.length, 0);
+    assert.equal(h.transcript, '');
+    h.sessionId = 'S3';
+    h.startTerminal();
+    await settle();
+    const current = h.tabs[0];
+    const currentClient = current.client;
+    currentClient.emitReady('current');
+    h.aboutToDisappear();
+    assert.equal(h.tabs.length, 0);
+    assert.equal(currentClient.stopCalls, 1);
+    currentClient.emitReady('after release');
+    assert.equal(h.tabs.length, 0);
+    assert.equal(h.phase, 'idle');
+    assert.equal(oldTabs.length, 3);
+  }
+
+  // 新建终端（含第 4 个之后）滚到选中项，旧回调被令牌拦截，逐帧输出不触发滚动。
+  {
+    instances.length = 0;
+    const h = fresh();
+    for (let i = 0; i < 5; i++) h.startTerminal();
+    await settle();
+    assert.equal(h.tabs.length, 5);
+    assert.equal(h.tabScrollFrames.length, 5);
+    h.tabScrollFrames[0].onFrame(0);
+    assert.equal(h.tabScrollCalls.length, 0, 'stale creation frame ignored');
+    flushFrames(h);
+    assert.equal(h.tabScrollCalls.length, 1);
+    assert.deepEqual(h.tabScrollCalls[0], { index: 4, smooth: false, align: 'AUTO' });
+    assert.equal(h.activeId, h.tabs[4].id);
+
+    // 点选半露出标签：只认最新一次选择回调。
+    h.tabScrollFrames.length = 0;
+    h.tabScrollCalls.length = 0;
+    h.selectTab(h.tabs[1].id);
+    h.selectTab(h.tabs[2].id);
+    assert.equal(h.tabScrollFrames.length, 2);
+    h.tabScrollFrames[0].onFrame(0);
+    assert.equal(h.tabScrollCalls.length, 0, 'old selection callback ignored');
+    flushFrames(h);
+    assert.deepEqual(h.tabScrollCalls, [{ index: 2, smooth: false, align: 'AUTO' }]);
+
+    // 输出帧、等待状态和手动草稿均不得触发标签滚动。
+    h.tabScrollFrames.length = 0;
+    h.tabScrollCalls.length = 0;
+    h.tabs[2].client.emitReady('line one');
+    h.tabs[1].client.emitReady('other line');
+    h.tabs[2].client.text = 'line one more';
+    h.tabs[2].client.pending = true;
+    h.tabs[2].client.emit();
+    h.setDraft(h.tabs[2].id, 'draft stays');
+    assert.equal(h.tabScrollFrames.length, 0, 'stream output must not schedule tab scroll');
+    assert.equal(h.tabScrollCalls.length, 0);
+    assert.equal(h.line, 'draft stays');
+    assert.equal(h.activeId, h.tabs[2].id);
+  }
+
+  // 重命名变宽成功后滚到选中项；失败与取消不滚动。
+  {
+    instances.length = 0;
+    const h = fresh();
+    for (let i = 0; i < 4; i++) h.startTerminal();
+    await settle();
+    h.tabScrollFrames.length = 0;
+    h.tabScrollCalls.length = 0;
+    const target = h.tabs[1];
+    h.selectTab(target.id);
+    flushFrames(h);
+    h.tabScrollCalls.length = 0;
+
+    h.startRename();
+    h.setRenameDraft(target.id, '一个明显变宽的终端名称');
+    target.client.renameHandler = () => false;
+    h.confirmRename();
+    await settle();
+    assert.equal(h.renameError, 'failed');
+    assert.equal(h.tabScrollFrames.length, 0, 'failed rename does not scroll');
+
+    target.client.renameHandler = () => true;
+    h.setRenameDraft(target.id, '一个明显变宽的终端名称');
+    h.confirmRename();
+    await settle();
+    assert.equal(target.title, '一个明显变宽的终端名称');
+    assert.equal(h.editingId, '');
+    assert.equal(h.tabScrollFrames.length, 1);
+    flushFrames(h);
+    assert.deepEqual(h.tabScrollCalls, [{ index: 1, smooth: false, align: 'CENTER' }]);
+  }
+
+  // 关闭当前标签切换到后继标签时滚到新的选中项，关闭前的旧选择回调失效。
+  {
+    instances.length = 0;
+    const h = fresh();
+    for (let i = 0; i < 4; i++) h.startTerminal();
+    await settle();
+    h.tabScrollFrames.length = 0;
+    h.tabScrollCalls.length = 0;
+    h.selectTab(h.tabs[2].id);
+    assert.equal(h.tabScrollFrames.length, 1);
+    const closing = h.tabs[2];
+    const successor = h.tabs[3].id;
+    closing.client.status = 'closed';
+    closing.client.emit();
+    assert.equal(h.tabs.length, 3);
+    assert.equal(h.activeId, successor);
+    assert.equal(h.tabs[2].id, successor);
+    assert.equal(h.tabScrollFrames.length, 2);
+    h.tabScrollFrames[0].onFrame(0);
+    assert.equal(h.tabScrollCalls.length, 0, 'pending select frame ignored after close');
+    flushFrames(h);
+    assert.deepEqual(h.tabScrollCalls, [{ index: 2, smooth: false, align: 'AUTO' }]);
+
+    // 释放/切换目标后，已排队回调不得再操作滚动。
+    h.tabScrollFrames.length = 0;
+    h.tabScrollCalls.length = 0;
+    h.selectTab(h.tabs[0].id);
+    assert.equal(h.tabScrollFrames.length, 1);
+    h.onTargetChanged();
+    h.tabScrollCalls.length = 0;
+    flushFrames(h);
+    assert.equal(h.tabScrollCalls.length, 0, 'released panel ignores queued scroll');
+  }
+
+  // idle/closed 无内容不显示无效工具栏；有输出或历史才显示，错误/uncertain 仍有完整状态文案。
+  {
+    instances.length = 0;
+    const h = fresh();
+    assert.equal(h.phase, 'idle');
+    assert.equal(h.showHistoryToolbar(), false, 'idle hides toolbar');
+    h.phase = 'closed';
+    h.transcript = 'stale output';
+    h.historyCount = 2;
+    assert.equal(h.showHistoryToolbar(), false, 'closed hides toolbar');
+    h.phase = 'idle';
+    h.transcript = '';
+    h.historyCount = 0;
+    h.handleAction();
+    await settle();
+    assert.equal(h.phase, 'starting');
+    assert.equal(h.showHistoryToolbar(), false, 'empty starting hides toolbar');
+    const first = h.tabs[0];
+    const client = first.client;
+    client.emitReady('output');
+    assert.equal(h.showHistoryToolbar(), true);
+    h.clearDisplay();
+    assert.equal(h.transcript, '');
+    assert.equal(h.showHistoryToolbar(), false, 'cleared output with no history hides toolbar');
+    client.emitReady('again');
+    client.status = 'uncertain';
+    client.emit();
+    assert.equal(h.phase, 'uncertain');
+    assert.equal(h.statusLabel(), 'app.string.mobile_terminal_uncertain');
+    assert.equal(h.showHistoryToolbar(), true);
+    client.status = 'closed';
+    client.emit();
+    assert.equal(h.phase, 'idle');
+    assert.equal(h.showHistoryToolbar(), false);
+  }
+}
+
+function verifyStatic(source, table) {
+  const names = new Set(table.map(row => row.name));
+  for (const row of table) assert.ok(row.name && typeof row.value === 'string' && row.value.length > 0, 'empty resource ' + row.name);
+  for (const match of source.matchAll(/app\.string\.([A-Za-z0-9_]+)/g)) {
+    assert.ok(names.has(match[1]), 'missing resource ' + match[1]);
+  }
+  for (const name of [
+    'mobile_terminal_prev', 'mobile_terminal_next', 'mobile_terminal_clear',
+    'mobile_terminal_prev_accessibility', 'mobile_terminal_next_accessibility', 'mobile_terminal_clear_accessibility',
+    'mobile_terminal_default_title', 'mobile_terminal_new', 'mobile_terminal_limit_reached', 'mobile_terminal_limit_hint',
+    'mobile_terminal_tab_accessibility', 'mobile_terminal_rename', 'mobile_terminal_rename_accessibility',
+    'mobile_terminal_rename_placeholder', 'mobile_terminal_rename_confirm', 'mobile_terminal_rename_cancel',
+    'mobile_terminal_rename_error_empty', 'mobile_terminal_rename_error_long', 'mobile_terminal_rename_error_failed'
+  ]) assert.ok(names.has(name), 'missing ' + name);
+  assert.match(source, /const MAX_TERMINALS: number = 8;/);
+  assert.match(source, /aboutToDisappear\(\): void \{\s*this\.release\(\);/);
+  assert.doesNotMatch(source, /aboutToAppear\(/, 'must not allocate terminal on mount');
+  assert.match(source, /Text\('\+'\)/, 'plus button retained');
+  assert.match(source, /\.maxLength\(TITLE_LIMIT\)/, 'rename input uses shared title limit');
+  assert.match(source, /current\.rename\(value\)\.then\(\(ok: boolean\): void =>/, 'rename waits for backend boolean');
+  assert.match(source, /private finishRename\([\s\S]*?tab\.title = value;[\s\S]*?this\.tabs = this\.tabs\.slice\(\);/, 'rename failure keeps title, success refreshes');
+  assert.match(source, /accessibilityText\(\$r\('app\.string\.mobile_terminal_tab_accessibility', tab\.title\)\)/, 'tab accessibility');
+  assert.match(source, /accessibilityText\(\$r\('app\.string\.mobile_terminal_rename_accessibility'\)\)/, 'rename entry accessibility');
+  assert.match(source, /ForEach\(\[this\.activeId\], \(tabId: string\) =>/, 'composer keyed by active tab');
+  assert.match(source, /if \(tabId !== this\.activeId\) return;/, 'stale draft guarded by tab id');
+  assert.match(source, /tab\.id \+ ':' \+ tab\.title \+ ':' \+ tab\.phase/, 'tab chip key tracks title and status');
+  assert.match(source, /import \{ FrameCallback \} from '@kit\.ArkUI';/, 'frame callback import');
+  assert.match(source, /List\(\{ space: 6, scroller: this\.tabScroller \}\)/, 'horizontal tab List uses scroller');
+  assert.match(source, /ListItem\(\) \{\s*this\.TerminalTabChip\(tab\)/, 'each tab chip is a ListItem');
+  assert.match(source, /\.listDirection\(Axis\.Horizontal\)/, 'tab List scrolls horizontally');
+  assert.match(source, /scrollToIndex\(index, false, resized \? ScrollAlign\.CENTER : ScrollAlign\.AUTO\)/, 'recenter resized labels without moving already visible tabs on selection');
+  assert.match(source, /postFrameCallback\(new TerminalTabScrollFrame/, 'one-shot post-layout reveal');
+  assert.doesNotMatch(source, /Scroll\(this\.tabScroller\)/, 'legacy horizontal Scroll removed');
+  assert.doesNotMatch(source, /\bsetInterval\b|\bsetTimeout\b/, 'no persistent timer');
+  for (const [marker, call] of [
+    ['private startTerminal(', 'this.revealTab(tab.id);'],
+    ['private selectTab(', 'this.revealTab(id);'],
+    ['private removeTab(', 'this.revealTab(target.id);'],
+    ['private finishRename(', 'this.revealTab(tabId, true);']
+  ]) {
+    assert.ok(sliceBlock(source, marker).includes(call), 'missing reveal in ' + marker);
+  }
+  assert.doesNotMatch(sliceBlock(source, 'private onClientChanged('), /revealTab/, 'output updates never scroll tabs');
+  const statusBlock = source.slice(source.indexOf('Text(this.statusLabel())'), source.indexOf('if (this.showHistoryToolbar())'));
+  assert.ok(statusBlock.length > 0 && statusBlock.includes('Light.TEXT'), 'status text block');
+  assert.doesNotMatch(statusBlock, /maxLines|textOverflow/, 'status must stay fully readable');
+  assert.match(statusBlock, /\.width\('100%'\)/, 'status uses full width');
+  assert.match(source, /if \(this\.showHistoryToolbar\(\)\) \{/, 'toolbar only rendered when useful');
+  assert.match(sliceBlock(source, 'private showHistoryToolbar()'),
+    /phase === 'idle' \|\| this\.phase === 'closed'/, 'idle and closed hide toolbar');
+  assert.match(source, /\.systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \? accentTint\(\) : dangerTint\(\)\)\)/,
+    'bottom material retained');
+  assert.match(source, /\.width\('100%'\)\s*\.height\('100%'\)\s*\.padding\(\{ left: 16, right: 16, bottom: 14 \}\)/,
+    'compact bottom layout retained');
+  assert.doesNotMatch(source, /\bany\b|\bunknown\b|\)\s*as\s+\w+/, 'strict ArkTS subset');
+}
+
+async function main() {
+  verifyStatic(panel, resources);
+  await runLogic(panel);
+  if (process.argv.includes('--self-test')) {
+    const ackCleared = panel.replace('if (tab.line === tab.submitted) tab.line = \'\';', 'tab.line = \'\';');
+    assert.notEqual(ackCleared, panel);
+    await assert.rejects(runLogic(ackCleared), /ack must not clear a different draft/);
+    const noRetry = panel.replace(
+      "if (current === undefined || current.status === 'stopping') return;",
+      "if (current === undefined || current.status === 'stopping' || current.status === 'closeFailed') return;");
+    assert.notEqual(noRetry, panel);
+    await assert.rejects(runLogic(noRetry), /close failure must allow retry/);
+    const noCap = panel.replace('this.tabs.length >= MAX_TERMINALS || this.renaming', 'this.renaming');
+    assert.notEqual(noCap, panel);
+    await assert.rejects(runLogic(noCap), /8/);
+    const noTokenGuard = panel.replace('if (token !== this.tabScrollToken || this.activeId !== id) return;', '');
+    assert.notEqual(noTokenGuard, panel);
+    await assert.rejects(runLogic(noTokenGuard), /stale creation frame ignored/);
+    const noSelectScroll = panel.replace('this.revealTab(id);', '');
+    assert.notEqual(noSelectScroll, panel);
+    await assert.rejects(runLogic(noSelectScroll));
+    const noToolbarGuard = panel.replace("if (this.phase === 'idle' || this.phase === 'closed') return false;", '');
+    assert.notEqual(noToolbarGuard, panel);
+    await assert.rejects(runLogic(noToolbarGuard), /closed hides toolbar/);
+  }
+  console.log('PASS mobile terminal tabs: manual open, up to 8 tabs, switch/ack isolation, rename states, close retry, release, tab reveal and status toolbar');
+}
+
+main().catch(error => { console.error(error); process.exit(1); });
