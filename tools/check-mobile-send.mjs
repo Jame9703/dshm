@@ -12,6 +12,13 @@ const mobile = read('phone/src/main/ets/mobile/MobileShell.ets');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const helpers = read('phone/src/main/ets/mobile/MobileHelpers.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
+const addMenuStrings = JSON.parse(read('phone/src/main/resources/base/element/mobile_add_menu.json')).string;
+const stringResource = name => {
+  const value = addMenuStrings.find(item => item.name === name)?.value;
+  assert.ok(value, 'missing string resource ' + name);
+  return value;
+};
+const goalPrefix = stringResource('mobile_goal_prefix');
 const suggestionQuery = read('phone/src/main/ets/mobile/MobileSuggestionQuery.ets').replace(/^export /gm, '');
 const method = (source, name) => {
   const m = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
@@ -24,7 +31,7 @@ function compile(shellSource, hubSource) {
   const home = shellSource.match(/^class MobileHomeDraft [\s\S]*?^\}/m)?.[0];
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
-  const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret', 'editSessionInput', 'acknowledgeSessionInput',
+  const shellMethodNames = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret', 'editSessionInput', 'acknowledgeSessionInput',
     'pickHomeAgentPreset', 'clearHomeAgentPreset', 'agentPresetSheetSelected', 'openHomeAgentPresetSheet',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
@@ -35,7 +42,23 @@ function compile(shellSource, hubSource) {
     'requestReferenceSuggestions', 'refreshSuggestionsOnDraft',
     'findSuggestionCommand', 'pickSuggestion', 'isAvailableSkillToken',
     'safeWorkspaceDocument', 'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
-    'stillSendingHome', 'quickSend', 'submitHome', 'releaseHistoryImage', 'dismissHistoryImage'].map(n => method(shellSource, n));
+    'stillSendingHome', 'quickSend', 'submitHome', 'submitHomeGoal', 'clearHomeGoal', 'releaseHistoryImage', 'dismissHistoryImage'];
+  const shellMap = new Map();
+  const fixtureSkip = new Set(['flushSnapshotNow', 'beginDetailOpen', 'closeSheet', 'showSheet', 'openModelSheet',
+    'openSessionExport', 'openPermissionSheet', 'prepareWorkspaceForNewSession', 'scrollConversationToBottomNow',
+    'addAttachment', 'getUIContext', 'notice', 'showToast']);
+  const includeShell = (name, explicit) => {
+    if (shellMap.has(name)) return;
+    const source = method(shellSource, name);
+    shellMap.set(name, source);
+    for (const match of source.matchAll(/this\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+      const called = match[1];
+      if (shellMap.has(called) || fixtureSkip.has(called)) continue;
+      try { includeShell(called, false); } catch (err) { /* fixture or field callback */ }
+    }
+  };
+  for (const name of shellMethodNames) includeShell(name, true);
+  const shellMethods = Array.from(shellMap.values());
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
     'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
@@ -59,7 +82,7 @@ function compile(shellSource, hubSource) {
     notice: code => ({ code, params: {} }), noticeWith: (code, key, value) => ({ code, params: { [key]: value } }),
     getContext: () => ({ resourceManager: { getStringSync: (_, i, name) =>
       String(name).startsWith('"./') ? 'doc ' + i + ' ' + name : 'copy ' + i + ' ./' + name } }),
-    localized: (_, id) => id, $r: id => id,
+    localized: (_, id) => id === 'app.string.mobile_goal_prefix' ? goalPrefix : id, $r: id => id,
     argsFor: (_, args) => args, getString: (obj, key) => obj?.[key], getNumber: (obj, key) => obj?.[key],
     mintRequestId: () => 'r' + ++sequence,
     projectSessionList: x => x, projectFileUpload: x => x, projectSessionPrompt: x => x,
@@ -189,6 +212,12 @@ async function verify(shellSource, hubSource) {
   assert.match(method(shellSource, 'startOrRefresh'), /hub\.bindMobileHost\(hostId\)/);
   assert.match(method(shellSource, 'applySnapshot'), /this\.selectComposer\(snapshot\.selectedSessionId\)/);
   assert.match(method(shellSource, 'onActiveHostStorageChanged'), /this\.bindComposerHost\(\)/);
+  const submitHomeSource = method(shellSource, 'submitHome');
+  assert.equal(goalPrefix, '目标：', 'goal prefix resource must keep the original Chinese label');
+  assert.ok(!/%[sd]/.test(goalPrefix), 'goal prefix must not rely on placeholder formatting');
+  assert.ok(!submitHomeSource.includes('目标：'), 'goal prefix must come from a string resource');
+  assert.match(submitHomeSource, /localized\(getContext\(this\), \$r\('app\.string\.mobile_goal_prefix'\)\)/,
+    'goal prefix must resolve the Chinese string resource');
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
 
@@ -1047,7 +1076,7 @@ async function verify(shellSource, hubSource) {
     await pending;
     assert.equal(events('create').length, 1, 'retry reuses session');
     assert.deepEqual(events('permission'), ['preset']);
-    assert.deepEqual(events('goal').map(x => x.request.objective), ['goal']);
+    assert.deepEqual(events('goal').map(x => x.request.objective), ['goal'], 'accepted prompt must create the submitted goal');
     assert.equal(events('goal')[0].request.maxGoalRounds, 4);
     assert.equal(api.activity.goalText, 'goal');
     assert.equal(api.activity.goalMaxRounds, 4);
@@ -1059,10 +1088,14 @@ async function verify(shellSource, hubSource) {
       ['upload', 'upload', 'upload', 'upload', 'command', 'prompt', 'upload', 'upload', 'prompt', 'goal', 'open'],
       'home must upload, enable plan once, send, then create goal');
     assert.deepEqual(events('upload').map(x => x.name), ['a', 'b', 'a', 'b', 'a', 'b']);
-    assert.deepEqual(events('prompt').map(x => x.parts), [
-      ['text', 'file-3', 'file-4'], ['text', 'file-5', 'file-6']
-    ], 'retry requires fresh receipts');
-    assert.equal(events('prompt')[1].key, events('prompt')[0].key, 'retry with fresh receipts reused request id');
+    const promptCalls = events('prompt');
+    assert.equal(promptCalls.length, 2);
+    promptCalls.forEach((call, i) => {
+      assert.equal(call.parts[0], 'text\n\n目标：goal', 'first home prompt must keep text and goal prefix once');
+      assert.deepEqual(call.parts.slice(1), i === 0 ? ['file-3', 'file-4'] : ['file-5', 'file-6'],
+        'retry requires fresh receipts');
+    });
+    assert.equal(promptCalls[1].key, promptCalls[0].key, 'retry with fresh receipts reused request id');
     assert.deepEqual(events('open'), ['new-1']);
     assert.equal(ui.homeInput.text, 'next');
     assert.deepEqual(Array.from(ui.homeInput.files, x => x.name), ['c']);
@@ -1087,7 +1120,8 @@ async function verify(shellSource, hubSource) {
     await ui.quickSend();
     assert.equal(events('create').length, 1);
     assert.equal(events('command').length, 2);
-    assert.deepEqual(events('prompt')[0].parts, ['plan and goal', 'file-2']);
+    assert.deepEqual(events('prompt')[0].parts.slice(1), ['file-2']);
+    assert.equal(events('prompt')[0].parts[0], 'plan and goal\n\n目标：finish');
     assert.equal(api.activity.goalText, 'finish');
   }
   for (const offline of [false, true]) {
@@ -1110,10 +1144,20 @@ async function verify(shellSource, hubSource) {
     assert.equal(ui.homeInput.goalRounds, 3);
     assert.equal(ui.sending, false);
     assert.deepEqual(events('toast'), ['app.string.mobile_goal_unapplied']);
-    await ui.quickSend();
-    assert.equal(events('create').length, 1);
-    assert.equal(events('goal').length, 1);
     assert.equal(events('prompt').length, 1, 'failed goal must not replay accepted prompt');
+    assert.equal(events('prompt')[0].parts[0], 'accepted first\n\n目标：keep for later');
+    assert.deepEqual(events('prompt')[0].parts.slice(1), ['file-1']);
+    await nextTurn(); await nextTurn();
+    assert.equal(events('prompt').length, 1, 'failed goal must not be auto resent');
+    await ui.quickSend();
+    assert.equal(events('create').length, 2, 'explicit send of retained goal-only draft creates a new session');
+    assert.equal(events('prompt').length, 2);
+    assert.equal(events('prompt')[1].parts[0], 'keep for later',
+      'goal-only resend must show the retained goal once');
+    assert.ok(!events('prompt')[1].parts[0].includes('accepted first'), 'accepted prompt must not replay');
+    assert.deepEqual(events('prompt')[1].parts.slice(1), [], 'accepted attachments must not replay');
+    assert.equal(events('goal').length, 2);
+    assert.equal(events('goal')[1].request.objective, 'keep for later');
   }
   {
     const { ui, pause, events } = make();
@@ -1130,6 +1174,240 @@ async function verify(shellSource, hubSource) {
     await pending;
     assert.equal(ui.homeInput.text, 'follow-up');
     assert.equal(ui.homeInput.goal, 'new objective', 'late success must not erase edited goal');
+  }
+  {
+    const occurrences = (text, part) => text.split(part).length - 1;
+    const order = (log, names) => log.map(call => call.name).filter(name => names.includes(name));
+    {
+      const { ui, api, events, log } = make();
+      ui.homeInput.goal = '   ';
+      assert.equal(ui.homeCanSend(), false, 'blank goal alone cannot send');
+      ui.homeInput.goal = '';
+      assert.equal(ui.homeCanSend(), false, 'empty home draft cannot send');
+      ui.homeInput.goal = '整理季度数据';
+      assert.equal(ui.homeCanSend(), true, 'home with only a goal can send');
+      await ui.quickSend();
+      const prompts = events('prompt');
+      assert.equal(prompts.length, 1, 'goal-only home send sends one prompt');
+      assert.equal(prompts[0].parts.length, 1, 'goal-only prompt carries no fake attachment');
+      assert.equal(prompts[0].parts[0], '整理季度数据', 'goal-only prompt must show the goal once');
+      assert.deepEqual(order(log, ['create', 'prompt', 'goal', 'open']), ['create', 'prompt', 'goal', 'open'],
+        'goal-only home send must create, prompt, then create goal');
+      assert.equal(events('goal')[0].request.objective, '整理季度数据');
+      assert.equal(api.activity.goalText, '整理季度数据');
+      assert.equal(ui.homeInput.goal, '');
+      assert.equal(ui.homeInput.text, '');
+      assert.equal(ui.sending, false);
+    }
+    {
+      const { ui, api, events, log } = make();
+      const attachment = file('report.txt');
+      ui.homeInput.edit('先检查附件内容');
+      ui.homeInput.files = [attachment];
+      ui.homeInput.goal = '整理季度数据';
+      ui.homeInput.goalRounds = 2;
+      await ui.quickSend();
+      const prompts = events('prompt');
+      assert.equal(prompts.length, 1);
+      const text = prompts[0].parts[0];
+      assert.equal(text, '先检查附件内容\n\n目标：整理季度数据');
+      assert.deepEqual(prompts[0].parts.slice(1), ['file-1'], 'goal and instruction must keep the attachment receipt');
+      assert.deepEqual(order(log, ['upload', 'prompt', 'goal', 'open']), ['upload', 'prompt', 'goal', 'open']);
+      assert.equal(events('goal')[0].request.objective, '整理季度数据');
+      assert.equal(events('goal')[0].request.maxGoalRounds, 2);
+      assert.equal(ui.homeInput.text, '');
+      assert.equal(ui.homeInput.goal, '');
+      assert.equal(ui.homeInput.files.length, 0);
+    }
+    {
+      const { ui, api, events } = make();
+      ui.homeInput.edit('  整理季度数据  ');
+      ui.homeInput.goal = '整理季度数据';
+      await ui.quickSend();
+      const prompts = events('prompt');
+      assert.equal(prompts.length, 1);
+      assert.equal(prompts[0].parts[0], '整理季度数据',
+        'user input equal to goal must appear once');
+      assert.equal(events('goal').length, 1);
+      assert.equal(events('goal')[0].request.objective, '整理季度数据');
+      assert.equal(api.activity.goalText, '整理季度数据');
+    }
+    {
+      const { ui, api, hooks, pause, events, log } = make();
+      const kept = file('only.txt');
+      ui.homeInput.goal = '整理季度数据';
+      ui.homeInput.files = [kept];
+      assert.equal(ui.homeCanSend(), true, 'goal with attachment can send');
+      hooks.set('upload', () => failure);
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 0);
+      assert.equal(events('goal').length, 0);
+      assert.equal(ui.homeInput.goal, '整理季度数据', 'upload failure preserves goal');
+      assert.equal(ui.homeInput.files[0], kept, 'upload failure preserves attachment');
+      assert.equal(api.outboxList.length, 0);
+      hooks.clear();
+      const release = pause('prompt');
+      const pending = ui.quickSend();
+      await nextTurn();
+      assert.equal(events('prompt').length, 1);
+      assert.equal(events('goal').length, 0, 'goal must wait for prompt acceptance');
+      const parts = events('prompt')[0].parts;
+      assert.equal(parts[0], '整理季度数据', 'attachment-only prompt must show the goal once');
+      assert.deepEqual(parts.slice(1), ['file-2'], 'attachment receipt survives goal-only send');
+      release();
+      await pending;
+      assert.equal(events('goal').length, 1);
+      assert.deepEqual(events('goal').map(x => x.request.objective), ['整理季度数据']);
+      assert.deepEqual(order(log, ['upload', 'prompt', 'goal', 'open']),
+        ['upload', 'upload', 'prompt', 'goal', 'open']);
+      assert.equal(ui.homeInput.files.length, 0);
+      assert.equal(ui.homeInput.goal, '');
+    }
+    {
+      const { ui, events } = make();
+      ui.homeInput.edit('普通消息');
+      ui.homeInput.files = [file('a.txt')];
+      await ui.quickSend();
+      assert.deepEqual(events('prompt')[0].parts, ['普通消息', 'file-1'], 'plain home prompt must stay unchanged');
+      assert.equal(events('goal').length, 0, 'plain home send must not create a goal');
+    }
+    {
+      const { ui, api, hooks, events, log } = make();
+      const kept = file('keep.txt');
+      ui.homeInput.edit('先检查附件');
+      ui.homeInput.files = [kept];
+      ui.homeInput.goal = '整理季度数据';
+      ui.homeInput.goalRounds = 5;
+      hooks.set('prompt', () => { throw new Error('offline'); });
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 1);
+      assert.equal(events('goal').length, 0, 'failed prompt must not activate goal');
+      assert.equal(events('open').length, 0);
+      assert.equal(api.outboxList.length, 0, 'goal prompt must not auto enqueue');
+      assert.equal(ui.sending, false);
+      assert.equal(ui.homeInput.text, '先检查附件');
+      assert.equal(ui.homeInput.files[0], kept);
+      assert.equal(ui.homeInput.goal, '整理季度数据');
+      assert.equal(ui.homeInput.goalRounds, 5);
+      await nextTurn(); await nextTurn();
+      assert.equal(events('prompt').length, 1, 'failed prompt must not be auto resent');
+      hooks.clear();
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 2);
+      assert.equal(events('prompt')[1].key, events('prompt')[0].key, 'retry reuses idempotency key');
+      assert.equal(events('create').length, 1, 'retry reuses the created session');
+      assert.equal(events('prompt')[1].parts[0], '先检查附件\n\n目标：整理季度数据');
+      assert.deepEqual(events('prompt')[1].parts.slice(1), ['file-2'], 'retry uploads fresh receipt');
+      assert.equal(events('goal').length, 1);
+      assert.equal(events('goal')[0].request.objective, '整理季度数据');
+      assert.equal(events('goal')[0].request.maxGoalRounds, 5);
+      assert.deepEqual(order(log, ['upload', 'prompt', 'goal', 'open']),
+        ['upload', 'prompt', 'upload', 'prompt', 'goal', 'open']);
+      assert.equal(ui.homeInput.text, '');
+      assert.equal(ui.homeInput.files.length, 0);
+      assert.equal(ui.homeInput.goal, '');
+      assert.equal(ui.homeInput.goalRounds, 0);
+    }
+    {
+      const { ui, hooks, events } = make();
+      ui.homeInput.edit('先检查附件');
+      ui.homeInput.goal = '整理季度数据';
+      hooks.set('prompt', () => { throw new Error('offline'); });
+      await ui.quickSend();
+      const first = events('prompt')[0].key;
+      ui.homeInput.edit('改看目录');
+      hooks.clear();
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 2);
+      assert.notEqual(events('prompt')[1].key, first, 'edited instruction must change idempotency key');
+      assert.equal(events('prompt')[1].parts[0], '改看目录\n\n目标：整理季度数据');
+      assert.equal(events('goal').length, 1);
+      ui.homeInput.edit('第二条消息');
+      hooks.set('prompt', () => { throw new Error('offline'); });
+      await ui.quickSend();
+      const goalKey = events('prompt')[2].key;
+      ui.homeGoalDraft = '新的目标';
+      ui.goalRoundsDraft = '0';
+      ui.submitHomeGoal();
+      assert.equal(ui.homeInput.goal, '新的目标');
+      hooks.clear();
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 4);
+      assert.notEqual(events('prompt')[3].key, goalKey, 'edited goal must change idempotency key');
+      const last = events('prompt')[3];
+      assert.equal(last.parts[0], '第二条消息\n\n目标：新的目标');
+      assert.ok(!last.parts[0].includes('整理季度数据'), 'new goal prompt must not contain the old goal');
+      assert.equal(events('goal').length, 2);
+      assert.equal(events('goal')[1].request.objective, '新的目标');
+    }
+    {
+      const { ui, api, events, changeHost } = make();
+      const kept = file('offline.txt');
+      ui.homeInput.edit('离线指令');
+      ui.homeInput.files = [kept];
+      ui.homeInput.goal = '离线目标';
+      api.unaryReady = false;
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 0, 'offline home send must not reach prompt');
+      assert.equal(events('goal').length, 0);
+      assert.equal(api.outboxList.length, 0, 'offline home goal draft must not auto queue');
+      assert.equal(ui.homeInput.text, '离线指令');
+      assert.equal(ui.homeInput.files[0], kept);
+      assert.equal(ui.homeInput.goal, '离线目标');
+      api.unaryReady = true;
+      await nextTurn(); await nextTurn();
+      assert.equal(events('prompt').length, 0, 'reconnect must not auto resend home goal draft');
+      changeHost('remote');
+      assert.equal(ui.homeInput.text, '', 'remote host starts with empty draft');
+      changeHost('');
+      assert.equal(ui.homeInput.text, '离线指令', 'offline draft must stay on original host');
+      assert.equal(ui.homeInput.goal, '离线目标');
+      await nextTurn();
+      assert.equal(events('prompt').length, 0, 'switching hosts must not auto resend');
+      await ui.quickSend();
+      assert.equal(events('prompt').length, 1, 'quick send after host switch must reach prompt without preset rejection');
+      assert.equal(events('prompt')[0].parts[0], '离线指令\n\n目标：离线目标');
+      assert.equal(events('goal').length, 1);
+      assert.equal(events('goal')[0].request.objective, '离线目标');
+    }
+    {
+      const { ui, api, pause, events, changeHost } = make();
+      ui.homeInput.edit('本地指令');
+      ui.homeInput.goal = '本地目标';
+      const release = pause('prompt');
+      const pending = ui.quickSend();
+      await nextTurn();
+      assert.equal(events('prompt').length, 1);
+      changeHost('remote');
+      ui.homeInput.edit('远端指令');
+      ui.homeInput.goal = '远端目标';
+      release();
+      await pending;
+      assert.equal(events('prompt').length, 1, 'late prompt reply must not auto resend');
+      assert.equal(events('goal').length, 0, 'late prompt reply must not create goal on another host');
+      assert.equal(events('open').length, 0, 'late reply must not open session on another host');
+      assert.equal(ui.homeInput.text, '远端指令', 'late reply must not clear another host draft');
+      assert.equal(ui.homeInput.goal, '远端目标', 'late reply must not clear another host goal');
+      assert.equal(ui.sending, false);
+      await nextTurn();
+      assert.equal(events('prompt').length, 1, 'late accepted reply must not trigger retry');
+      assert.equal(api.selectedSessionId, '', 'remote selection must stay untouched');
+    }
+    {
+      const { ui, pause, events } = make();
+      ui.homeInput.edit('迟到指令');
+      ui.homeInput.goal = '迟到目标';
+      const release = pause('prompt');
+      const pending = ui.quickSend();
+      await nextTurn();
+      ui.homeInput.edit('新指令');
+      release();
+      await pending;
+      assert.equal(events('prompt').length, 1, 'late reply after edit must not auto resend');
+      assert.equal(ui.homeInput.text, '新指令', 'late reply after edit must preserve edited text');
+      assert.equal(events('goal').length, 1, 'late reply still activates the original goal once');
+      assert.equal(events('goal')[0].request.objective, '迟到目标');
+    }
   }
   {
     const { ui, hooks, events } = make();
@@ -1511,6 +1789,34 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(changed, home, 'missing home mutant anchor ' + from);
     await assert.rejects(verify(mobile.replace(home, () => changed), hub), expected);
   }
+  const oldHomeCanSend = "  private homeCanSend(): boolean {\n    return (this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0)\n      && !(this.dictation !== undefined && this.dictationActive())\n      && !this.homeAttachBusy && !this.connectBusy && this.composerHost === this.activeHostId\n      && !this.sending && this.snap.phase === HubPhase.LIVE;\n  }";
+  const currentHomeCanSend = method(mobile, 'homeCanSend');
+  if (currentHomeCanSend !== oldHomeCanSend) {
+    await assert.rejects(verify(mobile.replace(currentHomeCanSend, () => oldHomeCanSend), hub),
+      /home with only a goal can send|explicit send of retained goal-only draft creates a new session/);
+  }
+  for (const [pattern, replacement, expected, label] of [
+    [/const goal: string = input\.goal\.trim\(\);/, "const goal: string = '';",
+      /goal-only prompt must show the goal|first home prompt must keep text and goal prefix once|accepted prompt must create the submitted goal/, 'goal binding'],
+    [/const text: string = input\.text\.trim\(\);/, "const text: string = '';",
+      /first home prompt must keep text and goal prefix once|plan and goal|prompt must keep/, 'instruction binding'],
+    [/const text: string = input\.text\.trim\(\);/,
+      "const text: string = input.text.trim() === input.goal.trim() && input.text.trim().length > 0 ? input.text.trim() + '\\n' + input.goal.trim() : input.text.trim();",
+      /user input equal to goal must appear once/, 'goal dedup']
+  ]) {
+    if (!pattern.test(home)) continue;
+    const changed = home.replace(pattern, () => replacement);
+    assert.notEqual(changed, home, 'missing goal mutant anchor ' + label);
+    await assert.rejects(verify(mobile.replace(home, () => changed), hub), expected,
+      'undetected goal regression ' + label);
+  }
+  const hardcodedGoalPrefix = mobile.replace("localized(getContext(this), $r('app.string.mobile_goal_prefix'))",
+    "'目标：'");
+  assert.notEqual(hardcodedGoalPrefix, mobile, 'missing hardcoded goal prefix anchor');
+  await assert.rejects(verify(hardcodedGoalPrefix, hub), /goal prefix must come from a string resource/);
+  const droppedGoalPrefix = mobile.replace('${text}\\n\\n${prefix}${goal}', '${text}\\n\\n${goal}');
+  assert.notEqual(droppedGoalPrefix, mobile, 'missing goal prefix anchor');
+  await assert.rejects(verify(droppedGoalPrefix, hub), /first home prompt must keep text and goal prefix once/);
   await assert.rejects(verify(mobile, hub.replace("if (getString(settled, 'kind') !== 'success')", 'if (false)')),
     /command refusal must preserve text/);
   await assert.rejects(verify(mobile.replace('input.promptId(this.hub);', 'this.hub.newPromptId();'), hub),

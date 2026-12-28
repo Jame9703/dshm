@@ -283,6 +283,10 @@
     {
       "name": "mobile_workspace_attach_hint",
       "value": "添加此文档时会附上其工作区相对路径"
+    },
+    {
+      "name": "mobile_goal_prefix",
+      "value": "目标："
     }
   ]
 }

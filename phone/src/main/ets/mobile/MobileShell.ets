@@ -393,6 +393,11 @@ class MobileTextDraft {
     return this.requestId;
   }
 
+  clearPromptKey(): void {
+    this.requestId = '';
+    this.requestFiles = '';
+  }
+
   edit(next: string): void {
     if (next !== this.text) {
       this.markEdited();
@@ -423,6 +428,11 @@ class MobileHomeDraft extends MobileTextDraft {
   agentPreset: string = '';
   /** 当前 retrySession 创建时使用的 Agent 预设，用于阻止重试复用不匹配预设的会话。 */
   createdAgentPreset: string = '';
+
+  promptId(hub: SessionHub, files: string = ''): string {
+    const scope: string = `${files.length}:${files}\u0001${this.goal.length}:${this.goal}\u0001${this.goalRounds}`;
+    return super.promptId(hub, scope);
+  }
 }
 
 /** 拖动滑杆时直接更新 Row 的渲染变换，避免触发 MobileShell 整页重建与逐帧布局。 */
@@ -6478,7 +6488,16 @@ export struct MobileShell {
       }
       input.appliedPlan = true;
     }
-    const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',
+    let body: string = text;
+    if (goal.length > 0) {
+      if (text.length === 0) {
+        body = goal;
+      } else if (text !== goal) {
+        const prefix: string = localized(getContext(this), $r('app.string.mobile_goal_prefix'));
+        body = `${text}\n\n${prefix}${goal}`;
+      }
+    }
+    const promptText: string = this.documentPrompt(body.length > 0 ? body : '请查看附件',
       files.map((file: PickedFile): string => file.workspaceCopy && file.workspaceRoot === this.importRoot(true)
         ? file.workspaceCopy : ''));
     const ok: boolean = await this.hub.sendPreparedPrompt(id, promptText, receipts, requestId);
@@ -6492,6 +6511,7 @@ export struct MobileShell {
       this.locallyStartedSessions.push(id);
     }
     input.acknowledge(version);
+    input.clearPromptKey();
     input.files = input.files.filter((file: PickedFile): boolean => files.indexOf(file) < 0);
     input.retrySession = '';
     input.agentPreset = '';
@@ -9606,7 +9626,8 @@ export struct MobileShell {
   }
 
   private homeCanSend(): boolean {
-    return (this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0)
+    return (this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0
+      || this.homeInput.goal.trim().length > 0)
       && !(this.dictation !== undefined && this.dictationActive())
       && !this.homeAttachBusy && !this.connectBusy && this.composerHost === this.activeHostId
       && !this.sending && this.snap.phase === HubPhase.LIVE;
