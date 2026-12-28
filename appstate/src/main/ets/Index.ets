@@ -93,6 +93,7 @@ export type {
   TrajectoryItem
 } from './model/Trajectory';
 export type { CompactionInfo } from './model/Trajectory';
+export type { SessionRecallStat } from './model/Trajectory';
 export type { WorkflowInfo, WorkflowMember, WorkflowPhaseGroup } from './model/Workflow';
 export { workflowPhaseGroups } from './model/Workflow';
 export type { AnsweredQuestion } from './model/QuestionReply';

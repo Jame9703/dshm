@@ -15,6 +15,7 @@ const settings = read('MobileSettingsCopy');
 const liveAssistant = read('MobileLiveAssistant');
 const fileLink = read('MobileFileLink');
 const deliverables = read('MobileDeliverables');
+const referenceText = read('MobileReferenceText');
 const hubSource = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
 
 function block(source, start, end) {
@@ -67,7 +68,9 @@ function fixture(shell, data, helperSource = helpers) {
     const callback = block(view, '.' + handler + '(', '\n        })');
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
   }
-  const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'compactionInfoValid', 'compactionHasSummary',
+  const util = ['newConversationEntry', 'trajectoryEventSeq', 'projectSessionRecallLabels', 'sameSessionLabels',
+    'projectSessionRecallStats', 'sameSessionRecallStats',
+    'joinConversationText', 'samePresentedDocuments', 'compactionInfoValid', 'compactionHasSummary',
     'sameCompactionInfo', 'workflowStatusValid', 'workflowInfoValid', 'sameWorkflowInfo', 'sameChangeAnchors', 'sameAttachmentList', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent', 'isChangeRecordItem', 'isChangeAnchorItem', 'isToolChangeAnchorItem'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
   const fileUtil = ['safeSegments', 'workspaceFile', 'resolveMobileFileLink'].map(name =>
@@ -2199,6 +2202,157 @@ async function verifyWorkflow(shell, helperSource) {
   assert.deepEqual(calls, [], '工作流入口直接调用 openChild 也校验主机归属');
 }
 
+function verifySessionReferences(shell, helperSource) {
+  const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
+  const userAt = row.indexOf("} else if (entry.role === 'user') {");
+  assert.ok(userAt > 0, '缺少用户气泡分支');
+  const userBranch = row.slice(userAt);
+  assert.match(shell, /import \{ MobileReferenceText \} from '\.\/MobileReferenceText';/);
+  assert.match(referenceText, /@Component\s+export struct MobileReferenceText\s*\{/);
+  assert.match(referenceText, /@Prop text: string = '';/);
+  assert.match(referenceText, /@Prop labels: string\[\] = \[\];/);
+  assert.match(userBranch,
+    /if \(entry\.sessionLabels !== undefined && entry\.sessionLabels\.length > 0\) \{\s*MobileReferenceText\(\{\s*text: entry\.body,\s*labels: entry\.sessionLabels,\s*family: this\.chatTextFamily,\s*bodySize: this\.chatBodyFontSize,\s*dark: this\.nativeDark\s*\}\)\s*\} else \{\s*Text\(entry\.body\)/,
+    '仅带结构化引用标签的用户气泡使用 MobileReferenceText');
+  assert.match(shell, /import \{ MobileRecallDetails \} from '\.\/MobileRecallDetails';/);
+  assert.match(userBranch,
+    /\.justifyContent\(FlexAlign\.End\)\s*if \(entry\.sessionRecallStats !== undefined && entry\.sessionRecallStats\.length > 0\) \{\s*MobileRecallDetails\(\{ stats: entry\.sessionRecallStats \}\)\s*\}\s*if \(entry\.at > 0\)/,
+    '仅带合法引用统计的用户气泡在气泡下方按需展示 MobileRecallDetails');
+  assert.ok(!/JSON\.stringify|sessionId/.test(userBranch), '用户气泡不展示 JSON 或会话 id');
+  assert.match(userBranch, /this\.userMessageActions\(entry\)\.catch/);
+  assert.match(block(shell, '  private async userMessageActions(', '\n  }'),
+    /copyMobileText\(this\.getUIContext\(\), entry\.body\)/, '长按复制保持原文 body');
+
+  const { state, events, tick } = fixture(shell, models, helperSource);
+  const labelsOf = entry => {
+    assert.ok(entry !== undefined, '缺少对话条目');
+    assert.ok(Array.isArray(entry.sessionLabels), '缺少结构化会话引用标签');
+    return Array.from(entry.sessionLabels);
+  };
+  const apply = trajectory => {
+    state.applySnapshot({ phase: 'live', selectedSessionId: 'A', connected: true, sessionActionHost: 5, trajectory,
+      pending: [], running: false, sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    events.splice(0);
+    return state.conversationEntries();
+  };
+  const text = '@Copperkite Harbor Shipping Code Reply';
+  const human = (id, extra = {}) => ({
+    ...message(0), id, at: 26, kind: 'message', speaker: 'user', body: text, userText: text,
+    internal: false, humanPrompt: true, relayKind: undefined, relaySender: undefined, relayReason: undefined, ...extra
+  });
+  const injectBody = '## Referenced sessions\n{"messages":[{"role":"user","content":"raw private transcript"}]}';
+  const inject = (id, labels, extra = {}) => ({
+    ...message(0), id, at: 27, kind: 'message', speaker: 'user', body: injectBody,
+    internal: true, sessionRecallLabels: labels, ...extra
+  });
+
+  let entries = apply([human('ev-26'), inject('ev-27', ['Copperkite Harbor Shipping Code Reply'])]);
+  assert.equal(entries.length, 1, '注入事件 internal 不成为气泡');
+  assert.equal(entries[0].id, 'user:ev-26');
+  assert.equal(entries[0].role, 'user');
+  assert.equal(entries[0].body, text, '用户原文不被注入正文污染');
+  assert.deepEqual(labelsOf(entries[0]), ['Copperkite Harbor Shipping Code Reply']);
+  assert.ok(!entries.some(entry => entry.body.includes('Referenced sessions')));
+
+  entries = apply([human('ev-26'), inject('ev-27', ['A', 'B', 'A', '', 'C'])]);
+  assert.deepEqual(labelsOf(entries[0]), ['A', 'B', 'C'], '标签去重保序并过滤空值');
+  entries = apply([human('ev-26'), inject('ev-27', ['A', 7, null, 'B'])]);
+  assert.deepEqual(labelsOf(entries[0]), ['A', 'B'], '非法标签元素不进入投影');
+
+  apply([human('ev-26'), inject('ev-27', ['Alpha'])]);
+  const beforeKey = state.cachedEntries[0].key;
+  const beforeRevision = state.conversationRevision;
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'])]);
+  assert.equal(entries[0].key, beforeKey, '等价标签重投影复用行键');
+  assert.equal(state.conversationRevision, beforeRevision);
+  entries = apply([human('ev-26'), inject('ev-27', ['Beta'])]);
+  assert.notEqual(entries[0].key, beforeKey, '标签变化刷新等价键');
+  assert.deepEqual(labelsOf(entries[0]), ['Beta']);
+
+  // 多轮各自配对，注入消息本身均隐藏。
+  entries = apply([
+    human('ev-26'), inject('ev-27', ['Alpha']),
+    human('ev-28', { body: '@Beta 第二条', userText: '@Beta 第二条' }), inject('ev-29', ['Beta'])
+  ]);
+  assert.deepEqual(Array.from(entries.map(entry => entry.role)), ['user', 'user']);
+  assert.deepEqual(labelsOf(entries[0]), ['Alpha']);
+  assert.deepEqual(labelsOf(entries[1]), ['Beta']);
+
+  // 缺邻接、序号不连续、非人类/非注入、伪造或仅正文相同均不得误匹配。
+  assert.equal(apply([human('ev-26')])[0].sessionLabels, undefined, '缺下一条不匹配');
+  assert.equal(apply([human('ev-26')])[0].sessionRecallStats, undefined, '普通用户气泡无引用统计');
+  assert.equal(apply([inject('ev-27', ['Alpha'])]).length, 0, '无前一条人类消息的注入不成为气泡');
+  assert.equal(apply([human('ev-26'), human('ev-27')])[0].sessionLabels, undefined, '相邻普通消息不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-28', ['Alpha'])])[0].sessionLabels, undefined, '序号断档不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-026', ['Alpha'])])[0].sessionLabels, undefined, '非规范序号不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-27', ['Alpha'], { internal: false })])[0].sessionLabels,
+    undefined, '未标 internal 的注入事件不匹配且不泄露引用正文到前一条');
+  assert.equal(apply([human('ev-26', { humanPrompt: false }), inject('ev-27', ['Alpha'])])[0].sessionLabels,
+    undefined, '非 humanPrompt 原始消息不匹配');
+  assert.equal(apply([human('ev-26', { humanPrompt: undefined }), inject('ev-27', ['Alpha'])])[0].sessionLabels,
+    undefined, '缺失 humanPrompt 不按正文猜测');
+  assert.equal(apply([human('ev-26', { speaker: 'assistant' }), inject('ev-27', ['Alpha'])])[0].sessionLabels,
+    undefined, '非 user speaker 不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-27', ['Alpha'], { speaker: 'assistant' })])[0].sessionLabels,
+    undefined, '非 user 注入不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-27', ['Alpha'], { kind: 'tool' })])[0].sessionLabels,
+    undefined, '非消息注入不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-27', ['Alpha'], { humanPrompt: true })])[0].sessionLabels,
+    undefined, '注入事件不得同时冒充人类输入');
+  assert.equal(apply([human('ev-26', { relayKind: 'agent-message' }), inject('ev-27', ['Alpha'])])[0].sessionLabels,
+    undefined, '委派传话不匹配');
+  assert.equal(apply([inject('ev-26', ['Other'], { humanPrompt: true, internal: true }), inject('ev-27', ['Alpha'])]).length,
+    0, 'internal 事件即使伪造 humanPrompt 也不匹配');
+  assert.equal(apply([human('ev-26', { body: '@Alpha', userText: '@Alpha' }), human('ev-27', { body: '@Alpha' })])[0].sessionLabels,
+    undefined, '仅正文同名标签不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-27', [])])[0].sessionLabels, undefined, '空标签列表不匹配');
+  assert.equal(apply([human('ev-26'), inject('ev-27', ['', ' '.repeat(300)])])[0].sessionLabels,
+    undefined, '空或超长标签不匹配');
+  entries = apply([inject('ev-27', ['Alpha'], { body: injectBody })]);
+  assert.equal(entries.some(entry => entry.body.includes('Referenced sessions')), false,
+    '缺少邻接人类消息的注入事件仍不得展示原文');
+  entries = apply([human('ev-26', { body: '@Alpha', userText: '@Alpha' })]);
+  assert.equal(entries[0].sessionLabels, undefined);
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { userAttachments: [{ kind: 'file', name: 'x' }] })]);
+  assert.equal(entries.length, 1, '注入附件不投影到用户条目');
+  assert.equal(entries[0].item.userAttachments, undefined);
+
+  const stats = [
+    { label: 'Alpha', retained: 3, omitted: 1, truncated: false },
+    { label: 'Alpha', retained: 0, omitted: 0, truncated: true }
+  ];
+  const statsOf = entry => entry.sessionRecallStats === undefined
+    ? undefined : JSON.parse(JSON.stringify(entry.sessionRecallStats));
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: stats })]);
+  assert.deepEqual(statsOf(entries[0]), stats, '引用统计随同一紧邻用户消息投影');
+  assert.ok(!entries.some(entry => entry.body.includes('Referenced sessions')));
+  entries[0].sessionRecallStats[0].label = 'mutated';
+  assert.equal(stats[0].label, 'Alpha', '条目统计不得共享源数组和元素引用');
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: stats })]);
+  assert.deepEqual(statsOf(entries[0]), stats);
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: [stats[0]] })]);
+  assert.equal(entries[0].sessionRecallStats.length, 1, '统计变化刷新条目');
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: stats })]);
+  assert.equal(entries[0].sessionRecallStats.length, 2);
+  for (const bad of [[], undefined, [{ label: 'Alpha', retained: 3, omitted: 1 }],
+    [{ label: 'Alpha', retained: -1, omitted: 1, truncated: false }],
+    [{ label: 'Alpha', retained: 1.5, omitted: 0, truncated: false }],
+    [{ label: 'Alpha', retained: 3, omitted: 1, truncated: 'false' }],
+    [{ label: '', retained: 3, omitted: 1, truncated: false }]]) {
+    entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: bad })]);
+    assert.equal(entries[0].sessionRecallStats, undefined, '缺失或畸形统计不显示部分统计');
+    assert.deepEqual(labelsOf(entries[0]), ['Alpha'], '统计畸形不影响原标签投影');
+  }
+  assert.equal(apply([human('ev-26'), inject('ev-28', ['Alpha'], { sessionRecallStats: stats })])[0].sessionRecallStats,
+    undefined, '序号断档不附加统计');
+  const beforeStatsKey = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: stats })])[0].key;
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: stats })]);
+  assert.equal(entries[0].key, beforeStatsKey, '等价统计重投影复用行键');
+  entries = apply([human('ev-26'), inject('ev-27', ['Alpha'], { sessionRecallStats: [stats[0]] })]);
+  assert.notEqual(entries[0].key, beforeStatsKey, '统计变化刷新等价键');
+}
+
 function verifyAgentLink(shell, helperSource) {
   const resource = JSON.parse(readFileSync(new URL('../phone/src/main/resources/base/element/mobile_agent_link.json', import.meta.url), 'utf8'));
   assert.ok(Array.isArray(resource.string) && resource.string.some(entry => entry.name === 'mobile_agent_link_open'
@@ -3634,6 +3788,7 @@ verifyDeliverables(page, helpers);
 await verifyTurnChanges(page, helpers);
 await verifyCompaction(page, helpers);
 await verifyWorkflow(page, helpers);
+verifySessionReferences(page, helpers);
 verifyAgentLink(page, helpers);
 verifyLiveTail(page, models);
 verifyLiveAssistant(liveAssistant);
@@ -3832,6 +3987,40 @@ if (process.argv.includes('--self-test')) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, '工作流卡片变异未生效 ' + from);
     await assert.rejects(verifyWorkflow(mutant, helpers), { code: 'ERR_ASSERTION' }, '未检出工作流卡片回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['|| human.humanPrompt !== true', '|| false'],
+    ['|| next.internal !== true || next.humanPrompt === true', '|| next.humanPrompt === true'],
+    ['nextSeq !== humanSeq + 1', 'nextSeq <= humanSeq'],
+    ['|| next.speaker !== Speaker.USER', ''],
+    ['|| !sameSessionLabels(a.sessionLabels, b.sessionLabels)', ''],
+    ['!sameSessionRecallStats(a.sessionRecallStats, b.sessionRecallStats) ||', ''],
+    ['if (!Array.isArray(rawStats) || rawStats.length === 0 || rawStats.length > 64) {',
+      'if (!Array.isArray(rawStats)) {'],
+    ['out.push({ label: label, retained: retained, omitted: omitted, truncated: truncated });',
+      'out.push(raw);'],
+    ['!Number.isSafeInteger(retained) ||', '']
+  ]) {
+    const mutant = helpers.replace(from, to);
+    assert.notEqual(mutant, helpers, '会话引用投影变异未生效 ' + from);
+    assert.throws(() => verifySessionReferences(page, mutant), assert.AssertionError,
+      '未检出会话引用投影回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {', 'if (false) {'],
+    ['text: entry.body,\n                  labels: entry.sessionLabels,',
+      'text: entry.body,\n                  labels: [],'],
+    ['entry.sessionLabels = sessionLabels;', ''],
+    ['entry.sessionRecallStats = sessionStats;', ''],
+    ['if (entry.sessionRecallStats !== undefined && entry.sessionRecallStats.length > 0) {',
+      'if (false) {'],
+    ['MobileRecallDetails({ stats: entry.sessionRecallStats })', 'MobileRecallDetails({ stats: [] })'],
+    ["import { MobileRecallDetails } from './MobileRecallDetails';\n", '']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '会话引用展示变异未生效 ' + from);
+    assert.throws(() => verifySessionReferences(mutant, helpers), assert.AssertionError,
+      '未检出会话引用展示回归 ' + from);
   }
   for (const [from, to] of [
     ['if (a.role === \'workflow\') {\n    return sameConversationItem(a.item, b.item);\n  }\n', ''],

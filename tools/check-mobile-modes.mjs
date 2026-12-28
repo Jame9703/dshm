@@ -69,7 +69,8 @@ function fixture(classes) {
 function verifyAutomaticSources(service) {
   const branch = service.match(/  item\.internal = !isConversationVisibleEvent\(eventType\);[\s\S]*?(?=\n  if \(shape === undefined\))/)?.[0];
   assert.ok(branch, 'missing structured notice filter');
-  const code = "const Speaker = { USER: 'user' }; (source) => { const item = { speaker:'user', body:'<goal_round>demo' };" +
+  const code = "const Speaker = { USER: 'user' }; " + body(events, 'isUserAuthoredEvent') +
+    " (source) => { const item = { speaker:'user', body:'<goal_round>demo' };" +
     "const eventType = 'user/message', data = { source }; " + branch + " return item.internal; }";
   const hidden = runInNewContext(stripTypeScriptTypes(code), {
     isConversationVisibleEvent: () => true, getRecord: (v, k) => v?.[k], getString: (v, k) => v?.[k], getNumber: (v, k) => v?.[k],

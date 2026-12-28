@@ -111,6 +111,7 @@ import type {
   SettingGroup,
   SettingItem,
   SessionListItem,
+  SessionRecallStat,
   SessionReadingRow,
   SkillRow,
   SubagentRosterResult,
@@ -221,6 +222,8 @@ import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
+import { MobileReferenceText } from './MobileReferenceText';
+import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { AboutPanel } from '../view/AboutPanel';
@@ -314,6 +317,8 @@ import {
   newConversationEntry,
   pathKey,
   permissionOptionsFromCache,
+  projectSessionRecallLabels,
+  projectSessionRecallStats,
   sameConversationEntry,
   samePermissionOptionList,
   sameWorkflowInfo,
@@ -12196,6 +12201,15 @@ export struct MobileShell {
         }
         const entry: ConversationEntry = newConversationEntry(`user:${item.id}`, 'user', item.at, item);
         entry.body = item.relayKind ? item.body : item.userText ?? item.body;
+        const following: TrajectoryItem | undefined = i + 1 < trajectory.length ? trajectory[i + 1] : undefined;
+        const sessionLabels: string[] | undefined = projectSessionRecallLabels(item, following);
+        if (sessionLabels !== undefined) {
+          entry.sessionLabels = sessionLabels;
+        }
+        const sessionStats: SessionRecallStat[] | undefined = projectSessionRecallStats(item, following);
+        if (sessionStats !== undefined) {
+          entry.sessionRecallStats = sessionStats;
+        }
         out.push(entry);
         continue;
       }
@@ -16492,11 +16506,21 @@ export struct MobileShell {
               .constraintSize({ maxWidth: '100%' })
             }
             if (entry.body.length > 0) {
-              Text(entry.body)
-                .fontFamily(this.chatTextFamily)
-                .fontSize(this.chatBodyFontSize)
-                .lineHeight(this.chatBodyFontSize + 7)
-                .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
+              if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {
+                MobileReferenceText({
+                  text: entry.body,
+                  labels: entry.sessionLabels,
+                  family: this.chatTextFamily,
+                  bodySize: this.chatBodyFontSize,
+                  dark: this.nativeDark
+                })
+              } else {
+                Text(entry.body)
+                  .fontFamily(this.chatTextFamily)
+                  .fontSize(this.chatBodyFontSize)
+                  .lineHeight(this.chatBodyFontSize + 7)
+                  .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
+              }
             }
           }
             .alignItems(HorizontalAlign.Start)
@@ -16510,6 +16534,9 @@ export struct MobileShell {
         }
         .width('100%')
         .justifyContent(FlexAlign.End)
+        if (entry.sessionRecallStats !== undefined && entry.sessionRecallStats.length > 0) {
+          MobileRecallDetails({ stats: entry.sessionRecallStats })
+        }
         if (entry.at > 0) {
           Text(messageTime(entry.at))
             .fontSize(11)

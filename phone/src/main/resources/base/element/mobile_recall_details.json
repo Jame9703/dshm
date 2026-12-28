@@ -1,0 +1,52 @@
+{
+  "string": [
+    {
+      "name": "mobile_recall_details_title",
+      "value": "跨会话召回"
+    },
+    {
+      "name": "mobile_recall_details_sessions",
+      "value": "%s 个会话"
+    },
+    {
+      "name": "mobile_recall_details_counts",
+      "value": "保留 %s 条 · 省略 %s 条"
+    },
+    {
+      "name": "mobile_recall_details_omitted",
+      "value": "省略 %s 条"
+    },
+    {
+      "name": "mobile_recall_details_kept",
+      "value": "保留 %s 条"
+    },
+    {
+      "name": "mobile_recall_details_truncated",
+      "value": "已截断"
+    },
+    {
+      "name": "mobile_recall_details_collapsed_aria",
+      "value": "跨会话召回，%s 个会话，保留 %s 条，省略 %s 条，点按展开"
+    },
+    {
+      "name": "mobile_recall_details_collapsed_truncated_aria",
+      "value": "跨会话召回，%s 个会话，保留 %s 条，省略 %s 条，部分已截断，点按展开"
+    },
+    {
+      "name": "mobile_recall_details_expanded_aria",
+      "value": "跨会话召回，%s 个会话，保留 %s 条，省略 %s 条，已展开，点按收起"
+    },
+    {
+      "name": "mobile_recall_details_expanded_truncated_aria",
+      "value": "跨会话召回，%s 个会话，保留 %s 条，省略 %s 条，部分已截断，已展开，点按收起"
+    },
+    {
+      "name": "mobile_recall_details_row_aria",
+      "value": "%s，保留 %s 条，省略 %s 条"
+    },
+    {
+      "name": "mobile_recall_details_row_truncated_aria",
+      "value": "%s，保留 %s 条，省略 %s 条，已截断"
+    }
+  ]
+}

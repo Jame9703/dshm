@@ -6,7 +6,7 @@ import { common } from '@kit.AbilityKit';
 import { curves } from '@kit.ArkUI';
 import { vibrator } from '@kit.SensorServiceKit';
 import {
-  SettingKind, ToolKind, ToolState, TrajectoryKind, formatAccountBalance, formatBytes, formatDuration,
+  SettingKind, Speaker, ToolKind, ToolState, TrajectoryKind, formatAccountBalance, formatBytes, formatDuration,
   toolKindOf, toolStateLabel
 } from 'appstate';
 import type {
@@ -18,6 +18,7 @@ import type {
   PermissionOption,
   PresentedDocument,
   SessionListItem,
+  SessionRecallStat,
   SettingChoice,
   SettingItem,
   TrajectoryItem,
@@ -443,6 +444,148 @@ export function newConversationEntry(id: string, role: string, at: number, item:
   };
 }
 
+function trajectoryEventSeq(id: string): number | undefined {
+  if (!/^ev-(0|[1-9][0-9]*)$/.test(id)) {
+    return undefined;
+  }
+  const seq: number = Number(id.substring(3));
+  return Number.isSafeInteger(seq) ? seq : undefined;
+}
+
+/**
+ * 仅按轨迹中紧邻的结构化条目投影会话引用标签：前一条为 humanPrompt 原始人类输入，
+ * 后一条为 internal 注入事件且携带 sessionRecallLabels，两条 ev-N 序号必须严格连续。
+ * 正文、标签文本本身不参与判断；越界或伪造字段一律不匹配。
+ */
+export function projectSessionRecallLabels(human: TrajectoryItem, next: TrajectoryItem | undefined): string[] | undefined {
+  if (human.kind !== TrajectoryKind.MESSAGE || human.speaker !== Speaker.USER
+    || human.internal === true || human.humanPrompt !== true
+    || (human.relayKind !== undefined && human.relayKind.length > 0)) {
+    return undefined;
+  }
+  if (next === undefined || next.kind !== TrajectoryKind.MESSAGE || next.speaker !== Speaker.USER
+    || next.internal !== true || next.humanPrompt === true) {
+    return undefined;
+  }
+  const humanSeq: number | undefined = trajectoryEventSeq(human.id);
+  const nextSeq: number | undefined = trajectoryEventSeq(next.id);
+  if (humanSeq === undefined || nextSeq === undefined || nextSeq !== humanSeq + 1) {
+    return undefined;
+  }
+  const rawLabels: string[] | undefined = next.sessionRecallLabels;
+  if (!Array.isArray(rawLabels)) {
+    return undefined;
+  }
+  const maxLabels: number = 64;
+  const maxScan: number = 256;
+  const maxLength: number = 256;
+  const maxTotal: number = 4096;
+  const out: string[] = [];
+  let total: number = 0;
+  for (let i: number = 0; i < rawLabels.length && i < maxScan && out.length < maxLabels; i++) {
+    const raw: string = rawLabels[i];
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > maxLength) {
+      continue;
+    }
+    if (total + raw.length > maxTotal) {
+      continue;
+    }
+    let duplicate: boolean = false;
+    for (let j: number = 0; j < out.length; j++) {
+      if (out[j] === raw) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) {
+      continue;
+    }
+    total += raw.length;
+    out.push(raw);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function sameSessionLabels(left: string[] | undefined, right: string[] | undefined): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === undefined || right === undefined || left.length !== right.length) {
+    return false;
+  }
+  for (let i: number = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 仅按与标签相同的紧邻校验投影 RecallBody 引用统计：前一条为 humanPrompt 原始人类输入，
+ * 后一条为 internal 注入事件，两条 ev-N 严格连续；任一引用统计畸形则整体不显示。
+ */
+export function projectSessionRecallStats(human: TrajectoryItem, next: TrajectoryItem | undefined): SessionRecallStat[] | undefined {
+  if (human.kind !== TrajectoryKind.MESSAGE || human.speaker !== Speaker.USER
+    || human.internal === true || human.humanPrompt !== true
+    || (human.relayKind !== undefined && human.relayKind.length > 0)) {
+    return undefined;
+  }
+  if (next === undefined || next.kind !== TrajectoryKind.MESSAGE || next.speaker !== Speaker.USER
+    || next.internal !== true || next.humanPrompt === true) {
+    return undefined;
+  }
+  const humanSeq: number | undefined = trajectoryEventSeq(human.id);
+  const nextSeq: number | undefined = trajectoryEventSeq(next.id);
+  if (humanSeq === undefined || nextSeq === undefined || nextSeq !== humanSeq + 1) {
+    return undefined;
+  }
+  const rawStats: SessionRecallStat[] | undefined = next.sessionRecallStats;
+  if (!Array.isArray(rawStats) || rawStats.length === 0 || rawStats.length > 64) {
+    return undefined;
+  }
+  const out: SessionRecallStat[] = [];
+  let total: number = 0;
+  for (let i: number = 0; i < rawStats.length; i++) {
+    const raw: SessionRecallStat = rawStats[i];
+    if (raw === undefined || raw === null) {
+      return undefined;
+    }
+    const label: string = raw.label;
+    const retained: number = raw.retained;
+    const omitted: number = raw.omitted;
+    const truncated: boolean = raw.truncated;
+    if (typeof label !== 'string' || label.length === 0 || label.length > 256 ||
+      total + label.length > 4096 || typeof retained !== 'number' || !Number.isSafeInteger(retained) ||
+      retained < 0 || typeof omitted !== 'number' || !Number.isSafeInteger(omitted) || omitted < 0 ||
+      typeof truncated !== 'boolean') {
+      return undefined;
+    }
+    total += label.length;
+    out.push({ label: label, retained: retained, omitted: omitted, truncated: truncated });
+  }
+  return out;
+}
+
+export function sameSessionRecallStats(left: SessionRecallStat[] | undefined,
+  right: SessionRecallStat[] | undefined): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === undefined || right === undefined || left.length !== right.length) {
+    return false;
+  }
+  for (let i: number = 0; i < left.length; i++) {
+    const a: SessionRecallStat = left[i];
+    const b: SessionRecallStat = right[i];
+    if (a.label !== b.label || a.retained !== b.retained || a.omitted !== b.omitted ||
+      a.truncated !== b.truncated) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** 携带 `.52 workspace/changes` 坐标的独立 DELIVERABLE 记录（不当作普通交付物/工具）。 */
 export function isChangeRecordItem(item: TrajectoryItem): boolean {
   return item.kind === TrajectoryKind.DELIVERABLE && (item.changeSeq !== undefined || item.changeTurn !== undefined);
@@ -635,6 +778,9 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
   return a === b || (a.id === b.id && a.kind === b.kind && a.at === b.at && a.speaker === b.speaker
     && a.model === b.model && a.elapsedMs === b.elapsedMs && a.streaming === b.streaming
     && a.internal === b.internal && a.expanded === b.expanded && a.callId === b.callId
+    && a.humanPrompt === b.humanPrompt
+    && sameSessionLabels(a.sessionRecallLabels, b.sessionRecallLabels)
+    && sameSessionRecallStats(a.sessionRecallStats, b.sessionRecallStats)
     && a.toolName === b.toolName && a.toolState === b.toolState && a.subagentName === b.subagentName
     && a.subagentChildId === b.subagentChildId
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
@@ -674,7 +820,11 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
   }
   if (a.role === 'user') {
     if (a.body !== b.body || a.item.relayKind !== b.item.relayKind || a.item.relaySender !== b.item.relaySender ||
-      a.item.relayReason !== b.item.relayReason) {
+      a.item.relayReason !== b.item.relayReason || !sameSessionLabels(a.sessionLabels, b.sessionLabels) ||
+      !sameSessionRecallStats(a.sessionRecallStats, b.sessionRecallStats) ||
+      a.item.humanPrompt !== b.item.humanPrompt ||
+      !sameSessionLabels(a.item.sessionRecallLabels, b.item.sessionRecallLabels) ||
+      !sameSessionRecallStats(a.item.sessionRecallStats, b.item.sessionRecallStats)) {
       return false;
     }
     return sameAttachmentList(a.item.userAttachments, b.item.userAttachments);

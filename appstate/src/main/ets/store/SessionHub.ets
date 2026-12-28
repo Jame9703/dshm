@@ -165,7 +165,7 @@ import {
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { CompactionInfo, MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, TrajectoryItem } from '../model/Trajectory';
+import type { CompactionInfo, MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, SessionRecallStat, TrajectoryItem } from '../model/Trajectory';
 import { compactionSummaryEndpoint, compactionSummaryText } from '../model/Compaction';
 import {
   abandonWorkflow,
@@ -8357,8 +8357,9 @@ export function projectWireRecords(record: Object): TrajectoryItem[] {
     wireType === 'tool-workflow/run-start' || wireType === 'tool-workflow/agent-start' ||
     wireType === 'tool-workflow/agent-end' || wireType === 'tool-workflow/run-end' ||
     (wireType === 'user/message' && wireSource !== undefined &&
-      getString(wireSource, 'kind') === 'compact-checkpoint')) {
-    // 压缩事件与 checkpoint 不展开任何工具卡，非法载荷也不得回退成普通消息或工具。
+      (getString(wireSource, 'kind') === 'compact-checkpoint' ||
+        getString(wireSource, 'kind') === 'session-reference'))) {
+    // 压缩事件、checkpoint 与 session-reference 注入不展开任何工具卡，恶意载荷也不得回退成消息或工具。
     return out;
   }
   const tools: TrajectoryItem[] = toolItemsOfRecord(record);
@@ -8874,6 +8875,79 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     return undefined;
   }
 
+  // .52 session-reference 注入仅按结构化 source 隐藏；绝不投影注入正文、原始消息 id、附件或工具。
+  if (isUserAuthoredEvent(eventType)) {
+    const recallSource: Object | undefined = getRecord(data, 'source');
+    if (recallSource !== undefined && getString(recallSource, 'kind') === 'session-reference') {
+      const recallItem: TrajectoryItem = makeItem(`ev-${seq}`, TrajectoryKind.MESSAGE, time);
+      recallItem.speaker = Speaker.USER;
+      recallItem.internal = true;
+      recallItem.body = '';
+      const labels: string[] = [];
+      if (getString(recallSource, 'form') === 'recall' && getNumber(recallSource, 'version') === 1) {
+        const references: Object[] | undefined = getArray(recallSource, 'references');
+        if (references !== undefined) {
+          let total: number = 0;
+          for (let i = 0; i < references.length && i < 256 && labels.length < 64; i++) {
+            const label: string | undefined = getString(references[i], 'label');
+            if (label === undefined || label.length === 0 || label.length > 256 ||
+              total + label.length > 4096) {
+              continue;
+            }
+            let duplicate: boolean = false;
+            for (let j = 0; j < labels.length; j++) {
+              if (labels[j] === label) {
+                duplicate = true;
+                break;
+              }
+            }
+            if (!duplicate) {
+              total += label.length;
+              labels.push(label);
+            }
+          }
+          // .52 RecallBody: 所有引用的完整性与计数必须全部合法，任一缺失畸形则不显示统计。
+          if (references.length > 0 && references.length <= 64) {
+            const stats: SessionRecallStat[] = [];
+            let statsValid: boolean = true;
+            let statChars: number = 0;
+            for (let i = 0; i < references.length; i++) {
+              const reference: Object = references[i];
+              if (!isRecord(reference)) {
+                statsValid = false;
+                break;
+              }
+              const label: string | undefined = getString(reference, 'label');
+              const retained: number | undefined = getNumber(reference, 'retainedMessages');
+              const omitted: number | undefined = getNumber(reference, 'omittedMessages');
+              const truncated: boolean | undefined = getBoolean(reference, 'truncated');
+              if (label === undefined || label.length === 0 || label.length > 256 ||
+                statChars + label.length > 4096 ||
+                retained === undefined || !Number.isSafeInteger(retained) || retained < 0 ||
+                omitted === undefined || !Number.isSafeInteger(omitted) || omitted < 0 ||
+                truncated === undefined) {
+                statsValid = false;
+                break;
+              }
+              statChars += label.length;
+              stats.push({
+                label: label,
+                retained: retained,
+                omitted: omitted,
+                truncated: truncated
+              });
+            }
+            if (statsValid) {
+              recallItem.sessionRecallStats = stats;
+            }
+          }
+        }
+      }
+      recallItem.sessionRecallLabels = labels;
+      return recallItem;
+    }
+  }
+
   // .52 上下文压缩：仅真实事务事件与替换型 compact-checkpoint 参与；摘要永不进入正文。
   if (eventType === 'compaction/start' || eventType === 'compaction/summary' || eventType === 'compaction/end') {
     if (eventType === 'compaction/summary' || data === undefined || !Number.isSafeInteger(seq) || seq < 0) {
@@ -9048,6 +9122,9 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   if (item.speaker === Speaker.USER) {
     const source: Object | undefined = getRecord(data, 'source');
     const origin: string = getString(source, 'kind') ?? '';
+    if (isUserAuthoredEvent(eventType) && origin === 'user') {
+      item.humanPrompt = true;
+    }
     if ((origin === 'tool-goal' || origin === 'plan-mode') && getString(source, 'form') === 'notice') {
       item.internal = true;
     } else if (origin === 'goal' && getString(source, 'goalId') && (getNumber(source, 'round') ?? 0) > 0) {
@@ -9583,7 +9660,10 @@ function historyWithPrefix(older: TrajectoryItem[], live: TrajectoryItem[]): Tra
         const mergeNeeded: boolean = item.callId !== undefined && item.callId.length > 0 ||
           item.compaction !== undefined || previous.compaction !== undefined ||
           item.subagentChildId !== undefined || previous.subagentChildId !== undefined ||
-          item.workflow !== undefined || previous.workflow !== undefined;
+          item.workflow !== undefined || previous.workflow !== undefined ||
+          item.sessionRecallLabels !== undefined || previous.sessionRecallLabels !== undefined ||
+          item.sessionRecallStats !== undefined || previous.sessionRecallStats !== undefined ||
+          item.humanPrompt === true || previous.humanPrompt === true;
         output[at] = mergeNeeded ? mergeTrajectoryItem(previous, item) : item;
       }
     }

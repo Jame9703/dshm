@@ -58,6 +58,14 @@ export interface CompactionInfo {
   summarySeq: number;
 }
 
+/** .52 RecallBody 单个引用会话的完整性与保留统计；仅经过严格校验的引用才会携带。 */
+export interface SessionRecallStat {
+  label: string;
+  retained: number;
+  omitted: number;
+  truncated: boolean;
+}
+
 /** 用户消息里的只读附件摘要。禁止携带回执、存储标识、路径及原始数据。 */
 export interface MessageAttachment {
   kind: string;
@@ -105,6 +113,12 @@ export interface TrajectoryItem {
   /** 仅含附件的用户消息为 ''；未拆分附件的旧消息仍用 body。 */
   userText?: string;
   userAttachments?: MessageAttachment[];
+  /** 仅 Host 注入的 session-reference 事件携带的标签；注入正文、id 与附件均不投影。 */
+  sessionRecallLabels?: string[];
+  /** 仅 source.references 全部通过严格校验时携带的引用统计；缺失畸形不显示。 */
+  sessionRecallStats?: SessionRecallStat[];
+  /** 仅 source.kind=user 的原始人类输入为 true；供仅紧邻前一条附加引用标签。 */
+  humanPrompt?: boolean;
   /** 仅正规 assistant/message 中通过严格校验的 image 块，按出现顺序保留对象身份。 */
   assistantImages?: MessageAttachment[];
   /**
@@ -260,6 +274,38 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   merged.relayKind = source.relayKind;
   merged.relaySender = source.relaySender;
   merged.relayReason = source.relayReason;
+  if (previous.humanPrompt === true || next.humanPrompt === true) {
+    merged.humanPrompt = true;
+  }
+  const recallLabels: string[] | undefined = next.sessionRecallLabels !== undefined
+    ? next.sessionRecallLabels : previous.sessionRecallLabels;
+  if (recallLabels !== undefined) {
+    const copiedLabels: string[] = [];
+    for (let i = 0; i < recallLabels.length; i++) {
+      if (typeof recallLabels[i] === 'string') {
+        copiedLabels.push(recallLabels[i]);
+      }
+    }
+    merged.sessionRecallLabels = copiedLabels;
+  }
+  const recallStats: SessionRecallStat[] | undefined = next.sessionRecallStats !== undefined
+    ? next.sessionRecallStats : previous.sessionRecallStats;
+  if (recallStats !== undefined) {
+    const copiedStats: SessionRecallStat[] = [];
+    for (let i = 0; i < recallStats.length; i++) {
+      const stat: SessionRecallStat = recallStats[i];
+      if (stat !== undefined && typeof stat.label === 'string' && typeof stat.retained === 'number' &&
+        typeof stat.omitted === 'number' && typeof stat.truncated === 'boolean') {
+        copiedStats.push({
+          label: stat.label,
+          retained: stat.retained,
+          omitted: stat.omitted,
+          truncated: stat.truncated
+        });
+      }
+    }
+    merged.sessionRecallStats = copiedStats;
+  }
   if (source.userAttachments !== undefined) {
     merged.userAttachments = source.userAttachments;
     merged.userText = source.userText;

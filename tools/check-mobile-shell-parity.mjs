@@ -74,6 +74,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobilePresetPicker.ets',
   'mobile/MobileQuestionCard.ets',
   'mobile/MobileQuestionReply.ets',
+  'mobile/MobileReferenceText.ets',
+  'mobile/MobileRecallDetails.ets',
   'mobile/MobileTurnPanels.ets',
   'mobile/MobileToolDiff.ets',
   'mobile/MobileSessionExport.ets',
