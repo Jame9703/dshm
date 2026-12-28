@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "mobile_deliverables_file",
+      "value": "文件"
+    },
+    {
+      "name": "mobile_deliverables_unlocatable",
+      "value": "无法在工作区定位该文件"
+    },
+    {
+      "name": "mobile_deliverables_locate_hint",
+      "value": "点按可在工作区定位"
+    },
+    {
+      "name": "mobile_deliverables_copy_hint",
+      "value": "长按可复制文件名"
+    },
+    {
+      "name": "mobile_deliverables_aria_separator",
+      "value": "，"
+    },
+    {
+      "name": "mobile_deliverables_expand",
+      "value": "展开全部 %d 个文件"
+    },
+    {
+      "name": "mobile_deliverables_collapse",
+      "value": "收起"
+    },
+    {
+      "name": "mobile_deliverables_expand_aria",
+      "value": "展开全部 %d 个交付文件"
+    },
+    {
+      "name": "mobile_deliverables_collapse_aria",
+      "value": "收起交付文件列表"
+    }
+  ]
+}

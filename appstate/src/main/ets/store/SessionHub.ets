@@ -162,7 +162,7 @@ import {
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, TrajectoryItem } from '../model/Trajectory';
+import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, TrajectoryItem } from '../model/Trajectory';
 import type { ToolDiff } from '../model/ToolDiff';
 import { normalizedAnswers, pendingQuestions } from '../model/QuestionGroup';
 import { QuestionWait } from './QuestionWait';
@@ -4292,8 +4292,23 @@ export class SessionHub {
 
   private deliverablePaths(): string[] {
     const out: string[] = [];
+    const seen: string[] = [];
     for (const item of this.trajectoryList) {
-      if (item.kind === TrajectoryKind.DELIVERABLE && item.fileName.length > 0) {
+      if (item.kind !== TrajectoryKind.DELIVERABLE) {
+        continue;
+      }
+      const docs: PresentedDocument[] | undefined = item.presentedDocuments;
+      if (docs !== undefined && docs.length > 0) {
+        for (const doc of docs) {
+          if (safeDeliverablePath(doc.path) && seen.indexOf(doc.path) < 0) {
+            seen.push(doc.path);
+            out.push(doc.path);
+          }
+        }
+        continue;
+      }
+      if (item.fileName.length > 0 && safeDeliverablePath(item.fileName) && seen.indexOf(item.fileName) < 0) {
+        seen.push(item.fileName);
         out.push(item.fileName);
       }
     }
@@ -7782,7 +7797,9 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   } else if (kind === TrajectoryKind.JOB) {
     applyTodoSlots(item, data, shape);
   } else if (kind === TrajectoryKind.DELIVERABLE) {
-    applyDeliverableSlots(item, data, shape);
+    if (eventType !== 'deliverables/presented' || !applyDeliverableSlots(item, data, shape)) {
+      return undefined;
+    }
   } else if (!text.found) {
     // 压缩摘要等「有正文但无 role」的事件：摘要就是正文
     const summary: ResolvedSlot = resolveSlot(data, shape, ContentSlot.SUMMARY);
@@ -8300,23 +8317,112 @@ function boolSlot(data: Object | undefined, shape: SessionEventShape,
   return typeof resolved.value === 'boolean' ? resolved.value as boolean : undefined;
 }
 
-/** 交付物类事件的槽位填充（实测：`files` 是数组，取第一项） */
+const DELIVERABLE_PATH_LIMIT: number = 1024;
+const DELIVERABLE_DESC_LIMIT: number = 4096;
+const DELIVERABLE_FILE_LIMIT: number = 256;
+const DELIVERABLE_CALL_LIMIT: number = 256;
+const DELIVERABLE_UNSAFE_CHARS: RegExp =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+const DELIVERABLE_DESC_UNSAFE: RegExp =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+
+/** 严格校验交付路径：拒绝空白、控制/双向字符、穿越段、编码穿越、协议/UNC 与家目录。 */
+function safeDeliverablePath(path: string): boolean {
+  if (path.length === 0 || path.length > DELIVERABLE_PATH_LIMIT || path.trim() !== path) {
+    return false;
+  }
+  if (DELIVERABLE_UNSAFE_CHARS.test(path)) {
+    return false;
+  }
+  const lower: string = path.toLowerCase();
+  if (lower.startsWith('//') || path.startsWith('\\\\')) {
+    return false;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/.test(lower) && !/^[a-z]:[\\/]/.test(lower)) {
+    return false;
+  }
+  if (lower.includes('%2e') || lower.includes('%2f') || lower.includes('%5c') || lower.includes('%00')) {
+    return false;
+  }
+  if (lower.startsWith('~')) {
+    return false;
+  }
+  if (path.endsWith('/') || path.endsWith('\\')) {
+    return false;
+  }
+  const normalized: string = path.replace(/\\/g, '/');
+  const parts: string[] = normalized.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    const part: string = parts[i];
+    if (part === '..' || part === '.') {
+      return false;
+    }
+    if (part.length === 0 && !(i === 0 && normalized.startsWith('/'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function safeDeliverableDescription(description: string): boolean {
+  if (description.length > DELIVERABLE_DESC_LIMIT) {
+    return false;
+  }
+  return !DELIVERABLE_DESC_UNSAFE.test(description);
+}
+
+/** .52 `deliverables/presented` 槽位填充：严格校验 envelope 与全部文件，保留稳定顺序并去重。 */
 function applyDeliverableSlots(item: TrajectoryItem, data: Object | undefined,
-  shape: SessionEventShape): void {
-  const path: ResolvedSlot = resolveSlot(data, shape, ContentSlot.DELIVERABLE_FILE);
-  const desc: ResolvedSlot = resolveSlot(data, shape, ContentSlot.DELIVERABLE_DESC);
-  if (path.found) {
-    const full: string = asText(path.value);
-    item.fileName = full;
-    item.title = full;
+  shape: SessionEventShape): boolean {
+  if (data === undefined) {
+    return false;
   }
-  if (desc.found) {
-    item.progress = asText(desc.value);
-    item.body = item.progress;
+  const turn: number | undefined = getNumber(data, 'turn');
+  const callId: string | undefined = getString(data, 'callId');
+  const files: Object[] | undefined = getArray(data, 'files');
+  if (turn === undefined || !Number.isSafeInteger(turn) || turn < 1) {
+    return false;
   }
-  if (item.title.length === 0) {
-    item.title = '交付物';
+  if (callId === undefined || callId.length === 0 || callId.length > DELIVERABLE_CALL_LIMIT ||
+    DELIVERABLE_UNSAFE_CHARS.test(callId)) {
+    return false;
   }
+  if (files === undefined || files.length === 0 || files.length > DELIVERABLE_FILE_LIMIT) {
+    return false;
+  }
+  const docs: PresentedDocument[] = [];
+  const seen: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const entry: Object = files[i];
+    const path: string | undefined = getString(entry, 'path');
+    if (path === undefined || !safeDeliverablePath(path)) {
+      continue;
+    }
+    const descField: Object | undefined = getField(entry, 'description');
+    if (descField !== undefined && typeof descField !== 'string') {
+      continue;
+    }
+    const description: string = getString(entry, 'description') ?? '';
+    if (!safeDeliverableDescription(description)) {
+      continue;
+    }
+    if (seen.indexOf(path) >= 0) {
+      continue;
+    }
+    seen.push(path);
+    docs.push({ path: path, description: description });
+  }
+  if (docs.length === 0) {
+    return false;
+  }
+  item.callId = callId;
+  item.presentedTurn = turn;
+  item.presentedDocuments = docs;
+  item.fileName = docs[0].path;
+  item.title = docs[0].path;
+  item.progress = docs[0].description;
+  item.body = docs[0].description;
+  return true;
 }
 
 /** 任务清单类事件的槽位填充（`array<{content,status}>`） */

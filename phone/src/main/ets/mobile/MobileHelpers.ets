@@ -14,6 +14,7 @@ import type {
   ActionNotice,
   HubSnapshot,
   PermissionOption,
+  PresentedDocument,
   SessionListItem,
   SettingChoice,
   SettingItem,
@@ -431,6 +432,8 @@ export function newConversationEntry(id: string, role: string, at: number, item:
     tools: [],
     errors: '',
     item: item,
+    deliverables: [],
+    presentedTurn: -1,
     key: ''
   };
 }
@@ -446,6 +449,21 @@ export function joinConversationText(previous: string, next: string): string {
   return previous + '\n\n' + next;
 }
 
+function samePresentedDocuments(a: PresentedDocument[] | undefined, b: PresentedDocument[] | undefined): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === undefined || b === undefined || a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].path !== b[i].path || a[i].description !== b[i].description) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** 轨迹全量重投影会替换对象，工具和独立事件只有实际字段变化才需要更新。 */
 function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
   return a === b || (a.id === b.id && a.kind === b.kind && a.at === b.at && a.speaker === b.speaker
@@ -455,12 +473,14 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
     && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
-    && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput);
+    && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput
+    && a.presentedTurn === b.presentedTurn && samePresentedDocuments(a.presentedDocuments, b.presentedDocuments));
 }
 
 export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry): boolean {
   if (a.id !== b.id || a.role !== b.role || a.at !== b.at || a.model !== b.model
-    || a.streaming !== b.streaming || a.parts.length !== b.parts.length || a.reasoning !== b.reasoning) {
+    || a.streaming !== b.streaming || a.parts.length !== b.parts.length || a.reasoning !== b.reasoning
+    || a.presentedTurn !== b.presentedTurn || !samePresentedDocuments(a.deliverables, b.deliverables)) {
     return false;
   }
   if (a.role === 'user') {
@@ -499,7 +519,7 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
 }
 
 export function conversationEntryHasContent(entry: ConversationEntry): boolean {
-  return entry.parts.length > 0 || entry.reasoning.length > 0 || entry.streaming;
+  return entry.parts.length > 0 || entry.reasoning.length > 0 || entry.streaming || entry.deliverables.length > 0;
 }
 
 /** 折叠时只检查短名称和命令参数。大段输出、正文及原始参数留到展开时读取。 */

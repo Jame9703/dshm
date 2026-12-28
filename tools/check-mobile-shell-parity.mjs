@@ -54,6 +54,7 @@ const PURE_SHARED = new Set([
 const PHONE_ONLY = new Set([
   'mobile/MarkdownView.ets',
   'mobile/MobileControls.ets',
+  'mobile/MobileDeliverables.ets',
   'mobile/MobileDictation.ets',
   'mobile/MobileDocumentImport.ets',
   'mobile/MobileFileLink.ets',

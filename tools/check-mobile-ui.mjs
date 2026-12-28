@@ -285,8 +285,11 @@ function conversationChecks(page) {
       && answer.includes('onOpen:():void=>{this.openPlanPreview(plan);}')
       && get('AnswerText').includes('MarkdownView({text:body,') && !get('AnswerText').includes('.maxLines('),
     '同轮正文、工具和错误按片段次序绘制，保留 Markdown、完整错误提示与已提交计划卡片'],
-    [row.includes("if(entry.role==='item'){this.InlineToolRow(entry.item)")
+    [row.includes("if(entry.role==='item'){if(entry.deliverables.length>0){this.ConversationDeliverables(entry)}else{this.InlineToolRow(entry.item)}}")
+      && activity.includes('if(this.isSubmittedPlan(item)){MobilePlanTile({')
       && get('activitySymbol').includes('isCommandTool(item)')
+      && get('activityColor').includes('item.toolState===ToolState.FAILED||item.toolState===ToolState.REJECTED')
+      && get('activityColor').includes('returnLight.DANGER;')
       && get('activityLabel').includes('expanded?activityDetail(item,ctx):activitySummary(item,ctx)')
       && activity.includes('Text(this.activityLabel(item,false))') && activity.includes('.maxLines(1)')
       && activity.includes('sys.symbol.chevron_right') && activity.includes('this.toggleTool(item.id)')
@@ -431,6 +434,93 @@ function conversationChecks(page) {
     '消息允许仅附件无文字发送，听写、上传与发送中禁用']
   ];
 }
+function deliverablesChecks(componentSource, resourceSource, page) {
+  const strip = text => text.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '');
+  const component = strip(componentSource).replace(/\s+/g, '');
+  const methods = new Map();
+  for (const [body, name] of page.matchAll(/^  (?:private )?(?:async )?(\w+)\([^\n]*\)[^{}\n]*\{[\s\S]*?^  \}/gm)) {
+    methods.set(name, strip(body).replace(/\s+/g, ''));
+  }
+  const get = name => methods.get(name) ?? '';
+  let resources = [];
+  try {
+    const parsed = JSON.parse(resourceSource);
+    resources = Array.isArray(parsed.string) ? parsed.string : [];
+  } catch {
+    resources = [];
+  }
+  const values = new Map(resources.map(row => [row && row.name, row && row.value]));
+  const referenced = [...componentSource.matchAll(/\$r\('app\.string\.(mobile_deliverables_[a-z_]+)'/g)].map(m => m[1]);
+  const required = ['mobile_deliverables_file', 'mobile_deliverables_unlocatable', 'mobile_deliverables_locate_hint',
+    'mobile_deliverables_copy_hint', 'mobile_deliverables_aria_separator', 'mobile_deliverables_expand',
+    'mobile_deliverables_collapse', 'mobile_deliverables_expand_aria', 'mobile_deliverables_collapse_aria'];
+  const resourcesOk = resources.length > 0
+    && required.every(key => referenced.includes(key) && typeof values.get(key) === 'string' && values.get(key).trim().length > 0)
+    && referenced.every(key => values.has(key))
+    && (values.get('mobile_deliverables_expand').match(/%d/g) || []).length === 1
+    && (values.get('mobile_deliverables_expand_aria').match(/%d/g) || []).length === 1;
+
+  const card = component.includes('@ComponentexportstructMobileDeliverables{')
+    && component.includes('@Propfiles:PresentedDocument[]=[];')
+    && component.includes('constCOLLAPSED_LIMIT:number=3;')
+    && component.includes('returnthis.files.slice(0,COLLAPSED_LIMIT);')
+    && component.includes('constnext:boolean=!this.expanded;')
+    && component.includes('this.onToggle(next);') && component.includes('this.expanded=next;')
+    && component.includes('this.visibleFiles()') && component.includes('this.ToggleRow()')
+    && component.includes('this.toggleExpanded();')
+    && component.includes('Text(this.displayName(item.path))') && component.includes('Text(this.detailOf(item))')
+    && !component.includes('Text(item.description') && !component.includes('Text(item.path');
+
+  const sanitized = component.includes('briefDescription(item.description,item.path,name)')
+    && component.includes('text.split(trimmedPath).join(name)')
+    && component.includes('stripTrailingNote(text)')
+    && component.includes('if(isAbsolutePathToken(token)){')
+    && component.includes('parts.push(name);')
+    && component.includes('text.substring(0,BRIEF_DESCRIPTION_LIMIT-1)')
+    && component.includes('LongPressGesture({duration:460,repeat:false})')
+    && component.includes('this.copyName(item.path);')
+    && component.includes('copyMobileText(this.getUIContext(),name);')
+    && component.includes('if(Date.now()-this.copiedAt<LONG_PRESS_CLICK_GUARD_MS){return;}')
+    && component.includes('if(this.canLocate(item.path)){this.onLocate(item.path);return;}')
+    && component.includes('message:$r(\'app.string.mobile_deliverables_unlocatable\')')
+    && component.includes('accessibilityText(this.rowAria(item))')
+    && !component.includes('Web({') && !component.includes('fetch(') && !component.includes('file://')
+    && !/https?:\/\//.test(componentSource)
+    && !/\b(?:any|unknown)\b/.test(strip(componentSource))
+    && !/\bas\s+[A-Za-z_]/.test(strip(componentSource));
+
+  const builder = get('ConversationDeliverables').includes('MobileDeliverables({files:entry.deliverables,canLocate:this.deliverableCanLocateAction(),onLocate:this.deliverableLocateAction(entry)')
+    && (!component.includes('onToggle:') || get('ConversationDeliverables').includes('onToggle:this.deliverableToggleAction(entry)'));
+  const assistant = get('AssistantTurnCard');
+  const assistantSlot = assistant.indexOf('if(entry.deliverables.length>0){this.ConversationDeliverables(entry)}');
+  const assistantOrder = assistantSlot > assistant.indexOf('this.ConversationPartView(part)')
+    && assistantSlot > assistant.indexOf('this.turnPlans(entry)');
+  const itemRow = get('ConversationEntryRow').includes("if(entry.role==='item'){if(entry.deliverables.length>0){this.ConversationDeliverables(entry)}else{this.InlineToolRow(entry.item)}}");
+  const noDuplicateInSteps = !get('WorkSteps').includes('Deliverables');
+  const merged = get('appendDeliverables');
+  const mergeOk = merged.includes('documents===undefined')
+    && merged.includes('doc.path.trim().length===0')
+    && merged.includes('if(entry.deliverables[j].path===doc.path){found=j;break;}')
+    && merged.includes('entry.deliverables[found]=next;') && merged.includes('entry.deliverables.push(next);');
+  const canLocate = get('deliverableCanLocateAction').includes('this.deliverableSessionCurrent(key,generation,workspace)')
+    && get('deliverableCanLocateAction').includes('resolveMobileFileLink(path,workspace)!==undefined');
+  const locate = get('deliverableLocateAction').includes('this.deliverableSessionCurrent(key,generation,workspace)')
+    && get('deliverableLocateAction').includes('this.deliverablePathAllowed(entryId,path)')
+    && get('deliverableLocateAction').includes('resolveMobileFileLink(path,workspace)')
+    && get('deliverableLocateAction').includes('this.openFilesSheet(link)');
+  const scoped = get('deliverableSessionCurrent').includes('workspace.length>0&&workspace===this.messageWorkspace&&this.messageSessionCurrent(key,generation)')
+    && get('deliverablePathAllowed').includes('entries[i].id!==entryId')
+    && get('deliverablePathAllowed').includes('files[j].path===path');
+  const wired = page.includes("import { MobileDeliverables } from './MobileDeliverables';")
+    && builder && assistantSlot >= 0 && assistantOrder && itemRow && noDuplicateInSteps;
+  return [
+    [resourcesOk, '交付物资源文案齐全且展开计数占位完整'],
+    [card, 'MobileDeliverables 只展示文件名与简短说明，默认最多 3 件并按需展开/收起'],
+    [sanitized, '交付物不加载远程内容且不泄露绝对路径，长按复制文件名、点按仅定位会话工作区文件'],
+    [wired, '助手回合尾部与独立交付条目优先渲染交付物卡，折叠工作步骤不重复展示'],
+    [mergeOk && canLocate && locate && scoped, '交付物按路径保序覆盖去重，定位校验会话、工作区与条目路径'],
+  ];
+}
 function fixedMeRows(view, widgets) {
   const surface = widgets.match(/export struct PressSurface \{[\s\S]*?\n\}/)?.[0] ?? '';
   const rows = ['MeFeatureRow', 'MeIdentityCard'].map(name => {
@@ -474,7 +564,41 @@ if (process.argv.includes('--self-test')) {
   must(!fixedMeRows(shell, controls.replaceAll('TouchType.Cancel', 'TouchType.Up')), '检出滑动取消丢失');
 }
 
+const deliverablesSource = read('phone/src/main/ets/mobile/MobileDeliverables.ets');
+const deliverablesResources = read('phone/src/main/resources/base/element/mobile_deliverables.json');
 for (const [condition, message] of conversationChecks(shell)) must(condition, message);
+for (const [condition, message] of deliverablesChecks(deliverablesSource, deliverablesResources, shell)) must(condition, message);
+if (process.argv.includes('--self-test')) {
+  const deliverableRows = deliverablesChecks(deliverablesSource, deliverablesResources, shell);
+  const detectDeliverable = (nextComponent, nextResources, nextShell, label) => {
+    if (!deliverableRows.every(([ok]) => ok)) return;
+    must(deliverablesChecks(nextComponent, nextResources, nextShell).some(([ok], index) => deliverableRows[index][0] && !ok), label);
+  };
+  let candidate = deliverablesSource.replace('const COLLAPSED_LIMIT: number = 3;', 'const COLLAPSED_LIMIT: number = 5;');
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出交付物默认收起阈值失效');
+  candidate = deliverablesSource.replace('this.expanded = next;', 'this.expanded = false;');
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出交付物展开按钮失效');
+  candidate = deliverablesSource.replace('this.files.slice(0, COLLAPSED_LIMIT)', 'this.files');
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出交付物超限未折叠');
+  candidate = deliverablesSource.replace('Text(this.displayName(item.path))', 'Text(item.path)');
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出交付物裸展示完整路径');
+  candidate = deliverablesSource.replace('copyMobileText(this.getUIContext(), name);', '');
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出交付物长按复制文件名失效');
+  candidate = deliverablesSource.replace('this.onLocate(item.path);', '');
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出交付物点按定位失效');
+  candidate = deliverablesSource.replace("message: $r('app.string.mobile_deliverables_unlocatable')", "message: item.path");
+  if (candidate !== deliverablesSource) detectDeliverable(candidate, deliverablesResources, shell, '检出不可定位时泄露路径');
+  candidate = deliverablesResources.replace('"value": "展开全部 %d 个文件"', '"value": "展开全部"');
+  if (candidate !== deliverablesResources) detectDeliverable(deliverablesSource, candidate, shell, '检出交付物展开计数占位缺失');
+  candidate = shell.replace("      if (entry.deliverables.length > 0) {\n        this.ConversationDeliverables(entry)\n      } else {\n        this.InlineToolRow(entry.item)", "      if (false) {\n        this.ConversationDeliverables(entry)\n      } else {\n        this.InlineToolRow(entry.item)");
+  if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出独立交付条目未优先渲染交付物卡');
+  candidate = shell.replace('if (!this.deliverablePathAllowed(entryId, path)) {', 'if (false) {');
+  if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出交付物定位绕过条目路径校验');
+  candidate = shell.replace('doc.path.trim().length === 0', 'false');
+  if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出交付物空白路径未过滤');
+  candidate = shell.replace('entry.deliverables[found] = next;', 'entry.deliverables.push(next);');
+  if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出交付物同路径未覆盖去重');
+}
 if (process.argv.includes('--self-test')) {
   const regressions = [
     ['HdsNavigation(this.hdsStack)', 'HdsNavigation()'],
@@ -549,6 +673,8 @@ if (process.argv.includes('--self-test')) {
     ['this.AddToolItem(WebUiGlyph.PLAN,', "this.AddToolItem($r('sys.symbol.list_bullet'),"],
     ['this.AddToolItem(WebUiGlyph.TERMINAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
     ['if (this.isToolExpanded(item.id))', 'if (true)'],
+    ['if (this.isSubmittedPlan(item)) {', 'if (false) {'],
+    ['item.toolState === ToolState.FAILED || item.toolState === ToolState.REJECTED', 'false'],
     ['Text(this.activityLabel(item, true))', 'Text(this.activityLabel(item, true)).maxLines(200)'],
     ['    if (this.expandedTools.length > 0) {\n      this.expandedTools = [];', '    if (this.expandedTools.length > 0) {'],
     ['thermoCtrl: true', 'thermoCtrl: false'],

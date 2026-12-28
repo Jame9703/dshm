@@ -89,6 +89,7 @@ export type {
   PendingChoice,
   PendingQuestion,
   PendingItem,
+  PresentedDocument,
   TrajectoryItem
 } from './model/Trajectory';
 export type { AnsweredQuestion } from './model/QuestionReply';

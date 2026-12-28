@@ -13,6 +13,8 @@ const models = read('MobileModels');
 const helpers = read('MobileHelpers');
 const settings = read('MobileSettingsCopy');
 const liveAssistant = read('MobileLiveAssistant');
+const fileLink = read('MobileFileLink');
+const deliverables = read('MobileDeliverables');
 const hubSource = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
 
 function block(source, start, end) {
@@ -45,7 +47,9 @@ function expandPrivate(source, seeds) {
 function fixture(shell, data, helperSource = helpers) {
   const logicSeeds = ['applySnapshot', 'selectedSession', 'conversationEntries', 'pendingForSelected',
     'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
-    'questionReceiptCarrier', 'sameQuestionParts',
+    'questionReceiptCarrier', 'sameQuestionParts', 'messageSessionCurrent',
+    'appendDeliverables', 'deliverableSessionCurrent', 'deliverablePathAllowed',
+    'deliverableCanLocateAction', 'deliverableLocateAction', 'deliverableFollowAllowed', 'deliverableToggleAction',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
@@ -58,12 +62,14 @@ function fixture(shell, data, helperSource = helpers) {
     const callback = block(view, '.' + handler + '(', '\n        })');
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
   }
-  const util = ['newConversationEntry', 'joinConversationText', 'sameConversationItem', 'sameConversationEntry',
+  const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
+  const fileUtil = ['safeSegments', 'workspaceFile', 'resolveMobileFileLink'].map(name =>
+    block(fileLink, 'function ' + name + '(', '\n}'));
   for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize', 'terminalFontSize', 'nativeFontList', 'transcriptMode']) {
     util.push(block(settings, 'function ' + name + '(', '\n}'));
   }
-  const source = [...util, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
+  const source = [...util, ...fileUtil, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
     // 只对独立 VM 计数，确保新行不再逐字扫描正文生成摘要。
     'const codeAt = String.prototype.charCodeAt;',
     'String.prototype.charCodeAt = function(i) { counts.charReads++; return codeAt.call(this, i); };',
@@ -75,7 +81,7 @@ function fixture(shell, data, helperSource = helpers) {
   const { state, rows } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', FAILED: 'failed', REJECTED: 'rejected' },
-    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error' },
+    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     px2vp: value => value, LengthMetrics: { vp: value => value },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -737,6 +743,301 @@ function verifyQuestionReceipts(shell, helperSource) {
   entry = rows.getData(1).entry;
   assert.equal(entry.role, 'assistant');
   assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question']);
+}
+
+function verifyDeliverables(shell, helperSource, component = deliverables) {
+  assert.match(shell, /import \{ MobileDeliverables \} from '\.\/MobileDeliverables';/);
+  assert.match(component, /onToggle: \(expanding: boolean\) => void = \(_expanding: boolean\): void => \{\};/,
+    '交付物卡片提供切换前通知回调');
+  const toggleMethod = block(component, '  private toggleExpanded(): void {', '\n  }');
+  assert.match(toggleMethod, /this\.onToggle\(next\);\s*this\.expanded = next;/,
+    '点按切换前先通知父组件再切换展开状态');
+  const toggleVm = runInNewContext(stripTypeScriptTypes('new class {\n' + toggleMethod + '\n}'), { COLLAPSED_LIMIT: 3 });
+  const toggleCalls = [];
+  Object.assign(toggleVm, {
+    files: [{}, {}, {}, {}], expanded: false,
+    onToggle(expanding) { toggleCalls.push([expanding, this.expanded]); }
+  });
+  toggleVm.toggleExpanded();
+  assert.deepEqual(toggleCalls, [[true, false]], '展开前回调收到目标状态且尚未写状态');
+  assert.equal(toggleVm.expanded, true);
+  toggleVm.toggleExpanded();
+  assert.deepEqual(toggleCalls[1], [false, true], '收起前回调收到目标状态且尚未写状态');
+  assert.equal(toggleVm.expanded, false);
+  toggleVm.files = [{}, {}, {}];
+  toggleVm.toggleExpanded();
+  assert.equal(toggleCalls.length, 2, '不超过三件时不触发切换回调');
+  const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
+  assert.ok(card.includes('this.ConversationDeliverables(entry)'), '助手回合尾部显示交付物');
+  const bodyAt = card.indexOf('if (this.turnIsFolded(entry))');
+  assert.ok(bodyAt >= 0 && card.indexOf('this.ConversationDeliverables(entry)') > bodyAt,
+    '交付物位于正文之后且保留交付物后的助手文字');
+  const steps = block(shell, '  WorkSteps(entry: ConversationEntry) {', '\n  }');
+  assert.ok(!steps.includes('MobileDeliverables') && !steps.includes('ConversationDeliverables'),
+    '折叠工作步骤内不得重复渲染交付物摘要');
+  const builder = block(shell, '  ConversationDeliverables(entry: ConversationEntry) {', '\n  }');
+  assert.match(builder, /MobileDeliverables\(\{[\s\S]*?files: entry\.deliverables[\s\S]*?canLocate: this\.deliverableCanLocateAction\(\)[\s\S]*?onLocate: this\.deliverableLocateAction\(entry\)[\s\S]*?onToggle: this\.deliverableToggleAction\(entry\)/);
+  assert.ok(!/status|exists|missing|saved/.test(builder), '不伪造文件状态');
+  const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
+  assert.match(row, /entry\.role === 'item'\) \{[\s\S]*?entry\.deliverables\.length > 0[\s\S]*?this\.ConversationDeliverables\(entry\)[\s\S]*?this\.InlineToolRow\(entry\.item\)/,
+    '独立交付事件显示原生卡片，旧单文件记录保留原工具行');
+  const locate = block(shell, '  private deliverableLocateAction(', '\n  }');
+  assert.ok(locate.includes('resolveMobileFileLink(path, workspace)') && locate.includes('this.openFilesSheet(link)'),
+    '点击项走既有 resolveMobileFileLink 与 openFilesSheet');
+  assert.ok(!/openFile\(|workspaceOriginal|filePreview|hub\./.test(locate), '点击定位不自动读取文件');
+
+  const { state, rows, events, tick } = fixture(shell, models, helperSource);
+  const sessions = [{ id: 'A', cwd: '/ws' }, { id: 'B', cwd: '/ws2' }];
+  const apply = (trajectory, selectedSessionId = 'A') => {
+    state.applySnapshot({ phase: 'live', selectedSessionId, trajectory, pending: [], running: false,
+      sessions, settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    return events.splice(0);
+  };
+  const user = message(0);
+  const before = { ...message(1), body: '前文', reasoning: '思考', at: 8, model: 'M1' };
+  const present = { ...message(2), kind: 'tool', body: '', toolName: 'present', toolState: 'success',
+    callId: 'pres-1', toolArgs: '{"files":["/ws/report.md"]}', toolOutput: 'presented' };
+  const failedPresent = { ...message(3), kind: 'tool', body: '', toolName: 'present', toolState: 'failed',
+    callId: 'pres-2', toolArgs: '{"files":["/ws/bad.md"]}', toolOutput: 'cannot present' };
+  const deliver1 = { ...message(4), kind: 'deliverable', body: '', presentedTurn: 3, presentedDocuments: [
+    { path: '/ws/report.md', description: '报告' },
+    { path: '/ws/data.csv', description: '表格' }
+  ] };
+  const after = { ...message(5), body: '交付后说明', at: 9 };
+  const deliver2 = { ...message(60), kind: 'deliverable', body: '', presentedTurn: 3, presentedDocuments: [
+    { path: '/ws/report.md', description: '报告 v2' },
+    { path: '', description: '忽略空路径' }
+  ] };
+  const trajectory = [user, before, present, failedPresent, deliver1, after, deliver2];
+  assert.deepEqual(apply(trajectory), ['reload']);
+  assert.equal(rows.totalCount(), 2, '同轮交付事件收拢进助手回合，不拆出独立行');
+  let entry = rows.getData(1).entry;
+  assert.equal(entry.role, 'assistant');
+  assert.equal(entry.body, '前文\n\n交付后说明', '保留交付物后的助手正文');
+  assert.equal(entry.reasoning, '思考');
+  assert.equal(state.finalReply(entry), '交付后说明', '折叠最终回复不得丢掉交付物后的文字');
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['text', 'tool', 'tool', 'text']);
+  assert.equal(entry.tools.length, 2, '普通工具行与已完成的 present 工具只保留原始工具记录');
+  assert.equal(entry.tools[0], present);
+  assert.equal(entry.tools[1], failedPresent);
+  assert.equal(entry.tools[1].toolState, 'failed', '失败 present 工具与原始输出保留');
+  assert.equal(entry.tools[1].toolOutput, 'cannot present');
+  assert.equal(entry.tools[0].toolArgs, '{"files":["/ws/report.md"]}');
+  assert.equal(entry.presentedTurn, 3);
+  assert.deepEqual(Array.from(entry.deliverables, doc => ({ path: doc.path, description: doc.description })), [
+    { path: '/ws/report.md', description: '报告 v2' },
+    { path: '/ws/data.csv', description: '表格' }
+  ], '同轮按路径去重并保留最后声明及首次顺序');
+  assert.ok(!entry.body.includes('report.md') && !entry.body.includes('cannot present'),
+    '工具摘要不得混入正文或重复生成交付物摘要');
+  assert.equal(entry.deliverables.some(doc => doc.path === '/ws/bad.md'), false, '失败 present 不伪造交付物');
+
+  const cloned = trajectory.map(item => ({ ...item,
+    presentedDocuments: item.presentedDocuments?.map(doc => ({ ...doc })) }));
+  assert.deepEqual(apply(cloned), [], '等价交付物重投影复用行缓存');
+  assert.equal(rows.getData(1), rows.getData(1));
+  const cachedRow = rows.getData(1);
+  const changed = trajectory.map(item => item === deliver2
+    ? { ...item, presentedDocuments: [{ path: '/ws/report.md', description: '报告 v3' }] } : item);
+  assert.deepEqual(apply(changed), ['change:1']);
+  assert.notEqual(rows.getData(1).key, cachedRow.key, '交付物描述变化必须更新行键');
+  assert.equal(rows.getData(1).entry.deliverables[0].description, '报告 v3');
+  const retitled = trajectory.map(item => item === deliver2 ? { ...item, presentedTurn: 4 } : item);
+  assert.deepEqual(apply(retitled), ['change:1']);
+  assert.equal(rows.getData(1).entry.presentedTurn, 4);
+  assert.deepEqual(apply([user, before, present, failedPresent, after]), ['change:1']);
+  assert.equal(rows.getData(1).entry.deliverables.length, 0, '移除交付事件后清空交付物');
+  assert.equal(rows.getData(1).entry.presentedTurn, -1);
+
+  // 独立交付事件（无助手正文）也显示，旧单文件记录仍走原工具行。
+  assert.deepEqual(apply([user, deliver1]), ['change:1']);
+  assert.equal(rows.totalCount(), 2);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.deliverables.length, 2, '独立交付事件保留全部文件');
+  const legacy = { ...message(7), kind: 'deliverable', body: '', fileName: '/ws/old.txt', title: '旧交付' };
+  assert.deepEqual(apply([user, legacy]), ['change:1']);
+  assert.equal(rows.getData(1).entry.role, 'item');
+  assert.equal(rows.getData(1).entry.item, legacy);
+  assert.equal(rows.getData(1).entry.deliverables.length, 0);
+
+  // 同轮问答回执与交付物之后的助手文字都保留在同一回合。
+  const reply = [{ id: 'q1', header: '方式', question: '继续吗', values: ['继续'] }];
+  const ask = { ...message(6), kind: 'tool', body: '', toolName: 'ask_user_question',
+    toolArgs: '{"questions":[{"id":"q1","question":"继续吗"}]}', toolState: 'success', callId: 'ask-1',
+    toolOutput: '{"answers":[{"id":"q1","selected":["继续"]}]}', questionReply: reply };
+  assert.deepEqual(apply([user, before, ask, deliver1, after]), ['change:1']);
+  entry = rows.getData(1).entry;
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question', 'text', 'text'],
+    '同轮计划问答回执、交付物与后续正文顺序保留');
+  assert.equal(entry.deliverables.length, 2);
+  assert.equal(entry.body, '前文\n\n交付后说明');
+
+  // 切换会话/主机或工作区后，旧交付物回调不得定位到新上下文。
+  assert.deepEqual(apply(trajectory), ['change:1']);
+  entry = rows.getData(1).entry;
+  const rowKeyA = rows.getData(1).key;
+  assert.deepEqual(apply(trajectory, 'B'), ['reload']);
+  assert.notEqual(rows.getData(1).key, rowKeyA, '切换会话重放不串用旧行');
+  assert.deepEqual(apply(trajectory), ['reload']);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.deliverables.length, 2);
+  const opened = [];
+  Object.assign(state, { active: true, detailOpen: true, connectBusy: false, composerKey: 'H:A',
+    connectGeneration: 2, activeHostId: 'H', composerHost: 'H', composerSession: 'A', sheet: '',
+    messageWorkspace: '/ws', openFilesSheet(link) { opened.push(link); } });
+  state.hub.snapshot = () => state.snap;
+  const canLocate = state.deliverableCanLocateAction();
+  assert.equal(canLocate('/ws/report.md'), true, '本工作区交付物可定位');
+  assert.equal(canLocate('https://evil.example/report.md'), false, 'URL 不可定位');
+  assert.equal(canLocate('file:///ws/report.md'), false, 'file URI 不可定位');
+  assert.equal(canLocate('/other/report.md'), false, '工作区外绝对路径不可定位');
+  assert.equal(canLocate('/ws/../etc/passwd'), false, '上跳路径不可定位');
+  assert.equal(canLocate('//host/share/report.md'), false, 'UNC 不可定位');
+  const onLocate = state.deliverableLocateAction(entry);
+  onLocate('/ws/report.md');
+  assert.equal(opened.length, 1, '点击仅定位到既有文件浮层');
+  assert.equal(opened[0].path, 'report.md');
+  assert.equal(opened[0].line, 0);
+  opened.length = 0;
+  onLocate('https://evil.example/report.md');
+  onLocate('/other/report.md');
+  onLocate('/ws/other.md');
+  onLocate('report.md');
+  assert.deepEqual(opened, [], 'URL、工作区外及未声明文件不得打开');
+  state.composerKey = 'H:B';
+  state.composerSession = 'B';
+  state.snap = { ...state.snap, selectedSessionId: 'B' };
+  assert.equal(canLocate('/ws/report.md'), false, '旧会话回调失效');
+  onLocate('/ws/report.md');
+  Object.assign(state, { composerKey: 'H:A', composerSession: 'A', snap: { ...state.snap, selectedSessionId: 'A' },
+    connectGeneration: 3 });
+  assert.equal(canLocate('/ws/report.md'), false, '旧连接代回调失效');
+  onLocate('/ws/report.md');
+  Object.assign(state, { connectGeneration: 2, activeHostId: 'H2' });
+  assert.equal(canLocate('/ws/report.md'), false, '旧主机回调失效');
+  onLocate('/ws/report.md');
+  Object.assign(state, { activeHostId: 'H', messageWorkspace: '/ws2' });
+  assert.equal(canLocate('/ws/report.md'), false, '工作区变化后旧回调失效');
+  onLocate('/ws/report.md');
+  assert.deepEqual(opened, [], '旧会话、旧主机、旧连接与旧工作区回调不得定位');
+  state.messageWorkspace = '/ws';
+  state.active = false;
+  onLocate('/ws/report.md');
+  assert.deepEqual(opened, [], '失活页面回调不得定位');
+
+  // 原始记录中的 URL/越界路径仍保留展示记录，但不可定位。
+  const unsafe = { ...deliver1, id: 'unsafe', presentedDocuments: [
+    { path: 'https://evil.example/x', description: '外链' },
+    { path: '/etc/passwd', description: '越界' }
+  ] };
+  assert.deepEqual(apply([user, unsafe]), ['change:1']);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.deliverables.length, 2, '保留原始交付记录');
+  const unsafeCanLocate = state.deliverableCanLocateAction();
+  state.active = true;
+  assert.equal(unsafeCanLocate('https://evil.example/x'), false);
+  assert.equal(unsafeCanLocate('/etc/passwd'), false);
+  const unsafeLocate = state.deliverableLocateAction(entry);
+  unsafeLocate('https://evil.example/x');
+  unsafeLocate('/etc/passwd');
+  assert.deepEqual(opened, [], '原始外链/越界记录不可定位');
+  assert.equal(opened.length, 0, '定位不触发任何自动读取');
+
+  // 交付物展开回放：仅当前会话最新回合贴底且未手动阅读时，按帧强制贴底。
+  const replay = fixture(shell, models, helperSource);
+  const replayTrajectory = [
+    message(0),
+    { ...message(1), body: '旧回复', at: 8 },
+    { ...message(2), id: 'old-deliverable', kind: 'deliverable', body: '', presentedTurn: 1,
+      presentedDocuments: [{ path: '/ws/old.md', description: '旧文件' }] },
+    message(3),
+    { ...message(4), body: '最新回复', at: 9 },
+    { ...message(5), id: 'new-deliverable', kind: 'deliverable', body: '', presentedTurn: 2,
+      presentedDocuments: [
+        { path: '/ws/a.md', description: 'A' },
+        { path: '/ws/b.md', description: 'B' },
+        { path: '/ws/c.md', description: 'C' },
+        { path: '/ws/d.md', description: 'D' }
+      ] }
+  ];
+  replay.state.applySnapshot({ phase: 'live', selectedSessionId: 'A', running: false,
+    trajectory: replayTrajectory, pending: [], sessions: [], settings: [], plugins: [], models: [],
+    archivedSessionIds: [] });
+  replay.tick();
+  replay.scrolls.splice(0);
+  const replaySnap = replay.state.snap;
+  const base = {
+    active: true, detailOpen: true, appForegroundActive: true, connectBusy: false,
+    composerKey: 'H:A', composerHost: 'H', composerSession: 'A', activeHostId: 'H', connectGeneration: 2,
+    detailAtBottom: true, detailScrolling: false, historyTouch: false, historyGesture: false,
+    jumpAnchorId: '', detailStackFromEnd: true, detailScrollFrame: undefined, snap: replaySnap
+  };
+  Object.assign(replay.state, base);
+  replay.state.hub.snapshot = () => replay.state.snap;
+  const oldTurn = replay.rows.getData(1).entry;
+  const latestTurn = replay.rows.getData(3).entry;
+  const totalRows = replay.rows.totalCount();
+  assert.equal(oldTurn.deliverables.length, 1);
+  assert.equal(latestTurn.deliverables.length, 4, '最新助手回合保留四个交付文件');
+  assert.equal(replay.state.latestAssistantId, latestTurn.id);
+  const latestToggle = replay.state.deliverableToggleAction(latestTurn);
+  const oldToggle = replay.state.deliverableToggleAction(oldTurn);
+
+  latestToggle(false);
+  assert.equal(replay.timers.size, 0, '收起交付物不调度滚动');
+  latestToggle(true);
+  assert.equal(replay.timers.size, 1, '最新回合贴底展开安排贴底帧');
+  replay.tick();
+  assert.deepEqual(replay.scrolls.splice(0), [[totalRows, false, 'end']],
+    '展开后通过强制尾随贴底避开输入区，不受栈底对齐跳过');
+
+  oldToggle(true);
+  assert.equal(replay.timers.size, 0, '旧轮展开不得抢滚动位置');
+
+  for (const [label, patch] of [
+    ['离底', { detailAtBottom: false }],
+    ['手动滚动', { detailScrolling: true }],
+    ['触摸阅读', { historyTouch: true }],
+    ['手势阅读', { historyGesture: true }],
+    ['定位阅读', { jumpAnchorId: 'user:0' }]
+  ]) {
+    Object.assign(replay.state, base, patch);
+    latestToggle(true);
+    assert.equal(replay.timers.size, 0, label + '时展开交付物不得抢滚动位置');
+  }
+
+  for (const [label, patch] of [
+    ['失活', { active: false }],
+    ['关闭详情', { detailOpen: false }],
+    ['退后台', { appForegroundActive: false }],
+    ['连接忙', { connectBusy: true }],
+    ['主机切换', { activeHostId: 'H2' }],
+    ['输入主机切换', { composerHost: 'H2' }],
+    ['会话切换', { snap: { ...replaySnap, selectedSessionId: 'B' } }],
+    ['输入会话切换', { composerSession: 'B' }],
+    ['输入键切换', { composerKey: 'H:B' }],
+    ['连接代切换', { connectGeneration: 3 }]
+  ]) {
+    Object.assign(replay.state, base, patch);
+    latestToggle(true);
+    assert.equal(replay.timers.size, 0, label + '后旧展开回调不得滚动');
+  }
+
+  for (const [label, patch] of [
+    ['主机切换', { activeHostId: 'H2' }],
+    ['连接代切换', { connectGeneration: 3 }],
+    ['输入键切换', { composerKey: 'H:B' }],
+    ['会话切换', { snap: { ...replaySnap, selectedSessionId: 'B' } }]
+  ]) {
+    Object.assign(replay.state, base);
+    replay.scrolls.splice(0);
+    latestToggle(true);
+    assert.equal(replay.timers.size, 1, label + '前展开先安排帧');
+    Object.assign(replay.state, patch);
+    replay.tick();
+    assert.deepEqual(replay.scrolls.splice(0), [], label + '发生在帧前时过期贴底帧不得滚动');
+  }
 }
 
 function verifyLiveTail(shell, data) {
@@ -1637,6 +1938,7 @@ await run(page, models);
 verifyComplexRows(page, helpers);
 verifyOrderedParts(page, helpers);
 verifyQuestionReceipts(page, helpers);
+verifyDeliverables(page, helpers);
 verifyLiveTail(page, models);
 verifyLiveAssistant(liveAssistant);
 if (process.argv.includes('--self-test')) {
@@ -1665,6 +1967,50 @@ if (process.argv.includes('--self-test')) {
   }
   assert.throws(() => verifyQuestionReceipts(page.replace('&& this.sameQuestionParts(prior, next)', ''), helpers),
     assert.AssertionError, '未检出回执变化后的缓存失效');
+  for (const [from, to] of [
+    ['if (found >= 0) {', 'if (false) {'],
+    ['if (doc.path.trim().length === 0) {', 'if (false) {'],
+    ['workspace.length > 0 && workspace === this.messageWorkspace', 'workspace.length > 0'],
+    ['if (!this.deliverablePathAllowed(entryId, path)) {\n        return;\n      }', ''],
+    ['      if (!this.deliverableSessionCurrent(key, generation, workspace)) {\n        return;\n      }\n      if (!this.deliverablePathAllowed(entryId, path)) {',
+      '      if (!this.deliverablePathAllowed(entryId, path)) {']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '交付物变异未生效 ' + from);
+    assert.throws(() => verifyDeliverables(mutant, helpers), assert.AssertionError, '未检出交付物回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['!samePresentedDocuments(a.deliverables, b.deliverables)', 'false'],
+    ['a[i].path !== b[i].path || a[i].description !== b[i].description', 'false'],
+    ['|| entry.deliverables.length > 0', '']
+  ]) {
+    const mutant = helpers.replace(from, to);
+    assert.notEqual(mutant, helpers, '交付物缓存变异未生效 ' + from);
+    assert.throws(() => verifyDeliverables(page, mutant), assert.AssertionError, '未检出交付物缓存比较 ' + from);
+  }
+  for (const [from, to] of [
+    ['this.onToggle(next);\n      this.expanded = next;', 'this.expanded = next;\n      this.onToggle(next);'],
+    ['this.onToggle(next);\n      this.expanded = next;', 'this.expanded = next;']
+  ]) {
+    const mutant = deliverables.replace(from, to);
+    assert.notEqual(mutant, deliverables, '交付物切换变异未生效 ' + from);
+    assert.throws(() => verifyDeliverables(page, helpers, mutant), assert.AssertionError,
+      '未检出交付物切换前通知父组件 ' + from);
+  }
+  for (const [from, to] of [
+    ['      onLocate: this.deliverableLocateAction(entry),\n      onToggle: this.deliverableToggleAction(entry)',
+      '      onLocate: this.deliverableLocateAction(entry)'],
+    ['if (!expanding || !this.deliverableFollowAllowed(key, generation, entryId)) {', 'if (!expanding) {'],
+    ['!this.detailAtBottom || this.detailScrolling ||\n      this.historyTouch || this.historyGesture || this.jumpAnchorId.length > 0',
+      '!this.detailAtBottom ||\n      this.historyTouch || this.historyGesture || this.jumpAnchorId.length > 0'],
+    ['entryId.length > 0 && entryId === this.latestAssistantId', 'entryId.length > 0'],
+    ['ownerKey !== this.composerKey || hostKey !== `${this.activeHostId}:${this.connectGeneration}`', 'false']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '交付物展开变异未生效 ' + from);
+    assert.throws(() => verifyDeliverables(mutant, helpers, deliverables), assert.AssertionError,
+      '未检出交付物展开贴底回归 ' + from);
+  }
   assert.throws(() => verifyComplexRows(page.replace('shifted.get(next.id)', 'undefined'), helpers),
     assert.AssertionError, '错位时不能丢弃未变记录');
   assert.throws(() => verifyComplexRows(page.replace('this.conversationRevision++;',

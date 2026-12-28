@@ -95,6 +95,7 @@ import type {
   ModelOption,
   PendingAttachment,
   PendingItem,
+  PresentedDocument,
   PermissionOption,
   SettingInputResult,
   PiAiModelRow,
@@ -205,6 +206,7 @@ import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
+import { MobileDeliverables } from './MobileDeliverables';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -3631,12 +3633,15 @@ export struct MobileShell {
       return;
     }
     const sessionId: string = this.snap.selectedSessionId;
+    const ownerKey: string = this.composerKey;
+    const hostKey: string = `${this.activeHostId}:${this.connectGeneration}`;
     const frame: ConversationFrame = new ConversationFrame((): void => {
       if (this.detailScrollFrame !== frame) {
         return;
       }
       this.detailScrollFrame = undefined;
-      if (!this.detailOpen || !this.detailAtBottom || sessionId !== this.snap.selectedSessionId) {
+      if (!this.detailOpen || !this.detailAtBottom || sessionId !== this.snap.selectedSessionId ||
+        ownerKey !== this.composerKey || hostKey !== `${this.activeHostId}:${this.connectGeneration}`) {
         return;
       }
       const total: number = this.conversationRowSource.totalCount();
@@ -9409,6 +9414,114 @@ export struct MobileShell {
     }
   }
 
+  /** 收拢本轮交付物；同一路径按 WebUI 规则以后一次声明覆盖，保留首次出现顺序。 */
+  private appendDeliverables(entry: ConversationEntry, item: TrajectoryItem): void {
+    if (item.presentedTurn !== undefined && item.presentedTurn >= 0) {
+      entry.presentedTurn = item.presentedTurn;
+    }
+    const documents: PresentedDocument[] | undefined = item.presentedDocuments;
+    if (documents === undefined) {
+      return;
+    }
+    for (let i: number = 0; i < documents.length; i++) {
+      const doc: PresentedDocument = documents[i];
+      if (doc.path.trim().length === 0) {
+        continue;
+      }
+      const description: string = typeof doc.description === 'string' ? doc.description : '';
+      let found: number = -1;
+      for (let j: number = 0; j < entry.deliverables.length; j++) {
+        if (entry.deliverables[j].path === doc.path) {
+          found = j;
+          break;
+        }
+      }
+      const next: PresentedDocument = { path: doc.path, description: description };
+      if (found >= 0) {
+        entry.deliverables[found] = next;
+      } else {
+        entry.deliverables.push(next);
+      }
+    }
+  }
+
+  private deliverableSessionCurrent(key: string, generation: number, workspace: string): boolean {
+    return workspace.length > 0 && workspace === this.messageWorkspace
+      && this.messageSessionCurrent(key, generation);
+  }
+
+  private deliverablePathAllowed(entryId: string, path: string): boolean {
+    const entries: ConversationEntry[] = this.conversationEntries();
+    for (let i: number = 0; i < entries.length; i++) {
+      if (entries[i].id !== entryId) {
+        continue;
+      }
+      const files: PresentedDocument[] = entries[i].deliverables;
+      for (let j: number = 0; j < files.length; j++) {
+        if (files[j].path === path) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return false;
+  }
+
+  private deliverableCanLocateAction(): (path: string) => boolean {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const workspace: string = this.messageWorkspace;
+    return (path: string): boolean => {
+      if (!this.deliverableSessionCurrent(key, generation, workspace)) {
+        return false;
+      }
+      return resolveMobileFileLink(path, workspace) !== undefined;
+    };
+  }
+
+  private deliverableLocateAction(entry: ConversationEntry): (path: string) => void {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const workspace: string = this.messageWorkspace;
+    const entryId: string = entry.id;
+    return (path: string): void => {
+      if (!this.deliverableSessionCurrent(key, generation, workspace)) {
+        return;
+      }
+      if (!this.deliverablePathAllowed(entryId, path)) {
+        return;
+      }
+      const link: MobileFileLink | undefined = resolveMobileFileLink(path, workspace);
+      if (link !== undefined) {
+        this.openFilesSheet(link);
+      }
+    };
+  }
+
+  /** 仅当前会话最新回合贴底且未手动阅读时，展开交付物后按帧跟随底部，避免收起按钮被输入区遮挡。 */
+  private deliverableFollowAllowed(key: string, generation: number, entryId: string): boolean {
+    if (!this.messageSessionCurrent(key, generation)) {
+      return false;
+    }
+    if (!this.appForegroundActive || !this.detailAtBottom || this.detailScrolling ||
+      this.historyTouch || this.historyGesture || this.jumpAnchorId.length > 0) {
+      return false;
+    }
+    return entryId.length > 0 && entryId === this.latestAssistantId;
+  }
+
+  private deliverableToggleAction(entry: ConversationEntry): (expanding: boolean) => void {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const entryId: string = entry.id;
+    return (expanding: boolean): void => {
+      if (!expanding || !this.deliverableFollowAllowed(key, generation, entryId)) {
+        return;
+      }
+      this.scrollConversationToBottom(true);
+    };
+  }
+
   private tapFileNode(node: FileNode): void {
     if (this.sheet !== 'files' || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration) || this.snap.fileLoading) {
       return;
@@ -10606,8 +10719,10 @@ export struct MobileShell {
         out.push(entry);
         continue;
       }
+      const deliverableItem: boolean = item.kind === TrajectoryKind.DELIVERABLE
+        && (item.presentedDocuments !== undefined || item.presentedTurn !== undefined);
       if (item.kind === TrajectoryKind.MESSAGE || item.kind === TrajectoryKind.REASONING
-        || item.kind === TrajectoryKind.TOOL || item.kind === TrajectoryKind.ERROR) {
+        || item.kind === TrajectoryKind.TOOL || item.kind === TrajectoryKind.ERROR || deliverableItem) {
         if (current === undefined) {
           current = newConversationEntry(`assistant:${item.id}`, 'assistant', item.at, item);
           for (let pending = 0; pending < pendingReceipts.length; pending++) {
@@ -10637,6 +10752,8 @@ export struct MobileShell {
           }
         } else if (item.kind === TrajectoryKind.REASONING) {
           current.reasoning = joinConversationText(current.reasoning, item.body);
+        } else if (item.kind === TrajectoryKind.DELIVERABLE) {
+          this.appendDeliverables(current, item);
         } else if (item.kind === TrajectoryKind.TOOL) {
           if (hasReceipt) {
             this.appendQuestionReceipt(current, item, seenReceipts);
@@ -10650,6 +10767,10 @@ export struct MobileShell {
           const errorText: string = detail.length > 0 ? detail : '执行出错';
           current.errors = joinConversationText(current.errors, errorText);
           current.parts.push({ id: `error:${item.id}`, kind: 'error', text: errorText, item: item });
+        }
+        if (item.kind !== TrajectoryKind.DELIVERABLE && item.presentedDocuments !== undefined
+          && item.presentedDocuments.length > 0) {
+          this.appendDeliverables(current, item);
         }
         continue;
       }
@@ -10668,6 +10789,9 @@ export struct MobileShell {
       }
       const standalone: ConversationEntry = newConversationEntry(`item:${item.id}`, 'item', item.at, item);
       standalone.item = item;
+      if (item.presentedDocuments !== undefined && item.presentedDocuments.length > 0) {
+        this.appendDeliverables(standalone, item);
+      }
       out.push(standalone);
     }
     if (current !== undefined && conversationEntryHasContent(current)) {
@@ -13430,6 +13554,16 @@ export struct MobileShell {
   }
 
   @Builder
+  ConversationDeliverables(entry: ConversationEntry) {
+    MobileDeliverables({
+      files: entry.deliverables,
+      canLocate: this.deliverableCanLocateAction(),
+      onLocate: this.deliverableLocateAction(entry),
+      onToggle: this.deliverableToggleAction(entry)
+    })
+  }
+
+  @Builder
   AssistantTurnCard(entry: ConversationEntry) {
     Column({ space: 6 }) {
       if (entry.reasoning.length > 0) {
@@ -13585,6 +13719,9 @@ export struct MobileShell {
           }, (plan: TrajectoryItem): string => this.planItemKey(plan))
         }
         .width('100%')
+      }
+      if (entry.deliverables.length > 0) {
+        this.ConversationDeliverables(entry)
       }
     }
     .alignItems(HorizontalAlign.Start)
@@ -14029,7 +14166,11 @@ export struct MobileShell {
       .width('100%')
       .alignItems(HorizontalAlign.End)
     } else if (entry.role === 'item') {
-      this.InlineToolRow(entry.item)
+      if (entry.deliverables.length > 0) {
+        this.ConversationDeliverables(entry)
+      } else {
+        this.InlineToolRow(entry.item)
+      }
     } else {
       this.AssistantTurnCard(entry)
     }

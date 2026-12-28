@@ -2,7 +2,7 @@
  * 手机原生界面共享模型与懒加载数据源。
  * 从 MobileShell.ets 拆出：包含 tab 常量、对话/会话分组结构、光场状态与星尘参数。
  */
-import type { FileNode, ModelOption, PendingItem, SessionListItem, SettingItem, TrajectoryItem } from 'appstate';
+import type { FileNode, ModelOption, PendingItem, PresentedDocument, SessionListItem, SettingItem, TrajectoryItem } from 'appstate';
 
 export const TAB_HOME: string = 'home';
 export const TAB_SESSIONS: string = 'sessions';
@@ -35,6 +35,9 @@ export interface ConversationEntry {
   tools: TrajectoryItem[];
   errors: string;
   item: TrajectoryItem;
+  /** 本轮交付物：同一路径只保留最后一次声明，供 MobileDeliverables 展示。 */
+  deliverables: PresentedDocument[];
+  presentedTurn: number;
   /** 按行内容变化分配的实例内版本键。 */
   key: string;
 }

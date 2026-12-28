@@ -50,6 +50,12 @@ export interface MessageAttachment {
   previewable?: boolean;
 }
 
+/** .52 `deliverables/presented` 的单个交付文件（保序、按路径去重）。 */
+export interface PresentedDocument {
+  path: string;
+  description: string;
+}
+
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
 export interface TrajectoryItem {
   id: string;
@@ -112,8 +118,12 @@ export interface TrajectoryItem {
   toolOutput: string;
   /** 子代理名称（仅 SUBAGENT） */
   subagentName: string;
-  /** 交付物文件名（仅 DELIVERABLE） */
+  /** 交付物文件名（仅 DELIVERABLE；兼容旧界面，始终为首项路径） */
   fileName: string;
+  /** `.52 deliverables/presented` 的全部交付文件（保序、按路径去重） */
+  presentedDocuments?: PresentedDocument[];
+  /** `.52 deliverables/presented` 所属轮次 */
+  presentedTurn?: number;
   /** 交付物大小（字节；0 = 未知） */
   fileSize: number;
   /** 目标/任务标题（仅 GOAL / JOB） */
@@ -234,6 +244,54 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   }
   merged.subagentName = next.subagentName.length > 0 ? next.subagentName : previous.subagentName;
   merged.fileName = next.fileName.length > 0 ? next.fileName : previous.fileName;
+  const previousDocs: PresentedDocument[] | undefined = previous.presentedDocuments;
+  const nextDocs: PresentedDocument[] | undefined = next.presentedDocuments;
+  if (previousDocs !== undefined || nextDocs !== undefined) {
+    const mergedDocs: PresentedDocument[] = [];
+    if (previousDocs !== undefined) {
+      for (let i = 0; i < previousDocs.length; i++) {
+        const doc: PresentedDocument = previousDocs[i];
+        let exists: boolean = false;
+        for (let j = 0; j < mergedDocs.length; j++) {
+          if (mergedDocs[j].path === doc.path) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists && doc.path.length > 0) {
+          mergedDocs.push({ path: doc.path, description: doc.description });
+        }
+      }
+    }
+    if (nextDocs !== undefined) {
+      for (let i = 0; i < nextDocs.length; i++) {
+        const doc: PresentedDocument = nextDocs[i];
+        let at: number = -1;
+        for (let j = 0; j < mergedDocs.length; j++) {
+          if (mergedDocs[j].path === doc.path) {
+            at = j;
+            break;
+          }
+        }
+        if (at < 0) {
+          if (doc.path.length > 0) {
+            mergedDocs.push({ path: doc.path, description: doc.description });
+          }
+        } else if (mergedDocs[at].description.length === 0 && doc.description.length > 0) {
+          mergedDocs[at] = { path: doc.path, description: doc.description };
+        }
+      }
+    }
+    if (mergedDocs.length > 0) {
+      merged.presentedDocuments = mergedDocs;
+      merged.fileName = mergedDocs[0].path;
+    }
+  }
+  const presentedTurn: number | undefined = next.presentedTurn !== undefined
+    ? next.presentedTurn : previous.presentedTurn;
+  if (presentedTurn !== undefined) {
+    merged.presentedTurn = presentedTurn;
+  }
   merged.fileSize = next.fileSize > 0 ? next.fileSize : previous.fileSize;
   merged.title = next.title.length > 0 ? next.title : previous.title;
   merged.progress = next.progress.length > 0 ? next.progress : previous.progress;
