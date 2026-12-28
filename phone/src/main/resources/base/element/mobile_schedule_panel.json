@@ -1,0 +1,176 @@
+{
+  "string": [
+    {
+      "name": "mobile_schedule_title",
+      "value": "定时任务"
+    },
+    {
+      "name": "mobile_schedule_subtitle",
+      "value": "仅显示投递到当前会话的任务"
+    },
+    {
+      "name": "mobile_schedule_new",
+      "value": "新建任务"
+    },
+    {
+      "name": "mobile_schedule_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_schedule_save",
+      "value": "创建一次性任务"
+    },
+    {
+      "name": "mobile_schedule_name",
+      "value": "任务名称"
+    },
+    {
+      "name": "mobile_schedule_prompt",
+      "value": "到时发送给模型的指令"
+    },
+    {
+      "name": "mobile_schedule_delay",
+      "value": "延迟时间"
+    },
+    {
+      "name": "mobile_schedule_minutes",
+      "value": "分钟后"
+    },
+    {
+      "name": "mobile_schedule_warn",
+      "value": "到时由主机向本会话发送指令，可能消耗模型额度。主机离线时可能延迟投递。"
+    },
+    {
+      "name": "mobile_schedule_empty",
+      "value": "当前会话暂无定时任务"
+    },
+    {
+      "name": "mobile_schedule_failed",
+      "value": "无法读取任务，请检查主机连接后重试"
+    },
+    {
+      "name": "mobile_schedule_error",
+      "value": "操作未确认，请刷新列表核对任务状态"
+    },
+    {
+      "name": "mobile_schedule_history_fail",
+      "value": "暂时无法读取投递记录"
+    },
+    {
+      "name": "mobile_schedule_retry",
+      "value": "刷新"
+    },
+    {
+      "name": "mobile_schedule_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "mobile_schedule_active",
+      "value": "等待投递"
+    },
+    {
+      "name": "mobile_schedule_ended",
+      "value": "已结束"
+    },
+    {
+      "name": "mobile_schedule_running",
+      "value": "执行中"
+    },
+    {
+      "name": "mobile_schedule_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "mobile_schedule_resume",
+      "value": "恢复"
+    },
+    {
+      "name": "mobile_schedule_delete",
+      "value": "删除"
+    },
+    {
+      "name": "mobile_schedule_start_confirm",
+      "value": "确认恢复任务？"
+    },
+    {
+      "name": "mobile_schedule_resume_hint",
+      "value": "任务将按原计划继续向模型发送指令，可能消耗额度。"
+    },
+    {
+      "name": "mobile_schedule_delete_confirm",
+      "value": "删除这项任务？"
+    },
+    {
+      "name": "mobile_schedule_delete_hint",
+      "value": "任务和投递记录将删除，已发送的消息仍保留。"
+    },
+    {
+      "name": "mobile_schedule_history",
+      "value": "投递记录"
+    },
+    {
+      "name": "mobile_schedule_close_history",
+      "value": "收起记录"
+    },
+    {
+      "name": "mobile_schedule_none",
+      "value": "暂无投递记录"
+    },
+    {
+      "name": "mobile_schedule_history_hint",
+      "value": "最近 20 次投递，送达不代表模型已执行完毕。"
+    },
+    {
+      "name": "mobile_schedule_delivered",
+      "value": "已送达"
+    },
+    {
+      "name": "mobile_schedule_scheduled",
+      "value": "计划时间"
+    },
+    {
+      "name": "mobile_schedule_once",
+      "value": "单次"
+    },
+    {
+      "name": "mobile_schedule_repeat",
+      "value": "重复"
+    },
+    {
+      "name": "mobile_schedule_date",
+      "value": "下次投递"
+    },
+    {
+      "name": "mobile_schedule_inflight",
+      "value": "正在处理…"
+    },
+    {
+      "name": "mobile_schedule_limit",
+      "value": "请输入 1 至 525600 之间的整数"
+    },
+    {
+      "name": "mobile_schedule_scope",
+      "value": "在当前会话中运行"
+    },
+    {
+      "name": "mobile_schedule_confirm",
+      "value": "确认创建"
+    },
+    {
+      "name": "mobile_schedule_confirm_text",
+      "value": "请确认任务和时间，创建后将自动投递一次。"
+    },
+    {
+      "name": "mobile_schedule_created",
+      "value": "已创建定时任务"
+    },
+    {
+      "name": "mobile_schedule_updated",
+      "value": "已更新定时任务"
+    },
+    {
+      "name": "mobile_schedule_deleted",
+      "value": "已删除定时任务"
+    }
+  ]
+}

@@ -9238,6 +9238,10 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     const split: BlockText = splitBlocks(text.value, item.speaker === Speaker.USER, formalAssistant);
     item.reasoning = split.reasoning;
     item.body = split.body;
+    // Trust only the host attribution. Keep the original text for clients and exports.
+    if (eventType === 'user/message' && attribution === 'schedule' && !split.userAttachments) {
+      item.relayKind = 'schedule';
+    }
     if (item.relayKind && Array.isArray(text.value)) {
       // 仅对已验证的 .52 传话帧去掉已知包装块。保留附件、正文及未知格式。
       const blocks: Object[] = text.value;

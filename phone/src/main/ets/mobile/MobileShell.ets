@@ -194,6 +194,8 @@ import type { MobileFileLink } from './MobileFileLink';
 import { MobileDraftStore } from './MobileDraftStore';
 import type { SavedMobileDraft } from './MobileDraftStore';
 import { MobileMessageSearch } from './MobileMessageSearch';
+import { scheduleNotice } from './MobileScheduleClient';
+import { MobileSchedulePanel } from './MobileSchedulePanel';
 import { MobileTurnOutline } from './MobileTurnOutline';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
@@ -3356,6 +3358,10 @@ export struct MobileShell {
     }
     if ((this.sheet === 'sessionActions' || this.sheet === 'sessionExport') && (this.actionHost !== snapshot.sessionActionHost ||
       (this.sheet === 'sessionExport' && this.exportSessionId !== snapshot.selectedSessionId))) {
+      this.closeSheet();
+    }
+    if (this.sheet === 'sessionSchedule' && (selectionChanged || !snapshot.connected ||
+      snapshot.subagentReadOnly || snapshot.subagentParentId || snapshot.archivedSessionIds.includes(snapshot.selectedSessionId))) {
       this.closeSheet();
     }
     if (this.sheet === 'turnTodos' && snapshot.todos.length === 0) {
@@ -7993,6 +7999,9 @@ export struct MobileShell {
     if (this.sheet === 'messageSearch') {
       return localized(getContext(this), $r('app.string.mobile_message_search_title'));
     }
+    if (this.sheet === 'sessionSchedule') {
+      return localized(getContext(this), $r('app.string.mobile_schedule_title'));
+    }
     if (this.sheet === 'turnOutline') {
       return localized(getContext(this), $r('app.string.mobile_turn_outline_title'));
     }
@@ -8160,6 +8169,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'messageSearch') {
       return this.activeHostLabel();
+    }
+    if (this.sheet === 'sessionSchedule') {
+      return localized(getContext(this), $r('app.string.mobile_schedule_subtitle'));
     }
     if (this.sheet === 'turnOutline') {
       return localized(getContext(this), $r('app.string.mobile_turn_outline_subtitle'));
@@ -12007,6 +12019,18 @@ export struct MobileShell {
     this.notice = '';
     this.cancelSessionSearchTimers();
     this.showSheet('messageSearch');
+  }
+
+  private scheduleGuard(): () => boolean {
+    const ticket = this.turnNavigationTicket;
+    const key = this.turnPanelOwner;
+    const generation = this.turnPanelGeneration;
+    const host = this.hub.terminalHostRevision();
+    const session = this.composerSession;
+    return (): boolean => ticket === this.turnNavigationTicket && this.sheet === 'sessionSchedule' &&
+      this.hub.terminalHostRevision() === host && this.composerSession === session &&
+      this.messageSessionCurrent(key, generation) && !this.snap.subagentParentId &&
+      !this.snap.subagentReadOnly && !this.snap.archivedSessionIds.includes(session);
   }
 
   private openTurnPanel(name: string): void {
@@ -16842,13 +16866,24 @@ export struct MobileShell {
     }
   }
 
+  private scheduleLabel(body: string): Resource {
+    if (body.startsWith('[SCHEDULE CHANGE]\n')) {
+      const action = body.split('\n')[3];
+      if (action === 'change: created') { return $r('app.string.mobile_schedule_created'); }
+      if (action === 'change: updated') { return $r('app.string.mobile_schedule_updated'); }
+      if (action === 'change: deleted') { return $r('app.string.mobile_schedule_deleted'); }
+    }
+    return $r('app.string.mobile_schedule_title');
+  }
+
   @Builder
   AgentRelay(entry: ConversationEntry) {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
-        SymbolGlyph(entry.item.relayKind === 'tool-jobs' ? $r('sys.symbol.clock') : $r('sys.symbol.person'))
+        SymbolGlyph(entry.item.relayKind === 'tool-jobs' || entry.item.relayKind === 'schedule' ? $r('sys.symbol.clock') : $r('sys.symbol.person'))
           .fontSize(15).fontColor([Light.ACCENT])
-        Text(entry.item.relayKind === 'tool-jobs' ? $r('app.string.mobile_jobs_notice')
+        Text(entry.item.relayKind === 'schedule' ? this.scheduleLabel(entry.body)
+          : entry.item.relayKind === 'tool-jobs' ? $r('app.string.mobile_jobs_notice')
           : entry.item.relayKind === 'agent-message' ? $r('app.string.mobile_agent_task')
           : entry.item.relayReason === 'completed' ? $r('app.string.mobile_agent_report') : $r('app.string.mobile_agent_update'))
           .fontSize(13)
@@ -16861,7 +16896,8 @@ export struct MobileShell {
           .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
       }
       .width('100%')
-      Text(entry.item.relayKind === 'tool-jobs' && entry.item.progress && !this.isToolExpanded(entry.id)
+      Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body))
+        : entry.item.relayKind === 'tool-jobs' && entry.item.progress && !this.isToolExpanded(entry.id)
         ? entry.item.progress : entry.body)
         .fontSize(14)
         .lineHeight(21)
@@ -17414,6 +17450,13 @@ export struct MobileShell {
             icon: new SymbolGlyphModifier($r('sys.symbol.square_and_pencil')).fontColor([Light.ICON]),
             label: $r('app.string.mobile_session_menu'),
             action: (): void => { this.showSessionActions(this.selectedSession()); }
+          }
+        });
+        items.push({
+          content: {
+            icon: new SymbolGlyphModifier($r('sys.symbol.clock')).fontColor([Light.ICON]),
+            label: $r('app.string.mobile_schedule_title'),
+            action: (): void => { this.openTurnPanel('sessionSchedule'); }
           }
         });
       }
@@ -27195,6 +27238,10 @@ export struct MobileShell {
             }
           }
         })
+      } else if (this.sheet === 'sessionSchedule') {
+        MobileSchedulePanel({
+          session: this.composerSession, host: this.hub.terminalHostRevision(), valid: this.scheduleGuard()
+        })
       } else if (this.sheet === 'turnOutline') {
         MobileTurnOutline({
           load: (): Promise<MobileTurnMark[]> => this.loadTurnNavigation(),
@@ -27796,13 +27843,14 @@ export struct MobileShell {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'
-            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'
+            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
             : (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
+            : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
             : this.sheet === 'compactPreview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530

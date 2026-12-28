@@ -1,0 +1,179 @@
+import { SessionHub } from 'appstate';
+import { getString, getRecord, getBoolean, getArray, isRecord } from 'connection';
+import { argsFor, SCHEDULE_CATALOG, SCHEDULE_CREATE, SCHEDULE_EDIT, SCHEDULE_HISTORY } from 'dshcompat';
+
+export interface MobileSchedule {
+  id: string;
+  title: string;
+  prompt: string;
+  status: string;
+  kind: string;
+  scheduledAt: string;
+  updatedAt: string;
+  running: boolean;
+}
+
+export interface MobileDelivery {
+  scheduledAt: string;
+  deliveredAt: string;
+}
+
+function taskForSession(value: Object | undefined, session: string): MobileSchedule | undefined {
+  if (!isRecord(value) || !session) { return undefined; }
+  const target = getRecord(value, 'target');
+  if (getString(target, 'kind') !== 'session' || getString(target, 'sessionId') !== session) { return undefined; }
+  const id = getString(value, 'id') ?? '';
+  const title = getString(value, 'title') ?? '';
+  const prompt = getString(value, 'prompt') ?? '';
+  const status = getString(value, 'status') ?? '';
+  const kind = getString(value, 'kind') ?? '';
+  const updatedAt = getString(value, 'updatedAt') ?? '';
+  const scheduledAt = getString(value, 'scheduledAt') ?? '';
+  if (!id || id.length > 512 || !title || !prompt || !Number.isFinite(Date.parse(scheduledAt)) ||
+    (status !== 'active' && status !== 'paused' && status !== 'ended')) { return undefined; }
+  return {
+    id: id, title: title, prompt: prompt, status: status, kind: kind, updatedAt: updatedAt,
+    scheduledAt: scheduledAt, running: getBoolean(value, 'executionActive') === true
+  };
+}
+
+// Decode only attributed host messages. Unknown formats keep their full original text.
+export function scheduleNotice(body: string): string {
+  const lines = body.split('\n');
+  try {
+    if (lines[0] === '[SCHEDULE REMINDER BATCH]' && lines.length === 3 &&
+      lines[2].startsWith('reminders_json: ')) {
+      const items: Object = JSON.parse(lines[2].slice('reminders_json: '.length));
+      if (!Array.isArray(items) || !items.length) { return body; }
+      const prompts: string[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const prompt = getString(items[i], 'reminder_prompt');
+        if (!prompt) { return body; }
+        prompts.push(prompt);
+      }
+      return prompts.join('\n\n');
+    }
+    const change = lines[0] === '[SCHEDULE CHANGE]' && lines.length === 6;
+    const reminder = lines[0] === '[SCHEDULE REMINDER]' && lines.length === 5;
+    if (!change && !reminder) { return body; }
+    const key = change ? 'schedule_title_json: ' : 'reminder_prompt_json: ';
+    const last = lines[lines.length - 1];
+    if (!last.startsWith(key)) { return body; }
+    const content: Object = JSON.parse(last.slice(key.length));
+    if (typeof content === 'string' && content.length > 0) { return content; }
+  } catch (_err) { /* Keep future wire formats visible. */ }
+  return body;
+}
+
+/** One panel, one connection. Never repeat a write after an ambiguous response. */
+export class MobileScheduleClient {
+  private readonly hub: SessionHub = SessionHub.shared();
+  private readonly conn = this.hub.terminalConnection();
+  private readonly session: string;
+  private readonly host: number;
+  private readonly valid: () => boolean;
+  private known: Map<string, MobileSchedule> = new Map<string, MobileSchedule>();
+  private revision: number = 0;
+  private writing: boolean = false;
+
+  constructor(session: string, host: number, valid: () => boolean) {
+    this.session = session;
+    this.host = host;
+    this.valid = valid;
+  }
+
+  private current(): boolean {
+    if (!this.session || !this.valid() || this.hub.terminalHostRevision() !== this.host ||
+      this.hub.terminalConnection() !== this.conn) { return false; }
+    const snap = this.hub.snapshot();
+    return snap.connected && snap.selectedSessionId === this.session && !snap.subagentParentId &&
+      !snap.subagentReadOnly && !snap.archivedSessionIds.includes(this.session);
+  }
+
+  private async call(method: string, body: Record<string, Object>): Promise<Object | undefined> {
+    try {
+      if (!this.current()) { return undefined; }
+      const args = argsFor(method, body);
+      if (args === undefined) { return undefined; }
+      const result = await this.conn.call(method, args, { timeoutMs: 20000, allowAuthRetry: false });
+      if (result.ok && this.current()) { return result.value; }
+    } catch (_err) { /* No task contents in diagnostics. */ }
+    return undefined;
+  }
+
+  async list(): Promise<MobileSchedule[] | undefined> {
+    if (this.writing || !this.current()) { return undefined; }
+    const token = ++this.revision;
+    this.known.clear();
+    const value = await this.call(SCHEDULE_CATALOG, {});
+    if (token !== this.revision || !Array.isArray(value)) { return undefined; }
+    const scoped: MobileSchedule[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const task = taskForSession(value[i], this.session);
+      if (task && !this.known.has(task.id)) {
+        this.known.set(task.id, task);
+        scoped.push(task);
+      }
+    }
+    return scoped;
+  }
+
+  async create(title: string, prompt: string, minutes: number): Promise<boolean> {
+    if (this.writing || !this.current() || !title.trim() || !prompt.trim() ||
+      !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) { return false; }
+    const timing: Record<string, Object> = { 'kind': 'after', 'after_seconds': minutes * 60 };
+    const target: Record<string, Object> = { 'kind': 'session', 'sessionId': this.session };
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_CREATE, {
+        'title': title.trim(), 'prompt': prompt.trim(), 'timing': timing, 'target': target
+      });
+      return taskForSession(result, this.session) !== undefined;
+    } finally { this.writing = false; }
+  }
+
+  async change(task: MobileSchedule, action: string): Promise<boolean> {
+    if (this.writing || !this.current() || this.known.get(task.id) !== task ||
+      !Number.isFinite(Date.parse(task.updatedAt)) || task.running) { return false; }
+    const body: Record<string, Object> = { 'id': task.id, 'expectedUpdatedAt': task.updatedAt };
+    if (action === 'delete') {
+      body['action'] = 'delete';
+    } else if ((action === 'pause' && task.status === 'active') ||
+      (action === 'resume' && task.status === 'paused')) {
+      const patch: Record<string, Object> = { 'active': action === 'resume' };
+      body['action'] = 'update';
+      body['patch'] = patch;
+    } else { return false; }
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_EDIT, body);
+      if (!result || getString(result, 'id') !== task.id) { return false; }
+      if (action === 'delete') { return getBoolean(result, 'deleted') === true; }
+      const revised = taskForSession(result, this.session);
+      return revised !== undefined && revised.status === (action === 'pause' ? 'paused' : 'active');
+    } finally {
+      this.writing = false;
+      this.known.delete(task.id);
+    }
+  }
+
+  async history(task: MobileSchedule): Promise<MobileDelivery[] | undefined> {
+    if (this.writing || !this.current() || this.known.get(task.id) !== task) { return undefined; }
+    const token = this.revision;
+    const value = await this.call(SCHEDULE_HISTORY, { 'id': task.id, 'limit': 20 });
+    if (token !== this.revision || !value || getString(value, 'id') !== task.id) { return undefined; }
+    const records = getArray(value, 'records');
+    if (records === undefined) { return undefined; }
+    const output: MobileDelivery[] = [];
+    for (const row of records) {
+      if (getString(row, 'targetSessionId') !== this.session) { continue; }
+      const scheduledAt = getString(row, 'scheduledAt') ?? '';
+      const deliveredAt = getString(row, 'deliveredAt') ?? '';
+      if (!Number.isFinite(Date.parse(scheduledAt)) || !Number.isFinite(Date.parse(deliveredAt))) { continue; }
+      output.push({ scheduledAt: scheduledAt, deliveredAt: deliveredAt });
+    }
+    return output;
+  }
+}
