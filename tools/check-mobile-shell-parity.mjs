@@ -88,6 +88,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileSuggestionQuery.ets',
   'mobile/MobileTheme.ets',
   'mobile/MobileWidgets.ets',
+  'mobile/MobileWorkflowPanel.ets',
   'mobile/WebUiIcon.ets',
 ]);
 

@@ -22,7 +22,7 @@ function compile(source) {
     'finishHistoryLoading', 'refreshTrajectoryByPage', 'acceptHistoryWindow', 'handleFollowFrame', 'requestFollowResync',
     'reopenSelectedFollow', 'prefetchSessionOnPress', 'cancelPressPrefetch', 'dropPressPrefetch',
     'clearPressPrefetchTimer', 'isPressPrefetchExpired', 'startPressPrefetch', 'finishPressPrefetch',
-    'takePressPrefetch'].map(name => extract(source,
+    'takePressPrefetch', 'noteWorkflowTurnEnd', 'settleWorkflowItems'].map(name => extract(source,
     new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm')));
   const helpers = ['projectHistory', 'historyWindowOf', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge']
     .map(name => extract(source, new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm')));

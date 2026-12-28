@@ -426,6 +426,8 @@ function visibleContext(source = hubSource) {
     'class Hub {',
     method(source, 'acceptHistoryWindow'),
     method(source, 'handleFollowFrame'),
+    method(source, 'noteWorkflowTurnEnd'),
+    method(source, 'settleWorkflowItems'),
     '}',
     'new Hub()'
   ].join('\n');

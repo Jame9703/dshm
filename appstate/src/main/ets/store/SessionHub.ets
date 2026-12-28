@@ -70,6 +70,7 @@ import {
   EVENT_PERMISSION_CATALOG_CHANGED,
   EVENT_SETTINGS_DOCUMENT_UPDATED,
   EVENT_TURN_END,
+  EVENT_SUBAGENT_CATALOG,
   GATEWAY_ARGUMENTS_INVALID,
   GATEWAY_INPUT_INVALID,
   GATEWAY_SIGNATURE_INVALID,
@@ -166,6 +167,14 @@ import {
 } from '../model/Trajectory';
 import type { CompactionInfo, MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, TrajectoryItem } from '../model/Trajectory';
 import { compactionSummaryEndpoint, compactionSummaryText } from '../model/Compaction';
+import {
+  abandonWorkflow,
+  applyWorkflowEvent,
+  mergeWorkflowInfo,
+  workflowEventInfo,
+  workflowItemId
+} from '../model/Workflow';
+import type { WorkflowInfo } from '../model/Workflow';
 import { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from '../model/TurnChanges';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeSummary } from '../model/TurnChanges';
 import { buildRecordedDiff, buildRecordedSummary } from '../model/RecordedEdits';
@@ -789,6 +798,13 @@ export class SessionHub {
     new Map<string, PendingCompactionSummary>();
   /** 已观察到的最近 turn/end 时间；旧页补载时用于把此前遗留的 running 压缩标为 interrupted。 */
   private compactionTurnEndAt: number = -1;
+  /** 缺 run-start 的工作流更新暂存；只有在 start 到账后才并入轨迹。 */
+  private pendingWorkflows: Map<string, WorkflowInfo> | undefined = new Map<string, WorkflowInfo>();
+  /** 最近一次 turn/end 时间，用于区分当前轮次启动的工作流与已转入后台的旧运行。 */
+  private workflowTurnBoundaryAt: number = -1;
+  /** 最近一次 interrupted/forked turn/end 前的轮次边界，用于补载旧页时判定中断。 */
+  private workflowAbandonFrom: number = -1;
+  private workflowAbandonAt: number = -1;
   /**
  * `.52 workspace/changes` 摘要短缓存与在途去重（键含主机世代/主机/选中会话/事件坐标）。
  * 压缩临时状态与工具摘要缓存同处会话缓存层，切主机/清理/换会话时必须一并清空。
@@ -938,6 +954,10 @@ export class SessionHub {
     this.trajectoryList = [];
     if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
     this.compactionTurnEndAt = -1;
+    if (this.pendingWorkflows !== undefined) { this.pendingWorkflows.clear(); }
+    this.workflowTurnBoundaryAt = -1;
+    this.workflowAbandonFrom = -1;
+    this.workflowAbandonAt = -1;
     if (this.waterfallEventIds?.size) {
       this.clearWaterfalls();
     } else {
@@ -2942,6 +2962,10 @@ export class SessionHub {
     this.trajectoryList = [];
     if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
     this.compactionTurnEndAt = -1;
+    if (this.pendingWorkflows !== undefined) { this.pendingWorkflows.clear(); }
+    this.workflowTurnBoundaryAt = -1;
+    this.workflowAbandonFrom = -1;
+    this.workflowAbandonAt = -1;
     this.visibleCompletedTurn = 0;
     this.clearWaterfalls();
     this.fileBrowser?.dispose();
@@ -3564,6 +3588,10 @@ export class SessionHub {
       this.trajectoryList = [];
       if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
       this.compactionTurnEndAt = -1;
+      if (this.pendingWorkflows !== undefined) { this.pendingWorkflows.clear(); }
+      this.workflowTurnBoundaryAt = -1;
+      this.workflowAbandonFrom = -1;
+      this.workflowAbandonAt = -1;
       this.commands = [];
       this.commandsFor = '';
       this.references = [];
@@ -3819,6 +3847,66 @@ export class SessionHub {
     return this.trajectoryList.length > 0;
   }
 
+  /** 仅由 turn/end 推进轮次边界；记录最近一次中断轮次的起止窗口，供迟到页与实时交叠复用。 */
+  private noteWorkflowTurnEnd(at: number, reason: string): void {
+    if (!Number.isFinite(at) || at < 0) { return; }
+    const boundary: number = Number.isFinite(this.workflowTurnBoundaryAt) ? this.workflowTurnBoundaryAt : -1;
+    const abandonFrom: number = Number.isFinite(this.workflowAbandonFrom) ? this.workflowAbandonFrom : -1;
+    const abandonAt: number = Number.isFinite(this.workflowAbandonAt) ? this.workflowAbandonAt : -1;
+    const abandoned: boolean = reason === 'interrupted' || reason === 'forked';
+    if (at > boundary) {
+      if (abandoned) {
+        this.workflowAbandonFrom = boundary;
+        this.workflowAbandonAt = at;
+      }
+      this.workflowTurnBoundaryAt = at;
+      return;
+    }
+    if (at < abandonAt && at > abandonFrom) {
+      // 更早的 turn/end 收紧中断轮次下界，避免补载旧页时误伤前一轮后台工作流。
+      this.workflowAbandonFrom = at;
+    }
+  }
+
+  /** 合并缺 start 暂存的工作流更新，并对补载旧页应用已观察到的中断轮次窗口。 */
+  private settleWorkflowItems(items: TrajectoryItem[]): void {
+    if (!this.pendingWorkflows?.size && !(this.workflowAbandonAt >= 0)) { return; }
+    const pending: Map<string, WorkflowInfo> | undefined = this.pendingWorkflows;
+    const abandonAt: number = Number.isFinite(this.workflowAbandonAt) ? this.workflowAbandonAt : -1;
+    const abandonFrom: number = Number.isFinite(this.workflowAbandonFrom) ? this.workflowAbandonFrom : -1;
+    for (let i = 0; i < items.length; i++) {
+      const wf: WorkflowInfo | undefined = items[i].workflow;
+      if (wf === undefined) {
+        continue;
+      }
+      let info: WorkflowInfo = wf;
+      let changed: boolean = false;
+      if (pending !== undefined) {
+        const patch: WorkflowInfo | undefined = pending.get(items[i].id);
+        if (patch !== undefined) {
+          const merged: WorkflowInfo | undefined = mergeWorkflowInfo(info, patch);
+          if (merged !== undefined) {
+            info = merged;
+            changed = true;
+          }
+          pending.delete(items[i].id);
+        }
+      }
+      if (abandonAt >= 0 && info.status === 'running' &&
+        items[i].at <= abandonAt && items[i].at > abandonFrom) {
+        info = abandonWorkflow(info);
+        changed = true;
+      }
+      if (changed) {
+        const incoming: TrajectoryItem = makeItem(items[i].id, TrajectoryKind.WORKFLOW, items[i].at);
+        incoming.speaker = Speaker.ASSISTANT;
+        incoming.internal = false;
+        incoming.workflow = info;
+        items[i] = mergeTrajectoryItem(items[i], incoming);
+      }
+    }
+  }
+
   /** 新快照只替换覆盖到的区间，已向前翻过的页不能被 60 或 200 条的刷新窗口截掉。 */
   private acceptHistoryWindow(records: Object[], more: boolean, follow: boolean, advanced: boolean): boolean {
     const page: HubHistoryWindow | undefined = historyWindowOf(records, more);
@@ -3842,8 +3930,10 @@ export class SessionHub {
       const turn: number | undefined = data === undefined ? undefined : getNumber(data, 'turn');
       if (turn !== undefined && Number.isSafeInteger(turn) && turn > latestVisibleTurn) { latestVisibleTurn = turn; }
       const endTime: number | undefined = getNumber(ev, 'time');
-      if (endTime !== undefined && Number.isFinite(endTime) && endTime > latestTurnEndTime) {
-        latestTurnEndTime = endTime;
+      if (endTime !== undefined && Number.isFinite(endTime)) {
+        const endReason: string = getString(getRecord(data, 'reason'), 'kind') ?? '';
+        this.noteWorkflowTurnEnd(endTime, endReason);
+        if (endTime > latestTurnEndTime) { latestTurnEndTime = endTime; }
       }
     }
     if (latestVisibleTurn > (this.visibleCompletedTurn ?? 0)) { this.visibleCompletedTurn = latestVisibleTurn; }
@@ -3854,7 +3944,7 @@ export class SessionHub {
     // 仅同一会话已有历史窗口时复用其已保存的 turn/end 时间；缺失 turn/end 的补页仍须关闭旧 running。
     const endCutoff: number = prior !== undefined && Number.isFinite(this.compactionTurnEndAt)
       ? Math.max(this.compactionTurnEndAt, latestTurnEndTime) : latestTurnEndTime;
-    const items: TrajectoryItem[] = projectHistory(records);
+    const items: TrajectoryItem[] = projectHistory(records, this.pendingWorkflows);
     if (overlap && prior !== undefined) {
       if (keepTail) {
         this.trajectoryList = historyWithPrefix(items, this.trajectoryList);
@@ -3876,6 +3966,7 @@ export class SessionHub {
         }
         prior.last = Math.max(prior.last, page.last);
         if (page.first === prior.first) { prior.hasMore = page.hasMore; }
+        this.settleWorkflowItems(this.trajectoryList);
         return true;
       }
       page.last = Math.max(page.last, prior.last);
@@ -3892,6 +3983,7 @@ export class SessionHub {
         }
       }
     }
+    this.settleWorkflowItems(this.trajectoryList);
     this.historyWindow = page;
     return true;
   }
@@ -3925,7 +4017,7 @@ export class SessionHub {
         page.hasMore !== (older.first > 0)) {
         return false;
       }
-      const prefix: TrajectoryItem[] = projectHistory(page.records);
+      const prefix: TrajectoryItem[] = projectHistory(page.records, this.pendingWorkflows);
       for (let i: number = 0; i < page.records.length; i++) {
         const rec: Object = page.records[i];
         if (getString(rec, 'type') !== 'event') { continue; }
@@ -3935,6 +4027,11 @@ export class SessionHub {
         const turn: number | undefined = data === undefined ? undefined : getNumber(data, 'turn');
         if (turn !== undefined && Number.isSafeInteger(turn) && turn > (this.visibleCompletedTurn ?? 0)) {
           this.visibleCompletedTurn = turn;
+        }
+        const endTime: number | undefined = getNumber(ev, 'time');
+        if (endTime !== undefined && Number.isFinite(endTime)) {
+          const endReason: string = getString(getRecord(data, 'reason'), 'kind') ?? '';
+          this.noteWorkflowTurnEnd(endTime, endReason);
         }
       }
       const joined: TrajectoryItem[] = historyWithPrefix(prefix, this.trajectoryList);
@@ -3947,6 +4044,7 @@ export class SessionHub {
           }
         }
       }
+      this.settleWorkflowItems(joined);
       this.activity.history(page.records, false);
       older.last = window.last;
       this.trajectoryList = joined;
@@ -4544,9 +4642,12 @@ export class SessionHub {
       // E112：一条事件可能展开成多条（消息 + 夹带的工具调用）
       const liveEvent: Object | undefined = getRecord(value, 'event');
       const liveType: string = getString(liveEvent, 'type') ?? '';
+      const liveWorkflow: boolean = liveType === 'tool-workflow/run-start' ||
+        liveType === 'tool-workflow/agent-start' || liveType === 'tool-workflow/agent-end' ||
+        liveType === 'tool-workflow/run-end';
       const projected: TrajectoryItem[] = projectWireRecords(value);
       const needsTrajectory: boolean = projected.length > 0 || liveType === 'compaction/summary' ||
-        liveType === EVENT_TURN_END;
+        liveType === EVENT_TURN_END || liveWorkflow;
       let nextTrajectory: TrajectoryItem[] | undefined = undefined;
       if (needsTrajectory) {
         nextTrajectory = this.trajectoryList.slice();
@@ -4651,12 +4752,90 @@ export class SessionHub {
           appendOrMerge(nextTrajectory, incoming);
         }
       }
+      if (nextTrajectory !== undefined && liveWorkflow && liveEvent !== undefined) {
+        const wData: Object | undefined = getRecord(liveEvent, 'data');
+        const wPatch: WorkflowInfo | undefined = workflowEventInfo(liveType, wData);
+        if (wPatch !== undefined) {
+          const wId: string = workflowItemId(wPatch.id);
+          const wTime: number = getNumber(liveEvent, 'time') ?? 0;
+          let priorIndex: number = -1;
+          for (let k = 0; k < nextTrajectory.length; k++) {
+            if (nextTrajectory[k].id === wId && nextTrajectory[k].workflow !== undefined) {
+              priorIndex = k;
+              break;
+            }
+          }
+          if (liveType === 'tool-workflow/run-start') {
+            let base: WorkflowInfo | undefined = priorIndex >= 0
+              ? nextTrajectory[priorIndex].workflow : undefined;
+            if (base === undefined && this.pendingWorkflows !== undefined) {
+              base = this.pendingWorkflows.get(wId);
+            }
+            const nextInfo: WorkflowInfo | undefined = applyWorkflowEvent(base, liveType, wData);
+            if (nextInfo !== undefined) {
+              if (priorIndex >= 0) {
+                const incoming: TrajectoryItem = makeItem(wId, TrajectoryKind.WORKFLOW, nextTrajectory[priorIndex].at);
+                incoming.speaker = Speaker.ASSISTANT;
+                incoming.internal = false;
+                incoming.workflow = nextInfo;
+                nextTrajectory[priorIndex] = mergeTrajectoryItem(nextTrajectory[priorIndex], incoming);
+              } else {
+                const created: TrajectoryItem = makeItem(wId, TrajectoryKind.WORKFLOW, wTime);
+                created.speaker = Speaker.ASSISTANT;
+                created.internal = false;
+                created.workflow = nextInfo;
+                nextTrajectory.push(created);
+              }
+              if (this.pendingWorkflows !== undefined) {
+                this.pendingWorkflows.delete(wId);
+              }
+            }
+          } else if (priorIndex >= 0) {
+            const nextInfo: WorkflowInfo | undefined = applyWorkflowEvent(
+              nextTrajectory[priorIndex].workflow, liveType, wData);
+            if (nextInfo !== undefined) {
+              const incoming: TrajectoryItem = makeItem(wId, TrajectoryKind.WORKFLOW, nextTrajectory[priorIndex].at);
+              incoming.speaker = Speaker.ASSISTANT;
+              incoming.internal = false;
+              incoming.workflow = nextInfo;
+              nextTrajectory[priorIndex] = mergeTrajectoryItem(nextTrajectory[priorIndex], incoming);
+            }
+          } else if (this.pendingWorkflows !== undefined) {
+            const base: WorkflowInfo | undefined = this.pendingWorkflows.get(wId);
+            const nextInfo: WorkflowInfo | undefined = applyWorkflowEvent(base, liveType, wData);
+            if (nextInfo !== undefined) {
+              this.pendingWorkflows.set(wId, nextInfo);
+            }
+          }
+        }
+      }
       if (nextTrajectory !== undefined && liveType === EVENT_TURN_END) {
         for (let i = 0; i < nextTrajectory.length; i++) {
           const info: CompactionInfo | undefined = nextTrajectory[i].compaction;
           if (info !== undefined && info.status === 'running') {
             info.status = 'interrupted';
           }
+        }
+        const wfData: Object | undefined = liveEvent === undefined ? undefined : getRecord(liveEvent, 'data');
+        const wfReason: string = getString(getRecord(wfData, 'reason'), 'kind') ?? '';
+        const wfEndTime: number | undefined = liveEvent === undefined ? undefined : getNumber(liveEvent, 'time');
+        const priorBoundary: number = Number.isFinite(this.workflowTurnBoundaryAt)
+          ? this.workflowTurnBoundaryAt : -1;
+        if (wfReason === 'interrupted' || wfReason === 'forked') {
+          for (let i = 0; i < nextTrajectory.length; i++) {
+            const wf: WorkflowInfo | undefined = nextTrajectory[i].workflow;
+            if (wf !== undefined && wf.status === 'running' && nextTrajectory[i].at > priorBoundary &&
+              (wfEndTime === undefined || !Number.isFinite(wfEndTime) || nextTrajectory[i].at <= wfEndTime)) {
+              const incoming: TrajectoryItem = makeItem(nextTrajectory[i].id, TrajectoryKind.WORKFLOW, nextTrajectory[i].at);
+              incoming.speaker = Speaker.ASSISTANT;
+              incoming.internal = false;
+              incoming.workflow = abandonWorkflow(wf);
+              nextTrajectory[i] = mergeTrajectoryItem(nextTrajectory[i], incoming);
+            }
+          }
+        }
+        if (wfEndTime !== undefined && Number.isFinite(wfEndTime)) {
+          this.noteWorkflowTurnEnd(wfEndTime, wfReason);
         }
         const endTime: number | undefined = liveEvent === undefined ? undefined : getNumber(liveEvent, 'time');
         if (endTime !== undefined && Number.isFinite(endTime)) {
@@ -7836,6 +8015,8 @@ export function projectWireRecords(record: Object): TrajectoryItem[] {
   const wireData: Object | undefined = wireEvent === undefined ? undefined : getRecord(wireEvent, 'data');
   const wireSource: Object | undefined = getRecord(wireData, 'source');
   if (wireType === 'compaction/start' || wireType === 'compaction/summary' || wireType === 'compaction/end' ||
+    wireType === 'tool-workflow/run-start' || wireType === 'tool-workflow/agent-start' ||
+    wireType === 'tool-workflow/agent-end' || wireType === 'tool-workflow/run-end' ||
     (wireType === 'user/message' && wireSource !== undefined &&
       getString(wireSource, 'kind') === 'compact-checkpoint')) {
     // 压缩事件与 checkpoint 不展开任何工具卡，非法载荷也不得回退成普通消息或工具。
@@ -8328,6 +8509,11 @@ function submittedPlanOf(eventType: string, data: Object | undefined): Submitted
   return { callId: callId, title: match[1], markdown: markdown };
 }
 
+/** 严格校验 `subagent/catalog` 的 childId：仅接受受限 ASCII 标识，拒绝空白、控制、路径分隔与不可见字符。 */
+function validSubagentChildId(value: string | undefined): boolean {
+  return value !== undefined && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/.test(value);
+}
+
 export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const type: string = getString(record, 'type') ?? '';
   if (type !== 'event') {
@@ -8342,6 +8528,12 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const time: number = getNumber(event, 'time') ?? 0;
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
+
+  // .52 tool-workflow 四事件由 projectHistory / follow 专用折叠处理，缺 start 不产生条目。
+  if (eventType === 'tool-workflow/run-start' || eventType === 'tool-workflow/agent-start' ||
+    eventType === 'tool-workflow/agent-end' || eventType === 'tool-workflow/run-end') {
+    return undefined;
+  }
 
   // .52 上下文压缩：仅真实事务事件与替换型 compact-checkpoint 参与；摘要永不进入正文。
   if (eventType === 'compaction/start' || eventType === 'compaction/summary' || eventType === 'compaction/end') {
@@ -8732,6 +8924,12 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       item.title = asText(label.value);
     }
     item.subagentName = item.title;
+    if (eventType === EVENT_SUBAGENT_CATALOG) {
+      const childId: string | undefined = getString(data, 'childId');
+      if (childId !== undefined && validSubagentChildId(childId)) {
+        item.subagentChildId = childId;
+      }
+    }
   } else if (kind === TrajectoryKind.GOAL) {
     const objective: ResolvedSlot = resolveSlot(data, shape, ContentSlot.GOAL_TITLE);
     if (objective.found) {
@@ -8813,16 +9011,60 @@ function maxSeqOfRecords(records: Object[] | undefined): number {
 }
 
 /** 整页投影按 ID 合并工具调用和结果，避免为每一条记录反复扫描历史。 */
-function projectHistory(records: Object[] | undefined): TrajectoryItem[] {
+function projectHistory(records: Object[] | undefined,
+  pendingWorkflow?: Map<string, WorkflowInfo>): TrajectoryItem[] {
   const items: TrajectoryItem[] = [];
   if (records === undefined) {
     return items;
   }
   const positions: Map<string, number> = new Map<string, number>();
   const summaries: Map<string, PendingCompactionSummary> = new Map<string, PendingCompactionSummary>();
+  let workflowBoundary: number = -1;
   for (let i = 0; i < records.length; i++) {
     const recEvent: Object | undefined = getRecord(records[i], 'event');
     const recType: string = getString(recEvent, 'type') ?? '';
+    if (recType === 'tool-workflow/run-start' || recType === 'tool-workflow/agent-start' ||
+      recType === 'tool-workflow/agent-end' || recType === 'tool-workflow/run-end') {
+      if (recEvent === undefined) {
+        continue;
+      }
+      const wData: Object | undefined = getRecord(recEvent, 'data');
+      const wPatch: WorkflowInfo | undefined = workflowEventInfo(recType, wData);
+      if (wPatch === undefined) {
+        continue;
+      }
+      const wId: string = workflowItemId(wPatch.id);
+      const wTime: number = getNumber(recEvent, 'time') ?? 0;
+      const at: number | undefined = positions.get(wId);
+      let base: WorkflowInfo | undefined = at !== undefined ? items[at].workflow : undefined;
+      if (at === undefined && pendingWorkflow !== undefined) {
+        base = pendingWorkflow.get(wId);
+      }
+      const nextInfo: WorkflowInfo | undefined = applyWorkflowEvent(base, recType, wData);
+      if (nextInfo === undefined) {
+        continue;
+      }
+      if (recType === 'tool-workflow/run-start' && at === undefined) {
+        const item: TrajectoryItem = makeItem(wId, TrajectoryKind.WORKFLOW, wTime);
+        item.speaker = Speaker.ASSISTANT;
+        item.internal = false;
+        item.workflow = nextInfo;
+        positions.set(wId, items.length);
+        items.push(item);
+        if (pendingWorkflow !== undefined) {
+          pendingWorkflow.delete(wId);
+        }
+      } else if (at !== undefined) {
+        const incoming: TrajectoryItem = makeItem(wId, TrajectoryKind.WORKFLOW, items[at].at);
+        incoming.speaker = Speaker.ASSISTANT;
+        incoming.internal = false;
+        incoming.workflow = nextInfo;
+        items[at] = mergeTrajectoryItem(items[at], incoming);
+      } else if (pendingWorkflow !== undefined) {
+        pendingWorkflow.set(wId, nextInfo);
+      }
+      continue;
+    }
     if (recType === 'compaction/summary') {
       const sData: Object | undefined = recEvent === undefined ? undefined : getRecord(recEvent, 'data');
       const sSeq: number = recEvent === undefined ? -1 : (getNumber(recEvent, 'seq') ?? -1);
@@ -8890,6 +9132,24 @@ function projectHistory(records: Object[] | undefined): TrajectoryItem[] {
         if (info !== undefined && info.status === 'running') {
           info.status = 'interrupted';
         }
+      }
+      const wEndData: Object | undefined = recEvent === undefined ? undefined : getRecord(recEvent, 'data');
+      const wReason: string = getString(getRecord(wEndData, 'reason'), 'kind') ?? '';
+      const wEndTime: number | undefined = recEvent === undefined ? undefined : getNumber(recEvent, 'time');
+      if (wReason === 'interrupted' || wReason === 'forked') {
+        for (let k = 0; k < items.length; k++) {
+          const wf: WorkflowInfo | undefined = items[k].workflow;
+          if (wf !== undefined && wf.status === 'running' && items[k].at > workflowBoundary) {
+            const incoming: TrajectoryItem = makeItem(items[k].id, TrajectoryKind.WORKFLOW, items[k].at);
+            incoming.speaker = Speaker.ASSISTANT;
+            incoming.internal = false;
+            incoming.workflow = abandonWorkflow(wf);
+            items[k] = mergeTrajectoryItem(items[k], incoming);
+          }
+        }
+      }
+      if (wEndTime !== undefined && Number.isFinite(wEndTime) && wEndTime > workflowBoundary) {
+        workflowBoundary = wEndTime;
       }
     }
     const projected: TrajectoryItem[] = projectWireRecords(records[i]);
@@ -8974,7 +9234,9 @@ function historyWithPrefix(older: TrajectoryItem[], live: TrajectoryItem[]): Tra
         positions.set(mergedItem.id, output.length - 1);
       } else {
         const mergeNeeded: boolean = item.callId !== undefined && item.callId.length > 0 ||
-          item.compaction !== undefined || previous.compaction !== undefined;
+          item.compaction !== undefined || previous.compaction !== undefined ||
+          item.subagentChildId !== undefined || previous.subagentChildId !== undefined ||
+          item.workflow !== undefined || previous.workflow !== undefined;
         output[at] = mergeNeeded ? mergeTrajectoryItem(previous, item) : item;
       }
     }

@@ -93,6 +93,8 @@ export type {
   TrajectoryItem
 } from './model/Trajectory';
 export type { CompactionInfo } from './model/Trajectory';
+export type { WorkflowInfo, WorkflowMember, WorkflowPhaseGroup } from './model/Workflow';
+export { workflowPhaseGroups } from './model/Workflow';
 export type { AnsweredQuestion } from './model/QuestionReply';
 export { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from './model/TurnChanges';
 export type {

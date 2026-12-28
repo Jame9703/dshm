@@ -41,6 +41,8 @@ const PURE_FILES = [
   'appstate/src/main/ets/ui/Breakpoints.ets',
   'appstate/src/main/ets/ui/LayoutController.ets',
   'appstate/src/main/ets/ui/NavigationController.ets',
+  // 工作流运行记录投影（Trajectory 合并时需要）；仅依赖 connection 的 JsonValue 纯函数
+  'appstate/src/main/ets/model/Workflow.ets',
   // 回合模型（§8）：纯逻辑，可在本机直接执行
   'appstate/src/main/ets/model/Trajectory.ets',
   // 已结算问答回执投影（Trajectory 合并时需要）；仅依赖 connection 的 JsonValue 纯函数

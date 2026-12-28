@@ -48,7 +48,7 @@ function compile(source, api) {
       extract(source, new RegExp('const ' + name + ': number = \\d+;'))),
     'class Hub {',
     ...['finishHistoryLoading', 'handleFollowFrame', 'acceptHistoryWindow', 'refreshTrajectoryByPage',
-      'loadOlderHistory', 'cancelFollow'].map(name => method(source, name)),
+      'loadOlderHistory', 'cancelFollow', 'noteWorkflowTurnEnd', 'settleWorkflowItems'].map(name => method(source, name)),
     '}', '({Hub, sessionPagePayload})'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {

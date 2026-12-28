@@ -1,0 +1,76 @@
+{
+  "string": [
+    {
+      "name": "mobile_workflow_title",
+      "value": "工作流"
+    },
+    {
+      "name": "mobile_workflow_members",
+      "value": "%d 个成员"
+    },
+    {
+      "name": "mobile_workflow_empty",
+      "value": "没有启动成员"
+    },
+    {
+      "name": "mobile_workflow_phase_unassigned",
+      "value": "未分阶段"
+    },
+    {
+      "name": "mobile_workflow_phase_empty",
+      "value": "空阶段名"
+    },
+    {
+      "name": "mobile_workflow_member_empty",
+      "value": "空成员名"
+    },
+    {
+      "name": "mobile_workflow_status_running",
+      "value": "运行中"
+    },
+    {
+      "name": "mobile_workflow_status_completed",
+      "value": "已完成"
+    },
+    {
+      "name": "mobile_workflow_status_failed",
+      "value": "失败"
+    },
+    {
+      "name": "mobile_workflow_status_cancelled",
+      "value": "已取消"
+    },
+    {
+      "name": "mobile_workflow_status_interrupted",
+      "value": "已中断"
+    },
+    {
+      "name": "mobile_workflow_status_unknown",
+      "value": "未知状态"
+    },
+    {
+      "name": "mobile_workflow_run_expand_aria",
+      "value": "展开工作流 %s"
+    },
+    {
+      "name": "mobile_workflow_run_collapse_aria",
+      "value": "收起工作流 %s"
+    },
+    {
+      "name": "mobile_workflow_phase_expand_aria",
+      "value": "展开阶段 %s"
+    },
+    {
+      "name": "mobile_workflow_phase_collapse_aria",
+      "value": "收起阶段 %s"
+    },
+    {
+      "name": "mobile_workflow_member_aria",
+      "value": "%s，%s"
+    },
+    {
+      "name": "mobile_workflow_member_open_aria",
+      "value": "打开 %s，%s"
+    }
+  ]
+}

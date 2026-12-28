@@ -118,6 +118,8 @@ import type {
   TrajectoryItem,
   TurnChangeDiff,
   TurnChangeSummary,
+  WorkflowInfo,
+  WorkflowMember,
   WorkspaceRow
 } from 'appstate';
 import {
@@ -215,6 +217,7 @@ import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
+import { MobileWorkflowPanel } from './MobileWorkflowPanel';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -309,6 +312,7 @@ import {
   permissionOptionsFromCache,
   sameConversationEntry,
   samePermissionOptionList,
+  sameWorkflowInfo,
   sessionCwdLabel,
   sessionHasStartedEvidence,
   sessionTitle,
@@ -324,6 +328,7 @@ import {
   timeText,
   toggleHeadsetVoice,
   walletListText,
+  workflowInfoValid,
   workspaceTail
 } from './MobileHelpers';
 
@@ -10869,6 +10874,160 @@ export struct MobileShell {
     return false;
   }
 
+  /** 工作流成员导航与聊天时间线共用同一上下文校验：会话、主机、连接代际与当前快照一致。 */
+  private workflowContextCurrent(): boolean {
+    return this.activeHostId === this.composerHost && this.snap.subagentParentId.length === 0
+      && this.sheet.length === 0 && this.messageSessionCurrent(this.composerKey, this.connectGeneration);
+  }
+
+  /** 仅运行中且在当前父会话子名单内的非外部子会话可导航，顺序按成员表去重。 */
+  private workflowChildRows(info: WorkflowInfo): SubagentRosterRow[] {
+    const result: SubagentRosterRow[] = [];
+    if (!workflowInfoValid(info) || !this.workflowContextCurrent()) {
+      return result;
+    }
+    const parent: SessionListItem | undefined = this.selectedSession();
+    if (parent === undefined || parent.id !== this.composerSession) {
+      return result;
+    }
+    const children: SubagentRosterRow[] = this.currentChildren();
+    for (let i = 0; i < info.members.length; i++) {
+      const member: WorkflowMember = info.members[i];
+      if (member.status !== 'running') {
+        continue;
+      }
+      let seen: boolean = false;
+      for (let j = 0; j < result.length; j++) {
+        if (result[j].id === member.childId) {
+          seen = true;
+          break;
+        }
+      }
+      if (seen) {
+        continue;
+      }
+      for (let j = 0; j < children.length; j++) {
+        const child: SubagentRosterRow = children[j];
+        if (child.id === member.childId && child.parentId === parent.id && child.parentId === this.composerSession
+          && child.mode !== 'external' && child.state === SubagentRowState.RUNNING) {
+          result.push(child);
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  private workflowChildIds(info: WorkflowInfo): string[] {
+    const rows: SubagentRosterRow[] = this.workflowChildRows(info);
+    const ids: string[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      ids.push(rows[i].id);
+    }
+    return ids;
+  }
+
+  /** 当前轨迹仍存在等价工作流投影，过期卡片回调不得导航。 */
+  private workflowMarkerAllowed(info: WorkflowInfo): boolean {
+    if (!workflowInfoValid(info)) {
+      return false;
+    }
+    const trajectory: TrajectoryItem[] = this.snap.trajectory;
+    for (let i = 0; i < trajectory.length; i++) {
+      const item: TrajectoryItem = trajectory[i];
+      if (item.kind === TrajectoryKind.WORKFLOW && sameWorkflowInfo(item.workflow, info)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private openWorkflowChild(item: TrajectoryItem, childId: string): void {
+    const info: WorkflowInfo | undefined = item.workflow;
+    if (item.kind !== TrajectoryKind.WORKFLOW || info === undefined || !workflowInfoValid(info)
+      || childId.length === 0 || this.attachBusy || this.sending || !this.workflowContextCurrent()
+      || !this.workflowMarkerAllowed(info)) {
+      return;
+    }
+    const rows: SubagentRosterRow[] = this.workflowChildRows(info);
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].id === childId) {
+        this.openChild(rows[i], true);
+        return;
+      }
+    }
+  }
+
+  /** 普通子智能体条目仅接受 catalog 校验后的 SUBAGENT childId；其他工具行最先短路。 */
+  private subagentLinkId(item: TrajectoryItem): string {
+    if (item.kind !== TrajectoryKind.SUBAGENT) {
+      return '';
+    }
+    const childId: string | undefined = item.subagentChildId;
+    if (childId === undefined || childId.length === 0 || childId.length > 512) {
+      return '';
+    }
+    return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/.test(childId) ? childId : '';
+  }
+
+  /** 当前轨迹仍存在同一卡片归属的等价子智能体条目，过期回调不得导航。 */
+  private subagentMarkerAllowed(item: TrajectoryItem): boolean {
+    const childId: string = this.subagentLinkId(item);
+    if (childId.length === 0) {
+      return false;
+    }
+    const trajectory: TrajectoryItem[] = this.snap.trajectory;
+    for (let i = 0; i < trajectory.length; i++) {
+      const current: TrajectoryItem = trajectory[i];
+      if (current.id === item.id && this.subagentLinkId(current) === childId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 匹配当前父会话 continuable 子名单（含已完成，排除 external），沿用工作流上下文与忙碌校验。 */
+  private subagentLinkRow(item: TrajectoryItem): SubagentRosterRow | undefined {
+    const childId: string = this.subagentLinkId(item);
+    if (childId.length === 0 || this.attachBusy || this.sending || !this.workflowContextCurrent()) {
+      return undefined;
+    }
+    const parent: SessionListItem | undefined = this.selectedSession();
+    if (parent === undefined || parent.id !== this.composerSession) {
+      return undefined;
+    }
+    const children: SubagentRosterRow[] = this.currentChildren();
+    for (let i = 0; i < children.length; i++) {
+      const child: SubagentRosterRow = children[i];
+      if (child.id === childId && child.parentId === parent.id && child.parentId === this.composerSession
+        && child.mode === 'continuable') {
+        return child;
+      }
+    }
+    return undefined;
+  }
+
+  /** 可导航的普通子智能体行跳入真实子会话并返回 true；否则保留原展开行为。 */
+  private openSubagentChild(item: TrajectoryItem): boolean {
+    if (!this.subagentMarkerAllowed(item)) {
+      return false;
+    }
+    const row: SubagentRosterRow | undefined = this.subagentLinkRow(item);
+    if (row === undefined) {
+      return false;
+    }
+    this.openChild(row, true);
+    return true;
+  }
+
+  /** 可跳转子智能体行播报打开子会话，其余行保持原展开/收起说明。 */
+  private toolRowDescription(item: TrajectoryItem): Resource {
+    if (this.subagentLinkRow(item) !== undefined) {
+      return $r('app.string.mobile_agent_link_open', subagentItemTitle(item));
+    }
+    return this.isToolExpanded(item.id) ? $r('app.string.chat_collapse') : $r('app.string.chat_expand');
+  }
+
   private currentChildren(): SubagentRosterRow[] {
     const parent: SessionListItem | undefined = this.selectedSession();
     if (!parent || this.snap.subagentParentId) {
@@ -10878,15 +11037,25 @@ export struct MobileShell {
     return roster.rows.filter((row: SubagentRosterRow): boolean => row.parentId === parent.id);
   }
 
-  private openChild(row: SubagentRosterRow): void {
-    if (this.sheet !== 'agentRoster' || !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)
-      || row.parentId !== this.composerSession || row.mode === 'external' || !row.id || this.attachBusy || this.sending) {
+  private openChild(row: SubagentRosterRow, fromWorkflow: boolean = false): void {
+    const current: boolean = fromWorkflow
+      ? this.messageSessionCurrent(this.composerKey, this.connectGeneration)
+      : this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration);
+    const sheetReady: boolean = fromWorkflow ? this.sheet.length === 0 : this.sheet === 'agentRoster';
+    if (!sheetReady || !current || row.parentId !== this.composerSession || row.mode === 'external' || !row.id
+      || this.attachBusy || this.sending) {
+      return;
+    }
+    if (fromWorkflow && (this.activeHostId !== this.composerHost || this.snap.subagentParentId.length > 0
+      || this.hub.snapshot().selectedSessionId !== row.parentId)) {
       return;
     }
     this.inlineParent = row.parentId;
     this.inlineHost = this.activeHostId;
     this.activeChildTitle = row.title || row.name;
-    this.closeSheet();
+    if (this.sheet.length > 0) {
+      this.closeSheet();
+    }
     this.readingEnteredSessionId = '';
     this.readingAckAttempt = '';
     const selected: Promise<void> = this.hub.selectSubagent(row.parentId, row.id, row.mode);
@@ -11081,6 +11250,28 @@ export struct MobileShell {
           }
         }
         out.push(newConversationEntry(`compaction:${item.id}`, 'compaction', item.at, item));
+        continue;
+      }
+      // 工作流运行在历史位置独立成卡：不并入助手气泡、用户消息或思考。
+      if (item.kind === TrajectoryKind.WORKFLOW) {
+        const workflow: WorkflowInfo | undefined = item.workflow;
+        if (!workflowInfoValid(workflow)) {
+          continue;
+        }
+        if (current !== undefined) {
+          if (conversationEntryHasContent(current)) {
+            out.push(current);
+          }
+          current = undefined;
+        }
+        if (pendingReceipts.length > 0) {
+          const carrier: ConversationEntry | undefined = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+          pendingReceipts.length = 0;
+          if (carrier !== undefined) {
+            out.push(carrier);
+          }
+        }
+        out.push(newConversationEntry(`workflow:${item.id}`, 'workflow', item.at, item));
         continue;
       }
       const hasReceipt: boolean = this.hasQuestionReceipt(item);
@@ -14015,8 +14206,12 @@ export struct MobileShell {
       .width('100%')
       .constraintSize({ minHeight: 38 })
       .accessibilityGroup(true)
-      .accessibilityDescription(this.isToolExpanded(item.id) ? $r('app.string.chat_collapse') : $r('app.string.chat_expand'))
-      .onClick(() => { this.toggleTool(item.id); })
+      .accessibilityDescription(this.toolRowDescription(item))
+      .onClick((): void => {
+        if (!this.openSubagentChild(item)) {
+          this.toggleTool(item.id);
+        }
+      })
       if (this.isToolExpanded(item.id)) {
         if (this.toolFileTarget(item) !== undefined && this.singleToolImage(item) === undefined) {
           Row({ space: 8 }) {
@@ -14944,7 +15139,9 @@ export struct MobileShell {
 
   @Builder
   ConversationEntryRow(entry: ConversationEntry) {
-    if (entry.role === 'compaction') {
+    if (entry.role === 'workflow') {
+      this.ConversationWorkflowCard(entry)
+    } else if (entry.role === 'compaction') {
       this.ConversationCompactMarker(entry)
     } else if (entry.item.relayKind) {
       this.AgentRelay(entry)
@@ -15004,6 +15201,17 @@ export struct MobileShell {
       MobileCompactMarker({
         info: entry.item.compaction,
         onOpen: (): void => { this.openCompactPreview(entry.item); }
+      })
+    }
+  }
+
+  @Builder
+  ConversationWorkflowCard(entry: ConversationEntry) {
+    if (entry.item.workflow !== undefined && workflowInfoValid(entry.item.workflow)) {
+      MobileWorkflowPanel({
+        info: entry.item.workflow,
+        childIds: this.workflowChildIds(entry.item.workflow),
+        onOpen: (id: string): void => { this.openWorkflowChild(entry.item, id); }
       })
     }
   }

@@ -9,6 +9,8 @@
 
 import { getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson } from 'connection';
 import type { ToolDiff } from './ToolDiff';
+import type { WorkflowInfo } from './Workflow';
+import { mergeWorkflowInfo } from './Workflow';
 import { mergeQuestionReply } from './QuestionReply';
 import type { AnsweredQuestion } from './QuestionReply';
 
@@ -38,7 +40,8 @@ export enum TrajectoryKind {
   GOAL = 'goal',
   JOB = 'job',
   ERROR = 'error',
-  COMPACTION = 'compaction'
+  COMPACTION = 'compaction',
+  WORKFLOW = 'workflow'
 }
 
 /** .52 上下文压缩事务呈现信息；摘要正文不进入轨迹，仅保存可定位元数据。 */
@@ -141,12 +144,16 @@ export interface TrajectoryItem {
   questionReply?: AnsweredQuestion[];
   /** .52 手动/自动上下文压缩事务元数据；COMPACTION 条目使用，正文恒为空。 */
   compaction?: CompactionInfo;
+  /** .52 tool-workflow 运行记录；WORKFLOW 条目使用，缺 run-start 时不产生条目。 */
+  workflow?: WorkflowInfo;
   /** 工具状态（仅 TOOL） */
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
   toolOutput: string;
   /** 子代理名称（仅 SUBAGENT） */
   subagentName: string;
+  /** .52 `subagent/catalog` 严格校验后的子代理会话 ID；仅 catalog 赋值，descriptor 不设置。 */
+  subagentChildId?: string;
   /** 交付物文件名（仅 DELIVERABLE；兼容旧界面，始终为首项路径） */
   fileName: string;
   /** `.52 deliverables/presented` 的全部交付文件（保序、按路径去重） */
@@ -286,6 +293,11 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
     merged.toolDiffs = result.toolDiffs;
   }
   merged.subagentName = next.subagentName.length > 0 ? next.subagentName : previous.subagentName;
+  if (next.subagentChildId !== undefined) {
+    merged.subagentChildId = next.subagentChildId;
+  } else if (previous.subagentChildId !== undefined) {
+    merged.subagentChildId = previous.subagentChildId;
+  }
   merged.fileName = next.fileName.length > 0 ? next.fileName : previous.fileName;
   const previousDocs: PresentedDocument[] | undefined = previous.presentedDocuments;
   const nextDocs: PresentedDocument[] | undefined = next.presentedDocuments;
@@ -492,6 +504,16 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
         tokenCount: nextCompaction.tokenCount >= 0 ? nextCompaction.tokenCount : previousCompaction.tokenCount,
         summarySeq: nextCompaction.summarySeq >= 0 ? nextCompaction.summarySeq : previousCompaction.summarySeq
       };
+    }
+  }
+  // 工作流运行记录：合并按成员 seq 去重，终态不回退；锚点保持在 start 位置。
+  if (previous.workflow !== undefined || next.workflow !== undefined) {
+    const mergedWorkflow: WorkflowInfo | undefined = mergeWorkflowInfo(previous.workflow, next.workflow);
+    if (mergedWorkflow !== undefined) {
+      merged.workflow = mergedWorkflow;
+    }
+    if (previous.workflow !== undefined) {
+      merged.at = previous.at;
     }
   }
   return merged;

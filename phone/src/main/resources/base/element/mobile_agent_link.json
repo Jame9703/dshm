@@ -1,0 +1,8 @@
+{
+  "string": [
+    {
+      "name": "mobile_agent_link_open",
+      "value": "打开子智能体会话 %s"
+    }
+  ]
+}

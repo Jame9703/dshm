@@ -68,7 +68,7 @@ function fixture(shell, data, helperSource = helpers) {
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
   }
   const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'compactionInfoValid', 'compactionHasSummary',
-    'sameCompactionInfo', 'sameChangeAnchors', 'sameConversationItem', 'sameConversationEntry',
+    'sameCompactionInfo', 'workflowStatusValid', 'workflowInfoValid', 'sameWorkflowInfo', 'sameChangeAnchors', 'sameConversationItem', 'sameConversationEntry',
     'conversationEntryHasContent', 'isChangeRecordItem', 'isChangeAnchorItem', 'isToolChangeAnchorItem'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
   const fileUtil = ['safeSegments', 'workspaceFile', 'resolveMobileFileLink'].map(name =>
     block(fileLink, 'function ' + name + '(', '\n}'));
@@ -87,7 +87,7 @@ function fixture(shell, data, helperSource = helpers) {
   const { state, rows, anchorGuards } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
-    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction' },
+    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction', WORKFLOW: 'workflow' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     px2vp: value => value, LengthMetrics: { vp: value => value },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -1520,8 +1520,8 @@ async function verifyCompaction(shell, helperSource) {
   assert.ok(shell.includes("import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';"),
     '压缩标记与摘要预览从独立文件导入');
   const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
-  assert.match(row, /if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.item\.relayKind\)/,
-    '压缩条目独立成行，不进用户/助手/工具分支');
+  assert.match(row, /if \(entry\.role === 'workflow'\) \{\s*this\.ConversationWorkflowCard\(entry\)\s*\} else if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.item\.relayKind\)/,
+    '工作流与压缩条目独立成行，不进用户/助手/工具分支');
   const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
   assert.ok(!card.includes('MobileCompactMarker') && !card.includes('ConversationCompactMarker'),
     '压缩标记不进入助手气泡、思考或工作步骤');
@@ -1803,6 +1803,480 @@ async function verifyCompaction(shell, helperSource) {
   resolveRead('# 旧会话摘要');
   assert.equal(await switchingResult, '', '会话切换后在途旧回包必须丢弃');
   apply([user, front, compact, back], 'A');
+}
+
+async function verifyWorkflow(shell, helperSource) {
+  assert.ok(shell.includes("import { MobileWorkflowPanel } from './MobileWorkflowPanel';"),
+    '工作流卡片从独立文件导入');
+  const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
+  assert.match(row, /if \(entry\.role === 'workflow'\) \{\s*this\.ConversationWorkflowCard\(entry\)\s*\} else if \(entry\.role === 'compaction'\)/,
+    '工作流条目独立成行，先于压缩与其他气泡分支');
+  const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
+  assert.ok(!card.includes('MobileWorkflowPanel') && !card.includes('ConversationWorkflowCard'),
+    '工作流卡片不进入助手气泡、思考或工作步骤');
+  const builder = block(shell, '  ConversationWorkflowCard(entry: ConversationEntry) {', '\n  }');
+  assert.match(builder, /MobileWorkflowPanel\(\{[\s\S]*?info: entry\.item\.workflow,[\s\S]*?childIds: this\.workflowChildIds\(entry\.item\.workflow\),[\s\S]*?onOpen: \(id: string\): void => \{ this\.openWorkflowChild\(entry\.item, id\); \}/,
+    '工作流卡片只传结构信息、可导航子会话与点击回调');
+  assert.ok(!/showSheet|readCompactionSummary|send|write/.test(builder), '工作流卡片渲染不打开浮窗、不发送或写入');
+  assert.match(shell, /if \(item\.kind === TrajectoryKind\.WORKFLOW\) \{\s*const workflow: WorkflowInfo \| undefined = item\.workflow;\s*if \(!workflowInfoValid\(workflow\)\) \{\s*continue;\s*\}/,
+    '工作流轨迹在历史位置独立成行且必须结构有效');
+  const childRows = block(shell, '  private workflowChildRows(', '\n  }');
+  assert.match(childRows, /this\.currentChildren\(\)/, '可导航子会话来自当前父会话子名单');
+  assert.match(childRows, /member\.status !== 'running'/, '仅运行中成员可导航');
+  assert.match(childRows, /child\.parentId === parent\.id && child\.parentId === this\.composerSession[\s\S]*?child\.mode !== 'external' && child\.state === SubagentRowState\.RUNNING/,
+    '导航校验父会话、子会话归属、外部模式与运行态');
+  const openWorkflow = block(shell, '  private openWorkflowChild(', '\n  }');
+  assert.match(openWorkflow, /this\.workflowContextCurrent\(\)[\s\S]*?this\.workflowMarkerAllowed\(info\)/,
+    '工作流回调校验当前上下文与轨迹等价投影');
+  assert.match(openWorkflow, /this\.openChild\(rows\[i\], true\);/, '工作流成员导航复用 openChild');
+  const context = block(shell, '  private workflowContextCurrent(', '\n  }');
+  assert.match(context, /this\.activeHostId === this\.composerHost[\s\S]*?this\.messageSessionCurrent\(this\.composerKey, this\.connectGeneration\)/,
+    '导航上下文校验主机与会话归属');
+  const openChild = block(shell, '  private openChild(', '\n  }');
+  assert.match(openChild, /const sheetReady: boolean = fromWorkflow \? this\.sheet\.length === 0 : this\.sheet === 'agentRoster';/,
+    '仅时间线无浮层或原子代理浮层允许进入子会话');
+  assert.match(openChild, /fromWorkflow && \(this\.activeHostId !== this\.composerHost \|\| this\.snap\.subagentParentId\.length > 0\s*\|\| this\.hub\.snapshot\(\)\.selectedSessionId !== row\.parentId\)/,
+    '工作流导航校验主机、根会话与 hub 当前子会话');
+  assert.match(openChild, /this\.readingEnteredSessionId = '';/);
+
+  const guards = runInNewContext(stripTypeScriptTypes([
+    block(helperSource, 'function workflowStatusValid(', '\n}'),
+    block(helperSource, 'function workflowInfoValid(', '\n}'),
+    block(helperSource, 'function sameWorkflowInfo(', '\n}'),
+    '({ workflowInfoValid, sameWorkflowInfo })'
+  ].join('\n')), {});
+  const member = (seq, childId, status, phase) => {
+    const rowValue = { seq, label: '成员' + seq, childId, status };
+    if (phase !== undefined) rowValue.phase = phase;
+    return rowValue;
+  };
+  const info = { id: 'wf-1', name: '发布流程', status: 'running', members: [
+    member(0, 'C1', 'running', '构建'), member(1, 'C2', 'completed', '')
+  ]};
+  assert.equal(guards.workflowInfoValid(info), true);
+  assert.equal(guards.workflowInfoValid({ ...info, status: 'completed', members: [] }), true, '空成员与终态合法');
+  for (const bad of [undefined, { ...info, id: '' }, { ...info, id: 'x'.repeat(513) },
+    { ...info, name: 'x'.repeat(513) }, { ...info, status: 'paused' },
+    { ...info, members: [member(-1, 'C1', 'running')] },
+    { ...info, members: [member(0.5, 'C1', 'running')] },
+    { ...info, members: [member(0, 'C1', 'running'), member(0, 'C2', 'running')] },
+    { ...info, members: [member(0, '', 'running')] },
+    { ...info, members: [member(0, 'C1', 'bogus')] },
+    { ...info, members: [{ ...member(0, 'C1', 'running'), label: 'x'.repeat(513) }] },
+    { ...info, members: [{ ...member(0, 'C1', 'running'), phase: 'x'.repeat(513) }] },
+    { ...info, members: Array.from({ length: 1025 }, (_, i) => member(i, 'C' + i, 'completed')) }]) {
+    assert.equal(guards.workflowInfoValid(bad), false, '非法工作流信息必须拒绝：' + JSON.stringify(bad && bad.id));
+  }
+  assert.equal(guards.sameWorkflowInfo(info, { ...info, members: info.members.map(item => ({ ...item })) }), true);
+  for (const changed of [
+    { ...info, id: 'wf-2' }, { ...info, name: '别的' }, { ...info, status: 'failed' },
+    { ...info, members: [{ ...info.members[0], seq: 9 }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], label: '改' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], phase: '部署' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], childId: 'C9' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], status: 'failed' }, info.members[1]] },
+    { ...info, members: info.members.slice(0, 1) }
+  ]) {
+    assert.equal(guards.sameWorkflowInfo(info, changed), false);
+  }
+
+  const { state, rows, events, tick } = fixture(shell, models, helperSource);
+  const sessions = [{ id: 'A', cwd: '/ws' }, { id: 'B', cwd: '/ws2' }];
+  state.hub = { snapshot: () => state.snap };
+  const apply = (trajectory, selectedSessionId = 'A') => {
+    state.applySnapshot({ phase: 'live', selectedSessionId, connected: true, sessionActionHost: 5, trajectory,
+      pending: [], running: false, sessions, settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    return events.splice(0);
+  };
+  const user = { ...message(0), speaker: 'user', at: 1, body: '你好' };
+  const front = { ...message(1), speaker: 'assistant', at: 2, body: '前文' };
+  const back = { ...message(3), speaker: 'assistant', at: 4, body: '后文' };
+  const workflow = { ...message(2), kind: 'workflow', internal: true, speaker: 'assistant', at: 3,
+    body: '', reasoning: '', workflow: info };
+  apply([user, front, workflow, back]);
+  let entries = state.conversationEntries();
+  assert.equal(entries.length, 4, '工作流卡片在历史位置独立成行');
+  assert.equal(entries[1].role, 'assistant');
+  assert.equal(entries[1].body, '前文');
+  assert.deepEqual(Array.from(entries[1].parts, part => part.kind), ['text']);
+  assert.equal(entries[2].role, 'workflow');
+  assert.equal(entries[2].body, '');
+  assert.equal(entries[2].reasoning, '');
+  assert.equal(entries[2].parts.length, 0);
+  assert.equal(entries[2].item.kind, 'workflow');
+  assert.equal(entries[2].item.workflow, info);
+  assert.equal(entries[3].role, 'assistant');
+  assert.equal(entries[3].body, '后文', '工作流卡片后的助手内容另起气泡，不并入卡片');
+  assert.deepEqual(Array.from(entries[3].parts, part => part.text), ['后文']);
+  assert.equal(rows.getData(2).entry.role, 'workflow');
+
+  for (const bad of [undefined, { ...info, id: '' }, { ...info, status: 'bogus' },
+    { ...info, members: [member(0, 'C1', 'bogus')] }, { ...info, members: [member(-1, 'C1', 'running')] },
+    { ...info, members: [member(0, '', 'running')] }]) {
+    apply([user, front, { ...workflow, workflow: bad }, back]);
+    const badEntries = state.conversationEntries();
+    assert.equal(badEntries.length, 2, '结构非法工作流不得成为行');
+    assert.ok(badEntries.every(entry => entry.role !== 'workflow'));
+  }
+  const runningWorkflow = { ...workflow, id: 'wfr', workflow: { ...info, status: 'running', members: [member(0, 'C1', 'running')] } };
+  apply([user, runningWorkflow, back]);
+  entries = state.conversationEntries();
+  assert.equal(entries.length, 3);
+  assert.equal(entries[1].role, 'workflow', '运行中工作流以独立卡片展示');
+  apply([user, front, workflow, back]);
+  entries = state.conversationEntries();
+  const cardRow = rows.getData(2);
+  const cardKey = cardRow.key;
+  const cardRevision = state.conversationRevision;
+  const sameEvents = apply([user, { ...front }, { ...workflow, workflow: { ...info, members: info.members.map(item => ({ ...item })) } }, { ...back }]);
+  assert.deepEqual(sameEvents, [], '等价工作流投影不刷新列表');
+  assert.equal(rows.getData(2), cardRow, '等价工作流投影复用原行对象');
+  assert.equal(state.conversationRevision, cardRevision, '等价工作流投影不分配新版本');
+  let priorKey = cardKey;
+  for (const changed of [
+    { ...info, name: '新流程' }, { ...info, status: 'completed' },
+    { ...info, members: [{ ...info.members[0], status: 'completed' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], label: '新标签' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], phase: '部署' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], childId: 'C9' }, info.members[1]] },
+    { ...info, members: [{ ...info.members[0], seq: 9 }, info.members[1]] },
+    { ...info, members: info.members.slice(0, 1) }
+  ]) {
+    const beforeRevision = state.conversationRevision;
+    apply([user, front, { ...workflow, workflow: changed }, back]);
+    const changedRow = rows.getData(2);
+    assert.equal(changedRow.entry.role, 'workflow');
+    assert.notEqual(changedRow.key, priorKey, '工作流投影字段变化必须更新行键');
+    assert.ok(state.conversationRevision > beforeRevision);
+    assert.equal(changedRow.entry.item.workflow, changed);
+    priorKey = changedRow.key;
+  }
+
+  const navMethods = ['selectedSession', 'messageSessionCurrent', 'workflowContextCurrent', 'workflowChildRows',
+    'workflowChildIds', 'workflowMarkerAllowed', 'openWorkflowChild', 'currentChildren', 'openChild']
+    .map(name => privateBlock(shell, name));
+  const child = (id, parentId, mode, childState, title = '') => ({ id, title, name: '', mode, parentId,
+    parentTitle: 'A', depth: 0, state: childState, durationMs: 0, tokensTotal: 0, createdAt: 0 });
+  let rosterRows = [];
+  const nav = runInNewContext(stripTypeScriptTypes('new class {\n' + navMethods.join('\n') + '\n}'), {
+    buildSubagentRoster: () => ({ rows: rosterRows, runningCount: 0, historyCount: 0 }),
+    SubagentRowState: { RUNNING: 'running', DONE: 'done', IDLE: 'idle' },
+    TrajectoryKind: { WORKFLOW: 'workflow' },
+    workflowInfoValid: guards.workflowInfoValid,
+    sameWorkflowInfo: guards.sameWorkflowInfo,
+    TAB_TASKS: 'tasks'
+  });
+  rosterRows = [child('C1', 'A', 'continuable', 'running', '子一'), child('C2', 'A', 'continuable', 'running'),
+    child('C3', 'A', 'external', 'running'), child('C4', 'A', 'continuable', 'idle'),
+    child('X1', 'B', 'continuable', 'running')];
+  const navWorkflow = { id: 'wf-nav', name: '导航流程', status: 'running', members: [
+    { seq: 0, label: '一', phase: '构建', childId: 'C1', status: 'running' },
+    { seq: 1, label: '二', phase: '构建', childId: 'C2', status: 'completed' },
+    { seq: 2, label: '外', childId: 'C3', status: 'running' },
+    { seq: 3, label: '闲', childId: 'C4', status: 'running' },
+    { seq: 4, label: '重复', childId: 'C1', status: 'running' }
+  ]};
+  const navItem = { ...message(2), kind: 'workflow', internal: true, body: '', reasoning: '', workflow: navWorkflow };
+  const calls = [];
+  const shown = [];
+  Object.assign(nav, {
+    active: true, detailOpen: true, connectBusy: false, composerKey: 'H:A', composerHost: 'H', composerSession: 'A',
+    activeHostId: 'H', connectGeneration: 3, tab: 'sessions', sheet: '', attachBusy: false, sending: false,
+    inlineParent: '', inlineHost: '', activeChildTitle: '', readingEnteredSessionId: 'old', readingAckAttempt: 'old',
+    turnPanelOwner: 'H:A', turnPanelGeneration: 3, closeCalls: 0, closedSheets: [],
+    snap: { selectedSessionId: 'A', subagentParentId: '', trajectory: [navItem],
+      sessions: [{ id: 'A', running: false }, { id: 'B', running: false }] },
+    hub: { snapshot: () => ({ selectedSessionId: nav.snap.selectedSessionId }),
+      selectSubagent(parentId, childId, mode) {
+        calls.push([parentId, childId, mode]);
+        return Promise.resolve();
+      } },
+    closeSheet() { nav.closeCalls++; nav.closedSheets.push(nav.sheet); nav.sheet = ''; },
+    showSelectedConversation(id, fromTasks) { shown.push([id, fromTasks]); }
+  });
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), ['C1'], '仅当前父会话运行中的非外部子会话可导航');
+  assert.deepEqual(Array.from(nav.workflowChildIds({ ...navWorkflow, status: 'bogus' })), []);
+  nav.sheet = 'files';
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '浮层打开时不计算导航子会话');
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(calls, [], '浮层打开时不得导航');
+  nav.sheet = '';
+  nav.activeHostId = 'H2';
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '主机归属不一致不得导航');
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(calls, [], '主机归属不一致点击无效');
+  nav.activeHostId = 'H';
+  nav.snap.subagentParentId = 'P';
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '子会话页面不得再进入下级');
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(calls, []);
+  nav.snap.subagentParentId = '';
+  nav.composerSession = 'B';
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '父会话不一致不得导航');
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(calls, []);
+  nav.composerSession = 'A';
+  nav.hub.snapshot = () => ({ selectedSessionId: 'B' });
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], 'hub 当前会话不一致不得导航');
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(calls, []);
+  nav.hub.snapshot = () => ({ selectedSessionId: nav.snap.selectedSessionId });
+  const keepTrajectory = nav.snap.trajectory;
+  nav.snap.trajectory = [];
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(calls, [], '轨迹已无等价工作流时旧回调不得导航');
+  nav.snap.trajectory = keepTrajectory;
+  for (const badChild of ['', 'C2', 'C3', 'C4', 'X1', 'missing']) {
+    nav.openWorkflowChild(navItem, badChild);
+  }
+  assert.deepEqual(calls, [], '非运行中、外部、空闲、跨父会话或缺失子会话不得导航');
+  nav.openWorkflowChild(navItem, 'C1');
+  assert.deepEqual(Array.from(calls), [['A', 'C1', 'continuable']], '校验通过后经 openChild 选择子会话');
+  assert.deepEqual(Array.from(shown), [['C1', false]]);
+  assert.equal(nav.inlineParent, 'A');
+  assert.equal(nav.inlineHost, 'H');
+  assert.equal(nav.activeChildTitle, '子一');
+  assert.equal(nav.readingEnteredSessionId, '');
+  assert.equal(nav.readingAckAttempt, '');
+  assert.equal(nav.closeCalls, 0, '时间线导航无需关闭浮层');
+
+  calls.length = 0; shown.length = 0;
+  nav.sheet = 'agentRoster';
+  nav.turnPanelOwner = 'H:A';
+  nav.turnPanelGeneration = 3;
+  nav.openChild(rosterRows[0], true);
+  assert.deepEqual(calls, [], '工作流入口不得绕过无浮层要求');
+  nav.sheet = '';
+  nav.openChild(rosterRows[0]);
+  assert.deepEqual(calls, [], '原 openChild 仍要求 agentRoster 浮层');
+  nav.sheet = 'agentRoster';
+  nav.openChild(rosterRows[0]);
+  assert.deepEqual(Array.from(calls), [['A', 'C1', 'continuable']], '原子代理浮层导航行为保持');
+  assert.deepEqual(Array.from(nav.closedSheets), ['agentRoster']);
+  calls.length = 0;
+  nav.sheet = '';
+  nav.activeHostId = 'H2';
+  nav.openChild(rosterRows[0], true);
+  assert.deepEqual(calls, [], '工作流入口直接调用 openChild 也校验主机归属');
+}
+
+function verifyAgentLink(shell, helperSource) {
+  const resource = JSON.parse(readFileSync(new URL('../phone/src/main/resources/base/element/mobile_agent_link.json', import.meta.url), 'utf8'));
+  assert.ok(Array.isArray(resource.string) && resource.string.some(entry => entry.name === 'mobile_agent_link_open'
+    && typeof entry.value === 'string' && entry.value.includes('%s')), '新增子智能体跳转无障碍文案');
+  assert.ok(shell.includes("$r('app.string.mobile_agent_link_open'"), '可导航子智能体行使用独立打开文案');
+
+  const row = block(shell, '  InlineToolRow(item: TrajectoryItem) {', '\n  }');
+  assert.match(row, /\.accessibilityDescription\(this\.toolRowDescription\(item\)\)/,
+    '工具行无障碍说明区分可跳转子智能体与普通展开');
+  assert.match(row, /if \(!this\.openSubagentChild\(item\)\) \{\s*this\.toggleTool\(item\.id\);\s*\}/,
+    '可导航子智能体点击跳转，其余工具行保留原展开行为');
+  assert.ok(row.includes('this.toggleTool(item.id)'), '普通工具行展开入口保持');
+
+  const linkId = block(shell, '  private subagentLinkId(', '\n  }');
+  assert.match(linkId, /if \(item\.kind !== TrajectoryKind\.SUBAGENT\) \{\s*return '';\s*\}/,
+    '其他工具行在读取链接字段前短路');
+  assert.match(linkId, /item\.subagentChildId/, '仅使用 TrajectoryItem 的 subagentChildId');
+  assert.match(linkId, /childId\.length > 512/, '超长 childId 不参与导航');
+  const marker = block(shell, '  private subagentMarkerAllowed(', '\n  }');
+  assert.match(marker, /const trajectory: TrajectoryItem\[\] = this\.snap\.trajectory;[\s\S]*?current\.id === item\.id && this\.subagentLinkId\(current\) === childId/,
+    '卡片归属要求当前轨迹存在同 id 同 childId 条目');
+  const linkRow = block(shell, '  private subagentLinkRow(', '\n  }');
+  assert.match(linkRow, /this\.attachBusy \|\| this\.sending \|\| !this\.workflowContextCurrent\(\)/,
+    '复用工作流主机、代际与无浮层上下文校验');
+  assert.match(linkRow, /const parent: SessionListItem \| undefined = this\.selectedSession\(\);[\s\S]*?parent\.id !== this\.composerSession/,
+    '校验当前父会话与输入会话一致');
+  assert.match(linkRow, /const children: SubagentRosterRow\[\] = this\.currentChildren\(\);/,
+    '在当前父子名单中匹配真实子会话');
+  assert.match(linkRow, /child\.id === childId && child\.parentId === parent\.id && child\.parentId === this\.composerSession\s*&& child\.mode === 'continuable'/,
+    '子会话须归属当前父会话且为 continuable，不限制非运行状态并排除 external');
+  assert.ok(!linkRow.includes('SubagentRowState.RUNNING') && !linkRow.includes("member.status !== 'running'"),
+    '子智能体链接不复制工作流仅运行中限制');
+  const openLink = block(shell, '  private openSubagentChild(', '\n  }');
+  assert.match(openLink, /this\.subagentMarkerAllowed\(item\)[\s\S]*?this\.subagentLinkRow\(item\)[\s\S]*?this\.openChild\(row, true\);/,
+    '点击子智能体复用卡片归属校验与 openChild(row, true)');
+  const description = block(shell, '  private toolRowDescription(', '\n  }');
+  assert.match(description, /this\.subagentLinkRow\(item\) !== undefined[\s\S]*?mobile_agent_link_open[\s\S]*?this\.isToolExpanded\(item\.id\) \? \$r\('app\.string\.chat_collapse'\) : \$r\('app\.string\.chat_expand'\)/,
+    '不可导航时无障碍说明保持原展开/收起');
+  assert.match(block(helperSource, 'function sameConversationItem(', '\n}'),
+    /a\.subagentChildId === b\.subagentChildId/, '轨迹等价比较包含 subagentChildId');
+
+  const navMethods = ['selectedSession', 'messageSessionCurrent', 'workflowContextCurrent', 'subagentLinkId',
+    'subagentMarkerAllowed', 'subagentLinkRow', 'openSubagentChild', 'currentChildren', 'openChild', 'toggleTool']
+    .map(name => privateBlock(shell, name));
+  const child = (id, parentId, mode, childState, title = '') => ({ id, title, name: '', mode, parentId,
+    parentTitle: 'A', depth: 0, state: childState, durationMs: 0, tokensTotal: 0, createdAt: 0 });
+  let rosterRows = [];
+  const nav = runInNewContext(stripTypeScriptTypes('new class {\n' + navMethods.join('\n') + '\n}'), {
+    buildSubagentRoster: () => ({ rows: rosterRows, runningCount: 0, historyCount: 0 }),
+    SubagentRowState: { RUNNING: 'running', DONE: 'done', IDLE: 'idle' },
+    TrajectoryKind: { SUBAGENT: 'subagent', WORKFLOW: 'workflow', TOOL: 'tool' },
+    TAB_TASKS: 'tasks'
+  });
+  const agent = (id, childId, extra = {}) => {
+    const item = { ...message(2), id, kind: 'subagent', internal: false, speaker: 'assistant', at: 3,
+      body: '', reasoning: '', title: '普通智能体', subagentName: '普通智能体' };
+    if (childId !== undefined) item.subagentChildId = childId;
+    return Object.assign(item, extra);
+  };
+  const itemC1 = agent('ev-2', 'C1');
+  const itemC2 = agent('ev-3', 'C2', { title: '已完成成员', subagentName: '已完成成员' });
+  const itemC3 = agent('ev-4', 'C3');
+  const itemExternal = agent('ev-5', 'E1');
+  const itemOneShot = agent('ev-6', 'S1');
+  const itemOtherParent = agent('ev-7', 'X1');
+  const itemNoChild = agent('ev-8', undefined);
+  const itemMissing = agent('ev-9', 'missing');
+  const itemForged = agent('ev-10', 'bad child');
+  const toolItem = { ...message(1), id: 'ev-tool', kind: 'tool', internal: false, toolName: 'bash',
+    title: '', subagentName: '', subagentChildId: 'C1' };
+  const calls = [];
+  const shown = [];
+  Object.assign(nav, {
+    active: true, detailOpen: true, connectBusy: false, composerKey: 'H:A', composerHost: 'H', composerSession: 'A',
+    activeHostId: 'H', connectGeneration: 3, tab: 'sessions', sheet: '', attachBusy: false, sending: false,
+    expandedTools: [],
+    inlineParent: '', inlineHost: '', activeChildTitle: '', readingEnteredSessionId: 'old', readingAckAttempt: 'old',
+    turnPanelOwner: 'H:A', turnPanelGeneration: 3, closeCalls: 0,
+    snap: { selectedSessionId: 'A', subagentParentId: '', sessions: [{ id: 'A', running: false }, { id: 'B', running: false }],
+      trajectory: [itemC1, itemC2, itemC3, itemExternal, itemOneShot, itemOtherParent, itemNoChild, itemMissing, itemForged, toolItem] },
+    hub: { snapshot: () => ({ selectedSessionId: nav.snap.selectedSessionId }),
+      selectSubagent(parentId, childId, mode) {
+        calls.push([parentId, childId, mode]);
+        return Promise.resolve();
+      } },
+    closeSheet() { nav.closeCalls++; nav.sheet = ''; },
+    showSelectedConversation(id, fromTasks) { shown.push([id, fromTasks]); }
+  });
+  rosterRows = [
+    child('C1', 'A', 'continuable', 'running', '子一'),
+    child('C2', 'A', 'continuable', 'done', '子二'),
+    child('C3', 'A', 'continuable', 'idle', '子三'),
+    child('E1', 'A', 'external', 'running', '外部'),
+    child('S1', 'A', 'one-shot', 'done', '一次'),
+    child('X1', 'B', 'continuable', 'running', '他父')
+  ];
+  let contextCalls = 0;
+  let rosterCalls = 0;
+  const originalContext = nav.workflowContextCurrent.bind(nav);
+  nav.workflowContextCurrent = () => { contextCalls++; return originalContext(); };
+  const originalChildren = nav.currentChildren.bind(nav);
+  nav.currentChildren = () => { rosterCalls++; return originalChildren(); };
+  const reset = () => { calls.length = 0; shown.length = 0; contextCalls = 0; rosterCalls = 0; };
+
+  reset();
+  assert.equal(nav.openSubagentChild(toolItem), false, '非 SUBAGENT 工具行即使带字段也不导航');
+  assert.equal(nav.openSubagentChild(itemNoChild), false, '缺 subagentChildId 不导航');
+  assert.equal(nav.openSubagentChild(itemForged), false, '非法 childId 不导航');
+  assert.deepEqual(calls, [], '其他工具行点击不触发子会话选择');
+  assert.equal(contextCalls, 0, '其他工具行点击在上下文校验前短路');
+  assert.equal(rosterCalls, 0, '其他工具行点击不重建子名单');
+  reset();
+  assert.equal(nav.subagentLinkRow(toolItem), undefined, '普通工具行描述查询不进入子名单');
+  assert.equal(nav.subagentLinkRow(itemNoChild), undefined, '缺 childId 描述查询不进入子名单');
+  assert.equal(contextCalls, 0, '普通工具行描述查询不触发上下文校验');
+  assert.equal(rosterCalls, 0, '普通工具行描述查询不重建子名单');
+
+  reset();
+  assert.equal(nav.openSubagentChild(itemC1), true, '运行中 continuable 子会话可导航');
+  assert.deepEqual(Array.from(calls), [['A', 'C1', 'continuable']], '跳转使用真实父子会话与模式');
+  assert.deepEqual(Array.from(shown), [['C1', false]]);
+  assert.equal(nav.inlineParent, 'A');
+  assert.equal(nav.inlineHost, 'H');
+  assert.equal(nav.activeChildTitle, '子一');
+  assert.equal(nav.readingEnteredSessionId, '');
+  assert.equal(nav.readingAckAttempt, '');
+  assert.equal(nav.closeCalls, 0, '时间线子智能体链接无需关闭浮层');
+
+  reset();
+  assert.equal(nav.openSubagentChild(itemC2), true, '已完成非运行 continuable 子会话可导航');
+  assert.deepEqual(Array.from(calls), [['A', 'C2', 'continuable']]);
+  assert.equal(nav.activeChildTitle, '子二');
+  reset();
+  assert.equal(nav.openSubagentChild(itemC3), true, '空闲 continuable 子会话可导航');
+  assert.deepEqual(Array.from(calls), [['A', 'C3', 'continuable']]);
+
+  for (const [item, label] of [[itemExternal, '外部'], [itemOneShot, '一次性'], [itemOtherParent, '跨父会话'], [itemMissing, '名单缺失']]) {
+    reset();
+    assert.equal(nav.openSubagentChild(item), false, label + '子会话不得导航');
+    assert.deepEqual(calls, [], label + '子会话不得选择');
+  }
+  reset();
+  nav.expandedTools = [];
+  assert.equal(nav.openSubagentChild(itemExternal), false);
+  nav.toggleTool(itemExternal.id);
+  assert.deepEqual(Array.from(nav.expandedTools), ['ev-5'], '不可导航时仍执行原展开行为');
+  nav.toggleTool(itemExternal.id);
+  assert.deepEqual(Array.from(nav.expandedTools), [], '原展开行为可再次收起');
+
+  reset();
+  nav.sheet = 'files';
+  assert.equal(nav.openSubagentChild(itemC1), false, '浮层打开时不得导航');
+  nav.sheet = '';
+  nav.attachBusy = true;
+  assert.equal(nav.openSubagentChild(itemC1), false, '附件忙碌时不得导航');
+  nav.attachBusy = false;
+  nav.sending = true;
+  assert.equal(nav.openSubagentChild(itemC1), false, '发送中不得导航');
+  nav.sending = false;
+  nav.connectBusy = true;
+  assert.equal(nav.openSubagentChild(itemC1), false, '连接中不得导航');
+  nav.connectBusy = false;
+  nav.active = false;
+  assert.equal(nav.openSubagentChild(itemC1), false, '非活跃页面不得导航');
+  nav.active = true;
+  nav.detailOpen = false;
+  assert.equal(nav.openSubagentChild(itemC1), false, '详情关闭后不得导航');
+  nav.detailOpen = true;
+  nav.activeHostId = 'H2';
+  assert.equal(nav.openSubagentChild(itemC1), false, '主机不一致不得导航');
+  nav.activeHostId = 'H';
+  nav.snap.subagentParentId = 'P';
+  assert.equal(nav.openSubagentChild(itemC1), false, '子会话页面不得再进入下级');
+  nav.snap.subagentParentId = '';
+  nav.composerSession = 'B';
+  assert.equal(nav.openSubagentChild(itemC1), false, '输入会话不一致不得导航');
+  nav.composerSession = 'A';
+  nav.hub.snapshot = () => ({ selectedSessionId: 'B' });
+  assert.equal(nav.openSubagentChild(itemC1), false, 'hub 当前会话不一致不得导航');
+  nav.hub.snapshot = () => ({ selectedSessionId: nav.snap.selectedSessionId });
+  assert.deepEqual(calls, [], '上下文不满足时不得触发子会话选择');
+
+  reset();
+  const keepTrajectory = nav.snap.trajectory;
+  nav.snap.trajectory = [];
+  assert.equal(nav.openSubagentChild(itemC1), false, '轨迹无等价条目时旧卡片不得导航');
+  nav.snap.trajectory = [agent('ev-2', 'C2')];
+  assert.equal(nav.openSubagentChild(itemC1), false, '同 id 但 childId 变化后旧卡片不得导航');
+  nav.snap.trajectory = [agent('ev-other', 'C1')];
+  assert.equal(nav.openSubagentChild(itemC1), false, '同 childId 但卡片 id 变化后旧回调不得导航');
+  nav.snap.trajectory = keepTrajectory;
+  assert.deepEqual(calls, [], '卡片归属失效时不得导航');
+  assert.equal(nav.openSubagentChild(itemC1), true, '恢复当前轨迹后可导航');
+  assert.deepEqual(Array.from(calls), [['A', 'C1', 'continuable']]);
+
+  const { state, rows, events, tick } = fixture(shell, models, helperSource);
+  state.hub = { snapshot: () => state.snap };
+  const apply = (trajectory) => {
+    state.applySnapshot({ phase: 'live', selectedSessionId: 'A', connected: true, sessionActionHost: 5, trajectory,
+      pending: [], running: false, sessions: [{ id: 'A', cwd: '/ws' }], settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    events.splice(0);
+  };
+  const user = { ...message(0), speaker: 'user', at: 1, body: '你好' };
+  const front = { ...message(1), speaker: 'assistant', at: 2, body: '前文' };
+  const back = { ...message(3), speaker: 'assistant', at: 4, body: '后文' };
+  const catalog = { ...agent('ev-2', 'C1'), at: 3 };
+  apply([user, front, catalog, back]);
+  let entries = state.conversationEntries();
+  assert.equal(entries.length, 4, '普通智能体条目保持独立行');
+  assert.equal(entries[2].role, 'item', '普通智能体条目仍走独立条目行');
+  assert.equal(entries[2].item.subagentChildId, 'C1');
+  assert.equal(rows.getData(2).entry.role, 'item');
+  const priorKey = rows.getData(2).key;
+  apply([user, { ...front }, { ...catalog, subagentChildId: 'C2' }, { ...back }]);
+  assert.notEqual(rows.getData(2).key, priorKey, 'subagentChildId 变化必须更新行键');
 }
 
 function verifyLiveTail(shell, data) {
@@ -3014,6 +3488,8 @@ verifyQuestionReceipts(page, helpers);
 verifyDeliverables(page, helpers);
 await verifyTurnChanges(page, helpers);
 await verifyCompaction(page, helpers);
+await verifyWorkflow(page, helpers);
+verifyAgentLink(page, helpers);
 verifyLiveTail(page, models);
 verifyLiveAssistant(liveAssistant);
 if (process.argv.includes('--self-test')) {
@@ -3157,8 +3633,8 @@ if (process.argv.includes('--self-test')) {
   }
   for (const [from, to] of [
     ['if (item.kind === TrajectoryKind.COMPACTION) {\n        const info', 'if (false) {\n        const info'],
-    ['if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.item.relayKind) {',
-      'if (entry.item.relayKind) {'],
+    ['else if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.item.relayKind) {',
+      'else if (entry.item.relayKind) {'],
     ['if (this.sheet === \'compactPreview\' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {\n      this.closeSheet();\n    }', ''],
     ['        if (!allowed()) {\n          return \'\';\n        }\n        return typeof text', '        return typeof text'],
     ['    return this.compactPreviewSession === this.snap.selectedSessionId\n      && this.compactMarkerAllowed(this.compactPreviewId, this.compactPreviewSeq);', '    return true;'],
@@ -3180,6 +3656,60 @@ if (process.argv.includes('--self-test')) {
     const mutant = helpers.replace(from, to);
     assert.notEqual(mutant, helpers, '压缩标记变异未生效 ' + from);
     await assert.rejects(verifyCompaction(page, mutant), { code: 'ERR_ASSERTION' }, '未检出压缩标记回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (entry.role === \'workflow\') {\n      this.ConversationWorkflowCard(entry)\n    } else if (entry.role === \'compaction\') {',
+      'if (entry.role === \'compaction\') {'],
+    ['if (item.kind === TrajectoryKind.WORKFLOW) {\n        const workflow', 'if (false) {\n        const workflow'],
+    ['childIds: this.workflowChildIds(entry.item.workflow),', 'childIds: [],'],
+    ['if (member.status !== \'running\') {\n        continue;\n      }\n', ''],
+    ['&& child.mode !== \'external\' && child.state === SubagentRowState.RUNNING', '&& child.state === SubagentRowState.RUNNING'],
+    ['&& child.mode !== \'external\' && child.state === SubagentRowState.RUNNING', '&& child.mode !== \'external\''],
+    ['|| !this.workflowMarkerAllowed(info)', ''],
+    ['const sheetReady: boolean = fromWorkflow ? this.sheet.length === 0 : this.sheet === \'agentRoster\';',
+      'const sheetReady: boolean = true;'],
+    ['if (fromWorkflow && (this.activeHostId !== this.composerHost || this.snap.subagentParentId.length > 0',
+      'if (fromWorkflow && (false || this.snap.subagentParentId.length > 0']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '工作流卡片变异未生效 ' + from);
+    await assert.rejects(verifyWorkflow(mutant, helpers), { code: 'ERR_ASSERTION' }, '未检出工作流卡片回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (a.role === \'workflow\') {\n    return sameConversationItem(a.item, b.item);\n  }\n', ''],
+    ['&& sameCompactionInfo(a.compaction, b.compaction)\n    && sameWorkflowInfo(a.workflow, b.workflow)',
+      '&& sameCompactionInfo(a.compaction, b.compaction)'],
+    ['|| left.childId !== right.childId || left.status !== right.status', '|| left.status !== right.status'],
+    ['if (!workflowStatusValid(info.status)) {', 'if (false) {'],
+    ['if (!workflowStatusValid(member.status)) {', 'if (false) {']
+  ]) {
+    const mutant = helpers.replace(from, to);
+    assert.notEqual(mutant, helpers, '工作流模型变异未生效 ' + from);
+    await assert.rejects(verifyWorkflow(page, mutant), { code: 'ERR_ASSERTION' }, '未检出工作流模型回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (!this.openSubagentChild(item)) {\n          this.toggleTool(item.id);\n        }',
+      'this.toggleTool(item.id);'],
+    ['&& child.mode === \'continuable\'', '&& child.mode === \'external\''],
+    ['&& child.mode === \'continuable\'', '&& child.mode !== \'continuable\''],
+    ['&& child.mode === \'continuable\'', '&& child.mode.length >= 0'],
+    ['if (!this.subagentMarkerAllowed(item)) {\n      return false;\n    }\n', ''],
+    ['this.openChild(row, true);', 'this.openChild(row, false);'],
+    ['if (childId.length === 0 || this.attachBusy || this.sending || !this.workflowContextCurrent()) {',
+      'if (childId.length === 0 || this.attachBusy || this.sending) {'],
+    ['if (item.kind !== TrajectoryKind.SUBAGENT) {\n      return \'\';\n    }\n', ''],
+    ['current.id === item.id && this.subagentLinkId(current) === childId', 'this.subagentLinkId(current) === childId']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '子智能体链接变异未生效 ' + from);
+    assert.throws(() => verifyAgentLink(mutant, helpers), /ERR_ASSERTION|AssertionError/,
+      '未检出子智能体链接回归 ' + from);
+  }
+  {
+    const mutant = helpers.replace('&& a.subagentChildId === b.subagentChildId', '');
+    assert.notEqual(mutant, helpers, '子智能体字段比较变异未生效');
+    assert.throws(() => verifyAgentLink(page, mutant), /ERR_ASSERTION|AssertionError/,
+      '未检出子智能体字段比较回归');
   }
   const mutations = [
     [page, 'statsDecodeTokens * 1000 / ms', 'statsDecodeTokens / ms'],

@@ -20,6 +20,7 @@ function compile(source) {
   assert.match(source, /historyLoading: this\.historyLoading,/);
   const methods = ['selectSession', 'selectSubagent', 'openFollowSession', 'cancelFollow', 'bindMobileHost',
     'finishHistoryLoading', 'refreshTrajectoryByPage', 'acceptHistoryWindow', 'handleFollowFrame', 'requestFollowResync',
+    'noteWorkflowTurnEnd', 'settleWorkflowItems',
     'reopenSelectedFollow', 'prefetchSessionOnPress', 'cancelPressPrefetch', 'dropPressPrefetch',
     'clearPressPrefetchTimer', 'isPressPrefetchExpired', 'startPressPrefetch', 'finishPressPrefetch',
     'takePressPrefetch'].map(name => extract(source,

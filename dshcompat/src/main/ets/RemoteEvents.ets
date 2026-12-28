@@ -124,6 +124,7 @@ export const EVENT_PREFIX_TURN: string = 'turn/';
  * `turn/end {turn, reason:{kind:'error', error:{message}}}`。
  */
 export const EVENT_TURN_END: string = 'turn/end';
+export const EVENT_SUBAGENT_CATALOG: string = 'subagent/catalog';
 /** 会话标题事件前缀（标题变化需要刷新列表） */
 export const EVENT_PREFIX_SESSION_TITLE: string = 'session/title';
 
@@ -151,7 +152,7 @@ export function mayChangeTurnState(name: string): boolean {
  * 若不单独判定，任务页的子智能体列表不会随委派及时刷新。
  */
 export function mayChangeSubagentRoster(name: string): boolean {
-  return name === 'subagent/catalog' || name === 'subagent/descriptor';
+  return name === EVENT_SUBAGENT_CATALOG || name === 'subagent/descriptor';
 }
 
 // ── 轨迹事件归类（把任意上游事件名映射到「呈现家族」） ──
@@ -266,8 +267,29 @@ const SESSION_EVENT_FAMILY: Record<string, EventFamily> = {
   // 审计类：有记录价值、无对话内容（`isAuditEventType` 另有判定）
   'permission/preset': EventFamily.MESSAGE,
   'sandbox/mode': EventFamily.MESSAGE,
-  'approval/policy': EventFamily.MESSAGE
+  'approval/policy': EventFamily.MESSAGE,
+  // .52 工作流运行持久事件：由 SessionHub 专用折叠为 WORKFLOW 条目，不走通用槽位。
+  // 登记为 MESSAGE（与 turn/start、step/start 同类）表示「已认识但不进对话可见内容」，
+  // 避免被归为 TOOL 后经 isConversationVisibleEvent 干扰用户消息与工具 Activity。
+  'tool-workflow/run-start': EventFamily.MESSAGE,
+  'tool-workflow/agent-start': EventFamily.MESSAGE,
+  'tool-workflow/agent-end': EventFamily.MESSAGE,
+  'tool-workflow/run-end': EventFamily.MESSAGE
 };
+
+/**
+ * .52 工作流运行的四个持久事件（与 `appstate/model/Workflow.ets` 的专用投影对应）。
+ *
+ * 它们不在 32 种实测槽位形状表内：`SessionHub.projectWireRecord` 在查形状前就
+ * 返回 undefined，交由 projectHistory / follow 折叠成 `TrajectoryKind.WORKFLOW`。
+ * 仍需登记为「已认识」，否则 live follow 会把它们记进 noteUnknown 诊断噪声。
+ */
+const WORKFLOW_EVENT_TYPES: string[] = [
+  'tool-workflow/run-start',
+  'tool-workflow/agent-start',
+  'tool-workflow/agent-end',
+  'tool-workflow/run-end'
+];
 
 /**
  * 按**实测清单**把事件名归入呈现家族。
@@ -316,12 +338,16 @@ export function isConversationVisibleEvent(name: string): boolean {
 }
 
 /**
- * 已认识的事件类型名清单（由 `SESSION_EVENT_FAMILY` 的键派生）。
+ * 与槽位形状表同批的 32 种已认识事件类型（由 `SESSION_EVENT_FAMILY` 的键派生）。
  *
  * 为什么要单独一个数组：ArkTS **禁止 `Object.prototype` 上的调用**
  * （`arkts-no-func-apply-call` / `arkts-no-prototype-assignment`），
  * 所以不能用 `Object.keys()`／`hasOwnProperty.call()` 在运行时查表键。
  * 把键集**在声明处**物化成数组，既绕开限制，也让「键集」本身可被测试断言。
+ *
+ * .52 的 `tool-workflow/*` 4 个事件有专用投影、没有槽位形状，单独登记在
+ * `WORKFLOW_EVENT_TYPES`；`isKnownEventType()` 同时认两批，
+ * 而 `KNOWN_EVENT_TYPE_COUNT` 只统计本数组，保持与 `SESSION_EVENT_SHAPES.length` 的同步断言。
  */
 const KNOWN_EVENT_TYPES: string[] = [
   'user/message', 'assistant/message', 'system/message',
@@ -348,14 +374,15 @@ const KNOWN_EVENT_TYPES: string[] = [
  *     - 「这是内容类事件，但没有独立条目」（例：`request/header`）
  *     - 「这是从没见过的类型，升级后新出现的」
  *   若用返回值判断未知，第二种情况永远检测不到——**升级静默失效**。
- *   所以「是否认识」由本函数回答；`KNOWN_EVENT_TYPES` 与 `SESSION_EVENT_FAMILY`
- *   的键集也必须一致（测试里有断言钉住，见 `Trajectory.test.ets`）。
+ *   所以「是否认识」由本函数回答；`KNOWN_EVENT_TYPES` 与槽位形状表的键集
+ *   必须一致（测试里有断言钉住，见 `Trajectory.test.ets`），
+ *   `WORKFLOW_EVENT_TYPES` 则作为专用投影事件并入已知集合。
  */
 export function isKnownEventType(name: string): boolean {
-  return KNOWN_EVENT_TYPES.indexOf(name) >= 0;
+  return KNOWN_EVENT_TYPES.indexOf(name) >= 0 || WORKFLOW_EVENT_TYPES.indexOf(name) >= 0;
 }
 
-/** 已认识的事件类型总数（供测试与诊断页断言） */
+/** 槽位形状表同步的已认识事件类型总数（不含专用投影的 tool-workflow 4 个事件） */
 export const KNOWN_EVENT_TYPE_COUNT: number = KNOWN_EVENT_TYPES.length;
 
 /**

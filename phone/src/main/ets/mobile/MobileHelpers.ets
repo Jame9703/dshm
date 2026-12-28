@@ -19,7 +19,9 @@ import type {
   SessionListItem,
   SettingChoice,
   SettingItem,
-  TrajectoryItem
+  TrajectoryItem,
+  WorkflowInfo,
+  WorkflowMember
 } from 'appstate';
 import { getArray, getBoolean, getRecord, getString, isStringArray, parseJson, toStringArray } from 'connection';
 import { HeadsetVoiceController, KEY_ACCOUNT_BROWSER_LOGIN, localized } from 'platform';
@@ -535,12 +537,77 @@ function sameCompactionInfo(a: CompactionInfo | undefined, b: CompactionInfo | u
     && a.itemCount === b.itemCount && a.tokenCount === b.tokenCount && a.summarySeq === b.summarySeq;
 }
 
+/** 工作流状态限定五种；成员与运行共同遵守同一状态集合。 */
+function workflowStatusValid(status: string): boolean {
+  return status === 'running' || status === 'completed' || status === 'failed'
+    || status === 'cancelled' || status === 'interrupted';
+}
+
+/** 工作流卡片结构校验：身份、状态、成员序号唯一且必填字段完整。 */
+export function workflowInfoValid(info: WorkflowInfo | undefined): boolean {
+  if (info === undefined) {
+    return false;
+  }
+  if (info.id.length === 0 || info.id.length > 512 || info.name.length > 512) {
+    return false;
+  }
+  if (!workflowStatusValid(info.status)) {
+    return false;
+  }
+  if (info.members.length > 1024) {
+    return false;
+  }
+  const seqs: number[] = [];
+  for (let i = 0; i < info.members.length; i++) {
+    const member: WorkflowMember = info.members[i];
+    if (!Number.isSafeInteger(member.seq) || member.seq < 0 || seqs.indexOf(member.seq) >= 0) {
+      return false;
+    }
+    seqs.push(member.seq);
+    if (member.label.length > 512) {
+      return false;
+    }
+    if (member.phase !== undefined && member.phase.length > 512) {
+      return false;
+    }
+    if (member.childId.length === 0 || member.childId.length > 512) {
+      return false;
+    }
+    if (!workflowStatusValid(member.status)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function sameWorkflowInfo(a: WorkflowInfo | undefined, b: WorkflowInfo | undefined): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  if (a.id !== b.id || a.name !== b.name || a.status !== b.status || a.members.length !== b.members.length) {
+    return false;
+  }
+  for (let i = 0; i < a.members.length; i++) {
+    const left: WorkflowMember = a.members[i];
+    const right: WorkflowMember = b.members[i];
+    if (left.seq !== right.seq || left.label !== right.label || left.phase !== right.phase
+      || left.childId !== right.childId || left.status !== right.status) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** 轨迹全量重投影会替换对象，工具和独立事件只有实际字段变化才需要更新。 */
 function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
   return a === b || (a.id === b.id && a.kind === b.kind && a.at === b.at && a.speaker === b.speaker
     && a.model === b.model && a.elapsedMs === b.elapsedMs && a.streaming === b.streaming
     && a.internal === b.internal && a.expanded === b.expanded && a.callId === b.callId
     && a.toolName === b.toolName && a.toolState === b.toolState && a.subagentName === b.subagentName
+    && a.subagentChildId === b.subagentChildId
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
     && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
@@ -548,6 +615,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.presentedTurn === b.presentedTurn && a.changeSeq === b.changeSeq && a.changeTurn === b.changeTurn
     && a.toolChangeSeq === b.toolChangeSeq && a.toolChangeTurn === b.toolChangeTurn
     && sameCompactionInfo(a.compaction, b.compaction)
+    && sameWorkflowInfo(a.workflow, b.workflow)
     && samePresentedDocuments(a.presentedDocuments, b.presentedDocuments));
 }
 
@@ -595,6 +663,9 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
     return true;
   }
   if (a.role === 'compaction') {
+    return sameConversationItem(a.item, b.item);
+  }
+  if (a.role === 'workflow') {
     return sameConversationItem(a.item, b.item);
   }
   if (a.role === 'item') {
