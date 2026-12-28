@@ -25,6 +25,7 @@ function compile(shellSource, hubSource) {
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError, 'missing draft classes or actionError');
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
+    'pickHomeAgentPreset', 'clearHomeAgentPreset', 'agentPresetSheetSelected', 'openHomeAgentPresetSheet',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
     'conversationSuggestionLift', 'composerCaretForEditor', 'composerCurrentCaret', 'onComposerSelection',
@@ -92,7 +93,12 @@ function fixture(classes) {
   function rpc(name, args) {
     let value;
     switch (name) {
-      case 'create': value = { sessionId: 'new-' + (events(name).length + 1) }; break;
+      case 'create': {
+        const preset = args?.agentPreset;
+        value = { sessionId: 'new-' + (events(name).length + 1),
+          ...(typeof preset === 'string' && preset.length > 0 ? { agentPreset: preset } : {}) };
+        break;
+      }
       case 'list': value = { items: [{ id: 'new-1' }] }; break;
       case 'upload': value = { file: file(args.name), receiptId: 'file-' + (events(name).length + 1) }; break;
       case 'catalog': value = [
@@ -132,15 +138,22 @@ function fixture(classes) {
     followEpoch: 0, conn: { call: rpc }, selectSession: select, snapshot: () => ({ ...api, attachments: api.attachmentList }),
     stopRunWatch() {}, startRunWatch() {}, captureRunStart() {}, notify() {}, record() {},
     mobileReferences: async query => { perform('references', query); return []; },
+    refreshAgentPresets: async () => { perform('refreshPresets', []); },
     mobileSkillRows: [],
     mobileSkills: async () => perform('skills', [], api.mobileSkillRows),
     selectSessionModel: () => perform('model', api.selectedSessionId, { code: 'model.selected' }),
     setSessionPermission: preset => perform('permission', preset, { code: 'permission.session.set' }),
-    commandsFor: '', commands: [], goalNote: '', attachmentRevision: 0
+    commandsFor: '', commands: [], goalNote: '', attachmentRevision: 0,
+    presetHost: 0, presetRows: [
+      { id: 'standard', name: '', description: '', isDefault: true, broken: false },
+      { id: 'ptc', name: '', description: '', isDefault: false, broken: false },
+      { id: 'chat', name: '', description: '', isDefault: false, broken: false }
+    ]
   });
   Object.assign(ui, {
     hub: api, active: true, tab: 'home', sending: false, snap: { phase: 'live' }, connectGeneration: 1,
     activeHostId: '', composerHost: '', composerKey: '', notice: '', newPermissionPreset: '',
+    agentPresetDraft: undefined, agentPresetHost: '', agentPresetGeneration: -1,
     expandedReasons: [], expandedTools: [], sessionDrafts: new Map(), homeDrafts: new Map(), selectedWorkspacePath: 'workspace',
     cancelComposerFocusRestore() {}, dictation: undefined, dictationTargetHome: false, dictationPermissionBusy: false,
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
@@ -1189,10 +1202,251 @@ async function verify(shellSource, hubSource) {
     assert.equal(new Set(requests.map(x => x.key)).size, 2, 'retries must reuse request ids');
     assert.equal(api.outboxList.length, 0);
   }
+
+  {
+    const { ui, events } = make();
+    assert.equal(ui.agentPresetSheetSelected(), '', 'home preset sheet must default to host default');
+    ui.openHomeAgentPresetSheet();
+    assert.equal(ui.agentPresetDraft, ui.homeInput, 'home preset sheet must bind the home draft');
+    assert.equal(ui.sheet, 'agentPreset', 'home preset sheet must open locally');
+    assert.equal(events('refreshPresets').length, 1, 'home preset sheet may refresh roster without default write');
+    ui.pickHomeAgentPreset('ptc');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'home preset pick must update this draft selection');
+    assert.equal(ui.sheet, '', 'home preset pick must close its sheet');
+    assert.equal(new classes.MobileHomeDraft().agentPreset, '', 'home preset pick must not pollute new drafts');
+    assert.equal(events('create').length + events('prompt').length, 0, 'home preset pick must not send');
+
+    ui.openHomeAgentPresetSheet();
+    ui.connectGeneration++;
+    ui.pickHomeAgentPreset('chat');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'stale generation preset pick must not change draft');
+    ui.closeSheet();
+    const staleDraft = ui.homeInput;
+    ui.openHomeAgentPresetSheet();
+    ui.homeInput = new classes.MobileHomeDraft();
+    ui.pickHomeAgentPreset('chat');
+    assert.equal(ui.homeInput.agentPreset, '', 'replaced home draft preset pick must not leak');
+    assert.equal(staleDraft.agentPreset, 'ptc', 'replaced home draft preset pick must keep old draft');
+    ui.homeInput = staleDraft;
+    ui.closeSheet();
+
+    ui.openHomeAgentPresetSheet();
+    ui.sending = true;
+    ui.pickHomeAgentPreset('chat');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'preset pick must be ignored while sending');
+    ui.clearHomeAgentPreset();
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'preset clear must be ignored while sending');
+    ui.sending = false;
+    ui.clearHomeAgentPreset();
+    assert.equal(ui.homeInput.agentPreset, '', 'preset clear must restore default selection');
+  }
+  {
+    const { api, events, hooks } = make();
+    assert.equal(new classes.MobileHomeDraft().agentPreset, '', 'home agent preset must default to empty');
+    assert.equal(api.selectedSessionId, 'A');
+    const hostDefault = await api.createSession();
+    assert.equal(hostDefault, 'new-1', 'default preset create must keep old behavior');
+    const blank = await api.createSession('');
+    assert.equal(blank, 'new-2', 'empty preset create must keep old behavior');
+    const custom = await api.createSession('ptc');
+    assert.equal(custom, 'new-3', 'custom preset create must accept matching reply');
+    const creates = events('create');
+    assert.equal(creates.length, 3, 'preset creates must reach the create endpoint');
+    assert.ok(!Object.hasOwn(creates[0], 'agentPreset'), 'unselected preset must not send agentPreset');
+    assert.ok(!Object.hasOwn(creates[1], 'agentPreset'), 'empty preset must not send agentPreset');
+    assert.equal(creates[2].agentPreset, 'ptc', 'custom preset create must carry agentPreset');
+    assert.equal(creates[2].workspaceId, undefined, 'custom preset create must not invent workspaceId');
+    assert.equal(creates[2].cwd, undefined, 'custom preset create must not invent cwd');
+
+    hooks.set('create', () => ({ ok: true, value: { sessionId: 'host-default-1', agentPreset: 'standard' } }));
+    const echoedDefault = await api.createSession();
+    assert.equal(echoedDefault, 'host-default-1', 'host default preset reply must not break default create');
+    hooks.delete('create');
+  }
+  for (const [label, prepare] of [
+    ['unloaded', api => { api.presetRows = []; }],
+    ['broken', api => { api.presetRows = [{ id: 'ptc', name: '', description: '', isDefault: false, broken: true }]; }],
+    ['stale-host', api => { api.presetHost = -1; }]
+  ]) {
+    const { api, events } = make();
+    prepare(api);
+    const created = await api.createSession('ptc');
+    assert.equal(created, undefined, label + ' preset must be rejected before create');
+    assert.equal(events('create').length, 0, label + ' preset must not call create endpoint');
+    assert.ok(api.lastError.length > 0, label + ' preset rejection must report an error');
+  }
+  for (const [label, reply] of [
+    ['mismatch', { ok: true, value: { sessionId: 'wrong-preset', agentPreset: 'chat' } }],
+    ['missing', { ok: true, value: { sessionId: 'missing-preset' } }],
+    ['empty', { ok: true, value: { sessionId: 'empty-preset', agentPreset: '' } }]
+  ]) {
+    const { api, events, hooks } = make();
+    hooks.set('create', () => reply);
+    const before = api.selectedSessionId;
+    const created = await api.createSession('ptc');
+    assert.equal(created, undefined, 'custom preset reply ' + label + ' must be rejected');
+    assert.equal(api.selectedSessionId, before, label + ' preset reply must not switch session');
+    assert.ok(api.lastError.length > 0, label + ' preset reply must report an error');
+    assert.equal(events('prompt').length + events('open').length, 0,
+      label + ' preset reply must not send or open');
+  }
+  {
+    const { ui, api, events } = make();
+    assert.equal(ui.homeInput.agentPreset, '', 'home draft preset must default to empty');
+    ui.homeInput.agentPreset = 'ptc';
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'home draft preset must follow this selection');
+    assert.equal(new classes.MobileHomeDraft().agentPreset, '', 'preset selection must not pollute new drafts');
+    ui.homeInput.edit('custom preset message');
+    ui.homeInput.files = [file('one')];
+    await ui.quickSend();
+    const creates = events('create');
+    assert.equal(creates.length, 1, 'custom preset home send must create one session');
+    assert.equal(creates[0].agentPreset, 'ptc', 'home custom preset must be sent at creation');
+    assert.equal(events('prompt').length, 1, 'custom preset home send must reach prompt');
+    assert.equal(events('open')[0], 'new-1', 'custom preset send must open the created session');
+    assert.equal(ui.homeInput.text, '', 'accepted preset send must clear text');
+    assert.equal(ui.homeInput.agentPreset, '', 'successful preset send must reset custom preset for next session');
+    assert.equal(ui.homeInput.files.length, 0, 'accepted preset send must consume files');
+    assert.equal(api.selectedSessionId, 'new-1', 'preset send must stay on the created session');
+
+    ui.homeInput.edit('next default message');
+    await ui.quickSend();
+    const nextCreates = events('create');
+    assert.equal(nextCreates.length, 2, 'next home send must create its own session');
+    assert.ok(!Object.hasOwn(nextCreates[1], 'agentPreset'),
+      'next new session after preset success must use default behavior without agentPreset');
+    assert.equal(events('prompt').length, 2, 'next default send must still reach prompt');
+    assert.equal(events('prompt')[1].parts[0], 'next default message', 'next default message must stay intact');
+  }
+  for (const [label, reply] of [
+    ['rpc', failure],
+    ['mismatch', { ok: true, value: { sessionId: 'wrong-home-preset', agentPreset: 'chat' } }],
+    ['missing', { ok: true, value: { sessionId: 'missing-home-preset' } }]
+  ]) {
+    const { ui, api, hooks, events } = make();
+    const kept = file('keep');
+    ui.homeInput.edit('keep custom draft');
+    ui.homeInput.files = [kept];
+    ui.homeInput.agentPreset = 'ptc';
+    hooks.set('create', () => reply);
+    await ui.quickSend();
+    assert.equal(ui.homeInput.text, 'keep custom draft', label + ' preset failure must keep draft text');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', label + ' preset failure must keep preset selection');
+    assert.equal(ui.homeInput.files.length, 1, label + ' preset failure must keep files');
+    assert.equal(ui.homeInput.files[0], kept, label + ' preset failure must keep the same file');
+    assert.equal(events('prompt').length + events('open').length, 0, label + ' preset failure must not send');
+    assert.equal(api.selectedSessionId, 'A', label + ' preset failure must not switch session');
+    assert.equal(api.outboxList.length, 0, label + ' preset failure must not enqueue');
+    assert.equal(ui.sending, false, label + ' preset failure must settle sending');
+    assert.ok(ui.notice.length > 0, label + ' preset failure must show a notice');
+    hooks.clear();
+    await ui.quickSend();
+    assert.equal(events('create').length, 2, label + ' preset retry must create again');
+    assert.equal(events('create')[1].agentPreset, 'ptc', label + ' preset retry must keep requested preset');
+    assert.equal(events('prompt').length, 1, label + ' preset retry must send accepted prompt');
+    assert.equal(ui.homeInput.text, '', label + ' preset retry success must clear text');
+    assert.equal(ui.homeInput.agentPreset, '', label + ' preset retry success must reset custom preset');
+  }
+  {
+    const { ui, hooks, events } = make();
+    ui.homeInput.edit('retry same preset');
+    ui.homeInput.agentPreset = 'ptc';
+    hooks.set('prompt', () => failure);
+    await ui.quickSend();
+    assert.equal(events('create').length, 1, 'preset retry setup must create once');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'prompt failure must keep preset selection');
+    hooks.clear();
+    await ui.quickSend();
+    assert.equal(events('create').length, 1, 'same preset retry must reuse created session');
+    assert.equal(events('prompt').length, 2, 'same preset retry must resend prompt');
+    assert.equal(events('prompt')[1].sid, events('prompt')[0].sid, 'same preset retry must keep session id');
+    assert.equal(ui.homeInput.agentPreset, '', 'same preset retry success must reset preset selection');
+  }
+  for (const next of ['chat', '']) {
+    const { ui, hooks, events } = make();
+    ui.homeInput.edit('change preset retry');
+    ui.homeInput.agentPreset = 'ptc';
+    hooks.set('prompt', () => failure);
+    await ui.quickSend();
+    ui.homeInput.agentPreset = next;
+    hooks.clear();
+    await ui.quickSend();
+    assert.equal(events('create').length, 2, next + ' preset change retry must create a new session');
+    if (next.length > 0) {
+      assert.equal(events('create')[1].agentPreset, next, next + ' preset change retry must send new preset');
+    } else {
+      assert.ok(!Object.hasOwn(events('create')[1], 'agentPreset'),
+        'preset cleared retry must use default behavior without agentPreset');
+    }
+    assert.equal(events('prompt').length, 2, next + ' preset change retry must send prompt');
+    assert.notEqual(events('prompt')[1].sid, events('prompt')[0].sid,
+      next + ' preset change retry must use the new session');
+    assert.equal(ui.homeInput.agentPreset, '', next + ' preset change retry success must reset preset');
+  }
+  {
+    const { ui, api, pause, events, select } = make();
+    ui.homeInput.edit('switch during preset create');
+    ui.homeInput.agentPreset = 'ptc';
+    const release = pause('create');
+    const pending = ui.quickSend();
+    await nextTurn();
+    assert.equal(events('create').length, 1, 'preset create must start before session switch');
+    assert.equal(events('create')[0].agentPreset, 'ptc', 'preset must be sent before session switch');
+    select('B');
+    release();
+    await pending;
+    assert.equal(api.selectedSessionId, 'B', 'switching session during preset create must keep B');
+    assert.equal(events('prompt').length, 0, 'switching session during preset create must not mis-send');
+    assert.equal(events('open').length, 0, 'switching session during preset create must not open');
+    assert.equal(ui.homeInput.text, 'switch during preset create', 'session switch must keep preset draft text');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'session switch must keep preset draft selection');
+    assert.equal(ui.sending, false, 'session switch preset create must settle sending');
+  }
+  {
+    const { ui, api, pause, events, changeHost } = make();
+    ui.homeInput.edit('host preset draft');
+    ui.homeInput.agentPreset = 'ptc';
+    const release = pause('create');
+    const pending = ui.quickSend();
+    await nextTurn();
+    changeHost('remote');
+    assert.equal(ui.homeInput.agentPreset, '', 'new host home draft must default to no preset');
+    assert.equal(ui.homeInput.text, '', 'new host home draft must not inherit preset draft text');
+    release();
+    await pending;
+    assert.equal(events('prompt').length, 0, 'host switch during preset create must not mis-send');
+    assert.equal(events('model').length, 0, 'host switch during preset create must stop before model');
+    assert.equal(ui.homeInput.text, '', 'host switch must not pollute remote home draft text');
+    assert.equal(ui.homeInput.agentPreset, '', 'host switch must not leak preset to remote home draft');
+    assert.equal(api.sessions?.length ?? 0, 0, 'late preset create from old host must not update sessions');
+    changeHost('');
+    assert.equal(ui.homeInput.text, 'host preset draft', 'original host preset draft text must survive');
+    assert.equal(ui.homeInput.agentPreset, 'ptc', 'original host preset draft selection must survive');
+  }
 }
 
 await verify(mobile, hub);
 if (process.argv.includes('--self-test')) {
+  const mutateMethod = (source, name, pattern, replacement, label) => {
+    const original = method(source, name);
+    const changed = original.replace(pattern, replacement);
+    assert.notEqual(changed, original, 'missing preset mutant ' + label);
+    return source.replace(original, () => changed);
+  };
+  const presetDefault = mobile.replace(/agentPreset:\s*string\s*=\s*'';/, "agentPreset: string = 'standard';");
+  assert.notEqual(presetDefault, mobile, 'missing preset default mutant');
+  await assert.rejects(verify(presetDefault, hub), /preset/);
+  await assert.rejects(verify(mutateMethod(mobile, 'submitHome', /this\.hub\.createSession\([^)\n]*\)/, 'this.hub.createSession()', 'create argument'), hub), /preset/);
+  await assert.rejects(verify(mutateMethod(mobile, 'submitHome', /(input|this\.homeInput)\.agentPreset = '';/, '$1.agentPreset = $1.agentPreset;', 'success reset'), hub), /preset/);
+  await assert.rejects(verify(mutateMethod(mobile, 'submitHome', /(this\.hub\.createSession\([^\n]*\);)/, "$1\n      input.agentPreset = '';", 'failure preserve'), hub), /preset/);
+  await assert.rejects(verify(mobile, mutateMethod(hub, 'createSession', /inner\['agentPreset'\]\s*=\s*[^;]+;/, '', 'request payload')), /preset/);
+  await assert.rejects(verify(mobile, mutateMethod(hub, 'createSession', /get(?:String|Field)\([^,\n]+,\s*'agentPreset'\)/g, 'agentPreset', 'reply validation')), /preset/);
+  await assert.rejects(verify(mobile, mutateMethod(hub, 'createSession', /const inner: Record<string, Object> = \{\};/, "const inner: Record<string, Object> = {};\n    inner['agentPreset'] = agentPreset;", 'default isolation')), /preset/);
+  await assert.rejects(verify(mobile, mutateMethod(hub, 'createSession', /if \(requested\.length > 0\) \{\n      let available/, 'if (false) {\n      let available', 'preset availability')), /preset/);
+  await assert.rejects(verify(mutateMethod(mobile, 'submitHome', /input\.createdAgentPreset !== agentPreset/, 'false', 'changed preset retry'), hub), /preset/);
+  const ignoreCreateSelection = hub.replace('selection !== this.selectedSessionId', 'false');
+  assert.notEqual(ignoreCreateSelection, hub, 'missing create selection mutant');
+  await assert.rejects(verify(mobile, ignoreCreateSelection), /late selection|preset/);
   for (const [from, to] of [
     ['this.active && this.detailOpen && !this.connectBusy && !this.dictationActive()', 'this.active'],
     ['this.composerKey !== this.commandSheetKey', 'false'],

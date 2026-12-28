@@ -550,6 +550,7 @@ export class SessionActivity {
       this.tokensCacheRead = getNumber(value, 'cacheReadTokens') ?? 0;
       this.tokensCacheWrite = getNumber(value, 'cacheWriteTokens') ?? 0;
     } else if (key === PROJECTION_AGENT_PRESET) {
+      if (value !== null && typeof value !== 'string') { return false; }
       this.agentPreset = typeof value === 'string' ? String(value) : '';
     } else if (key === PROJECTION_MODEL_SELECTION && isRecord(value) && Number.isSafeInteger(seq)) {
       // wire.next 已经是 pending ?? lastUsed。只有明确的 null 才撤销会话路由。

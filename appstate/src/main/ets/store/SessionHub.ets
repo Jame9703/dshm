@@ -832,6 +832,9 @@ export class SessionHub {
     this.backgroundJobs = undefined;
     if (this.cancelWorkspace !== undefined) { this.stopWorkspaceStream(); }
     this.workspaceRows = [];
+    this.workspaceId = '';
+    this.workspacePath = '';
+    this.workspaceSelectionEpoch++;
     this.archivedIds = [];
     this.pinnedIds = [];
     this.sessionPinReady = false;
@@ -843,8 +846,10 @@ export class SessionHub {
     this.fileBrowser = undefined;
     this.models = [];
     this.defaultSelection = undefined;
+    this.presetReadId++;
     this.presetRows = [];
     this.presetNote = '';
+    this.presetHost = -1;
     this.settingsGroups = [];
     this.namespaceStates = [];
     if (this.outboxList.length > 0) {
@@ -962,6 +967,8 @@ export class SessionHub {
   private confirmedTitles: Map<string, SessionTitleState> = new Map<string, SessionTitleState>();
   private cancelWorkspace: (() => void) | undefined = undefined;
   private workspaceEpoch: number = 0;
+  /** 工作区选择世代：切换主机、清除选择或发起新的注册时递增，丢弃迟到的注册回包。 */
+  private workspaceSelectionEpoch: number = 0;
   /** 技能清单（E135：来自 `skills/list`；失败或形状未知时为空 + 一条诊断记录） */
   private skillRows: SkillRow[] = [];
   /** 技能清单的读取结论（面向界面的一句话，空串=未读/正常） */
@@ -971,9 +978,10 @@ export class SessionHub {
   private mobileSkillCacheRows: SkillRow[] = [];
   private mobileSkillCacheAt: number = 0;
   private mobileSkillPending: Map<string, Promise<SkillRow[]>> = new Map<string, Promise<SkillRow[]>>();
-  /** Agent 预设名单（E159）与其读取结论 */
+  /** Agent 预设名单（E159）与其读取结论；仅对读取时的 hostRevision 有效 */
   private presetRows: AgentPresetRow[] = [];
   private presetNote: string = '';
+  private presetHost: number = -1;
   /** 提供方目录（E179）：已注册路由 + 可配置提供方 ⇒ 「可添加」的来源 */
   private providerCatalog: string[] = [];
   private providerCatalogNote: string = '';
@@ -1356,6 +1364,9 @@ export class SessionHub {
     this.fileBrowser = undefined;
     this.appliedSettingsReadId = ++this.settingsReadId;
     this.presetReadId++;
+    this.presetRows = [];
+    this.presetNote = '';
+    this.presetHost = -1;
     this.dropPressPrefetch();
     this.cancelFollow();
     this.cancelControl();
@@ -2791,6 +2802,8 @@ export class SessionHub {
     if (!this.unaryReady) {
       return '尚未连接 Host，工作区未注册。';
     }
+    const host: number = this.hostRevision;
+    const selection: number = ++this.workspaceSelectionEpoch;
     /*
      * 【不要把 body 手工包成 `{request: …}`】`dshcompat.buildArgs` 对 `ArgsShape.REQUEST`
      * 的端点**自己会包一层**（`{'request': body}`）。这里若再包一次，宿主收到的是
@@ -2804,9 +2817,8 @@ export class SessionHub {
     if (args === undefined) {
       return '兼容面缺少工作区注册端点的参数契约（上表未生成？）。';
     }
-    const host: number = this.hostRevision;
     const result: RpcResult = await this.conn.call(WORKSPACE_CREATE_ENDPOINT, args);
-    if (host !== this.hostRevision) { return ''; }
+    if (host !== this.hostRevision || selection !== this.workspaceSelectionEpoch) { return ''; }
     if (!result.ok) {
       const f = result.error;
       const code: string = f === undefined ? 'unknown' : f.code;
@@ -2876,6 +2888,7 @@ export class SessionHub {
   clearWorkspaceSelection(): void {
     this.workspaceId = '';
     this.workspacePath = '';
+    this.workspaceSelectionEpoch++;
   }
 
   /** 当前生效的默认工作区（诊断用；空串表示未设） */
@@ -2895,11 +2908,34 @@ export class SessionHub {
    *
    * @returns 新会话 id；失败或未连接时返回 undefined（错误已写入 lastError 并广播）
    */
-  async createSession(): Promise<string | undefined> {
+  async createSession(agentPreset: string = '', current?: () => boolean): Promise<string | undefined> {
+    if (current !== undefined && !current()) {
+      return undefined;
+    }
     if (!this.unaryReady) {
       this.lastError = '尚未连接 Host，无法新建会话。请先在「添加 Host」里完成连接。';
       this.notify();
       return undefined;
+    }
+    const host: number = this.hostRevision;
+    const requested: string = agentPreset;
+    if (requested.length > 0) {
+      let available: boolean = false;
+      if (this.presetHost === host) {
+        for (let i = 0; i < this.presetRows.length; i++) {
+          const row: AgentPresetRow = this.presetRows[i];
+          if (row.id === requested && !row.broken) {
+            available = true;
+            break;
+          }
+        }
+      }
+      if (!available) {
+        this.lastError = '所选 Agent 预设未在当前 Host 加载或不可用，已取消新建会话。';
+        this.record(`create reject preset ${requested}`);
+        this.notify();
+        return undefined;
+      }
     }
     // 空对象也要有声明类型：ArkTS 禁止无类型对象字面量
     const inner: Record<string, Object> = {};
@@ -2915,6 +2951,9 @@ export class SessionHub {
     } else if (this.defaultWorkspace.length > 0) {
       inner['cwd'] = this.defaultWorkspace;
     }
+    if (requested.length > 0) {
+      inner['agentPreset'] = requested;
+    }
     /*
      * 【不要把 body 手工包成 `{request: …}`（E101，真机根因）】`dshcompat.buildArgs` 对
      * `ArgsShape.REQUEST` 的端点**自己会包一层**（`{'request': body}`，见 CompatIndex.buildArgs）。
@@ -2928,10 +2967,24 @@ export class SessionHub {
       this.notify();
       return undefined;
     }
+    if (host !== this.hostRevision) {
+      this.record('create abort host switch before call');
+      return undefined;
+    }
+    // 守卫可为空：调用方已切走（关窗/切页/换任务）时不再发建会话 RPC，也不写错误或广播。
+    if (current !== undefined && !current()) {
+      this.record('create abort stale before call');
+      return undefined;
+    }
     const revision: number = this.hostRevision;
     const selection: string = this.selectedSessionId;
     const result: RpcResult = await this.conn.call(SESSION_CREATE_ENDPOINT, args);
-    if (revision !== this.hostRevision) {
+    if (host !== this.hostRevision || revision !== this.hostRevision) {
+      this.record('create abort host switch after call');
+      return undefined;
+    }
+    if (current !== undefined && !current()) {
+      this.record('create abort stale after call');
       return undefined;
     }
     if (!result.ok) {
@@ -2943,10 +2996,23 @@ export class SessionHub {
       return undefined;
     }
     const value: Object | undefined = result.value;
+    if (requested.length > 0) {
+      const applied: string | undefined = value === undefined ? undefined : getString(value, 'agentPreset');
+      if (applied !== requested) {
+        this.lastError = `新建会话失败：所选 Agent 预设 ${requested} 未生效。`;
+        this.record(`create preset mismatch ${requested} != ${applied === undefined ? '(未回包)' : applied}`);
+        this.notify();
+        return undefined;
+      }
+    }
     const sessionId: string | undefined = value === undefined ? undefined : getString(value, 'sessionId');
     this.record(`create ok ${sessionId === undefined ? '(无 sessionId)' : sessionId.substring(0, 12)}`);
     await this.refreshSessions();
     if (revision !== this.hostRevision || selection !== this.selectedSessionId) {
+      return undefined;
+    }
+    if (current !== undefined && !current()) {
+      this.record('create abort stale before select');
       return undefined;
     }
     if (sessionId !== undefined && sessionId.length > 0) {
@@ -5583,6 +5649,8 @@ export class SessionHub {
     const host: number = this.hostRevision;
     const read: number = ++this.presetReadId;
     if (!this.unaryReady) {
+      this.presetRows = [];
+      this.presetHost = -1;
       this.presetNote = '尚未连接 Host，预设名单未读取。';
       this.notify();
       return;
@@ -5590,6 +5658,8 @@ export class SessionHub {
     const empty: Record<string, Object> = {};
     const args: Object | undefined = argsFor(AGENT_PRESETS_LIST_ENDPOINT, empty as Object);
     if (args === undefined) {
+      this.presetRows = [];
+      this.presetHost = -1;
       this.presetNote = '兼容面缺少预设名单端点的参数契约。';
       this.notify();
       return;
@@ -5609,12 +5679,15 @@ export class SessionHub {
     if (rows === undefined) {
       const keys: string = value === undefined ? '(空回复)' : Object.keys(value as Record<string, Object>).join(', ');
       this.presetRows = [];
+      this.presetHost = -1;
       this.presetNote = `宿主返回的预设名单形状未识别（顶层键：${keys}）；已记账，待按真实形状收紧解析。`;
       this.record(`agentPresets/list shape unknown keys=${keys}`);
       this.notify();
       return;
     }
+    if (host !== this.hostRevision) { return; }
     this.presetRows = rows;
+    this.presetHost = host;
     this.presetNote = rows.length === 0 ? '宿主报告没有可用预设。' : '';
     this.record(`agentPresets/list ok ${rows.length} 项`);
     this.notify();

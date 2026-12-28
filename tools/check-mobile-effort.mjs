@@ -31,7 +31,7 @@ const SHELL_METHODS = [
   'snapEffortSlider', 'onEffortSliderPanUpdate', 'onEffortTrackClick', 'scheduleEffortAutoSave',
   'beginEffortDrag', 'pauseEffortAutoSave', 'flushEffortAutoSave', 'cancelEffortAutoSave', 'enterModelPick', 'pickModel', 'openModelPickList',
   'closeModelPickList', 'clearModelPickSubpage', 'openModelSheet', 'findModelOption', 'closeSheet',
-  'showSheet', 'resetSheetState', 'releaseHistoryImage', 'dismissHistoryImage',
+  'showSheet', 'resetSheetState', 'invalidateNewSessionConfirm', 'newSessionCurrent', 'releaseHistoryImage', 'dismissHistoryImage',
   'onFeatureSheetWillDisappear', 'onActiveChanged', 'onForegroundActiveChanged',
   'effortSliderMax', 'effortSliderRatio', 'effortFillTranslateX',
   'effortHasStars', 'isModelPickMaxEffort', 'isModelPickMinEffort', 'effortTitleBadgeBaseColor', 'effortTitleBadgeTextColor', 'syncActiveModelFromPick'
@@ -314,6 +314,7 @@ function createFixture(options = {}) {
   const sliderWidth = options.width ?? 300;
   Object.assign(shell, {
     active: true, appForegroundActive: true, featureSheetVisible: false, sheet: '', sheetDismissing: false,
+    newSessionTicket: 0, creatingSessionTicket: -1, creatingSession: false,
     closingSheetCount: 0, imeUnderlayHeight: 0, keyboardOpen: false, settingsTab: '', newSessionPage: '',
     modelsPage: '', modelFromSettings: false, generalPage: '', generalItemKey: '', generalItemDraft: '',
     generalItemSwitch: false, generalRefreshing: false, diagnosticsPage: '', goalRequest: 0, goalSession: '',
@@ -676,6 +677,50 @@ function verify(shellText, modelsText) {
     const bDraws = b.fixture.drawCount();
     b.fixture.clock.advance(200);
     assert.equal(b.fixture.drawCount(), bDraws, '退场后不再重绘');
+  });
+
+  check('新建会话退出守卫作废旧票号并保留预设与默认权限', () => {
+    const a = openFixture({ model: MAX_MODEL_A });
+    const shellA = a.fixture.shell;
+    shellA.sheet = 'new';
+    shellA.featureSheetVisible = true;
+    shellA.activeHostId = 'host-a';
+    shellA.composerHost = 'host-a';
+    shellA.connectGeneration = 4;
+    shellA.newSessionTicket = 10;
+    shellA.creatingSessionTicket = 10;
+    shellA.creatingSession = true;
+    shellA.newAgentPreset = 'agent-a';
+    shellA.newPermissionPreset = 'perm-a';
+    assert.equal(shellA.newSessionCurrent(10, 'host-a', 4), true, '关闭前当前票号有效');
+    shellA.closeSheet();
+    assert.equal(shellA.newSessionTicket, 11, '关闭浮层作废旧票号');
+    assert.equal(shellA.creatingSessionTicket, -1, '关闭清理在途确认票号');
+    assert.equal(shellA.creatingSession, false, '关闭清理在途忙态');
+    assert.equal(shellA.newSessionCurrent(10, 'host-a', 4), false, '旧确认立即失效');
+    assert.equal(shellA.newAgentPreset, 'agent-a', '关闭不提前清空下一次预设');
+    assert.equal(shellA.newPermissionPreset, 'perm-a', '关闭不提前清空默认权限');
+
+    const b = openFixture({ model: MAX_MODEL_A });
+    const shellB = b.fixture.shell;
+    shellB.sheet = 'new';
+    shellB.featureSheetVisible = true;
+    shellB.activeHostId = 'host-a';
+    shellB.composerHost = 'host-a';
+    shellB.connectGeneration = 4;
+    shellB.newSessionTicket = 20;
+    shellB.creatingSessionTicket = 20;
+    shellB.creatingSession = true;
+    shellB.newAgentPreset = 'agent-b';
+    shellB.newPermissionPreset = 'perm-b';
+    assert.equal(shellB.newSessionCurrent(20, 'host-a', 4), true, '退场前当前票号有效');
+    shellB.onFeatureSheetWillDisappear();
+    assert.equal(shellB.newSessionTicket, 21, '返回键/手势退场作废旧票号');
+    assert.equal(shellB.creatingSessionTicket, -1, '退场清理在途确认票号');
+    assert.equal(shellB.creatingSession, false, '退场清理在途忙态');
+    assert.equal(shellB.newSessionCurrent(20, 'host-a', 4), false, '退场后旧确认立即失效');
+    assert.equal(shellB.newAgentPreset, 'agent-b', '退场不清下一次预设');
+    assert.equal(shellB.newPermissionPreset, 'perm-b', '退场不清默认权限');
   });
 
   check('切换浮层 / 到模型列表 / 回到中低档立即停帧并可恢复', () => {
@@ -1513,7 +1558,11 @@ if (process.argv.includes('--self-test')) {
     ['隐藏页仍抢命中', replaceOnce('.hitTestBehavior(this.modelPickShowList ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)',
       '.hitTestBehavior(HitTestMode.Default)')],
     ['画布就绪不同步', replaceOnce('              this.effortStarCanvasReady = true;\n              this.drawEffortStars();\n              this.syncEffortStarTimer();',
-      '            this.effortStarCanvasReady = true;\n            this.drawEffortStars();')]
+      '            this.effortStarCanvasReady = true;\n            this.drawEffortStars();')],
+    ['退出未作废新建确认', replaceBlock('  private resetSheetState(): void {',
+      { old: '    this.invalidateNewSessionConfirm();\n', new: '' })],
+    ['作废未清在途忙态', replaceOnce('    if (this.creatingSessionTicket >= 0) {\n      this.creatingSessionTicket = -1;\n      this.creatingSession = false;\n    }',
+      '    if (this.creatingSessionTicket >= 0) {\n      this.creatingSessionTicket = -1;\n    }')]
   ];
   const missed = detectMutants(mutants, shellSource);
   if (missed.length > 0) {

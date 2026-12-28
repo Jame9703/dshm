@@ -181,6 +181,7 @@ import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
 import { MobileMessageSearch } from './MobileMessageSearch';
+import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
 import {
   adjustMobileCaretAfterEdit,
@@ -403,6 +404,10 @@ class MobileHomeDraft extends MobileTextDraft {
   goalRounds: number = 0;
   appliedPlan: boolean = false;
   appliedPreset: string = '';
+  /** 首页下一条新会话临时选定的 Agent 预设；空串沿用 Host 默认，仅在本次创建时生效。 */
+  agentPreset: string = '';
+  /** 当前 retrySession 创建时使用的 Agent 预设，用于阻止重试复用不匹配预设的会话。 */
+  createdAgentPreset: string = '';
 }
 
 /** 拖动滑杆时直接更新 Row 的渲染变换，避免触发 MobileShell 整页重建与逐帧布局。 */
@@ -1043,6 +1048,12 @@ export struct MobileShell {
   @State private permissionDraft: string = '';
   /** 首页为下一个新会话单独选择的权限；创建会话后再补给 Host，不污染默认权限。 */
   @State private newPermissionPreset: string = '';
+  /** 会话列表新建入口为本次新会话单独选择的 Agent 预设；与首页草稿互不串用。 */
+  @State private newAgentPreset: string = '';
+  /** 首页 Agent 预设浮层绑定的草稿、主机与连接代际，防主机切换及草稿错位。 */
+  private agentPresetDraft: MobileHomeDraft | undefined = undefined;
+  private agentPresetHost: string = '';
+  private agentPresetGeneration: number = -1;
   @State private permissionConfirmOpen: boolean = false;
   @State private permissionPending: string = '';
   @State private permissionAck: boolean = false;
@@ -1144,6 +1155,9 @@ export struct MobileShell {
   /** 新建会话浮窗当前子页：'' 为根页，其余为 workspace / model / permission。 */
   @State @Watch('onNewSessionPageChanged') private newSessionPage: string = '';
   @State private creatingSession: boolean = false;
+  /** 新建会话确认票号与所属票号：关闭/重置或重新打开新建浮窗即失效，旧异步流程不得回写。 */
+  private newSessionTicket: number = 0;
+  private creatingSessionTicket: number = -1;
   /** 底栏按钮过渡状态：当前渲染面、翻转角度、缩放、透明度与位移。 */
   @State private bottomFace: string = '';
   @State private bottomAngle: number = 0;
@@ -4592,6 +4606,7 @@ export struct MobileShell {
   }
 
   private openNewSessionSheet(): void {
+    this.invalidateNewSessionConfirm();
     this.notice = '';
     const def = this.snap.defaultSelection;
     if (this.currentModelProvider.length > 0 && this.currentModelId.length > 0) {
@@ -4613,6 +4628,7 @@ export struct MobileShell {
       }
     }
     this.newSessionPage = '';
+    this.newAgentPreset = '';
     this.resetNewSessionBottomFlip();
     this.clearPermissionSheetState();
     this.showSheet('new');
@@ -4641,6 +4657,12 @@ export struct MobileShell {
     if (page === 'model') {
       this.notice = '';
       this.newSessionPage = 'model';
+      return;
+    }
+    if (page === 'preset') {
+      this.notice = '';
+      this.hub.refreshAgentPresets().catch((_err: Object) => {});
+      this.newSessionPage = 'preset';
       return;
     }
     if (page === 'permission') {
@@ -4949,39 +4971,146 @@ export struct MobileShell {
     if (page === 'model') {
       return this.newSessionModelSummary();
     }
+    if (page === 'preset') {
+      return this.newSessionAgentSummary();
+    }
     return this.newSessionPermissionSummary();
   }
 
-  private async confirmNewSession(): Promise<void> {
-    if (this.creatingSession) {
+  private newSessionAgentSummary(): string {
+    if (this.newAgentPreset.length > 0) {
+      return this.agentPresetText(this.newAgentPreset);
+    }
+    return localized(getContext(this), $r('app.string.mobile_preset_picker_default_title'));
+  }
+
+  private agentPresetText(id: string): string {
+    if (id.length === 0) {
+      return '';
+    }
+    const known: AgentPresetRow | undefined = this.snap.presets.find((preset: AgentPresetRow): boolean => preset.id === id);
+    if (known === undefined) {
+      return id;
+    }
+    if (presetIsBundled(known) && !known.name) {
+      if (known.id === 'standard') { return localized(getContext(this), $r('app.string.agent_mode_standard')); }
+      if (known.id === 'chat') { return localized(getContext(this), $r('app.string.agent_mode_chat')); }
+      if (known.id === 'minimal') { return localized(getContext(this), $r('app.string.agent_mode_minimal')); }
+      if (known.id === 'ptc') { return localized(getContext(this), $r('app.string.agent_mode_ptc')); }
+      if (known.id === 'cordis') { return localized(getContext(this), $r('app.string.agent_mode_cordis')); }
+    }
+    return known.name || known.id;
+  }
+
+  /** 首页与会话列表新建入口各自的 Agent 预设选择，互不复用状态；空串表示沿用默认。 */
+  private pickHomeAgentPreset(id: string): void {
+    const draft: MobileHomeDraft | undefined = this.agentPresetDraft;
+    if (this.sending || draft === undefined || draft !== this.homeInput ||
+      this.activeHostId !== this.agentPresetHost || this.composerHost !== this.activeHostId ||
+      this.connectGeneration !== this.agentPresetGeneration) {
       return;
     }
+    draft.agentPreset = id;
+    this.closeSheet();
+  }
+
+  private pickNewSessionAgentPreset(id: string): void {
+    if (this.sheet !== 'new' || this.newSessionPage !== 'preset' || this.sending ||
+      this.composerHost !== this.activeHostId) {
+      return;
+    }
+    this.newAgentPreset = id;
+    this.newSessionPage = '';
+  }
+
+  private clearHomeAgentPreset(): void {
+    if (this.sending) {
+      return;
+    }
+    this.homeInput.agentPreset = '';
+  }
+
+  private agentPresetSheetSelected(): string {
+    return this.agentPresetDraft !== undefined ? this.agentPresetDraft.agentPreset : '';
+  }
+
+  private openHomeAgentPresetSheet(): void {
+    if (this.sending) {
+      return;
+    }
+    this.agentPresetDraft = this.homeInput;
+    this.agentPresetHost = this.activeHostId;
+    this.agentPresetGeneration = this.connectGeneration;
+    this.notice = '';
+    this.hub.refreshAgentPresets().catch((_err: Object) => {});
+    this.showSheet('agentPreset');
+  }
+
+  /** 新建会话确认的目标守卫：当前主机、连接代际、页面激活、浮窗仍为新建页且票号未失效。 */
+  private newSessionCurrent(ticket: number, host: string, generation: number): boolean {
+    return this.active && this.featureSheetVisible && this.sheet === 'new' &&
+      this.activeHostId === host && this.composerHost === host &&
+      generation === this.connectGeneration && ticket === this.newSessionTicket;
+  }
+
+  /** 关闭、重置或重新打开新建浮窗时作废在途确认；不提前清空下一次预设或默认权限。 */
+  private invalidateNewSessionConfirm(): void {
+    this.newSessionTicket++;
+    if (this.creatingSessionTicket >= 0) {
+      this.creatingSessionTicket = -1;
+      this.creatingSession = false;
+    }
+  }
+
+  private async confirmNewSession(): Promise<void> {
+    if (this.creatingSession || this.composerHost !== this.activeHostId || !this.active ||
+      !this.featureSheetVisible || this.sheet !== 'new') {
+      return;
+    }
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
+    const ticket: number = ++this.newSessionTicket;
+    this.creatingSessionTicket = ticket;
     this.creatingSession = true;
     this.notice = '';
+    const current = (): boolean => this.newSessionCurrent(ticket, host, generation);
+    const pendingPreset: string = this.newPermissionPreset;
+    const pendingAgent: string = this.newAgentPreset;
     try {
       const workspaceReady: boolean = await this.prepareWorkspaceForNewSession();
-      if (!workspaceReady) {
+      if (!workspaceReady || !current()) {
         return;
       }
-      const pendingPreset: string = this.newPermissionPreset;
-      const id: string | undefined = await this.hub.createSession();
+      const id: string | undefined = await this.hub.createSession(pendingAgent, current);
+      if (!current()) {
+        return;
+      }
       if (id === undefined) {
         const fresh: HubSnapshot = this.hub.snapshot();
         this.notice = fresh.lastError.length > 0 ? fresh.lastError : '新建会话失败';
         return;
       }
-      if (pendingPreset.length > 0) {
-        this.newPermissionPreset = '';
-      }
       if (this.newModelProvider.length > 0 && this.newModelId.length > 0) {
         await this.hub.selectSessionModel(this.newModelProvider, this.newModelId, this.newModelEffort);
+        if (!current()) {
+          return;
+        }
+      }
+      if (pendingPreset.length > 0 && this.newPermissionPreset === pendingPreset) {
+        this.newPermissionPreset = '';
+      }
+      if (this.newAgentPreset === pendingAgent) {
+        this.newAgentPreset = '';
       }
       this.scheduleCreatedSessionPermission(id, pendingPreset);
       this.closeSheet();
       this.flushSnapshotNow();
       this.beginDetailOpen(false);
     } finally {
-      this.creatingSession = false;
+      if (this.creatingSessionTicket === ticket) {
+        this.creatingSessionTicket = -1;
+        this.creatingSession = false;
+      }
     }
   }
 
@@ -5264,6 +5393,13 @@ export struct MobileShell {
       this.homeDrafts.delete(this.composerHost);
       this.homeGoalDraft = '';
       this.newPermissionPreset = '';
+      this.newAgentPreset = '';
+      this.agentPresetDraft = undefined;
+      this.agentPresetHost = '';
+      this.agentPresetGeneration = -1;
+      if (this.sheet === 'agentPreset') {
+        this.closeSheet();
+      }
       this.detailOpen = false;
       this.locallyStartedSessions = [];
       this.selectComposer('');
@@ -6085,14 +6221,19 @@ export struct MobileShell {
     const goal: string = input.goal.trim();
     const plan: boolean = input.plan;
     const goalRounds: number = input.goalRounds;
-    // 同一份草稿重试沿用原会话和幂等键。仅在已有配置不再匹配时重建。
+    // 仅在首条消息之前为本次新会话选定 Agent 预设，空串沿用 Host 默认。
+    const agentPreset: string = input.agentPreset;
+    // 同一份草稿重试沿用原会话和幂等键。仅在已有配置不再匹配或预设不一致时重建。
     let id: string = input.retrySession;
     if (!id || id !== initial || input.workspace !== workspace ||
-      input.appliedPlan && !plan || input.appliedPreset !== '' && input.appliedPreset !== preset) {
+      input.appliedPlan && !plan || input.appliedPreset !== '' && input.appliedPreset !== preset ||
+      input.createdAgentPreset !== agentPreset) {
       if (!await this.prepareWorkspaceForNewSession() || !this.stillSendingHome(input, generation, initial)) {
         return;
       }
-      const created: string | undefined = await this.hub.createSession();
+      const created: string | undefined = agentPreset.length > 0
+        ? await this.hub.createSession(agentPreset)
+        : await this.hub.createSession();
       if (!created) {
         if (this.homeInput === input) {
           this.showSendFailure();
@@ -6107,6 +6248,7 @@ export struct MobileShell {
       input.workspace = workspace;
       input.appliedPlan = false;
       input.appliedPreset = '';
+      input.createdAgentPreset = agentPreset;
     }
     if (provider && model) {
       const modelNote: ActionNotice = await this.hub.selectSessionModel(provider, model, effort);
@@ -6175,6 +6317,8 @@ export struct MobileShell {
     input.acknowledge(version);
     input.files = input.files.filter((file: PickedFile): boolean => files.indexOf(file) < 0);
     input.retrySession = '';
+    input.agentPreset = '';
+    input.createdAgentPreset = '';
     if (plan) {
       input.plan = false;
     }
@@ -6386,6 +6530,7 @@ export struct MobileShell {
   }
 
   private resetSheetState(): void {
+    this.invalidateNewSessionConfirm();
     if (typeof this.clearSuggestions === 'function') {
       this.clearSuggestions();
     }
@@ -6439,6 +6584,9 @@ export struct MobileShell {
     this.composerRevealStep = 0;
     this.sheet = '';
     this.newSessionPage = '';
+    this.agentPresetDraft = undefined;
+    this.agentPresetHost = '';
+    this.agentPresetGeneration = -1;
     this.resetNewSessionBottomFlip();
     this.resetModelFlowBottomFlip();
     if (this.settingsTab === 'presets') {
@@ -6648,10 +6796,16 @@ export struct MobileShell {
       if (this.newSessionPage === 'model') {
         return '选择模型';
       }
+      if (this.newSessionPage === 'preset') {
+        return localized(getContext(this), $r('app.string.mobile_agent_preset_title'));
+      }
       if (this.newSessionPage === 'permission') {
         return '会话权限';
       }
       return '新建会话';
+    }
+    if (this.sheet === 'agentPreset') {
+      return localized(getContext(this), $r('app.string.mobile_agent_preset_title'));
     }
     if (this.sheet === 'account') {
       return this.accountWebVisible() ? '登录 DeepSeek' : '账号管理';
@@ -6800,10 +6954,16 @@ export struct MobileShell {
       if (this.newSessionPage === 'model') {
         return '选择新会话使用的模型';
       }
+      if (this.newSessionPage === 'preset') {
+        return localized(getContext(this), $r('app.string.mobile_agent_preset_subtitle'));
+      }
       if (this.newSessionPage === 'permission') {
         return '选择当前新会话的权限模式';
       }
       return '工作空间、模型与会话权限';
+    }
+    if (this.sheet === 'agentPreset') {
+      return localized(getContext(this), $r('app.string.mobile_agent_preset_subtitle'));
     }
     if (this.sheet === 'account') {
       if (this.accountWebVisible()) {
@@ -9216,7 +9376,7 @@ export struct MobileShell {
   }
 
   private homeComposerChipExtra(): number {
-    return this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0;
+    return this.homeInput.plan || this.homeInput.goal.length > 0 || this.homeInput.agentPreset.length > 0 ? 46 : 0;
   }
 
   /** 首页是否在原生界面中可见：详情页、其他根页签和非激活期间不跟随键盘重排。 */
@@ -10826,7 +10986,7 @@ export struct MobileShell {
             .height(this.compactHome() ? 52 : 88)
             .width('100%')
 
-          if (this.homeInput.plan || this.homeInput.goal.length > 0) {
+          if (this.homeInput.plan || this.homeInput.goal.length > 0 || this.homeInput.agentPreset.length > 0) {
             Scroll() {
               Row({ space: 8 }) {
                 if (this.homeInput.plan) {
@@ -10892,6 +11052,43 @@ export struct MobileShell {
                     });
                   })
                 }
+                if (this.homeInput.agentPreset.length > 0) {
+                  Row({ space: 5 }) {
+                    WebUiIcon({ glyph: WebUiGlyph.AGENT_PRESET, iconSize: 13, color: Light.ACCENT, strokeWidth: 1.15 })
+                    Text(`${localized(getContext(this), $r('app.string.mobile_agent_preset_tag_prefix'))} · ${this.agentPresetText(this.homeInput.agentPreset)}`)
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(Light.ACCENT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ maxWidth: 150 })
+                    SymbolGlyph($r('sys.symbol.xmark'))
+                      .fontSize(12)
+                      .fontColor([Light.ACCENT])
+                  }
+                  .height(32)
+                  .padding({ left: 9, right: 8 })
+                  .borderRadius(RADIUS_TILE)
+                  .backgroundColor(Light.ACCENT_SOFT)
+                  .alignItems(VerticalAlign.Center)
+                  .accessibilityText($r('app.string.mobile_agent_preset_remove'))
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                  .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut })
+                    .combine(TransitionEffect.scale({ x: 0.86, y: 0.86 }).animation({
+                      duration: 300,
+                      curve: curves.springMotion(0.34, 0.82)
+                    })))
+                  .focusOnTouch(false)
+                  .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(true, event); })
+                  .onClick(() => {
+                    if (this.sending) {
+                      return;
+                    }
+                    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, (): void => {
+                      this.clearHomeAgentPreset();
+                    });
+                  })
+                }
               }
               .padding({ left: 1, right: 1 })
               .constraintSize({ minWidth: '100%' })
@@ -10918,7 +11115,7 @@ export struct MobileShell {
                   .fontSize(18)
                   .fontWeight(600)
                   .fontColor([this.homeInput.files.length > 0 || this.homeInput.plan || this.homeInput.goal.length > 0
-                    ? Light.ACCENT : Light.ICON])
+                    || this.homeInput.agentPreset.length > 0 ? Light.ACCENT : Light.ICON])
                   .rotate({ angle: this.homeToolsVisible ? 45 : 0 })
                   .animation({ duration: 280, curve: curves.springMotion(0.34, 0.82) })
               }
@@ -10926,7 +11123,7 @@ export struct MobileShell {
             .width(40)
             .height(40)
             .backgroundColor(this.homeInput.files.length > 0 || this.homeInput.plan || this.homeInput.goal.length > 0
-              ? Light.ACCENT_SOFT : Light.TILE_BG)
+              || this.homeInput.agentPreset.length > 0 ? Light.ACCENT_SOFT : Light.TILE_BG)
             .systemMaterial(tintedMaterial('thin', true,
               Light.GLASS_FILL, false, topControlLightColor(this.nativeDark)))
             .border({ width: 0.5, color: Light.TILE_BORDER })
@@ -16490,6 +16687,8 @@ export struct MobileShell {
         this.AddToolItem(WebUiGlyph.PLAN,
           this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
           !this.sending, () => { this.toggleHomePlanNext(); })
+        this.AddToolItem(WebUiGlyph.AGENT_PRESET, $r('app.string.mobile_agent_preset_title'),
+          !this.sending, () => { this.openHomeAgentPresetSheet(); })
         this.AddToolDivider()
         this.AddToolItem(WebUiGlyph.DOCUMENT_SCAN, $r('app.string.mobile_add_scan'),
           !this.homeAttachBusy && !this.sending, () => { this.openCaptureTools(true); })
@@ -20466,6 +20665,7 @@ export struct MobileShell {
         Column() {
           this.NewSessionOptionRow('工作空间', 'workspace', false)
           this.NewSessionOptionRow('模型', 'model', false)
+          this.NewSessionOptionRow('Agent 预设', 'preset', false)
           this.NewSessionOptionRow('会话权限', 'permission', true)
         }
         .width('100%')
@@ -20593,6 +20793,19 @@ export struct MobileShell {
   }
 
   @Builder
+  NewSessionPresetPage() {
+    Column() {
+      MobilePresetPicker({
+        presets: this.snap.presets,
+        selectedId: this.newAgentPreset,
+        onPick: (id: string): void => { this.pickNewSessionAgentPreset(id); }
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
   NewSessionPermissionPage() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
@@ -20653,6 +20866,8 @@ export struct MobileShell {
           this.WorkspaceSheetContent()
         } else if (this.newSessionPage === 'model') {
           this.NewSessionModelPage()
+        } else if (this.newSessionPage === 'preset') {
+          this.NewSessionPresetPage()
         } else if (this.newSessionPage === 'permission') {
           this.NewSessionPermissionPage()
         }
@@ -23088,6 +23303,12 @@ export struct MobileShell {
         this.SettingsSheetContent()
       } else if (this.sheet === 'new') {
         this.NewSessionSheetContent()
+      } else if (this.sheet === 'agentPreset') {
+        MobilePresetPicker({
+          presets: this.snap.presets,
+          selectedId: this.agentPresetSheetSelected(),
+          onPick: (id: string): void => { this.pickHomeAgentPreset(id); }
+        })
       } else if (this.sheet === 'workspace') {
         this.WorkspaceSheetContent()
       } else if (this.sheet === 'modelsettings' || this.sheet === 'addmodel') {

@@ -86,7 +86,7 @@ function checkLogic(page) {
     showArchived: false, collapsedGroupKeys: [], pendingArchivedIds: ['b'], pendingUnarchivedIds: ['a', 'b'],
     sessionGroupSource: groups, snap: { workspaceRows, sessions, archivedSessionIds: archived },
     active: true, tab: 'sessions', detailOpen: false, shortHomeViewport: false, homeViewportHeight: 0,
-    imeUnderlayHeight: 0, homeComposerY: -1, keyboardOpen: false, homeInput: { files: [], plan: false, goal: '' },
+    imeUnderlayHeight: 0, homeComposerY: -1, keyboardOpen: false, homeInput: { files: [], plan: false, goal: '', agentPreset: '' },
     hub: {
       hasMobileAttachmentDraft: () => { hubCalls.attachment++; return false; },
       mobileAttachmentDraftRevision: () => { hubCalls.revision++; return 0; }
@@ -246,6 +246,27 @@ function checkLogic(page) {
   state.homeInput.goal = '目标';
   assert.equal(state.homeComposerBlockHeight(), 290, '计划或目标条增加 46vp');
   assert.equal(state.homeComposerBarHeight(), 340);
+  state.homeInput.goal = '';
+  state.homeInput.agentPreset = 'standard';
+  assert.equal(state.homeComposerBlockHeight(), 290, '单独会话预设条增加 46vp');
+  assert.equal(state.homeComposerBarHeight(), 340);
+  state.keyboardOpen = true;
+  assert.equal(state.homeComposerBlockHeight(), 244, '紧凑布局下单独预设条增加 46vp');
+  assert.equal(state.homeComposerBarHeight(), 274);
+  state.keyboardOpen = false;
+  state.homeInput.goal = '目标';
+  assert.equal(state.homeComposerBlockHeight(), 290, '预设与目标共用一个条，不重复加高');
+  assert.equal(state.homeComposerBarHeight(), 340);
+  state.homeInput.goal = '';
+  state.homeInput.plan = true;
+  assert.equal(state.homeComposerBlockHeight(), 290, '预设与计划共用一个条，不重复加高');
+  assert.equal(state.homeComposerBarHeight(), 340);
+  state.homeInput.files = [{ name: 'a' }];
+  assert.equal(state.homeComposerBlockHeight(), 392, '预设与附件条叠加');
+  assert.equal(state.homeComposerBarHeight(), 442);
+  state.keyboardOpen = true;
+  assert.equal(state.homeComposerBlockHeight(), 346, '紧凑布局下预设与附件条叠加');
+  assert.equal(state.homeComposerBarHeight(), 376);
   for (const top of [18, 193, 270]) assert.equal(homeComposerTopY(top) + 15, top);
 }
 
@@ -265,7 +286,10 @@ if (process.argv.includes('--self-test')) {
     [checkLogic, 'if (this.homeComposerY >= 0 && !this.homeLayoutVisible()) {', 'if (false) {'],
     [checkLogic, 'if (this.homeComposerY >= 0 && !this.homeLayoutVisible()) {', 'if (this.homeComposerY >= 0) {'],
     [checkLogic, 'this.homeInput.files.length > 0 ? 102 : 0', 'this.homeInput.files.length > 0 ? 46 : 0'],
-    [checkLogic, 'this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0', 'this.homeInput.plan ? 46 : 0'],
+    [checkLogic, 'this.homeInput.plan || this.homeInput.goal.length > 0 ||', 'this.homeInput.plan ||'],
+    [checkLogic, '|| this.homeInput.agentPreset.length > 0 ? 46 : 0', '? 46 : 0'],
+    [checkLogic, 'return this.homeInput.plan || this.homeInput.goal.length > 0 || this.homeInput.agentPreset.length > 0 ? 46 : 0;',
+      'return (this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0) + (this.homeInput.agentPreset.length > 0 ? 46 : 0);'],
     [checkLogic, 'attachHub.mobileAttachmentDraftRevision()', '0']
   ];
   for (const [check, before, after] of mutations) {

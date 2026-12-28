@@ -364,7 +364,7 @@ async function verifyRegistry(service) {
   const streams = [], calls = [];
   let reopen = false;
   Object.assign(api, {
-    mobileHostId: 'first', hostRevision: 1, workspaceEpoch: 0, unaryReady: true, followEpoch: 0,
+    mobileHostId: 'first', hostRevision: 1, workspaceEpoch: 0, workspaceSelectionEpoch: 0, unaryReady: true, followEpoch: 0,
     workspaceRows: [], archivedIds: [], workspaceId: 'selected', workspacePath: '/selected', defaultWorkspace: '/default',
     outboxList: [], selectedSessionId: '', parkedOutboxes: new Map(), attachmentList: [], lastError: '',
     stopRunWatch() {}, notify() {}, record() {},
@@ -397,16 +397,31 @@ async function verifyRegistry(service) {
   assert.equal(api.workspaceRows.length, 0);
   assert.equal(api.archivedIds.length, 0);
   assert.equal(streams[0].stopped, 1);
+  assert.deepEqual([api.workspaceId, api.workspacePath, api.defaultWorkspace], ['', '', '/default'],
+    '切换主机清除旧工作区选择但保留默认工作区');
   api.refreshWorkspaceRegistry();
   streams[1].sink.onItem(baseline('second'));
   streams[0].sink.onItem(baseline('stale'));
   streams[0].sink.onError('closed', 'old');
   for (const call of calls) call.resolve({ ok: true, value: { archivedSessionIds: ['stale'], workspace: { workspaceId: 'stale' } } });
   await Promise.all(late);
+  assert.equal(await late[0], '', '旧主机的 ensureWorkspace 回包必须丢弃');
+  for (const result of await Promise.all(late.slice(1))) {
+    assert.equal(result.code, 'offline', '旧主机的写回包不能落到新主机');
+  }
   assert.equal(api.workspaceRows[0]?.title, 'second');
   assert.deepEqual(clone(api.archivedIds), ['second']);
-  assert.deepEqual([api.workspaceId, api.workspacePath, api.defaultWorkspace], ['selected', '/selected', '/default']);
+  assert.deepEqual([api.workspaceId, api.workspacePath, api.defaultWorkspace], ['', '', '/default'],
+    '过期回包不能污染新主机工作区或默认工作区');
   assert.equal(api.lastError, '');
+  const fresh = api.ensureWorkspace('/fresh');
+  calls.at(-1).resolve({ ok: true, value: { created: true, workspace: { workspaceId: 'fresh' } } });
+  assert.equal(await fresh, '工作区已注册：/fresh');
+  assert.deepEqual([api.workspaceId, api.workspacePath, api.defaultWorkspace], ['fresh', '/fresh', '/default']);
+  api.bindMobileHost('second');
+  assert.deepEqual([api.workspaceId, api.workspacePath, api.defaultWorkspace], ['fresh', '/fresh', '/default'],
+    '同一主机重连保留已选工作区和默认工作区');
+  assert.equal(streams[1].stopped, 0);
   reopen = true;
   api.refreshWorkspaceRegistry();
   assert.equal(streams[1].stopped, 1);
@@ -464,12 +479,15 @@ if (process.argv.includes('--self-test')) {
     assert.AssertionError);
   for (const source of [
     hub.replace('this.workspaceRows = [];', ''), hub.replace('this.archivedIds = [];', ''),
+    hub.replace("this.workspaceId = '';", ''), hub.replace("this.workspacePath = '';", ''),
+    hub.replace("if (host !== this.hostRevision || selection !== this.workspaceSelectionEpoch) { return ''; }",
+      "if (false) { return ''; }"),
     hub.replace('if (current()) { this.handleWorkspaceFrame(value); }', 'this.handleWorkspaceFrame(value);'),
     hub.replace('this.workspaceEpoch === epoch', 'true')
   ]) {
     assert.notEqual(source, hub);
     await assert.rejects(verifyRegistry(source), assert.AssertionError);
   }
-  console.log('PASS 消息搜索自测检出 19 项回归');
+  console.log('PASS 消息搜索自测检出 22 项回归');
 }
 console.log('PASS 消息搜索协议、查询防抖、响应乱序、上下文隔离、降级及日志脱敏');

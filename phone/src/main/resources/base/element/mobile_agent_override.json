@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "mobile_agent_preset_title",
+      "value": "Agent 预设"
+    },
+    {
+      "name": "mobile_agent_preset_subtitle",
+      "value": "仅对这次新会话生效，不影响默认预设"
+    },
+    {
+      "name": "mobile_agent_preset_tag_prefix",
+      "value": "预设"
+    },
+    {
+      "name": "mobile_agent_preset_remove",
+      "value": "取消 Agent 预设"
+    }
+  ]
+}
