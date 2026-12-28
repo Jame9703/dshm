@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+/** Pending plan preview. Run with --self-test to check negative cases. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL('../phone/src/main/' + path, import.meta.url), 'utf8').replaceAll('\r','');
+const source = read('ets/mobile/MobileShell.ets');
+const labels = JSON.parse(read('resources/base/element/mobile_plan_review.json')).string;
+function verify(text) {
+  function method(name) {
+    const found = text.match(new RegExp('^  (?:private )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
+    assert.ok(found, name);
+    return found[0];
+  }
+  const layer = method('PendingSheetLayer');
+  assert.ok(method('PendingCard').includes('planHeaderProvided: this.pendingReviewText().length > 0'));
+  assert.match(layer, /Number\(current.height\) < Number\(previous.height\)/);
+  assert.ok(read('ets/mobile/MobileQuestionCard.ets').includes('this.planHeaderProvided ? Visibility.None : Visibility.Visible'));
+  const action = method('reviewAction');
+  assert.ok(layer.includes('Scroll(this.pendingReviewScroller)'));
+  assert.match(layer,/visibility\(this.reviewingPlan\(\) \? Visibility.Hidden : Visibility.Visible\)/);
+  assert.ok(layer.includes('.enabled(!this.reviewingPlan())'));
+  assert.match(layer,/if \(this.reviewingPlan\(\)\) \{\s+MobilePlanPreview\(\{\s+markdown: this.pendingReviewText\(\)/);
+  for (const id of ['read','back','options']) assert.ok(layer.includes("this.ReviewControl(this.pendingSheetKey, '" + id + "'"));
+  for (const label of labels) assert.ok(label.value.trim() && layer.includes('app.string.' + label.name));
+  assert.ok(method('ReviewControl').includes('.systemMaterial('));
+  assert.ok(method('hidePendingSheet').includes("this.pendingReviewKey = '';"));
+  assert.ok(method('syncPendingSheet').includes('this.pendingReviewKey !== key'));
+  assert.doesNotMatch(action,/submit\(|answerQuestion|decidePending|closeSheet|hidePendingSheet/);
+  const code = 'class Review {\n' + ['pendingReviewText','reviewingPlan','reviewAction','keepReviewActionsVisible'].map(method).join('\n') + '\n}\nReview';
+  const Review = runInNewContext(stripTypeScriptTypes(code), {PendingKind: {QUESTION:'question'}, Edge:{Bottom:'bottom'}});
+  const item = {sessionId:'A',kind:'question',questions:[{planReview:true,detail:'Test plan'}]};
+  let focusClears=0, scrolls=0, current='A', active=true;
+  const ui = Object.assign(new Review(), {
+    composerSession:'A',pendingReviewKey:'',pendingSheetKey:'first',
+    pendingSheetItems:()=>[item],pendingSheetAllowed:()=>active,
+    hub:{snapshot:()=>({selectedSessionId:current})},
+    getUIContext:()=>({getFocusController:()=>({clearFocus(){focusClears++}})}),
+    pendingReviewScroller:{scrollEdge(edge){ assert.equal(edge,'bottom'); scrolls++ }}
+  });
+  assert.equal(ui.pendingReviewText(),'Test plan');
+  ui.reviewAction('first','read');
+  assert.equal(ui.reviewingPlan(),true);
+  ui.reviewAction('first','options');
+  assert.equal(scrolls,0);
+  ui.reviewAction('first','back');
+  assert.equal(ui.reviewingPlan(),false);
+  ui.reviewAction('first','options');
+  assert.equal(scrolls,1);
+  assert.ok(focusClears > 0);
+  ui.reviewAction('first','read');
+  ui.pendingSheetKey='next';
+  assert.equal(ui.reviewingPlan(),false);
+  ui.reviewAction('first','options');
+  current='B';
+  ui.reviewAction('next','options');
+  current='A'; active=false;
+  ui.reviewAction('next','options');
+  assert.equal(scrolls,1);
+  active=true;
+  ui.pendingSheetVisible = true;
+  ui.reviewEditorKey = 'first';
+  ui.keepReviewActionsVisible();
+  assert.equal(scrolls, 1, '过期输入焦点不得干扰下一个待答项');
+  ui.reviewEditorKey = 'next';
+  ui.keepReviewActionsVisible();
+  assert.equal(scrolls, 2);
+  scrolls = 1;
+  for (const bad of [{kind:'approval'},{sessionId:'B'},{questions:[]},
+    {questions:[{detail:'raw',planReview:false}]},{questions:[...item.questions,...item.questions]}]) {
+    ui.pendingSheetItems = () => [{...item,...bad}];
+    assert.equal(ui.pendingReviewText(),'');
+    ui.reviewAction('next','options');
+    assert.equal(scrolls,1);
+  }
+}
+verify(source);
+if (process.argv.includes('--self-test')) {
+  for (const [before,after] of [
+    ['key !== this.pendingSheetKey || !this.pendingSheetAllowed()', 'false'],
+    ['this.pendingReviewKey === this.pendingSheetKey &&',''],
+    ["action === 'options' && !this.reviewingPlan()", "action === 'options'"],
+    ['item.questions?.length !== 1','!item.questions?.length'],
+    ['!item.questions[0].planReview','false'],
+    ['.visibility(this.reviewingPlan() ? Visibility.Hidden : Visibility.Visible)', ''],
+    ['this.pendingReviewScroller.scrollEdge(Edge.Bottom);','']
+  ]) {
+    assert.ok(source.includes(before));
+    assert.throws(()=>verify(source.replace(before,after)),assert.AssertionError,before);
+  }
+}
+console.log('PASS 待审计划全文、返回、定位审核、换题及会话隔离');

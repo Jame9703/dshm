@@ -241,6 +241,7 @@ import {
   RADIUS_PILL,
   RADIUS_TILE,
   accentTint,
+  neutralTint,
   dangerTint,
   isNativeDark,
   sessionSegmentMaterial,
@@ -1489,6 +1490,9 @@ export struct MobileShell {
   /** 待答/授权浮窗：前台会话详情有可答项时自动弹出，只能由明确回答/跳过或 Host 撤回结束。 */
   @State private pendingSheetVisible: boolean = false;
   @State private pendingSheetKey: string = '';
+  @State private pendingReviewKey: string = '';
+  private pendingReviewScroller: Scroller = new Scroller();
+  private reviewEditorKey: string = '';
   private pendingSheetIdentity: WeakMap<PendingItem, number> = new WeakMap<PendingItem, number>();
   private pendingSheetIdentitySeq: number = 0;
   /** 待答浮窗绑定身份：每次重新展示递增；退场只允许清理对应票据，不能误伤后续浮窗。 */
@@ -14720,6 +14724,9 @@ export struct MobileShell {
         if (this.pendingSheetKey !== key) {
           this.pendingSheetKey = key;
         }
+        if (this.pendingReviewKey.length > 0 && this.pendingReviewKey !== key) {
+          this.pendingReviewKey = '';
+        }
         return;
       }
     }
@@ -14734,6 +14741,8 @@ export struct MobileShell {
   }
 
   private hidePendingSheet(): void {
+    this.reviewEditorKey = '';
+    this.pendingReviewKey = '';
     if (this.pendingSheetVisible) {
       this.pendingSheetTicket = this.pendingSheetShowTicket;
       this.pendingSheetVisible = false;
@@ -14781,42 +14790,127 @@ export struct MobileShell {
     return height;
   }
 
+  /** Only a live single-question plan can enter this read-only page. */
+  private pendingReviewText(): string {
+    const item: PendingItem | undefined = this.pendingSheetItems()[0];
+    if (!item || item.kind !== PendingKind.QUESTION || item.questions?.length !== 1 ||
+      item.sessionId !== this.composerSession || !item.questions[0].planReview) {
+      return '';
+    }
+    return item.questions[0].detail;
+  }
+
+  private reviewingPlan(): boolean {
+    return this.pendingReviewKey.length > 0 && this.pendingReviewKey === this.pendingSheetKey &&
+      this.pendingReviewText().length > 0;
+  }
+
+  private keepReviewActionsVisible(): void {
+    if (!this.reviewEditorKey || this.reviewEditorKey !== this.pendingSheetKey ||
+      !this.pendingSheetVisible || this.reviewingPlan() || !this.pendingReviewText()) { return; }
+    this.pendingReviewScroller.scrollEdge(Edge.Bottom);
+  }
+
+  private reviewAction(key: string, action: string): void {
+    if (!key || key !== this.pendingSheetKey || !this.pendingSheetAllowed() ||
+      !this.pendingReviewText() || this.hub.snapshot().selectedSessionId !== this.composerSession) {
+      return;
+    }
+    this.getUIContext().getFocusController().clearFocus();
+    if (action === 'read') {
+      this.pendingReviewKey = key;
+    } else if (action === 'back') {
+      this.pendingReviewKey = '';
+    } else if (action === 'options' && !this.reviewingPlan()) {
+      this.pendingReviewScroller.scrollEdge(Edge.Bottom);
+    }
+  }
+
+  @Builder
+  ReviewControl(key: string, action: string, label: Resource) {
+    Button(label)
+      .height(36)
+      .fontSize(13)
+      .fontColor(Light.ACCENT)
+      .padding({ left: 12, right: 12 })
+      .backgroundColor(Light.ACCENT_SOFT)
+      .systemMaterial(actionButtonMaterial(neutralTint()))
+      .focusOnTouch(false)
+      .onClick((): void => { this.reviewAction(key, action); })
+  }
+
   @Builder
   PendingSheetLayer() {
     Column({ space: 8 }) {
-      Row({ space: 10 }) {
-        SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-          .fontSize(18)
-          .fontColor([Light.WARNING])
-        Column({ space: 2 }) {
-          Text($r('app.string.mobile_pending_sheet_title'))
-            .fontSize(18)
+      Row({ space: 8 }) {
+        if (this.pendingReviewText().length > 0) {
+          WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 19, color: Light.ACCENT })
+          Text(this.reviewingPlan() ? $r('app.string.mobile_plan_full_title') : $r('app.string.mobile_plan_review'))
+            .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(Light.TEXT)
-          Text($r('app.string.mobile_pending_sheet_hint'))
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
+            .layoutWeight(1)
+          if (this.reviewingPlan()) {
+            this.ReviewControl(this.pendingSheetKey, 'back', $r('app.string.mobile_plan_back_review'))
+          } else {
+            this.ReviewControl(this.pendingSheetKey, 'read', $r('app.string.mobile_plan_read_full'))
+            this.ReviewControl(this.pendingSheetKey, 'options', $r('app.string.mobile_plan_to_options'))
+          }
+        } else {
+          SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+            .fontSize(18)
+            .fontColor([Light.WARNING])
+          Column({ space: 2 }) {
+            Text($r('app.string.mobile_pending_sheet_title'))
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Light.TEXT)
+            Text($r('app.string.mobile_pending_sheet_hint'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
       }
       .width('100%')
       .padding({ left: 4, right: 4, top: 2, bottom: 2 })
 
-      Scroll() {
-        Column({ space: 12 }) {
-          ForEach(this.pendingSheetItems(), (item: PendingItem) => {
-            this.PendingCard(item);
-          }, (item: PendingItem): string => this.pendingSheetItemKey(item))
+      Stack({ alignContent: Alignment.Top }) {
+        // Retain the card, answer draft and scroll offset throughout the preview.
+        Scroll(this.pendingReviewScroller) {
+          Column({ space: 12 }) {
+            ForEach(this.pendingSheetItems(), (item: PendingItem) => {
+              this.PendingCard(item);
+            }, (item: PendingItem): string => this.pendingSheetItemKey(item))
+          }
+          .width('100%')
+          .padding({ bottom: 8 })
         }
         .width('100%')
-        .padding({ bottom: 8 })
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onAreaChange((previous: Area, current: Area): void => {
+          if (Number(current.height) < Number(previous.height)) { this.keepReviewActionsVisible(); }
+        })
+        .visibility(this.reviewingPlan() ? Visibility.Hidden : Visibility.Visible)
+        .enabled(!this.reviewingPlan())
+        if (this.reviewingPlan()) {
+          MobilePlanPreview({
+            markdown: this.pendingReviewText(),
+            bodyFamily: this.chatTextFamily,
+            codeFamily: this.chatCodeFamily,
+            bodySize: this.chatBodyFontSize,
+            codeSize: this.chatCodeFontSize
+          })
+            .width('100%')
+            .height('100%')
+        }
       }
       .width('100%')
       .layoutWeight(1)
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .height('100%')
@@ -14900,6 +14994,14 @@ export struct MobileShell {
         }
         MobileQuestionCard({
           draft: questionDraftFor(item),
+          planHeaderProvided: this.pendingReviewText().length > 0,
+          reviewFocus: (focused: boolean): void => {
+            const key: string = this.pendingSheetItemKey(item);
+            if (key !== this.pendingSheetKey) { return; }
+            this.reviewEditorKey = focused ? key : '';
+            if (focused) { this.keepReviewActionsVisible(); }
+          },
+          reviewGrew: (): void => { this.keepReviewActionsVisible(); },
           waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,
           watchWait: (update: (state: string, seconds: number) => void): QuestionWait | undefined =>
             this.hub.watchQuestionWait(item, update),

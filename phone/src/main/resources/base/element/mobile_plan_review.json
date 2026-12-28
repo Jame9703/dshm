@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "mobile_plan_full_title", "value": "计划全文" },
+    { "name": "mobile_plan_back_review", "value": "返回审核" },
+    { "name": "mobile_plan_read_full", "value": "查看全文" },
+    { "name": "mobile_plan_to_options", "value": "前往审核" }
+  ]
+}

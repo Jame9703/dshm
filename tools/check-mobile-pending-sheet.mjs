@@ -60,7 +60,7 @@ function verifyView(source, resources) {
   const layer = source.match(/^  PendingSheetLayer\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   assert.match(layer, /ForEach\(this\.pendingSheetItems\(\), \(item: PendingItem\) => \{\s+this\.PendingCard\(item\);/, '待答卡只由浮窗按当前条目挂载');
   assert.match(layer, /\(item: PendingItem\): string => this\.pendingSheetItemKey\(item\)/, '浮窗按唯一键重建待答卡');
-  assert.match(layer, /Scroll\(\)/, '浮窗内容可滚动避让键盘');
+  assert.match(layer, /Scroll\(this\.pendingReviewScroller\)/, '浮窗内容可滚动避让键盘');
   assert.match(layer, /mobile_pending_sheet_title/);
   assert.match(layer, /mobile_pending_sheet_hint/);
 
@@ -784,7 +784,7 @@ if (process.argv.includes('--self-test')) {
     ['检出等待提示脱离浮窗可见性', source => mutate(source,
       'waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,',
       'waitVisible: this.detailOpen && this.appForegroundActive,')],
-    ['检出浮窗未挂载待答卡', source => mutate(source, '            this.PendingCard(item);\n', '')],
+    ['检出浮窗未挂载待答卡', source => mutate(source, '              this.PendingCard(item);\n', '')],
     ['检出普通行重复挂载待答卡', source => mutateInMethod(source, 'rebuildConversationRows',
       'pending: undefined', 'pending: this.pendingForSelected()[0]')],
     ['检出消息列表重复挂载待答卡', mutateRowMount],

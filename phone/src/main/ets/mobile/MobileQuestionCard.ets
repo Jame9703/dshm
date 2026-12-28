@@ -278,6 +278,9 @@ export struct MobileQuestionCard {
     (): QuestionWait | undefined => undefined;
   private wait: QuestionWait | undefined = undefined;
   @Prop canCancel: boolean = false;
+  @Prop planHeaderProvided: boolean = false;
+  reviewFocus: (focused: boolean) => void = (_focused: boolean): void => {};
+  reviewGrew: () => void = (): void => {};
   @Prop bodySize: number = 15;
   @Prop codeSize: number = 13;
   @Prop bodyFamily: string = '';
@@ -716,8 +719,11 @@ export struct MobileQuestionCard {
             .backgroundColor(Light.FIELD_BG)
             .borderRadius(14)
             .enabled(!this.draft.submitting)
-            .onFocus((): void => { this.wait?.focus(true); })
-            .onBlur((): void => { this.wait?.focus(false); })
+            .onFocus((): void => { this.wait?.focus(true); if (this.planHeaderProvided) { this.reviewFocus(true); } })
+            .onBlur((): void => { this.wait?.focus(false); if (this.planHeaderProvided) { this.reviewFocus(false); } })
+            .onAreaChange((previous: Area, current: Area): void => {
+              if (this.planHeaderProvided && Number(current.height) > Number(previous.height)) { this.reviewGrew(); }
+            })
             .onChange((text: string): void => {
               if (text !== this.draft.custom) { this.takeTime(); }
               this.draft.edit(text);
@@ -840,6 +846,7 @@ export struct MobileQuestionCard {
         }
       }
       .width('100%')
+      .visibility(this.planHeaderProvided ? Visibility.None : Visibility.Visible)
       if (this.waitState) {
         this.WaitStatus()
       }
