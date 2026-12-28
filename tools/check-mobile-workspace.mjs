@@ -21,7 +21,7 @@ function take(source, name, method = false) {
   return part[0];
 }
 
-function compile(impl) {
+function compile(impl, hubImpl = hub) {
   const code = [
     ...aliases.match(/^export const WORKSPACE_FILES_\w+_ENDPOINT:.*$/gm),
     wire.match(/^export const WORKSPACE_ROOT_REQUEST_PATH:.*$/m)[0], json,
@@ -31,11 +31,12 @@ function compile(impl) {
       'emptyFileNodes', 'containsPath'].map(name => take(wire, name)),
     take(files, 'previewKindOf'), take(files, 'languageOf'),
     impl.replace(/^import [^;]*;/gm, ''),
+    take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
     ...['fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
       'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'bindMobileHost', 'deliverablePaths']
-      .map(name => take(hub, name, true)),
-    '}', 'Hub'
+      .map(name => take(hubImpl, name, true)),
+    '}', '({ Hub, workspaceDocumentPath })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
@@ -54,7 +55,7 @@ const root = () => ok({ path: '', entries: [entry('a.txt'), entry('b.txt'), entr
   entry('link', 'symlink'), entry('..'), entry('a/b'), entry('other', 'other')], truncated: false });
 
 function fixture(Hub) {
-  const calls = [], watches = [], uploads = [], hooks = new Map();
+  const calls = [], watches = [], uploads = [], uploadArgs = [], hooks = new Map();
   const rows = Array.from({ length: 250 }, (_, i) => 'text-' + (i + 1));
   const raw = { projections: { values: { workingDirectory: '/sandbox/project' } } };
   const host = {
@@ -88,15 +89,24 @@ function fixture(Hub) {
         return ok({ ...id, offset: range.offset, lines: chunk.length, text, eof });
       }
       throw new Error('unexpected ' + name);
+    },
+    async workspaceBytes(scope, path, absolutePath, version, bytes) {
+      const override = hooks.get('workspaceBytes');
+      if (override) return override({ scope, path, absolutePath, version, bytes });
+      return new Uint8Array(bytes).fill(0x41);
     }
   };
   const api = Object.assign(new Hub(), {
     conn: host, mobileHostId: 'local', mobileAttachmentScoped: true, hostRevision: 1,
     selectedSessionId: 's', unaryReady: true, sessions: [{ id: 's', cwd: '/old', raw }], trajectoryList: [],
     outboxList: [], parkedOutboxes: new Map(), stopRunWatch() {}, notify() {},
-    attachLocalFile(name, data, bytes) { uploads.push({ name, data, bytes }); return { ok: true }; }
+    attachLocalFile(name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument) {
+      uploads.push({ name, data, bytes });
+      uploadArgs.push({ name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument });
+      return { ok: true };
+    }
   });
-  return { api, host, hooks, calls, raw, watches, uploads };
+  return { api, host, hooks, calls, raw, watches, uploads, uploadArgs };
 }
 
 function textHost(Hub, input, legacy = false) {
@@ -167,8 +177,8 @@ async function verifyAttachments(Hub) {
   }
 }
 
-async function verify(impl) {
-  const Hub = compile(impl);
+async function verify(impl = browser, hubImpl = hub) {
+  const { Hub, workspaceDocumentPath } = compile(impl, hubImpl);
   const { api, calls, watches, host, hooks, uploads } = fixture(Hub);
   await api.openWorkspace('s');
   const tree = api.fileBrowser;
@@ -310,6 +320,101 @@ async function verify(impl) {
   await windows.api.openFile('a.txt', 'a.txt');
   assert.equal(windows.api.fileBrowser.preview.startLine, 1);
   await verifyAttachments(Hub);
+  await verifyDocumentAttachments(Hub, workspaceDocumentPath);
+}
+
+const DOCUMENT_NAMES = ['report.docx', 'data.xlsx', 'deck.pptx', 'guide.PDF', 'notes.txt'];
+
+async function openDocumentBrowser(Hub, overrides = {}) {
+  const f = fixture(Hub);
+  Object.assign(f.api, overrides);
+  f.hooks.set('list', args => {
+    if (args.path === '.') return ok({ path: '', entries: [entry('docs', 'directory')], truncated: false });
+    if (args.path === 'docs') {
+      return ok({ path: 'docs', entries: DOCUMENT_NAMES.map(name => entry(name)), truncated: false });
+    }
+    return ok({ path: args.path, entries: [], truncated: false });
+  });
+  await f.api.openWorkspace('s');
+  await f.api.toggleDirectory('docs');
+  return f;
+}
+
+async function verifyDocumentAttachments(Hub, workspaceDocumentPath) {
+  for (const path of ['report.docx', 'docs/report.docx', 'docs/data.xlsx', 'docs/deck.pptx', 'docs/guide.PDF',
+    '团队/2026 汇总.xlsx']) {
+    assert.equal(workspaceDocumentPath(path), path);
+  }
+  const unsafe = [
+    '', '..', '../private.docx', 'docs/../private.docx', '/sandbox/project/docs/report.docx', '/report.docx',
+    'C:/docs/report.docx', 'docs\\report.docx', '~/report.docx', 'docs//report.docx', 'docs/./report.docx',
+    'docs/report.docx ', ' docs/report.docx', 'docs/report.docx.', 'docs/.docx',
+    'docs/a\r\n附件 2 注入.docx', 'docs/a\nb.docx', 'docs/a\rb.docx', 'docs/a\u0000b.docx',
+    'docs/a\u007fb.docx', 'docs/a\u202eb.docx', 'docs/a\u2066b.docx', 'docs/a\u2028b.docx',
+    'docs/a.txt', 'docs/a.docx.txt', 'docs/a', 'docs/a:stream.docx', 'docs/a?x.docx', 'docs/a*.docx'
+  ];
+  for (const path of unsafe) assert.equal(workspaceDocumentPath(path), '', JSON.stringify(path));
+
+  const local = await openDocumentBrowser(Hub, { mobileHostId: '' });
+  for (const [name, path] of [['report.docx', 'docs/report.docx'], ['data.xlsx', 'docs/data.xlsx'],
+    ['deck.pptx', 'docs/deck.pptx'], ['guide.PDF', 'docs/guide.PDF']]) {
+    await local.api.openFile(path, name);
+    const page = local.api.fileBrowser.preview;
+    assert.equal(page.kind, 'binary', name);
+    assert.equal(page.note, '', name);
+    const before = local.uploadArgs.length;
+    const outcome = await local.api.attachWorkspaceFile(path, name, page.size);
+    assert.equal(outcome.ok, true, name);
+    assert.equal(local.uploadArgs.length, before + 1, name);
+    const args = local.uploadArgs.at(-1);
+    assert.equal(args.workspaceDocument, path, '本机显式选择工作区文档只传相对路径 ' + name);
+    assert.equal(args.workspaceCopy, undefined, '工作区文档不得混入普通导入副本名 ' + name);
+    assert.ok(!JSON.stringify(args).includes(local.host.root), '不得向 attachLocalFile 泄露绝对路径 ' + name);
+  }
+
+  for (const overrides of [{ mobileHostId: 'remote' }, { mobileAttachmentScoped: false }]) {
+    const other = await openDocumentBrowser(Hub, overrides);
+    await other.api.openFile('docs/report.docx', 'report.docx');
+    const page = other.api.fileBrowser.preview;
+    const before = other.uploadArgs.length;
+    assert.equal((await other.api.attachWorkspaceFile(page.path, page.name, page.size)).ok, true);
+    assert.equal(other.uploadArgs.length, before + 1);
+    assert.equal(other.uploadArgs.at(-1).workspaceDocument, undefined, '非本机显式选择不得携带 workspaceDocument');
+    assert.ok(!JSON.stringify(other.uploadArgs.at(-1)).includes(other.host.root));
+  }
+
+  const changed = await openDocumentBrowser(Hub, { mobileHostId: '' });
+  await changed.api.openFile('docs/report.docx', 'report.docx');
+  const page = changed.api.fileBrowser.preview;
+  const before = changed.uploadArgs.length;
+  changed.host.version = 'v2';
+  assert.equal((await changed.api.attachWorkspaceFile(page.path, page.name, page.size)).ok, false,
+    '文件在预览后变化必须拒绝附加');
+  assert.equal(changed.uploadArgs.length, before);
+
+  changed.host.version = 'v1';
+  await changed.api.openFile('docs/report.docx', 'report.docx');
+  let reopened = changed.api.fileBrowser.preview;
+  let stats = 0;
+  changed.hooks.set('stat', () => ok({ absolutePath: changed.host.root + '/docs/report.docx',
+    version: ++stats === 1 ? 'v1' : 'v2', bytes: 4800 }));
+  assert.equal((await changed.api.attachWorkspaceFile(reopened.path, reopened.name, reopened.size)).ok, false,
+    '读取原件期间版本变化必须拒绝附加');
+  assert.equal(stats, 2);
+  assert.equal(changed.uploadArgs.length, before);
+  changed.hooks.delete('stat');
+
+  changed.host.version = 'v1';
+  await changed.api.openFile('docs/report.docx', 'report.docx');
+  reopened = changed.api.fileBrowser.preview;
+  stats = 0;
+  changed.hooks.set('stat', () => ok({ absolutePath: changed.host.root + '/docs/report.docx',
+    version: 'v1', bytes: ++stats === 1 ? 4800 : 4801 }));
+  assert.equal((await changed.api.attachWorkspaceFile(reopened.path, reopened.name, reopened.size)).ok, false,
+    '读取原件期间大小变化必须拒绝附加');
+  assert.equal(stats, 2);
+  assert.equal(changed.uploadArgs.length, before);
+  changed.hooks.delete('stat');
 }
 
 await verify(browser);
@@ -332,6 +437,22 @@ if (process.argv.includes('--self-test')) {
     const changed = browser.replaceAll(source, replacement);
     assert.notEqual(changed, browser, source);
     await assert.rejects(verify(changed), assert.AssertionError, '未检出 ' + source);
+  }
+  for (const [source, replacement] of [
+    ["if (part.length === 0 || part === '.' || part === '..' || part.trim() !== part || part.endsWith('.')) {",
+      'if (part.length === 0) {'],
+    ['\\u0000-\\u001f\\u007f-\\u009f', ''],
+    ["path.startsWith('/') || path === '~' || path.startsWith('~/') ||", "path.startsWith('/') ||"],
+    ["if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') { return ''; }",
+      "if (ext.length === 0) { return ''; }"],
+    ['documentPath.length > 0 ? documentPath : undefined', 'content.absolutePath'],
+    ['documentPath.length > 0 ? documentPath : undefined', 'undefined'],
+    ['if (this.mobileAttachmentScoped === true && this.mobileHostId.length === 0) {\n        const preview: FilePreview',
+      'if (this.mobileAttachmentScoped === true) {\n        const preview: FilePreview']
+  ]) {
+    const changed = hub.replace(source, replacement);
+    assert.notEqual(changed, hub, source);
+    await assert.rejects(verify(browser, changed), assert.AssertionError, '未检出 ' + source);
   }
 }
 console.log('PASS 手机目录与文本预览：定位、版本、分页、订阅、乱序隔离和 UTF-8 附件原件');

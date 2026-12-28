@@ -11,6 +11,7 @@ import { KEY_ACTIVE_HOST_ID } from 'platform';
 
 const OUTPUT_LIMIT: number = 24576;
 const INPUT_LIMIT: number = 4096;
+const HISTORY_LIMIT: number = 20;
 
 /** Command output only: ignore terminal control strings, including split OSC sequences. */
 class MobileTerminalOutput {
@@ -46,6 +47,10 @@ class MobileTerminalOutput {
     }
     this.text = text.length > OUTPUT_LIMIT ? text.slice(-OUTPUT_LIMIT) : text;
   }
+
+  clear(): void {
+    this.text = '';
+  }
 }
 
 export class MobileTerminalClient {
@@ -72,6 +77,10 @@ export class MobileTerminalClient {
   private outputSequence: number = -1;
   private deadline: number = -1;
   private publishTimer: number = -1;
+  private history: string[] = [];
+  private historyCursor: number = -1;
+  private historyDraft: string = '';
+  private inflight: string = '';
 
   constructor(sessionId: string, hostId: string, changed: () => void) {
     this.sessionId = sessionId;
@@ -81,6 +90,57 @@ export class MobileTerminalClient {
 
   transcript(): string {
     return this.output.text;
+  }
+
+  historyCount(): number {
+    return this.history.length;
+  }
+
+  browsingHistory(): boolean {
+    return this.historyCursor >= 0;
+  }
+
+  historyUp(currentLine: string): string | undefined {
+    if (this.history.length === 0) return undefined;
+    if (this.historyCursor < 0) {
+      this.historyCursor = this.history.length - 1;
+      this.historyDraft = currentLine;
+    } else if (this.historyCursor > 0) {
+      this.historyCursor--;
+    } else {
+      return undefined;
+    }
+    return this.history[this.historyCursor];
+  }
+
+  historyDown(): string | undefined {
+    if (this.historyCursor < 0) return undefined;
+    if (this.historyCursor < this.history.length - 1) {
+      this.historyCursor++;
+      return this.history[this.historyCursor];
+    }
+    this.historyCursor = -1;
+    const draft: string = this.historyDraft;
+    this.historyDraft = '';
+    return draft;
+  }
+
+  clearScreen(): void {
+    this.output.clear();
+    this.changed();
+  }
+
+  private resetHistoryCursor(): void {
+    this.historyCursor = -1;
+    this.historyDraft = '';
+  }
+
+  private remember(line: string): void {
+    this.resetHistoryCursor();
+    if (!line.trim()) return;
+    if (this.history.length > 0 && this.history[this.history.length - 1] === line) return;
+    this.history.push(line);
+    if (this.history.length > HISTORY_LIMIT) this.history.shift();
   }
 
   private sameHost(): boolean {
@@ -242,11 +302,14 @@ export class MobileTerminalClient {
       }
       this.clearDeadline();
       this.pending = false;
+      const sent: string = this.inflight;
+      this.inflight = '';
       if (getString(value, 'refusal') !== undefined) {
         this.writable = false;
         this.status = 'readonly';
       } else {
         this.acknowledged = sequence;
+        this.remember(sent);
       }
     }
     this.changed();
@@ -267,6 +330,7 @@ export class MobileTerminalClient {
     }
     this.inputSequence++;
     this.pending = true;
+    this.inflight = line;
     this.status = 'ready';
     this.waitForReply();
     this.changed();
@@ -278,6 +342,9 @@ export class MobileTerminalClient {
     this.alive = false;
     this.writable = false;
     this.pending = false;
+    this.inflight = '';
+    this.history = [];
+    this.resetHistoryCursor();
     this.clearDeadline();
     if (this.publishTimer >= 0) {
       clearTimeout(this.publishTimer);

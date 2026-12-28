@@ -194,6 +194,85 @@ async function verify(clientSource, muxSource) {
     assert.equal(closes().length, 1);
     assert.equal(carrier.streams.size, 0);
   }
+  {
+    const { terminal, messages, inputs, open, baseline } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    let outSeq = 40;
+    const output = data => sink.onItem({ type: 'output', sequence: ++outSeq, data });
+    const sent = async line => {
+      const before = inputs().length;
+      await terminal.send(line);
+      assert.equal(inputs().length, before + 1);
+      sink.onItem({ type: 'ack', sequence: terminal.inputSequence });
+      assert.equal(terminal.pending, false);
+    };
+    await sent('ls');
+    assert.equal(terminal.historyCount(), 1, 'record accepted command after ack');
+    await sent('ls');
+    assert.equal(terminal.historyCount(), 1, 'dedupe consecutive duplicate');
+    await sent('pwd');
+    assert.equal(terminal.historyCount(), 2);
+    await terminal.send('unacked');
+    assert.equal(terminal.historyCount(), 2, 'not recorded before ack');
+    sink.onItem({ type: 'ack', sequence: terminal.inputSequence });
+    assert.equal(terminal.historyCount(), 3);
+    const sentBefore = inputs().length;
+    assert.equal(terminal.browsingHistory(), false);
+    assert.equal(terminal.historyUp('draft'), 'unacked');
+    assert.equal(terminal.historyUp('ignored'), 'pwd');
+    assert.equal(terminal.historyUp(''), 'ls');
+    assert.equal(terminal.historyUp(''), undefined, 'stay at oldest');
+    assert.equal(terminal.historyDown(), 'pwd');
+    assert.equal(terminal.historyDown(), 'unacked');
+    assert.equal(terminal.browsingHistory(), true);
+    assert.equal(terminal.historyDown(), 'draft', 'restore unsent draft at end');
+    assert.equal(terminal.browsingHistory(), false);
+    assert.equal(terminal.historyDown(), undefined, 'no downward beyond newest');
+    assert.equal(inputs().length, sentBefore, 'history navigation never sends');
+    output('hello\r\n');
+    assert.equal(terminal.transcript(), '$ hello\n');
+    const wireBefore = messages.length;
+    const ackBefore = terminal.acknowledged;
+    assert.equal(terminal.historyUp('keep'), 'unacked');
+    terminal.clearScreen();
+    assert.equal(terminal.transcript(), '', 'clear only local display buffer');
+    assert.equal(messages.length, wireBefore, 'clear sends nothing');
+    assert.equal(terminal.historyCount(), 3);
+    assert.equal(terminal.acknowledged, ackBefore);
+    assert.equal(terminal.browsingHistory(), true, 'clear keeps navigation state');
+    assert.equal(terminal.historyDown(), 'keep', 'clear keeps current input and draft');
+    output('again\n');
+    assert.equal(terminal.transcript(), 'again\n', 'output continues after clear');
+    for (let i = 0; i < 25; i++) await sent('cmd-' + i);
+    assert.equal(terminal.historyCount(), 20, 'history cap');
+    const walked = [];
+    for (let item = terminal.historyUp(''); item !== undefined; item = terminal.historyUp('')) walked.push(item);
+    assert.equal(walked.length, 20);
+    assert.equal(walked[0], 'cmd-24');
+    assert.equal(walked.at(-1), 'cmd-5');
+    for (let i = 0; i < 25; i++) terminal.historyDown();
+    assert.equal(terminal.browsingHistory(), false);
+    await terminal.send('nope');
+    sink.onItem({ type: 'ack', sequence: terminal.inputSequence, refusal: 'read-only' });
+    assert.equal(terminal.historyCount(), 20, 'refusal not recorded');
+    await terminal.stop();
+    assert.equal(terminal.historyCount(), 0, 'stop clears history');
+    assert.equal(terminal.browsingHistory(), false);
+    assert.equal(terminal.historyUp('x'), undefined, 'no history after close');
+  }
+  {
+    const { terminal, state, open, baseline } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    await terminal.send('remembered');
+    sink.onItem({ type: 'ack', sequence: 1 });
+    assert.equal(terminal.historyCount(), 1);
+    state.session = 'other';
+    sink.onItem({ type: 'output', sequence: 41, data: 'late' });
+    await settle();
+    assert.equal(terminal.historyCount(), 0, 'target change clears history');
+  }
 }
 
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
@@ -202,11 +281,38 @@ for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
 assert.match(panel, /aboutToDisappear\(\): void \{\s*this\.release\(\)/);
 assert.match(panel, /@Watch\('onTargetChanged'\) sessionId/);
 assert.match(panel, /@Watch\('onTargetChanged'\) hostId/);
+assert.match(panel, /copyOption\(CopyOptions\.LocalDevice\)/, 'copy support retained');
+for (const name of ['prev', 'next', 'clear']) {
+  assert.ok(resources.some(row => row.name === 'mobile_terminal_' + name && row.value), name);
+  assert.ok(resources.some(row => row.name === 'mobile_terminal_' + name + '_accessibility' && row.value), name);
+  assert.match(panel, new RegExp("accessibilityText\\(\\$r\\('app\\.string\\.mobile_terminal_" + name + "_accessibility'\\)\\)"));
+}
+const recallBodies = [...panel.matchAll(/private (recallPrevious|recallNext|clearDisplay)\(\): void \{([\s\S]*?)\n  \}/g)];
+assert.equal(recallBodies.length, 3);
+for (const [, name, body] of recallBodies) {
+  assert.ok(!/\.send\(|stream|terminal\//.test(body), name + ' must stay local');
+}
+assert.match(panel, /private recallPrevious\(\): void \{[\s\S]*?historyUp\(this\.line\)[\s\S]*?\n  \}/);
+assert.match(panel, /private recallNext\(\): void \{[\s\S]*?historyDown\(\)[\s\S]*?\n  \}/);
+assert.match(panel, /private clearDisplay\(\): void \{[\s\S]*?clearScreen\(\)[\s\S]*?\n  \}/);
+assert.match(panel, /systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \? accentTint\(\) : dangerTint\(\)\)\)/,
+  'bottom immersive button retained');
+assert.match(panel, /systemMaterial\(actionButtonMaterial\(accentTint\(\)\)\)/, 'run button retained');
 await verify(client, mux);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(client, mux.replace("'type': 'item'", "'type': 'write'")), /input wire/);
   await assert.rejects(verify(client.replace('this.revision === this.hub.terminalHostRevision()', 'true'), mux),
     /stale target/);
   await assert.rejects(verify(client.replace('sequence !== this.outputSequence + 1', 'false'), mux));
+  await assert.rejects(verify(client.replace('HISTORY_LIMIT: number = 20', 'HISTORY_LIMIT: number = 99'), mux),
+    /history cap/);
+  await assert.rejects(verify(client.replace('this.history[this.history.length - 1] === line', 'false'), mux),
+    /duplicate/);
+  await assert.rejects(verify(client.replace("this.inflight = '';\n    this.history = [];", "this.inflight = '';"), mux),
+    /stop clears history/);
+  await assert.rejects(verify(client.replace('this.output.clear();', 'this.output.text = this.output.text;'), mux),
+    /clear only local display buffer/);
+  await assert.rejects(verify(client.replace('this.inflight = line;', 'this.inflight = line;\n    this.remember(line);'), mux),
+    /not recorded before ack/);
 }
-console.log('PASS mobile terminal: create, hold, duplex input, output, acknowledgement and cleanup');
+console.log('PASS mobile terminal: create, hold, duplex input, output, acknowledgement, history and clear');

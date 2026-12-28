@@ -287,6 +287,27 @@ export interface OutboxEntry {
   at: number;
 }
 
+/** 仅接受工作区内规范相对路径的办公文档引用：拒绝绝对路径、穿越段与控制符。 */
+function workspaceDocumentPath(path: string): string {
+  if (path.length === 0 || path.length > 4096 || path.startsWith('/') || path === '~' || path.startsWith('~/') ||
+    /[\\:?*\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(path)) {
+    return '';
+  }
+  const parts: string[] = path.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    const part: string = parts[i];
+    if (part.length === 0 || part === '.' || part === '..' || part.trim() !== part || part.endsWith('.')) {
+      return '';
+    }
+  }
+  const leaf: string = parts[parts.length - 1];
+  const dot: number = leaf.lastIndexOf('.');
+  if (dot <= 0) { return ''; }
+  const ext: string = leaf.substring(dot + 1).toLowerCase();
+  if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') { return ''; }
+  return path;
+}
+
 /**
  * 已上传、等待随下一条提示词发出的附件。
  *
@@ -306,6 +327,8 @@ export interface PendingAttachment {
   previewUri?: string;
   /** 本机用户主动导入的同会话工作区副本相对名。 */
   workspaceCopy?: string;
+  /** 手机本机用户在文件树主动添加的工作区文档安全相对路径。 */
+  workspaceDocument?: string;
 }
 
 /** 一次添加附件的结果（UI 据此决定提示什么） */
@@ -5616,7 +5639,8 @@ export class SessionHub {
    * @param bytes 精确字节数（仅用于界面展示）
    */
   async attachLocalFile(name: string, base64: string, bytes: number,
-    mediaType: string, staged?: PendingAttachment[], previewUri?: string, workspaceCopy?: string): Promise<AttachOutcome> {
+    mediaType: string, staged?: PendingAttachment[], previewUri?: string, workspaceCopy?: string,
+    workspaceDocument?: string): Promise<AttachOutcome> {
     if (this.selectedSubagentParentId) {
       return { ok: false, name: name, reason: '子智能体会话不接受文件附件。' };
     }
@@ -5701,6 +5725,12 @@ export class SessionHub {
       };
       if (!scopeHost && workspaceCopy) {
         pendingInScope.workspaceCopy = workspaceCopy;
+      }
+      if (!scopeHost && workspaceDocument !== undefined) {
+        const documentPath: string = workspaceDocumentPath(workspaceDocument);
+        if (documentPath.length > 0) {
+          pendingInScope.workspaceDocument = documentPath;
+        }
       }
       // 仅存本地预览，扫描缩略图上限 24 KiB。上传与提示词只使用原文件及回执。
       if (mediaType.startsWith('image/') && previewUri !== undefined &&
@@ -5797,7 +5827,15 @@ export class SessionHub {
           : /^R0lGOD[dl]h/.test(head) ? 'image/gif'
           : /^UklGR[g-v].{4}[BFJNRVZdhlptx159]XRUJQ/.test(head) ? 'image/webp' : '';
       }
-      return await this.attachLocalFile(name, content.data, content.bytes, actualMime);
+      let documentPath: string = '';
+      if (this.mobileAttachmentScoped === true && this.mobileHostId.length === 0) {
+        const preview: FilePreview | undefined = browser.preview;
+        if (preview !== undefined && preview.path === path && preview.note.length === 0) {
+          documentPath = workspaceDocumentPath(this.selectedSessionId === browser.scope ? preview.path : '');
+        }
+      }
+      return await this.attachLocalFile(name, content.data, content.bytes, actualMime,
+        undefined, undefined, undefined, documentPath.length > 0 ? documentPath : undefined);
     } catch (err) {
       return { ok: false, name: name, reason: '主机无法读取该文件。' };
     }

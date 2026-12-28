@@ -26,15 +26,17 @@ function compile(shellSource, hubSource) {
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
-    'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome',
-    'releaseHistoryImage', 'dismissHistoryImage'].map(n => method(shellSource, n));
+    'safeWorkspaceDocument', 'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
+    'stillSendingHome', 'quickSend', 'submitHome', 'releaseHistoryImage', 'dismissHistoryImage'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
     'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
     .map(n => method(hubSource, n));
   const commandWire = ['projectCommands', 'readString', 'commandsExecutePayload'].map(name =>
     wire.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0]);
-  const source = [text, home, actionError, ...commandWire, 'class Shell {', ...shellMethods, '}', 'class Hub {',
+  const documentPath = hubSource.match(/^function workspaceDocumentPath\([\s\S]*?^\}/m)?.[0];
+  assert.ok(documentPath, 'missing workspaceDocumentPath');
+  const source = [text, home, actionError, ...commandWire, documentPath, 'class Shell {', ...shellMethods, '}', 'class Hub {',
     ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
@@ -45,7 +47,9 @@ function compile(shellSource, hubSource) {
     commandsExecuteEndpoint: () => 'command', COMMANDS_EXECUTE_ENDPOINT: 'command',
     getField: (obj, key) => obj?.[key], getArray: (obj, key) => obj?.[key],
     notice: code => ({ code, params: {} }), noticeWith: (code, key, value) => ({ code, params: { [key]: value } }),
-    getContext: () => ({ resourceManager: { getStringSync: (_, i, name) => 'copy ' + i + ' ./' + name } }), localized: (_, id) => id, $r: id => id,
+    getContext: () => ({ resourceManager: { getStringSync: (_, i, name) =>
+      String(name).startsWith('"./') ? 'doc ' + i + ' ' + name : 'copy ' + i + ' ./' + name } }),
+    localized: (_, id) => id, $r: id => id,
     argsFor: (_, args) => args, getString: (obj, key) => obj?.[key], getNumber: (obj, key) => obj?.[key],
     mintRequestId: () => 'r' + ++sequence,
     projectSessionList: x => x, projectFileUpload: x => x, projectSessionPrompt: x => x,
@@ -407,6 +411,88 @@ async function verify(shellSource, hubSource) {
     const { ui } = make();
     assert.equal(ui.documentPrompt('read', ['', 'DSHM-12345678-abcd.xlsx']), 'read\ncopy 2 ./DSHM-12345678-abcd.xlsx');
     assert.equal(ui.documentPrompt('read', ['../private.pdf', '/root/DSHM-12345678.pdf', 'DSHM-12345678.txt']), 'read');
+    assert.equal(ui.documentPrompt('read', [], ['报告/季度 汇总.docx', 'tables/data.xlsx', 'slides/deck.pptx', 'pdf/guide.PDF']),
+      'read\ndoc 1 "./报告/季度 汇总.docx"\ndoc 2 "./tables/data.xlsx"\ndoc 3 "./slides/deck.pptx"\ndoc 4 "./pdf/guide.PDF"');
+    assert.equal(ui.documentPrompt('read', ['', 'DSHM-12345678-abcd.xlsx'],
+      ['docs/a.docx', '', 'tables/b.xlsx', '../x.pdf']),
+      'read\ndoc 1 "./docs/a.docx"\ncopy 2 ./DSHM-12345678-abcd.xlsx\ndoc 3 "./tables/b.xlsx"');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.docx'], ['docs/report.docx']),
+      'read\ncopy 1 ./DSHM-12345678-abcd.docx\ndoc 1 "./docs/report.docx"');
+    const unsafeDocuments = [
+      '../private.pdf', '/sandbox/project/docs/a.docx', 'C:/docs/a.docx', 'docs/../a.docx', 'docs/./a.docx',
+      'docs//a.docx', 'docs\\a.docx', 'docs/a\r\n附件 9 注入.docx', 'docs/a\nb.docx', 'docs/a\rb.docx',
+      'docs/a\u0000b.docx', 'docs/a\u007fb.docx', 'docs/a\u202eb.docx', 'docs/a\u2066b.docx', 'docs/a\u2028b.docx',
+      'docs/a\u061cb.docx', 'docs/a\u200eb.docx', 'docs/a.docx ', ' docs/a.docx', '~/a.docx', 'docs/a.txt',
+      'docs/a', 'docs/.docx', 'docs/a.docx.', 'docs/a:stream.docx', 'docs/a?.docx', 'docs/a*.docx'
+    ];
+    assert.equal(ui.documentPrompt('read', [], unsafeDocuments), 'read');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-ok\r\n注入.docx', 'DSHM-12345678-abcd.docx'], unsafeDocuments),
+      'read\ncopy 2 ./DSHM-12345678-abcd.docx', '旧副本名校验必须保留');
+  }
+
+  {
+    const { ui, api, events } = make();
+    ui.detailOpen = true;
+    ui.sessionInput.edit('read');
+    api.attachmentList = [
+      { receiptId: 'r1', name: 'plain.bin', bytes: 1, mediaType: 'application/octet-stream' },
+      { receiptId: 'r2', name: 'report.docx', bytes: 1, mediaType: '', workspaceDocument: 'docs/report.docx' },
+      { receiptId: 'r3', name: 'copy.pdf', bytes: 1, mediaType: '', workspaceCopy: 'DSHM-12345678-abcd.pdf' },
+      { receiptId: 'r4', name: 'bad.docx', bytes: 1, mediaType: '', workspaceDocument: '../secret.docx' },
+      { receiptId: 'r5', name: 'sheet.xlsx', bytes: 1, mediaType: '', workspaceDocument: 'tables/q1.xlsx' }
+    ];
+    await ui.sendDraft();
+    const sent = events('prompt')[0].parts;
+    assert.equal(sent[0],
+      'read\ndoc 2 "./docs/report.docx"\ncopy 3 ./DSHM-12345678-abcd.pdf\ndoc 5 "./tables/q1.xlsx"');
+    assert.deepEqual(Array.from(sent.slice(1)), ['r1', 'r2', 'r3', 'r4', 'r5']);
+    assert.ok(!sent[0].includes('/sandbox/project'));
+    for (const host of [{ activeHostId: 'remote' }, { composerHost: 'remote' }]) {
+      const remote = make();
+      Object.assign(remote.ui, host);
+      remote.ui.detailOpen = true;
+      remote.ui.sessionInput.edit('read');
+      remote.api.attachmentList = [{ receiptId: 'r1', name: 'report.docx', bytes: 1, mediaType: '',
+        workspaceDocument: 'docs/report.docx' }];
+      await remote.ui.sendDraft();
+      assert.equal(remote.events('prompt')[0].parts[0], 'read', '非本机主机会话不得附带 workspaceDocument 提示');
+    }
+  }
+
+  {
+    const { api } = make();
+    api.mobileAttachmentScoped = true;
+    api.mobileHostId = '';
+    api.selectedSessionId = 'A';
+    let outcome = await api.attachLocalFile('report.docx', 'YQ==', 1, '', undefined, undefined, undefined, 'docs/报告.docx');
+    assert.equal(outcome.ok, true);
+    assert.equal(api.attachmentList.at(-1).workspaceDocument, 'docs/报告.docx');
+    assert.equal(api.attachmentList.at(-1).workspaceCopy, undefined);
+    for (const [value, label] of [['/sandbox/project/docs/report.docx', '绝对路径'], ['../secret.docx', '穿越'],
+      ['docs/../secret.docx', '穿越段'], ['docs/a\r\n附件.docx', '回车注入'], ['docs/a.txt', '非支持格式']]) {
+      outcome = await api.attachLocalFile('report.docx', 'YQ==', 1, '', undefined, undefined, undefined, value);
+      assert.equal(outcome.ok, true, label);
+      assert.equal(api.attachmentList.at(-1).workspaceDocument, undefined, '不得保留' + label);
+    }
+    outcome = await api.attachLocalFile('report.docx', 'YQ==', 1, '', undefined, undefined, 'DSHM-12345678-abcd.docx');
+    assert.equal(outcome.ok, true);
+    assert.equal(api.attachmentList.at(-1).workspaceCopy, 'DSHM-12345678-abcd.docx');
+    assert.equal(api.attachmentList.at(-1).workspaceDocument, undefined, '普通导入不得带工作区文档相对路径');
+    outcome = await api.attachLocalFile('report.docx', 'YQ==', 1, '', undefined, undefined,
+      'DSHM-12345678-abcd.docx', '/sandbox/project/docs/report.docx');
+    assert.equal(outcome.ok, true);
+    assert.equal(api.attachmentList.at(-1).workspaceCopy, 'DSHM-12345678-abcd.docx');
+    assert.equal(api.attachmentList.at(-1).workspaceDocument, undefined, '禁止普通导入泄露绝对路径');
+  }
+  {
+    const remote = make();
+    remote.api.mobileAttachmentScoped = true;
+    remote.api.mobileHostId = 'remote';
+    remote.api.selectedSessionId = 'A';
+    const outcome = await remote.api.attachLocalFile('report.docx', 'YQ==', 1, '', undefined, undefined, undefined,
+      'docs/report.docx');
+    assert.equal(outcome.ok, true);
+    assert.equal(remote.api.attachmentList.at(-1).workspaceDocument, undefined, '远端主机不保留工作区文档相对路径');
   }
 
   {
@@ -974,7 +1060,21 @@ if (process.argv.includes('--self-test')) {
     ['this.hub.terminalHostRevision() === this.actionHost && this.selectedFeedback', 'this.selectedFeedback'],
     ["if (typed && local !== 'file' && snapshot.attachments.length > 0)", 'if (false)'],
     ["private dismissHistoryImage(): void {\n    if (this.sheet === 'historyImage') {", "private dismissHistoryImage(): void {\n    if (true) {"],
-    ["private releaseHistoryImage(): void {\n    this.historyImageTicket++;", "private releaseHistoryImage(): void {\n    this.historyImageTicket += 0;"]
+    ["private releaseHistoryImage(): void {\n    this.historyImageTicket++;", "private releaseHistoryImage(): void {\n    this.historyImageTicket += 0;"],
+    ['const docs: string[] = documents ?? [];', 'const docs: string[] = [];'],
+    ['const count: number = Math.max(copies.length, docs.length);', 'const count: number = copies.length;'],
+    ['this.safeWorkspaceDocument(docs[i])', "docs[i] ?? ''"],
+    ["if (part.length === 0 || part.startsWith('.') || part.trim() !== part || part.endsWith('.')) {",
+      'if (part.length === 0) {'],
+    ['\\u0000-\\u001f', ''],
+    ["if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') {", 'if (false) {'],
+    ["$r('app.string.mobile_workspace_document_ref').id, i + 1,",
+      "$r('app.string.mobile_workspace_document_ref').id, i,"],
+    ["this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : ''",
+      "file.workspaceDocument ?? ''"],
+    ["this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents)",
+      "this.documentPrompt(text.length > 0 ? text : '请查看附件', copies)"],
+    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx)$/.test(name)) {', 'if (name.length > 0) {']
   ]) {
     const mutant = mobile.replace(from, to);
     assert.notEqual(mutant, mobile, 'missing slash mutant ' + from);
@@ -1011,5 +1111,9 @@ if (process.argv.includes('--self-test')) {
     'false) {\n      return { ok: false, name')), /late attachment/);
   await assert.rejects(verify(mobile, hub.replace('entry.text, PromptMode.QUEUE, []', 'entry.text, PromptMode.QUEUE')),
     /offline text leaked receipts/);
+  await assert.rejects(verify(mobile, hub.replace('const documentPath: string = workspaceDocumentPath(workspaceDocument);',
+    'const documentPath: string = workspaceDocument;')), /不得保留绝对路径/);
+  await assert.rejects(verify(mobile, hub.replace('if (!scopeHost && workspaceDocument !== undefined) {',
+    'if (workspaceDocument !== undefined) {')), /远端主机不保留工作区文档相对路径/);
 }
 console.log('PASS phone drafts, command receipts, upload/plan/prompt/goal order, delayed replies and offline retries');

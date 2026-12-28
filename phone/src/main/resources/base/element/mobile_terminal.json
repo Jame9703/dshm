@@ -67,6 +67,30 @@
     {
       "name": "mobile_terminal_placeholder",
       "value": "输入单行命令"
+    },
+    {
+      "name": "mobile_terminal_prev",
+      "value": "上一条"
+    },
+    {
+      "name": "mobile_terminal_next",
+      "value": "下一条"
+    },
+    {
+      "name": "mobile_terminal_clear",
+      "value": "清屏"
+    },
+    {
+      "name": "mobile_terminal_prev_accessibility",
+      "value": "填入上一条已确认的命令"
+    },
+    {
+      "name": "mobile_terminal_next_accessibility",
+      "value": "填入下一条命令或恢复草稿"
+    },
+    {
+      "name": "mobile_terminal_clear_accessibility",
+      "value": "清屏，仅清除当前显示，不发送指令"
     }
   ]
 }

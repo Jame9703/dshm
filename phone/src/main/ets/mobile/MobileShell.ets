@@ -5319,8 +5319,10 @@ export struct MobileShell {
         }
       }
       const attachments: string = pendingAttachments.map((file: PendingAttachment): string => file.receiptId).join('|');
-      const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',
-        pendingAttachments.map((file: PendingAttachment): string => file.workspaceCopy ?? ''));
+      const copies: string[] = pendingAttachments.map((file: PendingAttachment): string => file.workspaceCopy ?? '');
+      const documents: string[] = pendingAttachments.map((file: PendingAttachment): string =>
+        this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : '');
+      const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents);
       const ok: boolean = await this.hub.sendPrompt(promptText, this.busySendSteers(), input.promptId(this.hub, attachments));
       if (ok || this.hub.promptWasQueuedOffline()) {
         this.acknowledgeSessionInput(input, version);
@@ -8603,16 +8605,58 @@ export struct MobileShell {
     return true;
   }
 
-  /** 仅附上用户在这个工作区明确导入的副本名，不发送目录、文件 URI 或自动拼接命令。 */
-  private documentPrompt(text: string, copies: string[]): string {
+  /** 仅接受工作区内规范相对路径的办公文档引用：拒绝绝对与私有路径、穿越段、控制符、双向伪装和反斜线。 */
+  private safeWorkspaceDocument(raw: string | undefined): string {
+    if (raw === undefined) {
+      return '';
+    }
+    const path: string = raw;
+    if (path.length === 0 || path.length > 4096 || path.startsWith('/') || path.startsWith('~') ||
+      /[\\:?*\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(path)) {
+      return '';
+    }
+    const parts: string[] = path.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      const part: string = parts[i];
+      if (part.length === 0 || part.startsWith('.') || part.trim() !== part || part.endsWith('.')) {
+        return '';
+      }
+    }
+    const leaf: string = parts[parts.length - 1];
+    const dot: number = leaf.lastIndexOf('.');
+    if (dot <= 0) {
+      return '';
+    }
+    const ext: string = leaf.substring(dot + 1).toLowerCase();
+    if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') {
+      return '';
+    }
+    return path;
+  }
+
+  /** 仅附上用户在这个工作区明确导入的副本名或主动添加的文档相对路径，不发送目录、绝对路径、文件 URI 或自动拼接命令。 */
+  private documentPrompt(text: string, copies: string[], documents?: string[]): string {
     let result: string = text;
-    for (let i = 0; i < copies.length; i++) {
-      const name: string = copies[i];
+    const docs: string[] = documents ?? [];
+    const count: number = Math.max(copies.length, docs.length);
+    for (let i = 0; i < count; i++) {
+      const name: string = i < copies.length ? copies[i] : '';
       if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx)$/.test(name)) {
         result += '\n' + getContext(this).resourceManager.getStringSync($r('app.string.mobile_import_ref').id, i + 1, name);
       }
+      const document: string = i < docs.length ? this.safeWorkspaceDocument(docs[i]) : '';
+      if (document.length > 0) {
+        result += '\n' + getContext(this).resourceManager.getStringSync(
+          $r('app.string.mobile_workspace_document_ref').id, i + 1, JSON.stringify('./' + document));
+      }
     }
     return result;
+  }
+
+  private workspaceAttachHint(): boolean {
+    const page: FilePreview | undefined = this.snap.filePreview;
+    return page !== undefined && page.note.length === 0 && this.activeHostId.length === 0 &&
+      this.composerHost.length === 0 && this.safeWorkspaceDocument(page.path).length > 0;
   }
 
   private addHomeStaged(picked: PickedFile): void {
@@ -17076,16 +17120,29 @@ export struct MobileShell {
       })
         .visibility(this.snap.filePreview === undefined ? Visibility.Visible : Visibility.Hidden)
       if (this.snap.filePreview !== undefined) {
-        MobileFileReader({
-          page: this.snap.filePreview,
-          loading: this.snap.fileLoading,
-          bodyFamily: this.chatTextFamily,
-          codeFamily: this.chatCodeFamily,
-          onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
-          onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
-          attaching: this.attachBusy || this.sending,
-          onPageRequest: (line: number) => { this.pageFile(line); }
-        })
+        Column({ space: 4 }) {
+          if (this.workspaceAttachHint()) {
+            Text($r('app.string.mobile_workspace_attach_hint'))
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 4 })
+          }
+          MobileFileReader({
+            page: this.snap.filePreview,
+            loading: this.snap.fileLoading,
+            bodyFamily: this.chatTextFamily,
+            codeFamily: this.chatCodeFamily,
+            onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
+            onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
+            attaching: this.attachBusy || this.sending,
+            onPageRequest: (line: number) => { this.pageFile(line); }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .height('100%')
       }
     }
     .width('100%')

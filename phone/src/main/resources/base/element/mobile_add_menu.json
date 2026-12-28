@@ -270,11 +270,19 @@
     },
     {
       "name": "mobile_import_ref",
-      "value": "附件 %d 的工作区副本为 ./%s，请优先使用此副本。"
+      "value": "附件 %d 的工作区副本为 ./%s。使用 doc_read 时请先按当前工作目录补全绝对路径。"
     },
     {
       "name": "mobile_import_failed",
       "value": "无法写入工作区，仅添加原附件"
+    },
+    {
+      "name": "mobile_workspace_document_ref",
+      "value": "附件 %d 位于工作区 %s。使用 doc_read 时请先按当前工作目录补全绝对路径。"
+    },
+    {
+      "name": "mobile_workspace_attach_hint",
+      "value": "添加此文档时会附上其工作区相对路径"
     }
   ]
 }

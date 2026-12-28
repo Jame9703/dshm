@@ -12,6 +12,8 @@ export struct MobileTerminalPanel {
   @State private line: string = '';
   @State private canWrite: boolean = false;
   @State private waiting: boolean = false;
+  @State private historyCount: number = 0;
+  @State private browsing: boolean = false;
   private client: MobileTerminalClient | undefined = undefined;
   private lastAck: number = 0;
   private followEnd: boolean = true;
@@ -35,6 +37,8 @@ export struct MobileTerminalPanel {
     this.phase = 'idle';
     this.canWrite = false;
     this.waiting = false;
+    this.historyCount = 0;
+    this.browsing = false;
   }
 
   private update(): void {
@@ -45,6 +49,8 @@ export struct MobileTerminalPanel {
     this.transcript = current.transcript();
     this.canWrite = current.writable;
     this.waiting = current.pending;
+    this.historyCount = current.historyCount();
+    this.browsing = current.browsingHistory();
     if (current.acknowledged !== this.lastAck) {
       this.lastAck = current.acknowledged;
       this.line = '';
@@ -74,6 +80,28 @@ export struct MobileTerminalPanel {
     }
   }
 
+  private recallPrevious(): void {
+    const current: MobileTerminalClient | undefined = this.client;
+    if (current === undefined) return;
+    const recalled: string | undefined = current.historyUp(this.line);
+    if (recalled !== undefined) this.line = recalled;
+    this.browsing = current.browsingHistory();
+  }
+
+  private recallNext(): void {
+    const current: MobileTerminalClient | undefined = this.client;
+    if (current === undefined) return;
+    const recalled: string | undefined = current.historyDown();
+    if (recalled !== undefined) this.line = recalled;
+    this.browsing = current.browsingHistory();
+  }
+
+  private clearDisplay(): void {
+    const current: MobileTerminalClient | undefined = this.client;
+    if (current === undefined) return;
+    current.clearScreen();
+  }
+
   private submit(): void {
     if (!this.canWrite || this.waiting || !this.line.trim()) return;
     this.followEnd = true;
@@ -97,12 +125,59 @@ export struct MobileTerminalPanel {
 
   build() {
     Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        Text(this.statusLabel())
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button() {
+          Text($r('app.string.mobile_terminal_prev'))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .height(28)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(Light.SURFACE_ALT)
+        .borderRadius(RADIUS_TILE)
+        .focusOnTouch(false)
+        .enabled(this.historyCount > 0 && (this.canWrite || this.phase === 'readonly') && !this.waiting)
+        .accessibilityText($r('app.string.mobile_terminal_prev_accessibility'))
+        .onClick((): void => { this.recallPrevious(); })
+        Button() {
+          Text($r('app.string.mobile_terminal_next'))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .height(28)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(Light.SURFACE_ALT)
+        .borderRadius(RADIUS_TILE)
+        .focusOnTouch(false)
+        .enabled(this.browsing && (this.canWrite || this.phase === 'readonly') && !this.waiting)
+        .accessibilityText($r('app.string.mobile_terminal_next_accessibility'))
+        .onClick((): void => { this.recallNext(); })
+        Button() {
+          Text($r('app.string.mobile_terminal_clear'))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .height(28)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(Light.SURFACE_ALT)
+        .borderRadius(RADIUS_TILE)
+        .focusOnTouch(false)
+        .enabled(this.transcript.length > 0)
+        .accessibilityText($r('app.string.mobile_terminal_clear_accessibility'))
+        .onClick((): void => { this.clearDisplay(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
       Scroll(this.transcriptScroller) {
         Column({ space: 10 }) {
-          Text(this.statusLabel())
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
           if (this.directory.length > 0) {
             Text(this.directory)
               .width('100%')
