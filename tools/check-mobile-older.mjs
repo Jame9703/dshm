@@ -39,7 +39,8 @@ function compile(source, api) {
     ...['sessionPagePayload', 'sessionPageEndpoint', 'projectSessionPage', 'emptyObjectList',
       'followSubagentAddress'].map(name => fn(api, name)),
     ...['historyWindowOf', 'projectHistory', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge',
-      'projectWireRecords', 'projectWireRecord', 'toolItemsOfRecord', 'firstStringOf', 'resolveSlot', 'splitBlocks',
+      'projectWireRecords', 'projectWireRecord', 'toolItemsOfRecord', 'firstStringOf', 'submittedPlanOf',
+      'resolveSlot', 'splitBlocks',
       'isToolCallBlock', 'isReasoningBlock', 'boolSlot', 'applyToolSlots', 'textFromBlocks', 'asText',
       'attachmentLeaf', 'messageAttachment'].map(name => fn(source, name)),
     ...['PAGE_MAX_MESSAGES', 'OLDER_MAX_MESSAGES'].map(name =>

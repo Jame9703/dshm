@@ -175,6 +175,7 @@ import type { MobileScanResult } from './MobileScan';
 import { MobileTerminalPanel } from './MobileTerminalPanel';
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileFeedback } from './MobileFeedback';
+import { MobilePlanPreview, MobilePlanTile } from './MobilePlanPreview';
 import { MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
@@ -1255,6 +1256,14 @@ export struct MobileShell {
   private openedGroupCacheKey: string = '';
   private openedGroupCache: SessionListItem[] = [];
   @State private usageDetail: ReplyUsage | undefined = undefined;
+  @State private planPreviewTitle: string = '';
+  @State private planPreviewMarkdown: string = '';
+  private planPreviewOwner: string = '';
+  private planPreviewGeneration: number = -1;
+  private planPreviewHost: string = '';
+  private planPreviewHostRevision: number = -1;
+  private planPreviewSession: string = '';
+  private planPreviewTicket: number = 0;
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
   private feedbackTicket: number = 0;
   private feedbackSession: string = '';
@@ -3095,7 +3104,7 @@ export struct MobileShell {
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
-        || this.sheet === 'sessionFeedback'
+        || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
@@ -3116,6 +3125,9 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {
+      this.closeSheet();
+    }
     if (this.jobDetailMounted && (selectionChanged || previous?.connected !== snapshot.connected)) {
       this.syncBackgroundJobs();
     }
@@ -6387,6 +6399,14 @@ export struct MobileShell {
     this.exportZip = false;
     this.exportDraft = undefined;
     this.usageDetail = undefined;
+    this.planPreviewTicket++;
+    this.planPreviewOwner = '';
+    this.planPreviewGeneration = -1;
+    this.planPreviewHost = '';
+    this.planPreviewHostRevision = -1;
+    this.planPreviewSession = '';
+    this.planPreviewTitle = '';
+    this.planPreviewMarkdown = '';
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
@@ -6609,6 +6629,9 @@ export struct MobileShell {
     if (this.sheet === 'replyUsage') {
       return localized(getContext(this), $r('app.string.mobile_usage_title'));
     }
+    if (this.sheet === 'planPreview') {
+      return localized(getContext(this), $r('app.string.mobile_plan_entry_title'));
+    }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
@@ -6757,6 +6780,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'replyUsage') {
       return localized(getContext(this), $r('app.string.mobile_usage_desc'));
+    }
+    if (this.sheet === 'planPreview') {
+      return localized(getContext(this), $r('app.string.mobile_plan_entry_subtitle'));
     }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
@@ -12132,6 +12158,102 @@ export struct MobileShell {
     return `${this.activeHostLabel()} · ${this.phaseLabel()}`;
   }
 
+  /** 已由 .52 submittedPlan 投影的 exit_plan_mode 调用；普通工具和旧版投影仍走原工具行。 */
+  private isSubmittedPlan(item: TrajectoryItem): boolean {
+    if (item.kind !== TrajectoryKind.TOOL || item.toolName !== 'exit_plan_mode') {
+      return false;
+    }
+    const title: string | undefined = item.submittedPlanTitle;
+    const markdown: string | undefined = item.submittedPlanMarkdown;
+    return title !== undefined && title.length > 0 && markdown !== undefined && markdown.length > 0;
+  }
+
+  private submittedPlanTitle(item: TrajectoryItem): string {
+    return item.submittedPlanTitle ?? item.toolName;
+  }
+
+  private planItemKey(item: TrajectoryItem): string {
+    return item.callId.length > 0 ? 'plan:' + item.callId : 'plan-id:' + item.id;
+  }
+
+  /** 只遍历当前助手回合已有的工具，按 callId 去重出各版已提交计划，避免扫描完整轨迹。 */
+  private turnPlans(entry: ConversationEntry): TrajectoryItem[] {
+    const plans: TrajectoryItem[] = [];
+    if (entry.tools.length === 0) {
+      return plans;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < entry.tools.length; i++) {
+      const item: TrajectoryItem = entry.tools[i];
+      if (!this.isSubmittedPlan(item)) {
+        continue;
+      }
+      const key: string = item.callId.length > 0 ? item.callId : item.id;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      plans.push(item);
+    }
+    return plans;
+  }
+
+  private workToolCount(entry: ConversationEntry): number {
+    let count: number = 0;
+    for (let i = 0; i < entry.tools.length; i++) {
+      if (!this.isSubmittedPlan(entry.tools[i])) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private lastWorkTool(entry: ConversationEntry): TrajectoryItem | undefined {
+    for (let i = entry.tools.length - 1; i >= 0; i--) {
+      if (!this.isSubmittedPlan(entry.tools[i])) {
+        return entry.tools[i];
+      }
+    }
+    return undefined;
+  }
+
+  private planPreviewCurrent(ticket: number): boolean {
+    return this.sheet === 'planPreview' && ticket > 0 && ticket === this.planPreviewTicket
+      && this.planPreviewTitle.length > 0 && this.planPreviewMarkdown.length > 0
+      && this.planPreviewOwner.length > 0
+      && this.messageSessionCurrent(this.planPreviewOwner, this.planPreviewGeneration)
+      && this.planPreviewSession.length > 0 && this.planPreviewSession === this.snap.selectedSessionId
+      && this.planPreviewSession === this.hub.snapshot().selectedSessionId
+      && this.planPreviewHost === this.activeHostId && this.planPreviewHost === this.composerHost
+      && this.planPreviewHostRevision >= 0 && this.planPreviewHostRevision === this.snap.sessionActionHost
+      && this.planPreviewHostRevision === this.hub.terminalHostRevision()
+      && this.snap.connected && this.hub.snapshot().connected;
+  }
+
+  private openPlanPreview(item: TrajectoryItem): void {
+    const title: string | undefined = item.submittedPlanTitle;
+    const markdown: string | undefined = item.submittedPlanMarkdown;
+    if (!this.isSubmittedPlan(item) || title === undefined || markdown === undefined
+      || !this.messageSessionCurrent(this.composerKey, this.connectGeneration) || this.sheet.length > 0) {
+      return;
+    }
+    const ticket: number = ++this.planPreviewTicket;
+    this.planPreviewOwner = this.composerKey;
+    this.planPreviewGeneration = this.connectGeneration;
+    this.planPreviewHost = this.activeHostId;
+    this.planPreviewHostRevision = this.hub.terminalHostRevision();
+    this.planPreviewSession = this.snap.selectedSessionId;
+    this.planPreviewTitle = title;
+    this.planPreviewMarkdown = markdown;
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('planPreview');
+    if (!this.planPreviewCurrent(ticket)) {
+      this.closeSheet();
+    }
+  }
+
   private activityLabel(item: TrajectoryItem, expanded: boolean): string {
     const ctx: common.Context | undefined = this.getUIContext().getHostContext();
     if (ctx === undefined) {
@@ -12183,7 +12305,15 @@ export struct MobileShell {
   /** 常态只建摘要，展开才读取参数和完整输出。 */
   @Builder
   InlineToolRow(item: TrajectoryItem) {
-    Column({ space: 4 }) {
+    if (this.isSubmittedPlan(item)) {
+      MobilePlanTile({
+        title: this.submittedPlanTitle(item),
+        status: this.activityLabel(item, false),
+        onOpen: (): void => { this.openPlanPreview(item); }
+      })
+        .width('100%')
+    } else {
+      Column({ space: 4 }) {
       Row({ space: 6 }) {
         SymbolGlyph(this.activitySymbol(item))
           .fontSize(15)
@@ -12268,6 +12398,7 @@ export struct MobileShell {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    }
   }
 
   @Builder
@@ -12346,7 +12477,9 @@ export struct MobileShell {
   @Builder
   ConversationPartView(part: ConversationPart) {
     if (part.kind === 'tool') {
-      this.InlineToolRow(part.item)
+      if (!this.isSubmittedPlan(part.item)) {
+        this.InlineToolRow(part.item)
+      }
     } else if (part.kind === 'error') {
       Text(part.text)
         .fontSize(14)
@@ -12361,31 +12494,33 @@ export struct MobileShell {
 
   @Builder
   WorkSteps(entry: ConversationEntry) {
-    Row({ space: 6 }) {
-      Text($r('app.string.chat_work_steps'))
-        .fontSize(13)
-        .fontColor(Light.TEXT_SECONDARY)
-      Text(`${entry.tools.length}`)
-        .fontSize(12)
-        .fontColor(Light.TEXT_TERTIARY)
-      if (this.turnIsFolded(entry) && this.chatViewMode !== 'compact') {
-        Text(this.activityLabel(entry.tools[entry.tools.length - 1], false))
+    if (this.workToolCount(entry) > 0) {
+      Row({ space: 6 }) {
+        Text($r('app.string.chat_work_steps'))
+          .fontSize(13)
+          .fontColor(Light.TEXT_SECONDARY)
+        Text(`${this.workToolCount(entry)}`)
           .fontSize(12)
           .fontColor(Light.TEXT_TERTIARY)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+        if (this.turnIsFolded(entry) && this.chatViewMode !== 'compact') {
+          Text(this.activityLabel(this.lastWorkTool(entry) ?? entry.tools[entry.tools.length - 1], false))
+            .fontSize(12)
+            .fontColor(Light.TEXT_TERTIARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(11)
+          .fontColor([Light.TEXT_SECONDARY])
+          .rotate({ angle: this.turnIsFolded(entry) ? 0 : 90 })
       }
-      SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontSize(11)
-        .fontColor([Light.TEXT_SECONDARY])
-        .rotate({ angle: this.turnIsFolded(entry) ? 0 : 90 })
+      .width('100%')
+      .constraintSize({ minHeight: 38 })
+      .accessibilityGroup(true)
+      .accessibilityDescription(this.turnIsFolded(entry) ? $r('app.string.chat_expand') : $r('app.string.chat_collapse'))
+      .onClick(() => { this.toggleTurnSteps(entry.id); })
     }
-    .width('100%')
-    .constraintSize({ minHeight: 38 })
-    .accessibilityGroup(true)
-    .accessibilityDescription(this.turnIsFolded(entry) ? $r('app.string.chat_expand') : $r('app.string.chat_collapse'))
-    .onClick(() => { this.toggleTurnSteps(entry.id); })
   }
 
   private forkPoint(entry: ConversationEntry): number {
@@ -12657,6 +12792,18 @@ export struct MobileShell {
           .enabled(this.replyUsage(entry) > 0)
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
           .onClick((): void => { this.openReplyUsage(entry); })
+        }
+        .width('100%')
+      }
+      if (this.turnPlans(entry).length > 0) {
+        Column({ space: 8 }) {
+          ForEach(this.turnPlans(entry), (plan: TrajectoryItem) => {
+            MobilePlanTile({
+              title: this.submittedPlanTitle(plan),
+              status: this.activityLabel(plan, false),
+              onOpen: (): void => { this.openPlanPreview(plan); }
+            })
+          }, (plan: TrajectoryItem): string => this.planItemKey(plan))
         }
         .width('100%')
       }
@@ -16338,9 +16485,9 @@ export struct MobileShell {
         this.AddToolItem($r('sys.symbol.doc_text'), $r('app.string.mobile_add_file'),
           !this.homeAttachBusy && !this.sending, () => { this.pickHomeStaged('file').catch((_err: Object) => {}); })
         this.AddToolDivider()
-        this.AddToolItem($r('sys.symbol.scope'), $r('app.string.mobile_add_goal'),
+        this.AddToolItem(WebUiGlyph.GOAL, $r('app.string.mobile_add_goal'),
           true, () => { this.openHomeGoalEditor(); })
-        this.AddToolItem($r('sys.symbol.list_bullet'),
+        this.AddToolItem(WebUiGlyph.PLAN,
           this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
           !this.sending, () => { this.toggleHomePlanNext(); })
         this.AddToolDivider()
@@ -16369,9 +16516,9 @@ export struct MobileShell {
         this.AddToolItem($r('sys.symbol.doc_text'), $r('app.string.mobile_add_file'),
           !this.attachBusy && !this.sending, () => { this.onComposerChip('attach'); })
         this.AddToolDivider()
-        this.AddToolItem($r('sys.symbol.scope'), $r('app.string.mobile_add_goal'),
+        this.AddToolItem(WebUiGlyph.GOAL, $r('app.string.mobile_add_goal'),
           true, () => { this.onComposerChip('goal'); })
-        this.AddToolItem($r('sys.symbol.list_bullet'),
+        this.AddToolItem(WebUiGlyph.PLAN,
           this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
           !this.planSwitchBusy && !this.sending, () => { this.onComposerChip('plan'); })
         this.AddToolDivider()
@@ -22923,6 +23070,16 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'replyUsage' && this.usageDetail !== undefined) {
         MobileReplyUsage({ usage: this.usageDetail })
+      } else if (this.sheet === 'planPreview' && this.planPreviewCurrent(this.planPreviewTicket)) {
+        MobilePlanPreview({
+          markdown: this.planPreviewMarkdown,
+          bodyFamily: this.chatTextFamily,
+          codeFamily: this.chatCodeFamily,
+          bodySize: this.chatBodyFontSize,
+          codeSize: this.chatCodeFontSize
+        })
+          .width('100%')
+          .layoutWeight(1)
       } else if (this.sheet === 'historyImage') {
         this.HistoryImageSheetContent()
       } else if (this.sheet === 'files') {
@@ -23417,7 +23574,7 @@ export struct MobileShell {
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
-            : (this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE
+            : (this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 372 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)

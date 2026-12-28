@@ -124,6 +124,10 @@ function conversationChecks(page) {
     methods.set(name, body.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').replace(/\s+/g, ''));
   }
   const get = name => methods.get(name) ?? '';
+  const webGlyphReady = webIcon.includes("PLAN = 'plan'") && webIcon.includes("GOAL = 'goal'")
+    && webIcon.includes('this.glyph === WebUiGlyph.PLAN') && webIcon.includes('this.glyph === WebUiGlyph.GOAL')
+    && webIcon.includes("'M4.9375 5.90295H11.0625'") && webIcon.includes("'M8.00024 7.99976L11.2 4.80005'")
+    && webIcon.includes('Path().commands(PLAN_LINE_ONE)') && webIcon.includes('Path().commands(GOAL_ARC_OUTER)');
   const root = get('build');
   const tabs = get('RootTabsStack');
   const route = get('onChromeLayoutChanged');
@@ -262,11 +266,14 @@ function conversationChecks(page) {
     '思考独立置顶，切换会话默认收起，展开保留完整内容'],
     [answer.includes('this.ConversationPartView(entry.parts[0])')
       && answer.includes('ForEach(entry.parts,(part:ConversationPart)=>{this.ConversationPartView(part)}')
-      && part.includes("if(part.kind==='tool'){this.InlineToolRow(part.item)")
+      && part.includes("if(part.kind==='tool'){if(!this.isSubmittedPlan(part.item)){this.InlineToolRow(part.item)}}")
       && part.includes("if(part.kind==='error'){Text(part.text)") && part.includes('.fontColor(Light.DANGER)')
       && part.includes('this.AnswerText(part.text,part.item.streaming,part.item.id)') && !part.includes('.maxLines(')
+      && answer.includes('if(this.turnPlans(entry).length>0){')
+      && answer.includes('ForEach(this.turnPlans(entry),(plan:TrajectoryItem)=>{MobilePlanTile({')
+      && answer.includes('onOpen:():void=>{this.openPlanPreview(plan);}')
       && get('AnswerText').includes('MarkdownView({text:body,') && !get('AnswerText').includes('.maxLines('),
-    '同轮正文、工具和错误按片段次序绘制，保留 Markdown 和完整错误提示'],
+    '同轮正文、工具和错误按片段次序绘制，保留 Markdown、完整错误提示与已提交计划卡片'],
     [row.includes("if(entry.role==='item'){this.InlineToolRow(entry.item)")
       && get('activitySymbol').includes('isCommandTool(item)')
       && get('activityLabel').includes('expanded?activityDetail(item,ctx):activitySummary(item,ctx)')
@@ -330,7 +337,7 @@ function conversationChecks(page) {
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
       && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY")
-      && page.includes("(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE")
+      && page.includes("(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE")
       && page.includes("this.sheet === 'terminal' || this.sheet === 'turnQueue'")
       && page.includes('? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
       && get('onFeatureSheetDisappear').includes('this.restoreComposerFocus();')
@@ -357,12 +364,21 @@ function conversationChecks(page) {
       && homeMenu.includes('this.openHomeGoalEditor()')
       && homeMenu.includes('this.toggleHomePlanNext()')
       && !homeMenu.includes('this.openCommandsSheet()')
-      && ["camera", "picture", "doc_text", "scope", "list_bullet"].every(k => homeMenu.includes("$r('sys.symbol." + k + "')"))
+      && ["camera", "picture", "doc_text"].every(k => homeMenu.includes("$r('sys.symbol." + k + "')"))
+      && homeMenu.includes("this.AddToolItem(WebUiGlyph.GOAL,$r('app.string.mobile_add_goal'),true,()=>{this.openHomeGoalEditor();})")
+      && homeMenu.includes("this.AddToolItem(WebUiGlyph.PLAN,this.homeInput.plan?$r('app.string.mobile_plan_off'):$r('app.string.mobile_add_plan'),!this.sending,()=>{this.toggleHomePlanNext();})")
+      && !homeMenu.includes("sys.symbol.scope") && !homeMenu.includes("sys.symbol.list_bullet")
+      && webGlyphReady
       && (homeMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 2
       && homeMenu.includes('this.openCaptureTools(true)'),
     '首页加号菜单分发拍照/图片/文件、扫描识别、目标与计划，未绑定会话时不提供斜杠命令'],
     [['attach', 'camera', 'image', 'goal', 'files', 'commands', 'plan'].every(k => conversationMenu.includes("this.onComposerChip('" + k + "')"))
-      && ["camera", "picture", "doc_text", "scope", "list_bullet", "folder", "code"].every(k => conversationMenu.includes("$r('sys.symbol." + k + "')"))
+      && ["camera", "picture", "doc_text", "folder", "code"].every(k => conversationMenu.includes("$r('sys.symbol." + k + "')"))
+      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.GOAL,$r('app.string.mobile_add_goal'),true,()=>{this.onComposerChip('goal');})")
+      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.PLAN,this.planEnabled()?$r('app.string.mobile_plan_off'):$r('app.string.mobile_add_plan'),!this.planSwitchBusy&&!this.sending,()=>{this.onComposerChip('plan');})")
+      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.TERMINAL,$r('app.string.mobile_add_terminal'),")
+      && !conversationMenu.includes("sys.symbol.scope") && !conversationMenu.includes("sys.symbol.list_bullet")
+      && webGlyphReady
       && conversationMenu.includes("$r('app.string.mobile_add_workspace')")
       && (conversationMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 3
       && conversationMenu.includes('this.openCaptureTools(false)') && conversationMenu.includes("this.onComposerChip('terminal')")
@@ -460,8 +476,9 @@ if (process.argv.includes('--self-test')) {
     ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],
     ["this.scanDraft === this.sessionInput", "true"],
     ['keyboardAvoidMode: KeyboardAvoidMode.DEFAULT', 'keyboardAvoidMode: KeyboardAvoidMode.NONE'],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' && this.sheet === 'historyImage') ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'planPreview') ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' && this.sheet === 'historyImage' && this.sheet === 'planPreview') ? SheetSize.LARGE"],
     ['source: this.historyImageUri,', "source: ''"],
     ["uri.indexOf('data:image/') === 0 ? uri : ''", 'uri'],
     ['this.historyImageTicket++;', ''],
@@ -496,6 +513,12 @@ if (process.argv.includes('--self-test')) {
     ['this.AnswerText(part.text, part.item.streaming, part.item.id)', 'this.AnswerText(part.text.slice(0, 100), part.item.streaming, part.item.id)'],
     ['this.InlineToolRow(entry.item)', ''],
     ['this.InlineToolRow(part.item)', ''],
+    ['if (!this.isSubmittedPlan(part.item)) {', 'if (true) {'],
+    ['this.turnPlans(entry)', '[]'],
+    ['this.openPlanPreview(plan);', ''],
+    ['this.AddToolItem(WebUiGlyph.GOAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
+    ['this.AddToolItem(WebUiGlyph.PLAN,', "this.AddToolItem($r('sys.symbol.list_bullet'),"],
+    ['this.AddToolItem(WebUiGlyph.TERMINAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
     ['if (this.isToolExpanded(item.id))', 'if (true)'],
     ['Text(this.activityLabel(item, true))', 'Text(this.activityLabel(item, true)).maxLines(200)'],
     ['    if (this.expandedTools.length > 0) {\n      this.expandedTools = [];', '    if (this.expandedTools.length > 0) {'],
@@ -727,6 +750,128 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
   const suggestionRestoresFocus = /requestFocus\s*\(\s*(?:COMPOSER_INPUT_ID_|'mobile(?:Home|Conversation)ComposerInput')|restoreComposerFocus\s*\(|scheduleComposerFocusRestore\s*\(/.test(suggestionCode + '\n' + suggestionShellCode);
   must(!suggestionStealsFocus && (suggestionFocusGuard || suggestionRestoresFocus),
     '@ 建议入口保留输入框键盘焦点（建议项不抢焦点，选中后可恢复焦点）');
+}
+
+// 计划预览组件与消息页入口：去除注释后校验实际代码，避免占位注释混过门禁。
+{
+  const previewPath = 'phone/src/main/ets/mobile/MobilePlanPreview.ets';
+  const panelsPath = 'phone/src/main/ets/mobile/MobileTurnPanels.ets';
+  const questionPath = 'phone/src/main/ets/mobile/MobileQuestionCard.ets';
+  const previewExists = existsSync(join(ROOT, previewPath));
+  const previewSource = previewExists ? read(previewPath) : '';
+  const panelsSource = existsSync(join(ROOT, panelsPath)) ? read(panelsPath) : '';
+  const questionSource = read(questionPath);
+  const stripCodeComments = (source) => {
+    let out = '';
+    let i = 0;
+    while (i < source.length) {
+      const ch = source[i];
+      const next = source[i + 1];
+      if (ch === '"' || ch === "'" || ch === '`') {
+        const quote = ch;
+        out += ch;
+        i++;
+        while (i < source.length) {
+          const c = source[i];
+          out += c;
+          if (c === '\\' && i + 1 < source.length) {
+            out += source[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          if (c === quote) break;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        while (i < source.length && source[i] !== '\n') i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  };
+  const planPreviewChecks = (previewRaw, shellRaw, panelsRaw, questionRaw) => {
+    const preview = stripCodeComments(previewRaw);
+    const shellCode = stripCodeComments(shellRaw);
+    const panelsCode = stripCodeComments(panelsRaw);
+    const question = stripCodeComments(questionRaw);
+    const platformImport = (preview.match(/import\s*\{([^}]*)\}\s*from\s*'platform'/) || ['', ''])[1];
+    const markdownImport = (preview.match(/import\s*\{([^}]*)\}\s*from\s*'\.\/MarkdownView'/) || ['', ''])[1];
+    const immersiveButton = /\b(?:actionButtonMaterial|tintedMaterial)\b/.test(platformImport)
+      && /\.systemMaterial\(\s*(?:actionButtonMaterial|tintedMaterial)\(/.test(preview)
+      && /immersiveMaterialSupported\(\)\s*\?/.test(preview);
+    const markdownReuse = /\bMarkdownView\b/.test(markdownImport)
+      && /MarkdownView\s*\(\s*\{[\s\S]{0,200}?\btext\s*:/.test(preview)
+      && /if\s*\(\s*this\.markdown\.length\s*>\s*0\s*\)\s*\{[\s\S]*?MarkdownView\s*\(\s*\{/.test(preview);
+    const tileStart = preview.indexOf('export struct MobilePlanTile');
+    const previewStart = preview.indexOf('export struct MobilePlanPreview');
+    const tileCode = tileStart >= 0 && previewStart > tileStart ? preview.slice(tileStart, previewStart) : '';
+    const previewCode = previewStart >= 0 ? preview.slice(previewStart) : '';
+    const rawToggle = /@State\s+(?:private\s+)?(\w+)\s*:\s*boolean\s*=\s*false\b/.exec(previewCode);
+    const rawName = rawToggle ? rawToggle[1] : '';
+    const onDemandExpand = tileCode.includes('this.onOpen()') && tileCode.includes('.onClick(')
+      && !tileCode.includes('MarkdownView(')
+      && rawName.length > 0
+      && new RegExp('this\\.' + rawName + '\\s*=\\s*!\\s*this\\.' + rawName).test(previewCode)
+      && new RegExp('if\\s*\\(\\s*this\\.' + rawName + '\\s*\\)').test(previewCode)
+      && previewCode.includes('.onClick(');
+    const entryWired = [shellCode, panelsCode].some(code =>
+      /import\s*\{[^}]*\b(?:MobilePlanTile|MobilePlanPreview)\b[^}]*\}\s*from\s*'\.\/MobilePlanPreview'/.test(code)
+      && /\b(?:MobilePlanTile|MobilePlanPreview)\s*\(/.test(code));
+    const approvalSemantics = [
+      "planReview: item.id.endsWith('#plan-review'), approveLabel: 'Approve', canSkip: false",
+      "if (this.draft.current().canSkip && !this.draft.current().planReview)",
+      'if (!this.current().canSkip || this.current().planReview) { return; }',
+      "if (choice.label === current.approveLabel) { return $r('app.string.mobile_plan_approve'); }",
+      "if (choice.label === 'Keep planning') { return $r('app.string.mobile_plan_keep'); }",
+      "this.draft.current().planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')",
+      "this.draft.current().planReview ? $r('app.string.mobile_plan_review')",
+      "this.draft.current().planReview ? $r('app.string.mobile_plan_question')",
+    ].every(needle => question.includes(needle))
+      && shellCode.includes('this.hub.decideApproval(') && shellCode.includes('this.hub.answerQuestionGroup(')
+      && /MobileQuestionCard\s*\(\s*\{/.test(shellCode);
+    return [
+      [/@Component[\s\S]*?export\s+struct\s+MobilePlanTile\b/.test(preview)
+        && /@Component[\s\S]*?export\s+struct\s+MobilePlanPreview\b/.test(preview),
+      '计划预览组件导出 MobilePlanTile 与 MobilePlanPreview'],
+      [immersiveButton, '计划预览组件主按钮使用 API 26 沉浸材质并保留不支持时的纯色兜底'],
+      [markdownReuse, '计划预览组件复用 MarkdownView 渲染完整计划正文'],
+      [onDemandExpand, '计划卡片点击回调按需打开预览，Markdown 正文仅在存在计划时渲染且默认格式化可切换原文'],
+      [entryWired, '独立消息页接入 MobilePlanPreview 导出的计划预览入口'],
+      [approvalSemantics, '计划审批仍由旧有提问卡片承载：Approve/Keep planning 文案、不可跳过和续规划反馈语义不变'],
+    ];
+  };
+  const rows = planPreviewChecks(previewSource, shell, panelsSource, questionSource);
+  must(previewExists && rows[0][0], '计划预览组件 ' + previewPath + ' 已落地并导出 MobilePlanTile 与 MobilePlanPreview');
+  for (const [condition, label] of rows.slice(1)) must(previewExists && condition, label);
+  if (process.argv.includes('--self-test')) {
+    const baseline = planPreviewChecks(previewSource, shell, panelsSource, questionSource);
+    if (previewExists) {
+      const mutated = [
+        [previewSource.replace(/export\s+struct\s+MobilePlanTile\b/, '// export struct MobilePlanTile'), '检出注释替代 MobilePlanTile 导出'],
+        [previewSource.replace(/\.systemMaterial\(\s*(?:actionButtonMaterial|tintedMaterial)\(/g, '.shadow(('), '检出沉浸按钮材质缺失'],
+        [previewSource.replaceAll('MarkdownView({', 'Text({'), '检出 MarkdownView 复用缺失'],
+        [previewSource.replace(/(@State\s+(?:private\s+)?\w+\s*:\s*boolean\s*=\s*)false/, '$1true'), '检出计划预览默认视图状态回归'],
+        [previewSource.replace('this.onOpen();', ''), '检出计划卡片点击回调缺失'],
+      ];
+      for (const [source, label] of mutated) {
+        const rowsAfter = planPreviewChecks(source, shell, panelsSource, questionSource);
+        must(baseline.some(([ok], index) => ok && !rowsAfter[index][0]), label);
+      }
+    }
+    const questionMutant = questionSource.replace('canSkip: false', 'canSkip: true');
+    const rowsMutant = planPreviewChecks(previewSource, shell, panelsSource, questionMutant);
+    must(baseline.some(([ok], index) => ok && !rowsMutant[index][0]), '检出计划审批可跳过语义回归');
+  }
 }
 
 if (problems.length === 0) {

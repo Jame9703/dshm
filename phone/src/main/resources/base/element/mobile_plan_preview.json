@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "mobile_plan_preview_copy",
+      "value": "复制 Markdown"
+    },
+    {
+      "name": "mobile_plan_preview_copy_aria",
+      "value": "复制计划 Markdown 全文"
+    },
+    {
+      "name": "mobile_plan_preview_raw",
+      "value": "原文"
+    },
+    {
+      "name": "mobile_plan_preview_formatted",
+      "value": "排版"
+    },
+    {
+      "name": "mobile_plan_preview_show_raw_aria",
+      "value": "切换为原文显示"
+    },
+    {
+      "name": "mobile_plan_preview_show_formatted_aria",
+      "value": "切换为排版显示"
+    },
+    {
+      "name": "mobile_plan_preview_empty",
+      "value": "暂无计划内容"
+    }
+  ]
+}

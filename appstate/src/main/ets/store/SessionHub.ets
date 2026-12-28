@@ -7409,6 +7409,60 @@ function feedbackFromReply(value: Object | undefined): FeedbackRow[] | undefined
   return rows;
 }
 
+/** .52 `submittedPlan()` 的已校验投影，仅在拿到事件时解析一次。 */
+interface SubmittedPlanView {
+  callId: string;
+  title: string;
+  markdown: string;
+}
+
+/**
+ * 按 .52 `dsh-client-ui-plan` 的 submittedPlan 契约读取 `exit_plan_mode` 计划。
+ * 原生调用参数是 JSON 字符串；两个 PTC 事件参数已是对象并使用 subCallId。
+ * 其余事件、非计划工具及畸形参数一律返回 undefined。
+ */
+function submittedPlanOf(eventType: string, data: Object | undefined): SubmittedPlanView | undefined {
+  if (eventType !== 'tool/call' && eventType !== 'tool/ptc-dispatch-start'
+    && eventType !== 'tool/ptc-dispatch') {
+    return undefined;
+  }
+  if (data === undefined || getString(data, 'name') !== 'exit_plan_mode') {
+    return undefined;
+  }
+  const callId: string | undefined = eventType === 'tool/call'
+    ? getString(data, 'callId') : getString(data, 'subCallId');
+  if (callId === undefined || callId.length === 0) {
+    return undefined;
+  }
+  let args: Object | undefined = undefined;
+  if (eventType === 'tool/call') {
+    const raw: string | undefined = getString(data, 'arguments');
+    if (raw === undefined) {
+      return undefined;
+    }
+    args = parseJson(raw);
+  } else {
+    const rawArgs: Object | undefined = getField(data, 'arguments');
+    if (rawArgs === undefined || rawArgs === null || typeof rawArgs !== 'object'
+      || Array.isArray(rawArgs)) {
+      return undefined;
+    }
+    args = rawArgs;
+  }
+  if (args === undefined || args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return undefined;
+  }
+  const markdown: string | undefined = getString(args, 'plan');
+  if (markdown === undefined) {
+    return undefined;
+  }
+  const match: RegExpExecArray | null = /^#\s+(\S[^\r\n]*)/.exec(markdown.trim());
+  if (match === null) {
+    return undefined;
+  }
+  return { callId: callId, title: match[1], markdown: markdown };
+}
+
 export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const type: string = getString(record, 'type') ?? '';
   if (type !== 'event') {
@@ -7423,6 +7477,35 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const time: number = getNumber(event, 'time') ?? 0;
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
+
+  // PTC 的 exit_plan_mode 子调用按 .52 submittedPlan 合并到 callId 对应的工具卡。
+  if ((eventType === 'tool/ptc-dispatch-start' || eventType === 'tool/ptc-dispatch')
+    && data !== undefined) {
+    const plan: SubmittedPlanView | undefined = submittedPlanOf(eventType, data);
+    if (plan !== undefined) {
+      const ptc: TrajectoryItem = makeItem(`ev-call-${plan.callId}`, TrajectoryKind.TOOL, time);
+      ptc.speaker = Speaker.ASSISTANT;
+      ptc.internal = false;
+      ptc.callId = plan.callId;
+      ptc.toolName = 'exit_plan_mode';
+      ptc.toolArgs = asText(getField(data, 'arguments'));
+      ptc.submittedPlanTitle = plan.title;
+      ptc.submittedPlanMarkdown = plan.markdown;
+      if (eventType === 'tool/ptc-dispatch-start') {
+        ptc.toolState = ToolState.RUNNING;
+      } else {
+        const blocks: Object[] | undefined = getArray(data, 'content');
+        ptc.toolOutput = blocks === undefined ? '' : textFromBlocks(blocks);
+        if (getBoolean(data, 'isError') === true) {
+          ptc.toolState = ToolState.FAILED;
+          ptc.expanded = true;
+        } else {
+          ptc.toolState = ToolState.SUCCESS;
+        }
+      }
+      return ptc;
+    }
+  }
 
   // 审计类事件不进轨迹：它们没有用户可读内容，放进去只会淹没对话
   if (isAuditEventType(eventType)) {
@@ -7542,6 +7625,13 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     if (callId.found) {
       item.callId = asText(callId.value);
       item.id = `ev-call-${item.callId}`;
+    }
+    if (eventType === 'tool/call') {
+      const plan: SubmittedPlanView | undefined = submittedPlanOf(eventType, data);
+      if (plan !== undefined) {
+        item.submittedPlanTitle = plan.title;
+        item.submittedPlanMarkdown = plan.markdown;
+      }
     }
   } else if (kind === TrajectoryKind.SUBAGENT) {
     const label: ResolvedSlot = resolveSlot(data, shape, ContentSlot.SUBAGENT_LABEL);

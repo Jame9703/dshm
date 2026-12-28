@@ -31,7 +31,7 @@ function compile(service, trajectory, view) {
     'const eventShapeOf = type => SESSION_EVENT_SHAPES.find(row => row.type === type);',
     ...['makeItem', 'mergeTrajectoryItem'].map(name => extract(trajectory, name)),
     ...['projectWireRecord', 'resolveSlot', 'splitBlocks', 'isToolCallBlock', 'isReasoningBlock',
-      'boolSlot', 'applyToolSlots', 'projectToolDiffs', 'textFromBlocks', 'asText'].map(name => extract(service, name)),
+      'submittedPlanOf', 'boolSlot', 'applyToolSlots', 'projectToolDiffs', 'textFromBlocks', 'asText'].map(name => extract(service, name)),
     diff.replace(/export enum DiffLineKind \{[\s\S]*?^\}/m, ''),
     view.slice(view.indexOf('const PAGE_ROWS'), view.indexOf('@Component')),
     'class Card {', ...['aboutToAppear', 'reset', 'openHunk', 'caption', 'move'].map(n => extract(view, n, true)), '}',

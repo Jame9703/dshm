@@ -29,7 +29,7 @@ function verify(service, model) {
     json, table, method(shapes, 'slotBinding'), method(labels, 'toolStateLabel'),
     ...['makeItem', 'mergeTrajectoryItem'].map(name => method(model, name)),
     ...['projectWireRecord', 'resolveSlot', 'splitBlocks', 'isToolCallBlock', 'isReasoningBlock',
-      'boolSlot', 'applyToolSlots', 'textFromBlocks', 'asText'].map(name => method(service, name)),
+      'submittedPlanOf', 'boolSlot', 'applyToolSlots', 'textFromBlocks', 'asText'].map(name => method(service, name)),
     'const eventShapeOf = type => SESSION_EVENT_SHAPES.find(row => row.type === type);',
     '({ projectWireRecord, mergeTrajectoryItem, toolStateLabel })'
   ].join('\n').replaceAll('export ', '');

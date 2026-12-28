@@ -64,6 +64,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileHistoryImage.ets',
   'mobile/MobileHostClient.ets',
   'mobile/MobileModels.ets',
+  'mobile/MobilePlanPreview.ets',
   'mobile/MobileQuestionCard.ets',
   'mobile/MobileTurnPanels.ets',
   'mobile/MobileToolDiff.ets',

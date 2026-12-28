@@ -30,7 +30,7 @@ async function verify(source, trajectory) {
     ...['isUserAuthoredEvent', 'isSystemAuthoredEvent', 'isConversationVisibleEvent'].map(n => extract(events, n)),
     extract(schemas, 'slotBinding'),
     ...['projectWireRecord', 'resolveSlot', 'isReasoningBlock', 'isToolCallBlock', 'asText',
-      'messageAttachment', 'attachmentLeaf', 'splitBlocks', 'textFromBlocks'].map(n => extract(source, n)),
+      'submittedPlanOf', 'messageAttachment', 'attachmentLeaf', 'splitBlocks', 'textFromBlocks'].map(n => extract(source, n)),
     'const SESSION_IMAGE_REFS = new WeakMap();',
     'class SessionImageReader {', extractMethod(source, 'loadSessionImage'), '}',
     '({ projectWireRecord, mergeTrajectoryItem, SessionImageReader, SESSION_IMAGE_REFS })'

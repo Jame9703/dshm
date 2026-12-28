@@ -1,0 +1,166 @@
+/**
+ * 手机原生壁 · 计划卡片与只读计划预览。
+ * 计划卡片对应 WebUI PlanCard：文件图标、单行标题与已审核 / 已请求修改状态，不使用阴影和缩放动画。
+ * 预览对应 WebUI PlanPreview：嵌入现有 sheet 的全高只读 Markdown 正文，复用 MarkdownView，
+ * 底部提供复制 Markdown 与原文 / 排版切换，按钮沿用工作区的半透明着色和系统沉浸光感材质。
+ */
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
+import { copyMobileText, MarkdownView } from './MarkdownView';
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+
+@Component
+export struct MobilePlanTile {
+  @Prop title: string = '';
+  @Prop status: string = '';
+  onOpen: () => void = (): void => {};
+
+  build() {
+    Row({ space: 10 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 20, color: Light.ACCENT })
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(10)
+      .backgroundColor(Light.TILE_BG)
+      .border({ width: 0.5, color: Light.TILE_BORDER })
+      Text(this.title)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Light.TEXT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (this.status.length > 0) {
+        Text(this.status)
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 52 })
+    .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+    .borderRadius(16)
+    .backgroundColor(Light.SURFACE)
+    .border({ width: 0.5, color: Light.TILE_BORDER })
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .accessibilityGroup(true)
+    .onClick((): void => { this.onOpen(); })
+  }
+}
+
+@Component
+export struct MobilePlanPreview {
+  @Prop markdown: string = '';
+  @Prop bodyFamily: string = '';
+  @Prop codeFamily: string = 'monospace';
+  @Prop bodySize: number = 15;
+  @Prop codeSize: number = 13;
+  @State private raw: boolean = false;
+
+  @Builder
+  MarkdownBody() {
+    if (this.markdown.length > 0) {
+      Scroll() {
+        MarkdownView({
+          text: this.markdown,
+          textColor: Light.TEXT,
+          secondaryColor: Light.TEXT_SECONDARY,
+          accentColor: Light.ACCENT,
+          codeBackground: Light.SURFACE_ALT,
+          dividerColor: Light.DIVIDER,
+          bodyFamily: this.bodyFamily,
+          codeFamily: this.codeFamily,
+          bodySize: this.bodySize,
+          codeSize: this.codeSize
+        })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .padding({ left: 6, right: 6, top: 4, bottom: 8 })
+    } else {
+      Text($r('app.string.mobile_plan_preview_empty'))
+        .fontSize(14)
+        .fontColor(Light.TEXT_SECONDARY)
+        .width('100%')
+        .layoutWeight(1)
+    }
+  }
+
+  @Builder
+  RawBody() {
+    if (this.markdown.length > 0) {
+      Scroll() {
+        Text(this.markdown)
+          .fontFamily(this.codeFamily)
+          .fontSize(this.codeSize)
+          .lineHeight(this.codeSize * 1.7)
+          .fontColor(Light.TEXT)
+          .width('100%')
+          .textAlign(TextAlign.Start)
+          .wordBreak(WordBreak.BREAK_ALL)
+          .copyOption(CopyOptions.LocalDevice)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .padding({ left: 6, right: 6, top: 4, bottom: 8 })
+    } else {
+      Text($r('app.string.mobile_plan_preview_empty'))
+        .fontSize(14)
+        .fontColor(Light.TEXT_SECONDARY)
+        .width('100%')
+        .layoutWeight(1)
+    }
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      if (this.raw) {
+        this.RawBody()
+      } else {
+        this.MarkdownBody()
+      }
+      Row({ space: 10 }) {
+        Button() {
+          Text(this.raw ? $r('app.string.mobile_plan_preview_formatted') : $r('app.string.mobile_plan_preview_raw'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(neutralText())
+        }
+        .height(44)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+        .systemMaterial(actionButtonMaterial(neutralTint()))
+        .accessibilityText(this.raw ? $r('app.string.mobile_plan_preview_show_formatted_aria')
+          : $r('app.string.mobile_plan_preview_show_raw_aria'))
+        .onClick((): void => { this.raw = !this.raw; })
+        Button() {
+          Text($r('app.string.mobile_plan_preview_copy'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(44)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(this.markdown.length > 0)
+        .accessibilityText($r('app.string.mobile_plan_preview_copy_aria'))
+        .onClick((): void => { copyMobileText(this.getUIContext(), this.markdown); })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, bottom: 12 })
+  }
+}
