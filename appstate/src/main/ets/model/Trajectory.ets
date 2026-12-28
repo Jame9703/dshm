@@ -44,6 +44,8 @@ export interface MessageAttachment {
   /** 未知大小为 -1，零字节文件为 0。 */
   bytes: number;
   mediaType: string;
+  /** 当前会话可经 SessionHub.loadSessionImage 读取的受信图片摘要。 */
+  previewable?: boolean;
 }
 
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
@@ -94,6 +96,8 @@ export interface TrajectoryItem {
   /** 仅保存工具回传且验证通过的改动片段。原始参数继续独立保留。 */
   toolDiffs?: ToolDiff[];
   toolDiffStatus?: string;
+  /** 成功工具结果中按 .52 ImageAttachmentRef 投影的图片摘要。 */
+  toolImages?: MessageAttachment[];
   /** 工具状态（仅 TOOL） */
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
@@ -196,6 +200,7 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   merged.callId = next.callId.length > 0 ? next.callId : previous.callId;
   merged.toolArgs = next.toolArgs.length > 0 ? next.toolArgs : previous.toolArgs;
   merged.toolOutput = next.toolOutput.length > 0 ? next.toolOutput : previous.toolOutput;
+  merged.toolImages = next.toolImages !== undefined ? next.toolImages : previous.toolImages;
   // 同一个 callId 的调用帧可能在结果帧后补齐，不能把已有的终态回退成运行中。
   const lateCall: boolean = next.toolState === ToolState.RUNNING &&
     (previous.toolState === ToolState.SUCCESS || previous.toolState === ToolState.FAILED ||

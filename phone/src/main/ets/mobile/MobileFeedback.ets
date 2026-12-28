@@ -2,7 +2,8 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { FEEDBACK_CATEGORIES } from 'appstate';
 import type { FeedbackCategory, FeedbackRow } from 'appstate';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, dangerTint } from './MobileTheme';
 
 @Component
 export struct MobileFeedback {
@@ -163,21 +164,31 @@ export struct MobileFeedback {
       .width('100%')
       Row({ space: 10 }) {
         if (this.original.version) {
-          Button($r('app.string.mobile_feedback_remove'))
-            .height(46)
-            .fontSize(15)
-            .fontColor(Light.DANGER)
-            .backgroundColor(Light.DANGER_SOFT)
-            .onClick((): void => { this.confirmFeedback(true); })
-        }
-        Button($r('app.string.mobile_feedback_review'))
-          .layoutWeight(1)
-          .fontSize(15)
+          Button() {
+            Text($r('app.string.mobile_feedback_remove'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
           .height(46)
-          .fontColor(Light.ON_ACCENT)
-          .backgroundColor(Light.ACCENT)
-          .enabled(this.changed())
-          .onClick((): void => { this.confirmFeedback(false); })
+          .padding({ left: 16, right: 16 })
+          .backgroundColor(immersiveMaterialSupported() ? dangerTint() : Light.DANGER)
+          .systemMaterial(actionButtonMaterial(dangerTint()))
+          .onClick((): void => { this.confirmFeedback(true); })
+        }
+        Button() {
+          Text($r('app.string.mobile_feedback_review'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(46)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(this.changed())
+        .onClick((): void => { this.confirmFeedback(false); })
       }
       .width('100%')
       .enabled(this.canSubmit && !this.submitting)

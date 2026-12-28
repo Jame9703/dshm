@@ -2,7 +2,8 @@ import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import type { common } from '@kit.AbilityKit';
 import type { SessionDownload, SessionDownloadResult } from 'connection';
 import { formatBytes } from 'appstate';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint } from './MobileTheme';
 
 /** 系统保存框已授权的目标。所有权改变、短写、同步或关闭失败都不报告成功。 */
 export async function writeExport(uri: string, bytes: ArrayBuffer, current: () => boolean): Promise<boolean> {
@@ -213,17 +214,22 @@ export struct MobileSessionExport {
         if (this.busy()) {
           LoadingProgress().width(23).height(23).color(Light.ACCENT)
         }
-        Button(this.exportBytes > 0 ? $r('app.string.mobile_export_save') : $r('app.string.mobile_export_prepare'))
-          .height(48)
-          .layoutWeight(1)
-          .fontSize(15)
-          .fontColor(Light.ON_ACCENT)
-          .backgroundColor(Light.ACCENT)
-          .enabled(!this.busy() && this.phase !== 'stale')
-          .onClick((): void => {
-            if (this.exportBytes > 0) { this.save(); }
-            else { this.prepare(); }
-          })
+        Button() {
+          Text(this.exportBytes > 0 ? $r('app.string.mobile_export_save') : $r('app.string.mobile_export_prepare'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(48)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(!this.busy() && this.phase !== 'stale')
+        .onClick((): void => {
+          if (this.exportBytes > 0) { this.save(); }
+          else { this.prepare(); }
+        })
       }
       .width('100%')
     }

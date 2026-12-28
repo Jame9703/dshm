@@ -1,5 +1,6 @@
 import type { AskUserQuestionAnswerItem, PendingChoice, PendingItem, PendingQuestion, QuestionWait } from 'appstate';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { isNativeDark, Light, accentTint, neutralTint } from './MobileTheme';
 import { MarkdownView } from './MarkdownView';
 
 interface SavedQuestion {
@@ -351,13 +352,18 @@ export struct MobileQuestionCard {
       }
       Row({ space: 6 }) {
         if (this.draft.questions.length > 1 && this.draft.index > 0) {
-          Button($r('app.string.mobile_questions_previous'))
-            .constraintSize({ minHeight: 44 })
-            .fontSize(14)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.PRESS_BG)
-            .enabled(!this.draft.submitting)
-            .onClick((): void => { this.takeTime(); this.draft.previous(); })
+          Button() {
+            Text($r('app.string.mobile_questions_previous'))
+              .fontSize(14)
+              .fontWeight(600)
+              .fontColor(isNativeDark() ? Light.TEXT : '#1F2937')
+          }
+          .height(44)
+          .padding({ left: 16, right: 16 })
+          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(!this.draft.submitting)
+          .onClick((): void => { this.takeTime(); this.draft.previous(); })
         }
         if (this.draft.current().canSkip && !this.draft.current().planReview) {
           Button($r('app.string.mobile_questions_skip'))
@@ -368,18 +374,22 @@ export struct MobileQuestionCard {
             .enabled(!this.draft.submitting)
             .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer, true); })
         }
-        Button(this.draft.submitting ? $r('app.string.mobile_question_sending')
-          : this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
-          : this.draft.current().planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')
-          : $r('app.string.mobile_question_submit'))
-          .constraintSize({ minHeight: 44 })
-          .layoutWeight(1)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .backgroundColor(Light.ACCENT)
-          .fontColor(Light.ON_ACCENT)
-          .enabled(this.draft.canSubmit())
-          .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer); })
+        Button() {
+          Text(this.draft.submitting ? $r('app.string.mobile_question_sending')
+            : this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
+            : this.draft.current().planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')
+            : $r('app.string.mobile_question_submit'))
+            .fontSize(14)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(44)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(this.draft.canSubmit())
+        .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer); })
       }
       .width('100%')
     }

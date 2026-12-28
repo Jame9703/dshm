@@ -16,6 +16,7 @@ import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
 import { workspacePost } from './WorkspacePart';
+import { uploadSessionImage } from './ImageUpload';
 import { startSessionDownload } from './SessionDownload';
 import type { SessionDownload } from './SessionDownload';
 import { AuthOutcome, AuthSession, isAuthFailureStatus } from './AuthSession';
@@ -285,6 +286,22 @@ export class Connection {
     const mux: RemoteMux | undefined = this.mux;
     return startSessionDownload(address, this.jar, sessionId, format,
       (): boolean => this.address === address && this.mux === mux && current());
+  }
+
+  /** 以原始字节上传会话图片，成功时返回 projectFileUpload 可用的归一化回执。 */
+  async uploadImage(session: string, name: string, mediaType: string, base64: string,
+    bytes: number): Promise<RpcResult> {
+    const address: HostAddress | undefined = this.address;
+    const mux: RemoteMux | undefined = this.mux;
+    return await uploadSessionImage(address, this.jar, session, name, mediaType, base64, bytes,
+      (): boolean => this.address === address && this.mux === mux);
+  }
+
+  /** 读取会话图片附件。认证失败不自动重绑重放。 */
+  async readSessionImage(session: string, ref: Object): Promise<RpcResult> {
+    const request: Record<string, Object> = { 'sessionId': session, 'attachment': ref };
+    const args: Record<string, Object> = { 'request': request };
+    return await this.call('session/attachment', args, { allowAuthRetry: false });
   }
 
   /** 用 token 交换签名 cookie（配置必须已完成） */

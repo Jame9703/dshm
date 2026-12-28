@@ -186,6 +186,7 @@ import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { SessionDownload } from 'connection';
 import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
+import { MobileHistoryImage } from './MobileHistoryImage';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -1220,6 +1221,14 @@ export struct MobileShell {
   @StorageProp('dshHeadsetVoiceStatus') private headsetVoiceStatus: string = '';
   /** 关于 DSHM 独立浮层（与 Web 壳同一份 AboutPanel，从设置页最后一项进入）。 */
   @State private aboutOpen: boolean = false;
+  /** 历史图片预览：原始附件对象只保存在非状态字段，供给 Host 做身份校验。 */
+  @State private historyImageUri: string = '';
+  @State private historyImageLoading: boolean = false;
+  @State private historyImageFailed: boolean = false;
+  private historyImageFile: MessageAttachment | undefined = undefined;
+  private historyImageOwner: string = '';
+  private historyImageGeneration: number = -1;
+  private historyImageTicket: number = 0;
   private sheetMaterialBuilt: boolean = false;
   private sheetMaterialDark: boolean = false;
   private sheetMaterial: uiMaterial.ImmersiveMaterial | undefined = undefined;
@@ -1404,6 +1413,7 @@ export struct MobileShell {
       this.jobDetailMounted = false;
       this.hub.unwatchBackgroundJobs();
     }
+    this.releaseHistoryImage();
     this.clearLocatedMessage();
     this.cancelMobileScan();
     this.cancelSessionPressPrefetch();
@@ -2831,6 +2841,7 @@ export struct MobileShell {
   private onActiveChanged(): void {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     if (!this.active) {
+      this.dismissHistoryImage();
       this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
       this.cancelDictation();
@@ -2861,6 +2872,7 @@ export struct MobileShell {
   private onForegroundActiveChanged(): void {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     if (!this.appForegroundActive) {
+      this.dismissHistoryImage();
       this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
       this.cancelDictation();
@@ -2964,6 +2976,9 @@ export struct MobileShell {
     // 只有运行中的会话使用轨迹补齐子任务。阅读已完成的历史不必重新遍历所有工作区。
     const tasksChanged: boolean = !previous || previous.sessions !== snapshot.sessions ||
       previous.running !== snapshot.running || (snapshot.running && historyChanged);
+    if (this.sheet === 'historyImage' && (selectionChanged || snapshot.phase !== HubPhase.LIVE || !snapshot.connected)) {
+      this.closeSheet();
+    }
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
@@ -5109,6 +5124,7 @@ export struct MobileShell {
 
   private bindComposerHost(): void {
     if (this.composerHost !== this.activeHostId) {
+      this.dismissHistoryImage();
       this.cancelComposerFocusRestore();
       this.homeComposerFocused = false;
       this.conversationComposerFocused = false;
@@ -5594,6 +5610,9 @@ export struct MobileShell {
       this.settingsTab = 'theme';
     }
     if (this.featureSheetVisible) {
+      if (this.sheet === 'historyImage' && name !== 'historyImage') {
+        this.releaseHistoryImage();
+      }
       if (name !== 'model') {
         this.stopEffortStarTimer();
       }
@@ -5669,6 +5688,7 @@ export struct MobileShell {
   }
 
   private resetSheetState(): void {
+    this.releaseHistoryImage();
     if (this.sheet === 'backgroundJobs') { this.hub.closeJobOutput(); }
     this.actionItem = undefined;
     this.actionHost = -1;
@@ -5900,6 +5920,9 @@ export struct MobileShell {
     if (this.sheet === 'replyUsage') {
       return localized(getContext(this), $r('app.string.mobile_usage_title'));
     }
+    if (this.sheet === 'historyImage') {
+      return localized(getContext(this), $r('app.string.mobile_history_image_title'));
+    }
     if (this.sheet === 'files') {
       return this.snap.filePreview?.name || '工作区文件';
     }
@@ -6045,6 +6068,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'replyUsage') {
       return localized(getContext(this), $r('app.string.mobile_usage_desc'));
+    }
+    if (this.sheet === 'historyImage') {
+      return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
     }
     if (this.sheet === 'files') {
       return this.activeHostLabel() + ' · ' + this.workspaceLabelOfSelected();
@@ -11448,7 +11474,7 @@ export struct MobileShell {
       .accessibilityDescription(this.isToolExpanded(item.id) ? $r('app.string.chat_collapse') : $r('app.string.chat_expand'))
       .onClick(() => { this.toggleTool(item.id); })
       if (this.isToolExpanded(item.id)) {
-        if (this.toolFileTarget(item) !== undefined) {
+        if (this.toolFileTarget(item) !== undefined && this.singleToolImage(item) === undefined) {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.doc_text'))
               .fontSize(16)
@@ -11473,8 +11499,21 @@ export struct MobileShell {
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
           .onClick((): void => { this.locateToolFile(item); })
         }
+        if (this.singleToolImage(item) !== undefined) {
+          this.ToolImageRow(item, this.singleToolImage(item)?.name ?? '')
+        } else if (this.toolPreviewImages(item).length > 0) {
+          Column({ space: 6 }) {
+            ForEach(this.toolPreviewImages(item), (file: MessageAttachment) => {
+              this.ToolImageEntry(file)
+            }, (file: MessageAttachment, index: number): string =>
+              index + ':' + file.name + ':' + file.bytes + ':' + file.mediaType)
+          }
+          .width('100%')
+        }
         if (hasMobileToolDiff(item)) {
           MobileToolDiff({ item: item, codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
+        }
+        if (this.toolRawToggle(item)) {
           Button(this.isToolExpanded('raw:' + item.id) ? $r('app.string.mobile_jobs_hide_raw') : $r('app.string.mobile_jobs_show_raw'))
             .height(38)
             .fontSize(13)
@@ -11482,7 +11521,7 @@ export struct MobileShell {
             .backgroundColor(Color.Transparent)
             .onClick((): void => { this.toggleTool('raw:' + item.id); })
         }
-        if (!hasMobileToolDiff(item) || this.isToolExpanded('raw:' + item.id)) {
+        if (this.toolRawVisible(item)) {
           Text(this.activityLabel(item, true))
           .fontSize(this.toolTextFontSize())
           .lineHeight(this.toolTextLineHeight())
@@ -11902,6 +11941,149 @@ export struct MobileShell {
       || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(file.name);
   }
 
+  private historyImageCurrent(owner: string, generation: number): boolean {
+    return this.sheet === 'historyImage' && this.messageSessionCurrent(owner, generation);
+  }
+
+  /** 清理图片引用与在途请求票据；只释放内存状态，不写盘、不记录标识。 */
+  private releaseHistoryImage(): void {
+    this.historyImageTicket++;
+    this.historyImageFile = undefined;
+    this.historyImageOwner = '';
+    this.historyImageGeneration = -1;
+    this.historyImageUri = '';
+    this.historyImageLoading = false;
+    this.historyImageFailed = false;
+  }
+
+  private dismissHistoryImage(): void {
+    if (this.sheet === 'historyImage') {
+      this.closeSheet();
+    } else {
+      this.releaseHistoryImage();
+    }
+  }
+
+  private requestHistoryImage(file: MessageAttachment, owner: string, generation: number): void {
+    const ticket: number = ++this.historyImageTicket;
+    this.historyImageUri = '';
+    this.historyImageFailed = false;
+    this.historyImageLoading = true;
+    this.hub.loadSessionImage(file).then((uri: string): void => {
+      if (ticket !== this.historyImageTicket || this.historyImageFile !== file
+        || !this.historyImageCurrent(owner, generation)) {
+        return;
+      }
+      const valid: string = uri.indexOf('data:image/') === 0 ? uri : '';
+      this.historyImageUri = valid;
+      this.historyImageFailed = valid.length === 0;
+      this.historyImageLoading = false;
+    }).catch((_err: Object): void => {
+      if (ticket !== this.historyImageTicket || this.historyImageFile !== file
+        || !this.historyImageCurrent(owner, generation)) {
+        return;
+      }
+      this.historyImageUri = '';
+      this.historyImageFailed = true;
+      this.historyImageLoading = false;
+    });
+  }
+
+  /** 仅在用户点击可预览入口时请求，原始 file 对象直接传给 Hub 校验身份。 */
+  private openHistoryImage(file: MessageAttachment): void {
+    if (file.previewable !== true) {
+      return;
+    }
+    const owner: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    if (!this.messageSessionCurrent(owner, generation)) {
+      return;
+    }
+    this.releaseHistoryImage();
+    this.notice = '';
+    this.historyImageOwner = owner;
+    this.historyImageGeneration = generation;
+    this.historyImageFile = file;
+    this.showSheet('historyImage');
+    this.requestHistoryImage(file, owner, generation);
+  }
+
+  private retryHistoryImage(): void {
+    const file: MessageAttachment | undefined = this.historyImageFile;
+    if (file === undefined || this.historyImageLoading || !this.historyImageCurrent(this.historyImageOwner,
+      this.historyImageGeneration)) {
+      return;
+    }
+    this.requestHistoryImage(file, this.historyImageOwner, this.historyImageGeneration);
+  }
+
+  private onHistoryImageDecodeFailed(): void {
+    if (this.historyImageLoading || this.historyImageUri.length === 0
+      || !this.historyImageCurrent(this.historyImageOwner, this.historyImageGeneration)) {
+      return;
+    }
+    this.historyImageTicket++;
+    this.historyImageUri = '';
+    this.historyImageFailed = true;
+  }
+
+  private toolPreviewImages(item: TrajectoryItem): MessageAttachment[] {
+    const files: MessageAttachment[] | undefined = item.toolImages;
+    const out: MessageAttachment[] = [];
+    if (files === undefined) {
+      return out;
+    }
+    for (let i = 0; i < files.length; i++) {
+      if (files[i].previewable === true) {
+        out.push(files[i]);
+      }
+    }
+    return out;
+  }
+
+  /** 仅成功且只返回一张可预览图片的 read_image 合并为单一预览行。 */
+  private singleToolImage(item: TrajectoryItem): MessageAttachment | undefined {
+    if (item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS
+      || item.toolName !== 'read_image') {
+      return undefined;
+    }
+    const files: MessageAttachment[] = this.toolPreviewImages(item);
+    return files.length === 1 ? files[0] : undefined;
+  }
+
+  /** 成功的图片工具原始输出与其他工具的原始输出一致，默认收起并按需展开。 */
+  private toolImageOutput(item: TrajectoryItem): boolean {
+    return item.kind === TrajectoryKind.TOOL && item.toolState === ToolState.SUCCESS
+      && item.toolName === 'read_image';
+  }
+
+  private toolRawToggle(item: TrajectoryItem): boolean {
+    return hasMobileToolDiff(item) || this.toolImageOutput(item);
+  }
+
+  private toolRawVisible(item: TrajectoryItem): boolean {
+    return !this.toolRawToggle(item) || this.isToolExpanded('raw:' + item.id);
+  }
+
+  private toolImageName(name: string): string {
+    return name.length > 0 ? name : localized(getContext(this), $r('app.string.mobile_history_image_label'));
+  }
+
+  private toolImageOpenDescription(name: string): string {
+    return localized(getContext(this), $r('app.string.mobile_history_image_open')) + ' ' + this.toolImageName(name);
+  }
+
+  private toolImageLocateDescription(name: string): string {
+    return localized(getContext(this), $r('app.string.mobile_files_locate')) + ' ' + this.toolImageName(name);
+  }
+
+  private openToolImage(item: TrajectoryItem): void {
+    const file: MessageAttachment | undefined = this.singleToolImage(item);
+    if (file !== undefined) {
+      this.openHistoryImage(file);
+    }
+  }
+
   private sentAttachmentMeta(file: MessageAttachment): string {
     const suffix: number = file.name.lastIndexOf('.');
     const extension: string = suffix > 0 ? file.name.substring(suffix + 1) : '';
@@ -11933,12 +12115,156 @@ export struct MobileShell {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
+      if (file.previewable === true) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(11)
+          .fontColor([Light.TEXT_TERTIARY])
+      }
     }
     .width(Math.max(112, Math.min(222, this.shellWidth * 0.7 - 42)))
     .padding(10)
     .borderRadius(13)
     .backgroundColor(this.nativeDark ? '#12FFFFFF' : '#08000000')
     .accessibilityGroup(true)
+    .accessibilityDescription(file.previewable === true
+      ? localized(getContext(this), $r('app.string.mobile_history_image_open')) : '')
+    .onClick((): void => {
+      if (file.previewable === true) {
+        this.openHistoryImage(file);
+      }
+    })
+  }
+
+  @Builder
+  ToolImageEntry(file: MessageAttachment) {
+    Row({ space: 8 }) {
+      SymbolGlyph($r('sys.symbol.picture'))
+        .fontSize(16)
+        .fontColor([Light.ACCENT])
+      Text(file.name.length > 0 ? file.name : $r('app.string.mobile_history_image_label'))
+        .fontSize(13)
+        .fontColor(Light.TEXT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(11)
+        .fontColor([Light.TEXT_TERTIARY])
+    }
+    .width('100%')
+    .height(40)
+    .padding({ left: 12, right: 12 })
+    .borderRadius(12)
+    .backgroundColor(Light.ACCENT_SOFT)
+    .accessibilityGroup(true)
+    .accessibilityDescription($r('app.string.mobile_history_image_open'))
+    .onClick((): void => { this.openHistoryImage(file); })
+  }
+
+  /** 单图预览行与工作区定位入口并排，定位按钮独立响应，不与预览行嵌套手势。 */
+  @Builder
+  ToolImageRow(item: TrajectoryItem, name: string) {
+    Row() {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.picture'))
+          .fontSize(16)
+          .fontColor([Light.ACCENT])
+        Text(name.length > 0 ? name : $r('app.string.mobile_history_image_label'))
+          .fontSize(13)
+          .fontColor(Light.TEXT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(11)
+          .fontColor([Light.TEXT_TERTIARY])
+      }
+      .layoutWeight(1)
+      .height(44)
+      .padding({ left: 12, right: 6 })
+      .accessibilityGroup(true)
+      .accessibilityDescription(this.toolImageOpenDescription(name))
+      .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+      .onClick((): void => { this.openToolImage(item); })
+      if (this.toolFileTarget(item) !== undefined) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.folder'))
+            .fontSize(16)
+            .fontColor([Light.ACCENT])
+        }
+        .width(44)
+        .height(44)
+        .accessibilityGroup(true)
+        .accessibilityDescription(this.toolImageLocateDescription(name))
+        .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+        .onClick((): void => { this.locateToolFile(item); })
+      }
+    }
+    .width('100%')
+    .height(44)
+    .borderRadius(12)
+    .backgroundColor(Light.ACCENT_SOFT)
+    .clip(true)
+    .accessibilityGroup(false)
+  }
+
+  @Builder
+  HistoryImageSheetContent() {
+    Column({ space: 12 }) {
+      if (this.historyImageLoading) {
+        Column({ space: 10 }) {
+          LoadingProgress()
+            .width(32)
+            .height(32)
+            .color(Light.ACCENT)
+          Text($r('app.string.mobile_history_image_loading'))
+            .fontSize(14)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.historyImageFailed || this.historyImageUri.length === 0) {
+        Column({ space: 12 }) {
+          SymbolGlyph($r('sys.symbol.picture'))
+            .fontSize(34)
+            .fontColor([Light.TEXT_TERTIARY])
+          Text($r('app.string.mobile_history_image_failed'))
+            .fontSize(14)
+            .fontColor(Light.TEXT_SECONDARY)
+          Row({ space: 10 }) {
+            Button($r('app.string.mobile_history_image_close'))
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.nativeDark ? Light.TEXT : '#1F2937')
+              .backgroundColor(this.systemNeutralTint())
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .onClick((): void => { this.closeSheet(); })
+            Button($r('app.string.mobile_history_image_retry'))
+              .height(40)
+              .fontSize(14)
+              .fontColor(Color.White)
+              .backgroundColor(this.systemAccentTint())
+              .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+              .enabled(this.historyImageFile !== undefined && !this.historyImageLoading)
+              .onClick((): void => { this.retryHistoryImage(); })
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        MobileHistoryImage({
+          source: this.historyImageUri,
+          onDecodeFailed: (): void => { this.onHistoryImageDecodeFailed(); }
+        })
+          .width('100%')
+          .layoutWeight(1)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 16, right: 16, bottom: 8 })
   }
 
   /** 使用原生操作菜单，只有按住气泡时才创建，避免为长会话的每一行常驻一个菜单。 */
@@ -21826,6 +22152,8 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'replyUsage' && this.usageDetail !== undefined) {
         MobileReplyUsage({ usage: this.usageDetail })
+      } else if (this.sheet === 'historyImage') {
+        this.HistoryImageSheetContent()
       } else if (this.sheet === 'files') {
         this.FilesSheetContent()
       } else if (this.sheet === 'settings') {
@@ -22318,7 +22646,7 @@ export struct MobileShell {
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
-            : this.sheet === 'messageSearch' ? SheetSize.LARGE
+            : (this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 372 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)

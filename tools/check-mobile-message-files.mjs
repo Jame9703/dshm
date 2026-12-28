@@ -18,7 +18,12 @@ function extract(source, name) {
   assert.ok(found, '缺少函数 ' + name);
   return found[0];
 }
-function verify(source, trajectory) {
+function extractMethod(source, name) {
+  const found = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
+  assert.ok(found, '缺少方法 ' + name);
+  return found[0];
+}
+async function verify(source, trajectory) {
   const parts = [
     json,
     ...['makeItem', 'mergeTrajectoryItem'].map(n => extract(trajectory, n)),
@@ -26,11 +31,13 @@ function verify(source, trajectory) {
     extract(schemas, 'slotBinding'),
     ...['projectWireRecord', 'resolveSlot', 'isReasoningBlock', 'isToolCallBlock', 'asText',
       'messageAttachment', 'attachmentLeaf', 'splitBlocks', 'textFromBlocks'].map(n => extract(source, n)),
-    '({ projectWireRecord, mergeTrajectoryItem })'
+    'const SESSION_IMAGE_REFS = new WeakMap();',
+    'class SessionImageReader {', extractMethod(source, 'loadSessionImage'), '}',
+    '({ projectWireRecord, mergeTrajectoryItem, SessionImageReader, SESSION_IMAGE_REFS })'
   ];
-  const { projectWireRecord, mergeTrajectoryItem } = runInNewContext(
+  const { projectWireRecord, mergeTrajectoryItem, SessionImageReader, SESSION_IMAGE_REFS: imageRefs } = runInNewContext(
     stripTypeScriptTypes(parts.join('\n').replaceAll('export ', '')), {
-      ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
+      WeakMap, ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
       TrajectoryKind: { MESSAGE: 'message' }, ContentSlot: { CONTENT_BLOCKS: 'content', MODEL: 'model' },
       classifyEventType: () => 'message', familyKind: family => family, isAuditEventType: () => false,
       eventShapeOf: type => ({ standalone: true,
@@ -64,6 +71,43 @@ function verify(source, trajectory) {
   assert.equal(anonymous.userAttachments[0].kind, 'file');
   assert.equal(anonymous.userAttachments[1].kind, 'image');
   assert.doesNotMatch(JSON.stringify(anonymous), /private-marker/);
+  const imageId = 'sha256:' + '0123456789abcdef'.repeat(4);
+  const pngData = 'iVBORw0KGgo=';
+  const persistent = user([{ type: 'image', attachment: { attachmentId: imageId,
+    name: 'C:\\private-marker\\图.png', mediaType: 'image/png', bytes: 8, width: 2, height: 3,
+    originalDimensions: { width: 4, height: 6 } }, data: marker }]);
+  const reference = persistent.userAttachments[0];
+  assert.equal(reference.kind, 'image');
+  assert.equal(reference.name, '图.png');
+  assert.equal(reference.previewable, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(reference)),
+    { kind: 'image', name: '图.png', bytes: 8, mediaType: 'image/png', previewable: true });
+  assert.doesNotMatch(JSON.stringify(persistent), /sha256|attachmentId|originalDimensions|private-marker/);
+  assert.equal(mixed.userAttachments[1].previewable, undefined);
+  assert.equal(imageRefs.get(mixed.userAttachments[1]), undefined);
+  const storedRef = imageRefs.get(reference);
+  assert.ok(storedRef);
+  assert.deepEqual(JSON.parse(JSON.stringify(storedRef)),
+    { attachmentId: imageId, mediaType: 'image/png', bytes: 8, width: 2, height: 3,
+      name: '图.png', originalDimensions: { width: 4, height: 6 } });
+  const reader = new SessionImageReader();
+  reader.selectedSessionId = 'session-a';
+  reader.hostRevision = 1;
+  reader.mobileHostId = '';
+  reader.activity = {};
+  reader.trajectoryList = [persistent];
+  const reply = data => ({ ok: true, value: { data, attachment: {
+    attachmentId: imageId, mediaType: 'image/png', bytes: 8, width: 2, height: 3 } } });
+  reader.conn = { async readSessionImage() { return reply(pngData); } };
+  assert.equal(await reader.loadSessionImage(reference), 'data:image/png;base64,' + pngData);
+  reader.trajectoryList = [];
+  assert.equal(await reader.loadSessionImage(reference), '', '陈旧会话/非当前轨迹不得读取');
+  reader.trajectoryList = [persistent];
+  reader.conn = { async readSessionImage() { reader.selectedSessionId = 'session-b'; return reply(pngData); } };
+  assert.equal(await reader.loadSessionImage(reference), '', '读取途中切换会话不得回放');
+  reader.selectedSessionId = 'session-a';
+  reader.conn = { async readSessionImage() { return reply('iVBORw0KGg=='); } };
+  assert.equal(await reader.loadSessionImage(reference), '', '字节长度不匹配不得回放');
   const plain = user([text('原文 [file]')]);
   assert.equal(plain.body, '原文 [file]');
   assert.equal(plain.userAttachments, undefined);
@@ -112,7 +156,7 @@ function verify(source, trajectory) {
   assert.equal(mergeTrajectoryItem(result,plain).relayKind,undefined);
 }
 
-verify(hub, model);
+await verify(hub, model);
 if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
     ["if (sender && ((attribution", "if (true && ((attribution"],
@@ -120,12 +164,15 @@ if (process.argv.includes('--self-test')) {
     ["splitBlocks(text.value, item.speaker === Speaker.USER)", 'splitBlocks(text.value)'],
     ["getRecord(block, 'attachment')", 'block'],
     ["attachmentLeaf(getString(ref, 'name') ?? '')", "getString(ref, 'name') ?? ''"],
-    ['userText?.push(text);', ''], ['bytes >= 0 && Number.isSafeInteger(bytes)', 'true']
+    ['userText?.push(text);', ''], ['bytes >= 0 && Number.isSafeInteger(bytes)', 'true'],
+    ['summary.previewable = true;', 'summary.previewable = false;'],
+    ['SESSION_IMAGE_REFS.set(summary, stored);', ''],
+    ["if (decoded !== bytes) { return ''; }", '']
   ]) {
     const mutant = hub.replace(from, to);
     assert.notEqual(mutant, hub);
-    assert.throws(() => verify(mutant, model), assert.AssertionError, from);
+    await assert.rejects(() => verify(mutant, model), assert.AssertionError, from);
   }
-  assert.throws(() => verify(hub, model.replace('merged.userText = source.userText;', '')), assert.AssertionError);
+  await assert.rejects(() => verify(hub, model.replace('merged.userText = source.userText;', '')), assert.AssertionError);
 }
 console.log('PASS 用户消息附件：原文、混合块顺序、可读回退、字段白名单、重放合并与匿名引用');

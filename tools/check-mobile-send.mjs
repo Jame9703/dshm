@@ -26,7 +26,8 @@ function compile(shellSource, hubSource) {
   const shellMethods = ['bindComposerHost', 'selectComposer', 'syncEditor', 'editSessionInput', 'acknowledgeSessionInput',
     'currentCommandTarget', 'localCommand', 'localCommandItems', 'openLocalCommand', 'sessionFeedbackCurrent', 'sendSessionFeedback',
     'openCommandsSheet', 'chooseCommand', 'commandToken', 'findCommandForText',
-    'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome'].map(n => method(shellSource, n));
+    'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend', 'stillSendingHome', 'quickSend', 'submitHome',
+    'releaseHistoryImage', 'dismissHistoryImage'].map(n => method(shellSource, n));
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
     'sendPrompt', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
@@ -129,8 +130,10 @@ function fixture(classes) {
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
     currentModelProvider: 'provider', currentModelId: 'model', currentModelEffort: '',
-    feedbackTicket: 0, busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false,
-    sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; },
+    feedbackTicket: 0, busySendSteers: () => false, chosenCommands: new WeakMap(), detailOpen: false, sheetCloses: 0,
+    historyImageTicket: 0, historyImageFile: undefined, historyImageOwner: '', historyImageGeneration: -1,
+    historyImageUri: '', historyImageLoading: false, historyImageFailed: false,
+    sheet: '', showSheet(name) { this.sheet = name; }, closeSheet() { this.sheet = ''; this.sheetCloses++; this.releaseHistoryImage(); },
     openModelSheet(target) { this.sheet = 'model'; perform('modelSheet', target); },
     openSessionExport(zip, typed) { this.sheet = 'export'; this.exportTyped = typed; this.exportZip = zip; },
     openPermissionSheet(target) { this.sheet = 'permission'; perform('permissionSheet', target); },
@@ -151,6 +154,51 @@ async function verify(shellSource, hubSource) {
   assert.match(method(shellSource, 'onActiveHostStorageChanged'), /this\.bindComposerHost\(\)/);
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
+
+  {
+    const { ui } = make();
+    const image = file('photo.png');
+    const fill = (ticket) => Object.assign(ui, {
+      historyImageTicket: ticket, historyImageFile: image, historyImageOwner: 'host:A',
+      historyImageGeneration: 3, historyImageUri: 'data:image/png;base64,YQ==', historyImageLoading: true, historyImageFailed: true
+    });
+    const cleared = (ticket, label) => {
+      assert.equal(ui.historyImageTicket, ticket, label + ' ticket');
+      assert.equal(ui.historyImageFile, undefined, label + ' file');
+      assert.equal(ui.historyImageOwner, '', label + ' owner');
+      assert.equal(ui.historyImageGeneration, -1, label + ' generation');
+      assert.equal(ui.historyImageUri, '', label + ' uri');
+      assert.equal(ui.historyImageLoading, false, label + ' loading');
+      assert.equal(ui.historyImageFailed, false, label + ' failed');
+    };
+    ui.sheet = 'settings';
+    fill(7);
+    ui.dismissHistoryImage();
+    assert.equal(ui.sheet, 'settings', 'closing a history image must not close another sheet');
+    assert.equal(ui.sheetCloses, 0);
+    cleared(8, 'dismiss keeps other sheet');
+    ui.sheet = 'historyImage';
+    fill(9);
+    ui.dismissHistoryImage();
+    assert.equal(ui.sheet, '', 'dismissing a visible history image closes its own sheet');
+    assert.equal(ui.sheetCloses, 1);
+    cleared(10, 'dismiss closes history sheet');
+
+    ui.sheet = 'settings';
+    fill(11);
+    ui.activeHostId = 'remote';
+    ui.bindComposerHost();
+    assert.equal(ui.sheet, 'settings', 'switching host must not close an unrelated sheet');
+    assert.equal(ui.sheetCloses, 1);
+    cleared(12, 'host switch keeps other sheet');
+    ui.sheet = 'historyImage';
+    fill(13);
+    ui.activeHostId = 'third';
+    ui.bindComposerHost();
+    assert.equal(ui.sheet, '', 'switching host must dismiss the old host history image');
+    assert.equal(ui.sheetCloses, 2);
+    cleared(14, 'host switch closes history sheet');
+  }
 
   assert.match(shellSource, /CommandSheetContent\(\)\s*\{\s*Scroll\(\)\s*\{\s*Column\(.*\)\s*\{\s*ForEach\(this\.localCommandItems\(\),/);
   const localNames = ['/file', '/model', '/permission', '/feedback', '/export'];
@@ -924,7 +972,9 @@ if (process.argv.includes('--self-test')) {
     ["if (local === 'feedback')", 'if (false)'],
     ['this.feedbackDraftVersion === this.sessionInput.version', 'true'],
     ['this.hub.terminalHostRevision() === this.actionHost && this.selectedFeedback', 'this.selectedFeedback'],
-    ["if (typed && local !== 'file' && snapshot.attachments.length > 0)", 'if (false)']
+    ["if (typed && local !== 'file' && snapshot.attachments.length > 0)", 'if (false)'],
+    ["private dismissHistoryImage(): void {\n    if (this.sheet === 'historyImage') {", "private dismissHistoryImage(): void {\n    if (true) {"],
+    ["private releaseHistoryImage(): void {\n    this.historyImageTicket++;", "private releaseHistoryImage(): void {\n    this.historyImageTicket += 0;"]
   ]) {
     const mutant = mobile.replace(from, to);
     assert.notEqual(mutant, mobile, 'missing slash mutant ' + from);

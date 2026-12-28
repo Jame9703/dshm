@@ -611,10 +611,13 @@ function verifyFirstHistory(shell) {
   const listener = block(shell, '  private listener: HubSubscriber', '\n  };');
   const flush = block(shell, '  private flushSnapshotNow(', '\n  }');
   const foreground = block(shell, '  private onForegroundActiveChanged(', '\n  }');
+  const releaseImage = block(shell, '  private releaseHistoryImage(', '\n  }');
+  const dismissImage = block(shell, '  private dismissHistoryImage(', '\n  }');
   const timers = new Map();
   let serial = 0;
   const hub = { snap: undefined };
-  const state = runInNewContext(stripTypeScriptTypes('new class {\n' + listener + '\n' + flush + '\n' + foreground + '\n}'), {
+  const state = runInNewContext(stripTypeScriptTypes('new class {\n' + listener + '\n' + flush + '\n' + foreground + '\n'
+    + releaseImage + '\n' + dismissImage + '\n}'), {
     setTimeout(fn, delay) {
       const id = ++serial;
       timers.set(id, { delay, fn() { timers.delete(id); fn(); } });
@@ -628,6 +631,9 @@ function verifyFirstHistory(shell) {
   Object.assign(state, { active: true, detailOpen: true, appForegroundActive: true,
     stopEffortStarTimer() { this.starsStopped = true; }, syncEffortStarTimer() {},
     releaseImeUnderlayHold() {}, cancelSessionPressPrefetch() {}, cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, snapshotFlushTimer: -1, snap: loading,
+    sheet: '', sheetCloses: 0, closeSheet() { this.sheet = ''; this.sheetCloses++; this.releaseHistoryImage(); },
+    historyImageTicket: 0, historyImageFile: undefined, historyImageOwner: '', historyImageGeneration: -1,
+    historyImageUri: '', historyImageLoading: false, historyImageFailed: false,
     hub: { snapshot() { return hub.snap; } },
     applySnapshot(snapshot) { this.snap = snapshot; } });
   state.listener(loading);
@@ -685,6 +691,29 @@ function verifyFirstHistory(shell) {
   assert.equal(state.pendingSnapshot, undefined);
   assert.equal(state.snapshotDirty, true);
   assert.equal(state.historyFlushQueued, false, '退后台取消后应清除排队标记');
+
+  const image = { name: 'photo.png' };
+  const fillImage = ticket => Object.assign(state, {
+    historyImageTicket: ticket, historyImageFile: image, historyImageOwner: 'host:A',
+    historyImageGeneration: 2, historyImageUri: 'data:image/png;base64,YQ==', historyImageLoading: true, historyImageFailed: true
+  });
+  state.sheet = 'settings';
+  fillImage(4);
+  state.onForegroundActiveChanged();
+  assert.equal(state.sheet, 'settings', '退后台不得关闭其他弹层');
+  assert.equal(state.sheetCloses, 0);
+  assert.equal(state.historyImageTicket, 5);
+  assert.equal(state.historyImageFile, undefined);
+  assert.equal(state.historyImageUri, '');
+  assert.equal(state.historyImageLoading, false);
+  state.sheet = 'historyImage';
+  fillImage(6);
+  state.onForegroundActiveChanged();
+  assert.equal(state.sheet, '', '退后台应关闭历史图片弹层');
+  assert.equal(state.sheetCloses, 1);
+  assert.equal(state.historyImageTicket, 7);
+  assert.equal(state.historyImageFile, undefined);
+  assert.equal(state.historyImageFailed, false);
 }
 
 function verifyComposerHeight(shell) {

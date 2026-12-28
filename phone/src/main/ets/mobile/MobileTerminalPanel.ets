@@ -1,4 +1,5 @@
-import { Light, RADIUS_TILE } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, RADIUS_TILE, accentTint, dangerTint } from './MobileTheme';
 import { MobileTerminalClient } from './MobileTerminalClient';
 
 @Component
@@ -156,27 +157,37 @@ export struct MobileTerminalPanel {
             .enterKeyType(EnterKeyType.Send)
             .onChange((value: string): void => { this.line = value; })
             .onSubmit((): void => { this.submit(); })
-          Button($r('app.string.mobile_terminal_run'), { type: ButtonType.Capsule })
-            .height(44)
-            .fontSize(15)
-            .backgroundColor(Light.ACCENT)
-            .fontColor(Light.ON_ACCENT)
-            .focusOnTouch(false)
-            .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
-            .onClick((): void => { this.submit(); })
+          Button() {
+            Text($r('app.string.mobile_terminal_run'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(44)
+          .padding({ left: 16, right: 16 })
+          .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .focusOnTouch(false)
+          .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
+          .onClick((): void => { this.submit(); })
         }
         .width('100%')
       }
 
-      Button(this.canStart() ? $r('app.string.mobile_terminal_open') : $r('app.string.mobile_terminal_stop'),
-        { type: ButtonType.Capsule })
-        .height(44)
-        .width('100%')
-        .fontSize(15)
-        .fontColor(this.canStart() ? Light.ON_ACCENT : Light.DANGER)
-        .backgroundColor(this.canStart() ? Light.ACCENT : Light.DANGER_SOFT)
-        .enabled(this.phase !== 'stopping' && (!this.canStart() || this.sessionId.length > 0))
-        .onClick((): void => { this.handleAction(); })
+      Button() {
+        Text(this.canStart() ? $r('app.string.mobile_terminal_open') : $r('app.string.mobile_terminal_stop'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
+      }
+      .height(44)
+      .width('100%')
+      .padding(0)
+      .backgroundColor(immersiveMaterialSupported() ? (this.canStart() ? accentTint() : dangerTint())
+        : (this.canStart() ? Light.ACCENT : Light.DANGER))
+      .systemMaterial(actionButtonMaterial(this.canStart() ? accentTint() : dangerTint()))
+      .enabled(this.phase !== 'stopping' && (!this.canStart() || this.sessionId.length > 0))
+      .onClick((): void => { this.handleAction(); })
     }
     .width('100%')
     .height('100%')

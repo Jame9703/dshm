@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "mobile_history_image_title",
+      "value": "图片预览"
+    },
+    {
+      "name": "mobile_history_image_subtitle",
+      "value": "双击或双指缩放"
+    },
+    {
+      "name": "mobile_history_image_loading",
+      "value": "正在加载图片…"
+    },
+    {
+      "name": "mobile_history_image_failed",
+      "value": "图片加载失败"
+    },
+    {
+      "name": "mobile_history_image_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_history_image_close",
+      "value": "关闭"
+    },
+    {
+      "name": "mobile_history_image_zoom_in",
+      "value": "放大"
+    },
+    {
+      "name": "mobile_history_image_zoom_out",
+      "value": "还原"
+    },
+    {
+      "name": "mobile_history_image_open",
+      "value": "查看图片"
+    },
+    {
+      "name": "mobile_history_image_label",
+      "value": "图片"
+    }
+  ]
+}

@@ -2,7 +2,8 @@
 import { FrameCallback } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
 import type { FileNode, FilePreview } from 'appstate';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 import { copyMobileText, MarkdownView } from './MarkdownView';
 import { RowListDataSource } from './MobileModels';
 import type { FileTreeRow } from './MobileModels';
@@ -255,6 +256,7 @@ export struct MobileFileReader {
   @Prop codeFamily: string = 'monospace';
   onSaveFile: () => void = (): void => {};
   @State private imageFailed: boolean = false;
+  @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
   onPageRequest: (line: number) => void = (_line: number): void => {};
@@ -266,6 +268,7 @@ export struct MobileFileReader {
 
   aboutToAppear(): void {
     this.live = true;
+    this.materialSupported = immersiveMaterialSupported();
     this.onPage();
   }
 
@@ -466,20 +469,30 @@ export struct MobileFileReader {
       .height(40)
       if (!this.page.note) {
         Row({ space: 10 }) {
-          Button($r('app.string.mobile_files_save_original'))
-            .fontSize(15)
-            .height(44)
-            .layoutWeight(1)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.PRESS_BG)
-            .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
-            .onClick((): void => { this.onSaveFile(); })
-          Button($r('app.string.mobile_files_attach'))
-          .fontSize(15)
+          Button() {
+            Text($r('app.string.mobile_files_save_original'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(neutralText())
+          }
           .height(44)
           .layoutWeight(1)
-          .fontColor(Light.ACCENT)
-          .backgroundColor(Light.ACCENT_SOFT)
+          .padding(0)
+          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
+          .onClick((): void => { this.onSaveFile(); })
+          Button() {
+            Text($r('app.string.mobile_files_attach'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
           .enabled(!this.loading && !this.attaching)
           .onClick((): void => { this.onAttachFile(); })
         }.width('100%')

@@ -659,6 +659,24 @@ interface GoalWriteArgs {
   request?: GoalEditRequest;
 }
 
+interface SessionImageDimensions {
+  width: number;
+  height: number;
+}
+
+/** 仅内存保存的 .52 ImageAttachmentRef 投影；不随摘要序列化到界面。 */
+interface SessionImageRef {
+  attachmentId: string;
+  mediaType: string;
+  bytes: number;
+  width: number;
+  height: number;
+  name?: string;
+  originalDimensions?: SessionImageDimensions;
+}
+
+const SESSION_IMAGE_REFS: WeakMap<MessageAttachment, SessionImageRef> = new WeakMap<MessageAttachment, SessionImageRef>();
+
 export class SessionHub {
   private static instance: SessionHub | undefined;
 
@@ -5610,9 +5628,17 @@ export class SessionHub {
     if (!this.unaryReady) {
       return { ok: false, name: name, reason: '当前离线，无法上传附件。连接恢复后请重新选择文件。' };
     }
-    const payload: Object | undefined = fileUploadPayload(agentId, base64, name);
-    if (payload === undefined) {
-      return { ok: false, name: name, reason: '该 Host 不提供附件上传端点（兼容面上表里没有它）。' };
+    // 本机手机作用域下的受支持图片优先走原始字节图片上传（包含首页 staged 暂存），
+    // 需要 MIME 与实际图片字节签名一致；失败不回退到通用文件上传，避免静默双发。
+    let localImage: boolean = false;
+    if (this.mobileAttachmentScoped === true && this.mobileHostId.length === 0 && base64.length >= 4 &&
+      (mediaType === 'image/png' || mediaType === 'image/jpeg' || mediaType === 'image/webp' || mediaType === 'image/gif')) {
+      const head: string = base64.substring(0, 16);
+      const detected: string = /^iVBORw0KGg[opqr]./.test(head) ? 'image/png'
+        : /^\/9j\//.test(head) ? 'image/jpeg'
+        : /^R0lGOD[dl]h/.test(head) ? 'image/gif'
+        : /^UklGR[g-v].{4}[BFJNRVZdhlptx159]XRUJQ/.test(head) ? 'image/webp' : '';
+      localImage = detected.length > 0 && detected === mediaType;
     }
     const scoped: boolean = this.mobileAttachmentScoped === true && staged === undefined;
     const scopeHost: string = this.mobileHostId;
@@ -5627,7 +5653,20 @@ export class SessionHub {
         }
       }
     }
-    const result: RpcResult = await this.conn.call(fileUploadEndpoint(), payload);
+    let result: RpcResult;
+    if (localImage) {
+      try {
+        result = await this.conn.uploadImage(agentId, name, mediaType, base64, bytes);
+      } catch (err) {
+        return { ok: false, name: name, reason: '图片上传失败，草稿已保留，请稍后重试。' };
+      }
+    } else {
+      const payload: Object | undefined = fileUploadPayload(agentId, base64, name);
+      if (payload === undefined) {
+        return { ok: false, name: name, reason: '该 Host 不提供附件上传端点（兼容面上表里没有它）。' };
+      }
+      result = await this.conn.call(fileUploadEndpoint(), payload);
+    }
     if (scoped) {
       if (!result.ok) {
         const failure = result.error;
@@ -5750,7 +5789,15 @@ export class SessionHub {
         (this.mobileAttachmentScoped && browser.preview?.path !== path)) {
         return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };
       }
-      return await this.attachLocalFile(name, content.data, content.bytes, '');
+      let actualMime: string = '';
+      if (content.data.length >= 4) {
+        const head: string = content.data.substring(0, 16);
+        actualMime = /^iVBORw0KGg[opqr]./.test(head) ? 'image/png'
+          : /^\/9j\//.test(head) ? 'image/jpeg'
+          : /^R0lGOD[dl]h/.test(head) ? 'image/gif'
+          : /^UklGR[g-v].{4}[BFJNRVZdhlptx159]XRUJQ/.test(head) ? 'image/webp' : '';
+      }
+      return await this.attachLocalFile(name, content.data, content.bytes, actualMime);
     } catch (err) {
       return { ok: false, name: name, reason: '主机无法读取该文件。' };
     }
@@ -6614,6 +6661,94 @@ export class SessionHub {
     return this.unaryReady && this.hostRevision === host && this.activity === owner && this.selectedSessionId === selected
       ? result : undefined;
   }
+
+  /**
+   * 读取当前会话轨迹中受信图片摘要对应的原图 data URL。
+   * 仅接受本会话轨迹对象；主机/会话变更、校验失败或超过 16 MiB 均返回空串，不写日志也不写入轨迹。
+   */
+  async loadSessionImage(file: MessageAttachment): Promise<string> {
+    try {
+      if (file === undefined || file === null || file.kind !== 'image' || file.previewable !== true) {
+        return '';
+      }
+      const sessionId: string = this.selectedSessionId;
+      if (sessionId.length === 0) { return ''; }
+      let owned: boolean = false;
+      const items: TrajectoryItem[] = this.trajectoryList;
+      for (let i = 0; i < items.length && !owned; i++) {
+        const item: TrajectoryItem = items[i];
+        const attachments: MessageAttachment[] | undefined = item.userAttachments;
+        if (attachments !== undefined) {
+          for (let j = 0; j < attachments.length; j++) {
+            if (attachments[j] === file) { owned = true; break; }
+          }
+        }
+        if (owned) { break; }
+        const images: MessageAttachment[] | undefined = item.toolImages;
+        if (images !== undefined) {
+          for (let k = 0; k < images.length; k++) {
+            if (images[k] === file) { owned = true; break; }
+          }
+        }
+      }
+      if (!owned) { return ''; }
+      const ref: SessionImageRef | undefined = SESSION_IMAGE_REFS.get(file);
+      if (ref === undefined) { return ''; }
+      const limit: number = 16 * 1024 * 1024;
+      if (!Number.isSafeInteger(ref.bytes) || ref.bytes < 1 || ref.bytes > limit) { return ''; }
+      const host: number = this.hostRevision;
+      const hostId: string = this.mobileHostId;
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      const result: RpcResult = await conn.readSessionImage(sessionId, ref);
+      if (this.selectedSessionId !== sessionId || this.hostRevision !== host || this.mobileHostId !== hostId ||
+        this.activity !== owner || this.conn !== conn) {
+        return '';
+      }
+      if (result === undefined || result === null || result.ok !== true || result.value === undefined) {
+        return '';
+      }
+      const value: Object = result.value;
+      const attachment: Object | undefined = getRecord(value, 'attachment');
+      const data: string | undefined = getString(value, 'data');
+      if (attachment === undefined || data === undefined || data.length === 0) { return ''; }
+      const attachmentId: string | undefined = getString(attachment, 'attachmentId');
+      const mediaType: string | undefined = getString(attachment, 'mediaType');
+      const bytes: number | undefined = getNumber(attachment, 'bytes');
+      const width: number | undefined = getNumber(attachment, 'width');
+      const height: number | undefined = getNumber(attachment, 'height');
+      if (attachmentId !== ref.attachmentId || mediaType !== ref.mediaType || bytes !== ref.bytes ||
+        width !== ref.width || height !== ref.height) {
+        return '';
+      }
+      if (mediaType !== 'image/png' && mediaType !== 'image/jpeg' && mediaType !== 'image/webp' && mediaType !== 'image/gif') {
+        return '';
+      }
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > limit) { return ''; }
+      const alphabet: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+      const maxChars: number = Math.ceil(limit / 3) * 4;
+      if (data.length < 4 || data.length > maxChars || data.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+        return '';
+      }
+      let padding: number = 0;
+      if (data.charAt(data.length - 1) === '=') {
+        padding = data.charAt(data.length - 2) === '=' ? 2 : 1;
+      }
+      if (padding === 1) {
+        const tail: number = alphabet.indexOf(data.charAt(data.length - 2));
+        if (tail < 0 || (tail & 3) !== 0) { return ''; }
+      } else if (padding === 2) {
+        const tail: number = alphabet.indexOf(data.charAt(data.length - 3));
+        if (tail < 0 || (tail & 15) !== 0) { return ''; }
+      }
+      const decoded: number = Math.floor(data.length / 4) * 3 - padding;
+      if (decoded !== bytes) { return ''; }
+      return 'data:' + mediaType + ';base64,' + data;
+    } catch (err) {
+      return '';
+    }
+  }
 }
 
 // ───────────────────────── 纯函数：线上事件 → 呈现契约 ─────────────────────────
@@ -7369,18 +7504,51 @@ function attachmentLeaf(raw: string): string {
   return leaf.length <= 120 ? leaf : leaf.substring(0, 119).replace(/[\uD800-\uDBFF]$/, '') + '…';
 }
 
-/** .52 已落盘的 file/image 块共用 attachment 引用，仅投影允许展示的三个字段。 */
+/** .52 已落盘的 file/image 块共用 attachment 引用，仅投影允许展示的字段。 */
 function messageAttachment(kind: string, block: Object): MessageAttachment {
   const ref: Object | undefined = getRecord(block, 'attachment');
   const bytes: number = getNumber(ref, 'bytes') ?? -1;
   const mime: string = getString(ref, 'mediaType') ?? '';
-  return {
+  const summary: MessageAttachment = {
     kind: kind,
     name: attachmentLeaf(getString(ref, 'name') ?? ''),
     bytes: bytes >= 0 && Number.isSafeInteger(bytes) ? bytes : -1,
     mediaType: mime.length <= 128 &&
       /^(application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9.+_-]*$/i.test(mime) ? mime : ''
   };
+  if (kind !== 'image' || ref === undefined) { return summary; }
+  const id: string | undefined = getString(ref, 'attachmentId');
+  const width: number | undefined = getNumber(ref, 'width');
+  const height: number | undefined = getNumber(ref, 'height');
+  if (id === undefined || !/^sha256:[a-f0-9]{64}$/.test(id) ||
+    (summary.mediaType !== 'image/png' && summary.mediaType !== 'image/jpeg' &&
+      summary.mediaType !== 'image/webp' && summary.mediaType !== 'image/gif') ||
+    summary.bytes < 1 || summary.bytes > 16 * 1024 * 1024 ||
+    width === undefined || height === undefined || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    width < 1 || height < 1) {
+    return summary;
+  }
+  const stored: SessionImageRef = {
+    attachmentId: id,
+    mediaType: summary.mediaType,
+    bytes: summary.bytes,
+    width: width,
+    height: height
+  };
+  if (summary.name.length > 0) { stored.name = summary.name; }
+  const original: Object | undefined = getRecord(ref, 'originalDimensions');
+  if (original !== undefined) {
+    const ow: number | undefined = getNumber(original, 'width');
+    const oh: number | undefined = getNumber(original, 'height');
+    if (ow === undefined || oh === undefined || !Number.isSafeInteger(ow) || !Number.isSafeInteger(oh) ||
+      ow < 1 || oh < 1) {
+      return summary;
+    }
+    stored.originalDimensions = { width: ow, height: oh };
+  }
+  summary.previewable = true;
+  SESSION_IMAGE_REFS.set(summary, stored);
+  return summary;
 }
 
 /**
@@ -7620,6 +7788,31 @@ function applyToolSlots(item: TrajectoryItem, data: Object | undefined,
     }
     // D3 §4：失败默认展开
     item.expanded = true;
+  }
+  if (item.toolState === ToolState.SUCCESS && getRecord(data, 'error') === undefined) {
+    const blocksSlot: ResolvedSlot = resolveSlot(data, shape, ContentSlot.CONTENT_BLOCKS);
+    if (blocksSlot.found && Array.isArray(blocksSlot.value)) {
+      const rawBlocks: Object[] = blocksSlot.value;
+      const images: MessageAttachment[] = [];
+      for (let i = 0; i < rawBlocks.length; i++) {
+        const block: Object = rawBlocks[i];
+        const blockType: string = getString(block, 'type') ?? '';
+        if (blockType === 'image') {
+          images.push(messageAttachment('image', block));
+        } else if (blockType === 'tool-result') {
+          const nested: Object[] | undefined = getArray(block, 'content');
+          if (nested !== undefined) {
+            for (let j = 0; j < nested.length; j++) {
+              const inner: Object = nested[j];
+              if ((getString(inner, 'type') ?? '') === 'image') {
+                images.push(messageAttachment('image', inner));
+              }
+            }
+          }
+        }
+      }
+      if (images.length > 0) { item.toolImages = images; }
+    }
   }
   const meta = getRecord(data, 'meta');
   if (item.toolDiffStatus === 'nested' || meta === undefined || getField(meta, 'diffs') === undefined) { return; }

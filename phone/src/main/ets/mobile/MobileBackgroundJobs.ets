@@ -1,6 +1,7 @@
 import { jobDurationTitle, jobIsLive, jobStatusLabel, jobTickerNeeded, orderedJobs } from 'appstate';
 import type { JobOutput, SessionJob } from 'appstate';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
@@ -240,7 +241,17 @@ export struct MobileBackgroundJobs {
     .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.follow = false; } })
     .onReachEnd((): void => { this.follow = true; })
     if (this.output?.error) {
-      Button($r('app.string.mobile_jobs_retry')).height(40).onClick((): void => {
+      Button() {
+        Text($r('app.string.mobile_jobs_retry'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
+      }
+      .height(40)
+      .padding({ left: 16, right: 16 })
+      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+      .systemMaterial(actionButtonMaterial(accentTint()))
+      .onClick((): void => {
         const job: SessionJob | undefined = this.rows.find((item: SessionJob): boolean => item.id === this.output?.jobId);
         if (job) { this.inspect(job); }
       })
@@ -255,9 +266,17 @@ export struct MobileBackgroundJobs {
         Text(this.error === 'unsupported' ? $r('app.string.mobile_jobs_unsupported') : $r('app.string.mobile_jobs_unavailable'))
           .fontSize(14)
           .fontColor(Light.TEXT_SECONDARY)
-        Button($r('app.string.mobile_jobs_retry')).height(40)
-          .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT)
-          .onClick((): void => { this.onRefresh(); })
+        Button() {
+          Text($r('app.string.mobile_jobs_retry'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(40)
+        .padding({ left: 16, right: 16 })
+        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .onClick((): void => { this.onRefresh(); })
       } else if (this.loading && this.rows.length === 0) {
         LoadingProgress().width(26).height(26).color(Light.ACCENT)
       } else if (this.rows.length > 0) {

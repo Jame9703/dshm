@@ -31,7 +31,8 @@ const SHELL_METHODS = [
   'snapEffortSlider', 'onEffortSliderPanUpdate', 'onEffortTrackClick', 'scheduleEffortAutoSave',
   'beginEffortDrag', 'pauseEffortAutoSave', 'flushEffortAutoSave', 'cancelEffortAutoSave', 'enterModelPick', 'pickModel', 'openModelPickList',
   'closeModelPickList', 'clearModelPickSubpage', 'openModelSheet', 'findModelOption', 'closeSheet',
-  'showSheet', 'resetSheetState', 'onFeatureSheetWillDisappear', 'onActiveChanged', 'onForegroundActiveChanged',
+  'showSheet', 'resetSheetState', 'releaseHistoryImage', 'dismissHistoryImage',
+  'onFeatureSheetWillDisappear', 'onActiveChanged', 'onForegroundActiveChanged',
   'effortSliderMax', 'effortSliderRatio', 'effortFillTranslateX',
   'effortHasStars', 'isModelPickMaxEffort', 'isModelPickMinEffort', 'effortTitleBadgeBaseColor', 'effortTitleBadgeTextColor', 'syncActiveModelFromPick'
 ];

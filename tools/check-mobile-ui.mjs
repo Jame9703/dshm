@@ -318,7 +318,7 @@ function conversationChecks(page) {
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
       && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY")
-      && page.includes("this.sheet === 'messageSearch' ? SheetSize.LARGE")
+      && page.includes("(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE")
       && page.includes("this.sheet === 'terminal' || this.sheet === 'turnQueue'")
       && page.includes('? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
       && get('onFeatureSheetDisappear').includes('this.restoreComposerFocus();')
@@ -333,6 +333,14 @@ function conversationChecks(page) {
       && menuOptions.includes('options.popupColor=Light.CARD_STRONG')
       && homeBlock.includes('.focusOnTouch(false)') && surface.includes('.focusOnTouch(false)'),
     '首页与会话加号改用 focusable:false 的浮层菜单保持键盘，保留系统材质并在收起时复位可见态与输入焦点'],
+    [page.includes("from './MobileHistoryImage'") && page.includes('MobileHistoryImage({')
+      && page.includes('source: this.historyImageUri,')
+      && page.includes('onDecodeFailed: (): void => { this.onHistoryImageDecodeFailed(); }')
+      && page.includes('if (file.previewable !== true) {') && page.includes('this.hub.loadSessionImage(file)')
+      && page.includes("uri.indexOf('data:image/') === 0 ? uri : ''")
+      && get('releaseHistoryImage').includes('this.historyImageTicket++;')
+      && get('releaseHistoryImage').includes("this.historyImageUri='';"),
+    '历史图片经原生预览组件展示，仅接受可预览附件的本机 data URL 并在释放时清理引用'],
     [['photo', 'image', 'file'].every(k => homeMenu.includes("this.pickHomeStaged('" + k + "')"))
       && homeMenu.includes('this.openHomeGoalEditor()')
       && homeMenu.includes('this.toggleHomePlanNext()')
@@ -440,6 +448,11 @@ if (process.argv.includes('--self-test')) {
     ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],
     ["this.scanDraft === this.sessionInput", "true"],
     ['keyboardAvoidMode: KeyboardAvoidMode.DEFAULT', 'keyboardAvoidMode: KeyboardAvoidMode.NONE'],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' && this.sheet === 'historyImage') ? SheetSize.LARGE"],
+    ['source: this.historyImageUri,', "source: ''"],
+    ["uri.indexOf('data:image/') === 0 ? uri : ''", 'uri'],
+    ['this.historyImageTicket++;', ''],
     ['? SheetKeyboardAvoidMode.NONE', '? SheetKeyboardAvoidMode.RESIZE_ONLY'],
     ['.bindPopup(this.homeToolsVisible, this.addMenuOptions(true))', '.bindMenu(this.homeToolsVisible, this.addMenuOptions(true))'],
     ['.bindPopup(this.chatToolsVisible, this.addMenuOptions(false))', '.bindPopup(this.chatToolsVisible, this.addMenuOptions(true))'],

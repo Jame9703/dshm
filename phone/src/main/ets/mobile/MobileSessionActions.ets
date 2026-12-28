@@ -1,6 +1,7 @@
 import type { SessionListItem } from 'appstate';
 import { sessionTitle } from './MobileHelpers';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 
 @Component
 export struct MobileSessionActions {
@@ -72,21 +73,31 @@ export struct MobileSessionActions {
           .onChange((text: string): void => { this.title = text; this.failed = false; })
           .onSubmit((): void => { this.submit('rename'); })
         Row({ space: 10 }) {
-          Button($r('app.string.mobile_session_back'))
-            .fontSize(15)
-            .height(46)
-            .layoutWeight(1)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.PRESS_BG)
-            .onClick((): void => { this.editing = false; this.failed = false; })
-          Button($r('app.string.mobile_session_save'))
-            .fontSize(15)
-            .height(46)
-            .layoutWeight(1)
-            .fontColor(Light.ON_ACCENT)
-            .backgroundColor(Light.ACCENT)
-            .enabled(this.title.trim().length > 0 && this.title.trim() !== this.item.title)
-            .onClick((): void => { this.submit('rename'); })
+          Button() {
+            Text($r('app.string.mobile_session_back'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(neutralText())
+          }
+          .height(46)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .onClick((): void => { this.editing = false; this.failed = false; })
+          Button() {
+            Text($r('app.string.mobile_session_save'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(46)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(this.title.trim().length > 0 && this.title.trim() !== this.item.title)
+          .onClick((): void => { this.submit('rename'); })
         }
         .width('100%')
       } else {

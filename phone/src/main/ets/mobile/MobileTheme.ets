@@ -118,3 +118,20 @@ export class Light {
   static get ACCENT_BADGE_BG(): string { return nativeDarkValue ? '#24365E' : '#E6EEFF'; }
   static get CONTROL_BORDER(): string { return nativeDarkValue ? '#80FFFFFF' : '#80182431'; }
 }
+
+/** 面板动作按钮的统一着色：强调、中性、危险底色与中性文字色。 */
+export function accentTint(): string {
+  return isNativeDark() ? '#B8317AF7' : '#B80A59F7';
+}
+
+export function neutralTint(): string {
+  return isNativeDark() ? '#40FFFFFF' : '#99FFFFFF';
+}
+
+export function dangerTint(): string {
+  return isNativeDark() ? '#B8D94A40' : '#B8D93025';
+}
+
+export function neutralText(): string {
+  return isNativeDark() ? Light.TEXT : '#1F2937';
+}
