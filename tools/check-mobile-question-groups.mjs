@@ -390,6 +390,20 @@ async function verify(service = hub, helpers = group, activity = activitySource,
     const {api, ask, update, rpc, calls} = make();
     const live = ask(batch, { wait: { callId: 'timed', timed: true } });
     assert.equal(live.questionCanCancel, false);
+    assert.equal(live.questionCallId, 'timed');
+    const syntax = read('phone/src/main/ets/mobile/MobileSecretDisplay.ets') +
+      '\n' + read('phone/src/main/ets/mobile/MobileQuestionCard.ets').split('@Component')[0];
+    const draftFor = runInNewContext(stripTypeScriptTypes(syntax.replace(/^import .*$/gm, '')
+      .replace('@Observed', '').replaceAll('export ', '')) + '\nquestionDraftFor', {});
+    const rows = new Map();
+    const store = {
+      read: (host, session) => rows.get(JSON.stringify([host, session])),
+      put: row => rows.set(JSON.stringify([row.host, row.session]), row)
+    };
+    const progress = draftFor(live).attach(live, 'local', store);
+    progress.toggle('右');
+    await progress.submit(() => assert.fail('第一页不提交整组'));
+    progress.edit('补答草稿');
     assert.equal(await api.cancelQuestionGroup(live), false);
     update(1, projected('open'));
     update(2, projected());
@@ -399,6 +413,12 @@ async function verify(service = hub, helpers = group, activity = activitySource,
     const item = api.pendingCards()[0];
     assert(item, '前台等待撤回后要保留已经确定的补答通道');
     assert.equal(item.questionContinued, true);
+    assert.equal(item.questionCallId, live.questionCallId);
+    const recovered = draftFor(item).attach(item, 'local', store);
+    assert.notEqual(recovered, progress);
+    assert.equal(recovered.index, 1);
+    assert.equal(recovered.preview(0), '右');
+    assert.equal(recovered.custom, '补答草稿');
     assert.equal(await api.cancelQuestionGroup(item), false);
     assert.equal(await api.answerQuestionGroup(live, replies()), false);
     assert.equal(calls.length, 0);

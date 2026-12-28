@@ -294,7 +294,16 @@ export class MobileDraftStore {
   private tmpSequence: number = 0;
   private tmpNonce: string = '';
 
+  private cacheName: string = CACHE_FILE_NAME;
+
   constructor() {}
+
+  // Keep ordinary composer drafts and question progress in separate files and eviction queues.
+  static forQuestions(): MobileDraftStore {
+    const store = new MobileDraftStore();
+    store.cacheName = 'dshm-question-progress-v1.cache';
+    return store;
+  }
 
   async open(cacheDir: string): Promise<void> {
     if (this.openPromise !== undefined) {
@@ -426,7 +435,7 @@ export class MobileDraftStore {
         while (dir.length > 1 && dir.charAt(dir.length - 1) === '/') {
           dir = dir.substring(0, dir.length - 1);
         }
-        this.filePath = dir + (dir === '/' ? '' : '/') + CACHE_FILE_NAME;
+        this.filePath = dir + (dir === '/' ? '' : '/') + this.cacheName;
         if (this.instanceId === 0) {
           storeSequence++;
           this.instanceId = storeSequence;

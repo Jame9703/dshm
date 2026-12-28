@@ -833,6 +833,8 @@ export struct MobileShell {
   private sessionDrafts: Map<string, MobileTextDraft> = new Map<string, MobileTextDraft>();
   private homeDrafts: Map<string, MobileHomeDraft> = new Map<string, MobileHomeDraft>();
   /** 草稿恢复存储：挂载后异步打开；未就绪时保持原有内存草稿行为。 */
+  private questionStore: MobileDraftStore | undefined = undefined;
+  private questionOpening: Promise<void> | undefined = undefined;
   private mobileDraftStore: MobileDraftStore | undefined = undefined;
   private mobileDraftOpenToken: number = 0;
   private composerKey: string = '';
@@ -5916,6 +5918,10 @@ export struct MobileShell {
     try {
       const context: common.Context = getContext(this);
       const cacheDir: string = context.cacheDir;
+      this.questionStore = MobileDraftStore.forQuestions();
+      this.questionOpening = this.questionStore.open(cacheDir).then((): void => {
+        if (token === this.mobileDraftOpenToken) { this.questionOpening = undefined; }
+      }).catch((_err: Object): void => {});
       store.open(cacheDir).then((): void => {
         if (token !== this.mobileDraftOpenToken || this.mobileDraftStore !== store) {
           return;
@@ -6164,6 +6170,7 @@ export struct MobileShell {
 
   /** 显式 flush 仅用于生命周期、发送确认与必要的主机/会话切换；逐键 put 由存储层防抖。 */
   private flushMobileDraftsNow(): void {
+    this.questionStore?.flush().catch((_err: Object): void => {});
     const store: MobileDraftStore | undefined = this.mobileDraftStore;
     if (store === undefined) {
       return;
@@ -14809,7 +14816,7 @@ export struct MobileShell {
       if (question.planReview || question.approvalKind || question.detail.length > 180 ||
         question.choices.length > 5) { return SheetSize.LARGE; }
       const extra = Math.min(140, Math.ceil((question.title.length + question.detail.length) / 28) * 23);
-      height = Math.max(height, 314 + extra + question.choices.length * 60);
+      height = Math.max(height, 314 + extra + (item.questions.length > 1 ? 44 : 0) + question.choices.length * 60);
     }
     return height;
   }
@@ -14831,7 +14838,9 @@ export struct MobileShell {
 
   private keepReviewActionsVisible(): void {
     if (!this.reviewEditorKey || this.reviewEditorKey !== this.pendingSheetKey ||
-      !this.pendingSheetVisible || this.reviewingPlan() || !this.pendingReviewText()) { return; }
+      !this.pendingSheetVisible || this.reviewingPlan()) { return; }
+    const item = this.pendingSheetItems()[0];
+    if (!item || item.kind !== PendingKind.QUESTION || item.sessionId !== this.composerSession) { return; }
     this.pendingReviewScroller.scrollEdge(Edge.Bottom);
   }
 
@@ -15017,7 +15026,7 @@ export struct MobileShell {
           Text($r('app.string.mobile_question_late')).fontSize(13).fontColor(Light.WARNING).width('100%')
         }
         MobileQuestionCard({
-          draft: questionDraftFor(item),
+          draft: questionDraftFor(item).attach(item, this.composerHost, this.questionStore, this.questionOpening),
           planHeaderProvided: this.pendingReviewText().length > 0,
           reviewFocus: (focused: boolean): void => {
             const key: string = this.pendingSheetItemKey(item);

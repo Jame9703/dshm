@@ -67,6 +67,13 @@ function verify(text) {
   ui.reviewEditorKey = 'next';
   ui.keepReviewActionsVisible();
   assert.equal(scrolls, 2);
+  const plainGroup = { ...item, questions: [{planReview:false}, {planReview:false}] };
+  ui.pendingSheetItems = () => [plainGroup];
+  ui.keepReviewActionsVisible();
+  assert.equal(scrolls, 3, '普通多题编辑也须保留底部按钮');
+  ui.pendingSheetItems = () => [{ ...plainGroup, sessionId:'B' }];
+  ui.keepReviewActionsVisible();
+  assert.equal(scrolls, 3, '旧会话不能移动当前题目');
   scrolls = 1;
   for (const bad of [{kind:'approval'},{sessionId:'B'},{questions:[]},
     {questions:[{detail:'raw',planReview:false}]},{questions:[...item.questions,...item.questions]}]) {

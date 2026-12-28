@@ -239,6 +239,33 @@ async function test(name, fn) {
   results.push(name);
 }
 
+await test('回答进度与消息草稿分文件，重开互不覆盖', async () => {
+  resetFs();
+  const localFs = new FakeFs();
+  const api = makeApi(localFs);
+  const dir = '/sandbox/questions';
+  const composer = new api.MobileDraftStore();
+  const questions = api.MobileDraftStore.forQuestions();
+  await Promise.all([composer.open(dir), questions.open(dir)]);
+  composer.put(row('same', 'message'));
+  questions.put(row('same', 'answer'));
+  await Promise.all([composer.flush(), questions.flush()]);
+  const reopened = api.MobileDraftStore.forQuestions();
+  const restored = new api.MobileDraftStore();
+  await Promise.all([reopened.open(dir), restored.open(dir)]);
+  assert.equal(reopened.read('', 'same').text, 'answer');
+  assert.equal(restored.read('', 'same').text, 'message');
+  reopened.put(row('same', ''));
+  await reopened.flush();
+  for (const path of localFs.touchedPaths) {
+    assert.match(path, /^\/sandbox\/questions\/dshm-(mobile-drafts|question-progress)-v1\.cache(\.tmp\.[a-z0-9-]+)?$/);
+  }
+  const clean = api.MobileDraftStore.forQuestions();
+  await clean.open(dir);
+  assert.equal(clean.read('', 'same'), undefined);
+  assert.equal(restored.read('', 'same').text, 'message');
+});
+
 await test('基本持久化与字段白名单', async () => {
   resetFs();
   clock.now = 1767000000000;

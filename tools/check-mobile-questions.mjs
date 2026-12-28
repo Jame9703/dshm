@@ -95,7 +95,7 @@ function checkView(page, component) {
   assert.match(content, /this\.draft\.index > 0[\s\S]*?this\.draft\.previous\(\)/);
   assert.match(content, /this\.draft\.current\(\)\.canSkip && !this\.draft\.current\(\)\.planReview[\s\S]*?this\.draft\.submit\(this\.sendAnswer, true\)/);
   assert.match(content, /this\.draft\.index \+ 1 < this\.draft\.questions\.length \? \$r\('app\.string\.mobile_questions_next'\)/);
-  assert.match(content, /\.enabled\(this\.draft\.canSubmit\(\)\)[\s\S]*?this\.draft\.submit\(this\.sendAnswer\)/);
+  assert.match(content, /if \(this\.draft\.canSubmit\(\)\) \{[\s\S]*?this\.draft\.submit\(this\.sendAnswer\)[\s\S]*?else \{[\s\S]*?\.enabled\(false\)/);
   assert.match(content, /if \(this\.draft\.failed\)/);
   assert.match(component, /if \(this\.canCancel\)[\s\S]*?this\.confirmDiscard\(\)/);
   assert.match(component, /if \(!this\.draft\.minimized\)[\s\S]*?this\.QuestionContent\(\)/);
@@ -409,7 +409,7 @@ if (process.argv.includes('--self-test')) {
     ['question.multiSelect ?', 'false ?'],
     ['!this.submitting &&', ''],
     ['this.failed = true;', "this.custom = ''; this.failed = true;"],
-    ['this.restore(this.index - 1);', 'this.restore(0);'],
+    ['this.revisit(this.index - 1);', 'this.revisit(0);'],
     ['question.canSkip && !question.planReview', 'true'],
     ['this.skipped = true;', 'this.skipped = false;'],
     ['if (!question.multiSelect && text.trim().length > 0)', 'if (false)'],

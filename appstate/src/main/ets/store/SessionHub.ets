@@ -1901,6 +1901,7 @@ export class SessionHub {
       allowFreeText: first.allowFreeText,
       questions: questions,
       questionCanCancel: delivery.callId === undefined,
+      questionCallId: delivery.callId,
       questionContinued: delivery.eventId.length === 0,
       at: Date.now()
     };

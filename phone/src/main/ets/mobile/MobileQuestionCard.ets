@@ -1,6 +1,8 @@
 import type { AskUserQuestionAnswerItem, PendingChoice, PendingItem, PendingQuestion, QuestionWait } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
-import { isNativeDark, Light, accentTint, neutralTint } from './MobileTheme';
+import { isNativeDark, Light, accentTint, neutralTint, neutralText } from './MobileTheme';
+import type { MobileDraftStore } from './MobileDraftStore';
+import { maskedDisplay, needsMask } from './MobileSecretDisplay';
 import { MarkdownView } from './MarkdownView';
 
 interface SavedQuestion {
@@ -8,6 +10,13 @@ interface SavedQuestion {
   custom: string;
   skipped: boolean;
   remember: boolean;
+}
+
+interface QuestionProgress {
+  ids: string[];
+  index: number;
+  wait: boolean;
+  answers: SavedQuestion[];
 }
 
 function recommended(label: string): boolean {
@@ -111,6 +120,88 @@ export class MobileQuestionDraft {
   failed: boolean = false;
   private saved: SavedQuestion[] = [];
 
+  resumedWait?: () => void;
+  private saveProgress?: (text: string) => void;
+  private changed: boolean = false;
+
+  // Host call IDs survive re-delivery. Local card IDs, question titles and event IDs do not.
+  attach(item: PendingItem, host: string, store?: MobileDraftStore, opening?: Promise<void>): MobileQuestionDraft {
+    const call = item.questionCallId;
+    if (this.saveProgress || this.changed || !host || !item.sessionId || !call?.trim() || !store ||
+      !this.questions.length || this.questions.some((q: PendingQuestion): boolean =>
+        !!q.approvalKind || q.planReview || !q.canSkip)) { return this; }
+    const key = JSON.stringify([item.sessionId, call]);
+    this.saveProgress = (text: string): void => {
+      store.put({ host: host, session: key, text: text, caret: 0, needsAttachments: false });
+    };
+    const load = (): void => {
+      if (this.changed || this.submitting) { return; }
+      const value = store.read(host, key);
+      if (value) { this.loadProgress(value.text); }
+    };
+    if (opening) { opening.then(load).catch((_err: Object): void => {}); }
+    else { load(); }
+    return this;
+  }
+
+  private loadProgress(text: string): void {
+    try {
+      const data: QuestionProgress = JSON.parse(text);
+      if (!data || !Number.isInteger(data.index) || data.index < 0 || data.index >= this.questions.length ||
+        typeof data.wait !== 'boolean' || !Array.isArray(data.ids) || data.ids.length !== this.questions.length ||
+        !Array.isArray(data.answers) || data.answers.length !== this.questions.length || needsMask(text)) { return; }
+      const checked: SavedQuestion[] = [];
+      for (let i = 0; i < this.questions.length; i++) {
+        const q = this.questions[i];
+        const a = data.answers[i];
+        if (data.ids[i] !== q.id || !a || a.remember !== false || typeof a.skipped !== 'boolean' ||
+          typeof a.custom !== 'string' || (!q.allowFreeText && a.custom.length > 0) || !Array.isArray(a.selected) ||
+          a.selected.length > q.choices.length || (!q.multiSelect && (a.selected.length > 1 ||
+            (a.selected.length > 0 && !!a.custom.trim()))) ||
+          (a.skipped && (a.selected.length > 0 || a.custom.length > 0))) { return; }
+        const selected: string[] = [];
+        for (const id of a.selected) {
+          if (typeof id !== 'string' || selected.includes(id) ||
+            !q.choices.some((option: PendingChoice): boolean => option.id === id)) { return; }
+          selected.push(id);
+        }
+        checked.push({ selected: selected, custom: a.custom, skipped: a.skipped, remember: false });
+      }
+      this.saved = checked;
+      this.takingTime = data.wait;
+      this.restore(data.index);
+      if (data.wait) { this.resumedWait?.(); }
+    } catch (_err) { /* Invalid or expired drafts are never submitted. */ }
+  }
+
+  checkpoint(): void {
+    this.changed = true;
+    if (!this.saveProgress || this.submitting) { return; }
+    this.store();
+    const progress: QuestionProgress = {
+      index: this.index, wait: this.takingTime, answers: this.saved,
+      ids: this.questions.map((q: PendingQuestion): string => q.id)
+    };
+    const text = JSON.stringify(progress);
+    this.saveProgress(text.length > 65536 || needsMask(text) ? '' : text);
+  }
+
+  revisit(index: number): void {
+    if (this.submitting || index < 0 || index >= this.index || !Number.isInteger(index)) { return; }
+    this.store();
+    this.restore(index);
+    this.checkpoint();
+  }
+
+  preview(index: number): string {
+    const answer = this.saved[index];
+    if (!answer || answer.skipped) { return ''; }
+    const labels = answer.selected.map((id: string): string =>
+      this.questions[index].choices.find((option: PendingChoice): boolean => option.id === id)?.label ?? id);
+    if (answer.custom.trim()) { labels.push(answer.custom.trim()); }
+    return labels.join(' · ');
+  }
+
   initialize(questions: PendingQuestion[]): void {
     this.questions = questions;
     this.saved = questions.map((question: PendingQuestion): SavedQuestion => initialAnswer(question));
@@ -161,6 +252,7 @@ export class MobileQuestionDraft {
     } else {
       this.selected = question.multiSelect ? this.selected.concat([id]) : [id];
     }
+    this.checkpoint();
   }
 
   edit(text: string): void {
@@ -173,6 +265,7 @@ export class MobileQuestionDraft {
       // 单选的补充文字是自定义答复。计划审核时填写文字代表要求修改。
       this.selected = [];
     }
+    this.checkpoint();
   }
 
   setRemember(on: boolean): void {
@@ -189,8 +282,7 @@ export class MobileQuestionDraft {
 
   previous(): void {
     if (this.index === 0 || this.submitting) { return; }
-    this.store();
-    this.restore(this.index - 1);
+    this.revisit(this.index - 1);
   }
 
   canSubmit(): boolean {
@@ -210,6 +302,7 @@ export class MobileQuestionDraft {
     this.store();
     if (this.index + 1 < this.questions.length) {
       this.restore(this.index + 1);
+      this.checkpoint();
       return;
     }
     const answers: AskUserQuestionAnswerItem[] = [];
@@ -229,10 +322,12 @@ export class MobileQuestionDraft {
       if (custom) { item.custom = custom; }
       answers.push(item);
     }
+    this.checkpoint();
     this.submitting = true;
     this.failed = false;
     try {
       if (await send(answers)) {
+        this.saveProgress?.('');
         return;
       }
     } catch (err) { /* 保留全部题目的原始草稿。 */ }
@@ -292,11 +387,13 @@ export struct MobileQuestionCard {
 
   aboutToAppear(): void {
     this.active = true;
+    this.draft.resumedWait = (): void => { this.wait?.takeTime(); };
     this.onWaitVisibilityChanged();
   }
 
   aboutToDisappear(): void {
     this.active = false;
+    this.draft.resumedWait = undefined;
     this.wait?.dispose();
     this.wait = undefined;
   }
@@ -317,7 +414,10 @@ export struct MobileQuestionCard {
 
   private takeTime(): void {
     if (this.wait === undefined) { return; }
-    this.draft.takingTime = true;
+    if (!this.draft.takingTime) {
+      this.draft.takingTime = true;
+      this.draft.checkpoint();
+    }
     this.wait.takeTime();
   }
 
@@ -719,10 +819,10 @@ export struct MobileQuestionCard {
             .backgroundColor(Light.FIELD_BG)
             .borderRadius(14)
             .enabled(!this.draft.submitting)
-            .onFocus((): void => { this.wait?.focus(true); if (this.planHeaderProvided) { this.reviewFocus(true); } })
-            .onBlur((): void => { this.wait?.focus(false); if (this.planHeaderProvided) { this.reviewFocus(false); } })
+            .onFocus((): void => { this.wait?.focus(true); this.reviewFocus(true); })
+            .onBlur((): void => { this.wait?.focus(false); this.reviewFocus(false); })
             .onAreaChange((previous: Area, current: Area): void => {
-              if (this.planHeaderProvided && Number(current.height) > Number(previous.height)) { this.reviewGrew(); }
+              if (Number(current.height) > Number(previous.height)) { this.reviewGrew(); }
             })
             .onChange((text: string): void => {
               if (text !== this.draft.custom) { this.takeTime(); }
@@ -759,22 +859,26 @@ export struct MobileQuestionCard {
             .enabled(!this.draft.submitting)
             .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer, true); })
         }
-        Button() {
-          Text(this.draft.submitting ? $r('app.string.mobile_question_sending')
-            : this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
+        // A material button can retain its disabled label opacity after text input.
+        if (this.draft.canSubmit()) {
+          Button(this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
             : this.draft.current().planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')
             : $r('app.string.mobile_question_submit'))
-            .fontSize(14)
-            .fontWeight(600)
-            .fontColor(Color.White)
+            .fontSize(14).fontWeight(600).fontColor(Color.White)
+            .height(44).layoutWeight(1).padding(0)
+            .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint()))
+            .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer); })
+        } else {
+          Button(this.draft.submitting ? $r('app.string.mobile_question_sending')
+            : this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
+            : $r('app.string.mobile_question_submit'))
+            .fontSize(14).fontWeight(600).fontColor(neutralText())
+            .height(44).layoutWeight(1).padding(0)
+            .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(false)
         }
-        .height(44)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(this.draft.canSubmit())
-        .onClick((): void => { this.takeTime(); this.draft.submit(this.sendAnswer); })
       }
       .width('100%')
     }
@@ -808,6 +912,30 @@ export struct MobileQuestionCard {
       }
     }
     .width('100%')
+  }
+
+  @Builder
+  PreviousAnswers() {
+    Scroll() {
+      Row({ space: 6 }) {
+        ForEach(this.draft.questions.slice(0, this.draft.index), (question: PendingQuestion, i: number) => {
+          Button() {
+            Row({ space: 6 }) {
+              Text(String(i + 1))
+                .fontSize(12).fontWeight(FontWeight.Medium).fontColor(Light.ACCENT)
+              Text(this.draft.preview(i) ? maskedDisplay(this.draft.preview(i)) : $r('app.string.mobile_questions_skipped'))
+                .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 145 })
+              SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(12).fontColor([Light.TEXT_SECONDARY])
+            }
+          }
+          .height(34).padding({ left: 12, right: 12 })
+          .backgroundColor(Light.FIELD_BG)
+          .enabled(!this.draft.submitting)
+          .onClick((): void => { this.takeTime(); this.draft.revisit(i); })
+        }, (question: PendingQuestion, i: number): string => question.id + ':' + i)
+      }
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
   }
 
   build() {
@@ -847,6 +975,10 @@ export struct MobileQuestionCard {
       }
       .width('100%')
       .visibility(this.planHeaderProvided ? Visibility.None : Visibility.Visible)
+      if (this.draft.index > 0 && !this.draft.minimized && !this.draft.current().planReview &&
+        !legalApproval(this.draft.current())) {
+        this.PreviousAnswers()
+      }
       if (this.waitState) {
         this.WaitStatus()
       }

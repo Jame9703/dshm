@@ -730,6 +730,8 @@ export interface PendingItem {
   questions?: PendingQuestion[];
   /** 带 wait.callId 的请求由 Host 管理等待，关闭 UI 不等于取消工具调用。 */
   questionCanCancel?: boolean;
+  /** Only a Host tool call can link a live question to its continued projection. */
+  questionCallId?: string;
   /** 前台等待已结束，Host 仍允许在原会话显式补答。 */
   questionContinued?: boolean;
   /** 入队时间 */
