@@ -93,6 +93,7 @@ import type {
   HubSubscriber,
   ReplyUsage,
   MessageAttachment,
+  MobileTurnMark,
   ModelOption,
   PendingAttachment,
   PendingItem,
@@ -193,6 +194,7 @@ import type { MobileFileLink } from './MobileFileLink';
 import { MobileDraftStore } from './MobileDraftStore';
 import type { SavedMobileDraft } from './MobileDraftStore';
 import { MobileMessageSearch } from './MobileMessageSearch';
+import { MobileTurnOutline } from './MobileTurnOutline';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
 import { MobileLiveAssistant } from './MobileLiveAssistant';
@@ -1072,6 +1074,7 @@ export struct MobileShell {
   private exportDraftVersion: number = -1;
   private turnPanelOwner: string = '';
   private turnPanelGeneration: number = -1;
+  private turnNavigationTicket: number = 0;
   @State private locatedEntryId: string = '';
   private locateEpoch: number = 0;
   private locateTimer: number = -1;
@@ -7788,6 +7791,7 @@ export struct MobileShell {
     this.feedbackSession = '';
     this.feedbackDraft = undefined;
     this.feedbackDraftVersion = -1;
+    this.turnNavigationTicket++;
     this.turnPanelOwner = '';
     this.turnPanelGeneration = -1;
     if (this.sheet === 'files') {
@@ -7983,6 +7987,9 @@ export struct MobileShell {
     if (this.sheet === 'messageSearch') {
       return localized(getContext(this), $r('app.string.mobile_message_search_title'));
     }
+    if (this.sheet === 'turnOutline') {
+      return localized(getContext(this), $r('app.string.mobile_turn_outline_title'));
+    }
     if (this.sheet === 'sessionActions') {
       return localized(getContext(this), $r('app.string.mobile_session_menu'));
     }
@@ -8147,6 +8154,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'messageSearch') {
       return this.activeHostLabel();
+    }
+    if (this.sheet === 'turnOutline') {
+      return localized(getContext(this), $r('app.string.mobile_turn_outline_subtitle'));
     }
     if (this.sheet === 'sessionActions') {
       return this.activeHostLabel() + ' · ' + sessionCwdLabel(this.actionItem?.cwd ?? '');
@@ -11997,6 +12007,7 @@ export struct MobileShell {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
+    this.turnNavigationTicket++;
     this.turnPanelOwner = this.composerKey;
     this.turnPanelGeneration = this.connectGeneration;
     this.notice = '';
@@ -17045,18 +17056,174 @@ export struct MobileShell {
     }
     for (let i = start + direction; i >= 0 && i < entries.length; i += direction) {
       if (entries[i].role === 'user' && !entries[i].item?.relayKind) {
-        if (this.detailHasOverflow) {
+        const targetId: string = entries[i].id;
+        this.jumpAnchorId = targetId;
+        // A short list may still report a stale overflow flag when the last row settles.
+        let shouldMove: boolean = this.detailHasOverflow;
+        if (!shouldMove && this.detailListViewport > 0) {
           try {
-            this.detailScroller.scrollToIndex(i, false, ScrollAlign.START);
-          } catch (err) { return; }
-          this.detailAtBottom = false;
-          this.detailScrollFrame = undefined;
+            const rect: RectResult = this.detailScroller.getItemRect(i);
+            shouldMove = rect.height <= 0 || rect.y < this.conversationTopExtension() + 65 ||
+              rect.y + rect.height > this.detailListViewport;
+          } catch (err) { shouldMove = true; }
         }
-        this.jumpAnchorId = entries[i].id;
+        if (shouldMove) {
+          const fromEnd: boolean = this.detailStackFromEnd;
+          this.detailAtBottom = false;
+          this.detailStackFromEnd = false;
+          this.detailScrollFrame = undefined;
+          if (fromEnd) {
+            const motion: number = this.historyMotion;
+            const owner: string = this.composerKey;
+            const generation: number = this.connectGeneration;
+            this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+              if (motion !== this.historyMotion || this.jumpAnchorId !== targetId ||
+                !this.messageSessionCurrent(owner, generation)) { return; }
+              const target: number = this.conversationEntries().findIndex((row: ConversationEntry) => row.id === targetId);
+              if (target < 0) { return; }
+              try {
+                this.detailScroller.scrollToIndex(target, false, ScrollAlign.START);
+              } catch (err) { return; }
+            }));
+          } else {
+            try {
+              this.detailScroller.scrollToIndex(i, false, ScrollAlign.START);
+            } catch (err) { return; }
+          }
+        }
         return;
       }
     }
     this.getUIContext().getPromptAction().showToast({ message: $r('app.string.chat_turn_edge') });
+  }
+
+  /** 解析会话列表行的原始事件序号（仅 ev-<seq> 形式），无法确定返回 -1。 */
+  private conversationEntrySeq(entry: ConversationEntry): number {
+    const id: string = entry.item?.id ?? '';
+    if (!/^ev-[0-9]+$/.test(id) || id.length > 20) {
+      return -1;
+    }
+    const value: number = Number(id.substring(3));
+    return Number.isSafeInteger(value) && value >= 0 ? value : -1;
+  }
+
+  private turnNavigationCurrent(ticket: number, key: string, generation: number): boolean {
+    return ticket === this.turnNavigationTicket && this.sheet === 'turnOutline' &&
+      key === this.turnPanelOwner && generation === this.turnPanelGeneration &&
+      this.messageSessionCurrent(key, generation);
+  }
+
+  private async loadTurnNavigation(): Promise<MobileTurnMark[]> {
+    const ticket: number = this.turnNavigationTicket;
+    const key: string = this.turnPanelOwner;
+    const generation: number = this.turnPanelGeneration;
+    if (!this.turnNavigationCurrent(ticket, key, generation)) { return []; }
+    const marks: MobileTurnMark[] = await this.hub.readTurnOutline();
+    if (!this.turnNavigationCurrent(ticket, key, generation)) { return []; }
+    if (marks.length > 0) { return marks; }
+
+    // Older hosts may omit the projection. Never invent global turn numbers.
+    const local: MobileTurnMark[] = [];
+    const entries: ConversationEntry[] = this.conversationEntries();
+    for (let i = 0; i < entries.length; i++) {
+      const row: ConversationEntry = entries[i];
+      if (row.role !== 'user' || row.item.relayKind || row.item.internal) { continue; }
+      const seq: number = this.conversationEntrySeq(row);
+      if (seq < 0 || (local.length > 0 && seq <= local[local.length - 1].seq)) { continue; }
+      const following: ConversationEntry | undefined = entries[i + 1];
+      local.push({
+        turn: 0, seq: seq, prompt: row.body.substring(0, 240),
+        response: following?.role === 'assistant' ? following.body.substring(0, 240) : ''
+      });
+    }
+    return local;
+  }
+
+  private async jumpToTurnMark(mark: MobileTurnMark, nextSeq: number): Promise<boolean> {
+    const ticket: number = this.turnNavigationTicket;
+    const key: string = this.turnPanelOwner;
+    const generation: number = this.turnPanelGeneration;
+    const initialMotion: number = this.historyMotion;
+    if (!this.turnNavigationCurrent(ticket, key, generation) ||
+      !Number.isSafeInteger(mark.seq) || mark.seq < 0 || !Number.isSafeInteger(nextSeq) ||
+      (nextSeq !== -1 && nextSeq <= mark.seq)) {
+      return false;
+    }
+    const hub: SessionHub = this.hub;
+    let start: number = hub.turnWindowStart();
+    while (mark.turn !== 0 && start > mark.seq) {
+      const snapshot: HubSnapshot = hub.snapshot();
+      if (!snapshot.historyHasMore || snapshot.olderLoading || snapshot.historyLoading ||
+        this.olderRequestKey.length > 0 || !await hub.loadOlderHistory()) {
+        return false;
+      }
+      if (!this.turnNavigationCurrent(ticket, key, generation) || initialMotion !== this.historyMotion) {
+        return false;
+      }
+      const previous: number = start;
+      start = hub.turnWindowStart();
+      if (start < 0 || start >= previous) { return false; }
+      this.flushSnapshotNow();
+    }
+    if ((mark.turn !== 0 && start < 0) || !this.turnNavigationCurrent(ticket, key, generation) ||
+      initialMotion !== this.historyMotion) {
+      return false;
+    }
+    const entries: ConversationEntry[] = this.conversationEntries();
+    let targetIndex: number = -1;
+    for (let i: number = 0; i < entries.length; i++) {
+      const entry: ConversationEntry = entries[i];
+      const seq: number = this.conversationEntrySeq(entry);
+      if (mark.turn === 0 && seq !== mark.seq) { continue; }
+      if (seq < mark.seq) {
+        continue;
+      }
+      if (nextSeq >= 0 && seq >= nextSeq) {
+        break;
+      }
+      if (targetIndex < 0) {
+        targetIndex = i;
+      }
+      if (entry.role === 'user' && !entry.item?.relayKind) {
+        targetIndex = i;
+        break;
+      }
+    }
+    if (targetIndex < 0) {
+      return false;
+    }
+    const entryId: string = entries[targetIndex].id;
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.closeSheet();
+    this.clearLocatedMessage();
+    this.locatedEntryId = entryId;
+    this.detailAtBottom = false;
+    this.detailStackFromEnd = false;
+    this.detailScrollFrame = undefined;
+    this.jumpAnchorId = entryId;
+    const epoch: number = this.locateEpoch;
+    const motion: number = ++this.historyMotion;
+    this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+      if (epoch !== this.locateEpoch || !this.messageSessionCurrent(key, generation) || motion !== this.historyMotion) {
+        return;
+      }
+      const index: number = this.conversationEntries().findIndex((row: ConversationEntry): boolean => row.id === entryId);
+      if (index < 0) {
+        return;
+      }
+      try {
+        this.detailScroller.scrollToIndex(index, false, ScrollAlign.START);
+      } catch (err) {
+        return;
+      }
+    }));
+    this.locateTimer = setTimeout((): void => {
+      if (epoch === this.locateEpoch) {
+        this.clearLocatedMessage();
+      }
+    }, 2100);
+    return true;
   }
 
   /** 标题、返回键和菜单交给目的页，分别参与系统导航转场。 */
@@ -17099,6 +17266,13 @@ export struct MobileShell {
         });
       }
     }
+    items.push({
+      content: {
+        icon: new SymbolGlyphModifier($r('sys.symbol.list_bullet')).fontColor([Light.ICON]),
+        label: $r('app.string.mobile_turn_outline_title'),
+        action: (): void => { this.openTurnPanel('turnOutline'); }
+      }
+    });
     items.push({
       content: {
         icon: new SymbolGlyphModifier($r('sys.symbol.arrow_up')).fontColor([Light.ICON]),
@@ -26909,6 +27083,11 @@ export struct MobileShell {
             }
           }
         })
+      } else if (this.sheet === 'turnOutline') {
+        MobileTurnOutline({
+          load: (): Promise<MobileTurnMark[]> => this.loadTurnNavigation(),
+          jump: (turn: MobileTurnMark, nextSeq: number): Promise<boolean> => this.jumpToTurnMark(turn, nextSeq)
+        })
       } else if (this.sheet === 'sessionActions' && this.actionItem !== undefined) {
         MobileSessionActions({
           item: this.actionItem,
@@ -27505,12 +27684,13 @@ export struct MobileShell {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'
-            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY
+            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'
+              ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
-            : (this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
+            : (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
             : this.sheet === 'compactPreview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530

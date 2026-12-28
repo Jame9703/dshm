@@ -78,6 +78,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileReferenceText.ets',
   'mobile/MobileRecallDetails.ets',
   'mobile/MobileTurnPanels.ets',
+  'mobile/MobileTurnOutline.ets',
   'mobile/MobileToolDiff.ets',
   'mobile/MobileSessionExport.ets',
   'mobile/MobileSessionIndicator.ets',

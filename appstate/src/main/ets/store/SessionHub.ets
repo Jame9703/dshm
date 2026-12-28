@@ -108,6 +108,7 @@ import {
   USER_QUESTIONS_ANSWER_ENDPOINT,
   SESSION_LIST_ENDPOINT,
   SESSION_SEARCH_ENDPOINT,
+  SESSION_PROJECTIONS_ENDPOINT,
   SESSION_PROMPT_ENDPOINT,
   SESSION_RENAME_ENDPOINT,
   SESSION_UPDATE_QUEUE_ENDPOINT,
@@ -177,6 +178,8 @@ import {
 import type { WorkflowInfo } from '../model/Workflow';
 import { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from '../model/TurnChanges';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeSummary } from '../model/TurnChanges';
+import { projectTurnOutline } from '../model/TurnOutline';
+import type { MobileTurnMark } from '../model/TurnOutline';
 import { buildRecordedDiff, buildRecordedSummary } from '../model/RecordedEdits';
 import type { ToolDiff } from '../model/ToolDiff';
 import { normalizedAnswers, pendingQuestions } from '../model/QuestionGroup';
@@ -4098,6 +4101,69 @@ export class SessionHub {
         window.failed = true;
         this.notify();
       }
+    }
+  }
+
+  /**
+   * 已加载历史窗口的最早事件序号；尚未拿到窗口时为 -1。
+   * 直接读现存 `historyWindow.first`，不额外发请求、不改窗口状态。
+   */
+  turnWindowStart(): number {
+    const window: HubHistoryWindow | undefined = this.historyWindow;
+    return window === undefined ? -1 : window.first;
+  }
+
+  /**
+   * 按需读取当前会话的整段轮次大纲（`session/projections` 的 sequenced 值）。
+   *
+   * 只在用户进入轮次导航时调用，不在首帧或切会话时自动读取。
+   * 空/不可用/不可信、回包过期、会话或主机已切换、当前处于折叠子代理视图时
+   * 一律返回空数组；只记录脱敏计数/错误码，不把 prompt/response 写进日志或状态。
+   */
+  async readTurnOutline(): Promise<MobileTurnMark[]> {
+    const agentId: string = this.selectedSessionId;
+    if (!this.unaryReady || agentId.length === 0 || this.selectedSubagentParentId.length > 0) {
+      return [];
+    }
+    const selected: SessionListItem | undefined = this.sessions.find(
+      (row: SessionListItem): boolean => row.id === agentId);
+    if (selected !== undefined && selected.origin === 'subagent') {
+      return [];
+    }
+    const host: number = this.hostRevision;
+    const hostId: string = this.mobileHostId;
+    const owner: SessionActivity = this.activity;
+    const epoch: number = this.followEpoch;
+    const parent: string = this.selectedSubagentParentId;
+    try {
+      const request: MobileProjectionsRequest = { sessionId: agentId };
+      const args: Object | undefined = argsFor(SESSION_PROJECTIONS_ENDPOINT, request);
+      if (args === undefined) {
+        this.record('turn outline args unavailable');
+        return [];
+      }
+      const result: RpcResult = await this.conn.call(SESSION_PROJECTIONS_ENDPOINT, args);
+      if (!this.unaryReady || this.selectedSessionId !== agentId || this.hostRevision !== host
+        || this.mobileHostId !== hostId || this.activity !== owner || this.followEpoch !== epoch
+        || this.selectedSubagentParentId !== parent || parent.length > 0) {
+        return [];
+      }
+      const current: SessionListItem | undefined = this.sessions.find(
+        (row: SessionListItem): boolean => row.id === agentId);
+      if (current !== undefined && current.origin === 'subagent') {
+        return [];
+      }
+      if (!result.ok) {
+        const raw: string = result.error?.code ?? '';
+        const code: string = /^[A-Za-z0-9_./-]{1,64}$/.test(raw) ? raw : 'unknown';
+        this.record('turn outline fail ' + code);
+        return [];
+      }
+      const marks: MobileTurnMark[] = projectTurnOutline(result.value);
+      return marks;
+    } catch (err) {
+      this.record('turn outline exception');
+      return [];
     }
   }
 
@@ -8552,6 +8618,11 @@ export interface SkillRow {
 
 /** .52 `skills/list` 的会话范围请求体（ArgsShape.REQUEST 参数契约）。 */
 interface MobileSkillsRequest {
+  sessionId: string;
+}
+
+/** .52 `session/projections` 的会话请求体（ArgsShape.REQUEST 参数契约）。 */
+interface MobileProjectionsRequest {
   sessionId: string;
 }
 

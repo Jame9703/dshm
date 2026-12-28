@@ -372,8 +372,8 @@ function conversationChecks(page) {
       && menuOptions.includes('focusable:false')
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
-      && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY")
-      && page.includes("(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE")
+      && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'\n              ? SheetKeyboardAvoidMode.RESIZE_ONLY")
+      && page.includes("(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE")
       && page.includes("this.sheet === 'terminal' || this.sheet === 'turnQueue'")
       && page.includes('? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
       && get('onFeatureSheetDisappear').includes('this.restoreComposerFocus();')
@@ -633,13 +633,18 @@ if (process.argv.includes('--self-test')) {
     ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],
     ["this.scanDraft === this.sessionInput", "true"],
     ['keyboardAvoidMode: KeyboardAvoidMode.DEFAULT', 'keyboardAvoidMode: KeyboardAvoidMode.NONE'],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'planPreview') ? SheetSize.LARGE"],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' && this.sheet === 'historyImage' && this.sheet === 'planPreview') ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'planPreview') ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE"],
+    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' && this.sheet === 'turnOutline' && this.sheet === 'historyImage' && this.sheet === 'planPreview') ? SheetSize.LARGE"],
     ['source: this.historyImageUri,', "source: ''"],
     ["uri.indexOf('data:image/') === 0 ? uri : ''", 'uri'],
     ['this.historyImageTicket++;', ''],
     ['? SheetKeyboardAvoidMode.NONE', '? SheetKeyboardAvoidMode.RESIZE_ONLY'],
+    ["? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'\n              ? SheetKeyboardAvoidMode.RESIZE_ONLY", "? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' ? SheetKeyboardAvoidMode.RESIZE_ONLY"],
+    ["? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'\n              ? SheetKeyboardAvoidMode.RESIZE_ONLY", "? SheetKeyboardAvoidMode.NONE : this.sheet === 'turnOutline' ? SheetKeyboardAvoidMode.RESIZE_ONLY"],
+    ["? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'\n              ? SheetKeyboardAvoidMode.RESIZE_ONLY", "? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL"],
     ['.bindPopup(this.homeToolsVisible, this.addMenuOptions(true))', '.bindMenu(this.homeToolsVisible, this.addMenuOptions(true))'],
     ['.bindPopup(this.chatToolsVisible, this.addMenuOptions(false))', '.bindPopup(this.chatToolsVisible, this.addMenuOptions(true))'],
     ['      builder: home ? (): void => this.homeTools() : (): void => this.conversationTools(),', '      builder: home ? (): void => this.homeTools() : (): void => this.homeTools(),'],

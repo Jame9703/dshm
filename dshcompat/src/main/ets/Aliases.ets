@@ -96,6 +96,12 @@ export const SESSION_UPDATE_QUEUE_ENDPOINT: string = 'session/updateQueue';
  * （D2 §8.7.23），因此它给"读会话内容"提供了一条不依赖长连接的兜底通路。
  */
 export const SESSION_PAGE_ENDPOINT: string = 'session/page';
+/**
+ * 读取当前会话的精确投影基线（**一元**，请求 `{sessionId}`）。
+ * 上游回复 `{kind:'sequenced', asOfSeq, values}`；`turnOutline` 投影随
+ * `values.turnOutline` 交付整段轮次大纲，仅 `kind === 'sequenced'` 时可采信。
+ */
+export const SESSION_PROJECTIONS_ENDPOINT: string = 'session/projections';
 /** 会话轨迹流（**流式**，必须走 mux 载体） */
 export const SESSION_FOLLOW_ENDPOINT: string = 'session/follow';
 /** 审批/提问控制流（**流式**） */

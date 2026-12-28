@@ -1,0 +1,104 @@
+{
+  "string": [
+    {
+      "name": "mobile_turn_outline_title",
+      "value": "轮次导航"
+    },
+    {
+      "name": "mobile_turn_outline_subtitle",
+      "value": "点按跳转，自动加载较早的消息"
+    },
+    {
+      "name": "mobile_turn_outline_placeholder",
+      "value": "搜索轮号、提问或回复节选"
+    },
+    {
+      "name": "mobile_turn_outline_filter_aria",
+      "value": "按轮次数字或提问、回答文本筛选"
+    },
+    {
+      "name": "mobile_turn_outline_scope",
+      "value": "共 %d 轮，最新在前"
+    },
+    {
+      "name": "mobile_turn_outline_scope_filtered",
+      "value": "找到 %d 轮，共 %d 轮，最新在前"
+    },
+    {
+      "name": "mobile_turn_outline_local_scope",
+      "value": "仅列出已加载的提问，完整轮次暂不可用"
+    },
+    {
+      "name": "mobile_turn_outline_turn",
+      "value": "第%d轮"
+    },
+    {
+      "name": "mobile_turn_outline_local",
+      "value": "本地提问 · 无轮号"
+    },
+    {
+      "name": "mobile_turn_outline_prompt_empty",
+      "value": "未记录提问"
+    },
+    {
+      "name": "mobile_turn_outline_response_empty",
+      "value": "未记录回复"
+    },
+    {
+      "name": "mobile_turn_outline_loading",
+      "value": "正在读取轮次"
+    },
+    {
+      "name": "mobile_turn_outline_empty",
+      "value": "这个会话还没有可导航的轮次"
+    },
+    {
+      "name": "mobile_turn_outline_filter_empty",
+      "value": "没有匹配的轮次，试试其他轮次数字或关键词"
+    },
+    {
+      "name": "mobile_turn_outline_failed",
+      "value": "暂时无法读取轮次"
+    },
+    {
+      "name": "mobile_turn_outline_jump_failed",
+      "value": "未能跳转到这一轮，可重试或改选其他轮次"
+    },
+    {
+      "name": "mobile_turn_outline_jump_retry_aria",
+      "value": "重试跳转到该轮次"
+    },
+    {
+      "name": "mobile_turn_outline_jumping",
+      "value": "正在跳转"
+    },
+    {
+      "name": "mobile_turn_outline_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_turn_outline_refresh",
+      "value": "重新读取"
+    },
+    {
+      "name": "mobile_turn_outline_refreshing",
+      "value": "正在读取"
+    },
+    {
+      "name": "mobile_turn_outline_clear",
+      "value": "清除筛选"
+    },
+    {
+      "name": "mobile_turn_outline_loading_more",
+      "value": "上滑加载更早的轮次"
+    },
+    {
+      "name": "mobile_turn_outline_no_more",
+      "value": "已显示全部 %d 轮"
+    },
+    {
+      "name": "mobile_turn_outline_row_aria",
+      "value": "%s，问题：%s，回答：%s，点按跳转"
+    }
+  ]
+}

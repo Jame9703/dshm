@@ -320,6 +320,20 @@ async function run(shell, data) {
   state.detailHasOverflow = true;
   state.jumpChatTurn(-1);
   assert.deepEqual(scrolls.splice(0), [[196, false, 'start']]);
+  const wasCurrent = state.messageSessionCurrent;
+  state.messageSessionCurrent = () => true;
+  for (const interrupt of [false, true]) {
+    state.jumpAnchorId = '';
+    state.detailAtBottom = true;
+    state.detailStackFromEnd = true;
+    state.jumpChatTurn(-1);
+    assert.equal(state.detailStackFromEnd, false, '上一轮须解除底部对齐');
+    assert.equal(scrolls.length, 0, '等待解除底部对齐的布局帧');
+    if (interrupt) state.historyMotion++;
+    tick();
+    assert.deepEqual(scrolls.splice(0), interrupt ? [] : [[196, false, 'start']], '阅读手势应取消延迟定位');
+  }
+  state.messageSessionCurrent = wasCurrent;
   state.jumpAnchorId = '';
   state.detailAtBottom = false;
   state.detailFirstVisible = 5;

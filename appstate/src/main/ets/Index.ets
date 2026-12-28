@@ -105,6 +105,10 @@ export type {
   TurnChangeSummary
 } from './model/TurnChanges';
 
+// ── 轮次导航（.52 turnOutline 投影的严格只读投影；纯函数，可单测） ──
+export { projectTurnOutline, TURN_PROMPT_PREVIEW_LIMIT, TURN_RESPONSE_PREVIEW_LIMIT } from './model/TurnOutline';
+export type { MobileTurnMark } from './model/TurnOutline';
+
 // ── 呈现层纯函数 ──
 export {
   formatBytes,

@@ -453,7 +453,10 @@ if (process.argv.includes('--self-test')) {
   ];
   for (const [name, from, to] of HUB_MUTANTS) {
     assert.ok(hubSource.includes(from), '自测变异锚点缺失：' + name);
-    const mutated = hubSource.replace(from, to);
+    const scope = from.includes('this.selectedSessionId !== agentId || this.hostRevision !== host') || from.startsWith('const code: string =')
+      ? hubSource.indexOf('const result: RpcResult = await this.conn.call(SKILLS_LIST_ENDPOINT, args);') : 0;
+    assert.ok(scope >= 0, '缺少技能读取逻辑');
+    const mutated = hubSource.slice(0, scope) + hubSource.slice(scope).replace(from, to);
     assert.notEqual(mutated, hubSource, '自测变异未生效：' + name);
     await assert.rejects(() => verify(mutated), '自测变异应被检查发现：' + name);
   }
