@@ -1101,7 +1101,10 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     const approvalPlanPreserved = shellCode.includes('decideApproval(')
       && shellCode.includes('answerQuestionGroup(')
       && /MobileQuestionCard\s*\(\s*\{/.test(shellCode)
-      && /this\.PendingCard\(row\.pending\)/.test(shellCode)
+      && /ForEach\(this\.pendingSheetItems\(\)/.test(shellCode)
+      && /this\.PendingCard\(item\)/.test(shellCode)
+      && /enableOutsideInteractive:\s*false/.test(shellCode)
+      && /canCancel:\s*false/.test(shellCode)
       && questionCode.includes("planReview: item.id.endsWith('#plan-review'), approveLabel: 'Approve', canSkip: false")
       && questionCode.includes('if (this.draft.current().canSkip && !this.draft.current().planReview)')
       && planWired
@@ -1166,6 +1169,13 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出已答题卡片渲染条件缺失');
     candidate = shellSource.replaceAll('decideApproval(', 'legacyApproval(');
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出原有审批入口回归');
+    candidate = shellSource.replace('ForEach(this.pendingSheetItems()', 'ForEach(this.pendingForSelected()');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出待答浮窗挂载回归');
+    candidate = shellSource.replace('enableOutsideInteractive: false,\n          systemMaterial: this.sheetSystemMaterial(),\n          keyboardAvoidMode',
+      'enableOutsideInteractive: true,\n          systemMaterial: this.sheetSystemMaterial(),\n          keyboardAvoidMode');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出待答浮窗外侧透传回归');
+    candidate = shellSource.replace('canCancel: false,', 'canCancel: true,');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出待答问题卡可放弃回归');
     candidate = shellSource.replaceAll("from './MobilePlanPreview'", "from './LegacyPlanPreview'");
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出原有计划预览入口回归');
   }

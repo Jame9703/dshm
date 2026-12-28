@@ -214,6 +214,8 @@ import {
   RADIUS_CARD,
   RADIUS_PILL,
   RADIUS_TILE,
+  accentTint,
+  dangerTint,
   isNativeDark,
   sessionSegmentMaterial,
   setNativeDark,
@@ -652,9 +654,9 @@ export struct MobileShell {
   /** 软键盘是否打开（由 WebApp 的 avoidAreaChange 同步）；打开时隐藏底部四页签 */
   @Prop @Watch('onComposerKeyboardChanged') keyboardOpen: boolean = false;
   /** 华为账号中心浮层当前是否打开（由 WebApp 同步）；系统返回优先关闭它 */
-  @Prop huaweiAccountOpen: boolean = false;
+  @Prop @Watch('onPendingGuardChanged') huaweiAccountOpen: boolean = false;
   /** 云同步浮层当前是否打开（由 WebApp 同步）；系统返回优先关闭它 */
-  @Prop cloudSyncOpen: boolean = false;
+  @Prop @Watch('onPendingGuardChanged') cloudSyncOpen: boolean = false;
   /** 切换到另一套界面风格（由 WebApp 落盘并切换可见性） */
   onSwitchStyle: (style: string) => void = (_style: string): void => {};
   /** 通知宿主重新断言状态栏外观（明亮/暗黑主题切换后同步系统栏） */
@@ -1349,6 +1351,11 @@ export struct MobileShell {
   @StorageProp('dshHeadsetVoiceStatus') private headsetVoiceStatus: string = '';
   /** 关于 DSHM 独立浮层（与 Web 壳同一份 AboutPanel，从设置页最后一项进入）。 */
   @State private aboutOpen: boolean = false;
+  /** 待答/授权浮窗：前台会话详情有可答项时自动弹出，只能由明确回答/跳过或 Host 撤回结束。 */
+  @State private pendingSheetVisible: boolean = false;
+  @State private pendingSheetKey: string = '';
+  private pendingSheetIdentity: WeakMap<PendingItem, number> = new WeakMap<PendingItem, number>();
+  private pendingSheetIdentitySeq: number = 0;
   /** 历史图片预览：原始附件对象只保存在非状态字段，供给 Host 做身份校验。 */
   @State private historyImageUri: string = '';
   @State private historyImageLoading: boolean = false;
@@ -1609,6 +1616,11 @@ export struct MobileShell {
       return;
     }
     if (!this.active) {
+      return;
+    }
+    // 该弹时先立即唤起；待答/授权浮窗必须明确回答或跳过，返回键不绕过浮窗直接离开详情。
+    this.syncPendingSheet();
+    if (this.pendingSheetVisible) {
       return;
     }
     if (this.cloudSyncOpen) {
@@ -2978,6 +2990,7 @@ export struct MobileShell {
 
   private onActiveChanged(): void {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
+    this.syncPendingSheet();
     if (!this.active) {
       this.dismissHistoryImage();
       this.releaseImeUnderlayHold();
@@ -3009,6 +3022,7 @@ export struct MobileShell {
   /** 回到前台：补上后台期间跳过的快照更新（不重新订阅/不重建连接）。 */
   private onForegroundActiveChanged(): void {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
+    this.syncPendingSheet();
     if (!this.appForegroundActive) {
       this.dismissHistoryImage();
       this.releaseImeUnderlayHold();
@@ -3075,6 +3089,7 @@ export struct MobileShell {
       }
       this.onNeedLightChrome();
     }
+    this.syncPendingSheet();
   }
 
   private onLaunchUrlChanged(): void {
@@ -3099,9 +3114,11 @@ export struct MobileShell {
     if (!this.active) {
       // 非激活期间主机变了：下次显示时按新主机重连
       this.connectedKey = '';
+      this.syncPendingSheet();
       return;
     }
     this.startOrRefresh(false);
+    this.syncPendingSheet();
   }
 
   private applySnapshot(snapshot: HubSnapshot): void {
@@ -3255,6 +3272,7 @@ export struct MobileShell {
       }
     }
     this.resolveNativeLaunch();
+    this.syncPendingSheet();
   }
 
   private activeWork(entry: ConversationEntry): boolean {
@@ -3391,6 +3409,7 @@ export struct MobileShell {
   }
 
   private onComposerKeyboardChanged(): void {
+    this.syncPendingSheet();
     if (this.imeUnderlayHeight > 0) {
       if (this.keyboardOpen && !this.featureSheetVisible && !this.sheetDismissing
         && Math.abs(this.shellHeight - this.imeUnderlayHeight) < 0.5) {
@@ -4312,6 +4331,7 @@ export struct MobileShell {
       return;
     }
     this.connectBusy = true;
+    this.syncPendingSheet();
     this.notice = '';
     this.cancelSessionPressPrefetch();
     const hub: SessionHub = this.hub;
@@ -4322,6 +4342,7 @@ export struct MobileShell {
     hub.bindMobileHost(hostId);
     if (!hub.configure(url, this.hostNameOf(hostId))) {
       this.connectBusy = false;
+      this.syncPendingSheet();
       this.notice = 'Host 地址无法解析';
       return;
     }
@@ -4330,6 +4351,7 @@ export struct MobileShell {
       return;
     }
     this.connectBusy = false;
+    this.syncPendingSheet();
     if (!ok) {
       const fresh: HubSnapshot = hub.snapshot();
       this.notice = fresh.lastError.length > 0 ? fresh.lastError : '连接 Host 失败';
@@ -4357,6 +4379,7 @@ export struct MobileShell {
 
   private openHostPicker(): void {
     this.hostPickerOpen = true;
+    this.syncPendingSheet();
     this.hostsError = '';
     this.loadHosts().then(() => this.detectHosts(false)).catch((_err: Object) => {});
   }
@@ -6474,6 +6497,7 @@ export struct MobileShell {
     this.sheet = name;
     this.armSheetTouchGuard();
     this.featureSheetVisible = true;
+    this.syncPendingSheet();
   }
 
   /**
@@ -6521,6 +6545,7 @@ export struct MobileShell {
     this.sheetDismissing = false;
     this.restoreComposerFocus();
     this.onImeUnderlaySheetClosed();
+    this.syncPendingSheet();
   }
 
   private closeSheet(): void {
@@ -6634,6 +6659,7 @@ export struct MobileShell {
   private openAboutFromSettings(): void {
     this.closeSheet();
     this.aboutOpen = true;
+    this.syncPendingSheet();
   }
 
   private openFeedbackFromSettings(): void {
@@ -6652,6 +6678,7 @@ export struct MobileShell {
 
   private onAboutDisappear(): void {
     this.aboutOpen = false;
+    this.syncPendingSheet();
   }
 
   private openAboutLink(url: string): void {
@@ -9593,6 +9620,7 @@ export struct MobileShell {
     } finally {
       this.homeAttachBusy = false;
       this.systemPickerActive = false;
+      this.syncPendingSheet();
       this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
     }
   }
@@ -9794,6 +9822,7 @@ export struct MobileShell {
     this.homeAttachBusy = home;
     this.attachBusy = !home;
     this.scanMode = mode;
+    this.syncPendingSheet();
   }
 
   private scanCurrent(id: number): boolean {
@@ -9814,6 +9843,7 @@ export struct MobileShell {
     this.systemPickerActive = false;
     this.homeAttachBusy = false;
     this.attachBusy = false;
+    this.syncPendingSheet();
   }
 
   private async finishScan(id: number, result: MobileScanResult): Promise<void> {
@@ -9822,6 +9852,7 @@ export struct MobileShell {
     }
     this.scanMode = '';
     this.systemPickerActive = false;
+    this.syncPendingSheet();
     try {
       const draft: MobileTextDraft | undefined = this.scanDraft;
       if (!draft || !this.scanCurrent(id) || result.status === 'cancelled') {
@@ -9928,6 +9959,7 @@ export struct MobileShell {
     } finally {
       this.attachBusy = false;
       this.systemPickerActive = false;
+      this.syncPendingSheet();
       this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
     }
   }
@@ -9976,6 +10008,7 @@ export struct MobileShell {
     } finally {
       this.attachBusy = false;
       this.systemPickerActive = false;
+      this.syncPendingSheet();
       this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
     }
   }
@@ -10491,10 +10524,9 @@ export struct MobileShell {
     return out;
   }
 
-  /** 同步会话详情懒加载数据源：对话条目 + 待处理卡，供 LazyForEach 按变化重建。 */
+  /** 同步会话详情懒加载数据源：只保留对话条目；待答/授权改由独立浮窗承载，不再在列表追加占位卡。 */
   private rebuildConversationRows(): void {
     const entries: ConversationEntry[] = this.conversationEntries();
-    const pending: PendingItem[] = this.pendingForSelected();
     // 只追踪最后一轮，避免新消息使全部历史行失效。
     let latest: string = '';
     for (let i = entries.length - 1; i >= 0; i--) {
@@ -10523,15 +10555,6 @@ export struct MobileShell {
         key: `entry:${entry.key}:${style}`,
         entry: entry,
         pending: undefined
-      };
-      rows.push(row);
-    }
-    for (let i = 0; i < pending.length; i++) {
-      const item: PendingItem = pending[i];
-      const row: ConversationRow = {
-        key: `pending:${item.id}`,
-        entry: undefined,
-        pending: item
       };
       rows.push(row);
     }
@@ -11796,7 +11819,8 @@ export struct MobileShell {
 
   /** 系统选择器/浮层/听写弹窗仍在展示时绝不抢焦点；离开当前页、换会话或返回时凭据已作废。 */
   private composerFocusBlocked(closing: boolean): boolean {
-    return (!closing && (this.sheet.length > 0 || this.featureSheetVisible || this.sheetDismissing))
+    return this.pendingSheetVisible
+      || (!closing && (this.sheet.length > 0 || this.featureSheetVisible || this.sheetDismissing))
       || this.hostPickerOpen || this.homeToolsVisible || this.chatToolsVisible
       || this.aboutOpen || this.systemPickerActive || this.dictationPermissionDialogOpen
       || this.dictationPermissionBusy || this.dictationState === MOBILE_DICTATION_REQUESTING;
@@ -12389,6 +12413,192 @@ export struct MobileShell {
 
   // ───────────────────────── 会话详情 ─────────────────────────
 
+  private pendingSheetItemKey(item: PendingItem): string {
+    const ticket: string = item.approvalTicket === undefined ? '' : String(item.approvalTicket);
+    return `${this.activeHostId}|${this.composerHost}|${this.composerSession}|${item.sessionId}|${item.kind}|` +
+      `${item.id}|${item.at}|${ticket}|${this.pendingSheetItemIdentity(item)}`;
+  }
+
+  private pendingSheetItemIdentity(item: PendingItem): number {
+    const existing: number | undefined = this.pendingSheetIdentity.get(item);
+    if (existing !== undefined) {
+      return existing;
+    }
+    this.pendingSheetIdentitySeq++;
+    this.pendingSheetIdentity.set(item, this.pendingSheetIdentitySeq);
+    return this.pendingSheetIdentitySeq;
+  }
+
+  /** 仅当前前台会话详情、Host 连接就绪且没有其它浮层/系统弹窗抢占时允许展示待答浮窗。 */
+  private pendingSheetAllowed(): boolean {
+    if (!this.active || !this.appForegroundActive || !this.detailOpen || this.connectBusy) {
+      return false;
+    }
+    if (this.composerHost !== this.activeHostId || this.composerSession.length === 0 ||
+      this.composerSession !== this.snap.selectedSessionId) {
+      return false;
+    }
+    if (!this.snap.connected || this.snap.phase !== HubPhase.LIVE) {
+      return false;
+    }
+    if (this.featureSheetVisible || this.sheetDismissing || this.sheet.length > 0 || this.hostPickerOpen || this.aboutOpen ||
+      this.scanMode.length > 0 || this.huaweiAccountOpen || this.cloudSyncOpen ||
+      this.systemPickerActive || this.dictationPermissionBusy || this.dictationPermissionDialogOpen) {
+      return false;
+    }
+    return true;
+  }
+
+  /** 当前选中会话里按顺序排在最前的可答待决项（审批或提问，含多题、方案审批与系统审批）。 */
+  private firstPendingSheetItem(): PendingItem | undefined {
+    const pending: PendingItem[] = this.pendingForSelected();
+    for (let i = 0; i < pending.length; i++) {
+      const item: PendingItem = pending[i];
+      if (item.kind === PendingKind.APPROVAL || item.kind === PendingKind.QUESTION) {
+        return item;
+      }
+    }
+    return undefined;
+  }
+
+  /** 供 ForEach 使用的当前浮窗条目：键不一致或条目消失时为空，配合唯一键重建防草稿/回调串题。 */
+  private pendingSheetItems(): PendingItem[] {
+    if (!this.pendingSheetVisible || this.pendingSheetKey.length === 0) {
+      return [];
+    }
+    const pending: PendingItem[] = this.pendingForSelected();
+    for (let i = 0; i < pending.length; i++) {
+      const item: PendingItem = pending[i];
+      if (this.pendingSheetItemKey(item) === this.pendingSheetKey) {
+        return [item];
+      }
+    }
+    return [];
+  }
+
+  /**
+   * 按 Host 快照、前后台、详情归属、连接与其它浮层状态收敛待答浮窗。
+   * 回答成功不在这里乐观关闭：以 Host pending 消失为准，失败时条目仍在，浮窗保留供重试。
+   */
+  private syncPendingSheet(): void {
+    // 旧待决项已被换掉时清掉其审核票号，避免残留禁用新题；仍在列表中的在途审核保留票号。
+    if (this.pendingApprovalTicket >= 0) {
+      let ticketAlive: boolean = false;
+      const currentPending: PendingItem[] = this.pendingForSelected();
+      for (let i = 0; i < currentPending.length; i++) {
+        const row: PendingItem = currentPending[i];
+        if (row.kind === PendingKind.APPROVAL && row.approvalTicket === this.pendingApprovalTicket) {
+          ticketAlive = true;
+          break;
+        }
+      }
+      if (!ticketAlive) {
+        this.pendingApprovalTicket = -1;
+      }
+    }
+    if (this.pendingSheetAllowed()) {
+      const item: PendingItem | undefined = this.firstPendingSheetItem();
+      if (item !== undefined) {
+        const key: string = this.pendingSheetItemKey(item);
+        if (!this.pendingSheetVisible) {
+          // 首次弹出前主动收回主输入框恢复计划并清焦点；已弹出后的输入焦点保持不动。
+          this.cancelComposerFocusRestore();
+          this.pendingSheetKey = key;
+          this.pendingSheetVisible = true;
+          try {
+            this.getUIContext().getFocusController().clearFocus();
+          } catch (e) {
+            /* 当前没有可清焦点的输入框 */
+          }
+          return;
+        }
+        if (this.pendingSheetKey !== key) {
+          this.pendingSheetKey = key;
+        }
+        return;
+      }
+    }
+    this.hidePendingSheet();
+  }
+
+  private onPendingGuardChanged(): void {
+    this.syncPendingSheet();
+  }
+
+  private hidePendingSheet(): void {
+    if (this.pendingSheetVisible) {
+      this.pendingSheetVisible = false;
+    }
+  }
+
+  private onPendingSheetDisappear(): void {
+    if (this.pendingSheetVisible) {
+      // 系统已收回浮窗时归一本地状态，避免 visible 残留导致假显示死锁。
+      this.pendingSheetVisible = false;
+    }
+    this.pendingSheetKey = '';
+    this.syncPendingSheet();
+  }
+
+  // 同组按最长题预留空间，翻页时不反复调整高度。长方案与复杂审批保留大窗口。
+  private pendingSheetHeight(): number | SheetSize {
+    if (!this.pendingSheetVisible) { return 466; }
+    if (this.keyboardOpen) { return SheetSize.LARGE; }
+    const item = this.pendingSheetItems()[0];
+    if (!item || item.kind === PendingKind.APPROVAL) { return 526; }
+    if (!item.questions || !item.questions.length) { return SheetSize.LARGE; }
+    let height: number = 390;
+    for (const question of item.questions) {
+      if (question.planReview || question.approvalKind || question.detail.length > 180 ||
+        question.choices.length > 5) { return SheetSize.LARGE; }
+      const extra = Math.min(140, Math.ceil((question.title.length + question.detail.length) / 28) * 23);
+      height = Math.max(height, 314 + extra + question.choices.length * 60);
+    }
+    return height;
+  }
+
+  @Builder
+  PendingSheetLayer() {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+          .fontSize(18)
+          .fontColor([Light.WARNING])
+        Column({ space: 2 }) {
+          Text($r('app.string.mobile_pending_sheet_title'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Light.TEXT)
+          Text($r('app.string.mobile_pending_sheet_hint'))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+
+      Scroll() {
+        Column({ space: 12 }) {
+          ForEach(this.pendingSheetItems(), (item: PendingItem) => {
+            this.PendingCard(item);
+          }, (item: PendingItem): string => this.pendingSheetItemKey(item))
+        }
+        .width('100%')
+        .padding({ bottom: 8 })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 6, bottom: 14 })
+  }
+
   @Builder
   PendingCard(item: PendingItem) {
     Column({ space: 12 }) {
@@ -12439,17 +12649,23 @@ export struct MobileShell {
         Row({ space: 10 }) {
           Button($r('app.string.mobile_approval_no'))
             .fontSize(14)
-            .constraintSize({ minHeight: 44 })
+            .fontWeight(600)
+            .height(44)
             .layoutWeight(1)
-            .backgroundColor(Light.PRESS_BG)
-            .fontColor(Light.TEXT)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? dangerTint() : Light.DANGER)
+            .systemMaterial(actionButtonMaterial(dangerTint()))
+            .fontColor(Color.White)
             .onClick(() => { this.decidePending(item, false); })
           Button($r('app.string.mobile_approval_once'))
             .fontSize(14)
-            .constraintSize({ minHeight: 44 })
+            .fontWeight(600)
+            .height(44)
             .layoutWeight(1)
-            .backgroundColor(Light.ACCENT)
-            .fontColor(Light.ON_ACCENT)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint()))
+            .fontColor(Color.White)
             .onClick(() => { this.decidePending(item, true); })
         }
         .width('100%')
@@ -12460,10 +12676,10 @@ export struct MobileShell {
         }
         MobileQuestionCard({
           draft: questionDraftFor(item),
-          waitVisible: this.detailOpen && this.appForegroundActive,
+          waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,
           watchWait: (update: (state: string, seconds: number) => void): QuestionWait | undefined =>
             this.hub.watchQuestionWait(item, update),
-          canCancel: item.questionCanCancel === true,
+          canCancel: false,
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
           bodySize: this.chatBodyFontSize,
@@ -12478,7 +12694,7 @@ export struct MobileShell {
     .width('100%')
     .padding(14)
     .borderRadius(20)
-    .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE)
+    .backgroundColor(this.materialSupported ? (this.nativeDark ? '#B8202126' : '#DAFFFFFF') : Light.SURFACE)
     .systemMaterial(tintedMaterial('regular', false, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
     .border({ width: 0.5, color: item.kind === PendingKind.APPROVAL ? Light.WARNING_BORDER : Light.TILE_BORDER })
   }
@@ -14098,6 +14314,7 @@ export struct MobileShell {
       onDidDisappear: (): void => {
         this.dictationPermissionDialogOpen = false;
         this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+        this.syncPendingSheet();
       },
       primaryButton: {
         value: localized(ctx, $r('app.string.mobile_dictation_permission_cancel')),
@@ -14140,6 +14357,7 @@ export struct MobileShell {
       .then((granted: boolean): void => {
         this.dictationPermissionBusy = false;
         this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+        this.syncPendingSheet();
         if (token !== this.dictationPermissionToken) {
           return;
         }
@@ -14161,6 +14379,7 @@ export struct MobileShell {
       .catch((_err: Object): void => {
         this.dictationPermissionBusy = false;
         this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+        this.syncPendingSheet();
         if (token === this.dictationPermissionToken) {
           this.showDictationNotice(MOBILE_DICTATION_CODE_PERMISSION_FAILED);
         }
@@ -14671,8 +14890,6 @@ export struct MobileShell {
   ConversationRowItem(row: ConversationRow) {
     if (row.entry !== undefined) {
       this.ConversationEntryRow(row.entry);
-    } else if (row.pending !== undefined) {
-      this.PendingCard(row.pending);
     }
   }
 
@@ -23955,6 +24172,7 @@ export struct MobileShell {
           onDisappear: () => {
             this.hostPickerOpen = false;
             this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);
+            this.syncPendingSheet();
           }
         })
 
@@ -23996,6 +24214,27 @@ export struct MobileShell {
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.aboutOpen, this.ProjectAboutSheet(), this.aboutSheetOptions())
+
+      // 待答/授权独立浮窗：系统沉浸材质，默认模态遮罩禁止操作底层；不提供关闭按钮，
+      // onWillDismiss 不调用 dismiss，点击外侧、下拉与返回键都不会关闭，必须明确回答或跳过。
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.pendingSheetVisible, this.PendingSheetLayer(), {
+          preferType: SheetType.BOTTOM,
+          height: this.pendingSheetHeight(),
+          dragBar: false,
+          showClose: false,
+          enableOutsideInteractive: false,
+          systemMaterial: this.sheetSystemMaterial(),
+          keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
+          onWillDismiss: (_action: DismissSheetAction): void => {
+            // 不调用 action.dismiss()：阻止点外侧、下拉与返回键误关，避免待答请求被无声撤回。
+          },
+          onDisappear: (): void => { this.onPendingSheetDisappear(); }
+        })
 
       if (this.scanMode.length > 0) {
         MobileScanner({

@@ -10,22 +10,58 @@ const shell = read('ets/mobile/MobileShell.ets');
 const card = read('ets/mobile/MobileQuestionCard.ets');
 const strings = JSON.parse(read('resources/base/element/mobile_question.json')).string;
 
+function stripComments(code) {
+  return code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
 function checkView(page, component) {
   const pending = page.match(/^  PendingCard\(item: PendingItem\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
-  const row = page.match(/^  ConversationRowItem\(row: ConversationRow\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
-  assert.match(row, /this\.PendingCard\(row\.pending\)/, '会话行必须挂载待答卡');
+  const sheet = page.match(/^  PendingSheetLayer\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  const mount = page.match(/\.bindSheet\(\$\$this\.pendingSheetVisible, this\.PendingSheetLayer\(\), \{[\s\S]*?\n        \}\)/m)?.[0] ?? '';
+  const rows = page.match(/^  private rebuildConversationRows\(\): void \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  const rowItem = page.match(/^  ConversationRowItem\(row: ConversationRow\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  const back = page.match(/^  private onShellBackTick\(\): void \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  assert.match(sheet, /ForEach\(this\.pendingSheetItems\(\), \(item: PendingItem\) => \{\s+this\.PendingCard\(item\);/, '待答卡只由独立浮窗按当前条目挂载');
+  assert.match(sheet, /\(item: PendingItem\): string => this\.pendingSheetItemKey\(item\)/, '浮窗按唯一键重建条目');
+  assert.ok(rowItem.length > 0, '缺少会话行构建器');
+  assert.doesNotMatch(rowItem, /PendingCard|row\.pending/, '消息列表不得挂载待答卡');
+  assert.doesNotMatch(rows, /pendingForSelected|this\.PendingCard\(/, '普通会话行不再追加待答卡');
+  assert.deepEqual([...rows.matchAll(/\bpending\s*:\s*([^\s,}\n]+)/g)].map(match => match[1]), ['undefined'],
+    '普通会话行不得携带待答条目');
+  assert.match(mount, /preferType: SheetType\.BOTTOM/);
+  assert.match(mount, /height: this\.pendingSheetHeight\(\)/);
+  assert.match(page, /private pendingSheetHeight\(\)[^}]+\}\s*if \(this\.keyboardOpen\) \{ return SheetSize\.LARGE;/);
+  assert.match(mount, /dragBar: false/);
+  assert.match(mount, /showClose: false/);
+  assert.match(mount, /enableOutsideInteractive: false/, '待答浮窗关闭外侧透传');
+  assert.match(mount, /systemMaterial: this\.sheetSystemMaterial\(\)/);
+  assert.match(mount, /keyboardAvoidMode: SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/);
+  assert.match(mount, /onDisappear: \(\): void => \{ this\.onPendingSheetDisappear\(\); \}/);
+  const willDismiss = mount.match(/onWillDismiss:[^\n]*\{([\s\S]*?)\n\s*\},/)?.[1] ?? '';
+  assert(willDismiss.length > 0, '待答浮窗需注册关闭守卫');
+  assert.doesNotMatch(stripComments(willDismiss), /\.dismiss\(|hidePendingSheet|onPendingSheetDisappear/,
+    '关闭守卫不得放行外侧、下拉或返回键关闭');
+  const backCode = stripComments(back);
+  const guardAt = backCode.indexOf('if (this.pendingSheetVisible)');
+  assert(guardAt >= 0, '返回键需先由待答浮窗守卫拦截');
+  assert.match(backCode, /if \(this\.pendingSheetVisible\) \{\s*return;\s*\}/, '待答浮窗显示时返回键不生效');
+  for (const later of ['this.onCloseCloudSync()', 'this.closeSheet()', 'this.closeDetail()', 'this.returnToParent()']) {
+    const at = backCode.indexOf(later);
+    assert(at < 0 || guardAt < at, '待答浮窗守卫必须先于 ' + later);
+  }
   assert.match(pending, /this\.decidePending\(item, false\)/);
   assert.match(pending, /this\.decidePending\(item, true\)/);
   assert.match(pending, /MobileQuestionCard\(\{/);
   assert.match(pending, /draft: questionDraftFor\(item\)/);
-  assert.match(pending, /waitVisible: this\.detailOpen && this\.appForegroundActive,/);
+  assert.match(pending, /waitVisible: this\.detailOpen && this\.appForegroundActive && this\.pendingSheetVisible,/);
   assert.match(pending, /watchWait:[\s\S]*?this\.hub\.watchQuestionWait\(item, update\)/);
   assert.match(component, /@Prop @Watch\('onWaitVisibilityChanged'\) waitVisible/);
   assert.match(component, /this\.waitState === 'counting' \|\| this\.waitState === 'focused'[\s\S]*?mobile_question_take_time[\s\S]*?this\.takeTime\(\)/);
   assert.match(component, /this\.waitState === 'rejecting'[\s\S]*?mobile_question_auto_reject/);
   assert.match(component, /TouchType\.Down[\s\S]*?this\.wait\?\.holdTimeout\(\)/);
   assert.match(component, /\.enabled\(this\.waitState !== 'expired'\)/);
-  assert.match(pending, /canCancel: item\.questionCanCancel === true,/);
+  assert.match(pending, /canCancel: false,/, '浮窗内问题卡不提供放弃入口');
+  assert.doesNotMatch(pending, /questionCanCancel/, '浮窗校验不得沿用可放弃标记');
   assert.match(pending, /return this\.hub\.answerQuestionGroup\(item, answers\)/);
   assert.match(pending, /cancelGroup:[^\n]+this\.hub\.cancelQuestionGroup\(item\)/);
   const conversation = page.match(/^  ConversationView\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
@@ -319,9 +355,27 @@ async function checkDraft(source) {
 checkView(shell, card);
 await checkDraft(card);
 if (process.argv.includes('--self-test')) {
-  assert.throws(() => checkView(shell.replace('this.detailOpen && this.appForegroundActive,', 'true,'), card), assert.AssertionError);
+  assert.throws(() => checkView(shell.replace(
+    'waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,', 'waitVisible: true,'), card),
+    assert.AssertionError);
   await assert.rejects(checkDraft(card.replace('this.wait?.dispose();', '')), assert.AssertionError);
-  assert.throws(() => checkView(shell.replace('this.PendingCard(row.pending)', ''), card), assert.AssertionError);
+  assert.throws(() => checkView(shell.replace('            this.PendingCard(item);\n', ''), card), assert.AssertionError);
+  const rowItem = shell.match(/^  ConversationRowItem\(row: ConversationRow\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  assert.ok(rowItem.length > 0);
+  assert.throws(() => checkView(shell.replace(rowItem,
+    rowItem.replace(/^  \}$/m, '    if (row.pending !== undefined) {\n      this.PendingCard(row.pending);\n    }\n  }')), card), assert.AssertionError);
+  assert.throws(() => checkView(shell.replace('canCancel: false,', 'canCancel: item.questionCanCancel === true,'), card),
+    assert.AssertionError);
+  assert.throws(() => checkView(shell.replace(
+    'enableOutsideInteractive: false,\n          systemMaterial: this.sheetSystemMaterial(),',
+    'enableOutsideInteractive: true,\n          systemMaterial: this.sheetSystemMaterial(),'), card), assert.AssertionError);
+  assert.throws(() => checkView(shell.replace(
+    '// 不调用 action.dismiss()：阻止点外侧、下拉与返回键误关，避免待答请求被无声撤回。', '_action.dismiss();'), card),
+    assert.AssertionError);
+  assert.throws(() => checkView(shell.replace('pending: undefined', 'pending: this.pendingForSelected()[0]'), card),
+    assert.AssertionError);
+  assert.throws(() => checkView(shell.replace(
+    '    if (this.pendingSheetVisible) {\n      return;\n    }\n', ''), card), assert.AssertionError);
   const missing = shell.replace('this.decidePending(item, true);', '') + '\n  this.decidePending(item, true);';
   assert.throws(() => checkView(missing, card), assert.AssertionError, '其他位置的同名调用不能冒充审批按钮');
   assert.throws(() => checkView(shell, card.replace('ForEach(this.draft.current().choices,',

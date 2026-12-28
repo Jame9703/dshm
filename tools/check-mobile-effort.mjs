@@ -26,6 +26,8 @@ const modelsSource = readFileSync(arg('models') ?? readDefault('phone/src/main/e
 
 const SHELL_METHODS = [
   'effortStarShouldRun', 'stopEffortStarTimer', 'releaseEffortStarSync', 'startEffortStarTwinkle',
+  'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem',
+  'pendingSheetItems', 'syncPendingSheet', 'hidePendingSheet', 'pendingForSelected',
   'syncEffortStarTimer', 'ensureEffortStarCache', 'ensureEffortStarLayout', 'drawEffortStars',
   'playEffortHintMorph', 'effortTapPosition', 'effortHaptic', 'pulseEffortLabel', 'updateEffortSelection',
   'snapEffortSlider', 'onEffortSliderPanUpdate', 'onEffortTrackClick', 'scheduleEffortAutoSave',
@@ -70,6 +72,25 @@ function method(source, name) {
   const found = findMethod(source, name);
   assert.ok(found, 'MobileShell 缺少方法 ' + name);
   return found[0];
+}
+
+function expandMethods(source, seeds) {
+  const names = [];
+  const seen = new Set(seeds);
+  const queue = [...seeds];
+  for (let i = 0; i < queue.length; i++) {
+    const found = findMethod(source, queue[i]);
+    if (!found) continue;
+    for (const match of found[0].matchAll(/this\.(\w+)\(/g)) {
+      const name = match[1];
+      if (seen.has(name) || !/pending/i.test(name)) continue;
+      if (!findMethod(source, name)) continue;
+      seen.add(name);
+      names.push(name);
+      queue.push(name);
+    }
+  }
+  return names;
 }
 
 function memberBlock(source, head) {
@@ -245,7 +266,7 @@ let ACTIVE_RUNTIME = '';
 function createFixture(options = {}) {
   const run = {
     manualAnimators: options.manualAnimators === true, haptics: [], animations: [], persists: [],
-    previews: [], titleChanges: [], animators: [], motion: { thumbX: [], fillBlue: [], fillMax: [] }
+    previews: [], titleChanges: [], animators: [], focusClears: 0, motion: { thumbX: [], fillBlue: [], fillMax: [] }
   };
   const clock = createClock();
   const canvas = createCanvas();
@@ -260,6 +281,7 @@ function createFixture(options = {}) {
     effortTimeHaptic: () => { run.haptics.push('time'); },
     setAccountBrowserLogin: () => {},
     COMPOSER_FOCUS_RESTORE_DELAY_MS: 160,
+    HubPhase: { LIVE: 'live' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     Date: FakeDate
   };
   const shell = runInNewContext(ACTIVE_RUNTIME, sandbox);
@@ -268,6 +290,8 @@ function createFixture(options = {}) {
     getUIContext() {
       return {
         animateTo: (settings, action) => { run.animations.push(settings); action(); },
+        getFocusController: () => ({ clearFocus: () => { run.focusClears++; }, requestFocus: () => {} }),
+        getPromptAction: () => ({ showToast: () => {} }),
         keyframeAnimateTo(settings, frames) {
           run.reveal = frames.map(frame => {
             frame.event();
@@ -316,6 +340,12 @@ function createFixture(options = {}) {
     active: true, appForegroundActive: true, featureSheetVisible: false, sheet: '', sheetDismissing: false,
     newSessionTicket: 0, creatingSessionTicket: -1, creatingSession: false,
     closingSheetCount: 0, imeUnderlayHeight: 0, keyboardOpen: false, settingsTab: '', newSessionPage: '',
+    activeHostId: 'H', composerHost: 'H', composerSession: '', connectBusy: false, scanMode: '',
+    pendingSheetVisible: false, pendingSheetKey: '', pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
+    pendingSheetTicket: 0, pendingSheetOpenTicket: 0, pendingSheetShowTicket: 0, pendingSheetFocusTicket: 0,
+    pendingApprovalTicket: -1, connectGeneration: 0, composerKey: '',
+    pendingReady: false, cachedPending: [], hostPickerOpen: false, aboutOpen: false, huaweiAccountOpen: false,
+    cloudSyncOpen: false, systemPickerActive: false, dictationPermissionBusy: false, dictationPermissionDialogOpen: false,
     modelsPage: '', modelFromSettings: false, generalPage: '', generalItemKey: '', generalItemDraft: '',
     generalItemSwitch: false, generalRefreshing: false, diagnosticsPage: '', goalRequest: 0, goalSession: '',
     sessionGoalBusy: false, accountWebPresent: false, floatingPollTimer: -1, composerRevealTimer: -1,
@@ -340,7 +370,7 @@ function createFixture(options = {}) {
     effortFillMaxUpdater: { applyX: (x) => { run.motion.fillMax.push(x); } },
     currentModelProvider: model.provider, currentModelId: model.modelId, currentModelName: model.modelName,
     currentModelEffort: model.defaultEffort,
-    snap: { models: options.models ?? [model], defaultSelection: undefined },
+    snap: { models: options.models ?? [model], defaultSelection: undefined, selectedSessionId: '', pending: [] },
     ...stubs
   });
   const fixture = {
@@ -481,6 +511,9 @@ function verify(shellText, modelsText) {
   let runtime;
   try {
     const methods = SHELL_METHODS.map((name) => method(shellText, name));
+    const extraSeeds = ['pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem',
+      'pendingSheetItems', 'syncPendingSheet', 'hidePendingSheet', 'pendingForSelected'];
+    for (const name of expandMethods(shellText, extraSeeds)) methods.push(method(shellText, name));
     for (const name of OPTIONAL_SHELL_METHODS) {
       const found = findMethod(shellText, name);
       if (found) methods.push(found[0]);

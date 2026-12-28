@@ -7,6 +7,7 @@ interface SavedQuestion {
   selected: string[];
   custom: string;
   skipped: boolean;
+  remember: boolean;
 }
 
 function recommended(label: string): boolean {
@@ -15,6 +16,72 @@ function recommended(label: string): boolean {
 
 function labelWithoutBadge(label: string): string {
   return label.replace(/\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i, '') || label;
+}
+
+function choiceLabelPresent(question: PendingQuestion, label: string): boolean {
+  if (label.length === 0) { return false; }
+  for (let i = 0; i < question.choices.length; i++) {
+    const choice: PendingChoice = question.choices[i];
+    if (choice.id === label && choice.label === label) { return true; }
+  }
+  return false;
+}
+
+function legalApproval(question: PendingQuestion): boolean {
+  const kind: string = question.approvalKind ?? '';
+  if (kind !== 'cua-app-access' && kind !== 'cua-system-input') { return false; }
+  if (question.id !== kind || question.planReview || question.allowFreeText || question.multiSelect) { return false; }
+  if (question.canSkip) { return false; }
+  const approve: string = question.approveLabel ?? '';
+  const reject: string = question.rejectLabel ?? '';
+  if (approve.length === 0 || reject.length === 0 || approve === reject) { return false; }
+  return choiceLabelPresent(question, approve) && choiceLabelPresent(question, reject);
+}
+
+function rememberPairReady(question: PendingQuestion): boolean {
+  if (!legalApproval(question)) { return false; }
+  const allow: string = question.rememberApprove ?? '';
+  const deny: string = question.rememberReject ?? '';
+  const approve: string = question.approveLabel ?? '';
+  const reject: string = question.rejectLabel ?? '';
+  if (allow.length === 0 || deny.length === 0 || allow === deny) { return false; }
+  if (allow === approve || allow === reject || deny === approve || deny === reject) { return false; }
+  return choiceLabelPresent(question, allow) && choiceLabelPresent(question, deny);
+}
+
+function approvalLabelAllowed(question: PendingQuestion, label: string, remembered: boolean): boolean {
+  if (!legalApproval(question)) { return true; }
+  if (remembered && rememberPairReady(question)) {
+    return label === (question.rememberApprove ?? '') || label === (question.rememberReject ?? '');
+  }
+  return label === (question.approveLabel ?? '') || label === (question.rejectLabel ?? '');
+}
+
+function savedApprovalValid(question: PendingQuestion, saved: SavedQuestion): boolean {
+  if (!legalApproval(question)) { return true; }
+  if (saved.skipped || saved.custom.trim().length > 0) { return false; }
+  if (saved.selected.length !== 1) { return false; }
+  if (saved.remember && !rememberPairReady(question)) { return false; }
+  return approvalLabelAllowed(question, saved.selected[0], saved.remember);
+}
+
+function subjectIconUri(icon: string | undefined): string {
+  if (icon === undefined) { return ''; }
+  const value: string = icon.trim();
+  if (value.length < 32 || value.length > 65536) { return ''; }
+  let payload: string = '';
+  if (value.indexOf('data:image/png;base64,') === 0) {
+    payload = value.substring('data:image/png;base64,'.length);
+    if (payload.indexOf('iVBORw0KGgo') !== 0) { return ''; }
+  } else if (value.indexOf('data:image/jpeg;base64,') === 0) {
+    payload = value.substring('data:image/jpeg;base64,'.length);
+    if (payload.indexOf('/9j/') !== 0) { return ''; }
+  } else {
+    return '';
+  }
+  if (payload.length < 16 || payload.length % 4 !== 0) { return ''; }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) { return ''; }
+  return value;
 }
 
 function initialAnswer(question: PendingQuestion): SavedQuestion {
@@ -27,7 +94,7 @@ function initialAnswer(question: PendingQuestion): SavedQuestion {
       }
     }
   }
-  return { selected: selected, custom: '', skipped: false };
+  return { selected: selected, custom: '', skipped: false, remember: false };
 }
 
 @Observed
@@ -37,6 +104,7 @@ export class MobileQuestionDraft {
   selected: string[] = [];
   custom: string = '';
   skipped: boolean = false;
+  remember: boolean = false;
   minimized: boolean = false;
   takingTime: boolean = false;
   submitting: boolean = false;
@@ -56,21 +124,35 @@ export class MobileQuestionDraft {
     this.selected = this.saved[index].selected.slice();
     this.custom = this.saved[index].custom;
     this.skipped = this.saved[index].skipped;
+    this.remember = this.saved[index].remember && rememberPairReady(this.questions[index]);
     this.failed = false;
   }
 
   private store(): void {
-    this.saved[this.index] = { selected: this.selected.slice(), custom: this.custom, skipped: this.skipped };
+    this.saved[this.index] = {
+      selected: this.selected.slice(), custom: this.custom, skipped: this.skipped, remember: this.remember
+    };
   }
 
   current(): PendingQuestion {
     return this.questions[this.index];
   }
 
+  private selectionValid(): boolean {
+    if (!this.questions.length) { return false; }
+    const question: PendingQuestion = this.current();
+    if (!legalApproval(question)) { return true; }
+    if (this.skipped || this.custom.trim().length > 0) { return false; }
+    if (this.selected.length !== 1) { return false; }
+    if (this.remember && !rememberPairReady(question)) { return false; }
+    return approvalLabelAllowed(question, this.selected[0], this.remember);
+  }
+
   toggle(id: string): void {
     if (this.submitting) { return; }
     const question: PendingQuestion = this.current();
     if (!question.choices.some((choice: PendingChoice): boolean => choice.id === id)) { return; }
+    if (!approvalLabelAllowed(question, id, this.remember)) { return; }
     this.skipped = false;
     this.failed = false;
     if (!question.multiSelect) { this.custom = ''; }
@@ -93,6 +175,18 @@ export class MobileQuestionDraft {
     }
   }
 
+  setRemember(on: boolean): void {
+    if (this.submitting || !this.questions.length) { return; }
+    const question: PendingQuestion = this.current();
+    if (!rememberPairReady(question) || this.remember === on) { return; }
+    this.remember = on;
+    this.selected = [];
+    this.custom = '';
+    this.skipped = false;
+    this.failed = false;
+    this.store();
+  }
+
   previous(): void {
     if (this.index === 0 || this.submitting) { return; }
     this.store();
@@ -100,7 +194,8 @@ export class MobileQuestionDraft {
   }
 
   canSubmit(): boolean {
-    return !this.submitting && (this.selected.length > 0 || this.custom.trim().length > 0 || this.skipped);
+    return !this.submitting && (this.selected.length > 0 || this.custom.trim().length > 0 || this.skipped)
+      && this.selectionValid();
   }
 
   async submit(send: (answers: AskUserQuestionAnswerItem[]) => Promise<boolean>, skip: boolean = false): Promise<void> {
@@ -122,6 +217,10 @@ export class MobileQuestionDraft {
       const question: PendingQuestion = this.questions[i];
       const saved: SavedQuestion = this.saved[i];
       const custom: string = saved.custom.trim();
+      if (legalApproval(question) && !savedApprovalValid(question, saved)) {
+        this.restore(i);
+        return;
+      }
       if (!saved.skipped && !custom && !saved.selected.length) {
         this.restore(i);
         return;
@@ -248,6 +347,246 @@ export struct MobileQuestionCard {
     return labelWithoutBadge(choice.label);
   }
 
+  private approvalKind(): string {
+    const question: PendingQuestion = this.draft.current();
+    return legalApproval(question) ? (question.approvalKind ?? '') : '';
+  }
+
+  private approvalSubjectName(): string {
+    const question: PendingQuestion = this.draft.current();
+    if (!legalApproval(question)) { return ''; }
+    return (question.subjectName ?? '').trim();
+  }
+
+  private approvalSubjectIcon(): string {
+    const question: PendingQuestion = this.draft.current();
+    if (!legalApproval(question)) { return ''; }
+    return subjectIconUri(question.subjectIcon);
+  }
+
+  private subjectInitial(): string {
+    const name: string = this.approvalSubjectName();
+    return name.length > 0 ? name.substring(0, 1) : '?';
+  }
+
+  private questionTitle(): ResourceStr {
+    const question: PendingQuestion = this.draft.current();
+    if (!legalApproval(question)) { return question.title; }
+    const shown: string = (question.displayQuestion ?? '').trim();
+    if (shown.length > 0) { return shown; }
+    return this.approvalKind() === 'cua-system-input'
+      ? $r('app.string.mobile_approval_input_question') : $r('app.string.mobile_approval_app_question');
+  }
+
+  private approvalDetailText(): ResourceStr {
+    const question: PendingQuestion = this.draft.current();
+    const shown: string = (question.displayDetail ?? '').trim();
+    if (shown.length > 0) { return shown; }
+    if (this.approvalKind() === 'cua-system-input') { return $r('app.string.mobile_approval_input_detail'); }
+    return rememberPairReady(question) ? $r('app.string.mobile_approval_app_detail')
+      : $r('app.string.mobile_approval_app_session_detail');
+  }
+
+  private approvalAllowLabel(): string {
+    const question: PendingQuestion = this.draft.current();
+    if (this.draft.remember && rememberPairReady(question)) { return question.rememberApprove ?? ''; }
+    return question.approveLabel ?? '';
+  }
+
+  private approvalRejectLabel(): string {
+    const question: PendingQuestion = this.draft.current();
+    if (this.draft.remember && rememberPairReady(question)) { return question.rememberReject ?? ''; }
+    return question.rejectLabel ?? '';
+  }
+
+  private approvalAllowText(): ResourceStr {
+    if (this.draft.remember && rememberPairReady(this.draft.current())) {
+      return $r('app.string.mobile_approval_remember_allow');
+    }
+    const shown: string = (this.draft.current().displayApprove ?? '').trim();
+    if (shown.length > 0) { return shown; }
+    return $r('app.string.mobile_approval_allow_session');
+  }
+
+  private approvalRejectText(): ResourceStr {
+    if (this.draft.remember && rememberPairReady(this.draft.current())) {
+      return $r('app.string.mobile_approval_remember_reject');
+    }
+    return $r('app.string.mobile_approval_reject');
+  }
+
+  private approvalAllowDetail(): ResourceStr {
+    const question: PendingQuestion = this.draft.current();
+    if (this.draft.remember && rememberPairReady(question)) {
+      return $r('app.string.mobile_approval_remember_allow_detail');
+    }
+    return this.approvalKind() === 'cua-system-input'
+      ? $r('app.string.mobile_approval_allow_detail_input') : $r('app.string.mobile_approval_allow_detail_app');
+  }
+
+  private approvalRejectDetail(): ResourceStr {
+    const question: PendingQuestion = this.draft.current();
+    if (this.draft.remember && rememberPairReady(question)) {
+      return $r('app.string.mobile_approval_remember_reject_detail');
+    }
+    return this.approvalKind() === 'cua-system-input'
+      ? $r('app.string.mobile_approval_reject_detail_input') : $r('app.string.mobile_approval_reject_detail_app');
+  }
+
+  private rememberLabel(): ResourceStr {
+    return this.approvalSubjectName().length > 0
+      ? $r('app.string.mobile_approval_remember_app') : $r('app.string.mobile_approval_remember');
+  }
+
+  private rememberHintText(): ResourceStr {
+    const question: PendingQuestion = this.draft.current();
+    if (this.draft.selected.length === 1) {
+      const selected: string = this.draft.selected[0];
+      if (selected === (question.rememberApprove ?? '')) {
+        return $r('app.string.mobile_approval_remember_allow_hint');
+      }
+      if (selected === (question.rememberReject ?? '')) {
+        return $r('app.string.mobile_approval_remember_reject_hint');
+      }
+    }
+    return $r('app.string.mobile_approval_remember_choose');
+  }
+
+  private rememberHintColor(): string {
+    const question: PendingQuestion = this.draft.current();
+    if (this.draft.selected.length === 1) {
+      if (this.draft.selected[0] === (question.rememberApprove ?? '')) { return Light.ACCENT; }
+      if (this.draft.selected[0] === (question.rememberReject ?? '')) { return Light.DANGER; }
+    }
+    return Light.TEXT_SECONDARY;
+  }
+
+  private riskVisible(): boolean {
+    return legalApproval(this.draft.current()) && this.approvalKind() === 'cua-app-access';
+  }
+
+  @Builder
+  ApprovalSubjectBlock() {
+    Row({ space: 12 }) {
+      if (this.approvalSubjectIcon().length > 0) {
+        Image(this.approvalSubjectIcon())
+          .width(44)
+          .height(44)
+          .objectFit(ImageFit.Contain)
+          .borderRadius(11)
+          .backgroundColor(Light.SURFACE_ALT)
+      } else {
+        Column() {
+          Text(this.subjectInitial())
+            .fontSize(18)
+            .fontWeight(600)
+            .fontColor(Light.ACCENT)
+        }
+        .width(44)
+        .height(44)
+        .borderRadius(11)
+        .backgroundColor(Light.ACCENT_SOFT)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      }
+      Column({ space: 2 }) {
+        Text($r('app.string.mobile_approval_subject_label'))
+          .fontSize(11)
+          .fontColor(Light.TEXT_SECONDARY)
+        Text(this.approvalSubjectName())
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(10)
+    .borderRadius(16)
+    .backgroundColor(Light.PRESS_BG)
+    .accessibilityGroup(true)
+  }
+
+  @Builder
+  ApprovalWarningBlock() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+          .fontSize(15)
+          .fontColor([Light.WARNING])
+        Text($r('app.string.mobile_approval_risk_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.WARNING)
+        Text($r('app.string.mobile_approval_risk_title'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      Text($r('app.string.mobile_approval_risk_notice'))
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(Light.TEXT_SECONDARY)
+        .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(Light.WARNING_SOFT)
+    .border({ width: 0.5, color: Light.WARNING_BORDER })
+  }
+
+  @Builder
+  ApprovalOption(label: string, title: ResourceStr, detail: ResourceStr, danger: boolean) {
+    Row({ space: 10 }) {
+      Column({ space: 4 }) {
+        Text(title)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .width('100%')
+        Text(detail)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(Light.TEXT_SECONDARY)
+          .width('100%')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      if (this.draft.selected.indexOf(label) >= 0) {
+        SymbolGlyph($r('sys.symbol.checkmark_circle'))
+          .fontSize(20)
+          .fontColor([danger ? Light.DANGER : Light.ACCENT])
+      } else {
+        Column()
+          .width(18)
+          .height(18)
+          .borderRadius(9)
+          .border({ width: 1, color: Light.CONTROL_BORDER })
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 52 })
+    .padding({ left: 13, right: 12, top: 10, bottom: 10 })
+    .borderRadius(14)
+    .backgroundColor(this.draft.selected.indexOf(label) >= 0
+      ? (danger ? Light.DANGER_SOFT : Light.ACCENT_SOFT) : Light.PRESS_BG)
+    .accessibilityGroup(true)
+    .accessibilitySelected(this.draft.selected.indexOf(label) >= 0)
+    .enabled(!this.draft.submitting)
+    .stateStyles({ pressed: { .opacity(0.76) } })
+    .onClick((): void => {
+      this.takeTime();
+      this.draft.toggle(label);
+    })
+  }
+
   @Builder
   Choice(choice: PendingChoice) {
     Row({ space: 10 }) {
@@ -306,44 +645,84 @@ export struct MobileQuestionCard {
   @Builder
   QuestionContent() {
     Column({ space: 8 }) {
-      if (this.draft.current().detail.length > 0) {
-        MarkdownView({
-          text: this.draft.current().detail,
-          textColor: Light.TEXT,
-          secondaryColor: Light.TEXT_SECONDARY,
-          accentColor: Light.ACCENT,
-          codeBackground: Light.SURFACE_ALT,
-          dividerColor: Light.DIVIDER,
-          bodyFamily: this.bodyFamily,
-          codeFamily: this.codeFamily,
-          bodySize: this.bodySize,
-          codeSize: this.codeSize
-        })
-      }
-      ForEach(this.draft.current().choices, (choice: PendingChoice) => {
-        this.Choice(choice)
-      }, (choice: PendingChoice, i: number) => this.draft.current().id + ':' + i + ':' + choice.id)
-      if (this.draft.current().allowFreeText) {
-        TextArea({
-          text: this.draft.custom,
-          placeholder: this.draft.current().planReview ? $r('app.string.mobile_plan_feedback')
-            : this.draft.current().choices.length > 0 && this.draft.current().multiSelect
-              ? $r('app.string.mobile_question_extra') : $r('app.string.mobile_question_input')
-        })
-          .width('100%')
-          .constraintSize({ minHeight: 50, maxHeight: 144 })
+      if (legalApproval(this.draft.current())) {
+        Text(this.approvalDetailText())
           .fontSize(14)
-          .fontColor(Light.TEXT)
-          .placeholderColor(Light.TEXT_TERTIARY)
-          .backgroundColor(Light.FIELD_BG)
+          .lineHeight(21)
+          .fontColor(Light.TEXT_SECONDARY)
+          .width('100%')
+        if (rememberPairReady(this.draft.current())) {
+          Row({ space: 10 }) {
+            Text(this.rememberLabel())
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.TEXT)
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.draft.remember })
+              .selectedColor(Light.ACCENT)
+              .enabled(!this.draft.submitting)
+              .onChange((isOn: boolean): void => {
+                this.takeTime();
+                this.draft.setRemember(isOn);
+              })
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 46 })
+          .padding({ left: 13, right: 10, top: 6, bottom: 6 })
           .borderRadius(14)
-          .enabled(!this.draft.submitting)
-          .onFocus((): void => { this.wait?.focus(true); })
-          .onBlur((): void => { this.wait?.focus(false); })
-          .onChange((text: string): void => {
-            if (text !== this.draft.custom) { this.takeTime(); }
-            this.draft.edit(text);
+          .backgroundColor(Light.PRESS_BG)
+          .accessibilityGroup(true)
+          if (this.draft.remember) {
+            Text(this.rememberHintText())
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.rememberHintColor())
+              .width('100%')
+              .padding({ left: 2, right: 2 })
+          }
+        }
+        this.ApprovalOption(this.approvalAllowLabel(), this.approvalAllowText(), this.approvalAllowDetail(), false)
+        this.ApprovalOption(this.approvalRejectLabel(), this.approvalRejectText(), this.approvalRejectDetail(), true)
+      } else {
+        if (this.draft.current().detail.length > 0) {
+          MarkdownView({
+            text: this.draft.current().detail,
+            textColor: Light.TEXT,
+            secondaryColor: Light.TEXT_SECONDARY,
+            accentColor: Light.ACCENT,
+            codeBackground: Light.SURFACE_ALT,
+            dividerColor: Light.DIVIDER,
+            bodyFamily: this.bodyFamily,
+            codeFamily: this.codeFamily,
+            bodySize: this.bodySize,
+            codeSize: this.codeSize
           })
+        }
+        ForEach(this.draft.current().choices, (choice: PendingChoice) => {
+          this.Choice(choice)
+        }, (choice: PendingChoice, i: number) => this.draft.current().id + ':' + i + ':' + choice.id)
+        if (this.draft.current().allowFreeText) {
+          TextArea({
+            text: this.draft.custom,
+            placeholder: this.draft.current().planReview ? $r('app.string.mobile_plan_feedback')
+              : this.draft.current().choices.length > 0 && this.draft.current().multiSelect
+                ? $r('app.string.mobile_question_extra') : $r('app.string.mobile_question_input')
+          })
+            .width('100%')
+            .constraintSize({ minHeight: 50, maxHeight: 144 })
+            .fontSize(14)
+            .fontColor(Light.TEXT)
+            .placeholderColor(Light.TEXT_TERTIARY)
+            .backgroundColor(Light.FIELD_BG)
+            .borderRadius(14)
+            .enabled(!this.draft.submitting)
+            .onFocus((): void => { this.wait?.focus(true); })
+            .onBlur((): void => { this.wait?.focus(false); })
+            .onChange((text: string): void => {
+              if (text !== this.draft.custom) { this.takeTime(); }
+              this.draft.edit(text);
+            })
+        }
       }
       if (this.draft.failed) {
         Text($r('app.string.mobile_question_failed'))
@@ -428,14 +807,16 @@ export struct MobileQuestionCard {
   build() {
     Column({ space: 9 }) {
       Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.questionmark_circle'))
+        SymbolGlyph(legalApproval(this.draft.current()) ? $r('sys.symbol.exclamationmark_circle')
+          : $r('sys.symbol.questionmark_circle'))
           .fontSize(18)
-          .fontColor([Light.ACCENT])
+          .fontColor([legalApproval(this.draft.current()) ? Light.WARNING : Light.ACCENT])
         Text(this.draft.current().planReview ? $r('app.string.mobile_plan_review')
+          : legalApproval(this.draft.current()) ? $r('app.string.mobile_approval_hint')
           : this.draft.current().header || $r('app.string.mobile_questions_title'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Light.ACCENT)
+          .fontColor(legalApproval(this.draft.current()) ? Light.WARNING : Light.ACCENT)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -444,17 +825,6 @@ export struct MobileQuestionCard {
             .fontSize(12)
             .fontColor(Light.TEXT_SECONDARY)
         }
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.chevron_down'))
-            .fontSize(13)
-            .fontColor([Light.TEXT_SECONDARY])
-            .rotate({ angle: this.draft.minimized ? 0 : 180 })
-        }
-        .width(34)
-        .height(34)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText(this.draft.minimized ? $r('app.string.mobile_questions_expand') : $r('app.string.mobile_questions_minimize'))
-        .onClick((): void => { this.draft.minimized = !this.draft.minimized; })
         if (this.canCancel) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.xmark'))
@@ -473,7 +843,10 @@ export struct MobileQuestionCard {
       if (this.waitState) {
         this.WaitStatus()
       }
-      Text(this.draft.current().planReview ? $r('app.string.mobile_plan_question') : this.draft.current().title)
+      if (!this.draft.minimized && legalApproval(this.draft.current()) && this.approvalSubjectName().length > 0) {
+        this.ApprovalSubjectBlock()
+      }
+      Text(this.draft.current().planReview ? $r('app.string.mobile_plan_question') : this.questionTitle())
         .fontSize(16)
         .lineHeight(23)
         .fontWeight(FontWeight.Medium)
@@ -482,7 +855,11 @@ export struct MobileQuestionCard {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
       if (!this.draft.minimized) {
-        if (!this.draft.current().planReview && this.draft.current().choices.length > 0) {
+        if (this.riskVisible()) {
+          this.ApprovalWarningBlock()
+        }
+        if (!this.draft.current().planReview && !legalApproval(this.draft.current())
+          && this.draft.current().choices.length > 0) {
           Text(this.draft.skipped ? $r('app.string.mobile_questions_skipped')
             : this.draft.current().multiSelect ? $r('app.string.mobile_question_multi') : $r('app.string.mobile_question_single'))
             .fontSize(12)

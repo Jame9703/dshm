@@ -325,6 +325,21 @@ export interface PendingQuestion {
   planReview: boolean;
   approveLabel: string;
   canSkip: boolean;
+  /** 仅 .52 Computer Use 审批：合法值为 cua-app-access 或 cua-system-input。 */
+  approvalKind?: string;
+  /** 原始拒绝动作标签（仅 CUA 审批）。 */
+  rejectLabel?: string;
+  /** 主机完整成对提供且与普通动作不重合时开放（仅 cua-app-access）。 */
+  rememberApprove?: string;
+  rememberReject?: string;
+  /** 应用名称（仅 cua-app-access）。 */
+  subjectName?: string;
+  /** 仅有限大小的嵌入式 PNG/JPEG data URL，绝不来自远程地址。 */
+  subjectIcon?: string;
+  /** 展示文案：优先中文，缺失时回退英文；线上动作标签仍是原始值。 */
+  displayQuestion?: string;
+  displayDetail?: string;
+  displayApprove?: string;
 }
 
 /**

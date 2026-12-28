@@ -21,14 +21,34 @@ function block(source, start, end) {
   return source.slice(lo, hi + end.length);
 }
 
+function privateBlock(source, name) {
+  const sync = '  private ' + name + '(';
+  return block(source, source.includes(sync) ? sync : '  private async ' + name + '(', '\n  }');
+}
+
+function expandPrivate(source, seeds) {
+  const names = [...seeds];
+  for (let i = 0; i < names.length; i++) {
+    const body = privateBlock(source, names[i]);
+    for (const match of body.matchAll(/this\.(\w+)\(/g)) {
+      const name = match[1];
+      if (names.includes(name) || !/pending/i.test(name)) continue;
+      if (source.includes('  private ' + name + '(') || source.includes('  private async ' + name + '(')) {
+        names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
 function fixture(shell, data, helperSource = helpers) {
-  const logic = ['applySnapshot', 'selectedSession', 'conversationEntries', 'pendingForSelected',
+  const logicSeeds = ['applySnapshot', 'selectedSession', 'conversationEntries', 'pendingForSelected',
     'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
     'questionReceiptCarrier', 'sameQuestionParts',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
-    'rebuildConversationRows', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
-    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom']
-    .map(name => block(shell, '  private ' + name + '(', '\n  }'));
+    'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
+    'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scrollConversationToBottomNow', 'scrollConversationToBottom'];
+  const logic = expandPrivate(shell, logicSeeds).map(name => privateBlock(shell, name));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
   assert.match(view, /this\.detailHasNew[\s\S]*this\.scrollConversationToBottomNow\(\)/);
@@ -47,14 +67,14 @@ function fixture(shell, data, helperSource = helpers) {
     'String.prototype.charCodeAt = function(i) { counts.charReads++; return codeAt.call(this, i); };',
     'class Detail {', block(shell, '  private conversationRevision:', ';'), ...logic, '}',
     '({ state: new Detail(), rows: new ConversationRowDataSource() })'];
-  const counts = { charReads: 0, setData: 0, resume: 0, taskUpdates: 0 };
+  const counts = { charReads: 0, setData: 0, resume: 0, taskUpdates: 0, focusClears: 0 };
   const timers = new Map();
   let serial = 0;
   const { state, rows } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', FAILED: 'failed', REJECTED: 'rejected' },
     TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error' },
-    Speaker: { USER: 'user' },
+    Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     setTimeout() { throw Error('贴底不能用固定延时'); }
   });
   const events = [];
@@ -75,10 +95,21 @@ function fixture(shell, data, helperSource = helpers) {
     detailOpen: true, detailAtBottom: true, detailHasNew: false, detailScrollFrame: undefined, detailScrollKey: '',
     detailStackFromEnd: false, detailHasOverflow: false,
     lastSelectedSession: '', pendingCreatedSessionPermissionId: '', snapshotVersion: 0,
+    pendingSheetVisible: false, pendingSheetKey: '', pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
+    pendingSheetTicket: 0, pendingSheetOpenTicket: 0, pendingSheetShowTicket: 0, pendingSheetFocusTicket: 0,
+    pendingApprovalTicket: -1, connectGeneration: 0, composerKey: '',
+    pendingReady: false, cachedPending: [], connectBusy: false, composerHost: '', composerSession: '', activeHostId: '',
+    scanMode: '', sheet: '', sheetDismissing: false, featureSheetVisible: false, hostPickerOpen: false, aboutOpen: false,
+    huaweiAccountOpen: false, cloudSyncOpen: false, systemPickerActive: false, dictationPermissionBusy: false,
+    dictationPermissionDialogOpen: false, keyboardOpen: false, appForegroundActive: true,
     chatBodyFontSize: 15, chatCodeFontSize: 13, chatTerminalSize: 13,
     chatTextFamily: '', chatCodeFamily: 'monospace', chatTerminalFamily: 'monospace', permissionBootRefreshed: true,
     active: true, tab: 'sessions', launchUrl: 'fixture', conversationRowSource: rows, cancelComposerFocusRestore() {}, scheduleComposerFocusRestore() {},
-    getUIContext: () => ({ postFrameCallback(frame) { timers.set(++serial, () => frame.onFrame(0)); } }),
+    getUIContext: () => ({
+      postFrameCallback(frame) { timers.set(++serial, () => frame.onFrame(0)); },
+      getFocusController: () => ({ clearFocus() { counts.focusClears++; }, requestFocus() {} }),
+      getPromptAction: () => ({ showToast() {} })
+    }),
     detailScroller: {
       currentOffset() { return { yOffset: offsets.y }; },
       scrollToIndex(index, smooth, align) { scrolls.push([index, smooth, align]); }
@@ -363,21 +394,35 @@ async function run(shell, data) {
   assert.equal(state.conversationRevision, historyRevision, '字号与字体还原不分配新的正文版本');
   assert.equal(timers.size, 0);
 
+  Object.assign(state, { activeHostId: 'H', composerHost: 'H', composerSession: 'A' });
   const approval = { id: 'approve', sessionId: 'A', kind: 'approval', title: 'check' };
   const other = { ...approval, id: 'foreign', sessionId: 'B' };
-  apply({ pending: [other] });
+  apply({ pending: [other], connected: true });
   expectEvents();
+  assert.equal(state.pendingSheetVisible, false, '其他会话的审批不触发待答浮窗');
   assert.equal(timers.size, 0, '其他会话的审批不应抢滚动');
   apply({ pending: [other, approval] });
-  expectEvents('add:200');
+  expectEvents();
+  assert.equal(rows.totalCount(), 200, '未决问题只在独立弹层显示，不追加到消息列表');
+  assert.equal(Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i).pending).filter(Boolean).length, 0,
+    '消息行不承载待决卡片');
+  assert.equal(rows.getData(199).pending, undefined);
+  assert.equal(state.pendingSheetVisible, true, '当前会话未决问题由独立弹窗展示');
+  assert.equal(counts.focusClears, 1, '首次弹出待答浮窗清输入焦点');
+  assert.equal(state.pendingSheetItems().length, 1);
+  assert.equal(state.pendingSheetItems()[0], approval);
   tick();
-  assert.deepEqual(scrolls.splice(0), [[201, false, 'end']]);
+  scrolls.splice(0);
   const replacement = { ...approval, title: 'revised' };
   apply({ pending: [other, replacement] });
-  expectEvents('change:200');
-  assert.equal(rows.getData(200).pending, replacement);
+  expectEvents();
+  assert.equal(rows.totalCount(), 200);
+  assert.equal(state.pendingSheetVisible, true);
+  assert.equal(state.pendingSheetItems().length, 1);
+  assert.equal(state.pendingSheetItems()[0], replacement, '浮窗键跟随新待决项更新');
   apply({ pending: [other] });
-  expectEvents('delete:200');
+  expectEvents();
+  assert.equal(state.pendingSheetVisible, false, '待决项消失后独立弹窗收起');
   assert.equal(state.conversationRevision, historyRevision, '仅审批变化复用正文版本');
   assert.equal(timers.size, 0);
 
@@ -449,7 +494,9 @@ async function run(shell, data) {
   state.onScrollStop();
   apply({ pending: [other, approval] });
   assert.equal(state.detailHasNew, true, '离底时也提示新增审批');
-  expectEvents('add:201');
+  expectEvents();
+  assert.equal(rows.totalCount(), 201, '离底审批不追加消息行');
+  assert.equal(state.pendingSheetVisible, true, '离底时独立待答浮窗仍可见');
   assert.equal(state.detailStackFromEnd, false, '离底审批不切换栈底布局');
   state.onScrollIndex(194, 202, 198);
   assert.equal(state.detailHasNew, false);
@@ -692,7 +739,7 @@ async function verifyNavigation(shell) {
   const snap = () => ({ selectedSessionId: id, selectedTitle: 'title-' + id });
   const select = async target => { id = target; };
   Object.assign(state, {
-    readingEntryId: '', readTimer: -1, keyboardOpen: false,
+    readingEntryId: '', readTimer: -1, keyboardOpen: false, syncPendingSheet() {},
     snap: snap(), pendingSnapshot: snap(), snapshotFlushTimer: 77, active: true, scanMode: '',
     tab: 'sessions', detailOpen: false, sheet: '', hostPickerOpen: false, featureSheetVisible: false,
     cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, cancelSessionPressPrefetch() {}, clearSessionPressTimers() {},
@@ -760,7 +807,7 @@ function verifyFirstHistory(shell) {
   const loading = { selectedSessionId: 'A', historyLoading: true };
   const ready = { ...loading, historyLoading: false };
   hub.snap = loading;
-  Object.assign(state, { active: true, detailOpen: true, appForegroundActive: true,
+  Object.assign(state, { active: true, detailOpen: true, appForegroundActive: true, syncPendingSheet() {},
     stopEffortStarTimer() { this.starsStopped = true; }, syncEffortStarTimer() {},
     releaseImeUnderlayHold() {}, cancelSessionPressPrefetch() {}, cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, snapshotFlushTimer: -1, snap: loading,
     sheet: '', sheetCloses: 0, closeSheet() { this.sheet = ''; this.sheetCloses++; this.releaseHistoryImage(); },
@@ -895,20 +942,22 @@ function verifyComposerHeight(shell) {
 }
 
 function verifySheetKeyboard(source) {
-  const methods = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'beginImeUnderlayHold',
+  const methods = expandPrivate(source, ['imeLayoutOpen', 'syncRootKeyboardOpen', 'beginImeUnderlayHold',
     'cancelImeUnderlayTimer', 'releaseImeUnderlayHold', 'onImeUnderlaySheetClosed',
     'showSheet', 'closeSheet', 'armSheetTouchGuard', 'clearSheetTouchGuard', 'isSheetGuardTap',
+    'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem',
+    'pendingSheetItems', 'syncPendingSheet', 'hidePendingSheet', 'pendingForSelected',
     'onComposerKeyboardChanged', 'onFeatureSheetWillDisappear', 'onFeatureSheetDisappear',
     'composerFocusContextFor', 'armComposerFocusRestore', 'clearComposerFocusTimer',
     'clearComposerFocusArm', 'cancelComposerFocusRestore', 'composerFocusBlocked',
-    'restoreComposerFocus', 'expandedComposer', 'homeLayoutVisible', 'compactHome', 'conversationBottomInset'];
+    'restoreComposerFocus', 'expandedComposer', 'homeLayoutVisible', 'compactHome', 'conversationBottomInset']);
   const code = stripTypeScriptTypes('new class {\n' + methods.map(name =>
-    block(source, '  private ' + name + '(', '\n  }')).join('\n') + '\n}');
+    privateBlock(source, name)).join('\n') + '\n}');
   const make = (home, keyboardOpen = true) => {
     const timers = new Map(), requests = [];
     let serial = 0;
     const state = runInNewContext(code, {
-      TAB_HOME: 'home', COMPOSER_FOCUS_NONE: '', COMPOSER_FOCUS_HOME: 'home',
+      TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' }, COMPOSER_FOCUS_NONE: '', COMPOSER_FOCUS_HOME: 'home',
       COMPOSER_FOCUS_CONVERSATION: 'conversation', COMPOSER_INPUT_ID_HOME: 'homeEditor',
       COMPOSER_INPUT_ID_CONVERSATION: 'chatEditor', MOBILE_DICTATION_REQUESTING: 'requesting',
       IME_UNDERLAY_RESTORE_TIMEOUT_MS: 600,
@@ -918,7 +967,13 @@ function verifySheetKeyboard(source) {
     });
     Object.assign(state, {
       active: true, appForegroundActive: true, composerHost: 'H', activeHostId: 'H',
-      composerSession: 'A', snap: {selectedSessionId: 'A', attachments: []},
+      composerSession: 'A', snap: {selectedSessionId: 'A', attachments: [], pending: [], connected: true, phase: 'live'},
+      pendingSheetVisible: false, pendingSheetKey: '', pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
+      pendingSheetTicket: 0, pendingSheetOpenTicket: 0, pendingSheetShowTicket: 0, pendingSheetFocusTicket: 0,
+      pendingApprovalTicket: -1, connectGeneration: 0, composerKey: '', focusClears: 0,
+      pendingReady: false, cachedPending: [], connectBusy: false, scanMode: '', hostPickerOpen: false, aboutOpen: false,
+      huaweiAccountOpen: false, cloudSyncOpen: false, systemPickerActive: false, dictationPermissionBusy: false,
+      dictationPermissionDialogOpen: false,
       hub: {snapshot: () => state.snap}, tab: home ? 'home' : 'sessions', detailOpen: !home,
       closingSheetCount: 0, sheet: 'model', featureSheetVisible: true, sheetDismissing: false,
       imeUnderlayHeight: 0, imeUnderlayTimer: -1, shellHeight: 512, keyboardOpen,
@@ -926,7 +981,13 @@ function verifySheetKeyboard(source) {
       sessionHasText: false, shortHomeViewport: false, bottomInset: 28,
       resetSheetState() { state.sheet = ''; },
       scrollConversationToBottom() { throw Error('浮层开关不能移动列表'); },
-      getUIContext() { return {getFocusController: () => ({requestFocus: id => requests.push(id)})}; }
+      getUIContext() { return {
+        getFocusController: () => ({
+          requestFocus: id => requests.push(id),
+          clearFocus: () => { state.focusClears++; }
+        }),
+        getPromptAction: () => ({ showToast() {} })
+      }; }
     });
     state.armComposerFocusRestore(home ? 'home' : 'conversation');
     state.beginImeUnderlayHold();
@@ -1029,6 +1090,13 @@ function verifySheetKeyboard(source) {
   const timer = [...timers.values()][0];
   timer.fn();
   assert.equal(state.imeUnderlayHeight, 0, '输入法不返回时解除高度约束');
+  const pendingKeyboard = make(false, true);
+  Object.assign(pendingKeyboard.state, { featureSheetVisible: false, sheet: '', sheetDismissing: false, keyboardOpen: true });
+  pendingKeyboard.state.snap.pending = [{ sessionId: 'A', kind: 'question', id: 'q', at: 1 }];
+  pendingKeyboard.state.syncPendingSheet();
+  assert.equal(pendingKeyboard.state.pendingSheetVisible, true, '键盘打开也必须立即弹出待答浮窗');
+  assert.equal(pendingKeyboard.state.pendingSheetItems().length, 1);
+  assert.equal(pendingKeyboard.state.focusClears, 1, '首次弹出待答浮窗清输入焦点');
 }
 
 verifySheetKeyboard(page);
@@ -1098,7 +1166,7 @@ if (process.argv.includes('--self-test')) {
     [page, 'this.detailOpen && (historyChanged || pendingChanged', 'this.detailOpen && (tasksChanged || pendingChanged'],
     [models, 'type: DataOperationType.CHANGE', 'type: DataOperationType.RELOAD'],
     [models, 'count: added', 'count: 1'],
-    [models, 'a.pending === b.pending', 'true'],
+    [models, 'a.key === b.key && a.pending === b.pending', 'true'],
     [page, 'oldCode !== this.chatCodeFontSize', 'false'],
     [page, 'terminal !== this.chatTerminalSize', 'false'],
     [page, "this.chatTerminalFamily = nativeFontList(this.settingTextValue('ui-theme.terminalFontFamily'), true);",

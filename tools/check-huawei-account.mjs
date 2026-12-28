@@ -263,8 +263,10 @@ function judgeBack(s, problems) {
   const shellCloudBlock = '    if (this.cloudSyncOpen) {\n      this.onCloseCloudSync();\n      return;\n    }';
   const shellPanelAt = shellTick.indexOf(shellAccountBlock);
   const shellCloudAt = shellTick.indexOf(shellCloudBlock);
-  if (!s.mobileShell.includes('@Prop huaweiAccountOpen: boolean = false;')
-    || !s.mobileShell.includes('@Prop cloudSyncOpen: boolean = false;')
+  const hasAccountProp = /@Prop(?:\s+@Watch\('onPendingGuardChanged'\))?\s+huaweiAccountOpen: boolean = false;/.test(s.mobileShell);
+  const hasCloudProp = /@Prop(?:\s+@Watch\('onPendingGuardChanged'\))?\s+cloudSyncOpen: boolean = false;/.test(s.mobileShell);
+  if (!hasAccountProp
+    || !hasCloudProp
     || !s.mobileShell.includes('onCloseHuaweiAccount: () => void')
     || !s.mobileShell.includes('onCloseCloudSync: () => void')
     || shellPanelAt < 0 || shellCloudAt < 0
@@ -277,6 +279,18 @@ function judgeBack(s, problems) {
     || shellPanelAt > shellTick.indexOf('moveAbilityToBackground')
     || shellCloudAt > shellTick.indexOf('moveAbilityToBackground')) {
     problems.push('phone MobileShell 系统返回未优先关闭华为账号/云同步浮窗');
+  }
+  const shellPendingGuard = '    this.syncPendingSheet();\n    if (this.pendingSheetVisible) {\n      return;\n    }\n';
+  const shellPendingAt = shellTick.indexOf(shellPendingGuard);
+  if (shellPendingAt < 0 || shellPendingAt > shellPanelAt || shellPendingAt > shellCloudAt
+    || shellPendingAt > shellTick.indexOf('this.closeDetail()')) {
+    problems.push('phone MobileShell 返回未先处理待答/授权浮窗守卫或未置于账号/云同步之前');
+  }
+  const pendingAllowed = methodText(s.mobileShell, '  private pendingSheetAllowed(): boolean {');
+  const pendingFalseGuards = pendingAllowed.match(/if \([\s\S]*?\)\s*\{\s*return false;\s*\}/g) || [];
+  if (!pendingFalseGuards.some((guard) => guard.includes('this.huaweiAccountOpen'))
+    || !pendingFalseGuards.some((guard) => guard.includes('this.cloudSyncOpen'))) {
+    problems.push('phone pendingSheetAllowed 未明确排除华为账号/云同步浮窗');
   }
   for (const [key, label] of [['entryWeb', 'entry'], ['tabletWeb', 'tablet']]) {
     const tick = methodText(s[key], '  private onBackTickRequest(): void {');
@@ -391,6 +405,9 @@ if (process.argv.includes('--self-test')) {
     ['phone dsh 返回漏关账号面板', { ...sources, phoneWeb: sources.phoneWeb.replace('    if (this.huaweiAccountOpen) {\n      this.closeHuaweiAccountPanelForBack();\n      return;\n    }\n', '') }],
     ['phone harmony 返回误重复处理', { ...sources, phoneWeb: sources.phoneWeb.replace('  private onBackTickRequest(): void {\n    if (this.uiStyle === \'harmony\') {\n      return;\n    }\n', '  private onBackTickRequest(): void {\n') }],
     ['phone MobileShell 返回漏关账号面板', { ...sources, mobileShell: sources.mobileShell.replace('    if (this.huaweiAccountOpen) {\n      this.onCloseHuaweiAccount();\n      return;\n    }\n', '') }],
+    ['phone MobileShell 返回漏待答守卫', { ...sources, mobileShell: sources.mobileShell.replace('    this.syncPendingSheet();\n    if (this.pendingSheetVisible) {\n      return;\n    }\n', '') }],
+    ['phone pendingSheetAllowed 未排除账号浮窗', { ...sources, mobileShell: sources.mobileShell.replace('this.huaweiAccountOpen || this.cloudSyncOpen ||', 'this.cloudSyncOpen ||') }],
+    ['phone pendingSheetAllowed 未排除云同步浮窗', { ...sources, mobileShell: sources.mobileShell.replace('this.huaweiAccountOpen || this.cloudSyncOpen ||', 'this.huaweiAccountOpen ||') }],
     ['phone 未同步账号关闭回调', { ...sources, phoneWeb: sources.phoneWeb.replace('          onCloseHuaweiAccount: (): void => {\n            this.huaweiAccountOpen = false;\n          },\n', '') }],
     ['entry 返回漏关账号面板', { ...sources, entryWeb: sources.entryWeb.replace('    if (this.huaweiAccountOpen) {\n      this.closeHuaweiAccountPanelForBack();\n      return true;\n    }\n', '') }],
     ['tablet 返回漏关账号面板', { ...sources, tabletWeb: sources.tabletWeb.replace('    if (this.huaweiAccountOpen) {\n      this.closeHuaweiAccountPanelForBack();\n      return true;\n    }\n', '') }],

@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "mobile_pending_sheet_title",
+      "value": "等待你的回复"
+    },
+    {
+      "name": "mobile_pending_sheet_hint",
+      "value": "完成选择后继续，选填问题可以跳过"
+    }
+  ]
+}

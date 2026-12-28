@@ -22,26 +22,39 @@ function compile(source, names, mocks) {
 
 function fixture(shellSource, webSource) {
   const storage = new Map();
-  const opened = [], stopped = [], webOpened = [], toasts = [], replies = [];
-  const state = { connected: true, sessions: [], selectedSessionId: '', task: {} };
+  const opened = [], stopped = [], webOpened = [], toasts = [], replies = [], focusClears = [];
+  const state = { connected: true, sessions: [], selectedSessionId: '', pending: [], phase: 'live', task: {} };
   const files = { accessSync: () => true, readTextSync: () => JSON.stringify(state.task) };
   const mocks = {
     AppStorage: { get: k => storage.get(k), setOrCreate: (k, v) => storage.set(k, v) },
     fs: files, fileIo: files, getContext: () => ({}), localized: (_, id) => id, $r: id => id,
-    hilog: { info() {}, warn() {} }, DOMAIN: 0, TAG: '', TAB_HOME: 'home',
+    hilog: { info() {}, warn() {} }, DOMAIN: 0, TAG: '', TAB_HOME: 'home', COMPOSER_FOCUS_NONE: '',
+    PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
+    HubPhase: { IDLE: 'idle', CONNECTING: 'connecting', LIVE: 'live', DEGRADED: 'degraded' },
     parseNotifyRoute: json => JSON.parse(json)
   };
   const getUIContext = () => ({
     getHostContext: () => ({ filesDir: '/fake' }),
-    getPromptAction: () => ({ showToast: ({ message }) => toasts.push(message) })
+    getPromptAction: () => ({ showToast: ({ message }) => toasts.push(message) }),
+    getFocusController: () => ({ clearFocus: () => focusClears.push(true) })
   });
   const shell = compile(shellSource, ['consumeNativeLaunchAction', 'resolveNativeLaunch',
-    'onActiveHostStorageChanged', 'clearPresetPreview', 'showNativeTaskStatus'], mocks);
+    'onActiveHostStorageChanged', 'clearPresetPreview', 'showNativeTaskStatus',
+    'syncPendingSheet', 'hidePendingSheet', 'pendingSheetAllowed', 'firstPendingSheetItem',
+    'pendingSheetItems', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingForSelected',
+    'cancelComposerFocusRestore', 'clearComposerFocusArm', 'clearComposerFocusTimer'], mocks);
   const page = compile(webSource, ['applyLaunchRoute', 'applyLaunchAction', 'onUiStyleChanged',
     'dispatchOpenSession', 'dispatchWebAction', 'showTaskStatus'], mocks);
   Object.assign(shell, {
     active: true, appForegroundActive: true, launchUrl: 'local', connectedKey: 'local|',
     activeHostId: '', connectBusy: false, notice: '', startOrRefresh() {}, bindComposerHost() {}, getUIContext,
+    snap: state, composerHost: '', composerSession: '', detailOpen: false,
+    pendingApprovalTicket: -1, pendingSheetVisible: false, pendingSheetKey: '',
+    pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
+    pendingReady: false, cachedPending: [], featureSheetVisible: false, sheetDismissing: false, sheet: '',
+    hostPickerOpen: false, aboutOpen: false, scanMode: '', huaweiAccountOpen: false, cloudSyncOpen: false,
+    systemPickerActive: false, dictationPermissionBusy: false, dictationPermissionDialogOpen: false,
+    composerFocusToken: 0, composerFocusTarget: '', composerFocusContext: '', composerFocusTimer: -1,
     hub: {
       snapshot: () => state,
       refreshSessions: () => new Promise(resolve => replies.push(resolve)),
@@ -67,7 +80,7 @@ function fixture(shellSource, webSource) {
     page.applyLaunchAction();
     shell.consumeNativeLaunchAction();
   };
-  return { shell, page, action, notify, state, opened, stopped, webOpened, toasts, replies };
+  return { shell, page, action, notify, state, opened, stopped, webOpened, toasts, replies, focusClears };
 }
 
 async function verify(shellSource, webSource) {
@@ -123,12 +136,25 @@ async function verify(shellSource, webSource) {
 
   const host = make();
   host.action('open-last-session');
+  host.shell.activeHostId = 'old';
+  host.shell.composerHost = 'old';
+  host.shell.composerSession = 'A';
+  host.shell.detailOpen = true;
+  host.state.selectedSessionId = 'A';
+  host.state.pending = [{ id: 'q1', sessionId: 'A', kind: 'question', at: 1, approvalTicket: 7 }];
+  host.shell.pendingApprovalTicket = 7;
+  host.shell.syncPendingSheet();
+  assert.equal(host.shell.pendingSheetVisible, true, 'pending sheet opens on old host');
+  assert.match(host.shell.pendingSheetKey, /^old\|old\|A\|A\|question\|/, 'pending sheet key binds old host');
+  assert.equal(host.focusClears.length, 1, 'opening pending sheet clears composer focus');
   host.shell.activeHostId = 'remote';
   Object.assign(host.shell, {presetReadGeneration: 1, presetViewId: 'old', presetViewText: 'stale'});
   host.shell.onActiveHostStorageChanged();
   assert.equal(host.shell.presetReadGeneration, 2);
   assert.equal(host.shell.presetViewId, '');
   assert.equal(host.shell.presetViewText, '');
+  assert.equal(host.shell.pendingSheetVisible, false, 'old host pending sheet must close on host switch');
+  assert.equal(host.shell.pendingSheetItems().length, 0, 'old host pending item must not render after host switch');
   host.shell.connectedKey = 'local|remote';
   host.state.sessions = sessions;
   host.replies[0]();
@@ -176,5 +202,7 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(mobile.replace('rec.anyActive === true', 'false'), web), /concurrent task/);
   await assert.rejects(verify(mobile.replace('this.connectBusy || this.launchUrl.length', 'this.launchUrl.length'), web),
     /first list is loading/);
+  await assert.rejects(verify(mobile.replace('    this.startOrRefresh(false);\n    this.syncPendingSheet();',
+    '    this.startOrRefresh(false);'), web), /old host pending sheet/);
 }
 console.log('PASS mobile routing, delayed lists, host isolation and concurrent task status');
