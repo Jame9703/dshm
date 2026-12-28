@@ -1,4 +1,5 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { MobileTablePreview } from './MobileTablePreview';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
 import { FrameCallback } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
@@ -255,14 +256,17 @@ export struct MobileFileReader {
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
-  insertPdf: (path: string, text: string) => boolean = (_path: string, _text: string): boolean => false;
-  readPdf: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
+  bindDocument: () => ((path: string, text: string) => boolean) =
+    (): ((path: string, text: string) => boolean) => (_path: string, _text: string): boolean => false;
+  readDocument: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
   onSaveFile: () => void = (): void => {};
   @State private imageFailed: boolean = false;
   @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
   onPageRequest: (line: number) => void = (_line: number): void => {};
+  @State private table: boolean = false;
+  private rawTablePath: string = '';
   @State private markdown: boolean = false;
   @State private lineCount: number = 0;
   private rows: RowListDataSource<string> = new RowListDataSource<string>();
@@ -277,6 +281,18 @@ export struct MobileFileReader {
 
   aboutToDisappear(): void {
     this.live = false;
+  }
+
+  private delimited(): boolean {
+    return !this.page.note && this.page.size > 0 && this.page.size <= 16777216 &&
+      /\.(csv|tsv)$/i.test(this.page.name);
+  }
+
+  // The raw reader survives pagination. Bind only when this exact preview mounts,
+  // keeping stale async completions tied to the old page and draft.
+  private draftWriter(path: string): (text: string) => boolean {
+    const write = this.bindDocument();
+    return (text: string): boolean => write(path, text);
   }
 
   private pdf(): boolean {
@@ -294,6 +310,8 @@ export struct MobileFileReader {
   }
 
   private onPage(): void {
+    if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
+    this.table = !this.rawTablePath && this.delimited() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
     const lines: string[] = fileLines(this.page.text);
     this.rows.setData(lines);
     this.lineCount = lines.length;
@@ -302,7 +320,7 @@ export struct MobileFileReader {
   }
 
   private locateLine(): void {
-    if (this.lineCount < 1 || this.markdown) {
+    if (this.table || this.lineCount < 1 || this.markdown) {
       return;
     }
     this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
@@ -377,7 +395,21 @@ export struct MobileFileReader {
             this.locateLine();
           })
         }
-        if (this.page.text.length > 0) {
+        if (this.delimited() && this.page.kind !== PreviewKind.BINARY) {
+          if (this.table) {
+            this.ReaderAction($r('app.string.mobile_files_raw'), (): void => {
+              this.rawTablePath = this.page.path;
+              this.table = false;
+              this.locateLine();
+            })
+          } else {
+            this.ReaderAction($r('app.string.mobile_table_view'), (): void => {
+              this.rawTablePath = '';
+              this.table = true;
+            })
+          }
+        }
+        if (!this.table && this.page.text.length > 0) {
           this.ReaderAction($r('app.string.mobile_files_copy_page'), (): void => {
             copyMobileText(this.getUIContext(), this.page.text);
           })
@@ -399,12 +431,20 @@ export struct MobileFileReader {
           .borderRadius(14)
           .autoResize(true)
           .onError((): void => { this.imageFailed = true; })
+      } else if (this.table) {
+        ForEach([this.page.path], (path: string) => {
+          MobileTablePreview({
+            byteSize: this.page.size, tab: this.page.name.toLowerCase().endsWith('.tsv'),
+            insert: this.draftWriter(path),
+            read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
+          }).layoutWeight(1)
+        }, (path: string): string => path)
       } else if (this.pdf()) {
         ForEach([this.page.path], (path: string) => {
           MobilePdfPreview({
             byteSize: this.page.size,
-            insert: (text: string): boolean => this.insertPdf(path, text),
-            read: (): Promise<Uint8Array | undefined> => this.readPdf(path)
+            insert: this.draftWriter(path),
+            read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
           }).layoutWeight(1)
         }, (path: string): string => path)
       } else if (this.page.kind === PreviewKind.BINARY || this.imageFailed) {
@@ -483,7 +523,7 @@ export struct MobileFileReader {
       }
       .width('100%')
       .height(40)
-      .visibility(this.pdf() ? Visibility.None : Visibility.Visible)
+      .visibility(this.pdf() || this.table ? Visibility.None : Visibility.Visible)
       if (!this.page.note) {
         Row({ space: 10 }) {
           Button() {
@@ -500,7 +540,7 @@ export struct MobileFileReader {
           .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
           .onClick((): void => { this.onSaveFile(); })
           Button() {
-            Text($r('app.string.mobile_files_attach'))
+            Text(this.delimited() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)

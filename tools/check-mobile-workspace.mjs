@@ -34,7 +34,7 @@ function compile(impl, hubImpl = hub) {
     take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
     ...['fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
-      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'bindMobileHost', 'deliverablePaths']
+      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths']
       .map(name => take(hubImpl, name, true)),
     '}', '({ Hub, workspaceDocumentPath })'
   ].join('\n').replaceAll('export ', '');
@@ -179,6 +179,27 @@ async function verifyAttachments(Hub) {
 
 async function verify(impl = browser, hubImpl = hub) {
   const { Hub, workspaceDocumentPath } = compile(impl, hubImpl);
+  for (const mobile of [true, false]) {
+    const f = fixture(Hub);
+    f.api.mobileAttachmentScoped = mobile;
+    f.hooks.set('list', () => ok({ path: '', entries: [entry('sample.TSV')], truncated: false }));
+    f.hooks.set('read', () => failure('workspace-file/not-text'));
+    await f.api.openWorkspace('s');
+    await f.api.openFile('sample.TSV', 'sample.TSV');
+    const page = f.api.fileBrowser.preview;
+    if (mobile) {
+      assert.equal(page.kind, 'binary');
+      assert.equal(page.note, '');
+      assert.equal((await f.api.workspaceOriginal(page)).length, 4800);
+      f.host.version = 'replaced';
+      assert.equal(await f.api.workspaceOriginal(page), undefined);
+      f.hooks.set('read', () => failure('permission-denied'));
+      await f.api.openFile('sample.TSV', 'sample.TSV');
+      assert.ok(f.api.fileBrowser.preview.note, 'do not bypass read denial');
+    } else {
+      assert.match(page.note, /UTF-8/);
+    }
+  }
   const { api, calls, watches, host, hooks, uploads } = fixture(Hub);
   await api.openWorkspace('s');
   const tree = api.fileBrowser;

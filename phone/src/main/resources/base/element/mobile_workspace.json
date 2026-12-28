@@ -287,6 +287,70 @@
     {
       "name": "mobile_pdf_path_ref",
       "value": "附件 %d 是工作区内的 PDF %s。当前主机的 doc_read 不支持 PDF。"
+    },
+    {
+      "name": "mobile_table_view",
+      "value": "表格"
+    },
+    {
+      "name": "mobile_table_hint",
+      "value": "点单元格查看内容，点行号可多选"
+    },
+    {
+      "name": "mobile_table_size",
+      "value": "%d 行 · %d 列"
+    },
+    {
+      "name": "mobile_table_row",
+      "value": "选择第 %d 行"
+    },
+    {
+      "name": "mobile_table_selected",
+      "value": "已选 %d 行"
+    },
+    {
+      "name": "mobile_table_prev",
+      "value": "前几列"
+    },
+    {
+      "name": "mobile_table_next",
+      "value": "后几列"
+    },
+    {
+      "name": "mobile_table_add",
+      "value": "加入草稿"
+    },
+    {
+      "name": "mobile_table_reset",
+      "value": "取消选择"
+    },
+    {
+      "name": "mobile_table_encoding",
+      "value": "编码无法识别，请使用 UTF-8 或带 BOM 的 UTF-16。"
+    },
+    {
+      "name": "mobile_table_limit",
+      "value": "表格超出预览上限（16 MiB 或 25 万个单元格）。"
+    },
+    {
+      "name": "mobile_table_invalid",
+      "value": "无法解析表格，请检查文件格式或重新打开。"
+    },
+    {
+      "name": "mobile_table_retry",
+      "value": "重新加载"
+    },
+    {
+      "name": "mobile_table_large",
+      "value": "选择内容过长，请减少所选行数。"
+    },
+    {
+      "name": "mobile_table_rows_limit",
+      "value": "一次最多选择 100 行。"
+    },
+    {
+      "name": "mobile_table_attach",
+      "value": "添加原文件"
     }
   ]
 }

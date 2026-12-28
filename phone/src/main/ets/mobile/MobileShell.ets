@@ -10672,7 +10672,7 @@ export struct MobileShell {
     }
   }
 
-  private pdfDraftTarget(): (path: string, text: string) => boolean {
+  private documentDraftTarget(): (path: string, text: string) => boolean {
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
     const page = this.snap.filePreview;
@@ -10689,14 +10689,14 @@ export struct MobileShell {
     };
   }
 
-  private async readWorkspacePdf(path: string): Promise<Uint8Array | undefined> {
+  private async readPreviewDocument(path: string): Promise<Uint8Array | undefined> {
     const page = this.snap.filePreview;
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
     const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
       this.hub.snapshot().filePreview === page && this.snap.filePreview === page;
-    if (!page || page.path !== path || page.note || !page.name.toLowerCase().endsWith('.pdf') ||
-      page.size < 8 || page.size > 16 * 1024 * 1024 || !current()) { return undefined; }
+    if (!page || page.path !== path || page.note || !/\.(pdf|csv|tsv)$/i.test(page.name) ||
+      page.size < 1 || page.size > 16 * 1024 * 1024 || !current()) { return undefined; }
     const bytes = await this.hub.workspaceOriginal(page);
     return current() ? bytes : undefined;
   }
@@ -22272,8 +22272,8 @@ export struct MobileShell {
             loading: this.snap.fileLoading,
             bodyFamily: this.chatTextFamily,
             codeFamily: this.chatCodeFamily,
-            insertPdf: this.pdfDraftTarget(),
-            readPdf: (path: string): Promise<Uint8Array | undefined> => this.readWorkspacePdf(path),
+            bindDocument: (): ((path: string, text: string) => boolean) => this.documentDraftTarget(),
+            readDocument: (path: string): Promise<Uint8Array | undefined> => this.readPreviewDocument(path),
             onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
             onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
             attaching: this.attachBusy || this.sending,

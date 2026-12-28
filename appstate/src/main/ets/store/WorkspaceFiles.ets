@@ -150,9 +150,11 @@ export class WorkspaceFileBrowser {
   private current: () => boolean;
   private notify: () => void;
   private marks: () => string[];
+  private readonly tablePreview: boolean;
 
   constructor(conn: Connection, scope: string, root: string, current: () => boolean,
-    notify: () => void, marks: () => string[]) {
+    notify: () => void, marks: () => string[], tablePreview: boolean = false) {
+    this.tablePreview = tablePreview;
     this.conn = conn;
     this.scope = scope;
     this.root = root;
@@ -390,6 +392,7 @@ export class WorkspaceFileBrowser {
     if (!this.valid() || this.locating) { return; }
     const serial: number = ++this.previewRead;
     const current: FilePreview | undefined = this.preview;
+    let delimited: WorkspaceFileIdentity | undefined = undefined;
     this.error = '';
     this.reading = true;
     this.notify();
@@ -408,6 +411,12 @@ export class WorkspaceFileBrowser {
       if (!this.valid() || serial !== this.previewRead) { return; }
       if ((paging && expected.version !== this.previewVersion) || !this.listed(path, name)) {
         throw new Error(FILE_CHANGED);
+      }
+      // Preserve the paged raw reader for UTF-8. A BOM-encoded table can fail the
+      // Host text check; only offer the byte reader after stat and scope checks.
+      if (this.tablePreview && !paging && line === 1 && /\.(csv|tsv)$/i.test(name) &&
+        expected.bytes > 0 && expected.bytes <= 16 * 1024 * 1024) {
+        delimited = expected;
       }
       const raster = /\.(png|jpe?g|webp|gif)$/i.test(name);
       if (!paging && line === 1 && (raster || /\.(pdf|docx?|xlsx?|pptx?|zip|gz|7z|bin|mp[34]|wav|apk|hap)$/i.test(name))) {
@@ -456,6 +465,13 @@ export class WorkspaceFileBrowser {
     } catch (err) {
       if (this.valid() && serial === this.previewRead) {
         const note: string = err instanceof Error ? err.message : BAD_PAGE;
+        if (delimited && this.listed(path, name) && (note === workspaceError('workspace-file/not-text') ||
+          note === workspaceError('workspace-file/too-large'))) {
+          this.previewVersion = delimited.version;
+          this.preview = { path: path, name: name, kind: PreviewKind.BINARY, text: '',
+            size: delimited.bytes, language: '', note: '', truncated: false };
+          return;
+        }
         this.error = note;
         this.preview = projectWorkspaceFailure(path, name, note);
       }

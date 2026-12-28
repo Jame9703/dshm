@@ -4605,7 +4605,7 @@ export class SessionHub {
     const current = (): boolean => this.unaryReady && host === this.hostRevision &&
       selection === this.selectedSessionId && root === this.fileRootFor(scope);
     const browser: WorkspaceFileBrowser = new WorkspaceFileBrowser(this.conn, scope, root, current,
-      (): void => { this.notify(); }, (): string[] => this.deliverablePaths());
+      (): void => { this.notify(); }, (): string[] => this.deliverablePaths(), this.mobileAttachmentScoped);
     this.fileBrowser = browser;
     return browser;
   }

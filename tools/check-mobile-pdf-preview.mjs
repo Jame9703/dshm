@@ -12,7 +12,7 @@ function verify(ui, panel) {
   assert.ok(ui.includes('this.page.kind === PreviewKind.BINARY'));
   assert.ok(ui.includes("this.page.name.toLowerCase().endsWith('.pdf') && canShowPdf()"));
   assert.ok(ui.includes('MobilePdfPreview({'));
-  assert.ok(ui.includes('this.readPdf(path)'));
+  assert.ok(ui.slice(ui.indexOf('MobilePdfPreview({')).includes('this.readDocument(path)'));
   assert.ok(panel.includes('pageFit: pdfService.PageFit.FIT_WIDTH'));
   assert.ok(panel.includes('this.controller.registerPageChangedListener'));
   assert.ok(panel.includes('this.controller.goToPage(target)'));
@@ -24,7 +24,7 @@ async function test(implementation, owner) {
   const calls = [];
   const model = implementation.slice(implementation.indexOf('function documentBuffer'), implementation.indexOf('@Component'));
   const methods = implementation.slice(implementation.indexOf('  aboutToAppear()'), implementation.indexOf('  @Builder'));
-  const readMethod = owner.match(/^  private async readWorkspacePdf\([\s\S]*?^  \}/m)[0];
+  const readMethod = owner.match(/^  private async readPreviewDocument\([\s\S]*?^  \}/m)[0];
   const deviceInfo = { sdkApiVersion: 26 };
   const code = stripTypeScriptTypes(model + '\nclass Panel {\n' + methods + '\n' + readMethod +
     '\n}\n({documentBuffer, PdfSource, Panel})');
@@ -101,13 +101,13 @@ async function test(implementation, owner) {
   p.snap = { filePreview: page };
   p.messageSessionCurrent = () => true;
   p.hub = { snapshot: () => p.snap, workspaceOriginal: async () => bytes };
-  assert.equal(await p.readWorkspacePdf(page.path), bytes);
-  assert.equal(await p.readWorkspacePdf('other.pdf'), undefined);
-  const stale = p.readWorkspacePdf(page.path);
+  assert.equal(await p.readPreviewDocument(page.path), bytes);
+  assert.equal(await p.readPreviewDocument('other.pdf'), undefined);
+  const stale = p.readPreviewDocument(page.path);
   p.snap.filePreview = { ...page };
   assert.equal(await stale, undefined);
   p.messageSessionCurrent = () => false;
-  assert.equal(await p.readWorkspacePdf(page.path), undefined);
+  assert.equal(await p.readPreviewDocument(page.path), undefined);
 }
 async function checkText(source) {
   const audit = [];
@@ -169,7 +169,7 @@ async function checkText(source) {
   assert.deepEqual(audit.splice(0), ['close', 'page0', 'release', 'unlink']);
 }
 function draftGuard(text) {
-  const method = text.match(/^  private pdfDraftTarget\([\s\S]*?^  \}/m)[0];
+  const method = text.match(/^  private documentDraftTarget\([\s\S]*?^  \}/m)[0];
   const Panel = runInNewContext(stripTypeScriptTypes('class Shell {\n' + method + '\n}\nShell'));
   const page = { path: 'first.pdf' };
   let active = page, closes = 0;
@@ -179,7 +179,7 @@ function draftGuard(text) {
     editSessionInput: value => { ui.sessionInput.text = value; },
     syncEditor() {}, closeSheet() { closes++; }
   });
-  const insert = ui.pdfDraftTarget();
+  const insert = ui.documentDraftTarget();
   active = {...page};
   assert.equal(insert('first.pdf', 'old'), false);
   active = page;
@@ -197,7 +197,7 @@ await test(preview, shell);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => draftGuard(shell.replace('this.sessionInput !== draft ||\n        this.sending || this.attachBusy', 'false ||\n        this.sending || this.attachBusy')), assert.AssertionError);
   await assert.rejects(checkText(workerSource.replace('await bitmap.release();', '')), assert.AssertionError);
-  assert.throws(() => verify(workspace.replace('this.readPdf(path)', ''), preview));
+  assert.throws(() => verify(workspace.replaceAll('this.readDocument(path)', ''), preview));
   await assert.rejects(test(preview, shell.replace('return current() ? bytes : undefined;', 'return bytes;')), assert.AssertionError);
   await assert.rejects(test(preview.replace('target >= this.count', 'false'), shell), assert.AssertionError);
   await assert.rejects(test(preview.replace('if (path) { fs.unlink', 'if (false) { fs.unlink'), shell), assert.AssertionError);
