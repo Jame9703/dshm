@@ -20,6 +20,14 @@ export interface ConversationPart {
   item: TrajectoryItem;
 }
 
+/** `.52 workspace/changes` 宣告或成功工具回执锚点：同一真实轮次只保留一个，真正宣告优先。 */
+export interface TurnChangeAnchor {
+  seq: number;
+  turn: number;
+  /** true 表示仅来自成功工具回执；false 表示真正的 workspace/changes 宣告。 */
+  toolOnly: boolean;
+}
+
 /** 对话列表展示条目：把同一轮里被 Host 分成多段的助手输出收拢成一张卡 */
 export interface ConversationEntry {
   id: string;
@@ -38,6 +46,8 @@ export interface ConversationEntry {
   /** 本轮交付物：同一路径只保留最后一次声明，供 MobileDeliverables 展示。 */
   deliverables: PresentedDocument[];
   presentedTurn: number;
+  /** 本轮独立改动记录：按真实 changeTurn 去重保留最新 seq，供 MobileChangeSummary 展示。 */
+  changes: TurnChangeAnchor[];
   /** 按行内容变化分配的实例内版本键。 */
   key: string;
 }

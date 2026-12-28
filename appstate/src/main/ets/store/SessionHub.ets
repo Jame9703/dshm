@@ -46,7 +46,7 @@ import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
 import type { AnsweredQuestion } from '../model/QuestionReply';
 import type { SessionDownload } from 'connection';
 import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
-import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson, readPath } from 'connection';
+import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson, readPath } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
   ACCOUNT_GET_PROFILE_ENDPOINT,
@@ -162,7 +162,10 @@ import {
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, TrajectoryItem } from '../model/Trajectory';
+import type { MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, TrajectoryItem } from '../model/Trajectory';
+import { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from '../model/TurnChanges';
+import type { TurnChangeDiff, TurnChangeFile, TurnChangeSummary } from '../model/TurnChanges';
+import { buildRecordedDiff, buildRecordedSummary } from '../model/RecordedEdits';
 import type { ToolDiff } from '../model/ToolDiff';
 import { normalizedAnswers, pendingQuestions } from '../model/QuestionGroup';
 import { QuestionWait } from './QuestionWait';
@@ -764,6 +767,10 @@ export class SessionHub {
   private sessions: SessionListItem[] = [];
   private pendingList: PendingItem[] = [];
   private trajectoryList: TrajectoryItem[] = [];
+  /** .52 workspace/changes 摘要短缓存与在途去重（键含主机世代/主机/选中会话/事件坐标）。 */
+  private turnChangeSummaries: Map<string, TurnChangeSummary> = new Map<string, TurnChangeSummary>();
+  private turnChangePending: Map<string, Promise<TurnChangeSummary | undefined>> =
+    new Map<string, Promise<TurnChangeSummary | undefined>>();
   private selectedSessionId: string = '';
   /** 当前选中的是子智能体会话时，追流地址所需的父会话 id 与委派模式（普通会话为空串） */
   private selectedSubagentParentId: string = '';
@@ -4294,7 +4301,7 @@ export class SessionHub {
     const out: string[] = [];
     const seen: string[] = [];
     for (const item of this.trajectoryList) {
-      if (item.kind !== TrajectoryKind.DELIVERABLE) {
+      if (item.kind !== TrajectoryKind.DELIVERABLE || item.changeSeq !== undefined || item.changeTurn !== undefined) {
         continue;
       }
       const docs: PresentedDocument[] | undefined = item.presentedDocuments;
@@ -7055,6 +7062,202 @@ export class SessionHub {
       return '';
     }
   }
+
+  /** 仅在当前会话轨迹中查找与 seq/turn 完全匹配的 workspace/changes 只读记录。 */
+  private findTurnChangeItem(seq: number, turn: number): TrajectoryItem | undefined {
+    if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isSafeInteger(turn) || turn < 1) {
+      return undefined;
+    }
+    const items: TrajectoryItem[] = this.trajectoryList;
+    for (let i = 0; i < items.length; i++) {
+      const item: TrajectoryItem = items[i];
+      if (item.kind === TrajectoryKind.DELIVERABLE && item.changeSeq === seq && item.changeTurn === turn) {
+        return item;
+      }
+    }
+    return undefined;
+  }
+
+  /** 仅在当前会话轨迹中查找 seq/turn 对应真实成功 write/edit 回执的工具条目。 */
+  private findToolChangeItem(seq: number, turn: number): TrajectoryItem | undefined {
+    if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isSafeInteger(turn) || turn < 1) {
+      return undefined;
+    }
+    const items: TrajectoryItem[] = this.trajectoryList;
+    for (let i = 0; i < items.length; i++) {
+      const item: TrajectoryItem = items[i];
+      if (item.kind === TrajectoryKind.TOOL && item.toolState === ToolState.SUCCESS &&
+        item.toolChangeSeq === seq && item.toolChangeTurn === turn && item.toolChange !== undefined &&
+        item.toolChange.seq === seq && item.toolChange.turn === turn) {
+        return item;
+      }
+    }
+    return undefined;
+  }
+
+  /** 汇总当前会话同一真实轮次的成功工具回执，按回执 seq 升序去重，不读取磁盘。 */
+  private toolChangeReceipts(turn: number): RecordedToolChange[] {
+    const collected: RecordedToolChange[] = [];
+    const seenSeqs: number[] = [];
+    const items: TrajectoryItem[] = this.trajectoryList;
+    for (let i = 0; i < items.length; i++) {
+      const item: TrajectoryItem = items[i];
+      const receipt: RecordedToolChange | undefined = item.toolChange;
+      if (item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS ||
+        item.toolChangeSeq === undefined || item.toolChangeTurn !== turn || receipt === undefined ||
+        receipt.seq !== item.toolChangeSeq || receipt.turn !== turn) {
+        continue;
+      }
+      if (seenSeqs.indexOf(receipt.seq) >= 0) {
+        continue;
+      }
+      seenSeqs.push(receipt.seq);
+      collected.push(receipt);
+    }
+    for (let i = 1; i < collected.length; i++) {
+      const current: RecordedToolChange = collected[i];
+      let at: number = i - 1;
+      while (at >= 0 && collected[at].seq > current.seq) {
+        collected[at + 1] = collected[at];
+        at--;
+      }
+      collected[at + 1] = current;
+    }
+    return collected;
+  }
+
+  /** 工具回执后备同样要求权限、连接/主机世代、当前会话与活动归属同时成立。 */
+  private toolChangeContextCurrent(sessionId: string, host: number, hostId: string, owner: SessionActivity,
+    conn: Connection): boolean {
+    return this.unaryReady && this.conn === conn && this.mobileHostId === hostId &&
+      this.hostRevision === host && this.activity === owner && sessionId.length > 0 &&
+      this.selectedSessionId === sessionId;
+  }
+
+  /** 只读权限、连接/主机世代、当前会话与事件归属同时成立才允许读取。 */
+  private turnChangeReadable(sessionId: string, seq: number, turn: number, host: number, hostId: string,
+    owner: SessionActivity, conn: Connection): boolean {
+    return this.unaryReady && this.conn === conn && this.hostRevision === host && this.mobileHostId === hostId &&
+      this.activity === owner && sessionId.length > 0 && this.selectedSessionId === sessionId &&
+      this.findTurnChangeItem(seq, turn) !== undefined;
+  }
+
+  private async readTurnChangeSummary(sessionId: string, seq: number, turn: number, host: number, hostId: string,
+    owner: SessionActivity, conn: Connection, key: string): Promise<TurnChangeSummary | undefined> {
+    let result: TurnChangeSummary | undefined = undefined;
+    try {
+      const raw: Object | undefined = await conn.readChangeReview(sessionId, seq, -1);
+      if (raw !== undefined && raw !== null) {
+        const summary: TurnChangeSummary | undefined = parseTurnChangeSummary(raw);
+        if (summary !== undefined && summary.turn === turn &&
+          this.turnChangeReadable(sessionId, seq, turn, host, hostId, owner, conn)) {
+          if (this.turnChangeSummaries.size >= 64) {
+            this.turnChangeSummaries.clear();
+          }
+          this.turnChangeSummaries.set(key, summary);
+          result = summary;
+        }
+      }
+    } catch (err) {
+      result = undefined;
+    }
+    this.turnChangePending.delete(key);
+    return result;
+  }
+
+  /**
+   * 读取当前会话某条 workspace/changes 事件的摘要（index=-1，只读）。
+   * 仅当事件存在于当前轨迹且权限、连接、主机代际与会话未变时调用；摘要短期缓存并合并在途请求。
+   */
+  async changeSummary(seq: number, turn: number): Promise<TurnChangeSummary | undefined> {
+    try {
+      if (!this.unaryReady) {
+        return undefined;
+      }
+      const sessionId: string = this.selectedSessionId;
+      const host: number = this.hostRevision;
+      const hostId: string = this.mobileHostId;
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      if (this.findTurnChangeItem(seq, turn) === undefined) {
+        if (this.findToolChangeItem(seq, turn) === undefined ||
+          !this.toolChangeContextCurrent(sessionId, host, hostId, owner, conn)) {
+          return undefined;
+        }
+        // 工具回执后备只在本地合并，绝不使用 toolChangeSeq 向主机发起 GET。
+        return buildRecordedSummary(turn, this.fileRootFor(sessionId), this.toolChangeReceipts(turn));
+      }
+      if (!this.turnChangeReadable(sessionId, seq, turn, host, hostId, owner, conn)) {
+        return undefined;
+      }
+      const key: string = host + ':' + hostId + ':' + sessionId + ':' + seq + ':' + turn;
+      const cached: TurnChangeSummary | undefined = this.turnChangeSummaries.get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const pending: Promise<TurnChangeSummary | undefined> | undefined = this.turnChangePending.get(key);
+      if (pending !== undefined) {
+        return await pending;
+      }
+      const task: Promise<TurnChangeSummary | undefined> = this.readTurnChangeSummary(sessionId, seq, turn,
+        host, hostId, owner, conn, key);
+      this.turnChangePending.set(key, task);
+      return await task;
+    } catch (err) {
+      return undefined;
+    }
+  }
+
+  /**
+   * 读取已校验摘要中原始 index 对应文件的只读对照。
+   * index/path 必须与摘要 files[index] 一致；响应路径、显示名及 binary/oversized/text 类型均须一致。
+   */
+  async changeDiff(seq: number, turn: number, index: number, path: string): Promise<TurnChangeDiff | undefined> {
+    try {
+      if (!Number.isSafeInteger(index) || index < 0 || !safeTurnChangePath(path) || !this.unaryReady) {
+        return undefined;
+      }
+      const sessionId: string = this.selectedSessionId;
+      const host: number = this.hostRevision;
+      const hostId: string = this.mobileHostId;
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      if (this.findTurnChangeItem(seq, turn) === undefined) {
+        if (this.findToolChangeItem(seq, turn) === undefined ||
+          !this.toolChangeContextCurrent(sessionId, host, hostId, owner, conn)) {
+          return undefined;
+        }
+        return buildRecordedDiff(turn, this.fileRootFor(sessionId), this.toolChangeReceipts(turn), index, path);
+      }
+      if (!this.turnChangeReadable(sessionId, seq, turn, host, hostId, owner, conn)) {
+        return undefined;
+      }
+      const summary: TurnChangeSummary | undefined = await this.changeSummary(seq, turn);
+      if (summary === undefined || index >= summary.files.length) {
+        return undefined;
+      }
+      const file: TurnChangeFile = summary.files[index];
+      if (file.path !== path || !this.turnChangeReadable(sessionId, seq, turn, host, hostId, owner, conn)) {
+        return undefined;
+      }
+      const raw: Object | undefined = await conn.readChangeReview(sessionId, seq, index);
+      if (raw === undefined || raw === null) {
+        return undefined;
+      }
+      const diff: TurnChangeDiff | undefined = parseTurnChangeDiff(raw, file.path, file.display);
+      if (diff === undefined) {
+        return undefined;
+      }
+      const expectedKind: string = file.oversized ? 'oversized' : (file.binary ? 'binary' : 'text');
+      if (diff.kind !== expectedKind ||
+        !this.turnChangeReadable(sessionId, seq, turn, host, hostId, owner, conn)) {
+        return undefined;
+      }
+      return diff;
+    } catch (err) {
+      return undefined;
+    }
+  }
 }
 
 // ───────────────────────── 纯函数：线上事件 → 呈现契约 ─────────────────────────
@@ -7596,6 +7799,11 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
 
+  // .52 workspace/changes：独立只读改动记录，不进入普通交付物/工具字段，也不得伪造坐标。
+  if (eventType === 'workspace/changes') {
+    return projectTurnChangeEvent(seq, time, data);
+  }
+
   // PTC 的 exit_plan_mode 子调用按 .52 submittedPlan 合并到 callId 对应的工具卡。
   if ((eventType === 'tool/ptc-dispatch-start' || eventType === 'tool/ptc-dispatch')
     && data !== undefined) {
@@ -7773,10 +7981,128 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       item.id = `ev-call-${item.callId}`;
     }
     if (eventType === 'tool/call') {
+      if (data !== undefined) {
+        const callTurn: number | undefined = getNumber(data, 'turn');
+        if (callTurn !== undefined && Number.isSafeInteger(callTurn) && callTurn >= 1) {
+          item.toolCallTurn = callTurn;
+        }
+      }
       const plan: SubmittedPlanView | undefined = submittedPlanOf(eventType, data);
       if (plan !== undefined) {
         item.submittedPlanTitle = plan.title;
         item.submittedPlanMarkdown = plan.markdown;
+      }
+    }
+    // 仅结构化、非嵌套、显式成功的 write/edit 回执才暂存候选元数据；是否公开坐标在合并调用帧时判定。
+    if (eventType === 'tool/result' && data !== undefined && Number.isSafeInteger(seq) && seq >= 1) {
+      const resultTurn: number | undefined = getNumber(data, 'turn');
+      const resultMessage: Object | undefined = getRecord(data, 'message');
+      const resultSource: Object | undefined = getRecord(resultMessage, 'source');
+      const resultMeta: Object | undefined = getRecord(data, 'meta');
+      const resultContent: Object | undefined = getField(resultMessage, 'content');
+      let contentStructured: boolean = false;
+      if (Array.isArray(resultContent)) {
+        const blocks: Object[] = resultContent;
+        if (blocks.length > 0 && isRecord(blocks[0])) {
+          const blockType: string = getString(blocks[0], 'type') ?? '';
+          contentStructured = blockType === 'text' || blockType === 'tool-result';
+        }
+      }
+      if (resultTurn !== undefined && Number.isSafeInteger(resultTurn) && resultTurn >= 1 &&
+        getField(data, 'parentCallId') === undefined && getField(data, 'error') === undefined &&
+        resultMessage !== undefined && resultSource !== undefined && resultMeta !== undefined &&
+        getString(resultSource, 'kind') === 'tool' && contentStructured &&
+        getBoolean(resultMessage, 'isError') === false &&
+        item.callId.length > 0 && item.callId.length <= 256 &&
+        getString(resultSource, 'callId') === item.callId &&
+        item.toolState === ToolState.SUCCESS && item.toolDiffStatus !== 'nested' &&
+        item.toolDiffStatus !== 'failed' && item.toolDiffStatus !== 'invalid' &&
+        item.toolDiffStatus !== 'truncated' && item.toolDiffStatus !== 'binary' &&
+        item.toolDiffStatus !== 'large' &&
+        getBoolean(resultMeta, 'truncated') !== true && getBoolean(resultMeta, 'binary') !== true &&
+        getBoolean(resultMeta, 'isBinary') !== true && getBoolean(resultMeta, 'stopped') !== true) {
+        const operationField: Object | undefined = getField(resultMeta, 'operation');
+        let operation: string = '';
+        if (operationField === undefined) {
+          operation = 'edit';
+        } else {
+          const operationText: string | undefined = getString(resultMeta, 'operation');
+          if (operationText === 'create' || operationText === 'update') {
+            operation = operationText;
+          }
+        }
+        const rawDiffs: Object[] | undefined = getArray(resultMeta, 'diffs');
+        const metaPath: string | undefined = getString(resultMeta, 'path');
+        if (operation.length > 0 && rawDiffs !== undefined && metaPath !== undefined) {
+          let pathOk: boolean = metaPath.length > 0 && metaPath.length <= 1024 && metaPath.trim() === metaPath &&
+            (metaPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(metaPath)) &&
+            !metaPath.startsWith('//') && !metaPath.startsWith('\\\\') &&
+            !metaPath.endsWith('/') && !metaPath.endsWith('\\') &&
+            !/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(metaPath);
+          if (pathOk) {
+            const lowerPath: string = metaPath.toLowerCase();
+            if (lowerPath.includes('%2e') || lowerPath.includes('%2f') ||
+              lowerPath.includes('%5c') || lowerPath.includes('%00')) {
+              pathOk = false;
+            }
+          }
+          if (pathOk) {
+            const normalizedPath: string = metaPath.replace(/\\/g, '/');
+            const pathParts: string[] = normalizedPath.split('/');
+            for (let pi = 0; pi < pathParts.length; pi++) {
+              const part: string = pathParts[pi];
+              if (part === '..' || part === '.' ||
+                (part.length === 0 && !(pi === 0 && normalizedPath.startsWith('/')))) {
+                pathOk = false;
+                break;
+              }
+            }
+          }
+          if (pathOk) {
+            if (operation === 'create') {
+              if (rawDiffs.length === 0 && item.toolDiffStatus === 'empty' && item.toolDiffs === undefined) {
+                item.toolChangeCandidate = {
+                  seq: seq,
+                  turn: resultTurn,
+                  callId: item.callId,
+                  operation: 'create',
+                  path: metaPath,
+                  diffs: []
+                };
+              }
+            } else {
+              const validated: ToolDiff[] | undefined = item.toolDiffs;
+              let diffsOk: boolean = item.toolDiffStatus === 'applied' && validated !== undefined &&
+                validated.length > 0 && validated.length === rawDiffs.length;
+              if (diffsOk && validated !== undefined) {
+                for (let di = 0; di < validated.length; di++) {
+                  if (validated[di].path !== metaPath) {
+                    diffsOk = false;
+                    break;
+                  }
+                }
+                if (diffsOk) {
+                  const copied: ToolDiff[] = [];
+                  for (let di = 0; di < validated.length; di++) {
+                    copied.push({
+                      path: validated[di].path,
+                      oldText: validated[di].oldText,
+                      newText: validated[di].newText
+                    });
+                  }
+                  item.toolChangeCandidate = {
+                    seq: seq,
+                    turn: resultTurn,
+                    callId: item.callId,
+                    operation: operation,
+                    path: metaPath,
+                    diffs: copied
+                  };
+                }
+              }
+            }
+          }
+        }
       }
     }
   } else if (kind === TrajectoryKind.SUBAGENT) {
@@ -8369,6 +8695,23 @@ function safeDeliverableDescription(description: string): boolean {
     return false;
   }
   return !DELIVERABLE_DESC_UNSAFE.test(description);
+}
+
+/** .52 `workspace/changes` 投影：严格校验 seq/time/turn，产出独立只读 DELIVERABLE 记录。 */
+function projectTurnChangeEvent(seq: number, time: number, data: Object | undefined): TrajectoryItem | undefined {
+  if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isSafeInteger(time) || time < 0 || data === undefined) {
+    return undefined;
+  }
+  const turn: number | undefined = getNumber(data, 'turn');
+  if (turn === undefined || !Number.isSafeInteger(turn) || turn < 1) {
+    return undefined;
+  }
+  const item: TrajectoryItem = makeItem(`ev-${seq}`, TrajectoryKind.DELIVERABLE, time);
+  item.speaker = Speaker.ASSISTANT;
+  item.internal = false;
+  item.changeSeq = seq;
+  item.changeTurn = turn;
+  return item;
 }
 
 /** .52 `deliverables/presented` 槽位填充：严格校验 envelope 与全部文件，保留稳定顺序并去重。 */

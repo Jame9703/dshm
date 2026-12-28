@@ -113,6 +113,8 @@ import type {
   SubagentRosterResult,
   SubagentRosterRow,
   TrajectoryItem,
+  TurnChangeDiff,
+  TurnChangeSummary,
   WorkspaceRow
 } from 'appstate';
 import {
@@ -207,6 +209,7 @@ import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
+import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { AboutPanel } from '../view/AboutPanel';
 
@@ -245,7 +248,7 @@ import {
   TAB_SESSIONS,
   TAB_TASKS
 } from './MobileModels';
-import type { ConversationEntry, ConversationPart, ConversationRow, MeRow, ModelProviderGroup, SessionGroup, SettingRow, TaskRow } from './MobileModels';
+import type { ConversationEntry, ConversationPart, ConversationRow, MeRow, ModelProviderGroup, SessionGroup, SettingRow, TaskRow, TurnChangeAnchor } from './MobileModels';
 import { HomeSendButton, PressSurface, SessionAddButton } from './MobileControls';
 import {
   AmbientBackdrop,
@@ -284,6 +287,9 @@ import {
   hostIdValue,
   hostStatusColor,
   hostStatusLabel,
+  isChangeAnchorItem,
+  isChangeRecordItem,
+  isToolChangeAnchorItem,
   isImageStaged,
   isSubagentSession,
   joinConversationText,
@@ -1311,6 +1317,17 @@ export struct MobileShell {
   private planPreviewHostRevision: number = -1;
   private planPreviewSession: string = '';
   private planPreviewTicket: number = 0;
+  /** 本轮改动审阅：只读，绑定会话/主机/连接代际与票据，关闭即清理。 */
+  @State private changeReviewSummary: TurnChangeSummary | undefined = undefined;
+  @State private changeReviewIndex: number = 0;
+  private changeReviewSeq: number = 0;
+  private changeReviewTurn: number = 0;
+  private changeReviewTicket: number = 0;
+  private changeReviewOwner: string = '';
+  private changeReviewGeneration: number = -1;
+  private changeReviewHost: string = '';
+  private changeReviewHostRevision: number = -1;
+  private changeReviewSession: string = '';
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
   private feedbackTicket: number = 0;
   private feedbackSession: string = '';
@@ -3167,7 +3184,7 @@ export struct MobileShell {
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
-        || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview'
+        || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
@@ -3189,6 +3206,9 @@ export struct MobileShell {
     this.snapshotVersion++;
     this.snap = snapshot;
     if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {
+      this.closeSheet();
+    }
+    if (this.sheet === 'changeReview' && !this.changeReviewCurrent(this.changeReviewTicket)) {
       this.closeSheet();
     }
     if (this.jobDetailMounted && (selectionChanged || previous?.connected !== snapshot.connected)) {
@@ -6756,6 +6776,17 @@ export struct MobileShell {
     this.planPreviewSession = '';
     this.planPreviewTitle = '';
     this.planPreviewMarkdown = '';
+    // 改动审阅只清理自身票据与上下文，不触碰其它浮层状态。
+    this.changeReviewTicket++;
+    this.changeReviewSummary = undefined;
+    this.changeReviewIndex = 0;
+    this.changeReviewSeq = 0;
+    this.changeReviewTurn = 0;
+    this.changeReviewOwner = '';
+    this.changeReviewGeneration = -1;
+    this.changeReviewHost = '';
+    this.changeReviewHostRevision = -1;
+    this.changeReviewSession = '';
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
@@ -6986,6 +7017,10 @@ export struct MobileShell {
     if (this.sheet === 'planPreview') {
       return localized(getContext(this), $r('app.string.mobile_plan_entry_title'));
     }
+    if (this.sheet === 'changeReview') {
+      return this.changeReviewSummary !== undefined && this.changeReviewSummary.toolOnly === true
+        ? '工具改动记录' : '本轮改动';
+    }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
@@ -7143,6 +7178,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'planPreview') {
       return localized(getContext(this), $r('app.string.mobile_plan_entry_subtitle'));
+    }
+    if (this.sheet === 'changeReview') {
+      return this.changeReviewSubtitle();
     }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
@@ -9395,7 +9433,7 @@ export struct MobileShell {
   }
 
   private toolFileTarget(item: TrajectoryItem): MobileFileLink | undefined {
-    if (item.kind === TrajectoryKind.DELIVERABLE) {
+    if (item.kind === TrajectoryKind.DELIVERABLE && !isChangeRecordItem(item)) {
       return resolveMobileFileLink(item.fileName, this.messageWorkspace);
     }
     if (item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS) {
@@ -9443,6 +9481,58 @@ export struct MobileShell {
         entry.deliverables.push(next);
       }
     }
+  }
+
+  /**
+   * 同一真实轮次只保留一个锚点：真正的 workspace/changes 永远优先；仅工具回执时保留最新 toolChangeSeq。
+   * 返回是否实际发生变化，供聚合缓存判定行键。
+   */
+  private appendChangeAnchor(entry: ConversationEntry, seq: number, turn: number, toolOnly: boolean): boolean {
+    if (!Number.isSafeInteger(turn) || turn < 1) {
+      return false;
+    }
+    if (!Number.isSafeInteger(seq) || seq < (toolOnly ? 1 : 0)) {
+      return false;
+    }
+    for (let i = 0; i < entry.changes.length; i++) {
+      if (entry.changes[i].turn !== turn) {
+        continue;
+      }
+      const prior: TurnChangeAnchor = entry.changes[i];
+      if (prior.toolOnly) {
+        if (!toolOnly) {
+          entry.changes[i] = { seq: seq, turn: turn, toolOnly: false };
+          return true;
+        }
+        if (seq > prior.seq) {
+          entry.changes[i] = { seq: seq, turn: turn, toolOnly: true };
+          return true;
+        }
+        return false;
+      }
+      if (toolOnly) {
+        return false;
+      }
+      if (seq > prior.seq) {
+        entry.changes[i] = { seq: seq, turn: turn, toolOnly: false };
+        return true;
+      }
+      return false;
+    }
+    let insertAt: number = entry.changes.length;
+    for (let i = 0; i < entry.changes.length; i++) {
+      if (entry.changes[i].turn > turn) {
+        insertAt = i;
+        break;
+      }
+    }
+    const anchor: TurnChangeAnchor = { seq: seq, turn: turn, toolOnly: toolOnly };
+    if (insertAt >= entry.changes.length) {
+      entry.changes.push(anchor);
+    } else {
+      entry.changes.splice(insertAt, 0, anchor);
+    }
+    return true;
   }
 
   private deliverableSessionCurrent(key: string, generation: number, workspace: string): boolean {
@@ -10669,6 +10759,9 @@ export struct MobileShell {
     let current: ConversationEntry | undefined = undefined;
     const pendingReceipts: TrajectoryItem[] = [];
     const seenReceipts: TrajectoryItem[] = [];
+    // 单趟索引：真实轮次 -> 当前卡，避免为每个成功工具回执扫描全部历史条目。
+    const changeOwners: Map<number, ConversationEntry> = new Map<number, ConversationEntry>();
+    let highestChangeTurn: number = 0;
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
     for (let i = 0; i < trajectory.length; i++) {
       const item: TrajectoryItem = trajectory[i];
@@ -10689,6 +10782,27 @@ export struct MobileShell {
       if (item.kind === TrajectoryKind.MESSAGE
         && item.body.trimStart().startsWith('<system-reminder>')) {
         continue;
+      }
+      // 独立改动记录：只按真实 changeTurn 收拢到助手回合，不成为普通交付物、工具或空白气泡。
+      const changeRecord: boolean = isChangeRecordItem(item);
+      const changeItem: boolean = isChangeAnchorItem(item);
+      if (changeRecord && !changeItem) {
+        continue;
+      }
+      if (changeItem) {
+        const changeSeq: number | undefined = item.changeSeq;
+        const changeTurn: number | undefined = item.changeTurn;
+        if (changeSeq !== undefined && changeTurn !== undefined) {
+          const changeOwner: ConversationEntry | undefined = changeOwners.get(changeTurn);
+          if (changeOwner !== undefined) {
+            this.appendChangeAnchor(changeOwner, changeSeq, changeTurn, false);
+            continue;
+          }
+          if (changeTurn < highestChangeTurn) {
+            // 迟到旧轮次且当前轨迹内没有已登记归属：宁可忽略，也不得串入当前轮次。
+            continue;
+          }
+        }
       }
       if (item.kind === TrajectoryKind.MESSAGE && item.speaker === Speaker.USER) {
         if (hasReceipt) {
@@ -10719,10 +10833,10 @@ export struct MobileShell {
         out.push(entry);
         continue;
       }
-      const deliverableItem: boolean = item.kind === TrajectoryKind.DELIVERABLE
+      const deliverableItem: boolean = !changeRecord && item.kind === TrajectoryKind.DELIVERABLE
         && (item.presentedDocuments !== undefined || item.presentedTurn !== undefined);
       if (item.kind === TrajectoryKind.MESSAGE || item.kind === TrajectoryKind.REASONING
-        || item.kind === TrajectoryKind.TOOL || item.kind === TrajectoryKind.ERROR || deliverableItem) {
+        || item.kind === TrajectoryKind.TOOL || item.kind === TrajectoryKind.ERROR || deliverableItem || changeItem) {
         if (current === undefined) {
           current = newConversationEntry(`assistant:${item.id}`, 'assistant', item.at, item);
           for (let pending = 0; pending < pendingReceipts.length; pending++) {
@@ -10733,6 +10847,7 @@ export struct MobileShell {
         if (item.at > current.at) {
           current.at = item.at;
         }
+        let contentTarget: ConversationEntry = current;
         if (item.kind === TrajectoryKind.MESSAGE) {
           if (hasReceipt) {
             this.appendQuestionReceipt(current, item, seenReceipts);
@@ -10752,14 +10867,50 @@ export struct MobileShell {
           }
         } else if (item.kind === TrajectoryKind.REASONING) {
           current.reasoning = joinConversationText(current.reasoning, item.body);
+        } else if (changeItem) {
+          const changeSeq: number | undefined = item.changeSeq;
+          const changeTurn: number | undefined = item.changeTurn;
+          if (changeSeq !== undefined && changeTurn !== undefined) {
+            this.appendChangeAnchor(current, changeSeq, changeTurn, false);
+            changeOwners.set(changeTurn, current);
+            if (changeTurn > highestChangeTurn) {
+              highestChangeTurn = changeTurn;
+            }
+          }
         } else if (item.kind === TrajectoryKind.DELIVERABLE) {
           this.appendDeliverables(current, item);
         } else if (item.kind === TrajectoryKind.TOOL) {
+          const toolSeq: number | undefined = item.toolChangeSeq;
+          const toolTurn: number | undefined = item.toolChangeTurn;
+          const toolAnchor: boolean = isToolChangeAnchorItem(item) && toolSeq !== undefined && toolTurn !== undefined;
+          let toolTarget: ConversationEntry = current;
+          let toolOwner: ConversationEntry | undefined = undefined;
+          if (toolAnchor && toolTurn !== undefined) {
+            toolOwner = changeOwners.get(toolTurn);
+            if (toolOwner !== undefined && toolOwner !== current && toolTurn < highestChangeTurn) {
+              toolTarget = toolOwner;
+              contentTarget = toolOwner;
+              if (item.at > toolTarget.at) {
+                toolTarget.at = item.at;
+              }
+            }
+          }
           if (hasReceipt) {
-            this.appendQuestionReceipt(current, item, seenReceipts);
+            this.appendQuestionReceipt(toolTarget, item, seenReceipts);
           } else {
-            current.tools.push(item);
-            current.parts.push({ id: `tool:${item.id}`, kind: 'tool', text: '', item: item });
+            toolTarget.tools.push(item);
+            toolTarget.parts.push({ id: `tool:${item.id}`, kind: 'tool', text: '', item: item });
+          }
+          if (toolAnchor && toolSeq !== undefined && toolTurn !== undefined) {
+            if (toolOwner !== undefined) {
+              this.appendChangeAnchor(toolOwner, toolSeq, toolTurn, true);
+            } else if (toolTurn >= highestChangeTurn) {
+              this.appendChangeAnchor(toolTarget, toolSeq, toolTurn, true);
+              changeOwners.set(toolTurn, toolTarget);
+              if (toolTurn > highestChangeTurn) {
+                highestChangeTurn = toolTurn;
+              }
+            }
           }
         } else {
           const detail: string = item.title.length > 0 && item.title !== item.body
@@ -10768,9 +10919,9 @@ export struct MobileShell {
           current.errors = joinConversationText(current.errors, errorText);
           current.parts.push({ id: `error:${item.id}`, kind: 'error', text: errorText, item: item });
         }
-        if (item.kind !== TrajectoryKind.DELIVERABLE && item.presentedDocuments !== undefined
+        if (!changeItem && item.kind !== TrajectoryKind.DELIVERABLE && item.presentedDocuments !== undefined
           && item.presentedDocuments.length > 0) {
-          this.appendDeliverables(current, item);
+          this.appendDeliverables(contentTarget, item);
         }
         continue;
       }
@@ -13136,6 +13287,189 @@ export struct MobileShell {
     }
   }
 
+  private changeReviewSubtitle(): string {
+    const summary: TurnChangeSummary | undefined = this.changeReviewSummary;
+    if (summary === undefined) {
+      return '';
+    }
+    const scope: string = summary.toolOnly === true ? '工具记录' : '全量净变更';
+    return `第 ${summary.turn} 轮 · ${scope} · ${summary.total} 个文件 · +${summary.added} -${summary.deleted}`;
+  }
+
+  private changeSummaryValid(summary: TurnChangeSummary, seq: number, turn: number): boolean {
+    if (!Number.isSafeInteger(seq) || seq < 0 || summary.turn !== turn || !Number.isSafeInteger(summary.turn)) {
+      return false;
+    }
+    if (summary.toolOnly !== undefined && summary.toolOnly !== true && summary.toolOnly !== false) {
+      return false;
+    }
+    if (summary.cwd.length === 0 || summary.files.length === 0 || summary.files.length > 512) {
+      return false;
+    }
+    if (!Number.isSafeInteger(summary.total) || summary.total < summary.files.length) {
+      return false;
+    }
+    if (!Number.isSafeInteger(summary.added) || summary.added < 0
+      || !Number.isSafeInteger(summary.deleted) || summary.deleted < 0) {
+      return false;
+    }
+    for (let i = 0; i < summary.files.length; i++) {
+      if (summary.files[i].path.length === 0 || summary.files[i].display.length === 0) {
+        return false;
+      }
+      if (!Number.isSafeInteger(summary.files[i].added) || summary.files[i].added < 0
+        || !Number.isSafeInteger(summary.files[i].deleted) || summary.files[i].deleted < 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** 会话、主机、连接代际与当前快照全部一致时才允许读取/渲染改动审阅。 */
+  private changeContextCurrent(key: string, generation: number, host: string, hostRevision: number,
+    session: string): boolean {
+    // 本机的 Host ID 是空串，归属由会话键、当前 Host 和连接代际共同校验。
+    if (key.length === 0 || session.length === 0 || hostRevision < 0) {
+      return false;
+    }
+    if (!this.messageSessionCurrent(key, generation)) {
+      return false;
+    }
+    const hubSnap: HubSnapshot = this.hub.snapshot();
+    return this.activeHostId === host && this.composerHost === host
+      && hubSnap.connected === true && this.snap.connected === true
+      && hubSnap.selectedSessionId === session && this.snap.selectedSessionId === session
+      && this.snap.sessionActionHost === hostRevision && this.hub.terminalHostRevision() === hostRevision;
+  }
+
+  private changeReviewCurrent(ticket: number): boolean {
+    const summary: TurnChangeSummary | undefined = this.changeReviewSummary;
+    if (this.sheet !== 'changeReview' || ticket <= 0 || ticket !== this.changeReviewTicket || summary === undefined) {
+      return false;
+    }
+    if (!this.changeSummaryValid(summary, this.changeReviewSeq, this.changeReviewTurn)) {
+      return false;
+    }
+    return this.changeContextCurrent(this.changeReviewOwner, this.changeReviewGeneration, this.changeReviewHost,
+      this.changeReviewHostRevision, this.changeReviewSession)
+      && this.changeReviewSession === this.snap.selectedSessionId;
+  }
+
+  private changeEntryAllows(entryId: string, seq: number, turn: number): boolean {
+    const entries: ConversationEntry[] = this.conversationEntries();
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].id !== entryId) {
+        continue;
+      }
+      const anchors: TurnChangeAnchor[] = entries[i].changes;
+      for (let j = 0; j < anchors.length; j++) {
+        if (anchors[j].seq === seq && anchors[j].turn === turn) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /** 改动摘要按需读取：绑定渲染时的会话/主机/连接代际，过期或失配结果一律丢弃。 */
+  private changeSummaryLoader(): (seq: number, turn: number) => Promise<TurnChangeSummary | undefined> {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const host: string = this.activeHostId;
+    const hostRevision: number = this.hub.terminalHostRevision();
+    const session: string = this.snap.selectedSessionId;
+    return (seq: number, turn: number): Promise<TurnChangeSummary | undefined> => {
+      if (!Number.isSafeInteger(seq) || seq < 0 || !Number.isSafeInteger(turn) || turn < 1) {
+        return Promise.resolve(undefined);
+      }
+      if (!this.changeContextCurrent(key, generation, host, hostRevision, session)) {
+        return Promise.resolve(undefined);
+      }
+      return this.hub.changeSummary(seq, turn).then((summary: TurnChangeSummary | undefined):
+        TurnChangeSummary | undefined => {
+        if (summary === undefined || !this.changeContextCurrent(key, generation, host, hostRevision, session)) {
+          return undefined;
+        }
+        return this.changeSummaryValid(summary, seq, turn) ? summary : undefined;
+      }).catch((_err: Object): TurnChangeSummary | undefined => {
+        return undefined;
+      });
+    };
+  }
+
+  private changeOpenAction(anchor: TurnChangeAnchor, entryId: string): (summary: TurnChangeSummary, index: number) => void {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const host: string = this.activeHostId;
+    const hostRevision: number = this.hub.terminalHostRevision();
+    const session: string = this.snap.selectedSessionId;
+    const seq: number = anchor.seq;
+    const turn: number = anchor.turn;
+    return (summary: TurnChangeSummary, index: number): void => {
+      if (this.sheet.length > 0) {
+        return;
+      }
+      if (!this.changeContextCurrent(key, generation, host, hostRevision, session)) {
+        return;
+      }
+      if (!this.changeSummaryValid(summary, seq, turn)) {
+        return;
+      }
+      if (!this.changeEntryAllows(entryId, seq, turn)) {
+        return;
+      }
+      const safeIndex: number = Number.isSafeInteger(index) && index >= 0 && index < summary.files.length ? index : 0;
+      this.changeReviewTicket++;
+      const ticket: number = this.changeReviewTicket;
+      this.changeReviewSummary = summary;
+      this.changeReviewIndex = safeIndex;
+      this.changeReviewSeq = seq;
+      this.changeReviewTurn = turn;
+      this.changeReviewOwner = key;
+      this.changeReviewGeneration = generation;
+      this.changeReviewHost = host;
+      this.changeReviewHostRevision = hostRevision;
+      this.changeReviewSession = session;
+      this.notice = '';
+      this.cancelComposerFocusRestore();
+      this.getUIContext().getFocusController().clearFocus();
+      this.showSheet('changeReview');
+      if (!this.changeReviewCurrent(ticket)) {
+        this.closeSheet();
+      }
+    };
+  }
+
+  /** 逐文件对照只在审阅浮窗仍为当前票据、且目标与摘要一致时读取。 */
+  private changeDiffAction(): (index: number, path: string) => Promise<TurnChangeDiff | undefined> {
+    const ticket: number = this.changeReviewTicket;
+    const seq: number = this.changeReviewSeq;
+    const turn: number = this.changeReviewTurn;
+    return (index: number, path: string): Promise<TurnChangeDiff | undefined> => {
+      if (!this.changeReviewCurrent(ticket)) {
+        return Promise.resolve(undefined);
+      }
+      const summary: TurnChangeSummary | undefined = this.changeReviewSummary;
+      if (summary === undefined || path.length === 0) {
+        return Promise.resolve(undefined);
+      }
+      if (!Number.isSafeInteger(index) || index < 0 || index >= summary.files.length
+        || summary.files[index].path !== path) {
+        return Promise.resolve(undefined);
+      }
+      return this.hub.changeDiff(seq, turn, index, path).then((diff: TurnChangeDiff | undefined):
+        TurnChangeDiff | undefined => {
+        if (diff === undefined || !this.changeReviewCurrent(ticket) || diff.path !== path) {
+          return undefined;
+        }
+        return diff;
+      }).catch((_err: Object): TurnChangeDiff | undefined => {
+        return undefined;
+      });
+    };
+  }
+
   private activityLabel(item: TrajectoryItem, expanded: boolean): string {
     const ctx: common.Context | undefined = this.getUIContext().getHostContext();
     if (ctx === undefined) {
@@ -13564,6 +13898,22 @@ export struct MobileShell {
   }
 
   @Builder
+  ConversationChanges(entry: ConversationEntry) {
+    Column({ space: 8 }) {
+      ForEach(entry.changes, (anchor: TurnChangeAnchor) => {
+        MobileChangeSummary({
+          seq: anchor.seq,
+          turn: anchor.turn,
+          load: this.changeSummaryLoader(),
+          onOpen: this.changeOpenAction(anchor, entry.id)
+        })
+      }, (anchor: TurnChangeAnchor): string => `${anchor.turn}:${anchor.seq}`)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   AssistantTurnCard(entry: ConversationEntry) {
     Column({ space: 6 }) {
       if (entry.reasoning.length > 0) {
@@ -13722,6 +14072,9 @@ export struct MobileShell {
       }
       if (entry.deliverables.length > 0) {
         this.ConversationDeliverables(entry)
+      }
+      if (entry.changes.length > 0) {
+        this.ConversationChanges(entry)
       }
     }
     .alignItems(HorizontalAlign.Start)
@@ -24113,6 +24466,17 @@ export struct MobileShell {
         })
           .width('100%')
           .layoutWeight(1)
+      } else if (this.sheet === 'changeReview' && this.changeReviewCurrent(this.changeReviewTicket)
+        && this.changeReviewSummary !== undefined) {
+        MobileChangeReview({
+          summary: this.changeReviewSummary,
+          index: this.changeReviewIndex,
+          loadDiff: this.changeDiffAction(),
+          codeFamily: this.chatCodeFamily,
+          codeSize: this.chatCodeFontSize
+        })
+          .width('100%')
+          .layoutWeight(1)
       } else if (this.sheet === 'historyImage') {
         this.HistoryImageSheetContent()
       } else if (this.sheet === 'files') {
@@ -24615,6 +24979,7 @@ export struct MobileShell {
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
             : (this.sheet === 'messageSearch' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
+            : this.sheet === 'changeReview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 372 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)

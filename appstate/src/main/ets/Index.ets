@@ -93,6 +93,13 @@ export type {
   TrajectoryItem
 } from './model/Trajectory';
 export type { AnsweredQuestion } from './model/QuestionReply';
+export { parseTurnChangeDiff, parseTurnChangeSummary, safeTurnChangePath } from './model/TurnChanges';
+export type {
+  TurnChangeDiff,
+  TurnChangeFile,
+  TurnChangeHunk,
+  TurnChangeSummary
+} from './model/TurnChanges';
 
 // ── 呈现层纯函数 ──
 export {

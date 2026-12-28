@@ -50,6 +50,9 @@ function fixture(shell, data, helperSource = helpers) {
     'questionReceiptCarrier', 'sameQuestionParts', 'messageSessionCurrent',
     'appendDeliverables', 'deliverableSessionCurrent', 'deliverablePathAllowed',
     'deliverableCanLocateAction', 'deliverableLocateAction', 'deliverableFollowAllowed', 'deliverableToggleAction',
+    'appendChangeAnchor', 'changeReviewSubtitle', 'changeSummaryValid',
+    'changeContextCurrent', 'changeReviewCurrent', 'changeEntryAllows', 'changeSummaryLoader', 'changeOpenAction',
+    'changeDiffAction',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
@@ -62,8 +65,8 @@ function fixture(shell, data, helperSource = helpers) {
     const callback = block(view, '.' + handler + '(', '\n        })');
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
   }
-  const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'sameConversationItem', 'sameConversationEntry',
-    'conversationEntryHasContent'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
+  const util = ['newConversationEntry', 'joinConversationText', 'samePresentedDocuments', 'sameChangeAnchors', 'sameConversationItem', 'sameConversationEntry',
+    'conversationEntryHasContent', 'isChangeRecordItem', 'isChangeAnchorItem', 'isToolChangeAnchorItem'].map(name => block(helperSource, 'function ' + name + '(', '\n}'));
   const fileUtil = ['safeSegments', 'workspaceFile', 'resolveMobileFileLink'].map(name =>
     block(fileLink, 'function ' + name + '(', '\n}'));
   for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize', 'terminalFontSize', 'nativeFontList', 'transcriptMode']) {
@@ -74,13 +77,13 @@ function fixture(shell, data, helperSource = helpers) {
     'const codeAt = String.prototype.charCodeAt;',
     'String.prototype.charCodeAt = function(i) { counts.charReads++; return codeAt.call(this, i); };',
     'class Detail {', block(shell, '  private conversationRevision:', ';'), ...logic, '}',
-    '({ state: new Detail(), rows: new ConversationRowDataSource() })'];
+    '({ state: new Detail(), rows: new ConversationRowDataSource(), anchorGuards: { isChangeAnchorItem, isToolChangeAnchorItem } })'];
   const counts = { charReads: 0, setData: 0, resume: 0, taskUpdates: 0, focusClears: 0 };
   const timers = new Map();
   let serial = 0;
-  const { state, rows } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
+  const { state, rows, anchorGuards } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
-    FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', FAILED: 'failed', REJECTED: 'rejected' },
+    FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
     TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     px2vp: value => value, LengthMetrics: { vp: value => value },
@@ -143,7 +146,7 @@ function fixture(shell, data, helperSource = helpers) {
   const tick = () => {
     for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
   };
-  return { state, rows, counts, tick, events, scrolls, listener, timers, offsets, rects };
+  return { state, rows, counts, tick, events, scrolls, listener, timers, offsets, rects, anchorGuards };
 }
 
 const message = i => ({
@@ -1038,6 +1041,476 @@ function verifyDeliverables(shell, helperSource, component = deliverables) {
     replay.tick();
     assert.deepEqual(replay.scrolls.splice(0), [], label + '发生在帧前时过期贴底帧不得滚动');
   }
+}
+
+async function verifyTurnChanges(shell, helperSource) {
+  assert.match(shell, /import \{ MobileChangeReview, MobileChangeSummary \} from '\.\/MobileChangeReview';/,
+    '改动审阅组件从独立文件导入');
+  assert.match(shell, /TurnChangeDiff,\n  TurnChangeSummary,/, '从 appstate 导入改动摘要与对照类型');
+  const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
+  const stepsCheck = block(shell, '  WorkSteps(entry: ConversationEntry) {', '\n  }');
+  const bodyAt = card.indexOf('if (this.turnIsFolded(entry))');
+  const deliverAt = card.indexOf('this.ConversationDeliverables(entry)');
+  const changeAt = card.indexOf('this.ConversationChanges(entry)');
+  assert.ok(bodyAt >= 0 && deliverAt > bodyAt && changeAt > bodyAt, '改动摘要收拢到助手回合结尾，与交付物共存');
+  assert.ok(!stepsCheck.includes('MobileChangeSummary') && !stepsCheck.includes('ConversationChanges'),
+    '折叠工作步骤内不得重复渲染改动摘要');
+  const builder = block(shell, '  ConversationChanges(entry: ConversationEntry) {', '\n  }');
+  assert.match(builder, /ForEach\(entry\.changes, \(anchor: TurnChangeAnchor\) => \{[\s\S]*?MobileChangeSummary\(\{[\s\S]*?seq: anchor\.seq,[\s\S]*?turn: anchor\.turn,[\s\S]*?load: this\.changeSummaryLoader\(\),[\s\S]*?onOpen: this\.changeOpenAction\(anchor, entry\.id\)/,
+    '改动卡片按锚点 seq/turn 渲染并由子组件按需读取');
+  assert.ok(!/status|exists|missing|saved|openFile/.test(builder), '摘要卡片不伪造文件状态或触发写入');
+  const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
+  assert.ok(!row.includes('MobileChangeSummary') && !row.includes('MobileChangeReview'), '改动记录不成为普通工具或独立行');
+  const layer = block(shell, '  FeatureSheetLayer() {', '\n  }');
+  assert.match(layer, /this\.sheet === 'changeReview'[^\n]*\n\s*&& this\.changeReviewSummary !== undefined[\s\S]*?MobileChangeReview\(\{[\s\S]*?summary: this\.changeReviewSummary,[\s\S]*?index: this\.changeReviewIndex,[\s\S]*?loadDiff: this\.changeDiffAction\(\),[\s\S]*?codeFamily: this\.chatCodeFamily,[\s\S]*?codeSize: this\.chatCodeFontSize/,
+    '系统沉浸浮窗承载只读改动对照');
+  assert.ok(!/write|openFile|workspaceOriginal|delete|rename/.test(layer.slice(layer.indexOf("this.sheet === 'changeReview'"), layer.indexOf("this.sheet === 'historyImage'"))),
+    '改动审阅浮窗不得包含写入或文件打开调用');
+  assert.match(shell, /\.bindSheet\(this\.featureSheetVisible, this\.FeatureSheetLayer\(\), \{[\s\S]*?this\.sheet === 'planPreview'\) \? SheetSize\.LARGE\s*: this\.sheet === 'changeReview' \? SheetSize\.LARGE/,
+    '改动审阅使用大浮窗尺寸');
+  const title = block(shell, '  private sheetTitle(): string {', '\n  }');
+  const subtitle = block(shell, '  private sheetSubtitle(): string {', '\n  }');
+  assert.match(title, /this\.sheet === 'changeReview'\) \{\s*return this\.changeReviewSummary !== undefined && this\.changeReviewSummary\.toolOnly === true\s*\? '工具改动记录' : '本轮改动';/,
+    '工具记录与全量净变更的浮窗标题按摘要 toolOnly 区分');
+  assert.match(subtitle, /this\.sheet === 'changeReview'\) \{\s*return this\.changeReviewSubtitle\(\);/);
+  const reset = block(shell, '  private resetSheetState(): void {', '\n  }');
+  const resetCleanup = reset.match(/this\.changeReviewTicket\+\+;[\s\S]*?this\.changeReviewSession = '';/);
+  assert.ok(resetCleanup, '浮窗关闭统一作废改动审阅票据并清空上下文');
+  assert.match(resetCleanup[0], /this\.changeReviewSummary = undefined;/);
+  assert.ok(!/planPreview|usageDetail|selectedFeedback|actionItem|feedback|messageSearch|historyImage|sheet\s*=/.test(resetCleanup[0]),
+    '清理改动审阅不得触碰其它浮层状态');
+  const openMethod = block(shell, '  private changeOpenAction(', '\n  }');
+  assert.match(openMethod, /if \(this\.sheet\.length > 0\) \{\s*return;\s*\}/, '已有浮窗时不得覆盖');
+  assert.match(openMethod, /this\.showSheet\('changeReview'\);/);
+  const summaryMethod = block(shell, '  private changeSummaryLoader()', '\n  }');
+  const diffMethod = block(shell, '  private changeDiffAction()', '\n  }');
+  assert.ok(summaryMethod.includes('this.hub.changeSummary(seq, turn)'), '摘要只走 hub.changeSummary 只读通道');
+  assert.ok(diffMethod.includes('this.hub.changeDiff(seq, turn, index, path)'), '对照只走 hub.changeDiff 只读通道');
+  assert.ok(!/write|openFile|workspaceOriginal|delete|rename/.test(summaryMethod + diffMethod), '读取路径不得触发写入');
+
+  const { state, rows, events, tick, anchorGuards } = fixture(shell, models, helperSource);
+  const changeAnchor = (seq, turn) => ({ ...message(0), kind: 'deliverable', body: '', changeSeq: seq, changeTurn: turn });
+  const toolAnchor = (seq, turn, toolState = 'success') => ({
+    ...message(0), kind: 'tool', body: '', toolState, toolChangeSeq: seq, toolChangeTurn: turn
+  });
+  assert.equal(anchorGuards.isChangeAnchorItem(changeAnchor(0, 1)), true, '改动记录 seq=0 与 turn=1 是合法边界');
+  assert.equal(anchorGuards.isToolChangeAnchorItem(toolAnchor(1, 1)), true, '工具回执 seq=1 与 turn=1 是合法边界');
+  for (const turn of [undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1']) {
+    assert.equal(anchorGuards.isChangeAnchorItem(changeAnchor(5, turn)), false, '改动记录非法 turn 必须拒绝：' + String(turn));
+  }
+  for (const seq of [undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5']) {
+    assert.equal(anchorGuards.isChangeAnchorItem(changeAnchor(seq, 1)), false, '改动记录非法 seq 必须拒绝：' + String(seq));
+  }
+  assert.equal(anchorGuards.isChangeAnchorItem({ ...message(0), kind: 'deliverable', body: '' }), false,
+    '缺少坐标的交付物不是改动记录');
+  for (const turn of [undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1']) {
+    assert.equal(anchorGuards.isToolChangeAnchorItem(toolAnchor(80, turn)), false, '工具回执非法 turn 必须拒绝：' + String(turn));
+  }
+  for (const seq of [undefined, 0, -1, 2.5, Number.MAX_SAFE_INTEGER + 1, '80']) {
+    assert.equal(anchorGuards.isToolChangeAnchorItem(toolAnchor(seq, 1)), false, '工具回执非法 seq 必须拒绝：' + String(seq));
+  }
+  for (const toolState of ['pending', 'running', 'failed', 'rejected']) {
+    assert.equal(anchorGuards.isToolChangeAnchorItem(toolAnchor(80, 1, toolState)), false,
+      '非成功工具回执必须拒绝：' + toolState);
+  }
+  assert.equal(anchorGuards.isToolChangeAnchorItem({ ...toolAnchor(80, 1), kind: 'message' }), false,
+    '非工具条目不是工具改动锚点');
+  const sessions = [{ id: 'A', cwd: '/ws' }, { id: 'B', cwd: '/ws2' }];
+  let hostRevision = 5;
+  const hubCalls = [];
+  state.hub = {
+    snapshot: () => state.snap,
+    terminalHostRevision: () => hostRevision,
+    changeSummary(seq, turn) { hubCalls.push(['summary', seq, turn]); return Promise.resolve(undefined); },
+    changeDiff(seq, turn, index, path) { hubCalls.push(['diff', seq, turn, index, path]); return Promise.resolve(undefined); }
+  };
+  const cleanupVm = runInNewContext(stripTypeScriptTypes('new class { clear() { ' + resetCleanup[0] + ' } }'), {});
+  state.invalidateChangeReview = cleanupVm.clear;
+  const apply = (trajectory, selectedSessionId = 'A') => {
+    state.applySnapshot({ phase: 'live', selectedSessionId, connected: true, sessionActionHost: 5, trajectory,
+      pending: [], running: false, sessions, settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    return events.splice(0);
+  };
+  const user = message(0);
+  const text1 = { ...message(1), body: '完成', at: 10 };
+  const text2 = { ...message(31), body: '第二轮', at: 31 };
+  const user2 = { ...message(30), speaker: 'user', at: 30 };
+  const deliver = { ...message(20), kind: 'deliverable', body: '', at: 11, presentedTurn: 1,
+    presentedDocuments: [{ path: '/ws/a.md', description: 'A' }] };
+  const change = (id, seq, turn, at = 5) => ({ ...message(id), id, kind: 'deliverable', body: '', at, changeSeq: seq, changeTurn: turn });
+  const chOld = change('chg-old', 40, 1);
+  const chLow = change('chg-low', 42, 1);
+  const chNew = change('chg-new', 55, 1);
+  const chTurn2 = change('chg-turn2', 60, 2, 35);
+  const chLate1 = change('chg-late1', 57, 1, 50);
+
+  // 独立 DELIVERABLE 改动记录收拢到助手回合：不成为普通文件/工具/空白气泡。
+  assert.deepEqual(apply([user, text1, chOld, deliver]), ['reload']);
+  assert.equal(rows.totalCount(), 2, '改动记录不拆出独立行');
+  let entry = rows.getData(1).entry;
+  assert.equal(entry.role, 'assistant');
+  assert.equal(entry.body, '完成');
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['text'], '改动记录不混入正文片段或工具行');
+  assert.equal(entry.tools.length, 0);
+  assert.equal(entry.errors, '');
+  assert.equal(entry.deliverables.length, 1, '与既有交付物共存');
+  assert.deepEqual(Array.from(entry.changes, a => ({ seq: a.seq, turn: a.turn })), [{ seq: 40, turn: 1 }]);
+  assert.ok(!entry.body.includes('chg-'), '改动事件不泄漏为正文');
+  const oldRow = rows.getData(1);
+  const oldKey = oldRow.key;
+
+  // 同真实轮次保留最新 seq：随后到达的低 seq 不覆盖高 seq，高 seq 更新且行键变化。
+  assert.deepEqual(apply([user, text1, chOld, deliver, chLow]), ['change:1']);
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes, a => a.seq), [42], '同轮保留最新 seq');
+  const lowKey = rows.getData(1).key;
+  assert.notEqual(lowKey, oldKey, '同轮 seq 变更必须刷新行键');
+  assert.deepEqual(apply([user, text1, chOld, deliver, chLow, chNew]), ['change:1']);
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes, a => a.seq), [55], '只保留同轮最新 seq');
+  assert.equal(rows.getData(1).entry.deliverables.length, 1, '改动更新不影响交付物');
+  assert.deepEqual(apply([user, text1, deliver, chNew, chLow]), [], '过期低 seq 迟到不覆盖最新 seq');
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes, a => a.seq), [55]);
+  const cloned = [user, text1, deliver, chNew, chLow].map(item => ({ ...item }));
+  assert.deepEqual(apply(cloned), [], '等价改动重投影复用行缓存');
+
+  // 仅有改动事件的助手回合保留事件锚点，用于历史分页定位且不产生空白气泡。
+  apply([user, chNew]);
+  assert.equal(rows.totalCount(), 2);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.id, 'assistant:chg-new', '事件锚点保留为条目身份');
+  assert.equal(entry.at, chNew.at);
+  assert.equal(entry.parts.length, 0);
+  assert.equal(entry.deliverables.length, 0);
+  assert.equal(rows.getData(1).entry.role, 'assistant', '仅改动事件的助手卡保留但不落为空白气泡或独立工具行');
+  assert.deepEqual(Array.from(entry.changes, a => ({ seq: a.seq, turn: a.turn })), [{ seq: 55, turn: 1 }]);
+
+  // 不串轮：不同真实 turn 各归各回合；上一轮迟到事件回到上一轮条目，不落到当前回合。
+  apply([user, text1, change('c1', 10, 1, 12), user2, text2, chTurn2, chLate1]);
+  assert.equal(rows.totalCount(), 4);
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes, a => ({ seq: a.seq, turn: a.turn })), [{ seq: 57, turn: 1 }],
+    '上一轮迟到的高 seq 回写原轮次');
+  assert.deepEqual(Array.from(rows.getData(3).entry.changes, a => ({ seq: a.seq, turn: a.turn })), [{ seq: 60, turn: 2 }],
+    '当前轮次不被上一轮事件污染');
+  assert.equal(rows.getData(1).entry.role, 'assistant');
+  assert.equal(rows.getData(2).entry.role, 'user');
+
+  // 非法坐标不作为改动记录、不落为独立工具行或空白气泡，也不打断当前助手回合。
+  const invalid = [
+    { ...chNew, changeTurn: undefined }, { ...chNew, changeSeq: undefined },
+    change('bad-neg-seq', -1, 1), change('bad-zero-turn', 5, 0), change('bad-float', 5.5, 1),
+    change('bad-float-turn', 5, 1.5), change('bad-str', '5', 1)
+  ];
+  apply([user, text1, ...invalid, { ...message(3), body: '后续', at: 12 }]);
+  assert.equal(rows.totalCount(), 2, '非法改动记录不生成额外条目');
+  entry = rows.getData(1).entry;
+  assert.equal(entry.body, '完成\n\n后续', '非法记录不打断当前回合正文');
+  assert.equal(entry.changes.length, 0);
+  assert.equal(entry.tools.length, 0);
+  assert.ok(!entry.body.includes('bad-'), '非法记录不进入正文');
+
+  // 成功工具回执：保留原工具条与折叠片段，同时按同轮正数坐标收拢工具记录锚点。
+  const tool = (id, at, turn, seq, state = 'success') => ({
+    ...message(id), id: String(id), at, kind: 'tool', body: '', toolName: 'write_file',
+    callId: `call-${id}`, toolState: state, toolChangeSeq: seq, toolChangeTurn: turn
+  });
+  const t1 = tool('t1', 12, 1, 70);
+  const t2 = tool('t2', 13, 1, 75);
+  apply([user, text1, t1]);
+  assert.equal(rows.totalCount(), 2);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.tools.length, 1, '成功工具仍进入原工具条');
+  assert.equal(entry.tools[0], t1);
+  assert.deepEqual(Array.from(entry.parts, part => part.kind), ['text', 'tool'], '保留工具折叠片段');
+  assert.equal(entry.parts[1].item, t1);
+  assert.deepEqual(Array.from(entry.changes, a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })),
+    [{ seq: 70, turn: 1, toolOnly: true }]);
+  const toolKey = rows.getData(1).key;
+  assert.deepEqual(apply([user, text1, t1, t2]), ['change:1'], '同轮最新 toolChangeSeq 更新行键');
+  entry = rows.getData(1).entry;
+  assert.deepEqual(Array.from(entry.changes, a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })),
+    [{ seq: 75, turn: 1, toolOnly: true }]);
+  assert.deepEqual(Array.from(entry.tools, item => item.id), ['t1', 't2'], '多个工具条按序完整保留');
+  assert.notEqual(rows.getData(1).key, toolKey);
+  assert.deepEqual(apply([user, text1, t1, t2, tool('t-old', 14, 1, 72)]), ['change:1'],
+    '过期低 toolChangeSeq 迟到不覆盖最新锚点但保留新工具条');
+  assert.equal(rows.getData(1).entry.changes[0].seq, 75);
+  assert.equal(rows.getData(1).entry.tools.length, 3, '过期工具回执仍保留原工具条');
+
+  // 非成功状态或非法坐标不产生工具锚点，但 TOOL 原条目不得丢失。
+  const notSuccess = ['pending', 'running', 'failed', 'rejected'].map((state, i) =>
+    tool(`t-${state}`, 15 + i, 1, 80 + i, state));
+  apply([user, text1, ...notSuccess]);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.changes.length, 0, '非成功工具回执不收拢锚点');
+  assert.equal(entry.tools.length, notSuccess.length, '非成功工具保留原工具条');
+  assert.equal(entry.parts.filter(part => part.kind === 'tool').length, notSuccess.length);
+  const badTools = [
+    tool('tb-seq0', 20, 1, 0), tool('tb-turn0', 21, 0, 80), tool('tb-neg', 22, 1, -2),
+    tool('tb-float', 23, 1, 2.5), tool('tb-float-turn', 24, 1.5, 80), tool('tb-str', 25, 1, '80'),
+    { ...tool('tb-no-turn', 26, 1, 80), toolChangeTurn: undefined },
+    { ...tool('tb-no-seq', 27, 1, 80), toolChangeSeq: undefined }
+  ];
+  apply([user, text1, ...badTools]);
+  entry = rows.getData(1).entry;
+  assert.equal(entry.changes.length, 0, '非正数/非安全整数/缺失工具坐标不产生锚点');
+  assert.equal(entry.tools.length, badTools.length, '非法坐标工具仍保留原工具条');
+
+  // 真正 workspace/changes 优先：即使 seq 低于工具坐标，也替换工具锚点且不被后续工具覆盖。
+  apply([user, text1, t1, change('cw-low', 52, 1, 14)]);
+  entry = rows.getData(1).entry;
+  assert.deepEqual(Array.from(entry.changes, a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })),
+    [{ seq: 52, turn: 1, toolOnly: false }], '真正宣告优先于更高 seq 的工具锚点');
+  assert.deepEqual(Array.from(entry.tools, item => item.id), ['t1']);
+  apply([user, text1, t1, change('cw-low', 52, 1, 14), tool('t-high', 15, 1, 99), change('cw-new', 53, 1, 16)]);
+  entry = rows.getData(1).entry;
+  assert.deepEqual(Array.from(entry.changes, a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })),
+    [{ seq: 53, turn: 1, toolOnly: false }], '工具回执不得覆盖真正宣告，宣告继续按最新 seq 更新');
+  assert.deepEqual(Array.from(entry.tools, item => item.id), ['t1', 't-high']);
+  apply([user, text1, change('cw-low', 52, 1, 14), tool('t-later', 15, 1, 120)]);
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes,
+    a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })),
+    [{ seq: 52, turn: 1, toolOnly: false }], '先宣告后工具仍保持真正宣告优先');
+  apply([user, text1, tool('t-same', 12, 1, 52)]);
+  const sameSeqKey = rows.getData(1).key;
+  apply([user, text1, tool('t-same', 12, 1, 52), change('c-same', 52, 1, 13)]);
+  assert.notEqual(rows.getData(1).key, sameSeqKey, '同 seq/turn 由工具锚点升级真正宣告也刷新行键');
+  assert.equal(rows.getData(1).entry.changes[0].toolOnly, false);
+
+  // 每个真实 turn 各显示一个锚点；迟到事件不得串轮，迟到的旧工具回执回到原轮工具条。
+  apply([user, text1, t1, user2, text2, tool('t-turn2', 36, 2, 85)]);
+  assert.equal(rows.totalCount(), 4);
+  const turn2Key = rows.getData(3).key;
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes,
+    a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })), [{ seq: 70, turn: 1, toolOnly: true }]);
+  assert.deepEqual(Array.from(rows.getData(3).entry.changes,
+    a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })), [{ seq: 85, turn: 2, toolOnly: true }]);
+  assert.equal(rows.getData(1).entry.changes.length, 1);
+  assert.equal(rows.getData(3).entry.changes.length, 1);
+  apply([user, text1, t1, user2, text2, tool('t-turn2', 36, 2, 85), change('late-turn1', 95, 1, 50)]);
+  assert.equal(rows.getData(3).key, turn2Key, '两轮均已显示时，迟到 turn1 宣告不触碰 turn2 行');
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes,
+    a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })), [{ seq: 95, turn: 1, toolOnly: false }],
+    '迟到 turn1 宣告回到 turn1 条目');
+  assert.deepEqual(Array.from(rows.getData(3).entry.changes,
+    a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })),
+    [{ seq: 85, turn: 2, toolOnly: true }], 'turn2 锚点不被迟到 turn1 串改');
+  const lateTool1 = tool('t-late-turn1', 60, 1, 88);
+  apply([user, text1, t1, user2, text2, tool('t-turn2', 36, 2, 85), lateTool1]);
+  assert.equal(rows.getData(3).entry.changes.length, 1);
+  assert.equal(rows.getData(3).entry.changes[0].turn, 2, '迟到旧工具回执不串入 turn2 锚点');
+  assert.equal(rows.getData(3).entry.tools.length, 1, '迟到旧工具回执不串入 turn2 工具条');
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes,
+    a => ({ seq: a.seq, turn: a.turn, toolOnly: a.toolOnly })), [{ seq: 88, turn: 1, toolOnly: true }],
+    '迟到旧工具回执按最新同轮 toolChangeSeq 更新原轮锚点');
+  assert.deepEqual(Array.from(rows.getData(1).entry.tools, item => item.id), ['t1', 't-late-turn1'],
+    '迟到旧工具回执保留在原轮工具条与折叠内容');
+  apply([user, text1, change('c-turn2-only', 85, 2, 12), user2, text2, change('late-unseen-turn1', 96, 1, 70)]);
+  assert.equal(rows.totalCount(), 4, '迟到旧轮次事件不新增杂行');
+  assert.deepEqual(Array.from(rows.getData(1).entry.changes, a => ({ seq: a.seq, turn: a.turn })),
+    [{ seq: 85, turn: 2 }], '已登记 turn2 不被迟到且未登记的 turn1 串改');
+  assert.equal(rows.getData(3).entry.changes.length, 0, '迟到未登记旧轮次不会落到当前 turn2 之外的回合');
+
+  // 历史分页前插旧事件时，原有行键与顺序保持稳定，改动锚点独立定位。
+  apply([user2, text2]);
+  const tailKey = rows.getData(1).key;
+  apply([user, chNew, user2, text2]);
+  assert.equal(rows.totalCount(), 4);
+  assert.equal(rows.getData(1).entry.id, 'assistant:chg-new', '前插历史保留改动事件锚点');
+  assert.equal(rows.getData(3).key, tailKey, '历史分页前插不得重排或扫描既有尾行');
+
+  // 打开浮窗、按需读取摘要与对照，并绑定会话/主机/连接代际。
+  apply([user, text1, chNew]);
+  entry = state.conversationEntries()[1];
+  Object.assign(state, {
+    active: true, detailOpen: true, connectBusy: false, composerKey: 'H:A', composerHost: 'H',
+    composerSession: 'A', activeHostId: 'H', connectGeneration: 7, messageWorkspace: '/ws',
+    sheet: '', sheetDismissing: false, featureSheetVisible: false, notice: '旧提示',
+    changeReviewSummary: undefined, changeReviewIndex: 0, changeReviewSeq: 0, changeReviewTurn: 0,
+    changeReviewTicket: 0, changeReviewOwner: '', changeReviewGeneration: -1, changeReviewHost: '',
+    changeReviewHostRevision: -1, changeReviewSession: ''
+  });
+  const summary2 = { turn: 1, cwd: '/ws', total: 2, added: 5, deleted: 2, files: [
+    { path: 'src/a.ts', display: 'src/a.ts', added: 3, deleted: 1, binary: false, oversized: false },
+    { path: 'src/b.ts', display: 'src/b.ts', added: 2, deleted: 1, binary: false, oversized: false }
+  ] };
+  const diffFor = path => ({ kind: 'text', path, display: path, before: true, after: true, coarse: false,
+    hunks: [{ oldStart: 1, oldStartLines: 1, newStart: 1, newStartLines: 1, lines: ['-a', '+b'] }] });
+  const loadedSummaries = [];
+  const loadedDiffs = [];
+  let summaryImpl = (seq, turn) => Promise.resolve({ ...summary2, turn });
+  let diffImpl = (seq, turn, index, path) => Promise.resolve(diffFor(path));
+  state.hub.changeSummary = (seq, turn) => { hubCalls.push(['summary', seq, turn]); return summaryImpl(seq, turn); };
+  state.hub.changeDiff = (seq, turn, index, path) => { hubCalls.push(['diff', seq, turn, index, path]); return diffImpl(seq, turn, index, path); };
+  const opened = [];
+  state.closeCalls = 0;
+  state.closeSheet = () => { state.closeCalls++; state.sheet = ''; };
+  state.showSheet = name => { opened.push(name); state.sheet = name; state.featureSheetVisible = true; state.sheetDismissing = false; };
+  const anchor = entry.changes[0];
+  Object.assign(state, { composerKey: '0::A', composerHost: '', activeHostId: '' });
+  const local = state.changeSummaryLoader();
+  assert.equal((await local(55, 1))?.turn, 1, '空主机 ID 代表本机，也要能查看改动');
+  Object.assign(state, { composerKey: 'H:A', composerHost: 'H', activeHostId: 'H' });
+  assert.equal(await local(55, 1), undefined, '切换主机不能沿用本机加载器');
+  hubCalls.length = 0;
+  const load = state.changeSummaryLoader();
+  assert.deepEqual(await load(anchor.seq, anchor.turn), summary2);
+  assert.deepEqual(hubCalls.splice(0), [['summary', 55, 1]], '摘要按 seq/turn 读取');
+  assert.equal(await load(-1, 1), undefined, '非法 seq 不发起读取');
+  assert.equal(await load(55, 0), undefined, '非法 turn 不发起读取');
+  assert.deepEqual(hubCalls.splice(0), []);
+  summaryImpl = () => Promise.resolve({ ...summary2, turn: 2 });
+  assert.equal(await load(55, 1), undefined, '摘要 turn 与锚点失配时丢弃');
+  summaryImpl = () => Promise.resolve({ ...summary2, files: [] });
+  assert.equal(await load(55, 1), undefined, '无文件摘要不渲染');
+  summaryImpl = () => Promise.resolve({ ...summary2, files: [{ ...summary2.files[0], path: '' }] });
+  assert.equal(await load(55, 1), undefined, '非法文件路径摘要不渲染');
+  summaryImpl = () => Promise.reject(new Error('offline'));
+  assert.equal(await load(55, 1), undefined, '读取失败静默丢弃');
+  summaryImpl = (seq, turn) => Promise.resolve({ ...summary2, turn });
+
+  // 打开前：已有其它浮窗不覆盖；过期上下文与失配摘要不打开。
+  state.sheet = 'usageDetail';
+  let open = state.changeOpenAction(anchor, entry.id);
+  open(summary2, 0);
+  assert.equal(state.sheet, 'usageDetail');
+  assert.deepEqual(opened, []);
+  state.sheet = '';
+  for (const bad of [
+    { ...summary2, turn: 2 }, { ...summary2, cwd: '' }, { ...summary2, files: [] }, { ...summary2, total: 1 },
+    { ...summary2, added: -1 }, { ...summary2, files: [{ ...summary2.files[0], path: '' }] },
+    { ...summary2, files: [{ ...summary2.files[0], added: -1 }] }, { ...summary2, toolOnly: 'yes' }
+  ]) {
+    open(bad, 0);
+    assert.equal(state.sheet, '', '失配或非法摘要不得打开浮窗');
+    assert.deepEqual(opened, []);
+  }
+  open(summary2, 0);
+  assert.deepEqual(opened, ['changeReview'], '点按通过 showSheet changeReview 打开大浮窗');
+  assert.equal(state.closeCalls, 0, '有效上下文中打开后不得立即关闭');
+  assert.equal(state.changeReviewSummary, summary2);
+  assert.equal(state.changeReviewIndex, 0);
+  assert.equal(state.changeReviewSeq, 55);
+  assert.equal(state.changeReviewTurn, 1);
+  assert.equal(state.changeReviewOwner, 'H:A');
+  assert.equal(state.changeReviewGeneration, 7);
+  assert.equal(state.changeReviewHost, 'H');
+  assert.equal(state.changeReviewHostRevision, 5);
+  assert.equal(state.changeReviewSession, 'A');
+  assert.equal(state.notice, '');
+  assert.equal(state.changeReviewCurrent(state.changeReviewTicket), true);
+  assert.equal(state.changeReviewSubtitle(), '第 1 轮 · 全量净变更 · 2 个文件 · +5 -2');
+  assert.equal(state.changeReviewSubtitle.call({ changeReviewSummary: { ...summary2, toolOnly: true } }),
+    '第 1 轮 · 工具记录 · 2 个文件 · +5 -2', '工具回执锚点浮窗副标题标明工具记录');
+  assert.equal(state.changeReviewSubtitle.call({ changeReviewSummary: { ...summary2, toolOnly: false } }),
+    '第 1 轮 · 全量净变更 · 2 个文件 · +5 -2', '真正改动记录浮窗副标题标明全量净变更');
+  // 重复打开被拒绝，不串改当前审阅。
+  open(summary2, 1);
+  assert.equal(opened.length, 1);
+  assert.equal(state.changeReviewIndex, 0);
+
+  // 关闭清理：作废票据、清空摘要与上下文，不影响其它浮层字段。
+  hubCalls.splice(0);
+  state.planPreviewTitle = '保留计划';
+  state.usageDetail = '保留用量';
+  state.sheet = 'changeReview';
+  const oldDiff = state.changeDiffAction();
+  const ticketBefore = state.changeReviewTicket;
+  state.invalidateChangeReview();
+  assert.equal(state.changeReviewTicket, ticketBefore + 1);
+  assert.equal(state.changeReviewSummary, undefined);
+  assert.equal(state.changeReviewIndex, 0);
+  assert.equal(state.changeReviewOwner, '');
+  assert.equal(state.changeReviewGeneration, -1);
+  assert.equal(state.changeReviewHost, '');
+  assert.equal(state.changeReviewHostRevision, -1);
+  assert.equal(state.changeReviewSession, '');
+  assert.equal(state.planPreviewTitle, '保留计划', '清理改动审阅不触碰计划预览');
+  assert.equal(state.usageDetail, '保留用量', '清理改动审阅不触碰其它浮层数据');
+  assert.equal(state.changeReviewCurrent(ticketBefore), false);
+  assert.equal(await oldDiff(0, 'src/a.ts'), undefined, '清理后的旧对照回调不读取');
+  assert.deepEqual(hubCalls.splice(0), []);
+
+  // 重新打开后验证对照读取与各类过期保护。
+  state.sheet = '';
+  open = state.changeOpenAction(anchor, entry.id);
+  open(summary2, 1);
+  assert.equal(state.changeReviewIndex, 1, '合法文件索引保留');
+  const diffLoader = state.changeDiffAction();
+  diffImpl = (seq, turn, index, path) => Promise.resolve(diffFor(path));
+  const diff0 = await diffLoader(0, 'src/a.ts');
+  assert.equal(diff0.path, 'src/a.ts');
+  assert.deepEqual(hubCalls.splice(0), [['diff', 55, 1, 0, 'src/a.ts']], '对照按 seq/turn/index/path 读取');
+  state.sheet = 'usageDetail';
+  assert.equal(await diffLoader(0, 'src/a.ts'), undefined, '浮窗已切换时旧对照不读取');
+  assert.deepEqual(hubCalls.splice(0), [], '浮窗已切换时不发起对照读取');
+  state.sheet = 'changeReview';
+  for (const bad of [[-1, 'src/a.ts'], [2, 'src/a.ts'], [0, 'src/b.ts'], [0, ''], [0.5, 'src/a.ts']]) {
+    assert.equal(await diffLoader(bad[0], bad[1]), undefined, '越界或失配对照请求被拒绝');
+  }
+  assert.deepEqual(hubCalls.splice(0), []);
+  diffImpl = () => Promise.resolve(undefined);
+  assert.equal(await diffLoader(0, 'src/a.ts'), undefined, '空对照不渲染');
+  diffImpl = (seq, turn, index, path) => Promise.resolve({ ...diffFor('other.ts'), path: 'other.ts' });
+  assert.equal(await diffLoader(0, 'src/a.ts'), undefined, '路径失配的对照丢弃');
+  diffImpl = () => Promise.reject(new Error('offline'));
+  assert.equal(await diffLoader(0, 'src/a.ts'), undefined, '对照失败静默丢弃');
+
+  // 打开动作绑定渲染时的会话/主机/连接代际：变更后过期回调不得误开或误读。
+  state.sheet = '';
+  const staleOpen = state.changeOpenAction(anchor, entry.id);
+  const staleDiff = state.changeDiffAction();
+  state.connectGeneration = 8;
+  hubCalls.splice(0);
+  assert.equal(await load(55, 1), undefined, '连接代际变化后旧摘要回调失效');
+  assert.deepEqual(hubCalls.splice(0), [], '过期摘要回调不发起读取');
+  staleOpen(summary2, 0);
+  assert.equal(state.sheet, '', '连接代际变化后旧打开回调失效');
+  open = state.changeOpenAction(anchor, entry.id);
+  state.activeHostId = 'H2';
+  open(summary2, 0);
+  assert.equal(state.sheet, '', '主机变化后旧打开回调失效');
+  state.activeHostId = 'H';
+  state.composerKey = 'H:A';
+  state.composerHost = 'H';
+  state.activeHostId = 'H';
+  state.snap = { ...state.snap, selectedSessionId: 'B' };
+  state.hub.snapshot = () => state.snap;
+  open(summary2, 0);
+  assert.equal(state.sheet, '', '会话变化后旧打开回调失效');
+  state.snap = { ...state.snap, selectedSessionId: 'A' };
+  state.connectGeneration = 7;
+
+  // 在途回调：读取完成后上下文失效则不得渲染结果。
+  let resolveSummary;
+  let resolveDiff;
+  summaryImpl = () => new Promise(resolve => { resolveSummary = resolve; });
+  const pendingLoad = state.changeSummaryLoader();
+  const pendingResult = pendingLoad(55, 1);
+  state.snap = { ...state.snap, connected: false };
+  resolveSummary(summary2);
+  assert.equal(await pendingResult, undefined, '在途摘要返回后连接状态失效则丢弃');
+  state.snap = { ...state.snap, connected: true };
+
+  state.sheet = '';
+  open = state.changeOpenAction(anchor, entry.id);
+  open(summary2, 0);
+  assert.equal(state.changeReviewCurrent(state.changeReviewTicket), true);
+  diffImpl = () => new Promise(resolve => { resolveDiff = resolve; });
+  const pendingDiff = state.changeDiffAction();
+  const pendingDiffResult = pendingDiff(0, 'src/a.ts');
+  hostRevision = 6;
+  assert.equal(state.changeReviewCurrent(state.changeReviewTicket), false, '主机代际变化后审阅立即过期');
+  resolveDiff(diffFor('src/a.ts'));
+  assert.equal(await pendingDiffResult, undefined, '在途对照返回后主机代际失效则丢弃');
+  hostRevision = 5;
+  state.sheet = '';
+  state.invalidateChangeReview();
+  // 旧 seq 的卡片回调在事件更新到新 seq 后不能再打开审阅。
+  apply([user, text1, { ...chNew, changeSeq: 66 }]);
+  assert.deepEqual(Array.from(state.conversationEntries()[1].changes, a => a.seq), [66]);
+  const oldAnchorOpen = state.changeOpenAction({ seq: 55, turn: 1 }, entry.id);
+  oldAnchorOpen(summary2, 0);
+  assert.equal(state.sheet, '', '事件更新后旧锚点回调失效');
 }
 
 function verifyLiveTail(shell, data) {
@@ -1939,6 +2412,7 @@ verifyComplexRows(page, helpers);
 verifyOrderedParts(page, helpers);
 verifyQuestionReceipts(page, helpers);
 verifyDeliverables(page, helpers);
+await verifyTurnChanges(page, helpers);
 verifyLiveTail(page, models);
 verifyLiveAssistant(liveAssistant);
 if (process.argv.includes('--self-test')) {
@@ -2024,6 +2498,43 @@ if (process.argv.includes('--self-test')) {
     'if (Math.abs(next - this.detailComposerHeight) > 0.5) {')), /不应写状态/);
   await assert.rejects(verifyNavigation(page.replace('    this.flushSnapshotNow();\n    if (this.snap.selectedSessionId === id)', '    if (this.snap.selectedSessionId === id)')), {code:'ERR_ASSERTION'});
   await assert.rejects(verifyNavigation(page.replace('this.hdsStack.size() === 0', 'true')), {code:'ERR_ASSERTION'});
+  for (const [from, to] of [
+    ['!sameChangeAnchors(a.changes, b.changes)', 'false'],
+    ['a[i].seq !== b[i].seq || a[i].turn !== b[i].turn', 'false'],
+    ['|| a[i].toolOnly !== b[i].toolOnly', ''],
+    ['&& Number.isSafeInteger(turn) && turn >= 1', ''],
+    ['&& Number.isSafeInteger(seq) && seq >= 1 && Number.isSafeInteger(turn) && turn >= 1', ''],
+    ['|| entry.changes.length > 0', '']
+  ]) {
+    const mutant = helpers.replace(from, to);
+    assert.notEqual(mutant, helpers, '改动聚合变异未生效 ' + from);
+    await assert.rejects(verifyTurnChanges(page, mutant), { code: 'ERR_ASSERTION' }, '未检出改动聚合回归 ' + from);
+  }
+  for (const [from, to] of [
+    ['if (prior.toolOnly) {', 'if (false) {'],
+    ['        if (seq > prior.seq) {\n          entry.changes[i] = { seq: seq, turn: turn, toolOnly: true };',
+      '        if (seq !== prior.seq) {\n          entry.changes[i] = { seq: seq, turn: turn, toolOnly: true };'],
+    ['          if (changeOwner !== undefined) {\n            this.appendChangeAnchor(changeOwner, changeSeq, changeTurn, false);\n            continue;\n          }\n', ''],
+    ['if (changeTurn < highestChangeTurn) {', 'if (false) {'],
+    ['if (toolOwner !== undefined && toolOwner !== current && toolTurn < highestChangeTurn) {', 'if (false) {'],
+    ['            if (toolOwner !== undefined) {\n              this.appendChangeAnchor(toolOwner, toolSeq, toolTurn, true);',
+      '            if (false) {\n              this.appendChangeAnchor(toolOwner, toolSeq, toolTurn, true);'],
+    ['if (summary.toolOnly !== undefined && summary.toolOnly !== true && summary.toolOnly !== false) {', 'if (false) {'],
+    ['const scope: string = summary.toolOnly === true ? \'工具记录\' : \'全量净变更\';', 'const scope: string = \'全量净变更\';'],
+    ['this.changeReviewSummary !== undefined && this.changeReviewSummary.toolOnly === true\n        ? \'工具改动记录\' : \'本轮改动\';', '\'本轮改动\';'],
+    ['      if (changeRecord && !changeItem) {\n        continue;\n      }\n', ''],
+    ['if (summary === undefined || !this.changeContextCurrent(key, generation, host, hostRevision, session)) {', 'if (summary === undefined) {'],
+    ['if (diff === undefined || !this.changeReviewCurrent(ticket) || diff.path !== path) {', 'if (diff === undefined || !this.changeReviewCurrent(ticket)) {'],
+    ['    return (summary: TurnChangeSummary, index: number): void => {\n      if (this.sheet.length > 0) {\n        return;\n      }\n', '    return (summary: TurnChangeSummary, index: number): void => {\n'],
+    ['if (!this.changeSummaryValid(summary, seq, turn)) {\n        return;\n      }', ''],
+    ['    this.changeReviewTicket++;\n    this.changeReviewSummary = undefined;', '    this.changeReviewSummary = undefined;'],
+    ['      if (!this.changeReviewCurrent(ticket)) {\n        return Promise.resolve(undefined);\n      }\n      const summary: TurnChangeSummary | undefined = this.changeReviewSummary;\n      if (summary === undefined || path.length === 0) {',
+      '      const summary: TurnChangeSummary | undefined = this.changeReviewSummary;\n      if (summary === undefined || path.length === 0) {']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '改动审阅变异未生效 ' + from);
+    await assert.rejects(verifyTurnChanges(mutant, helpers), { code: 'ERR_ASSERTION' }, '未检出改动审阅回归 ' + from);
+  }
   const mutations = [
     [page, 'statsDecodeTokens * 1000 / ms', 'statsDecodeTokens / ms'],
     [page, '100 * this.snap.tokensCacheRead / total', '100 * this.snap.tokensUncachedInput / total'],

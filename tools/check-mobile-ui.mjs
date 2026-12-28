@@ -116,7 +116,7 @@ must(has(shell, 'decideApproval') && has(shell, 'answerQuestion'), '待处理审
 must(has(shell, "startsWith('<system-reminder>')"), '会话区过滤系统注入的 system-reminder');
 must(has(shell, 'conversationEntries()') && has(shell, 'AssistantTurnCard') && has(shell, 'InlineToolRow'), '同轮助手多段输出合并到一张卡并收纳工具与思考');
 must(!has(shell, "Text('DSH 助手')"), '助手回答卡片不再显示「DSH 助手」角标');
-must(has(shell, 'conversationEntryHasContent') && has(shell, 'current.tools.push(item)') && has(shell, "if (item.reasoning.length > 0)"), '空内容助手消息不单独成卡，工具并入同轮卡片');
+must(has(shell, 'conversationEntryHasContent') && has(shell, 'toolTarget.tools.push(item)') && has(shell, 'toolTarget.parts.push(') && has(shell, "if (item.reasoning.length > 0)"), '空内容助手消息不单独成卡，工具并入同轮卡片');
 // 限定在挂载的根页、详情目标页和对应列表中检查，避免其他控件或旧注释掩盖接线回归。
 function conversationChecks(page) {
   const methods = new Map();

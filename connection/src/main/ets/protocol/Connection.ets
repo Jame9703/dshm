@@ -16,6 +16,7 @@ import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
 import { workspacePost } from './WorkspacePart';
+import { requestChangeReview } from './ChangeReview';
 import { uploadSessionImage } from './ImageUpload';
 import { startSessionDownload } from './SessionDownload';
 import type { SessionDownload } from './SessionDownload';
@@ -278,6 +279,14 @@ export class Connection {
     const data = await workspacePost(address.baseUrl + this.surface.apiChannel + '/' + endpoint,
       body, cookie, id, absolute, version, size);
     return this.address === address && this.mux === mux ? data : undefined;
+  }
+
+  /** 读取变更审阅原始 JSON；重配、重连或停止后丢弃旧回包。 */
+  async readChangeReview(sessionId: string, seq: number, index: number = -1): Promise<Object | undefined> {
+    const address: HostAddress | undefined = this.address;
+    const mux: RemoteMux | undefined = this.mux;
+    return await requestChangeReview(address, this.jar, sessionId, seq, index,
+      (): boolean => this.address === address && this.mux === mux);
   }
 
   /** 只接受会话标识与固定导出格式。连接重配、断开或调用方作用域失效时丢弃结果。 */

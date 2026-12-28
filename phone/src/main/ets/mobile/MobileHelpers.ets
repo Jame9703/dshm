@@ -31,7 +31,7 @@ import {
   TAB_SESSIONS,
   TAB_TASKS
 } from './MobileModels';
-import type { ConversationEntry, ConversationPart } from './MobileModels';
+import type { ConversationEntry, ConversationPart, TurnChangeAnchor } from './MobileModels';
 import {
   busyEnterSteers as pureBusyEnterSteers,
   conversationBodyFontSize as pureConversationBodyFontSize,
@@ -434,8 +434,36 @@ export function newConversationEntry(id: string, role: string, at: number, item:
     item: item,
     deliverables: [],
     presentedTurn: -1,
+    changes: [],
     key: ''
   };
+}
+
+/** 携带 `.52 workspace/changes` 坐标的独立 DELIVERABLE 记录（不当作普通交付物/工具）。 */
+export function isChangeRecordItem(item: TrajectoryItem): boolean {
+  return item.kind === TrajectoryKind.DELIVERABLE && (item.changeSeq !== undefined || item.changeTurn !== undefined);
+}
+
+/** 坐标完整可信的改动记录：seq 为非负安全整数，turn 为正安全整数。 */
+export function isChangeAnchorItem(item: TrajectoryItem): boolean {
+  if (!isChangeRecordItem(item)) {
+    return false;
+  }
+  const seq: number | undefined = item.changeSeq;
+  const turn: number | undefined = item.changeTurn;
+  return seq !== undefined && turn !== undefined
+    && Number.isSafeInteger(seq) && seq >= 0 && Number.isSafeInteger(turn) && turn >= 1;
+}
+
+/** 成功工具回执携带的可信同轮改动坐标：seq 与 turn 均为正安全整数。 */
+export function isToolChangeAnchorItem(item: TrajectoryItem): boolean {
+  if (item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS) {
+    return false;
+  }
+  const seq: number | undefined = item.toolChangeSeq;
+  const turn: number | undefined = item.toolChangeTurn;
+  return seq !== undefined && turn !== undefined
+    && Number.isSafeInteger(seq) && seq >= 1 && Number.isSafeInteger(turn) && turn >= 1;
 }
 
 export function joinConversationText(previous: string, next: string): string {
@@ -474,13 +502,31 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
     && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
     && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput
-    && a.presentedTurn === b.presentedTurn && samePresentedDocuments(a.presentedDocuments, b.presentedDocuments));
+    && a.presentedTurn === b.presentedTurn && a.changeSeq === b.changeSeq && a.changeTurn === b.changeTurn
+    && a.toolChangeSeq === b.toolChangeSeq && a.toolChangeTurn === b.toolChangeTurn
+    && samePresentedDocuments(a.presentedDocuments, b.presentedDocuments));
+}
+
+function sameChangeAnchors(a: TurnChangeAnchor[], b: TurnChangeAnchor[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].seq !== b[i].seq || a[i].turn !== b[i].turn || a[i].toolOnly !== b[i].toolOnly) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry): boolean {
   if (a.id !== b.id || a.role !== b.role || a.at !== b.at || a.model !== b.model
     || a.streaming !== b.streaming || a.parts.length !== b.parts.length || a.reasoning !== b.reasoning
-    || a.presentedTurn !== b.presentedTurn || !samePresentedDocuments(a.deliverables, b.deliverables)) {
+    || a.presentedTurn !== b.presentedTurn || !samePresentedDocuments(a.deliverables, b.deliverables)
+    || !sameChangeAnchors(a.changes, b.changes)) {
     return false;
   }
   if (a.role === 'user') {
@@ -519,7 +565,8 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
 }
 
 export function conversationEntryHasContent(entry: ConversationEntry): boolean {
-  return entry.parts.length > 0 || entry.reasoning.length > 0 || entry.streaming || entry.deliverables.length > 0;
+  return entry.parts.length > 0 || entry.reasoning.length > 0 || entry.streaming || entry.deliverables.length > 0
+    || entry.changes.length > 0;
 }
 
 /** 折叠时只检查短名称和命令参数。大段输出、正文及原始参数留到展开时读取。 */

@@ -1,0 +1,156 @@
+{
+  "string": [
+    {
+      "name": "mobile_changes_title",
+      "value": "已编辑 %d 个文件"
+    },
+    {
+      "name": "mobile_changes_tool_title",
+      "value": "工具修改 %d 个文件"
+    },
+    {
+      "name": "mobile_changes_tool_note",
+      "value": "仅累计工具修改，不含终端操作。行号从片段起算。"
+    },
+    {
+      "name": "mobile_changes_binary",
+      "value": "二进制"
+    },
+    {
+      "name": "mobile_changes_oversized",
+      "value": "过大"
+    },
+    {
+      "name": "mobile_changes_all",
+      "value": "全部 %d 个文件"
+    },
+    {
+      "name": "mobile_changes_expand",
+      "value": "展开全部 %d 个改动文件"
+    },
+    {
+      "name": "mobile_changes_collapse",
+      "value": "收起"
+    },
+    {
+      "name": "mobile_changes_collapse_aria",
+      "value": "收起改动文件列表"
+    },
+    {
+      "name": "mobile_changes_open_aria",
+      "value": "查看这轮 %d 个文件的改动"
+    },
+    {
+      "name": "mobile_changes_tool_open_aria",
+      "value": "查看工具修改的 %d 个文件"
+    },
+    {
+      "name": "mobile_changes_view_aria",
+      "value": "查看 %s 的改动"
+    },
+    {
+      "name": "mobile_changes_file",
+      "value": "文件"
+    },
+    {
+      "name": "mobile_changes_review_turn",
+      "value": "第 %d 轮改动"
+    },
+    {
+      "name": "mobile_changes_review_tool_turn",
+      "value": "第 %d 轮 · 工具修改"
+    },
+    {
+      "name": "mobile_changes_review_loading",
+      "value": "正在读取改动…"
+    },
+    {
+      "name": "mobile_changes_review_missing",
+      "value": "这轮改动的内容已不可用"
+    },
+    {
+      "name": "mobile_changes_review_error",
+      "value": "无法读取改动"
+    },
+    {
+      "name": "mobile_changes_review_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_changes_review_retry_aria",
+      "value": "重试读取改动"
+    },
+    {
+      "name": "mobile_changes_review_binary",
+      "value": "二进制文件，无法显示改动"
+    },
+    {
+      "name": "mobile_changes_review_oversized",
+      "value": "文件过大，无法显示改动"
+    },
+    {
+      "name": "mobile_changes_review_created",
+      "value": "本轮新建的文件"
+    },
+    {
+      "name": "mobile_changes_review_tool_created",
+      "value": "工具回执仅含新增内容"
+    },
+    {
+      "name": "mobile_changes_review_deleted",
+      "value": "本轮删除的文件"
+    },
+    {
+      "name": "mobile_changes_review_tool_deleted",
+      "value": "工具回执仅含移除内容"
+    },
+    {
+      "name": "mobile_changes_review_unchanged",
+      "value": "两侧内容相同"
+    },
+    {
+      "name": "mobile_changes_review_empty",
+      "value": "没有可显示的改动"
+    },
+    {
+      "name": "mobile_changes_review_coarse",
+      "value": "逐行对比超时，按整个文件替换显示"
+    },
+    {
+      "name": "mobile_changes_review_truncated",
+      "value": "只显示前 %d 行"
+    },
+    {
+      "name": "mobile_changes_review_clipped",
+      "value": "过长的行已截断"
+    },
+    {
+      "name": "mobile_changes_single_tool",
+      "value": "工具修改"
+    },
+    {
+      "name": "mobile_changes_single_change",
+      "value": "本轮变更"
+    },
+    {
+      "name": "mobile_changes_review_tool_hunk",
+      "value": "片段 %d"
+    },
+    {
+      "name": "mobile_changes_review_prev",
+      "value": "上一文件"
+    },
+    {
+      "name": "mobile_changes_review_next",
+      "value": "下一文件"
+    },
+    {
+      "name": "mobile_changes_review_prev_aria",
+      "value": "查看上一文件的改动"
+    },
+    {
+      "name": "mobile_changes_review_next_aria",
+      "value": "查看下一文件的改动"
+    }
+  ]
+}

@@ -1,0 +1,953 @@
+/**
+ * 手机原生壳 · .52 workspace/changes 本轮文件变化摘要与只读差异审阅。
+ * 摘要首次出现时加载，防旧回包；主机不可用或响应无效时整体隐藏，不影响历史行。
+ * 差异在既有系统全高沉浸浮窗内部只读呈现：仅渲染纯文本，不执行、不加载任何外部内容，
+ * 不展示绝对路径；文件行由 List + LazyForEach 按需构建，避免长 diff 整表重排。
+ */
+import type { TurnChangeDiff, TurnChangeFile, TurnChangeHunk, TurnChangeSummary } from 'appstate';
+import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
+import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+
+const COLLAPSED_LIMIT: number = 3;
+const MAX_RENDERED_LINES: number = 5000;
+const MAX_LINE_CHARS: number = 400;
+const MAX_LABEL_CHARS: number = 200;
+const UNSAFE_CHARS: RegExp =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+interface ReviewRow {
+  key: string;
+  kind: string;
+  oldNo: string;
+  newNo: string;
+  sign: string;
+  text: string;
+  hunkNo: number;
+}
+
+class ReviewView {
+  status: string = 'loading';
+  kind: string = '';
+  display: string = '';
+  note: string = '';
+  coarse: boolean = false;
+  truncated: boolean = false;
+  clipped: boolean = false;
+  index: number = 0;
+  total: number = 0;
+  rows: ReviewRow[] = [];
+}
+
+function escapeControl(text: string): string {
+  return text.replace(UNSAFE_CHARS, (ch: string): string => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+function baseNameOf(value: string): string {
+  let end: number = value.length;
+  while (end > 0 && value.charAt(end - 1) === '/') {
+    end--;
+  }
+  const trimmed: string = value.substring(0, end);
+  const at: number = trimmed.lastIndexOf('/');
+  return at < 0 ? trimmed : trimmed.substring(at + 1);
+}
+
+function clipText(value: string, limit: number, mark: boolean, view: ReviewView | undefined): string {
+  if (value.length <= limit) {
+    return value;
+  }
+  if (mark && view !== undefined) {
+    view.clipped = true;
+  }
+  const last: number = value.charCodeAt(limit - 1);
+  return value.substring(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit) + '…';
+}
+
+/** 仅展示相对显示名；绝对路径、家目录与盘符路径降级为文件名。 */
+function safeLabel(display: string, path: string): string {
+  let value: string = display.trim().length > 0 ? display.trim() : path.trim();
+  value = value.replace(/\\/g, '/');
+  if (value.startsWith('/') || value.startsWith('~') || /^[A-Za-z]:\//.test(value)) {
+    value = baseNameOf(value);
+  }
+  return clipText(escapeControl(value), MAX_LABEL_CHARS, false, undefined);
+}
+
+function visibleDiffLine(text: string, view: ReviewView): string {
+  return clipText(escapeControl(text), MAX_LINE_CHARS, true, view);
+}
+
+function validSummary(summary: TurnChangeSummary, turn: number): boolean {
+  if (summary.turn !== turn || summary.total < 1 || summary.files.length === 0) {
+    return false;
+  }
+  return summary.total >= summary.files.length;
+}
+
+function diffMatches(diff: TurnChangeDiff, file: TurnChangeFile): boolean {
+  if (diff.path !== file.path || diff.display !== file.display) {
+    return false;
+  }
+  if (diff.kind === 'binary') {
+    return file.binary;
+  }
+  if (diff.kind === 'oversized') {
+    return file.oversized;
+  }
+  return diff.kind === 'text' && !file.binary && !file.oversized;
+}
+
+class ReviewRowDataSource implements IDataSource {
+  private items: ReviewRow[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): ReviewRow {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index: number = this.listeners.indexOf(listener);
+    if (index >= 0) {
+      this.listeners.splice(index, 1);
+    }
+  }
+
+  setData(items: ReviewRow[]): void {
+    this.items = items;
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+}
+
+function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
+  total: number, toolOnly: boolean): ReviewView | undefined {
+  if (!diffMatches(diff, file)) {
+    return undefined;
+  }
+  const view = new ReviewView();
+  view.status = 'ready';
+  view.index = index;
+  view.total = total;
+  view.display = safeLabel(diff.display, diff.path);
+  if (diff.kind === 'binary') {
+    view.kind = 'binary';
+    return view;
+  }
+  if (diff.kind === 'oversized') {
+    view.kind = 'oversized';
+    return view;
+  }
+  view.kind = 'text';
+  view.coarse = diff.coarse;
+  if (!diff.before) {
+    view.note = 'created';
+  } else if (!diff.after) {
+    view.note = 'deleted';
+  } else if (diff.hunks.length === 0) {
+    view.note = 'unchanged';
+  }
+  const hasOld: boolean = diff.before;
+  const hasNew: boolean = diff.after;
+  let emitted: number = 0;
+  for (let h: number = 0; h < diff.hunks.length; h++) {
+    if (emitted >= MAX_RENDERED_LINES) {
+      view.truncated = true;
+      break;
+    }
+    const hunk: TurnChangeHunk = diff.hunks[h];
+    view.rows.push({
+      key: 'h' + h + ':' + hunk.oldStart + ':' + hunk.newStart,
+      kind: toolOnly ? 'toolhunk' : 'hunk',
+      oldNo: '',
+      newNo: '',
+      sign: '',
+      text: toolOnly ? ''
+        : '@@ -' + hunk.oldStart + ',' + hunk.oldLines + ' +' + hunk.newStart + ',' + hunk.newLines + ' @@',
+      hunkNo: h + 1
+    });
+    // 工具回执只有局部片段且无绝对行号：行号按片段从 1 起算，避免冒充文件位置。
+    let oldNo: number = toolOnly ? 1 : hunk.oldStart;
+    let newNo: number = toolOnly ? 1 : hunk.newStart;
+    for (let i: number = 0; i < hunk.lines.length; i++) {
+      if (emitted >= MAX_RENDERED_LINES) {
+        view.truncated = true;
+        break;
+      }
+      const raw: string = hunk.lines[i];
+      const head: string = raw.charAt(0);
+      let kind: string = 'context';
+      let oldText: string = '';
+      let newText: string = '';
+      let sign: string = ' ';
+      if (head === '+') {
+        kind = 'add';
+        newText = hasNew ? String(newNo) : '';
+        newNo++;
+        sign = '+';
+      } else if (head === '-') {
+        kind = 'del';
+        oldText = hasOld ? String(oldNo) : '';
+        oldNo++;
+        sign = '−';
+      } else {
+        oldText = hasOld ? String(oldNo) : '';
+        newText = hasNew ? String(newNo) : '';
+        oldNo++;
+        newNo++;
+      }
+      view.rows.push({
+        key: 'l' + h + ':' + i,
+        kind: kind,
+        oldNo: oldText,
+        newNo: newText,
+        sign: sign,
+        text: visibleDiffLine(raw.substring(1), view),
+        hunkNo: 0
+      });
+      emitted++;
+    }
+  }
+  return view;
+}
+
+/** 历史行尾的变化摘要卡：默认展示 3 件可展开，点按标题或文件行进入差异审阅。 */
+@Component
+export struct MobileChangeSummary {
+  @Prop @Watch('sync') seq: number = 0;
+  @Prop @Watch('sync') turn: number = 0;
+  load: (seq: number, turn: number) => Promise<TurnChangeSummary | undefined> =
+    (_seq: number, _turn: number): Promise<TurnChangeSummary | undefined> => Promise.resolve(undefined);
+  onOpen: (summary: TurnChangeSummary, index: number) => void = (_summary: TurnChangeSummary, _index: number): void => {};
+  @State private summary: TurnChangeSummary | undefined = undefined;
+  @State private expanded: boolean = false;
+  private active: boolean = false;
+  private token: number = 0;
+  private requestedKey: string = '';
+
+  aboutToAppear(): void {
+    this.active = true;
+    this.sync();
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    this.token++;
+    if (this.summary === undefined && this.requestedKey === this.requestKey()) {
+      this.requestedKey = '';
+    }
+  }
+
+  private requestKey(): string {
+    return this.seq + ':' + this.turn;
+  }
+
+  private sync(): void {
+    if (!this.active) {
+      return;
+    }
+    if (this.seq <= 0 || this.turn <= 0) {
+      this.token++;
+      this.requestedKey = '';
+      this.summary = undefined;
+      this.expanded = false;
+      return;
+    }
+    const key: string = this.requestKey();
+    if (this.requestedKey === key) {
+      return;
+    }
+    this.requestedKey = key;
+    this.summary = undefined;
+    this.expanded = false;
+    this.fetch(key).catch((_err: Object): void => {});
+  }
+
+  private async fetch(key: string): Promise<void> {
+    const token: number = ++this.token;
+    const seq: number = this.seq;
+    const turn: number = this.turn;
+    let result: TurnChangeSummary | undefined = undefined;
+    try {
+      result = await this.load(seq, turn);
+    } catch (err) {
+      result = undefined;
+    }
+    if (!this.active || token !== this.token || key !== this.requestKey()) {
+      return;
+    }
+    if (result === undefined || !validSummary(result, turn)) {
+      this.summary = undefined;
+      return;
+    }
+    this.summary = result;
+  }
+
+  private visibleFiles(summary: TurnChangeSummary): TurnChangeFile[] {
+    if (this.expanded || summary.files.length <= COLLAPSED_LIMIT) {
+      return summary.files;
+    }
+    return summary.files.slice(0, COLLAPSED_LIMIT);
+  }
+
+  private toggleExpanded(): void {
+    this.expanded = !this.expanded;
+  }
+
+  private fileLabel(file: TurnChangeFile): string {
+    const label: string = safeLabel(file.display, file.path);
+    if (label.length > 0) {
+      return label;
+    }
+    return localizedOr(getContext(this), $r('app.string.mobile_changes_file'), '');
+  }
+
+  @Builder
+  SummaryHeader(summary: TurnChangeSummary) {
+    Row({ space: 10 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        WebUiIcon({ glyph: WebUiGlyph.DOCUMENT_SCAN, iconSize: 20, color: Light.ACCENT })
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(10)
+      .backgroundColor(Light.TILE_BG)
+      .border({ width: 0.5, color: Light.TILE_BORDER })
+
+      Column({ space: 2 }) {
+        Text(summary.total === 1 ? this.fileLabel(summary.files[0]) : summary.toolOnly === true
+          ? $r('app.string.mobile_changes_tool_title', summary.total)
+          : $r('app.string.mobile_changes_title', summary.total))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Row({ space: 8 }) {
+          if (summary.total === 1) {
+            Text(summary.toolOnly === true ? $r('app.string.mobile_changes_single_tool')
+              : $r('app.string.mobile_changes_single_change'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          }
+          if (summary.total === 1 && summary.files.length === 1 && summary.files[0].binary) {
+            Text($r('app.string.mobile_changes_binary'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          } else if (summary.total === 1 && summary.files.length === 1 && summary.files[0].oversized) {
+            Text($r('app.string.mobile_changes_oversized'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_SECONDARY)
+          } else {
+            Text('+' + summary.added)
+              .fontSize(12)
+              .fontColor(Light.SUCCESS)
+            Text('-' + summary.deleted)
+              .fontSize(12)
+              .fontColor(Light.DANGER)
+          }
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(11)
+        .fontColor([Light.TEXT_TERTIARY])
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .clickEffect(null)
+    .accessibilityGroup(true)
+    .accessibilityText(summary.toolOnly === true
+      ? $r('app.string.mobile_changes_tool_open_aria', summary.total)
+      : $r('app.string.mobile_changes_open_aria', summary.total))
+    .onClick((): void => {
+      this.onOpen(summary, 0);
+    })
+  }
+
+  @Builder
+  FileRow(summary: TurnChangeSummary, file: TurnChangeFile, index: number) {
+    if (index > 0) {
+      Divider()
+        .strokeWidth(0.5)
+        .color(Light.DIVIDER)
+        .margin({ left: 16, right: 8 })
+    }
+    Row({ space: 8 }) {
+      Text(this.fileLabel(file))
+        .fontSize(13)
+        .fontColor(Light.TEXT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (file.binary) {
+        Text($r('app.string.mobile_changes_binary'))
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+      } else if (file.oversized) {
+        Text($r('app.string.mobile_changes_oversized'))
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+      } else {
+        Text('+' + file.added)
+          .fontSize(12)
+          .fontColor(Light.SUCCESS)
+        Text('-' + file.deleted)
+          .fontSize(12)
+          .fontColor(Light.DANGER)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 10, right: 8, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .clickEffect(null)
+    .accessibilityGroup(true)
+    .accessibilityText($r('app.string.mobile_changes_view_aria', this.fileLabel(file)))
+    .onClick((): void => {
+      this.onOpen(summary, index);
+    })
+  }
+
+  @Builder
+  ToggleRow(count: number) {
+    Row({ space: 6 }) {
+      Text(this.expanded ? $r('app.string.mobile_changes_collapse') : $r('app.string.mobile_changes_all', count))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Light.ACCENT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+        .fontSize(11)
+        .fontColor([Light.ACCENT])
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(12)
+    .backgroundColor(Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .clickEffect(null)
+    .accessibilityText(this.expanded ? $r('app.string.mobile_changes_collapse_aria')
+      : $r('app.string.mobile_changes_expand', count))
+    .onClick((): void => {
+      this.toggleExpanded();
+    })
+  }
+
+  @Builder
+  SummaryCard(summary: TurnChangeSummary) {
+    Column() {
+      this.SummaryHeader(summary)
+      if (summary.total > 1) {
+        ForEach(this.visibleFiles(summary), (file: TurnChangeFile, index: number) => {
+          this.FileRow(summary, file, index)
+        }, (file: TurnChangeFile, index: number): string =>
+          index + '|' + file.path + '|' + file.display + '|' + file.added + '|' + file.deleted +
+          (file.binary ? '|b' : '') + (file.oversized ? '|o' : ''))
+      }
+      if (summary.files.length > COLLAPSED_LIMIT) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(Light.DIVIDER)
+          .margin({ left: 16, right: 8 })
+        this.ToggleRow(summary.files.length)
+      }
+    }
+    .width('100%')
+    .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+    .borderRadius(16)
+    .backgroundColor(Light.SURFACE)
+    .border({ width: 0.5, color: Light.TILE_BORDER })
+  }
+
+  build() {
+    Column() {
+      if (this.summary !== undefined) {
+        this.SummaryCard(this.summary)
+      }
+    }
+    .width('100%')
+  }
+}
+
+/** 全高沉浸浮窗内的单轮差异审阅：支持切换文件、增删行号、空态与失败重试。 */
+@Component
+export struct MobileChangeReview {
+  @Prop @Watch('syncTarget') summary: TurnChangeSummary;
+  @Prop @Watch('syncTarget') index: number = 0;
+  loadDiff: (index: number, path: string) => Promise<TurnChangeDiff | undefined> =
+    (_index: number, _path: string): Promise<TurnChangeDiff | undefined> => Promise.resolve(undefined);
+  @Prop codeFamily: string = 'monospace';
+  @Prop codeSize: number = 13;
+  @State private view: ReviewView = new ReviewView();
+  private rows: ReviewRowDataSource = new ReviewRowDataSource();
+  private currentIndex: number = 0;
+  private active: boolean = false;
+  private token: number = 0;
+  private lastTargetKey: string = '';
+
+  aboutToAppear(): void {
+    this.active = true;
+    const next: number = this.clampIndex(this.index);
+    this.lastTargetKey = this.targetKey(next);
+    this.openFile(next);
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    this.token++;
+  }
+
+  private clampIndex(value: number): number {
+    const total: number = this.summary.files.length;
+    if (total <= 0 || value < 0) {
+      return 0;
+    }
+    return value >= total ? total - 1 : value;
+  }
+
+  private targetKey(value: number): string {
+    const files: TurnChangeFile[] = this.summary.files;
+    let tail: string = '';
+    if (value >= 0 && value < files.length) {
+      const file: TurnChangeFile = files[value];
+      tail = file.path + '|' + file.display;
+    }
+    return this.summary.turn + '|' + this.summary.total + '|' + this.summary.added + '|' +
+      this.summary.deleted + '|' + files.length + '|' + value + '|' + tail +
+      (this.summary.toolOnly === true ? '|t' : '');
+  }
+
+  private syncTarget(): void {
+    if (!this.active) {
+      return;
+    }
+    const next: number = this.clampIndex(this.index);
+    const key: string = this.targetKey(next);
+    if (key === this.lastTargetKey) {
+      return;
+    }
+    this.lastTargetKey = key;
+    this.openFile(next);
+  }
+
+  private currentFile(): TurnChangeFile | undefined {
+    const files: TurnChangeFile[] = this.summary.files;
+    if (this.view.index < 0 || this.view.index >= files.length) {
+      return undefined;
+    }
+    return files[this.view.index];
+  }
+
+  private displayLabel(): string {
+    if (this.view.display.length > 0) {
+      return this.view.display;
+    }
+    const file: TurnChangeFile | undefined = this.currentFile();
+    if (file !== undefined) {
+      const label: string = safeLabel(file.display, file.path);
+      if (label.length > 0) {
+        return label;
+      }
+    }
+    return localizedOr(getContext(this), $r('app.string.mobile_changes_file'), '');
+  }
+
+  private openFile(index: number): void {
+    this.token++;
+    const total: number = this.summary.files.length;
+    const next: number = this.clampIndex(index);
+    this.currentIndex = next;
+    const view = new ReviewView();
+    view.index = next;
+    view.total = total;
+    if (total <= 0) {
+      view.status = 'missing';
+      this.rows.setData([]);
+      this.view = view;
+      return;
+    }
+    const file: TurnChangeFile = this.summary.files[next];
+    const token: number = this.token;
+    view.status = 'loading';
+    view.display = safeLabel(file.display, file.path);
+    this.rows.setData([]);
+    this.view = view;
+    this.fetchDiff(next, file, token).catch((_err: Object): void => {});
+  }
+
+  private async fetchDiff(index: number, file: TurnChangeFile, token: number): Promise<void> {
+    let result: TurnChangeDiff | undefined = undefined;
+    let failed: boolean = false;
+    try {
+      result = await this.loadDiff(index, file.path);
+    } catch (err) {
+      failed = true;
+    }
+    if (!this.active || token !== this.token || this.currentIndex !== index) {
+      return;
+    }
+    if (failed || result === undefined) {
+      this.showFailed(index, file);
+      return;
+    }
+    const built: ReviewView | undefined = buildReview(result, file, index, this.summary.files.length,
+      this.summary.toolOnly === true);
+    if (built === undefined) {
+      this.showFailed(index, file);
+      return;
+    }
+    this.rows.setData(built.rows);
+    this.view = built;
+  }
+
+  private showFailed(index: number, file: TurnChangeFile): void {
+    const view = new ReviewView();
+    view.status = 'failed';
+    view.index = index;
+    view.total = this.summary.files.length;
+    view.display = safeLabel(file.display, file.path);
+    this.rows.setData([]);
+    this.view = view;
+  }
+
+  private step(delta: number): void {
+    const next: number = this.currentIndex + delta;
+    if (next < 0 || next >= this.summary.files.length) {
+      return;
+    }
+    this.openFile(next);
+  }
+
+  private retry(): void {
+    this.openFile(this.view.index);
+  }
+
+  private noteLabel(): Resource {
+    if (this.view.note === 'created') {
+      return this.summary.toolOnly === true
+        ? $r('app.string.mobile_changes_review_tool_created')
+        : $r('app.string.mobile_changes_review_created');
+    }
+    if (this.view.note === 'deleted') {
+      return this.summary.toolOnly === true
+        ? $r('app.string.mobile_changes_review_tool_deleted')
+        : $r('app.string.mobile_changes_review_deleted');
+    }
+    if (this.view.note === 'unchanged') {
+      return $r('app.string.mobile_changes_review_unchanged');
+    }
+    return $r('app.string.mobile_changes_review_empty');
+  }
+
+  private hunkLabel(row: ReviewRow): ResourceStr {
+    if (row.kind === 'toolhunk') {
+      return $r('app.string.mobile_changes_review_tool_hunk', row.hunkNo);
+    }
+    return row.text;
+  }
+
+  @Builder
+  HeaderCounts(file: TurnChangeFile | undefined) {
+    if (file !== undefined) {
+      if (file.binary) {
+        Text($r('app.string.mobile_changes_binary'))
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+      } else if (file.oversized) {
+        Text($r('app.string.mobile_changes_oversized'))
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+      } else {
+        Text('+' + file.added)
+          .fontSize(12)
+          .fontColor(Light.SUCCESS)
+        Text('-' + file.deleted)
+          .fontSize(12)
+          .fontColor(Light.DANGER)
+      }
+    }
+  }
+
+  @Builder
+  ReviewHeader() {
+    Column({ space: 4 }) {
+      if (this.view.total > 1) {
+        Row({ space: 8 }) {
+          Text(this.summary.toolOnly === true
+            ? $r('app.string.mobile_changes_review_tool_turn', this.summary.turn)
+            : $r('app.string.mobile_changes_review_turn', this.summary.turn))
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text((this.view.index + 1) + ' / ' + this.view.total)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .width('100%')
+      }
+      Row({ space: 8 }) {
+        Text(this.displayLabel())
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.view.total > 1) {
+          this.HeaderCounts(this.currentFile())
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+  }
+
+  @Builder
+  StatusText(label: Resource) {
+    Column() {
+      Text(label)
+        .fontSize(14)
+        .fontColor(Light.TEXT_SECONDARY)
+        .textAlign(TextAlign.Center)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  LoadingView() {
+    Row({ space: 10 }) {
+      LoadingProgress()
+        .width(18)
+        .height(18)
+        .color(Light.ACCENT)
+      Text($r('app.string.mobile_changes_review_loading'))
+        .fontSize(14)
+        .fontColor(Light.TEXT_SECONDARY)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  FailedView() {
+    Column({ space: 12 }) {
+      Text($r('app.string.mobile_changes_review_error'))
+        .fontSize(14)
+        .fontColor(Light.TEXT_SECONDARY)
+      Button() {
+        Text($r('app.string.mobile_changes_review_retry'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.ACCENT)
+      }
+      .height(40)
+      .padding({ left: 20, right: 20 })
+      .backgroundColor(Light.ACCENT_SOFT)
+      .accessibilityText($r('app.string.mobile_changes_review_retry_aria'))
+      .onClick((): void => {
+        this.retry();
+      })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  NoteBanner(label: Resource, warning: boolean) {
+    Text(label)
+      .fontSize(12)
+      .fontColor(warning ? Light.WARNING : Light.TEXT_SECONDARY)
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+  }
+
+  @Builder
+  RowGutter(value: string) {
+    Text(value)
+      .fontSize(11)
+      .fontFamily(this.codeFamily)
+      .fontColor(Light.TEXT_SECONDARY)
+      .textAlign(TextAlign.End)
+      .width(32)
+  }
+
+  @Builder
+  LineRow(row: ReviewRow) {
+    if (row.kind === 'hunk' || row.kind === 'toolhunk') {
+      Text(this.hunkLabel(row))
+        .width('100%')
+        .fontSize(12)
+        .fontFamily(this.codeFamily)
+        .fontColor(Light.ACCENT)
+        .backgroundColor(Light.ACCENT_SOFT)
+        .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+        .wordBreak(WordBreak.BREAK_ALL)
+    } else {
+      Row({ space: 4 }) {
+        this.RowGutter(row.oldNo)
+        this.RowGutter(row.newNo)
+        Text(row.sign)
+          .width(14)
+          .textAlign(TextAlign.Center)
+          .fontSize(this.codeSize)
+          .fontColor(row.kind === 'add' ? Light.SUCCESS : row.kind === 'del' ? Light.DANGER : Light.TEXT_SECONDARY)
+        Text(row.text)
+          .fontSize(this.codeSize)
+          .fontFamily(this.codeFamily)
+          .fontColor(Light.TEXT)
+          .wordBreak(WordBreak.BREAK_ALL)
+          .layoutWeight(1)
+      }
+      .alignItems(VerticalAlign.Top)
+      .width('100%')
+      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+      .backgroundColor(row.kind === 'add' ? Light.SUCCESS_SOFT
+        : row.kind === 'del' ? Light.DANGER_SOFT : Light.SURFACE_ALT)
+    }
+  }
+
+  @Builder
+  TextBody() {
+    if (this.view.rows.length === 0) {
+      this.StatusText(this.noteLabel())
+    } else {
+      if (this.view.note.length > 0) {
+        this.NoteBanner(this.noteLabel(), false)
+      }
+      if (this.view.coarse) {
+        this.NoteBanner($r('app.string.mobile_changes_review_coarse'), true)
+      }
+      if (this.view.truncated) {
+        this.NoteBanner($r('app.string.mobile_changes_review_truncated', MAX_RENDERED_LINES), true)
+      }
+      if (this.view.clipped) {
+        this.NoteBanner($r('app.string.mobile_changes_review_clipped'), true)
+      }
+      List() {
+        LazyForEach(this.rows, (row: ReviewRow) => {
+          ListItem() {
+            this.LineRow(row)
+          }
+        }, (row: ReviewRow): string => row.key)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .cachedCount(6)
+      .scrollBar(BarState.Auto)
+      .padding({ bottom: 8 })
+    }
+  }
+
+  @Builder
+  Pager() {
+    Row({ space: 10 }) {
+      Button() {
+        Text($r('app.string.mobile_changes_review_prev'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(neutralText())
+      }
+      .height(44)
+      .layoutWeight(1)
+      .padding(0)
+      .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+      .systemMaterial(actionButtonMaterial(neutralTint()))
+      .enabled(this.view.index > 0)
+      .opacity(this.view.index > 0 ? 1 : 0.5)
+      .accessibilityText($r('app.string.mobile_changes_review_prev_aria'))
+      .onClick((): void => {
+        this.step(-1);
+      })
+      Button() {
+        Text($r('app.string.mobile_changes_review_next'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
+      }
+      .height(44)
+      .layoutWeight(1)
+      .padding(0)
+      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+      .systemMaterial(actionButtonMaterial(accentTint()))
+      .enabled(this.view.index + 1 < this.view.total)
+      .opacity(this.view.index + 1 < this.view.total ? 1 : 0.5)
+      .accessibilityText($r('app.string.mobile_changes_review_next_aria'))
+      .onClick((): void => {
+        this.step(1);
+      })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 8, bottom: 12 })
+  }
+
+  build() {
+    Column() {
+      this.ReviewHeader()
+      Divider()
+        .strokeWidth(0.5)
+        .color(Light.DIVIDER)
+      if (this.summary.toolOnly === true) {
+        this.NoteBanner($r('app.string.mobile_changes_tool_note'), false)
+      }
+      if (this.view.status === 'loading') {
+        this.LoadingView()
+      } else if (this.view.status === 'failed') {
+        this.FailedView()
+      } else if (this.view.status === 'missing') {
+        this.StatusText($r('app.string.mobile_changes_review_missing'))
+      } else if (this.view.kind === 'binary') {
+        this.StatusText($r('app.string.mobile_changes_review_binary'))
+      } else if (this.view.kind === 'oversized') {
+        this.StatusText($r('app.string.mobile_changes_review_oversized'))
+      } else if (this.view.kind === 'text') {
+        this.TextBody()
+      } else {
+        this.StatusText($r('app.string.mobile_changes_review_missing'))
+      }
+      if (this.view.total > 1) {
+        this.Pager()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+}

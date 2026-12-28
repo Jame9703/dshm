@@ -7,6 +7,7 @@
  * 与 D3 §3.2 / §3.3 的界面规格一一对应。
  */
 
+import { getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson } from 'connection';
 import type { ToolDiff } from './ToolDiff';
 import { mergeQuestionReply } from './QuestionReply';
 import type { AnsweredQuestion } from './QuestionReply';
@@ -54,6 +55,17 @@ export interface MessageAttachment {
 export interface PresentedDocument {
   path: string;
   description: string;
+}
+
+/** write/edit 成功回执中经校验的结构化改动元数据；仅来自真实 tool/result，不访问磁盘。 */
+export interface RecordedToolChange {
+  seq: number;
+  turn: number;
+  callId: string;
+  operation: string;
+  path: string;
+  diffs: ToolDiff[];
+  createdText?: string;
 }
 
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
@@ -124,6 +136,20 @@ export interface TrajectoryItem {
   presentedDocuments?: PresentedDocument[];
   /** `.52 deliverables/presented` 所属轮次 */
   presentedTurn?: number;
+  /** `.52 workspace/changes` 宣告事件的 seq；仅独立只读改动记录携带，不混入普通交付物或工具。 */
+  changeSeq?: number;
+  /** `.52 workspace/changes` 宣告的轮次。 */
+  changeTurn?: number;
+  /** 成功匹配的 write/edit tool/result 事件 seq；仅在真实回执通过校验并配对调用后出现。 */
+  toolChangeSeq?: number;
+  /** 成功匹配的 write/edit tool/result 的 data.turn。 */
+  toolChangeTurn?: number;
+  /** 成功回执的受限改动元数据，供无权威摘要时按轮聚合；不直接作为 git 净差异。 */
+  toolChange?: RecordedToolChange;
+  /** 结果帧暂存的候选回执，仅在与匹配调用帧合并校验通过后才转入 toolChange。 */
+  toolChangeCandidate?: RecordedToolChange;
+  /** 仅 tool/call 帧暂存的轮次，用于与结果帧做跨轮配对校验。 */
+  toolCallTurn?: number;
   /** 交付物大小（字节；0 = 未知） */
   fileSize: number;
   /** 目标/任务标题（仅 GOAL / JOB） */
@@ -292,6 +318,102 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   if (presentedTurn !== undefined) {
     merged.presentedTurn = presentedTurn;
   }
+  // 改动记录坐标成对保留：合并/重放/分页拼接时不得丢失，也不与普通交付物互相覆盖。
+  if (next.changeSeq !== undefined && next.changeTurn !== undefined) {
+    merged.changeSeq = next.changeSeq;
+    merged.changeTurn = next.changeTurn;
+  } else if (previous.changeSeq !== undefined && previous.changeTurn !== undefined) {
+    merged.changeSeq = previous.changeSeq;
+    merged.changeTurn = previous.changeTurn;
+  }
+  // 工具改动回执：仅在调用帧与真实成功结果帧按 callId、turn、工具名全部匹配后才公开坐标。
+  if (next.toolCallTurn !== undefined) {
+    merged.toolCallTurn = next.toolCallTurn;
+  } else if (previous.toolCallTurn !== undefined) {
+    merged.toolCallTurn = previous.toolCallTurn;
+  }
+  const changeReceipt: RecordedToolChange | undefined =
+    next.toolChangeCandidate !== undefined ? next.toolChangeCandidate
+      : (previous.toolChangeCandidate !== undefined ? previous.toolChangeCandidate
+        : (next.toolChange !== undefined ? next.toolChange : previous.toolChange));
+  if (changeReceipt !== undefined && merged.toolState === ToolState.SUCCESS &&
+    previous.callId.length > 0 && next.callId.length > 0 &&
+    previous.callId === changeReceipt.callId && next.callId === changeReceipt.callId &&
+    changeReceipt.callId.length <= 256 && merged.toolCallTurn !== undefined &&
+    merged.toolCallTurn === changeReceipt.turn && Number.isSafeInteger(changeReceipt.turn) &&
+    changeReceipt.turn >= 1 && Number.isSafeInteger(changeReceipt.seq) && changeReceipt.seq >= 1) {
+    if (merged.toolName === 'write' && changeReceipt.operation === 'create') {
+      if (merged.toolDiffStatus === 'empty' && changeReceipt.diffs.length === 0 &&
+        changeReceipt.path.length > 0 && changeReceipt.path.length <= 1024) {
+        const args: Object | undefined = parseJson(merged.toolArgs);
+        const filePath: string | undefined = getString(args, 'file_path');
+        const content: string | undefined = getString(args, 'content');
+        let fileOk: boolean = args !== undefined && filePath !== undefined && content !== undefined &&
+          filePath.length > 0 && filePath.length <= 1024 && filePath.trim().length > 0 &&
+          !/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(filePath) &&
+          content.length <= 65536 && content.indexOf('\u0000') < 0;
+        if (fileOk && filePath !== undefined && content !== undefined) {
+          const absNorm: string = changeReceipt.path.replace(/\\/g, '/');
+          let argNorm: string = filePath.replace(/\\/g, '/');
+          const drive: boolean = /^[A-Za-z]:\//.test(absNorm);
+          if (argNorm.startsWith('/') || /^[A-Za-z]:\//.test(argNorm)) {
+            fileOk = argNorm === absNorm || (drive && argNorm.toLowerCase() === absNorm.toLowerCase());
+          } else {
+            while (argNorm.startsWith('./')) {
+              argNorm = argNorm.substring(2);
+            }
+            fileOk = argNorm.length > 0 && !argNorm.startsWith('/') && !argNorm.includes('..') &&
+              (absNorm.endsWith('/' + argNorm) ||
+                (drive && absNorm.toLowerCase().endsWith('/' + argNorm.toLowerCase())));
+          }
+          if (fileOk) {
+            merged.toolChange = {
+              seq: changeReceipt.seq,
+              turn: changeReceipt.turn,
+              callId: changeReceipt.callId,
+              operation: 'create',
+              path: changeReceipt.path,
+              diffs: [],
+              createdText: content
+            };
+            merged.toolChangeSeq = changeReceipt.seq;
+            merged.toolChangeTurn = changeReceipt.turn;
+          }
+        }
+      }
+    } else if ((merged.toolName === 'write' && changeReceipt.operation === 'update') ||
+      (merged.toolName === 'edit' && changeReceipt.operation === 'edit')) {
+      let diffsOk: boolean = merged.toolDiffStatus === 'applied' && changeReceipt.diffs.length > 0 &&
+        changeReceipt.path.length > 0 && changeReceipt.path.length <= 1024;
+      if (diffsOk) {
+        const parts: ToolDiff[] | undefined = merged.toolDiffs;
+        if (parts === undefined || parts.length !== changeReceipt.diffs.length) {
+          diffsOk = false;
+        } else {
+          for (let i = 0; i < changeReceipt.diffs.length; i++) {
+            if (changeReceipt.diffs[i].path !== changeReceipt.path || parts[i].path !== changeReceipt.path ||
+              parts[i].oldText !== changeReceipt.diffs[i].oldText ||
+              parts[i].newText !== changeReceipt.diffs[i].newText) {
+              diffsOk = false;
+              break;
+            }
+          }
+        }
+      }
+      if (diffsOk) {
+        merged.toolChange = {
+          seq: changeReceipt.seq,
+          turn: changeReceipt.turn,
+          callId: changeReceipt.callId,
+          operation: changeReceipt.operation,
+          path: changeReceipt.path,
+          diffs: changeReceipt.diffs
+        };
+        merged.toolChangeSeq = changeReceipt.seq;
+        merged.toolChangeTurn = changeReceipt.turn;
+      }
+    }
+  }
   merged.fileSize = next.fileSize > 0 ? next.fileSize : previous.fileSize;
   merged.title = next.title.length > 0 ? next.title : previous.title;
   merged.progress = next.progress.length > 0 ? next.progress : previous.progress;
@@ -346,9 +468,24 @@ export function itemsOfKind(items: TrajectoryItem[], kind: TrajectoryKind): Traj
   return out;
 }
 
-/** 本次会话的交付物（右栏「交付物」面板用；保序） */
+/** 本次会话的交付物（右栏「交付物」面板用；保序；排除独立改动只读记录） */
 export function deliverablesOf(items: TrajectoryItem[]): TrajectoryItem[] {
-  return itemsOfKind(items, TrajectoryKind.DELIVERABLE);
+  const out: TrajectoryItem[] = [];
+  const seen: string[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item: TrajectoryItem = items[i];
+    if (item.kind !== TrajectoryKind.DELIVERABLE || item.changeSeq !== undefined || item.changeTurn !== undefined) {
+      continue;
+    }
+    const at: number = seen.indexOf(item.id);
+    if (at >= 0) {
+      out[at] = item;
+      continue;
+    }
+    seen.push(item.id);
+    out.push(item);
+  }
+  return out;
 }
 
 /** 审批风险等级（D3 §3.4：危险动作视觉权重反转） */
