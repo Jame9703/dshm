@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
+const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -103,7 +103,8 @@ function buildHarness(source, sandbox) {
 function makeSandbox(instances) {
   let serial = 0;
   class FakeClient {
-    constructor(sessionId, hostId, changed) {
+    constructor(sessionId, hostId, changed, agentId) {
+      this.agentId = agentId;
       this.serial = ++serial;
       this.sessionId = sessionId;
       this.hostId = hostId;
@@ -167,6 +168,7 @@ function makePanel(Harness) {
   const h = new Harness();
   h.sessionId = 'S';
   h.hostId = '';
+  h.watchToken = 0; h.agents = []; h.bundle = ''; h.bundleStatus = '';
   h.terminalSize = 13;
   h.terminalFamily = '';
   h.shellOptions = []; h.shellToken = 0; h.shellMode = '';
@@ -226,6 +228,48 @@ async function runLogic(source) {
   const sandbox = makeSandbox(instances);
   const Harness = buildHarness(source, sandbox);
   const fresh = () => makePanel(Harness);
+
+  {
+    const h = fresh();
+    const info = {id:'model-id',title:'live',control:'agent'};
+    let push, cancelled = 0, enabled = false;
+    h.canMinimize = () => true;
+    h.source = {
+      watch(id, update) { assert.equal(id,'S'); push=update; return () => cancelled++; },
+      async bundle(on) {
+        if (on === undefined) return enabled ? 'on' : 'off';
+        enabled = on; return 'applied';
+      }
+    };
+    h.aboutToAppear(); await settle();
+    assert.equal(h.bundle,'off');
+    await h.changeBundle();
+    assert.equal(h.bundle,'on');
+    push([info]);
+    await h.changeBundle();
+    assert.ok(enabled, 'must not unload active roster');
+    assert.equal(instances.length,0,'passive until explicit selection');
+    h.viewAgent(info); h.viewAgent(info);
+    assert.equal(h.tabs.length,1);
+    const c = h.activeClient();
+    assert.equal(c.agentId,info.id);
+    assert.equal(c.openCalls,1);
+    c.control='user'; c.canReturn=true; c.emitReady('screen');
+    const handBacks=[];
+    c.handBack=async flag => { handBacks.push(flag);return flag?'returned':'needs-confirmation'; };
+    await h.returnToAgent(true);
+    assert.equal(handBacks.length,0);
+    await h.returnToAgent(false);
+    assert.equal(h.confirmReturn,h.activeId);
+    await h.returnToAgent(true);
+    assert.deepEqual(handBacks,[false,true]);
+    h.release();
+    assert.equal(cancelled,1);
+    push([info]);
+    assert.equal(h.agents.length,0,'stale roster rejected');
+    h.viewAgent(info); assert.equal(h.tabs.length,0);
+    instances.length=0;
+  }
 
   // 默认空闲，不自动分配；手动打开后才有第一个终端。
   {

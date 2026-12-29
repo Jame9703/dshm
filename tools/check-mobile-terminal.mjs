@@ -65,7 +65,7 @@ function mock(code, firstId = 'new-terminal') {
   });
   const socket = { async send(text) { messages.push(JSON.parse(text)); return true; } };
   const carrier = Object.assign(new Mux(), { socket, state: 'open', streams: new Map(), isOpen: () => true });
-  const infoFor = id => ({ id, state: 'running', origin: 'user', cwd: '/example' });
+  const infoFor = (id, extra = {}) => ({ id, state: 'running', origin: 'user', cwd: '/example', ...extra });
   const info = infoFor(firstId);
   const link = Object.assign(new Link(), {
     mux: carrier,
@@ -88,6 +88,12 @@ function mock(code, firstId = 'new-terminal') {
         if (state.renameThrows) throw new Error('rename rejected');
         return { ok: !state.renameFails };
       }
+      if (endpoint === 'terminal/handBack') {
+        assert.equal(typeof args.confirmed, 'boolean', 'handBack requires explicit boolean confirmation');
+        if (state.handBackBefore) await state.handBackBefore(args);
+        if (state.handBackThrows) throw new Error('handBack rejected');
+        return state.handBackResult ?? { ok: true, value: 'returned' };
+      }
       assert.equal(endpoint, 'terminal/close');
       assert.ok(uuids.has(args.id), 'close must target a created terminal');
       if (state.closeFailIds?.has(args.id)) return { ok: false };
@@ -99,10 +105,13 @@ function mock(code, firstId = 'new-terminal') {
     return new MobileTerminalClient(sessionId, 'host', () => {});
   };
   const terminal = createClient(firstId);
+  const observe = (agentId, sessionId = 'S') => new MobileTerminalClient(sessionId, 'host', () => {}, agentId);
   const spawn = (id, sessionId = 'S') => createClient(id, sessionId);
   const inputs = () => messages.filter(m => m.type === 'item');
   const closes = () => calls.filter(c => c.endpoint === 'terminal/close');
   const renames = () => calls.filter(c => c.endpoint === 'terminal/rename');
+  const handBacks = () => calls.filter(c => c.endpoint === 'terminal/handBack');
+  const creates = () => calls.filter(c => c.endpoint === 'terminal/create');
   const openTerminal = async (target, terminalInfo, shell) => {
     const before = messages.length;
     await target.open(shell);
@@ -126,8 +135,8 @@ function mock(code, firstId = 'new-terminal') {
     return opened.sink;
   };
   const baseline = { type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info };
-  return { terminal, spawn, open, openTerminal, baseline, info, infoFor, state, carrier, messages, inputs, closes,
-    renames, calls, timers };
+  return { terminal, spawn, observe, open, openTerminal, baseline, info, infoFor, state, carrier, messages, inputs, closes,
+    renames, handBacks, creates, calls, timers };
 }
 
 async function verify(clientSource, muxSource) {
@@ -554,6 +563,132 @@ async function verify(clientSource, muxSource) {
     assert.equal(inputs().length, 1);
     await terminal.stop();
   }
+  {
+    const AGENT = 'agent-terminal';
+    const { observe, state, messages, inputs, closes, handBacks, creates, carrier, timers, infoFor,
+      openTerminal } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user' });
+    assert.equal(messages.length + creates().length, 0, 'no automatic opening for agent terminal');
+    const opened = await openTerminal(agent, agentInfo);
+    assert.equal(creates().length, 0, 'agent terminal opens without create');
+    assert.equal(closes().length, 0, 'agent terminal never closes');
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info: agentInfo });
+    assert.equal(agent.control, 'user', 'agent terminal control');
+    assert.equal(agent.canReturn, true, 'user control may return after explicit confirmation');
+    assert.equal(agent.writable, true);
+    assert.equal(agent.status, 'ready');
+    assert.equal(agent.directory, '/example');
+    await agent.send('echo hi');
+    assert.deepEqual(inputs(), [{ type: 'item', streamId: opened.attachId,
+      value: { type: 'write', sequence: 1, data: 'echo hi\r', typed: true } }], 'typed agent write');
+    assert.equal(await agent.handBack(true), 'unavailable', 'handBack waits for pending write');
+    assert.equal(handBacks().length, 0);
+    opened.sink.onItem({ type: 'ack', sequence: 1 });
+    assert.equal(agent.acknowledged, 1);
+    state.handBackResult = { ok: true, value: 'needs-confirmation' };
+    assert.equal(await agent.handBack(false), 'needs-confirmation');
+    assert.deepEqual(handBacks().map(c => c.args.confirmed), [false], 'explicit handBack confirmation forwarded');
+    const gate = Promise.withResolvers();
+    state.handBackBefore = () => gate.promise;
+    state.handBackResult = { ok: true, value: 'returned' };
+    const pendingReturn = agent.handBack(true);
+    await settle();
+    assert.equal(handBacks().length, 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(handBacks().at(-1).args)),
+      { agentId: 'S', id: AGENT, confirmed: true });
+    const duplicateReturn = agent.handBack(true);
+    let duplicateResult = 'pending';
+    duplicateReturn.then(value => { duplicateResult = value; });
+    await settle();
+    assert.equal(duplicateResult, 'unavailable', 'duplicate handBack confirmation rejected while pending');
+    assert.equal(handBacks().length, 2);
+    const beforeReturnWrite = inputs().length;
+    await agent.send('blocked-while-returning');
+    assert.equal(inputs().length, beforeReturnWrite, 'no write while handBack pending');
+    gate.resolve();
+    assert.equal(await pendingReturn, 'returned');
+    opened.sink.onItem({ type: 'state', info: { ...agentInfo, control: 'agent' }, writable: false });
+    assert.equal(agent.control, 'agent');
+    assert.equal(agent.canReturn, false);
+    assert.equal(agent.writable, false);
+    assert.equal(agent.status, 'readonly');
+    assert.equal(await agent.handBack(true), 'unavailable', 'no duplicate handBack after control returned');
+    assert.equal(handBacks().length, 2);
+    await agent.send('after-return');
+    assert.equal(inputs().length, beforeReturnWrite, 'no write after control invalidation');
+    await agent.stop();
+    assert.equal(closes().length, 0, 'agent terminal stop never closes');
+    assert.equal(creates().length, 0, 'agent terminal never creates');
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  for (const [label, extra] of [
+    ['id', { id: 'other-terminal' }],
+    ['origin', { origin: 'user' }],
+    ['control', { control: 'shell' }]
+  ]) {
+    const AGENT = 'agent-' + label;
+    const { observe, inputs, closes, handBacks, creates, carrier, timers, infoFor, openTerminal } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user' });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true,
+      info: { ...agentInfo, ...extra } });
+    await settle();
+    assert.equal(agent.status, 'failed', 'reject agent snapshot ' + label);
+    assert.equal(agent.writable, false);
+    assert.equal(await agent.handBack(true), 'unavailable');
+    assert.equal(handBacks().length, 0);
+    const before = inputs().length;
+    await agent.send('nope');
+    assert.equal(inputs().length, before);
+    assert.equal(creates().length, 0);
+    assert.equal(closes().length, 0, 'rejected agent snapshot never closes');
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  for (const [control, released] of [['agent', false], ['user', true]]) {
+    const AGENT = 'agent-control-' + control;
+    const { observe, handBacks, creates, closes, carrier, timers, infoFor, openTerminal } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true,
+      info: { ...agentInfo, ...(released ? { agentReleased: true } : {}) } });
+    assert.equal(agent.control, control);
+    assert.equal(agent.canReturn, false, 'control cannot return without live ownership');
+    assert.equal(await agent.handBack(true), 'unavailable');
+    assert.equal(handBacks().length, 0);
+    assert.equal(creates().length, 0);
+    assert.equal(closes().length, 0);
+    await agent.stop();
+    assert.equal(closes().length, 0);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  {
+    const AGENT = 'agent-stale';
+    const { observe, state, inputs, closes, handBacks, creates, carrier, timers, infoFor, openTerminal } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user' });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info: agentInfo });
+    state.session = 'other';
+    await agent.send('stale-agent');
+    assert.equal(inputs().length, 0, 'stale agent target cannot write');
+    assert.equal(await agent.handBack(true), 'unavailable', 'stale agent target cannot hand back');
+    assert.equal(handBacks().length, 0);
+    assert.equal(closes().length, 0);
+    assert.equal(creates().length, 0);
+    await agent.stop();
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  {
+    const { terminal, open, baseline, handBacks } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    assert.equal(await terminal.handBack(true), 'unavailable', 'user terminal cannot hand back agent control');
+    assert.equal(handBacks().length, 0);
+    await terminal.stop();
+  }
 }
 
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
@@ -579,6 +714,42 @@ assert.match(panel, /private clearDisplay\(\): void \{[\s\S]*?clearScreen\(\)[\s
 assert.match(panel, /systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \? accentTint\(\) : dangerTint\(\)\)\)/,
   'bottom immersive button retained');
 assert.match(panel, /systemMaterial\(actionButtonMaterial\(accentTint\(\)\)\)/, 'run button retained');
+// Feed actual wire envelopes through RemoteMux so a dropped array cannot look like an idle roster.
+function verifyRoster(muxSource) {
+  const code = [
+    read(connection + 'JsonValue.ets').replaceAll('export ', ''),
+    'class Mux {', ...['open','cancel','handleFrame'].map(n => method(muxSource.replace('private handleFrame','handleFrame'),n)), '}',
+    client.slice(client.indexOf('const TERMINAL_BUNDLE:'),client.indexOf('const OUTPUT_LIMIT:')).replaceAll('export ', ''),
+    '({Mux, AgentTerminalSource})'
+  ].join('\n');
+  let number=0;
+  const messages=[], result=[];
+  const hub = {snapshot:()=>({selectedSessionId:'S'}),terminalConnection:()=>link};
+  const {Mux, AgentTerminalSource}=runInNewContext(stripTypeScriptTypes(code),{
+    MuxState:{OPEN:'open'},SessionHub:{shared:()=>hub}, randomId:()=>String(++number),buildArgs:(_,value)=>value
+  });
+  const transport=Object.assign(new Mux(),{streams:new Map(),isOpen:()=>true,socket:{async send(text){messages.push(JSON.parse(text))}}});
+  const link={openStream(endpoint,args,sink){
+    const id=transport.open(endpoint,JSON.stringify({args}),sink);
+    return ()=>transport.cancel(id);
+  }};
+  const roster=new AgentTerminalSource();
+  assert.equal(roster.watch('wrong',()=>{}),undefined);
+  const cancel=roster.watch('S',items=>result.push(items));
+  assert.equal(messages[0].endpoint,'terminal/watch');
+  assert.deepEqual(messages[0].payload.args,{sessionId:'S'});
+  const row={id:'term-1',origin:'agent',state:'running',control:'agent',title:'agent shell'};
+  const emit=(value,streamId=messages[0].streamId)=>transport.handleFrame(JSON.stringify({type:'item',streamId,value}));
+  emit([row,row,{...row,id:'other',origin:'user'},{...row,id:'done',state:'exited'}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)),[[{id:'term-1',title:'agent shell',control:'agent'}]]);
+  emit([]); assert.equal(result[1].length,0);
+  const second=transport.open('session/follow','{}',{onItem:v=>result.push(v)});
+  emit([row],second); assert.equal(result.length,2);
+  emit({kind:'update'},second); assert.equal(result[2].kind,'update');
+  cancel();const total=result.length;emit([row]);assert.equal(result.length,total);assert.equal(result.at(-1).length,0);
+}
+verifyRoster(mux);
+assert.throws(()=>verifyRoster(mux.replace("terminalRoster: endpoint === 'terminal/watch'",'terminalRoster: false')),assert.AssertionError);
 await verify(client, mux);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(client.replace('if (!this.hostId) return;', ''), mux), /no control input/);
@@ -611,5 +782,25 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(client.replace(
     'return renamed?.ok === true && this.canRename();',
     'return this.canRename();'), mux), /host rejection is not optimistic/);
+  await assert.rejects(verify(client.replace(
+    'if (this.observing) {\n      this.retain();\n      return;\n    }', ''), mux),
+    /0 !== 1|create must use|agent terminal opens without create/);
+  await assert.rejects(verify(client.replace(
+    "getString(info, 'origin') !== (this.observing ? 'agent' : 'user')",
+    "getString(info, 'origin') !== 'user'"), mux), /agent terminal control/);
+  await assert.rejects(verify(client.replace(
+    "getString(info, 'id') !== this.id || ", ''), mux), /reject agent snapshot id/);
+  await assert.rejects(verify(client.replace(
+    "if (this.control !== 'agent' && this.control !== 'user') { this.fail(); return; }", ''), mux),
+    /reject agent snapshot control/);
+  await assert.rejects(verify(client.replace("'confirmed': confirmed", "'confirmed': true"), mux),
+    /explicit handBack confirmation forwarded/);
+  await assert.rejects(verify(client.replace(
+    'this.pending || this.returning || !this.hub.snapshot().connected',
+    'this.pending || !this.hub.snapshot().connected'), mux), /duplicate handBack confirmation rejected/);
+  await assert.rejects(verify(client.replace(
+    '    if (this.allocated) {\n      this.status = \'stopping\';',
+    '    if (this.allocated || this.observing) {\n      this.status = \'stopping\';'), mux),
+    /close must target|agent terminal stop never closes|agent terminal never closes/);
 }
 console.log('PASS mobile terminal: create, hold, duplex input, output, acknowledgement, history and clear');

@@ -1,5 +1,21 @@
 {
   "string": [
+    { "name": "mobile_terminal_manual", "value": "手动终端" },
+    { "name": "mobile_terminal_view", "value": "查看终端" },
+    { "name": "mobile_terminal_agent", "value": "模型" },
+    { "name": "mobile_terminal_agent_feature", "value": "模型持久终端" },
+    { "name": "mobile_terminal_agent_hint", "value": "本机所有会话生效，允许模型打开交互式终端" },
+    { "name": "mobile_terminal_enable", "value": "启用" },
+    { "name": "mobile_terminal_disable", "value": "停用" },
+    { "name": "mobile_terminal_restart", "value": "已保存，重启应用后生效" },
+    { "name": "mobile_terminal_change_failed", "value": "更改未确认，请重新打开终端核对" },
+    { "name": "mobile_terminal_agent_active", "value": "模型控制中 · 发送即接管" },
+    { "name": "mobile_terminal_user_active", "value": "你已接管" },
+    { "name": "mobile_terminal_return", "value": "交还模型" },
+    { "name": "mobile_terminal_confirm", "value": "确认交还" },
+    { "name": "mobile_terminal_confirm_hint", "value": "前台程序可能仍在运行，交还后它会收到模型输入。是否继续？" },
+    { "name": "mobile_terminal_return_failed", "value": "暂时无法交还，请检查终端状态" },
+    { "name": "mobile_terminal_detach", "value": "断开" },
     {
       "name": "mobile_terminal_shell",
       "value": "选择 Shell"
@@ -22,7 +38,7 @@
     },
     {
       "name": "mobile_terminal_idle",
-      "value": "收起可保留终端，关闭浮窗或离开会话会释放全部终端。"
+      "value": "收起可保留手动终端，关闭或离开会话会释放它们。"
     },
     {
       "name": "mobile_terminal_minimize",
@@ -74,7 +90,7 @@
     },
     {
       "name": "mobile_terminal_local",
-      "value": "本机逐行执行，切换目录和设置变量仅对当前行有效。请只运行可信命令，关闭终端后命令可能仍在运行。"
+      "value": "仅运行可信命令。目录和变量仅对当前行有效，关闭后命令可能仍在运行。"
     },
     {
       "name": "mobile_terminal_remote",

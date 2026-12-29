@@ -1,5 +1,5 @@
 /**
- * One user-created, session-scoped shell. Retain and attach belong to a
+ * One session-scoped terminal. Only a manually allocated shell is ours to close. Retain and attach belong to a
  * single physical connection. Never replay a write after a lost response.
  */
 import { util } from '@kit.ArkTS';
@@ -12,6 +12,72 @@ import { KEY_ACTIVE_HOST_ID } from 'platform';
 export interface MobileTerminalShell {
   name: string;
   path: string;
+}
+
+const TERMINAL_BUNDLE: string = '@deepseek-ai/dsh-experimental-terminal-bundle';
+
+export interface AgentShell {
+  id: string;
+  title: string;
+  control: string;
+}
+
+/** Passive roster only. Attaching to a terminal may displace another window's input stream. */
+export class AgentTerminalSource {
+  private readonly hub: SessionHub = SessionHub.shared();
+
+  watch(session: string, update: (items: AgentShell[]) => void): (() => void) | undefined {
+    if (!session || this.hub.snapshot().selectedSessionId !== session) { return undefined; }
+    const params: Record<string, Object> = { 'sessionId': session };
+    const args = buildArgs('terminal/watch', params);
+    if (!args) { return undefined; }
+    const sink: StreamSink = {
+      onItem: (value: Object): void => {
+        if (!Array.isArray(value)) { update([]); return; }
+        const list: AgentShell[] = [];
+        const rows: Object[] = value;
+        for (const row of rows) {
+          const id = getString(row, 'id') ?? '';
+          const control = getString(row, 'control') ?? '';
+          if (!id || id.length > 256 || /[\s\x00-\x1f\x7f]/.test(id) || getString(row, 'origin') !== 'agent' ||
+            getString(row, 'state') !== 'running' || (control !== 'agent' && control !== 'user') ||
+            list.some((item: AgentShell): boolean => item.id === id)) { continue; }
+          const title = (getString(row, 'title') ?? '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+          list.push({ id: id, title: title.slice(0, 120), control: control });
+        }
+        update(list);
+      },
+      onError: (_code: string, _message: string): void => { update([]); },
+      onEnd: (): void => { update([]); }
+    };
+    return this.hub.terminalConnection().openStream('terminal/watch', args, sink);
+  }
+
+  async bundle(enable?: boolean): Promise<string> {
+    if (AppStorage.get<string>(KEY_ACTIVE_HOST_ID) || !this.hub.snapshot().connected) { return ''; }
+    const method = enable === undefined ? 'pluginManager/listBundles' : 'pluginManager/setBundleEnabled';
+    const options: Record<string, Object> = { 'names': [TERMINAL_BUNDLE] };
+    const params: Record<string, Object> = enable === undefined ? { 'options': options } :
+      { 'name': TERMINAL_BUNDLE, 'enabled': enable };
+    const args = buildArgs(method, params);
+    if (!args) { return ''; }
+    const response = await this.hub.terminalConnection().call(method, args, { timeoutMs: 30000, allowAuthRetry: false });
+    if (!response.ok) { return ''; }
+    if (enable !== undefined) {
+      if (getString(response.value, 'target') !== TERMINAL_BUNDLE ||
+        getBoolean(response.value, 'enabled') !== enable) { return ''; }
+      return getString(response.value, 'application') ?? '';
+    }
+    if (!Array.isArray(response.value)) { return ''; }
+    const rows: Object[] = response.value;
+    for (const row of rows) {
+      if (getString(row, 'name') !== TERMINAL_BUNDLE || getBoolean(row, 'official') !== true ||
+        getString(row, 'availability') === 'missing' || getString(row, 'readOnlyReason')) { continue; }
+      const enabled = getBoolean(row, 'enabled');
+      if (enabled !== undefined) { return enabled ? 'on' : 'off'; }
+    }
+    return '';
+  }
 }
 
 const OUTPUT_LIMIT: number = 24576;
@@ -64,7 +130,11 @@ export class MobileTerminalClient {
   writable: boolean = false;
   pending: boolean = false;
   acknowledged: number = 0;
-  private readonly id: string = randomUuid();
+  private readonly id: string;
+  private readonly observing: boolean;
+  control: string = '';
+  canReturn: boolean = false;
+  returning: boolean = false;
   private readonly hub: SessionHub = SessionHub.shared();
   private readonly connection: Connection = this.hub.terminalConnection();
   private readonly revision: number = this.hub.terminalHostRevision();
@@ -90,7 +160,9 @@ export class MobileTerminalClient {
   private historyDraft: string = '';
   private inflight: string = '';
 
-  constructor(sessionId: string, hostId: string, changed: () => void) {
+  constructor(sessionId: string, hostId: string, changed: () => void, agentId: string = '') {
+    this.observing = agentId.length > 0;
+    this.id = agentId || randomUuid();
     this.sessionId = sessionId;
     this.hostId = hostId;
     this.changed = changed;
@@ -226,6 +298,10 @@ export class MobileTerminalClient {
     this.directory = getString(env.value, 'cwd') ?? '';
     this.inputBytes = Math.min(INPUT_LIMIT, getNumber(env.value, 'maxInputBytes') ?? 0);
     this.frameBytes = Math.min(this.frameBytes, getNumber(env.value, 'maxBufferedBytes') ?? 0);
+    if (this.observing) {
+      this.retain();
+      return;
+    }
     const request: Record<string, Object> = {
       'id': this.id,
       'cols': Math.min(80, getNumber(env.value, 'maxCols') ?? 80),
@@ -249,6 +325,10 @@ export class MobileTerminalClient {
     }
     this.owned = true;
     this.directory = getString(created.value, 'cwd') ?? this.directory;
+    this.retain();
+  }
+
+  private retain(): void {
     this.waitForReply();
     const sink: StreamSink = {
       onItem: (value: Object): void => {
@@ -292,7 +372,7 @@ export class MobileTerminalClient {
     }
     if (type === 'snapshot' || type === 'state') {
       const info: Object | undefined = getRecord(value, 'info');
-      if (getString(info, 'id') !== this.id || getString(info, 'origin') !== 'user') {
+      if (getString(info, 'id') !== this.id || getString(info, 'origin') !== (this.observing ? 'agent' : 'user')) {
         this.fail();
         return;
       }
@@ -313,6 +393,12 @@ export class MobileTerminalClient {
       if (getString(info, 'state') !== 'running') {
         this.stop('closed').catch((_err: Object): void => {});
         return;
+      }
+      if (this.observing) {
+        this.control = getString(info, 'control') ?? '';
+        if (this.control !== 'agent' && this.control !== 'user') { this.fail(); return; }
+        this.directory = getString(info, 'cwd') ?? this.directory;
+        this.canReturn = this.control === 'user' && getBoolean(info, 'agentReleased') !== true;
       }
       this.writable = getBoolean(value, 'writable') === true;
       this.status = this.writable ? 'ready' : 'readonly';
@@ -379,7 +465,7 @@ export class MobileTerminalClient {
 
   private async writeInput(data: string, line: string): Promise<void> {
     const stream: DuplexStream | undefined = this.stream;
-    if (stream === undefined || !this.writable || this.pending || !this.current()) return;
+    if (stream === undefined || !this.writable || this.pending || this.returning || !this.current()) return;
     const command: Record<string, Object> = {
       'type': 'write', 'sequence': this.inputSequence + 1, 'typed': true, 'data': data
     };
@@ -397,6 +483,20 @@ export class MobileTerminalClient {
     this.waitForReply();
     this.changed();
     if (!await stream.send(command) && this.pending) this.fail();
+  }
+
+  async handBack(confirmed: boolean): Promise<string> {
+    if (!this.observing || !this.current() || !this.writable || !this.canReturn ||
+      this.pending || this.returning || !this.hub.snapshot().connected) { return 'unavailable'; }
+    this.returning = true;
+    this.changed();
+    const response = await this.call('terminal/handBack', {
+      'agentId': this.sessionId, 'id': this.id, 'confirmed': confirmed
+    });
+    this.returning = false;
+    if (!this.current()) { return 'unavailable'; }
+    this.changed();
+    return response?.ok && typeof response.value === 'string' ? response.value : 'unavailable';
   }
 
   private canRename(): boolean {

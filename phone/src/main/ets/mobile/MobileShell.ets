@@ -190,6 +190,7 @@ import { nativeFontList, terminalFontSize, transcriptMode } from './MobileSettin
 import { importableDocument, importDocumentCopy } from './MobileDocumentImport';
 import { MobileScanner, mobileScanAvailable } from './MobileScan';
 import type { MobileScanResult } from './MobileScan';
+import { AgentTerminalSource } from './MobileTerminalClient';
 import { MobileTerminalPanel, MobileTerminalShelf } from './MobileTerminalPanel';
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileFeedback } from './MobileFeedback';
@@ -824,6 +825,7 @@ export struct MobileShell {
   @State private showCodeWork: boolean = true;
   @State private chatTextFamily: string = '';
   @State private chatCodeFamily: string = 'monospace';
+  @State private terminalExpanded: boolean = false;
   private terminalShelf: MobileTerminalShelf = new MobileTerminalShelf();
   @State private chatTerminalFamily: string = 'monospace';
   @State private expandedTurns: string[] = [];
@@ -3545,6 +3547,10 @@ export struct MobileShell {
     const parentNow: string = snapshot.subagentParentId ?? '';
     const archiveInputBlocked: boolean = archivedNow.includes(selectedNow) ||
       (parentNow.length > 0 && archivedNow.includes(parentNow));
+    if (this.sheet === 'terminal' && (selectionChanged || !snapshot.connected || !this.detailOpen ||
+      archiveInputBlocked || snapshot.subagentReadOnly || previous?.sessionActionHost !== snapshot.sessionActionHost)) {
+      this.closeSheet();
+    }
     if (this.terminalShelf?.tabs.length && (!snapshot.connected || !this.detailOpen || archiveInputBlocked ||
       !this.terminalShelf.matches(selectedNow, this.activeHostId, this.hub.terminalHostRevision()))) {
       this.terminalShelf.release();
@@ -11142,6 +11148,14 @@ export struct MobileShell {
     this.hub.openFile(page.path, page.name, line, true).catch((_err: Object) => {});
   }
 
+  private openSessionTerminal(): void {
+    if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration) || !this.snap.connected ||
+      this.snap.subagentReadOnly || this.archiveSendBlocked()) { return; }
+    this.notice = '';
+    this.terminalExpanded = this.terminalShelf.tabs.length > 0;
+    this.showSheet('terminal');
+  }
+
   private onComposerChip(kind: string): void {
     if (kind === 'model') {
       this.openModelSheet();
@@ -11150,10 +11164,7 @@ export struct MobileShell {
     } else if (kind === 'commands') {
       this.openCommandsSheet();
     } else if (kind === 'terminal') {
-      if (this.detailOpen && this.snap.selectedSessionId && this.snap.selectedSessionId === this.hub.snapshot().selectedSessionId) {
-        this.notice = '';
-        this.showSheet('terminal');
-      }
+      this.openSessionTerminal();
     } else if (kind === 'files') {
       this.openFilesSheet();
     } else if (kind === 'attach') {
@@ -16180,6 +16191,15 @@ export struct MobileShell {
         this.ToolImageGallery(item)
       }
       if (this.isToolExpanded(item.id)) {
+        if ((item.toolName === 'terminal_open' || item.toolName === 'terminal_send' ||
+          item.toolName === 'terminal_list' || item.toolName === 'terminal_read') &&
+          item.toolState !== ToolState.FAILED && !this.snap.subagentReadOnly && !this.archiveSendBlocked()) {
+          Button($r('app.string.mobile_terminal_view')).fontSize(14).fontColor(Light.ACCENT).height(38)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .onClick((): void => {
+              if (this.snap.trajectory.includes(item)) { this.openSessionTerminal(); }
+            })
+        }
         if (this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
           Row({ space: 8 }) {
             Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
@@ -28551,7 +28571,8 @@ export struct MobileShell {
         .padding({ left: 9, right: 9 })
       } else if (this.sheet === 'terminal' && this.detailOpen && this.snap.selectedSessionId.length > 0) {
         MobileTerminalPanel({
-          shelf: this.terminalShelf, revision: this.hub.terminalHostRevision(),
+          onExpanded: (expanded: boolean): void => { this.terminalExpanded = expanded; },
+          source: new AgentTerminalSource(), shelf: this.terminalShelf, revision: this.hub.terminalHostRevision(),
           canMinimize: this.terminalGuard(),
           dismiss: (): void => { this.closeSheet(); },
           sessionId: this.snap.selectedSessionId, hostId: this.activeHostId,
@@ -29201,6 +29222,7 @@ export struct MobileShell {
             : this.sheet === 'sentDocument' ? SheetSize.LARGE
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
+            : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
             : this.sheet === 'officeReveal' ? (this.officeHeight > 0 ? this.officeHeight : SheetSize.LARGE)
             : this.sheet === 'compactPreview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 364

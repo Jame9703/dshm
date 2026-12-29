@@ -26,7 +26,7 @@
 import { webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { getString, getRecord, parseJson, stringifyJson } from './JsonValue';
+import { getString, getRecord, getArray, parseJson, stringifyJson } from './JsonValue';
 import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { StreamSink } from './Types';
 
@@ -37,6 +37,7 @@ const TAG: string = 'DSHM-Mux';
 /** 一条逻辑流的本地记账 */
 interface LogicalStream {
   streamId: string;
+  terminalRoster: boolean;
   sink: StreamSink;
   /** 流是否已进入终态（避免重复回调） */
   settled: boolean;
@@ -583,7 +584,8 @@ export class RemoteMux {
     }
     const type: string | undefined = getString(frame, 'type');
     if (type === 'item') {
-      const value: Object | undefined = getRecord(frame, 'value');
+      // terminal/watch publishes a complete WebTerminalInfo[] (including [] on last exit).
+      const value: Object | undefined = stream.terminalRoster ? getArray(frame, 'value') : getRecord(frame, 'value');
       if (value !== undefined) {
         stream.sink.onItem(value);
       }
@@ -627,7 +629,7 @@ export class RemoteMux {
       return undefined;
     }
     const streamId: string = randomId();
-    this.streams.set(streamId, { streamId: streamId, sink: sink, settled: false });
+    this.streams.set(streamId, { streamId: streamId, sink: sink, settled: false, terminalRoster: endpoint === 'terminal/watch' });
     const payload: Object | undefined = parseJson(payloadJson);
     const frame: Record<string, Object> = {
       'type': 'open',
