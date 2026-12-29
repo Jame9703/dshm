@@ -351,3 +351,49 @@ export function liveMarkdownTable(source: string, previous?: LiveMarkdownTable):
   const table: MarkdownTable = { rows: rows, align: base.align, widths: base.widths };
   return { prefix: source.substring(0, start), committed: committed, table: table };
 }
+
+// The shared parser intentionally preserves pipe lines as a single paragraph.
+// Find table boundaries only inside such paragraphs, never inside fenced code.
+function tableOpener(lines: string[], index: number): boolean {
+  if (index + 1 >= lines.length || !lines[index].includes('|')) return false;
+  const divider = lines[index + 1];
+  if (!divider.includes('-') || !divider.includes('|') || /[^|:\- \t]/.test(divider)) return false;
+  const header = parseRow(lines[index], MAX_COLUMNS);
+  if (!header || header.length < 2 || startsBlock(lines[index].trim())) return false;
+  const cells = parseRow(divider, header.length);
+  return !!cells && cells.length === header.length &&
+    cells.every((cell: string): boolean => alignmentOf(cell) !== undefined);
+}
+
+function hasCellBoundary(line: string): boolean {
+  for (let pos = line.indexOf('|'); pos >= 0; pos = line.indexOf('|', pos + 1)) {
+    if (!escapedPipe(line, pos)) return true;
+  }
+  return false;
+}
+
+/** Empty means keep the existing block and its inline spans. Preserve every source line. */
+export function splitTableParagraph(text: string): string[] {
+  if (text.length > MAX_SOURCE_BYTES || !text.includes('|') || !text.includes('\n') ||
+    !text.includes('-')) return [];
+  const lines = text.split('\n');
+  const parts: string[] = [];
+  let start = 0;
+  let index = 0;
+  while (index + 1 < lines.length) {
+    if (!tableOpener(lines, index)) {
+      index++;
+      continue;
+    }
+    if (start < index) parts.push(lines.slice(start, index).join('\n'));
+    let end = index + 2;
+    while (end < lines.length && hasCellBoundary(lines[end]) && !tableOpener(lines, end)) end++;
+    if (index === 0 && end === lines.length) return [];
+    parts.push(lines.slice(index, end).join('\n'));
+    start = end;
+    index = end;
+  }
+  if (!parts.length) return [];
+  if (start < lines.length) parts.push(lines.slice(start).join('\n'));
+  return parts;
+}

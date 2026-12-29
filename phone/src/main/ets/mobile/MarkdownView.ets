@@ -7,7 +7,7 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
-import { liveMarkdownTable, parseMarkdownTable } from './MobileMarkdownTable';
+import { liveMarkdownTable, parseMarkdownTable, splitTableParagraph } from './MobileMarkdownTable';
 import type { LiveMarkdownTable, MarkdownTable } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
 import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
@@ -342,6 +342,24 @@ export struct MarkdownView {
     return start >= 0 && start < this.visibleTextOf(block).length ? start : -1;
   }
 
+  private separateTables(blocks: MdBlock[]): MdBlock[] {
+    let result: MdBlock[] | undefined = undefined;
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      const parts = block.kind === MdBlockKind.PARAGRAPH ? splitTableParagraph(block.text) : [];
+      if (!parts.length) {
+        result?.push(block);
+        continue;
+      }
+      if (!result) result = blocks.slice(0, i);
+      for (const part of parts) {
+        result.push({ kind: MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '',
+          closed: true, spans: parseInline(part), text: part });
+      }
+    }
+    return result ?? blocks;
+  }
+
   private blocksFor(text: string): MdBlock[] {
     if (text === this.parsedText && this.parsedStreaming === this.streaming) {
       this.blockFadeStart = [];
@@ -349,7 +367,8 @@ export struct MarkdownView {
     }
     const previousBlocks: MdBlock[] = this.blocks;
     const previousText: string = this.parsedText;
-    const next: MdBlock[] = parseMarkdown(text);
+    const parsed = parseMarkdown(text);
+    const next: MdBlock[] = text.includes('|') ? this.separateTables(parsed) : parsed;
     const oldTables = this.liveTables;
     let tables: Array<LiveMarkdownTable | undefined> | undefined = undefined;
     if (this.streaming && text.includes('|')) {

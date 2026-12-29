@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const tableSource = read('phone/src/main/ets/mobile/MobileMarkdownTable.ets').replaceAll('export ', '');
-const liveMarkdownTable = runInNewContext(stripTypeScriptTypes(tableSource) + '\nliveMarkdownTable');
+const {liveMarkdownTable, splitTableParagraph} = runInNewContext(stripTypeScriptTypes(tableSource) + '\n({liveMarkdownTable, splitTableParagraph})');
 const model = read('appstate/src/main/ets/model/Markdown.ets');
 const source = read('phone/src/main/ets/mobile/MarkdownView.ets');
 // strip 模式不转换 TS 枚举，取实际 MdBlockKind 值给同一份解析器使用。
@@ -243,7 +243,7 @@ function verify(view) {
     .map(method => method.text).join('\n');
   let parses = 0;
   const create = runInNewContext(stripTypeScriptTypes('() => new class {\n' + methods + '\n}'), {
-    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable
+    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable, splitTableParagraph
   });
   function newState(streaming) {
     const state = create();
@@ -419,6 +419,20 @@ function verify(view) {
   assert.match(live,/scrollable\(ScrollDirection.Horizontal\)/);
   assert.match(live,/this.liveTableCount\(index, this.text\)/);
   assert.match(methodOf(markdown,'liveGrid','MarkdownView').inner,/this.liveTableRows\(index, this.text\)/);
+  const mixed = newStreamState();
+  const prefix = 'Before **table**\n| Name | Qty |\n| :--- | ---: |\n| Apple | 17 |';
+  const before = mixed.blocksFor(prefix);
+  assert.equal(before.length, 2);
+  assert.ok(before[0].spans.some(s => s.bold));
+  assert.equal(mixed.liveTableCount(1,''),1);
+  const key = mixed.blockKey(1);
+  const completed = mixed.blocksFor(prefix + '\n| Berry | 24 |\nTotal 41');
+  assert.equal(completed.length,3);
+  assert.equal(mixed.blockKey(1),key);
+  assert.equal(mixed.liveTableCount(1,''),2);
+  assert.equal(completed[1].text, prefix.slice(prefix.indexOf('|')) + '\n| Berry | 24 |');
+  assert.equal(completed[2].text,'Total 41');
+  assert.equal(mixed.blocksFor('~~~md\n' + prefix + '\n~~~')[0].kind, MdBlockKind.CODE);
   const tableStream = newStreamState();
   const head = '| Key | Count |\n| :-- | --: |\n';
   tableStream.blocksFor(head + '| one | 1 |\n| two | 2');
@@ -629,6 +643,7 @@ if (process.argv.includes('--self-test')) {
     ['this.blocksFor(this.text)', 'this.blocks'],
     ['(start: number): string => String(start)', "(start: number): string => 'fixed'"],
     ['this.toggleCodeWrap(key)', 'this.toggleCodeWrap("a")'],
+    ['this.separateTables(parsed)', 'parsed'],
     ['before.table.align === after.table.align','false'],
     ['this.parsedStreaming === this.streaming','true'],
     ['.scrollable(ScrollDirection.Horizontal)', '.scrollable(ScrollDirection.Vertical)'],

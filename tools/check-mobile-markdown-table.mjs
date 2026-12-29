@@ -78,12 +78,28 @@ function checkStreaming(text) {
   assert.equal(wider.table.widths[2],220);
   assert.equal(stream(head+'a|b\n'.repeat(1001)),undefined);
 }
+function checkSplit(text) {
+  const split = runInNewContext(stripTypeScriptTypes(text).replaceAll('export ', '') + '\nsplitTableParagraph');
+  const table = '| A | B |\n| :--- | ---: |\n| x | 7 |';
+  const next = 'Name | Qty\n--- | ---\nY | 8';
+  for(const parts of [['before',table], [table,'after'], ['before',table,'after'], [table,next],
+    ['before\nx | y',table,'tail \\| escaped'],[table,'notes',next,'end']]) {
+    const value = parts.join('\n');
+    assert.deepEqual([...split(value)],parts);
+    assert.equal(split(value).join('\n'),value);
+  }
+  for(const plain of [table, next,'a | b\nc | d','plain\nA | B\n-- | ?\nx | y','intro\nA | B\n--- | --- | ---']) {
+    assert.equal(split(plain).length,0);
+  }
+}
+checkSplit(source);
 checkStreaming(source);
 const parse = load(source);
 const count = checkAll(parse);
 console.log('基础用例通过: ' + count + ' 项');
 
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>checkSplit(source.replace('!tableOpener(lines, end)','true')),assert.AssertionError);
   assert.throws(()=>checkStreaming(source.replace('source.startsWith(previous.prefix)','true')),assert.AssertionError);
   const mutations = [
     ["return 'center';", "return 'left';"],
