@@ -50,6 +50,10 @@
       "value": "已思考"
     },
     {
+      "name": "chat_waiting_response",
+      "value": "等待模型回复"
+    },
+    {
       "name": "chat_writing",
       "value": "正在输出…"
     },

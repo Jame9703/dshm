@@ -59,7 +59,7 @@ function fixture(shell, data, helperSource = helpers) {
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
-    'visibleBodyY', 'preserveLiveReadingPosition', 'liveDurableTailBody', 'liveDurableTailReasoning', 'detailTailAtViewportEnd', 'onLiveAssistantGrow'];
+    'visibleBodyY', 'preserveLiveReadingPosition', 'waitingForFirstResponse', 'liveDurableTailBody', 'liveDurableTailReasoning', 'detailTailAtViewportEnd', 'onLiveAssistantGrow'];
   const logic = expandPrivate(shell, logicSeeds).map(name => privateBlock(shell, name));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
@@ -2691,6 +2691,8 @@ function verifyLiveTail(shell, data) {
 
   state.applySnapshot({ ...snapshot, trajectory: [message(0), { ...message(1), body: '回答正文', reasoning: '回答思考' }] });
   tick();
+  assert.match(view, /waiting: this\.waitingForFirstResponse\(\)/);
+  assert.match(liveAssistant, /if \(this\.showsLive\(\)\) \{[\s\S]*?else if \(this\.visible && this\.waiting\) \{[\s\S]*?mobile-chat-waiting-response/);
   assert.equal(state.liveDurableTailBody(), '回答正文');
   assert.equal(state.liveDurableTailReasoning(), '回答思考');
   state.applySnapshot({ ...snapshot, trajectory: [message(0), { ...message(1), body: '回答正文', reasoning: '回答思考' },
@@ -2698,6 +2700,21 @@ function verifyLiveTail(shell, data) {
   tick();
   assert.equal(state.liveDurableTailBody(), '', '最后一条是用户消息时不回退到上一轮助手正文');
   assert.equal(state.liveDurableTailReasoning(), '', '最后一条是用户消息时不回退到上一轮助手思考');
+  const waiting = { ...state.snap, connected: true, pending: [{ sessionId: 'B' }] };
+  const checkWait = (extra, expected) => {
+    state.applySnapshot({ ...waiting, ...extra });
+    tick();
+    assert.equal(state.waitingForFirstResponse(), expected, JSON.stringify(extra));
+  };
+  checkWait({}, true);
+  state.stopPending = true;
+  assert.equal(state.waitingForFirstResponse(), false);
+  state.stopPending = false;
+  for (const change of [{ connected: false }, { running: false }, { historyLoading: true },
+    { activeRetrySeq: 7 }, { subagentReadOnly: true }, { pending: [{ sessionId: 'A' }] },
+    { trajectory: [] }, { trajectory: snapshot.trajectory }]) {
+    checkWait(change, false);
+  }
   state.applySnapshot(snapshot);
   tick();
   scrolls.splice(0);
@@ -4217,6 +4234,8 @@ if (process.argv.includes('--self-test')) {
     'if (this.detailAtBottom && this.detailHasNew)']) {
     assert.throws(() => verifyLiveTail(page.replace(guard, 'if (false)'), models), assert.AssertionError);
   }
+  assert.throws(() => verifyLiveTail(page.replace("tail?.role === 'user' && this.pendingForSelected().length === 0",
+    "tail?.role === 'user'"), models), assert.AssertionError);
   assert.throws(() => verifyLiveTail(page.replace(
     'if (!this.detailOpen || !this.active || !this.appForegroundActive) {',
     'if (false) {'), models), assert.AssertionError, '未检出实时尾随退出后隔离');

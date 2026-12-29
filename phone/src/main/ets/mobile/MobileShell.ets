@@ -3879,6 +3879,16 @@ export struct MobileShell {
   }
 
   /** 当前轮已落盘的助手正文，用于流式占位与正式行交接，避免重复展示。 */
+  private waitingForFirstResponse(): boolean {
+    if (!this.snap.running || !this.snap.connected || !this.snap.selectedSessionId || this.stopPending ||
+      this.snap.subagentReadOnly || this.snap.historyLoading || this.snap.activeRetrySeq || !this.entriesReady) {
+      return false;
+    }
+    // Only an unanswered user tail can own the placeholder. Tools and retries have their own status.
+    const tail: ConversationEntry | undefined = this.cachedEntries[this.cachedEntries.length - 1];
+    return tail?.role === 'user' && this.pendingForSelected().length === 0;
+  }
+
   private liveDurableTailBody(): string {
     const entries: ConversationEntry[] = this.cachedEntries;
     for (let i = entries.length - 1; i >= 0; i--) {
@@ -19683,6 +19693,7 @@ export struct MobileShell {
                 bodySize: this.chatBodyFontSize,
                 codeSize: this.chatCodeFontSize,
                 workspace: this.messageWorkspace,
+                waiting: this.waitingForFirstResponse(),
                 durableBody: this.liveDurableTailBody(),
                 durableReasoning: this.liveDurableTailReasoning(),
                 onGrow: this.liveAssistantGrow

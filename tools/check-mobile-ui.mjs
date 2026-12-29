@@ -335,7 +335,7 @@ function conversationChecks(page) {
       && /LazyForEach\(this\.conversationRowSource,[\s\S]*?,\(row:ConversationRow\)=>row\.key\)ListItem\(\)\{Column\(\)\{MobileLiveAssistant\(\{[\s\S]*?\}\)Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)\}\.width\('100%'\)\}/.test(view),
     '会话从末尾输入浮层留白项开始排版，避免首屏先出现历史顶部'],
     [view.includes('MobileLiveAssistant({hub:this.hub,sessionId:this.snap.selectedSessionId,hostKey:`${this.activeHostId}:${this.connectGeneration}`,visible:this.active&&this.appForegroundActive&&this.detailOpen,')
-      && view.includes('workspace:this.messageWorkspace,durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
+      && view.includes('workspace:this.messageWorkspace,waiting:this.waitingForFirstResponse(),durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
       && get('liveDurableTailBody').includes("if(entries[i].role==='user'){return'';}")
       && get('liveDurableTailBody').includes("if(entries[i].role==='assistant'){returnentries[i].body;}")
       && get('liveDurableTailReasoning').includes("if(entries[i].role==='user'){return'';}")
@@ -1434,7 +1434,7 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     const tailWired = shellCode.includes("import { MobileLiveAssistant } from './MobileLiveAssistant';")
       && shellCode.includes('private liveAssistantGrow: () => void = (): void => { this.onLiveAssistantGrow(); };')
       && view.includes('MobileLiveAssistant({hub:this.hub,sessionId:this.snap.selectedSessionId,hostKey:`${this.activeHostId}:${this.connectGeneration}`,visible:this.active&&this.appForegroundActive&&this.detailOpen,')
-      && view.includes('bodyFamily:this.chatTextFamily,codeFamily:this.chatCodeFamily,bodySize:this.chatBodyFontSize,codeSize:this.chatCodeFontSize,workspace:this.messageWorkspace,durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
+      && view.includes('bodyFamily:this.chatTextFamily,codeFamily:this.chatCodeFamily,bodySize:this.chatBodyFontSize,codeSize:this.chatCodeFontSize,workspace:this.messageWorkspace,waiting:this.waitingForFirstResponse(),durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
       && /ListItem\(\)\{Column\(\)\{MobileLiveAssistant\(\{[\s\S]*?\}\)Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)\}\.width\('100%'\)\}/.test(view)
       && /initialIndex:this\.conversationRowSource\.totalCount\(\)/.test(view);
     const componentWired = /@Component[\s\S]*?export\s+struct\s+MobileLiveAssistant\b/.test(live)

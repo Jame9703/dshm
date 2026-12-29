@@ -25,6 +25,7 @@ export struct MobileLiveAssistant {
   @Prop @Watch('onContextChanged') private sessionId: string = '';
   @Prop @Watch('onContextChanged') private hostKey: string = '';
   @Prop @Watch('onContextChanged') private visible: boolean = false;
+  @Prop private waiting: boolean = false;
   @Prop private bodyFamily: string = '';
   @Prop private codeFamily: string = 'monospace';
   @Prop private bodySize: number = 15;
@@ -1244,6 +1245,15 @@ export struct MobileLiveAssistant {
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 4, right: 4 })
+      } else if (this.visible && this.waiting) {
+        Row({ space: 7 }) {
+          LoadingProgress().width(15).height(15).color(Light.TEXT_SECONDARY)
+          Text($r('app.string.chat_waiting_response'))
+            .fontSize(13)
+            .fontColor(Light.TEXT_SECONDARY)
+        }
+        .padding({ left: 4, right: 4, top: 3, bottom: 3 })
+        .id('mobile-chat-waiting-response')
       }
     }
     .width('100%')
