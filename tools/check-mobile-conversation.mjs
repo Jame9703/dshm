@@ -675,6 +675,13 @@ async function run(shell, data) {
   assert.equal(interrupted.state.conversationEntries()[1].body, message(1).body, '主动中断保留已落盘的部分正文');
   interrupted.state.applySnapshot({ ...interrupted.state.snap, trajectory:[message(0),{...stopped,stoppedByUser:false,turnFailure:'quota'}] });
   assert.deepEqual(Array.from(interrupted.state.conversationEntries(), r=>r.role), ['user','failure']);
+  const limited = { ...stopped, id: 'ev-31', stoppedByUser: false, outputLimited: true };
+  for (const partial of [[],[message(1)]]) {
+    interrupted.state.applySnapshot({...interrupted.state.snap,trajectory:[message(0),...partial,limited,message(4)]});
+    const rows = interrupted.state.conversationEntries();
+    assert.deepEqual(Array.from(rows,r=>r.role),partial.length ? ['user','assistant','limit','user'] : ['user','limit','user']);
+    if (partial.length) assert.equal(rows[1].body,message(1).body);
+  }
   const shortEnv = fixture(shell, data);
   shortEnv.state.applySnapshot({ ...shortEnv.state.snap, phase: 'live', selectedSessionId: 'S', running: false,
     trajectory: trajectory.slice(0, 2), pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });

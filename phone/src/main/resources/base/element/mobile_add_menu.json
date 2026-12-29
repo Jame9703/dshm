@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_output_limit_hint", "value": "已达输出上限，发送“继续”可接着回答。" },
     { "name": "mobile_plan_enter_failed", "value": "开启计划模式失败" },
     { "name": "mobile_plan_exit_failed", "value": "退出计划模式失败" },
     { "name": "mobile_plan_unconfirmed", "value": "还未确认计划模式状态，请检查连接后重试" },

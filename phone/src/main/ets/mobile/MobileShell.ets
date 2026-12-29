@@ -12984,7 +12984,7 @@ export struct MobileShell {
         row.retryDue = row.retryStage === 'waiting' ? this.snap.retryDeadline : 0;
         continue;
       }
-      if (item.stoppedByUser || item.turnFailure) {
+      if (item.stoppedByUser || item.turnFailure || item.outputLimited) {
         if (current && conversationEntryHasContent(current)) { out.push(current); }
         current = undefined;
         if (pendingReceipts.length) {
@@ -12992,7 +12992,7 @@ export struct MobileShell {
           pendingReceipts.length = 0;
           if (receipt) { out.push(receipt); }
         }
-        const endRole = item.stoppedByUser ? 'stopped' : 'failure';
+        const endRole = item.stoppedByUser ? 'stopped' : item.outputLimited ? 'limit' : 'failure';
         out.push(newConversationEntry(endRole + ':' + item.id, endRole, item.at, item));
         continue;
       }
@@ -17974,6 +17974,12 @@ export struct MobileShell {
       Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.stop_circle')).fontSize(14).fontColor([Light.TEXT_TERTIARY])
         Text($r('app.string.mobile_cancel_done')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+      }.width('100%').accessibilityGroup(true)
+    } else if (entry.role === 'limit') {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.info_circle')).fontSize(14).fontColor([Light.TEXT_TERTIARY])
+        Text($r('app.string.mobile_output_limit_hint'))
+          .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
       }.width('100%').accessibilityGroup(true)
     } else if (entry.role === 'failure') {
       this.GenerationFailure(entry)

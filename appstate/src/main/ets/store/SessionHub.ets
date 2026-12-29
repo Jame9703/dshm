@@ -9144,6 +9144,13 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   // request and a model-authored string must never masquerade as a user stop.
   if (eventType === 'turn/end' && Number.isSafeInteger(seq) && seq > 0) {
     const reason = getRecord(data, 'reason');
+    if (getString(reason, 'kind') === 'max-tokens') {
+      const limited = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
+      limited.speaker = Speaker.SYSTEM;
+      limited.internal = true;
+      limited.outputLimited = true;
+      return limited;
+    }
     if (getString(reason, 'kind') === 'interrupted') {
       const interrupted = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
       interrupted.speaker = Speaker.SYSTEM;

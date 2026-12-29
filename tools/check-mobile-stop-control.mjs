@@ -35,6 +35,18 @@ async function verify(page, service) {
     {maxRetries:1},{mode:'bogus'},{failure:undefined}]) assert.equal(retry(patch),undefined);
   const end = (kind, cause, seq=3) => project({type:'event',event:{type:'turn/end',seq,time:7,
     data:{turn:2,reason:{kind,reason:{kind:cause}}}}});
+  const limited = end('max-tokens','user');
+  assert.equal(limited?.outputLimited,true);
+  assert.equal(limited.internal,true);
+  assert.equal(limited.speaker,'system');
+  assert.equal(limited.id,'ev-3');
+  assert.ok(!limited.stoppedByUser && !limited.turnFailure);
+  assert.equal(end('max-tokens','user',0),undefined);
+  assert.equal(end('completed','max-tokens'),undefined);
+  assert.equal(end('maxTokens','user'),undefined);
+  const notice = method(page,'ConversationEntryRow').split("entry.role === 'limit'")[1].split("entry.role === 'failure'")[0];
+  assert.match(notice,/mobile_output_limit_hint/);
+  assert.doesNotMatch(notice,/Button\(|backgroundColor|openModelHelp|sendDraft|onClick/);
   assert.equal(end('aborted','user').stoppedByUser,true);
   assert.equal(end('aborted','user').internal,true);
   assert.equal(end('interrupted','process').turnFailure,'interrupted');
@@ -295,6 +307,7 @@ if (process.argv.includes('--self-test')) {
   }
   await assert.rejects(verify(shell.replace('this.sessionInput.text.length || this.sessionInput.restoredNeedsAttachments', 'this.sessionInput.restoredNeedsAttachments'),hub),assert.AssertionError);
   await assert.rejects(verify(shell,hub.replace("getString(getRecord(reason, 'reason'), 'kind') === 'user'",'true')),assert.AssertionError);
+  await assert.rejects(verify(shell,hub.replace("getString(reason, 'kind') === 'max-tokens'",'false')),assert.AssertionError);
   await assert.rejects(verify(shell,hub.replace("this.record('cancel accepted');","this.running = false;")),assert.AssertionError);
 }
 console.log('PASS direct stop, draft and queue controls, duplicate taps and stale callbacks');
