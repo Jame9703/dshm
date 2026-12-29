@@ -328,8 +328,13 @@ await test('基本持久化与字段白名单', async () => {
   assert.equal(store5.read('', 'ws'), undefined);
   store.put(row('need', '', { needsAttachments: true, caret: 0 }));
   await store.flush();
+  store.put(row('multi','', { needsAttachments:true, attachmentCount:3 }));
+  await store.flush();
+  store.put(row('multi','', { needsAttachments:true, attachmentCount:2 }));
+  await store.flush();
   const store6 = new api.MobileDraftStore();
   await store6.open(dir);
+  assert.equal(store6.read('', 'multi').attachmentCount, 2);
   assert.deepEqual(plain(store6.read('', 'need')), { host: '', session: 'need', text: '', caret: 0, needsAttachments: true });
 });
 

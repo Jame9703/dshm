@@ -450,6 +450,8 @@ class MobileTextDraft {
   draftSession: string = '';
   /** 恢复时带附件但附件未随恢复保留；用户重新添加附件前保持提示位。 */
   restoredNeedsAttachments: boolean = false;
+  requiredFiles: number = 0;
+  attachedCount: number = 0;
   /** 当前草稿是否持有待发附件；由匹配快照或附件增删事件维护。 */
   draftHasAttachments: boolean = false;
   /** 附件状态是否已由匹配快照或附件事件确认，热路径不读 Hub。 */
@@ -3460,7 +3462,9 @@ export struct MobileShell {
       this.sessionInput.draftHost === this.composerHost && this.sessionInput.draftSession === this.composerSession) {
       this.sessionInput.draftAttachmentKnown = true;
       this.sessionInput.draftHasAttachments = snapshot.attachments.length > 0;
-      if (snapshot.attachments.length > 0) {
+      this.sessionInput.attachedCount = snapshot.attachments.length;
+      if (snapshot.attachments.length >= (this.sessionInput.requiredFiles || 1)) {
+        this.sessionInput.requiredFiles = 0;
         this.sessionInput.restoredNeedsAttachments = false;
         this.sessionMissingAttachments = false;
       }
@@ -6070,19 +6074,22 @@ export struct MobileShell {
   }
 
   /** 附件增删或异步回执落地后同步当前草稿的附件态并写入草稿行，避免读其他会话附件。 */
-  private noteMobileDraftAttachments(draft: MobileTextDraft, host: string, session: string, has: boolean): void {
+  private noteMobileDraftAttachments(draft: MobileTextDraft, host: string, session: string, count: number): void {
     if (draft.draftHost !== host || draft.draftSession !== session) {
       return;
     }
-    const changed: boolean = !draft.draftAttachmentKnown || draft.draftHasAttachments !== has ||
-      (has && draft.restoredNeedsAttachments);
-    if (has) {
+    const has = count > 0;
+    const changed = !draft.draftAttachmentKnown || draft.attachedCount !== count || draft.draftHasAttachments !== has;
+    draft.attachedCount = count;
+    if (has && count >= (draft.requiredFiles || 1)) {
+      draft.requiredFiles = 0;
       draft.restoredNeedsAttachments = false;
     }
-    if (draft === this.sessionInput && has) { this.sessionMissingAttachments = false; }
+    if (draft === this.sessionInput) { this.sessionMissingAttachments = draft.restoredNeedsAttachments; }
     draft.draftHasAttachments = has;
     draft.draftAttachmentKnown = true;
-    if (changed) {
+    // The Hub may have published the new count before the explicit add/remove callback.
+    if (changed || draft.version === 0) {
       draft.markEdited();
     }
     if (this.mobileDraftStore !== undefined) {
@@ -6105,10 +6112,13 @@ export struct MobileShell {
         owner = parked;
       }
     }
-    this.noteMobileDraftAttachments(owner, host, session, true);
+    const current = this.hub.snapshot();
+    const count = host === this.activeHostId && current.selectedSessionId === session
+      ? current.attachments.length : (owner.attachedCount || 0) + 1;
+    this.noteMobileDraftAttachments(owner, host, session, count);
   }
 
-  /** 只写入文本、光标与是否需重新添加附件；请求标识、附件数据、预设、目标和计划均不入库。 */
+  /** 只写入文本、光标与待补附件数量；请求标识、附件数据、预设、目标和计划均不入库。 */
   private persistMobileDraft(draft: MobileTextDraft): void {
     const store: MobileDraftStore | undefined = this.mobileDraftStore;
     if (store === undefined) {
@@ -6131,6 +6141,9 @@ export struct MobileShell {
       caret: draft.caret,
       needsAttachments: needsAttachments
     };
+    const count = draft === this.homeInput ? this.homeInput.files.length : draft.attachedCount;
+    const required = Math.max(count || 0, draft.requiredFiles || 0);
+    if (needsAttachments && required > 1) { row.attachmentCount = required; }
     store.put(row);
   }
 
@@ -6191,6 +6204,8 @@ export struct MobileShell {
       store.put(row);
     }
     draft.restoredNeedsAttachments = false;
+    draft.requiredFiles = 0;
+    draft.attachedCount = 0;
     draft.draftHasAttachments = false;
     draft.draftAttachmentKnown = true;
     this.flushMobileDraftsNow();
@@ -6231,6 +6246,8 @@ export struct MobileShell {
       caret = saved.text.length;
     }
     draft.restoredNeedsAttachments = saved.needsAttachments === true;
+    draft.requiredFiles = saved.needsAttachments ? saved.attachmentCount ?? 1 : 0;
+    draft.attachedCount = 0;
     draft.draftHasAttachments = false;
     draft.draftAttachmentKnown = true;
     if (home) {
@@ -7291,6 +7308,8 @@ export struct MobileShell {
     const cleared: boolean = input.acknowledge(version);
     if (consumedAttachments === true) {
       input.restoredNeedsAttachments = false;
+      input.requiredFiles = 0;
+      input.attachedCount = 0;
       input.draftHasAttachments = false;
       input.draftAttachmentKnown = true;
     }
@@ -11207,7 +11226,10 @@ export struct MobileShell {
     next.push(picked);
     this.getUIContext().animateTo({ curve: curves.springMotion(0.34, 0.86) }, (): void => {
       this.homeInput.markEdited();
-      this.homeInput.restoredNeedsAttachments = false;
+      if (next.length >= (this.homeInput.requiredFiles || 1)) {
+        this.homeInput.requiredFiles = 0;
+        this.homeInput.restoredNeedsAttachments = false;
+      }
       this.homeInput.files = next;
       if (this.mobileDraftStore !== undefined) {
         this.persistMobileDraft(this.homeInput);
@@ -11224,10 +11246,10 @@ export struct MobileShell {
     next.splice(index, 1);
     this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
       this.homeInput.markEdited();
-      this.homeInput.restoredNeedsAttachments = false;
       this.homeInput.files = next;
       if (this.mobileDraftStore !== undefined) {
         this.persistMobileDraft(this.homeInput);
+        this.flushMobileDraftsNow();
       }
     });
   }
@@ -11915,7 +11937,8 @@ export struct MobileShell {
     if (current.selectedSessionId !== session) {
       return;
     }
-    this.noteMobileDraftAttachments(draft, host, session, current.attachments.length > 0);
+    this.noteMobileDraftAttachments(draft, host, session, current.attachments.length);
+    this.flushMobileDraftsNow();
   }
 
   private clearLocatedMessage(): void {
@@ -13581,21 +13604,31 @@ export struct MobileShell {
       return;
     }
     draft.restoredNeedsAttachments = false;
+    draft.requiredFiles = 0;
     if (draft === this.sessionInput) { this.sessionMissingAttachments = false; }
     draft.markEdited();
     this.persistMobileDraft(draft);
     this.flushMobileDraftsNow();
   }
 
+  private missingAttachmentLabel(required: number, attached: number): string {
+    if (required < 2) {
+      return localized(getContext(this), $r('app.string.mobile_draft_restored_attachments'));
+    }
+    return getContext(this).resourceManager.getStringSync(
+      $r('app.string.mobile_draft_missing_count').id, Math.max(0, required - attached));
+  }
+
   @Builder
-  MissingDraftAttachments(draft: MobileTextDraft) {
+  MissingDraftAttachments(draft: MobileTextDraft, home: boolean) {
     Row({ space: 8 }) {
       SymbolGlyph($r('sys.symbol.doc_text')).fontSize(15).fontColor([Light.WARNING])
-      Text($r('app.string.mobile_draft_restored_attachments'))
+      Text(home ? this.missingAttachmentLabel(this.homeInput.requiredFiles, this.homeInput.files.length) :
+        this.missingAttachmentLabel(this.sessionInput.requiredFiles, this.snap.attachments.length))
         .fontSize(13)
         .fontColor(Light.TEXT)
         .layoutWeight(1)
-      Button($r('app.string.mobile_draft_without_attachments'))
+      Button(draft.requiredFiles > 1 ? $r('app.string.mobile_draft_skip_missing') : $r('app.string.mobile_draft_without_attachments'))
         .height(32)
         .fontSize(13)
         .fontColor(Light.ACCENT)
@@ -13617,7 +13650,7 @@ export struct MobileShell {
         // 悬浮输入卡
         Column({ space: 12 }) {
           if (this.homeInput.restoredNeedsAttachments) {
-            this.MissingDraftAttachments(this.homeInput)
+            this.MissingDraftAttachments(this.homeInput, true)
           }
           if (this.homeInput.files.length > 0) {
             this.HomeAttachmentStrip()
@@ -19456,7 +19489,7 @@ export struct MobileShell {
       // 状态条随输入框一起避让键盘。
       Column({ space: 8 }) {
         if (this.sessionMissingAttachments && !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0) {
-          this.MissingDraftAttachments(this.sessionInput)
+          this.MissingDraftAttachments(this.sessionInput, false)
         }
         if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0 || liveJobCount(this.snap.jobs) > 0) {
           Column({ space: 8 }) {

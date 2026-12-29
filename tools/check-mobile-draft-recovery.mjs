@@ -165,6 +165,8 @@ function staticChecks() {
     if (forbidden === 'uri' && /draftHost|draftSession/.test(helpers)) continue;
     assert.ok(!helpers.includes(forbidden), '草稿恢复辅助方法不得包含 ' + forbidden);
   }
+  assert.ok(shell.includes('this.missingAttachmentLabel(this.homeInput.requiredFiles, this.homeInput.files.length)'));
+  assert.ok(shell.includes('this.missingAttachmentLabel(this.sessionInput.requiredFiles, this.snap.attachments.length)'));
   const persist = extractMethod(body, 'persistMobileDraft');
   const rowLiteral = persist.match(/const row: SavedMobileDraft = \{([\s\S]*?)\};/)?.[1] ?? '';
   const keys = [...rowLiteral.matchAll(/^\s*(\w+):/gm)].map((m) => m[1]);
@@ -193,7 +195,7 @@ function staticChecks() {
   assert.ok(needsSource.includes('draft.restoredNeedsAttachments'), '恢复的附件提示位必须参与判定');
   assert.ok(needsSource.includes('draft.draftAttachmentKnown'), '附件事件维护状态优先于热路径快照');
 
-  for (const part of ['this.MissingDraftAttachments(this.homeInput)', 'this.MissingDraftAttachments(this.sessionInput)',
+  for (const part of ['this.MissingDraftAttachments(this.homeInput, true)', 'this.MissingDraftAttachments(this.sessionInput, false)',
     'if (this.sessionInput.restoredNeedsAttachments) { return; }',
     'if (this.homeInput.restoredNeedsAttachments) { return false; }', '&& !this.sessionMissingAttachments,']) {
     assert.ok(body.includes(part), '缺失附件保护 ' + part);
@@ -337,7 +339,8 @@ class FakeStore {
     if (row.text.length === 0 && !row.needsAttachments) { this.rows.delete(key); return; }
     this.rows.set(key, { host: row.host, session: row.session, text: row.text,
       caret: Math.max(0, Math.min(row.caret < 0 ? row.text.length : row.caret, row.text.length)),
-      needsAttachments: row.needsAttachments === true });
+      needsAttachments: row.needsAttachments === true,
+      ...(row.attachmentCount ? { attachmentCount: row.attachmentCount } : {}) });
   }
   async flush() { this.flushCount++; }
   seed(host, session, text, caret, needsAttachments) {
@@ -630,6 +633,45 @@ function selfTest() {
     assert.equal(store.read('h', 's').needsAttachments, false, '删除最后一个附件后保留纯文本草稿');
   }
 
+  // Recover the count without filenames. Replacing just one attachment must not enable a partial send.
+  {
+    const store = new FakeStore();
+    const ui = makeShell(store);
+    ui.setHostSession('h', 's');
+    ui.snap = { selectedSessionId: 's', attachments: [] };
+    ui.sessionInput.draftHost = 'h'; ui.sessionInput.draftSession = 's';
+    ui.homeInput.draftHost = 'h';
+    ui.homeInput.files = [{name:'private.txt'}, {name:'another.txt'}];
+    ui.persistMobileDraft(ui.homeInput);
+    assert.equal(store.read('h','').attachmentCount, 2);
+    assert.deepEqual(store.lastPutKeys, ['attachmentCount','caret','host','needsAttachments','session','text']);
+    ui.hubAttachments = [{receiptId:'one'}, {receiptId:'two'}];
+    ui.sessionInput.draftAttachmentKnown = true;
+    ui.sessionInput.draftHasAttachments = true;
+    ui.sessionInput.attachedCount = 2;
+    ui.noteSessionDraftAttachmentAdded(ui.sessionInput, 'h','s');
+    assert.ok(ui.sessionInput.version > 0);
+    assert.equal(store.read('h','s').attachmentCount, 2);
+    const cold = makeShell(store);
+    cold.setHostSession('h','s');
+    cold.sessionInput.draftHost = 'h'; cold.sessionInput.draftSession = 's';
+    cold.snap = {selectedSessionId:'s', attachments:[]};
+    assert.ok(cold.restoreMobileDraft(cold.sessionInput, 'h','s', false));
+    cold.hubAttachments = [{receiptId:'one'}];
+    cold.noteSessionDraftAttachmentAdded(cold.sessionInput,'h','s');
+    assert.ok(cold.sessionMissingAttachments && cold.sessionInput.restoredNeedsAttachments);
+    cold.removeAttachment('one');
+    assert.equal(store.read('h','s').attachmentCount, 2);
+    cold.hubAttachments = [{receiptId:'one'}, {receiptId:'two'}];
+    cold.noteSessionDraftAttachmentAdded(cold.sessionInput,'h','s');
+    assert.equal(cold.sessionMissingAttachments, false);
+    cold.removeAttachment('one');
+    assert.equal(store.read('h','s').attachmentCount, undefined);
+    cold.removeAttachment('two');
+    assert.equal(store.read('h','s'), undefined);
+    assert.equal(store.read('h','').attachmentCount, 2);
+  }
+
   // 9. 恢复带附件：未重加附件前补齐光标/补帧/编辑不得抹掉 needsAttachments。
   {
     const store = new FakeStore();
@@ -678,6 +720,7 @@ function selfTest() {
     assert.equal(store.read('h1', 's1').text, '旧稿');
     assert.equal(store.read('h1', 's1').needsAttachments, true, '迟到回执落到发起时归属');
     assert.equal(store.read('h2', 's2'), undefined, '迟到回执不得污染当前会话');
+    ui.hubAttachments = [{receiptId:'active'}];
     ui.noteSessionDraftAttachmentAdded(ui.sessionInput, 'h2', 's2');
     assert.equal(store.read('h2', 's2').text, '当前新稿');
     assert.equal(store.read('h2', 's2').needsAttachments, true);

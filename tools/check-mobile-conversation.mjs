@@ -4132,7 +4132,7 @@ if (process.argv.includes('--self-test')) {
     [page, 'this.sessionInput.draftAttachmentKnown = true;', 'this.sessionInput.draftAttachmentKnown = false;'],
     [page, 'this.sessionInput.draftHasAttachments = snapshot.attachments.length > 0;',
       'this.sessionInput.draftHasAttachments = true;'],
-    [page, 'if (snapshot.attachments.length > 0) {\n        this.sessionInput.restoredNeedsAttachments = false;\n        this.sessionMissingAttachments = false;\n      }',
+    [page, 'if (snapshot.attachments.length >= (this.sessionInput.requiredFiles || 1)) {\n        this.sessionInput.requiredFiles = 0;\n        this.sessionInput.restoredNeedsAttachments = false;\n        this.sessionMissingAttachments = false;\n      }',
       'this.sessionInput.restoredNeedsAttachments = false;'],
     [page, 'this.sessionInput.draftHost === this.composerHost && this.sessionInput.draftSession === this.composerSession',
       'true'],

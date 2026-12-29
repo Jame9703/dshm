@@ -1,4 +1,4 @@
-/** 会话草稿私有缓存：仅保存文本、光标与是否需要重新添加附件，损坏或失败时安全降级为内存态。 */
+/** 会话草稿私有缓存：仅保存文本、光标与需要重新添加的附件数量，损坏或失败时安全降级为内存态。 */
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 
@@ -8,6 +8,7 @@ export interface SavedMobileDraft {
   text: string;
   caret: number;
   needsAttachments: boolean;
+  attachmentCount?: number;
 }
 
 interface StoredDraftRecord {
@@ -16,6 +17,7 @@ interface StoredDraftRecord {
   text: string;
   caret: number;
   needsAttachments: boolean;
+  attachmentCount?: number;
   updatedAt: number;
   line: string;
   lineBytes: number;
@@ -200,7 +202,7 @@ function normalizeCaret(value: number, length: number): number {
 
 function encodeLine(record: StoredDraftRecord): string {
   return encodeField(record.host) + '\t' + encodeField(record.session) + '\t' +
-    String(record.caret) + '\t' + (record.needsAttachments ? '1' : '0') + '\t' +
+    String(record.caret) + '\t' + (record.attachmentCount ? '1:' + record.attachmentCount : record.needsAttachments ? '1' : '0') + '\t' +
     String(record.updatedAt) + '\t' + encodeField(record.text);
 }
 
@@ -229,7 +231,13 @@ function parseLine(line: string, now: number): StoredDraftRecord | undefined {
   const stamp: number | undefined = parseInteger(parts[4]);
   if (caret === undefined || stamp === undefined || stamp <= 0) return undefined;
   if (caret < -1 || caret > text.length) return undefined;
-  if (parts[3] !== '0' && parts[3] !== '1') return undefined;
+  // Old flags keep their original meaning. A counted flag carries no file identifiers.
+  let count: number | undefined = undefined;
+  if (parts[3] !== '0' && parts[3] !== '1') {
+    if (!/^1:[1-9]\d{0,5}$/.test(parts[3])) return undefined;
+    count = Number(parts[3].slice(2));
+    if (count < 2) return undefined;
+  }
   if (stamp > now + 5 * 60 * 1000) return undefined;
   let updatedAt: number = stamp;
   if (updatedAt > now) updatedAt = now;
@@ -239,7 +247,8 @@ function parseLine(line: string, now: number): StoredDraftRecord | undefined {
     session: session,
     text: text,
     caret: caret,
-    needsAttachments: parts[3] === '1',
+    needsAttachments: parts[3] !== '0',
+    attachmentCount: count,
     updatedAt: updatedAt,
     line: stamp === updatedAt ? line : '',
     lineBytes: 0,
@@ -331,6 +340,7 @@ export class MobileDraftStore {
       caret: record.caret,
       needsAttachments: record.needsAttachments,
     };
+    if (record.attachmentCount !== undefined) { copy.attachmentCount = record.attachmentCount; }
     return copy;
   }
 
@@ -343,6 +353,8 @@ export class MobileDraftStore {
     const session: string = row.session;
     const text: string = row.text;
     const needs: boolean = row.needsAttachments === true;
+    const count = needs && row.attachmentCount !== undefined && Number.isSafeInteger(row.attachmentCount) &&
+      row.attachmentCount > 1 && row.attachmentCount <= 999999 ? row.attachmentCount : undefined;
     const key: string = draftKey(host, session);
     if (text.length === 0 && !needs) {
       const existed: boolean = this.entries.has(key);
@@ -382,7 +394,7 @@ export class MobileDraftStore {
           this.entries.delete(key);
           this.totalChars -= existing.text.length;
           if (this.totalChars < 0) this.totalChars = 0;
-        } else if (existing.caret === caret && existing.needsAttachments === needs &&
+        } else if (existing.caret === caret && existing.needsAttachments === needs && existing.attachmentCount === count &&
           existing.text === text) {
           return;
         }
@@ -399,6 +411,7 @@ export class MobileDraftStore {
       text: text,
       caret: caret,
       needsAttachments: needs,
+      attachmentCount: count,
       updatedAt: Date.now(),
       line: '',
       lineBytes: 0,
