@@ -32,7 +32,6 @@ function exportName(zip: boolean, now: Date): string {
 
 @Component
 export struct MobileSessionExport {
-  @Prop title: string = '';
   @Prop sessionId: string = '';
   @Prop host: number = -1;
   @Prop initialZip: boolean = false;
@@ -40,7 +39,7 @@ export struct MobileSessionExport {
   start: (id: string, host: number, format: string) => SessionDownload | undefined =
     (_id: string, _host: number, _format: string): SessionDownload | undefined => undefined;
   onSaved: (id: string, host: number) => void = (_id: string, _host: number): void => {};
-  canCopy: () => boolean = (): boolean => false;
+  canInteract: () => boolean = (): boolean => false;
   @State private zip: boolean = false;
   @State private phase: string = '';
   @State private exportBytes: number = 0;
@@ -121,7 +120,7 @@ export struct MobileSessionExport {
   // Copy the exact Markdown export, including turns not mounted in the message list.
   // A copy must never acknowledge a typed export command or consume the current draft.
   private async copyMarkdown(): Promise<void> {
-    if (!this.active || this.busy() || this.zip || !this.canCopy() || this.phase === 'stale') return;
+    if (!this.active || this.busy() || this.zip || !this.canInteract() || this.phase === 'stale') return;
     const id = this.sessionId;
     const host = this.host;
     if (!this.valid(id, host)) return;
@@ -131,7 +130,7 @@ export struct MobileSessionExport {
       if (this.operation !== expected) return;
     }
     const bytes = this.bytes;
-    if (!bytes || !this.active || this.busy() || this.zip || !this.canCopy()) return;
+    if (!bytes || !this.active || this.busy() || this.zip || !this.canInteract()) return;
     if (this.preparedId !== id || this.preparedHost !== host || this.sessionId !== id ||
       this.host !== host || !this.valid(id, host)) {
       this.reset();
@@ -143,7 +142,7 @@ export struct MobileSessionExport {
     let copied = false;
     try {
       const text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(bytes));
-      if (text.length && this.canCopy() && this.valid(id, host)) copied = await copyText(text);
+      if (text.length && this.canInteract() && this.valid(id, host)) copied = await copyText(text);
     } catch (_err) { /* Keep the prepared bytes available for saving. */ }
     if (!this.active || ticket !== this.operation || this.bytes !== bytes) return;
     if (this.sessionId !== id || this.host !== host || !this.valid(id, host)) {
@@ -152,6 +151,17 @@ export struct MobileSessionExport {
       return;
     }
     this.phase = copied ? 'copied' : 'copy-failed';
+  }
+
+  // A slow download must not launch a picker over a different sheet or a background app.
+  private async saveFile(): Promise<void> {
+    if (!this.active || this.busy() || this.phase === 'stale' || !this.canInteract()) { return; }
+    if (!this.bytes) {
+      const ticket = this.operation + 1;
+      await this.prepare();
+      if (ticket !== this.operation || !this.bytes || !this.canInteract()) { return; }
+    }
+    await this.save();
   }
 
   private async save(): Promise<void> {
@@ -190,6 +200,7 @@ export struct MobileSessionExport {
   }
 
   private errorLabel(): Resource {
+    if (this.phase === 'stale') { return $r('app.string.mobile_export_stale'); }
     if (this.phase === 'copy-failed') { return $r('app.string.mobile_export_copy_failed'); }
     if (this.phase === 'denied') { return $r('app.string.mobile_export_denied'); }
     if (this.phase === 'too-large') { return $r('app.string.mobile_export_size'); }
@@ -200,25 +211,34 @@ export struct MobileSessionExport {
   }
 
   @Builder
-  FormatCard(zip: boolean, name: Resource, hint: Resource) {
-    Row({ space: 11 }) {
-      SymbolGlyph($r('sys.symbol.doc_text')).fontSize(20).fontColor([this.zip === zip ? Light.ACCENT : Light.TEXT_SECONDARY])
-      Column({ space: 5 }) {
-        Text(name).fontWeight(FontWeight.Medium).fontSize(15).fontColor(Light.TEXT)
+  FormatRow(zip: boolean, name: Resource, hint: Resource) {
+    Row({ space: 13 }) {
+      if (this.zip === zip && this.busy()) {
+        LoadingProgress().width(21).height(21).color(Light.ACCENT)
+      } else {
+        SymbolGlyph(zip ? $r('sys.symbol.archivebox') : $r('sys.symbol.doc_text'))
+          .fontSize(21).fontColor([this.zip === zip ? Light.ACCENT : Light.TEXT_SECONDARY])
+      }
+      Column({ space: 3 }) {
+        Text(name).fontWeight(FontWeight.Medium).fontSize(16).fontColor(Light.TEXT)
         Text(hint).fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY)
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
       if (this.zip === zip) {
-        SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(21).fontColor([Light.ACCENT])
-      } else {
-        Circle().width(17).height(17).stroke(Light.TEXT_TERTIARY).strokeWidth(1).fill(Color.Transparent)
+        if (this.exportBytes > 0) {
+          Text(formatBytes(this.exportBytes)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+        }
+        SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontColor([Light.ACCENT])
       }
     }
     .width('100%')
-    .padding(14)
-    .backgroundColor(this.zip === zip ? Light.ACCENT_SOFT : Light.PRESS_BG)
-    .borderRadius(16)
+    .constraintSize({ minHeight: 64 })
+    .padding({ left: 7, right: 7, top: 9, bottom: 9 })
+    .borderRadius(14)
+    .backgroundColor(Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .clickEffect(null)
     .enabled(!this.busy())
     .accessibilityGroup(true)
     .accessibilitySelected(this.zip === zip)
@@ -226,22 +246,16 @@ export struct MobileSessionExport {
   }
 
   build() {
-    Column({ space: 13 }) {
+    Column({ space: 8 }) {
       Scroll() {
-        Column({ space: 12 }) {
-          Text(this.title)
-            .fontSize(16).fontColor(Light.TEXT).fontWeight(500)
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          this.FormatCard(false, $r('app.string.mobile_export_md'), $r('app.string.mobile_export_md_hint'))
-          this.FormatCard(true, $r('app.string.mobile_export_zip'), $r('app.string.mobile_export_zip_hint'))
+        Column({ space: 4 }) {
+          this.FormatRow(false, $r('app.string.mobile_export_md'), $r('app.string.mobile_export_md_hint'))
+          this.FormatRow(true, $r('app.string.mobile_export_zip'), $r('app.string.mobile_export_zip_hint'))
           Text(this.zip ? $r('app.string.mobile_export_privacy') : $r('app.string.mobile_export_md_privacy'))
             .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY)
-          if (this.exportBytes > 0) {
-            Text($r('app.string.mobile_export_prepared', formatBytes(this.exportBytes)))
-              .fontSize(14).fontColor(Light.SUCCESS)
-          }
+            .margin({ left: 7, right: 7, top: 4 })
           if (this.phase && !this.busy() && this.phase !== 'ready' && this.phase !== 'copied') {
-            Text(this.errorLabel()).fontSize(13).fontColor(Light.DANGER)
+            Text(this.errorLabel()).fontSize(13).fontColor(Light.DANGER).margin({ left: 7, right: 7 })
           }
         }
         .width('100%')
@@ -252,35 +266,27 @@ export struct MobileSessionExport {
       .align(Alignment.TopStart)
       MobileSheetActions({ actionHeight: 48 }) {
         Row({ space: 10 }) {
-          if (this.busy()) {
-            LoadingProgress().width(23).height(23).color(Light.ACCENT)
-          }
           if (!this.zip) {
             Button(this.phase === 'copied' ? $r('app.string.mobile_export_copied') : $r('app.string.mobile_export_copy'))
               .height(48).layoutWeight(1).fontSize(15).fontWeight(600).padding(0)
               .fontColor(neutralText())
               .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
               .systemMaterial(actionButtonMaterial(neutralTint()))
-              .accessibilityText($r('app.string.mobile_export_copy_aria'))
+              .accessibilityText(this.phase === 'copied' ? $r('app.string.mobile_export_copied') : $r('app.string.mobile_export_copy_aria'))
               .enabled(!this.busy() && this.phase !== 'stale')
               .onClick((): void => { this.copyMarkdown().catch((_err: Object): void => {}); })
           }
-          Button() {
-            Text(this.exportBytes > 0 ? $r('app.string.mobile_export_save') : $r('app.string.mobile_export_prepare'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(Color.White)
-          }
+          Button($r('app.string.mobile_export_save'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
           .height(48)
           .layoutWeight(1)
           .padding(0)
           .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint()))
           .enabled(!this.busy() && this.phase !== 'stale')
-          .onClick((): void => {
-            if (this.exportBytes > 0) { this.save(); }
-            else { this.prepare(); }
-          })
+          .onClick((): void => { this.saveFile().catch((_err: Object): void => {}); })
         }
         .width('100%')
       }

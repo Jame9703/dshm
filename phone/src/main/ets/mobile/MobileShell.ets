@@ -8510,7 +8510,7 @@ export struct MobileShell {
       return this.activeHostLabel() + ' · ' + sessionCwdLabel(this.actionItem?.cwd ?? '');
     }
     if (this.sheet === 'sessionExport') {
-      return this.activeHostLabel() + ' · ' + localized(getContext(this), $r('app.string.mobile_export_subtitle'));
+      return this.activeHostLabel() + (this.snap.selectedTitle ? ' · ' + this.snap.selectedTitle : '');
     }
     if (this.sheet === 'backgroundJobs') {
       return this.snap.jobs.length ? jobCountLabel(this.snap.jobs) : localized(getContext(this), $r('app.string.mobile_jobs_hint'));
@@ -28517,12 +28517,11 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'sessionExport') {
         MobileSessionExport({
-          title: this.snap.selectedTitle,
           sessionId: this.exportSessionId,
           host: this.actionHost,
           initialZip: this.exportZip,
           valid: (id: string, host: number): boolean => this.currentExport(id, host),
-          canCopy: (): boolean => this.active && this.appForegroundActive && this.featureSheetVisible &&
+          canInteract: (): boolean => this.active && this.appForegroundActive && this.featureSheetVisible &&
             !this.sheetDismissing && this.snap.connected && this.exportSessionId === this.hub.snapshot().selectedSessionId,
           start: (id: string, host: number, format: string): SessionDownload | undefined =>
             this.hub.prepareSessionExport(id, host, format, (): boolean => this.currentExport(id, host)),
@@ -29124,7 +29123,7 @@ export struct MobileShell {
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
             : this.sheet === 'compactPreview' ? SheetSize.LARGE
-            : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530
+            : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 364
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
             : this.sheet === 'attachmentReport' ? Math.min(550, 260 + this.attachmentIssues.length * 66)

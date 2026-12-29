@@ -1,10 +1,11 @@
 {
   "string": [
+    { "name": "mobile_export_stale", "value": "会话已变更，请重新打开导出。" },
     { "name": "mobile_export_copy", "value": "复制会话" },
     { "name": "mobile_export_copy_aria", "value": "复制当前会话为 Markdown" },
     { "name": "mobile_export_copied", "value": "已复制" },
     { "name": "mobile_export_copy_failed", "value": "未能复制完整内容，可以改为保存文件。" },
-    { "name": "mobile_export_md_privacy", "value": "复制会将完整会话写入系统剪贴板，可能包含私人信息。单次导出上限为 32 MiB。" },
+    { "name": "mobile_export_md_privacy", "value": "复制会将完整对话写入剪贴板，可能含私人信息和文件路径。" },
     {
       "name": "mobile_session_menu",
       "value": "管理会话"
@@ -50,10 +51,6 @@
       "value": "导出会话"
     },
     {
-      "name": "mobile_export_subtitle",
-      "value": "只导出当前会话"
-    },
-    {
       "name": "mobile_export_hint",
       "value": "选择 Markdown 或会话日志压缩包"
     },
@@ -63,7 +60,7 @@
     },
     {
       "name": "mobile_export_md_hint",
-      "value": "保存完整对话与工具记录，可能含主机上的源文件路径。"
+      "value": "完整对话与工具记录"
     },
     {
       "name": "mobile_export_zip",
@@ -71,31 +68,19 @@
     },
     {
       "name": "mobile_export_zip_hint",
-      "value": "包含当前会话原始记录和相关附件，不包含子会话。"
+      "value": "原始记录与附件，不含子会话"
     },
     {
       "name": "mobile_export_privacy",
-      "value": "文件可能含私人信息。请妥善选择保存位置。手机单次导出上限为 32 MiB。"
-    },
-    {
-      "name": "mobile_export_prepare",
-      "value": "准备文件"
+      "value": "日志和附件可能含私人信息，请妥善保存。"
     },
     {
       "name": "mobile_export_save",
-      "value": "选择保存位置"
-    },
-    {
-      "name": "mobile_export_prepared",
-      "value": "文件已准备好 · %s"
+      "value": "保存文件"
     },
     {
       "name": "mobile_export_saved",
       "value": "会话已保存"
-    },
-    {
-      "name": "mobile_export_failure",
-      "value": "导出未完成，请检查当前会话是否已连接。"
     },
     {
       "name": "mobile_export_denied",
@@ -103,7 +88,7 @@
     },
     {
       "name": "mobile_export_size",
-      "value": "导出超过 32 MiB，请尝试 Markdown 格式。"
+      "value": "文件超过 32 MiB，无法在手机上导出。"
     },
     {
       "name": "mobile_export_unsupported",

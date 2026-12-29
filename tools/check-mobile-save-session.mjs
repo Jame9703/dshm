@@ -19,7 +19,11 @@ function compile(src) {
   const end = src.indexOf('  @Builder');
   const body = src.slice(src.indexOf('async function writeExport'), end);
   assert.match(body, /export struct MobileSessionExport/);
-  assert.match(src.slice(end), /\.enabled\(!this\.busy\(\) && this\.phase !== 'stale'\)[\s\S]*?if \(this\.exportBytes > 0\) \{ this\.save\(\); \}\s*else \{ this\.prepare\(\); \}/);
+  const ui = src.slice(end);
+  assert.match(ui, /\.enabled\(!this\.busy\(\) && this\.phase !== 'stale'\)[\s\S]*?this\.saveFile\(\)/);
+  assert.doesNotMatch(ui, /this\.prepare\(|mobile_export_prepare|Text\(this\.title\)/);
+  assert.match(ui, /mobile_export_privacy[\s\S]*mobile_export_md_privacy/);
+  assert.equal(ui.match(/systemMaterial\(actionButtonMaterial/g)?.length, 2);
   assert.doesNotMatch(body, /\b(?:hilog|console|persistPermission|unlink|mkdir|rename)\b/);
   const code = body.replace('@Component', '').replace('export struct', 'class').replace(/@(?:Prop|State) /g, '');
   return new Script(stripTypeScriptTypes(code + '}\n({ MobileSessionExport, writeExport })'));
@@ -107,7 +111,7 @@ function fixture(script, zip = false) {
   });
   const panel = Object.assign(new api.MobileSessionExport(), {
     sessionId: f.session, host: f.host, title: '../不应进入文件名或请求', initialZip: zip,
-    canCopy: () => true,
+    canInteract: () => true,
     getUIContext: () => ({ getHostContext: () => f.context }),
     valid: (id, host) => id === f.session && host === f.host,
     start(id, host, format) {
@@ -146,6 +150,48 @@ async function verify(src) {
     assert.equal(await writeExport(target, new ArrayBuffer(0), () => true), false);
     assert.equal(await writeExport(target, markdown, () => false), false);
     assert.deepEqual(ops, []);
+  }
+  for (const zip of [false, true]) {
+    const f = make(zip), p = f.panel;
+    f.uris = [];
+    await Promise.all([p.saveFile(), p.saveFile(), p.copyMarkdown()]);
+    assert.equal(f.picks.length, 1);
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.saved.length, 0);
+    ready(p, zip ? archive : markdown);
+    f.uris = [target];
+    await p.saveFile();
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.picks.length, 2);
+    assert.equal(f.saved.length, 1);
+    empty(p);
+  }
+  for (const stop of ['background', 'close', 'switch', 'denied', 'reopen']) {
+    const f = make(), p = f.panel, gate = Promise.withResolvers();
+    f.download = gate.promise;
+    const saving = p.saveFile();
+    assert.equal(f.starts.length, 1);
+    if (stop === 'background') p.canInteract = () => false;
+    if (stop === 'switch') f.host++;
+    if (stop === 'close' || stop === 'reopen') p.aboutToDisappear();
+    if (stop === 'reopen') {
+      p.aboutToAppear();
+      f.download = undefined;
+      await p.copyMarkdown();
+      assert.equal(p.phase, 'copied');
+    }
+    gate.resolve(stop === 'denied' ? { ok: false, error: 'denied' } : ok(markdown));
+    await saving;
+    assert.equal(f.picks.length, 0, stop);
+    assert.deepEqual(f.ops, []);
+    if (stop === 'background') {
+      await p.saveFile();
+      assert.equal(f.picks.length, 0);
+      p.canInteract = () => true;
+      await p.saveFile();
+      assert.equal(f.saved.length, 1);
+      assert.equal(f.starts.length, 1);
+    }
   }
   for (const zip of [false, true]) {
     const f = make(zip), p = f.panel, bytes = zip ? archive : markdown;
@@ -459,7 +505,7 @@ async function verifyCopy(make) {
     const f = make(), p = f.panel;
     await p.prepare();
     ready(p);
-    p.canCopy = () => false;
+    p.canInteract = () => false;
     await p.copyMarkdown();
     assert.equal(f.copies.length, 0);
     assert.equal(f.decoders.length, 0);
@@ -471,7 +517,7 @@ async function verifyCopy(make) {
   }
   {
     const f = make(), p = f.panel;
-    p.canCopy = () => false;
+    p.canInteract = () => false;
     await p.copyMarkdown();
     assert.equal(f.copies.length, 0);
     assert.equal(f.decoders.length, 0);
@@ -584,6 +630,9 @@ async function verifyCopy(make) {
 await verify(source);
 if (process.argv.includes('--self-test')) {
   const mutations = [
+    ['ticket !== this.operation || !this.bytes || !this.canInteract()', '!this.bytes || !this.canInteract()'],
+    ['ticket !== this.operation || !this.bytes || !this.canInteract()', 'ticket !== this.operation || !this.bytes'],
+    ["this.phase === 'stale' || !this.canInteract()", "this.phase === 'stale'"],
     ['this.download?.cancel();', ''],
     ['this.bytes !== undefined || ', ''],
     ['!this.valid(id, host) || this.sessionId !== id || this.host !== host', 'false'],
