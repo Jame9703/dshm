@@ -748,8 +748,8 @@ if (process.argv.includes('--self-test')) {
       '  private editSessionFromEditor(draft: MobileTextDraft, revision: number, displayText: string): void {\n    if (false) {'],
     ['    if (draft.version !== previousVersion) {\n      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);',
       '    if (true) {\n      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);'],
-    ['        .position({ x: this.expandedComposer() ? 26 : 64,',
-      '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'],
+    ['        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),',
+      '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),'],
     ['submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}'],
     ['return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;', 'return 0;']
   ];

@@ -1129,6 +1129,8 @@ export struct MobileShell {
   @State private goalActionPendingKeys: string[] = [];
   @State private homeToolsVisible: boolean = false;
   @State private chatToolsVisible: boolean = false;
+  @State private realtimeStarting: boolean = false;
+  @StorageProp('dshRealtimeInline') private realtimeInline: boolean = false;
   /** 添加菜单逐项入场进度（0..6）。 */
   @State private composerRevealStep: number = 0;
   private composerRevealTimer: number = -1;
@@ -3181,6 +3183,33 @@ export struct MobileShell {
     const privacy: boolean | undefined = getBoolean(body, 'privacy');
     if (privacy !== undefined) {
       this.floatingPrivacy = privacy;
+    }
+  }
+
+  private showRealtimeStart(): boolean {
+    return this.activeHostId.length === 0 && this.snap.selectedSessionId.length > 0 &&
+      !this.snap.subagentReadOnly && !this.snap.subagentParentId &&
+      !(this.snap.archivedSessionIds ?? []).includes(this.snap.selectedSessionId) && !this.realtimeInline && /^http:\/\/127\.0\.0\.1:\d+\//.test(this.launchUrl);
+  }
+
+  private async startRealtime(): Promise<void> {
+    if (!this.active || this.realtimeStarting || !this.showRealtimeStart()) return;
+    if (this.dictationActive() || this.dictationPermissionBusy) {
+      this.notice = '请先结束语音听写';
+      return;
+    }
+    this.realtimeStarting = true;
+    try {
+      const result = await this.hostClient.startRealtime(this.snap.selectedSessionId);
+      if (result.ok && result.body !== undefined && getBoolean(result.body, 'enabled') === true) {
+        AppStorage.setOrCreate<boolean>('dshRealtimeMicBlocked', false);
+      } else {
+        this.notice = result.error || '实时操控未开启';
+      }
+    } catch (_e) {
+      this.notice = '实时操控未开启';
+    } finally {
+      this.realtimeStarting = false;
     }
   }
 
@@ -18523,6 +18552,10 @@ export struct MobileShell {
 
   /** 会话输入栏与首页输入卡共用同一条系统离线听写生命周期；home 为 true 时写入首页独立草稿。 */
   private startDictation(home: boolean = false): void {
+    if (this.realtimeStarting || this.realtimeInline) {
+      this.notice = '请先结束实时操控';
+      return;
+    }
     if (!this.active || !this.appForegroundActive) {
       return;
     }
@@ -19248,6 +19281,22 @@ export struct MobileShell {
           .onClick(() => { this.chatToolsVisible = true; })
           .bindPopup(this.chatToolsVisible, this.addMenuOptions(false))
 
+          if (this.showRealtimeStart()) {
+            Button('实时', { type: ButtonType.Circle })
+              .width(38)
+              .height(38)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Color.Transparent)
+              .stateStyles({ pressed: { .backgroundColor(Light.GLASS_FILL) } })
+              .focusOnTouch(false)
+              .accessibilityText('实时操控')
+              .enabled(!this.realtimeStarting)
+              .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+              .onClick(() => { void this.startRealtime(); })
+          }
+
           Button({ type: ButtonType.Circle }) {
             WebUiIcon({ glyph: this.currentPermissionGlyph(), iconSize: 19,
               color: this.currentPermissionGlyph() === WebUiGlyph.PERMISSION_FULL_ACCESS ? Light.WARNING : Light.TEXT,
@@ -19283,7 +19332,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running ? 43 : 0))) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running ? 43 : 0) - (this.showRealtimeStart() ? 43 : 0))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -19495,10 +19544,12 @@ export struct MobileShell {
         .borderRadius(0)
         .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
         .width(this.expandedComposer() ? 'calc(100% - 52vp)'
+          : this.showRealtimeStart() ? (this.snap.running ? (this.detailAtBottom ? 'calc(100% - 214vp)' : 'calc(100% - 257vp)')
+            : (this.detailAtBottom ? 'calc(100% - 171vp)' : 'calc(100% - 214vp)'))
           : this.snap.running ? (this.detailAtBottom ? 'calc(100% - 171vp)' : 'calc(100% - 214vp)')
           : this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)')
         .height(this.conversationEditorHeight())
-        .position({ x: this.expandedComposer() ? 26 : 64,
+        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),
           y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 + this.conversationAttachmentStripExtra() })
         .onAreaChange((oldArea: Area, newArea: Area): void => {
           const oldWidth: number = Number(oldArea.width);
