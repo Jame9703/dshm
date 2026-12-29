@@ -282,8 +282,78 @@ async function verify(service, model) {
   assert.deepEqual(api.attachmentList, [file], '同名会话的晚到命令只移除原主机的回执');
 }
 
+async function verifyPlanSwitch(source) {
+  const stateGuard = source.match(/    if \(this\.planSwitchBusy && \(selectionChanged[\s\S]*?\n    \}/)?.[0];
+  assert.ok(stateGuard);
+  const calls = [], timers = new Map();
+  let next = 0, latest, reply;
+  const methods = ['planEnabled', 'canSwitchPlan', 'clearPlanSwitch', 'planAction', 'togglePlan'];
+  const code = 'class Switch {\n' + methods.map(n => body(source,n,true)).join('\n') +
+    '\napply(snapshot,selectionChanged){this.snap=snapshot;\n' + stateGuard + '\n}\n}\nSwitch';
+  const Switch = runInNewContext(stripTypeScriptTypes(code), {
+    setTimeout(fn) { timers.set(++next,fn); return next; }, clearTimeout(id) { timers.delete(id); },
+    actionError: note => note.err || '', localized: (_,k) => k, $r: k => k, getContext: () => ({})
+  });
+  const snap = id => ({selectedSessionId:id,connected:true,planActive:false,planPending:false});
+  latest = snap('a');
+  const ui = Object.assign(new Switch(), {
+    detailOpen:true, composerKey:'a', connectGeneration:1, planSwitchTimer:-1, planSwitchTicket:0,
+    snap:latest, notice:'', sessionInput:{text:'draft',files:['f']},
+    messageSessionCurrent(key,gen) { return key===this.composerKey && key===latest.selectedSessionId && gen===this.connectGeneration; },
+    archiveSendBlocked:()=>false, flushSnapshotNow(){this.apply(latest,false);},
+    hub:{snapshot:()=>latest,executeCommand(...args){calls.push(args);reply=Promise.withResolvers();return reply.promise;}}
+  });
+  const tick = () => new Promise(setImmediate);
+  const enter=ui.planAction(true);
+  enter();enter();
+  assert.deepEqual(calls,[['/plan']]);
+  reply.resolve({}); await tick();
+  assert.equal(ui.planSwitchBusy,true);
+  enter();
+  assert.equal(calls.length,1);
+  latest={...latest,planPending:true};
+  ui.apply(latest,false);
+  assert.equal(ui.planSwitchBusy,false);
+  assert.equal(timers.size,0);
+  const leave=ui.planAction(false);
+  leave();
+  latest=snap('a');ui.apply(latest,false);
+  assert.equal(ui.planSwitchBusy,true);
+  reply.resolve({});await tick();
+  leave();
+  assert.equal(ui.planSwitchBusy,false);
+  assert.deepEqual(calls,[['/plan'],['/plan off']]);
+  enter();const old=reply;
+  latest=snap('b');ui.composerKey='b';ui.apply(latest,true);
+  enter();assert.equal(calls.length,3);
+  ui.planAction(true)();
+  assert.equal(calls.length,4);
+  old.resolve({err:'late'});await tick();
+  assert.equal(ui.notice,'');
+  assert.equal(ui.planSwitchBusy,true);
+  reply.resolve({});await tick();
+  timers.get(ui.planSwitchTimer)();
+  assert.equal(ui.planSwitchBusy,false);
+  assert.match(ui.notice,/unconfirmed/);
+  latest={...latest,planActive:true};
+  ui.planAction(true)();
+  assert.equal(calls.length,4,'新快照已开启时不能反向切换');
+  ui.flushSnapshotNow();
+  ui.planAction(false)();reply.resolve({err:'rejected'});await tick();
+  assert.match(ui.notice,/exit_failed.*rejected/);
+  assert.equal(ui.planSwitchBusy,false);
+  assert.deepEqual(ui.sessionInput,{text:'draft',files:['f']});
+  assert.deepEqual(calls.at(-1),['/plan off']);
+}
+const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+await verifyPlanSwitch(shell);
 await verify(hub, activity);
 if (process.argv.includes('--self-test')) {
+  for (const guard of ['this.planSwitchAccepted && ', 'effective === wanted || ', '!this.planSwitchBusy &&']) {
+    const mutant = shell.replace(guard,'');
+    assert.notEqual(mutant,shell);
+    await assert.rejects(verifyPlanSwitch(mutant),assert.AssertionError,guard);
+  }
   for (const [from, to] of [
     ["origin === 'tool-goal'", "origin === 'user'"],
     ["origin === 'goal' && getString(source, 'goalId')", "origin === 'goal'"],

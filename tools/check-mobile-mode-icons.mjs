@@ -7,7 +7,7 @@ const ICON_PATH = new URL('phone/src/main/ets/mobile/WebUiIcon.ets', ROOT);
 const squash = s => s.replace(/\s+/g, ' ').trim();
 const EXPECTED = {
   homeTools: { goalAction: '() => { this.openHomeGoalEditor(); }', planLabel: "this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan')", planEnabled: '!this.sending', planAction: '() => { this.toggleHomePlanNext(); }' },
-  conversationTools: { goalAction: "() => { this.onComposerChip('goal'); }", planLabel: "this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan')", planEnabled: '!this.planSwitchBusy && !this.sending', planAction: "() => { this.onComposerChip('plan'); }" },
+  conversationTools: { goalAction: "() => { this.onComposerChip('goal'); }", planLabel: "this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan')", planEnabled: 'this.canSwitchPlan()', planAction: "this.planAction(!this.planEnabled())" },
 };
 const skipStr = (s, i) => { const q = s[i]; for (i++; i < s.length; i++) { if (s[i] === '\\') i++; else if (s[i] === q) break; } return i + 1; };
 function matchBr(s, open, l, r) {
@@ -28,7 +28,7 @@ function methodDefs(src, name) {
 function checkBuilder(shell, errors, name, exp) {
   const defs = methodDefs(shell, name);
   if (defs.length !== 1) return errors.push(`${name}: expected 1 builder definition, found ${defs.length}`);
-  const body = defs[0].body, re = /this\.AddToolItem\s*\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*(\(\)\s*=>\s*\{[^}]*\})\s*\)/g;
+  const body = defs[0].body, re = /this\.AddToolItem\s*\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*(\(\)\s*=>\s*\{[^}]*\}|this\.planAction\(!this\.planEnabled\(\)\))\s*\)/g;
   if (/sys\.symbol\.(?:scope|list_bullet)/.test(body)) errors.push(`${name}: still uses old sys.symbol scope/list_bullet icon`);
   const items = [...body.matchAll(re)].map(m => m.slice(1).map(squash));
   const specs = [['goal', items.filter(a => a[1].includes('app.string.mobile_add_goal')), 'WebUiGlyph.GOAL', "$r('app.string.mobile_add_goal')", 'true', exp.goalAction], ['plan', items.filter(a => a[1].includes('mobile_plan_off') || a[1].includes('mobile_add_plan')), 'WebUiGlyph.PLAN', exp.planLabel, exp.planEnabled, exp.planAction]];
@@ -62,14 +62,14 @@ function selfTest(icon) {
     `class FixtureShell {`,
     `@Builder AddToolItem(icon: Resource | WebUiGlyph, label: Resource, enabled: boolean, action: () => void) { if (typeof icon === 'string') { WebUiIcon({ glyph: icon, iconSize: 22 }) } else { SymbolGlyph(icon) } }`,
     `@Builder homeTools() { this.AddToolItem($r('sys.symbol.camera'), $r('app.string.mobile_add_camera'), !this.homeAttachBusy && !this.sending, () => { this.pickHomeStaged('photo').catch((_err: Object) => {}); }); this.AddToolItem(WebUiGlyph.GOAL, $r('app.string.mobile_add_goal'), true, () => { this.openHomeGoalEditor(); }); this.AddToolItem(WebUiGlyph.PLAN, this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'), !this.sending, () => { this.toggleHomePlanNext(); }); }`,
-    `@Builder conversationTools() { this.AddToolItem(WebUiGlyph.GOAL, $r('app.string.mobile_add_goal'), true, () => { this.onComposerChip('goal'); }); this.AddToolItem(WebUiGlyph.PLAN, this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'), !this.planSwitchBusy && !this.sending, () => { this.onComposerChip('plan'); }); }`,
+    `@Builder conversationTools() { this.AddToolItem(WebUiGlyph.GOAL, $r('app.string.mobile_add_goal'), true, () => { this.onComposerChip('goal'); }); this.AddToolItem(WebUiGlyph.PLAN, this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'), this.canSwitchPlan(), this.planAction(!this.planEnabled())); }`,
     `@Builder otherTools() { this.AddToolItem(WebUiGlyph.PLAN, this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'), !this.sending, () => { this.toggleHomePlanNext(); }); this.AddToolItem(WebUiGlyph.GOAL, $r('app.string.mobile_add_goal'), true, () => { this.openHomeGoalEditor(); }); }`,
     `}`,
   ].join('\n');
   assert.deepEqual(check(goodShell, icon), []);
   const mutations = [
     ['homeTools', 'WebUiGlyph.GOAL,', "$r('sys.symbol.scope'),"], ['conversationTools', 'WebUiGlyph.PLAN,', "$r('sys.symbol.list_bullet'),"], ['homeTools', 'WebUiGlyph.PLAN,', 'WebUiGlyph.GOAL,'],
-    ['homeTools', "this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan')", "$r('app.string.mobile_add_plan')"], ['conversationTools', '!this.planSwitchBusy && !this.sending', '!this.sending'], ['homeTools', 'this.toggleHomePlanNext();', 'this.closeSheet();'],
+    ['homeTools', "this.homeInput.plan ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan')", "$r('app.string.mobile_add_plan')"], ['conversationTools', 'this.canSwitchPlan()', '!this.sending'], ['homeTools', 'this.toggleHomePlanNext();', 'this.closeSheet();'],
     ['conversationTools', "this.onComposerChip('goal');", 'this.openHomeGoalEditor();'], ['AddToolItem', "typeof icon === 'string'", "typeof icon === 'number'"], ['AddToolItem', 'WebUiIcon({ glyph: icon,', 'OtherIcon({ glyph: icon,'],
   ];
   for (const [name, from, to] of mutations) {

@@ -212,11 +212,11 @@ function conversationChecks(page) {
     [noManualTopMask,
       '顶部手动渐变遮罩已移除，不残留手工渐隐/蒙层或命中拦截，仅保留输入浮层滚动穿透'],
     [!view.includes('this.ConversationGoalBanner()') && /Column\(\)\{this\.ConversationGoalBanner\(\)Column\(\{[^}]*\}\)\{/.test(surface)
-      && banner.includes('if(this.planEnabled())') && banner.includes("this.onComposerChip('plan')")
+      && banner.includes('if(this.planEnabled())') && banner.includes('.enabled(this.canSwitchPlan()).onClick(this.planAction(false))')
       && banner.includes('Text(this.snap.goalText)') && banner.includes('this.openSessionGoalEditor()')
       && get('openSessionGoalEditor').includes('this.homeGoalDraft=this.snap.goalText')
       && get('planEnabled').includes('this.snap.planPending?!this.snap.planActive:this.snap.planActive')
-      && get('togglePlan').includes("this.hub.executeCommand(this.planEnabled()?'/planoff':'/plan')")
+      && get('togglePlan').includes("this.hub.executeCommand(wanted?'/plan':'/planoff')")
       && get('goalStripHeight').includes('this.snap.goalText.length>0||this.planEnabled()')
       && get('conversationBarHeight').includes('this.goalStripHeight()') && composer.includes('this.goalStripHeight()')
       && get('detailComposerContentHeight').includes('this.conversationBarHeight()'),
@@ -252,7 +252,7 @@ function conversationChecks(page) {
       && surface.includes('ConversationSendButton({')
       && surface.includes('this.sendDraft()') && surface.includes(".systemMaterial(tintedMaterial('regular',false,")
       && surface.includes('this.ConversationDictationButton()') && ['model', 'permission'].every(k => surface.includes("this.onComposerChip('" + k + "')")) &&
-      ['attach', 'camera', 'image', 'goal', 'files', 'commands', 'plan'].every(k => tools.includes("this.onComposerChip('" + k + "')")),
+      tools.includes('this.planAction(!this.planEnabled())') && ['attach', 'camera', 'image', 'goal', 'files', 'commands'].every(k => tools.includes("this.onComposerChip('" + k + "')")),
     '消息输入栏保留模型、权限、语音和发送，加号浮层提供附件等七项工具'],
     [surface.includes('if(this.snap.attachments.length>0){this.ConversationAttachmentStrip()}')
       && !surface.includes('if(this.expandedComposer()){')
@@ -418,10 +418,10 @@ function conversationChecks(page) {
       && (homeMenu.match(/this\.AddToolDivider\(\)/g) || []).length === 2
       && homeMenu.includes('this.openCaptureTools(true)'),
     '首页加号菜单分发拍照/图片/文件、扫描识别、目标与计划，未绑定会话时不提供斜杠命令'],
-    [['attach', 'camera', 'image', 'goal', 'files', 'commands', 'plan'].every(k => conversationMenu.includes("this.onComposerChip('" + k + "')"))
+    [['attach', 'camera', 'image', 'goal', 'files', 'commands'].every(k => conversationMenu.includes("this.onComposerChip('" + k + "')"))
       && ["camera", "picture", "doc_text", "folder", "code"].every(k => conversationMenu.includes("$r('sys.symbol." + k + "')"))
       && conversationMenu.includes("this.AddToolItem(WebUiGlyph.GOAL,$r('app.string.mobile_add_goal'),true,()=>{this.onComposerChip('goal');})")
-      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.PLAN,this.planEnabled()?$r('app.string.mobile_plan_off'):$r('app.string.mobile_add_plan'),!this.planSwitchBusy&&!this.sending,()=>{this.onComposerChip('plan');})")
+      && conversationMenu.includes("this.AddToolItem(WebUiGlyph.PLAN,this.planEnabled()?$r('app.string.mobile_plan_off'):$r('app.string.mobile_add_plan'),this.canSwitchPlan(),this.planAction(!this.planEnabled()))")
       && conversationMenu.includes("this.AddToolItem(WebUiGlyph.TERMINAL,this.terminalShelf.tabs.length>0?$r('app.string.mobile_terminal_resume'):$r('app.string.mobile_add_terminal'),")
       && !conversationMenu.includes("sys.symbol.scope") && !conversationMenu.includes("sys.symbol.list_bullet")
       && webGlyphReady
@@ -436,7 +436,7 @@ function conversationChecks(page) {
       && composerChip.includes("kind==='attach'){this.addAttachment().catch(")
       && composerChip.includes("kind==='camera'){this.addPhoto().catch(")
       && composerChip.includes("kind==='image'){this.addAttachment(true).catch(")
-      && composerChip.includes("kind==='plan'){this.togglePlan().catch(")
+      && get('planAction').includes('this.togglePlan(wanted,owner,generation).catch(')
       && composerChip.includes("kind==='goal'){this.openSessionGoalEditor();")
       && get('submitSessionGoal').includes('this.hub.createGoal(objective,rounds)')
       && get('submitSessionGoal').includes('this.hub.editGoal(objective,id,revision,rounds)')
@@ -448,7 +448,7 @@ function conversationChecks(page) {
       && get('sendDraft').includes('if(text.length>0){constcommand:CommandCandidate|undefined=this.findCommandForText(text);')
       && get('sendDraft').includes("constpromptText:string=this.documentPrompt(text.length>0?text:'请查看附件',")
       && get('sendDraft').includes('this.hub.sendPrompt(promptText,')
-      && surface.includes('ready:(this.sessionHasText||this.snap.attachments.length>0)&&!this.dictationActive()&&!this.sending&&!this.attachBusy&&!this.connectBusy&&!this.sessionMissingAttachments')
+      && surface.includes('ready:(this.sessionHasText||this.snap.attachments.length>0)&&!this.dictationActive()&&!this.sending&&!this.attachBusy&&!this.connectBusy&&!this.sessionMissingAttachments&&!this.planSwitchBusy')
       && get('homeCanSend').includes('return(this.homeInput.text.trim().length>0||this.homeInput.files.length>0||this.homeInput.goal.trim().length>0)&&!(this.dictation!==undefined&&this.dictationActive())&&!this.homeAttachBusy&&!this.connectBusy&&this.composerHost===this.activeHostId&&!this.sending&&this.snap.phase===HubPhase.LIVE;'),
     '消息允许仅附件无文字发送，听写、上传与发送中禁用']
   ];
@@ -638,7 +638,7 @@ if (process.argv.includes('--self-test')) {
     ['.stackFromEnd(this.detailStackFromEnd)', '.clip(true)\n        .stackFromEnd(this.detailStackFromEnd)'],
     ['this.ConversationGoalBanner()', ''],
     ['this.homeGoalDraft = this.snap.goalText;', 'this.homeGoalDraft = "";'],
-    ["this.planEnabled() ? '/plan off' : '/plan'", "'/plan'"],
+    ["wanted ? '/plan' : '/plan off'", "'/plan'"],
     ["this.openCaptureTools(true)", "this.openCaptureTools(false)"],
     ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],
     ["$r('app.string.mobile_terminal_resume')", "$r('app.string.mobile_add_terminal')"],
@@ -665,8 +665,8 @@ if (process.argv.includes('--self-test')) {
     ['options.popupColor = Light.CARD_STRONG;', 'options.backgroundColor = Light.CARD_STRONG;'],
     ['          this.scheduleComposerFocusRestore(COMPOSER_FOCUS_RESTORE_DELAY_MS);\n        }\n      }\n    };', '          this.scheduleComposerFocusRestore(0);\n        }\n      }\n    };'],
     ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive()', 'ready: this.sessionHasText && !this.dictationActive()'],
-    ['&& !this.connectBusy && !this.sessionMissingAttachments,', '&& !this.connectBusy,'],
-    ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments,', 'ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.connectBusy && !this.sessionMissingAttachments,'],
+    ['&& !this.connectBusy && !this.sessionMissingAttachments && !this.planSwitchBusy,', '&& !this.connectBusy,'],
+    ['ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments && !this.planSwitchBusy,', 'ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.connectBusy && !this.sessionMissingAttachments && !this.planSwitchBusy,'],
     ["const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件',", 'const promptText: string = this.documentPrompt(text,'],
     ['this.homeInput.text.trim().length > 0 || this.homeInput.files.length > 0', 'this.homeInput.text.trim().length > 0'],
     ['this.homeInput.files.length > 0\n      || this.homeInput.goal.trim().length > 0)', 'this.homeInput.files.length > 0)'],

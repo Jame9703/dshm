@@ -1091,6 +1091,10 @@ export struct MobileShell {
   @State private sessionGoalBusy: boolean = false;
   @State private goalRoundsDraft: string = '';
   @State private planSwitchBusy: boolean = false;
+  private planSwitchTicket: number = 0;
+  private planSwitchTarget: boolean = false;
+  private planSwitchAccepted: boolean = false;
+  private planSwitchTimer: number = -1;
   @State private pendingApprovalTicket: number = -1;
   private inlineParent: string = '';
   private inlineHost: string = '';
@@ -1742,6 +1746,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.stopPending) { this.clearStopRequest(); }
     this.cancelDictation();
@@ -1875,6 +1880,7 @@ export struct MobileShell {
   }
 
   private closeDetail(): void {
+    if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
@@ -3315,6 +3321,7 @@ export struct MobileShell {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
     if (!this.active) {
+      if (this.planSwitchBusy) this.clearPlanSwitch();
       if (this.realtimeStarting) this.cancelRealtimeStart();
       this.dismissHistoryImage();
       this.releaseImeUnderlayHold();
@@ -3446,6 +3453,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentReport') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
@@ -3513,6 +3521,10 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (this.planSwitchBusy && (selectionChanged || !snapshot.connected || !this.detailOpen ||
+      (this.planSwitchAccepted && this.planEnabled() === this.planSwitchTarget))) {
+      this.clearPlanSwitch();
+    }
     if (!selectionChanged && previous?.running && !snapshot.running) { this.offerModelHelp(previous, snapshot); }
     const archivedNow: string[] = snapshot.archivedSessionIds ?? [];
     const selectedNow: string = snapshot.selectedSessionId ?? '';
@@ -7443,6 +7455,7 @@ export struct MobileShell {
   }
 
   private async sendDraft(): Promise<void> {
+    if (this.planSwitchBusy) { return; }
     if (this.sessionInput.restoredNeedsAttachments) { return; }
     if (this.dictation !== undefined && this.dictationActive()) {
       return;
@@ -11122,8 +11135,6 @@ export struct MobileShell {
       this.addAttachment(true).catch((_err: Object) => {});
     } else if (kind === 'goal') {
       this.openSessionGoalEditor();
-    } else if (kind === 'plan') {
-      this.togglePlan().catch((_err: Object) => {});
     }
   }
 
@@ -11846,29 +11857,70 @@ export struct MobileShell {
     return this.snap.planPending ? !this.snap.planActive : this.snap.planActive;
   }
 
-  private async togglePlan(): Promise<void> {
-    const sid: string = this.snap.selectedSessionId;
-    const generation: number = this.connectGeneration;
-    if (!sid || !this.detailOpen || this.planSwitchBusy || this.sending || sid !== this.hub.snapshot().selectedSessionId ||
-      (this.snap.archivedSessionIds ?? []).includes(sid) ||
-      (this.hub.snapshot().archivedSessionIds ?? []).includes(sid) ||
-      (this.snap.archivedSessionIds ?? []).includes(this.snap.subagentParentId ?? '') ||
-      (this.hub.snapshot().archivedSessionIds ?? []).includes(this.hub.snapshot().subagentParentId ?? '')) {
+  private canSwitchPlan(): boolean {
+    return this.detailOpen && this.snap.connected && !this.connectBusy && !this.sending && !this.planSwitchBusy &&
+      !this.snap.subagentReadOnly && !this.snap.subagentParentId && !!this.snap.selectedSessionId &&
+      !(this.snap.archivedSessionIds ?? []).includes(this.snap.selectedSessionId);
+  }
+
+  private clearPlanSwitch(): void {
+    this.planSwitchTicket++;
+    if (this.planSwitchTimer >= 0) clearTimeout(this.planSwitchTimer);
+    this.planSwitchTimer = -1;
+    this.planSwitchAccepted = false;
+    this.planSwitchBusy = false;
+  }
+
+  // Capture the rendered intent. A delayed tap on the exit chip must never re-enter plan mode.
+  private planAction(wanted: boolean): () => void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    return (): void => { this.togglePlan(wanted, owner, generation).catch((_err: Object) => {}); };
+  }
+
+  private async togglePlan(wanted: boolean, owner: string, generation: number): Promise<void> {
+    if (!this.canSwitchPlan() || !this.messageSessionCurrent(owner, generation) || this.archiveSendBlocked()) return;
+    const latest = this.hub.snapshot();
+    if (!latest.connected || latest.subagentReadOnly || latest.subagentParentId) return;
+    const effective = latest.planPending ? !latest.planActive : latest.planActive;
+    if (effective === wanted || this.planEnabled() === wanted) {
+      this.flushSnapshotNow();
       return;
     }
+    const ticket = ++this.planSwitchTicket;
+    this.planSwitchTarget = wanted;
     this.planSwitchBusy = true;
+    this.planSwitchAccepted = false;
     try {
-      const note: ActionNotice = await this.hub.executeCommand(this.planEnabled() ? '/plan off' : '/plan');
-      const err: string = actionError(note, ['command.executed']);
-      if (generation === this.connectGeneration && sid === this.hub.snapshot().selectedSessionId) {
-        if (err) {
-          this.notice = err;
-        } else {
-          this.flushSnapshotNow();
-        }
+      const note: ActionNotice = await this.hub.executeCommand(wanted ? '/plan' : '/plan off');
+      if (ticket !== this.planSwitchTicket) return;
+      if (!this.messageSessionCurrent(owner, generation)) { this.clearPlanSwitch(); return; }
+      const err = actionError(note, ['command.executed']);
+      if (err) {
+        this.clearPlanSwitch();
+        this.notice = localized(getContext(this), wanted ? $r('app.string.mobile_plan_enter_failed') :
+          $r('app.string.mobile_plan_exit_failed')) + '：' + err;
+        return;
       }
-    } finally {
-      this.planSwitchBusy = false;
+      // A command acknowledgement is not a plan projection. Accept either arrival order.
+      this.planSwitchAccepted = true;
+      this.flushSnapshotNow();
+      if (ticket !== this.planSwitchTicket) return;
+      this.planSwitchTimer = setTimeout((): void => {
+        if (ticket !== this.planSwitchTicket) return;
+        this.clearPlanSwitch();
+        if (this.messageSessionCurrent(owner, generation)) {
+          this.flushSnapshotNow();
+          if (this.planEnabled() !== wanted) this.notice = localized(getContext(this), $r('app.string.mobile_plan_unconfirmed'));
+        }
+      }, 5000);
+    } catch (_err) {
+      if (ticket !== this.planSwitchTicket) return;
+      this.clearPlanSwitch();
+      if (this.messageSessionCurrent(owner, generation)) {
+        this.notice = localized(getContext(this), wanted ? $r('app.string.mobile_plan_enter_failed') :
+          $r('app.string.mobile_plan_exit_failed'));
+      }
     }
   }
 
@@ -18968,7 +19020,11 @@ export struct MobileShell {
       Row({ space: 8 }) {
         if (this.planEnabled()) {
           Row({ space: 5 }) {
-            WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: Light.ACCENT, strokeWidth: 1.25 })
+            if (this.planSwitchBusy) {
+              LoadingProgress().width(15).height(15).color(Light.ACCENT)
+            } else {
+              WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: Light.ACCENT, strokeWidth: 1.25 })
+            }
             Text(this.snap.planPending ? $r('app.string.mobile_plan_pending') : $r('app.string.chat_plan_on'))
               .fontSize(13)
               .fontColor(Light.ACCENT)
@@ -18980,7 +19036,10 @@ export struct MobileShell {
           .systemMaterial(tintedMaterial('thin', true, Light.GLASS_FILL, true, topControlLightColor(this.nativeDark)))
           .focusOnTouch(false)
           .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
-          .onClick(() => { this.onComposerChip('plan'); })
+          .accessibilityGroup(true)
+          .accessibilityText($r('app.string.mobile_plan_off'))
+          .enabled(this.canSwitchPlan())
+          .onClick(this.planAction(false))
         }
         if (this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete') {
           Row({ space: 2 }) {
@@ -19423,7 +19482,7 @@ export struct MobileShell {
           this.ConversationDictationButton()
           ConversationSendButton({
             composerExpanded: this.expandedComposer(),
-            ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments,
+            ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments && !this.planSwitchBusy,
             tint: this.systemAccentTint(),
             onControlTouch: (event: TouchEvent): void => { this.onComposerControlTouch(false, event); },
             submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }
@@ -21881,7 +21940,7 @@ export struct MobileShell {
           true, () => { this.onComposerChip('goal'); })
         this.AddToolItem(WebUiGlyph.PLAN,
           this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
-          !this.planSwitchBusy && !this.sending, () => { this.onComposerChip('plan'); })
+          this.canSwitchPlan(), this.planAction(!this.planEnabled()))
         this.AddToolDivider()
         this.AddToolItem(WebUiGlyph.TERMINAL, this.terminalShelf.tabs.length > 0
           ? $r('app.string.mobile_terminal_resume') : $r('app.string.mobile_add_terminal'),

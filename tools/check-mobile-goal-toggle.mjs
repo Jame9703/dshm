@@ -173,7 +173,7 @@ async function verify(source, resourceText) {
   const submit = compact(method(source, 'submitSessionGoal'));
   const strip = compact(method(source, 'goalStripHeight'));
 
-  assert.ok(banner.includes('if(this.planEnabled())') && banner.includes("this.onComposerChip('plan')")
+  assert.ok(banner.includes('if(this.planEnabled())') && banner.includes('this.planAction(false)')
     && banner.includes('Text(this.snap.goalText)'), '计划胶囊与目标主体需并存');
   assert.ok(banner.includes('if(this.goalHasRoundLimit())') && banner.includes('this.goalProgressText()'),
     '仅在存在轮次上限时显示紧凑进度');

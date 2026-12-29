@@ -197,7 +197,7 @@ function staticChecks() {
 
   for (const part of ['this.MissingDraftAttachments(this.homeInput, true)', 'this.MissingDraftAttachments(this.sessionInput, false)',
     'if (this.sessionInput.restoredNeedsAttachments) { return; }',
-    'if (this.homeInput.restoredNeedsAttachments) { return false; }', '&& !this.sessionMissingAttachments,']) {
+    'if (this.homeInput.restoredNeedsAttachments) { return false; }', '&& !this.sessionMissingAttachments && !this.planSwitchBusy,']) {
     assert.ok(body.includes(part), '缺失附件保护 ' + part);
   }
   const restore = extractMethod(body, 'restoreMobileDraft');
