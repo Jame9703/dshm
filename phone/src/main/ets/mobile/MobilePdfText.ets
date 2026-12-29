@@ -24,12 +24,14 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: n
     const doc = new pdfService.PdfDocument();
     try {
       if (doc.loadDocument(path) !== pdfService.ParseResult.PARSE_SUCCESS || indices[indices.length - 1] >= doc.getPageCount()) { return ''; }
-      const pages: string[] = [];
+      const pages: Array<string | null> = [];
       let total: number = 0;
       for (const i of indices) {
         if (taskpool.Task.isCanceled()) { return ''; }
-        const page = doc.getPage(i);
+        taskpool.Task.sendData(pages.length + 1);
+        let page: pdfService.PdfPage | undefined = undefined;
         try {
+          page = doc.getPage(i);
           let text: string = '';
           if (deviceInfo.sdkApiVersion >= 23) {
             try { text = page.getTextContent().trim(); } catch (_err) { /* Try image recognition. */ }
@@ -37,7 +39,7 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: n
           if (!text && canIUse('SystemCapability.AI.OCR.TextRecognition')) {
             const width = page.getWidth();
             const height = page.getHeight();
-            if (!(width > 0 && height > 0 && Number.isFinite(width + height))) { return ''; }
+            if (!(width > 0 && height > 0 && Number.isFinite(width + height))) { throw new Error('page size'); }
             const scale = Math.min(1600 / width, 2000 / height);
             const matrix = new pdfService.PdfMatrix();
             matrix.width = Math.max(1, Math.floor(width * scale));
@@ -67,10 +69,15 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: n
               } finally { await pixels.release(); }
             } finally { await source.release(); }
           }
+          if (taskpool.Task.isCanceled()) { return ''; }
           total += text.length;
           if (total > 32000) { return 'limit'; }
           pages.push(text);
-        } finally { page.release(); }
+        } catch (_err) {
+          if (taskpool.Task.isCanceled()) { return ''; }
+          // A single malformed page or failed OCR request must not discard other pages.
+          pages.push(null);
+        } finally { page?.release(); }
       }
       return JSON.stringify(pages);
     } finally { doc.releaseDocument(); }

@@ -249,10 +249,6 @@
       "value": "提取文字"
     },
     {
-      "name": "mobile_pdf_working",
-      "value": "识别中…"
-    },
-    {
       "name": "mobile_pdf_one",
       "value": "第 %d 页"
     },
@@ -475,6 +471,18 @@
     {
       "name": "mobile_pdf_add",
       "value": "提取到草稿"
+    },
+    {
+      "name": "mobile_pdf_progress",
+      "value": "正在提取第 %d 页 · %d/%d"
+    },
+    {
+      "name": "mobile_pdf_cancelling",
+      "value": "正在取消…"
+    },
+    {
+      "name": "mobile_pdf_page_failed",
+      "value": "本页提取失败，请单独重试"
     }
   ]
 }

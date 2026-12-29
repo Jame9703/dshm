@@ -87,6 +87,10 @@ export struct MobilePdfPreview {
   @State private pageMode: string = '';
   @State private pageInput: string = '';
   @State private extracting: boolean = false;
+  @State private cancelling: boolean = false;
+  @State private progress: number = 0;
+  @State private pageNumber: number = 0;
+  @State private pageTotal: number = 0;
   private task?: taskpool.Task;
   @State private phase: string = 'loading';
   @State private index: number = 0;
@@ -161,44 +165,73 @@ export struct MobilePdfPreview {
     }
   }
 
+  private cancelExtraction(): void {
+    if (!this.alive || !this.extracting || this.cancelling) { return; }
+    this.cancelling = true;
+    if (this.task) {
+      try { taskpool.cancel(this.task); } catch (_err) { /* Ignore any queued result as well. */ }
+    }
+  }
+
   private async extract(indices: number[]): Promise<void> {
     if (!this.alive || this.phase !== 'ready' || this.extracting) { return; }
+    this.cancelling = false;
+    this.progress = 1;
+    this.pageNumber = indices[0] + 1;
+    this.pageTotal = indices.length;
     this.extracting = true;
     const prompt = this.getUIContext().getPromptAction();
     try {
       // Recheck file identity and transfer only a fresh buffer, never the native viewer's bytes.
       const bytes = documentBuffer(await this.read(), this.byteSize);
-      if (!this.alive) { return; }
+      if (!this.alive || this.cancelling) { return; }
       const ctx = this.getUIContext().getHostContext();
       if (!ctx || !bytes) { throw new Error('unavailable'); }
-      this.task = new taskpool.Task(readPdfPages, ctx.cacheDir, bytes, indices);
-      const result = await taskpool.execute(this.task);
+      const task = new taskpool.Task(readPdfPages, ctx.cacheDir, bytes, indices);
+      this.task = task;
+      task.onReceiveData((position: number): void => {
+        if (!this.alive || this.cancelling || this.task !== task || !Number.isInteger(position) ||
+          position <= this.progress || position > indices.length) { return; }
+        this.progress = position;
+        this.pageNumber = indices[position - 1] + 1;
+      });
+      const result = await taskpool.execute(task);
       this.task = undefined;
-      if (!this.alive) { return; }
+      if (!this.alive || this.cancelling) { return; }
       if (typeof result !== 'string' || !result) { throw new Error('unavailable'); }
       if (result === 'limit') {
         prompt.showToast({ message: $r('app.string.mobile_pdf_limit') });
         return;
       }
-      const pages: string[] = JSON.parse(result);
+      const pages: Array<string | null> = JSON.parse(result);
       if (!Array.isArray(pages) || pages.length !== indices.length) { throw new Error('incomplete'); }
       const parts: string[] = [];
       let found = false;
+      let failed = false;
       for (let i = 0; i < pages.length; i++) {
         const label = ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_page').id, indices[i] + 1);
-        const content = pages[i].trim();
+        const page = pages[i];
+        if (page === null) {
+          failed = true;
+          parts.push(label + '\n' + ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_page_failed').id));
+          continue;
+        }
+        const content = page.trim();
         if (content) { found = true; }
         parts.push(label + '\n' + (content || ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_empty').id)));
       }
-      if (!found) { prompt.showToast({ message: $r('app.string.mobile_pdf_empty') }); return; }
+      if (!found) {
+        prompt.showToast({ message: failed ? $r('app.string.mobile_pdf_error') : $r('app.string.mobile_pdf_empty') });
+        return;
+      }
       const text = parts.join('\n\n');
       if (text.length > 32000) { prompt.showToast({ message: $r('app.string.mobile_pdf_limit') }); return; }
       if (!this.insert(text)) { throw new Error('changed'); }
     } catch (_err) {
-      if (this.alive) { prompt.showToast({ message: $r('app.string.mobile_pdf_error') }); }
+      if (this.alive && !this.cancelling) { prompt.showToast({ message: $r('app.string.mobile_pdf_error') }); }
     } finally {
       this.task = undefined;
-      if (this.alive) { this.extracting = false; }
+      if (this.alive) { this.extracting = false; this.cancelling = false; }
       else { this.source.release(this.controller); }
     }
   }
@@ -283,7 +316,20 @@ export struct MobilePdfPreview {
         }
       }
       .width('100%').layoutWeight(1).borderRadius(12).clip(true).backgroundColor(Light.PRESS_BG)
-      if (this.phase === 'ready' && this.pageMode) {
+      if (this.extracting) {
+        MobileSheetActions({ actionHeight: 40 }) {
+          Row({ space: 9 }) {
+            LoadingProgress().width(18).height(18).color(Light.ACCENT)
+            Text(this.cancelling ? $r('app.string.mobile_pdf_cancelling') :
+              $r('app.string.mobile_pdf_progress', this.pageNumber, this.progress, this.pageTotal))
+              .layoutWeight(1).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            Button($r('app.string.mobile_pdf_cancel')).height(38).fontSize(14).fontColor(Light.TEXT)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(!this.cancelling).onClick((): void => { this.cancelExtraction(); })
+          }.width('100%')
+        }
+      } else if (this.phase === 'ready' && this.pageMode) {
         this.PageEditor()
       } else if (this.phase === 'ready') {
         MobileSheetActions({ actionHeight: 40 }) {
@@ -296,7 +342,7 @@ export struct MobilePdfPreview {
               .onClick((): void => { this.choosePages('jump'); })
             Blank()
             this.TurnButton(1)
-            Button(this.extracting ? $r('app.string.mobile_pdf_working') : $r('app.string.mobile_pdf_extract'))
+            Button($r('app.string.mobile_pdf_extract'))
               .height(36).fontSize(13).fontColor(Color.White).padding({ left: 10, right: 10 })
               .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
               .systemMaterial(actionButtonMaterial(accentTint()))

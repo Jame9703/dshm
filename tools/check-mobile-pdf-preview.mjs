@@ -34,7 +34,11 @@ async function test(implementation, owner) {
     async close() { calls.push('close'); },
     async unlink(path) { calls.push('unlink ' + path); }
   };
+  let finish, activeTask;
   const { documentBuffer, PdfSource, Panel } = runInNewContext(code, {
+    readPdfPages:()=>{}, $r:id=>({id}),
+    taskpool:{Task:class {onReceiveData(cb){this.notify=cb;}}, cancel(t){t.cancelled=true;},
+      execute(t){activeTask=t;return new Promise(resolve=>{finish=resolve;});}},
     deviceInfo, fs, Uint8Array, ArrayBuffer,
     util: { generateRandomUUID: () => 'test' },
     fileIO: { async open(path, flags, mode) {
@@ -73,6 +77,34 @@ async function test(implementation, owner) {
   for (const value of ['','0','+2','-1','2-1','2,','1.2','1e2','25','x3','1--2']) {
     assert.equal(pick(value,24),'invalid',value);
   }
+  const draft=[],alerts=[];
+  const scan=make();
+  scan.phase='ready';
+  scan.count=12;
+  scan.insert=text=>{draft.push(text);return true;};
+  scan.getUIContext=()=>({getPromptAction:()=>({showToast:msg=>alerts.push(msg.message.id)}),
+    getHostContext:()=>({cacheDir:'/cache',resourceManager:{getStringSync:(id,n)=>n?'Page '+n:id}})});
+  const first=scan.extract([1,5,9]);
+  await new Promise(setImmediate);
+  const cancelled=activeTask;
+  cancelled.notify(2);
+  assert.equal(scan.pageNumber,6);
+  cancelled.notify(1);
+  assert.equal(scan.progress,2);
+  scan.cancelExtraction();
+  assert.equal(cancelled.cancelled,true);
+  finish('["1","2","3"]');
+  await first;
+  assert.deepEqual(draft,[]);
+  assert.deepEqual(alerts,[]);
+  assert.equal(scan.extracting,false);
+  const second=scan.extract([1,5,9]);
+  await new Promise(setImmediate);
+  cancelled.notify(3);
+  assert.equal(scan.progress,1);
+  finish('["a",null,""]');
+  await second;
+  assert.equal(draft[0],'Page 2\na\n\nPage 6\napp.string.mobile_pdf_page_failed\n\nPage 10\napp.string.mobile_pdf_empty');
   const p = make();
   await p.open();
   assert.equal(p.phase, 'ready');
@@ -124,7 +156,8 @@ async function test(implementation, owner) {
   assert.equal(await p.readPreviewDocument(page.path), undefined);
 }
 async function checkText(source) {
-  const audit = [];
+  const audit = [],progress=[];
+  let unreadable=-1;
   const pages = [' raw one ', '', 'last'];
   const program = source.replace(/^import .*$/gm, '').replace('@Concurrent', '').replace('export ', '');
   const worker = runInNewContext(stripTypeScriptTypes(program) + '\nreadPdfPages', {
@@ -157,6 +190,7 @@ async function checkText(source) {
       getPageCount() { return pages.length; }
       releaseDocument() { audit.push('release'); }
       getPage(i) {
+        if(i===unreadable)throw Error('page unavailable');
         return {
           getTextContent: () => pages[i], getWidth: () => 4000, getHeight: () => 8000,
           getAreaPixelMap(_, width, height) {
@@ -168,12 +202,17 @@ async function checkText(source) {
         };
       }
     } },
-    deviceInfo: { sdkApiVersion: 26 }, taskpool: { Task: { isCanceled: () => false } },
+    deviceInfo: { sdkApiVersion: 26 }, taskpool: { Task: { isCanceled: () => false,sendData:pos=>progress.push(pos) } },
     util: { generateRandomUUID: () => 'test' }
   });
   const data = new ArrayBuffer(32);
   assert.equal(await worker('/cache', data, [0,1,2]), '["raw one","scan","last"]');
   assert.deepEqual(audit.splice(0), ['close', 'page0', 'packer', 'bitmap', 'rgba', 'source', 'page1', 'page2', 'release', 'unlink']);
+  assert.deepEqual(progress.splice(0),[1,2,3]);
+  unreadable=1;
+  assert.equal(await worker('/cache',data,[0,1,2]),'["raw one",null,"last"]');
+  assert.deepEqual(audit.splice(0),['close','page0','page2','release','unlink']);
+  unreadable=-1;
   assert.equal(await worker('/cache', data, [2]), '["last"]');
   assert.deepEqual(audit.splice(0), ['close', 'page2', 'release', 'unlink']);
   assert.equal(await worker('/cache', data, [0,2]), '["raw one","last"]');
@@ -216,6 +255,7 @@ draftGuard(shell);
 await test(preview, shell);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => draftGuard(shell.replace('this.sessionInput !== draft ||\n        this.sending || this.attachBusy', 'false ||\n        this.sending || this.attachBusy')), assert.AssertionError);
+  await assert.rejects(checkText(workerSource.replace('pages.push(null);','')),assert.AssertionError);
   await assert.rejects(checkText(workerSource.replace('indices[i] <= indices[i - 1]', 'false')), assert.AssertionError);
   await assert.rejects(checkText(workerSource.replace('await bitmap.release();', '')), assert.AssertionError);
   assert.throws(() => verify(workspace.replaceAll('this.readDocument(path)', ''), preview));
