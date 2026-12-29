@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_plan_find_hint", "value": "查找计划原文" },
     {
       "name": "mobile_plan_preview_copy",
       "value": "复制 Markdown"

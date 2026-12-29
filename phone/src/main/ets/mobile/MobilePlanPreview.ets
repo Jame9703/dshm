@@ -4,6 +4,9 @@
  * 预览对应 WebUI PlanPreview：嵌入现有 sheet 的全高只读 Markdown 正文，复用 MarkdownView，
  * 底部提供复制 Markdown 与原文 / 排版切换，按钮沿用工作区的半透明着色和系统沉浸光感材质。
  */
+import { PreviewKind } from 'appstate';
+import type { FilePreview } from 'appstate';
+import { MobileFileReader } from './MobileWorkspace';
 import { MobileSheetActions } from './MobileSheetActions';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
@@ -58,6 +61,19 @@ export struct MobilePlanPreview {
   @Prop bodySize: number = 15;
   @Prop codeSize: number = 13;
   @State private raw: boolean = false;
+  @State private finding: boolean = false;
+
+  private searchPage(): FilePreview {
+    return {
+      path: 'plan.md', name: 'plan.md', kind: PreviewKind.TEXT, text: this.markdown,
+      language: '', size: this.markdown.length, truncated: false, note: ''
+    };
+  }
+
+  private closeSearch(): void {
+    this.getUIContext().getFocusController().clearFocus();
+    this.finding = false;
+  }
 
   @Builder
   MarkdownBody() {
@@ -120,13 +136,40 @@ export struct MobilePlanPreview {
 
   build() {
     Column({ space: 10 }) {
-      if (this.raw) {
-        this.RawBody()
-      } else {
-        this.MarkdownBody()
-      }
+      Stack({ alignContent: Alignment.Top }) {
+        // Leave the original scroll and Markdown nodes mounted while searching the source.
+        Column() {
+          if (this.raw) {
+            this.RawBody()
+          } else {
+            this.MarkdownBody()
+          }
+        }.width('100%').height('100%')
+        .visibility(this.finding ? Visibility.Hidden : Visibility.Visible)
+        .enabled(!this.finding)
+        if (this.finding) {
+          MobileFileReader({
+            page: this.searchPage(), searchOnly: true, readOnly: true, codeFamily: this.codeFamily,
+            onCloseSearch: (): void => { this.closeSearch(); }
+          }).width('100%').height('100%')
+        }
+      }.width('100%').layoutWeight(1)
       MobileSheetActions({ actionHeight: 44 }) {
-        Row({ space: 10 }) {
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.finding ? $r('sys.symbol.xmark') : $r('sys.symbol.magnifyingglass'))
+              .fontSize(19).fontColor([neutralText()])
+          }.width(44).height(44)
+          .id('mobile-plan-find')
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .accessibilityText(this.finding ? $r('app.string.mobile_find_close') : $r('app.string.mobile_plan_find_hint'))
+          .enabled(this.markdown.length > 0)
+          .focusOnTouch(false)
+          .onClick((): void => {
+            if (this.finding) this.closeSearch();
+            else this.finding = true;
+          })
           Button() {
             Text(this.raw ? $r('app.string.mobile_plan_preview_formatted') : $r('app.string.mobile_plan_preview_raw'))
               .fontSize(15)
@@ -140,7 +183,10 @@ export struct MobilePlanPreview {
           .systemMaterial(actionButtonMaterial(neutralTint()))
           .accessibilityText(this.raw ? $r('app.string.mobile_plan_preview_show_formatted_aria')
             : $r('app.string.mobile_plan_preview_show_raw_aria'))
-          .onClick((): void => { this.raw = !this.raw; })
+          .onClick((): void => {
+            if (this.finding) this.closeSearch();
+            this.raw = !this.raw;
+          })
           Button() {
             Text($r('app.string.mobile_plan_preview_copy'))
               .fontSize(15)

@@ -229,7 +229,7 @@ function verify(view) {
   assert.ok(markdown.includes('copyMobileText(this.getUIContext(), block.text)'));
   assert.ok(markdown.includes('.fontFamily(this.codeFamily)') && markdown.includes('.fontFamily(this.bodyFamily)'));
   assert.match(markdownBuild, /ForEach\(this\.blocksFor\(this\.text\),/);
-  assert.match(markdownBuild, /this\.blockView\(block\)/);
+  assert.match(markdownBuild, /this\.blockView\(block, index\)/);
   assert.match(markdownBuild, /=> this\.blockKey\(index\)/);
   assert.doesNotMatch(markdown, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
   const markdownMethods = topLevelMethods(markdown);
@@ -253,6 +253,11 @@ function verify(view) {
     return state;
   }
   const state = newState(false);
+  state.horizontalCode = [];
+  state.toggleCodeWrap('a');
+  state.toggleCodeWrap('b');
+  state.toggleCodeWrap('a');
+  assert.deepEqual([...state.horizontalCode], ['b'], '切换同一代码块不改变其他代码块');
   const first = state.blocksFor(state.text);
   assert.equal(first.length, 2);
   assert.equal(state.blockVersions.length, 0, '首次挂载无需填充版本表');
@@ -329,6 +334,9 @@ function verify(view) {
   assert.doesNotMatch(list, /Column\(/, '列表项正文直接参与行布局');
   const rich = methodOf(markdown, 'richTextBlock', 'MarkdownView').inner;
   const code = methodOf(markdown, 'codeBlock', 'MarkdownView').inner;
+  assert.match(code, /this\.toggleCodeWrap\(key\)/);
+  assert.match(code, /block.closed && this.horizontalCode.includes\(key\)[\s\S]*?Scroll\(\) \{\s*Text\(block.text\)[\s\S]*?scrollable\(ScrollDirection.Horizontal\)/);
+  assert.equal((code.match(/editMenuOptions\(this.quoteMenu\(block\)\)/g) ?? []).length,2);
   for (const content of [plain, rich, code]) {
     assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.quoteMenu\(block\)\)/,
       '普通、富文本和代码块均扩展系统选区菜单');
@@ -583,6 +591,8 @@ if (process.argv.includes('--self-test')) {
     ['text === this.parsedText', 'false'],
     ['this.blocks.length > 0', 'true'],
     ['this.blocksFor(this.text)', 'this.blocks'],
+    ['this.toggleCodeWrap(key)', 'this.toggleCodeWrap("a")'],
+    ['.scrollable(ScrollDirection.Horizontal)', '.scrollable(ScrollDirection.Vertical)'],
     ['.width(24)', '.width(24)\n      Column()'],
     ['.layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)', ''],
     [".fontFamily(sp.code ? this.codeFamily : this.bodyFamily)\n            .onClick(() => {\n              this.openLink(sp.href);\n            })",

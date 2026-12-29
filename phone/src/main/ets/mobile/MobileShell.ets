@@ -29097,7 +29097,7 @@ export struct MobileShell {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission' || this.sheet === 'modelHelp'
-            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' ||
+            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' || this.sheet === 'planPreview' ||
               this.sheet === 'sentDocument' || this.sheet === 'files'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
@@ -29150,7 +29150,7 @@ export struct MobileShell {
           showClose: false,
           enableOutsideInteractive: false,
           systemMaterial: this.sheetSystemMaterial(),
-          keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
+          keyboardAvoidMode: this.reviewingPlan() ? SheetKeyboardAvoidMode.RESIZE_ONLY : SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
           onWillDismiss: (_action: DismissSheetAction): void => {
             // 不调用 action.dismiss()：阻止点外侧、下拉与返回键误关，避免待答请求被无声撤回。
           },

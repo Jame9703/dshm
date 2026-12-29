@@ -278,6 +278,7 @@ export struct MarkdownView {
   onFileLink: (target: MobileFileLink) => void = (_target: MobileFileLink): void => {};
 
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
+  @State private horizontalCode: string[] = [];
   private parsedText: string = '';
   private blocks: MdBlock[] = [];
   private blockVersions: number[] = [];
@@ -459,8 +460,8 @@ export struct MarkdownView {
 
   build() {
     Column({ space: 8 }) {
-      ForEach(this.blocksFor(this.text), (block: MdBlock) => {
-        this.blockView(block)
+      ForEach(this.blocksFor(this.text), (block: MdBlock, index: number) => {
+        this.blockView(block, index)
       }, (_block: MdBlock, index: number) => this.blockKey(index))
     }
     .width('100%')
@@ -468,11 +469,11 @@ export struct MarkdownView {
   }
 
   @Builder
-  blockView(block: MdBlock) {
+  blockView(block: MdBlock, index: number) {
     if (block.kind === MdBlockKind.HEADING) {
       this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
     } else if (block.kind === MdBlockKind.CODE) {
-      this.codeBlock(block)
+      this.codeBlock(block, this.blockKey(index))
     } else if (block.kind === MdBlockKind.LIST_ITEM) {
       this.listRow(block)
     } else if (block.kind === MdBlockKind.QUOTE) {
@@ -571,8 +572,16 @@ export struct MarkdownView {
       .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
   }
 
+  private toggleCodeWrap(key: string): void {
+    if (this.horizontalCode.includes(key)) {
+      this.horizontalCode = this.horizontalCode.filter((value: string): boolean => value !== key);
+    } else {
+      this.horizontalCode = this.horizontalCode.concat([key]);
+    }
+  }
+
   @Builder
-  codeBlock(block: MdBlock) {
+  codeBlock(block: MdBlock, key: string) {
     Column({ space: 4 }) {
       Row() {
         Text(block.lang)
@@ -581,6 +590,12 @@ export struct MarkdownView {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+        if (block.closed && block.text.length > 0) {
+          Button(this.horizontalCode.includes(key) ? $r('app.string.chat_code_wrap') : $r('app.string.chat_code_scroll'))
+            .fontSize(12).height(32).fontColor(this.secondaryColor).backgroundColor(Color.Transparent)
+            .padding({ left: 8, right: 8 }).focusOnTouch(false)
+            .onClick((): void => { this.toggleCodeWrap(key); })
+        }
         Button({ type: ButtonType.Circle }) {
           WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 15, color: this.secondaryColor })
         }
@@ -592,7 +607,21 @@ export struct MarkdownView {
         .onClick(() => { copyMobileText(this.getUIContext(), block.text); })
       }
       .width('100%')
-      if (this.fadeStartOf(block) >= 0) {
+      if (block.closed && this.horizontalCode.includes(key)) {
+        Scroll() {
+          Text(block.text)
+            .fontSize(this.codeSize)
+            .lineHeight(this.codeLineHeight())
+            .fontFamily(this.codeFamily)
+            .fontColor(this.bodyColor())
+            .copyOption(CopyOptions.LocalDevice)
+            .editMenuOptions(this.quoteMenu(block))
+        }
+        .width('100%')
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Start)
+      } else if (this.fadeStartOf(block) >= 0) {
         this.fadeCodeText(block)
       } else {
         Text(block.closed ? block.text : block.text + ' ▌')

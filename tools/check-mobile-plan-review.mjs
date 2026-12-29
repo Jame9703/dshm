@@ -88,8 +88,24 @@ function verify(text, question = card) {
     assert.equal(scrolls,1);
   }
 }
+function checkSearch(preview, reader) {
+  assert.match(preview, /page: this\.searchPage\(\), searchOnly: true, readOnly: true/);
+  assert.match(preview, /kind: PreviewKind\.TEXT, text: this\.markdown/);
+  assert.match(preview, /visibility\(this\.finding \? Visibility.Hidden : Visibility.Visible\)/);
+  assert.match(preview, /onCloseSearch: [^\n]*this\.closeSearch\(\)/);
+  assert.doesNotMatch(preview, /submit\(|answerQuestion|decidePending|setRemember|onAttachFile|onSaveFile/);
+  assert.match(reader, /if \(this.searchOnly\) this.openFind\(\)/);
+  assert.match(reader, /if \(this.searchOnly\) this.onCloseSearch\(\)/);
+  assert.match(reader, /if \(!this.searchOnly && !this.page.note\) \{\s+MobileSheetActions/);
+  assert.match(reader, /if \(!this.searchOnly && !this.pdf\(\) && !this.office\(\) && !this.table\)/);
+}
+const preview = read('ets/mobile/MobilePlanPreview.ets');
+const reader = read('ets/mobile/MobileWorkspace.ets');
+checkSearch(preview,reader);
 verify(source);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>checkSearch(preview.replace('readOnly: true','readOnly: false'),reader),assert.AssertionError);
+  assert.throws(()=>checkSearch(preview,reader.replaceAll('!this.searchOnly && ','')),assert.AssertionError);
   for (const anchor of ['Scroll(this.reviewScroller)', 'this.QuestionActions()', 'this.reviewGrew(); }\n      })']) {
     assert.ok(card.includes(anchor));
     assert.throws(() => verify(source, card.replace(anchor, '')), assert.AssertionError);

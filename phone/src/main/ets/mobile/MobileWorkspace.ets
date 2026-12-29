@@ -257,6 +257,8 @@ class FileFocusCallback extends FrameCallback {
 export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
   @Prop sent: boolean = false;
+  @Prop searchOnly: boolean = false;
+  onCloseSearch: () => void = (): void => {};
   @Prop readOnly: boolean = false;
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
@@ -302,6 +304,7 @@ export struct MobileFileReader {
     this.live = true;
     this.materialSupported = immersiveMaterialSupported();
     this.onPage();
+    if (this.searchOnly) this.openFind();
   }
 
   aboutToDisappear(): void {
@@ -519,7 +522,7 @@ export struct MobileFileReader {
   FindBar() {
     Column({ space: 4 }) {
       Row({ space: 2 }) {
-        TextInput({ text: this.findTerm, placeholder: $r('app.string.mobile_find_file') })
+        TextInput({ text: this.findTerm, placeholder: this.searchOnly ? $r('app.string.mobile_plan_find_hint') : $r('app.string.mobile_find_file') })
           .id('mobile-file-find').layoutWeight(1).height(38).fontSize(14)
           .fontColor(Light.TEXT).backgroundColor(Light.SURFACE_ALT)
           .maxLength(256).enterKeyType(EnterKeyType.Search)
@@ -539,7 +542,10 @@ export struct MobileFileReader {
           (): void => { this.stepMatch(-1); })
         this.FindButton($r('sys.symbol.chevron_down'), $r('app.string.mobile_find_next'), 'next',
           (): void => { this.stepMatch(1); })
-        this.FindButton($r('sys.symbol.xmark'), $r('app.string.mobile_find_close'), 'close', (): void => { this.closeFind(); })
+        this.FindButton($r('sys.symbol.xmark'), $r('app.string.mobile_find_close'), 'close', (): void => {
+          if (this.searchOnly) this.onCloseSearch();
+          else this.closeFind();
+        })
       }.width('100%')
       Row({ space: 6 }) {
         Button($r('app.string.mobile_find_case')).height(30).fontSize(12).padding({ left: 10, right: 10 })
@@ -675,7 +681,7 @@ export struct MobileFileReader {
         }
       }
       .width('100%')
-      .visibility(this.finding || (this.sent && this.page.kind === PreviewKind.BINARY) ? Visibility.None : Visibility.Visible)
+      .visibility(this.searchOnly || this.finding || (this.sent && this.page.kind === PreviewKind.BINARY) ? Visibility.None : Visibility.Visible)
       if (this.finding) {
         this.FindBar()
       }
@@ -769,7 +775,7 @@ export struct MobileFileReader {
       } else {
         Blank()
       }
-      if (!this.pdf() && !this.office() && !this.table) {
+      if (!this.searchOnly && !this.pdf() && !this.office() && !this.table) {
         MobileSheetActions({ actionHeight: 40 }) {
           Row() {
             if (this.page.previousLine !== undefined) {
@@ -800,7 +806,7 @@ export struct MobileFileReader {
           .height(40)
         }
       }
-      if (!this.page.note) {
+      if (!this.searchOnly && !this.page.note) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
             Button() {
