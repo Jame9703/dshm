@@ -195,7 +195,8 @@ async function verify(source, resourceText) {
   assert.ok(sheet.includes('Button(this.goalToggleLabel())') && sheet.includes('.enabled(this.goalToggleEnabled())')
     && sheet.includes('.accessibilityDescription(this.goalToggleHint())'), '编辑器需复用相同禁用逻辑与无障碍文案');
   assert.ok(sheet.includes("this.snap.goalPhase!=='complete'"), 'complete 状态需隐藏操作区');
-  assert.ok((sheet.match(/systemMaterial\(tintedMaterial\(/g) || []).length >= 3, '编辑器操作按钮需补齐系统光感');
+  assert.equal((sheet.match(/systemMaterial\(actionButtonMaterial\(/g) || []).length, 3, '编辑器操作按钮需补齐系统光感');
+  assert.equal((sheet.match(/MobileSheetActions\(/g) || []).length, 2, '目标控制和保存按钮均需底栏承载');
   assert.ok(confirmClear.includes('showAlertDialog') && confirmClear.includes("this.submitSessionGoal('clear')"),
     '清除目标仍需确认');
   assert.ok(submit.includes('this.hub.pauseGoal(id,revision)') && submit.includes('this.hub.resumeGoal(id,revision)')

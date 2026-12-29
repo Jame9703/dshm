@@ -1,10 +1,12 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { readPdfPages } from './MobilePdfText';
 import { taskpool, util } from '@kit.ArkTS';
 import fileIO from '@ohos.fileio';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, neutralTint } from './MobileTheme';
 
 export function canShowPdf(): boolean {
   return canIUse('SystemCapability.OfficeService.PDFService.Core');
@@ -177,7 +179,9 @@ export struct MobilePdfPreview {
   @Builder
   TurnButton(delta: number) {
     Button(delta < 0 ? $r('app.string.mobile_files_previous') : $r('app.string.mobile_files_next'))
-      .height(36).fontSize(14).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+      .height(36).fontSize(14).fontColor(Light.ACCENT).padding({ left: 9, right: 9 })
+      .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+      .systemMaterial(actionButtonMaterial(neutralTint()))
       .enabled(delta < 0 ? this.index > 0 : this.index + 1 < this.count)
       .onClick((): void => { this.turn(delta); })
   }
@@ -202,18 +206,22 @@ export struct MobilePdfPreview {
       }
       .width('100%').layoutWeight(1).borderRadius(12).clip(true).backgroundColor(Light.PRESS_BG)
       if (this.phase === 'ready') {
-        Row() {
-          this.TurnButton(-1)
-          Blank()
-          Text(String(this.index + 1) + ' / ' + this.count).fontSize(13).fontColor(Light.TEXT_SECONDARY)
-          Blank()
-          this.TurnButton(1)
-          Button(this.extracting ? $r('app.string.mobile_pdf_working') : $r('app.string.mobile_pdf_extract'))
-            .height(34).fontSize(13).fontColor(Light.ACCENT).backgroundColor(Light.PRESS_BG)
-            .enabled(!this.extracting)
-            .onClick((): void => { this.extract(); })
-        }.width('100%').height(40)
-      }
+        MobileSheetActions({ actionHeight: 40 }) {
+          Row({ space: 5 }) {
+            this.TurnButton(-1)
+            Blank()
+            Text(String(this.index + 1) + ' / ' + this.count).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            Blank()
+            this.TurnButton(1)
+            Button(this.extracting ? $r('app.string.mobile_pdf_working') : $r('app.string.mobile_pdf_extract'))
+              .height(36).fontSize(13).fontColor(Color.White).padding({ left: 10, right: 10 })
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .enabled(!this.extracting)
+              .onClick((): void => { this.extract(); })
+          }.width('100%').height(40)
+        }
+        }
     }.width('100%').height('100%')
   }
 }

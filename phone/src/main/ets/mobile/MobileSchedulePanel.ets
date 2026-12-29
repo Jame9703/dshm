@@ -1,3 +1,4 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 import { MobileScheduleClient } from './MobileScheduleClient';
@@ -230,24 +231,26 @@ export struct MobileSchedulePanel {
           }
         }.width('100%').padding({ top: this.editing || this.tasks.length ? 0 : 60 })
       }.layoutWeight(1).width('100%').align(Alignment.Top)
-      Row({ space: 10 }) {
-        Button(this.editing ? $r('app.string.mobile_schedule_cancel') : $r('app.string.mobile_schedule_retry'))
-          .layoutWeight(1).height(44).fontColor(neutralText()).fontSize(15)
-          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .onClick((): void => {
-            if (this.editing) { this.editing = false; } else { this.refresh(); }
-          })
-        Button(this.loading ? $r('app.string.mobile_schedule_inflight') : this.editing ?
-          $r('app.string.mobile_schedule_save') : $r('app.string.mobile_schedule_new'))
-          .layoutWeight(2).height(44).fontColor(Color.White).fontSize(15)
-          .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
-          .enabled(this.editing ? this.ready() : !this.failed)
-          .onClick((): void => {
-            if (this.editing) { this.confirm('create'); } else { this.editing = true; }
-          })
-      }.width('100%').enabled(!this.loading)
+      MobileSheetActions({ actionHeight: 44 }) {
+        Row({ space: 10 }) {
+          Button(this.editing ? $r('app.string.mobile_schedule_cancel') : $r('app.string.mobile_schedule_retry'))
+            .layoutWeight(1).height(44).fontColor(neutralText()).fontSize(15)
+            .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => {
+              if (this.editing) { this.editing = false; } else { this.refresh(); }
+            })
+          Button(this.loading ? $r('app.string.mobile_schedule_inflight') : this.editing ?
+            $r('app.string.mobile_schedule_save') : $r('app.string.mobile_schedule_new'))
+            .layoutWeight(2).height(44).fontColor(Color.White).fontSize(15)
+            .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint()))
+            .enabled(this.editing ? this.ready() : !this.failed)
+            .onClick((): void => {
+              if (this.editing) { this.confirm('create'); } else { this.editing = true; }
+            })
+        }.width('100%').enabled(!this.loading)
+      }
     }.width('100%').layoutWeight(1).padding({ left: 16, right: 16, bottom: 14 })
   }
 }

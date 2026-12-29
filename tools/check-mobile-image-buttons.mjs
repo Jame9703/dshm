@@ -65,7 +65,9 @@ function methodBlock(source, name) {
 
 function verifyStatic(source) {
   const imports = [...source.matchAll(/^import\s+[^\n]+;$/gm)].map((m) => m[0]);
-  assert.equal(imports.length, 3, '只允许三个既有导入，不得引入 IO 或新模块');
+  assert.equal(imports.length, 4, '仅允许已有依赖和纯展示的系统材质底栏');
+  assert.ok(imports.includes("import { MobileSheetActions } from './MobileSheetActions';"));
+  assert.equal((source.match(/MobileSheetActions\(\{/g) ?? []).length, 3, '图片、识别中和识别结果均需光感底栏');
   assert.ok(!source.includes('MobileImageActions'), '组件不得直接引用 IO 模块 MobileImageActions');
   for (const part of ['console.', 'hilog', 'fetch(', 'http://', 'https://', 'WebSocket', 'requestPermissions',
     'preferences', 'writeFile', 'appendFile', 'fileIo', 'fs.', 'pasteboard', 'setClipboard', 'clipboard',
@@ -324,13 +326,13 @@ if (process.argv.includes('--self-test')) {
       '默认回调不得递归'),
     mutate("@Prop actionBusy: boolean = false;", '@Prop actionBusy: number = 0;', '忙态属性类型'),
     mutate("        Row({ space: 8 }) {", '        Row({ space: 10 }) {', '按钮紧凑间距'),
-    mutate('          .enabled(!this.actionBusy)\n          .accessibilityText($r(\'app.string.mobile_image_action_copy_a11y\'))', '          .accessibilityText($r(\'app.string.mobile_image_action_copy_a11y\'))', '复制忙态禁用'),
-    mutate('          .enabled(!this.actionBusy)\n          .accessibilityText($r(\'app.string.mobile_image_action_save_a11y\'))', '          .accessibilityText($r(\'app.string.mobile_image_action_save_a11y\'))', '保存忙态禁用'),
+    mutate('          .enabled(!this.actionBusy)\n            .accessibilityText($r(\'app.string.mobile_image_action_copy_a11y\'))', '          .accessibilityText($r(\'app.string.mobile_image_action_copy_a11y\'))', '复制忙态禁用'),
+    mutate('          .enabled(!this.actionBusy)\n            .accessibilityText($r(\'app.string.mobile_image_action_save_a11y\'))', '          .accessibilityText($r(\'app.string.mobile_image_action_save_a11y\'))', '保存忙态禁用'),
     mutate("          .accessibilityText($r('app.string.mobile_image_action_copy_a11y'))", '', '复制无障碍'),
     mutate("          .accessibilityText($r('app.string.mobile_image_action_save_a11y'))", '', '保存无障碍'),
-    mutate("          .layoutWeight(2)\n          .padding(0)", '          .layoutWeight(1)\n          .padding(0)', '右侧保留宽度'),
-    mutate("              .maxLines(1)\n          }\n          .height(44)\n          .padding({ left: 12, right: 12 })", '          }\n          .height(44)\n          .padding({ left: 12, right: 12 })', '单行无截字'),
-    mutate("          .height(44)\n          .padding({ left: 12, right: 12 })", '          .height(40)\n          .padding({ left: 12, right: 12 })', '同排同高'),
+    mutate("          .layoutWeight(2)\n            .padding(0)", '          .layoutWeight(1)\n            .padding(0)', '右侧保留宽度'),
+    mutate("              .maxLines(1)\n            }\n            .height(44)\n            .padding({ left: 12, right: 12 })", '          }\n            .height(44)\n            .padding({ left: 12, right: 12 })', '单行无截字'),
+    mutate("          .height(44)\n            .padding({ left: 12, right: 12 })", '          .height(40)\n            .padding({ left: 12, right: 12 })', '同排同高'),
     mutate('        Row({ space: 8 }) {', '        // 复制\n        Row({ space: 8 }) {', '无关注释不触发'),
     mutate("  aboutToAppear(): void {\n    this.materialSupported = immersiveMaterialSupported();",
       "  aboutToAppear(): void {\n    this.onImageAction('copy');\n    this.materialSupported = immersiveMaterialSupported();", '挂载不自动复制'),

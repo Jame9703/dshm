@@ -1,3 +1,4 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { actionButtonMaterial, immersiveMaterialSupported, OcrService } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
@@ -286,51 +287,53 @@ export struct MobileHistoryImage {
     Column({ space: 10 }) {
       // Keep result actions reachable above the editor even when the IME overlays a large sheet.
       if (this.ocrPhase === OCR_PHASE_READY) {
-        Row({ space: 8 }) {
-          Button() {
-            Text($r('app.string.mobile_image_ocr_back'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
+        MobileSheetActions({ actionHeight: 48 }) {
+          Row({ space: 8 }) {
+            Button() {
+              Text($r('app.string.mobile_image_ocr_back'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+            }
+            .height(44)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .focusOnTouch(false)
+            .onClick((): void => { this.backToImage(); })
+            Button() {
+              Text($r('app.string.mobile_image_ocr_copy'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+            }
+            .height(44)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(this.ocrText.trim().length > 0)
+            .focusOnTouch(false)
+            .onClick((): void => { this.copyResult(); })
+            Button() {
+              Text($r('app.string.mobile_image_ocr_insert'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(Color.White)
+            }
+            .height(44)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint()))
+            .enabled(this.ocrText.trim().length > 0)
+            .focusOnTouch(false)
+            .onClick((): void => { this.insertDraft(); })
           }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .focusOnTouch(false)
-          .onClick((): void => { this.backToImage(); })
-          Button() {
-            Text($r('app.string.mobile_image_ocr_copy'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
-          }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .enabled(this.ocrText.trim().length > 0)
-          .focusOnTouch(false)
-          .onClick((): void => { this.copyResult(); })
-          Button() {
-            Text($r('app.string.mobile_image_ocr_insert'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(Color.White)
-          }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
-          .enabled(this.ocrText.trim().length > 0)
-          .focusOnTouch(false)
-          .onClick((): void => { this.insertDraft(); })
+          .width('100%')
+          .padding({ left: 4, right: 4, bottom: 4 })
         }
-        .width('100%')
-        .padding({ left: 4, right: 4, bottom: 4 })
       }
       if (this.ocrPhase === OCR_PHASE_IDLE) {
         Stack({ alignContent: Alignment.Center }) {
@@ -459,95 +462,99 @@ export struct MobileHistoryImage {
       }
 
       if (this.ocrPhase === OCR_PHASE_IDLE) {
-        Row({ space: 8 }) {
-          Button() {
-            Text(this.zoomed() ? $r('app.string.mobile_history_image_zoom_out') : $r('app.string.mobile_history_image_zoom_in'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
-              .maxLines(1)
-          }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .onClick((): void => { this.toggleZoom(); })
-          Button() {
-            Text($r('app.string.mobile_image_action_copy'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
-              .maxLines(1)
-          }
-          .height(44)
-          .padding({ left: 12, right: 12 })
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .enabled(!this.actionBusy)
-          .accessibilityText($r('app.string.mobile_image_action_copy_a11y'))
-          .onClick((): void => { this.requestImageAction('copy'); })
-          Button() {
-            Text($r('app.string.mobile_image_action_save'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
-              .maxLines(1)
-          }
-          .height(44)
-          .padding({ left: 12, right: 12 })
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .enabled(!this.actionBusy)
-          .accessibilityText($r('app.string.mobile_image_action_save_a11y'))
-          .onClick((): void => { this.requestImageAction('save'); })
-          Button() {
-            Text($r('app.string.mobile_image_ocr_extract'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(Color.White)
-              .maxLines(1)
-          }
-          .height(44)
-          .layoutWeight(2)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
-          .onClick((): void => { this.startOcr(); })
-        }
-        .width('100%')
-        .padding({ left: 4, right: 4, bottom: 4 })
-      } else if (this.ocrPhase !== OCR_PHASE_READY) {
-        Row({ space: 10 }) {
-          Button() {
-            Text($r('app.string.mobile_image_ocr_back'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
-          }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .onClick((): void => { this.backToImage(); })
-          if (this.ocrPhase !== OCR_PHASE_BUSY) {
+        MobileSheetActions({ actionHeight: 48 }) {
+          Row({ space: 8 }) {
             Button() {
-              Text($r('app.string.mobile_image_ocr_retry'))
+              Text(this.zoomed() ? $r('app.string.mobile_history_image_zoom_out') : $r('app.string.mobile_history_image_zoom_in'))
                 .fontSize(15)
                 .fontWeight(600)
-                .fontColor(Color.White)
+                .fontColor(neutralText())
+                .maxLines(1)
             }
             .height(44)
             .layoutWeight(1)
             .padding(0)
-            .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => { this.toggleZoom(); })
+            Button() {
+              Text($r('app.string.mobile_image_action_copy'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+                .maxLines(1)
+            }
+            .height(44)
+            .padding({ left: 12, right: 12 })
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(!this.actionBusy)
+            .accessibilityText($r('app.string.mobile_image_action_copy_a11y'))
+            .onClick((): void => { this.requestImageAction('copy'); })
+            Button() {
+              Text($r('app.string.mobile_image_action_save'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+                .maxLines(1)
+            }
+            .height(44)
+            .padding({ left: 12, right: 12 })
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(!this.actionBusy)
+            .accessibilityText($r('app.string.mobile_image_action_save_a11y'))
+            .onClick((): void => { this.requestImageAction('save'); })
+            Button() {
+              Text($r('app.string.mobile_image_ocr_extract'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(Color.White)
+                .maxLines(1)
+            }
+            .height(44)
+            .layoutWeight(2)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
             .systemMaterial(actionButtonMaterial(accentTint()))
-            .onClick((): void => { this.retryOcr(); })
+            .onClick((): void => { this.startOcr(); })
           }
+          .width('100%')
+          .padding({ left: 4, right: 4, bottom: 4 })
         }
-        .width('100%')
-        .padding({ left: 4, right: 4, bottom: 4 })
+      } else if (this.ocrPhase !== OCR_PHASE_READY) {
+        MobileSheetActions({ actionHeight: 48 }) {
+          Row({ space: 10 }) {
+            Button() {
+              Text($r('app.string.mobile_image_ocr_back'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+            }
+            .height(44)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => { this.backToImage(); })
+            if (this.ocrPhase !== OCR_PHASE_BUSY) {
+              Button() {
+                Text($r('app.string.mobile_image_ocr_retry'))
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(Color.White)
+              }
+              .height(44)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .onClick((): void => { this.retryOcr(); })
+            }
+          }
+          .width('100%')
+          .padding({ left: 4, right: 4, bottom: 4 })
+        }
       }
     }
     .width('100%')

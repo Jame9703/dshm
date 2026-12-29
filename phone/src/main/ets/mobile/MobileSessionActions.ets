@@ -1,3 +1,4 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import type { SessionListItem } from 'appstate';
 import { sessionTitle } from './MobileHelpers';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
@@ -85,34 +86,36 @@ export struct MobileSessionActions {
           .enterKeyType(EnterKeyType.Done)
           .onChange((text: string): void => { this.title = text; this.failed = false; })
           .onSubmit((): void => { this.submit('rename'); })
-        Row({ space: 10 }) {
-          Button() {
-            Text($r('app.string.mobile_session_back'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
+        MobileSheetActions({ actionHeight: 46 }) {
+          Row({ space: 10 }) {
+            Button() {
+              Text($r('app.string.mobile_session_back'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+            }
+            .height(46)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => { this.editing = false; this.failed = false; })
+            Button() {
+              Text($r('app.string.mobile_session_save'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(Color.White)
+            }
+            .height(46)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint()))
+            .enabled(this.title.trim().length > 0 && this.title.trim() !== this.item.title)
+            .onClick((): void => { this.submit('rename'); })
           }
-          .height(46)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .onClick((): void => { this.editing = false; this.failed = false; })
-          Button() {
-            Text($r('app.string.mobile_session_save'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(Color.White)
-          }
-          .height(46)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
-          .enabled(this.title.trim().length > 0 && this.title.trim() !== this.item.title)
-          .onClick((): void => { this.submit('rename'); })
+          .width('100%')
         }
-        .width('100%')
       } else {
         Text(sessionTitle(this.item))
           .width('100%')

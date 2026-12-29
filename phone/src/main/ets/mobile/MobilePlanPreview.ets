@@ -4,6 +4,7 @@
  * 预览对应 WebUI PlanPreview：嵌入现有 sheet 的全高只读 Markdown 正文，复用 MarkdownView，
  * 底部提供复制 Markdown 与原文 / 排版切换，按钮沿用工作区的半透明着色和系统沉浸光感材质。
  */
+import { MobileSheetActions } from './MobileSheetActions';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { copyMobileText, MarkdownView } from './MarkdownView';
@@ -124,37 +125,39 @@ export struct MobilePlanPreview {
       } else {
         this.MarkdownBody()
       }
-      Row({ space: 10 }) {
-        Button() {
-          Text(this.raw ? $r('app.string.mobile_plan_preview_formatted') : $r('app.string.mobile_plan_preview_raw'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(neutralText())
+      MobileSheetActions({ actionHeight: 44 }) {
+        Row({ space: 10 }) {
+          Button() {
+            Text(this.raw ? $r('app.string.mobile_plan_preview_formatted') : $r('app.string.mobile_plan_preview_raw'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(neutralText())
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .accessibilityText(this.raw ? $r('app.string.mobile_plan_preview_show_formatted_aria')
+            : $r('app.string.mobile_plan_preview_show_raw_aria'))
+          .onClick((): void => { this.raw = !this.raw; })
+          Button() {
+            Text($r('app.string.mobile_plan_preview_copy'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(this.markdown.length > 0)
+          .accessibilityText($r('app.string.mobile_plan_preview_copy_aria'))
+          .onClick((): void => { copyMobileText(this.getUIContext(), this.markdown); })
         }
-        .height(44)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-        .systemMaterial(actionButtonMaterial(neutralTint()))
-        .accessibilityText(this.raw ? $r('app.string.mobile_plan_preview_show_formatted_aria')
-          : $r('app.string.mobile_plan_preview_show_raw_aria'))
-        .onClick((): void => { this.raw = !this.raw; })
-        Button() {
-          Text($r('app.string.mobile_plan_preview_copy'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .height(44)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(this.markdown.length > 0)
-        .accessibilityText($r('app.string.mobile_plan_preview_copy_aria'))
-        .onClick((): void => { copyMobileText(this.getUIContext(), this.markdown); })
+        .width('100%')
       }
-      .width('100%')
     }
     .width('100%')
     .height('100%')

@@ -1,10 +1,11 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { officeBlocks, blockText, selectedOfficeText } from './MobileOfficeText';
 import type { OfficeBlock } from './MobileOfficeText';
 import { RowListDataSource } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
-import { Light, accentTint } from './MobileTheme';
+import { Light, accentTint, neutralTint } from './MobileTheme';
 
 @Concurrent
 async function loadOffice(bytes: Uint8Array, slides: boolean): Promise<OfficeBlock[] | string> {
@@ -135,23 +136,26 @@ export struct MobileOfficePreview {
             ListItem() { this.Block(block, index) }
           }, (_block: OfficeBlock, index: number): string => String(index))
         }.width('100%').layoutWeight(1).cachedCount(3).scrollBar(BarState.Auto)
-        Row({ space: 6 }) {
-          if (this.selected.length > 0) {
-            Text($r('app.string.mobile_office_selected', this.selected.length)).fontSize(13)
-              .fontColor(Light.ACCENT).layoutWeight(1)
-            Button($r('app.string.mobile_table_reset')).fontSize(13).height(36).padding(4)
-              .backgroundColor(Color.Transparent).fontColor(Light.TEXT_SECONDARY)
-              .onClick((): void => { this.selected = []; })
-          } else {
-            Text($r('app.string.mobile_office_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-          }
-          Button(this.selected.length ? $r('app.string.mobile_table_add') : $r('app.string.mobile_office_all'))
-            .height(36).fontSize(13).fontColor(Color.White)
-            .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-            .systemMaterial(actionButtonMaterial(accentTint()))
-            .enabled(this.hasText)
-            .onClick((): void => { this.add(); })
-        }.width('100%').height(40)
+        MobileSheetActions({ actionHeight: 40 }) {
+          Row({ space: 6 }) {
+            if (this.selected.length > 0) {
+              Text($r('app.string.mobile_office_selected', this.selected.length)).fontSize(13)
+                .fontColor(Light.ACCENT).layoutWeight(1)
+              Button($r('app.string.mobile_table_reset')).fontSize(13).height(36).padding(4)
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint())).fontColor(Light.TEXT_SECONDARY)
+                .onClick((): void => { this.selected = []; })
+            } else {
+              Text($r('app.string.mobile_office_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+            }
+            Button(this.selected.length ? $r('app.string.mobile_table_add') : $r('app.string.mobile_office_all'))
+              .height(36).fontSize(13).fontColor(Color.White)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .enabled(this.hasText)
+              .onClick((): void => { this.add(); })
+          }.width('100%').height(40)
+        }
       }
     }.height('100%').width('100%').justifyContent(FlexAlign.Center)
   }

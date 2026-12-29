@@ -1,10 +1,11 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import type { WorkbookSheet } from './MobileWorkbook';
 import { parseWorkbook, parseDelimited, tableColumn, tableSelection } from './MobileDelimited';
 import { RowListDataSource } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
-import { Light, accentTint } from './MobileTheme';
+import { Light, accentTint, neutralTint } from './MobileTheme';
 
 @Component
 export struct MobileTablePreview {
@@ -311,32 +312,35 @@ export struct MobileTablePreview {
           }.width('100%').layoutWeight(1).cachedCount(3)
           .divider({ strokeWidth: 0.5, color: Light.DIVIDER })
         }.layoutWeight(1).width('100%').borderRadius(13).clip(true)
-        Row({ space: 6 }) {
-          if (this.selected.length > 0) {
-            Text($r('app.string.mobile_table_selected', this.selected.length))
-              .layoutWeight(1).fontSize(13).fontColor(Light.ACCENT)
-            Button($r('app.string.mobile_table_reset')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
-              .backgroundColor(Color.Transparent).onClick((): void => { this.selected = []; })
-          } else if (this.row >= 0) {
-            Text(tableColumn(this.column) + String(this.row + 1)).fontColor(Light.ACCENT).fontSize(13)
-            Scroll() {
-              Text(maskedDisplay(this.inspectCell()).slice(0, 32000)).width('100%').fontSize(14)
-                .fontColor(Light.TEXT).copyOption(CopyOptions.LocalDevice)
-            }.layoutWeight(1).constraintSize({ maxHeight: 75 })
-            if (this.cellText().length > 32000) {
-              Text('…').fontColor(Light.TEXT_SECONDARY)
+        MobileSheetActions({ actionHeight: this.row >= 0 ? 76 : 40 }) {
+          Row({ space: 6 }) {
+            if (this.selected.length > 0) {
+              Text($r('app.string.mobile_table_selected', this.selected.length))
+                .layoutWeight(1).fontSize(13).fontColor(Light.ACCENT)
+              Button($r('app.string.mobile_table_reset')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint())).onClick((): void => { this.selected = []; })
+            } else if (this.row >= 0) {
+              Text(tableColumn(this.column) + String(this.row + 1)).fontColor(Light.ACCENT).fontSize(13)
+              Scroll() {
+                Text(maskedDisplay(this.inspectCell()).slice(0, 32000)).width('100%').fontSize(14)
+                  .fontColor(Light.TEXT).copyOption(CopyOptions.LocalDevice)
+              }.layoutWeight(1).constraintSize({ maxHeight: 75 })
+              if (this.cellText().length > 32000) {
+                Text('…').fontColor(Light.TEXT_SECONDARY)
+              }
+            } else {
+              Text(this.legacy ? $r('app.string.mobile_xls_hint') : this.workbook ? $r('app.string.mobile_book_hint') : $r('app.string.mobile_table_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
             }
-          } else {
-            Text(this.legacy ? $r('app.string.mobile_xls_hint') : this.workbook ? $r('app.string.mobile_book_hint') : $r('app.string.mobile_table_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
-          }
-          if (this.selected.length || this.row >= 0) {
-            Button($r('app.string.mobile_table_add')).height(36).fontSize(13).fontColor(Color.White)
-              .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-              .systemMaterial(actionButtonMaterial(accentTint()))
-              .enabled(this.selected.length > 0 || !!this.cellText().trim())
-              .onClick((): void => { this.add(); })
-          }
-        }.width('100%').constraintSize({ minHeight: 40 })
+            if (this.selected.length || this.row >= 0) {
+              Button($r('app.string.mobile_table_add')).height(36).fontSize(13).fontColor(Color.White)
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+                .systemMaterial(actionButtonMaterial(accentTint()))
+                .enabled(this.selected.length > 0 || !!this.cellText().trim())
+                .onClick((): void => { this.add(); })
+            }
+          }.width('100%').constraintSize({ minHeight: 40 })
+        }
       }
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }

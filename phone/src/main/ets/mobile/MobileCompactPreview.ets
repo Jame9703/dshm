@@ -5,6 +5,7 @@
  * 预览嵌入现有大浮窗，按需加载摘要、失败重试、只读 Markdown 与原文切换及复制；
  * 关闭后丢弃迟到回包与内容，复用 MarkdownView 且不访问外部资源。
  */
+import { MobileSheetActions } from './MobileSheetActions';
 import type { CompactionInfo } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
@@ -236,18 +237,20 @@ export struct MobileCompactPreview {
         .fontSize(14)
         .fontColor(Light.DANGER)
         .textAlign(TextAlign.Center)
-      Button() {
-        Text($r('app.string.mobile_compact_preview_retry'))
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(Color.White)
+      MobileSheetActions({ actionHeight: 44 }) {
+        Button() {
+          Text($r('app.string.mobile_compact_preview_retry'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(44)
+        .padding({ left: 22, right: 22 })
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .accessibilityText($r('app.string.mobile_compact_preview_retry_aria'))
+        .onClick((): void => { this.reload(); })
       }
-      .height(44)
-      .padding({ left: 22, right: 22 })
-      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-      .systemMaterial(actionButtonMaterial(accentTint()))
-      .accessibilityText($r('app.string.mobile_compact_preview_retry_aria'))
-      .onClick((): void => { this.reload(); })
     }
     .width('100%')
     .layoutWeight(1)
@@ -324,39 +327,41 @@ export struct MobileCompactPreview {
       } else {
         this.MarkdownBody()
       }
-      Row({ space: 10 }) {
-        Button() {
-          Text(this.raw ? $r('app.string.mobile_compact_preview_formatted')
-            : $r('app.string.mobile_compact_preview_raw'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(neutralText())
+      MobileSheetActions({ actionHeight: 44 }) {
+        Row({ space: 10 }) {
+          Button() {
+            Text(this.raw ? $r('app.string.mobile_compact_preview_formatted')
+              : $r('app.string.mobile_compact_preview_raw'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(neutralText())
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(this.hasContent())
+          .accessibilityText(this.raw ? $r('app.string.mobile_compact_preview_show_formatted_aria')
+            : $r('app.string.mobile_compact_preview_show_raw_aria'))
+          .onClick((): void => { this.toggleRaw(); })
+          Button() {
+            Text($r('app.string.mobile_compact_preview_copy'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(this.hasContent())
+          .accessibilityText($r('app.string.mobile_compact_preview_copy_aria'))
+          .onClick((): void => { this.copy(); })
         }
-        .height(44)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-        .systemMaterial(actionButtonMaterial(neutralTint()))
-        .enabled(this.hasContent())
-        .accessibilityText(this.raw ? $r('app.string.mobile_compact_preview_show_formatted_aria')
-          : $r('app.string.mobile_compact_preview_show_raw_aria'))
-        .onClick((): void => { this.toggleRaw(); })
-        Button() {
-          Text($r('app.string.mobile_compact_preview_copy'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .height(44)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(this.hasContent())
-        .accessibilityText($r('app.string.mobile_compact_preview_copy_aria'))
-        .onClick((): void => { this.copy(); })
+        .width('100%')
       }
-      .width('100%')
     }
     .width('100%')
     .height('100%')

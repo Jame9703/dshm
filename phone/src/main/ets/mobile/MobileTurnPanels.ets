@@ -1,6 +1,8 @@
 /** 当前轮次的事项以及用户主动查看的发送队列。 */
+import { MobileSheetActions } from './MobileSheetActions';
 import type { QueuedItem, TurnTodo } from 'appstate';
-import { Light } from './MobileTheme';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, neutralTint } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
 
 export function todoSummary(todos: TurnTodo[]): string {
@@ -153,23 +155,28 @@ export struct MobileQueuePanel {
           .fontColor(Light.WARNING)
           .width('100%')
       }
-      Row({ space: 10 }) {
-        Button($r('app.string.mobile_queue_cancel'))
-          .layoutWeight(1).height(46).fontColor(Light.TEXT).backgroundColor(Light.PRESS_BG)
-          .onClick((): void => { this.closeEdit(); })
-        if (this.current(item)) {
-          Button($r('app.string.mobile_queue_save'))
-            .layoutWeight(1).height(46).fontColor(Light.ON_ACCENT).backgroundColor(Light.ACCENT)
-            .enabled(this.draft.trim().length > 0 && this.draft !== item.editableText)
-            .onClick((): void => { this.run('edit', item); })
-        } else {
-          Button($r('app.string.mobile_queue_copy'))
-            .layoutWeight(1).height(46).fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT)
-            .onClick((): void => { copyMobileText(this.getUIContext(), this.draft); })
+      MobileSheetActions({ actionHeight: 46 }) {
+        Row({ space: 10 }) {
+          Button($r('app.string.mobile_queue_cancel'))
+            .layoutWeight(1).height(46).fontColor(Light.TEXT).backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => { this.closeEdit(); })
+          if (this.current(item)) {
+            Button($r('app.string.mobile_queue_save'))
+              .layoutWeight(1).height(46).fontColor(immersiveMaterialSupported() ? Color.White : Light.ON_ACCENT).backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .enabled(this.draft.trim().length > 0 && this.draft !== item.editableText)
+              .onClick((): void => { this.run('edit', item); })
+          } else {
+            Button($r('app.string.mobile_queue_copy'))
+              .layoutWeight(1).height(46).fontColor(Light.ACCENT).backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT_SOFT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .onClick((): void => { copyMobileText(this.getUIContext(), this.draft); })
+          }
         }
+        .width('100%')
+        .enabled(!this.busy)
       }
-      .width('100%')
-      .enabled(!this.busy)
     }
     .width('100%')
     .layoutWeight(1)

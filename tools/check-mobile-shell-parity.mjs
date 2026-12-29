@@ -107,6 +107,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileTerminalPanel.ets',
   'mobile/MobileTerminalClient.ets',
   'mobile/MobileSettingsCopy.ets',
+  'mobile/MobileSheetActions.ets',
   'mobile/MobileShell.ets',
   'mobile/MobileSuggestions.ets',
   'mobile/MobileSuggestionQuery.ets',

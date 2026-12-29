@@ -1,3 +1,4 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import type { common } from '@kit.AbilityKit';
 import type { SessionDownload, SessionDownloadResult } from 'connection';
@@ -210,28 +211,30 @@ export struct MobileSessionExport {
       .width('100%')
       .layoutWeight(1)
       .align(Alignment.TopStart)
-      Row({ space: 10 }) {
-        if (this.busy()) {
-          LoadingProgress().width(23).height(23).color(Light.ACCENT)
+      MobileSheetActions({ actionHeight: 48 }) {
+        Row({ space: 10 }) {
+          if (this.busy()) {
+            LoadingProgress().width(23).height(23).color(Light.ACCENT)
+          }
+          Button() {
+            Text(this.exportBytes > 0 ? $r('app.string.mobile_export_save') : $r('app.string.mobile_export_prepare'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(48)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(!this.busy() && this.phase !== 'stale')
+          .onClick((): void => {
+            if (this.exportBytes > 0) { this.save(); }
+            else { this.prepare(); }
+          })
         }
-        Button() {
-          Text(this.exportBytes > 0 ? $r('app.string.mobile_export_save') : $r('app.string.mobile_export_prepare'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .height(48)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(!this.busy() && this.phase !== 'stale')
-        .onClick((): void => {
-          if (this.exportBytes > 0) { this.save(); }
-          else { this.prepare(); }
-        })
+        .width('100%')
       }
-      .width('100%')
     }
     .layoutWeight(1)
     .width('100%')

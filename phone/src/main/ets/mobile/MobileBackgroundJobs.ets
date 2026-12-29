@@ -1,3 +1,4 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { jobDurationTitle, jobIsLive, jobStatusLabel, jobTickerNeeded, orderedJobs } from 'appstate';
 import type { JobOutput, SessionJob } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
@@ -241,20 +242,22 @@ export struct MobileBackgroundJobs {
     .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.follow = false; } })
     .onReachEnd((): void => { this.follow = true; })
     if (this.output?.error) {
-      Button() {
-        Text($r('app.string.mobile_jobs_retry'))
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(Color.White)
+      MobileSheetActions({ actionHeight: 40 }) {
+        Button() {
+          Text($r('app.string.mobile_jobs_retry'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(40)
+        .padding({ left: 16, right: 16 })
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .onClick((): void => {
+          const job: SessionJob | undefined = this.rows.find((item: SessionJob): boolean => item.id === this.output?.jobId);
+          if (job) { this.inspect(job); }
+        })
       }
-      .height(40)
-      .padding({ left: 16, right: 16 })
-      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-      .systemMaterial(actionButtonMaterial(accentTint()))
-      .onClick((): void => {
-        const job: SessionJob | undefined = this.rows.find((item: SessionJob): boolean => item.id === this.output?.jobId);
-        if (job) { this.inspect(job); }
-      })
     }
   }
 
@@ -266,17 +269,19 @@ export struct MobileBackgroundJobs {
         Text(this.error === 'unsupported' ? $r('app.string.mobile_jobs_unsupported') : $r('app.string.mobile_jobs_unavailable'))
           .fontSize(14)
           .fontColor(Light.TEXT_SECONDARY)
-        Button() {
-          Text($r('app.string.mobile_jobs_retry'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
+        MobileSheetActions({ actionHeight: 40 }) {
+          Button() {
+            Text($r('app.string.mobile_jobs_retry'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(40)
+          .padding({ left: 16, right: 16 })
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .onClick((): void => { this.onRefresh(); })
         }
-        .height(40)
-        .padding({ left: 16, right: 16 })
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .onClick((): void => { this.onRefresh(); })
       } else if (this.loading && this.rows.length === 0) {
         LoadingProgress().width(26).height(26).color(Light.ACCENT)
       } else if (this.rows.length > 0) {

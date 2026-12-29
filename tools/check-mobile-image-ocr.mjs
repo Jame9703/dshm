@@ -69,9 +69,11 @@ function methodBlock(source, name) {
 }
 
 function verifyStatic(source) {
-  // 仅允许 platform、MobileTheme、MarkdownView 三个既有导入，不新增权限/网络/持久化/日志能力。
+  // 仅额外允许纯展示的 MobileSheetActions 底栏，不新增权限/网络/持久化/日志能力。
   const imports = [...source.matchAll(/^import\s+[^\n]+;$/gm)].map((m) => m[0]);
-  assert.equal(imports.length, 3, '只允许三个既有导入');
+  assert.equal(imports.length, 4, '仅允许已有依赖和纯展示的系统材质底栏');
+  assert.ok(imports.includes("import { MobileSheetActions } from './MobileSheetActions';"));
+  assert.equal((source.match(/MobileSheetActions\(\{/g) ?? []).length, 3, '图片、识别中和识别结果均需光感底栏');
   assert.match(source, /import\s*\{[^}]*\bOcrService\b[^}]*\}\s*from\s*'platform';/, '需从 platform 导入 OcrService');
   assert.match(source, /import\s*\{[^}]*\bcopyMobileText\b[^}]*\}\s*from\s*'\.\/MarkdownView';/, '需复用 MarkdownView 的 copyMobileText');
   for (const part of ['console.', 'hilog', 'fetch(', 'http://', 'https://', 'WebSocket', 'requestPermissions',

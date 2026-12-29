@@ -4,6 +4,7 @@
  * 支持按轮次数字与文本筛选；跳转始终携带原始顺序的下一条 seq，最后一轮传 -1。
  * turn=0 表示仅本地提问、没有确定轮号，界面单独标注并提示范围。
  */
+import { MobileSheetActions } from './MobileSheetActions';
 import type { MobileTurnMark } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { maskedDisplay } from './MobileSecretDisplay';
@@ -547,32 +548,34 @@ export struct MobileTurnOutline {
         .scrollBar(BarState.Auto)
         .onReachEnd((): void => { this.loadMore(); })
       }
-      Button() {
-        Row({ space: 8 }) {
-          if (this.phase === 'loading' || this.phase === 'idle') {
-            LoadingProgress()
-              .width(18)
-              .height(18)
-              .color(Color.White)
+      MobileSheetActions({ actionHeight: 44 }) {
+        Button() {
+          Row({ space: 8 }) {
+            if (this.phase === 'loading' || this.phase === 'idle') {
+              LoadingProgress()
+                .width(18)
+                .height(18)
+                .color(Color.White)
+            }
+            Text(this.bottomLabel())
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
           }
-          Text(this.bottomLabel())
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
+          .height('100%')
+          .alignItems(VerticalAlign.Center)
+          .justifyContent(FlexAlign.Center)
         }
-        .height('100%')
-        .alignItems(VerticalAlign.Center)
-        .justifyContent(FlexAlign.Center)
+        .width('100%')
+        .height(44)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(this.phase !== 'loading' && this.phase !== 'idle' && this.jumpingKey.length === 0)
+        .opacity(this.phase === 'loading' || this.phase === 'idle' ? 0.72 : 1)
+        .accessibilityText(this.bottomLabel())
+        .onClick((): void => { this.reload(); })
       }
-      .width('100%')
-      .height(44)
-      .padding(0)
-      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-      .systemMaterial(actionButtonMaterial(accentTint()))
-      .enabled(this.phase !== 'loading' && this.phase !== 'idle' && this.jumpingKey.length === 0)
-      .opacity(this.phase === 'loading' || this.phase === 'idle' ? 0.72 : 1)
-      .accessibilityText(this.bottomLabel())
-      .onClick((): void => { this.reload(); })
     }
     .width('100%')
     .layoutWeight(1)

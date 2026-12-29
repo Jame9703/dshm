@@ -1,3 +1,4 @@
+import { MobileSheetActions } from './MobileSheetActions';
 import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
@@ -761,19 +762,23 @@ export struct MobileTerminalPanel {
         .enterKeyType(EnterKeyType.Send)
         .onChange((value: string): void => { this.setDraft(tabId, value); })
         .onSubmit((): void => { this.submit(); })
-      Button() {
-        Text($r('app.string.mobile_terminal_run'))
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(Color.White)
-      }
-      .height(44)
-      .padding({ left: 16, right: 16 })
-      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-      .systemMaterial(actionButtonMaterial(accentTint()))
-      .focusOnTouch(false)
-      .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
-      .onClick((): void => { this.submit(); })
+      Row() {
+        MobileSheetActions({ actionHeight: 44 }) {
+          Button() {
+            Text($r('app.string.mobile_terminal_run'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(44)
+          .width('100%').padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .focusOnTouch(false)
+          .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
+          .onClick((): void => { this.submit(); })
+        }
+      }.width(84)
     }
     .width('100%')
   }
@@ -1068,30 +1073,32 @@ export struct MobileTerminalPanel {
         }, (tabId: string): string => tabId)
       }
 
-      Row({ space: 10 }) {
-        if (this.shelf && this.tabs.length > 0) {
-          Button($r('app.string.mobile_terminal_minimize'))
-            .layoutWeight(1).height(44).fontSize(15).fontColor(neutralText())
-            .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-            .systemMaterial(actionButtonMaterial(neutralTint()))
-            .enabled(!this.renaming && !this.editingId.length)
-            .onClick((): void => { this.minimize(); })
-        }
-        Button() {
-          Text(this.canStart() ? $r('app.string.mobile_terminal_open') : $r('app.string.mobile_terminal_stop'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .height(44)
-        .layoutWeight(2)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? (this.canStart() ? accentTint() : dangerTint())
-          : (this.canStart() ? Light.ACCENT : Light.DANGER))
-        .systemMaterial(actionButtonMaterial(this.canStart() ? accentTint() : dangerTint()))
-        .enabled(this.phase !== 'stopping' && !this.renaming && (!this.canStart() || this.sessionId.length > 0))
-        .onClick((): void => { this.handleAction(); })
-      }.width('100%')
+      MobileSheetActions({ actionHeight: 44 }) {
+        Row({ space: 10 }) {
+          if (this.shelf && this.tabs.length > 0) {
+            Button($r('app.string.mobile_terminal_minimize'))
+              .layoutWeight(1).height(44).fontSize(15).fontColor(neutralText())
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(!this.renaming && !this.editingId.length)
+              .onClick((): void => { this.minimize(); })
+          }
+          Button() {
+            Text(this.canStart() ? $r('app.string.mobile_terminal_open') : $r('app.string.mobile_terminal_stop'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(44)
+          .layoutWeight(2)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent
+            : (this.canStart() ? Light.ACCENT : Light.DANGER))
+          .systemMaterial(actionButtonMaterial(this.canStart() ? accentTint() : dangerTint()))
+          .enabled(this.phase !== 'stopping' && !this.renaming && (!this.canStart() || this.sessionId.length > 0))
+          .onClick((): void => { this.handleAction(); })
+        }.width('100%')
+      }
     }
     .width('100%')
     .height('100%')

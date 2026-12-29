@@ -1,4 +1,5 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { MobileTablePreview } from './MobileTablePreview';
 import { MobileOfficePreview } from './MobileOfficePreview';
@@ -376,6 +377,15 @@ export struct MobileFileReader {
       .onClick(action)
   }
 
+  @Builder
+  PageAction(label: Resource, action: () => void) {
+    Button(label)
+      .fontSize(13).height(40).padding({ left: 10, right: 10 }).fontColor(Light.ACCENT)
+      .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+      .systemMaterial(actionButtonMaterial(neutralTint()))
+      .onClick(action)
+  }
+
   build() {
     Column({ space: 9 }) {
       Row({ space: 3 }) {
@@ -514,65 +524,70 @@ export struct MobileFileReader {
       } else {
         Blank()
       }
-      Row() {
-        if (this.page.previousLine !== undefined) {
-          this.ReaderAction($r('app.string.mobile_files_previous'), (): void => {
-            if (!this.loading && this.page.previousLine !== undefined) {
-              this.onPageRequest(this.page.previousLine);
+      if (!this.pdf() && !this.office() && !this.table) {
+        MobileSheetActions({ actionHeight: 40 }) {
+          Row() {
+            if (this.page.previousLine !== undefined) {
+              this.PageAction($r('app.string.mobile_files_previous'), (): void => {
+                if (!this.loading && this.page.previousLine !== undefined) {
+                  this.onPageRequest(this.page.previousLine);
+                }
+              })
             }
-          })
-        }
-        Blank()
-        if (this.loading) {
-          LoadingProgress().width(20).height(20).color(Light.ACCENT)
-        } else if (this.lineCount > 0) {
-          Text($r('app.string.mobile_files_range', this.lineNumber(0), this.lineNumber(this.lineCount - 1)))
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-        }
-        Blank()
-        if (this.page.nextLine !== undefined) {
-          this.ReaderAction($r('app.string.mobile_files_next'), (): void => {
-            if (!this.loading && this.page.nextLine !== undefined) {
-              this.onPageRequest(this.page.nextLine);
+            Blank()
+            if (this.loading) {
+              LoadingProgress().width(20).height(20).color(Light.ACCENT)
+            } else if (this.lineCount > 0) {
+              Text($r('app.string.mobile_files_range', this.lineNumber(0), this.lineNumber(this.lineCount - 1)))
+                .fontSize(12)
+                .fontColor(Light.TEXT_SECONDARY)
             }
-          })
+            Blank()
+            if (this.page.nextLine !== undefined) {
+              this.PageAction($r('app.string.mobile_files_next'), (): void => {
+                if (!this.loading && this.page.nextLine !== undefined) {
+                  this.onPageRequest(this.page.nextLine);
+                }
+              })
+            }
+          }
+          .width('100%')
+          .height(40)
         }
       }
-      .width('100%')
-      .height(40)
-      .visibility(this.pdf() || this.office() || this.table ? Visibility.None : Visibility.Visible)
       if (!this.page.note) {
-        Row({ space: 10 }) {
-          Button() {
-            Text($r('app.string.mobile_files_save_original'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(neutralText())
-          }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
-          .onClick((): void => { this.onSaveFile(); })
-          Button() {
-            Text(this.sent ? $r('app.string.mobile_sent_doc_reuse') :
-              this.spreadsheet() || this.office() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(Color.White)
-          }
-          .height(44)
-          .layoutWeight(1)
-          .padding(0)
-          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
-          .enabled(!this.loading && !this.attaching && !this.readOnly)
-          .visibility(this.readOnly ? Visibility.None : Visibility.Visible)
-          .onClick((): void => { this.onAttachFile(); })
-        }.width('100%')
+        MobileSheetActions({ actionHeight: 44 }) {
+          Row({ space: 10 }) {
+            Button() {
+              Text($r('app.string.mobile_files_save_original'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(neutralText())
+            }
+            .height(44)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
+            .onClick((): void => { this.onSaveFile(); })
+            Button() {
+              Text(this.sent ? $r('app.string.mobile_sent_doc_reuse') :
+                this.spreadsheet() || this.office() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(Color.White)
+            }
+            .height(44)
+            .layoutWeight(1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint()))
+            .enabled(!this.loading && !this.attaching && !this.readOnly)
+            .visibility(this.readOnly ? Visibility.None : Visibility.Visible)
+            .onClick((): void => { this.onAttachFile(); })
+          }.width('100%')
+        }
       }
     }
     .width('100%')

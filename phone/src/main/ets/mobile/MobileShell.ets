@@ -9,6 +9,7 @@
  * 首期覆盖：首页、会话列表、会话详情/输入区、待处理与运行中任务、我的（风格/主机/连接）。
  */
 
+import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
@@ -15340,30 +15341,32 @@ export struct MobileShell {
             .fontColor(Light.WARNING)
             .width('100%')
         }
-        Row({ space: 10 }) {
-          Button($r('app.string.mobile_approval_no'))
-            .fontSize(14)
-            .fontWeight(600)
-            .height(44)
-            .layoutWeight(1)
-            .padding(0)
-            .backgroundColor(this.materialSupported ? dangerTint() : Light.DANGER)
-            .systemMaterial(actionButtonMaterial(dangerTint()))
-            .fontColor(Color.White)
-            .onClick(() => { this.decidePending(item, false); })
-          Button($r('app.string.mobile_approval_once'))
-            .fontSize(14)
-            .fontWeight(600)
-            .height(44)
-            .layoutWeight(1)
-            .padding(0)
-            .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-            .systemMaterial(actionButtonMaterial(accentTint()))
-            .fontColor(Color.White)
-            .onClick(() => { this.decidePending(item, true); })
+        MobileSheetActions({ actionHeight: 44 }) {
+          Row({ space: 10 }) {
+            Button($r('app.string.mobile_approval_no'))
+              .fontSize(14)
+              .fontWeight(600)
+              .height(44)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.DANGER)
+              .systemMaterial(actionButtonMaterial(dangerTint()))
+              .fontColor(Color.White)
+              .onClick(() => { this.decidePending(item, false); })
+            Button($r('app.string.mobile_approval_once'))
+              .fontSize(14)
+              .fontWeight(600)
+              .height(44)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .fontColor(Color.White)
+              .onClick(() => { this.decidePending(item, true); })
+          }
+          .width('100%')
+          .enabled(this.pendingApprovalTicket < 0 && item.approvalTicket !== undefined)
         }
-        .width('100%')
-        .enabled(this.pendingApprovalTicket < 0 && item.approvalTicket !== undefined)
       } else {
         if (item.questionContinued) {
           Text($r('app.string.mobile_question_late')).fontSize(13).fontColor(Light.WARNING).width('100%')
@@ -17286,22 +17289,24 @@ export struct MobileShell {
           Text($r('app.string.mobile_history_image_failed'))
             .fontSize(14)
             .fontColor(Light.TEXT_SECONDARY)
-          Row({ space: 10 }) {
-            Button($r('app.string.mobile_history_image_close'))
-              .height(40)
-              .fontSize(14)
-              .fontColor(this.nativeDark ? Light.TEXT : '#1F2937')
-              .backgroundColor(this.systemNeutralTint())
-              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
-              .onClick((): void => { this.closeSheet(); })
-            Button($r('app.string.mobile_history_image_retry'))
-              .height(40)
-              .fontSize(14)
-              .fontColor(Color.White)
-              .backgroundColor(this.systemAccentTint())
-              .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
-              .enabled(this.historyImageFile !== undefined && !this.historyImageLoading)
-              .onClick((): void => { this.retryHistoryImage(); })
+          MobileSheetActions({ actionHeight: 40 }) {
+            Row({ space: 10 }) {
+              Button($r('app.string.mobile_history_image_close'))
+                .height(40)
+                .fontSize(14)
+                .fontColor(this.nativeDark ? Light.TEXT : '#1F2937')
+                .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+                .onClick((): void => { this.closeSheet(); })
+              Button($r('app.string.mobile_history_image_retry'))
+                .height(40)
+                .fontSize(14)
+                .fontColor(Color.White)
+                .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+                .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+                .enabled(this.historyImageFile !== undefined && !this.historyImageLoading)
+                .onClick((): void => { this.retryHistoryImage(); })
+            }
           }
         }
         .width('100%')
@@ -17340,13 +17345,15 @@ export struct MobileShell {
           .fontFamily(this.chatTextFamily).fontColor(Light.TEXT).lineHeight(this.chatBodyFontSize + 8)
           .copyOption(CopyOptions.LocalDevice)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
-      Button($r('app.string.mobile_quote_copy')).width('100%').height(48)
-        .fontSize(15).fontWeight(600).fontColor(Color.White)
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .onClick((): void => {
-          if (this.sheet === 'quotePreview' && this.quoteBody) { copyMobileText(this.getUIContext(), this.quoteBody); }
-        })
+      MobileSheetActions({ actionHeight: 48 }) {
+        Button($r('app.string.mobile_quote_copy')).width('100%').height(48)
+          .fontSize(15).fontWeight(600).fontColor(Color.White)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .onClick((): void => {
+            if (this.sheet === 'quotePreview' && this.quoteBody) { copyMobileText(this.getUIContext(), this.quoteBody); }
+          })
+      }
     }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
   }
 
@@ -17600,27 +17607,29 @@ export struct MobileShell {
           }, (tip: Resource): string => String(tip.id))
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 4, bottom: 12 })
       }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
-      Row({ space: 12 }) {
-        if (this.helpCanSelect() || this.helpCanReviewGoal()) {
-          Button(this.helpCanReviewGoal() ? $r('app.string.mobile_interrupted_goal') : $r('app.string.mobile_generation_model'))
-            .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(neutralText())
-            .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-            .systemMaterial(actionButtonMaterial(neutralTint()))
-            .onClick((): void => {
-              if (this.sheet === 'modelHelp' && this.helpCanReviewGoal()) {
-                this.openSessionGoalEditor();
-              } else if (this.sheet === 'modelHelp' && this.helpCanSelect()) {
-                this.clearDevEcoUsage();
-                this.openModelSheet('session');
-              }
-            })
-        }
-        Button($r('app.string.mobile_help_done'))
-          .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(Color.White)
-          .backgroundColor(immersiveMaterialSupported() ? this.systemAccentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
-          .onClick((): void => { this.closeSheet(); })
-      }.width('100%')
+      MobileSheetActions({ actionHeight: 50 }) {
+        Row({ space: 12 }) {
+          if (this.helpCanSelect() || this.helpCanReviewGoal()) {
+            Button(this.helpCanReviewGoal() ? $r('app.string.mobile_interrupted_goal') : $r('app.string.mobile_generation_model'))
+              .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(neutralText())
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .onClick((): void => {
+                if (this.sheet === 'modelHelp' && this.helpCanReviewGoal()) {
+                  this.openSessionGoalEditor();
+                } else if (this.sheet === 'modelHelp' && this.helpCanSelect()) {
+                  this.clearDevEcoUsage();
+                  this.openModelSheet('session');
+                }
+              })
+          }
+          Button($r('app.string.mobile_help_done'))
+            .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(Color.White)
+            .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+            .onClick((): void => { this.closeSheet(); })
+        }.width('100%')
+      }
     }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
   }
 
@@ -22359,17 +22368,19 @@ export struct MobileShell {
         if (this.permissionOptionsFor(this.permissionTarget).length === 0) {
           Column({ space: 12 }) {
             WebEmptyCard(WebUiGlyph.SHIELD, '暂无权限选项', '权限预设目录会在连接 Host 后自动读取。')
-            Button('重新读取权限目录')
-              .fontSize(13)
-              .fontWeight(600)
-              .height(44)
-              .width('100%')
-              .backgroundColor(Light.ACCENT_SOFT)
-              .fontColor(Light.ACCENT)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-              .onClick(() => {
-                this.hub.refreshPermissionCatalog().catch((_err: Object) => {});
-              })
+            MobileSheetActions({ actionHeight: 44 }) {
+              Button('重新读取权限目录')
+                .fontSize(13)
+                .fontWeight(600)
+                .height(44)
+                .width('100%')
+                .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+                .fontColor(Light.ACCENT)
+                .onClick(() => {
+                  this.hub.refreshPermissionCatalog().catch((_err: Object) => {});
+                })
+            }
           }
           .width('100%')
         } else {
@@ -22862,67 +22873,62 @@ export struct MobileShell {
           .width('100%')
       }
       if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0 && this.snap.goalPhase !== 'complete') {
-        Row({ space: 10 }) {
-          Button(this.goalToggleLabel())
-            .fontColor(Light.ACCENT)
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
-            .systemMaterial(tintedMaterial('thin', true, Light.GLASS_FILL, true,
-              topControlLightColor(this.nativeDark)))
-            .fontSize(14)
-            .height(44)
-            .layoutWeight(1)
-            .accessibilityDescription(this.goalToggleHint())
-            .enabled(this.goalToggleEnabled())
-            .opacity(this.goalToggleEnabled() ? 1 : 0.4)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-            .onClick((): void => {
-              this.submitSessionGoal(this.canResumeGoal() ? 'resume' : 'pause').catch((_err: Object) => {});
-            })
-          Button($r('app.string.mobile_goal_clear'))
-            .fontColor(Light.DANGER)
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
-            .systemMaterial(tintedMaterial('thin', true, Light.GLASS_FILL, true,
-              topControlLightColor(this.nativeDark)))
-            .fontSize(14)
-            .height(44)
-            .layoutWeight(1)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-            .onClick((): void => { this.confirmClearGoal(); })
+        MobileSheetActions({ actionHeight: 44 }) {
+          Row({ space: 10 }) {
+            Button(this.goalToggleLabel())
+              .fontColor(Light.ACCENT)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .fontSize(14)
+              .height(44)
+              .layoutWeight(1)
+              .accessibilityDescription(this.goalToggleHint())
+              .enabled(this.goalToggleEnabled())
+              .onClick((): void => {
+                this.submitSessionGoal(this.canResumeGoal() ? 'resume' : 'pause').catch((_err: Object) => {});
+              })
+            Button($r('app.string.mobile_goal_clear'))
+              .fontColor(Light.DANGER)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .fontSize(14)
+              .height(44)
+              .layoutWeight(1)
+              .onClick((): void => { this.confirmClearGoal(); })
+          }
+          .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
+          .width('100%')
         }
-        .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
-        .width('100%')
       }
 
-      Button() {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.checkmark'))
-            .fontSize(15)
-            .fontColor([Light.ON_ACCENT])
-          Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Light.ON_ACCENT)
+      MobileSheetActions({ actionHeight: 50 }) {
+        Button() {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(15)
+              .fontColor([this.materialSupported ? Color.White : Light.ON_ACCENT])
+            Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
+          }
+          .height('100%')
+          .alignItems(VerticalAlign.Center)
         }
-        .height('100%')
-        .alignItems(VerticalAlign.Center)
+        .height(50)
+        .width('100%')
+        .padding(0)
+        .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
+        .onClick(() => {
+          if (this.sheet === 'sessionGoal') {
+            this.submitSessionGoal().catch((_err: Object) => {});
+          } else {
+            this.submitHomeGoal();
+          }
+        })
       }
-      .height(50)
-      .width('100%')
-      .padding(0)
-      .backgroundColor(Light.ACCENT)
-      .systemMaterial(tintedMaterial('thick', true,
-        this.nativeDark ? '#997AA7FF' : '#992A5CE6', true))
-      .shadow({ radius: 18, color: Light.SHADOW_CARD, offsetX: 0, offsetY: 6 })
-      .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
-      .opacity(this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid() ? 1 : 0.4)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-      .onClick(() => {
-        if (this.sheet === 'sessionGoal') {
-          this.submitSessionGoal().catch((_err: Object) => {});
-        } else {
-          this.submitHomeGoal();
-        }
-      })
     }
     .width('100%')
     .padding({ left: 16, right: 16, bottom: 20 })
@@ -23280,11 +23286,13 @@ export struct MobileShell {
           }.width('100%').padding(16).borderRadius(RADIUS_CARD).backgroundColor(Light.SURFACE_ELEVATED)
         }
 
-        Button($r('app.string.mobile_help_title'))
-          .fontSize(14).height(38).fontColor(neutralText())
-          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-          .systemMaterial(actionButtonMaterial(neutralTint()))
-          .onClick((): void => { this.openModelHelp(''); })
+        MobileSheetActions({ actionHeight: 38 }) {
+          Button($r('app.string.mobile_help_title'))
+            .fontSize(14).height(38).fontColor(neutralText())
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => { this.openModelHelp(''); })
+        }
 
         if (this.settingsNote.length > 0) {
           Row({ space: 8 }) {
@@ -24682,21 +24690,22 @@ export struct MobileShell {
         .translate({ y: this.sheetReveal ? 0 : 16 })
         .animation({ duration: 420, delay: 60, curve: curves.springMotion(0.36, 0.86) })
 
-        Button('重新读取权限目录')
-          .fontSize(13)
-          .fontWeight(600)
-          .height(44)
-          .width('100%')
-          .borderRadius(RADIUS_CARD)
-          .backgroundColor(Light.ACCENT_SOFT)
-          .fontColor(Light.ACCENT)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-          .onClick(() => {
-            this.hub.refreshPermissionCatalog().catch((_err: Object) => {});
-          })
-          .opacity(this.sheetReveal ? 1 : 0)
-          .translate({ y: this.sheetReveal ? 0 : 18 })
-          .animation({ duration: 420, delay: 120, curve: curves.springMotion(0.36, 0.86) })
+        MobileSheetActions({ actionHeight: 44 }) {
+          Button('重新读取权限目录')
+            .fontSize(13)
+            .fontWeight(600)
+            .height(44)
+            .width('100%')
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+            .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+            .fontColor(Light.ACCENT)
+            .onClick(() => {
+              this.hub.refreshPermissionCatalog().catch((_err: Object) => {});
+            })
+            .opacity(this.sheetReveal ? 1 : 0)
+            .translate({ y: this.sheetReveal ? 0 : 18 })
+            .animation({ duration: 420, delay: 120, curve: curves.springMotion(0.36, 0.86) })
+        }
       }
       .width('100%')
       .padding({ left: 16, right: 16, bottom: 24 })
@@ -27577,33 +27586,35 @@ export struct MobileShell {
               ? Light.SUCCESS_SOFT : Light.DANGER_SOFT)
         }
 
-        Row({ space: 8 }) {
-          Button('取消')
-            .fontSize(13)
-            .fontWeight(600)
-            .height(46)
-            .borderRadius(23)
-            .layoutWeight(1)
-            .backgroundColor(this.nativeDark ? '#2A2D38' : '#FFFFFF')
-            .fontColor(Light.TEXT_SECONDARY)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-            .onClick(() => { this.showSheet('modelsettings'); })
-          Button(this.addModelBusy ? '正在保存…' : '添加')
-            .fontSize(13)
-            .fontWeight(600)
-            .height(46)
-            .borderRadius(23)
-            .layoutWeight(1)
-            .backgroundColor(Light.ACCENT)
-            .fontColor(Light.ON_ACCENT)
-            .enabled(!this.addModelBusy)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-            .onClick(() => { this.submitAddModel().catch((_err: Object) => {}); })
+        MobileSheetActions({ actionHeight: 46 }) {
+          Row({ space: 8 }) {
+            Button('取消')
+              .fontSize(13)
+              .fontWeight(600)
+              .height(46)
+              .borderRadius(23)
+              .layoutWeight(1)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .fontColor(Light.TEXT_SECONDARY)
+              .onClick(() => { this.showSheet('modelsettings'); })
+            Button(this.addModelBusy ? '正在保存…' : '添加')
+              .fontSize(13)
+              .fontWeight(600)
+              .height(46)
+              .borderRadius(23)
+              .layoutWeight(1)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+              .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
+              .enabled(!this.addModelBusy)
+              .onClick(() => { this.submitAddModel().catch((_err: Object) => {}); })
+          }
+          .width('100%')
+          .opacity(this.sheetReveal ? 1 : 0)
+          .translate({ y: this.sheetReveal ? 0 : 18 })
+          .animation({ duration: 420, delay: 120, curve: curves.springMotion(0.36, 0.86) })
         }
-        .width('100%')
-        .opacity(this.sheetReveal ? 1 : 0)
-        .translate({ y: this.sheetReveal ? 0 : 18 })
-        .animation({ duration: 420, delay: 120, curve: curves.springMotion(0.36, 0.86) })
       }
       .width('100%')
       .padding({ left: 16, right: 16, bottom: 24 })
@@ -28500,56 +28511,57 @@ export struct MobileShell {
               .padding({ left: 4, right: 4 })
           }
 
-          Row({ space: 8 }) {
-            Button('刷新主机')
-              .fontSize(13)
-              .fontWeight(500)
-              .fontColor(Light.TEXT)
-              .height(40)
-              .layoutWeight(1)
-              .backgroundColor(Light.TILE_BG)
-              .border({ width: 0.5, color: Light.TILE_BORDER })
-              .borderRadius(RADIUS_PILL)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-              .onClick(() => {
-                this.loadHosts().catch((_err: Object) => {});
-              })
-            Button('重新连接')
-              .fontSize(13)
-              .fontWeight(600)
-              .fontColor(Light.ACCENT)
-              .height(40)
-              .layoutWeight(1)
-              .backgroundColor(Light.ACCENT_SOFT)
-              .borderRadius(RADIUS_PILL)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-              .onClick(() => {
-                this.startOrRefresh(true).catch((_err: Object) => {});
-              })
-          }
-          .width('100%')
-
-          Button() {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.plus'))
+          MobileSheetActions({ actionHeight: 40 }) {
+            Row({ space: 8 }) {
+              Button('刷新主机')
                 .fontSize(13)
-                .fontColor([Light.ACCENT])
-              Text('新增主机')
+                .fontWeight(500)
+                .fontColor(Light.TEXT)
+                .height(40)
+                .layoutWeight(1)
+                .backgroundColor(this.materialSupported ? Color.Transparent : Light.TILE_BG)
+                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+                .onClick(() => {
+                  this.loadHosts().catch((_err: Object) => {});
+                })
+              Button('重新连接')
                 .fontSize(13)
                 .fontWeight(600)
                 .fontColor(Light.ACCENT)
+                .height(40)
+                .layoutWeight(1)
+                .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+                .onClick(() => {
+                  this.startOrRefresh(true).catch((_err: Object) => {});
+                })
             }
-            .alignItems(VerticalAlign.Center)
-            .justifyContent(FlexAlign.Center)
-          }
-            .height(42)
             .width('100%')
-            .backgroundColor(Light.ACCENT_SOFT)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-            .onClick(() => {
-              this.hostPickerOpen = false;
-              this.openPairingSheet();
-            })
+          }
+
+          MobileSheetActions({ actionHeight: 42 }) {
+            Button() {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(13)
+                  .fontColor([Light.ACCENT])
+                Text('新增主机')
+                  .fontSize(13)
+                  .fontWeight(600)
+                  .fontColor(Light.ACCENT)
+              }
+              .alignItems(VerticalAlign.Center)
+              .justifyContent(FlexAlign.Center)
+            }
+              .height(42)
+              .width('100%')
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .onClick(() => {
+                this.hostPickerOpen = false;
+                this.openPairingSheet();
+              })
+          }
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 2, bottom: 16 })

@@ -1,4 +1,5 @@
 /** 会话和回复反馈均只在确认后写入，关闭/切换会话不回放请求。 */
+import { MobileSheetActions } from './MobileSheetActions';
 import { LengthMetrics } from '@kit.ArkUI';
 import { FEEDBACK_CATEGORIES } from 'appstate';
 import type { FeedbackCategory, FeedbackRow } from 'appstate';
@@ -162,36 +163,38 @@ export struct MobileFeedback {
       .align(Alignment.TopStart)
       .layoutWeight(1)
       .width('100%')
-      Row({ space: 10 }) {
-        if (this.original.version) {
+      MobileSheetActions({ actionHeight: 46 }) {
+        Row({ space: 10 }) {
+          if (this.original.version) {
+            Button() {
+              Text($r('app.string.mobile_feedback_remove'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(Color.White)
+            }
+            .height(46)
+            .padding({ left: 16, right: 16 })
+            .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.DANGER)
+            .systemMaterial(actionButtonMaterial(dangerTint()))
+            .onClick((): void => { this.confirmFeedback(true); })
+          }
           Button() {
-            Text($r('app.string.mobile_feedback_remove'))
+            Text($r('app.string.mobile_feedback_review'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)
           }
           .height(46)
-          .padding({ left: 16, right: 16 })
-          .backgroundColor(immersiveMaterialSupported() ? dangerTint() : Light.DANGER)
-          .systemMaterial(actionButtonMaterial(dangerTint()))
-          .onClick((): void => { this.confirmFeedback(true); })
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(this.changed())
+          .onClick((): void => { this.confirmFeedback(false); })
         }
-        Button() {
-          Text($r('app.string.mobile_feedback_review'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .height(46)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(this.changed())
-        .onClick((): void => { this.confirmFeedback(false); })
+        .width('100%')
+        .enabled(this.canSubmit && !this.submitting)
       }
-      .width('100%')
-      .enabled(this.canSubmit && !this.submitting)
     }
     .padding({ left: 17, right: 17, bottom: 18 })
     .width('100%')

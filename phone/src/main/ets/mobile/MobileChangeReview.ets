@@ -4,6 +4,7 @@
  * 差异在既有系统全高沉浸浮窗内部只读呈现：仅渲染纯文本，不执行、不加载任何外部内容，
  * 不展示绝对路径；文件行由 List + LazyForEach 按需构建，避免长 diff 整表重排。
  */
+import { MobileSheetActions } from './MobileSheetActions';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeHunk, TurnChangeSummary } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
@@ -878,44 +879,46 @@ export struct MobileChangeReview {
 
   @Builder
   Pager() {
-    Row({ space: 10 }) {
-      Button() {
-        Text($r('app.string.mobile_changes_review_prev'))
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(neutralText())
+    MobileSheetActions({ actionHeight: 64 }) {
+      Row({ space: 10 }) {
+        Button() {
+          Text($r('app.string.mobile_changes_review_prev'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(neutralText())
+        }
+        .height(44)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+        .systemMaterial(actionButtonMaterial(neutralTint()))
+        .enabled(this.view.index > 0)
+        .opacity(this.view.index > 0 ? 1 : 0.5)
+        .accessibilityText($r('app.string.mobile_changes_review_prev_aria'))
+        .onClick((): void => {
+          this.step(-1);
+        })
+        Button() {
+          Text($r('app.string.mobile_changes_review_next'))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+        .height(44)
+        .layoutWeight(1)
+        .padding(0)
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .enabled(this.view.index + 1 < this.view.total)
+        .opacity(this.view.index + 1 < this.view.total ? 1 : 0.5)
+        .accessibilityText($r('app.string.mobile_changes_review_next_aria'))
+        .onClick((): void => {
+          this.step(1);
+        })
       }
-      .height(44)
-      .layoutWeight(1)
-      .padding(0)
-      .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
-      .systemMaterial(actionButtonMaterial(neutralTint()))
-      .enabled(this.view.index > 0)
-      .opacity(this.view.index > 0 ? 1 : 0.5)
-      .accessibilityText($r('app.string.mobile_changes_review_prev_aria'))
-      .onClick((): void => {
-        this.step(-1);
-      })
-      Button() {
-        Text($r('app.string.mobile_changes_review_next'))
-          .fontSize(15)
-          .fontWeight(600)
-          .fontColor(Color.White)
-      }
-      .height(44)
-      .layoutWeight(1)
-      .padding(0)
-      .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
-      .systemMaterial(actionButtonMaterial(accentTint()))
-      .enabled(this.view.index + 1 < this.view.total)
-      .opacity(this.view.index + 1 < this.view.total ? 1 : 0.5)
-      .accessibilityText($r('app.string.mobile_changes_review_next_aria'))
-      .onClick((): void => {
-        this.step(1);
-      })
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 8, bottom: 12 })
     }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 8, bottom: 12 })
   }
 
   build() {

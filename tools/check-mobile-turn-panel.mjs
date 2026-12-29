@@ -83,7 +83,7 @@ async function verify(source, strings) {
   assert.match(code, /\.maxLines\(2\)/, '问题节选必须为两行');
   assert.match(code, /\.maxLines\(1\)/, '回答节选必须为单行');
   assert.match(code, /\.systemMaterial\(actionButtonMaterial\(accentTint\(\)\)\)/, '底部按钮需系统光感材质');
-  assert.match(code, /immersiveMaterialSupported\(\) \? accentTint\(\) : Light\.ACCENT/, '底部按钮需明暗适配');
+  assert.match(code, /immersiveMaterialSupported\(\) \? Color\.Transparent : Light\.ACCENT/, '底部按钮需明暗适配');
   assert.match(code, /\.stateStyles\(\{ pressed: \{ \.backgroundColor\(Light\.PRESS_BG\) \} \}\)/,
     '轮次行需保留按压缩放/按压底色');
   assert.match(code, /\.onReachEnd\(\(\): void => \{ this\.loadMore\(\); \}\)/, '列表需滚动懒加载');
