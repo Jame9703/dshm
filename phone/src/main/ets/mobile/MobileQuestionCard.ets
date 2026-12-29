@@ -374,6 +374,7 @@ export struct MobileQuestionCard {
     (): QuestionWait | undefined => undefined;
   private wait: QuestionWait | undefined = undefined;
   @Prop canCancel: boolean = false;
+  reviewScroller: Scroller = new Scroller();
   @Prop planHeaderProvided: boolean = false;
   reviewFocus: (focused: boolean) => void = (_focused: boolean): void => {};
   reviewGrew: () => void = (): void => {};
@@ -831,6 +832,12 @@ export struct MobileQuestionCard {
             })
         }
       }
+    }.width('100%')
+  }
+
+  @Builder
+  QuestionActions() {
+    Column({ space: 8 }) {
       if (this.draft.failed) {
         Text($r('app.string.mobile_question_failed'))
           .fontSize(12)
@@ -942,7 +949,8 @@ export struct MobileQuestionCard {
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
   }
 
-  build() {
+  @Builder
+  QuestionBody() {
     Column({ space: 9 }) {
       Row({ space: 8 }) {
         SymbolGlyph(legalApproval(this.draft.current()) ? $r('sys.symbol.exclamationmark_circle')
@@ -1013,6 +1021,27 @@ export struct MobileQuestionCard {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      Scroll(this.reviewScroller) {
+        this.QuestionBody()
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
+      .onAreaChange((previous: Area, current: Area): void => {
+        if (Number(current.height) < Number(previous.height)) { this.reviewGrew(); }
+      })
+      if (!this.draft.minimized) {
+        this.QuestionActions()
+      }
+    }
+    .width('100%')
+    .height('100%')
     .enabled(this.waitState !== 'expired')
     .onTouch((event: TouchEvent): void => {
       if (event.type === TouchType.Down) { this.wait?.holdTimeout(); }

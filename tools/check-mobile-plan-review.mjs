@@ -8,7 +8,8 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../phone/src/main/' + path, import.meta.url), 'utf8').replaceAll('\r','');
 const source = read('ets/mobile/MobileShell.ets');
 const labels = JSON.parse(read('resources/base/element/mobile_plan_review.json')).string;
-function verify(text) {
+const card = read('ets/mobile/MobileQuestionCard.ets');
+function verify(text, question = card) {
   function method(name) {
     const found = text.match(new RegExp('^  (?:private )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
     assert.ok(found, name);
@@ -16,10 +17,14 @@ function verify(text) {
   }
   const layer = method('PendingSheetLayer');
   assert.ok(method('PendingCard').includes('planHeaderProvided: this.pendingReviewText().length > 0'));
-  assert.match(layer, /Number\(current.height\) < Number\(previous.height\)/);
+  const build = question.match(/^  build\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  assert.match(build, /Scroll\(this\.reviewScroller\) \{\s+this\.QuestionBody\(\)\s+\}[\s\S]*?\.layoutWeight\(1\)[\s\S]*?this\.QuestionActions\(\)/);
+  assert.ok(build.includes("this.reviewGrew();"));
+  assert.match(build, /Number\(current.height\) < Number\(previous.height\)/);
   assert.ok(read('ets/mobile/MobileQuestionCard.ets').includes('this.planHeaderProvided ? Visibility.None : Visibility.Visible'));
   const action = method('reviewAction');
-  assert.ok(layer.includes('Scroll(this.pendingReviewScroller)'));
+  assert.doesNotMatch(layer, /Scroll\(/);
+  assert.ok(method('PendingCard').includes('reviewScroller: this.pendingReviewScroller,'));
   assert.match(layer,/visibility\(this.reviewingPlan\(\) \? Visibility.Hidden : Visibility.Visible\)/);
   assert.ok(layer.includes('.enabled(!this.reviewingPlan())'));
   assert.match(layer,/if \(this.reviewingPlan\(\)\) \{\s+MobilePlanPreview\(\{\s+markdown: this.pendingReviewText\(\)/);
@@ -85,7 +90,12 @@ function verify(text) {
 }
 verify(source);
 if (process.argv.includes('--self-test')) {
+  for (const anchor of ['Scroll(this.reviewScroller)', 'this.QuestionActions()', 'this.reviewGrew(); }\n      })']) {
+    assert.ok(card.includes(anchor));
+    assert.throws(() => verify(source, card.replace(anchor, '')), assert.AssertionError);
+  }
   for (const [before,after] of [
+    ['reviewScroller: this.pendingReviewScroller,',''],
     ['key !== this.pendingSheetKey || !this.pendingSheetAllowed()', 'false'],
     ['this.pendingReviewKey === this.pendingSheetKey &&',''],
     ["action === 'options' && !this.reviewingPlan()", "action === 'options'"],

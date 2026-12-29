@@ -633,7 +633,7 @@ if (process.argv.includes('--self-test')) {
     ["      }\n      .width('100%')\n      .height('100%')\n      .clip(true)", "      Column().width('100%').height(80).linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [Color.White, 1]] }).hitTestBehavior(HitTestMode.None)\n      }\n      .width('100%')\n      .height('100%')\n      .clip(true)"],
     ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68 + this.conversationTopExtension())\n        .overlay(Column().height(80))'],
     ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68 + this.conversationTopExtension())\n        .hitTestBehavior(HitTestMode.None)'],
-    ['        .scrollBar(BarState.Auto)', '        .scrollBar(BarState.Auto)\n        .clip(true)'],
+    ['.stackFromEnd(this.detailStackFromEnd)', '.clip(true)\n        .stackFromEnd(this.detailStackFromEnd)'],
     ['this.ConversationGoalBanner()', ''],
     ['this.homeGoalDraft = this.snap.goalText;', 'this.homeGoalDraft = "";'],
     ["this.planEnabled() ? '/plan off' : '/plan'", "'/plan'"],

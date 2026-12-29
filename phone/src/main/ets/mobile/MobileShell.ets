@@ -15344,23 +15344,13 @@ export struct MobileShell {
 
       Stack({ alignContent: Alignment.Top }) {
         // Retain the card, answer draft and scroll offset throughout the preview.
-        Scroll(this.pendingReviewScroller) {
-          Column({ space: 12 }) {
-            ForEach(this.pendingSheetItems(), (item: PendingItem) => {
-              this.PendingCard(item);
-            }, (item: PendingItem): string => this.pendingSheetItemKey(item))
-          }
-          .width('100%')
-          .padding({ bottom: 8 })
+        Column() {
+          ForEach(this.pendingSheetItems(), (item: PendingItem) => {
+            this.PendingCard(item);
+          }, (item: PendingItem): string => this.pendingSheetItemKey(item))
         }
         .width('100%')
         .height('100%')
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .onAreaChange((previous: Area, current: Area): void => {
-          if (Number(current.height) < Number(previous.height)) { this.keepReviewActionsVisible(); }
-        })
         .visibility(this.reviewingPlan() ? Visibility.Hidden : Visibility.Visible)
         .enabled(!this.reviewingPlan())
         if (this.reviewingPlan()) {
@@ -15387,49 +15377,57 @@ export struct MobileShell {
   PendingCard(item: PendingItem) {
     Column({ space: 12 }) {
       if (item.kind === PendingKind.APPROVAL) {
-        Row({ space: 10 }) {
-          SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-            .fontSize(20)
-            .fontColor([Light.WARNING])
-          Text($r('app.string.mobile_approval_hint'))
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Light.WARNING)
-          Blank()
-          if (this.pendingApprovalTicket === item.approvalTicket) {
-            LoadingProgress().width(17).height(17).color(Light.ACCENT)
-          }
+        Scroll() {
+          Column({ space: 12 }) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+                .fontSize(20)
+                .fontColor([Light.WARNING])
+              Text($r('app.string.mobile_approval_hint'))
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Light.WARNING)
+              Blank()
+              if (this.pendingApprovalTicket === item.approvalTicket) {
+                LoadingProgress().width(17).height(17).color(Light.ACCENT)
+              }
+            }
+            .width('100%')
+            Text(item.title || $r('app.string.mobile_approval_title'))
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.TEXT)
+              .width('100%')
+            if (item.detail.length > 0) {
+              Text(item.detail)
+                .fontSize(14)
+                .lineHeight(21)
+                .fontColor(Light.TEXT_SECONDARY)
+                .width('100%')
+            }
+            if (this.hub.approvalCommand(item)) {
+              Text(this.hub.approvalCommand(item))
+                .fontSize(13)
+                .lineHeight(19)
+                .fontFamily(this.chatCodeFamily)
+                .fontColor(Light.TEXT)
+                .wordBreak(WordBreak.BREAK_ALL)
+                .width('100%')
+                .padding(12)
+                .borderRadius(12)
+                .backgroundColor(Light.PRESS_BG)
+            } else if (item.title === 'bash' || item.title === 'terminal_send') {
+              Text($r('app.string.mobile_approval_missing'))
+                .fontSize(13)
+                .fontColor(Light.WARNING)
+                .width('100%')
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        Text(item.title || $r('app.string.mobile_approval_title'))
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Light.TEXT)
-          .width('100%')
-        if (item.detail.length > 0) {
-          Text(item.detail)
-            .fontSize(14)
-            .lineHeight(21)
-            .fontColor(Light.TEXT_SECONDARY)
-            .width('100%')
-        }
-        if (this.hub.approvalCommand(item)) {
-          Text(this.hub.approvalCommand(item))
-            .fontSize(13)
-            .lineHeight(19)
-            .fontFamily(this.chatCodeFamily)
-            .fontColor(Light.TEXT)
-            .wordBreak(WordBreak.BREAK_ALL)
-            .width('100%')
-            .padding(12)
-            .borderRadius(12)
-            .backgroundColor(Light.PRESS_BG)
-        } else if (item.title === 'bash' || item.title === 'terminal_send') {
-          Text($r('app.string.mobile_approval_missing'))
-            .fontSize(13)
-            .fontColor(Light.WARNING)
-            .width('100%')
-        }
+        .layoutWeight(1)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Auto)
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
             Button($r('app.string.mobile_approval_no'))
@@ -15463,6 +15461,7 @@ export struct MobileShell {
         MobileQuestionCard({
           draft: questionDraftFor(item).attach(item, this.composerHost, this.questionStore, this.questionOpening),
           planHeaderProvided: this.pendingReviewText().length > 0,
+          reviewScroller: this.pendingReviewScroller,
           reviewFocus: (focused: boolean): void => {
             const key: string = this.pendingSheetItemKey(item);
             if (key !== this.pendingSheetKey) { return; }
@@ -15488,10 +15487,11 @@ export struct MobileShell {
             return this.hub.answerQuestionGroup(item, answers);
           },
           cancelGroup: (): Promise<boolean> => this.hub.cancelQuestionGroup(item)
-        })
+        }).layoutWeight(1)
       }
     }
     .width('100%')
+    .height('100%')
     .padding(14)
     .borderRadius(20)
     .backgroundColor(this.materialSupported ? (this.nativeDark ? '#B8202126' : '#DAFFFFFF') : Light.SURFACE)

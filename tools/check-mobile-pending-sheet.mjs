@@ -60,11 +60,13 @@ function verifyView(source, resources) {
   const layer = source.match(/^  PendingSheetLayer\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   assert.match(layer, /ForEach\(this\.pendingSheetItems\(\), \(item: PendingItem\) => \{\s+this\.PendingCard\(item\);/, '待答卡只由浮窗按当前条目挂载');
   assert.match(layer, /\(item: PendingItem\): string => this\.pendingSheetItemKey\(item\)/, '浮窗按唯一键重建待答卡');
-  assert.match(layer, /Scroll\(this\.pendingReviewScroller\)/, '浮窗内容可滚动避让键盘');
+  assert.doesNotMatch(layer, /Scroll\(/, '避免操作栏跟随整张卡片滚出浮窗');
   assert.match(layer, /mobile_pending_sheet_title/);
   assert.match(layer, /mobile_pending_sheet_hint/);
 
   const pending = source.match(/^  PendingCard\(item: PendingItem\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
+  assert.match(pending, /reviewScroller: this\.pendingReviewScroller,/);
+  assert.match(pending, /Scroll\(\) \{[\s\S]*?approvalCommand[\s\S]*?\.layoutWeight\(1\)[\s\S]*?MobileSheetActions\(\{ actionHeight: 44 \}\)/, '审批正文滚动，底栏固定');
   assert.match(pending, /canCancel: false,/, '浮窗内问题卡必须禁用放弃入口');
   assert.doesNotMatch(pending, /questionCanCancel/, '浮窗不得沿用可放弃标记');
   assert.match(pending, /waitVisible: this\.detailOpen && this\.appForegroundActive && this\.pendingSheetVisible,/, '等待提示仅在浮窗可见时生效');
@@ -784,7 +786,7 @@ if (process.argv.includes('--self-test')) {
     ['检出等待提示脱离浮窗可见性', source => mutate(source,
       'waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,',
       'waitVisible: this.detailOpen && this.appForegroundActive,')],
-    ['检出浮窗未挂载待答卡', source => mutate(source, '              this.PendingCard(item);\n', '')],
+    ['检出浮窗未挂载待答卡', source => mutate(source, '            this.PendingCard(item);\n', '')],
     ['检出普通行重复挂载待答卡', source => mutateInMethod(source, 'rebuildConversationRows',
       'pending: undefined', 'pending: this.pendingForSelected()[0]')],
     ['检出消息列表重复挂载待答卡', mutateRowMount],
