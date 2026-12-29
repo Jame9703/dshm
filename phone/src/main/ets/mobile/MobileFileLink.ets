@@ -90,11 +90,11 @@ export function resolveMobileFileLink(href: string, workspace: string): MobileFi
 /** 工具参数是原始文件系统路径，不按链接反解，也不接受任意命令行或输出文本。 */
 export function resolveToolFileLink(toolName: string, args: string, workspace: string): MobileFileLink | undefined {
   if (toolName !== 'read' && toolName !== 'read_image' && toolName !== 'write' &&
-    toolName !== 'edit' && toolName !== 'doc_read') {
+    toolName !== 'edit' && toolName !== 'doc_read' && toolName !== 'doc_reveal') {
     return undefined;
   }
   const data: Object | undefined = parseJson(args);
-  const path: string | undefined = getString(data, toolName === 'doc_read' ? 'path' : 'file_path');
+  const path: string | undefined = getString(data, toolName === 'doc_read' || toolName === 'doc_reveal' ? 'path' : 'file_path');
   if (!path) {
     return undefined;
   }

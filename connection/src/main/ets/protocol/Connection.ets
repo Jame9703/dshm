@@ -15,6 +15,7 @@ import {
 import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
+import { readOfficePage } from './OfficeRead';
 import { workspacePost } from './WorkspacePart';
 import { requestChangeReview } from './ChangeReview';
 import { uploadSessionImage } from './ImageUpload';
@@ -262,6 +263,13 @@ export class Connection {
   /** 是否已持有可用 cookie */
   hasSession(): boolean {
     return this.auth?.hasCookie() ?? false;
+  }
+
+  async officePage(path: string, anchor: string): Promise<Object | undefined> {
+    const address = this.address;
+    const mux = this.mux;
+    const page = await readOfficePage(address, this.jar, path, anchor);
+    return this.address === address && this.mux === mux ? page : undefined;
   }
 
   async workspaceBytes(scope: string, path: string, absolute: string, version: string,

@@ -1,4 +1,5 @@
 /** Literal WebUI message-quote spans. The original Markdown stays on the message. */
+import { officeCaption } from './MobileRevealModel';
 import { MobileReferenceText } from './MobileReferenceText';
 import { Light } from './MobileTheme';
 
@@ -14,7 +15,7 @@ export function hasMessageQuote(value: string): boolean {
 
 export function messageQuoteRuns(text: string): QuoteRun[] {
   const runs: QuoteRun[] = [];
-  const pattern = /^ {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gm;
+  const pattern = /^(?:\[文档引用\] \/[^\r\n]{1,4096}\.(?:docx|xlsx|pptx)#[^\r\n]{1,300}\r?\n)? {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gim;
   let start = 0;
   let match = pattern.exec(text);
   while (match !== null) {
@@ -53,7 +54,7 @@ export struct MobileQuotedMessage {
         if (run.quote) {
           Row({ space: 7 }) {
             SymbolGlyph($r('sys.symbol.quote')).fontSize(14).fontColor([Light.ACCENT])
-            Text(run.text.trim().replace(/\s+/g, ' ')).fontFamily(this.family)
+            Text(officeCaption(run.text).trim().replace(/\s+/g, ' ')).fontFamily(this.family)
               .fontSize(Math.max(12, this.bodySize - 1)).fontColor(Light.TEXT_SECONDARY)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_TERTIARY])

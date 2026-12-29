@@ -72,6 +72,13 @@ function verify(source = read(TARGET)) {
     for (const literal of ['a > b', '    > code\n\n', '> writing\n', '>   \n\n']) {
       assert.equal(compact(literal).display,literal);
     }
+    const office = '[文档引用] /data/工作 区/One.docx#docx:p:0\n> first\n> last\n\n';
+    const quoted = compact(office);
+    assert.deepEqual(Array.from(quoted.excerpts),['[文档引用] /data/工作 区/One.docx#docx:p:0\nfirst\nlast']);
+    assert.equal(quoted.display,'');
+    assert.equal(quoted.edit('next',0,0),office+'next');
+    assert.equal(compact('draft\n\n'+office).withoutQuote(0),'draft');
+    assert.equal(compact(office+'new').withoutQuote(0),'new');
     const editor = compact(q1 + q2 + A + '🚀' + B);
     assert.deepEqual(Array.from(editor.excerpts),['red\nblue','red\nblue']);
     assert.equal(editor.display,'@同名🚀@同名');

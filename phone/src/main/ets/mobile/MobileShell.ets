@@ -196,6 +196,9 @@ import { MobileFeedback } from './MobileFeedback';
 import { MobilePlanPreview, MobilePlanTile } from './MobilePlanPreview';
 import { MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
+import { MobileOfficeReveal } from './MobileOfficeReveal';
+import type { OfficeView } from './MobileOfficeReveal';
+import { officeCaption, officeTarget } from './MobileRevealModel';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
 import { MobileDraftStore } from './MobileDraftStore';
@@ -1364,6 +1367,10 @@ export struct MobileShell {
   private hostClient: MobileHostClient = new MobileHostClient();
   private prefs: LocalPrefs = new LocalPrefs();
   private listener: HubSubscriber = (snapshot: HubSnapshot): void => {
+    if (snapshot.liveOfficeReveal && this.active && this.detailOpen && !this.activeHostId &&
+      snapshot.selectedSessionId === this.composerSession) {
+      this.pendingReveal = snapshot.liveOfficeReveal;
+    }
     if (!this.active || !this.appForegroundActive) {
       this.snapshotDirty = true;
       return;
@@ -1554,6 +1561,9 @@ export struct MobileShell {
   private historyImageGeneration: number = -1;
   private stagedKeys: WeakMap<PickedFile, number> = new WeakMap<PickedFile, number>();
   private stagedSerial: number = 0;
+  @State private officeHeight: number = 288;
+  private officeView?: OfficeView;
+  private pendingReveal?: TrajectoryItem;
   private sentDocument?: SentDocument;
   private sentDocumentTicket: number = 0;
   private historyImageTicket: number = 0;
@@ -3490,6 +3500,10 @@ export struct MobileShell {
     const tasksChanged: boolean = !previous || previous.sessions !== snapshot.sessions ||
       previous.running !== snapshot.running || (snapshot.running && historyChanged);
     if (this.sheet === 'modelHelp' && this.helpReason && selectionChanged) { this.closeSheet(); }
+    if (this.sheet === 'officeReveal' && (selectionChanged || !snapshot.connected ||
+      snapshot.phase !== HubPhase.LIVE || !this.officeView?.current())) {
+      this.closeSheet();
+    }
     if (this.sheet === 'sentDocument' && (selectionChanged || !snapshot.connected || snapshot.phase !== HubPhase.LIVE)) {
       this.closeSheet();
     }
@@ -3680,6 +3694,12 @@ export struct MobileShell {
     }
     this.resolveNativeLaunch();
     this.syncPendingSheet();
+    const reveal = this.pendingReveal;
+    this.pendingReveal = undefined;
+    if (reveal && !selectionChanged && !this.conversationComposerFocused && !this.keyboardOpen &&
+      !this.systemPickerActive && !this.dictationActive() && !this.hostPickerOpen && !this.pendingForSelected().length) {
+      this.openOfficeReveal(reveal);
+    }
   }
 
   private activeWork(entry: ConversationEntry): boolean {
@@ -7972,6 +7992,7 @@ export struct MobileShell {
       this.settingsTab = 'theme';
     }
     if (this.featureSheetVisible) {
+      if (this.sheet === 'officeReveal' && name !== 'officeReveal') { this.officeView = undefined; }
       if (this.sheet === 'sentDocument' && name !== 'sentDocument') {
         this.sentDocument = undefined;
         this.sentDocumentTicket++;
@@ -8062,6 +8083,7 @@ export struct MobileShell {
   private resetSheetState(): void {
     this.quoteBody = '';
     this.attachmentIssues = [];
+    this.officeView = undefined;
     this.invalidateNewSessionConfirm();
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     this.sentDocument = undefined;
@@ -8357,6 +8379,10 @@ export struct MobileShell {
     if (this.sheet === 'compactPreview') {
       return localized(getContext(this), $r('app.string.mobile_compact_entry_title'));
     }
+    if (this.sheet === 'officeReveal') {
+      const path = this.officeView?.target.path ?? '';
+      return maskedDisplay(path.substring(path.lastIndexOf('/') + 1));
+    }
     if (this.sheet === 'sentDocument') {
       return localized(getContext(this), this.sentDocument?.draft ?
         $r('app.string.mobile_draft_doc_title') : $r('app.string.mobile_sent_doc_title'));
@@ -8542,6 +8568,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'compactPreview') {
       return localized(getContext(this), $r('app.string.mobile_compact_entry_subtitle'));
+    }
+    if (this.sheet === 'officeReveal') {
+      return this.activeHostLabel() + ' · ' + localized(getContext(this), $r('app.string.mobile_reveal_open'));
     }
     if (this.sheet === 'sentDocument') {
       return this.sentDocument ? maskedDisplay(this.sentDocument.name) + ' · ' + formatBytes(this.sentDocument.size) : '';
@@ -16052,6 +16081,9 @@ export struct MobileShell {
       return expanded && item.toolArgs ? title + '\n\n' + item.toolArgs : title;
     }
     if (!expanded && item.toolState === ToolState.SUCCESS) {
+      if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
+        return localized(ctx, $r('app.string.mobile_reveal_open'));
+      }
       if (item.toolName === 'get_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_read')); }
       if (item.toolName === 'update_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_updated')); }
     }
@@ -16138,7 +16170,9 @@ export struct MobileShell {
       .accessibilityGroup(true)
       .accessibilityDescription(this.toolRowDescription(item))
       .onClick((): void => {
-        if (!this.openSubagentChild(item)) {
+        if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
+          this.openOfficeReveal(item);
+        } else if (!this.openSubagentChild(item)) {
           this.toggleTool(item.id);
         }
       })
@@ -17262,6 +17296,49 @@ export struct MobileShell {
     };
     this.notice = '';
     this.showSheet('sentDocument');
+  }
+
+  private openOfficeReveal(item: TrajectoryItem): void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const session = this.composerSession;
+    const host = this.hub.terminalHostRevision();
+    const root = this.messageWorkspace;
+    const draft = this.sessionInput;
+    const target = officeTarget(item, root);
+    if (!target || this.activeHostId || this.sheet || this.featureSheetVisible || this.pendingSheetVisible ||
+      this.sheetDismissing || !this.appForegroundActive || !this.messageSessionCurrent(owner, generation) ||
+      !this.snap.connected || this.snap.subagentParentId || !this.snap.trajectory.includes(item) ||
+      !this.hub.snapshot().trajectory.includes(item)) { return; }
+    const current = (): boolean => this.sheet === 'officeReveal' && this.officeView?.target === target &&
+      !this.sheetDismissing && !this.activeHostId && this.messageSessionCurrent(owner, generation) &&
+      this.hub.terminalHostRevision() === host && this.messageWorkspace === root && this.snap.connected &&
+      !this.snap.subagentParentId && this.hub.snapshot().trajectory.includes(item);
+    this.officeHeight = 288;
+    this.officeView = {
+      target: target, current: current,
+      fit: (height: number): void => {
+        if (current()) { this.officeHeight = height; }
+      },
+      read: async (): Promise<Object | undefined> => {
+        if (!current()) { return undefined; }
+        const page = await this.hub.readOfficeReveal(session, host, target.path, target.anchor);
+        return current() ? page : undefined;
+      },
+      insert: (text: string): boolean => {
+        if (!current() || !this.appForegroundActive || draft !== this.sessionInput || this.attachBusy ||
+          this.sending || this.dictationActive() || this.snap.subagentReadOnly || this.archiveSendBlocked()) { return false; }
+        const before = draft.text && !draft.text.endsWith('\n\n') ? (draft.text.endsWith('\n') ? '\n' : '\n\n') : '';
+        this.editSessionInput(draft.text + before + text + '\n');
+        draft.caret = draft.text.length;
+        this.syncEditor();
+        this.persistMobileDraft(draft);
+        this.sheetDraftInserted = true;
+        this.closeSheet();
+        return true;
+      }
+    };
+    this.showSheet('officeReveal');
   }
 
   private openSentDocument(file: MessageAttachment): void {
@@ -19220,7 +19297,7 @@ export struct MobileShell {
           Row({ space: 5 }) {
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.quote')).fontSize(14).fontColor([Light.ACCENT])
-              Text(maskedDisplay(new MobileReferenceEditor(body).display).trim().replace(/\s+/g, ' '))
+              Text(maskedDisplay(officeCaption(new MobileReferenceEditor(body).display)).trim().replace(/\s+/g, ' '))
                 .fontSize(13).fontColor(Light.TEXT_SECONDARY)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 174 })
             }.height(36).accessibilityGroup(true).accessibilityDescription($r('app.string.mobile_quote_view'))
@@ -28597,6 +28674,8 @@ export struct MobileShell {
         })
           .width('100%')
           .layoutWeight(1)
+      } else if (this.sheet === 'officeReveal' && this.officeView) {
+        MobileOfficeReveal({ view: this.officeView })
       } else if (this.sheet === 'sentDocument' && this.sentDocument) {
         MobileSentDocument({
           document: this.sentDocument, busy: this.attachBusy || this.homeAttachBusy || this.sending,
@@ -29122,6 +29201,7 @@ export struct MobileShell {
             : this.sheet === 'sentDocument' ? SheetSize.LARGE
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
+            : this.sheet === 'officeReveal' ? (this.officeHeight > 0 ? this.officeHeight : SheetSize.LARGE)
             : this.sheet === 'compactPreview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 364
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)

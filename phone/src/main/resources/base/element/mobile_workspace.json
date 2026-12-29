@@ -1,5 +1,13 @@
 {
   "string": [
+    { "name": "mobile_reveal_para", "value": "第 %s 段" },
+    { "name": "mobile_reveal_cell", "value": "表 %s · 单元格 %s · 第 %s 段" },
+    { "name": "mobile_reveal_shape", "value": "幻灯片 %s · 形状 %s · 第 %s 段" },
+    { "name": "mobile_reveal_slide_cell", "value": "幻灯片 %s · 单元格 %s · 第 %s 段" },
+    { "name": "mobile_reveal_open", "value": "查看原文" },
+    { "name": "mobile_reveal_quote", "value": "引用到对话" },
+    { "name": "mobile_reveal_busy", "value": "暂时无法引用，请稍后重试" },
+    { "name": "mobile_reveal_failed", "value": "无法定位原文，请确认文件和位置仍然有效。" },
     { "name": "mobile_find_full", "value": "全文" },
     { "name": "mobile_find_local", "value": "本页" },
     { "name": "mobile_find_failed", "value": "全文查找失败，可切换为本页查找" },

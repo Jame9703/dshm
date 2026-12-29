@@ -47,6 +47,22 @@ function verify(service, model) {
     message: { role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, content, ...flags },
     ...extra
   });
+  const reveal = (type, data, seq) => projectWireRecord({ type:'event', event: { type, data, seq } });
+  const opening = reveal('tool/call', { turn: 3, callId, name: 'doc_reveal', arguments: '{"path":"/test/demo.docx"}' }, 8);
+  const receipt = { role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, isError: false,
+    content: [{ type: 'text', text: '已请求文档查看器打开 /test/demo.docx（锚点 docx:p:2）。' }] };
+  const close = (message, extra = {}, seq = 9) => reveal('tool/result', { turn: 3, message, ...extra }, seq);
+  for (const pair of [[opening, close(receipt)], [close(receipt), opening]]) {
+    const done = mergeTrajectoryItem(...pair);
+    assert.equal(done.toolSuccessTurn, 3);
+    assert.equal(done.toolCallTurn, 3);
+    assert.equal(done.toolName, 'doc_reveal');
+  }
+  for (const invalid of [close(receipt, {}, 0), close(receipt, {parentCallId:'nested'}),
+    close({...receipt, isError:true}), close({...receipt, isError:undefined}), close(receipt, {turn:0}),
+    close(receipt, {error:{}}), close({...receipt,source:{kind:'other',callId}})]) {
+    assert.equal(invalid.toolSuccessTurn,undefined);
+  }
   const errorText = 'Error: 文档服务拒绝执行（403）：Document is outside the authorized workspace';
   const output = [{ type: 'text', text: errorText }];
   const call = start('doc_read');
@@ -85,6 +101,7 @@ function verify(service, model) {
 verify(hub, trajectory);
 if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
+    ["item.toolSuccessTurn = resultTurn;", ""],
     ["getBoolean(getRecord(data, 'message'), 'isError')", 'undefined'],
     ['if (isError === true ||', "if (item.toolOutput.startsWith('Error:') ||"],
     ['boolSlot(data, shape, ContentSlot.TOOL_IS_ERROR) === true', 'false'],

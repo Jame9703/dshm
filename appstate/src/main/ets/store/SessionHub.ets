@@ -406,6 +406,8 @@ export interface HubSnapshot {
   sessions: SessionListItem[];
   pending: PendingItem[];
   trajectory: TrajectoryItem[];
+  /** Live delivery only, never included in snapshot replay. */
+  liveOfficeReveal?: TrajectoryItem;
   /** 新会话首批历史尚未返回。空快照表示已加载的空会话。 */
   historyLoading?: boolean;
   /** 仅表示已装载窗口之前还有服务端历史，不包含首次加载和尾部刷新。 */
@@ -1717,9 +1719,10 @@ export class SessionHub {
     };
   }
 
-  private notify(): void {
+  private notify(reveal?: TrajectoryItem): void {
     if (this.activity.goalActivationNeeded) { this.confirmGoalActivation(); }
     const snap: HubSnapshot = this.snapshot();
+    if (reveal) { snap.liveOfficeReveal = reveal; }
     for (let i = 0; i < this.listeners.length; i++) {
       this.listeners[i](snap);
     }
@@ -4615,6 +4618,17 @@ export class SessionHub {
     return workspaceRoot(getString(values, 'workingDirectory') ?? row.cwd);
   }
 
+  async readOfficeReveal(session: string, host: number, path: string, anchor: string): Promise<Object | undefined> {
+    const owner = this.activity;
+    const root = this.fileRootFor(session);
+    const current = (): boolean => this.unaryReady && this.activity === owner && this.hostRevision === host &&
+      !!session && this.selectedSessionId === session && !this.selectedSubagentParentId &&
+      root.length > 1 && path.startsWith(root + '/') && root === this.fileRootFor(session);
+    if (!current()) { return undefined; }
+    const result = await this.conn.officePage(path, anchor);
+    return current() ? result : undefined;
+  }
+
   private beginFileBrowser(scope: string): WorkspaceFileBrowser | undefined {
     // PC 的工作区页可独立选择浏览范围，手机只浏览当前会话。
     if (this.mobileAttachmentScoped && scope !== this.selectedSessionId) { return undefined; }
@@ -4849,6 +4863,7 @@ export class SessionHub {
           }
         }
       }
+      let reveal: TrajectoryItem | undefined = undefined;
       if (nextTrajectory !== undefined && projected.length > 0) {
         for (let i = 0; i < projected.length; i++) {
           const incoming: TrajectoryItem = projected[i];
@@ -4880,7 +4895,11 @@ export class SessionHub {
               }
             }
           }
-          appendOrMerge(nextTrajectory, incoming);
+          const merged = appendOrMerge(nextTrajectory, incoming);
+          if (liveType === 'tool/result' && incoming.toolSuccessTurn !== undefined &&
+            merged.toolName === 'doc_reveal' && merged.toolCallTurn === incoming.toolSuccessTurn) {
+            reveal = merged;
+          }
         }
       }
       if (nextTrajectory !== undefined && liveWorkflow && liveEvent !== undefined) {
@@ -5018,7 +5037,7 @@ export class SessionHub {
           this.publishTurnNotice(event);
         }
       }
-      this.notify();
+      this.notify(reveal);
       return;
     }
     if (type === 'assistant-stream') {
@@ -9550,7 +9569,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
         item.submittedPlanMarkdown = plan.markdown;
       }
     }
-    // 仅结构化、非嵌套、显式成功的 write/edit 回执才暂存候选元数据；是否公开坐标在合并调用帧时判定。
+    // 只认可顶层的结构化成功回执。文档定位与改动审阅还需分别匹配工具名和调用轮次。
     if (eventType === 'tool/result' && data !== undefined && Number.isSafeInteger(seq) && seq >= 1) {
       const resultTurn: number | undefined = getNumber(data, 'turn');
       const resultMessage: Object | undefined = getRecord(data, 'message');
@@ -9565,14 +9584,18 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           contentStructured = blockType === 'text' || blockType === 'tool-result';
         }
       }
-      if (resultTurn !== undefined && Number.isSafeInteger(resultTurn) && resultTurn >= 1 &&
+      const success: boolean = resultTurn !== undefined && Number.isSafeInteger(resultTurn) && resultTurn >= 1 &&
         getField(data, 'parentCallId') === undefined && getField(data, 'error') === undefined &&
-        resultMessage !== undefined && resultSource !== undefined && resultMeta !== undefined &&
+        resultMessage !== undefined && resultSource !== undefined &&
         getString(resultSource, 'kind') === 'tool' && contentStructured &&
         getBoolean(resultMessage, 'isError') === false &&
         item.callId.length > 0 && item.callId.length <= 256 &&
         getString(resultSource, 'callId') === item.callId &&
-        item.toolState === ToolState.SUCCESS && item.toolDiffStatus !== 'nested' &&
+        item.toolState === ToolState.SUCCESS && item.toolDiffStatus !== 'nested';
+      if (success && getString(resultMessage, 'role') === 'tool') {
+        item.toolSuccessTurn = resultTurn;
+      }
+      if (success && resultTurn !== undefined && resultMeta !== undefined &&
         item.toolDiffStatus !== 'failed' && item.toolDiffStatus !== 'invalid' &&
         item.toolDiffStatus !== 'truncated' && item.toolDiffStatus !== 'binary' &&
         item.toolDiffStatus !== 'large' &&
@@ -9991,13 +10014,14 @@ function historyWithPrefix(older: TrajectoryItem[], live: TrajectoryItem[]): Tra
   return output;
 }
 
-function appendOrMerge(items: TrajectoryItem[], incoming: TrajectoryItem): void {
+function appendOrMerge(items: TrajectoryItem[], incoming: TrajectoryItem): TrajectoryItem {
   const at: number = indexOfItem(items, incoming.id);
   if (at < 0) {
     items.push(incoming);
-    return;
+    return incoming;
   }
   items[at] = mergeTrajectoryItem(items[at], incoming);
+  return items[at];
 }
 
 

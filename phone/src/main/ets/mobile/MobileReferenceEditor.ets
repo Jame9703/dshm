@@ -206,7 +206,7 @@ export class MobileReferenceEditor {
   compactQuotes(): MobileReferenceEditor {
     const text = this.wireText;
     if (!text.includes('>') || !text.includes('\n\n') && !text.includes('\r\n\r\n')) { return this; }
-    const spans = /^ {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gm;
+    const spans = /^(?:\[文档引用\] \/[^\r\n]{1,4096}\.(?:docx|xlsx|pptx)#[^\r\n]{1,300}\r?\n)? {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gim;
     const starts: number[] = [];
     const ends: number[] = [];
     const labels: string[] = [];

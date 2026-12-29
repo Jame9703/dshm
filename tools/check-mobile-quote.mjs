@@ -88,6 +88,8 @@ function testUser(code) {
   assert.deepEqual(parts('> **x**\n>\n> [text](link)\n\nreply'),
     [[true,'**x**\n\n[text](link)'],[false,'reply']]);
   assert.deepEqual(parts('> alpha\n\n> beta'),[[true,'alpha'],[true,'beta']]);
+  const location = '[文档引用] /local/work/Book.xlsx#xlsx:Stats:B2';
+  assert.deepEqual(parts(location+'\n> 123\n\nnext'),[[true,location+'\n123'],[false,'next']]);
   const many = parts('> line\n\n'.repeat(1000)+'final');
   assert.ok(many.length<=98 && many.at(-1)[1].endsWith('final'));
 }

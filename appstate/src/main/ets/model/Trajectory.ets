@@ -214,6 +214,8 @@ export interface TrajectoryItem {
   toolChangeCandidate?: RecordedToolChange;
   /** 仅 tool/call 帧暂存的轮次，用于与结果帧做跨轮配对校验。 */
   toolCallTurn?: number;
+  /** Only a validated top-level tool/result with an explicit success flag. */
+  toolSuccessTurn?: number;
   /** 交付物大小（字节；0 = 未知） */
   fileSize: number;
   /** 目标/任务标题（仅 GOAL / JOB） */
@@ -344,6 +346,7 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   merged.speaker = next.speaker;
   merged.model = next.model.length > 0 ? next.model : previous.model;
   merged.elapsedMs = next.elapsedMs > 0 ? next.elapsedMs : previous.elapsedMs;
+  merged.toolSuccessTurn = next.toolSuccessTurn ?? previous.toolSuccessTurn;
   merged.toolName = next.toolName.length > 0 ? next.toolName : previous.toolName;
   merged.callId = next.callId.length > 0 ? next.callId : previous.callId;
   merged.toolArgs = next.toolArgs.length > 0 ? next.toolArgs : previous.toolArgs;
