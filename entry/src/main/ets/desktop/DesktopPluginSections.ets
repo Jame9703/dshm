@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { desktopWorkspaceSelectionHost } from './DesktopWorkspacePreference';
 import type { DesktopNativePluginSection } from './DesktopNativePluginSurface';
+import type { DesktopSurfaceManifest, DesktopSurfaceManifestEntry } from './DesktopSurfaceManifest';
 
 /**
  * 第三方原版设置分区目录的镜像与持久化。
@@ -55,6 +56,8 @@ export function validDesktopPluginSectionId(id: string): boolean {
 
 /** 空清单标记仅对当前绑定有效，不从 Preferences 恢复。 */
 export const PLUGIN_SECTIONS_EMPTY: string = 'manifest-zero';
+export const PLUGIN_SECTIONS_RETIRED: string = 'retired|';
+const PLUGIN_SECTION_EVIDENCE: string = 'dshPluginSectionEvidence';
 export const PLUGIN_SECTIONS_OWNER: string = 'dshPluginSettingsSectionsOwner';
 export const PLUGIN_SECTIONS_EPOCH: string = 'dshPluginSettingsSectionsEpoch';
 
@@ -77,6 +80,87 @@ export function desktopPluginSectionInCatalog(catalog: string, id: string): bool
   if (!validDesktopPluginSectionId(id) || !catalog.startsWith(PLUGIN_SECTIONS_VERSION)) { return false; }
   const field: string = encodeURIComponent(id) + '=';
   return catalog.substring(PLUGIN_SECTIONS_VERSION.length).split('&').some((row: string): boolean => row.startsWith(field));
+}
+
+/** 仅保存在内存中。旧 Preferences / 缓存行不含来源，不能证明卸载。 */
+interface DesktopPluginSectionEvidence {
+  host: string;
+  epoch: number;
+  rev: string;
+  releaseKey: string;
+  catalog: string;
+  owners: string[];
+  clients: string[];
+}
+
+function currentSectionEvidence(): DesktopPluginSectionEvidence | undefined {
+  const evidence: DesktopPluginSectionEvidence | undefined = AppStorage.get<DesktopPluginSectionEvidence>(PLUGIN_SECTION_EVIDENCE);
+  if (evidence === undefined || evidence.host !== AppStorage.get<string>(PLUGIN_SECTIONS_OWNER) ||
+    evidence.epoch !== desktopPluginSectionsEpoch() || evidence.catalog !== AppStorage.get<string>(PLUGIN_SECTIONS_KEY)) {
+    return undefined;
+  }
+  return evidence;
+}
+
+export function desktopPluginSectionEvidenceRev(): string {
+  return currentSectionEvidence()?.rev ?? '';
+}
+
+/** 始终比较完整的模块名，绝不把 dyn/、作用域或 /client 等文本当作可剥离的前缀或后缀。 */
+export function acceptDesktopPluginSectionSource(rows: DesktopNativePluginSection[], catalog: string,
+  manifest: DesktopSurfaceManifest | undefined, full: boolean): boolean {
+  const current: string = AppStorage.get<string>(PLUGIN_SECTIONS_KEY) ?? '';
+  const previous: DesktopPluginSectionEvidence | undefined = currentSectionEvidence();
+  const guarded: boolean = current.startsWith(PLUGIN_SECTIONS_RETIRED) || previous !== undefined;
+  if (!full || manifest === undefined || !manifest.catalogComplete || !manifest.hasThirdPartyClient ||
+    !rows.some((row: DesktopNativePluginSection): boolean => !!row.catalogRev)) {
+    // 普通回报保持原有功能，但不能覆盖已经核准的归属或复活已撤销的目录。
+    return !guarded;
+  }
+  const owners: string[] = [];
+  for (const row of rows) {
+    const moduleId: string = row.ownerModule ?? '';
+    if (!validDesktopPluginSectionId(row.id) || row.catalogRev !== manifest.rev || !moduleId ||
+      moduleId.length === 200 || moduleId.length > 512 ||
+      !manifest.clientEntries.some((entry: DesktopSurfaceManifestEntry): boolean =>
+        entry.thirdParty && entry.id === moduleId)) { return false; }
+    if (!owners.includes(moduleId)) { owners.push(moduleId); }
+  }
+  if (owners.length === 0) { return false; }
+  // 同一注册表的再次挂载可能只到了一部分，仍在图上的旧来源不能被当作已卸载。
+  if (previous !== undefined && previous.releaseKey === manifest.releaseKey) {
+    for (const id of previous.owners) {
+      if (!owners.includes(id) && manifest.clientEntries.some((entry: DesktopSurfaceManifestEntry): boolean => entry.id === id)) {
+        owners.push(id);
+      }
+    }
+  }
+  if (previous !== undefined && previous.catalog === catalog && previous.rev === manifest.rev &&
+    previous.releaseKey === manifest.releaseKey && previous.owners.length === owners.length &&
+    previous.owners.every((id: string): boolean => owners.includes(id))) { return true; }
+  const evidence: DesktopPluginSectionEvidence = {
+    host: AppStorage.get<string>(PLUGIN_SECTIONS_OWNER) ?? '', epoch: desktopPluginSectionsEpoch(),
+    rev: manifest.rev, releaseKey: manifest.releaseKey, catalog: catalog, owners: owners,
+    clients: manifest.clientEntries.filter((entry: DesktopSurfaceManifestEntry): boolean => entry.thirdParty)
+      .map((entry: DesktopSurfaceManifestEntry): string => entry.id)
+  };
+  AppStorage.setOrCreate<DesktopPluginSectionEvidence>(PLUGIN_SECTION_EVIDENCE, evidence);
+  return true;
+}
+
+/** 只认同一发行版纯移除的完整新图，且旧目录的每个来源都已消失。并发安装可能接管同名分区。 */
+export function retiredDesktopPluginSections(manifest: DesktopSurfaceManifest, requestedRev: string): string {
+  const previous: DesktopPluginSectionEvidence | undefined = currentSectionEvidence();
+  if (!manifest.catalogComplete || !manifest.hasThirdPartyClient || previous === undefined ||
+    previous.rev !== requestedRev || manifest.rev === previous.rev || manifest.releaseKey !== previous.releaseKey) {
+    return '';
+  }
+  for (const entry of manifest.clientEntries) {
+    if (previous.owners.includes(entry.id) || (entry.thirdParty && !previous.clients.includes(entry.id))) { return ''; }
+  }
+  const ids: string[] = previous.catalog.substring(PLUGIN_SECTIONS_VERSION.length).split('&')
+    .map((pair: string): string => pair.substring(0, pair.indexOf('=') + 1));
+  return PLUGIN_SECTIONS_RETIRED + PLUGIN_SECTIONS_VERSION + ids.join('&');
 }
 
 /** 从导航 id 里取出原版分区 id；不是第三方分区就返回空串。 */
@@ -115,12 +199,13 @@ export function readDesktopPluginSections(context: common.Context, origin: strin
 
 /** 记住某个宿主的分区目录；空串表示清掉（例如宿主换成了没有插件分区的那个）。 */
 export function saveDesktopPluginSections(context: common.Context, origin: string, value: string): void {
-  if (!origin || value.length > PLUGIN_SECTIONS_MAX) { return; }
+  if (!origin || (value.length > PLUGIN_SECTIONS_MAX && !value.startsWith(PLUGIN_SECTIONS_RETIRED))) { return; }
   try {
     const store = preferences.getPreferencesSync(context, { name: PLUGIN_SECTIONS_STORE });
     if (store.getSync(origin, '') === value) { return; }
-    if (value.length > 0 && value !== PLUGIN_SECTIONS_EMPTY) { store.putSync(origin, value); }
-    else { store.deleteSync(origin); }
+    if (value.length > 0 && value !== PLUGIN_SECTIONS_EMPTY && !value.startsWith(PLUGIN_SECTIONS_RETIRED)) {
+      store.putSync(origin, value);
+    } else { store.deleteSync(origin); }
     store.flush().catch((): void => {});
   } catch (_) {}
 }

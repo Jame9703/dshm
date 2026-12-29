@@ -151,6 +151,17 @@ export function judge(src) {
     '头部整域被原版替换时，头部行与页签行隐藏占位未禁用后代');
   need('HF', text.includes('.enabled(!this.regionBodyReplacesNative())'),
     '正文整域被原版替换时，隐藏正文占位未禁用后代');
+  // 新会话输入卡在正文 Stack 内；别把后面轨迹兜底 Column 的焦点设置误算进来。
+  const body = methodBody(text, 'private ConversationBody() {');
+  const heroAt = body.indexOf('this.NewSessionHeroStack()');
+  const trayAt = body.indexOf('if (this.showTrajectory) {', heroAt);
+  const heroStack = heroAt >= 0 && trayAt > heroAt ? body.slice(heroAt, trayAt) : '';
+  need('HF', heroStack.includes('.visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)') &&
+    heroStack.includes('.enabled(!this.showTrajectory)') && heroStack.includes('.focusable(!this.showTrajectory)') &&
+    !heroStack.includes('.focusable(false)') &&
+    heroStack.includes('.hitTestBehavior(this.showTrajectory ? HitTestMode.None : HitTestMode.Default)') &&
+    heroStack.includes(".accessibilityLevel(this.showTrajectory ? 'no-hide-descendants' : 'auto')"),
+    '正文 Stack 须允许可见输入卡的子控件还焦，切到轨迹时禁用并隐藏正文');
 
   // ---------- C. 主要交互控件 focusBox / focusOnTouch(false) / 语义 ----------
   for (const [label, anchor] of FOCUS_CONTROLS) {
@@ -540,10 +551,25 @@ function main() {
     for (const p of problems) { console.error(`❌ ${p}`); }
     process.exit(1);
   }
-  console.log(`Conversation a11y checks passed (${FOCUS_CONTROLS.length + 14} controls/invariants).`);
+  console.log(`Conversation a11y checks passed (${FOCUS_CONTROLS.length + 15} controls/invariants).`);
   if (!process.argv.includes('--self-test')) { return; }
 
   const mutations = [
+    {
+      name: '正文 Stack 恒禁焦使新会话模型按钮无法还焦',
+      mutate: s => s.replace('.focusable(!this.showTrajectory)', '.focusable(false)'),
+      expect: /正文 Stack 须允许/
+    },
+    {
+      name: '轨迹显示时正文 Stack 仍允许聚焦',
+      mutate: s => s.replace('.focusable(!this.showTrajectory)', '.focusable(true)'),
+      expect: /正文 Stack 须允许/
+    },
+    {
+      name: '轨迹显示时未禁用正文后代',
+      mutate: s => s.replace('.enabled(!this.showTrajectory)', '.enabled(true)'),
+      expect: /正文 Stack 须允许/
+    },
     {
       name: '隐藏权限药丸仍可聚焦',
       mutate: s => s.replace(".focusable(!this.composerSeatReady('conversation.input.permission'))", '.focusable(true)'),

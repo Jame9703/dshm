@@ -239,6 +239,45 @@ function check(source) {
   checkSettingsActivation(packed, rows);
   rows[4] = row(officialModule, addonId, 'Now bundled', 9);
   assert.equal(api.select(addonId), false, 'selection must recheck ownership after the directory was shown');
+  checkCatalogRevision(packed);
+}
+
+function checkCatalogRevision(packed) {
+  let refresh, released = 0;
+  const status = { syncing: true, failures: [] };
+  const modules = { manifest: { rev: 'graph-a' }, entries: { state: {
+    getSnapshot: () => status,
+    subscribe(callback) { refresh = callback; return () => { released++; }; },
+  } } };
+  const settings = (module, id, label = id) => ({ module, options: { id, label } });
+  const rows = [settings('m'.repeat(512), 'one'), settings('m'.repeat(513), 'two')];
+  const { api, cleanups } = boot(packed, 'settings', {
+    rows, ctx: { get: key => key === 'modules' ? modules : undefined },
+  });
+  const rev = () => api.snapshot().settingsCatalogRev || '';
+  assert.equal(rev(), '', 'syncing entries cannot certify ownership');
+  status.syncing = false;
+  refresh();
+  assert.equal(rev(), 'graph-a');
+  assert.deepEqual(owned(api.snapshot().sections.map(r => r.module)), ['m'.repeat(512), ''],
+    'a truncated module name must never identify an owner');
+  modules.manifest.rev = 'graph-b';
+  assert.equal(rev(), '', 'must not attach a new revision to previously sampled slots');
+  status.failures = [{ id: 'failed' }];
+  refresh();
+  assert.equal(rev(), '', 'a failed client graph cannot certify ownership');
+  status.failures = [];
+  rows[0] = settings('replacement', 'one', () => { modules.manifest.rev = 'graph-c'; return 'New'; });
+  refresh();
+  assert.equal(rev(), '', 'a graph changing during a catalog read cannot be used');
+  modules.manifest.rev = 'graph-b';
+  assert.equal(rev(), '', 'returning to the prior revision must not certify a torn read');
+  modules.manifest.rev = 'graph-c';
+  refresh();
+  assert.equal(rev(), 'graph-c');
+  assert.equal(api.snapshot().sections[0].module, 'replacement');
+  for (const stop of cleanups) stop();
+  assert.equal(released, 1, 'the settings entry observer must not outlive the surface');
 }
 
 // Reproduce a settings navigation where subresources fail and ArkWeb never emits
@@ -10799,6 +10838,21 @@ function checkNodeBridgeSnapshots(source, surface, bounds) {
     { id: 'first', label: 'A &= B', before: 'models' },
     { id: 'last', label: 'C' }
   ]);
+  const ownerRow = (module, id = 'usage') => ({ id, label: 'Usage', module });
+  const projectedOwners = (rows, patch = {}) => read('settings', { mode: 'settings', ready: true,
+    settingsCatalogRev: 'r1', sections: rows, ...patch }).sections;
+  for (const module of ['dyn/alpha', '@scope/plugin', 'm'.repeat(199), 'm'.repeat(201), 'm'.repeat(512)]) {
+    assert.deepEqual(projectedOwners([ownerRow(module)]),
+      [{ id: 'usage', label: 'Usage', ownerModule: module, catalogRev: 'r1' }]);
+  }
+  for (const rows of [[ownerRow('m'.repeat(200))], [ownerRow('m'.repeat(513))], [ownerRow('')],
+    [ownerRow('a'), ownerRow('b')], [ownerRow('a'), ownerRow(undefined, 'missing')],
+    Array.from({ length: 65 }, (_, i) => ownerRow('large', String(i)))]) {
+    assert.ok(projectedOwners(rows).every(row => !row.ownerModule && !row.catalogRev));
+  }
+  for (const patch of [{ ready: false }, { settingsCatalogRev: '' }, { error: 'not-ready' }]) {
+    assert.ok(projectedOwners([ownerRow('a')], patch).every(row => !row.ownerModule && !row.catalogRev));
+  }
   const helpers = pluginSectionsModule.slice(pluginSectionsModule.indexOf('const PLUGIN_SECTIONS_VERSION:'),
     pluginSectionsModule.indexOf('export function readDesktopPluginSections')).replaceAll('export ', '');
   const startSame = source.indexOf('export function sameDesktopNativePluginSections(');
@@ -15342,7 +15396,7 @@ function checkCommandMenuStockProductIcons(source) {
 
   assert.ok(source.includes("require('@deepseek-ai/dsh-client-ui-primitives')"),
     'command productIcon must resolve the real primitives module through the loader require');
-  assert.ok(source.includes('fileActionIconData(svg, componentMode ? fileActionIconColors(true) : undefined, componentMode)'),
+  assert.ok(source.includes('fileActionIconData(svg, componentMode ? fileActionIconColors(true) : palette, componentMode)'),
     'stock productIcon resolution must stay scoped to command component mode');
   const helperStart = source.indexOf('/* R733: command-menu productIcon');
   const helperEnd = source.indexOf('function fileActionIconData(', helperStart);
@@ -15513,6 +15567,12 @@ async function checkFileActionsReactive(source) {
   assert.equal(rig.spies.offCalls, 1, 'cleanup after selection must not unsubscribe twice');
   // R262 共用图标正例 + 边界 / 安全回退（沿用同一 R258 fixture）。
   const iconRig = makeRig();
+  const palette = { '--dsw-alias-label-primary': '#112233', '--dsw-alias-label-tertiary': '#778899' };
+  let reads = 0;
+  iconRig.fixture.globals.getComputedStyle = () => {
+    reads++;
+    return { getPropertyValue: name => palette[name] ?? '' };
+  };
   const iconState = boot(source, 'file-actions', iconRig.fixture);
   const iconSizes = [];
   const iconUrl = (data) => Buffer.from(data.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
@@ -15529,6 +15589,22 @@ async function checkFileActionsReactive(source) {
   assert.equal(iconRig.icon.roots.length, 1);
   assert.deepEqual(['inert', 'aria-hidden'].map((name) => iconRig.icon.roots[0].getAttribute(name)), ['', 'true']);
   const iconBefore = iconRow.iconData;
+  const fixedSizes = [];
+  iconRig.register({ id: 'qa.fixed', label: 'Fixed', order: 2, run() {},
+    icon: size => { fixedSizes.push(size); return iconRig.h('svg', { fill: '#123abc' }); } });
+  const fixed = iconState.api.snapshot().menuItems[1].iconData;
+  assert.ok(fixed);
+  palette['--dsw-alias-label-primary'] = 'rgb(249, 250, 251)';
+  reads = 0;
+  const recolored = iconState.api.snapshot().menuItems;
+  assert.ok(reads <= 1, 'one palette lookup per file menu snapshot');
+  assert.ok(iconUrl(recolored[0].iconData).includes('stroke="rgb(249, 250, 251)"'), 'file menu primary reflects new theme');
+  assert.equal(recolored[1].iconData, fixed);
+  palette['--dsw-alias-label-primary'] = '#112233';
+  assert.equal(iconState.api.snapshot().menuItems[0].iconData, iconBefore, 'round trip theme keeps the original artwork bytes');
+  assert.deepEqual(iconSizes, [14], 'a palette change must not execute file icon code again');
+  assert.deepEqual(fixedSizes, [14], 'fixed colors are stable across theme changes');
+  iconRig.dispose('qa.fixed');
   iconRig.dispose('qa.icon');
   iconRig.register({ id: 'qa.icon', label: 'Icon', order: 1, icon: svg('M3 3L4 4'), run: () => {} });
   iconRow = iconState.api.snapshot().menuItems[0];
@@ -15633,6 +15709,21 @@ async function checkFileRowActionsBridge(source) {
       setTimeout: () => 1,
       clearTimeout() {},
     };
+    if (options.theme) {
+      const theme = options.theme;
+      globals.document.body = {};
+      globals.getComputedStyle = node => ({ getPropertyValue: name => node === globals.document.body ? theme[name] ?? '' : '' });
+      globals.MutationObserver = class {
+        constructor(callback) { this.callback = callback; }
+        observe(node, config) {
+          if (node === globals.document.body && config.attributeFilter?.includes('data-ds-dark-theme') &&
+            config.attributeFilter.includes('style')) theme.notify = this.callback;
+        }
+        disconnect() { if (theme.notify === this.callback) theme.notify = null; }
+      };
+      globals.setTimeout = callback => setImmediate(callback);
+      globals.clearTimeout = clearImmediate;
+    }
     if (Object.hasOwn(options, 'host')) globals.__DSHM_NATIVE_FILE_ROW_HOST__ = options.host;
     if (options.meter) {
       // 只统计宿主 VM 内 client.js 的 JSON.stringify 调用与输出字符数（确定性成本口径，不用墙钟）。
@@ -15754,7 +15845,7 @@ async function checkFileRowActionsBridge(source) {
     'R262 detached SVG extraction must resolve currentColor to label primary');
   assert.ok(svgB.includes('M3 3L4 4') && svgB.includes('stroke="#445566"') && !/currentcolor/i.test(svgB),
     'fixed icon colors must pass through without theme replacement');
-  assert.ok(sizes.length >= 2 && sizes.every((size) => size === 14));
+  assert.deepEqual(sizes, [14, 14], 'only eligible file rows execute icon factories');
   const dirLease = await lease(main, { leaseId: 'lease-dir', path: '/work/src', isDir: true });
   assert.deepEqual(dirLease.rows.rows, [], 'directory rows must not expose action buttons');
   const mainAgain = await lease(main, { leaseId: 'lease-main-2', path: ROW_PATH });
@@ -15774,6 +15865,74 @@ async function checkFileRowActionsBridge(source) {
   const hiddenLease = await lease(main, { leaseId: 'lease-hidden', path: ROW_PATH });
   assert.deepEqual(hiddenLease.rows.rows, [], 'when:false actions must not become buttons');
   main.cleanup();
+
+  // Active rows use a push bridge. Repaint the current lease on body palette changes, without invoking plugins again.
+  const theme = { '--dsw-alias-label-primary': '#112233', '--dsw-alias-label-tertiary': '#778899' };
+  const themed = createRig({ host: true, theme });
+  const calls = [];
+  themed.register({ id: 'theme', label: 'Theme', row: true, when: () => { calls.push('when'); return true; },
+    icon: size => { calls.push(size); return themed.h('svg', { viewBox: '0 0 16 16' },
+      themed.h('path', { d: 'M0 0', stroke: 'currentColor', fill: '#cc5500' })); } });
+  themed.register({ id: 'fixed', label: 'Fixed', row: true, icon: iconOf(themed, 'M1 1', calls, '#fedcba') });
+  const light = (await lease(themed, { leaseId: 'theme' })).rows.rows;
+  const xml = data => Buffer.from(data.slice(ICON_PREFIX.length), 'base64').toString('utf8');
+  assert.ok(xml(light[0].iconData).includes('stroke="#778899"') && xml(light[0].hoverIconData).includes('stroke="#112233"'));
+  assert.equal(typeof theme.notify, 'function');
+  const count = themed.pushes.length;
+  theme.notify();
+  assert.equal(themed.pushes.length, count);
+  theme['--dsw-alias-label-tertiary'] = '#abcdef';
+  theme.notify();
+  const dark = lastRows(themed, 'theme').rows;
+  assert.ok(xml(dark[0].iconData).includes('stroke="#abcdef"') && xml(dark[0].iconData).includes('fill="#cc5500"'),
+    'row idle must change to #abcdef while preserving fixed fills');
+  assert.equal(dark[0].hoverIconData, light[0].hoverIconData);
+  theme['--dsw-alias-label-primary'] = '#fafafa';
+  theme.notify();
+  const hover = lastRows(themed, 'theme').rows;
+  assert.equal(hover[0].iconData, dark[0].iconData);
+  assert.ok(xml(hover[0].hoverIconData).includes('stroke="#fafafa"'));
+  assert.deepEqual(hover[1], light[1], 'fixed row remains unchanged');
+  assert.deepEqual(calls, ['when', 14, 14], 'theme observer only re-tints cached SVG');
+  assert.equal(themed.pushes.length, count + 2);
+  const lateTheme = theme.notify;
+  await cancel(themed, { leaseId: 'theme' });
+  const cancelled = themed.pushes.length;
+  theme['--dsw-alias-label-primary'] = '#101010';
+  lateTheme();
+  assert.equal(themed.pushes.length, cancelled);
+  await lease(themed, { leaseId: 'next' });
+  assert.ok(xml(lastRows(themed, 'next').rows[0].hoverIconData).includes('stroke="#101010"'));
+  assert.deepEqual(calls, ['when', 14, 14, 'when']);
+  themed.cleanup();
+  assert.equal(theme.notify, null);
+  const ended = themed.pushes.length;
+  lateTheme();
+  assert.equal(themed.pushes.length, ended);
+
+  // A longer palette can push a valid currentColor SVG past the data limit. Fill the gap, then restore the old order.
+  const palette = { '--dsw-alias-label-primary': 'rgb(15, 17, 21)', '--dsw-alias-label-tertiary': 'rgb(129, 133, 140)' };
+  const boundary = createRig({ host: true, theme: palette });
+  const painted = [];
+  const large = iconOfPaths(boundary, Array.from({ length: 137 }, () => 'M0 0 L1 1'));
+  boundary.register({ id: 'tint', row: true, order: 0, icon: size => { painted.push('tint'); return large(size); } });
+  for (let i = 0; i < 4; i++) {
+    boundary.register({ id: 'fixed' + i, row: true, order: i + 1,
+      icon: size => { painted.push(i); return iconOf(boundary, 'M1 1', undefined, '#aaa')(size); } });
+  }
+  const ordered = () => lastRows(boundary, 'palette').rows.map(row => row.id);
+  await lease(boundary, { leaseId: 'palette' });
+  assert.deepEqual(ordered(), ['tint', 'fixed0', 'fixed1', 'fixed2']);
+  palette['--dsw-alias-label-primary'] = 'rgb(249, 250, 251)';
+  palette['--dsw-alias-label-tertiary'] = 'rgb(173, 178, 184)';
+  palette.notify(); await flush();
+  assert.deepEqual(ordered(), ['fixed0', 'fixed1', 'fixed2', 'fixed3'], 'theme overflow must fill the last slot');
+  palette['--dsw-alias-label-primary'] = 'rgb(15, 17, 21)';
+  palette['--dsw-alias-label-tertiary'] = 'rgb(129, 133, 140)';
+  palette.notify(); await flush();
+  assert.deepEqual(ordered(), ['tint', 'fixed0', 'fixed1', 'fixed2']);
+  assert.deepEqual(painted, ['tint', 0, 1, 2, 3], 'only the newly exposed candidate needs rendering');
+  boundary.cleanup();
 
   // 3. use-time invoke：when 实时复核、错 leaseId/actionId 拒绝、成功一次、同 requestId 第二次拒绝。
   const guard = createRig({ host: true });
@@ -15882,10 +16041,11 @@ async function checkFileRowActionsBridge(source) {
 
   // 5. Native 信封上限：JS 投影必须遵守 dshm-file-row-v1 的 rows <= 4，否则 Native 校验会整条丢弃。
   const cap = createRig({ host: true });
+  const capCalls = [];
   for (let index = 0; index < 5; index += 1) {
     cap.register({
       id: 'qa.row.cap' + index, label: 'Cap ' + index, order: index, row: true,
-      icon: iconOf(cap, 'M' + (index + 1) + ' ' + (index + 1) + 'L' + (index + 2) + ' ' + (index + 2)),
+      icon: iconOf(cap, 'M' + (index + 1) + ' ' + (index + 1) + 'L' + (index + 2) + ' ' + (index + 2), capCalls),
     });
   }
   const capLease = await lease(cap, { leaseId: 'lease-cap', path: ROW_PATH });
@@ -15893,7 +16053,73 @@ async function checkFileRowActionsBridge(source) {
   assert.deepEqual(capLease.rows.rows.map((row) => row.id),
     ['qa.row.cap0', 'qa.row.cap1', 'qa.row.cap2', 'qa.row.cap3'],
     'rows must keep the exact first four eligible actions in order');
+  assert.deepEqual(capCalls, [14, 14, 14, 14], 'never render the fifth invisible row icon');
   cap.cleanup();
+
+  // A rejected SVG may leave a visible slot open. Fill it on a later turn, never after cancellation.
+  for (const stop of [false, true]) {
+    const batched = createRig({ host: true, theme: {} });
+    const batches = [], executed = [];
+    for (let i = 0; i < 6; i++) {
+      batched.register({ id: 'batch' + i, row: true, label: 'Batch ' + i, order: i,
+        icon: size => {
+          batches.push(i);
+          return i === 0 ? batched.h('svg', {}, batched.h('foreignObject', {})) : iconOf(batched, 'M1 1')(size);
+        },
+        run() { executed.push(i); },
+      });
+    }
+    const leaseId = 'batch';
+    batched.state.api.fileRowRequest(leaseJson({ session: SESSION, leaseId }));
+    assert.deepEqual(batches, [0, 1, 2, 3], 'first render turn has a four-icon budget');
+    if (stop) await cancel(batched, { leaseId });
+    await flush();
+    if (stop) {
+      assert.deepEqual(batches, [0, 1, 2, 3], 'cancel stops unresolved row work');
+    } else {
+      assert.deepEqual(batches, [0, 1, 2, 3, 4]);
+      assert.deepEqual(lastRows(batched, leaseId).rows.map(r => r.id), ['batch1', 'batch2', 'batch3', 'batch4']);
+      const picked = await invoke(batched, { leaseId, requestId: 'pick-later', actionId: 'batch4' });
+      assert.equal(picked.result, true, 'visible row must be invokable');
+      assert.deepEqual(executed, [4], 'an invalid cached predecessor must not block invoking the last visible row');
+      assert.deepEqual(batches, [0, 1, 2, 3, 4]);
+    }
+    batched.cleanup();
+  }
+
+  // A newly eligible but rejected icon must not displace the last visible action during click revalidation.
+  for (const [count, stop] of [[1, ''], [5, ''], [5, 'cancel'], [5, 'revoked'], [5, 'displaced']]) {
+    const rig = createRig({ host: true, theme: {} }), runs = [], invalid = [];
+    let enabled = false, available = true, displaced = false;
+    for (let i = 0; i < count; i++) {
+      rig.register({ id: 'invalid' + i, row: true, order: i, when: () => enabled,
+        icon: () => { invalid.push(i); return rig.h('svg', {}, rig.h('foreignObject', {})); } });
+    }
+    rig.register({ id: 'added', row: true, order: -1, when: () => displaced, icon: iconOf(rig, 'M1 1') });
+    for (let i = 0; i < 4; i++) {
+      rig.register({ id: 'a' + i, row: true, order: i + count, icon: iconOf(rig, 'M1 1'),
+        when: () => available, run: () => { runs.push(i); } });
+    }
+    const leaseId = 'late-invalid';
+    await lease(rig, { leaseId });
+    enabled = true;
+    const requestId = 'visible-' + count;
+    const accepted = rig.state.api.fileRowInvoke(invokeJson({ leaseId, requestId, actionId: 'a3' }));
+    assert.equal(accepted, true, 'late rejected predecessor must not swallow the click');
+    assert.equal(invalid.length, Math.min(count, 4), 'click revalidation must retain its four-render budget');
+    if (count === 1) {
+      assert.deepEqual(runs, [3], 'a cached successor must fill the rejected predecessor synchronously');
+    }
+    if (stop === 'cancel') await cancel(rig, { leaseId });
+    if (stop === 'revoked') available = false;
+    if (stop === 'displaced') displaced = true;
+    await flush(); await flush();
+    assert.equal(lastResult(rig, requestId)?.ok, !stop, 'deferred click must respect cancellation and visibility');
+    assert.deepEqual(runs, stop ? [] : [3]);
+    assert.equal(invalid.length, stop === 'cancel' ? 4 : count);
+    assert.equal(tagged(rig).filter(e => e.event === 'result' && e.requestId === requestId).length, 1);
+    rig.cleanup();
+  }
 
   // 6. rows 信封热路径：单行只 stringify 一次、按 UTF-8 字节预算增量累加、签名复用行数组文本、最终信封预串行化。
   //    每个场景都把实际推给 compatPush 的原始字符串与旧实现逐字符比对，并用 JSON.stringify 调用数/输出字符数计量（不用墙钟）。
@@ -16727,6 +16953,26 @@ if (process.argv.includes('--self-test')) {
     .replaceAll('fileRowInvoke', 'fileRowInvokeLegacyDisabled');
   assert.notEqual(legacyFileRow, original, 'expected file-row bridge symbols for the legacy red arm');
   await assert.rejects(() => checkFileRowActionsBridge(legacyFileRow));
+  for (const [before, after, test, reason] of [
+    ['if (!componentMode && cached.template) repaint(cached, palette());', '', checkFileActionsReactive, /file menu primary/],
+    ['cached.primary === colors.primary && cached.tertiary === colors.tertiary', 'cached.primary === colors.primary',
+      checkFileRowActionsBridge, /abcdef/],
+    ['live() && iconResolver.recolor(state.items)', 'false', checkFileRowActionsBridge, /abcdef/],
+    ['if (live() && iconResolver.recolor(state.items)) publish(false);',
+      'if (live() && iconResolver.recolor(state.items)) publishRows(lease, state.items, false);',
+      checkFileRowActionsBridge, /theme overflow must fill/],
+    ['return this.resolve(items, actions, index, limit - hits, budget);', 'return index;',
+      checkFileRowActionsBridge, /cached successor must fill/],
+    ['if (iconTimer !== null && previous &&', 'if (false && previous &&',
+      checkFileRowActionsBridge, /late rejected predecessor/],
+    ["action.row === true && 'icon' in action && fileActionApplies(action, target, false)", 'true',
+      checkFileRowActionsBridge, /eligible row/],
+    ['if (item.iconData) hits++;', 'hits++;', checkFileRowActionsBridge, /invalid cached predecessor must not block/],
+  ]) {
+    const mutant = original.replace(before, after);
+    assert.notEqual(mutant, original, 'missing file artwork mutation anchor ' + before);
+    await assert.rejects(() => test(mutant), reason);
+  }
 }
   checkFileActionArtwork(original, nativeSurface, workspacePage);
   if (process.argv.includes('--self-test')) {
@@ -17089,6 +17335,10 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(checkManagerCardsHandshake(mutated), reason);
   }
   const mutants = [
+    original.replace("entry.module.length <= 512 ? entry.module : ''", 'entry.module.slice(0, 200)'),
+    original.replace("rows && rev && rev === settingsGraphRev(ctx) ? rev : ''", "rows ? rev : ''"),
+    original.replace('status?.syncing !== false', 'false'),
+    original.replace("if (typeof offEntries === 'function') offEntries();", ''),
     original.replace('if (mode === MODE_SETTINGS || mode === MODE_GENERAL_EXTENSIONS) {', 'if (true) {'),
     original.replace("const SECTION_VIEW_FACTORY = 'settings.section.view';",
       "const SECTION_VIEW_FACTORY = 'settings.invalid.view';"),
@@ -18550,6 +18800,14 @@ if (process.argv.includes('--self-test')) {
   for (const [name, src, before, after] of [
     ['module', pluginSectionsModule, 'id.length > 120', 'id.length > 128'],
     ['module', pluginSectionsModule, 'id.trim() !== id', 'false'],
+    ['module', pluginSectionsModule, 'manifest.rev === previous.rev', 'false'],
+    ['module', pluginSectionsModule, 'previous.rev !== requestedRev', 'false'],
+    ['module', pluginSectionsModule, 'if (!manifest.catalogComplete || !manifest.hasThirdPartyClient || previous', 'if (!manifest.hasThirdPartyClient || previous'],
+    ['module', pluginSectionsModule, 'owners.push(id);', ''],
+    ['page', workspacePage, 'if (!manifest.catalogComplete) { return; }', ''],
+    ['module', pluginSectionsModule, 'previous.owners.includes(entry.id)', 'false'],
+    ['page', workspacePage, 'report.fullSettings && report.domainRegistry !== null && report.sections.length > 0',
+      'report.sections.length > 0'],
     ['page', workspacePage, 'if (id && (section !== this.settingsSection ||', 'if (id && (false ||'],
     ['page', workspacePage, 'if (id && (section !== this.settingsSection ||', 'if ((section !== this.settingsSection || id &&'],
     ['module', pluginSectionsModule, 'return desktopPluginSectionsOwnedBy(launchUrl) &&', 'return true &&'],
@@ -18557,7 +18815,7 @@ if (process.argv.includes('--self-test')) {
     ['pane', settingsPane, 'this.domainCatalogSignature = this.pluginSectionsJson;', ''],
     ['page', workspacePage, 'if (value.length > 0 && AppStorage.get<string>(\'dshPluginSettingsSections\') !== value)',
       'if (true)'],
-    ['page', workspacePage, 'this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient);', ''],
+    ['page', workspacePage, 'this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient, manifest);', ''],
     ['page', workspacePage, 'this.pluginSectionsRequestEpoch !== epoch', 'false'],
     ['page', workspacePage, 'this.pluginSectionsSourceEpoch !== desktopPluginSectionsEpoch()', 'false'],
     ['page', workspacePage, 'if (sameOwner && current.length > 0)', 'if (sameOwner && current.length > 0 && current !== PLUGIN_SECTIONS_EMPTY)'],
@@ -19173,9 +19431,9 @@ if (process.argv.includes('--self-test')) {
   expectRed(() => checkConversationBodyOverlay(trayFillDropped),
     /native tray must fill the same Stack/, 'native tray size');
 
-  mutants.forEach((source) => {
-    assert.ok(source !== original, 'expected mutation anchor was not found');
-    assert.throws(() => check(source));
+  mutants.forEach((source, index) => {
+    assert.ok(source !== original, 'missing settings mutation anchor ' + index);
+    assert.throws(() => check(source), 'settings mutation survived ' + index);
   });
 }
 
@@ -19565,10 +19823,10 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
     putSync: (key, value) => disk.set(key, value), deleteSync: key => disk.delete(key), flush: async () => {} };
   const clean = src => src.replace(/^import [^;]*;\s*/gm, '').replace(/^export /gm, '');
   const code = [
-    clean(module), clean(handoff),
+    clean(module), clean(handoff), clean(readFileSync(new URL('../entry/src/main/ets/desktop/DesktopSurfaceManifest.ets', import.meta.url), 'utf8')),
     'class Workspace {', projectionMethods(page, ['pluginSectionsHostKey', 'restorePluginSettingsSections',
       'onPluginSectionsMirrored', 'acceptBootstrapPluginSections', 'confirmEmptyPluginSections', 'openSettingsWebSection',
-      'refreshCompatibleClientPlugins', 'acceptSurfaceManifest',
+      'refreshCompatibleClientPlugins', 'acceptSurfaceManifest', 'acceptSurfaceProbeSnapshot',
       'applySurfaceCacheRecord', 'refreshLatePanelRows', 'samePanelRows', 'sameSurfaceSections', 'applySurfaceSettingsReport']), '}',
     'class Settings {', projectionMethods(pane, ['pluginSectionRows', 'decodePluginSectionPart', 'pluginSectionIdOf',
       'onCatalogChanged', 'retireEmptyPluginSection', 'notePluginSectionSelected']), '}',
@@ -19578,8 +19836,8 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
   const api = runInNewContext(stripTypeScriptTypes(code), {
     AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
     desktopWorkspaceSelectionHost: url => url && new URL(url).origin,
-    SURFACE_MANIFEST_TIMEOUT_MS: 2000, SURFACE_MANIFEST_ENDPOINT: 'manifest', setTimeout: () => 1, clearTimeout() {},
-    parseDesktopSurfaceManifest: result => result, readDesktopSurfaceCache: () => undefined,
+    DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: 'settings', SURFACE_MANIFEST_ENDPOINT: 'manifest',
+    setTimeout: () => 1, clearTimeout() {}, readDesktopSurfaceCache: () => undefined,
     preferences: { getPreferencesSync: () => store }, parseJson: JSON.parse, getString: field, getRecord: field,
     getField: field, getArray: field, getNumber: field, getBoolean: field, clearDesktopSurfaceCache() {},
     surfaceCacheRecordMatches: (c, key, rev, release) => c.host === key && c.rev === rev && c.release === release
@@ -19603,7 +19861,12 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
       return { then(callback) { reply = callback; return { catch() {} }; } };
     } } };
     window.refreshCompatibleClientPlugins();
-    return present => reply({ hasThirdPartyClient: present, rev: 'r', releaseKey: 'v' });
+    return (present, rev = 'r', patch = {}) => {
+      const ids = Array.isArray(present) ? present : present ? ['addon'] : [];
+      reply({ ok: true, value: { ok: true, schemaVersion: 1, rev, release: { version: 'v' },
+        hasThirdPartyClient: !!ids.length, thirdPartyClientIds: ids, thirdPartyClientCount: ids.length,
+        clientEntries: ids.map(id => ({ id, thirdParty: true })), entryCount: ids.length, ...patch } });
+    };
   };
   const mirror = (window = ws) => { window.pluginSectionsJson = storage.get(key); window.onPluginSectionsMirrored(); };
   const selected = [];
@@ -19743,8 +20006,91 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
   peer.acceptBootstrapPluginSections([{ id: 'usage', label: 'Re-enabled' }]);
   mirror(peer);
   assert.equal(disk.get(host), 'v2|usage=Re-enabled');
+  // Real manifest parser + shared windows + full page. Empty observations cannot prove an uninstall.
+  const live = (window, sections, patch = {}) => window.acceptSurfaceProbeSnapshot({
+    ...empty, mode: 'settings', sections, ...patch
+  });
+  const owned = (id, ownerModule, catalogRev = 'm1') => ({ id, ownerModule, catalogRev, label: id });
+  const clients = ['dyn/alpha', '@scope/other'];
+  const remaining = [clients[1]];
+  const old = [owned('usage', clients[0])];
+  request(ws)(clients, 'm1');
+  request(peer)(clients, 'm1');
+  ws.acceptBootstrapPluginSections(old);
+  for (const patch of [{ fullSettings: false }, { domainRegistry: null }]) {
+    live(ws, old, patch);
+    request(ws)(remaining, 'm2');
+    assert.equal(web(nav.section), 'usage', 'partial or lite probes cannot establish ownership');
+    request(ws)(clients, 'm1');
+  }
+  for (const rows of [[owned('usage', 'alpha')], [owned('usage', 'dyn/alpha/client')],
+    [owned('usage', undefined)], [owned('usage', clients[0], 'wrong')], [owned('usage', 'm'.repeat(200))]]) {
+    live(ws, rows);
+    request(ws)(remaining, 'm2');
+    assert.equal(web(nav.section), 'usage', 'a guessed owner or foreign revision must not enable retirement');
+    request(ws)(clients, 'm1');
+  }
+  const early = request(peer);
+  live(ws, old);
+  mirror(); update();
+  early(remaining, 'm2');
+  assert.equal(web(nav.section), 'usage', 'a request predating the observed registration cannot revoke it');
+  for (const [ids, rev, patch] of [
+    [remaining, 'm1'], [clients, 'm2'], [[...remaining, 'new-client'], 'm2'],
+    [[], 'm2', { entryCount: 1 }],
+    [[], 'm2', { thirdPartyClientIds: undefined }], [[], 'm2', { thirdPartyClientIds: 'invalid' }],
+    [remaining, 'm2', { entryCount: 2 }], [remaining, 'm2', { thirdPartyClientCount: 2 }],
+    [remaining, 'm2', { thirdPartyClientIds: ['wrong'] }],
+    [remaining, 'm2', { clientEntries: [{ id: clients[1] }] }],
+    [remaining, 'm2', { clientEntries: [{ id: clients[1], thirdParty: true }, {}], entryCount: 2 }],
+    [remaining, 'm2', { release: { version: 'other' } }],
+    [[...remaining, ...remaining], 'm2'],
+    [Array.from({ length: 1025 }, (_, i) => 'client' + i), 'm2']
+  ]) {
+    request(ws)(ids, rev, patch);
+    assert.equal(web(nav.section), 'usage', 'a partial, unchanged or ambiguous graph must preserve navigation');
+  }
+  request(ws)(clients, 'm1');
+  live(ws, [owned('usage', clients[0]), owned('extra', clients[1])]);
+  live(ws, old);
+  request(ws)(remaining, 'm2');
+  assert.equal(web(nav.section), 'usage', 'one of two known owners remains after a partial remount');
+  // Rebind to a different host and back. Its restored navigation has no authority until a fresh registration.
+  ws.hostUrl = other;
+  ws.restorePluginSettingsSections();
+  ws.hostUrl = host;
+  ws.restorePluginSettingsSections();
+  request(ws)(remaining, 'm2');
+  assert.equal(web(nav.section), 'usage');
+  request(ws)(clients, 'm1');
+  live(ws, old);
+  peer.restorePluginSettingsSections();
+  request(peer)(clients, 'm1');
+  const delayedOld = request(peer);
+  request(ws)(remaining, 'm2');
+  mirror(); update();
+  assert.equal(web(nav.section), undefined);
+  assert.equal(disk.has(host), false);
+  assert.equal(selected.length, 3, 'the final known owner has gone, another unrelated client remains');
+  assert.equal(nav.retireEmptyPluginSection('plugin-section:other'), false, 'never evict a different pending target');
+  const retired = storage.get(key);
+  assert.ok(retired.startsWith('retired|'));
+  delayedOld(clients, 'm1');
+  live(peer, old);
+  live(ws, old);
+  ws.acceptBootstrapPluginSections(old);
+  ws.applySurfaceCacheRecord({ ...empty, sections: [{ id: 'usage', label: 'Cached' }] });
+  assert.equal(storage.get(key), retired, 'late document, cache and another window must not revive revoked registrations');
+  live(ws, [owned('usage', clients[1], 'm2')]);
+  assert.equal(web(nav.section), 'usage', 'the remaining module may register the same id later');
+  live(ws, old);
+  assert.equal(storage.get(key), 'v2|usage=usage');
+  request(ws)(clients, 'm3');
+  live(ws, [owned('restored', clients[0], 'm3')]);
+  assert.equal(web('plugin-section:restored'), 'restored', 'reinstallation can register a new section');
+
   assert.match(projectionMethods(page, ['acceptSurfaceManifest']),
-    /generation !== this\.compatibleClientPluginsGeneration \|\| this\.hostUrl !== host\) \{ return; \}[\s\S]+this\.confirmEmptyPluginSections\(!manifest\.hasThirdPartyClient\);/);
+    /generation !== this\.compatibleClientPluginsGeneration \|\| this\.hostUrl !== host\) \{ return; \}[\s\S]+this\.confirmEmptyPluginSections\(!manifest\.hasThirdPartyClient, manifest\);/);
   assert.match(pane, /this\.poolCommandAppliedSerial === previousCommand\) \{ this\.retireEmptyPluginSection\(this\.section\);/);
 }
 

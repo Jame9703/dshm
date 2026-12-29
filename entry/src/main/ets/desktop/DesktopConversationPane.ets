@@ -8153,7 +8153,7 @@ export struct DesktopConversationPane {
               DesktopModelPicker({ sessionId: this.snapshot?.sessionId ?? '', catalog: this.snapshot?.modelCatalog,
                 selection: this.snapshot?.selection, loading: this.snapshot?.modelsLoading === true,
                 availableTriggerWidth: this.composerToolbarWidth === 0 ? -1 : Math.max(0, this.composerInlineModelWidth()),
-                problem: this.snapshot?.modelError ?? '', busy: this.busy, placement: this.menuOptions?.placement ?? Placement.TopLeft,
+                problem: this.snapshot?.modelError ?? '', busy: this.busy,
                 hasTeam: this.teamAvailable(), teamEnabled: this.snapshot?.team?.enabled === true,
                 teamReady: this.snapshot?.teamModelReady === true, teamUsed: this.snapshot?.teamModelUsed === true,
                 teamSaving: this.teamSaving, teamProblem: this.teamProblem, onLoad: this.onLoadModels,
@@ -8970,7 +8970,8 @@ export struct DesktopConversationPane {
         .width('100%').height('100%')
         .visibility(this.showTrajectory ? Visibility.None : Visibility.Visible)
         .enabled(!this.showTrajectory)
-        .focusable(false)
+        // 新会话输入卡也在这层 Stack 内，祖先禁焦会阻断模型弹层关闭后的按钮还焦。
+        .focusable(!this.showTrajectory)
         .hitTestBehavior(this.showTrajectory ? HitTestMode.None : HitTestMode.Default)
         .accessibilityLevel(this.showTrajectory ? 'no-hide-descendants' : 'auto')
         .onAreaChange((_old: Area, area: Area): void => {

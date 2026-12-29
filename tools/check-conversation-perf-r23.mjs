@@ -16,6 +16,8 @@
  *      稳定引用（无常量级内联箭头闭包、menuOptions 缓存、无附件 filter/重建分配），
  *      结构/输入 @Prop 仍驱动面板刷新，桥接对象只创建一次并保留原回调语义；
  *    · release/syncVisibility 清理通道 live；attach/detach 生命周期完整。
+ * 3. DesktopConversationPane.ets
+ *    · 主栏和右坞共用模型选择器自身的右上锚点，不继承其它菜单的方向。
  *
  * 用法：
  *   node tools/check-conversation-perf-r23.mjs
@@ -30,6 +32,7 @@ import { runInNewContext } from 'node:vm';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FILES = {
   conversation: 'entry/src/main/ets/desktop/DesktopConversation.ets',
+  pane: 'entry/src/main/ets/desktop/DesktopConversationPane.ets',
   dock: 'entry/src/main/ets/desktop/DesktopDockChatPane.ets'
 };
 
@@ -459,6 +462,14 @@ export function judge(t) {
     }
   }
 
+  // ModelSelect.module.css .menu 的 right: anchor(right) 与主栏、右坞通用菜单方向无关。
+  const pane = t[FILES.pane] ?? '';
+  const calls = pane.match(/\bDesktopModelPicker\s*\(\s*\{/g) ?? [];
+  const picker = calls.length === 1 ? braceBlock(pane, calls[0]) : '';
+  need(picker.includes('availableTriggerWidth: this.composerToolbarWidth') &&
+    !/\bplacement\b|\bmenuOptions\b/.test(picker),
+    '✗ 模型弹层：主栏与右坞须共用唯一的模型入口并保留可用宽度，不得覆盖选择器默认锚点');
+
   return problems;
 }
 
@@ -549,6 +560,14 @@ if (isMain) {
       ['未收敛：Host build 每帧重建 menuOptions', FILES.dock,
         'menuOptions: this.menuOptions,',
         'menuOptions: desktopMenuOptions(Placement.BottomLeft),', /menuOptions|缓存/],
+      ['模型弹层继承主栏或右坞的通用方向', FILES.pane,
+        'DesktopModelPicker({ sessionId:', 'DesktopModelPicker({ placement: this.menuOptions?.placement ?? Placement.TopLeft, sessionId:',
+        /模型弹层/],
+      ['模型弹层单独覆盖为左上方向', FILES.pane,
+        'DesktopModelPicker({ sessionId:', 'DesktopModelPicker({ placement: Placement.TopLeft, sessionId:', /模型弹层/],
+      ['另建右坞模型入口绕过默认锚点', FILES.pane,
+        'DesktopModelPicker({ sessionId:', 'DesktopModelPicker({ placement: Placement.BottomLeft })\n              DesktopModelPicker({ sessionId:',
+        /模型弹层/],
       ['Host live 写入缺少同值短路', FILES.dock,
         'if (!sameDesktopConversationLiveSnapshot(this.live, live)) { this.live = live; }',
         'this.live = live;', /同值|sameDesktopConversationLiveSnapshot|Host/],

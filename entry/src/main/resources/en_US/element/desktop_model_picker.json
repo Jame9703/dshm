@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "desktop_model_picker_action_error",
+      "value": "Model operation failed: %s"
+    },
+    {
+      "name": "desktop_model_picker_provider_warning",
+      "value": "%1$s failed to load: %2$s"
+    },
+    {
+      "name": "desktop_model_picker_efforts_empty",
+      "value": "This model provides no reasoning effort levels."
+    },
+    {
+      "name": "desktop_model_picker_more_hint",
+      "value": "Long press, right-click or press Shift+F10 for more options."
+    }
+  ]
+}

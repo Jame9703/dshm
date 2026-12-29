@@ -42,6 +42,8 @@ const FILES = {
   approval: 'entry/src/main/ets/desktop/DesktopApprovalCard.ets',
   picker: 'entry/src/main/ets/desktop/DesktopWorkspacePicker.ets',
   pane: 'entry/src/main/ets/desktop/DesktopConversationPane.ets',
+  copyZh: 'entry/src/main/resources/base/element/desktop_model_picker.json',
+  copyEn: 'entry/src/main/resources/en_US/element/desktop_model_picker.json',
 };
 
 function load() {
@@ -110,8 +112,11 @@ function grabField(src, name) {
 function checkFocusReplay(model) {
   const errors = [];
   try {
-    const src = ['pickerKey', 'focusAfterRender', 'close', 'cancelFocusPending', 'clearRowFeedback'].map((n) => grabMethod(model, n)).join('\n');
+    const src = ['pickerKey', 'focusAfterRender', 'refocusTrigger', 'close', 'cancelFocusPending', 'clearRowFeedback', 'popupState', 'dismissPopup',
+      'canReturnToRoot', 'back', 'selectedModel'].map((n) => grabMethod(model, n)).join('\n');
     let now = 0, seq = 0, calls = [], throwFocus = false;
+    const frames = [];
+    const frame = () => { for (const run of frames.splice(0)) run(); };
     const timers = new Map();
     const advance = (ms) => {
       for (const target = now + ms; ;) {
@@ -124,13 +129,14 @@ function checkFocusReplay(model) {
     const ctx = {
       setTimeout: (fn, ms = 0) => { const id = ++seq; timers.set(id, { fn, at: now + Math.max(0, Number(ms) || 0) }); return id; },
       clearTimeout: (id) => { timers.delete(id); },
-      $r: (n) => 'r:' + n,
+      StartupFrameCallback: class { constructor(run) { this.run = run; } },
+      $r: (n) => 'r:' + n, DismissReason: { PRESS_BACK: 0, TOUCH_OUTSIDE: 1 },
     };
-    const Probe = runInNewContext(stripTypeScriptTypes('class P {\n' + src + '\nsyncAnnouncement() {}\nreleasePopupViewport() {}\n}\nP'), ctx);
+    const Probe = runInNewContext(stripTypeScriptTypes('class P {\n' + src + '\nsyncAnnouncement() {}\nreleasePopupViewport() {}\ncancelPopupMeasurement() {}\n}\nP'), ctx);
     const reset = (patch) => {
-      calls = []; throwFocus = false; timers.clear(); now = 0;
-      const p = Object.assign(new Probe(), { sessionId: 's', opened: true, pane: 'models', hoverKey: '', focusKey: '', focusTimer: -1, focusToken: 0 }, patch);
-      p.getUIContext = () => ({ getFocusController: () => ({ requestFocus: (id) => {
+      calls = []; throwFocus = false; timers.clear(); frames.length = 0; now = 0;
+      const p = Object.assign(new Probe(), { sessionId: 's', opened: true, pane: 'models', hoverKey: '', focusKey: '', focusTimer: -1, focusToken: 0, popupSerial: 1 }, patch);
+      p.getUIContext = () => ({ postFrameCallback: cb => frames.push(cb.run), getFocusController: () => ({ requestFocus: (id) => {
         calls.push(id);
         if (throwFocus) { const e = new Error('unfocusable ancestor'); e.code = 150002; throw e; }
       } }) });
@@ -145,8 +151,61 @@ function checkFocusReplay(model) {
     run('close(true) 回焦流程异常', () => {
       const p = reset({ sessionId: 'b', pane: 'root' }); p.close(true);
       if (p.opened !== false) errors.push('close(true) 未关闭菜单');
-      advance(500); eq('close(true) 未回焦 trigger', ['desktopModelPicker-trigger-b']);
+      frame(); advance(500); eq('未收起前不能抢焦', []);
+      p.popupState(1)({ isVisible: false });
+      eq('隐藏回调内不直接还焦', []);
+      frame(); eq('下一帧未回焦 trigger', ['desktopModelPicker-trigger-b']);
+      p.popupState(1)({ isVisible: false });
+      advance(500); frame(); eq('重复隐藏不重复还焦', ['desktopModelPicker-trigger-b']);
     });
+    run('祖先不可聚焦时不能重复请求', () => {
+      const p = reset({});
+      throwFocus = true;
+      p.close(true); p.popupState(1)({ isVisible: false });
+      frame(); advance(500); frame();
+      eq('祖先拒绝只尝试一次', ['desktopModelPicker-trigger-s']);
+      if (frames.length || timers.size) errors.push('祖先拒绝后不再排队');
+    });
+    run('系统 Esc 和外部关闭', () => {
+      for (const reason of [0, 1]) {
+        const p = reset({ sessionId: 'keyboard', hasTeam: true });
+        let dismissed = 0;
+        p.dismissPopup(1)({ reason, dismiss() { dismissed++; } });
+        if (dismissed !== 1) errors.push('空目录系统返回未关闭弹层');
+        p.popupState(1)({ isVisible: false });
+        frame(); advance(500);
+        eq('只有系统返回回焦，外部点击不得回焦', reason ? [] : ['desktopModelPicker-trigger-keyboard']);
+      }
+      const outside = reset({});
+      outside.close(false);
+      outside.popupState(1)({ isVisible: false });
+      frame(); advance(500); eq('只有系统返回回焦，外部关闭不抢焦点', []);
+      const p = reset({});
+      p.close(true);
+      p.dismissPopup(1)({ reason: 1, dismiss() {} });
+      p.popupState(1)({ isVisible: false });
+      frame(); advance(500); eq('外部点按撤销已预约的回焦', []);
+    });
+    run('过期隐藏回调不能关新菜单', () => {
+      const p = reset({});
+      p.close(true); p.popupState(1)({ isVisible: false });
+      p.cancelFocusPending(); p.popupSerial++; p.opened = true;
+      p.popupState(1)({ isVisible: false });
+      if (!p.opened) errors.push('旧弹层退场关闭了新弹层');
+      frame(); eq('重开后旧弹层不得还焦', []);
+    });
+    for (const [reason, mutate] of [
+      ['外点', p => p.dismissPopup(1)({ reason: 1, dismiss() {} })],
+      ['轮次', p => p.popupSerial++], ['已重开', p => { p.opened = true; }],
+      ['会话', p => { p.sessionId = 'other'; }], ['忙碌', p => { p.busy = true; }],
+    ]) {
+      run('下一帧取消：' + reason, () => {
+        const p = reset({});
+        p.close(true); p.popupState(1)({ isVisible: false });
+        mutate(p);
+        frame(); advance(500); eq('过期回焦：' + reason, []);
+      });
+    }
     for (const [label, mutate, want] of [
       ['会话变化后旧轮计时器', (p) => { p.sessionId = 'new'; }, []],
       ['菜单面板变化后旧轮计时器', (p) => { p.pane = 'team'; }, []],
@@ -271,7 +330,7 @@ function checkPaneWrapReplay(pane) {
 /**
  * R597 弹层宽度回放：打开时读一次窗口宽度并订阅 windowSizeChange，关闭/卸载释放；
  * 渲染期 popupWidth 只读 @State viewportWidth，不再同步查窗口。覆盖 root/team 240、
- * models/effort 上限 420 与 24 边距、重复渲染不查窗口、缩放实时重排、无宿主/异常回退。
+ * models/effort 内容宽、上限 420 与 24 边距、重复渲染不查窗口或量字、缩放实时重排、无宿主/异常回退。
  */
 function checkPopupWidthReplay(model) {
   const errors = [];
@@ -286,7 +345,15 @@ function checkPopupWidthReplay(model) {
       }
     }
     const listener = grabField(model, 'viewportChanged');
+    const fontListener = sliceBetween(model, 'class DesktopModelFontListener extends EnvironmentCallback {', ['\n@Component']);
     const methods = ['popupWidth', 'readPopupViewport', 'watchPopupViewport', 'releasePopupViewport',
+      'measurePopupBatch', 'cancelPopupMeasurement', 'watchPopupFont', 'back',
+      'popupLabelWidth', 'captionText', 'providerName', 'issueWidth', 'modelListWidth', 'effortListWidth',
+      'refreshPopupWidth', 'updateResults', 'canSearch', 'selectedModel', 'effortName', 'catalogChanged',
+      'issueText', 'retryLabel', 'effortChoices', 'effortLabel', 'effortKey', 'focusEffortPart', 'chooseEffort', 'pendingEffort',
+      'syncHighlight', 'moveModel', 'revealModel', 'popupKey', 'triggerKey', 'canReturnToRoot',
+      'hasAlternateRoot', 'openAlternateRoot', 'clickTrigger',
+      'effortWidthChanged', 'syncAnnouncement', 'drill', 'focusCurrentPane', 'rowPart',
       'show', 'close', 'aboutToDisappear'].map((n) => grabMethod(model, n)).join('\n');
     let windowPx = 2400;
     let mode = 'ok';
@@ -310,7 +377,30 @@ function checkPopupWidthReplay(model) {
         listenerSet.delete(fn);
       },
     };
+    const measured = [];
+    const focus = [];
+    const timers = new Map(), fonts = new Map();
+    const frames = [], revealed = [], chosen = [];
+    let nextID = 0, scale = 1, weight = 1;
+    const app = {
+      on(event, cb) { if (event !== 'environment') throw Error(event); fonts.set(++nextID, cb); return nextID; },
+      async off(event, id) { if (event === 'environment') fonts.delete(id); },
+    };
     const ctx = {
+      EnvironmentCallback: class {},
+      StartupFrameCallback: class { constructor(run) { this.run = run; } },
+      ScrollAlign: { AUTO: 'nearest' }, KeyType: { Down: 'down' },
+      KeyCode: { KEYCODE_ENTER: 'enter', KEYCODE_TAB: 'tab', KEYCODE_ESCAPE: 'escape', KEYCODE_F10: 'f10', KEYCODE_MENU: 'menu', KEYCODE_DPAD_DOWN: 'down', KEYCODE_DPAD_UP: 'up' },
+      setTimeout(fn) { timers.set(++nextID, fn); return nextID; },
+      clearTimeout(id) { timers.delete(id); },
+      Fs: { MICRO: 11, CAPTION: 12, COMPACT: 13 },
+      $r: (id) => id.includes('desktop_model_picker_') ? { id } : id,
+      desktopLocalizedText: (badge) => badge?.text ?? '',
+      desktopModelEffort: (row, id) => row.effortLabels[row.efforts.indexOf(id)] ?? id,
+      desktopModelMatches: (row, selection) => row.provider === selection?.provider && row.modelId === selection?.modelId,
+      desktopFilterModelGroups: (groups, query) => groups.map(group => ({
+        ...group, models: group.models.filter(row => row.modelName.includes(query))
+      })).filter(group => group.models.length > 0),
       window: {
         findWindow: () => {
           findCalls += 1;
@@ -320,17 +410,42 @@ function checkPopupWidthReplay(model) {
       },
     };
     const Probe = runInNewContext(stripTypeScriptTypes(
-      consts.join('\n') + '\nclass P {\n' + listener + '\n' + methods +
-      '\nclearRowFeedback() {}\ncancelFocusPending() {}\nselectedModel() { return undefined; }\n' +
-      'updateResults(query) { this.query = query; }\nsyncAnnouncement() {}\nfocusAfterRender() {}\n}\nP'), ctx);
+      consts.join('\n') + '\n' + fontListener + '\nclass P {\n' + listener + '\n' + methods +
+      '\nclearRowFeedback() {}\ncancelFocusPending() {}\n' +
+      'focusAfterRender(part) { focus.push(part); }\n}\nP'), { ...ctx, focus });
+    const catalog = (models, name = 'QA 合成供应商 A') => ({
+      models, groups: [{ id: 'qa', name, models }], failures: [],
+      byProvider: new Map([['qa', new Map(models.map(row => [row.modelId, row]))]])
+    });
+    const long = { provider: 'qa', modelId: 'long', modelName: 'Long' };
     const make = (patch) => {
       const p = Object.assign(new Probe(), {
-        pane: 'models', query: '', opened: false, keyboard: false, chooseVersion: 0,
+        pane: 'models', query: '', opened: false, keyboard: false, chooseVersion: 0, popupSerial: 0,
+        popupLabelWidths: new Map(), catalog: catalog([long]), problem: '', teamProblem: '',
+        popupMeasureTimer: -1, popupFontPixels: 0, popupFontListener: -1,
         viewportWidth: 0, viewportWindow: undefined, onLoad: () => {},
+        scroller: { scrollToItemInGroup(...args) { revealed.push(args); } },
+        chooseModel: row => chosen.push(row.modelId), submit: target => chosen.push(target.effort),
       }, patch);
       p.getUIContext = () => ({
         getWindowName: () => (mode === 'noname' ? '' : 'qa-window'),
+        postFrameCallback: frame => frames.push(frame.run),
+        getHostContext: () => ({ getApplicationContext: () => app, resourceManager: {
+          getStringSync(id, a, b) {
+            if (id.endsWith('_action_error')) return 'Error ' + a;
+            if (id.endsWith('_provider_warning')) return a + ' failed ' + b;
+            return id;
+          }
+        } }),
         px2vp: (value) => value / 2,
+        fp2px: value => value * 2 * scale,
+        getMeasureUtils: () => ({ measureText: ({ textContent, fontSize, fontWeight }) => {
+          measured.push([textContent, fontSize, fontWeight]);
+          if (textContent === 'throws') throw Error('unavailable');
+          if (textContent === 'invalid') return NaN;
+          // 2 px/vp。使用分数宽度暴露错误换算或向下取整。
+          return 2 * scale * weight * ({ Long: 600, Medium: 218.25, Mid: 210, Badge: 36, Heading: 250, 'Error Warning': 260, 'Company failed Warning': 245, 'Error Narrow': 187, 'app.string.desktop_common_retry': 29, 'app.string.desktop_chat_model_reload': 48 }[textContent] ?? 80);
+        } }),
       });
       return p;
     };
@@ -409,8 +524,259 @@ function checkPopupWidthReplay(model) {
       if (failMode === 'noname') eq('noname 不查 findWindow', findCalls, findBefore);
       eq(`${failMode} 回退 root 宽度`, (fallback.pane = 'root', fallback.popupWidth()), 240);
       eq(`${failMode} 回退 models 宽度`, (fallback.pane = 'models', fallback.popupWidth()), 420);
+      fallback.close();
     }
     mode = 'ok';
+    // 7) R706 五个短模型、徽章、分组头、异常行、筛选和推理强度。聚焦只随 drill，调宽不重置。
+    windowPx = 2400;
+    const short = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'].map(name => ({
+      provider: 'qa', modelId: name, modelName: 'QA 模型 ' + name
+    }));
+    const q = make({ catalog: catalog(short) });
+    q.show(true);
+    eq('短模型收窄到下限', q.popupWidth(), 240);
+    const medium = { provider: 'qa', modelId: 'mid', modelName: 'Medium', badge: { text: 'Badge' },
+      supportsReasoning: true, efforts: ['low', 'high'], effortLabels: ['Low', 'High'], defaultEffort: 'low' };
+    q.catalog = catalog([...short, medium, long]);
+    q.catalogChanged();
+    eq('长模型上限', q.popupWidth(), 420);
+    q.updateResults('Medium');
+    eq('含徽章和勾选槽的中间宽度', q.popupWidth(), 317);
+    eq('名称 13/400', measured.some(([s, f, w]) => s === 'Medium' && f === 13 && w === 400), true);
+    eq('徽章 11/500', measured.some(([s, f, w]) => s === 'Badge' && f === 11 && w === 500), true);
+    const beforeMeasure = measured.length;
+    for (let i = 0; i < 64; i++) {
+      q.updateResults(i % 2 ? 'Med' : 'QA');
+      eq('反复筛选沿用宽度', q.popupWidth(), i % 2 ? 317 : 240);
+    }
+    resize(600); eq('中间宽度受视口限制', q.popupWidth(), 276);
+    resize(2400); eq('恢复视口后恢复内容宽', q.popupWidth(), 317);
+    eq('重复搜索/重绘/调整窗口不重复测字', measured.length, beforeMeasure);
+    q.updateResults('absent'); eq('空态宽度', q.popupWidth(), 240);
+    q.catalog = catalog(short, 'Heading');
+    q.updateResults(''); eq('标题也参与宽度', q.popupWidth(), 272);
+    q.problem = 'Warning'; q.syncAnnouncement(); eq('错误行留重试位', q.popupWidth(), 317);
+    eq('模型页文案使用重试', q.retryLabel(), 'app.string.desktop_common_retry');
+    q.problem = ''; q.syncAnnouncement(); eq('错误恢复', q.popupWidth(), 272);
+    q.catalog = catalog([medium, ...short]); q.selection = { provider: 'qa', modelId: 'mid' };
+    q.drill('effort');
+    eq('推理强度短列表', q.popupWidth(), 240);
+    eq('推理强度聚焦默认选项', focus.at(-1), 'effort-low');
+    medium.effortLabels[1] = 'Medium'; q.catalogChanged();
+    eq('推理强度更新', q.popupWidth(), 261);
+    medium.effortLabels[1] = 'Long'; q.effortWidthChanged();
+    eq('推理强度长标签上限', q.popupWidth(), 420);
+    q.drill('models'); eq('回模型页恢复内容宽', q.popupWidth(), 317);
+    eq('聚焦搜索框', focus.at(-1), 'search');
+    resize(480); eq('窗口缩小时保留搜索焦点', focus.length, 2);
+    resize(2400);
+    for (const modelName of ['throws', 'invalid']) {
+      q.catalog = catalog([{ ...long, modelName }]); q.catalogChanged();
+      eq('测量异常保留安全上限 ' + modelName, q.popupWidth(), 420);
+    }
+    q.close(); eq('关闭释放文字缓存', q.popupLabelWidths.size, 0);
+    q.catalog = catalog(short); q.show(false);
+    eq('重开忽略上次异常宽度', q.popupWidth(), 240);
+    q.aboutToDisappear(); eq('卸载释放文字缓存', q.popupLabelWidths.size, 0);
+    eq('卸载注销字体监听', fonts.size, 0);
+
+    // R804：搜索重置显式索引，重载保留并限幅。后帧只滚动最新一组结果。
+    frames.length = 0;
+    const chosenModel = { provider: 'qa', modelId: 'Gamma', effort: '' };
+    const search = make({ catalog: catalog(short), selection: chosenModel });
+    search.show(true);
+    search.drill('models');
+    eq('首次进入落到当前项', search.highlighted, 2);
+    search.updateResults('Delta', 0);
+    search.updateResults('', 0);
+    eq('清空查询停在首项', search.highlighted, 0);
+    search.searchFocused = true;
+    search.popupKey({ type: 'down', keyCode: 'enter' });
+    eq('清空后提交第一项', chosen.pop(), 'Alpha');
+    search.popupKey({ type: 'down', keyCode: 'down' });
+    search.catalogChanged();
+    eq('重载保持键盘高亮', search.highlighted, 1);
+    search.catalog.groups = [{ id: 'first', name: 'First', models: short.slice(0, 1) },
+      { id: 'second', name: 'Second', models: short.slice(1) }];
+    search.catalogChanged();
+    for (const run of frames.splice(0)) run();
+    eq('过期帧不能重复滚动', revealed.length, 2);
+    eq('重载后跨组定位', JSON.stringify(revealed.at(-1)), '[1,0,false,"nearest"]');
+    search.updateResults('absent', 0);
+    eq('空搜索无高亮', search.highlighted, -1);
+    search.updateResults('', 0);
+    search.moveModel(-1);
+    search.catalog.groups = [{id: 'qa', name: 'QA', models: short.slice(0, 2)}];
+    search.catalogChanged();
+    eq('重载后高亮限幅', search.highlighted, 1);
+    search.searchFocused = false;
+    eq('重试键盘不提交模型', search.popupKey({ type: 'down', keyCode: 'tab' }), false);
+    search.focusedModel = search.rowPart(short[0]);
+    search.popupKey({ type: 'down', keyCode: 'enter' });
+    eq('行焦点优先于鼠标高亮', chosen.pop(), 'Alpha');
+    search.catalog = catalog(short.slice(0, 3));
+    search.catalogChanged();
+    eq('搜索关闭恢复已选', search.highlighted, 2);
+    eq('搜索关闭重新聚焦', focus.at(-1), search.rowPart(short[2]));
+    search.catalog.failures = [{id: 'third', name: 'Company', message: 'Warning'}];
+    search.catalogChanged();
+    eq('警告测量完整译文含重试', search.popupWidth(), 302);
+    search.close();
+    const beforeScroll = revealed.length;
+    for (const run of frames.splice(0)) run();
+    eq('关闭后旧回调不滚动', revealed.length, beforeScroll);
+
+    for (const provider of ['deepseek-account', 'deepseek-official', 'third']) {
+      const option = { ...medium, provider, efforts: ['off', 'high'], effortLabels: ['Long', 'High'], defaultEffort: 'high' };
+      const current = { provider, modelId: 'mid', effort: 'off' };
+      const modelCatalog = { ...catalog([option]), byProvider: new Map([[provider, new Map([['mid', option]])]]) };
+      const e = make({ catalog: modelCatalog, selection: current });
+      e.show(true);
+      e.drill('effort');
+      const hide = provider !== 'third';
+      eq('官方隐藏非默认 Off ' + provider, e.effortChoices().join(','), hide ? 'high' : 'off,high');
+      eq('隐藏项不参与测宽 ' + provider, e.popupWidth(), hide ? 240 : 420);
+      eq('隐藏项不抢焦点 ' + provider, focus.at(-1), hide ? 'effort-high' : 'effort-off');
+      eq('保留 effort 原数组与名称', e.effortName('high'), 'High');
+      eq('不改原始目录', option.efforts.join(','), 'off,high');
+      current.effort = 'high';
+      e.chooseEffort('off');
+      eq('提交前复核隐藏项', chosen.pop(), hide ? undefined : 'off');
+      option.defaultEffort = 'off';
+      e.catalogChanged();
+      eq('默认 Off 必须保留', e.effortChoices().join(','), 'off,high');
+      option.defaultEffort = '';
+      e.catalogChanged();
+      eq('缺省等级保留提供方默认项', e.effortChoices()[0], '');
+      option.defaultEffort = 'high';
+      option.efforts = ['high']; option.effortLabels = ['High'];
+      e.problem = 'Narrow'; e.syncAnnouncement();
+      eq('推理页加载失败重算宽度', e.popupWidth(), 263);
+      eq('推理页文案使用重新加载', e.retryLabel(), 'app.string.desktop_chat_model_reload');
+      e.problem = ''; e.syncAnnouncement();
+      eq('推理重载恢复短宽度', e.popupWidth(), 240);
+      e.pendingSelection = { provider, modelId: 'mid', effort: 'low' };
+      eq('等待态匹配精确等级', e.pendingEffort('low'), true);
+      eq('不误标旧等级', e.pendingEffort('high'), false);
+      e.pendingSelection.provider = 'stale';
+      eq('不误标跨提供方', e.pendingEffort('low'), false);
+      e.pendingSelection = { provider, modelId: 'other', effort: 'low' };
+      eq('不误标同提供方其他模型', e.pendingEffort('low'), false);
+      e.catalog = catalog([]);
+      e.catalogChanged();
+      eq('无推理模型保持空页', e.effortChoices().length, 0);
+      e.close();
+    }
+
+    // R806：空目录常规入口与无鼠标备用入口，均回放真实打开/返回逻辑。
+    const empty = make({ catalog: catalog([]), hasTeam: true });
+    const key = (keyCode, shift = false) => ({ type: 'down', keyCode, getModifierKeyState: () => shift });
+    empty.clickTrigger();
+    eq('无选择常规点击显示模型页', empty.pane, 'models');
+    eq('空态宽度保持 240', empty.popupWidth(), 240);
+    empty.triggerKey(key('escape'));
+    eq('空态按一次 Esc 直接关闭', empty.opened, false);
+    eq('Esc 请求退场还焦', empty.restoreAfterHide, true);
+    empty.triggerKey(key('enter')); empty.focusCurrentPane();
+    eq('无选择回车打开模型页', empty.pane, 'models');
+    eq('空态不可尝试聚焦不存在的返回钮', focus.at(-1), 'popup');
+    empty.popupKey(key('tab', true));
+    eq('空态 Shift+Tab 直接关闭', empty.opened, false);
+    for (const event of [key('menu'), key('f10', true)]) {
+      eq('备用入口处理键盘', empty.triggerKey(event), true);
+      eq('菜单键或 Shift+F10 进入备用根', empty.pane, 'root');
+      empty.drill('team');
+      eq('团队路径聚焦开关', focus.at(-1), 'team-switch');
+      empty.popupKey(key('escape'));
+      eq('团队页返回根菜单', empty.pane, 'root');
+      eq('团队页还焦原入口', focus.at(-1), 'team-entry');
+      empty.popupKey(key('escape'));
+    }
+    empty.openAlternateRoot(false, true);
+    empty.clickTrigger();
+    eq('长按释放不收起菜单', empty.opened, true);
+    eq('长按保留根菜单', empty.pane, 'root');
+    empty.close();
+    const regular = make({ catalog: catalog(short), selection: chosenModel, hasTeam: true });
+    eq('已有选中项不占用辅助快捷键', regular.triggerKey(key('menu')), false);
+    regular.triggerKey(key('enter'));
+    eq('已选模型正常访问根菜单', regular.pane, 'root');
+    regular.drill('models'); regular.popupKey(key('escape'));
+    eq('已选模型 Esc 只退一级', regular.pane, 'root');
+    eq('已选退回根菜单仍打开', regular.opened, true);
+    regular.close();
+
+    // 同一弹层字号、字重变化；过期的旧监听不能清除新一轮缓存。
+    const f = make({ catalog: catalog([{ ...long, modelName: 'Mid' }]) });
+    f.show(false);
+    eq('小目录同步完成', f.popupWidth(), 252);
+    eq('小目录不挂定时器', timers.size, 0);
+    const font = fonts.values().next().value;
+    scale = 1.5;
+    f.catalogChanged();
+    eq('1.5 倍字号清理旧测宽', f.popupWidth(), 357);
+    weight = 1.1;
+    font.onConfigurationUpdated({ fontSizeScale: scale, fontWeightScale: weight });
+    eq('系统字重实时更新', f.popupWidth(), 389);
+    f.close(); f.show(false);
+    const beforeStaleFont = measured.length;
+    font.onConfigurationUpdated({ fontId: 'stale' });
+    eq('旧字体监听失效', measured.length, beforeStaleFont);
+    f.close(); scale = 1; weight = 1;
+
+    const many = Array.from({length: 2048}, (_, id) => ({
+      provider: 'qa', modelId: String(id), modelName: 'QA' + id
+    }));
+    const step = () => {
+      const [id, fn] = timers.entries().next().value;
+      timers.delete(id);
+      const start = measured.length;
+      fn();
+      eq('每批测量不超过 32 次', measured.length - start <= 32, true);
+    };
+    for (const capFirst of [false, true]) {
+      const big = make({ catalog: catalog(capFirst ? [long, ...many] : many) });
+      let start = measured.length;
+      big.show(false);
+      eq('长目录首批预算', measured.length - start, capFirst ? 1 : 32);
+      eq('未测完或已封顶使用安全上限', big.popupWidth(), 420);
+      if (capFirst) {
+        eq('首行封顶不再预约', timers.size, 0);
+        start = measured.length;
+        big.updateResults('QA');
+        eq('搜索解锁新行仍限制同步量', measured.length - start, 32);
+      }
+      const first = timers.keys().next().value;
+      start = measured.length;
+      for (let i = 0; i < 8; i++) { big.updateResults('QA'); big.catalogChanged(); }
+      eq('连续更新不重复领取预算', measured.length, start);
+      eq('刷新不延期', timers.keys().next().value, first);
+      resize(600); eq('测量中仍受视口限制', big.popupWidth(), 276);
+      resize(2400);
+      let count = 0;
+      while (timers.size > 0 && count++ < 70) {
+        eq('同时只有一轮排队', timers.size, 1);
+        step();
+      }
+      eq('长目录测量会收尾', timers.size, 0);
+      eq('2048 项合成目录测完收窄', big.popupWidth(), 240);
+      const beforeFilter = measured.length;
+      big.updateResults('QA1'); big.updateResults('QA');
+      eq('长目录搜索复用缓存', measured.length, beforeFilter);
+      big.close();
+    }
+    for (const action of ['close', 'aboutToDisappear', 'back']) {
+      const big = make({ catalog: catalog(many), hasTeam: true });
+      big.show(false);
+      const stale = timers.values().next().value;
+      big[action]();
+      eq(action + ' 撤销测量定时器', timers.size, 0);
+      const start = measured.length;
+      stale();
+      eq(action + ' 过期批次无效', measured.length, start);
+      if (action === 'back') big.close();
+    }
+    eq('所有字体监听均注销', fonts.size, 0);
   } catch (err) {
     errors.push('弹层宽度回放无法执行：' + (err && err.message ? err.message : String(err)));
   }
@@ -550,7 +916,7 @@ export function judge(data) {
     compactBranch.includes(".colorFilter($r('app.color.desktop_surface_label_caption'))") &&
     !compactBranch.includes('.animation('),
     '窄态触发器须保留 16 数据图标 + 12 尾部槽（saving 为 12 进度），图标/箭头取主题 token 且无动画');
-  need('REGRESS', triggerBlock.includes(".key(this.pickerKey('trigger')).size(this.triggerSize())") &&
+  need('REGRESS', triggerBlock.includes(".key(this.pickerKey('trigger')).id(this.pickerKey('trigger')).size(this.triggerSize())") &&
     triggerBlock.includes(".padding({ left: 8, right: 4 }).borderRadius(Radius.S).focusOnTouch(false).focusBox(desktopFocusBox())") &&
     triggerBlock.includes("this.triggerHovered && (!this.busy || this.opened) ? $r('app.color.desktop_surface_hover') : Color.Transparent") &&
     triggerBlock.includes('.hoverEffect(HoverEffect.None)'),
@@ -594,9 +960,9 @@ export function judge(data) {
     badge.includes("$r('app.color.composer_selector_fill')") &&
     badge.includes("$r('app.color.desktop_surface_label_secondary')"),
     'Badge 未对齐 Tag 中性胶囊（11/17/500、pad 1 8、radius 999、bg-module-platform/label-secondary）');
-  const issue = sliceBetween(model, 'private CatalogIssue(name: ResourceStr, message: ResourceStr, warning: boolean) {', ['\n  @Builder']);
+  const issue = sliceBetween(model, 'private CatalogIssue(message: string, warning: boolean) {', ['\n  @Builder']);
   need('R574', issue.length > 0 && issue.includes('Row({ space: 6 }) {') &&
-    issue.includes('Text(name).fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_META_LINE)') &&
+    issue.includes('.textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)') &&
     issue.includes('Text(message).fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_META_LINE).maxLines(2)') &&
     issue.includes(".height(16).padding(0).enabled(!this.loading && !this.saving)") &&
     issue.includes('.fontSize(Fs.MICRO).fontWeight(600)') &&
@@ -604,8 +970,8 @@ export function judge(data) {
     issue.includes("warning ? $r('app.color.composer_selector_fill') : $r('app.color.desktop_surface_hover_danger')") &&
     issue.includes('.margin({ bottom: 3 })'),
     'CatalogIssue 未对齐 .error/.warning（gap6、11/16、warn/error 状态色、预算内高重试、margin-bottom 3）');
-  need('R574', model.includes("this.CatalogIssue($r('app.string.desktop_chat_model_unavailable'), this.problem, false)") &&
-    model.includes('this.CatalogIssue(this.providerName(entry.id, entry.name), entry.message, true)'),
+  need('R574', model.includes('this.CatalogIssue(this.issueText(), false)') &&
+    model.includes('this.CatalogIssue(this.issueText(entry), true)'),
     'CatalogIssue 调用未区分目录 error 与 provider warning');
   const modelRow = sliceBetween(model, 'private ModelRow(row: ModelOption) {', ['\n  @Builder']);
   const effortRow = sliceBetween(model, 'private EffortRow(id: string, label: ResourceStr) {', ['\n  @Builder']);
@@ -626,10 +992,14 @@ export function judge(data) {
     !popupBlock.includes('.key(this.pickerKey(\'popup\')).constraintSize(') &&
     !popupBlock.includes("}.key(this.pickerKey('popup')).width('100%')"),
     'Popup 根容器未设显式数值 width（仍仅 constraintSize 上限或使用百分比宽度，子项 100% 会撑出弹层）');
-  need('R597', !/findWindow|getWindowProperties/.test(grabMethod(model, 'popupWidth')) &&
+  need('R597', !/findWindow|getWindowProperties|measureText|LabelWidth|ListWidth|refreshPopupWidth/.test(grabMethod(model, 'popupWidth')) &&
     !/findWindow|getWindowProperties/.test(popupBlock),
     'Popup 渲染路径同步查 window.findWindow / getWindowProperties（应改为打开时读取并订阅 windowSizeChange）');
   for (const msg of checkPopupWidthReplay(model)) fails.push(`[R597] ${msg}`);
+  need('R597', modelRow.includes('this.Badge(row)\n        }.layoutWeight(1)') && !modelRow.includes('Blank()') &&
+    modelRow.includes('.textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)') &&
+    effortRow.includes('.maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })'),
+    '模型/推理行须保留勾选槽，过长名称在可用宽度内省略');
   need('R574', model.includes("TextInput({ text: this.query, placeholder: $r('app.string.desktop_chat_model_search') })\n" +
       "          .key(this.pickerKey('search')).height(26).layoutWeight(1).fontSize(Fs.CAPTION).lineHeight(MODEL_PICKER_META_LINE).enabled(!this.saving)\n" +
       '          .padding({ left: 7, right: 7 }).borderRadius(Radius.M).backgroundColor(Color.Transparent)\n' +
@@ -640,6 +1010,58 @@ export function judge(data) {
       "        .fontColor($r('app.color.desktop_surface_label_tertiary'))"),
     '加载状态未按 .status 取 12/18 + label-tertiary');
 
+  // R804：实际交互路径和上游文案，与上面的真实方法回放互补。
+  const list = sliceBetween(model, 'private ModelList() {', ['\n  @Builder']);
+  need('R806', model.includes('@Prop placement: Placement = Placement.TopRight;') &&
+    triggerBlock.includes('placement: this.placement') && triggerBlock.includes('systemMaterial: desktopMenuOptions(this.placement).systemMaterial'),
+    '弹层默认锚点应为触发器右上角且保留系统材质');
+  need('R806', list.includes("if (this.selectedModel() !== undefined) { this.PaneTitle($r('app.string.desktop_chat_model')) }") &&
+    !list.includes('desktop_chat_model_settings') && list.includes('desktop_chat_model_empty') &&
+    list.includes('.fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8)'),
+    '空目录应只显示状态文案，不放返回或设置按钮');
+  const fallback = sliceBetween(popupBlock, "if (this.pane === 'root') {", ["} else if (this.pane === 'models')"]);
+  need('R806', fallback.includes("this.DrillRow('team',") && fallback.includes('if (!this.catalog?.models.length)') &&
+    fallback.includes('this.close(); this.onSettings();') && triggerBlock.includes('desktop_model_picker_more_hint') &&
+    triggerBlock.includes('MouseButton.Right') && triggerBlock.includes('MouseAction.Release') &&
+    triggerBlock.includes('this.openAlternateRoot(false);') && triggerBlock.includes('this.openAlternateRoot(false, true);') &&
+    triggerBlock.includes('this.clickTrigger();') && triggerBlock.includes('this.triggerKey(event)'),
+    '团队及设置备用入口缺少鼠标、触控、键盘或读屏接线');
+  need('R806', triggerBlock.includes('onWillDismiss: this.dismissPopup(this.popupSerial)') &&
+    triggerBlock.includes('onStateChange: this.popupState(this.popupSerial)') &&
+    popupBlock.includes(".id(this.pickerKey('popup')).focusable(true)") &&
+    model.includes('this.popupSerial++;') && grabMethod(model,'sessionChanged').includes('this.popupSerial++;') &&
+    grabMethod(model,'aboutToDisappear').includes('this.popupSerial++;'),
+    '还焦必须持有当前轮次，监听实际退场');
+  const modelError = 'if (this.problem) { this.CatalogIssue(this.issueText(), false) }';
+  const providerError = 'this.CatalogIssue(this.issueText(entry), true)';
+  need('R804', issue.includes('Button(this.retryLabel(),') &&
+    grabMethod(model, 'issueWidth').includes('this.popupLabelWidth(this.retryLabel(), Fs.MICRO, 600)'),
+    '错误行按钮与测量必须共用对应面板文案');
+  need('R804', list.indexOf(modelError) >= 0 && list.indexOf(providerError) > list.indexOf(modelError) &&
+    list.indexOf('List({ scroller: this.scroller })') > list.indexOf(providerError) &&
+    list.includes('else if (!this.loading && !this.problem)') && issue.includes('this.onLoad(true);'),
+    '列表重试提示应在模型组之前，加载失败不冒充空目录');
+  need('R804', popupBlock.includes(modelError) && popupBlock.includes('ForEach(this.effortChoices()') &&
+    popupBlock.includes('this.EffortRow(id, this.effortLabel(id))') && popupBlock.includes('desktop_model_picker_efforts_empty'),
+    '推理页缺少重试、空态或未共享可见等级');
+  need('R804', list.includes('this.updateResults(query, 0);') && list.includes("this.updateResults('', 0); this.focusAfterRender('search');") &&
+    list.includes('this.searchFocused = true;') && list.includes('this.searchFocused = false;'),
+    '输入或清空查询未优先首项，或未区分搜索焦点');
+  need('R804', modelRow.includes('if (desktopModelMatches(row, this.pendingSelection)) { this.PendingMark() }') &&
+    effortRow.includes('if (this.pendingEffort(id)) { this.PendingMark() }') &&
+    model.includes("Image($r('app.media.dsh_account_loading_outline')).width(14).height(14)") &&
+    model.includes('this.pendingSelection = selection;\n    this.saving = true;') &&
+    model.includes('if (version !== this.chooseVersion) { return; }\n    this.pendingSelection = undefined;') &&
+    grabMethod(model, 'sessionChanged').includes('this.pendingSelection = undefined;'),
+    '提交目标或完成/换会话清理缺失');
+  for (const [key, expected] of [['copyZh', ['模型操作失败：%s', '%1$s 加载失败：%2$s', '当前模型未提供推理等级。']],
+    ['copyEn', ['Model operation failed: %s', '%1$s failed to load: %2$s', 'This model provides no reasoning effort levels.']]]) {
+    const entries = JSON.parse(data[key]).string;
+    for (const [i, suffix] of ['action_error', 'provider_warning', 'efforts_empty'].entries()) {
+      need('R804', entries.find(row => row.name === 'desktop_model_picker_' + suffix)?.value === expected[i],
+        '模型选择器资源缺失或错误 ' + key + '/' + suffix);
+    }
+  }
   // ── R588：禁用态取 label-dimmed（.option:disabled/.trigger:disabled），字色全走表面令牌 ──
   const dimmed = "this.saving || this.busy ? $r('app.color.desktop_surface_label_dimmed') : $r('app.color.desktop_surface_label_primary')";
   need('R588', modelRow.includes(dimmed) && effortRow.includes(dimmed),
@@ -681,6 +1103,209 @@ export function judge(data) {
 
 export function selfTest(data) {
   const arms = [
+    {
+      name: 'R806 弹层默认左对齐',
+      expect: /弹层默认锚点/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "@Prop placement: Placement = Placement.TopRight;", "@Prop placement: Placement = Placement.TopLeft;", 'R806 弹层默认左对齐') }),
+    },
+    {
+      name: 'R806 空态强制返回标题',
+      expect: /空目录应只显示状态文案/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "if (this.selectedModel() !== undefined) { this.PaneTitle($r('app.string.desktop_chat_model')) }", "this.PaneTitle($r('app.string.desktop_chat_model'))", 'R806 空态强制返回标题') }),
+    },
+    {
+      name: 'R806 有团队时仍需二次 Esc',
+      expect: /空态按一次 Esc/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "(this.pane !== 'root' && this.selectedModel() !== undefined)", "(this.pane !== 'root' && (this.selectedModel() !== undefined || this.hasTeam))", 'R806 有团队时仍需二次 Esc') }),
+    },
+    {
+      name: 'R806 长按释放菜单误关',
+      expect: /长按释放不收起菜单/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "this.suppressRelease = longPress;", "this.suppressRelease = false;", 'R806 长按释放菜单误关') }),
+    },
+    {
+      name: 'R806 丢失键盘辅助入口',
+      expect: /备用入口处理键盘/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "event.keyCode === KeyCode.KEYCODE_F10", "false", 'R806 丢失键盘辅助入口') }),
+    },
+    {
+      name: 'R806 丢失右键入口',
+      expect: /团队及设置备用入口/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "this.openAlternateRoot(false);", "", 'R806 丢失右键入口') }),
+    },
+    {
+      name: 'R806 旧轮退场误关新菜单',
+      expect: /旧弹层退场关闭了新弹层/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "menu !== this.popupSerial || event.isVisible", "event.isVisible", 'R806 旧轮退场误关新菜单') }),
+    },
+    {
+      name: 'R806 抢外部点击焦点',
+      expect: /只有系统返回回焦/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "this.restoreAfterHide = wasOpened && restoreFocus;", "this.restoreAfterHide = wasOpened;", 'R806 抢外部点击焦点') }),
+    },
+    {
+      name: 'R807 触发器回焦延迟到旧定时器',
+      expect: /下一帧未回焦/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.refocusTrigger(menu);", "this.focusAfterRender('trigger');", 'R807 触发器回焦延迟到旧定时器') }),
+    },
+    {
+      name: 'R807 重复请求失效焦点',
+      expect: /祖先拒绝只尝试一次/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.getUIContext().getFocusController().requestFocus(this.pickerKey('trigger'));\n      } catch (_) {}", "this.getUIContext().getFocusController().requestFocus(this.pickerKey('trigger'));\n      } catch (_) { this.refocusTrigger(menu); }", 'R807 重复请求失效焦点') }),
+    },
+    {
+      name: 'R807 忽略外部点按',
+      expect: /过期回焦：外点/,
+      mutate: d => ({ model: replaceOnce(d.model, "token !== this.focusToken || menu !== this.popupSerial", "menu !== this.popupSerial", 'R807 忽略外部点按') }),
+    },
+    {
+      name: 'R807 忽略旧轮次',
+      expect: /过期回焦：轮次/,
+      mutate: d => ({ model: replaceOnce(d.model, "menu !== this.popupSerial || session !== this.sessionId", "session !== this.sessionId", 'R807 忽略旧轮次') }),
+    },
+    {
+      name: 'R807 忽略会话切换',
+      expect: /过期回焦：会话/,
+      mutate: d => ({ model: replaceOnce(d.model, "menu !== this.popupSerial || session !== this.sessionId", "menu !== this.popupSerial", 'R807 忽略会话切换') }),
+    },
+    {
+      name: 'R807 忽略重开',
+      expect: /过期回焦：已重开/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.opened || this.busy) { return; }\n      try {", "this.busy) { return; }\n      try {", 'R807 忽略重开') }),
+    },
+    {
+      name: 'R807 忽略忙碌',
+      expect: /过期回焦：忙碌/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.opened || this.busy) { return; }\n      try {", "this.opened) { return; }\n      try {", 'R807 忽略忙碌') }),
+    },
+    {
+      name: 'R806 系统 Esc 丢失回焦',
+      expect: /只有系统返回回焦/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "this.restoreAfterHide = true;", "this.restoreAfterHide = false;", 'R806 系统 Esc 丢失回焦') }),
+    },
+    {
+      name: 'R804 模型与推理文案互换',
+      expect: /模型页文案使用重试/,
+      mutate: (d) => ({ model: replaceOnce(d.model, "this.pane === 'effort' ? $r('app.string.desktop_chat_model_reload')",
+        "this.pane === 'models' ? $r('app.string.desktop_chat_model_reload')", 'retry text') }),
+    },
+    {
+      name: 'R804 测量仍用统一重载宽度',
+      expect: /错误行留重试位/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'this.popupLabelWidth(this.retryLabel(), Fs.MICRO, 600)',
+        "this.popupLabelWidth($r('app.string.desktop_chat_model_reload'), Fs.MICRO, 600)", 'retry measurement') }),
+    },
+    {
+      name: 'R804 按钮仍用统一重试文案',
+      expect: /错误行按钮与测量/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'Button(this.retryLabel(),',
+        "Button($r('app.string.desktop_common_retry'),", 'retry button') }),
+    },
+    {
+      name: 'R804 官方 Off 未隐藏',
+      expect: /官方隐藏非默认 Off/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "const hideOff = (model.provider === 'deepseek-account'",
+        "const hideOff = false && (model.provider === 'deepseek-account'", '官方 Off 未隐藏') }),
+    },
+    {
+      name: 'R804 默认 Off 错误隐藏',
+      expect: /默认 Off 必须保留/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "model.defaultEffort !== 'off';",
+        "true;", '默认 Off 错误隐藏') }),
+    },
+    {
+      name: 'R804 隐藏项参与测量',
+      expect: /隐藏项不参与测宽/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "const choices = this.effortChoices();\n    let width =",
+        "const choices = this.selectedModel()?.efforts ?? [];\n    let width =", '隐藏项参与测量') }),
+    },
+    {
+      name: 'R804 遗漏重载恢复',
+      expect: /重载保持键盘高亮/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "this.updateResults(this.query, changed ? -1 : this.explicitIndex);",
+        "this.updateResults(this.query);", '遗漏重载恢复') }),
+    },
+    {
+      name: 'R804 搜索复位落回勾选行',
+      expect: /输入或清空查询/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "this.updateResults('', 0); this.focusAfterRender('search');",
+        "this.updateResults(''); this.focusAfterRender('search');", '搜索复位落回勾选行') }),
+    },
+    {
+      name: 'R804 旧回调越过查询版本',
+      expect: /过期帧不能重复滚动/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "rows === this.rows && version === this.chooseVersion",
+        "version === this.chooseVersion", '旧回调越过查询版本') }),
+    },
+    {
+      name: 'R804 重试键误提交高亮模型',
+      expect: /重试键盘不提交模型/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "this.searchFocused && this.canSearch() ? this.rows[this.highlighted]",
+        "this.canSearch() ? this.rows[this.highlighted]", '重试键误提交高亮模型') }),
+    },
+    {
+      name: 'R804 聚焦被隐藏的等级',
+      expect: /隐藏项不抢焦点/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "this.effortKey(choices.includes(selected) ? selected : choices[0])",
+        "this.effortKey(selected)", '聚焦被隐藏的等级') }),
+    },
+    {
+      name: 'R804 推理加载失败测量遗漏',
+      expect: /推理页加载失败重算宽度/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "let width = this.problem ? this.issueWidth() : 0;",
+        "let width = 0;", '推理加载失败测量遗漏') }),
+    },
+    {
+      name: 'R804 完整警告测量被丢弃',
+      expect: /警告测量完整译文含重试/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "this.popupLabelWidth(this.issueText(failure), Fs.MICRO)",
+        "this.popupLabelWidth(failure?.message ?? this.problem, Fs.MICRO)", '完整警告测量被丢弃') }),
+    },
+    {
+      name: 'R804 推理页未显示重试',
+      expect: /推理页缺少重试/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "        if (this.problem) { this.CatalogIssue(this.issueText(), false) }\n        if (this.effortChoices()",
+        "        if (this.effortChoices()", '推理页未显示重试') }),
+    },
+    {
+      name: 'R804 提交后清理丢失',
+      expect: /提交目标或完成/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "if (version !== this.chooseVersion) { return; }\n    this.pendingSelection = undefined;",
+        "if (version !== this.chooseVersion) { return; }", '提交后清理丢失') }),
+    },
+    {
+      name: 'R804 跨模型出现等待态',
+      expect: /不误标同提供方其他模型/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "pending.modelId === this.selection?.modelId && pending.effort === id",
+        "pending.effort === id", '跨模型出现等待态') }),
+    },
+    {
+      name: 'R804 推理等级等待错位',
+      expect: /不误标旧等级/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "pending.effort === id;",
+        "true;", '推理等级等待错位') }),
+    },
+    {
+      name: 'R804 提交行丢失等待态',
+      expect: /提交目标或完成/,
+      mutate: (d) => ({ model: replaceOnce(d.model,
+        "if (desktopModelMatches(row, this.pendingSelection)) { this.PendingMark() }",
+        "if (false) { this.PendingMark() }", '提交行丢失等待态') }),
+    },
     {
       name: 'B-08 DrillRow 值色回退 font_secondary',
       expect: /\[B-08\]/,
@@ -827,15 +1452,15 @@ export function selfTest(data) {
       name: 'FOCUS requestFocus 异常未吞掉',
       expect: /\[FOCUS\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "      try {\n        this.getUIContext().getFocusController().requestFocus(id);\n      } catch (_) {}",
-        "      this.getUIContext().getFocusController().requestFocus(id);", 'focus catch') }),
+        "        this.getUIContext().getFocusController().requestFocus(id);\n      } catch (_) {",
+        "        this.getUIContext().getFocusController().requestFocus(id);\n      } catch (_) { throw _;", 'focus catch') }),
     },
     {
       name: 'FOCUS close(true) 丢了回焦 trigger',
       expect: /\[FOCUS\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "if (restoreFocus) { this.focusAfterRender('trigger', true); }",
-        'if (restoreFocus) { }', 'close restore focus') }),
+        "if (restore) { this.refocusTrigger(menu); }",
+        'if (restore) { }', 'close restore focus') }),
     },
     {
       name: 'FOCUS 会话变化后旧计时器仍执行',
@@ -847,8 +1472,8 @@ export function selfTest(data) {
       name: 'FOCUS 菜单面板变化后旧计时器仍执行',
       expect: /\[FOCUS\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        'if (restoreTrigger ? opened : this.pane !== pane) { return; }',
-        'if (restoreTrigger ? opened : false) { return; }', 'focus pane guard') }),
+        'if (this.pane !== pane) { return; }',
+        '', 'focus pane guard') }),
     },
     {
       name: 'R534 窄态模型触发器宽度回退 28',
@@ -950,8 +1575,8 @@ export function selfTest(data) {
       name: 'R574 CatalogIssue 行高退回裸 16',
       expect: /\[R574\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        'Text(name).fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_META_LINE)',
-        'Text(name).fontSize(Fs.MICRO).lineHeight(16)', 'issue line') }),
+        'Text(message).fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_META_LINE)',
+        'Text(message).fontSize(Fs.MICRO).lineHeight(16)', 'issue line') }),
     },
     {
       name: 'R574 加载状态行高退回裸 18',
@@ -981,8 +1606,8 @@ export function selfTest(data) {
       name: 'R574 ModelRow 勾选槽丢失',
       expect: /\[R574\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        'Stack() {\n          if (desktopModelMatches(row, this.selection)) {',
-        'if (desktopModelMatches(row, this.selection)) {', 'model check slot') }),
+        'Stack() {\n          if (desktopModelMatches(row, this.pendingSelection)) {',
+        'if (desktopModelMatches(row, this.pendingSelection)) {', 'model check slot') }),
     },
     {
       name: 'R574 分组间距丢失',
@@ -1042,8 +1667,54 @@ export function selfTest(data) {
       name: 'R597 popupWidth 不区分 root 240 与面板 420',
       expect: /\[R597\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "const target = this.pane === 'root' || this.pane === 'team' ? MODEL_PICKER_ROOT_WIDTH : MODEL_PICKER_PANE_WIDTH;",
+        "const target = this.pane === 'root' || this.pane === 'team' ? MODEL_PICKER_ROOT_WIDTH : this.popupNaturalWidth;",
         'const target = MODEL_PICKER_PANE_WIDTH;', 'popup root width') }),
+    },
+    {
+      name: 'R597 恢复固定 420 宽',
+      expect: /短模型收窄到下限/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'MODEL_PICKER_ROOT_WIDTH : this.popupNaturalWidth;',
+        'MODEL_PICKER_ROOT_WIDTH : MODEL_PICKER_PANE_WIDTH;', 'fixed width') }),
+    },
+    {
+      name: 'R597 忽略徽章间距',
+      expect: /含徽章和勾选槽/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'badge ? 4 + 16 + this.popupLabelWidth',
+        'badge ? 16 + this.popupLabelWidth', 'badge gap') }),
+    },
+    {
+      name: 'R597 搜索时重复测字',
+      expect: /重复搜索/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'this.popupLabelWidths.set(key, width);',
+        '', 'cache width') }),
+    },
+    {
+      name: 'R597 推理强度丢失勾选槽',
+      expect: /推理强度更新/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'MODEL_PICKER_OPTION_INSET + this.popupLabelWidth(this.effortLabel(id),',
+        'this.popupLabelWidth(this.effortLabel(id),', 'effort width') }),
+    },
+    {
+      name: 'R597 关闭后保留文字缓存',
+      expect: /关闭释放文字缓存/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'this.popupFontListener = -1;\n    this.popupLabelWidths.clear();',
+        'this.popupFontListener = -1;', 'cache clear') }),
+    },
+    {
+      name: 'R597 长目录首批失去预算上限',
+      expect: /长目录首批预算/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'MODEL_PICKER_MEASURE_BATCH: number = 32;',
+        'MODEL_PICKER_MEASURE_BATCH: number = 4096;', 'batch bound') }),
+    },
+    {
+      name: 'R597 字号改变后仍用旧缓存',
+      expect: /1.5 倍字号/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'if (pixels !== this.popupFontPixels)', 'if (false)', 'font scale') }),
+    },
+    {
+      name: 'R597 未取消排队测量',
+      expect: /撤销测量定时器/,
+      mutate: (d) => ({ model: replaceOnce(d.model, 'clearTimeout(this.popupMeasureTimer);', '', 'cancel width timer') }),
     },
     {
       name: 'R597 渲染期 popupWidth 退回同步查窗口',
@@ -1111,8 +1782,8 @@ export function selfTest(data) {
       name: 'R597 aboutToDisappear 未释放视口监听',
       expect: /\[R597\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        'aboutToDisappear(): void {\n    this.chooseVersion++;\n    this.cancelFocusPending();\n    this.releasePopupViewport();\n  }',
-        'aboutToDisappear(): void {\n    this.chooseVersion++;\n    this.cancelFocusPending();\n  }', 'popup disappear release') }),
+        'aboutToDisappear(): void {\n    this.popupSerial++;\n    this.restoreAfterHide = false;\n    this.chooseVersion++;\n    this.pendingSelection = undefined;\n    this.saving = false;\n    this.cancelFocusPending();\n    this.releasePopupViewport();\n  }',
+        'aboutToDisappear(): void {\n    this.popupSerial++;\n    this.restoreAfterHide = false;\n    this.chooseVersion++;\n    this.pendingSelection = undefined;\n    this.saving = false;\n    this.cancelFocusPending();\n  }', 'popup disappear release') }),
     },
     {
       name: 'FOCUS 旧轮 focusToken 未失效',

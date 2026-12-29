@@ -192,20 +192,22 @@ const MODEL_PICKER_IDENTITIES = {
   },
   'picker-model-row': {
     builder: 'ModelRow',
-    desc: 'ModelRow 模型行：key pickerKey(this.rowPart(row)) / 点击 chooseModel(row) / Badge + Blank 结构',
+    desc: 'ModelRow 模型行：名称、徽标、选中勾和 chooseModel(row) 操作',
     match: ({ chain, block }) => chain.includes('.key(this.pickerKey(this.rowPart(row)))')
       && chain.includes('.onClick(():void=>{this.chooseModel(row);})')
-      && block.includes('this.Badge(row)') && block.includes('Blank()'),
+      && block.includes('Text(row.modelName)') && block.includes('this.Badge(row)')
+      && block.includes("Image($r('app.media.dsh_dock_check')).width(14).height(14)"),
   },
   'picker-catalog-reload': {
     builder: 'CatalogIssue',
-    desc: 'CatalogIssue 重载按钮：标签 desktop_chat_model_reload / 点击 onLoad(true)',
-    match: ({ chain, args0 }) => args0 === "$r('app.string.desktop_chat_model_reload')"
+    desc: 'CatalogIssue 模型页重试 / 推理页重新加载，均点击 onLoad(true)',
+    match: ({ chain, args0, src }) => args0 === 'this.retryLabel()'
+      && norm(stripComments(src)).includes("privateretryLabel():Resource{returnthis.pane==='effort'?$r('app.string.desktop_chat_model_reload'):$r('app.string.desktop_common_retry');}")
       && chain.includes('.onClick(():void=>{this.onLoad(true);})'),
   },
   'picker-settings': {
-    builder: 'ModelList',
-    desc: 'ModelList 设置入口：标签 desktop_chat_model_settings / key pickerKey(settings) / 点击 close+onSettings',
+    builder: 'Popup',
+    desc: 'Popup 备用根菜单设置入口：标签 desktop_chat_model_settings / key pickerKey(settings) / 点击 close+onSettings',
     match: ({ chain, args0 }) => args0 === "$r('app.string.desktop_chat_model_settings')"
       && chain.includes(".key(this.pickerKey('settings'))")
       && chain.includes('.onClick(():void=>{this.close();this.onSettings();})'),
@@ -220,9 +222,10 @@ const MODEL_PICKER_IDENTITIES = {
   'picker-trigger': {
     builder: 'build',
     desc: "build 触发器：key pickerKey('trigger') / size triggerSize() / 点击 show(false) / bindPopup(Popup)",
-    match: ({ chain, block }) => chain.includes(".key(this.pickerKey('trigger'))")
+    match: ({ chain, block, src }) => chain.includes(".key(this.pickerKey('trigger')).id(this.pickerKey('trigger'))")
       && chain.includes('.size(this.triggerSize())')
-      && chain.includes('.onClick(():void=>{this.show(false);})')
+      && chain.includes('.onClick(():void=>{this.clickTrigger();})')
+      && norm(stripComments(src)).includes('privateclickTrigger():void{if(this.suppressRelease){this.suppressRelease=false;return;}this.show(false);}')
       && chain.includes('.bindPopup(this.opened,{builder:this.Popup(),')
       && block.includes('this.Badge(this.selectedModel())'),
   },
@@ -237,7 +240,7 @@ function pickerIdentityHits(src, scopes, rows, identityId) {
     const chain = norm(stripComments(row.call.chain));
     const args0 = norm(stripComments((row.call.args[0] ?? '').trim()));
     const block = norm(stripComments(row.call.block));
-    if (def.match({ chain, args0, block })) hits.push(row);
+    if (def.match({ chain, args0, block, src })) hits.push(row);
   }
   return hits;
 }
@@ -1002,15 +1005,25 @@ export function selfTest() {
     if (src.split(old).length - 1 !== 1) throw new Error('self-test: trigger 身份 key 替换点不唯一');
     return src.replace(old, ".key(this.pickerKey('trigger-lost'))");
   });
+  mutateSource('picker-trigger-click-lost', 'RESIDUAL_CHANGED', MODEL_PICKER_FILE, src => {
+    const old = 'this.show(false);';
+    if (src.split(old).length - 1 !== 1) throw new Error('self-test: 普通点击锚点不唯一');
+    return src.replace(old, 'this.show(false, true);');
+  });
   mutateSource('picker-identity-wrong-builder', 'LEDGER_NO_NORMAL', MODEL_PICKER_FILE, src => {
     const old = 'private DrillRow(id: string, label: ResourceStr, value: ResourceStr) {';
     if (src.split(old).length - 1 !== 1) throw new Error('self-test: DrillRow builder 声明替换点不唯一');
     return src.replace(old, 'private DrillRowMoved(id: string, label: ResourceStr, value: ResourceStr) {');
   });
   mutateSource('picker-identity-wrong-label', 'LEDGER_NO_NORMAL', MODEL_PICKER_FILE, src => {
-    const old = "$r('app.string.desktop_chat_model_reload')";
+    const old = "Button(this.retryLabel()";
     if (src.split(old).length - 1 !== 1) throw new Error('self-test: CatalogIssue 标签替换点不唯一');
-    return src.replace(old, "$r('app.string.desktop_chat_model_reload_x')");
+    return src.replace(old, "Button($r('app.string.desktop_chat_model_reload')");
+  });
+  mutateSource('picker-identity-wrong-effort-label', 'LEDGER_NO_NORMAL', MODEL_PICKER_FILE, src => {
+    const old = "$r('app.string.desktop_chat_model_reload')";
+    if (src.split(old).length - 1 !== 1) throw new Error('self-test: 推理页重载标签替换点不唯一');
+    return src.replace(old, "$r('app.string.desktop_common_retry')");
   });
   mutateSource('picker-identity-duplicate', 'PICKER_IDENTITY', MODEL_PICKER_FILE, src => {
     const old = "\n  }\n\n  @Builder\n  private PaneTitle(title: ResourceStr) {";

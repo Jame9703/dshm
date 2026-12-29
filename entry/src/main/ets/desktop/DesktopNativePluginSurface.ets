@@ -718,6 +718,9 @@ export interface DesktopNativePluginSection {
   id: string;
   label: string;
   before?: string;
+  /** 注册来源仅用于完整设置页与宿主清单核对，不进导航缓存。 */
+  ownerModule?: string;
+  catalogRev?: string;
 }
 
 /** command-menu 搜索框快照：仅在原版 popup 可搜索时非 null；query / placeholder 均有界。 */
@@ -2360,6 +2363,12 @@ export function parseDesktopNativePluginSnapshot(text: string): DesktopNativePlu
     if (sectionIds.has(id)) { continue; }
     sectionIds.add(id);
     const section: DesktopNativePluginSection = { id: id, label: getString(rows[i], 'label') ?? '' };
+    const owner: string = getString(rows[i], 'ownerModule') ?? '';
+    const rev: string = getString(rows[i], 'catalogRev') ?? '';
+    if (owner.length > 0 && owner.length <= 512 && owner.length !== 200 && rev.length > 0 && rev.length <= 256) {
+      section.ownerModule = owner;
+      section.catalogRev = rev;
+    }
     const before = getString(rows[i], 'before');
     if (before !== undefined && /^[a-z][a-z-]{0,47}$/.test(before)) { section.before = before; }
     sections.push(section);
@@ -7790,6 +7799,12 @@ export struct DesktopNativePluginSurface {
         var panel = ${panelMode} && exactSession && globalThis.__DSHM_NATIVE_PLUGIN_SURFACE_MODE__ === 'session-panel';
         var sidebar = ${sidebarMode} && value.mode === ${JSON.stringify(this.mode)};
         var list = Array.isArray(value.sections) ? value.sections : [];
+        // 旧版会将 module 截到 200。缺项、重复、裁剪均只保留原有导航字段，不提供撤销依据。
+        var catalogRev = api.mode === 'settings' && value.mode === 'settings' && value.ready === true && !value.error &&
+          typeof value.settingsCatalogRev === 'string' && value.settingsCatalogRev.length <= 256 &&
+          list.length <= ${MAX_SECTIONS} && list.every(r => r && typeof r.id === 'string' && r.id &&
+            typeof r.module === 'string' && r.module.length > 0 && r.module.length !== 200 && r.module.length <= 512) &&
+          new Set(list.map(r => r.id)).size === list.length ? value.settingsCatalogRev : '';
         var sections = [];
         for (var i = 0; i < list.length && sections.length < ${MAX_SECTIONS}; i++) {
           var row = list[i];
@@ -7797,6 +7812,7 @@ export struct DesktopNativePluginSurface {
           var id = typeof row.id === "string" ? row.id : "";
           if (!id) { continue; }
           sections.push({ id: id, label: typeof row.label === "string" ? row.label : "",
+            ownerModule: catalogRev ? row.module : undefined, catalogRev: catalogRev || undefined,
             before: value.mode === 'settings' && typeof row.before === 'string' && row.before.length <= 48 ?
               row.before : undefined });
         }

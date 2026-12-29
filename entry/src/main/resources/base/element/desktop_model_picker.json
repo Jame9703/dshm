@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "desktop_model_picker_action_error",
+      "value": "模型操作失败：%s"
+    },
+    {
+      "name": "desktop_model_picker_provider_warning",
+      "value": "%1$s 加载失败：%2$s"
+    },
+    {
+      "name": "desktop_model_picker_efforts_empty",
+      "value": "当前模型未提供推理等级。"
+    },
+    {
+      "name": "desktop_model_picker_more_hint",
+      "value": "长按、右键或按 Shift+F10 打开更多选项。"
+    }
+  ]
+}

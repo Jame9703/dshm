@@ -275,6 +275,7 @@ import { DesktopDirectWorkspaceLease, DesktopDirectWorkspaceEpoch,
 import { readDesktopLastPage, saveDesktopLastPage } from '../desktop/DesktopLastPage';
 import { desktopPluginSectionId, desktopPluginSectionsOwnedBy, encodeDesktopPluginSections, PLUGIN_SECTIONS_EMPTY,
   desktopPluginSectionsEpoch, PLUGIN_SECTIONS_EPOCH, PLUGIN_SECTIONS_OWNER, readDesktopPluginSections,
+  acceptDesktopPluginSectionSource, desktopPluginSectionEvidenceRev, retiredDesktopPluginSections,
   registeredDesktopPluginSection, saveDesktopPluginSections }
   from '../desktop/DesktopPluginSections';
 import { parseDesktopSurfaceManifest, SURFACE_MANIFEST_RETRY_DELAY_MS, SURFACE_MANIFEST_TIMEOUT_MS,
@@ -1418,6 +1419,8 @@ struct DesktopWorkspace {
   private compatibleClientPluginsGeneration: number = 0;
   // 多窗口共享目录，单窗口请求代次无法拦住另一窗口在清空前发出的清单和旧文档回报。
   private pluginSectionsRequestEpoch: number = -1;
+  private pluginSectionsRequestRev: string = '';
+  private pluginSectionsManifest: DesktopSurfaceManifest | undefined = undefined;
   private pluginSectionsSourceEpoch: number = -1;
   /**
    * R29-1（M2）：表面清单 rev+release 缓存状态机。
@@ -2901,10 +2904,15 @@ struct DesktopWorkspace {
    * 只在当前还没有目录时填：插件面刚报上来的那一份更新，不能被旧的持久化值盖掉。
    */
   private restorePluginSettingsSections(): void {
+    this.pluginSectionsManifest = undefined;
     const key: string = desktopWorkspaceSelectionHost(this.hostUrl);
     if (!key) { return; }
     const current: string = AppStorage.get<string>('dshPluginSettingsSections') ?? '';
-    const sameOwner: boolean = AppStorage.get<string>(PLUGIN_SECTIONS_OWNER) === key;
+    const previousOwner: string = AppStorage.get<string>(PLUGIN_SECTIONS_OWNER) ?? '';
+    const sameOwner: boolean = previousOwner === key;
+    if (!sameOwner && previousOwner) {
+      AppStorage.setOrCreate<number>(PLUGIN_SECTIONS_EPOCH, desktopPluginSectionsEpoch() + 1);
+    }
     this.pluginSectionsSourceEpoch = sameOwner && current === PLUGIN_SECTIONS_EMPTY ? -1 : desktopPluginSectionsEpoch();
     if (sameOwner && current.length > 0) { return; }
     // 先撤销旧归属，再清镜像，避免 @Watch 把旧值写到新宿主或把换绑写成卸载。
@@ -2931,28 +2939,41 @@ struct DesktopWorkspace {
    *
    * 后到的报到更全：拿它覆盖前一份，而不是只认第一次。
    */
-  private acceptBootstrapPluginSections(rows: DesktopNativePluginSection[]): void {
+  private acceptBootstrapPluginSections(rows: DesktopNativePluginSection[], full: boolean = false): void {
     // readCatalog 在注册表不可读时也会报 []。完整页 ready、域就绪和缓存命中均不能证明卸载。
     if (!this.pageActive || !desktopPluginSectionsOwnedBy(this.hostUrl) ||
       this.pluginSectionsSourceEpoch !== desktopPluginSectionsEpoch() ||
       AppStorage.get<string>('dshPluginSettingsSections') === PLUGIN_SECTIONS_EMPTY ||
       (this.surfaceManifestKnown && !this.surfaceManifestHasThirdParty)) { return; }
     const value: string = encodeDesktopPluginSections(rows);
+    if (!full) {
+      this.armPluginBootstrapSettle();
+    }
+    if (value.length > 0 && !acceptDesktopPluginSectionSource(rows, value,
+      this.surfaceManifestKnown ? this.pluginSectionsManifest : undefined, full)) { return; }
     if (value.length > 0 && AppStorage.get<string>('dshPluginSettingsSections') !== value) {
       AppStorage.setOrCreate<string>('dshPluginSettingsSections', value);
     }
-    this.armPluginBootstrapSettle();
   }
 
   /** 只有在共享空标记发布后发出的新清单，才可重新放行本窗口的目录。 */
-  private confirmEmptyPluginSections(empty: boolean): void {
+  private confirmEmptyPluginSections(empty: boolean, manifest: DesktopSurfaceManifest): void {
     const epoch: number = desktopPluginSectionsEpoch();
     if (!this.pageActive || !desktopPluginSectionsOwnedBy(this.hostUrl) || this.pluginSectionsRequestEpoch !== epoch) { return; }
+    this.pluginSectionsManifest = manifest;
     const current: string = AppStorage.get<string>('dshPluginSettingsSections') ?? '';
     if (empty) {
+      if (!manifest.catalogComplete) { return; }
       this.pluginSectionsSourceEpoch = -1;
       AppStorage.setOrCreate<number>(PLUGIN_SECTIONS_EPOCH, epoch + 1);
       AppStorage.setOrCreate<string>('dshPluginSettingsSections', PLUGIN_SECTIONS_EMPTY);
+      return;
+    }
+    const retired: string = retiredDesktopPluginSections(manifest, this.pluginSectionsRequestRev);
+    if (retired) {
+      this.pluginSectionsSourceEpoch = epoch + 1;
+      AppStorage.setOrCreate<number>(PLUGIN_SECTIONS_EPOCH, epoch + 1);
+      AppStorage.setOrCreate<string>('dshPluginSettingsSections', retired);
       return;
     }
     this.pluginSectionsSourceEpoch = epoch;
@@ -3431,6 +3452,7 @@ struct DesktopWorkspace {
     this.compatibleManifestRequestHost = host;
     const generation: number = ++this.compatibleClientPluginsGeneration;
     this.pluginSectionsRequestEpoch = desktopPluginSectionsEpoch();
+    this.pluginSectionsRequestRev = desktopPluginSectionEvidenceRev();
     this.prewarmTimingLog('manifest.start', 'gen=' + generation);
     const settleManifest = (): void => {
       if (this.compatibleManifestRequestData === data && this.compatibleManifestRequestHost === host) {
@@ -3711,7 +3733,7 @@ struct DesktopWorkspace {
     this.surfaceManifestRev = manifest.rev;
     this.surfaceReleaseKey = manifest.releaseKey;
     this.registerChatImport(manifest);
-    this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient);
+    this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient, manifest);
     if (!manifest.hasThirdPartyClient) {
       this.acceptCompatibleClientPlugins(false);
       this.cancelSurfaceRound();
@@ -3820,6 +3842,9 @@ struct DesktopWorkspace {
    */
   private acceptSurfaceProbeSnapshot(report: DesktopSurfaceProbeReport): void {
     if (report.mode === DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS) {
+      if (report.fullSettings && report.domainRegistry !== null && report.sections.length > 0 && report.sections[0].catalogRev) {
+        this.acceptBootstrapPluginSections(report.sections, true);
+      }
       if (report.domainRegistry !== null) { this.mirrorSurfaceDomainRows(report.domainRegistry); }
       if (this.surfaceRoundId > 0) {
         this.resetSurfaceSettle(this.surfaceRoundSettings, report);
@@ -3882,7 +3907,10 @@ struct DesktopWorkspace {
         rev: this.surfaceManifestRev,
         release: this.surfaceReleaseKey,
         savedAt: Date.now(),
-        sections: filterSurfaceSections(settings.sections),
+        // 旧文档可能晚于新清单回报。仅缓存已被本代目录接收的行，避免下次冷启复活。
+        sections: this.pluginSectionsSourceEpoch === desktopPluginSectionsEpoch() && desktopPluginSectionsOwnedBy(this.hostUrl) &&
+          encodeDesktopPluginSections(settings.sections) === AppStorage.get<string>('dshPluginSettingsSections') ?
+          filterSurfaceSections(settings.sections) : [],
         sidebarSlots: filterSurfaceSidebarSlots(settings.sidebarSlots),
         sidebarPanelSlots: filterSurfaceSidebarPanels(settings.sidebarPanelSlots),
         forgeReview: settings.forgeReview === true,

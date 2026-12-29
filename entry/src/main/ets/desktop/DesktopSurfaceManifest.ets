@@ -58,6 +58,8 @@ export interface DesktopSurfaceManifest {
   hasInspectorEntry: boolean;
   /** entries 已由本份清单精确给出（false = 走保守回退）。 */
   entriesKnown: boolean;
+  /** 所有模块行和计数均已核对。仅此条件下才以缺项判断已卸载。 */
+  catalogComplete: boolean;
 }
 
 /** rev 规则：1..256 字符、仅 `[A-Za-z0-9._:-]`。 */
@@ -154,9 +156,22 @@ export function parseDesktopSurfaceManifest(result: RpcResult | undefined): Desk
   const limit: number = rawEntries.length < SURFACE_MANIFEST_ENTRIES_MAX ?
     rawEntries.length : SURFACE_MANIFEST_ENTRIES_MAX;
   let hasInspector: boolean = false;
+  const moduleIds = new Set<string>();
+  // 未上报 ID 列表与明确上报空数组不同，前者不能作为清空已有导航的依据。
+  const thirdPartyIds: Object[] | undefined = getArray(payload, 'thirdPartyClientIds');
+  let thirdPartyCount: number = 0;
+  let complete: boolean = limit === rawEntries.length && getNumber(payload, 'entryCount') === limit;
   for (let i = 0; i < limit; i++) {
     const entry: DesktopSurfaceManifestEntry | undefined = parseSurfaceManifestEntry(rawEntries[i]);
-    if (entry === undefined) { continue; }
+    if (entry === undefined) { complete = false; continue; }
+    if (moduleIds.has(entry.id) || /\s/.test(entry.id) || getBoolean(rawEntries[i], 'thirdParty') === undefined) {
+      complete = false;
+    }
+    moduleIds.add(entry.id);
+    if (entry.thirdParty) {
+      if (thirdPartyIds === undefined || thirdPartyIds[thirdPartyCount] !== entry.id) { complete = false; }
+      thirdPartyCount++;
+    }
     if (entry.id === SURFACE_INSPECTOR_CLIENT_ID) { hasInspector = true; }
     entries.push(entry);
   }
@@ -172,7 +187,9 @@ export function parseDesktopSurfaceManifest(result: RpcResult | undefined): Desk
     clientEntries: entries,
     entryCount: entries.length,
     hasInspectorEntry: hasInspector,
-    entriesKnown: true
+    entriesKnown: true,
+    catalogComplete: complete && thirdPartyIds !== undefined && thirdPartyCount === thirdPartyIds.length &&
+      getNumber(payload, 'thirdPartyClientCount') === thirdPartyCount && hasThirdParty === (thirdPartyCount > 0)
   };
 }
 

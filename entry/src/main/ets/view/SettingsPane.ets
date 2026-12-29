@@ -64,7 +64,7 @@ import { DesktopSettingsDomainSlot, DesktopSettingsDomainRegistry, DesktopDomain
   from '../desktop/DesktopSettingsDomainSlot';
 import type { DesktopSettingsDomainRegistration } from '../desktop/DesktopSettingsDomainSlot';
 import { decodeSurfaceDomainRows } from '../desktop/DesktopSurfaceCache';
-import { PLUGIN_SECTION_ID_PREFIX, PLUGIN_SECTIONS_EMPTY, PLUGIN_SECTIONS_VERSION_PREFIX,
+import { PLUGIN_SECTION_ID_PREFIX, PLUGIN_SECTIONS_EMPTY, PLUGIN_SECTIONS_RETIRED, PLUGIN_SECTIONS_VERSION_PREFIX,
   desktopPluginSectionId, desktopPluginSectionInCatalog, desktopPluginSectionsOwnedBy, validDesktopPluginSectionId }
   from '../desktop/DesktopPluginSections';
 import { parseSettingsSurfacePoolCommand, settingsSurfacePoolOwnerToken, settingsSurfacePoolParkedForOwner,
@@ -2085,8 +2085,10 @@ export struct SettingsPane {
   }
 
   private retireEmptyPluginSection(section: string): boolean {
-    if (this.pluginSectionsJson !== PLUGIN_SECTIONS_EMPTY || !desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl) ||
-      this.pluginSectionIdOf(section).length === 0) { return false; }
+    const id: string = this.pluginSectionIdOf(section);
+    if (!id || !desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl)) { return false; }
+    if (this.pluginSectionsJson !== PLUGIN_SECTIONS_EMPTY && !(this.pluginSectionsJson.startsWith(PLUGIN_SECTIONS_RETIRED) &&
+      desktopPluginSectionInCatalog(this.pluginSectionsJson.substring(PLUGIN_SECTIONS_RETIRED.length), id))) { return false; }
     this.onSelectSection('settings.native-plugin-interfaces');
     return true;
   }

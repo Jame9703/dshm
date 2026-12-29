@@ -4189,14 +4189,15 @@ let slotLedger = null;
 
 /**
  * 设置面的可见状态。原生拿到的 `snapshot()` 就是它的结构化投影。
- * `catalog` 只存 `{id,label}`（原生只认这两个字段）。
+ * catalogRev 只标识读取目录当时已稳定的客户端图，不代表目录本身完整。
  */
 const state = {
 	ready: false,
 	selected: '',
 	sectionChosen: false,
 	closeRequested: false,
-	catalog: []
+	catalog: [],
+	catalogRev: ''
 };
 
 /**
@@ -4769,7 +4770,7 @@ const NATIVE_SECTION_ANCHORS = new Set([
  * 从槽位台账现读 ArkUI 插件设置页的分区目录。
  *
  * 采用 `entriesOfSlot` 的生效项，保留第三方分区的注册顺序、order 和当前标签。
- * 随包分区由 ArkUI 设置页承接。无法读取生效项时返回空目录。
+ * 随包分区由 ArkUI 设置页承接。读取失败不能给空目录附加版本。
  *
  * @param ctx - 客户端根上下文。
  * @returns 第三方目录行及紧随其后的已注册官方分区。原生只把 before 用作排序锚点。
@@ -4779,9 +4780,9 @@ function readCatalog(ctx) {
 	try {
 		entries = ctx.slots.entriesOfSlot(SECTION_SLOT);
 	} catch (error) {
-		return [];
+		return null;
 	}
-	if (!Array.isArray(entries)) return [];
+	if (!Array.isArray(entries)) return null;
 	const rows = [];
 	const seen = new Set();
 	for (const entry of entries) {
@@ -4804,10 +4805,21 @@ function readCatalog(ctx) {
 			before = id;
 			continue;
 		}
-		const moduleId = entry.module.slice(0, 200);
+		// 与 DesktopSurfaceManifest 的 id 上限一致，截断前缀不能作为卸载依据。
+		const moduleId = entry.module.length <= 512 ? entry.module : '';
 		catalog.push({ id, label: resolveLabel(entry), module: moduleId, before });
 	}
 	return catalog.reverse();
+}
+
+function settingsGraphRev(ctx) {
+	try {
+		const modules = clientService(ctx, 'modules');
+		const status = storeSnapshot(modules?.entries?.state);
+		if (status?.syncing !== false || !Array.isArray(status.failures) || status.failures.length) return '';
+		const rev = modules.manifest?.rev;
+		return typeof rev === 'string' && rev.length <= 256 && /^[A-Za-z0-9._:-]+$/.test(rev) ? rev : '';
+	} catch (error) { return ''; }
 }
 
 function sameCatalog(left, right) {
@@ -4825,7 +4837,12 @@ function sameCatalog(left, right) {
  */
 function syncCatalog(ctx) {
 	if (activeMode === MODE_GENERAL_EXTENSIONS) return;
-	const next = readCatalog(ctx);
+	const rev = settingsGraphRev(ctx);
+	const rows = readCatalog(ctx);
+	const next = rows ?? [];
+	const observed = rows && rev && rev === settingsGraphRev(ctx) ? rev : '';
+	const revChanged = state.catalogRev !== observed;
+	state.catalogRev = observed;
 	const catalogChanged = !sameCatalog(state.catalog, next);
 	if (catalogChanged) state.catalog = next;
 	const first = next.length > 0 ? next[0].id : '';
@@ -4837,7 +4854,7 @@ function syncCatalog(ctx) {
 		}
 	}
 	if (applyRequestedSection()) selectionChanged = true;
-	if (catalogChanged || selectionChanged) notify();
+	if (catalogChanged || selectionChanged || revChanged) notify();
 }
 
 /**
@@ -4919,6 +4936,8 @@ function activateSettingsPanel(ctx, bridge) {
 function snapshot(ctx) {
 	const result = {
 		mode: activeMode,
+		settingsCatalogRev: activeMode === MODE_SETTINGS && state.catalogRev === settingsGraphRev(ctx)
+			? state.catalogRev : undefined,
 		ready: state.ready === true,
 		error: state.ready && activeMode === MODE_GENERAL_EXTENSIONS
 			&& globalThis[GENERAL_EXTENSIONS_GLOBAL]?.groupIds().length === 0 ? 'general-extensions-empty' : '',
@@ -11429,8 +11448,20 @@ function applySettingsMode(ctx, mode = MODE_SETTINGS) {
 				offLocale = ctx.locale.subscribe(() => { syncCatalog(ctx); });
 			}
 		} catch (error) { /* 同上 */ }
+		// 插件在同步期间注册后，不一定再次触发槽位变化。结算后重读，不能给旧目录套用新 rev。
+		let offEntries;
+		if (mode === MODE_SETTINGS) {
+			try {
+				const entries = clientService(ctx, 'modules')?.entries?.state;
+				offEntries = entries?.subscribe?.(() => {
+					if (settingsGraphRev(ctx)) syncCatalog(ctx);
+					else state.catalogRev = '';
+				});
+			} catch (error) { /* 旧客户端仍可通过槽位与语言变更更新目录。 */ }
+		}
 		syncCatalog(ctx);
 		return () => {
+			if (typeof offEntries === 'function') offEntries();
 			offCatalog();
 			offLocale();
 			disposeCompatUi();
@@ -11446,6 +11477,7 @@ function applySettingsMode(ctx, mode = MODE_SETTINGS) {
 			state.selected = '';
 			state.closeRequested = false;
 			state.catalog = [];
+			state.catalogRev = '';
 			removeStyles();
 		};
 	}, PKG + ': native surface mode entry');
@@ -12391,7 +12423,7 @@ function fileActionIconColors(menuIcon) {
 		if (typeof getComputedStyle === 'function' && document?.body) bodyStyle = getComputedStyle(document.body);
 	} catch (error) { /* 无 body 样式 */ }
 	const pickToken = name => {
-		for (const style of [rootStyle, bodyStyle]) {
+		for (const style of (menuIcon ? [rootStyle, bodyStyle] : [bodyStyle, rootStyle])) {
 			if (!style || typeof style.getPropertyValue !== 'function') continue;
 			try {
 				const value = String(style.getPropertyValue(name) || '').trim();
@@ -12410,7 +12442,7 @@ function fileActionIconColors(menuIcon) {
 			if (FILE_ACTION_ICON_COLOR.test(bodyColor)) fallbackColor = bodyColor;
 		} catch (error) { /* 无 fallback */ }
 	}
-	const primary = primaryToken || fallbackColor;
+	const primary = primaryToken || (FILE_ACTION_ICON_COLOR.test(fallbackColor) ? fallbackColor : '');
 	const tertiary = tertiaryToken || primary;
 	return { primary, tertiary };
 }
@@ -12430,6 +12462,15 @@ function fileActionIconEncode(xml) {
 	const data = FILE_ACTION_ICON_PREFIX + btoa(binary);
 	return data.length <= FILE_ACTION_ICON_MAX_DATA ? data : '';
 }
+// 只重着色通过白名单的静态 XML；不重新挂载插件，也不把模板透传给原生。
+function paintFileActionIcon(xml, palette) {
+	const primary = palette.primary || palette.tertiary;
+	const tertiary = palette.tertiary || palette.primary;
+	const data = fileActionIconEncode(fileActionIconTint(xml, primary));
+	const idleData = data && tertiary !== primary ? fileActionIconEncode(fileActionIconTint(xml, tertiary)) || data : data;
+	return { data, idleData, hoverData: data, tinted: true, template: xml, primary, tertiary };
+}
+
 /* R733: command-menu productIcon resolves only the real frozen ICON_SYMBOLS exported by the loaded primitives module.
  * The official SVG text is parsed by DOMParser in an inert XML document, then the existing fileActionIconData whitelist sanitizes it.
  * No page DOM/sprite lookup, no copied artwork table, no custom SVG string/attribute allowance. */
@@ -12525,13 +12566,9 @@ function fileActionIconData(svg, colors, allowStockProductIcon = false) {
 			const data = fileActionIconEncode(xml);
 			return data ? { data, idleData: data, hoverData: '', tinted: false } : null;
 		}
-		const palette = colors || fileActionIconColors();
-		const primary = palette.primary || palette.tertiary;
-		const tertiary = palette.tertiary || palette.primary;
-		const data = fileActionIconEncode(fileActionIconTint(xml, primary));
-		if (!data) return null;
-		const idleData = fileActionIconEncode(fileActionIconTint(xml, tertiary)) || data;
-		return { data, idleData, hoverData: data, tinted: true };
+		const painted = paintFileActionIcon(xml, typeof colors === 'function' ? colors() : colors);
+		// 仅颜色替换超长时保留已校验且自身在预算内的模板，切回短颜色可恢复。
+		return painted.data || fileActionIconEncode(xml) ? painted : null;
 	} catch (error) { return null; }
 }
 /** 惰性加载 stock loader 支持的真实导出；失败保持 null，不影响文字动作与快照。 */
@@ -12577,7 +12614,7 @@ function createFileActionIconResolver(options) {
 			return runtime;
 		} catch (error) { dispose(false); return null; }
 	};
-	const render = entries => {
+	const render = (entries, palette) => {
 		const result = entries.map(() => null);
 		const active = ensureRoot();
 		if (!active) return result;
@@ -12592,7 +12629,7 @@ function createFileActionIconResolver(options) {
 				const wrapper = wrappers[index];
 				const svg = wrapper && wrapper.childNodes && wrapper.childNodes.length === 1 ? wrapper.childNodes[0] : null;
 				if (svg && svg.nodeType === 1 && svg.namespaceURI === FILE_ACTION_ICON_SVG_NS) {
-					result[index] = fileActionIconData(svg, componentMode ? fileActionIconColors(true) : undefined, componentMode);
+					result[index] = fileActionIconData(svg, componentMode ? fileActionIconColors(true) : palette, componentMode);
 				}
 			});
 		} catch (error) { broken = true; }
@@ -12600,22 +12637,46 @@ function createFileActionIconResolver(options) {
 		if (broken) dispose(true);
 		return result;
 	};
+	const repaint = (cached, colors) => {
+		if (cached.primary === colors.primary && cached.tertiary === colors.tertiary) return false;
+		Object.assign(cached, paintFileActionIcon(cached.template, colors));
+		return true;
+	};
 	const apply = (item, cached) => {
 		if (cached.data) item.iconData = cached.data;
 		else delete item.iconData;
 	};
 	return {
-		resolve(items, actions) {
-			if (released || !Array.isArray(items)) return;
-			let budget = FILE_ACTION_ICON_BATCH;
-			const pending = [];
+		// 文件行通过事件推送，仅重算在用图标。这里不调用 action、when 或 icon。
+		recolor(items) {
+			if (released || componentMode) return false;
+			let colors, changed = false;
 			for (const item of items) {
+				const cached = cache.get(item.id);
+				if (!cached?.template) continue;
+				colors ??= fileActionIconColors();
+				if (repaint(cached, colors)) { apply(item, cached); changed = true; }
+			}
+			return changed;
+		},
+		hasTemplate(id) { return !!cache.get(id)?.template; },
+		resolve(items, actions, start = 0, limit = Infinity, budget = FILE_ACTION_ICON_BATCH) {
+			if (released || !Array.isArray(items)) return start;
+			let colors;
+			const palette = () => colors ??= fileActionIconColors();
+			let index = start, hits = 0;
+			const pending = [];
+			// 行内只取可见前缀。缓存中已拒绝的图标不占名额，点击复查时仍能命中后面的合法动作。
+			while (index < items.length && hits + pending.length < limit) {
+				const item = items[index++];
 				let action, icon;
 				try { action = actions.get(item.id); icon = action ? action.icon : undefined; }
 				catch (error) { icon = undefined; }
 				const cached = cache.get(item.id);
 				if (cached && cached.action === action && cached.icon === icon) {
+					if (!componentMode && cached.template) repaint(cached, palette());
 					apply(item, cached);
+					if (item.iconData) hits++;
 					continue;
 				}
 				delete item.iconData;
@@ -12625,25 +12686,28 @@ function createFileActionIconResolver(options) {
 				} else if (budget > 0) {
 					budget -= 1;
 					pending.push({ item, action, icon });
+				} else if (limit !== Infinity) {
+					index--;
+					break;
 				}
 			}
 			if (pending.length > 0) {
-				const rendered = render(pending);
+				const rendered = render(pending, palette);
 				pending.forEach((entry, index) => {
-					const icon = rendered[index];
-					const data = icon && typeof icon.data === 'string' ? icon.data : '';
-					const idleData = icon && typeof icon.idleData === 'string' ? icon.idleData : data;
-					const tinted = data.length > 0 && icon.tinted === true;
-					const cached = { action: entry.action, icon: entry.icon, data, idleData,
-						hoverData: tinted && icon && typeof icon.hoverData === 'string' ? icon.hoverData : '', tinted };
+					const cached = { action: entry.action, icon: entry.icon, ...rendered[index] };
 					cache.set(entry.item.id, cached);
 					apply(entry.item, cached);
+					if (entry.item.iconData) hits++;
 				});
+				// 前项拒绝后继续检查已缓存的候选。新渲染共享本轮剩余预算，最多四项。
+				if (limit !== Infinity && hits < limit && index < items.length) {
+					return this.resolve(items, actions, index, limit - hits, budget);
+				}
 			}
-			if (cache.size > items.length) {
-				const live = new Set(items.map(item => item.id));
-				for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
+			if (cache.size > actions.size) {
+				for (const id of cache.keys()) if (!actions.has(id)) cache.delete(id);
 			}
+			return index;
 		},
 		tone(id) {
 			const cached = !released && typeof id === 'string' ? cache.get(id) : undefined;
@@ -13122,49 +13186,59 @@ function createFileRowHost(ctx, expectedSessionId) {
 		}
 		return service;
 	};
-	const readActionState = () => {
+	// 仅在有效 lease 里解析 row 图标。每批最多四个，只有前面的 SVG 无效时才补后续项。
+	let iconTimer = null, iconObserver = null, pendingRowClick = null;
+	const finishRowClick = ready => {
+		const pending = pendingRowClick;
+		pendingRowClick = null;
+		if (pending && alive) pending(ready);
+	};
+	const stopRowIcons = () => {
+		if (iconTimer !== null) { clearTimeout(iconTimer); iconTimer = null; }
+		if (iconObserver !== null) { iconObserver.disconnect(); iconObserver = null; }
+		finishRowClick(false);
+	};
+	const readActionState = (lease, target) => {
 		const active = ensureService();
 		if (active === null) return null;
 		let list = [];
 		try { list = active.getFileActions(); } catch (error) { list = []; }
-		if (!Array.isArray(list)) list = [];
-		const actions = [], map = new Map();
-		for (const action of list) {
-			if (!action || typeof action.id !== 'string' || action.id.length === 0 || map.has(action.id)) continue;
-			map.set(action.id, action); actions.push(action);
+		const map = new Map(), candidates = [];
+		if (Array.isArray(list) && lease.rowEligible && !lease.isDir) {
+			for (const action of list) {
+				if (!action || !fileRowIdValid(action.id) || map.has(action.id)) continue;
+				map.set(action.id, action);
+				if (action.row === true && 'icon' in action && fileActionApplies(action, target, false)) candidates.push({ id: action.id });
+			}
 		}
-		const items = actions.map(action => ({ id: action.id, label: fileActionLabel(action) }));
-		if (iconResolver === null) iconResolver = createFileRowIconResolver();
-		const passes = Math.max(1, Math.ceil(items.length / FILE_ACTION_ICON_BATCH) + 1);
-		for (let pass = 0; pass < passes; pass += 1) {
-			try { iconResolver.resolve(items, map); } catch (error) { break; }
-		}
-		return { actions, items, map };
+		return { map, candidates, items: [] };
 	};
-	const collectRows = (lease, state, target) => {
+	const publishRows = (lease, items, forceEmit) => {
 		const rows = [];
-		if (lease.isDir !== false || lease.rowEligible !== true) return rows;
-		for (let index = 0; index < state.actions.length; index += 1) {
-			const action = state.actions[index], item = state.items[index];
-			if (!action || !item || !fileRowIdValid(action.id) || action.row !== true
-				|| action.icon === undefined || !fileActionApplies(action, target, false)) continue;
-			if (typeof item.iconData !== 'string' || item.iconData.length === 0) continue;
-			const variant = iconResolver !== null && typeof iconResolver.variants === 'function'
-				? iconResolver.variants(action.id) : { tone: '', idle: item.iconData, hover: '' };
-			const idle = typeof variant?.idle === 'string' && variant.idle.length > 0 ? variant.idle : item.iconData;
-			const row = { id: action.id, actionId: action.id, label: item.label, iconData: idle };
-			if (variant?.tone === 'currentColor') {
+		for (const item of items) {
+			if (!item.iconData) continue;
+			const variant = iconResolver.variants(item.id);
+			const row = { id: item.id, actionId: item.id, label: item.label, iconData: variant.idle || item.iconData };
+			if (variant.tone === 'currentColor') {
 				row.iconTone = 'currentColor'; row.iconIdle = 'tertiary'; row.iconHover = 'primary';
-				if (typeof variant.hover === 'string' && variant.hover.length > 0) row.hoverIconData = variant.hover;
+				if (variant.hover) row.hoverIconData = variant.hover;
 			} else row.iconTone = 'fixed';
 			rows.push(row);
 		}
-		return rows;
+		const fitted = fitRows(lease.leaseId, rows, '');
+		if (fitted === null) return null;
+		lease.visibleIds = new Set(fitted.rows.map(row => row.id));
+		if (forceEmit || lease.signature !== fitted.signature) {
+			lease.signature = fitted.signature;
+			pushFittedRows(fitted);
+		}
+		return fitted.rows;
 	};
-	const refreshLease = (lease, forceEmit) => {
+	const refreshLease = (lease, forceEmit, cachedOnly = false) => {
 		if (!alive || lease === null || lease.status !== 'active' || current !== lease) {
 			return { ok: false, error: 'file-row-stale-lease' };
 		}
+		stopRowIcons();
 		const failed = error => {
 			lease.visibleIds = new Set();
 			if (forceEmit === true || lease.signature !== 'error:' + error) {
@@ -13174,19 +13248,60 @@ function createFileRowHost(ctx, expectedSessionId) {
 			return { ok: false, error };
 		};
 		if (!fileRowSessionAdopted(ctx, lease.sessionId)) return failed('file-row-session-not-adopted');
-		const state = readActionState();
-		if (state === null) return failed('file-row-service-unavailable');
 		const target = { path: lease.path, root: lease.root, sessionId: lease.sessionId, isDir: false };
-		const fitted = fitRows(lease.leaseId, collectRows(lease, state, target), '');
-		if (fitted === null) return { ok: false, error: 'file-row-session-invalid' };
-		lease.visibleIds = new Set(fitted.rows.map(row => row.id));
+		const state = readActionState(lease, target);
+		if (state === null) return failed('file-row-service-unavailable');
 		lease.actionMap = state.map;
-		const signature = fitted.signature;
-		if (forceEmit === true || lease.signature !== signature) {
-			lease.signature = signature;
-			pushFittedRows(fitted);
+		const live = () => alive && current === lease && lease.status === 'active' && lease.actionMap === state.map
+			&& fileRowSessionAdopted(ctx, lease.sessionId);
+		if (iconResolver === null) iconResolver = createFileRowIconResolver();
+		let index = 0;
+		const publish = force => {
+			const visible = state.items.filter(item => item.iconData).slice(0, FILE_ROW_MAX_ROWS);
+			const rows = publishRows(lease, visible, force);
+			if (!live()) return null;
+			// 保留行/信封大小的前缀契约。只在 SVG 本身失效且已有行均能装入时继续补位。
+			if (rows && rows.length === visible.length && rows.length < FILE_ROW_MAX_ROWS && index < state.candidates.length) {
+				if (iconTimer === null) {
+					const timer = setTimeout(() => {
+						if (iconTimer !== timer) return;
+						iconTimer = null;
+						if (!live()) { finishRowClick(false); return; }
+						next(false);
+					}, 0);
+					iconTimer = timer;
+				}
+			} else {
+				if (iconTimer !== null) { clearTimeout(iconTimer); iconTimer = null; }
+				finishRowClick(!!rows);
+			}
+			return rows;
+		};
+		const next = (force, budget = FILE_ACTION_ICON_BATCH) => {
+			const remaining = FILE_ROW_MAX_ROWS - state.items.filter(item => item.iconData).length;
+			const start = index;
+			index = iconResolver.resolve(state.candidates, state.map, start, remaining, budget);
+			if (!live()) return null;
+			for (let i = start; i < index; i++) {
+				const item = state.candidates[i];
+				if (item.iconData || iconResolver.hasTemplate(item.id)) {
+					state.items.push({ ...item, label: fileActionLabel(state.map.get(item.id)) });
+				}
+			}
+			return live() ? publish(force) : null;
+		};
+		const rows = next(forceEmit, cachedOnly ? 0 : FILE_ACTION_ICON_BATCH);
+		if (!rows) return { ok: false, error: 'file-row-session-invalid' };
+		// theme-presenter 在 body 同步写入 dark 属性及自定义 token；不监听子树，不轮询。
+		if (state.candidates.length > 0 && typeof MutationObserver === 'function' && document.body) {
+			try {
+				iconObserver = new MutationObserver(() => {
+					if (live() && iconResolver.recolor(state.items)) publish(false);
+				});
+				iconObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'style'] });
+			} catch (error) { iconObserver = null; }
 		}
-		return { ok: true, rows: fitted.rows, state, target };
+		return { ok: true, rows, state, target };
 	};
 	const request = (json) => {
 		if (!alive) return false;
@@ -13211,6 +13326,7 @@ function createFileRowHost(ctx, expectedSessionId) {
 			}
 			if (fileRowHasOwn(payload, 'isDir') && payload.isDir !== current.isDir) return false;
 			stopOverlayWatch();
+			stopRowIcons();
 			const cancelled = current;
 			current = null; cancelled.status = 'cancelled';
 			markRetired(leaseId, 'cancelled');
@@ -13283,12 +13399,29 @@ function createFileRowHost(ctx, expectedSessionId) {
 		}
 		if (lease.isDir !== false || lease.rowEligible !== true) return reject('file-row-not-a-file');
 		if (!fileRowSessionAdopted(ctx, lease.sessionId)) return reject('file-row-session-not-adopted');
+		const previous = lease.visibleIds.has(actionId) ? lease.actionMap.get(actionId) : undefined;
 		const refreshed = refreshLease(lease, false);
 		if (refreshed.ok !== true) return reject(refreshed.error || 'file-row-service-unavailable');
+		if (iconTimer !== null && previous && previous === refreshed.state.map.get(actionId) && !lease.visibleIds.has(actionId)) {
+			// 当前可见项之前有超过一批尚待验证的 SVG。只等待这次 lease 的同一动作，不跨刷新重放。
+			pendingRowClick = ready => {
+				if (!ready || current !== lease || lease.actionMap !== refreshed.state.map ||
+					!fileRowSessionAdopted(ctx, lease.sessionId)) return reject('file-row-action-unavailable');
+				// 重新读取选择条件，不能在刚结束的图标批次里再发放渲染预算。
+				const latest = refreshLease(lease, false, true);
+				if (!latest.ok || latest.state.map.get(actionId) !== previous) return reject('file-row-action-unavailable');
+				return runVisibleRow(lease, latest, actionId, record, reject, settle);
+			};
+			return true;
+		}
+		return runVisibleRow(lease, refreshed, actionId, record, reject, settle);
+	};
+	const runVisibleRow = (lease, refreshed, actionId, record, reject, settle) => {
 		const action = refreshed.state.map.get(actionId);
 		if (!action || !lease.visibleIds.has(actionId) || !fileRowIdValid(action.id) || action.row !== true
 			|| action.icon === undefined || typeof action.run !== 'function'
-			|| !fileActionApplies(action, refreshed.target, false)) return reject('file-row-action-unavailable');
+			|| !fileActionApplies(action, refreshed.target, false) || current !== lease || lease.actionMap !== refreshed.state.map
+			|| !fileRowSessionAdopted(ctx, lease.sessionId)) return reject('file-row-action-unavailable');
 		const runKey = actionId + '\u0000' + lease.normalizedPath;
 		if (running.has(runKey)) return reject('file-row-action-busy');
 		running.add(runKey);
@@ -13441,6 +13574,7 @@ function createFileRowHost(ctx, expectedSessionId) {
 		if (disposed) return;
 		disposed = true; alive = false;
 		stopOverlayWatch();
+		stopRowIcons();
 		stopReadyWatch();
 		if (current !== null) { current.status = 'stale'; current = null; }
 		for (const record of requests.values()) record.settled = true;
