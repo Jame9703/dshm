@@ -7,11 +7,13 @@ import { Script } from 'node:vm';
 
 const source = readFileSync(new URL('../phone/src/main/ets/mobile/MobileSessionExport.ets', import.meta.url), 'utf8');
 const target = 'file://picker/approved%20target';
-const markdown = new TextEncoder().encode('# 合成会话\n\n测试 😀\n').buffer;
+const markdownText = '# 合成会话\n\n测试 😀\n';
+const markdown = new TextEncoder().encode(markdownText).buffer;
 const archive = new Uint8Array([80, 75, 3, 4, 0, 255, 1, 2]).buffer;
 const ok = bytes => ({ ok: true, error: '', bytes });
 const broken = () => new Error('synthetic failure');
 const opened = ['open', 'truncate', 'write', 'fsync', 'stat', 'close'];
+const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function compile(src) {
   const end = src.indexOf('  @Builder');
@@ -28,7 +30,31 @@ function fixture(script, zip = false) {
   const f = {
     session: 'test-session', host: 7, context: ctx, starts: [], cancels: 0, saved: [],
     picks: [], contexts: [], uris: [target], ops: [], writes: [], invalid: [], fault: '',
+    copyFault: '', copyGate: undefined, copies: [], decoders: [], decoded: [],
     content: new Uint8Array(96).fill(1), after: () => {}
+  };
+  const copyText = text => {
+    f.copies.push(text);
+    if (f.copyFault === 'throw') { throw broken(); }
+    const finish = () => f.copyFault === 'reject' ? Promise.reject(broken())
+      : Promise.resolve(f.copyFault !== 'false');
+    return f.copyGate ? f.copyGate.then(finish) : finish();
+  };
+  const util = {
+    TextDecoder: {
+      create(encoding, options) {
+        f.decoders.push({ encoding, fatal: options?.fatal === true });
+        if (f.copyFault === 'decoder') { throw broken(); }
+        const decoder = new TextDecoder(encoding, options);
+        return {
+          decodeToString(data) {
+            f.decoded.push(Array.from(new Uint8Array(data)));
+            if (f.copyFault === 'decode') { throw broken(); }
+            return decoder.decode(data);
+          }
+        };
+      }
+    }
   };
   function step(name, valid) {
     f.ops.push(name);
@@ -75,9 +101,13 @@ function fixture(script, zip = false) {
   class Clock extends Date {
     constructor() { super('2026-12-27T05:06:07.123Z'); }
   }
-  const api = script.runInNewContext({ fs, picker: { DocumentViewPicker }, Date: Clock, $r: key => key });
+  const api = script.runInNewContext({
+    fs, picker: { DocumentViewPicker }, Date: Clock, $r: key => key,
+    util, copyText, platform: { copyText }
+  });
   const panel = Object.assign(new api.MobileSessionExport(), {
     sessionId: f.session, host: f.host, title: '../不应进入文件名或请求', initialZip: zip,
+    canCopy: () => true,
     getUIContext: () => ({ getHostContext: () => f.context }),
     valid: (id, host) => id === f.session && host === f.host,
     start(id, host, format) {
@@ -213,6 +243,7 @@ async function verify(src) {
     assert.deepEqual(f.content, new Uint8Array(markdown));
   }
   await isolation(make);
+  await verifyCopy(make);
 }
 
 async function isolation(make) {
@@ -316,6 +347,240 @@ async function isolation(make) {
   }
 }
 
+async function verifyCopy(make) {
+  const strict = f => {
+    assert.ok(f.decoders.length > 0, '未使用 util.TextDecoder');
+    for (const call of f.decoders) {
+      assert.equal(call.encoding, 'utf-8');
+      assert.equal(call.fatal, true);
+    }
+  };
+  {
+    const f = make(), p = f.panel;
+    assert.equal(typeof p.copyMarkdown, 'function');
+    await p.prepare();
+    ready(p);
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'copied');
+    assert.deepEqual(f.starts, [[f.session, f.host, 'markdown']]);
+    assert.deepEqual(f.copies, [markdownText]);
+    strict(f);
+    assert.deepEqual(f.decoded, [Array.from(new Uint8Array(markdown))]);
+    assert.equal(p.bytes, markdown);
+    assert.equal(p.exportBytes, markdown.byteLength);
+    assert.equal(f.saved.length, 0);
+    await p.save();
+    assert.deepEqual(f.saved, [[f.session, f.host, 'close', 0, undefined]]);
+    assert.deepEqual(f.ops, opened);
+    assert.deepEqual(f.invalid, []);
+    assert.deepEqual(f.content, new Uint8Array(markdown));
+  }
+  {
+    const f = make(), p = f.panel;
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'copied');
+    assert.deepEqual(f.starts, [[f.session, f.host, 'markdown']]);
+    assert.deepEqual(f.copies, [markdownText]);
+    strict(f);
+    assert.equal(p.bytes, markdown);
+    assert.equal(p.exportBytes, markdown.byteLength);
+    await p.save();
+    assert.deepEqual(f.saved, [[f.session, f.host, 'close', 0, undefined]]);
+    assert.deepEqual(f.content, new Uint8Array(markdown));
+  }
+  for (const fault of ['false', 'reject', 'throw']) {
+    const f = make(), p = f.panel;
+    await p.prepare();
+    f.copyFault = fault;
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'copy-failed', '剪贴板失败 ' + fault);
+    assert.deepEqual(f.copies, [markdownText]);
+    strict(f);
+    assert.equal(p.bytes, markdown);
+    assert.equal(p.exportBytes, markdown.byteLength);
+    assert.equal(f.saved.length, 0);
+    f.copyFault = '';
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'copied');
+    assert.equal(f.copies.length, 2);
+    await p.save();
+    assert.equal(f.saved.length, 1);
+    assert.deepEqual(f.content, new Uint8Array(markdown));
+  }
+  {
+    const invalid = new Uint8Array([0x23, 0x20, 0xc3, 0x28, 0xff]).buffer;
+    const f = make(), p = f.panel;
+    f.download = Promise.resolve(ok(invalid));
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'copy-failed');
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.copies.length, 0);
+    strict(f);
+    assert.deepEqual(f.decoded, [Array.from(new Uint8Array(invalid))]);
+    assert.equal(p.bytes, invalid);
+    assert.equal(p.exportBytes, invalid.byteLength);
+    await p.save();
+    assert.deepEqual(f.ops, opened);
+    assert.equal(f.saved.length, 1);
+    assert.deepEqual(f.content, new Uint8Array(invalid));
+  }
+  for (const fault of ['decode', 'decoder']) {
+    const f = make(), p = f.panel;
+    await p.prepare();
+    f.copyFault = fault;
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'copy-failed', '解码失败 ' + fault);
+    assert.equal(f.copies.length, 0);
+    assert.equal(p.bytes, markdown);
+    assert.equal(p.exportBytes, markdown.byteLength);
+  }
+  {
+    const f = make(true), p = f.panel;
+    await p.prepare();
+    ready(p, archive);
+    await p.copyMarkdown();
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.decoders.length, 0);
+    assert.notEqual(p.phase, 'copied');
+    assert.equal(p.bytes, archive);
+    assert.equal(p.exportBytes, archive.byteLength);
+    await p.save();
+    assert.equal(f.saved.length, 1);
+    assert.deepEqual(f.content, new Uint8Array(archive));
+  }
+  {
+    const f = make(true), p = f.panel;
+    await p.copyMarkdown();
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.decoders.length, 0);
+    assert.notEqual(p.phase, 'copied');
+  }
+  {
+    const f = make(), p = f.panel;
+    await p.prepare();
+    ready(p);
+    p.canCopy = () => false;
+    await p.copyMarkdown();
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.decoders.length, 0);
+    assert.notEqual(p.phase, 'copied');
+    assert.equal(p.bytes, markdown);
+    assert.equal(p.exportBytes, markdown.byteLength);
+    await p.save();
+    assert.equal(f.saved.length, 1);
+  }
+  {
+    const f = make(), p = f.panel;
+    p.canCopy = () => false;
+    await p.copyMarkdown();
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.decoders.length, 0);
+    assert.notEqual(p.phase, 'copied');
+  }
+  {
+    const f = make(), p = f.panel;
+    f.download = Promise.resolve({ ok: false, error: 'denied', bytes: markdown });
+    await p.copyMarkdown();
+    assert.equal(p.phase, 'denied');
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.decoders.length, 0);
+    assert.equal(p.bytes, undefined);
+    assert.equal(p.exportBytes, 0);
+  }
+  {
+    const f = make(), p = f.panel, gate = Promise.withResolvers();
+    await p.prepare();
+    f.copyGate = gate.promise;
+    const first = p.copyMarkdown();
+    const second = p.copyMarkdown();
+    await tick();
+    assert.equal(f.copies.length, 1);
+    assert.equal(f.decoders.length, 1);
+    assert.notEqual(p.phase, 'copied');
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.equal(p.phase, 'copied');
+    assert.equal(f.copies.length, 1);
+    assert.equal(f.decoders.length, 1);
+    assert.equal(p.bytes, markdown);
+    assert.equal(p.exportBytes, markdown.byteLength);
+  }
+  {
+    const f = make(), p = f.panel, download = Promise.withResolvers();
+    f.download = download.promise;
+    const first = p.copyMarkdown();
+    const second = p.copyMarkdown();
+    assert.equal(f.starts.length, 1);
+    download.resolve(ok(markdown));
+    await Promise.all([first, second]);
+    assert.equal(p.phase, 'copied');
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.copies.length, 1);
+    assert.equal(f.decoders.length, 1);
+    strict(f);
+  }
+  const switchOwner = (f, owner, sync) => {
+    if (owner === 'external') { f.host++; return; }
+    if (owner === 'host') f.panel.host++;
+    else f.panel.sessionId = 'other-session';
+    if (sync) {
+      f.host = f.panel.host;
+      f.session = f.panel.sessionId;
+    }
+  };
+  for (const owner of ['host', 'session', 'external']) {
+    for (const sync of owner === 'external' ? [false] : [false, true]) {
+      const f = make(), p = f.panel;
+      await p.prepare();
+      ready(p);
+      switchOwner(f, owner, sync);
+      await p.copyMarkdown();
+      assert.equal(f.starts.length, 1, '切换后不得重新准备 ' + owner);
+      assert.equal(f.copies.length, 0, '切换后不得写剪贴板 ' + owner);
+      assert.equal(f.decoders.length, 0, '切换后不得解码 ' + owner);
+      assert.notEqual(p.phase, 'copied');
+    }
+  }
+  {
+    const f = make(), p = f.panel;
+    await p.prepare();
+    ready(p);
+    p.aboutToDisappear();
+    await p.copyMarkdown();
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.copies.length, 0);
+    assert.equal(f.decoders.length, 0);
+    assert.notEqual(p.phase, 'copied');
+  }
+  for (const owner of ['host', 'session', 'external', 'destroy']) {
+    const f = make(), p = f.panel, request = Promise.withResolvers();
+    f.download = request.promise;
+    const copying = p.copyMarkdown();
+    assert.equal(f.starts.length, 1, '复制前应自动准备 ' + owner);
+    if (owner === 'destroy') p.aboutToDisappear();
+    else switchOwner(f, owner, false);
+    request.resolve(ok(markdown));
+    await copying;
+    assert.equal(f.copies.length, 0, '切换或销毁后不得写剪贴板 ' + owner);
+    assert.equal(f.decoders.length, 0, '切换或销毁后不得解码 ' + owner);
+    assert.notEqual(p.phase, 'copied');
+  }
+  for (const owner of ['host', 'session', 'external', 'destroy']) {
+    const f = make(), p = f.panel, gate = Promise.withResolvers();
+    await p.prepare();
+    ready(p);
+    f.copyGate = gate.promise;
+    const copying = p.copyMarkdown();
+    await tick();
+    assert.equal(f.copies.length, 1);
+    if (owner === 'destroy') p.aboutToDisappear();
+    else switchOwner(f, owner, false);
+    gate.resolve();
+    await copying;
+    assert.notEqual(p.phase, 'copied', '复制期间切换或销毁不得确认成功 ' + owner);
+  }
+}
+
 await verify(source);
 if (process.argv.includes('--self-test')) {
   const mutations = [
@@ -333,7 +598,14 @@ if (process.argv.includes('--self-test')) {
     ['info.size === written', 'true'],
     ['await fs.close(file);', ''],
     ['if (current()) {', 'if (true) {'],
-    ['if (owns()) { this.phase = selected', 'if (this.active) { this.phase = selected']
+    ['if (owns()) { this.phase = selected', 'if (this.active) { this.phase = selected'],
+    ['return this.phase === \'loading\' || this.phase === \'saving\' || this.phase === \'copying\';',
+      'return this.phase === \'loading\' || this.phase === \'saving\';'],
+    ['      await this.prepare();\n      if (this.operation !== expected) return;', ''],
+    ["util.TextDecoder.create('utf-8', { fatal: true })", "util.TextDecoder.create('utf-8', { fatal: false })"],
+    ['    if (!this.active || ticket !== this.operation || this.bytes !== bytes) return;\n', ''],
+    ['    if (this.sessionId !== id || this.host !== host || !this.valid(id, host)) {', '    if (false) {'],
+    ["this.phase = copied ? 'copied' : 'copy-failed';", "this.phase = 'copied';"]
   ];
   for (const [before, after] of mutations) {
     assert(source.includes(before), '未命中变异 ' + before);

@@ -1,5 +1,10 @@
 {
   "string": [
+    { "name": "mobile_export_copy", "value": "复制会话" },
+    { "name": "mobile_export_copy_aria", "value": "复制当前会话为 Markdown" },
+    { "name": "mobile_export_copied", "value": "已复制" },
+    { "name": "mobile_export_copy_failed", "value": "未能复制完整内容，可以改为保存文件。" },
+    { "name": "mobile_export_md_privacy", "value": "复制会将完整会话写入系统剪贴板，可能包含私人信息。单次导出上限为 32 MiB。" },
     {
       "name": "mobile_session_menu",
       "value": "管理会话"

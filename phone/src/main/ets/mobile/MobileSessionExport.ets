@@ -1,10 +1,11 @@
 import { MobileSheetActions } from './MobileSheetActions';
+import { util } from '@kit.ArkTS';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import type { common } from '@kit.AbilityKit';
 import type { SessionDownload, SessionDownloadResult } from 'connection';
 import { formatBytes } from 'appstate';
-import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
-import { Light, accentTint } from './MobileTheme';
+import { actionButtonMaterial, copyText, immersiveMaterialSupported } from 'platform';
+import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 
 /** 系统保存框已授权的目标。所有权改变、短写、同步或关闭失败都不报告成功。 */
 export async function writeExport(uri: string, bytes: ArrayBuffer, current: () => boolean): Promise<boolean> {
@@ -39,6 +40,7 @@ export struct MobileSessionExport {
   start: (id: string, host: number, format: string) => SessionDownload | undefined =
     (_id: string, _host: number, _format: string): SessionDownload | undefined => undefined;
   onSaved: (id: string, host: number) => void = (_id: string, _host: number): void => {};
+  canCopy: () => boolean = (): boolean => false;
   @State private zip: boolean = false;
   @State private phase: string = '';
   @State private exportBytes: number = 0;
@@ -71,7 +73,7 @@ export struct MobileSessionExport {
   }
 
   private busy(): boolean {
-    return this.phase === 'loading' || this.phase === 'saving';
+    return this.phase === 'loading' || this.phase === 'saving' || this.phase === 'copying';
   }
 
   private choose(zip: boolean): void {
@@ -116,6 +118,42 @@ export struct MobileSessionExport {
     this.phase = 'ready';
   }
 
+  // Copy the exact Markdown export, including turns not mounted in the message list.
+  // A copy must never acknowledge a typed export command or consume the current draft.
+  private async copyMarkdown(): Promise<void> {
+    if (!this.active || this.busy() || this.zip || !this.canCopy() || this.phase === 'stale') return;
+    const id = this.sessionId;
+    const host = this.host;
+    if (!this.valid(id, host)) return;
+    if (!this.bytes) {
+      const expected = this.operation + 1;
+      await this.prepare();
+      if (this.operation !== expected) return;
+    }
+    const bytes = this.bytes;
+    if (!bytes || !this.active || this.busy() || this.zip || !this.canCopy()) return;
+    if (this.preparedId !== id || this.preparedHost !== host || this.sessionId !== id ||
+      this.host !== host || !this.valid(id, host)) {
+      this.reset();
+      this.phase = 'stale';
+      return;
+    }
+    const ticket = ++this.operation;
+    this.phase = 'copying';
+    let copied = false;
+    try {
+      const text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(bytes));
+      if (text.length && this.canCopy() && this.valid(id, host)) copied = await copyText(text);
+    } catch (_err) { /* Keep the prepared bytes available for saving. */ }
+    if (!this.active || ticket !== this.operation || this.bytes !== bytes) return;
+    if (this.sessionId !== id || this.host !== host || !this.valid(id, host)) {
+      this.reset();
+      this.phase = 'stale';
+      return;
+    }
+    this.phase = copied ? 'copied' : 'copy-failed';
+  }
+
   private async save(): Promise<void> {
     const bytes: ArrayBuffer | undefined = this.bytes;
     const id: string = this.sessionId;
@@ -152,6 +190,7 @@ export struct MobileSessionExport {
   }
 
   private errorLabel(): Resource {
+    if (this.phase === 'copy-failed') { return $r('app.string.mobile_export_copy_failed'); }
     if (this.phase === 'denied') { return $r('app.string.mobile_export_denied'); }
     if (this.phase === 'too-large') { return $r('app.string.mobile_export_size'); }
     if (this.phase === 'write-failed') { return $r('app.string.mobile_export_save_failed'); }
@@ -195,13 +234,13 @@ export struct MobileSessionExport {
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           this.FormatCard(false, $r('app.string.mobile_export_md'), $r('app.string.mobile_export_md_hint'))
           this.FormatCard(true, $r('app.string.mobile_export_zip'), $r('app.string.mobile_export_zip_hint'))
-          Text($r('app.string.mobile_export_privacy'))
+          Text(this.zip ? $r('app.string.mobile_export_privacy') : $r('app.string.mobile_export_md_privacy'))
             .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY)
           if (this.exportBytes > 0) {
             Text($r('app.string.mobile_export_prepared', formatBytes(this.exportBytes)))
               .fontSize(14).fontColor(Light.SUCCESS)
           }
-          if (this.phase && !this.busy() && this.phase !== 'ready') {
+          if (this.phase && !this.busy() && this.phase !== 'ready' && this.phase !== 'copied') {
             Text(this.errorLabel()).fontSize(13).fontColor(Light.DANGER)
           }
         }
@@ -215,6 +254,16 @@ export struct MobileSessionExport {
         Row({ space: 10 }) {
           if (this.busy()) {
             LoadingProgress().width(23).height(23).color(Light.ACCENT)
+          }
+          if (!this.zip) {
+            Button(this.phase === 'copied' ? $r('app.string.mobile_export_copied') : $r('app.string.mobile_export_copy'))
+              .height(48).layoutWeight(1).fontSize(15).fontWeight(600).padding(0)
+              .fontColor(neutralText())
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .accessibilityText($r('app.string.mobile_export_copy_aria'))
+              .enabled(!this.busy() && this.phase !== 'stale')
+              .onClick((): void => { this.copyMarkdown().catch((_err: Object): void => {}); })
           }
           Button() {
             Text(this.exportBytes > 0 ? $r('app.string.mobile_export_save') : $r('app.string.mobile_export_prepare'))

@@ -18527,6 +18527,13 @@ export struct MobileShell {
             action: (): void => { this.openTurnPanel('sessionSchedule'); }
           }
         });
+        items.push({
+          content: {
+            icon: new SymbolGlyphModifier($r('sys.symbol.ellipsis_bubble')).fontColor([Light.ICON]),
+            label: $r('app.string.mobile_session_feedback_title'),
+            action: (): void => { this.openLocalCommand('feedback'); }
+          }
+        });
       }
       items.push({
         content: {
@@ -28509,6 +28516,8 @@ export struct MobileShell {
           host: this.actionHost,
           initialZip: this.exportZip,
           valid: (id: string, host: number): boolean => this.currentExport(id, host),
+          canCopy: (): boolean => this.active && this.appForegroundActive && this.featureSheetVisible &&
+            !this.sheetDismissing && this.snap.connected && this.exportSessionId === this.hub.snapshot().selectedSessionId,
           start: (id: string, host: number, format: string): SessionDownload | undefined =>
             this.hub.prepareSessionExport(id, host, format, (): boolean => this.currentExport(id, host)),
           onSaved: (id: string, host: number): void => { this.savedExport(id, host); }
