@@ -135,6 +135,10 @@ export interface TrajectoryItem {
   sessionRecallStats?: SessionRecallStat[];
   /** 仅 source.kind=user 的原始人类输入为 true；供仅紧邻前一条附加引用标签。 */
   humanPrompt?: boolean;
+  /** 原生普通提示词的请求标识，仅用于按请求关联随后的助手终稿。 */
+  promptRequestId?: string;
+  /** 宿主生成的运行环境、技能目录或时间上下文；只依据结构化来源判定。 */
+  hostContext?: boolean;
   /** Explicit user abort in a durable turn/end event, never inferred from visible text. */
   stoppedByUser?: boolean;
   /** The provider ended this turn at its output token limit, without a transport error. */
@@ -322,6 +326,9 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   merged.relayReason = source.relayReason;
   if (previous.humanPrompt === true || next.humanPrompt === true) {
     merged.humanPrompt = true;
+    merged.promptRequestId = next.promptRequestId ?? previous.promptRequestId;
+  } else if (source.hostContext) {
+    merged.hostContext = true;
   }
   const recallLabels: string[] | undefined = next.sessionRecallLabels !== undefined
     ? next.sessionRecallLabels : previous.sessionRecallLabels;

@@ -319,7 +319,7 @@ if (process.argv.includes('--self-test')) {
   }
   const shellMutations = [
     ['this.readCallback !== callback ||', ''],
-    ['this.readAloud.stop(callback)', 'this.readAloud.stop()'],
+    ['try { this.readAloud.stop(callback); }', 'try { this.readAloud.stop(); }'],
     ["this.readingPhase = 'loading';", ''],
     ['this.stopReadAloud();\n    this.cancelEffortAutoSave();', 'this.cancelEffortAutoSave();']
   ];

@@ -11,6 +11,40 @@ const shellArg = process.argv.find(arg => arg.startsWith('--shell='));
 const shell = shellArg ? readFileSync(resolve(shellArg.slice('--shell='.length)), 'utf8') : read('MobileShell');
 const helpers = read('MobileHelpers');
 const models = read('MobileModels');
+const actions = read('MobileSessionActions');
+
+function checkActionFit(page, component) {
+  const fit = component.match(/\.onAreaChange\((\(_old: Area, area: Area\): void => \{[\s\S]*?\n    \})\)/);
+  assert.ok(fit, '会话操作需测量自然内容高度');
+  assert.match(component, /Scroll\(\) \{\s*this\.ActionContent\(\)\s*\}\s*\.width\('100%'\)\s*\.layoutWeight\(1\)/);
+  assert.ok(/this\.sessionActionBodyHeight = 0;\s*this\.showSheet\('sessionActions'\)/.test(page), '打开面板前重置旧尺寸');
+  const panel = block(page, '        MobileSessionActions({', '\n        })');
+  const callback = panel.match(/fit:\s*(\(height: number\): void => \{[\s\S]*?\})\s*,?\s*(?:perform:|\}\))/);
+  assert.ok(callback, '会话操作面板需接入高度回调');
+  assert.ok(/height:\s*this\.featureSheetHeight\(\)/.test(page), '使用实测浮窗高度');
+  const methods = ['sheetFrameHeight', 'featureSheetHeight'].map(name => block(page, '  private ' + name + '(', '\n  }'));
+  const ctl = runInNewContext(stripTypeScriptTypes('class Shell {\n' + methods.join('\n') + '\n}\nnew Shell()'),
+    { SheetSize: { LARGE: 'large' } });
+  const state = Object.assign(ctl, { mounted: true, sheet: 'sessionActions', bottomInset: 16, notice: '', sessionActionBodyHeight: 0,
+    accountWebVisible: () => false, sheetLines: () => 1 });
+  state.fit = runInNewContext(stripTypeScriptTypes(callback[1]), state);
+  const report = runInNewContext(stripTypeScriptTypes(fit[1]), state);
+  const measure = () => state.featureSheetHeight();
+  assert.equal(measure(), 438);
+  for (const [body, total] of [[108,220],[262,374],[142.2,255],[Infinity,255],[0,255],[480,438]]) {
+    report({}, { height: body });
+    assert.equal(measure(), total, '会话操作正文高度 ' + body);
+  }
+  state.mounted = false;
+  report({}, { height: 100 });
+  assert.equal(measure(), 438);
+  state.sessionActionBodyHeight = 142;
+  state.notice = 'notice';
+  assert.equal(measure(), 438, '提示出现时给可滚动内容保留空间');
+  state.sheet = 'sessionExport';
+  state.fit(320);
+  assert.equal(state.sessionActionBodyHeight, 142, '已切换面板时忽略迟到的测量结果');
+}
 
 function block(source, first, end) {
   const i = source.indexOf(first);
@@ -50,7 +84,7 @@ function checkView(page) {
     '状态指示位于时间之前');
   assert.match(compactRow, /\.height\(52\)/, '状态指示不改变行高');
   assert.match(page, /unread: this\.sessionActionUnread\(\),\s*readingReady: this\.sessionActionReadingReady\(\),/);
-  assert.match(page, /this\.sheet === 'sessionActions' \? 438 :/, '新增已读操作行必须增加浮窗高度');
+  checkActionFit(page, actions);
   assert.match(page, /this\.hub\.markSessionReading\(item\.id, host, action === 'unread'\)/);
   assert.doesNotMatch(block(page, '  private rebuildGroups(', '\n  }'),
     /sessionReading|sessionRowUnread|sessionPendingKind/, '已读状态不得触发分组重建');
@@ -453,12 +487,17 @@ if (process.argv.includes('--self-test')) {
     [checkLogic, 'return this.homeInput.plan || this.homeInput.goal.length > 0 || this.homeInput.agentPreset.length > 0 ? 46 : 0;',
       'return (this.homeInput.plan || this.homeInput.goal.length > 0 ? 46 : 0) + (this.homeInput.agentPreset.length > 0 ? 46 : 0);'],
     [checkLogic, 'attachHub.mobileAttachmentDraftRevision()', '0'],
-    [checkView, 'this.sheet === \'sessionActions\' ? 438 :', 'this.sheet === \'sessionActions\' ? 372 :']
+    [checkView, 'height: this.featureSheetHeight()', 'height: 438']
   ];
   for (const [check, before, after] of mutations) {
     const mutant = shell.replace(before, after);
     assert.notEqual(mutant, shell, '变异未生效 ' + before);
     assert.throws(() => check(mutant), '未检出回归 ' + before);
+  }
+  for (const anchor of ['this.fit(height);', 'this.mounted && ', 'Number.isFinite(height) && ', 'this.ActionContent()']) {
+    const mutant = actions.replace(anchor, '');
+    assert.notEqual(mutant, actions);
+    assert.throws(() => checkActionFit(shell, mutant), assert.AssertionError, anchor);
   }
   for (const [before, after] of [
     ['if (row.manualUnread === true) { return true; }', ''],

@@ -750,12 +750,17 @@ export class SystemDictationCapture implements MobileDictationCapture {
     try {
       capturer.off('readData');
     } catch (e) { /* 已解绑 */ }
+    let stopped: boolean = false;
     try {
       await capturer.stop();
-    } catch (e) { /* 可能尚未开始 */ }
+      stopped = true;
+    } catch (_err) { /* 尚未启动时仍需尝试 release。 */ }
     try {
       await capturer.release();
-    } catch (e) { /* 尽量释放 */ }
+    } catch (_err) {
+      // MOSS 等待此结果后才可自动发送，不能把两个系统调用均失败当成已停麦。
+      if (!stopped) { throw new Error('Microphone shutdown unconfirmed'); }
+    }
   }
 }
 

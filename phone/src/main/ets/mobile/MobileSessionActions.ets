@@ -12,6 +12,7 @@ export struct MobileSessionActions {
   @Prop unread: boolean = false;
   @Prop readingReady: boolean = false;
   @Prop initialRename: boolean = false;
+  fit: (height: number) => void = (_height: number): void => {};
   perform: (action: string, title: string) => Promise<boolean> = (_action: string, _title: string) => Promise.resolve(false);
   @State private editing: boolean = false;
   @State private title: string = '';
@@ -72,7 +73,8 @@ export struct MobileSessionActions {
     .onClick(action)
   }
 
-  build() {
+  @Builder
+  ActionContent() {
     Column({ space: 14 }) {
       if (this.editing) {
         TextInput({ text: this.title, placeholder: $r('app.string.mobile_session_new_title') })
@@ -152,5 +154,19 @@ export struct MobileSessionActions {
     .width('100%')
     .enabled(!this.busy)
     .padding({ left: 18, right: 18, top: 6, bottom: 14 })
+    .onAreaChange((_old: Area, area: Area): void => {
+      const height: number = Math.ceil(Number(area.height));
+      if (this.mounted && Number.isFinite(height) && height > 0) { this.fit(height); }
+    })
+  }
+
+  build() {
+    Scroll() {
+      this.ActionContent()
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .align(Alignment.TopStart)
+    .scrollBar(BarState.Auto)
   }
 }

@@ -15,7 +15,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 
@@ -107,6 +108,25 @@ for (const mod of ['entry', 'tablet', 'phone']) {
       && web.includes('this.selectWebAccountMenuItem(id, -1)'));
   }
   if (mod === 'phone') {
+    const fit = web.match(/^  private fittedStyleHeight\(wide: boolean\): number \{[\s\S]*?^  \}/m);
+    const style = web.slice(web.indexOf('  UiStyleSheet() {'), web.indexOf('\n  }', web.indexOf('  UiStyleSheet() {')));
+    check('phone: 界面风格实测标题和卡片，保留超长内容滚动', !!fit &&
+      web.includes('height: this.fittedStyleHeight(wide)') &&
+      style.includes('this.styleHeaderHeight = height;') && style.includes('this.styleCardsHeight = height;') &&
+      style.includes('Scroll()') && style.includes('.layoutWeight(1)'));
+    if (fit) {
+      const source = 'class Style { ' + fit[0] + ' }\nnew Style()';
+      const sizes = runInNewContext(stripTypeScriptTypes(source), {
+        Sp: { XS: 4, S: 8, M: 12 }, HarmonySpacing: { PAGE: 24 }
+      });
+      const test = (header, cards, narrow, wide) => {
+        sizes.styleHeaderHeight = header;
+        sizes.styleCardsHeight = cards;
+        return sizes.fittedStyleHeight(false) === narrow && sizes.fittedStyleHeight(true) === wide;
+      };
+      check('phone: 风格弹窗按自然内容收高，未测量和溢出时保留旧上限',
+        test(0, 0, 320, 360) && test(54, 140, 262, 238) && test(70, 300, 320, 360));
+    }
     check('phone: 反馈/恢复 Sheet 复用关于面板的材质与居中宽度策略',
       web.includes('feedbackSheetOptions') && web.includes('recoverySheetOptions')
       && web.includes('systemMaterial: this.aboutSheetMaterial()')

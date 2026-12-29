@@ -1,0 +1,28 @@
+{
+  "string": [
+    { "name": "mobile_moss_title", "value": "MOSS 语音伴随" },
+    { "name": "mobile_moss_subtitle", "value": "语音对话与听写" },
+    { "name": "mobile_moss_hint", "value": "说完自动发送，回复后继续聆听" },
+    { "name": "mobile_moss_draft_hint", "value": "长按麦克风可仅听写，由你手动发送" },
+    { "name": "mobile_moss_unavailable", "value": "当前无法开始对话，可以选择仅听写" },
+    { "name": "mobile_moss_start", "value": "开始对话" },
+    { "name": "mobile_moss_dictate", "value": "仅听写" },
+    { "name": "mobile_moss_stop", "value": "结束对话" },
+    { "name": "mobile_moss_starting", "value": "正在开启麦克风" },
+    { "name": "mobile_moss_listening", "value": "正在聆听" },
+    { "name": "mobile_moss_releasing", "value": "正在结束收音" },
+    { "name": "mobile_moss_sending", "value": "正在发送" },
+    { "name": "mobile_moss_waiting", "value": "等待回复" },
+    { "name": "mobile_moss_speaking", "value": "正在朗读回复" },
+    { "name": "mobile_moss_stopped", "value": "语音对话已结束" },
+    { "name": "mobile_moss_context", "value": "会话状态已变化，语音对话已结束" },
+    { "name": "mobile_moss_listen", "value": "无法识别语音，请检查麦克风权限后重试" },
+    { "name": "mobile_moss_empty", "value": "没听清这句话，请再试一次" },
+    { "name": "mobile_moss_release", "value": "麦克风未能正常关闭，这句话未发送" },
+    { "name": "mobile_moss_send", "value": "发送未确认，请先查看会话记录" },
+    { "name": "mobile_moss_blocked", "value": "需要你在会话中处理，语音对话已结束" },
+    { "name": "mobile_moss_reply", "value": "没有可朗读的回复，请查看会话记录" },
+    { "name": "mobile_moss_speak", "value": "朗读失败，请在会话中查看回复" },
+    { "name": "mobile_moss_timeout", "value": "等待回复超时，请查看会话记录" }
+  ]
+}

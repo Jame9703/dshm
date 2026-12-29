@@ -182,10 +182,17 @@ import {
   MOBILE_DICTATION_CODE_UNAVAILABLE,
   MOBILE_DICTATION_IDLE,
   MOBILE_DICTATION_PERMISSION_DENIED,
+  MOBILE_DICTATION_PERMISSION_GRANTED,
   MOBILE_DICTATION_REQUESTING,
   MobileDictationController,
   MobileDictationSystemEnv
 } from './MobileDictation';
+import { MobileMossLoop } from './MobileMossLoop';
+import type { MobileMossEnv, MobileMossReply } from './MobileMossLoop';
+import { MobileMossVoice } from './MobileMossVoice';
+import { MobileMossPanel } from './MobileMossPanel';
+import { mossTurnAvailable, mossTurnStart, mossTurnReply } from './MobileMossTurn';
+import type { MobileMossTurn } from './MobileMossTurn';
 import type { MobileDictationListener } from './MobileDictation';
 import { nativeFontList, terminalFontSize, transcriptMode } from './MobileSettingsCopy';
 import { importableDocument, importDocumentCopy } from './MobileDocumentImport';
@@ -834,6 +841,7 @@ export struct MobileShell {
   @State private showCodeWork: boolean = true;
   @State private chatTextFamily: string = '';
   @State private chatCodeFamily: string = 'monospace';
+  @State private sessionActionBodyHeight: number = 0;
   @State private terminalExpanded: boolean = false;
   private terminalShelf: MobileTerminalShelf = new MobileTerminalShelf();
   @State private chatTerminalFamily: string = 'monospace';
@@ -921,6 +929,14 @@ export struct MobileShell {
   /** 会话输入栏与首页输入卡共用语音听写：识别中的文本只在内存预览，停止后一次性写入各自草稿。 */
   @State private dictationState: string = MOBILE_DICTATION_IDLE;
   @State private dictationPreview: string = '';
+  @State private mossPhase: string = 'idle';
+  @State private mossReason: string = '';
+  @State private mossCaption: string = '';
+  private mossLoop?: MobileMossLoop;
+  private mossToken: number = 0;
+  private mossHome: boolean = false;
+  private mossCreating: boolean = false;
+  private mossConfirmedHost?: string;
   private dictation: MobileDictationController | undefined = undefined;
   private dictationToken: number = 0;
   private dictationBaseText: string = '';
@@ -1318,7 +1334,7 @@ export struct MobileShell {
   @State private floatingWaiting: number = 0;
   @State private floatingNote: string = '';
   @State private floatingBusy: boolean = false;
-  /** 鸿蒙特性子页：'' 主列表 | cloud 云同步 | floating 悬浮球 | privacy 后台与隐私 */
+  /** 鸿蒙特性子页：'' 主列表 | floating 悬浮球 | privacy 后台与隐私 */
   @State private harmonyPage: string = '';
   /** 新增模型提供方 */
   @State private addModelRoute: string = '';
@@ -1777,6 +1793,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    if (this.mossLoop) { this.stopMoss(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.stopPending) { this.clearStopRequest(); }
@@ -3155,6 +3172,10 @@ export struct MobileShell {
       this.openRecoveryFromHarmony();
       return;
     }
+    if (page === 'cloud') {
+      this.openNativeCloudSync();
+      return;
+    }
     this.harmonyPage = page;
     this.floatingNote = '';
   }
@@ -3251,6 +3272,7 @@ export struct MobileShell {
   }
 
   private syncRealtimeStart(): void {
+    if (this.realtimeInline && this.mossLoop) { this.stopMoss(); }
     if (!this.realtimeStarting) return;
     if (!this.realtimeStartCurrent()) {
       this.cancelRealtimeStart();
@@ -3263,6 +3285,7 @@ export struct MobileShell {
   }
 
   private async startRealtime(): Promise<void> {
+    if (this.mossLoop || this.sheet === 'moss') { return; }
     if (!this.active || !this.appForegroundActive || !this.detailOpen || !this.snap.connected ||
       this.realtimeStarting || !this.showRealtimeStart()) return;
     if (this.dictationActive() || this.dictationPermissionBusy || this.dictationPermissionDialogOpen) {
@@ -3347,6 +3370,7 @@ export struct MobileShell {
   }
 
   private onActiveChanged(): void {
+    if (!this.active && this.mossLoop) { this.stopMoss(); }
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
     if (!this.active) {
@@ -3385,6 +3409,7 @@ export struct MobileShell {
 
   /** 回到前台：补上后台期间跳过的快照更新（不重新订阅/不重建连接）。 */
   private onForegroundActiveChanged(): void {
+    if (!this.appForegroundActive && this.mossLoop) { this.stopMoss(); }
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
     if (!this.appForegroundActive) {
@@ -3482,6 +3507,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    if (this.sheet === 'moss') { this.closeSheet(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
@@ -3714,6 +3740,14 @@ export struct MobileShell {
             this.detailHasNew = true;
           }
         }
+      }
+    }
+    if (this.sheet === 'moss') {
+      if ((selectionChanged && !this.mossCreating) || this.pendingForSelected().length > 0 ||
+        !snapshot.connected || this.realtimeInline) {
+        this.closeSheet();
+      } else {
+        this.mossLoop?.refresh();
       }
     }
     this.resolveNativeLaunch();
@@ -5199,7 +5233,7 @@ export struct MobileShell {
       this.scrollConversationToBottom();
     }
     this.notice = '';
-    if (this.featureSheetVisible || this.sheet.length > 0) {
+    if ((this.featureSheetVisible || this.sheet.length > 0) && !(this.sheet === 'moss' && this.mossCreating)) {
       if (this.featureSheetVisible) {
         this.sheetDismissing = true;
       }
@@ -8010,6 +8044,7 @@ export struct MobileShell {
   }
 
   private showSheet(name: string): void {
+    if (name !== 'moss' && this.mossLoop) { this.stopMoss(); }
     if (typeof this.clearSuggestions === 'function') {
       this.clearSuggestions();
     }
@@ -8108,6 +8143,7 @@ export struct MobileShell {
   }
 
   private resetSheetState(): void {
+    if (this.mossLoop) { this.stopMoss(); }
     this.quoteBody = '';
     this.clearUploadReport();
     this.nameCurrent = undefined;
@@ -8296,6 +8332,7 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
+    if (this.sheet === 'moss') { return localized(getContext(this), $r('app.string.mobile_moss_title')); }
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_title')); }
     if (this.sheet === 'attachmentReport') { return localized(getContext(this), $r('app.string.mobile_batch_title')); }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_view')); }
@@ -8451,6 +8488,7 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
+    if (this.sheet === 'moss') { return localized(getContext(this), $r('app.string.mobile_moss_subtitle')); }
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_subtitle')); }
     if (this.sheet === 'attachmentReport') {
       return getContext(this).resourceManager.getStringSync($r('app.string.mobile_batch_counts').id,
@@ -8519,9 +8557,6 @@ export struct MobileShell {
       return '选择耳机语音或无线调试';
     }
     if (this.sheet === 'harmony') {
-      if (this.harmonyPage === 'cloud') {
-        return '华为账号云同步、上传/拉取与云备份';
-      }
       if (this.harmonyPage === 'floating') {
         return '悬浮球开关、外观与运行状态';
       }
@@ -12627,6 +12662,7 @@ export struct MobileShell {
     this.actionHost = this.snap.sessionActionHost;
     this.actionTicket++;
     this.notice = '';
+    this.sessionActionBodyHeight = 0;
     this.showSheet('sessionActions');
   }
 
@@ -15575,6 +15611,7 @@ export struct MobileShell {
   }
 
   private onPendingGuardChanged(): void {
+    if (this.mossLoop && (this.huaweiAccountOpen || this.cloudSyncOpen)) { this.stopMoss(); }
     this.syncPendingSheet();
   }
 
@@ -19113,11 +19150,171 @@ export struct MobileShell {
   }
 
   private toggleDictation(): void {
-    this.toggleDictationFor(false);
+    if (this.dictationActive()) { this.toggleDictationFor(false); }
+    else { this.openMoss(false); }
   }
 
   private toggleHomeDictation(): void {
-    this.toggleDictationFor(true);
+    if (this.homeDictationActive()) { this.toggleDictationFor(true); }
+    else { this.openMoss(true); }
+  }
+
+  private mossAvailable(): boolean {
+    if (!this.active || !this.appForegroundActive || this.realtimeStarting || this.realtimeInline ||
+      this.connectBusy || this.sending || this.attachBusy || this.homeAttachBusy || this.dictationActive() ||
+      this.dictationPermissionBusy || this.dictationPermissionDialogOpen || this.readCallback ||
+      this.composerHost !== this.activeHostId || !this.snap.connected || this.creatingSession) { return false; }
+    if (this.mossHome) { return this.tab === TAB_HOME && !this.detailOpen; }
+    return this.detailOpen && this.composerSession === this.snap.selectedSessionId && mossTurnAvailable(this.snap);
+  }
+
+  private openMoss(home: boolean): void {
+    if (this.sheet || this.pendingSheetVisible || this.mossLoop || !this.active || !this.appForegroundActive ||
+      this.dictationActive() || this.realtimeStarting || this.realtimeInline ||
+      (home ? this.detailOpen || this.tab !== TAB_HOME : !this.detailOpen)) { return; }
+    this.mossHome = home;
+    this.mossReason = '';
+    this.mossCaption = '';
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('moss');
+    // Only an explicit tap can restart continuous conversation, never foreground or a late permission callback.
+    if (this.mossConfirmedHost === this.activeHostId && this.mossAvailable()) { this.startMoss(); }
+  }
+
+  private stopMoss(): void {
+    const loop = this.mossLoop;
+    this.mossLoop = undefined;
+    this.mossToken++;
+    this.mossCreating = false;
+    this.mossPhase = 'idle';
+    this.mossCaption = '';
+    this.mossReason = 'stopped';
+    loop?.stop();
+  }
+
+  private async mossPermission(context: common.UIAbilityContext): Promise<boolean> {
+    const env = new MobileDictationSystemEnv(context);
+    const permission = env.checkMicPermission();
+    if (permission === MOBILE_DICTATION_PERMISSION_GRANTED) { return true; }
+    if (permission === MOBILE_DICTATION_PERMISSION_DENIED) { return await env.requestMicPermissionOnSetting(); }
+    return await env.requestMicPermission() === MOBILE_DICTATION_PERMISSION_GRANTED;
+  }
+
+  private async mossCreateSession(current: () => boolean): Promise<string> {
+    const workspace = this.selectedWorkspacePath;
+    const home = this.homeInput;
+    const previous = this.hub.snapshot().selectedSessionId;
+    if (!current() || !await this.prepareWorkspaceForNewSession() || !current() || this.homeInput !== home ||
+      workspace !== this.selectedWorkspacePath || previous !== this.hub.snapshot().selectedSessionId) { return ''; }
+    const preset = this.homeInput.agentPreset;
+    const permission = this.newPermissionPreset;
+    const preferred = this.snap.defaultSelection;
+    const provider = this.optimisticDefaultActive ? this.optimisticDefaultProvider : preferred?.provider ?? '';
+    const model = this.optimisticDefaultActive ? this.optimisticDefaultModelId : preferred?.modelId ?? '';
+    const effort = this.optimisticDefaultActive ? this.optimisticDefaultEffort : preferred?.effort ?? '';
+    const id = await this.hub.createSession(preset, current);
+    if (!id || !current() || this.hub.snapshot().selectedSessionId !== id) { return ''; }
+    if (permission) {
+      const note = await this.hub.setSessionPermission(permission);
+      if (!current() || note.code !== 'permission.session.set' || this.hub.snapshot().selectedSessionId !== id) { return ''; }
+    }
+    if (provider && model) {
+      const note = await this.hub.selectSessionModel(provider, model, effort);
+      if (!current() || note.code !== 'model.selected' || this.hub.snapshot().selectedSessionId !== id) { return ''; }
+    }
+    this.flushSnapshotNow();
+    if (!current() || this.composerSession !== id) { return ''; }
+    this.beginDetailOpen(false);
+    this.mossHome = false;
+    return id;
+  }
+
+  private startMoss(): void {
+    if (this.mossLoop || this.sheet !== 'moss' || !this.featureSheetVisible || this.sheetDismissing ||
+      !this.mossAvailable() || this.readAloud.busy()) { return; }
+    const context = getContext(this) as common.UIAbilityContext;
+    const ticket = ++this.mossToken;
+    const generation = this.connectGeneration;
+    const host = this.activeHostId;
+    const revision = this.snap.sessionActionHost;
+    const voice = new MobileMossVoice();
+    let session = this.mossHome ? '' : this.composerSession;
+    let turn: MobileMossTurn | undefined = undefined;
+    let speech: ((state: string) => void) | undefined = undefined;
+    const current = (): boolean => ticket === this.mossToken && this.active && this.appForegroundActive &&
+      this.sheet === 'moss' && this.featureSheetVisible && !this.sheetDismissing &&
+      !this.connectBusy && this.activeHostId === host && this.composerHost === host &&
+      this.connectGeneration === generation && this.hub.terminalHostRevision() === revision &&
+      this.hub.snapshot().connected && !this.realtimeInline && !this.realtimeStarting &&
+      !this.dictationActive() && !this.huaweiAccountOpen && !this.cloudSyncOpen && !this.aboutOpen &&
+      !this.sending && !this.attachBusy && !this.homeAttachBusy && !this.planSwitchBusy && !this.stopPending &&
+      (session ? this.detailOpen && this.composerSession === session &&
+        this.hub.snapshot().selectedSessionId === session && !this.archiveSendBlocked() :
+        !this.detailOpen && this.tab === TAB_HOME);
+    const env: MobileMossEnv = {
+      current: (_session: string, _owner: string): boolean => current(),
+      listen: async (finalText: (text: string) => void, failed: () => void): Promise<boolean> => {
+        if (!current() || this.readAloud.busy() || (session && !mossTurnAvailable(this.hub.snapshot()))) { return false; }
+        if (!await this.mossPermission(context) || !current() || this.readAloud.busy() ||
+          (session && !mossTurnAvailable(this.hub.snapshot()))) { return false; }
+        this.mossCaption = '';
+        return voice.start(context, (text: string): void => {
+          if (current()) { this.mossCaption = text; }
+          finalText(text);
+        }, failed, (text: string): void => { if (current()) { this.mossCaption = text; } });
+      },
+      stopListening: (): Promise<void> => voice.stop(),
+      send: async (text: string): Promise<boolean> => {
+        if (!current()) { return false; }
+        if (!session) {
+          this.mossCreating = true;
+          try { session = await this.mossCreateSession(current); }
+          finally { if (ticket === this.mossToken) { this.mossCreating = false; } }
+        }
+        if (!session || !current()) { return false; }
+        const requestId = this.hub.newPromptId();
+        turn = mossTurnStart(this.hub.snapshot(), text, requestId);
+        if (!turn || turn.session !== session) { return false; }
+        return this.hub.sendPreparedPrompt(session, text, [], requestId);
+      },
+      reply: (): MobileMossReply => {
+        if (!turn || !current()) { return { state: 'failed' }; }
+        return mossTurnReply(this.hub.snapshot(), turn);
+      },
+      speak: (text: string, done: (ok: boolean) => void): boolean => {
+        const clean = speechText(maskedDisplay(text));
+        if (!clean || !current() || this.readAloud.busy()) { return false; }
+        this.mossCaption = text;
+        const callback = (state: string): void => {
+          if (speech !== callback || state === 'playing' || state === 'paused') { return; }
+          speech = undefined;
+          done(state === 'completed');
+        };
+        speech = callback;
+        const outcome = this.readAloud.start(context, clean, true, callback);
+        return outcome === 'started' || outcome === 'fallback';
+      },
+      stopSpeaking: (): void => {
+        const callback = speech;
+        speech = undefined;
+        if (callback) { this.readAloud.stop(callback); }
+      },
+      changed: (phase: string, reason: string): void => {
+        if (ticket !== this.mossToken) { return; }
+        this.mossPhase = phase;
+        this.mossReason = reason;
+        if (phase === 'listening') { this.mossConfirmedHost = host; }
+        if (phase === 'idle') {
+          this.mossLoop = undefined;
+          this.mossCaption = '';
+        }
+      }
+    };
+    const loop = new MobileMossLoop(env);
+    this.mossLoop = loop;
+    if (!loop.start(session, String(ticket))) { this.stopMoss(); }
   }
 
   private toggleDictationFor(home: boolean): void {
@@ -19155,6 +19352,7 @@ export struct MobileShell {
 
   /** 会话输入栏与首页输入卡共用同一条系统离线听写生命周期；home 为 true 时写入首页独立草稿。 */
   private startDictation(home: boolean = false): void {
+    if (this.mossLoop || this.sheet === 'moss') { return; }
     if (this.realtimeStarting || this.realtimeInline) {
       this.notice = '请先结束实时操控';
       return;
@@ -19654,6 +19852,9 @@ export struct MobileShell {
     .responseRegion({ x: -2, y: -3, width: 43, height: 44 })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
     .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+    .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
+      if (!this.dictationActive()) { this.startDictation(false); }
+    }))
     .onClick(() => { this.toggleDictation(); })
   }
 
@@ -19780,6 +19981,9 @@ export struct MobileShell {
     .focusOnTouch(false)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
     .onTouch((event: TouchEvent) => { this.onHomeOtherTouch(event); })
+    .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
+      if (!this.dictationActive()) { this.startDictation(true); }
+    }))
     .onClick(() => { this.toggleHomeDictation(); })
   }
 
@@ -27628,13 +27832,6 @@ export struct MobileShell {
         .opacity(this.sheetReveal ? 1 : 0)
         .translate({ y: this.sheetReveal ? 0 : 16 })
         .animation({ duration: 420, delay: 60, curve: curves.springMotion(0.36, 0.86) })
-
-        Text('云同步使用 Host 原生云同步面板；悬浮球开关、防截屏与外观直接写入 Host 配置。')
-          .fontSize(12)
-          .lineHeight(16)
-          .fontColor(Light.TEXT_TERTIARY)
-          .width('100%')
-          .padding({ left: 4, right: 4 })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 2, bottom: 16 })
@@ -27655,30 +27852,7 @@ export struct MobileShell {
   HarmonyDetailPage() {
     Scroll() {
       Column({ space: 14 }) {
-        if (this.harmonyPage === 'cloud') {
-          Column({ space: 16 }) {
-            Text('云同步与云备份')
-              .fontSize(18)
-              .fontWeight(700)
-              .fontColor(Light.TEXT)
-              .width('100%')
-            Text('华为账号云同步、上传/拉取与云备份')
-              .fontSize(13)
-              .lineHeight(21)
-              .fontColor(Light.TEXT_SECONDARY)
-              .width('100%')
-          }
-          .width('100%')
-          .padding({ left: 20, right: 20, top: 20, bottom: 20 })
-          .borderRadius(26)
-          .backgroundColor(Light.SURFACE_ELEVATED)
-          .border({ width: 0.8, color: Light.BORDER })
-          .shadow({ radius: 20, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 8 })
-          .alignItems(HorizontalAlign.Start)
-          .opacity(this.sheetReveal ? 1 : 0)
-          .translate({ y: this.sheetReveal ? 0 : 12 })
-          .animation({ duration: 380, delay: 40, curve: curves.springMotion(0.36, 0.86) })
-        } else if (this.harmonyPage === 'floating') {
+        if (this.harmonyPage === 'floating') {
           Column({ space: 14 }) {
             Text('悬浮球')
               .fontSize(18)
@@ -27866,15 +28040,6 @@ export struct MobileShell {
           .translate({ y: this.sheetReveal ? 0 : 12 })
           .animation({ duration: 380, delay: 40, curve: curves.springMotion(0.36, 0.86) })
         }
-
-        Text(this.harmonyPage === 'cloud' ? '云同步使用 Host 原生云同步面板。'
-          : (this.harmonyPage === 'floating' ? '悬浮球开关与外观直接写入 Host 配置。'
-            : '后台与防截屏设置直接写入 Host 配置。'))
-          .fontSize(12)
-          .lineHeight(16)
-          .fontColor(Light.TEXT_TERTIARY)
-          .width('100%')
-          .padding({ left: 4, right: 4 })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 2, bottom: 16 })
@@ -27889,7 +28054,7 @@ export struct MobileShell {
   HarmonyActionTabBar() {
     Column() {
       Button() {
-        Text(this.harmonyPage === 'cloud' ? '打开云同步' : '刷新状态')
+        Text('刷新状态')
           .fontSize(15)
           .fontWeight(600)
           .fontColor(Color.White)
@@ -27900,10 +28065,6 @@ export struct MobileShell {
         .backgroundColor(Color.Transparent)
         .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .onClick(() => {
-          if (this.harmonyPage === 'cloud') {
-            this.openNativeCloudSync();
-            return;
-          }
           this.floatingNote = '';
           this.refreshFloating().catch((_err: Object) => {});
         })
@@ -28821,6 +28982,222 @@ export struct MobileShell {
     .alignItems(HorizontalAlign.Center)
   }
 
+  // 共享拖条 8+4、标题行 52+8、两处 10 的间距及底部安全区。独立操作栏另占 10+72。
+  private sheetFrameHeight(actions: boolean): number {
+    return 96 + this.bottomInset + (actions ? 82 : 0);
+  }
+
+  // 只按可见页计算。多级浮窗的 Stack 同时保留进入和退出页，直接测外层会始终得到满高。
+  private sheetLines(text: string, size: number, gutters: number, limit: number): number {
+    if (!text) { return 0; }
+    const width = Math.max(80, this.shellWidth - gutters);
+    let used = 0;
+    let lines = 1;
+    for (let i = 0; i < text.length && lines < limit; i++) {
+      const code = text.charCodeAt(i);
+      if (code === 10) {
+        lines++;
+        used = 0;
+      } else {
+        const step = code < 128 ? size * 0.6 : size;
+        if (used + step > width) { lines++; used = 0; }
+        used += step;
+      }
+    }
+    return lines;
+  }
+
+  private sheetNoteHeight(text: string): number {
+    return text ? 36 + 18 * this.sheetLines(text, 12, 84, 5) : 0;
+  }
+
+  private modelListHeight(rowHeight: number): number {
+    if (!this.snap.models.length) { return 222; }
+    // 每组标题、行间隔、卡片边框及组间距；行分隔线计入各行。
+    return 14 + 42 * this.modelProviderGroups().length + (rowHeight + 1) * this.snap.models.length;
+  }
+
+  private modelsSettingsHeight(): number {
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'models') {
+      return this.sheetFrameHeight(false) + this.modelListHeight(56);
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'add') {
+      return this.sheetFrameHeight(false) + 2 * 64 + 30;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'providers') {
+      const rows = Math.max(1, this.snap.piAiProviders.length);
+      return this.sheetFrameHeight(false) + 108 + rows * 68 + (this.snap.providerCatalog.length ? 44 : 0);
+    }
+    if (this.modelsSubActive('credentials') || (this.sheet === 'settings' && this.settingsTab === 'credentials')) {
+      const count = this.snap.credentials.length;
+      return this.sheetFrameHeight(false) + (count ? 20 + count * 74 : 222) +
+        (this.credentialEditing ? 52 : 0) + this.sheetNoteHeight(this.credentialNote);
+    }
+    // 默认模型和可用模型两行，帮助按钮，以及可选的用量卡片。
+    const usage = this.hasDevEcoUsage() ? 82 + (this.devEcoReading ?
+      6 + 19 * (this.sheetLines(this.devEcoReading, 13, 170, 5) - 1) : 0) : 0;
+    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 2 * 64 + 30 + 12 + 38 +
+      (this.materialSupported ? 12 : 0) + usage + this.sheetNoteHeight(this.settingsNote);
+  }
+
+  private permissionSheetHeight(): number {
+    const note = this.sheetNoteHeight(this.permissionNote);
+    if (this.permissionConfirmOpen) {
+      const title = Math.max(46, 24 * this.sheetLines(this.permissionConfirmTitle(), 18, 132, 3));
+      const detail = 21 * this.sheetLines(this.permissionConfirmDescription(), 13, 74, 8);
+      const ack = Math.max(21, 19 * this.sheetLines(this.permissionConfirmAckLabel(), 13, 132, 4));
+      return this.sheetFrameHeight(true) + 126 + title + detail + ack + note;
+    }
+    const count = this.permissionOptionsFor(this.permissionTarget).length;
+    const defaults = this.permissionTarget === 'default';
+    const actions = this.sheet === 'new' || (defaults && this.snap.connected && count > 0);
+    const warning = defaults && (this.snap.connected ?
+      !this.snap.permissionDefaultPresent || !this.snap.permissionDefaultWritable : count > 0);
+    return this.sheetFrameHeight(actions) + (count ? 26 + count * 59 : 276) +
+      note + this.sheetNoteHeight(this.snap.permissionError) + (warning ? 72 : 0) +
+      (this.permissionTarget === 'session' && !this.snap.selectedSessionId ? 54 : 0);
+  }
+
+  private generalSheetHeight(): number {
+    const note = this.sheetNoteHeight(this.settingsNote);
+    if (!this.generalItemKey) {
+      const count = this.generalActiveItems().length;
+      return this.sheetFrameHeight(true) + 26 + (count ? count * 62 : 196) + note;
+    }
+    const item = this.generalActiveItem();
+    if (!item) { return this.sheetFrameHeight(false) + 222; }
+    const writable = this.generalItemWritable();
+    const hint = generalItemHint(item);
+    const rows = item.kind === SettingKind.CHOICE ?
+      (item.choices.length ? this.visibleSettingChoices(item).length : item.options.length) : 1;
+    // 内外边距 32+26，单选行 56；开关和只读项另有当前值。
+    return this.sheetFrameHeight(writable) + 62 + note + Math.max(1, rows) * 57 +
+      (hint ? 12 + 19 * this.sheetLines(hint, 13, 68, 5) : 0) +
+      (item.kind === SettingKind.TOGGLE ? 28 : 0) + (!writable && item.kind !== SettingKind.INFO ? 32 : 0);
+  }
+
+  private settingsSheetHeight(): number {
+    const base = this.sheetFrameHeight(false);
+    if (this.settingsTab === 'general') { return this.generalSheetHeight(); }
+    if (this.settingsTab === 'models' || this.settingsTab === 'credentials') { return this.modelsSettingsHeight(); }
+    if (this.settingsTab === 'theme' || this.settingsTab === 'appearance') { return base + 3 * 54 + 66; }
+    if (this.settingsTab === 'style') { return base + 2 * 64 + 82; }
+    if (this.settingsTab === 'permissions') {
+      return base + 342 + this.sheetNoteHeight(this.permissionNote) + this.sheetNoteHeight(this.snap.permissionError);
+    }
+    if (this.settingsTab === 'diagnostics') {
+      const note = this.sheetNoteHeight(this.diagnosticsNote);
+      if (!this.diagnosticsPage) { return 620; } // 三项入口后还有实况窗调试卡，保留完整滚动视口。
+      if (this.diagnosticsPage === 'status') { return base + 158 + note + this.sheetNoteHeight(this.snap.lastError); }
+      if (this.diagnosticsPage === 'events') { return base + 28 + Math.max(70, this.snap.unknownEventTypes.length * 62); }
+      if (this.diagnosticsPage === 'logs' && !this.snap.trace.length) { return base + 98; }
+    }
+    if (this.settingsTab === 'usage' && this.chatCompactUsage) {
+      return base + 254 + (this.snap.agentPreset ? 30 : 0) + (!this.snap.statsTurns && !this.snap.statsSteps ? 48 : 0);
+    }
+    return 620;
+  }
+
+  private connectionSheetHeight(): number {
+    const base = this.sheetFrameHeight(true);
+    if (this.sheet === 'harmony') {
+      if (!this.harmonyPage) { return base + 4 * 64 + 26; }
+      return base + (this.harmonyPage === 'floating' ? 254 : 236) + this.sheetNoteHeight(this.floatingNote);
+    }
+    if (this.sheet === 'devicecontrol') {
+      if (!this.devicePage) { return base + 2 * 64 + 68; }
+      return base + (this.devicePage === 'headset' ? 218 : 404) + this.sheetNoteHeight(this.deviceNote);
+    }
+    const note = this.sheetNoteHeight(this.pairingNote);
+    if (!this.pairingPage) { return base + 3 * 64 + 68 + note; }
+    if (this.pairingPage === 'link') { return base + 250 + note; }
+    if (this.pairingPage === 'scan') { return base + 172 + (this.ossCode ? 136 : 0) + note; }
+    return base + 204 + (this.hostPairRunning && this.hostPairUri ? 222 : 0) + note;
+  }
+
+  private compactFeatureHeight(): number {
+    if (this.sheet === 'moss') { return this.sheetFrameHeight(false) + 218; }
+    const base = this.sheetFrameHeight(false);
+    if (this.sheet === 'model') {
+      if (this.modelPickShowList || !this.modelPickModel) { return base + this.modelListHeight(58); }
+      // 标题与切换模型 34+3+20，间隔 10，轨道 56，内边距 26，尾距 20。
+      return this.sheetFrameHeight(true) + 162;
+    }
+    if (this.sheet === 'permission' || (this.sheet === 'new' && this.newSessionPage === 'permission')) {
+      return this.permissionSheetHeight();
+    }
+    if (this.sheet === 'settings') { return this.settingsSheetHeight(); }
+    if (this.sheet === 'modelsettings') { return this.modelsSettingsHeight(); }
+    if (this.sheet === 'pairing' || this.sheet === 'harmony' || this.sheet === 'devicecontrol') {
+      return this.connectionSheetHeight();
+    }
+    if (this.sheet === 'workspace' || (this.sheet === 'new' && this.newSessionPage === 'workspace')) {
+      const rows = this.pickerWorkspaceRows().length;
+      return this.sheetFrameHeight(true) + 65 * (1 + rows) + 66 + (rows ? 0 : 48) +
+        this.sheetNoteHeight(this.workspaceNote);
+    }
+    if (this.sheet === 'agentPreset' || (this.sheet === 'new' && this.newSessionPage === 'preset')) {
+      return this.sheetFrameHeight(this.sheet === 'new') + 84 + 78 * this.snap.presets.length;
+    }
+    if (this.sheet === 'new') {
+      return this.sheetFrameHeight(true) + (this.newSessionPage === 'model' ? this.modelListHeight(60) : 4 * 60 + 28);
+    }
+    if (this.sheet === 'account') {
+      const note = this.sheetNoteHeight(this.accountNote);
+      if (this.account.signedIn) {
+        return base + 326 + (this.account.accountInfoUrl ? 69 : 0) + (this.showBonusBalanceRow() ? 46 : 0) + note;
+      }
+      return base + 318 + (this.accountLoginActive() && this.account.loginAuthorizeUrl ? 76 : 0) + note;
+    }
+    if (this.sheet === 'quotePreview') {
+      const size = this.chatBodyFontSize;
+      return Math.min(438, base + 88 + (size + 8) * this.sheetLines(this.quoteBody, size, 40, 16));
+    }
+    if (this.sheet === 'capture') { return base + 4 * 48 + 3 * 4 + 12; }
+    if (this.sheet === 'composer') { return base + 112 + 2 * 58 + 8 + 2 * 17 + 2 + 3 * 12 + 20; }
+    if (this.sheet === 'sessionFeedback' || this.sheet === 'replyFeedback') {
+      return base + 368 + (this.sheet === 'replyFeedback' ? 65 : 0) + (this.shellWidth < 374 ? 45 : 0);
+    }
+    return 620;
+  }
+
+  private featureSheetHeight(): number | SheetSize {
+    if (this.accountWebVisible()) { return 760; }
+    // 输入法显示时不收紧表单；模型和权限沿用原来的键盘占位策略。
+    if (this.keyboardOpen && ((this.sheet === 'settings' && !!this.generalItemKey) ||
+      this.sheet === 'pairing' || this.sheet === 'devicecontrol' || this.sheet === 'sessionFeedback' ||
+      this.sheet === 'replyFeedback' || (this.sheet === 'modelsettings' && this.modelsPage === 'credentials'))) {
+      return 620;
+    }
+    const notice = this.notice ? 30 + 18 * this.sheetLines(this.notice, 12, 80, 3) : 0;
+    return (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
+      : this.sheet === 'sentDocument' ? SheetSize.LARGE
+      : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
+      : this.sheet === 'changeReview' ? SheetSize.LARGE
+      : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
+      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
+      : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
+      : this.sheet === 'compactPreview' ? SheetSize.LARGE
+      : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
+      : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
+      : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
+      : this.sheet === 'attachmentName' ? Math.min(460, 264 + Math.floor(this.displayedName.length / 24) * 22)
+      : this.sheet === 'attachmentReport' ? Math.min(550, 229 + this.attachmentIssues.length * 65)
+      : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)
+      : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
+      : (this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.keyboardOpen ? SheetSize.LARGE : (this.editingGoalId ? 396 : 360))
+      : Math.min(620, this.compactFeatureHeight() + notice);
+  }
+
+  private hostPickerHeight(): number {
+    const note = this.hostsError ? 10 + 18 * this.sheetLines(this.hostsError, 12, 56, 4) :
+      (this.notice ? 30 + 18 * this.sheetLines(this.notice, 12, 80, 3) : 0);
+    const loading = !this.hosts.length && this.hostsLoading ? 30 : 0;
+    // 本机始终存在。刷新与新增主机两条操作行在沉浸材质下各多 12vp。
+    return Math.min(600, this.sheetFrameHeight(true) + 65 * (this.hosts.length + 1) +
+      18 + 24 + 40 + 42 + (this.materialSupported ? 24 : 0) + note + loading);
+  }
+
   @Builder
   FeatureSheetLayer() {
     Column({ space: 10 }) {
@@ -28918,7 +29295,20 @@ export struct MobileShell {
         .width('100%')
         .padding({ left: 16, right: 16 })
       }
-      if (this.sheet === 'attachmentName') {
+      if (this.sheet === 'moss') {
+        MobileMossPanel({
+          phase: this.mossPhase, transcript: this.mossCaption, reason: this.mossReason, available: this.mossAvailable(),
+          onStart: (): void => { this.startMoss(); },
+          onStop: (): void => { this.stopMoss(); this.closeSheet(); },
+          onDictate: (): void => {
+            if (this.sheet === 'moss' && !this.mossLoop) {
+              const home = this.mossHome;
+              this.closeSheet();
+              this.startDictation(home);
+            }
+          }
+        })
+      } else if (this.sheet === 'attachmentName') {
         MobileAttachmentName({
           name: this.displayedName,
           canInsert: this.nameHome || (!this.snap.subagentReadOnly && !this.archiveSendBlocked()),
@@ -28989,6 +29379,11 @@ export struct MobileShell {
           pinReady: this.snap.sessionPinReady,
           unread: this.sessionActionUnread(),
           readingReady: this.sessionActionReadingReady(),
+          fit: (height: number): void => {
+            if (this.sheet === 'sessionActions' && this.sessionActionBodyHeight !== height) {
+              this.sessionActionBodyHeight = height;
+            }
+          },
           perform: (action: string, title: string): Promise<boolean> => this.performSessionAction(action, title)
         })
       } else if (this.sheet === 'sessionExport') {
@@ -29571,7 +29966,7 @@ export struct MobileShell {
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.hostPickerOpen, this.HostPickerLayer(), {
           preferType: SheetType.BOTTOM,
-          height: 600,
+          height: this.hostPickerHeight(),
           dragBar: false,
           showClose: false,
           systemMaterial: this.sheetSystemMaterial(),
@@ -29597,27 +29992,7 @@ export struct MobileShell {
             : this.sheet === 'goal' || this.sheet === 'sessionGoal' || this.sheet === 'officeReveal' || this.sheet === 'turnQueue' ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
-          height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
-            ? 384
-            : (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
-            : this.sheet === 'sentDocument' ? SheetSize.LARGE
-            : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
-            : this.sheet === 'changeReview' ? SheetSize.LARGE
-            : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
-            : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
-            : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
-            : this.sheet === 'compactPreview' ? SheetSize.LARGE
-            : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 364
-            : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
-            : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
-            : this.sheet === 'attachmentName' ? Math.min(460, 264 + Math.floor(this.displayedName.length / 24) * 22)
-            : this.sheet === 'attachmentReport' ? Math.min(550, 229 + this.attachmentIssues.length * 65)
-            : this.sheet === 'quotePreview' ? 438
-            : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)
-            : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
-            : this.sheet === 'capture' ? 358 : (this.sheet === 'composer'
-              ? 566
-              : ((this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.keyboardOpen ? SheetSize.LARGE : (this.editingGoalId ? 396 : 360)) : (this.accountWebVisible() ? 760 : 620))),
+          height: this.featureSheetHeight(),
           dragBar: false,
           showClose: false,
           systemMaterial: this.sheetSystemMaterial(),

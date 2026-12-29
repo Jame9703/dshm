@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+/** 在隔离 VM 回放 MobileShell.ets 的实际高度方法，无需设备、网络或会话数据。 */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const override = process.argv.find(arg => arg.startsWith('--shell='));
+const source = readFileSync(override ? override.slice('--shell='.length) :
+  new URL('../phone/src/main/ets/mobile/MobileShell.ets', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const SheetSize = { LARGE: 'large' };
+const SettingKind = { TEXT: 'text', TOGGLE: 'toggle', CHOICE: 'choice', INFO: 'info' };
+
+function binding(shell, start) {
+  const from = shell.indexOf(start);
+  const end = shell.indexOf('\n        })', from);
+  assert.ok(from >= 0 && end > from, start);
+  return shell.slice(from, end);
+}
+
+function replay(shell) {
+  const feature = binding(shell, '.bindSheet(this.featureSheetVisible, this.FeatureSheetLayer(),');
+  assert.match(feature, /height: this\.featureSheetHeight\(\),/);
+  assert.match(feature, /SheetKeyboardAvoidMode\.NONE/);
+  assert.match(feature, /SheetKeyboardAvoidMode\.RESIZE_ONLY/);
+  assert.match(binding(shell, '.bindSheet($$this.hostPickerOpen, this.HostPickerLayer(),'),
+    /height: this\.hostPickerHeight\(\),/);
+  const names = ['sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
+    'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
+    'compactFeatureHeight', 'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
+    'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'openHarmonyPage'];
+  const methods = names.map(name => {
+    const found = shell.match(new RegExp('^  private ' + name + '\\([\\s\\S]*?^  \\}', 'm'));
+    assert.ok(found, '缺少浮窗高度方法 ' + name);
+    return found[0];
+  }).join('\n');
+  const ui = runInNewContext(stripTypeScriptTypes('class Sheet {\n' + methods + '\n}\nnew Sheet()'),
+    { SheetSize, SettingKind, generalItemHint: item => item.hint });
+  const list = n => Array.from({ length: n }, () => ({}));
+  const item = { hostWritable: true, readOnly: false, kind: SettingKind.CHOICE, hint: '选择繁忙时的发送行为',
+    choices: list(2), options: [] };
+  Object.assign(ui, {
+    bottomInset: 20, shellWidth: 390, keyboardOpen: false, materialSupported: true,
+    notice: '', hosts: [], hostsError: '', hostsLoading: false, modelPickModel: 'qa', modelsPage: '',
+    permissionTarget: 'session', permissionConfirmOpen: false, permissionNote: '', permissionCount: 3,
+    settingsTab: '', settingsNote: '', generalItemKey: '', generalRows: 1, diagnosticsPage: '', diagnosticsNote: '',
+    newSessionPage: '', pairingPage: '', devicePage: '', harmonyPage: '', pairingNote: '', deviceNote: '',
+    floatingNote: '', ossCode: '', devEcoReading: '', account: { signedIn: false, loginAuthorizeUrl: '' },
+    accountNote: '', accountWebUrl: '', chatBodyFontSize: 16, quoteBody: '一行', chatCompactUsage: true,
+    snap: { connected: true, models: list(1), piAiProviders: [], providerCatalog: [], credentials: [], presets: list(2),
+      unknownEventTypes: [], trace: [], lastError: '', permissionDefaultPresent: true, permissionDefaultWritable: true,
+      selectedSessionId: 'a', permissionError: '', todos: list(1), queued: list(1), agentPreset: '', statsTurns: 2 },
+    generalActiveItems: () => list(ui.generalRows), generalActiveItem: () => item,
+    visibleSettingChoices: entry => entry.choices, pickerWorkspaceRows: () => [], modelProviderGroups: () => list(1),
+    accountLoginActive: () => false, showBonusBalanceRow: () => false, queuedFileCount: () => 0,
+    hasDevEcoUsage: () => !!ui.usage, permissionOptionsFor: () => list(ui.permissionCount),
+    permissionConfirmTitle: () => '确认启用完全权限？', permissionConfirmDescription: () => '文'.repeat(62),
+    permissionConfirmAckLabel: () => '我已了解风险，并愿意继续'
+  });
+  const height = (sheet = ui.sheet, changes = {}) => {
+    Object.assign(ui, changes, { sheet });
+    return ui.featureSheetHeight();
+  };
+  const fit = (name, actual, min, max) => {
+    assert.ok(Number.isFinite(actual) && actual >= min && actual <= max, name + ' ' + actual + ' vp');
+    return actual;
+  };
+
+  // 短页面应留足可见控件空间，同时避免重新落入统一 620vp。
+  const slider = fit('滑块页', height('model'), 354, 379);
+  assert.ok(height('model', { modelPickShowList: true }) < slider);
+  ui.snap.models = list(40);
+  assert.equal(height(), 620);
+  assert.equal(height('model', { modelPickShowList: false }), slider, '隐藏的长列表不撑高滑块');
+  const home = fit('模型设置首页', height('modelsettings'), 409, 435);
+  assert.ok(height('modelsettings', { usage: true }) >= home + 80);
+  fit('用量详情', height('modelsettings', { devEcoReading: 'a\nb\nc' }), home + 115, 620);
+  fit('添加方式', height('modelsettings', { modelsPage: 'add' }), 270, 290);
+  fit('服务商空态', height('modelsettings', { modelsPage: 'providers' }), 285, 320);
+  const credentials = fit('凭据空态', height('modelsettings', { modelsPage: 'credentials' }), 310, 360);
+  ui.snap.credentials = list(1);
+  assert.ok(height() < credentials);
+  assert.equal(height('modelsettings', { keyboardOpen: true }), 620);
+  assert.equal(height('modelsettings', { keyboardOpen: false, usage: false, modelsPage: '' }), home);
+
+  const permission = fit('当前会话权限', height('permission'), 316, 335);
+  assert.equal(height('permission', { permissionTarget: 'default' }), permission + 82);
+  const confirm = fit('风险确认', height('permission', { permissionConfirmOpen: true }), 440, 490);
+  assert.ok(height('permission', { shellWidth: 290 }) > confirm);
+  assert.equal(height('permission', { shellWidth: 390, permissionConfirmOpen: false,
+    permissionTarget: 'session', keyboardOpen: true }), permission);
+  assert.ok(height('permission', { keyboardOpen: false, permissionNote: '提示' }) > permission);
+  const create = fit('新会话', height('new', { permissionNote: '' }), 460, 480);
+  assert.equal(height('new', { newSessionPage: 'permission' }), permission + 82);
+  assert.equal(height('new', { newSessionPage: 'model' }), 620);
+  fit('工作区', height('new', { newSessionPage: 'workspace' }), 365, 395);
+  const preset = height('new', { newSessionPage: 'preset' });
+  assert.equal(preset, height('agentPreset') + 82);
+  assert.equal(height('new', { newSessionPage: '' }), create);
+
+  const settings = (settingsTab, changes = {}) => height('settings', { settingsTab, ...changes });
+  const theme = fit('主题', settings('theme'), 335, 360);
+  assert.equal(settings('appearance'), theme);
+  assert.ok(settings('style') < theme);
+  const group = fit('单项设置分组', settings('general'), 280, 302);
+  assert.equal(settings('general', { generalRows: 3 }), group + 124);
+  const choices = fit('二选一', settings('general', { generalItemKey: 'qa' }), 395, 424);
+  item.choices.push({});
+  assert.equal(height(), choices + 57);
+  item.hostWritable = false;
+  assert.ok(height() < choices + 57, '只读设置不留保存按钮占位');
+  item.kind = SettingKind.TEXT;
+  item.hostWritable = true;
+  assert.ok(height() < choices);
+  assert.equal(settings('general', { keyboardOpen: true }), 620);
+  assert.equal(settings('general', { generalRows: 1, generalItemKey: '', keyboardOpen: false }), group);
+  assert.equal(settings('diagnostics'), 620, '诊断首页包括实况窗调试卡');
+  fit('连接状态', settings('diagnostics', { diagnosticsPage: 'status' }), 258, 300);
+  fit('空事件', settings('diagnostics', { diagnosticsPage: 'events' }), 210, 230);
+  fit('精简用量', settings('usage'), 350, 400);
+  fit('权限设置', settings('permissions'), 440, 480);
+
+  const pairing = fit('配对首页', height('pairing'), 440, 475);
+  const scan = height('pairing', { pairingPage: 'scan' });
+  assert.ok(scan < pairing);
+  assert.ok(height('pairing', { ossCode: '12345678' }) >= scan + 120);
+  assert.equal(height('pairing', { pairingPage: '', pairingViewPage: 'scan' }), pairing);
+  assert.equal(height('pairing', { pairingPage: 'link', keyboardOpen: true }), 620);
+  const local = height('pairing', { pairingPage: 'local', keyboardOpen: false });
+  assert.ok(height('pairing', { hostPairRunning: true, hostPairUri: 'qa' }) >= local + 200);
+  const device = fit('设备管理', height('devicecontrol'), 385, 415);
+  assert.ok(height('devicecontrol', { devicePage: 'wireless' }) > device);
+  assert.ok(height('devicecontrol', { devicePage: 'headset' }) < 460);
+  const harmony = fit('鸿蒙设置', height('harmony'), 470, 490);
+  let opened = 0;
+  ui.openNativeCloudSync = () => { opened++; };
+  ui.openHarmonyPage('cloud');
+  assert.equal(opened, 1, '直接进入原生备份浮窗');
+  assert.equal(ui.harmonyPage, '', '不展示重复说明页');
+  for (const page of ['floating', 'privacy']) {
+    ui.openHarmonyPage(page);
+    assert.equal(ui.harmonyPage, page);
+    assert.ok(height('harmony') < harmony);
+  }
+  fit('MOSS', height('moss'), 325, 340);
+  fit('账号入口', height('account'), 415, 450);
+  assert.equal(height('account', { accountWebUrl: 'qa' }), 760);
+  const host = fit('主机选择', ui.hostPickerHeight(), 405, 425);
+  ui.hosts = list(2);
+  assert.equal(ui.hostPickerHeight(), host + 130);
+  ui.hosts = list(20);
+  assert.equal(ui.hostPickerHeight(), 600);
+
+  const capture = fit('四项扫描菜单', height('capture'), 320, 350);
+  assert.equal(height('capture', { bottomInset: 0 }), capture - 20);
+  assert.equal(height('capture', { bottomInset: 20, notice: '提示' }), capture + 48);
+  assert.equal(height('capture', { notice: '一\n二\n三\n四' }), capture + 84);
+  fit('添加菜单', height('composer', { notice: '' }), 440, 475);
+  const quote = height('quotePreview', { quoteBody: '中'.repeat(20) });
+  assert.ok(height('quotePreview', { shellWidth: 290 }) > quote);
+  assert.equal(height('quotePreview', { quoteBody: '长'.repeat(8000) }), 438);
+  const small = height('replyFeedback');
+  assert.ok(height('replyFeedback', { shellWidth: 390 }) < small);
+  assert.equal(height('sessionFeedback', { keyboardOpen: true }), 620);
+  for (const key of ['goal', 'sessionGoal', 'turnQueue', 'officeReveal']) assert.equal(height(key), SheetSize.LARGE);
+  ui.keyboardOpen = false;
+  for (const key of ['messageSearch', 'turnOutline', 'historyImage', 'planPreview', 'sentDocument',
+    'sessionSchedule', 'changeReview', 'compactPreview']) assert.equal(height(key), SheetSize.LARGE);
+  assert.equal(height('officeReveal', { officeHeight: 351 }), 351);
+  assert.equal(height('sessionExport'), 364);
+  assert.equal(height('files'), 620);
+}
+
+replay(source);
+if (process.argv.includes('--self-test')) {
+  const mutations = [
+    ['height: this.featureSheetHeight(),', 'height: 620,'],
+    ['height: this.hostPickerHeight(),', 'height: 600,'],
+    ['96 + this.bottomInset', '96'],
+    ['actions ? 82 : 0', '0'],
+    ['this.modelPickShowList || !this.modelPickModel', 'false'],
+    ['2 * 64 + 30;', '4 * 64 + 30;'],
+    ['this.sheet === \'new\' || (defaults && this.snap.connected && count > 0)', 'false'],
+    ['if (this.permissionConfirmOpen) {', 'if (false) {', 'permissionSheetHeight'],
+    ['count * 62 : 196', 'count * 82 : 196'],
+    ['Math.max(1, rows) * 57', '56'],
+    ['this.sheetFrameHeight(writable)', 'this.sheetFrameHeight(true)'],
+    ['this.openNativeCloudSync();', '', 'openHarmonyPage'],
+    ['this.ossCode ? 136 : 0', '0'],
+    ['this.shellWidth < 374 ? 45 : 0', '0'],
+    ['this.keyboardOpen && ((this.sheet', 'false && ((this.sheet'],
+    ['30 + 18 * this.sheetLines(this.notice, 12, 80, 3)', '0'],
+    ['this.sheet === \'changeReview\' ? SheetSize.LARGE', 'this.sheet === \'changeReview\' ? 620']
+  ];
+  for (const [from, to, method] of mutations) {
+    const start = method ? source.indexOf('  private ' + method + '(') : 0;
+    const at = source.indexOf(from, start);
+    assert.ok(at >= 0, '找不到变异位置 ' + from);
+    assert.throws(() => replay(source.slice(0, at) + to + source.slice(at + from.length)),
+      assert.AssertionError, '未检出回归 ' + from);
+  }
+  console.log('PASS 浮窗高度回放与 ' + mutations.length + ' 项变异自检');
+} else {
+  console.log('PASS 浮窗高度、子页切换、提示、键盘避让和窄屏回放');
+}

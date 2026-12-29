@@ -266,7 +266,7 @@ try {
     && recovery.isSafeModeActive({ env: { DSHM_SAFE_MODE: '1' }, recoveryDir }) === true
     && (writeFileSync(marker, '{}\n'),
       recovery.isSafeModeActive({ env: {}, recoveryDir }) === true)
-    && recovery.safeModeMarkerPath(recoveryDir).endsWith('/safe-mode.flag'));
+    && marker === join(recoveryDir, 'safe-mode.flag'));
 } finally {
   try { rmSync(tmp, { recursive: true, force: true }); } catch (_e) { /* ignore */ }
 }

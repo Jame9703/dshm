@@ -100,6 +100,8 @@ export class ReadAloud {
   private finishHook: (() => void) | undefined = undefined;
   private readerListener?: (state: TextReader.ReadState) => void;
 
+  busy(): boolean { return this.currentRequestId.length > 0; }
+
   /** 当前音色（供界面显示/确认）。 */
   getVoice(): string {
     return this.voice;

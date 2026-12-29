@@ -4463,6 +4463,8 @@ struct WebApp {
   @StorageProp(KEY_UI_STYLE) @Watch('onUiStyleChanged') uiStyle: string = 'dsh';
   @StorageProp(KEY_UI_STYLE_NOTICE) @Watch('onUiStyleNoticeChanged') uiStyleNotice: string = '';
   @State styleSheetOpen: boolean = false;
+  @State private styleHeaderHeight: number = 0;
+  @State private styleCardsHeight: number = 0;
   private webSyncedHostId: string = '';
   @State @Watch('onPhaseChanged') phase: WebPhase = WebPhase.BOOTING;
   /** 启动页是否用深色：按系统当前深浅色，在 aboutToAppear 里定（web 主题上报前）。 */
@@ -5605,9 +5607,17 @@ struct WebApp {
     }
   }
 
+  private fittedStyleHeight(wide: boolean): number {
+    const limit: number = wide ? 360 : 320;
+    if (this.styleHeaderHeight <= 0 || this.styleCardsHeight <= 0) { return limit; }
+    const handle: number = wide ? 0 : Sp.S + Sp.XS + Sp.M;
+    const fixed: number = Sp.S + handle + Sp.M + HarmonySpacing.PAGE;
+    return Math.min(limit, fixed + this.styleHeaderHeight + this.styleCardsHeight);
+  }
+
   /**
    * 界面风格面板的 sheet 参数：与关于面板同源——手机（窗口 <600vp）是铺满宽度的
-   * 底部半模态（不传 width，由 detents 定高），大屏才保留 360 宽的居中弹窗。
+   * 底部半模态（不传 width，按标题与选项实测高度收拢），大屏才保留 360 宽的居中弹窗。
    * 沉浸光感材质复用 aboutSheetMaterial()（系统自适应档位，低透明度底色略增实心度），系统拖拽条关掉，
    * 底部形态由面板自画指示条，文字深浅跟 systemAppearance（材质同侧）走。
    */
@@ -5615,7 +5625,7 @@ struct WebApp {
     const wide: boolean = this.windowWidthVp >= SHEET_CENTER_MIN_WINDOW_VP;
     const opts: SheetOptions = {
       preferType: wide ? SheetType.CENTER : SheetType.BOTTOM,
-      height: wide ? 360 : 320,
+      height: this.fittedStyleHeight(wide),
       showClose: false, dragBar: false,
       systemMaterial: this.aboutSheetMaterial(),
       onDisappear: (): void => { this.styleSheetOpen = false; }
@@ -5705,6 +5715,10 @@ struct WebApp {
           .onClick(() => { this.styleSheetOpen = false; })
         }
         .width('100%')
+        .onAreaChange((_old: Area, area: Area): void => {
+          const height: number = Math.ceil(Number(area.height));
+          if (this.styleSheetOpen && height > 0 && height !== this.styleHeaderHeight) { this.styleHeaderHeight = height; }
+        })
         .margin({ top: this.aboutSheetIsBottom() ? Sp.M : 0 })
         .alignItems(VerticalAlign.Center)
 
@@ -5714,6 +5728,10 @@ struct WebApp {
             this.StyleOptionCard('dsh', '官方 DSH 网页', '保留完整官方网页界面，适合桌面端习惯')
           }
           .width('100%')
+          .onAreaChange((_old: Area, area: Area): void => {
+            const height: number = Math.ceil(Number(area.height));
+            if (this.styleSheetOpen && height > 0 && height !== this.styleCardsHeight) { this.styleCardsHeight = height; }
+          })
         }
         .width('100%')
         .layoutWeight(1)

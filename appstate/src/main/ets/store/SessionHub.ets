@@ -486,6 +486,8 @@ export interface HubSnapshot {
   replyUsage: Map<string, ReplyUsage>;
   /** 主会话最后一条助手消息的轨迹 id → 对应的已完成轮次结束序号。 */
   replyForkSeq: Map<string, number>;
+  /** 已核实的成功终稿及其 turn/end 序号，与当前会话是否允许创建分支无关。 */
+  completedReplySeq?: Map<string, number>;
   statsTurns: number;
   statsSteps: number;
   statsLlmMs: number;
@@ -1659,6 +1661,7 @@ export class SessionHub {
       replyTokens: this.activity.replyTokens,
       replyUsage: this.activity.replyUsage,
       replyForkSeq: this.replyForks(),
+      completedReplySeq: this.activity.replyForkSeq,
       statsTurns: this.activity.statsTurns,
       statsSteps: this.activity.statsSteps,
       statsLlmMs: this.activity.statsLlmMs,
@@ -9558,6 +9561,13 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     const origin: string = getString(source, 'kind') ?? '';
     if (isUserAuthoredEvent(eventType) && origin === 'user') {
       item.humanPrompt = true;
+      // session/prompt 的 requestId 原样保存在用户消息的 source.rpcId。
+      const rpcId: string = getString(source, 'rpcId') ?? '';
+      if (/^req-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(rpcId)) {
+        item.promptRequestId = rpcId;
+      }
+    } else if (origin === 'runtime-context' || origin === 'skill-catalog' || origin === 'time-context') {
+      item.hostContext = true;
     }
     if ((origin === 'tool-goal' || origin === 'plan-mode') && getString(source, 'form') === 'notice') {
       item.internal = true;
