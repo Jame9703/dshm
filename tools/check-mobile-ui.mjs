@@ -289,7 +289,12 @@ function conversationChecks(page) {
     '思考独立置顶，切换会话默认收起，展开保留完整内容'],
     [answer.includes('this.ConversationPartView(entry.parts[0])')
       && answer.includes('ForEach(entry.parts,(part:ConversationPart)=>{this.ConversationPartView(part)}')
-      && part.includes("if(part.kind==='tool'){if(!this.isSubmittedPlan(part.item)){this.InlineToolRow(part.item)}}")
+      && part.includes("if(part.kind==='tool'){if(!this.isSubmittedPlan(part.item)){this.InlineToolRow(part.item)}elseif(this.showCodeWork){this.PlanReviewStep(part.item)}}")
+      && get('PlanReviewStep').includes('this.openPlanPreview(item)')
+      && get('PlanReviewStep').includes('this.activityLabel(item,false)')
+      && !get('PlanReviewStep').includes('MobilePlanTile(')
+      && get('WorkSteps').includes('entry.tools.length')
+      && get('WorkSteps').includes('this.activityLabel(entry.tools[entry.tools.length-1],false)')
       && part.includes("if(part.kind==='error'){Text(part.text)") && part.includes('.fontColor(Light.DANGER)')
       && part.includes('this.AnswerText(part.text,part.item.streaming,part.item.id)') && !part.includes('.maxLines(')
       && answer.includes('if(this.turnPlans(entry).length>0){')
@@ -686,6 +691,7 @@ if (process.argv.includes('--self-test')) {
     ['this.InlineToolRow(entry.item)', ''],
     ['this.InlineToolRow(part.item)', ''],
     ['if (!this.isSubmittedPlan(part.item)) {', 'if (true) {'],
+    ['this.PlanReviewStep(part.item)', ''],
     ['this.turnPlans(entry)', '[]'],
     ['this.openPlanPreview(plan);', ''],
     ['this.AddToolItem(WebUiGlyph.GOAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
@@ -1006,7 +1012,9 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     const previewCode = previewStart >= 0 ? preview.slice(previewStart) : '';
     const rawToggle = /@State\s+(?:private\s+)?(\w+)\s*:\s*boolean\s*=\s*false\b/.exec(previewCode);
     const rawName = rawToggle ? rawToggle[1] : '';
-    const onDemandExpand = tileCode.includes('this.onOpen()') && tileCode.includes('.onClick(')
+    const onDemandExpand = tileCode.includes("Image(fileArtwork('plan.md'))")
+      && tileCode.includes('app.string.mobile_plan_document') && tileCode.includes('app.string.mobile_plan_open')
+      && tileCode.includes('this.onOpen()') && tileCode.includes('.onClick(')
       && !tileCode.includes('MarkdownView(')
       && rawName.length > 0
       && new RegExp('this\\.' + rawName + '\\s*=\\s*!\\s*this\\.' + rawName).test(previewCode)

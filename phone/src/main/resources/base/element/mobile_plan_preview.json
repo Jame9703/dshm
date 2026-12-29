@@ -27,6 +27,26 @@
     {
       "name": "mobile_plan_preview_empty",
       "value": "暂无计划内容"
+    },
+    {
+      "name": "mobile_plan_goal_read",
+      "value": "已读取目标"
+    },
+    {
+      "name": "mobile_plan_goal_updated",
+      "value": "已更新目标"
+    },
+    {
+      "name": "mobile_plan_open",
+      "value": "打开"
+    },
+    {
+      "name": "mobile_plan_document",
+      "value": "计划 · Markdown"
+    },
+    {
+      "name": "mobile_plan_open_title",
+      "value": "打开计划：%s"
     }
   ]
 }

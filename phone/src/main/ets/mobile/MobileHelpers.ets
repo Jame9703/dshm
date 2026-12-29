@@ -785,6 +785,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.subagentChildId === b.subagentChildId
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
+    && a.submittedPlanTitle === b.submittedPlanTitle && a.submittedPlanMarkdown === b.submittedPlanMarkdown
     && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
     && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput
     && a.presentedTurn === b.presentedTurn && a.changeSeq === b.changeSeq && a.changeTurn === b.changeTurn
@@ -828,6 +829,12 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
       return false;
     }
     return sameAttachmentList(a.item.userAttachments, b.item.userAttachments);
+  }
+  if (a.plans !== b.plans) {
+    if (!a.plans || !b.plans || a.plans.length !== b.plans.length) { return false; }
+    for (let i = 0; i < a.plans.length; i++) {
+      if (!sameConversationItem(a.plans[i], b.plans[i])) { return false; }
+    }
   }
   if (a.role === 'retry') {
     return a.item.id === b.item.id && a.retryStage === b.retryStage && a.retryDue === b.retryDue;

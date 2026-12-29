@@ -30,6 +30,8 @@ export interface TurnChangeAnchor {
 
 /** 对话列表展示条目：把同一轮里被 Host 分成多段的助手输出收拢成一张卡 */
 export interface ConversationEntry {
+  /** Plan cards live at the reply tail. Review steps stay at their original tool position. */
+  plans?: TrajectoryItem[];
   retryStage?: string;
   retryDue?: number;
   id: string;

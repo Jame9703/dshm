@@ -70,6 +70,9 @@ async function verify(service, trajectory) {
   assert.equal(call.submittedPlanTitle, '发布计划');
   assert.equal(call.submittedPlanMarkdown, planMd);
   assert.equal(call.toolOutput, '');
+  assert.equal(frame('tool/call', {...callData, turn:7}).artifactTurn, 7);
+  assert.equal(frame('tool/call', {...callData, turn:-1}).artifactTurn, undefined);
+  assert.equal(frame('assistant/message', {turn:7,message:{role:'assistant',content:[{type:'text',text:'ok'}]}}).artifactTurn,7);
 
   // Leading/trailing whitespace trims only for finding the top-level heading; markdown stays verbatim.
   const spaced = frame('tool/call', { name: 'exit_plan_mode', callId: 'call-space',

@@ -46,7 +46,7 @@ function expandPrivate(source, seeds) {
 }
 
 function fixture(shell, data, helperSource = helpers) {
-  const logicSeeds = ['applySnapshot', 'offerModelHelp', 'readingPageVisible', 'selectedSession', 'conversationEntries', 'pendingForSelected',
+  const logicSeeds = ['turnPlans', 'isSubmittedPlan', 'planItemKey', 'applySnapshot', 'offerModelHelp', 'readingPageVisible', 'selectedSession', 'conversationEntries', 'pendingForSelected',
     'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
     'questionReceiptCarrier', 'sameQuestionParts', 'messageSessionCurrent',
     'appendDeliverables', 'deliverableSessionCurrent', 'deliverablePathAllowed',
@@ -597,6 +597,47 @@ async function run(shell, data) {
   assert.equal(prefixed.counts.charReads, 0);
   assert.deepEqual(prefixed.scrolls, [[60, false, 'end']]);
   assert.equal(prefixed.state.detailHasNew, false, '前插历史不能显示有新回复');
+  const planEnv = fixture(shell,data).state;
+  const goalTool = (n,toolName) => ({...message(n),body:'',kind:'tool',toolState:'success',toolName,callId:'call'+n});
+  const firstPlan = {...goalTool(2,'exit_plan_mode'),submittedPlanTitle:'Plan',submittedPlanMarkdown:'# Plan'};
+  const goalOrder = [message(0),goalTool(1,'get_goal'),firstPlan,goalTool(3,'update_goal'),message(5)];
+  const replayPlan = trajectory => {
+    planEnv.applySnapshot({...planEnv.snap,phase:'live',selectedSessionId:'G',running:false,
+      trajectory,pending:[],sessions:[],settings:[],plugins:[],models:[],archivedSessionIds:[]});
+    return planEnv.conversationEntries()[1];
+  };
+  const turn = replayPlan(goalOrder);
+  assert.deepEqual(Array.from(turn.parts,p=>p.item.toolName || p.kind),
+    ['get_goal','exit_plan_mode','update_goal','text']);
+  assert.deepEqual(Array.from(planEnv.turnPlans(turn),p=>p.callId),['call2']);
+  planEnv.showCodeWork = true;
+  planEnv.chatViewMode = 'compact';
+  planEnv.chatDeferFold = false;
+  assert.equal(planEnv.turnIsFolded(turn),true);
+  planEnv.toggleTurnSteps(turn.id);
+  assert.equal(planEnv.turnIsFolded(turn),false);
+  planEnv.showCodeWork=false;
+  assert.equal(planEnv.turnIsFolded(turn),true);
+  const changedPlan = replayPlan(goalOrder.map(p=>p===firstPlan?{...p,submittedPlanMarkdown:'# Plan\nRevised'}:p));
+  assert.notEqual(changedPlan.key,turn.key,'late plan markdown must invalidate only its own row');
+  const another = {...firstPlan,id:'6',callId:'call6'};
+  assert.deepEqual(Array.from(planEnv.turnPlans({...turn,plans:[firstPlan,another,firstPlan]}),p=>p.callId),
+    ['call2','call6'],'one document per call, ordered by first appearance');
+  const anchored = {...firstPlan,artifactTurn:1};
+  const marker = {...message(4),kind:'goal',title:'Done',body:''};
+  const final = {...message(5),artifactTurn:1};
+  replayPlan([message(0),anchored,marker,final]);
+  const split = planEnv.conversationEntries();
+  assert.equal(split[1].tools[0].id,anchored.id);
+  assert.equal(planEnv.turnPlans(split[1]).length,0);
+  assert.equal(planEnv.turnPlans(split.at(-1))[0].callId,'call2');
+  replayPlan([message(0),anchored,marker,{...final,artifactTurn:2}]);
+  const otherTurn = planEnv.conversationEntries();
+  assert.equal(planEnv.turnPlans(otherTurn[1]).length,1);
+  assert.equal(planEnv.turnPlans(otherTurn.at(-1)).length,0);
+  replayPlan([message(0),anchored,marker,{...another,artifactTurn:1},final]);
+  assert.deepEqual(Array.from(planEnv.turnPlans(planEnv.conversationEntries().at(-1)),p=>p.callId),
+    ['call2','call6'],'document versions follow first appearance across a goal marker');
   const retried = fixture(shell,data);
   const retry = {...message(2),id:'ev-2',internal:true,speaker:'system',body:'',
     modelRetry:{chain:'chainA',step:1,turn:1,attempt:1,maximum:2,seq:2,cause:'rate',delay:1400}};

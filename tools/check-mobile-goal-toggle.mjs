@@ -218,7 +218,7 @@ async function verify(source, resourceText) {
   assert.ok(submit.includes('this.goalWriteBlocked()') && submit.includes('goalTargetCurrent('),
     '编辑器动作需校验新鲜 hub 快照与目标版本');
   const inline = compact(method(source, 'InlineToolRow'));
-  assert.ok(inline.includes('if(item.kind===TrajectoryKind.GOAL){')
+  assert.ok(inline.includes("if(item.kind===TrajectoryKind.GOAL||item.toolName==='get_goal'||item.toolName==='update_goal'){")
     && inline.includes('WebUiIcon({glyph:WebUiGlyph.GOAL,iconSize:15,color:this.activityColor(item),strokeWidth:1.15})')
     && inline.includes('SymbolGlyph(this.activitySymbol(item))')
     && inline.includes('fontSize(15).fontColor([this.activityColor(item)])'), '目标历史行改用 WebUI 目标图标，其他行保持原图标');
@@ -497,7 +497,7 @@ if (process.argv.includes('--self-test')) {
       'this.goalWriteBlocked()\n      || this.sessionGoalBusy', '渲染路径读取 hub 快照'],
     ['    if (!this.goalTargetCurrentIn(hubSnap, session, host, generation, id, revision)) {\n      return;\n    }',
       '    if (false) {\n      return;\n    }', '快捷动作未校验新鲜目标归属'],
-    ['        if (item.kind === TrajectoryKind.GOAL) {\n          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })\n        } else {\n          SymbolGlyph(this.activitySymbol(item))\n            .fontSize(15)\n            .fontColor([this.activityColor(item)])\n        }',
+    ['        if (item.kind === TrajectoryKind.GOAL || item.toolName === \'get_goal\' || item.toolName === \'update_goal\') {\n          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })\n        } else {\n          SymbolGlyph(this.activitySymbol(item))\n            .fontSize(15)\n            .fontColor([this.activityColor(item)])\n        }',
       '        SymbolGlyph(this.activitySymbol(item))\n          .fontSize(15)\n          .fontColor([this.activityColor(item)])', '目标历史行未使用 WebUI 目标图标']
   ];
   for (const [from, to, label] of cases) {

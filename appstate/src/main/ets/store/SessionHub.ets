@@ -9264,6 +9264,10 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       ptc.callId = plan.callId;
       ptc.toolName = 'exit_plan_mode';
       ptc.toolArgs = asText(getField(data, 'arguments'));
+      const planTurn = getNumber(data, 'turn');
+      if (planTurn !== undefined && Number.isSafeInteger(planTurn) && planTurn > 0) {
+        ptc.artifactTurn = planTurn;
+      }
       ptc.submittedPlanTitle = plan.title;
       ptc.submittedPlanMarkdown = plan.markdown;
       if (eventType === 'tool/ptc-dispatch-start') {
@@ -9424,6 +9428,12 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     }
   }
   const model: ResolvedSlot = resolveSlot(data, shape, ContentSlot.MODEL);
+  if (assistantMessage && !item.internal && !item.streaming) {
+    const replyTurn = getNumber(data, 'turn');
+    if (replyTurn !== undefined && Number.isSafeInteger(replyTurn) && replyTurn > 0) {
+      item.artifactTurn = replyTurn;
+    }
+  }
   if (assistantMessage && getString(event, 'surfaceOp') === 'append' &&
     !item.internal && !item.streaming && item.body.trim().length > 0) {
     const message = getRecord(data, 'message');
@@ -9453,6 +9463,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       }
       const plan: SubmittedPlanView | undefined = submittedPlanOf(eventType, data);
       if (plan !== undefined) {
+        item.artifactTurn = item.toolCallTurn;
         item.submittedPlanTitle = plan.title;
         item.submittedPlanMarkdown = plan.markdown;
       }

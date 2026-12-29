@@ -7,7 +7,7 @@
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { copyMobileText, MarkdownView } from './MarkdownView';
-import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+import { fileArtwork } from './MobileFileArtwork';
 
 @Component
 export struct MobilePlanTile {
@@ -17,28 +17,24 @@ export struct MobilePlanTile {
 
   build() {
     Row({ space: 10 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 20, color: Light.ACCENT })
-      }
-      .width(36)
-      .height(36)
-      .borderRadius(10)
-      .backgroundColor(Light.TILE_BG)
-      .border({ width: 0.5, color: Light.TILE_BORDER })
-      Text(this.title)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Light.TEXT)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-      if (this.status.length > 0) {
-        Text(this.status)
-          .fontSize(12)
-          .fontColor(Light.TEXT_SECONDARY)
+      Image(fileArtwork('plan.md')).width(29).height(29).objectFit(ImageFit.Contain)
+      Column({ space: 3 }) {
+        Text(this.title)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
+        Row({ space: 6 }) {
+          Text($r('app.string.mobile_plan_document')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+          if (this.status.length > 0) {
+            Text(this.status).fontSize(12).fontColor(Light.TEXT_SECONDARY).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          }
+        }.width('100%')
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Text($r('app.string.mobile_plan_open')).fontColor(Light.ACCENT).fontSize(13)
+        .fontWeight(FontWeight.Medium)
     }
     .width('100%')
     .constraintSize({ minHeight: 52 })
@@ -48,6 +44,7 @@ export struct MobilePlanTile {
     .border({ width: 0.5, color: Light.TILE_BORDER })
     .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
     .accessibilityGroup(true)
+    .accessibilityDescription($r('app.string.mobile_plan_open_title', this.title))
     .onClick((): void => { this.onOpen(); })
   }
 }

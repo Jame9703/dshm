@@ -12670,6 +12670,8 @@ export struct MobileShell {
     // 单趟索引：真实轮次 -> 当前卡，避免为每个成功工具回执扫描全部历史条目。
     const changeOwners: Map<number, ConversationEntry> = new Map<number, ConversationEntry>();
     let highestChangeTurn: number = 0;
+    let planOwners: Map<number, ConversationEntry> | undefined = undefined;
+    const planCards: TrajectoryItem[] = [];
     let retries: Map<string, ConversationEntry> | undefined = undefined;
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
     for (let i = 0; i < trajectory.length; i++) {
@@ -12866,6 +12868,12 @@ export struct MobileShell {
               }
             }
           }
+          // A goal or process marker can split one Host turn into several native rows.
+          // Move only documents with a confirmed matching turn, never the tool activity.
+          if (planOwners && item.artifactTurn !== undefined && (item.body.length > 0 || hasImageContent) &&
+            planOwners.has(item.artifactTurn)) {
+            planOwners.set(item.artifactTurn, current);
+          }
           if (item.body.length > 0) {
             current.body = joinConversationText(current.body, item.body);
             current.parts.push({ id: `text:${item.id}`, kind: 'text', text: item.body, item: item });
@@ -12911,6 +12919,16 @@ export struct MobileShell {
           if (hasReceipt) {
             this.appendQuestionReceipt(toolTarget, item, seenReceipts);
           } else {
+            if (item.submittedPlanTitle && this.isSubmittedPlan(item)) {
+              if (item.artifactTurn !== undefined) {
+                if (!planOwners) { planOwners = new Map<number, ConversationEntry>(); }
+                planOwners.set(item.artifactTurn, toolTarget);
+                planCards.push(item);
+              } else {
+                if (!toolTarget.plans) { toolTarget.plans = []; }
+                toolTarget.plans.push(item);
+              }
+            }
             toolTarget.tools.push(item);
             toolTarget.parts.push({ id: `tool:${item.id}`, kind: 'tool', text: '', item: item });
           }
@@ -12967,6 +12985,13 @@ export struct MobileShell {
       pendingReceipts.length = 0;
       if (carrier !== undefined) {
         out.push(carrier);
+      }
+    }
+    for (const plan of planCards) {
+      const owner = planOwners?.get(plan.artifactTurn ?? -1);
+      if (owner) {
+        if (!owner.plans) { owner.plans = []; }
+        owner.plans.push(plan);
       }
     }
     // 同位置和追加直接比较；前插、移除或重排时才索引剩余历史，保证未变条目的键稳定。
@@ -15422,45 +15447,16 @@ export struct MobileShell {
     return item.callId.length > 0 ? 'plan:' + item.callId : 'plan-id:' + item.id;
   }
 
-  /** 只遍历当前助手回合已有的工具，按 callId 去重出各版已提交计划，避免扫描完整轨迹。 */
+  /** Keep first appearance order when a dispatch is settled again. */
   private turnPlans(entry: ConversationEntry): TrajectoryItem[] {
-    const plans: TrajectoryItem[] = [];
-    if (entry.tools.length === 0) {
-      return plans;
-    }
+    if (!entry.plans || entry.plans.length < 2) { return entry.plans ?? []; }
     const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < entry.tools.length; i++) {
-      const item: TrajectoryItem = entry.tools[i];
-      if (!this.isSubmittedPlan(item)) {
-        continue;
-      }
-      const key: string = item.callId.length > 0 ? item.callId : item.id;
-      if (seen.has(key)) {
-        continue;
-      }
+    return entry.plans.filter((item: TrajectoryItem): boolean => {
+      const key = this.planItemKey(item);
+      if (seen.has(key)) { return false; }
       seen.add(key);
-      plans.push(item);
-    }
-    return plans;
-  }
-
-  private workToolCount(entry: ConversationEntry): number {
-    let count: number = 0;
-    for (let i = 0; i < entry.tools.length; i++) {
-      if (!this.isSubmittedPlan(entry.tools[i])) {
-        count++;
-      }
-    }
-    return count;
-  }
-
-  private lastWorkTool(entry: ConversationEntry): TrajectoryItem | undefined {
-    for (let i = entry.tools.length - 1; i >= 0; i--) {
-      if (!this.isSubmittedPlan(entry.tools[i])) {
-        return entry.tools[i];
-      }
-    }
-    return undefined;
+      return true;
+    });
   }
 
   /** 压缩摘要只读上下文：本机或远程主机、会话、连接代际与当前快照全部一致才允许打开/读取。 */
@@ -15808,6 +15804,10 @@ export struct MobileShell {
       const title: string = localized(ctx, $r('app.string.mobile_revision_requested'));
       return expanded && item.toolArgs ? title + '\n\n' + item.toolArgs : title;
     }
+    if (!expanded && item.toolState === ToolState.SUCCESS) {
+      if (item.toolName === 'get_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_read')); }
+      if (item.toolName === 'update_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_updated')); }
+    }
     if (!expanded && item.toolName === 'exit_plan_mode') {
       if (item.toolState === ToolState.SUCCESS) {
         return localized(ctx, $r('app.string.mobile_plan_reviewed'));
@@ -15868,7 +15868,7 @@ export struct MobileShell {
     } else {
       Column({ space: 4 }) {
       Row({ space: 6 }) {
-        if (item.kind === TrajectoryKind.GOAL) {
+        if (item.kind === TrajectoryKind.GOAL || item.toolName === 'get_goal' || item.toolName === 'update_goal') {
           WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })
         } else {
           SymbolGlyph(this.activitySymbol(item))
@@ -16036,11 +16036,27 @@ export struct MobileShell {
       .id('reply-content-' + messageId)
   }
 
+  // WebUI keeps the review call at its step and the Markdown artifact in turnTail.
+  @Builder
+  PlanReviewStep(item: TrajectoryItem) {
+    Row({ space: 6 }) {
+      WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })
+      Text(this.activityLabel(item, false)).fontSize(14).fontColor(this.activityColor(item))
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_TERTIARY])
+    }
+    .width('100%').constraintSize({ minHeight: 38 })
+    .accessibilityGroup(true)
+    .accessibilityDescription($r('app.string.mobile_plan_open_title', this.submittedPlanTitle(item)))
+    .onClick((): void => { this.openPlanPreview(item); })
+  }
+
   @Builder
   ConversationPartView(part: ConversationPart) {
     if (part.kind === 'tool') {
       if (!this.isSubmittedPlan(part.item)) {
         this.InlineToolRow(part.item)
+      } else if (this.showCodeWork) {
+        this.PlanReviewStep(part.item)
       }
     } else if (part.kind === 'error') {
       Text(part.text)
@@ -16073,16 +16089,16 @@ export struct MobileShell {
 
   @Builder
   WorkSteps(entry: ConversationEntry) {
-    if (this.workToolCount(entry) > 0) {
+    if (entry.tools.length > 0) {
       Row({ space: 6 }) {
         Text($r('app.string.chat_work_steps'))
           .fontSize(13)
           .fontColor(Light.TEXT_SECONDARY)
-        Text(`${this.workToolCount(entry)}`)
+        Text(`${entry.tools.length}`)
           .fontSize(12)
           .fontColor(Light.TEXT_TERTIARY)
         if (this.turnIsFolded(entry) && this.chatViewMode !== 'compact') {
-          Text(this.activityLabel(this.lastWorkTool(entry) ?? entry.tools[entry.tools.length - 1], false))
+          Text(this.activityLabel(entry.tools[entry.tools.length - 1], false))
             .fontSize(12)
             .fontColor(Light.TEXT_TERTIARY)
             .maxLines(1)
@@ -16337,6 +16353,18 @@ export struct MobileShell {
         }
       }
 
+      if (this.turnPlans(entry).length > 0) {
+        Column({ space: 8 }) {
+          ForEach(this.turnPlans(entry), (plan: TrajectoryItem) => {
+            MobilePlanTile({
+              title: this.submittedPlanTitle(plan),
+              status: this.activityLabel(plan, false),
+              onOpen: (): void => { this.openPlanPreview(plan); }
+            })
+          }, (plan: TrajectoryItem): string => this.planItemKey(plan))
+        }
+        .width('100%')
+      }
       if (!entry.streaming && entry.body.length > 0) {
         Row({ space: 6 }) {
           Button({ type: ButtonType.Circle }) {
@@ -16429,18 +16457,6 @@ export struct MobileShell {
           .enabled(this.replyUsage(entry) > 0)
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
           .onClick((): void => { this.openReplyUsage(entry); })
-        }
-        .width('100%')
-      }
-      if (this.turnPlans(entry).length > 0) {
-        Column({ space: 8 }) {
-          ForEach(this.turnPlans(entry), (plan: TrajectoryItem) => {
-            MobilePlanTile({
-              title: this.submittedPlanTitle(plan),
-              status: this.activityLabel(plan, false),
-              onOpen: (): void => { this.openPlanPreview(plan); }
-            })
-          }, (plan: TrajectoryItem): string => this.planItemKey(plan))
         }
         .width('100%')
       }

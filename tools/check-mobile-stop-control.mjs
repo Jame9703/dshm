@@ -246,6 +246,9 @@ function verifyHelp(page) {
     ['rejected','','plan_rejected'],['running','','plan_waiting'],['success','','plan_reviewed']]){
     assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:state,toolOutput:reason},false),'app.string.mobile_'+expected);
   }
+  for (const [toolName,key] of [['get_goal','read'],['update_goal','updated']]) {
+    assert.equal(ui.activityLabel({toolName,toolState:'success'},false),'app.string.mobile_plan_goal_'+key);
+  }
   ui.helpReason='network';
   ui.activeHostId='remote';
   assert.equal(ui.helpCanQuery(),false);

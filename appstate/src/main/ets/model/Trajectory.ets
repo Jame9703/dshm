@@ -112,6 +112,8 @@ interface ModelRetry {
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
 export interface TrajectoryItem {
   modelRetry?: ModelRetry;
+  /** Host turn for positioning durable reply artifacts, independent of tool change receipts. */
+  artifactTurn?: number;
   id: string;
   /** 仅来自实际追加的助手消息，不能使用轨迹行的 ev- 序号提交反馈。 */
   feedbackMessageId?: string;
@@ -288,6 +290,7 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ||
     next.assistantImages !== undefined ? next : previous;
   merged.body = source.body;
+  merged.artifactTurn = previous.artifactTurn ?? next.artifactTurn;
   merged.modelRetry = next.modelRetry ?? previous.modelRetry;
   merged.turnFailure = next.turnFailure ?? previous.turnFailure;
   if (previous.stoppedByUser || next.stoppedByUser) { merged.stoppedByUser = true; }
