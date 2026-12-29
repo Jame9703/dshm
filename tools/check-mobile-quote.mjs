@@ -75,8 +75,26 @@ function verify(view) {
   }
 }
 
+const user = read('phone/src/main/ets/mobile/MobileQuotedMessage.ets');
+function testUser(code) {
+  const body = code.slice(code.indexOf('interface QuoteRun'),code.indexOf('@Component')).replaceAll('export ','');
+  const {messageQuoteRuns,hasMessageQuote} = runInNewContext(stripTypeScriptTypes(body)+'\n({messageQuoteRuns,hasMessageQuote})');
+  const parts = text => Array.from(messageQuoteRuns(text),r=>[r.quote,r.text]);
+  assert.equal(hasMessageQuote('x > 3\n    > code'),false);
+  assert.equal(hasMessageQuote('  > Hi'),true);
+  assert.deepEqual(parts('a > b\n> \n    > code'),[[false,'a > b\n> \n    > code']]);
+  assert.deepEqual(parts('one\r\n\r\n   > 01\r\n>\t02\r\n\r\ntwo\n> > nested'),
+    [[false,'one'],[true,'01\n02'],[false,'two'],[true,'> nested']]);
+  assert.deepEqual(parts('> **x**\n>\n> [text](link)\n\nreply'),
+    [[true,'**x**\n\n[text](link)'],[false,'reply']]);
+  assert.deepEqual(parts('> alpha\n\n> beta'),[[true,'alpha'],[true,'beta']]);
+  const many = parts('> line\n\n'.repeat(1000)+'final');
+  assert.ok(many.length<=98 && many.at(-1)[1].endsWith('final'));
+}
+testUser(user);
 verify(source);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>testUser(user.replaceAll('{0,3}', '{0,4}')),assert.AssertionError);
   for (const [from, to] of [
     ['span.text.substring(', 'block.text.substring('],
     ['if (!item.id.equals(quoteId)) { return false; }', 'if (!item.id.equals(quoteId)) { return true; }'],

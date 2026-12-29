@@ -80,7 +80,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
-    setTimeout, clearTimeout,
+    setTimeout, clearTimeout, COMPOSER_INPUT_ID_CONVERSATION: 'conversation',
     ConversationFrame: class { constructor(callback) { this.callback = callback; } }, Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
     GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x?.objective,
@@ -719,19 +719,55 @@ async function verify(shellSource, hubSource) {
   }
 
   {
-    const { ui, select, events } = make();
+    const { ui, api, select, events } = make();
     ui.detailOpen = true;
     ui.sessionInput.edit('draft');
     let respond;
     const frames = [];
-    ui.getUIContext = () => ({ postFrameCallback: frame => frames.push(frame), getPromptAction: () => ({
-      showActionMenu: () => new Promise(resolve => { respond = resolve; })
+    let menu;
+    ui.getUIContext = () => ({ postFrameCallback: frame => frames.push(frame),
+      getFocusController: () => ({requestFocus() {}}), getPromptAction: () => ({
+        showActionMenu: options => new Promise(resolve => { respond = resolve; menu = options.buttons; })
     }) });
-    const reuse = ui.userMessageActions({ body: 'message' });
+    const message = {body:'message'};
+    const multi = {body:'red\r\nblue'};
+    ui.entriesReady=true;
+    ui.cachedEntries=[message,multi];
+    const reuse = ui.userMessageActions(message);
     respond({ index: 1 });
     await reuse;
     assert.equal(ui.sessionInput.text, 'draft\nmessage');
-    const late = ui.userMessageActions({ body: 'private A' });
+    const quote = ui.userMessageActions(multi);
+    assert.equal(menu.length,3);
+    respond({index:2});
+    await quote;
+    const expected = 'draft\nmessage\n\n> red\n> blue\n\n';
+    assert.equal(ui.sessionInput.text,expected);
+    assert.equal(ui.sessionInput.caret,expected.length);
+    const archived=ui.userMessageActions(message);
+    api.archivedSessionIds=['A'];
+    respond({index:1});
+    await archived;
+    assert.equal(ui.sessionInput.text,expected);
+    api.archivedSessionIds=[];
+    api.subagentReadOnly=true;
+    const readonly=ui.userMessageActions(message);
+    assert.equal(menu.length,1);
+    respond({index:2});
+    await readonly;
+    api.subagentReadOnly=false;
+    const removed=ui.userMessageActions(message);
+    ui.cachedEntries=[];
+    respond({index:2});
+    await removed;
+    assert.equal(ui.sessionInput.text,expected);
+    ui.cachedEntries=[message];
+    const changed=ui.userMessageActions(message);
+    ui.sessionInput.edit('new input');
+    respond({index:1});
+    await changed;
+    assert.equal(ui.sessionInput.text,'new input');
+    const late = ui.userMessageActions(message);
     select('B');
     respond({ index: 1 });
     await late;

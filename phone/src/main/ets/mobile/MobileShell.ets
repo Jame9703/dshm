@@ -235,6 +235,8 @@ import { MobileReferenceEditor } from './MobileReferenceEditor';
 import { maskedDisplay, needsMask } from './MobileSecretDisplay';
 import { MobileMaskedMessage } from './MobileMaskedMessage';
 import { MobileReferenceText } from './MobileReferenceText';
+import { promptAction } from '@kit.ArkUI';
+import { hasMessageQuote, MobileQuotedMessage } from './MobileQuotedMessage';
 import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
 import { MobileQuestionReply } from './MobileQuestionReply';
@@ -1125,6 +1127,7 @@ export struct MobileShell {
   @State private composerRevealStep: number = 0;
   private composerRevealTimer: number = -1;
   /** 模型设置 / 会话模式浮层内容的整体入场动画开关。 */
+  @State private quoteBody: string = '';
   @State private helpReason: string = '';
   @State private sheetReveal: boolean = false;
   private sheetRevealTimer: number = -1;
@@ -3346,7 +3349,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
-    if (this.sheet === 'modelHelp') { this.closeSheet(); }
+    if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
@@ -3388,7 +3391,7 @@ export struct MobileShell {
     }
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
-      if (this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
+      if (this.sheet === 'quotePreview' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
         || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
         || this.sheet === 'compactPreview'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
@@ -7920,6 +7923,7 @@ export struct MobileShell {
   }
 
   private resetSheetState(): void {
+    this.quoteBody = '';
     this.invalidateNewSessionConfirm();
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     this.sentDocument = undefined;
@@ -8103,6 +8107,7 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
+    if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_view')); }
     if (this.sheet === 'modelHelp') {
       return localized(getContext(this), this.helpReason === 'interrupted' ?
         $r('app.string.mobile_interrupted_title') : $r('app.string.mobile_help_title'));
@@ -8251,6 +8256,7 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
+    if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_literal')); }
     if (this.sheet === 'modelHelp') {
       if (this.helpReason === 'interrupted') {
         return localized(getContext(this), $r('app.string.mobile_interrupted_subtitle'));
@@ -17318,28 +17324,75 @@ export struct MobileShell {
     .padding({ left: 16, right: 16, bottom: 8 })
   }
 
-  /** 使用原生操作菜单，只有按住气泡时才创建，避免为长会话的每一行常驻一个菜单。 */
+  private openQuotePreview(entry: ConversationEntry, body: string): void {
+    if (!body || this.sheet || !this.detailOpen || !this.entriesReady || !this.cachedEntries.includes(entry) ||
+      needsMask(entry.body) || needsMask(body)) { return; }
+    this.quoteBody = body;
+    this.notice = '';
+    this.showSheet('quotePreview');
+  }
+
+  @Builder
+  QuotePreviewContent() {
+    Column({ space: 12 }) {
+      Scroll() {
+        Text(this.quoteBody).width('100%').fontSize(this.chatBodyFontSize)
+          .fontFamily(this.chatTextFamily).fontColor(Light.TEXT).lineHeight(this.chatBodyFontSize + 8)
+          .copyOption(CopyOptions.LocalDevice)
+      }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
+      Button($r('app.string.mobile_quote_copy')).width('100%').height(48)
+        .fontSize(15).fontWeight(600).fontColor(Color.White)
+        .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+        .systemMaterial(actionButtonMaterial(accentTint()))
+        .onClick((): void => {
+          if (this.sheet === 'quotePreview' && this.quoteBody) { copyMobileText(this.getUIContext(), this.quoteBody); }
+        })
+    }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
+  }
+
+  private userTextWritable(): boolean {
+    const live = this.hub.snapshot();
+    return !this.sending && !this.dictationActive() && !this.sheet &&
+      !this.snap.subagentReadOnly && !live.subagentReadOnly &&
+      this.archiveBlockStateFor(this.snap) === 0 && this.archiveBlockStateFor(live) === 0;
+  }
+
+  /** Create the native action menu only on demand, never on every row. */
   private async userMessageActions(entry: ConversationEntry): Promise<void> {
-    const draft: MobileTextDraft = this.sessionInput;
-    const generation: number = this.connectGeneration;
-    if (!entry.body || !this.detailOpen || this.sending || this.dictationActive()) {
-      return;
+    const draft = this.sessionInput;
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const revision = this.editorRevision;
+    const version = draft.version;
+    if (!entry.body || !this.messageSessionCurrent(owner, generation) || this.sheet) { return; }
+    const menu: promptAction.ActionMenuOptions = {
+      buttons: [{ text: $r('app.string.mobile_user_copy'), color: Light.TEXT }]
+    };
+    if (this.userTextWritable()) {
+      menu.buttons.push({ text: $r('app.string.mobile_user_reuse'), color: Light.TEXT });
+      menu.buttons.push({ text: $r('app.string.mobile_user_quote'), color: Light.TEXT });
     }
-    const choice = await this.getUIContext().getPromptAction().showActionMenu({
-      buttons: [
-        { text: $r('app.string.mobile_user_copy'), color: Light.TEXT },
-        { text: $r('app.string.mobile_user_reuse'), color: Light.TEXT }
-      ]
-    });
-    if (this.sessionInput !== draft || !this.detailOpen || this.connectGeneration !== generation) {
-      return;
-    }
+    const choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
+    if (this.sessionInput !== draft || !this.messageSessionCurrent(owner, generation) ||
+      !this.entriesReady || !this.cachedEntries.includes(entry)) { return; }
     if (choice.index === 0) {
       copyMobileText(this.getUIContext(), entry.body);
-    } else if (choice.index === 1 && !this.sending && !this.dictationActive()) {
-      this.editSessionInput(draft.text.length > 0 ? draft.text + '\n' + entry.body : entry.body);
-      this.syncEditor();
+      return;
     }
+    if (choice.index >= menu.buttons.length || (choice.index !== 1 && choice.index !== 2) ||
+      revision !== this.editorRevision || draft.version !== version || !this.userTextWritable()) { return; }
+    let add = entry.body;
+    if (choice.index === 2) {
+      const quoted = entry.body.replace(/\r\n?/g, '\n').split('\n').map((line: string): string => '> ' + line).join('\n');
+      const gap = draft.text && !draft.text.endsWith('\n\n') ? (draft.text.endsWith('\n') ? '\n' : '\n\n') : '';
+      add = gap + quoted + '\n\n';
+    } else if (draft.text) {
+      add = '\n' + add;
+    }
+    this.editSessionInput(draft.text + add);
+    draft.caret = draft.text.length;
+    this.syncEditor();
+    this.getUIContext().getFocusController().requestFocus(COMPOSER_INPUT_ID_CONVERSATION);
   }
 
   private scheduleLabel(body: string): Resource {
@@ -17700,6 +17753,15 @@ export struct MobileShell {
                   bodySize: this.chatBodyFontSize,
                   dark: this.nativeDark
                 })
+              } else if (hasMessageQuote(entry.body)) {
+                MobileQuotedMessage({
+                  text: entry.body,
+                  labels: entry.sessionLabels ?? [],
+                  family: this.chatTextFamily,
+                  bodySize: this.chatBodyFontSize,
+                  dark: this.nativeDark,
+                  open: (body: string): void => { this.openQuotePreview(entry, body); }
+                })
               } else if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {
                 MobileReferenceText({
                   text: entry.body,
@@ -17721,6 +17783,7 @@ export struct MobileShell {
             .padding({ left: 15, right: 15, top: 11, bottom: 11 })
             .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 6 })
             .backgroundColor(this.nativeDark ? '#292929' : '#F0F3F9')
+            .width(hasMessageQuote(entry.body) ? '82%' : undefined)
             .constraintSize({ maxWidth: '82%' })
             .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
               this.userMessageActions(entry).catch((_err: Object) => {});
@@ -28031,7 +28094,9 @@ export struct MobileShell {
         .width('100%')
         .padding({ left: 16, right: 16 })
       }
-      if (this.sheet === 'modelHelp') {
+      if (this.sheet === 'quotePreview') {
+        this.QuotePreviewContent()
+      } else if (this.sheet === 'modelHelp') {
         this.ModelHelpContent()
       } else if (this.sheet === 'model') {
         this.ModelSheetContent()
@@ -28700,6 +28765,7 @@ export struct MobileShell {
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
+            : this.sheet === 'quotePreview' ? 438
             : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
             : this.sheet === 'capture' ? 358 : (this.sheet === 'composer'

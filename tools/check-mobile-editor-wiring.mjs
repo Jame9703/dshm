@@ -133,7 +133,7 @@ function verify(editorSource = read(EDITOR), shell = read(SHELL), querySource = 
   const editRaw = takeMethod(shell, 'editSessionInput');
   assert.ok(editRaw.includes('this.sessionInput.edit(text)'), '普通程序 editSessionInput 保持 raw 语义');
   for (const call of ['this.editSessionInput(draft.text + before + quote + \'\\n\\n\');',
-    'this.editSessionInput(draft.text.length > 0 ? draft.text + \'\\n\' + entry.body : entry.body);']) {
+    'let add = entry.body;', 'this.editSessionInput(draft.text + add);']) {
     assert.ok(shell.includes(call), '非 UI 程序写入仍传 raw：' + call);
   }
 

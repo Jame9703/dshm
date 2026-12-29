@@ -123,6 +123,22 @@
     {
       "name": "mobile_message_gone",
       "value": "这条消息已不在当前会话中，请重新查找。"
+    },
+    {
+      "name": "mobile_user_quote",
+      "value": "引用消息"
+    },
+    {
+      "name": "mobile_quote_view",
+      "value": "引用原文"
+    },
+    {
+      "name": "mobile_quote_literal",
+      "value": "按原文显示，不解析链接或命令"
+    },
+    {
+      "name": "mobile_quote_copy",
+      "value": "复制引用内容"
     }
   ]
 }

@@ -90,6 +90,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileQuestionCard.ets',
   'mobile/MobileQuestionReply.ets',
   'mobile/MobileReferenceEditor.ets',
+  'mobile/MobileQuotedMessage.ets',
   'mobile/MobileReferenceText.ets',
   'mobile/MobileRecallDetails.ets',
   'mobile/MobileTurnPanels.ets',

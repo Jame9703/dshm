@@ -465,8 +465,8 @@ if (process.argv.includes('--self-test')) {
     ['if (this.newAgentPreset === pendingAgent) {', 'if (true) {'],
     ['  private openNewSessionSheet(): void {\n    this.invalidateNewSessionConfirm();',
       '  private openNewSessionSheet(): void {'],
-    ['  private resetSheetState(): void {\n    this.invalidateNewSessionConfirm();',
-      '  private resetSheetState(): void {']
+    [method(shellSource, 'resetSheetState'),
+      method(shellSource, 'resetSheetState').replace('this.invalidateNewSessionConfirm();', '')]
   ];
   for (const [from, to] of mutations) {
     const mutant = shellSource.replace(from, to);
