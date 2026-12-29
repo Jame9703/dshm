@@ -7,6 +7,8 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
+import { parseMarkdownTable } from './MobileMarkdownTable';
+import type { MarkdownTable } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
 import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
 import { FrameCallback, UIContext } from '@kit.ArkUI';
@@ -278,6 +280,7 @@ export struct MarkdownView {
   onFileLink: (target: MobileFileLink) => void = (_target: MobileFileLink): void => {};
 
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
+  @State private tableOffsets: number[] = [];
   @State private horizontalCode: string[] = [];
   private parsedText: string = '';
   private blocks: MdBlock[] = [];
@@ -483,6 +486,9 @@ export struct MarkdownView {
         .color(this.dividerColor)
         .strokeWidth(0.5)
         .width('100%')
+    } else if (!this.streaming && block.kind === MdBlockKind.PARAGRAPH &&
+      block.text.includes('|') && block.text.includes('\n')) {
+      this.tableOrText(block, index, parseMarkdownTable(block.text))
     } else {
       this.inlineText(block, this.bodySize, FontWeight.Normal, this.bodyColor())
     }
@@ -506,12 +512,12 @@ export struct MarkdownView {
         .copyOption(CopyOptions.LocalDevice)
         .editMenuOptions(this.quoteMenu(block))
     } else {
-      this.richTextBlock(block, size, weight, color)
+      this.richTextBlock(block, size, weight, color, TextAlign.Start)
     }
   }
 
   @Builder
-  richTextBlock(block: MdBlock, size: number, weight: FontWeight, color: string) {
+  richTextBlock(block: MdBlock, size: number, weight: FontWeight, color: string, align: TextAlign) {
     Text() {
       ForEach(block.spans, (sp: MdSpan) => {
         if (sp.href.length > 0 && this.linkAvailable(sp.href)) {
@@ -547,9 +553,109 @@ export struct MarkdownView {
     .lineHeight(size * 1.55)
     .width('100%')
     .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
-    .textAlign(TextAlign.Start)
+    .textAlign(align)
     .copyOption(CopyOptions.LocalDevice)
     .editMenuOptions(this.quoteMenu(block))
+  }
+
+  private cellBlock(value: string): MdBlock {
+    const text = value.length ? repairMobileLinkTargets(value) : ' ';
+    return { kind: MdBlockKind.PARAGRAPH, level: 0, ordered: false, marker: '', lang: '',
+      closed: true, spans: parseInline(text), text: text };
+  }
+
+  private tableSize(table: MarkdownTable): number {
+    // Keep a bounded number of cells mounted even for wide replies.
+    return Math.min(20, Math.floor(120 / table.widths.length));
+  }
+
+  private tableStart(index: number, table: MarkdownTable): number {
+    const start = this.tableOffsets[index] ?? 0;
+    return start < table.rows.length - 1 ? start : 0;
+  }
+
+  private turnTable(index: number, table: MarkdownTable, direction: number): void {
+    const next = this.tableStart(index, table) + this.tableSize(table) * direction;
+    if (next < 0 || next >= table.rows.length - 1) return;
+    const offsets = this.tableOffsets.slice();
+    offsets[index] = next;
+    this.tableOffsets = offsets;
+  }
+
+  @Builder
+  tableCells(values: string[], table: MarkdownTable, header: boolean) {
+    Row() {
+      ForEach(values, (value: string, column: number) => {
+        Column() {
+          this.richTextBlock(this.cellBlock(value), Math.max(12, this.bodySize - 1),
+            header ? FontWeight.Bold : FontWeight.Normal, this.bodyColor(),
+            table.align[column] === 'right' ? TextAlign.End : table.align[column] === 'center' ? TextAlign.Center : TextAlign.Start)
+        }
+        .width(Math.round(table.widths[column] * Math.max(1, this.bodySize / 15)))
+        .layoutWeight(table.widths.length < 4 ? 1 : 0)
+        .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+      }, (_value: string, column: number) => String(column))
+    }
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(header ? this.codeBackground : Color.Transparent)
+    .border({ width: { top: header ? 0 : 0.5 }, color: this.dividerColor })
+  }
+
+  @Builder
+  tableRows(table: MarkdownTable, start: number) {
+    Column() {
+      this.tableCells(table.rows[0], table, true)
+      ForEach(table.rows.slice(start + 1, start + 1 + this.tableSize(table)), (values: string[]) => {
+        this.tableCells(values, table, false)
+      }, (_values: string[], row: number) => String(start + row))
+    }
+  }
+
+  @Builder
+  tableOrText(block: MdBlock, index: number, table: MarkdownTable | undefined) {
+    if (table !== undefined) {
+      Column({ space: 4 }) {
+        // Give each page its own row subtree. Builder value parameters alone do not
+        // invalidate a previously rendered slice when the start offset changes.
+        ForEach([this.tableStart(index, table)], (start: number) => {
+          if (table.widths.length < 4) {
+            this.tableRows(table, start)
+          } else {
+            Scroll() {
+              this.tableRows(table, start)
+            }
+            .width('100%')
+            .align(Alignment.Start)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Auto)
+          }
+        }, (start: number): string => String(start))
+        Row({ space: 4 }) {
+          if (table.rows.length - 1 > this.tableSize(table)) {
+            Button($r('app.string.mobile_files_previous'))
+              .height(32).fontSize(12).fontColor(this.accentColor).backgroundColor(Color.Transparent)
+              .enabled(this.tableStart(index, table) > 0)
+              .onClick((): void => { this.turnTable(index, table, -1); })
+            Text($r('app.string.chat_table_range', this.tableStart(index, table) + 1,
+              Math.min(table.rows.length - 1, this.tableStart(index, table) + this.tableSize(table)), table.rows.length - 1))
+              .fontSize(11).fontColor(this.secondaryColor)
+            Button($r('app.string.mobile_files_next'))
+              .height(32).fontSize(12).fontColor(this.accentColor).backgroundColor(Color.Transparent)
+              .enabled(this.tableStart(index, table) + this.tableSize(table) < table.rows.length - 1)
+              .onClick((): void => { this.turnTable(index, table, 1); })
+          }
+          Blank()
+          Button($r('app.string.chat_table_copy'))
+            .height(32).fontSize(12).fontColor(this.secondaryColor).backgroundColor(Color.Transparent)
+            .padding({ left: 10, right: 10 }).focusOnTouch(false)
+            .onClick((): void => { copyMobileText(this.getUIContext(), block.text); })
+        }.width('100%')
+      }
+      .width('100%').borderRadius(12).clip(true)
+      .border({ width: 0.5, color: this.dividerColor })
+    } else {
+      this.inlineText(block, this.bodySize, FontWeight.Normal, this.bodyColor())
+    }
   }
 
   @Builder

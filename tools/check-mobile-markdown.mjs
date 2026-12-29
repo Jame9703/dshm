@@ -258,6 +258,21 @@ function verify(view) {
   state.toggleCodeWrap('b');
   state.toggleCodeWrap('a');
   assert.deepEqual([...state.horizontalCode], ['b'], '切换同一代码块不改变其他代码块');
+  const grid = {widths:Array(24).fill(100),rows:Array(16).fill([])};
+  state.tableOffsets = [];
+  state.turnTable(3,grid,1);
+  assert.equal(state.tableStart(3,grid),5);
+  assert.equal(state.tableStart(1,grid),0);
+  state.turnTable(3,grid,1);
+  state.turnTable(3,grid,1);
+  assert.equal(state.tableStart(3,grid),10,'不翻出最后一页');
+  state.turnTable(3,grid,-1);
+  assert.equal(state.tableStart(3,grid),5);
+  assert.match(markdown, /!this.streaming && block.kind === MdBlockKind.PARAGRAPH[\s\S]*?parseMarkdownTable\(block.text\)/);
+  const table = methodOf(markdown, 'tableOrText', 'MarkdownView').inner;
+  assert.match(table, /ForEach\(\[this\.tableStart\(index, table\)\][\s\S]*?this\.tableRows\(table, start\)[\s\S]*?=> String\(start\)/);
+  assert.match(table, /scrollable\(ScrollDirection.Horizontal\)/);
+  assert.match(table, /copyMobileText\(this.getUIContext\(\), block.text\)/);
   const first = state.blocksFor(state.text);
   assert.equal(first.length, 2);
   assert.equal(state.blockVersions.length, 0, '首次挂载无需填充版本表');
@@ -326,7 +341,7 @@ function verify(view) {
     update(text);
     assert.equal(state.isPlainText(state.blocks[0]), false, '保留富文本：' + text);
   }
-  assert.match(inlineText, /this\.richTextBlock\(block, size, weight, color\)/);
+  assert.match(inlineText, /this\.richTextBlock\(block, size, weight, color, TextAlign\.Start\)/);
   assert.match(markdown, /this\.openLink\(sp\.href\)/);
   const list = methodOf(markdown, 'listRow', 'MarkdownView').inner;
   assert.match(list, /Row\(\{ space: 8 \}\)/);
@@ -591,6 +606,7 @@ if (process.argv.includes('--self-test')) {
     ['text === this.parsedText', 'false'],
     ['this.blocks.length > 0', 'true'],
     ['this.blocksFor(this.text)', 'this.blocks'],
+    ['(start: number): string => String(start)', "(start: number): string => 'fixed'"],
     ['this.toggleCodeWrap(key)', 'this.toggleCodeWrap("a")'],
     ['.scrollable(ScrollDirection.Horizontal)', '.scrollable(ScrollDirection.Vertical)'],
     ['.width(24)', '.width(24)\n      Column()'],
