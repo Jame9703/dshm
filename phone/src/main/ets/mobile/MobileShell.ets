@@ -10,6 +10,9 @@
  */
 
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { MobileSentDocument } from './MobileSentDocument';
+import type { SentDocument } from './MobileSentDocument';
 import { webview } from '@kit.ArkWeb';
 import fs from '@ohos.file.fs';
 import { vibrator } from '@kit.SensorServiceKit';
@@ -141,6 +144,7 @@ import {
   applyThemeMode,
   themeModeOf,
   ThemeMode,
+  mimeTypeForName,
   pickDocument,
   pickImage,
   pickFolder,
@@ -1510,6 +1514,8 @@ export struct MobileShell {
   private historyImageFile: MessageAttachment | undefined = undefined;
   private historyImageOwner: string = '';
   private historyImageGeneration: number = -1;
+  private sentDocument?: SentDocument;
+  private sentDocumentTicket: number = 0;
   private historyImageTicket: number = 0;
   private historyImageInserting: boolean = false;
   private sheetDraftInserted: boolean = false;
@@ -3309,6 +3315,9 @@ export struct MobileShell {
     // 只有运行中的会话使用轨迹补齐子任务。阅读已完成的历史不必重新遍历所有工作区。
     const tasksChanged: boolean = !previous || previous.sessions !== snapshot.sessions ||
       previous.running !== snapshot.running || (snapshot.running && historyChanged);
+    if (this.sheet === 'sentDocument' && (selectionChanged || !snapshot.connected || snapshot.phase !== HubPhase.LIVE)) {
+      this.closeSheet();
+    }
     if (this.sheet === 'historyImage' && (selectionChanged || snapshot.phase !== HubPhase.LIVE || !snapshot.connected)) {
       this.closeSheet();
     }
@@ -7690,6 +7699,10 @@ export struct MobileShell {
       this.settingsTab = 'theme';
     }
     if (this.featureSheetVisible) {
+      if (this.sheet === 'sentDocument' && name !== 'sentDocument') {
+        this.sentDocument = undefined;
+        this.sentDocumentTicket++;
+      }
       if (this.sheet === 'historyImage' && name !== 'historyImage') {
         this.releaseHistoryImage();
       }
@@ -7775,6 +7788,8 @@ export struct MobileShell {
 
   private resetSheetState(): void {
     this.invalidateNewSessionConfirm();
+    this.sentDocument = undefined;
+    this.sentDocumentTicket++;
     if (typeof this.clearSuggestions === 'function') {
       this.clearSuggestions();
     }
@@ -8060,6 +8075,9 @@ export struct MobileShell {
     if (this.sheet === 'compactPreview') {
       return localized(getContext(this), $r('app.string.mobile_compact_entry_title'));
     }
+    if (this.sheet === 'sentDocument') {
+      return localized(getContext(this), $r('app.string.mobile_sent_doc_title'));
+    }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
@@ -8229,6 +8247,9 @@ export struct MobileShell {
     }
     if (this.sheet === 'compactPreview') {
       return localized(getContext(this), $r('app.string.mobile_compact_entry_subtitle'));
+    }
+    if (this.sheet === 'sentDocument') {
+      return this.sentDocument ? maskedDisplay(this.sentDocument.name) + ' · ' + formatBytes(this.sentDocument.size) : '';
     }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
@@ -10714,19 +10735,26 @@ export struct MobileShell {
     const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
       this.hub.snapshot().filePreview === page;
     if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
+    await this.saveDocumentBytes(page.name, page.size, current,
+      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page));
+  }
+
+  private async saveDocumentBytes(name: string, size: number, current: () => boolean,
+    read: () => Promise<Uint8Array | undefined>): Promise<void> {
+    if (this.attachBusy || this.sending || !current()) { return; }
     this.attachBusy = true;
     let writing = false;
     try {
-      const data = await this.hub.workspaceOriginal(page);
+      const data = await read();
       if (!current()) { return; }
-      if (!data || data.byteLength !== page.size || data.buffer.byteLength !== page.size) {
+      if (!data || data.byteLength !== size || data.buffer.byteLength !== size) {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
         return;
       }
       const context = this.getUIContext().getHostContext();
       if (!context) { return; }
       const view = new picker.DocumentViewPicker(context);
-      const uris = await view.save({ newFileNames: [page.name] });
+      const uris = await view.save({ newFileNames: [name] });
       if (!current() || uris.length !== 1 || !uris[0]) { return; }
       writing = true;
       const buffer = data.buffer;
@@ -16655,6 +16683,62 @@ export struct MobileShell {
     return type && size ? type + ' · ' + size : type || size;
   }
 
+  private openSentDocument(file: MessageAttachment): void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const draft = this.sessionInput;
+    if (this.activeHostId || !this.messageSessionCurrent(owner, generation) || !this.hub.ownsLocalDocument(file)) { return; }
+    const filesDir = this.getUIContext().getHostContext()?.filesDir ?? '';
+    if (!filesDir) { return; }
+    const ticket = ++this.sentDocumentTicket;
+    const current = (): boolean => this.sheet === 'sentDocument' && ticket === this.sentDocumentTicket &&
+      !this.activeHostId && this.messageSessionCurrent(owner, generation) && this.hub.ownsLocalDocument(file);
+    const writable = (): boolean => current() && !this.sending && this.sessionInput === draft &&
+      !this.snap.subagentParentId && !this.snap.subagentReadOnly && !this.archiveSendBlocked() && !this.dictationActive();
+    this.sentDocument = {
+      name: file.name, size: file.bytes, current: current,
+      read: async (): Promise<Uint8Array | undefined> => {
+        if (!current()) { return undefined; }
+        const data = await this.hub.loadLocalDocument(file, filesDir);
+        return current() ? data : undefined;
+      },
+      save: (data: Uint8Array): Promise<void> => this.saveDocumentBytes(file.name, file.bytes, current,
+        (): Promise<Uint8Array | undefined> => Promise.resolve(data)),
+      reuse: (data: Uint8Array): Promise<void> => this.reuseSentDocument(file, data, writable),
+      insert: (text: string): boolean => {
+        if (!text.trim() || this.attachBusy || !writable()) { return false; }
+        const prefix = draft.text && !draft.text.endsWith('\n') ? draft.text + '\n' : draft.text;
+        this.editSessionInput(prefix + text);
+        draft.caret = draft.text.length;
+        this.syncEditor();
+        this.sheetDraftInserted = true;
+        this.closeSheet();
+        return true;
+      }
+    };
+    this.notice = '';
+    this.showSheet('sentDocument');
+  }
+
+  private async reuseSentDocument(file: MessageAttachment, bytes: Uint8Array, writable: () => boolean): Promise<void> {
+    if (this.attachBusy || file.bytes !== bytes.byteLength || !writable() || this.snap.subagentParentId) { return; }
+    this.attachBusy = true;
+    const draft = this.sessionInput;
+    const host = this.composerHost;
+    const session = this.composerSession;
+    try {
+      const encoded = await new util.Base64Helper().encodeToString(bytes);
+      if (!writable()) { return; }
+      const result = await this.hub.attachLocalFile(file.name, encoded, file.bytes, mimeTypeForName(file.name));
+      if (result.ok) { this.noteSessionDraftAttachmentAdded(draft, host, session); }
+      if (!writable()) { return; }
+      if (result.ok) { this.closeSheet(); }
+      else { this.getUIContext().getPromptAction().showToast({ message: result.reason }); }
+    } catch (_err) {
+      if (writable()) { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_attach_failure') }); }
+    } finally { this.attachBusy = false; }
+  }
+
   @Builder
   SentAttachment(file: MessageAttachment) {
     Row({ space: 9 }) {
@@ -16678,7 +16762,7 @@ export struct MobileShell {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-      if (file.previewable === true) {
+      if (file.previewable === true || this.hub.hasLocalDocument(file)) {
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(11)
           .fontColor([Light.TEXT_TERTIARY])
@@ -16689,11 +16773,14 @@ export struct MobileShell {
     .borderRadius(13)
     .backgroundColor(this.nativeDark ? '#12FFFFFF' : '#08000000')
     .accessibilityGroup(true)
-    .accessibilityDescription(file.previewable === true
+    .accessibilityDescription(this.hub.hasLocalDocument(file)
+      ? localized(getContext(this), $r('app.string.mobile_sent_doc_open')) : file.previewable === true
       ? localized(getContext(this), $r('app.string.mobile_history_image_open')) : '')
     .onClick((): void => {
       if (file.previewable === true) {
         this.openHistoryImage(file);
+      } else if (this.hub.hasLocalDocument(file)) {
+        this.openSentDocument(file);
       }
     })
   }
@@ -27430,6 +27517,12 @@ export struct MobileShell {
         })
           .width('100%')
           .layoutWeight(1)
+      } else if (this.sheet === 'sentDocument' && this.sentDocument) {
+        MobileSentDocument({
+          document: this.sentDocument, busy: this.attachBusy || this.sending,
+          readOnly: this.snap.subagentReadOnly || !!this.snap.subagentParentId || this.archiveBlockStateFor(this.snap) !== 0,
+          bodyFamily: this.chatTextFamily, codeFamily: this.chatCodeFamily
+        }).layoutWeight(1)
       } else if (this.sheet === 'historyImage') {
         this.HistoryImageSheetContent()
       } else if (this.sheet === 'compactPreview' && this.compactPreviewCurrent(this.compactPreviewTicket)) {
@@ -27943,6 +28036,7 @@ export struct MobileShell {
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
             : (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
+            : this.sheet === 'sentDocument' ? SheetSize.LARGE
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
             : this.sheet === 'compactPreview' ? SheetSize.LARGE

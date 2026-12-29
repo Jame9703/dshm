@@ -1233,7 +1233,7 @@ async function verifyTurnChanges(shell, helperSource) {
     '系统沉浸浮窗承载只读改动对照');
   assert.ok(!/write|openFile|workspaceOriginal|delete|rename/.test(layer.slice(layer.indexOf("this.sheet === 'changeReview'"), layer.indexOf("this.sheet === 'historyImage'"))),
     '改动审阅浮窗不得包含写入或文件打开调用');
-  assert.match(shell, /\.bindSheet\(this\.featureSheetVisible, this\.FeatureSheetLayer\(\), \{[\s\S]*?this\.sheet === 'planPreview'\) \? SheetSize\.LARGE\s*: this\.sheet === 'sessionSchedule' \? SheetSize\.LARGE\s*: this\.sheet === 'changeReview' \? SheetSize\.LARGE/,
+  assert.match(shell, /\.bindSheet\(this\.featureSheetVisible, this\.FeatureSheetLayer\(\), \{[\s\S]*?this\.sheet === 'planPreview'\) \? SheetSize\.LARGE\s*: this\.sheet === 'sentDocument' \? SheetSize\.LARGE\s*: this\.sheet === 'sessionSchedule' \? SheetSize\.LARGE\s*: this\.sheet === 'changeReview' \? SheetSize\.LARGE/,
     '改动审阅使用大浮窗尺寸');
   const title = block(shell, '  private sheetTitle(): string {', '\n  }');
   const subtitle = block(shell, '  private sheetSubtitle(): string {', '\n  }');

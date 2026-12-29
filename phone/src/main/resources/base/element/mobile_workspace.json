@@ -411,6 +411,22 @@
     {
       "name": "mobile_office_large",
       "value": "内容为空或超过 32000 字符，请分段选择。"
+    },
+    {
+      "name": "mobile_sent_doc_title",
+      "value": "消息附件"
+    },
+    {
+      "name": "mobile_sent_doc_open",
+      "value": "查看已发送的原件"
+    },
+    {
+      "name": "mobile_sent_doc_missing",
+      "value": "此附件不可用，文件可能已移除或校验失败。"
+    },
+    {
+      "name": "mobile_sent_doc_reuse",
+      "value": "再次添加"
     }
   ]
 }

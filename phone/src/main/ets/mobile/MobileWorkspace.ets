@@ -254,6 +254,8 @@ class FileFocusCallback extends FrameCallback {
 @Component
 export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
+  @Prop sent: boolean = false;
+  @Prop readOnly: boolean = false;
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
@@ -384,6 +386,7 @@ export struct MobileFileReader {
         .width(40)
         .height(40)
         .backgroundColor(Color.Transparent)
+        .visibility(this.sent ? Visibility.None : Visibility.Visible)
         .accessibilityText($r('app.string.mobile_files_copy_path'))
         .onClick((): void => { copyMobileText(this.getUIContext(), this.page.path); })
         Text(this.page.path)
@@ -421,6 +424,7 @@ export struct MobileFileReader {
         }
       }
       .width('100%')
+      .visibility(this.sent && this.page.kind === PreviewKind.BINARY ? Visibility.None : Visibility.Visible)
       if (this.page.note) {
         Text(this.page.note)
           .fontSize(13)
@@ -555,7 +559,8 @@ export struct MobileFileReader {
           .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
           .onClick((): void => { this.onSaveFile(); })
           Button() {
-            Text(this.spreadsheet() || this.office() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
+            Text(this.sent ? $r('app.string.mobile_sent_doc_reuse') :
+              this.spreadsheet() || this.office() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)
@@ -565,7 +570,8 @@ export struct MobileFileReader {
           .padding(0)
           .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint()))
-          .enabled(!this.loading && !this.attaching)
+          .enabled(!this.loading && !this.attaching && !this.readOnly)
+          .visibility(this.readOnly ? Visibility.None : Visibility.Visible)
           .onClick((): void => { this.onAttachFile(); })
         }.width('100%')
       }

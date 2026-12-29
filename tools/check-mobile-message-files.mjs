@@ -42,6 +42,7 @@ async function verify(source, trajectory) {
     extractConst(source, 'SESSION_IMAGE_CACHE_TTL_MS'),
     extractConst(source, 'SESSION_IMAGE_CACHE_MAX_ENTRIES'),
     extractConst(source, 'SESSION_IMAGE_CACHE_MAX_CHARS'),
+    'const SESSION_DOCUMENT_REFS = new WeakMap();',
     'const SESSION_IMAGE_REFS = new WeakMap();',
     'class SessionImageReader {',
     '  sessionImageScope = undefined;',

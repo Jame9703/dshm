@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const mobile = path => read('phone/src/main/ets/mobile/Mobile' + path + '.ets');
+const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const storage = read('appstate/src/main/ets/store/StoredDocument.ets');
+const reader = mobile('SentDocument');
+const shell = mobile('Shell');
+const method = (s, name) => s.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'))[0];
+const func = name => hub.match(new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0];
+async function verify(source, adapter) {
+  const code = [adapter, 'const SESSION_DOCUMENT_REFS = new WeakMap();',
+    func('attachmentLeaf'),func('messageAttachment'), 'class Hub {',
+    ...['hasLocalDocument','ownsLocalDocument','loadLocalDocument','sessionImageContextCurrent'].map(n=>method(source,n)),
+    '}','({Hub,messageAttachment,readStoredDocument})'].join('\n').replace(/^import .*$/gm,'').replaceAll('export ','');
+  const bytes = Buffer.alloc(384000, 4);
+  bytes.writeUInt32LE(371, 330000);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const path = '/files/dsh/home/attachments/v1/files/'+digest.slice(0,2)+'/'+digest+'/sample.pdf';
+  let opened=0, closed=0, badLink='', stale=false, wrongHash=false, switchSession=false;
+  const stat = { isFile:()=>true, isDirectory:()=>true, size:bytes.length, ino:42 };
+  const fs = {
+    OpenMode: {READ_ONLY:0, NOFOLLOW:1},
+    async lstat(name) { return {...stat,isSymbolicLink:()=>name===badLink}; },
+    async open(name,flags) { opened++; assert.equal(name,path); assert.equal(flags,1); return {fd:4}; },
+    async stat() { return {...stat,ino:stale ? 51 : 42}; },
+    async read(_,buffer,{offset,length}) {
+      if (switchSession) api.selectedSessionId='another';
+      const count = Math.min(length,50000);
+      new Uint8Array(buffer).set(bytes.subarray(offset,offset+count));
+      if (wrongHash) new Uint8Array(buffer)[0]^=1;
+      return count;
+    },
+    async close() { closed++; }
+  };
+  const cryptoFramework = { createMd(name) {
+    assert.equal(name,'SHA256');
+    const hash = createHash('sha256');
+    return {async update({data}) {hash.update(data);}, async digest(){return {data:hash.digest()};}};
+  }};
+  const get = (o,k)=>o?.[k];
+  const {Hub,messageAttachment,readStoredDocument} = runInNewContext(stripTypeScriptTypes(code),{
+    fs,cryptoFramework,ArrayBuffer,Uint8Array,getRecord:get,getString:get,getNumber:get
+  });
+  const ref = {attachmentId:'sha256:'+digest,name:'sample.pdf',bytes:bytes.length};
+  const file = messageAttachment('file',{attachment:ref});
+  const user = {humanPrompt:true,userAttachments:[file]};
+  const api = Object.assign(new Hub(),{mobileAttachmentScoped:true,unaryReady:true,mobileHostId:'',
+    selectedSessionId:'owned',hostRevision:1,activity:{},conn:{getConfig:()=>({isLoopback:true})},trajectoryList:[user]});
+  const load = () => api.loadLocalDocument(file,'/files');
+  assert.ok(!JSON.stringify(file).includes(digest));
+  assert.equal(api.hasLocalDocument(file),true);
+  assert.deepEqual(Buffer.from(await load()),bytes);
+  assert.equal(await api.loadLocalDocument({...file},'/files'), undefined);
+  for(const bad of [{attachmentId:'invalid'},{name:'../sample.pdf'},{name:'a.lnk'},{bytes:16777217}]) {
+    assert.equal(api.hasLocalDocument(messageAttachment('file',{attachment:{...ref,...bad}})),false);
+  }
+  for (const patch of [{mobileHostId:'remote'}, {conn:{getConfig:()=>({isLoopback:false})}}, {unaryReady:false},
+    {mobileAttachmentScoped:false}, {trajectoryList:[]}, {trajectoryList:[{...user,internal:true}]},
+    {trajectoryList:[{...user,humanPrompt:false}]}]) {
+    const saved = {...api};
+    Object.assign(api,patch);
+    if (patch.mobileHostId) assert.equal(api.hasLocalDocument(file),false);
+    assert.ok((await load()) === undefined);
+    Object.assign(api,saved);
+  }
+  assert.equal(await readStoredDocument('/files',digest,'../sample.pdf',bytes.length,()=>true),undefined);
+  assert.equal(opened,1);
+  badLink = '/files/dsh/home/attachments';
+  assert.ok((await load()) === undefined);
+  badLink = path;
+  assert.ok((await load()) === undefined);
+  assert.equal(opened,1);
+  badLink = '';
+  stale = true;
+  assert.ok((await load()) === undefined);
+  stale = false;
+  wrongHash = true;
+  assert.ok((await load()) === undefined);
+  wrongHash = false;
+  switchSession = true;
+  assert.ok((await load()) === undefined);
+  assert.equal(closed,opened);
+}
+function wiring(ui) {
+  assert.ok(ui.includes('this.openSentDocument(file)'));
+  assert.ok(ui.includes("this.sheet === 'sentDocument' && ticket === this.sentDocumentTicket"));
+  assert.ok(ui.includes('this.hub.ownsLocalDocument(file)'));
+  assert.ok(ui.includes('this.sessionInput === draft'));
+  assert.ok(ui.includes('this.hub.loadLocalDocument(file, filesDir)'));
+  assert.ok(reader.includes('this.bytes?.slice()'));
+  assert.ok(reader.includes('this.document.current()'));
+  assert.doesNotMatch(storage,/console\.|hilog|workspaceOriginal|fetch\(|writeSync|unlink/);
+}
+async function verifyActions(page) {
+  const selected = [];
+  const writes = [];
+  const upload = [];
+  let invalidate = false;
+  const methods = ['openSentDocument','reuseSentDocument','saveDocumentBytes'].map(name=>method(page,name));
+  const Panel = runInNewContext(stripTypeScriptTypes('class Actions {\n'+methods.join('\n')+'\n}\nActions'), {
+    ArrayBuffer,$r:key=>key,mimeTypeForName:()=> 'application/pdf',
+    picker:{DocumentViewPicker:class {
+      async save(opts){ selected.push(opts.newFileNames[0]); if(invalidate) ui.sentDocumentTicket++; return ['chosen']; }
+    }},
+    writeExport:async(uri,data,valid)=>{ if(valid()) writes.push(uri); return true; },
+    util:{Base64Helper:class{async encodeToString(bytes){return Buffer.from(bytes).toString('base64');}}}
+  });
+  const file = {kind:'file',name:'report.pdf',bytes:3};
+  const payload = new Uint8Array([1,2,3]);
+  const ui = Object.assign(new Panel(),{
+    composerSession:'a',composerHost:'',activeHostId:'',sessionInput:{text:'keep'},snap:{},sentDocumentTicket:0,
+    hub:{ownsLocalDocument:f=>file===f, loadLocalDocument:async()=>payload,
+      attachLocalFile:async(...args)=>{upload.push(args);return {ok:true};}},
+    closeSheet(){this.sheet='';},showSheet(name){this.sheet=name;},
+    getUIContext:()=>({getHostContext:()=>({filesDir:'/test'}),getPromptAction:()=>({showToast(){}})}),
+    messageSessionCurrent(){return this.composerSession==='a';},archiveSendBlocked:()=>false,dictationActive:()=>false,
+    editSessionInput(text){this.sessionInput.text=text;},syncEditor(){},noteSessionDraftAttachmentAdded(){}
+  });
+  ui.openSentDocument(file);
+  const old = ui.sentDocument;
+  assert.equal(await old.read(),payload);
+  await old.save(payload);
+  assert.deepEqual(writes,['chosen']);
+  invalidate=true;
+  await old.save(payload);
+  assert.equal(writes.length,1);
+  assert.equal(selected.length,2);
+  assert.equal(old.insert('expired'),false);
+  ui.openSentDocument(file);
+  const busy = ui.sentDocument.reuse(payload);
+  ui.composerSession='other';
+  await busy;
+  assert.equal(upload.length,0);
+  assert.equal(ui.sentDocument.insert('foreign'),false);
+  ui.composerSession='a';
+  ui.openSentDocument(file);
+  await Promise.all([ui.sentDocument.reuse(payload),ui.sentDocument.reuse(payload)]);
+  assert.equal(upload.length,1);
+  assert.deepEqual(upload[0],['report.pdf','AQID',3,'application/pdf']);
+  ui.openSentDocument(file);
+  assert.equal(ui.sentDocument.insert('answer'),true);
+  assert.equal(ui.sessionInput.text,'keep\nanswer');
+  assert.equal(ui.sentDocument.insert('duplicate'),false);
+}
+await verifyActions(shell);
+await verify(hub,storage);
+wiring(shell);
+if (process.argv.includes('--self-test')) {
+  assert.throws(()=>wiring(shell.replace('this.openSentDocument(file)','')));
+  for(const value of ['!this.mobileHostId && ', 'item.humanPrompt === true && ']) {
+    await assert.rejects(verify(hub.replaceAll(value,''),storage),assert.AssertionError);
+  }
+  await assert.rejects(verify(hub,storage.replace('actual === hash','true')),assert.AssertionError);
+}
+console.log('PASS sent document scope, ownership, path, integrity, short reads and cancellation');

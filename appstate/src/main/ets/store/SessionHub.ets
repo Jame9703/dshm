@@ -30,6 +30,7 @@
  */
 
 import { util } from '@kit.ArkTS';
+import { readStoredDocument } from './StoredDocument';
 import { Connection } from 'connection';
 import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
 import type { JobOutput, SessionJob } from '../model/Jobs';
@@ -734,6 +735,15 @@ interface SessionImageRef {
   name?: string;
   originalDimensions?: SessionImageDimensions;
 }
+
+interface StoredDocumentRef {
+  hash: string;
+  name: string;
+  size: number;
+}
+
+const SESSION_DOCUMENT_REFS: WeakMap<MessageAttachment, StoredDocumentRef> =
+  new WeakMap<MessageAttachment, StoredDocumentRef>();
 
 const SESSION_IMAGE_REFS: WeakMap<MessageAttachment, SessionImageRef> = new WeakMap<MessageAttachment, SessionImageRef>();
 
@@ -7897,6 +7907,31 @@ export class SessionHub {
     this.sessionImageScope = undefined;
   }
 
+  hasLocalDocument(file: MessageAttachment): boolean {
+    return this.mobileAttachmentScoped && !this.mobileHostId && this.conn.getConfig()?.isLoopback === true &&
+      file.kind === 'file' && SESSION_DOCUMENT_REFS.has(file);
+  }
+
+  ownsLocalDocument(file: MessageAttachment): boolean {
+    if (!this.hasLocalDocument(file) || !this.unaryReady || !this.selectedSessionId) { return false; }
+    const ref = SESSION_DOCUMENT_REFS.get(file);
+    return !!ref && ref.size === file.bytes && ref.name === file.name &&
+      this.trajectoryList.some((item: TrajectoryItem): boolean =>
+        !item.internal && item.humanPrompt === true && item.userAttachments?.includes(file) === true);
+  }
+
+  async loadLocalDocument(file: MessageAttachment, filesDir: string): Promise<Uint8Array | undefined> {
+    const ref = SESSION_DOCUMENT_REFS.get(file);
+    if (!ref || !this.ownsLocalDocument(file)) { return undefined; }
+    const session = this.selectedSessionId;
+    const host = this.hostRevision;
+    const owner = this.activity;
+    const connection = this.conn;
+    const current = (): boolean => this.sessionImageContextCurrent(session, host, '', owner, connection) && this.unaryReady;
+    const bytes = await readStoredDocument(filesDir, ref.hash, ref.name, ref.size, current);
+    return current() && this.ownsLocalDocument(file) ? bytes : undefined;
+  }
+
   private sessionImageContextCurrent(sessionId: string, host: number, hostId: string,
     owner: SessionActivity, conn: Connection): boolean {
     return this.selectedSessionId === sessionId && this.hostRevision === host && this.mobileHostId === hostId &&
@@ -9819,6 +9854,13 @@ function messageAttachment(kind: string, block: Object): MessageAttachment {
     mediaType: mime.length <= 128 &&
       /^(application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9.+_-]*$/i.test(mime) ? mime : ''
   };
+  if (kind === 'file' && ref && summary.bytes > 0 && summary.bytes <= 16 * 1024 * 1024 &&
+    summary.name === getString(ref, 'name') && /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(summary.name)) {
+    const storedId = getString(ref, 'attachmentId') ?? '';
+    if (/^sha256:[a-f0-9]{64}$/.test(storedId)) {
+      SESSION_DOCUMENT_REFS.set(summary, { hash: storedId.slice(7), name: summary.name, size: summary.bytes });
+    }
+  }
   if (kind !== 'image' || ref === undefined) { return summary; }
   const id: string | undefined = getString(ref, 'attachmentId');
   const width: number | undefined = getNumber(ref, 'width');
