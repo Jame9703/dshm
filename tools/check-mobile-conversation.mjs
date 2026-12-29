@@ -63,7 +63,16 @@ function fixture(shell, data, helperSource = helpers) {
   const logic = expandPrivate(shell, logicSeeds).map(name => privateBlock(shell, name));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
-  assert.match(view, /this\.detailHasNew[\s\S]*this\.scrollConversationToBottomNow\(\)/);
+  const tail = block(shell, '  ConversationTailButton() {', '\n  }');
+  assert.match(tail, /if \(!this\.detailAtBottom\)[\s\S]*this\.detailHasNew[\s\S]*this\.scrollConversationToBottomNow\(\)/);
+  assert.match(tail, /\.focusOnTouch\(false\)/);
+  assert.match(tail, /mobile_return_unread[\s\S]*mobile_return_latest/);
+  assert.doesNotMatch(view, /Text\('有新内容，回到底部'\)|if \(this\.detailHasNew\) \{\s*Row/);
+  for (const control of ['ConversationBarSurface','ArchivedComposerNotice','ArchivedSubagentNotice']) {
+    assert.ok(block(shell, '  '+control+'() {', '\n  }').includes('this.ConversationTailButton()'),control);
+  }
+  assert.ok(block(shell, '  ConversationComposer() {', '\n  }').includes("this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)'"));
+  assert.match(view, /if \(this\.snap\.subagentReadOnly\)[\s\S]*?this\.ConversationTailButton\(\)/);
   for (const handler of ['onAreaChange', 'onScrollStart', 'onScrollStop', 'onScrollIndex']) {
     const callback = block(view, '.' + handler + '(', '\n        })');
     logic.push(handler + ' = ' + callback.slice(handler.length + 2, -1) + ';');
@@ -2626,6 +2635,15 @@ function verifyLiveTail(shell, data) {
     detailHasOverflow: true, detailStackFromEnd: false, detailScrollFrame: undefined, detailListViewport: 0, ...overrides
   });
 
+  setVisible({ detailAtBottom: false, detailListViewport: 500 });
+  state.onLiveAssistantGrow();
+  assert.equal(state.detailHasNew, true, '离底的流式回复标记新内容');
+  assert.equal(timers.size, 0, '阅读期间不抢位置');
+  rects.set(total, { y: 415, height: 85 });
+  state.onScrollStop();
+  assert.equal(state.detailAtBottom, true);
+  assert.equal(state.detailHasNew, false, '末项索引不变时，停止滚动的实测结果也能清除提示');
+  rects.clear();
   // 贴底流式增长强制尾随末尾占位，即使长会话已切换为栈底对齐。
   setVisible({ detailStackFromEnd: true });
   rects.clear();
@@ -4100,6 +4118,8 @@ if (process.argv.includes('--self-test')) {
     [page, 'this.chatTextFamily = nativeFontList(this.settingTextValue(\'ui-theme.textFontFamily\'), false);',
       "this.chatTextFamily = '';"],
     [page, 'this.hub.resumeAfterForeground()', 'this.scrollConversationToBottomNow(); this.hub.resumeAfterForeground()'],
+    [page, "mobile_return_unread", "mobile_return_latest"],
+    [page, "this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)'", "'calc(100% - 128vp)'"],
     [page, 'this.detailHasNew = true;', 'this.detailHasNew = false;'],
     [page, 'this.sessionInput.draftAttachmentKnown = true;', 'this.sessionInput.draftAttachmentKnown = false;'],
     [page, 'this.sessionInput.draftHasAttachments = snapshot.attachments.length > 0;',
@@ -4114,6 +4134,10 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutant, source, '变异未生效 ' + oldText);
     await assert.rejects(run(source === page ? mutant : page, source === models ? mutant : models),
       { code: 'ERR_ASSERTION' }, '未检出回归 ' + oldText);
+  }
+  for (const guard of ['if (!this.detailAtBottom && !this.detailHasNew && !this.historyTouch)',
+    'if (this.detailAtBottom && this.detailHasNew)']) {
+    assert.throws(() => verifyLiveTail(page.replace(guard, 'if (false)'), models), assert.AssertionError);
   }
   assert.throws(() => verifyLiveTail(page.replace(
     'if (!this.detailOpen || !this.active || !this.appForegroundActive) {',

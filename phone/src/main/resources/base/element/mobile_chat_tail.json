@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "mobile_return_latest", "value": "回到底部" },
+    { "name": "mobile_return_unread", "value": "有新内容，回到底部" }
+  ]
+}

@@ -818,7 +818,7 @@ export struct MobileShell {
   @State private expandedReasons: string[] = [];
   @State private expandedTools: string[] = [];
   /** 会话详情是否停在底部；停在底部时新消息自动跟随，否则只提示有新内容。 */
-  private detailAtBottom: boolean = true;
+  @State private detailAtBottom: boolean = true;
   private detailScrolling: boolean = false;
   @State private detailHasNew: boolean = false;
   /** 长会话从末尾布局：贴底时由 List 自己跟随系统 RESIZE 动画，短对话仍从顶部排列。 */
@@ -3827,6 +3827,9 @@ export struct MobileShell {
   private onLiveAssistantGrow(): void {
     if (!this.detailOpen || !this.active || !this.appForegroundActive) {
       return;
+    }
+    if (!this.detailAtBottom && !this.detailHasNew && !this.historyTouch) {
+      this.detailHasNew = true;
     }
     if (!this.detailAtBottom || this.detailScrolling || this.historyTouch) {
       return;
@@ -18215,6 +18218,37 @@ export struct MobileShell {
     .onClick(() => { this.toggleHomeDictation(); })
   }
 
+  // Keep the return action inside the existing controls, outside the reading viewport.
+  @Builder
+  ConversationTailButton() {
+    if (!this.detailAtBottom) {
+      Button({ type: ButtonType.Circle }) {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(20).fontWeight(600)
+            .fontColor([this.detailHasNew ? Light.ACCENT : Light.ICON])
+          if (this.detailHasNew) {
+            Circle().width(7).height(7).fill(Light.ACCENT)
+              .offset({ x: 2, y: -1 })
+          }
+        }
+      }
+      .id('mobile-chat-return-latest')
+      .width(38).height(38)
+      .backgroundColor(Color.Transparent)
+      .border({ width: 1, color: Color.Transparent })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(Light.PRESS_BG)
+          .border({ width: 1, color: Light.CONTROL_BORDER })
+        }
+      })
+      .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+      .focusOnTouch(false)
+      .accessibilityText(this.detailHasNew ? $r('app.string.mobile_return_unread') : $r('app.string.mobile_return_latest'))
+      .onClick((): void => { this.scrollConversationToBottomNow(); })
+    }
+  }
+
   /** 只把材质和操作交给 HDS 底栏，原生输入框独立于页签测量、显隐和键盘重排。 */
   @Builder
   ConversationBarSurface() {
@@ -18293,6 +18327,7 @@ export struct MobileShell {
           .onClick(() => { this.onComposerChip('permission'); })
           }
           Blank()
+          this.ConversationTailButton()
           Row({ space: 4 }) {
             Text(this.conversationModelLabel())
               .fontSize(13)
@@ -18300,7 +18335,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(50, Math.min(210, this.shellWidth - 266)) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -18387,23 +18422,26 @@ export struct MobileShell {
             .fontColor(Light.DANGER)
             .width('100%')
         }
-        Button() {
-          Text(this.archiveRestoreBusyCurrent()
-            ? $r('app.string.mobile_archive_restoring')
-            : (this.archiveRestoreErrorText().length > 0
-              ? $r('app.string.mobile_archive_restore_retry') : $r('app.string.mobile_archive_restore_action')))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .width('100%')
-        .height(46)
-        .padding({ left: 16, right: 16 })
-        .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)
-        .focusOnTouch(false)
-        .onClick((): void => { this.restoreArchivedCurrent().catch((_err: Object): void => {}); })
+        Row({ space: 6 }) {
+          Button() {
+            Text(this.archiveRestoreBusyCurrent()
+              ? $r('app.string.mobile_archive_restoring')
+              : (this.archiveRestoreErrorText().length > 0
+                ? $r('app.string.mobile_archive_restore_retry') : $r('app.string.mobile_archive_restore_action')))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .layoutWeight(1)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)
+          .focusOnTouch(false)
+          .onClick((): void => { this.restoreArchivedCurrent().catch((_err: Object): void => {}); })
+          this.ConversationTailButton()
+        }.width('100%')
       }
       .width('100%')
       .padding(14)
@@ -18435,19 +18473,22 @@ export struct MobileShell {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
-        Button() {
-          Text($r('app.string.mobile_agent_parent'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
-        }
-        .width('100%')
-        .height(46)
-        .padding({ left: 16, right: 16 })
-        .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint()))
-        .focusOnTouch(false)
-        .onClick((): void => { this.returnToParent(); })
+        Row({ space: 6 }) {
+          Button() {
+            Text($r('app.string.mobile_agent_parent'))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .layoutWeight(1)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .focusOnTouch(false)
+          .onClick((): void => { this.returnToParent(); })
+          this.ConversationTailButton()
+        }.width('100%')
       }
       .width('100%')
       .padding(14)
@@ -18504,7 +18545,8 @@ export struct MobileShell {
         .backgroundColor(Color.Transparent)
         .borderRadius(0)
         .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
-        .width(this.expandedComposer() ? 'calc(100% - 52vp)' : 'calc(100% - 128vp)')
+        .width(this.expandedComposer() ? 'calc(100% - 52vp)'
+          : this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)')
         .height(this.conversationEditorHeight())
         .position({ x: this.expandedComposer() ? 26 : 64,
           y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 + this.conversationAttachmentStripExtra() })
@@ -18765,6 +18807,9 @@ export struct MobileShell {
               }
             } catch (err) { /* 列表未完成布局时保留索引判定 */ }
           }
+          if (this.detailAtBottom && this.detailHasNew) {
+            this.detailHasNew = false;
+          }
           if (this.historyGesture && this.historyReachedStart && this.snap.historyHasMore) {
             this.requestOlder(false).catch((_err: Object) => {});
           }
@@ -18845,29 +18890,6 @@ export struct MobileShell {
       if (this.snap.retryFailureSeq >= 0 && this.retryInputClear()) {
         this.RetryGenerationButton(this.snap.selectedSessionId, this.snap.retryFailureSeq, this.connectGeneration)
       }
-      if (this.detailHasNew) {
-        Row({ space: 5 }) {
-          SymbolGlyph($r('sys.symbol.chevron_down'))
-            .fontSize(12)
-            .fontColor([Light.ACCENT])
-          Text('有新内容，回到底部')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.ACCENT)
-        }
-        .constraintSize({ minHeight: 44 })
-        .padding({ left: 14, right: 14 })
-        .borderRadius(RADIUS_TILE)
-        .backgroundColor(Light.ACCENT_SOFT)
-        .border({ width: 0.5, color: Light.BORDER })
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_ROW })
-        .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut })
-          .combine(TransitionEffect.translate({ y: 8 }).animation({ duration: 200, curve: Curve.EaseOut })))
-        .onClick(() => {
-          this.scrollConversationToBottomNow();
-        })
-      }
-
       // 状态条随输入框一起避让键盘。
       Column({ space: 8 }) {
         if (this.sessionMissingAttachments && !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0) {
@@ -18897,15 +18919,17 @@ export struct MobileShell {
           .padding({ left: 12, right: 12 })
         }
         if (this.snap.subagentReadOnly) {
-          Button($r('app.string.mobile_agent_back'))
-            .fontSize(14)
-            .fontColor(Light.TEXT)
-            .height(50)
-            .padding({ left: 19, right: 19 })
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
-            .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
-            .margin({ bottom: this.conversationBottomInset() })
-            .onClick((): void => { this.returnToParent(); })
+          Row({ space: 8 }) {
+            Button($r('app.string.mobile_agent_back'))
+              .fontSize(14)
+              .fontColor(Light.TEXT)
+              .height(50)
+              .padding({ left: 19, right: 19 })
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+              .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
+              .onClick((): void => { this.returnToParent(); })
+            this.ConversationTailButton()
+          }.margin({ bottom: this.conversationBottomInset() })
         } else if (this.archiveBlockStateFor(this.snap) === 2) {
           this.ArchivedSubagentNotice()
         } else if (this.archiveBlockStateFor(this.snap) === 1) {
