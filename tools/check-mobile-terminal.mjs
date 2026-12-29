@@ -73,11 +73,12 @@ function mock(code, firstId = 'new-terminal') {
       calls.push({ endpoint, args, options });
       assert.equal(options.allowAuthRetry, false);
       assert.equal(args.agentId, 'S');
+      if (endpoint === 'terminal/shells') return { ok: true, value: state.shells };
       if (endpoint === 'terminal/environment') return { ok: true, value: { cwd: '/example',
         maxInputBytes: 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20 } };
       if (endpoint === 'terminal/create') {
         assert.ok(uuids.has(args.request.id), 'create must use a client-generated terminal id');
-        assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: args.request.id, cols: 70, rows: 20 });
+        assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: args.request.id, cols: 70, rows: 20, ...(state.path ? {shellPath: state.path} : {}) });
         return state.creation ?? { ok: true, value: infoFor(args.request.id) };
       }
       if (endpoint === 'terminal/rename') {
@@ -102,9 +103,9 @@ function mock(code, firstId = 'new-terminal') {
   const inputs = () => messages.filter(m => m.type === 'item');
   const closes = () => calls.filter(c => c.endpoint === 'terminal/close');
   const renames = () => calls.filter(c => c.endpoint === 'terminal/rename');
-  const openTerminal = async (target, terminalInfo) => {
+  const openTerminal = async (target, terminalInfo, shell) => {
     const before = messages.length;
-    await target.open();
+    await target.open(shell);
     assert.equal(messages.length, before + 1);
     const holdFrame = messages[before];
     assert.equal(holdFrame.endpoint, 'terminal/retain');
@@ -524,6 +525,33 @@ async function verify(clientSource, muxSource) {
     await terminal.sendKey('↑');
     assert.equal(inputs().length,seq,'stale target');
     state.session = 'S';
+    await terminal.stop();
+  }
+  {
+    const { terminal, state, calls, openTerminal, info } = mock(code);
+    state.path = '/bin/zsh';
+    state.shells = [{ name:'zsh', path:state.path }, { name:'dup', path:state.path }, {name:'bad', path:'x\ny'}, {}];
+    const list = await terminal.shells();
+    assert.equal(list.length, 1);
+    assert.equal(calls.length, 1);
+    await openTerminal(terminal, info, list[0].path);
+    await terminal.stop();
+  }
+  {
+    const { terminal, state, calls, openTerminal, info, inputs, baseline } = mock(code);
+    state.host = terminal.hostId = '';
+    const list = await terminal.shells();
+    assert.equal(calls.length, 0);
+    const {sink} = await openTerminal(terminal, info, list.find(x => x.name === 'sh').path);
+    sink.onItem(baseline);
+    const line = "echo 'hello world'";
+    await terminal.send(line);
+    assert.equal(inputs()[0].value.data, "/bin/sh -c 'echo '\\''hello world'\\'''\r");
+    sink.onItem({type:'ack',sequence:1});
+    assert.equal(terminal.historyUp(''),line);
+    await terminal.send('x'.repeat(40));
+    await terminal.send('x\ny');
+    assert.equal(inputs().length, 1);
     await terminal.stop();
   }
 }

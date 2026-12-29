@@ -1,6 +1,18 @@
 {
   "string": [
     {
+      "name": "mobile_terminal_shell",
+      "value": "选择 Shell"
+    },
+    {
+      "name": "mobile_terminal_shell_loading",
+      "value": "正在读取 Shell…"
+    },
+    {
+      "name": "mobile_terminal_shell_empty",
+      "value": "未获取到可用 Shell，点按重试或使用默认终端"
+    },
+    {
       "name": "mobile_terminal_latest",
       "value": "最新输出 ↓"
     },

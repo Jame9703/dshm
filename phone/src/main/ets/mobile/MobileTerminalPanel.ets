@@ -2,7 +2,7 @@ import { MobileSheetActions } from './MobileSheetActions';
 import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
-import { MobileTerminalClient } from './MobileTerminalClient';
+import { MobileTerminalClient, MobileTerminalShell } from './MobileTerminalClient';
 import { nativeFontList } from './MobileSettingsCopy';
 
 const MAX_TERMINALS: number = 8;
@@ -24,6 +24,7 @@ class TerminalTabScrollFrame extends FrameCallback {
 class MobileTerminalTab {
   readonly id: string;
   title: string;
+  shellPath: string = '';
   phase: string = 'starting';
   directory: string = '';
   transcript: string = '';
@@ -101,6 +102,9 @@ export struct MobileTerminalPanel {
   @State private transcript: string = '';
   @State private directory: string = '';
   @State private line: string = '';
+  @State private shellOptions: MobileTerminalShell[] = [];
+  @State private shellMode: string = '';
+  private shellToken: number = 0;
   @State private remoteKeysFor: string = '';
   private editor: TextInputController = new TextInputController();
   @State private canWrite: boolean = false;
@@ -167,6 +171,7 @@ export struct MobileTerminalPanel {
 
   // Closing the floating panel releases every terminal it holds.
   private release(): void {
+    this.hideShells();
     this.tabScrollToken++;
     const all: MobileTerminalTab[] = this.tabs;
     this.tabs = [];
@@ -334,7 +339,7 @@ export struct MobileTerminalPanel {
   private openClient(tab: MobileTerminalTab): void {
     const current: MobileTerminalClient | undefined = tab.client;
     if (current === undefined) return;
-    current.open().catch((_err: Object): void => {
+    current.open(tab.shellPath).catch((_err: Object): void => {
       current.stop('failed').catch((_stopError: Object): void => {});
     });
   }
@@ -411,14 +416,41 @@ export struct MobileTerminalPanel {
     this.revealTab(target.id);
   }
 
-  private startTerminal(): void {
+  private hideShells(): void {
+    this.shellToken++;
+    this.shellOptions = [];
+    this.shellMode = '';
+  }
+
+  private toggleShells(): void {
+    if (this.shellMode && this.shellMode !== 'empty') { this.hideShells(); return; }
+    const token: number = ++this.shellToken;
+    this.shellMode = 'loading';
+    const probe = new MobileTerminalClient(this.sessionId, this.hostId, (): void => {});
+    probe.shells().then((items: MobileTerminalShell[]): void => {
+      if (this.shellToken !== token) return;
+      this.shellOptions = items;
+      this.shellMode = items.length ? 'ready' : 'empty';
+    }).catch((_error: Object): void => {
+      if (this.shellToken === token) this.shellMode = 'empty';
+    });
+  }
+
+  private launchShell(shell: MobileTerminalShell): void {
+    if (!this.shellOptions.some((entry: MobileTerminalShell): boolean => entry.path === shell.path)) return;
+    this.startTerminal(shell);
+  }
+
+  private startTerminal(shell?: MobileTerminalShell): void {
     if (this.sessionId.length === 0 || this.tabs.length >= MAX_TERMINALS || this.renaming) return;
     if (this.editingId.length > 0) this.clearRenameState();
+    this.hideShells();
     this.serial++;
     this.titleSerial++;
     const prefix: string = localizedOr(getContext(this), $r('app.string.mobile_terminal_default_title'), '终端');
     const tab: MobileTerminalTab = new MobileTerminalTab('terminal-' + this.serial,
-      prefix + ' ' + this.titleSerial);
+      (shell?.name ?? prefix) + ' ' + this.titleSerial);
+    tab.shellPath = shell?.path ?? '';
     this.resetTab(tab);
     this.tabs = this.tabs.concat([tab]);
     this.activeId = tab.id;
@@ -784,6 +816,36 @@ export struct MobileTerminalPanel {
   }
 
   @Builder
+  ShellButton() {
+    Button($r('app.string.mobile_terminal_shell'))
+      .height(32).padding({ left: 9, right: 9 }).fontSize(13).fontColor(Light.ACCENT)
+      .backgroundColor(this.shellMode ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+      .borderRadius(RADIUS_TILE).focusOnTouch(false)
+      .enabled(!this.editingId.length && this.tabs.length < MAX_TERMINALS && !!this.sessionId)
+      .onClick((): void => { this.toggleShells(); })
+  }
+
+  @Builder
+  ShellOptions() {
+    if (this.shellMode === 'ready') {
+      Scroll() {
+        Row({ space: 8 }) {
+          ForEach(this.shellOptions, (shell: MobileTerminalShell) => {
+            Button(shell.name)
+              .fontSize(14).height(36).fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE_ALT)
+              .accessibilityText(shell.name + ' · ' + shell.path)
+              .onClick((): void => { this.launchShell(shell); })
+          }, (shell: MobileTerminalShell): string => shell.path)
+        }
+      }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
+    } else if (this.shellMode) {
+      Text(this.shellMode === 'loading' ? $r('app.string.mobile_terminal_shell_loading') :
+        $r('app.string.mobile_terminal_shell_empty')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+    }
+  }
+
+  @Builder
   TerminalTabChip(tab: MobileTerminalTab) {
     Button() {
       Row({ space: 6 }) {
@@ -833,6 +895,7 @@ export struct MobileTerminalPanel {
         .layoutWeight(1)
         .height(34)
 
+        this.ShellButton()
         Button() {
           Text($r('app.string.mobile_terminal_rename'))
             .fontSize(12)
@@ -946,7 +1009,10 @@ export struct MobileTerminalPanel {
     Column({ space: 8 }) {
       if (this.tabs.length > 0) {
         this.TerminalTabs()
+      } else {
+        this.ShellButton()
       }
+      this.ShellOptions()
 
       if (this.editingId.length > 0) {
         this.RenameEditor(this.editingId)

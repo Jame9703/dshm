@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
+const UI_METHODS = new Set(['ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -129,7 +129,8 @@ function makeSandbox(instances) {
     transcript() { return this.text; }
     historyCount() { return this.historyCountValue; }
     browsingHistory() { return this.browsingValue; }
-    async open() { this.openCalls++; }
+    async shells() { return [{ name: 'sh', path: '/bin/sh' }]; }
+    async open(path) { this.shellPath = path; this.openCalls++; }
     async stop(result = 'closed') { this.stopCalls++; this.stopResults.push(result); }
     async send(line) { this.sendCalls.push(line); }
     clearScreen() { this.text = ''; this.emit(); }
@@ -168,6 +169,7 @@ function makePanel(Harness) {
   h.hostId = '';
   h.terminalSize = 13;
   h.terminalFamily = '';
+  h.shellOptions = []; h.shellToken = 0; h.shellMode = '';
   h.tabs = [];
   h.activeId = '';
   h.editingId = '';
@@ -237,6 +239,28 @@ async function runLogic(source) {
     assert.equal(instances.length, 1);
     assert.equal(instances[0].openCalls, 1);
     assert.equal(h.tabs[0].title, '终端 1');
+  }
+
+  {
+    const h = fresh();
+    h.toggleShells();
+    h.sessionId = 'S2';
+    h.onTargetChanged();
+    await settle();
+    assert.equal(h.shellOptions.length, 0, 'ignore stale discovery');
+    h.toggleShells();
+    await settle();
+    assert.equal(h.tabs.length, 0);
+    h.launchShell({name:'other', path:'/unknown'});
+    assert.equal(h.tabs.length, 0);
+    h.launchShell(h.shellOptions[0]);
+    assert.equal(h.activeTab().client.shellPath, '/bin/sh');
+    assert.equal(h.shellMode, '');
+    const tab = h.activeTab();
+    h.restartActive(tab);
+    assert.equal(tab.client.shellPath, '/bin/sh');
+    h.startTerminal();
+    assert.equal(h.activeTab().client.shellPath, '');
   }
 
   const Shelf = runInNewContext(stripTypeScriptTypes(sliceBlock(source, 'class MobileTerminalShelf {')) + '\nMobileTerminalShelf', {});

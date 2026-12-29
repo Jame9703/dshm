@@ -9,6 +9,11 @@ import type { DuplexStream, RpcResult, StreamSink } from 'connection';
 import { buildArgs } from 'dshcompat';
 import { KEY_ACTIVE_HOST_ID } from 'platform';
 
+export interface MobileTerminalShell {
+  name: string;
+  path: string;
+}
+
 const OUTPUT_LIMIT: number = 24576;
 const INPUT_LIMIT: number = 4096;
 const HISTORY_LIMIT: number = 20;
@@ -188,7 +193,27 @@ export class MobileTerminalClient {
     }
   }
 
-  async open(): Promise<void> {
+  private localSh: boolean = false;
+
+  async shells(): Promise<MobileTerminalShell[]> {
+    if (!this.current() || !this.hub.snapshot().connected) return [];
+    // The phone UML adapter executes each line via Bash regardless of terminal/create's argv.
+    if (!this.hostId) return [{ name: 'bash', path: '/bin/bash' }, { name: 'sh', path: '/bin/sh' }];
+    const result = await this.call('terminal/shells', { 'agentId': this.sessionId });
+    if (!this.current() || !result?.ok || !Array.isArray(result.value)) return [];
+    const shells: MobileTerminalShell[] = [];
+    for (let i = 0; i < result.value.length; i++) {
+      const name: string = getString(result.value[i], 'name') ?? '';
+      const path: string = getString(result.value[i], 'path') ?? '';
+      if (name && path && !/[\x00-\x1f\x7f]/.test(name + path) &&
+        !shells.some((item: MobileTerminalShell): boolean => item.path === path)) {
+        shells.push({ name: name, path: path });
+      }
+    }
+    return shells;
+  }
+
+  async open(shellPath: string = ''): Promise<void> {
     if (!this.current() || !this.hub.snapshot().connected) {
       this.fail();
       return;
@@ -206,6 +231,13 @@ export class MobileTerminalClient {
       'cols': Math.min(80, getNumber(env.value, 'maxCols') ?? 80),
       'rows': Math.min(24, getNumber(env.value, 'maxRows') ?? 24)
     };
+    if (shellPath && this.hostId) {
+      // The remote controller validates the path against its current discovery list.
+      request['shellPath'] = shellPath;
+    } else if (shellPath) {
+      if (shellPath !== '/bin/bash' && shellPath !== '/bin/sh') { this.fail(); return; }
+      this.localSh = shellPath === '/bin/sh';
+    }
     // close also owns a pending allocation, even when the create reply is lost.
     this.allocated = true;
     const created: RpcResult | undefined = await this.call('terminal/create',
@@ -321,7 +353,9 @@ export class MobileTerminalClient {
 
   async send(line: string): Promise<void> {
     if (!line.trim()) return;
-    await this.writeInput(line + '\r', line);
+    // Quote once for the outer UML Bash. Validate the entire wire frame but recall the original line.
+    const command: string = this.localSh ? "/bin/sh -c '" + line.split("'").join("'\\''") + "'" : line;
+    await this.writeInput(command + '\r', line);
   }
 
   // Only explicit keys can send a control byte. Never pass arbitrary input through this path.
