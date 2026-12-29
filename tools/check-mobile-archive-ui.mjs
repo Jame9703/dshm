@@ -123,8 +123,8 @@ async function verify(source) {
     notice.includes("$r('app.string.mobile_archive_restoring')") &&
     notice.includes('this.archiveRestoreErrorText()') && notice.includes('this.archiveRestoreBusyCurrent()'),
     '归档输入区必须有只读说明、取消归档主按钮、失败重试和加载态');
-  assert.ok(notice.includes('.backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)') &&
-    notice.includes('.systemMaterial(actionButtonMaterial(accentTint()))') &&
+  assert.ok(notice.includes('.backgroundColor(this.materialSupported ? this.systemAccentTint() : Light.ACCENT)') &&
+    notice.includes('.systemMaterial(actionButtonMaterial(this.systemAccentTint()))') &&
     notice.includes('this.restoreArchivedCurrent()') && notice.includes('.enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)'),
     '取消归档必须是沉浸光感主按钮且请求中禁用');
   assert.ok(!notice.includes('sendDraft') && !notice.includes('sendPrompt') && !notice.includes('ConversationComposer'),

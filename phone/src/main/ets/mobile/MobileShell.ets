@@ -1927,7 +1927,7 @@ export struct MobileShell {
   /** 底部 HdsTabs 图标颜色：直接随 nativeDark 重算，避免切换深浅后系统资源色被缓存成旧模式。 */
   /** 危险操作按钮材质着色：与系统强调蓝同档透明度，保持同一套沉浸光感。 */
   private systemDangerTint(): string {
-    return this.nativeDark ? '#B8D94A40' : '#B8D93025';
+    return dangerTint(this.nativeDark);
   }
 
   /** 次级按钮（取消）材质着色：中性半透明玻璃底。 */
@@ -15350,7 +15350,7 @@ export struct MobileShell {
               .layoutWeight(1)
               .padding(0)
               .backgroundColor(this.materialSupported ? Color.Transparent : Light.DANGER)
-              .systemMaterial(actionButtonMaterial(dangerTint()))
+              .systemMaterial(actionButtonMaterial(this.systemDangerTint()))
               .fontColor(Color.White)
               .onClick(() => { this.decidePending(item, false); })
             Button($r('app.string.mobile_approval_once'))
@@ -15360,7 +15360,7 @@ export struct MobileShell {
               .layoutWeight(1)
               .padding(0)
               .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-              .systemMaterial(actionButtonMaterial(accentTint()))
+              .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
               .fontColor(Color.White)
               .onClick(() => { this.decidePending(item, true); })
           }
@@ -17303,7 +17303,7 @@ export struct MobileShell {
                 .fontSize(14)
                 .fontColor(Color.White)
                 .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-                .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+                .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
                 .enabled(this.historyImageFile !== undefined && !this.historyImageLoading)
                 .onClick((): void => { this.retryHistoryImage(); })
             }
@@ -17349,7 +17349,7 @@ export struct MobileShell {
         Button($r('app.string.mobile_quote_copy')).width('100%').height(48)
           .fontSize(15).fontWeight(600).fontColor(Color.White)
           .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
           .onClick((): void => {
             if (this.sheet === 'quotePreview' && this.quoteBody) { copyMobileText(this.getUIContext(), this.quoteBody); }
           })
@@ -17626,7 +17626,7 @@ export struct MobileShell {
           Button($r('app.string.mobile_help_done'))
             .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(Color.White)
             .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
-            .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+            .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
             .onClick((): void => { this.closeSheet(); })
         }.width('100%')
       }
@@ -19224,8 +19224,8 @@ export struct MobileShell {
           .layoutWeight(1)
           .height(46)
           .padding({ left: 16, right: 16 })
-          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
+          .backgroundColor(this.materialSupported ? this.systemAccentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
           .enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)
           .focusOnTouch(false)
           .onClick((): void => { this.restoreArchivedCurrent().catch((_err: Object): void => {}); })
@@ -19272,8 +19272,8 @@ export struct MobileShell {
           .layoutWeight(1)
           .height(46)
           .padding({ left: 16, right: 16 })
-          .backgroundColor(this.materialSupported ? accentTint() : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint()))
+          .backgroundColor(this.materialSupported ? this.systemAccentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
           .focusOnTouch(false)
           .onClick((): void => { this.returnToParent(); })
           this.ConversationTailButton()
@@ -22231,7 +22231,7 @@ export struct MobileShell {
           : Color.Transparent)
         .systemMaterial(this.permissionDone
           ? undefined
-          : actionButtonMaterial(this.systemAccentTint()))
+          : actionButtonMaterial(accentTint(this.nativeDark)))
         .enabled(this.permissionCanEdit() && !this.permissionBusy)
         .opacity(this.permissionCanEdit() ? 1 : 0.55)
         .onClick(() => {
@@ -22919,7 +22919,7 @@ export struct MobileShell {
         .width('100%')
         .padding(0)
         .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
         .onClick(() => {
           if (this.sheet === 'sessionGoal') {
@@ -24442,7 +24442,7 @@ export struct MobileShell {
         .layoutWeight(1)
         .padding(0)
         .backgroundColor(Color.Transparent)
-        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .enabled(!this.settingBusy)
         .onClick(() => {
           this.saveGeneralItem().catch((_err: Object) => {});
@@ -24490,7 +24490,7 @@ export struct MobileShell {
       .width('100%')
       .padding(0)
       .backgroundColor(Color.Transparent)
-      .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+      .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
       .onClick(() => {
         this.refreshGeneralSettings().catch((_err: Object) => {});
       })
@@ -25331,7 +25331,7 @@ export struct MobileShell {
           .layoutWeight(1)
           .padding(0)
           .backgroundColor(Color.Transparent)
-          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
           .onClick(() => { this.diagnoseNow().catch((_err: Object) => {}); })
       }
       .width('100%')
@@ -25478,7 +25478,7 @@ export struct MobileShell {
         .width('100%')
         .padding(0)
         .backgroundColor(Color.Transparent)
-        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .enabled(!this.creatingSession)
         .opacity(this.creatingSession ? 0.65 : 1)
         .onClick(() => {
@@ -26157,7 +26157,7 @@ export struct MobileShell {
             .layoutWeight(1)
             .padding(0)
             .backgroundColor(Color.Transparent)
-            .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+            .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
             .enabled(!this.pairingBusy)
             .opacity(this.pairingBusy ? 0.65 : 1)
             .onClick(() => { this.generateHostPairing().catch((_err: Object) => {}); })
@@ -26209,7 +26209,7 @@ export struct MobileShell {
           .width('100%')
           .padding(0)
           .backgroundColor(Color.Transparent)
-          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
           .enabled(this.pairingViewPage === 'link'
             ? (!this.pairingBusy && this.pairingUri.trim().length > 0)
             : (this.pairingViewPage === 'local'
@@ -26596,7 +26596,7 @@ export struct MobileShell {
             .layoutWeight(1)
             .padding(0)
             .backgroundColor(Color.Transparent)
-            .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+            .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
             .enabled(!this.deviceBusy)
             .opacity(this.deviceBusy ? 0.65 : 1)
             .onClick(() => { this.authorizeDevice().catch((_err: Object) => {}); })
@@ -26618,7 +26618,7 @@ export struct MobileShell {
           .padding(0)
           .backgroundColor(Color.Transparent)
           .systemMaterial(actionButtonMaterial(headsetVoiceEnabled(this.headsetVoiceStatus)
-            ? this.systemNeutralTint() : this.systemAccentTint()))
+            ? this.systemNeutralTint() : accentTint(this.nativeDark)))
           .onClick(() => {
             toggleHeadsetVoice(!headsetVoiceEnabled(this.headsetVoiceStatus));
           })
@@ -26633,7 +26633,7 @@ export struct MobileShell {
           .width('100%')
           .padding(0)
           .backgroundColor(Color.Transparent)
-          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
           .onClick(() => {
             this.deviceNote = '';
             this.refreshDeviceControl().catch((_err: Object) => {});
@@ -27085,7 +27085,7 @@ export struct MobileShell {
         .width('100%')
         .padding(0)
         .backgroundColor(Color.Transparent)
-        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .onClick(() => {
           if (this.harmonyPage === 'cloud') {
             this.openNativeCloudSync();
@@ -27244,7 +27244,7 @@ export struct MobileShell {
         : Color.Transparent)
       .systemMaterial(this.modelFlowShowingFace() !== 'add' && this.modelDefaultDone
         ? undefined
-        : actionButtonMaterial(this.systemAccentTint()))
+        : actionButtonMaterial(accentTint(this.nativeDark)))
       .onClick(() => {
         if (this.modelFlowShowingFace() === 'add') {
           this.openModelsPage('add');
@@ -27605,7 +27605,7 @@ export struct MobileShell {
               .borderRadius(23)
               .layoutWeight(1)
               .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-              .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+              .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
               .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
               .enabled(!this.addModelBusy)
               .onClick(() => { this.submitAddModel().catch((_err: Object) => {}); })
@@ -27833,7 +27833,7 @@ export struct MobileShell {
         .width('100%')
         .padding(0)
         .backgroundColor(Color.Transparent)
-        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .enabled(!this.workspacePicking)
         .opacity(this.workspacePicking ? 0.65 : 1)
         .onClick(() => {
@@ -28358,7 +28358,7 @@ export struct MobileShell {
         .width('100%')
         .padding(0)
         .backgroundColor(Color.Transparent)
-        .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
         .enabled(!this.hostsChecking && !this.connectBusy)
         .opacity(!this.hostsChecking && !this.connectBusy ? 1 : 0.65)
         .onClick(() => {

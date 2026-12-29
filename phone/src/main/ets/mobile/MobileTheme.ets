@@ -120,16 +120,17 @@ export class Light {
 }
 
 /** 面板动作按钮的统一着色：强调、中性、危险底色与中性文字色。 */
-export function accentTint(): string {
-  return isNativeDark() ? '#B8317AF7' : '#B80A59F7';
+// Light sheets mix the tint with a bright backdrop. Keep white labels readable after compositing.
+export function accentTint(dark: boolean = isNativeDark()): string {
+  return dark ? '#B8317AF7' : '#C5003DCD';
 }
 
 export function neutralTint(): string {
   return isNativeDark() ? '#40FFFFFF' : '#99FFFFFF';
 }
 
-export function dangerTint(): string {
-  return isNativeDark() ? '#B8D94A40' : '#B8D93025';
+export function dangerTint(dark: boolean = isNativeDark()): string {
+  return dark ? '#B8D94A40' : '#C5B50C08';
 }
 
 export function neutralText(): string {
