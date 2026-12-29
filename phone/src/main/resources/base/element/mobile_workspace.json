@@ -427,6 +427,26 @@
     {
       "name": "mobile_sent_doc_reuse",
       "value": "再次添加"
+    },
+    {
+      "name": "mobile_table_locate",
+      "value": "定位"
+    },
+    {
+      "name": "mobile_table_bad_address",
+      "value": "请输入当前表格内的单元格地址"
+    },
+    {
+      "name": "mobile_table_address",
+      "value": "单元格地址，如 D120"
+    },
+    {
+      "name": "mobile_table_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_table_go",
+      "value": "前往"
     }
   ]
 }

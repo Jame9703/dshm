@@ -19,6 +19,8 @@ export struct MobileTablePreview {
   @Prop byteSize: number = 0;
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
   insert: (text: string) => boolean = (_text: string): boolean => false;
+  @State private locating: boolean = false;
+  @State private address: string = '';
   @State private phase: string = 'loading';
   @State private selected: number[] = [];
   @State private row: number = -1;
@@ -74,6 +76,8 @@ export struct MobileTablePreview {
   }
 
   private populate(rows: string[][]): void {
+    this.locating = false;
+    this.address = '';
     this.rows = rows;
     this.rowCount = rows.length;
     let width = 0;
@@ -110,6 +114,34 @@ export struct MobileTablePreview {
     } else {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_table_rows_limit') });
     }
+  }
+
+  // Keep the last, partially overlapping window aligned with direct cell jumps.
+  private shiftColumns(delta: number): void {
+    const page = delta < 0 ? Math.ceil(this.first / 3) - 1 : Math.floor(this.first / 3) + 1;
+    this.first = Math.max(0, Math.min(this.columnCount - 3, page * 3));
+    this.row = -1;
+  }
+
+  private jumpToCell(): void {
+    if (!this.alive || this.phase !== 'ready' || !this.locating) { return; }
+    const match = /^\$?([A-Za-z]{1,4})\$?([1-9]\d{0,5})$/.exec(this.address.trim());
+    const letters = match ? match[1].toUpperCase() : '';
+    let col = 0;
+    for (let i = 0; i < letters.length; i++) {
+      col = col * 26 + letters.charCodeAt(i) - 64;
+    }
+    const row = match ? Number(match[2]) - 1 : -1;
+    if (row < 0 || row >= this.rowCount || col < 1 || col > this.columnCount || col > this.rows[row].length) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_table_bad_address') });
+      return;
+    }
+    this.selected = [];
+    this.column = col - 1;
+    this.first = Math.max(0, Math.min(this.columnCount - 3, Math.floor(this.column / 3) * 3));
+    this.row = row;
+    this.locating = false;
+    this.list.scrollToIndex(row, false, ScrollAlign.CENTER);
   }
 
   private displays(): Record<string, string> | undefined {
@@ -186,8 +218,7 @@ export struct MobileTablePreview {
     .enabled(delta < 0 ? this.first > 0 : this.first + 3 < this.columnCount)
     .accessibilityText(delta < 0 ? $r('app.string.mobile_table_prev') : $r('app.string.mobile_table_next'))
     .onClick((): void => {
-      this.first = Math.max(0, Math.min(this.columnCount - 3, this.first + delta));
-      this.row = -1;
+      this.shiftColumns(delta);
     })
   }
 
@@ -218,25 +249,54 @@ export struct MobileTablePreview {
             }
           }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Off)
         }
-        Row() {
-          Text($r('app.string.mobile_table_size', this.rowCount, this.columnCount))
-            .fontSize(13).fontColor(Light.TEXT_SECONDARY)
-          Blank()
-          if (this.workbook && this.sheets[this.sheetIndex].formatted) {
-            Button(this.rawValues ? $r('app.string.mobile_book_formatted') : $r('app.string.mobile_book_raw'))
-              .height(32).padding({ left: 9, right: 9 }).fontSize(13)
-              .fontColor(Light.ACCENT).backgroundColor(Light.PRESS_BG)
-              .onClick((): void => { this.rawValues = !this.rawValues; })
-          }
-          if (this.workbook && this.sheets[this.sheetIndex].missing > 0) {
-            Text($r('app.string.mobile_book_missing', this.sheets[this.sheetIndex].missing))
-              .fontSize(12).fontColor(Light.WARNING)
-          }
-          if (this.columnCount > 3) {
-            this.Shift(-3)
-            this.Shift(3)
-          }
-        }.width('100%').height(34)
+        if (this.locating) {
+          Row({ space: 6 }) {
+            TextInput({ text: this.address, placeholder: $r('app.string.mobile_table_address') })
+              .id('mobile-table-address').height(34).layoutWeight(1).fontSize(14)
+              .backgroundColor(Light.PRESS_BG).fontColor(Light.TEXT).placeholderColor(Light.TEXT_SECONDARY)
+              .maxLength(16).enterKeyType(EnterKeyType.Go)
+              .onAppear((): void => {
+                if (this.alive && this.locating) {
+                  this.getUIContext().getFocusController().requestFocus('mobile-table-address');
+                }
+              })
+              .onChange((value: string): void => { this.address = value; })
+              .onSubmit((): void => { this.jumpToCell(); })
+            Button($r('app.string.mobile_table_cancel')).height(34).fontSize(13)
+              .backgroundColor(Color.Transparent).fontColor(Light.TEXT_SECONDARY)
+              .onClick((): void => { this.locating = false; })
+            Button($r('app.string.mobile_table_go')).height(34).fontSize(13).fontColor(Color.White)
+              .backgroundColor(immersiveMaterialSupported() ? accentTint() : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .enabled(this.address.trim().length > 0).onClick((): void => { this.jumpToCell(); })
+          }.width('100%').height(34)
+        } else {
+          Row() {
+            Text($r('app.string.mobile_table_size', this.rowCount, this.columnCount))
+              .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            Button($r('app.string.mobile_table_locate')).height(32).fontSize(13)
+              .fontColor(Light.ACCENT).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+              .onClick((): void => {
+                this.address = '';
+                this.locating = true;
+              })
+            if (this.workbook && this.sheets[this.sheetIndex].formatted) {
+              Button(this.rawValues ? $r('app.string.mobile_book_formatted') : $r('app.string.mobile_book_raw'))
+                .height(32).padding({ left: 9, right: 9 }).fontSize(13)
+                .fontColor(Light.ACCENT).backgroundColor(Light.PRESS_BG)
+                .onClick((): void => { this.rawValues = !this.rawValues; })
+            }
+            if (this.workbook && this.sheets[this.sheetIndex].missing > 0) {
+              Text($r('app.string.mobile_book_missing', this.sheets[this.sheetIndex].missing))
+                .fontSize(12).fontColor(Light.WARNING)
+            }
+            if (this.columnCount > 3) {
+              this.Shift(-3)
+              this.Shift(3)
+            }
+          }.width('100%').height(34)
+        }
         Column() {
           Row() {
             Text('#').width(48).textAlign(TextAlign.Center).fontColor(Light.TEXT_SECONDARY).fontSize(12)

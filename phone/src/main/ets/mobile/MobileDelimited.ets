@@ -27,7 +27,7 @@ export function parseDelimited(bytes: Uint8Array, tab: boolean): string[][] | st
   let width = 1;
   let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   let quoted = false;
-  let closed = false;
+  let quoteEnd = -1;
   let escaped = false;
   for (let i = start; i <= text.length; i++) {
     const ch = text.charAt(i);
@@ -35,20 +35,25 @@ export function parseDelimited(bytes: Uint8Array, tab: boolean): string[][] | st
       if (!ch) { return 'invalid'; }
       if (ch === '"') {
         if (text.charAt(i + 1) === '"') { escaped = true; i++; }
-        else { quoted = false; closed = true; }
+        else { quoted = false; quoteEnd = i; }
       }
       continue;
     }
     if (ch !== delimiter && ch !== '\r' && ch !== '\n' && ch) {
-      if (closed) { return 'invalid'; }
+      if (quoteEnd >= 0) {
+        // Papa Parse accepts padding before a separator, but not junk after a closing quote.
+        if (ch.trim().length > 0) { return 'invalid'; }
+        continue;
+      }
       if (ch === '"' && i === start) { quoted = true; start++; }
       continue;
     }
     width = Math.max(width, fields.length + 1);
     if (width * (records.length + 1) > 250000) { return 'limit'; }
-    const value = text.slice(start, closed ? i - 1 : i);
+    if (!ch && quoteEnd >= 0 && quoteEnd + 1 !== i) { return 'invalid'; }
+    const value = text.slice(start, quoteEnd >= 0 ? quoteEnd : i);
     fields.push(escaped ? value.replace(/""/g, '"') : value);
-    closed = false;
+    quoteEnd = -1;
     escaped = false;
     if (ch !== delimiter) {
       records.push(fields);
@@ -79,7 +84,7 @@ export function tableSelection(rows: string[][], selected: number[], displays?: 
     const valuesForRow = displays ? rows[index].map((raw: string, column: number): string =>
       displays[String(index) + ':' + column] ?? raw) : rows[index];
     const record = JSON.stringify(valuesForRow);
-    length += record.length + 1;
+    length += record.length + (values.length > 0 ? 1 : 0);
     if (length > 32000) { return ''; }
     values.push(record);
   }

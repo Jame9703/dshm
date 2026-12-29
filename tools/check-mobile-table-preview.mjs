@@ -43,8 +43,16 @@ function test(source) {
   } } };
   const actions = panel.slice(panel.indexOf('  private toggle('), panel.indexOf('  @Builder'));
   const {parseDelimited, tableColumn, tableSelection, Selection} = runInNewContext(stripTypeScriptTypes(code + '\nclass Selection {\n' + actions + '\n}') +
-    '\n({parseDelimited, tableColumn, tableSelection, Selection})', {util});
+    '\n({parseDelimited, tableColumn, tableSelection, Selection})', {util, ScrollAlign:{CENTER:1}, $r:id=>id});
   const parse = (data, tab = false) => structuredClone(parseDelimited(Buffer.from(data), tab));
+  for (const eol of ['\n','\r','\r\n']) {
+    assert.deepEqual(parse('a,b'+eol), [['a','b'],['']]);
+    assert.deepEqual(parse('a,b'+eol+eol), [['a','b'],[''],['']]);
+    assert.deepEqual(parse('"a ""b"""  ,c'+eol+'"x"   '+eol), [['a "b"','c'],['x'],['']]);
+    assert.deepEqual(parse('"007"  \t"ink\tblue" '+eol, true), [['007','ink\tblue'],['']]);
+  }
+  assert.equal(parse('"x"   '), 'invalid');
+  assert.equal(parse('"x" b,'), 'invalid');
   assert.deepEqual(parse('A,B,C\r\n001,"A, ""B""\nC",=123\r\n,,\r\n'), [
     ['A','B','C'], ['001','A, "B"\nC','=123'], ['','',''], ['']
   ]);
@@ -66,6 +74,32 @@ function test(source) {
   const draft = [];
   const view = Object.assign(new Selection(), { rows, alive: true, selected: [], row: 119, column: 1,
     insert: value => { draft.push(value); return true; } });
+  const jumps = [], errors = [];
+  const seeker = Object.assign(new Selection(), { alive:true, phase:'ready', locating:true, selected:[1],
+    rows: Array.from({length:120}, (_, i) => Array(i === 0 ? 1 : 28).fill('')),
+    rowCount:120, columnCount:28, row:1, column:0, first:0,
+    list:{scrollToIndex:(index,animate,align)=>jumps.push([index,animate,align])},
+    getUIContext:()=>({getPromptAction:()=>({showToast:()=>errors.push(true)})}) });
+  for(const address of ['B1','A121','AC1','A0','4b','a99999999999','A-1','A1:B2','A01','']) {
+    seeker.address = address;
+    seeker.jumpToCell();
+    assert.equal(seeker.locating,true);
+    assert.deepEqual(seeker.selected,[1]);
+  }
+  assert.equal(errors.length,10);
+  assert.equal(jumps.length,0);
+  seeker.address=' $ab$120 ';
+  seeker.jumpToCell();
+  assert.deepEqual(jumps,[[119,false,1]]);
+  assert.deepEqual([seeker.column,seeker.row,seeker.first,seeker.locating,seeker.selected.length],[27,119,25,false,0]);
+  for (const [delta, expected] of [[-3,24],[-3,21],[3,24],[3,25]]) {
+    seeker.shiftColumns(delta);
+    assert.equal(seeker.first, expected);
+  }
+  seeker.locating=true;
+  seeker.address='A1';
+  seeker.jumpToCell();
+  assert.deepEqual([seeker.column,seeker.row,seeker.first],[0,0,0]);
   view.add();
   assert.equal(draft.pop(), 'x\ny', 'cell value retains embedded newline');
   view.toggle(120);
@@ -85,6 +119,9 @@ function test(source) {
   view.add();
   assert.deepEqual(draft, []);
   assert.equal(tableSelection(rows, [124]), '');
+  assert.equal(tableSelection([['a'.repeat(31996)]], [0]).length, 32000);
+  assert.equal(tableSelection([['a'.repeat(31991)],['']], [0,1]).length, 32000);
+  assert.equal(tableSelection([['a'.repeat(31992)],['']], [0,1]), '');
   assert.equal(tableSelection([['a'.repeat(32000)]], [0]), '');
   assert.deepEqual([0,25,26,27,701,702].map(tableColumn), ['A','Z','AA','AB','ZZ','AAA']);
 }
@@ -93,7 +130,7 @@ verify(ui, panel);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verify(ui.replace('this.readDocument(path)', ''), panel));
   assert.throws(() => verify(ui, panel.replace('LazyForEach(this.source', '')));
-  for (const [needle, bad] of [['fatal: true', 'fatal: false'], ['width * (records.length + 1)', 'width'],
+  for (const [needle, bad] of [['quoteEnd >= 0 ? quoteEnd : i', 'i'], ['fatal: true', 'fatal: false'], ['width * (records.length + 1)', 'width'],
       ["if (quoted) {", "if (false) {"], ['a - b','b - a']]) {
     assert.throws(() => test(parser.replace(needle, bad)), assert.AssertionError);
   }
