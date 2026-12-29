@@ -28,6 +28,7 @@ import { abilityAccessCtrl, common, bundleManager } from '@kit.AbilityKit';
 import type { PermissionRequestResult, Permissions } from '@kit.AbilityKit';
 import { Environment, picker } from '@kit.CoreFileKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import fileIO from '@ohos.fileio';
 import { fileUri } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -186,8 +187,47 @@ export enum PickOutcome {
   FAILED = 'failed'
 }
 
+/** A picker snapshot lives only until its owning draft releases it or the process exits. */
+class PickedSnapshot {
+  private fd: number;
+  private size: number;
+  private reading: boolean = false;
+  private released: boolean = false;
+
+  constructor(fd: number, size: number) {
+    this.fd = fd;
+    this.size = size;
+  }
+
+  async read(): Promise<Uint8Array | undefined> {
+    if (this.reading || this.released) { return undefined; }
+    this.reading = true;
+    try {
+      const data = new ArrayBuffer(this.size);
+      if (fs.lseek(this.fd, 0) !== 0 || await fs.read(this.fd, data) !== this.size || this.released) {
+        return undefined;
+      }
+      return new Uint8Array(data);
+    } catch (_err) {
+      return undefined;
+    } finally {
+      this.reading = false;
+      if (this.released) { this.release(); }
+    }
+  }
+
+  release(): void {
+    this.released = true;
+    if (!this.reading && this.fd >= 0) {
+      try { fileIO.closeSync(this.fd); } catch (_err) { /* already closed */ }
+      this.fd = -1;
+    }
+  }
+}
+
 /** 选择结果 */
 export interface PickedFile {
+  snapshot?: PickedSnapshot;
   /** 仅本机用户确认后生成的相对副本名及目标工作区，二者不写入上传回执。 */
   workspaceCopy?: string;
   workspaceRoot?: string;
@@ -894,11 +934,51 @@ export async function pickDocument(context: common.Context): Promise<PickedFile>
   return await readPickedFile(uris[0]);
 }
 
+/** Don't retain a whole batch of large base64 strings in the home composer.
+ * Exclusively create an empty file, then unlink it BEFORE writing any user bytes.
+ * No pathname is stored, and even an abrupt process exit releases the snapshot.
+ */
+async function stageHomeFile(fd: number, name: string, cacheDir: string,
+  current: () => boolean): Promise<PickedFile> {
+  const size = fs.statSync(fd).size;
+  if (size <= 262144 || size > MAX_ATTACHMENT_BYTES) { return readScanAttachment(fd, name); }
+  const failed = outcomeOf(PickOutcome.FAILED, '', '');
+  if (!cacheDir || !Number.isSafeInteger(size)) { return failed; }
+  const path = cacheDir + '/draft-' + util.generateRandomUUID();
+  let target = -1;
+  try {
+    target = fileIO.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | 0o200 | fs.OpenMode.NOFOLLOW, 0o600);
+    if (target < 0) { return failed; }
+    fs.unlinkSync(path);
+    if (fileIO.fstatSync(target).nlink !== 0) { return failed; }
+    const chunk = new ArrayBuffer(262144);
+    let copied = 0;
+    while (copied < size) {
+      if (!current()) { return failed; }
+      const length = Math.min(chunk.byteLength, size - copied);
+      const read = await fs.read(fd, chunk, { length: length });
+      if (read <= 0 || read > length || !current() || await fs.write(target, chunk, { length: read }) !== read) {
+        return failed;
+      }
+      copied += read;
+    }
+    if (fs.statSync(fd).size !== size || fs.statSync(target).size !== size || !current()) { return failed; }
+    const snapshot = new PickedSnapshot(target, size);
+    target = -1;
+    return { outcome: PickOutcome.PICKED, name: name, mediaType: mediaTypeOf(name), bytes: size,
+      uri: '', base64: '', reason: '', snapshot: snapshot };
+  } finally {
+    if (target >= 0) {
+      try { fileIO.closeSync(target); } catch (_err) { /* unlinked */ }
+    }
+  }
+}
+
 /** Phone multi-selection. Keep the original single-file APIs for other callers.
  * Only open one picker-granted URI at a time and await the owner before reading the next one.
  */
 export async function pickAttachments(context: common.Context, gallery: boolean, current: () => boolean,
-  accept: (file: PickedFile, index: number) => Promise<void>): Promise<void> {
+  accept: (file: PickedFile, index: number) => Promise<void>, home: boolean = false): Promise<void> {
   const limit = 20;
   let uris: string[] = [];
   try {
@@ -929,7 +1009,8 @@ export async function pickAttachments(context: common.Context, gallery: boolean,
     try {
       file = await fs.open(uri, fs.OpenMode.READ_ONLY);
       if (!current()) { return; }
-      picked = await readScanAttachment(file.fd, name);
+      picked = home ? await stageHomeFile(file.fd, name, context.cacheDir, current) :
+        await readScanAttachment(file.fd, name);
     } catch (_err) {
       // Keep processing independently granted entries. Do not surface system paths or error payloads.
     } finally {
@@ -937,7 +1018,7 @@ export async function pickAttachments(context: common.Context, gallery: boolean,
         try { await fs.close(file); } catch (_err) { /* no further access */ }
       }
     }
-    if (!current()) { return; }
+    if (!current()) { picked.snapshot?.release(); return; }
     picked.name = name;
     picked.uri = uri;
     if (gallery && picked.outcome === PickOutcome.PICKED && !picked.mediaType.startsWith('image/')) {

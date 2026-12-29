@@ -1736,6 +1736,10 @@ export struct MobileShell {
       this.persistActiveMobileDrafts();
       this.flushMobileDraftsNow();
     }
+    for (const file of this.homeInput.files) { file.snapshot?.release(); }
+    this.homeDrafts.forEach((draft: MobileHomeDraft) => {
+      for (const file of draft.files) { file.snapshot?.release(); }
+    });
     this.mobileDraftOpenToken++;
     this.clearSuggestions();
     this.suggestionBridge.unbind();
@@ -7592,7 +7596,18 @@ export struct MobileShell {
     const receipts: PendingAttachment[] = [];
     for (let i = 0; i < files.length; i++) {
       const file: PickedFile = files[i];
-      const outcome: AttachOutcome = await this.hub.attachLocalFile(file.name, file.base64,
+      let encoded = file.base64;
+      if (file.snapshot) {
+        const bytes = await file.snapshot.read();
+        if (!this.stillSendingHome(input, generation, id)) { return; }
+        if (!bytes || bytes.byteLength !== file.bytes) {
+          this.notice = localized(getContext(this), $r('app.string.mobile_batch_failed'));
+          return;
+        }
+        encoded = await new util.Base64Helper().encodeToString(bytes);
+        if (!this.stillSendingHome(input, generation, id) || !input.files.includes(file)) { return; }
+      }
+      const outcome: AttachOutcome = await this.hub.attachLocalFile(file.name, encoded,
         file.bytes, file.mediaType, receipts);
       if (!this.stillSendingHome(input, generation, id)) {
         return;
@@ -7641,6 +7656,7 @@ export struct MobileShell {
     const sentHomeNeeds: boolean = this.activeDraftNeedsAttachments(input);
     const homeCleared: boolean = input.acknowledge(version);
     input.files = input.files.filter((file: PickedFile): boolean => files.indexOf(file) < 0);
+    for (const file of files) { file.snapshot?.release(); }
     input.restoredNeedsAttachments = false;
     if (this.mobileDraftStore !== undefined) {
       if (homeCleared) {
@@ -11266,7 +11282,8 @@ export struct MobileShell {
       return;
     }
     const next: PickedFile[] = this.homeInput.files.slice();
-    next.splice(index, 1);
+    const removed = next.splice(index, 1);
+    removed[0].snapshot?.release();
     this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
       this.homeInput.markEdited();
       this.homeInput.files = next;
@@ -11278,12 +11295,12 @@ export struct MobileShell {
   }
 
   private async collectAttachments(gallery: boolean, current: () => boolean,
-    add: (file: PickedFile) => Promise<string>): Promise<void> {
+    add: (file: PickedFile) => Promise<string>, home: boolean = false): Promise<void> {
     const issues: string[] = [];
     let added = 0;
     const ctx = getContext(this);
     await pickAttachments(ctx, gallery, current, async (file: PickedFile, index: number): Promise<void> => {
-      if (!current()) { return; }
+      if (!current()) { file.snapshot?.release(); return; }
       let reason: string = '';
       if (file.outcome !== PickOutcome.PICKED) {
         reason = localized(ctx, file.outcome === PickOutcome.TOO_LARGE ?
@@ -11295,6 +11312,7 @@ export struct MobileShell {
           reason = localized(ctx, $r('app.string.mobile_batch_failed'));
         }
       }
+      if (reason) { file.snapshot?.release(); }
       if (!current()) { return; }
       if (reason) {
         const label = file.name.replace(/[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 128);
@@ -11302,7 +11320,7 @@ export struct MobileShell {
       } else {
         added++;
       }
-    });
+    }, home);
     if (!current()) { return; }
     if (issues.length > 0) {
       this.notice = '';
@@ -11359,7 +11377,7 @@ export struct MobileShell {
           }
           this.addHomeStaged(picked);
           return '';
-        });
+        }, true);
       }
     } catch (_err) {
       if (current()) { this.notice = localized(getContext(this), $r('app.string.mobile_batch_failed')); }
@@ -16994,7 +17012,7 @@ export struct MobileShell {
     return file.outcome === PickOutcome.PICKED && file.bytes > 0 && file.bytes <= 16777216 &&
       !isImageStaged(file) && !/[\\/\x00-\x1f]/.test(file.name) &&
       /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(file.name) &&
-      file.base64.length === 4 * Math.ceil(file.bytes / 3);
+      (file.snapshot !== undefined || file.base64.length === 4 * Math.ceil(file.bytes / 3));
   }
 
   private openHomeDocument(file: PickedFile): void {
@@ -17007,6 +17025,7 @@ export struct MobileShell {
       host === this.activeHostId && generation === this.connectGeneration;
     this.presentDraftDocument(file.name, file.bytes, true, current,
       async (): Promise<Uint8Array | undefined> => {
+        if (file.snapshot) { return file.snapshot.read(); }
         const bytes = await new util.Base64Helper().decode(file.base64);
         return current() && bytes.length === file.bytes ? bytes : undefined;
       });

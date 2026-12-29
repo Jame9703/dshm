@@ -39,6 +39,7 @@ async function verify(code) {
     },async close(f){closed.push(f.fd);live--;}},
     nameOfUri:uri=>uri,outcomeOf:value,
     PickOutcome:{PICKED:'ok',FAILED:'bad',TOO_LARGE:'large',CANCELLED:'cancelled'},
+    stageHomeFile:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
     readScanAttachment:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
     isFolderPickerCancelCode:()=>false, TAB_HOME:'home',
     getContext:()=>({resourceManager:{getStringSync:(_id,a,b)=>a+'/'+b}}),
@@ -51,6 +52,7 @@ async function verify(code) {
   });
   assert.deepEqual(seen,['first','empty']);
   assert.deepEqual(closed,seen);
+  assert.deepEqual(opened,seen,'no further file opens after owner change');
   active=true;
   let owner='A';
   const attached=[],added=[];
@@ -95,8 +97,67 @@ async function verify(code) {
   assert.deepEqual(added.slice(-2),uris);
   assert.equal(live,0);
 }
+// Exercise the production staging code with isolated private descriptors and a short last chunk.
+async function verifySnapshot(code) {
+  const impl=code.match(/^class PickedSnapshot \{[\s\S]*?^\}/m)[0]+'\n'+
+    code.match(/^async function stageHomeFile\([\s\S]*?^\}/m)[0];
+  let unlinked=false, reads=0, closes=0, sourceOffset=0, targetOffset=0;
+  const input=Buffer.alloc(524289);
+  for(let i=0;i<input.length;i++)input[i]=i%251;
+  const target=Buffer.alloc(input.length);
+  const stage=runInNewContext(stripTypeScriptTypes(impl)+'\nstageHomeFile',{
+    PickOutcome:{PICKED:'ok',FAILED:'bad'},MAX_ATTACHMENT_BYTES:16777216,
+    outcomeOf:outcome=>({outcome}),mediaTypeOf:()=>'',util:{generateRandomUUID:()=> 'id'},
+    fs:{
+      OpenMode:{READ_WRITE:2,CREATE:64,NOFOLLOW:262144},
+      statSync:fd=>({size:fd===1?input.length:targetOffset}),
+      unlinkSync:path=>{assert.equal(path,'/cache/draft-id');unlinked=true;},
+      lseek:(fd,n)=>{assert.equal(fd,2);return targetOffset=n;},
+      async read(fd,buf,opts){
+        reads++;
+        const offset=fd===1?sourceOffset:targetOffset;
+        const size=opts?.length??buf.byteLength;
+        new Uint8Array(buf).set((fd===1?input:target).subarray(offset,offset+size));
+        if(fd===1)sourceOffset+=size;
+        else targetOffset+=size;
+        return size;
+      },
+      async write(fd,buf,opts){
+        assert.equal(unlinked,true,'unlink before writing any data');
+        assert.equal(fd,2);
+        target.set(new Uint8Array(buf,0,opts.length),targetOffset);
+        targetOffset+=opts.length;
+        return opts.length;
+      }
+    },
+    fileIO:{
+      openSync:(path,flags,mode)=>{assert.equal(mode,384);assert.equal(flags,262338);return 2;},
+      fstatSync:()=>({nlink:unlinked?0:1}),closeSync:()=>{closes++;}
+    }
+  });
+  const file=await stage(1,'fixture','/cache',()=>true);
+  assert.equal(file.outcome,'ok');
+  assert.equal(file.base64,'');
+  assert.equal(reads,3);
+  assert.deepEqual(target,input);
+  const expected=Buffer.from(input);
+  input.fill(0);
+  assert.deepEqual(Buffer.from(await file.snapshot.read()),expected);
+  assert.deepEqual(Buffer.from(await file.snapshot.read()),expected);
+  const pending=file.snapshot.read();
+  file.snapshot.release();
+  assert.equal(closes,0);
+  assert.equal(await pending,undefined);
+  file.snapshot.release();
+  assert.equal(closes,1);
+  assert.equal(await file.snapshot.read(),undefined);
+  assert.equal((await stage(1,'another','/cache',()=>false)).outcome,'bad');
+  assert.equal(closes,2);
+}
+await verifySnapshot(pickerSource);
 await verify(pickerSource);
 if(process.argv.includes('--self-test')){
+  await assert.rejects(verifySnapshot(pickerSource.replace('fs.unlinkSync(path);','')),assert.AssertionError);
   await assert.rejects(verify(pickerSource.replace('options.maxSelectNumber = limit;', 'options.maxSelectNumber = 1;')));
   await assert.rejects(verify(pickerSource.replaceAll('if (!current()) { return; }','')));
 }

@@ -57,7 +57,7 @@ export async function importDocumentCopy(path: string, file: PickedFile, current
   try {
     if (!current() || !importableDocument(file.name) || file.outcome !== PickOutcome.PICKED ||
       !Number.isSafeInteger(file.bytes) || file.bytes <= 0 || file.bytes > MAX_ATTACHMENT_BYTES ||
-      file.base64.length !== 4 * Math.ceil(file.bytes / 3)) {
+      (!file.snapshot && file.base64.length !== 4 * Math.ceil(file.bytes / 3))) {
       return '';
     }
     const extension: string = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
@@ -65,8 +65,8 @@ export async function importDocumentCopy(path: string, file: PickedFile, current
     if (!workspace) {
       return '';
     }
-    const bytes: Uint8Array = await new util.Base64Helper().decode(file.base64);
-    if (!current() || bytes.byteLength !== file.bytes || workspaceIdentity(path) !== workspace) {
+    const bytes = file.snapshot ? await file.snapshot.read() : await new util.Base64Helper().decode(file.base64);
+    if (!bytes || !current() || bytes.byteLength !== file.bytes || workspaceIdentity(path) !== workspace) {
       return '';
     }
     const name: string = 'DSHM-' + util.generateRandomUUID() + extension;

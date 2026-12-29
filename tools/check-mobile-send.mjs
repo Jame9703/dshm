@@ -80,6 +80,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
+    util:{Base64Helper:class { async encodeToString(data){return Buffer.from(data).toString('base64');} }},
     setTimeout, clearTimeout, COMPOSER_INPUT_ID_CONVERSATION: 'conversation',
     ConversationFrame: class { constructor(callback) { this.callback = callback; } }, Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
@@ -1274,7 +1275,11 @@ async function verify(shellSource, hubSource) {
     const { ui, api, hooks, pause, events, log } = make();
     ui.homeInput.edit('text');
     ui.newPermissionPreset = 'preset';
-    Object.assign(ui.homeInput, { files: [file('a'), file('b')], goal: 'goal', goalRounds: 4, plan: true });
+    let snapshotReads=0, snapshotReleases=0;
+    const staged={...file('a'),base64:'',snapshot:{
+      read:async()=>{snapshotReads++;return Uint8Array.of(97);},release:()=>{snapshotReleases++;}
+    }};
+    Object.assign(ui.homeInput, { files: [staged, file('b')], goal: 'goal', goalRounds: 4, plan: true });
     hooks.set('upload', reply => events('upload').length === 2 ? failure : reply);
     await ui.quickSend();
     assert.match(ui.notice, /b/);
@@ -1286,6 +1291,7 @@ async function verify(shellSource, hubSource) {
     assert.equal(ui.homeInput.plan, true);
     assert.equal(api.attachmentList.length, 0, 'staging polluted detail');
     assert.equal(ui.homeInput.files.length, 2, 'second upload must preserve both files');
+    assert.equal(snapshotReleases,0);
     hooks.set('prompt', () => ({ ok: true, value: { accepted: false } }));
     await ui.quickSend();
     assert.equal(ui.homeInput.text, 'text');
@@ -1317,6 +1323,8 @@ async function verify(shellSource, hubSource) {
     assert.deepEqual(log.map(x => x.name).filter(x => ['upload', 'command', 'prompt', 'goal', 'open'].includes(x)),
       ['upload', 'upload', 'upload', 'upload', 'command', 'prompt', 'upload', 'upload', 'prompt', 'goal', 'open'],
       'home must upload, enable plan once, send, then create goal');
+    assert.equal(snapshotReads,3);
+    assert.equal(snapshotReleases,1,'release only after prompt acceptance');
     assert.deepEqual(events('upload').map(x => x.name), ['a', 'b', 'a', 'b', 'a', 'b']);
     const promptCalls = events('prompt');
     assert.equal(promptCalls.length, 2);
