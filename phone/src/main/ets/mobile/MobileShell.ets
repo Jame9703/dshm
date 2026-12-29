@@ -11298,7 +11298,7 @@ export struct MobileShell {
   }
 
   private async collectAttachments(gallery: boolean, current: () => boolean,
-    add: (file: PickedFile) => Promise<string>, home: boolean = false): Promise<void> {
+    add: (file: PickedFile) => Promise<string>, deferLargeFiles: boolean = false): Promise<void> {
     const issues: string[] = [];
     let added = 0;
     const ctx = getContext(this);
@@ -11323,7 +11323,7 @@ export struct MobileShell {
       } else {
         added++;
       }
-    }, home);
+    }, deferLargeFiles);
     if (!current()) { return; }
     if (issues.length > 0) {
       this.notice = '';
@@ -11867,7 +11867,7 @@ export struct MobileShell {
           this.addHomeStaged(file);
         } else {
           const outcome: AttachOutcome = await this.hub.attachLocalFile(file.name, file.base64,
-            file.bytes, file.mediaType, undefined, file.uri, file.workspaceCopy);
+            file.bytes, file.mediaType, undefined, file.uri, file.workspaceCopy, undefined, file);
           if (outcome.ok) {
             this.noteSessionDraftAttachmentAdded(draft, draft.draftHost, draft.draftSession);
           } else {
@@ -11929,12 +11929,21 @@ export struct MobileShell {
         if ((!fromGallery && !await this.offerDocumentCopy(picked, false)) || !current()) {
           return localized(getContext(this), $r('app.string.mobile_batch_skipped'));
         }
-        const outcome = await this.hub.attachLocalFile(picked.name, picked.base64,
-          picked.bytes, picked.mediaType, undefined, picked.uri, picked.workspaceCopy);
+        let encoded = picked.base64;
+        if (picked.snapshot) {
+          const data = await picked.snapshot.read();
+          if (!current() || !data || data.byteLength !== picked.bytes) {
+            return localized(getContext(this), $r('app.string.mobile_batch_failed'));
+          }
+          encoded = await new util.Base64Helper().encodeToString(data);
+          if (!current()) { return localized(getContext(this), $r('app.string.mobile_batch_skipped')); }
+        }
+        const outcome = await this.hub.attachLocalFile(picked.name, encoded,
+          picked.bytes, picked.mediaType, undefined, picked.uri, picked.workspaceCopy, undefined, picked);
         if (!outcome.ok) { return localized(getContext(this), $r('app.string.mobile_batch_upload')); }
         this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
         return '';
-      });
+      }, targetHost.length > 0);
     } catch (_err) {
       if (generation === this.connectGeneration && targetDraft === this.sessionInput &&
         sid === this.hub.snapshot().selectedSessionId) {
@@ -11981,7 +11990,7 @@ export struct MobileShell {
         return;
       }
       const outcome: AttachOutcome = await this.hub.attachLocalFile(picked.name, picked.base64,
-        picked.bytes, picked.mediaType, undefined, picked.uri);
+        picked.bytes, picked.mediaType, undefined, picked.uri, undefined, undefined, picked);
       if (outcome.ok) {
         this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
       }
@@ -17039,7 +17048,7 @@ export struct MobileShell {
     const owner = this.composerKey;
     const generation = this.connectGeneration;
     const draft = this.sessionInput;
-    const current = (): boolean => !this.activeHostId && this.messageSessionCurrent(owner, generation) &&
+    const current = (): boolean => this.messageSessionCurrent(owner, generation) &&
       this.sessionInput === draft && this.hub.hasPendingDocument(file) && !this.archiveSendBlocked();
     if (!current()) { return; }
     const dir = this.getUIContext().getHostContext()?.filesDir ?? '';

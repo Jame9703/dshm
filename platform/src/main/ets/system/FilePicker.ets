@@ -934,11 +934,11 @@ export async function pickDocument(context: common.Context): Promise<PickedFile>
   return await readPickedFile(uris[0]);
 }
 
-/** Don't retain a whole batch of large base64 strings in the home composer.
+/** Don't retain a whole batch of large base64 strings in a phone draft.
  * Exclusively create an empty file, then unlink it BEFORE writing any user bytes.
  * No pathname is stored, and even an abrupt process exit releases the snapshot.
  */
-async function stageHomeFile(fd: number, name: string, cacheDir: string,
+async function stageDraftFile(fd: number, name: string, cacheDir: string,
   current: () => boolean): Promise<PickedFile> {
   const size = fs.statSync(fd).size;
   if (size <= 262144 || size > MAX_ATTACHMENT_BYTES) { return readScanAttachment(fd, name); }
@@ -978,7 +978,7 @@ async function stageHomeFile(fd: number, name: string, cacheDir: string,
  * Only open one picker-granted URI at a time and await the owner before reading the next one.
  */
 export async function pickAttachments(context: common.Context, gallery: boolean, current: () => boolean,
-  accept: (file: PickedFile, index: number) => Promise<void>, home: boolean = false): Promise<void> {
+  accept: (file: PickedFile, index: number) => Promise<void>, deferLargeFiles: boolean = false): Promise<void> {
   const limit = 20;
   let uris: string[] = [];
   try {
@@ -1009,7 +1009,7 @@ export async function pickAttachments(context: common.Context, gallery: boolean,
     try {
       file = await fs.open(uri, fs.OpenMode.READ_ONLY);
       if (!current()) { return; }
-      picked = home ? await stageHomeFile(file.fd, name, context.cacheDir, current) :
+      picked = deferLargeFiles ? await stageDraftFile(file.fd, name, context.cacheDir, current) :
         await readScanAttachment(file.fd, name);
     } catch (_err) {
       // Keep processing independently granted entries. Do not surface system paths or error payloads.

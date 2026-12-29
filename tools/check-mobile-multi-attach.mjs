@@ -39,7 +39,7 @@ async function verify(code) {
     },async close(f){closed.push(f.fd);live--;}},
     nameOfUri:uri=>uri,outcomeOf:value,
     PickOutcome:{PICKED:'ok',FAILED:'bad',TOO_LARGE:'large',CANCELLED:'cancelled'},
-    stageHomeFile:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
+    stageDraftFile:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
     readScanAttachment:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
     isFolderPickerCancelCode:()=>false, TAB_HOME:'home',
     getContext:()=>({resourceManager:{getStringSync:(_id,a,b)=>a+'/'+b}}),
@@ -100,12 +100,12 @@ async function verify(code) {
 // Exercise the production staging code with isolated private descriptors and a short last chunk.
 async function verifySnapshot(code) {
   const impl=code.match(/^class PickedSnapshot \{[\s\S]*?^\}/m)[0]+'\n'+
-    code.match(/^async function stageHomeFile\([\s\S]*?^\}/m)[0];
+    code.match(/^async function stageDraftFile\([\s\S]*?^\}/m)[0];
   let unlinked=false, reads=0, closes=0, sourceOffset=0, targetOffset=0;
   const input=Buffer.alloc(524289);
   for(let i=0;i<input.length;i++)input[i]=i%251;
   const target=Buffer.alloc(input.length);
-  const stage=runInNewContext(stripTypeScriptTypes(impl)+'\nstageHomeFile',{
+  const stage=runInNewContext(stripTypeScriptTypes(impl)+'\nstageDraftFile',{
     PickOutcome:{PICKED:'ok',FAILED:'bad'},MAX_ATTACHMENT_BYTES:16777216,
     outcomeOf:outcome=>({outcome}),mediaTypeOf:()=>'',util:{generateRandomUUID:()=> 'id'},
     fs:{

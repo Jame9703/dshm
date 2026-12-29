@@ -43,6 +43,7 @@ import { emptyAccountOverview, projectAccountOverview } from '../model/Account';
 import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES } from 'platform';
+import type { PickedFile } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
 import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
@@ -335,8 +336,8 @@ function workspaceDocumentPath(path: string): string {
 /**
  * 已上传、等待随下一条提示词发出的附件。
  *
- * 只保留**回执**与展示信息：字节内容上传后不再需要留在端侧
- * （Host 已按内容寻址保存），留在内存里只会让大附件长期占内存。
+ * 回执和展示信息与预览能力分开。远程待发项只在私有弱映射中持有选取时的内容，
+ * 不把它或对应文件描述符写入快照、会话历史或草稿缓存。
  */
 export interface PendingAttachment {
   /** 不透明回执（**会话作用域**；只对当前选中会话有效） */
@@ -739,6 +740,9 @@ interface SessionImageRef {
 }
 
 interface StoredDocumentRef {
+  picked?: PickedFile;
+  host?: string;
+  session?: string;
   imageObject?: boolean;
   hash: string;
   name: string;
@@ -1151,7 +1155,7 @@ export class SessionHub {
   private feedbackHost: number = -1;
   private feedbackRevision: number = 0;
   private feedbackRatings: Map<string, string> = new Map<string, string>();
-  /** 待发附件（回执 + 展示信息；字节不留在端侧） */
+  /** 待发附件仅含回执与展示信息，选取快照不进入 HubSnapshot。 */
   private attachmentList: PendingAttachment[] = [];
   // A receipt is only useful for sending. Keep the verified local file reference
   // separate from snapshots and let it expire with its exact draft item.
@@ -6678,7 +6682,7 @@ export class SessionHub {
    */
   async attachLocalFile(name: string, base64: string, bytes: number,
     mediaType: string, staged?: PendingAttachment[], previewUri?: string, workspaceCopy?: string,
-    workspaceDocument?: string): Promise<AttachOutcome> {
+    workspaceDocument?: string, selection?: PickedFile): Promise<AttachOutcome> {
     if (this.selectedSubagentParentId) {
       return { ok: false, name: name, reason: '子智能体会话不接受文件附件。' };
     }
@@ -6762,6 +6766,19 @@ export class SessionHub {
         mediaType: mediaType
       };
       const stored = uploadedInScope.file;
+      // Remote receipts cannot resolve local content hashes. Bind the phone's selection
+      // to the exact pending object, never open a path or a URL supplied by a server.
+      if (scopeHost && selection && selection.name === name && selection.bytes === bytes &&
+        selection.mediaType === mediaType && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= MAX_ATTACHMENT_BYTES &&
+        pendingInScope.name === name && attachmentLeaf(name) === name &&
+        pendingInScope.bytes === bytes && (selection.snapshot || selection.base64 === base64) &&
+        (/^image\/(png|jpeg|webp|gif)$/.test(mediaType) ||
+          /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(name))) {
+        this.pendingDocumentRefs.set(pendingInScope, { hash: '', size: bytes, name: pendingInScope.name,
+          host: scopeHost, session: agentId, picked: selection });
+      } else if (selection?.snapshot) {
+        selection.snapshot.release();
+      }
       if (!scopeHost && localImage && Number.isSafeInteger(stored.bytes) && stored.bytes > 0 && stored.bytes <= 16777216 &&
         /^sha256:[a-f0-9]{64}$/.test(stored.attachmentId) && attachmentLeaf(pendingInScope.name) === pendingInScope.name) {
         this.pendingDocumentRefs.set(pendingInScope, {
@@ -6900,6 +6917,9 @@ export class SessionHub {
       for (let i = 0; i < current.length; i++) {
         if (current[i].receiptId !== receiptId) {
           next.push(current[i]);
+        } else {
+          this.pendingDocumentRefs?.get(current[i])?.picked?.snapshot?.release();
+          this.pendingDocumentRefs?.delete(current[i]);
         }
       }
     }
@@ -6939,6 +6959,10 @@ export class SessionHub {
     const current: PendingAttachment[] | undefined = this.attachmentList;
     if (current === undefined || current.length === 0) {
       return;
+    }
+    for (const file of current) {
+      this.pendingDocumentRefs?.get(file)?.picked?.snapshot?.release();
+      this.pendingDocumentRefs?.delete(file);
     }
     this.attachmentList = [];
     this.attachmentRevision++;
@@ -7270,6 +7294,10 @@ export class SessionHub {
   /** 提示词与斜杠命令均只在收到成功回执后消费本次提交的附件。 */
   private consumeSubmittedFiles(scopeHost: string, sessionId: string, files: PendingAttachment[]): void {
     if (files.length > 0) {
+      for (const file of files) {
+        this.pendingDocumentRefs?.get(file)?.picked?.snapshot?.release();
+        this.pendingDocumentRefs?.delete(file);
+      }
       // 发送成功只消费本次发出的那批回执；即使切换会话/主机后才收到迟到确认，
       // 也只从发起时的主机+会话草稿里移除这些对象，不影响新加附件或其它会话。
       const activeTarget: boolean = scopeHost === this.mobileHostId && sessionId === this.selectedSessionId;
@@ -7924,9 +7952,13 @@ export class SessionHub {
 
   hasPendingDocument(file: PendingAttachment): boolean {
     const ref = this.pendingDocumentRefs.get(file);
-    return !!ref && ref.name === file.name && ref.size === file.bytes && this.mobileAttachmentScoped &&
-      !this.mobileHostId && this.conn.getConfig()?.isLoopback === true && this.unaryReady &&
-      !!this.selectedSessionId && this.attachmentList.includes(file);
+    if (!ref || ref.name !== file.name || ref.size !== file.bytes || !this.mobileAttachmentScoped ||
+      !this.unaryReady || !this.selectedSessionId || !this.attachmentList.includes(file)) { return false; }
+    if (ref.picked) {
+      return !!this.mobileHostId && ref.host === this.mobileHostId && ref.session === this.selectedSessionId &&
+        ref.picked.mediaType === file.mediaType;
+    }
+    return !this.mobileHostId && this.conn.getConfig()?.isLoopback === true;
   }
 
   async loadPendingDocument(file: PendingAttachment, filesDir: string): Promise<Uint8Array | undefined> {
@@ -7936,8 +7968,17 @@ export class SessionHub {
     const host = this.hostRevision;
     const owner = this.activity;
     const connection = this.conn;
-    const current = (): boolean => this.sessionImageContextCurrent(session, host, '', owner, connection) &&
+    const hostId = this.mobileHostId;
+    const current = (): boolean => this.sessionImageContextCurrent(session, host, hostId, owner, connection) &&
       this.hasPendingDocument(file);
+    const picked = ref.picked;
+    if (picked) {
+      try {
+        const data = picked.snapshot ? await picked.snapshot.read() : await new util.Base64Helper().decode(picked.base64);
+        return current() && data?.byteLength === ref.size ? data : undefined;
+      } catch (_err) { return undefined; }
+    }
+    if (hostId) { return undefined; }
     const bytes = await readStoredDocument(filesDir, ref.hash, ref.name, ref.size, current, ref.imageObject === true);
     return current() ? bytes : undefined;
   }

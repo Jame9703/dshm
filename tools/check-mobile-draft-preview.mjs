@@ -12,7 +12,7 @@ const method = (text,name) => text.match(new RegExp('^  (?:private )?(?:async )?
 async function verify(source, page) {
   const code = [
     source.match(/^function attachmentLeaf\([\s\S]*?^\}/m)[0],
-    'class Hub {', ...['attachLocalFile','hasPendingDocument','loadPendingDocument','sessionImageContextCurrent'].map(n=>method(source,n)), '}',
+    'class Hub {', ...['removeAttachment','clearAttachments','consumeSubmittedFiles','attachLocalFile','hasPendingDocument','loadPendingDocument','sessionImageContextCurrent'].map(n=>method(source,n)), '}',
     'class Page {', ...['stagedKey','homeDocumentSupported','openHomeDocument','openPendingDocument','presentDraftDocument'].map(n=>method(page,n)), '}',
     '({Hub,Page})'
   ].join('\n');
@@ -20,7 +20,7 @@ async function verify(source, page) {
   const hash = 'd'.repeat(64);
   let calls = 0, reads = 0;
   const {Hub,Page} = runInNewContext(stripTypeScriptTypes(code), {
-    fileUploadPayload:()=>({}),fileUploadEndpoint:()=> 'upload',projectFileUpload:v=>v,
+    MAX_ATTACHMENT_BYTES:16777216, fileUploadPayload:()=>({}),fileUploadEndpoint:()=> 'upload',projectFileUpload:v=>v,
     async readStoredDocument(dir,id,name,size,current) {
       assert.equal(dir,'/test');
       assert.equal(id,hash);
@@ -112,6 +112,60 @@ async function verify(source, page) {
   api.mobileHostId='';
   api.conn.getConfig=()=>({isLoopback:false});
   assert.equal(api.hasPendingDocument(file),false);
+
+  // No Host-provided id or URI is ever used to open a phone file on a remote session.
+  api.mobileHostId=ui.activeHostId=ui.composerHost='host-A';
+  api.attachmentList=[];
+  let serial=0, released=0, remoteReads=0;
+  api.conn.call=async()=>({ok:true,value:{receiptId:'r'+(++serial),file:{
+    name:'pic.png',bytes:3,attachmentId:'sha256:'+hash
+  }}});
+  const attach = async snapshot => {
+    const original={...image,name:'pic.png',uri:'file://private/test',snapshot};
+    const result=await api.attachLocalFile(original.name,original.base64,3,original.mediaType,
+      undefined,undefined,undefined,undefined,original);
+    assert.equal(result.ok,true);
+    return api.attachmentList.at(-1);
+  };
+  const promoted=await attach(undefined);
+  assert.equal(api.hasPendingDocument(promoted),true);
+  assert.equal(api.hasPendingDocument({...promoted}),false);
+  assert.ok(!JSON.stringify(promoted).includes('private'));
+  assert.ok(!JSON.stringify(promoted).includes('AQID'));
+  ui.openPendingDocument(promoted);
+  assert.equal(ui.sentDocument.image,true);
+  assert.deepEqual(Array.from(await ui.sentDocument.read()),[1,2,3]);
+  assert.equal(serial,1,'preview must not issue another upload');
+  assert.equal(reads,2,'remote hash never used with local storage');
+  api.mobileHostId='host-B';
+  assert.equal(api.hasPendingDocument(promoted),false);
+  api.mobileHostId='host-A';
+  api.selectedSessionId='B';
+  assert.equal(api.hasPendingDocument(promoted),false);
+  api.selectedSessionId='A';
+  api.removeAttachment(promoted.receiptId);
+  assert.equal(await ui.sentDocument.read(),undefined);
+  const snapshot=()=>({read:async()=>{remoteReads++;return data;},release:()=>{released++;}});
+  const removed=await attach(snapshot());
+  const lateRead=api.loadPendingDocument(removed,'/test');
+  api.removeAttachment(removed.receiptId);
+  assert.equal(await lateRead,undefined);
+  assert.equal(released,1);
+  const consumed=await attach(snapshot());
+  const remaining=await attach(snapshot());
+  api.consumeSubmittedFiles('host-A','A',[consumed]);
+  assert.equal(released,2);
+  assert.equal(api.hasPendingDocument(consumed),false);
+  assert.equal(api.hasPendingDocument(remaining),true);
+  assert.deepEqual(await api.loadPendingDocument(remaining,'/test'),data);
+  api.clearAttachments();
+  assert.equal(released,3);
+  assert.equal(api.hasPendingDocument(remaining),false);
+  const unknown=await api.attachLocalFile('pic.png','AQID',3,'image/png');
+  assert.equal(unknown.ok,true);
+  assert.equal(api.hasPendingDocument(api.attachmentList[0]),false);
+  assert.equal(reads,2);
+  assert.equal(remoteReads,2);
 }
 assert.ok(shell.includes('this.homeInput.files.indexOf(file)'));
 assert.ok(shell.includes('this.openPendingDocument(att);'));
@@ -119,6 +173,8 @@ assert.ok(shell.includes('this.openHomeDocument(file);'));
 assert.ok(viewer.includes('this.document.draft === true'));
 await verify(hub,shell);
 if(process.argv.includes('--self-test')) {
+  await assert.rejects(verify(hub.replace('ref.host === this.mobileHostId', 'true'),shell),assert.AssertionError);
+  await assert.rejects(verify(hub.replace('ref.session === this.selectedSessionId', 'true'),shell),assert.AssertionError);
   await assert.rejects(verify(hub,shell.replace('draft.files.includes(file)','true')),assert.AssertionError);
   await assert.rejects(verify(hub.replace('this.attachmentList.includes(file)','true'),shell),assert.AssertionError);
   await assert.rejects(verify(hub,shell.replace('host === this.activeHostId && generation === this.connectGeneration;', 'true;')),assert.AssertionError);
