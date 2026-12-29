@@ -67,6 +67,7 @@ export function fileArtwork(path: string, directory: boolean = false, image: boo
     case 'scss':
     case 'sass':
     case 'less':
+    case 'ets':
     case 'astro':
     case 'bat':
     case 'cmd':
