@@ -9134,6 +9134,30 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
 
+  // Keep log-only command records out of turn accounting. Match by commandId, never by adjacency.
+  if (eventType === 'command/run' || eventType === 'command/done') {
+    const id = getString(data, 'commandId') ?? '';
+    if (!Number.isSafeInteger(seq) || seq < 1 || !id || id.length > 256 || /[\s\x00-\x1F\x7F]/.test(id)) {
+      return undefined;
+    }
+    const row = makeItem('ev-command-' + id, TrajectoryKind.MESSAGE, time);
+    row.speaker = Speaker.SYSTEM;
+    row.internal = true;
+    if (eventType === 'command/run') {
+      const name = getString(data, 'name') ?? '';
+      if (getString(getRecord(data, 'source'), 'kind') !== 'user' || !name || name.length > 128 ||
+        /[\s/\x00-\x1F\x7F]/.test(name)) { return undefined; }
+      row.commandName = name;
+      if (name === 'goal') { row.goalInput = '/goal' + (getString(data, 'args') ?? '').trimEnd(); }
+    } else {
+      const kind = getString(data, 'kind');
+      if (kind !== 'success' && kind !== 'error') { return undefined; }
+      row.commandState = kind;
+      row.commandResult = getString(data, 'text') ?? '';
+    }
+    return row;
+  }
+
   if (eventType === 'llm/retry' || eventType === 'llm/retry-started') {
     const chain = getString(data, 'retryId') ?? '';
     const turn = getNumber(data, 'turn') ?? -1;
@@ -9698,6 +9722,20 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       }
     }
   } else if (kind === TrajectoryKind.GOAL) {
+    const goal = getRecord(data, 'goal');
+    const started = getNumber(data, 'roundsStarted') ?? -1;
+    const budget = getNumber(goal, 'maxGoalRounds') ?? 0;
+    const operation = getString(data, 'operation') ?? '';
+    if (goal && Number.isSafeInteger(started) && started >= 0 && Number.isSafeInteger(budget) &&
+      budget > 0 && started <= budget && ['create', 'pause', 'resume', 'edit', 'block', 'complete'].includes(operation)) {
+      const reason = getRecord(goal, 'blockedReason');
+      item.goalOperation = operation;
+      item.goalProgress = String(started) + '/' + String(budget);
+      if (operation === 'block') {
+        item.goalReason = getString(reason, 'code') === 'round-limit' && started === budget ?
+          'round-limit' : getString(reason, 'message');
+      }
+    }
     const objective: ResolvedSlot = resolveSlot(data, shape, ContentSlot.GOAL_TITLE);
     if (objective.found) {
       item.title = asText(objective.value);

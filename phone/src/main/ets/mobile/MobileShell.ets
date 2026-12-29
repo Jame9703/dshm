@@ -229,6 +229,8 @@ import { picker } from '@kit.CoreFileKit';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { SessionDownload } from 'connection';
 import { MobileBackgroundJobs } from './MobileBackgroundJobs';
+import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './MobileCommandReceipt';
+import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
@@ -8331,7 +8333,7 @@ export struct MobileShell {
       return '添加';
     }
     if (this.sheet === 'goal' || this.sheet === 'sessionGoal') {
-      return '设置目标';
+      return localized(getContext(this), this.editingGoalId ? $r('app.string.mobile_goal_edit_title') : $r('app.string.mobile_goal_set'));
     }
     if (this.sheet === 'capture') {
       return localized(getContext(this), $r('app.string.mobile_add_scan'));
@@ -8521,7 +8523,12 @@ export struct MobileShell {
       return '为下一条任务添加内容或会话指令';
     }
     if (this.sheet === 'goal' || this.sheet === 'sessionGoal') {
-      return this.sheet === 'sessionGoal' ? localized(getContext(this), $r('app.string.mobile_add_goal_current')) : '设定新会话要持续推进的长期目标';
+      if (this.editingGoalId) {
+        const progress = this.goalProgressText();
+        return localized(getContext(this), this.goalStateLabel()) + (progress ? ' · ' + progress : '');
+      }
+      return localized(getContext(this), this.sheet === 'sessionGoal' ? $r('app.string.mobile_add_goal_current') :
+        $r('app.string.mobile_goal_home_hint'));
     }
     if (this.sheet === 'capture') {
       return localized(getContext(this), $r('app.string.mobile_capture_hint'));
@@ -11736,9 +11743,14 @@ export struct MobileShell {
     return hubSnap.goalId.length === 0 || hubSnap.goalId === id;
   }
 
+  private goalDraftChanged(): boolean {
+    return !!this.editingGoalId && (this.homeGoalDraft.trim() !== this.snap.goalText.trim() ||
+      Number(this.goalRoundsDraft) !== this.snap.goalMaxRounds);
+  }
+
   private goalRoundsValid(): boolean {
     if (this.goalRoundsDraft.length === 0) {
-      return true;
+      return !this.editingGoalId || this.snap.goalMaxRounds <= 0;
     }
     const value: number = Number(this.goalRoundsDraft);
     return Number.isSafeInteger(value) && value > 0
@@ -11750,6 +11762,7 @@ export struct MobileShell {
     const objective: string = this.homeGoalDraft.trim();
     if (this.sessionGoalBusy || this.goalTogglePending() || this.goalWriteBlocked()
       || this.goalEditorStale() || operation === 'resume' && this.goalExhausted()
+      || (this.editingGoalId.length > 0 && (operation === 'save') !== this.goalDraftChanged())
       || operation === 'save' && (!objective || !this.goalRoundsValid())) {
       return;
     }
@@ -11884,7 +11897,7 @@ export struct MobileShell {
     this.homeInput.goal = text;
     this.homeGoalDraft = '';
     this.closeSheet();
-    this.notice = `已设定目标「${text}」，发送后生效`;
+    this.notice = '';
   }
 
   private clearHomeGoal(): void {
@@ -13022,6 +13035,17 @@ export struct MobileShell {
         const active = this.snap.activeRetrySeq === retry.seq;
         row.retryStage = !active ? 'cancelled' : this.snap.connected && this.snap.running ? 'waiting' : 'scheduled';
         row.retryDue = row.retryStage === 'waiting' ? this.snap.retryDeadline : 0;
+        continue;
+      }
+      if (item.commandName && (item.commandName !== 'compact' || item.commandState === 'error')) {
+        if (current && conversationEntryHasContent(current)) { out.push(current); }
+        current = undefined;
+        if (pendingReceipts.length) {
+          const carrier = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+          pendingReceipts.length = 0;
+          if (carrier) { out.push(carrier); }
+        }
+        out.push(newConversationEntry('command:' + item.id, 'command', item.at, item));
         continue;
       }
       if (item.stoppedByUser || item.turnFailure || item.outputLimited) {
@@ -16095,6 +16119,7 @@ export struct MobileShell {
       if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
         return localized(ctx, $r('app.string.mobile_reveal_open'));
       }
+      if (item.toolName === 'create_goal') { return localized(ctx, $r('app.string.mobile_goal_created')); }
       if (item.toolName === 'get_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_read')); }
       if (item.toolName === 'update_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_updated')); }
     }
@@ -16145,6 +16170,13 @@ export struct MobileShell {
     return Light.TEXT_SECONDARY;
   }
 
+  @Builder
+  GoalToolBody(value: GoalReading | undefined) {
+    if (value !== undefined) {
+      MobileGoalReading({ value: value })
+    }
+  }
+
   /** 常态只建摘要，展开才读取参数和完整输出。 */
   @Builder
   InlineToolRow(item: TrajectoryItem) {
@@ -16158,7 +16190,7 @@ export struct MobileShell {
     } else {
       Column({ space: 4 }) {
       Row({ space: 6 }) {
-        if (item.kind === TrajectoryKind.GOAL || item.toolName === 'get_goal' || item.toolName === 'update_goal') {
+        if (item.kind === TrajectoryKind.GOAL || item.toolName === 'create_goal' || item.toolName === 'get_goal' || item.toolName === 'update_goal') {
           WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })
         } else {
           SymbolGlyph(this.activitySymbol(item))
@@ -16223,6 +16255,7 @@ export struct MobileShell {
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
           .onClick((): void => { this.locateToolFile(item); })
         }
+        this.GoalToolBody(toolGoalReading(item))
         if (hasMobileToolDiff(item)) {
           MobileToolDiff({ item: item, codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
         }
@@ -17206,7 +17239,7 @@ export struct MobileShell {
   }
 
   private toolRawToggle(item: TrajectoryItem): boolean {
-    return hasMobileToolDiff(item) || this.toolImageOutput(item);
+    return hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined;
   }
 
   private toolRawVisible(item: TrajectoryItem): boolean {
@@ -18067,6 +18100,11 @@ export struct MobileShell {
       this.ConversationWorkflowCard(entry)
     } else if (entry.role === 'compaction') {
       this.ConversationCompactMarker(entry)
+    } else if (entry.role === 'command') {
+      MobileCommandReceipt({
+        item: entry.item, expanded: this.isToolExpanded(entry.item.id),
+        toggle: (): void => { this.toggleTool(entry.item.id); }
+      })
     } else if (entry.role === 'stopped') {
       Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.stop_circle')).fontSize(14).fontColor([Light.TEXT_TERTIARY])
@@ -23248,35 +23286,8 @@ export struct MobileShell {
 
   @Builder
   HomeGoalSheetContent() {
-    Column({ space: 14 }) {
-      Row({ space: 11 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 20, color: Light.ACCENT, strokeWidth: 1.15 })
-        }
-        .width(42)
-        .height(42)
-        .borderRadius(RADIUS_PILL)
-        .backgroundColor(Light.ACCENT_SOFT)
-        Column({ space: 2 }) {
-          Text(this.editingGoalId ? this.goalStateLabel() : $r('app.string.chat_goal_label'))
-            .fontSize(14)
-            .fontWeight(600)
-            .fontColor(Light.TEXT)
-          Text(this.goalEditorStale() ? $r('app.string.mobile_goal_stale')
-            : this.editingGoalId && this.goalExhausted() ? $r('app.string.mobile_goal_exhausted')
-            : this.editingGoalId ? (this.snap.goalBlockedReason || $r('app.string.mobile_goal_round_count', this.snap.goalRoundsStarted))
-            : this.sheet === 'sessionGoal' ? $r('app.string.mobile_add_goal_current') : '目标会附加到新会话，Agent 会围绕它持续推进')
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-            .maxLines(2)
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      TextArea({ text: $$this.homeGoalDraft, placeholder: '例如：持续优化移动端性能与交互体验' })
+    Column({ space: 10 }) {
+      TextArea({ text: $$this.homeGoalDraft, placeholder: $r('app.string.mobile_goal_objective') })
         .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
         .fontSize(15)
         .lineHeight(22)
@@ -23286,7 +23297,7 @@ export struct MobileShell {
         .borderRadius(18)
         .border({ width: 0.5, color: Light.TILE_BORDER })
         .padding(14)
-        .height(108)
+        .layoutWeight(1)
         .width('100%')
 
       Row({ space: 12 }) {
@@ -23294,7 +23305,7 @@ export struct MobileShell {
           .fontSize(14)
           .fontColor(Light.TEXT)
         Blank()
-        TextInput({ text: this.goalRoundsDraft, placeholder: $r('app.string.mobile_goal_rounds_hint') })
+        TextInput({ text: this.goalRoundsDraft, placeholder: this.editingGoalId ? $r('app.string.mobile_goal_required') : $r('app.string.mobile_goal_rounds_hint') })
           .type(InputType.Number)
           .maxLength(16)
           .fontSize(14)
@@ -23308,13 +23319,20 @@ export struct MobileShell {
           .onChange((value: string): void => { this.goalRoundsDraft = value; })
       }
       .width('100%')
-      if (!this.goalRoundsValid()) {
+      if (this.goalEditorStale()) {
+        Text($r('app.string.mobile_goal_stale')).fontSize(13).fontColor(Light.TEXT_SECONDARY).width('100%')
+      } else if (!this.goalRoundsValid()) {
         Text($r('app.string.mobile_goal_invalid'))
           .fontSize(12)
           .fontColor(Light.DANGER)
           .width('100%')
+      } else if (this.editingGoalId && !this.goalDraftChanged() && (this.goalExhausted() || this.snap.goalBlockedReason)) {
+        Text(this.goalExhausted() ? $r('app.string.mobile_goal_exhausted') : maskedDisplay(this.snap.goalBlockedReason))
+          .fontSize(13).lineHeight(18).fontColor(Light.TEXT_SECONDARY).maxLines(2).width('100%')
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0 && this.snap.goalPhase !== 'complete') {
+      if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0 && this.snap.goalPhase !== 'complete' &&
+        !this.goalDraftChanged()) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
             Button(this.goalToggleLabel())
@@ -23341,39 +23359,40 @@ export struct MobileShell {
           .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
           .width('100%')
         }
-      }
-
-      MobileSheetActions({ actionHeight: 50 }) {
-        Button() {
-          Row({ space: 8 }) {
-            SymbolGlyph($r('sys.symbol.checkmark'))
-              .fontSize(15)
-              .fontColor([this.materialSupported ? Color.White : Light.ON_ACCENT])
-            Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
+      } else {
+        MobileSheetActions({ actionHeight: 50 }) {
+          Button() {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(15)
+                .fontColor([this.materialSupported ? Color.White : Light.ON_ACCENT])
+              Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
+            }
+            .height('100%')
+            .alignItems(VerticalAlign.Center)
           }
-          .height('100%')
-          .alignItems(VerticalAlign.Center)
+          .height(50)
+          .width('100%')
+          .padding(0)
+          .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
+          .onClick(() => {
+            if (this.sheet === 'sessionGoal') {
+              this.submitSessionGoal().catch((_err: Object) => {});
+            } else {
+              this.submitHomeGoal();
+            }
+          })
         }
-        .height(50)
-        .width('100%')
-        .padding(0)
-        .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
-        .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
-        .onClick(() => {
-          if (this.sheet === 'sessionGoal') {
-            this.submitSessionGoal().catch((_err: Object) => {});
-          } else {
-            this.submitHomeGoal();
-          }
-        })
       }
     }
     .width('100%')
-    .padding({ left: 16, right: 16, bottom: 20 })
+    .layoutWeight(1)
+    .padding({ left: 16, right: 16, bottom: 15 })
     .alignItems(HorizontalAlign.Center)
     .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut })
       .combine(TransitionEffect.translate({ x: 24 }).animation({
@@ -29214,6 +29233,7 @@ export struct MobileShell {
             ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' || this.sheet === 'planPreview' ||
               this.sheet === 'sentDocument' || this.sheet === 'files'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
+            : this.sheet === 'goal' || this.sheet === 'sessionGoal' ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
@@ -29234,7 +29254,7 @@ export struct MobileShell {
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
             : this.sheet === 'capture' ? 358 : (this.sheet === 'composer'
               ? 566
-              : ((this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.editingGoalId ? 502 : 444) : (this.accountWebVisible() ? 760 : 620))),
+              : ((this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.keyboardOpen ? SheetSize.LARGE : (this.editingGoalId ? 396 : 360)) : (this.accountWebVisible() ? 760 : 620))),
           dragBar: false,
           showClose: false,
           systemMaterial: this.sheetSystemMaterial(),

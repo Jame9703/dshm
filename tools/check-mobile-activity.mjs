@@ -11,7 +11,7 @@ const trajectory = read('appstate/src/main/ets/model/Trajectory.ets');
 const tools = read('appstate/src/main/ets/model/ToolPresentation.ets');
 const present = read('appstate/src/main/ets/model/Present.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
-const strings = JSON.parse(read('phone/src/main/resources/base/element/chat_activity.json')).string;
+const strings = ['chat_activity','mobile_add_menu','mobile_goal_toggle'].flatMap(name=>JSON.parse(read('phone/src/main/resources/base/element/'+name+'.json')).string);
 const labels = new Map(strings.map(({ name, value }) => ['app.string.' + name, value]));
 assert.equal(labels.size, strings.length, '活动文案标识不得重名');
 
@@ -103,6 +103,11 @@ function verify(source) {
   assert.equal(activitySummary(file), '/test/file');
   assert.equal(activityDetail(file), '/test/file\n\n说明\n\n2.0 KB');
   const goal = { ...makeItem('4', 'goal', 0), title: '目标\n名称', progress: '执行中' };
+  const blocked={...goal,goalProgress:'1/1',goalOperation:'block',goalReason:'round-limit'};
+  assert.equal(activitySummary(blocked),'已达上限 · 1/1');
+  assert.ok(activityDetail(blocked).includes('调高上限'));
+  assert.equal(activitySummary({...blocked,goalProgress:'1/2',goalOperation:'edit'}),'目标已更新 · 1/2');
+  assert.equal(activitySummary({...goal,goalProgress:'1/2',goalOperation:'resume'}),'目标已继续 · 1/2');
   assert.equal(activitySummary(goal), '目标已更新 · 目标 名称');
   assert.ok(activityDetail(goal).includes('目标\n名称'));
 }

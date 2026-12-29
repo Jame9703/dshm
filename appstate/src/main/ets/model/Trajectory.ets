@@ -139,6 +139,14 @@ export interface TrajectoryItem {
   stoppedByUser?: boolean;
   /** The provider ended this turn at its output token limit, without a transport error. */
   outputLimited?: boolean;
+  /** User slash command and its durable receipt. Never treated as assistant text or a user turn. */
+  commandName?: string;
+  goalInput?: string;
+  goalOperation?: string;
+  goalProgress?: string;
+  goalReason?: string;
+  commandState?: string;
+  commandResult?: string;
   /** Sanitized terminal failure category, no provider payload. */
   turnFailure?: string;
   /** 仅正规 assistant/message 中通过严格校验的 image 块，按出现顺序保留对象身份。 */
@@ -295,6 +303,13 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
     next.assistantImages !== undefined ? next : previous;
   merged.body = source.body;
   merged.artifactTurn = previous.artifactTurn ?? next.artifactTurn;
+  if (previous.commandName || next.commandName || previous.commandState || next.commandState) {
+    merged.commandName = previous.commandName ?? next.commandName;
+    merged.goalInput = previous.goalInput ?? next.goalInput;
+    merged.commandState = next.commandState ?? previous.commandState;
+    merged.commandResult = next.commandResult ?? previous.commandResult;
+    merged.at = previous.commandName ? previous.at : next.at;
+  }
   merged.modelRetry = next.modelRetry ?? previous.modelRetry;
   merged.turnFailure = next.turnFailure ?? previous.turnFailure;
   if (previous.outputLimited || next.outputLimited) { merged.outputLimited = true; }
@@ -527,6 +542,11 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
     }
   }
   merged.fileSize = next.fileSize > 0 ? next.fileSize : previous.fileSize;
+  if (next.kind === TrajectoryKind.GOAL) {
+    merged.goalOperation = next.goalOperation ?? previous.goalOperation;
+    merged.goalProgress = next.goalProgress ?? previous.goalProgress;
+    merged.goalReason = next.goalReason ?? previous.goalReason;
+  }
   merged.title = next.title.length > 0 ? next.title : previous.title;
   merged.progress = next.progress.length > 0 ? next.progress : previous.progress;
   merged.percent = next.percent >= 0 ? next.percent : previous.percent;

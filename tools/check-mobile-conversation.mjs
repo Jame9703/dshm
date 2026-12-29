@@ -11,6 +11,27 @@ const shellArg = process.argv.find(arg => arg.startsWith('--shell='));
 const page = shellArg ? readFileSync(resolve(shellArg.slice('--shell='.length)), 'utf8') : read('MobileShell');
 const models = read('MobileModels');
 const helpers = read('MobileHelpers');
+{
+  const body=read('MobileCommandReceipt').split('@Component')[0].replace(/^import .*$/gm,'');
+  const json=readFileSync(new URL('../connection/src/main/ets/protocol/JsonValue.ets',import.meta.url),'utf8');
+  const parse=runInNewContext(stripTypeScriptTypes((json+'\n'+body+'\ntoolGoalReading').replaceAll('export ','')),
+    {TrajectoryKind:{TOOL:'tool'},ToolState:{SUCCESS:'success'}});
+  const goal={id:'g',objective:'write',revision:2,phase:'active',roundsStarted:1,maxGoalRounds:8};
+  const readGoal=(data,override={})=>parse({kind:'tool',toolName:'get_goal',toolState:'success',
+    toolOutput:JSON.stringify(data),...override});
+  assert.equal(readGoal({goal:null}).phase,'empty');
+  assert.equal(readGoal({goal,activation:'armed'}).phase,'active');
+  assert.equal(readGoal({goal,activation:'disarmed'}).phase,'ready');
+  assert.equal(readGoal({goal:{...goal,phase:'complete'},activation:'disarmed'}, {toolName:'update_goal'}).phase,'complete');
+  const blocked=readGoal({goal:{...goal,phase:'blocked',blockedReason:{code:'c',message:'wait'}},activation:'disarmed'});
+  assert.equal(blocked.reason,'wait');
+  assert.equal(blocked.rounds,'1/8');
+  for(const bad of [{roundsStarted:9},{objective:''},{revision:0},{phase:'invalid'},{phase:'blocked'}]){
+    assert.equal(readGoal({goal:{...goal,...bad},activation:'armed'}),undefined);
+  }
+  assert.equal(readGoal({goal,activation:'armed'},{toolName:'bash'}),undefined);
+  assert.equal(readGoal({goal,activation:'armed'},{toolState:'failed'}),undefined);
+}
 const settings = read('MobileSettingsCopy');
 const liveAssistant = read('MobileLiveAssistant');
 const fileLink = read('MobileFileLink');
@@ -675,6 +696,20 @@ async function run(shell, data) {
   assert.equal(interrupted.state.conversationEntries()[1].body, message(1).body, '主动中断保留已落盘的部分正文');
   interrupted.state.applySnapshot({ ...interrupted.state.snap, trajectory:[message(0),{...stopped,stoppedByUser:false,turnFailure:'quota'}] });
   assert.deepEqual(Array.from(interrupted.state.conversationEntries(), r=>r.role), ['user','failure']);
+  const run = { ...stopped, id:'ev-command-a', stoppedByUser:false, commandName:'goal', goalInput:'/goal' };
+  const showCommand = row => {
+    interrupted.state.applySnapshot({...interrupted.state.snap,trajectory:[message(0),message(1),row,message(4)]});
+    return interrupted.state.conversationEntries();
+  };
+  const startedCommand = showCommand(run);
+  assert.deepEqual(Array.from(startedCommand,r=>r.role),['user','assistant','command','user']);
+  const doneCommand = showCommand({...run,commandState:'success',commandResult:'Goal\nStatus: paused'});
+  assert.notEqual(doneCommand[2],startedCommand[2]);
+  assert.equal(doneCommand[2].item.commandResult,'Goal\nStatus: paused');
+  assert.equal(doneCommand[1].body,message(1).body);
+  assert.equal(showCommand({...run,commandName:'compact',commandState:'success'}).length,3);
+  assert.equal(showCommand({...run,commandName:'compact',commandState:'error'})[2].item.commandState,'error');
+  assert.equal(showCommand({...run,commandName:undefined,commandResult:'orphan'}).length,3);
   const limited = { ...stopped, id: 'ev-31', stoppedByUser: false, outputLimited: true };
   for (const partial of [[],[message(1)]]) {
     interrupted.state.applySnapshot({...interrupted.state.snap,trajectory:[message(0),...partial,limited,message(4)]});
@@ -1769,7 +1804,7 @@ async function verifyCompaction(shell, helperSource) {
   assert.ok(shell.includes("import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';"),
     '压缩标记与摘要预览从独立文件导入');
   const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
-  assert.match(row, /if \(entry\.role === 'workflow'\) \{\s*this\.ConversationWorkflowCard\(entry\)\s*\} else if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.role === 'stopped'\)[\s\S]*?\} else if \(entry\.item\.relayKind\)/,
+  assert.match(row, /if \(entry\.role === 'workflow'\) \{\s*this\.ConversationWorkflowCard\(entry\)\s*\} else if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.role === 'command'\) \{\s*MobileCommandReceipt\([\s\S]*?\} else if \(entry\.role === 'stopped'\)[\s\S]*?\} else if \(entry\.item\.relayKind\)/,
     '工作流与压缩条目独立成行，不进用户/助手/工具分支');
   const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
   assert.ok(!card.includes('MobileCompactMarker') && !card.includes('ConversationCompactMarker'),
@@ -4080,8 +4115,8 @@ if (process.argv.includes('--self-test')) {
   }
   for (const [from, to] of [
     ['if (item.kind === TrajectoryKind.COMPACTION) {\n        const info', 'if (false) {\n        const info'],
-    ['else if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.role === \'stopped\') {',
-      'else if (entry.role === \'stopped\') {'],
+    ['else if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.role === \'command\') {',
+      'else if (entry.role === \'command\') {'],
     ['if (this.sheet === \'compactPreview\' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {\n      this.closeSheet();\n    }', ''],
     ['        if (!allowed()) {\n          return \'\';\n        }\n        return typeof text', '        return typeof text'],
     ['    return this.compactPreviewSession === this.snap.selectedSessionId\n      && this.compactMarkerAllowed(this.compactPreviewId, this.compactPreviewSeq);', '    return true;'],

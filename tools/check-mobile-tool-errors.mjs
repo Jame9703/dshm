@@ -96,6 +96,107 @@ function verify(service, model) {
   }
   assert.equal(mergeTrajectoryItem(result(output, { isError: false }), call).toolState, 'success');
   assert.equal(mergeTrajectoryItem(failed, result(output, { isError: false })).toolState, 'success');
+
+  // 斜杠命令：command/run 与 command/done 靠 commandId 关联，不进入工具/轮次记账，也不产生消息正文。
+  const wire = (type, data, seq, time) => projectWireRecord({ type: 'event', event: { type, data, seq, time } });
+  const cmdId = 'cmd-1';
+  const runFrame = wire('command/run', { commandId: cmdId, name: 'goal', args: ' 完成 X  ', source: { kind: 'user' } }, 11, 100);
+  assert.ok(runFrame, 'source.kind=user 的 command/run 必须投影');
+  assert.equal(runFrame.id, 'ev-command-' + cmdId, '按 commandId 稳定配对，不依赖相邻序号');
+  assert.equal(runFrame.kind, 'message');
+  assert.equal(runFrame.speaker, 'system');
+  assert.equal(runFrame.internal, true);
+  assert.equal(runFrame.body, '');
+  assert.equal(runFrame.commandName, 'goal');
+  assert.equal(runFrame.goalInput, '/goal 完成 X', '只对 goal 保留去尾空白的原始输入');
+  assert.equal(runFrame.commandState, undefined);
+  assert.equal(runFrame.commandResult, undefined);
+  assert.equal(runFrame.toolArgs, '');
+  const doneFrame = wire('command/done', { commandId: cmdId, kind: 'error', text: '错误：命令执行失败' }, 12, 200);
+  assert.ok(doneFrame, 'command/done 错误回执必须投影');
+  assert.equal(doneFrame.id, runFrame.id);
+  assert.equal(doneFrame.kind, 'message');
+  assert.equal(doneFrame.speaker, 'system');
+  assert.equal(doneFrame.internal, true);
+  assert.equal(doneFrame.body, '', '错误提示只留在 commandResult，不生成消息正文');
+  assert.equal(doneFrame.reasoning, '');
+  assert.equal(doneFrame.toolOutput, '');
+  assert.equal(doneFrame.commandName, undefined);
+  assert.equal(doneFrame.goalInput, undefined);
+  assert.equal(doneFrame.commandState, 'error');
+  assert.equal(doneFrame.commandResult, '错误：命令执行失败');
+  for (const merged of [mergeTrajectoryItem(runFrame, doneFrame), mergeTrajectoryItem(doneFrame, runFrame)]) {
+    assert.equal(merged.id, runFrame.id);
+    assert.equal(merged.kind, 'message');
+    assert.equal(merged.speaker, 'system');
+    assert.equal(merged.internal, true);
+    assert.equal(merged.body, '');
+    assert.equal(merged.commandName, 'goal');
+    assert.equal(merged.goalInput, '/goal 完成 X');
+    assert.equal(merged.commandState, 'error');
+    assert.equal(merged.commandResult, '错误：命令执行失败');
+    assert.equal(merged.at, 100, '合并锚点应回到 command/run 的时间');
+  }
+  const successDone = wire('command/done', { commandId: cmdId, kind: 'success', text: '' }, 13, 180);
+  assert.equal(successDone.commandState, 'success');
+  assert.equal(successDone.commandResult, '');
+  assert.equal(mergeTrajectoryItem(successDone, runFrame).commandState, 'success', '乱序时成功状态不丢失');
+  const emptyError = wire('command/done', { commandId: 'cmd-empty-error', kind: 'error' }, 14, 210);
+  assert.equal(emptyError.commandState, 'error');
+  assert.equal(emptyError.commandResult, '', '缺失 text 的错误回执也只留空结果，不落回正文');
+  const malformedText = wire('command/done', { commandId: 'cmd-bad-text', kind: 'success', text: { secret: 'x' } }, 15, 220);
+  assert.equal(malformedText.commandResult, '');
+  assert.equal(malformedText.body, '');
+  const otherRun = wire('command/run', { commandId: 'cmd-compact', name: 'compact', args: ' --secret-arg ', source: { kind: 'user' } }, 16, 300);
+  assert.ok(otherRun);
+  assert.equal(otherRun.commandName, 'compact');
+  assert.equal(otherRun.goalInput, undefined, '非 goal 命令不保留参数');
+  assert.equal(otherRun.body, '');
+  assert.ok(!JSON.stringify(otherRun).includes('--secret-arg'), '非目标命令参数不得藏在其他字段');
+  const altDone = wire('command/done', { commandId: 'cmd-compact', kind: 'success', text: '' }, 17, 310);
+  assert.equal(altDone.id, otherRun.id);
+  assert.notEqual(otherRun.id, runFrame.id, '不同 commandId 不共用条目');
+  assert.notEqual(wire('command/run', { commandId: cmdId, name: 'status', source: { kind: 'user' } }, 18, 320).id,
+    altDone.id);
+  const goalNoArgs = wire('command/run', { commandId: 'cmd-goal-empty', name: 'goal', args: '  ', source: { kind: 'user' } }, 19, 330);
+  assert.equal(goalNoArgs.goalInput, '/goal', '空参数不保留尾随空白');
+  assert.ok(wire('command/run', { commandId: 'x'.repeat(256), name: 'status', source: { kind: 'user' } }, 20, 340));
+  const badFrames = [
+    wire('command/run', { name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: '', name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: 'bad id', name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: 'bad\nid', name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: 'bad\tid', name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: 'x'.repeat(257), name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: 'bad\u0000id', name: 'goal', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal', source: { kind: 'user' } }, 0, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal', source: { kind: 'user' } }, undefined, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal' }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal', source: 'user' }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal', source: [] }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal', source: { kind: 'assistant' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'goal', source: { kind: 'tool' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: '', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'a b', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'a/b', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'a\nb', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'a\u0000b', source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 'x'.repeat(129), source: { kind: 'user' } }, 21, 0),
+    wire('command/run', { commandId: cmdId, name: 12, source: { kind: 'user' } }, 21, 0),
+    wire('command/done', { commandId: cmdId, kind: 'failure', text: 'x' }, 22, 0),
+    wire('command/done', { commandId: cmdId, text: 'x' }, 22, 0),
+    wire('command/done', { commandId: cmdId, kind: 1, text: 'x' }, 22, 0),
+    wire('command/done', { commandId: cmdId, kind: 'running', text: 'x' }, 22, 0),
+    wire('command/done', { kind: 'success', text: 'x' }, 22, 0),
+    wire('command/done', { commandId: 'bad id', kind: 'success', text: 'x' }, 22, 0),
+    wire('command/done', { commandId: cmdId, kind: 'success', text: 'x' }, 0, 0),
+    projectWireRecord({ type: 'event', event: { type: 'command/run', seq: 23, time: 0 } }),
+    projectWireRecord({ type: 'event', event: { type: 'command/done', seq: 23, time: 0 } })
+  ];
+  for (const invalid of badFrames) {
+    assert.equal(invalid, undefined, '坏输入不得产生命令条目');
+  }
 }
 
 verify(hub, trajectory);
@@ -106,11 +207,33 @@ if (process.argv.includes('--self-test')) {
     ['if (isError === true ||', "if (item.toolOutput.startsWith('Error:') ||"],
     ['boolSlot(data, shape, ContentSlot.TOOL_IS_ERROR) === true', 'false'],
     ["asText(errorCode.value) === 'SANDBOX_ESCALATION_REJECTED'", "false"],
-    ['errorCode.found || errorName.found', 'false']
+    ['errorCode.found || errorName.found', 'false'],
+    ["if (getString(getRecord(data, 'source'), 'kind') !== 'user' || !name || name.length > 128 ||", 'if (!name || name.length > 128 ||'],
+    ['|| !name || name.length > 128 ||', '|| !name ||'],
+    ["if (name === 'goal') { row.goalInput = '/goal' + (getString(data, 'args') ?? '').trimEnd(); }", "if (name === 'goal') { row.goalInput = '/goal' + (getString(data, 'args') ?? ''); }"],
+    ["if (name === 'goal') { row.goalInput", "if (name !== '') { row.goalInput"],
+    [String.raw`if (!Number.isSafeInteger(seq) || seq < 1 || !id || id.length > 256 || /[\s\x00-\x1F\x7F]/.test(id)) {`, 'if (!Number.isSafeInteger(seq) || seq < 1) {'],
+    ["const row = makeItem('ev-command-' + id, TrajectoryKind.MESSAGE, time);", "const row = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);"],
+    ['    row.speaker = Speaker.SYSTEM;\n    row.internal = true;\n    if (eventType === \'command/run\') {', '    row.speaker = Speaker.SYSTEM;\n    if (eventType === \'command/run\') {'],
+    ["if (kind !== 'success' && kind !== 'error') { return undefined; }", 'if (false) { return undefined; }'],
+    ["row.commandResult = getString(data, 'text') ?? '';", "row.commandResult = '';"],
+    ["      row.commandState = kind;\n      row.commandResult = getString(data, 'text') ?? '';", "      row.commandState = kind;\n      row.commandResult = getString(data, 'text') ?? '';\n      row.body = row.commandResult;"]
   ]) {
     const mutant = hub.replace(from, to);
     assert.notEqual(mutant, hub);
     assert.throws(() => verify(mutant, trajectory), assert.AssertionError, from);
+  }
+  for (const [from, to] of [
+    ['if (previous.commandName || next.commandName || previous.commandState || next.commandState) {', 'if (false) {'],
+    ['merged.commandName = previous.commandName ?? next.commandName;', 'merged.commandName = next.commandName;'],
+    ['merged.goalInput = previous.goalInput ?? next.goalInput;', 'merged.goalInput = next.goalInput;'],
+    ['merged.commandState = next.commandState ?? previous.commandState;', 'merged.commandState = previous.commandState;'],
+    ['merged.commandResult = next.commandResult ?? previous.commandResult;', 'merged.commandResult = previous.commandResult;'],
+    ['merged.at = previous.commandName ? previous.at : next.at;', '']
+  ]) {
+    const mutant = trajectory.replace(from, to);
+    assert.notEqual(mutant, trajectory);
+    assert.throws(() => verify(hub, mutant), assert.AssertionError, from);
   }
   assert.throws(() => verify(hub, trajectory.replace('|| lateCall ?', '?')), assert.AssertionError);
 }

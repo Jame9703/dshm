@@ -784,6 +784,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.toolName === b.toolName && a.toolState === b.toolState && a.subagentName === b.subagentName
     && a.subagentChildId === b.subagentChildId
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
+    && a.goalOperation === b.goalOperation && a.goalProgress === b.goalProgress && a.goalReason === b.goalReason
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
     && a.submittedPlanTitle === b.submittedPlanTitle && a.submittedPlanMarkdown === b.submittedPlanMarkdown
     && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
@@ -835,6 +836,10 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
     for (let i = 0; i < a.plans.length; i++) {
       if (!sameConversationItem(a.plans[i], b.plans[i])) { return false; }
     }
+  }
+  if (a.role === 'command') {
+    return a.item.commandName === b.item.commandName && a.item.goalInput === b.item.goalInput &&
+      a.item.commandState === b.item.commandState && a.item.commandResult === b.item.commandResult;
   }
   if (a.role === 'retry') {
     return a.item.id === b.item.id && a.retryStage === b.retryStage && a.retryDue === b.retryDue;
@@ -937,6 +942,16 @@ export function activitySummary(item: TrajectoryItem, context: common.Context): 
       || localized(context, $r('app.string.chat_activity_tool'));
     return localized(context, activityVerb(item.toolState, command)) + ' ' + subject;
   }
+  if (item.kind === TrajectoryKind.GOAL && item.goalOperation && item.goalProgress) {
+    const action = item.goalOperation === 'edit' ? $r('app.string.mobile_goal_changed') :
+      item.goalOperation === 'resume' ? $r('app.string.mobile_goal_resumed') :
+        item.goalOperation === 'pause' ? $r('app.string.mobile_goal_halted') :
+          item.goalOperation === 'complete' ? $r('app.string.mobile_goal_ended') :
+            item.goalOperation === 'block' ? (item.goalReason === 'round-limit' ?
+              $r('app.string.mobile_goal_limit_reached') : $r('app.string.mobile_goal_stopped')) :
+              $r('app.string.mobile_goal_created');
+    return localized(context, action) + ' · ' + item.goalProgress;
+  }
   const title: string = activityLine(item.title) || activityLine(item.subagentName) || activityLine(item.fileName);
   if (item.kind === TrajectoryKind.SUBAGENT || item.kind === TrajectoryKind.GOAL) {
     const label: string = localized(context, item.kind === TrajectoryKind.SUBAGENT ? $r('app.string.chat_activity_agent')
@@ -984,6 +999,11 @@ export function activityDetail(item: TrajectoryItem, context: common.Context, fo
       const output = foldRepeated ? repeatedCommandOutput(item) || item.toolOutput : item.toolOutput;
       lines.push(localized(context, $r('app.string.chat_activity_output')) + '\n' + output);
     }
+  }
+  if (item.kind === TrajectoryKind.GOAL && item.goalProgress) {
+    const reason = item.goalReason === 'round-limit' ? localized(context, $r('app.string.mobile_goal_exhausted')) :
+      item.goalReason ?? '';
+    return reason ? item.title + '\n\n' + reason : item.title;
   }
   const fields: string[] = [item.title, item.subagentName, item.fileName, item.progress, item.body];
   for (let i = 0; i < fields.length; i++) {

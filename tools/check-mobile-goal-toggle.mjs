@@ -26,7 +26,7 @@ const methodNames = [
   'goalToggleHint', 'goalWriteBlockedLocal', 'goalWriteBlocked', 'goalWriteBlockedIn', 'goalActionKeyFor',
   'goalTogglePending', 'goalToggleEnabled', 'goalContextCurrent', 'goalContextCurrentIn', 'goalRevisionNear',
   'goalTargetCurrent', 'goalTargetCurrentIn', 'goalActionStillOwned',
-  'goalClearedStillOwned', 'toggleGoalFromBar', 'goalRoundsValid', 'currentGoalEditor', 'submitSessionGoal'
+  'goalClearedStillOwned', 'toggleGoalFromBar', 'goalDraftChanged', 'goalRoundsValid', 'currentGoalEditor', 'submitSessionGoal'
 ];
 
 function compile(source) {
@@ -154,7 +154,8 @@ function openEditor(ui, operation = 'pause') {
   ui.editingGoalId = 'g1';
   ui.editingGoalRevision = 2;
   ui.goalRoundsDraft = '5';
-  ui.homeGoalDraft = '目标编辑草稿';
+  ui.homeGoalDraft = ui.snap.goalText;
+  ui.goalRoundsDraft = String(ui.snap.goalMaxRounds);
   return operation;
 }
 
@@ -168,6 +169,7 @@ async function verify(source, resourceText) {
 
   const banner = compact(method(source, 'ConversationGoalBanner'));
   const sheet = compact(method(source, 'HomeGoalSheetContent'));
+  assert.ok(sheet.includes("!this.goalDraftChanged()") && sheet.includes('.layoutWeight(1)'), '编辑后仅允许保存，输入区域弹性布局');
   const confirmClear = compact(method(source, 'confirmClearGoal'));
   const toggle = compact(method(source, 'toggleGoalFromBar'));
   const submit = compact(method(source, 'submitSessionGoal'));
@@ -219,7 +221,7 @@ async function verify(source, resourceText) {
   assert.ok(submit.includes('this.goalWriteBlocked()') && submit.includes('goalTargetCurrent('),
     '编辑器动作需校验新鲜 hub 快照与目标版本');
   const inline = compact(method(source, 'InlineToolRow'));
-  assert.ok(inline.includes("if(item.kind===TrajectoryKind.GOAL||item.toolName==='get_goal'||item.toolName==='update_goal'){")
+  assert.ok(inline.includes("if(item.kind===TrajectoryKind.GOAL||item.toolName==='create_goal'||item.toolName==='get_goal'||item.toolName==='update_goal'){")
     && inline.includes('WebUiIcon({glyph:WebUiGlyph.GOAL,iconSize:15,color:this.activityColor(item),strokeWidth:1.15})')
     && inline.includes('SymbolGlyph(this.activitySymbol(item))')
     && inline.includes('fontSize(15).fontColor([this.activityColor(item)])'), '目标历史行改用 WebUI 目标图标，其他行保持原图标');
@@ -434,6 +436,19 @@ async function verify(source, resourceText) {
     await readOnly.ui.submitSessionGoal('pause');
     assert.equal(readOnly.calls.length, 0, '只读编辑器不得发起目标动作');
 
+    const changed = fixture(Shell);
+    openEditor(changed.ui);
+    changed.ui.homeGoalDraft = 'new objective';
+    for (const operation of ['pause','resume','clear']) await changed.ui.submitSessionGoal(operation);
+    assert.equal(changed.calls.length,0);
+    assert.equal(changed.closeCalls(),0);
+    assert.equal(changed.ui.homeGoalDraft,'new objective');
+    changed.ui.goalRoundsDraft = '';
+    assert.equal(changed.ui.goalRoundsValid(),false);
+    changed.ui.goalRoundsDraft = '6';
+    await changed.ui.submitSessionGoal();
+    assert.equal(changed.calls.length,1);
+    assert.equal(changed.calls[0][0],'edit');
     const staleTarget = fixture(Shell, { hubSnap: { goalRevision: 3 } });
     openEditor(staleTarget.ui);
     await staleTarget.ui.submitSessionGoal('pause');
@@ -499,7 +514,7 @@ if (process.argv.includes('--self-test')) {
       'this.goalWriteBlocked()\n      || this.sessionGoalBusy', '渲染路径读取 hub 快照'],
     ['    if (!this.goalTargetCurrentIn(hubSnap, session, host, generation, id, revision)) {\n      return;\n    }',
       '    if (false) {\n      return;\n    }', '快捷动作未校验新鲜目标归属'],
-    ['        if (item.kind === TrajectoryKind.GOAL || item.toolName === \'get_goal\' || item.toolName === \'update_goal\') {\n          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })\n        } else {\n          SymbolGlyph(this.activitySymbol(item))\n            .fontSize(15)\n            .fontColor([this.activityColor(item)])\n        }',
+    ['        if (item.kind === TrajectoryKind.GOAL || item.toolName === \'create_goal\' || item.toolName === \'get_goal\' || item.toolName === \'update_goal\') {\n          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })\n        } else {\n          SymbolGlyph(this.activitySymbol(item))\n            .fontSize(15)\n            .fontColor([this.activityColor(item)])\n        }',
       '        SymbolGlyph(this.activitySymbol(item))\n          .fontSize(15)\n          .fontColor([this.activityColor(item)])', '目标历史行未使用 WebUI 目标图标']
   ];
   for (const [from, to, label] of cases) {

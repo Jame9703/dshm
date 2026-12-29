@@ -1,5 +1,15 @@
 {
   "string": [
+    { "name": "mobile_goal_resumed", "value": "目标已继续" },
+    { "name": "mobile_goal_required", "value": "必填" },
+    { "name": "mobile_goal_edit_title", "value": "会话目标" },
+    { "name": "mobile_goal_home_hint", "value": "发送第一条消息后生效" },
+    { "name": "mobile_goal_objective", "value": "描述你希望完成的目标" },
+    { "name": "mobile_goal_none", "value": "尚未设定目标" },
+    { "name": "mobile_goal_created", "value": "已创建目标" },
+    { "name": "mobile_command_running", "value": "执行中" },
+    { "name": "mobile_command_failure", "value": "执行失败" },
+    { "name": "mobile_command_success", "value": "执行完成" },
     {
       "name": "mobile_goal_progress_aria",
       "value": "已执行 %d 轮，上限 %d 轮"
