@@ -1,9 +1,11 @@
+import { readLegacyWorkbook } from './MobileLegacyWorkbook';
 import { readWorkbook } from './MobileWorkbook';
 import type { WorkbookSheet } from './MobileWorkbook';
 import { util } from '@kit.ArkTS';
 
 @Concurrent
-export async function parseWorkbook(bytes: Uint8Array): Promise<WorkbookSheet[] | string> {
+export async function parseWorkbook(bytes: Uint8Array, legacy: boolean): Promise<WorkbookSheet[] | string> {
+  if (legacy) { return readLegacyWorkbook(bytes); }
   return await readWorkbook(bytes);
 }
 

@@ -371,6 +371,14 @@
     {
       "name": "mobile_book_raw",
       "value": "查看原值"
+    },
+    {
+      "name": "mobile_book_locked",
+      "value": "工作簿已加密，请用原应用打开。"
+    },
+    {
+      "name": "mobile_xls_hint",
+      "value": "仅显示保存值，点行号可加入草稿。"
     }
   ]
 }

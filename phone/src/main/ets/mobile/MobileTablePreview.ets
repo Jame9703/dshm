@@ -8,6 +8,7 @@ import { Light, accentTint } from './MobileTheme';
 
 @Component
 export struct MobileTablePreview {
+  @Prop legacy: boolean = false;
   @Prop workbook: boolean = false;
   @State private rawValues: boolean = false;
   @State private sheetIndex: number = 0;
@@ -52,7 +53,7 @@ export struct MobileTablePreview {
         return;
       }
       if (this.workbook) {
-        this.task = new taskpool.Task(parseWorkbook, data);
+        this.task = new taskpool.Task(parseWorkbook, data, this.legacy);
       } else {
         this.task = new taskpool.Task(parseDelimited, data, this.tab);
       }
@@ -195,7 +196,8 @@ export struct MobileTablePreview {
       if (this.phase === 'loading') {
         LoadingProgress().width(32).height(32).color(Light.ACCENT)
       } else if (this.phase !== 'ready') {
-        Text(this.phase === 'bookLimit' ? $r('app.string.mobile_book_limit') :
+        Text(this.phase === 'bookLocked' ? $r('app.string.mobile_book_locked') :
+          this.phase === 'bookLimit' ? $r('app.string.mobile_book_limit') :
           this.phase === 'limit' ? $r('app.string.mobile_table_limit') : this.phase === 'encoding' ?
           $r('app.string.mobile_table_encoding') : $r('app.string.mobile_table_invalid'))
           .fontSize(14).fontColor(Light.TEXT_SECONDARY).textAlign(TextAlign.Center)
@@ -265,7 +267,7 @@ export struct MobileTablePreview {
               Text('…').fontColor(Light.TEXT_SECONDARY)
             }
           } else {
-            Text(this.workbook ? $r('app.string.mobile_book_hint') : $r('app.string.mobile_table_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            Text(this.legacy ? $r('app.string.mobile_xls_hint') : this.workbook ? $r('app.string.mobile_book_hint') : $r('app.string.mobile_table_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
           }
           if (this.selected.length || this.row >= 0) {
             Button($r('app.string.mobile_table_add')).height(36).fontSize(13).fontColor(Color.White)

@@ -10698,7 +10698,7 @@ export struct MobileShell {
     const generation = this.filesGeneration;
     const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
       this.hub.snapshot().filePreview === page && this.snap.filePreview === page;
-    if (!page || page.path !== path || page.note || !/\.(pdf|csv|tsv|xlsx)$/i.test(page.name) ||
+    if (!page || page.path !== path || page.note || !/\.(pdf|csv|tsv|xlsx?)$/i.test(page.name) ||
       page.size < 1 || page.size > 16 * 1024 * 1024 || !current()) { return undefined; }
     const bytes = await this.hub.workspaceOriginal(page);
     return current() ? bytes : undefined;

@@ -285,7 +285,7 @@ export struct MobileFileReader {
 
   private spreadsheet(): boolean {
     return !this.page.note && this.page.size > 0 && this.page.size <= 16777216 &&
-      /\.(csv|tsv|xlsx)$/i.test(this.page.name);
+      /\.(csv|tsv|xlsx?)$/i.test(this.page.name);
   }
 
   // The raw reader survives pagination. Bind only when this exact preview mounts,
@@ -434,7 +434,8 @@ export struct MobileFileReader {
       } else if (this.table) {
         ForEach([this.page.path], (path: string) => {
           MobileTablePreview({
-            workbook: this.page.name.toLowerCase().endsWith('.xlsx'),
+            workbook: /\.xlsx?$/i.test(this.page.name),
+            legacy: this.page.name.toLowerCase().endsWith('.xls'),
             byteSize: this.page.size, tab: this.page.name.toLowerCase().endsWith('.tsv'),
             insert: this.draftWriter(path),
             read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
