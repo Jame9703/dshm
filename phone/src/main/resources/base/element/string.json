@@ -17,6 +17,7 @@
     { "name": "chat_copy_reply", "value": "复制回复" },
     { "name": "chat_code_wrap", "value": "自动换行" },
     { "name": "chat_code_scroll", "value": "横向滚动" },
+    { "name": "chat_table_stream", "value": "正在生成表格 · %d 行" },
     { "name": "chat_table_copy", "value": "复制表格" },
     { "name": "chat_table_range", "value": "%d–%d / %d" },
     { "name": "chat_copy_code", "value": "复制代码" },

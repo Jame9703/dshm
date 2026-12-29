@@ -56,11 +56,35 @@ function checkAll(p) {
   return n;
 }
 
+function checkStreaming(text) {
+  const stream = runInNewContext(stripTypeScriptTypes(text).replaceAll('export ', '')+'\nliveMarkdownTable');
+  const head='A | B\n-- | --\n';
+  const partial=stream(head+'one | rock\\|roll\ntwo');
+  assert.equal(partial.table.rows[1][1],'rock|roll');
+  assert.equal(partial.table.rows[2][0],'two');
+  const grown=stream(head+'one | rock\\|roll\ntwo | 中文',partial);
+  assert.equal(grown.table.rows[1],partial.table.rows[1]);
+  assert.equal(grown.table.rows[2][1],'中文');
+  assert.equal(grown.table.rows.length,3);
+  assert.equal(stream(head+'new | 1',grown).table.rows[1][0],'new');
+  assert.equal(stream(head+'one | 2 | 3',grown),undefined);
+  assert.equal(stream('not a table\nordinary text'),undefined);
+  const wideHead = '|ID|Name|Description|Score|\n|-|-|-|-|\n';
+  const short = stream(wideHead + '|1|Cat|Tiny|8|');
+  const long = wideHead + '|1|Cat|Tiny|8|\n|2|Turtle|Long text that should grow to the maximum width|9|';
+  const wider = stream(long, short);
+  assert.equal(wider.table.widths, short.table.widths);
+  assert.deepEqual([...wider.table.widths], [...load(text)(long).widths]);
+  assert.equal(wider.table.widths[2],220);
+  assert.equal(stream(head+'a|b\n'.repeat(1001)),undefined);
+}
+checkStreaming(source);
 const parse = load(source);
 const count = checkAll(parse);
 console.log('基础用例通过: ' + count + ' 项');
 
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>checkStreaming(source.replace('source.startsWith(previous.prefix)','true')),assert.AssertionError);
   const mutations = [
     ["return 'center';", "return 'left';"],
     ['MAX_COLUMNS: number = 24;', 'MAX_COLUMNS: number = 25;'],

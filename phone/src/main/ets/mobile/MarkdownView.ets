@@ -7,8 +7,8 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
-import { parseMarkdownTable } from './MobileMarkdownTable';
-import type { MarkdownTable } from './MobileMarkdownTable';
+import { liveMarkdownTable, parseMarkdownTable } from './MobileMarkdownTable';
+import type { LiveMarkdownTable, MarkdownTable } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
 import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
 import { FrameCallback, UIContext } from '@kit.ArkUI';
@@ -282,6 +282,8 @@ export struct MarkdownView {
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
   @State private tableOffsets: number[] = [];
   @State private horizontalCode: string[] = [];
+  private liveTables?: Array<LiveMarkdownTable | undefined>;
+  private parsedStreaming: boolean = false;
   private parsedText: string = '';
   private blocks: MdBlock[] = [];
   private blockVersions: number[] = [];
@@ -341,13 +343,25 @@ export struct MarkdownView {
   }
 
   private blocksFor(text: string): MdBlock[] {
-    if (text === this.parsedText) {
+    if (text === this.parsedText && this.parsedStreaming === this.streaming) {
       this.blockFadeStart = [];
       return this.blocks;
     }
     const previousBlocks: MdBlock[] = this.blocks;
     const previousText: string = this.parsedText;
     const next: MdBlock[] = parseMarkdown(text);
+    const oldTables = this.liveTables;
+    let tables: Array<LiveMarkdownTable | undefined> | undefined = undefined;
+    if (this.streaming && text.includes('|')) {
+      tables = [];
+      for (let i = 0; i < next.length; i++) {
+        const block = next[i];
+        tables.push(block.kind === MdBlockKind.PARAGRAPH && block.text.includes('\n')
+          ? liveMarkdownTable(block.text, oldTables?.[i]) : undefined);
+      }
+    }
+    this.liveTables = tables;
+    this.parsedStreaming = this.streaming;
     if (text.includes('](')) {
       for (const block of next) {
         if (block.kind === MdBlockKind.CODE || block.kind === MdBlockKind.RULE) {
@@ -364,7 +378,12 @@ export struct MarkdownView {
       const versions: number[] = [];
       this.textVersion++;
       for (let i: number = 0; i < next.length; i++) {
-        const unchanged: boolean = i < this.blocks.length && this.sameBlock(this.blocks[i], next[i]);
+        const before = oldTables?.[i];
+        const after = tables?.[i];
+        // Reuse the same horizontal scroller and header only for a verified table prefix.
+        const unchanged: boolean = before || after
+          ? !!before && !!after && before.table.align === after.table.align
+          : i < this.blocks.length && this.sameBlock(this.blocks[i], next[i]);
         versions.push(unchanged ? (this.blockVersions[i] ?? 0) : this.textVersion);
       }
       this.blockVersions = versions;
@@ -375,7 +394,7 @@ export struct MarkdownView {
     if (appendOnly) {
       // ForEach 保留的历史块不需要拆分或重复拼接行内文字。
       for (let i: number = 0; i < next.length; i++) {
-        fades.push(this.blockVersions[i] === this.textVersion
+        fades.push(!tables?.[i] && this.blockVersions[i] === this.textVersion
           ? this.fadeStartFor(previousBlocks, next[i], i) : -1);
       }
     }
@@ -486,6 +505,8 @@ export struct MarkdownView {
         .color(this.dividerColor)
         .strokeWidth(0.5)
         .width('100%')
+    } else if (this.streaming && this.liveTables?.[index]) {
+      this.liveTableView(index, this.liveTables[index])
     } else if (!this.streaming && block.kind === MdBlockKind.PARAGRAPH &&
       block.text.includes('|') && block.text.includes('\n')) {
       this.tableOrText(block, index, parseMarkdownTable(block.text))
@@ -582,6 +603,11 @@ export struct MarkdownView {
     this.tableOffsets = offsets;
   }
 
+  // Subscribe live cells to incoming text so growing column widths update in place.
+  private columnWidth(table: MarkdownTable, column: number, _source: string): number {
+    return Math.round(table.widths[column] * Math.max(1, this.bodySize / 15));
+  }
+
   @Builder
   tableCells(values: string[], table: MarkdownTable, header: boolean) {
     Row() {
@@ -591,7 +617,7 @@ export struct MarkdownView {
             header ? FontWeight.Bold : FontWeight.Normal, this.bodyColor(),
             table.align[column] === 'right' ? TextAlign.End : table.align[column] === 'center' ? TextAlign.Center : TextAlign.Start)
         }
-        .width(Math.round(table.widths[column] * Math.max(1, this.bodySize / 15)))
+        .width(this.columnWidth(table, column, this.streaming ? this.text : ''))
         .layoutWeight(table.widths.length < 4 ? 1 : 0)
         .padding({ left: 10, right: 10, top: 9, bottom: 9 })
       }, (_value: string, column: number) => String(column))
@@ -599,6 +625,48 @@ export struct MarkdownView {
     .alignItems(VerticalAlign.Center)
     .backgroundColor(header ? this.codeBackground : Color.Transparent)
     .border({ width: { top: header ? 0 : 0.5 }, color: this.dividerColor })
+  }
+
+  // The text argument registers a render dependency for retained ForEach blocks.
+  private liveTableRows(index: number, _text: string): string[][] {
+    const table = this.liveTables?.[index]?.table;
+    return table ? table.rows.slice(1, 1 + this.tableSize(table)) : [];
+  }
+
+  private liveTableCount(index: number, _text: string): number {
+    return Math.max(0, (this.liveTables?.[index]?.table.rows.length ?? 1) - 1);
+  }
+
+  @Builder
+  liveGrid(index: number, table: MarkdownTable) {
+    Column() {
+      this.tableCells(table.rows[0], table, true)
+      ForEach(this.liveTableRows(index, this.text), (values: string[]) => {
+        this.tableCells(values, table, false)
+      }, (values: string[], row: number): string => row + 1 < (this.liveTables?.[index]?.committed ?? 0)
+        ? String(row) : String(row) + ':' + JSON.stringify(values))
+    }
+  }
+
+  @Builder
+  liveTableView(index: number, live: LiveMarkdownTable | undefined) {
+    if (live !== undefined) {
+      Column({ space: 4 }) {
+        if (live.table.widths.length < 4) {
+          this.liveGrid(index, live.table)
+        } else {
+          Scroll() {
+            this.liveGrid(index, live.table)
+          }.width('100%').align(Alignment.Start)
+          .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
+        }
+        Text($r('app.string.chat_table_stream', this.liveTableCount(index, this.text)))
+          .width('100%').height(32).fontSize(12).fontColor(this.secondaryColor)
+          .textAlign(TextAlign.End).padding({ right: 10 })
+      }
+      .width('100%').borderRadius(12).clip(true)
+      .border({ width: 0.5, color: this.dividerColor })
+    }
   }
 
   @Builder

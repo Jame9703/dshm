@@ -6,6 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const tableSource = read('phone/src/main/ets/mobile/MobileMarkdownTable.ets').replaceAll('export ', '');
+const liveMarkdownTable = runInNewContext(stripTypeScriptTypes(tableSource) + '\nliveMarkdownTable');
 const model = read('appstate/src/main/ets/model/Markdown.ets');
 const source = read('phone/src/main/ets/mobile/MarkdownView.ets');
 // strip 模式不转换 TS 枚举，取实际 MdBlockKind 值给同一份解析器使用。
@@ -241,7 +243,7 @@ function verify(view) {
     .map(method => method.text).join('\n');
   let parses = 0;
   const create = runInNewContext(stripTypeScriptTypes('() => new class {\n' + methods + '\n}'), {
-    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets
+    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable
   });
   function newState(streaming) {
     const state = create();
@@ -413,6 +415,25 @@ function verify(view) {
   function newStreamState() {
     return newState(true);
   }
+  const live = methodOf(markdown, 'liveTableView', 'MarkdownView').inner;
+  assert.match(live,/scrollable\(ScrollDirection.Horizontal\)/);
+  assert.match(live,/this.liveTableCount\(index, this.text\)/);
+  assert.match(methodOf(markdown,'liveGrid','MarkdownView').inner,/this.liveTableRows\(index, this.text\)/);
+  const tableStream = newStreamState();
+  const head = '| Key | Count |\n| :-- | --: |\n';
+  tableStream.blocksFor(head + '| one | 1 |\n| two | 2');
+  const oldKey = tableStream.blockKey(0);
+  const one = tableStream.liveTableRows(0,'')[0];
+  tableStream.blocksFor(head + '| one | 1 |\n| two | 23 |');
+  assert.equal(tableStream.blockKey(0),oldKey,'不重建相同表头');
+  assert.equal(tableStream.liveTableRows(0,'')[0],one,'第一行保留原引用');
+  assert.equal(tableStream.liveTableRows(0,'')[1][1],'23');
+  assert.equal(tableStream.liveTableCount(0,''),2);
+  const finalBody=head+'| one | 1 |\n| two | 23 |';
+  tableStream.streaming=false;
+  tableStream.blocksFor(finalBody);
+  assert.notEqual(tableStream.blockKey(0),oldKey,'原文不变的流式收尾仍需显示最终工具栏');
+  assert.equal(tableStream.liveTableCount(0,''),0);
   const streaming = newStreamState();
   const history = '第一段\n\n历史正文';
   const historyBlocks = streaming.blocksFor(history);
@@ -608,6 +629,8 @@ if (process.argv.includes('--self-test')) {
     ['this.blocksFor(this.text)', 'this.blocks'],
     ['(start: number): string => String(start)', "(start: number): string => 'fixed'"],
     ['this.toggleCodeWrap(key)', 'this.toggleCodeWrap("a")'],
+    ['before.table.align === after.table.align','false'],
+    ['this.parsedStreaming === this.streaming','true'],
     ['.scrollable(ScrollDirection.Horizontal)', '.scrollable(ScrollDirection.Vertical)'],
     ['.width(24)', '.width(24)\n      Column()'],
     ['.layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)', ''],

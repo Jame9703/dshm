@@ -299,3 +299,55 @@ export function parseMarkdownTable(source: string): MarkdownTable | undefined {
   const table: MarkdownTable = { rows: rows, align: align, widths: widths };
   return table;
 }
+
+// The last row may still change, including escaped pipes and inline formatting.
+// Only newline-terminated rows belong to the reusable prefix.
+export interface LiveMarkdownTable {
+  prefix: string;
+  committed: number;
+  table: MarkdownTable;
+}
+
+export function liveMarkdownTable(source: string, previous?: LiveMarkdownTable): LiveMarkdownTable | undefined {
+  if (source.length > MAX_SOURCE_BYTES || !source.includes('|') ||
+    (source.length * 3 > MAX_SOURCE_BYTES && !utf8BytesAtMost(source, MAX_SOURCE_BYTES))) return undefined;
+  const headerEnd = source.indexOf('\n');
+  if (headerEnd < 0) return undefined;
+  const dividerEnd = source.indexOf('\n', headerEnd + 1);
+  const head = dividerEnd < 0 ? source : source.substring(0, dividerEnd);
+  const reuse = previous !== undefined && previous.prefix.length > 0 && source.startsWith(previous.prefix);
+  const base: MarkdownTable | undefined = reuse && previous ? previous.table : parseMarkdownTable(head);
+  if (!base) return undefined;
+  if (dividerEnd < 0) return { prefix: '', committed: 1, table: base };
+  const columns = base.widths.length;
+  const rows: string[][] = reuse && previous ? base.rows.slice(0, previous.committed) : [base.rows[0]];
+  let start = reuse && previous ? previous.prefix.length : dividerEnd + 1;
+  const firstChanged = rows.length;
+  let committed = firstChanged;
+  while (start < source.length) {
+    if (rows.length > MAX_DATA_ROWS) return undefined;
+    const end = source.indexOf('\n', start);
+    const line = source.substring(start, end < 0 ? source.length : end);
+    if (startsBlock(line.trim()) || isFenceLine(line.trim())) return undefined;
+    let values = parseRow(line, columns);
+    if (!values) {
+      if (end >= 0 || line.includes('|')) return undefined;
+      values = [line.trim()];
+    }
+    while (values.length < columns) values.push('');
+    rows.push(values);
+    if (end < 0) break;
+    start = end + 1;
+    committed++;
+  }
+  // Reuse the header and horizontal scroller. Grow columns from changed rows only.
+  // The compact (two/three-column) layout divides the viewport evenly.
+  if (columns > 3 && rows.length > firstChanged) {
+    const widths = estimateWidths(rows.slice(firstChanged), columns);
+    for (let i = 0; i < columns; i++) {
+      if (widths[i] > base.widths[i]) base.widths[i] = widths[i];
+    }
+  }
+  const table: MarkdownTable = { rows: rows, align: base.align, widths: base.widths };
+  return { prefix: source.substring(0, start), committed: committed, table: table };
+}
