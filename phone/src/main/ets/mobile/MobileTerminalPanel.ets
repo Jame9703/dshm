@@ -100,6 +100,8 @@ export struct MobileTerminalPanel {
   @State private transcript: string = '';
   @State private directory: string = '';
   @State private line: string = '';
+  @State private remoteKeysFor: string = '';
+  private editor: TextInputController = new TextInputController();
   @State private canWrite: boolean = false;
   @State private waiting: boolean = false;
   @State private historyCount: number = 0;
@@ -357,6 +359,7 @@ export struct MobileTerminalPanel {
   }
 
   private applyActive(tab: MobileTerminalTab): void {
+    if (this.remoteKeysFor !== tab.id) { this.remoteKeysFor = ''; }
     this.phase = tab.phase;
     this.directory = tab.directory;
     this.transcript = tab.transcript;
@@ -543,6 +546,41 @@ export struct MobileTerminalPanel {
     current.clearScreen();
   }
 
+  private moveDraft(tabId: string, key: string): void {
+    if (this.activeId !== tabId || !this.canWrite || this.waiting || this.editingId || !this.line) return;
+    if (key === 'clear') {
+      this.setDraft(tabId, '');
+      return;
+    }
+    const length = this.line.length;
+    const caret = Math.max(0, Math.min(length, this.editor.getCaretOffset().index));
+    let next = caret;
+    if (key === 'Home') next = 0;
+    if (key === 'End') next = length;
+    if (key === '←' && caret > 0) next--;
+    if (key === '→' && caret < length) next++;
+    // ArkUI indexes UTF-16 units. Do not stop in the middle of a surrogate pair.
+    if (next > 0 && next < length && this.line.charCodeAt(next) >= 0xdc00 &&
+      this.line.charCodeAt(next) <= 0xdfff && this.line.charCodeAt(next - 1) >= 0xd800 &&
+      this.line.charCodeAt(next - 1) <= 0xdbff) {
+      next += key === '←' ? -1 : 1;
+    }
+    this.editor.caretPosition(next);
+  }
+
+  private terminalKey(tabId: string, key: string): void {
+    const tab = this.activeTab();
+    const current = tab?.client;
+    if (!tab || !current || tab.id !== tabId || !this.hostId || this.remoteKeysFor !== tabId ||
+      this.editingId || !current.writable || current.pending) return;
+    // ACK for a key must not consume a line from a rejected command or a later edit.
+    tab.submitted = '';
+    if (!tab.followEnd) this.resumeOutput();
+    current.sendKey(key).catch((_err: Object): void => {
+      current.stop('uncertain').catch((_stopError: Object): void => {});
+    });
+  }
+
   private submit(): void {
     if (!this.canWrite || this.waiting || !this.line.trim()) return;
     const tab: MobileTerminalTab | undefined = this.activeTab();
@@ -668,9 +706,49 @@ export struct MobileTerminalPanel {
   }
 
   @Builder
+  TerminalKeys(tabId: string) {
+    Row({ space: 4 }) {
+      if (this.hostId.length > 0) {
+        Button(this.remoteKeysFor === tabId ? $r('app.string.mobile_terminal_edit_keys') :
+          $r('app.string.mobile_terminal_remote_keys'))
+          .height(32).fontSize(13).fontColor(Light.ACCENT)
+          .backgroundColor(Light.ACCENT_SOFT).padding({ left: 9, right: 9 }).focusOnTouch(false)
+          .onClick((): void => {
+            if (tabId === this.activeId) { this.remoteKeysFor = this.remoteKeysFor === tabId ? '' : tabId; }
+          })
+      }
+      if (this.remoteKeysFor === tabId && this.hostId.length > 0) {
+        Scroll() {
+          Row({ space: 5 }) {
+            ForEach(['Ctrl+C', 'Esc', 'Tab', '↑', '↓', '←', '→', '⌫', 'Enter'], (key: string) => {
+              Button(key).height(32).constraintSize({ minWidth: 38 }).fontSize(14)
+                .fontColor(Light.TEXT).backgroundColor(Light.PRESS_BG).padding({ left: 9, right: 9 })
+                .focusOnTouch(false).enabled(!this.waiting)
+                .accessibilityText($r('app.string.mobile_terminal_key_send', key))
+                .onClick((): void => { this.terminalKey(tabId, key); })
+            }, (key: string): string => key)
+          }
+        }.layoutWeight(1).height(32).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      } else {
+        ForEach(['Home', '←', '→', 'End', 'clear'], (key: string) => {
+          Button(key === 'clear' ? $r('app.string.mobile_terminal_clear_input') : key)
+            .height(32).layoutWeight(key === 'clear' ? 1.5 : 1).padding(0)
+            .fontSize(key === '←' || key === '→' ? 17 : 13)
+            .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+            .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
+            .onClick((): void => { this.moveDraft(tabId, key); })
+        }, (key: string): string => key)
+      }
+    }.width('100%').height(32)
+  }
+
+  @Builder
   TerminalComposer(tabId: string) {
+    if (this.canWrite && !this.editingId) {
+      this.TerminalKeys(tabId)
+    }
     Row({ space: 8 }) {
-      TextInput({ text: this.line, placeholder: $r('app.string.mobile_terminal_placeholder') })
+      TextInput({ text: this.line, controller: this.editor, placeholder: $r('app.string.mobile_terminal_placeholder') })
         .constraintSize({ minHeight: 44 })
         .layoutWeight(1)
         .borderRadius(RADIUS_TILE)

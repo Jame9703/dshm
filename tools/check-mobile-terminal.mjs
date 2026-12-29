@@ -494,6 +494,38 @@ async function verify(clientSource, muxSource) {
     assert.equal(carrier.streams.size, 0, 'closing every floating terminal releases all streams');
     assert.equal(timers.size, 0);
   }
+  {
+    const {terminal, state, open, baseline, inputs} = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    await terminal.send('pwd');
+    sink.onItem({type:'ack', sequence:1});
+    terminal.historyUp('draft');
+    let seq = 1;
+    for (const [key,data] of [['Ctrl+C','\x03'], ['Tab','\t'], ['Esc','\x1b'], ['Enter','\r'],
+      ['↑','\x1b[A'], ['↓','\x1b[B'], ['→','\x1b[C'], ['←','\x1b[D'], ['⌫','\x7f']]) {
+      await terminal.sendKey(key);
+      await terminal.sendKey('Enter');
+      assert.equal(inputs().length,++seq,'only one unacknowledged input');
+      assert.deepEqual(inputs().at(-1).value,{type:'write',sequence:seq,typed:true,data},'key bytes');
+      sink.onItem({type:'ack',sequence:seq});
+    }
+    assert.equal(terminal.historyCount(),1);
+    assert.equal(terminal.historyDown(),'draft','key must not exit history browsing');
+    await terminal.sendKey('echo unsafe');
+    await terminal.sendKey('\x03');
+    await terminal.send('line\rsecond');
+    assert.equal(inputs().length,seq);
+    state.host = terminal.hostId = '';
+    await terminal.sendKey('Ctrl+C');
+    assert.equal(inputs().length,seq,'no control input to local line shell');
+    state.host = terminal.hostId = 'host';
+    state.session = 'other';
+    await terminal.sendKey('↑');
+    assert.equal(inputs().length,seq,'stale target');
+    state.session = 'S';
+    await terminal.stop();
+  }
 }
 
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
@@ -521,6 +553,7 @@ assert.match(panel, /systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \?
 assert.match(panel, /systemMaterial\(actionButtonMaterial\(accentTint\(\)\)\)/, 'run button retained');
 await verify(client, mux);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verify(client.replace('if (!this.hostId) return;', ''), mux), /no control input/);
   await assert.rejects(verify(client, mux.replace("'type': 'item'", "'type': 'write'")), /input wire/);
   await assert.rejects(verify(client.replace('this.revision === this.hub.terminalHostRevision()', 'true'), mux),
     /stale target/);

@@ -159,6 +159,22 @@
     {
       "name": "mobile_terminal_rename_error_failed",
       "value": "重命名失败，请检查连接后重试"
+    },
+    {
+      "name": "mobile_terminal_edit_keys",
+      "value": "编辑"
+    },
+    {
+      "name": "mobile_terminal_remote_keys",
+      "value": "远程键"
+    },
+    {
+      "name": "mobile_terminal_key_send",
+      "value": "向远程终端发送 %s"
+    },
+    {
+      "name": "mobile_terminal_clear_input",
+      "value": "清空输入"
     }
   ]
 }

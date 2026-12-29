@@ -313,20 +313,44 @@ export class MobileTerminalClient {
         this.status = 'readonly';
       } else {
         this.acknowledged = sequence;
-        this.remember(sent);
+        if (sent.length) { this.remember(sent); }
       }
     }
     this.changed();
   }
 
   async send(line: string): Promise<void> {
+    if (!line.trim()) return;
+    await this.writeInput(line + '\r', line);
+  }
+
+  // Only explicit keys can send a control byte. Never pass arbitrary input through this path.
+  async sendKey(key: string): Promise<void> {
+    if (!this.hostId) return;
+    let data = '';
+    switch (key) {
+      case 'Ctrl+C': data = '\x03'; break;
+      case 'Esc': data = '\x1b'; break;
+      case 'Tab': data = '\t'; break;
+      case 'Enter': data = '\r'; break;
+      case '↑': data = '\x1b[A'; break;
+      case '↓': data = '\x1b[B'; break;
+      case '→': data = '\x1b[C'; break;
+      case '←': data = '\x1b[D'; break;
+      case '⌫': data = '\x7f'; break;
+      default: return;
+    }
+    await this.writeInput(data, '');
+  }
+
+  private async writeInput(data: string, line: string): Promise<void> {
     const stream: DuplexStream | undefined = this.stream;
-    if (stream === undefined || !this.writable || this.pending || !this.current() || !line.trim()) return;
+    if (stream === undefined || !this.writable || this.pending || !this.current()) return;
     const command: Record<string, Object> = {
-      'type': 'write', 'sequence': this.inputSequence + 1, 'typed': true, 'data': line + '\r'
+      'type': 'write', 'sequence': this.inputSequence + 1, 'typed': true, 'data': data
     };
     const encoder: util.TextEncoder = new util.TextEncoder();
-    if (/[\x00-\x1f\x7f]/.test(line) || encoder.encodeInto(line + '\r').length > this.inputBytes ||
+    if (/[\x00-\x1f\x7f]/.test(line) || encoder.encodeInto(data).length > this.inputBytes ||
       encoder.encodeInto(JSON.stringify(command)).length > this.frameBytes) {
       this.status = 'invalid';
       this.changed();

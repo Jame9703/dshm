@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
+const UI_METHODS = new Set(['TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -362,6 +362,44 @@ async function runLogic(source) {
     assert.equal(next.transcript, '');
     assert.equal(next.followEnd, true);
     next.aboutToDisappear();
+  }
+
+  {
+    const h = fresh();
+    h.hostId = 'remote';
+    h.handleAction();
+    await settle();
+    const tab = h.tabs[0], client = tab.client;
+    client.emitReady('test');
+    let caret = 1;
+    h.editor = {getCaretOffset:()=>({index:caret}),caretPosition:v=>{caret=v;}};
+    h.setDraft(tab.id,'a🚀b');
+    h.moveDraft(tab.id,'→');
+    assert.equal(caret,3);
+    h.moveDraft(tab.id,'←');
+    assert.equal(caret,1);
+    h.moveDraft(tab.id,'End');
+    assert.equal(caret,4);
+    h.moveDraft(tab.id,'Home');
+    assert.equal(caret,0);
+    h.moveDraft('stale','clear');
+    assert.equal(tab.line,'a🚀b');
+    const sent = [];
+    client.sendKey = async key=>sent.push(key);
+    h.terminalKey(tab.id,'Ctrl+C');
+    h.remoteKeysFor=tab.id;
+    h.terminalKey('stale','Enter');
+    assert.deepEqual(sent,[]);
+    tab.submitted = tab.line;
+    h.terminalKey(tab.id,'Tab');
+    assert.deepEqual(sent,['Tab']);
+    client.acknowledged++;
+    client.emitReady('ready');
+    assert.equal(tab.line,'a🚀b','ack must not clear a different draft');
+    h.moveDraft(tab.id,'clear');
+    assert.equal(h.line,'');
+    assert.equal(client.sendCalls.length,0);
+    h.release();
   }
 
   // 切换保留输出、草稿、待确认和历史；旧 onChange 与回包不串标签；ack 只清对应命令。
