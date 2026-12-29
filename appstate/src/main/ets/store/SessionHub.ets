@@ -739,6 +739,7 @@ interface SessionImageRef {
 }
 
 interface StoredDocumentRef {
+  imageObject?: boolean;
   hash: string;
   name: string;
   size: number;
@@ -6761,6 +6762,12 @@ export class SessionHub {
         mediaType: mediaType
       };
       const stored = uploadedInScope.file;
+      if (!scopeHost && localImage && Number.isSafeInteger(stored.bytes) && stored.bytes > 0 && stored.bytes <= 16777216 &&
+        /^sha256:[a-f0-9]{64}$/.test(stored.attachmentId) && attachmentLeaf(pendingInScope.name) === pendingInScope.name) {
+        this.pendingDocumentRefs.set(pendingInScope, {
+          hash: stored.attachmentId.slice(7), name: pendingInScope.name, size: stored.bytes, imageObject: true
+        });
+      }
       if (!scopeHost && !localImage && stored.bytes === bytes && bytes > 0 && bytes <= 16777216 &&
         /^sha256:[a-f0-9]{64}$/.test(stored.attachmentId) &&
         /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(stored.name) &&
@@ -7931,7 +7938,7 @@ export class SessionHub {
     const connection = this.conn;
     const current = (): boolean => this.sessionImageContextCurrent(session, host, '', owner, connection) &&
       this.hasPendingDocument(file);
-    const bytes = await readStoredDocument(filesDir, ref.hash, ref.name, ref.size, current);
+    const bytes = await readStoredDocument(filesDir, ref.hash, ref.name, ref.size, current, ref.imageObject === true);
     return current() ? bytes : undefined;
   }
 

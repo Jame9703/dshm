@@ -29,7 +29,7 @@ async function verify(source, page) {
       reads++;
       return current() ? data : undefined;
     },
-    TAB_HOME:1,PickOutcome:{PICKED:'picked'},isImageStaged:()=>false,
+    TAB_HOME:1,PickOutcome:{PICKED:'picked'},isImageStaged:file=>file.mediaType==='image/png',
     util:{Base64Helper:class {async decode(value){return new Uint8Array(Buffer.from(value,'base64'));}}}
   });
   const api = Object.assign(new Hub(),{
@@ -64,6 +64,13 @@ async function verify(source, page) {
   assert.equal(ui.homeInput.text,'first\nextracted');
   assert.equal(ui.homeInput.files.length,1);
   assert.equal(calls,0);
+  const image = {...picked,name:'example.png',mediaType:'image/png'};
+  ui.homeInput.files.push(image);
+  ui.openHomeDocument(image);
+  assert.equal(ui.sentDocument.image,true);
+  assert.deepEqual(await ui.sentDocument.read(),data);
+  ui.homeInput.files.pop();
+  assert.equal(await ui.sentDocument.read(),undefined);
   ui.openHomeDocument(other);
   ui.activeHostId='remote';
   assert.equal(ui.sentDocument.insert('wrong host'),false);
@@ -74,6 +81,14 @@ async function verify(source, page) {
   const file=api.attachmentList[0];
   assert.equal(api.hasPendingDocument(file),true);
   assert.equal(api.hasPendingDocument({...file}),false);
+  api.conn.uploadImage=async()=>({ok:true,value:{receiptId:'img',file:{
+    name:'image.png',bytes:8,attachmentId:'sha256:'+hash
+  }}});
+  assert.equal((await api.attachLocalFile('image.png','iVBORw0KGgo=',8,'image/png')).ok,true);
+  const picture = api.attachmentList.pop();
+  assert.equal(api.pendingDocumentRefs.get(picture).imageObject,true);
+  assert.equal(api.hasPendingDocument(picture),false);
+  assert.ok(!JSON.stringify(picture).includes(hash));
   assert.ok(!JSON.stringify(file).includes(hash));
   ui.openPendingDocument(file);
   const doc=ui.sentDocument;

@@ -2,10 +2,14 @@ import { util } from '@kit.ArkTS';
 import { PreviewKind } from 'appstate';
 import type { FilePreview } from 'appstate';
 import { Light } from './MobileTheme';
+import { MobileHistoryImage } from './MobileHistoryImage';
+import { runImageAction } from './MobileImageActions';
 import { MobileFileReader } from './MobileWorkspace';
 
 export interface SentDocument {
   draft?: boolean;
+  image?: boolean;
+  imageResult?: (result: string) => void;
   home?: boolean;
   name: string;
   size: number;
@@ -32,6 +36,8 @@ export struct MobileSentDocument {
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
   @State private phase: string = 'loading';
+  @State private imageSource: string = '';
+  @State private imageBusy: boolean = false;
   private page?: FilePreview;
   private bytes?: Uint8Array;
   private alive: boolean = false;
@@ -43,6 +49,7 @@ export struct MobileSentDocument {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.imageSource = '';
     this.bytes = undefined;
     this.page = undefined;
   }
@@ -54,6 +61,16 @@ export struct MobileSentDocument {
       const data = await doc.read();
       if (!this.alive) { return; }
       if (!doc.current() || !data || data.byteLength !== doc.size) { this.phase = 'failed'; return; }
+      if (doc.draft && doc.image) {
+        const encoded = await new util.Base64Helper().encodeToString(data);
+        if (!this.alive || !doc.current()) { return; }
+        const mime = encoded.startsWith('iVBORw0KGgo') ? 'image/png' : encoded.startsWith('/9j/') ? 'image/jpeg' :
+          /^R0lGOD[dl]h/.test(encoded) ? 'image/gif' : /^UklGR[g-v].{4}[BFJNRVZdhlptx159]XRUJQ/.test(encoded) ? 'image/webp' : '';
+        if (!mime) { this.phase = 'failed'; return; }
+        this.imageSource = 'data:' + mime + ';base64,' + encoded;
+        this.phase = 'image';
+        return;
+      }
       const page: FilePreview = {
         name: doc.name, path: doc.name, kind: PreviewKind.BINARY, size: doc.size,
         text: '', language: '', truncated: false, note: ''
@@ -87,9 +104,33 @@ export struct MobileSentDocument {
     else if (!this.readOnly && !this.document.draft) { await this.document.reuse(bytes); }
   }
 
+  private async imageAction(action: string): Promise<void> {
+    const doc = this.document;
+    const source = this.imageSource;
+    const context = this.getUIContext().getHostContext();
+    const current = (): boolean => this.alive && this.document === doc && doc.current() && this.imageSource === source;
+    if (!context || this.busy || this.imageBusy || !source || !current()) { return; }
+    this.imageBusy = true;
+    try {
+      const outcome = await runImageAction(action, source, doc.name, context, current);
+      if (current() && doc.imageResult) { doc.imageResult(outcome); }
+    } finally {
+      if (this.alive) { this.imageBusy = false; }
+    }
+  }
+
   build() {
     Column({ space: 10 }) {
-      if (this.phase === 'ready' && this.page) {
+      if (this.phase === 'image') {
+        MobileHistoryImage({
+          source: this.imageSource,
+          actionBusy: this.busy || this.imageBusy,
+          onDecodeFailed: (): void => { this.imageSource = ''; this.phase = 'failed'; },
+          onInsertText: (text: string): boolean => this.alive && !this.readOnly && !this.busy &&
+            this.document.current() && this.document.insert(text),
+          onImageAction: (action: string): void => { this.imageAction(action).catch((_err: Object) => {}); }
+        }).width('100%').layoutWeight(1)
+      } else if (this.phase === 'ready' && this.page) {
         MobileFileReader({
           page: this.page, sent: true, readOnly: this.readOnly || this.document.draft === true, attaching: this.busy,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily,

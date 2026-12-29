@@ -21,7 +21,7 @@ async function verify(source, adapter) {
   const bytes = Buffer.alloc(384000, 4);
   bytes.writeUInt32LE(371, 330000);
   const digest = createHash('sha256').update(bytes).digest('hex');
-  const path = '/files/dsh/home/attachments/v1/files/'+digest.slice(0,2)+'/'+digest+'/sample.pdf';
+  let path = '/files/dsh/home/attachments/v1/files/'+digest.slice(0,2)+'/'+digest+'/sample.pdf';
   let opened=0, closed=0, badLink='', stale=false, wrongHash=false, switchSession=false;
   const stat = { isFile:()=>true, isDirectory:()=>true, size:bytes.length, ino:42 };
   const fs = {
@@ -85,6 +85,16 @@ async function verify(source, adapter) {
   wrongHash = false;
   switchSession = true;
   assert.ok((await load()) === undefined);
+  assert.equal(closed,opened);
+  switchSession = false;
+  path = '/files/dsh/home/attachments/v1/objects/'+digest.slice(0,2)+'/'+digest;
+  const preview = () => readStoredDocument('/files',digest,'image.png',bytes.length,()=>true,true);
+  assert.deepEqual(Buffer.from(await preview()),bytes);
+  badLink=path;
+  assert.equal(await preview(),undefined);
+  badLink='';
+  wrongHash=true;
+  assert.equal(await preview(),undefined);
   assert.equal(closed,opened);
 }
 function wiring(ui) {

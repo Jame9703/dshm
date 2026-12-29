@@ -613,6 +613,9 @@ struct MobileAttachmentPreview {
           .objectFit(ImageFit.Cover)
           .borderRadius(RADIUS_TILE)
           .sourceSize({ width: 270, height: 270 })
+          .accessibilityText(this.attachmentName)
+          .accessibilityDescription(this.canPreview ? localized(getContext(this), $r('app.string.mobile_draft_doc_open')) : '')
+          .onClick((): void => { if (this.canPreview) { this.onPreview(); } })
           .backgroundColor(Light.SURFACE_ALT)
           .onError(() => {
             this.previewFailed = true;
@@ -17010,8 +17013,9 @@ export struct MobileShell {
 
   private homeDocumentSupported(file: PickedFile): boolean {
     return file.outcome === PickOutcome.PICKED && file.bytes > 0 && file.bytes <= 16777216 &&
-      !isImageStaged(file) && !/[\\/\x00-\x1f]/.test(file.name) &&
-      /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(file.name) &&
+      !/[\\/\x00-\x1f]/.test(file.name) &&
+      (isImageStaged(file) ? /^image\/(png|jpeg|gif|webp)$/.test(file.mediaType) :
+        /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(file.name)) &&
       (file.snapshot !== undefined || file.base64.length === 4 * Math.ceil(file.bytes / 3));
   }
 
@@ -17028,7 +17032,7 @@ export struct MobileShell {
         if (file.snapshot) { return file.snapshot.read(); }
         const bytes = await new util.Base64Helper().decode(file.base64);
         return current() && bytes.length === file.bytes ? bytes : undefined;
-      });
+      }, file.mediaType);
   }
 
   private openPendingDocument(file: PendingAttachment): void {
@@ -17041,17 +17045,21 @@ export struct MobileShell {
     const dir = this.getUIContext().getHostContext()?.filesDir ?? '';
     if (dir) {
       this.presentDraftDocument(file.name, file.bytes, false, current,
-        (): Promise<Uint8Array | undefined> => this.hub.loadPendingDocument(file, dir));
+        (): Promise<Uint8Array | undefined> => this.hub.loadPendingDocument(file, dir), file.mediaType);
     }
   }
 
   private presentDraftDocument(name: string, size: number, home: boolean, owner: () => boolean,
-    read: () => Promise<Uint8Array | undefined>): void {
+    read: () => Promise<Uint8Array | undefined>, mediaType: string = ''): void {
     if (this.attachBusy || this.homeAttachBusy || this.sending || this.connectBusy || !owner()) { return; }
     const ticket = ++this.sentDocumentTicket;
     const current = (): boolean => this.sheet === 'sentDocument' && this.sentDocumentTicket === ticket && owner();
     this.sentDocument = {
       name: name, size: size, draft: true, home: home, current: current,
+      image: /^image\/(png|jpeg|gif|webp)$/.test(mediaType),
+      imageResult: (result: string): void => {
+        if (current()) { this.applyHistoryImageActionResult(result); }
+      },
       read: async (): Promise<Uint8Array | undefined> => {
         if (!current()) { return undefined; }
         const bytes = await read();

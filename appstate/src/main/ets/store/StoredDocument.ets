@@ -6,19 +6,23 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
  * resolves references. Never search a workspace or use paths from messages.
  */
 export async function readStoredDocument(filesDir: string, hash: string, name: string, size: number,
-  current: () => boolean): Promise<Uint8Array | undefined> {
+  current: () => boolean, imageObject: boolean = false): Promise<Uint8Array | undefined> {
   if (!current() || !filesDir.startsWith('/') || filesDir === '/' || !/^[0-9a-f]{64}$/.test(hash) ||
     !name || name === '.' || name === '..' || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) ||
     !Number.isSafeInteger(size) || size <= 0 || size > 16 * 1024 * 1024) { return undefined; }
   let file: fs.File | undefined = undefined;
   try {
     let root: string = filesDir;
-    for (const segment of ['dsh', 'home', 'attachments', 'v1', 'files', hash.slice(0, 2), hash]) {
+    // Image uploads point at normalized, immutable objects. Only the authenticated
+    // upload receipt chooses that layout, never a filename or a user-supplied path.
+    const segments: string[] = ['dsh', 'home', 'attachments', 'v1', imageObject ? 'objects' : 'files', hash.slice(0, 2)];
+    if (!imageObject) { segments.push(hash); }
+    for (const segment of segments) {
       root += '/' + segment;
       const dir = await fs.lstat(root);
       if (!current() || dir.isSymbolicLink() || !dir.isDirectory()) { return undefined; }
     }
-    const path = root + '/' + name;
+    const path = root + '/' + (imageObject ? hash : name);
     const entry = await fs.lstat(path);
     if (!current() || !entry.isFile() || entry.isSymbolicLink() || entry.size !== size) { return undefined; }
     file = await fs.open(path, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
