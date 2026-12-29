@@ -1,4 +1,6 @@
 import { taskpool, util } from '@kit.ArkTS';
+import { findTextPages } from './MobileTextSearch';
+import type { FileMatch } from './MobileTextSearch';
 import { indexTextPages } from './MobileTextPages';
 import type { TextPageSpan } from './MobileTextPages';
 import { PreviewKind, isTextAttachment } from 'appstate';
@@ -7,6 +9,11 @@ import { Light } from './MobileTheme';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
 import { MobileFileReader } from './MobileWorkspace';
+
+@Concurrent
+function searchTextPages(bytes: ArrayBuffer, spans: string, term: string, matchCase: boolean, whole: boolean): string {
+  return findTextPages(bytes, spans, term, matchCase, whole);
+}
 
 const TEXT_PREVIEW_LIMIT_BYTES: number = 524288;
 const MARKDOWN_NAME: RegExp = /\.(md|markdown)$/i;
@@ -59,6 +66,7 @@ export struct MobileSentDocument {
   @State private page: FilePreview | undefined = undefined;
   @State private largeNotice: string = '';
   private indexTask?: taskpool.Task;
+  private searchTask?: taskpool.Task;
   private loadEpoch: number = 0;
   private ranges: TextPageSpan[] = [];
   private pageIndex: number = 0;
@@ -73,6 +81,7 @@ export struct MobileSentDocument {
   aboutToDisappear(): void {
     this.alive = false;
     this.loadEpoch++;
+    this.cancelSearch();
     if (this.indexTask) {
       try { taskpool.cancel(this.indexTask); } catch (_err) { /* It may have completed already. */ }
       this.indexTask = undefined;
@@ -107,6 +116,48 @@ export struct MobileSentDocument {
     if (!page || this.phase !== 'ready' || !this.ranges.length) return;
     if (line === page.previousLine) this.showTextPage(this.pageIndex - 1);
     else if (line === page.nextLine) this.showTextPage(this.pageIndex + 1);
+  }
+
+  private cancelSearch(): void {
+    const task = this.searchTask;
+    this.searchTask = undefined;
+    if (task) {
+      try { taskpool.cancel(task); } catch (_err) { /* A completed task may still have a queued callback. */ }
+    }
+  }
+
+  private async searchDocument(term: string, matchCase: boolean, whole: boolean): Promise<FileMatch[] | undefined> {
+    this.cancelSearch();
+    const data = this.bytes;
+    const doc = this.document;
+    if (!this.alive || !doc.current() || !data || this.phase !== 'ready' || !this.ranges.length || !term) return undefined;
+    const task = new taskpool.Task(searchTextPages, data.slice().buffer, JSON.stringify(this.ranges), term, matchCase, whole);
+    this.searchTask = task;
+    try {
+      const result = await taskpool.execute(task);
+      if (!this.alive || this.searchTask !== task || doc !== this.document || !doc.current() ||
+        typeof result !== 'string' || !result) return undefined;
+      const matches: FileMatch[] = JSON.parse(result);
+      return Array.isArray(matches) ? matches : undefined;
+    } catch (_err) {
+      return undefined;
+    } finally {
+      if (this.searchTask === task) this.searchTask = undefined;
+    }
+  }
+
+  private revealMatch(row: number): boolean {
+    if (!this.alive || this.phase !== 'ready' || !this.document.current() ||
+      !Number.isSafeInteger(row) || row < 0 || !this.ranges.length) return false;
+    // Match rows are zero-based. Page starts are the original one-based line numbers.
+    let low = 0;
+    let high = this.ranges.length;
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (this.ranges[mid].line <= row + 1) low = mid;
+      else high = mid;
+    }
+    return this.showTextPage(low);
   }
 
   private async load(): Promise<void> {
@@ -223,6 +274,11 @@ export struct MobileSentDocument {
         }
         MobileFileReader({
           onPageRequest: (line: number): void => { this.turnPage(line); },
+          fullSearchAvailable: this.ranges.length > 0,
+          findAll: (term: string, matchCase: boolean, whole: boolean): Promise<FileMatch[] | undefined> =>
+            this.searchDocument(term, matchCase, whole),
+          cancelAll: (): void => { this.cancelSearch(); },
+          revealMatch: (row: number): boolean => this.revealMatch(row),
           page: this.page, sent: true, readOnly: this.readOnly || this.document.draft === true, attaching: this.busy,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily,
           readDocument: (path: string): Promise<Uint8Array | undefined> => this.readCopy(path),

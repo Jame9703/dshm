@@ -1,4 +1,6 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { findFileMatches } from './MobileTextSearch';
+import type { FileMatch } from './MobileTextSearch';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { MobileTablePreview } from './MobileTablePreview';
@@ -39,31 +41,6 @@ function fileLines(text: string): string[] {
     rows.pop();
   }
   return rows;
-}
-
-interface FileMatch {
-  row: number;
-  start: number;
-  end: number;
-}
-
-// Literal terms only. Escaping protects punctuation in paths, code and user text.
-function findFileMatches(lines: string[], term: string, matchCase: boolean, whole: boolean): FileMatch[] {
-  const out: FileMatch[] = [];
-  if (!term || term.length > 256) return out;
-  const escaped: string = term.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
-  const pattern: RegExp = new RegExp(whole ? '(?<![\\p{L}\\p{M}\\p{N}_])' + escaped +
-    '(?![\\p{L}\\p{M}\\p{N}_])' : escaped, matchCase ? 'gu' : 'giu');
-  for (let i: number = 0; i < lines.length; i++) {
-    pattern.lastIndex = 0;
-    let match: RegExpExecArray | null = pattern.exec(lines[i]);
-    while (match !== null) {
-      out.push({ row: i, start: match.index, end: pattern.lastIndex });
-      if (out.length >= 2000) return out;
-      match = pattern.exec(lines[i]);
-    }
-  }
-  return out;
 }
 
 @Component
@@ -298,6 +275,14 @@ export struct MobileFileReader {
   @State private markdown: boolean = false;
   @State private lineCount: number = 0;
   private lines: string[] = [];
+  @Prop fullSearchAvailable: boolean = false;
+  findAll: (term: string, matchCase: boolean, whole: boolean) => Promise<FileMatch[] | undefined> =
+    async (_term: string, _matchCase: boolean, _whole: boolean): Promise<FileMatch[] | undefined> => undefined;
+  cancelAll: () => void = (): void => {};
+  revealMatch: (row: number) => boolean = (_row: number): boolean => false;
+  @State private fullSearch: boolean = true;
+  @State private searching: boolean = false;
+  @State private findFailed: boolean = false;
   @State private finding: boolean = false;
   @State private findTerm: string = '';
   @State private matchCase: boolean = false;
@@ -364,6 +349,10 @@ export struct MobileFileReader {
     this.rows.setData(lines);
     this.lineCount = lines.length;
     if (this.finding) {
+      if (this.searchAcrossPages()) {
+        this.syncMatchPage();
+        return;
+      }
       this.searchPage();
       // Without a match a new page must not inherit the old page's scroll offset.
       if (!this.matches.length) {
@@ -382,8 +371,9 @@ export struct MobileFileReader {
     if (this.table || this.lineCount < 1 || this.markdown) {
       return;
     }
+    const epoch = this.findEpoch;
     this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
-      if (!this.live || !this.lineCount || this.markdown || this.finding) {
+      if (!this.live || epoch !== this.findEpoch || !this.lineCount || this.markdown || this.finding || this.table) {
         return;
       }
       const index: number = (this.page.focusLine ?? 1) - this.lineNumber(0);
@@ -391,7 +381,14 @@ export struct MobileFileReader {
     }));
   }
 
+  private searchAcrossPages(): boolean {
+    return this.fullSearchAvailable && this.fullSearch;
+  }
+
   private cancelFind(): void {
+    if (this.searching) this.cancelAll();
+    this.searching = false;
+    this.findFailed = false;
     if (this.findTimer >= 0) clearTimeout(this.findTimer);
     this.findTimer = -1;
     this.findEpoch++;
@@ -400,6 +397,7 @@ export struct MobileFileReader {
   private closeFind(): void {
     this.cancelFind();
     this.finding = false;
+    this.fullSearch = true;
     if (this.findWasMarkdown && this.findPath === this.page.path && this.canRender()) this.markdown = true;
     this.findWasMarkdown = false;
     this.findTerm = '';
@@ -435,26 +433,72 @@ export struct MobileFileReader {
     const search = (): void => {
       if (!this.live || this.findEpoch !== epoch) return;
       this.findTimer = -1;
+      if (this.searchAcrossPages()) {
+        this.searching = true;
+        this.findAll(this.findTerm, this.matchCase, this.wholeWord).then((hits: FileMatch[] | undefined): void => {
+          this.acceptSearch(epoch, hits);
+        }).catch((_err: Object): void => { this.acceptSearch(epoch, undefined); });
+        return;
+      }
       this.matches = findFileMatches(this.lines, this.findTerm, this.matchCase, this.wholeWord);
       this.stepMatch(1);
     };
     if (delay) {
-      this.findTimer = setTimeout(search, 110);
+      this.findTimer = setTimeout(search, this.searchAcrossPages() ? 230 : 110);
     } else {
       search();
     }
   }
 
+  private acceptSearch(epoch: number, hits: FileMatch[] | undefined): void {
+    if (!this.live || !this.finding || epoch !== this.findEpoch || !this.searchAcrossPages()) return;
+    this.searching = false;
+    this.findFailed = !hits;
+    this.matches = hits ?? [];
+    this.stepMatch(1);
+  }
+
+  // On manual page changes keep global results, even when the page has no matches.
+  private syncMatchPage(): void {
+    const start = this.lineNumber(0) - 1;
+    const end = start + this.lineCount;
+    const current = this.matches[this.matchIndex];
+    if (!current || current.row < start || current.row >= end) {
+      this.matchIndex = this.matches.findIndex((hit: FileMatch): boolean => hit.row >= start && hit.row < end);
+    }
+    this.matchRow = this.matchIndex < 0 ? -1 : this.matches[this.matchIndex].row - start;
+    if (!this.searching && this.findTimer < 0) this.scrollMatch();
+  }
+
   private stepMatch(delta: number): void {
     const count: number = this.matches.length;
     if (!this.finding || !count) return;
-    this.matchIndex = (this.matchIndex + delta + count) % count;
-    this.matchRow = this.matches[this.matchIndex].row;
+    const global: boolean = this.searchAcrossPages();
+    const first = global ? this.lineNumber(0) - 1 : 0;
+    if (global && this.matchIndex < 0) {
+      const next = this.matches.findIndex((hit: FileMatch): boolean => hit.row >= first);
+      const anchor = next < 0 ? count : next;
+      this.matchIndex = (anchor + (delta < 0 ? count - 1 : 0)) % count;
+    } else {
+      this.matchIndex = (this.matchIndex + delta + count) % count;
+    }
+    const row = this.matches[this.matchIndex].row;
+    if (global && (row < first || row >= first + this.lineCount)) {
+      this.findEpoch++;
+      this.matchRow = -1;
+      if (!this.revealMatch(row)) this.findFailed = true;
+      return;
+    }
+    this.matchRow = row - first;
+    this.scrollMatch();
+  }
+
+  private scrollMatch(): void {
     const epoch: number = ++this.findEpoch;
     this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
-      if (this.live && epoch === this.findEpoch && this.matchRow >= 0) {
-        this.controller.scrollToIndex(this.matchRow, false, ScrollAlign.CENTER);
-      }
+      if (!this.live || epoch !== this.findEpoch || !this.finding || !this.lineCount) return;
+      if (this.matchRow < 0) this.controller.scrollToIndex(0, false, ScrollAlign.START);
+      else this.controller.scrollToIndex(this.matchRow, false, ScrollAlign.CENTER);
     }));
   }
 
@@ -485,8 +529,12 @@ export struct MobileFileReader {
             if (this.findTimer >= 0) this.searchPage();
             else this.stepMatch(1);
           })
-        Text(`${this.matchIndex + 1}/${this.matches.length}${this.matches.length >= 2000 ? '+' : ''}`)
-          .fontSize(12).fontColor(Light.TEXT_SECONDARY).margin({ left: 4 })
+        if (this.searching) {
+          LoadingProgress().width(20).height(20).color(Light.ACCENT).margin({ left: 4 })
+        } else {
+          Text(`${this.matchIndex + 1}/${this.matches.length}${this.matches.length >= 2000 ? '+' : ''}`)
+            .fontSize(12).fontColor(Light.TEXT_SECONDARY).margin({ left: 4 })
+        }
         this.FindButton($r('sys.symbol.chevron_up'), $r('app.string.mobile_find_prev'), 'prev',
           (): void => { this.stepMatch(-1); })
         this.FindButton($r('sys.symbol.chevron_down'), $r('app.string.mobile_find_next'), 'next',
@@ -504,10 +552,19 @@ export struct MobileFileReader {
           .backgroundColor(this.wholeWord ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
           .focusOnTouch(false).accessibilityChecked(this.wholeWord)
           .onClick((): void => { this.wholeWord = !this.wholeWord; this.searchPage(); })
-        if (this.page.truncated) {
+        if (this.fullSearchAvailable) {
+          Button(this.fullSearch ? $r('app.string.mobile_find_full') : $r('app.string.mobile_find_local'))
+            .height(30).fontSize(12).padding({ left: 10, right: 10 })
+            .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
+            .onClick((): void => { this.fullSearch = !this.fullSearch; this.searchPage(); })
+        } else if (this.page.truncated) {
           Text($r('app.string.mobile_find_partial')).fontSize(11).fontColor(Light.TEXT_TERTIARY).layoutWeight(1)
         }
       }.width('100%')
+      if (this.findFailed || this.matches.length >= 2000) {
+        Text(this.findFailed ? $r('app.string.mobile_find_failed') : $r('app.string.mobile_find_limit'))
+          .fontSize(12).fontColor(Light.WARNING).width('100%')
+      }
     }.width('100%')
   }
 

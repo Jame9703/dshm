@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "mobile_find_full", "value": "全文" },
+    { "name": "mobile_find_local", "value": "本页" },
+    { "name": "mobile_find_failed", "value": "全文查找失败，可切换为本页查找" },
+    { "name": "mobile_find_limit", "value": "只显示前 2000 处匹配" },
     { "name": "mobile_text_long_line", "value": "单行内容过长，无法分页预览，可保存原件后查看。" },
     { "name": "mobile_text_unavailable", "value": "无法按 UTF-8 文本预览，可保存原件后查看。" },
     { "name": "mobile_find_file", "value": "在文件中查找" },

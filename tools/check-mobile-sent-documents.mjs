@@ -163,15 +163,16 @@ async function verifyActions(page) {
   assert.equal(ui.sentDocument.insert('duplicate'),false);
 }
 async function verifyTextPreview(component) {
-  const code = [previewTypes, component.slice(component.indexOf('const TEXT_PREVIEW_LIMIT_BYTES'), component.indexOf('export interface SentDocument')),
+  const code = [previewTypes, component.slice(component.indexOf('function searchTextPages('), component.indexOf('export interface SentDocument')),
     mobile('TextPages').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
-    'class Reader {', ...['load','showTextPage','turnPage','aboutToDisappear','action'].map(n=>method(component,n)),
+    mobile('TextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
+    'class Reader {', ...['searchDocument','cancelSearch','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action'].map(n=>method(component,n)),
     '}','({Reader,isDocumentAttachment})'].join('\n');
   let delay;
   let canceled = 0;
   class Task {
     static isCanceled() { return false; }
-    constructor(fn, bytes) { this.run = () => fn(bytes); }
+    constructor(fn, ...args) { this.run = () => fn(...args); }
   }
   const {Reader, isDocumentAttachment} = runInNewContext(stripTypeScriptTypes(code), {
     taskpool:{Task,execute:task=>delay ? delay.promise : task.run(),cancel:()=>canceled++},
@@ -212,6 +213,24 @@ async function verifyTextPreview(component) {
   assert.equal(saved.length,2);
   assert.equal(saved[0],raw);
   assert.equal(saved[1],raw);
+  const matches = await ui.searchDocument('last', true, true);
+  assert.equal(matches.length,1);
+  assert.equal(matches[0].row,6000);
+  assert.equal(ui.revealMatch(matches[0].row),true);
+  assert.equal(ui.page.startLine,6001);
+  assert.equal(ui.revealMatch(0),true);
+  assert.equal(ui.page.startLine,1);
+  doc.current=()=>false;
+  assert.equal(ui.revealMatch(6000),false);
+  assert.equal(await ui.searchDocument('last',true,true),undefined);
+  doc.current=()=>true;
+  const late = delay = Promise.withResolvers();
+  const oldQuery=ui.searchDocument('old',false,false);
+  ui.cancelSearch();
+  late.resolve('[]');
+  assert.equal(await oldQuery,undefined);
+  assert.equal(canceled,1);
+  canceled=0;
   const first = delay = Promise.withResolvers();
   const stale = ui.load();
   await new Promise(setImmediate);

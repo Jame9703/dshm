@@ -19,8 +19,9 @@ const block = (s, fn) => {
 function checkFind(reader) {
   const frames = [], jumps = [], timers = new Map();
   let serial = 0;
-  const methods = ['findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
+  const methods = ['searchAcrossPages','syncMatchPage','acceptSearch','scrollMatch','lineNumber','findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
   const code = [
+    read('MobileTextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
     'class Reader {', ...methods.map(n => block(reader, n)), '}',
     '({ Reader, findFileMatches })'
@@ -42,7 +43,7 @@ function checkFind(reader) {
   assert.equal(find(['@$.[]+(*)?^|{}'], '$.[]+(*)?^|{}', false, false).length, 1);
   const ui = Object.assign(new Reader(), {
     live: true, finding: true, findTerm: 'dog', matchCase: false, wholeWord: true, findEpoch: 0,
-    findTimer: -1, lines, getUIContext: () => ({ postFrameCallback(){} }),
+    findTimer: -1, lines, lineCount:lines.length, getUIContext: () => ({ postFrameCallback(){} }),
     controller: { scrollToIndex: i => jumps.push(i) },
     rows: { setData() {} }, findPath: '/a', spreadsheet: () => false, canRender: () => false, locateLine() {}
   });
@@ -96,6 +97,31 @@ function checkFind(reader) {
   assert.equal(ui.markdown, false);
   ui.closeFind();
   assert.equal(ui.markdown, true, '关闭查找恢复排版视图');
+  const requested = [];
+  const results = [{row:3,start:0,end:2}, {row:2010,start:0,end:2},{row:5199,start:1,end:3}];
+  Object.assign(ui, { finding:true, findTerm:'do', fullSearch:true, fullSearchAvailable:true, markdown:false,
+    matches:[],matchIndex:-1,page:{path:'/b',startLine:1},lineCount:1000, revealMatch(row){ requested.push(row);return true; } });
+  ui.acceptSearch(ui.findEpoch-1,results);
+  assert.equal(ui.matches.length,0,'过期索引不可跳转');
+  ui.acceptSearch(ui.findEpoch,results);
+  assert.equal(ui.matchRow,3);
+  ui.stepMatch(1);
+  assert.deepEqual(requested.splice(0),[2010]);
+  const pageAt = n => { ui.page={path:'/b',text:'row\n'.repeat(1000),startLine:n};ui.onPage(); };
+  pageAt(2001);
+  assert.equal(ui.matchRow,10);
+  assert.equal(ui.matchIndex,1);
+  pageAt(1001);
+  assert.equal(ui.matchIndex,-1,'没有命中的页面不能高亮其他行');
+  ui.stepMatch(-1);
+  assert.deepEqual(requested.splice(0),[3]);
+  pageAt(1);
+  ui.stepMatch(-1);
+  assert.deepEqual(requested.splice(0),[5199]);
+  pageAt(5001);
+  assert.equal(ui.matchRow,199);
+  ui.stepMatch(1);
+  assert.deepEqual(requested.splice(0),[3]);
   assert.match(reader, /Span\(line\.slice\(this\.matches\[this\.matchIndex\]\.start,[\s\S]*?textBackgroundStyle/);
   assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
 }
@@ -216,7 +242,7 @@ async function check(source) {
 checkFind(page);
 await check(shell);
 if (process.argv.includes('--self-test')) {
-  for (const guard of ['this.findPath !== this.page.path || ', 'epoch === this.findEpoch && ', 'this.cancelFind();']) {
+  for (const guard of ['this.findPath !== this.page.path || ', 'epoch !== this.findEpoch || ', 'this.cancelFind();']) {
     assert.ok(page.includes(guard));
     assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);
   }

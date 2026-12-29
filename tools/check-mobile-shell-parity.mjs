@@ -70,6 +70,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileOfficeArchive.ets',
   'mobile/MobileOfficeText.ets',
   'mobile/MobileTextPages.ets',
+  'mobile/MobileTextSearch.ets',
   'mobile/MobileOfficePreview.ets',
   'mobile/MobileWorkbook.ets',
   'mobile/MobileLegacyWorkbook.ets',
