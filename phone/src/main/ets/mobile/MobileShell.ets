@@ -103,6 +103,7 @@ import type {
   MobileTurnMark,
   ModelOption,
   PendingAttachment,
+  PendingChoice,
   PendingItem,
   PresentedDocument,
   PermissionOption,
@@ -15457,6 +15458,12 @@ export struct MobileShell {
     const item = this.pendingSheetItems()[0];
     if (!item || item.kind === PendingKind.APPROVAL) { return 526; }
     if (!item.questions || !item.questions.length) { return SheetSize.LARGE; }
+    if (item.questions.length === 1 && item.questions[0].planReview && !this.reviewingPlan()) {
+      const text = item.questions[0].detail;
+      if (text.length <= 180 && text.split('\n').length <= 6) {
+        return 378 + Math.min(124, Math.max(Math.ceil(text.length / 20), text.split('\n').length) * 22);
+      }
+    }
     let height: number = 390;
     for (const question of item.questions) {
       if (question.planReview || question.approvalKind || question.detail.length > 180 ||
@@ -15475,6 +15482,29 @@ export struct MobileShell {
       return '';
     }
     return item.questions[0].detail;
+  }
+
+  // Dismiss only an actual foreground plan decision. A timed wait or a continued delivery
+  // cannot conclude the tool call. Generic question and permission cards stay mandatory.
+  private discussablePlan(item: PendingItem): boolean {
+    if (item.kind !== PendingKind.QUESTION || item.questionCanCancel !== true || item.questionContinued ||
+      item.questionCallId !== undefined || item.questions?.length !== 1 || !item.sessionId ||
+      item.sessionId !== this.composerSession || this.snap.subagentReadOnly || this.snap.subagentParentId) { return false; }
+    const question = item.questions[0];
+    return question.planReview && question.id === 'plan-review' && !question.approvalKind &&
+      !question.multiSelect && !question.canSkip && !!question.detail.trim() &&
+      question.approveLabel === 'Approve' && question.choices.length === 2 &&
+      question.choices.some((choice: PendingChoice): boolean => choice.label === 'Approve') &&
+      question.choices.some((choice: PendingChoice): boolean => choice.label === 'Keep planning');
+  }
+
+  private currentPlanDecision(item: PendingItem): boolean {
+    if (!this.discussablePlan(item) || !this.pendingSheetAllowed() || this.reviewingPlan() ||
+      this.pendingSheetItems()[0] !== item || this.firstPendingSheetItem() !== item) { return false; }
+    const live = this.hub.snapshot();
+    return live.connected && live.selectedSessionId === item.sessionId && !live.subagentParentId &&
+      !live.subagentReadOnly && live.pending.includes(item) && !live.archivedSessionIds.includes(item.sessionId) &&
+      !this.snap.archivedSessionIds.includes(item.sessionId);
   }
 
   private reviewingPlan(): boolean {
@@ -15533,7 +15563,9 @@ export struct MobileShell {
             this.ReviewControl(this.pendingSheetKey, 'back', $r('app.string.mobile_plan_back_review'))
           } else {
             this.ReviewControl(this.pendingSheetKey, 'read', $r('app.string.mobile_plan_read_full'))
-            this.ReviewControl(this.pendingSheetKey, 'options', $r('app.string.mobile_plan_to_options'))
+            if (this.pendingReviewText().length > 180 || this.pendingReviewText().split('\n').length > 6) {
+              this.ReviewControl(this.pendingSheetKey, 'options', $r('app.string.mobile_plan_to_options'))
+            }
           }
         } else {
           SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
@@ -15686,6 +15718,7 @@ export struct MobileShell {
           watchWait: (update: (state: string, seconds: number) => void): QuestionWait | undefined =>
             this.hub.watchQuestionWait(item, update),
           canCancel: false,
+          canDiscuss: this.discussablePlan(item),
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
           bodySize: this.chatBodyFontSize,
@@ -15699,7 +15732,7 @@ export struct MobileShell {
             }
             return this.hub.answerQuestionGroup(item, answers);
           },
-          cancelGroup: (): Promise<boolean> => this.hub.cancelQuestionGroup(item)
+          cancelGroup: (): Promise<boolean> => this.currentPlanDecision(item) ? this.hub.cancelQuestionGroup(item) : Promise.resolve(false)
         }).layoutWeight(1)
       }
     }
@@ -16125,6 +16158,12 @@ export struct MobileShell {
     }
     if (!expanded && item.toolName === 'exit_plan_mode') {
       if (item.toolState === ToolState.SUCCESS) {
+        if (item.toolOutput === 'The user dismissed the plan review to reply in their own words; plan mode remains active.') {
+          return localized(ctx, $r('app.string.mobile_plan_discussed'));
+        }
+        if (item.toolOutput.startsWith('Plan approved — plan mode exited;')) {
+          return localized(ctx, $r('app.string.mobile_plan_approved'));
+        }
         return localized(ctx, $r('app.string.mobile_plan_reviewed'));
       }
       if (item.toolState === ToolState.RUNNING) {
@@ -29286,7 +29325,7 @@ export struct MobileShell {
           showClose: false,
           enableOutsideInteractive: false,
           systemMaterial: this.sheetSystemMaterial(),
-          keyboardAvoidMode: this.reviewingPlan() ? SheetKeyboardAvoidMode.RESIZE_ONLY : SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
+          keyboardAvoidMode: this.pendingReviewText().length > 0 ? SheetKeyboardAvoidMode.RESIZE_ONLY : SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
           onWillDismiss: (_action: DismissSheetAction): void => {
             // 不调用 action.dismiss()：阻止点外侧、下拉与返回键误关，避免待答请求被无声撤回。
           },

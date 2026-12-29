@@ -340,7 +340,7 @@ export class MobileQuestionDraft {
     if (this.submitting) { return; }
     this.submitting = true;
     try {
-      if (await discard()) { return; }
+      if (await discard()) { this.saveProgress?.(''); return; }
     } catch (err) { /* 确认失败时保留原卡片。 */ }
     this.failed = true;
     this.submitting = false;
@@ -374,6 +374,7 @@ export struct MobileQuestionCard {
     (): QuestionWait | undefined => undefined;
   private wait: QuestionWait | undefined = undefined;
   @Prop canCancel: boolean = false;
+  @Prop canDiscuss: boolean = false;
   reviewScroller: Scroller = new Scroller();
   @Prop planHeaderProvided: boolean = false;
   reviewFocus: (focused: boolean) => void = (_focused: boolean): void => {};
@@ -421,6 +422,26 @@ export struct MobileQuestionCard {
       this.draft.checkpoint();
     }
     this.wait.takeTime();
+  }
+
+  private confirmDiscuss(): void {
+    const current = this.draft;
+    if (!this.active || !this.canDiscuss || current.submitting || !current.current().planReview ||
+      current.custom.trim() || current.selected.length > 0) { return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.mobile_plan_end'),
+      message: $r('app.string.mobile_plan_end_hint'),
+      primaryButton: { value: $r('app.string.mobile_plan_stay'), action: (): void => {} },
+      secondaryButton: {
+        value: $r('app.string.mobile_plan_discuss'),
+        action: (): void => {
+          if (this.active && this.canDiscuss && current === this.draft && !current.submitting &&
+            current.current().planReview && !current.custom.trim() && !current.selected.length) {
+            current.cancel(this.cancelGroup);
+          }
+        }
+      }
+    });
   }
 
   private confirmDiscard(): void {
@@ -859,6 +880,14 @@ export struct MobileQuestionCard {
             .enabled(!this.draft.submitting)
             .onClick((): void => { this.takeTime(); this.draft.previous(); })
           }
+          if (this.canDiscuss && this.draft.current().planReview && !this.draft.custom.trim() && !this.draft.selected.length) {
+            Button($r('app.string.mobile_plan_discuss')).layoutWeight(1).height(44).fontSize(14).padding(0)
+              .fontColor(neutralText())
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(!this.draft.submitting)
+              .onClick((): void => { this.confirmDiscuss(); })
+          }
           if (this.draft.current().canSkip && !this.draft.current().planReview) {
             Button($r('app.string.mobile_questions_skip'))
               .constraintSize({ minHeight: 44 })
@@ -873,6 +902,8 @@ export struct MobileQuestionCard {
           if (this.draft.canSubmit()) {
             Button(this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
               : this.draft.current().planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')
+              : this.draft.current().planReview ? (this.draft.selected[0] === this.draft.current().approveLabel
+                ? $r('app.string.mobile_plan_execute') : $r('app.string.mobile_plan_keep'))
               : $r('app.string.mobile_question_submit'))
               .fontSize(14).fontWeight(600).fontColor(Color.White)
               .height(44).layoutWeight(1).padding(0)
@@ -1002,6 +1033,7 @@ export struct MobileQuestionCard {
         .lineHeight(23)
         .fontWeight(FontWeight.Medium)
         .fontColor(Light.TEXT)
+        .visibility(this.planHeaderProvided ? Visibility.None : Visibility.Visible)
         .maxLines(this.draft.minimized ? 2 : 10000)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')

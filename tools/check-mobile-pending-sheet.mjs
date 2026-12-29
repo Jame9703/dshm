@@ -47,7 +47,7 @@ function verifyView(source, resources) {
   assert.match(mount, /showClose: false/, '浮窗不得提供关闭入口');
   assert.match(mount, /enableOutsideInteractive: false/, '浮窗关闭外侧交互透传');
   assert.match(mount, /systemMaterial: this\.sheetSystemMaterial\(\)/, '浮窗使用系统沉浸材质');
-  assert.match(mount, /keyboardAvoidMode: this\.reviewingPlan\(\) \? SheetKeyboardAvoidMode\.RESIZE_ONLY : SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/, '浮窗必须避让键盘');
+  assert.match(mount, /keyboardAvoidMode: this\.pendingReviewText\(\)\.length > 0 \? SheetKeyboardAvoidMode\.RESIZE_ONLY : SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/, '浮窗必须避让键盘');
   const disappear = mount.match(/onDisappear:\s*\(\): void => \{\s*this\.onPendingSheetDisappear\([^;]*\);\s*\}/);
   assert.ok(disappear, '待答浮窗退场必须交由重入安全的 onPendingSheetDisappear 归一');
   assert.doesNotMatch(stripComments(disappear[0]), /hidePendingSheet|pendingSheetVisible\s*=(?!=)/, '退场回调不得直接收起或清掉浮窗状态');

@@ -16,6 +16,53 @@ function verify(text, question = card) {
     return found[0];
   }
   const layer = method('PendingSheetLayer');
+  const pending=method('PendingCard');
+  assert.match(pending,/canCancel: false,\s*canDiscuss: this\.discussablePlan\(item\)/);
+  assert.match(pending,/cancelGroup:[^\n]+this\.currentPlanDecision\(item\) \? this\.hub\.cancelQuestionGroup\(item\) : Promise\.resolve\(false\)/);
+  assert.match(question,/this\.canDiscuss && this\.draft\.current\(\)\.planReview && !this\.draft\.custom\.trim\(\) && !this\.draft\.selected\.length/);
+  const confirm=question.match(/^  private confirmDiscuss\(\)[\s\S]*?^  }/m)?.[0];
+  assert.ok(confirm);
+  const Controller=runInNewContext(stripTypeScriptTypes('class Controller {\n'+
+    ['discussablePlan','currentPlanDecision','pendingSheetHeight'].map(method).join('\n')+'\n'+confirm+
+    '\n}\nController'),{PendingKind:{QUESTION:'q',APPROVAL:'approval'},SheetSize:{LARGE:1000},$r:key=>key});
+  const choice={id:'plan-review',planReview:true,detail:'# Test',approveLabel:'Approve',
+    choices:[{label:'Approve'},{label:'Keep planning'}]};
+  const activePlan={kind:'q',sessionId:'S',questions:[choice],questionCanCancel:true};
+  const live={connected:true,selectedSessionId:'S',archivedSessionIds:[],pending:[activePlan]};
+  let dialog, requests=0;
+  const draft={current:()=>choice,selected:[],custom:'',submitting:false,cancel(fn){this.submitting=true;fn();}};
+  const ctl=Object.assign(new Controller(),{composerSession:'S',snap:{...live},hub:{snapshot:()=>live},
+    pendingSheetVisible:true,pendingSheetAllowed:()=>true,reviewingPlan:()=>false,firstPendingSheetItem:()=>activePlan,
+    pendingSheetItems:()=>[activePlan],active:true,canDiscuss:true,draft,
+    getUIContext:()=>({showAlertDialog:o=>{dialog=o}}),cancelGroup:()=>requests++});
+  assert.equal(ctl.currentPlanDecision(activePlan),true);
+  assert.ok(ctl.pendingSheetHeight()<600);
+  ctl.keyboardOpen=true;assert.equal(ctl.pendingSheetHeight(),1000);ctl.keyboardOpen=false;
+  for(const invalid of [{kind:'approval'},{sessionId:'B'},{questionCanCancel:false},{questionCallId:'wait'},
+    {questionContinued:true},{questions:[choice,choice]},{questions:[]},
+    ...[{id:'approval'},{detail:' '},{planReview:false},{multiSelect:true},{canSkip:true},
+      {approvalKind:'system'},{approveLabel:'allow'},{choices:[{label:'Approve'},{label:'Other'}]}]
+      .map(fields=>({questions:[{...choice,...fields}]}))]) {
+    assert.equal(ctl.discussablePlan({...activePlan,...invalid}),false,JSON.stringify(invalid));
+  }
+  const original={...live};
+  for(const changed of [{connected:false},{selectedSessionId:'T'},{archivedSessionIds:['S']},
+    {subagentParentId:'other'},{subagentReadOnly:true},{pending:[{...activePlan}]}]) {
+    Object.assign(live,changed);
+    assert.equal(ctl.currentPlanDecision(activePlan),false);
+    for(const key of Object.keys(changed)) live[key]=original[key];
+  }
+  ctl.reviewingPlan=()=>true;assert.equal(ctl.currentPlanDecision(activePlan),false);
+  ctl.reviewingPlan=()=>false;
+  ctl.confirmDiscuss();dialog.primaryButton.action();assert.equal(requests,0);
+  for (const field of ['active','canDiscuss']) {
+    ctl[field]=false;dialog.secondaryButton.action();assert.equal(requests,0);ctl[field]=true;
+  }
+  ctl.draft={...draft};dialog.secondaryButton.action();assert.equal(requests,0);ctl.draft=draft;
+  draft.custom='unsent';dialog.secondaryButton.action();assert.equal(requests,0);draft.custom='';
+  draft.selected=['Approve'];dialog.secondaryButton.action();assert.equal(requests,0);draft.selected=[];
+  dialog.secondaryButton.action();dialog.secondaryButton.action();assert.equal(requests,1);
+
   assert.ok(method('PendingCard').includes('planHeaderProvided: this.pendingReviewText().length > 0'));
   const build = question.match(/^  build\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   assert.match(build, /Scroll\(this\.reviewScroller\) \{\s+this\.QuestionBody\(\)\s+\}[\s\S]*?\.layoutWeight\(1\)[\s\S]*?this\.QuestionActions\(\)/);
@@ -112,6 +159,11 @@ if (process.argv.includes('--self-test')) {
   }
   for (const [before,after] of [
     ['reviewScroller: this.pendingReviewScroller,',''],
+    ['canDiscuss: this.discussablePlan(item)', 'canDiscuss: true'],
+    ['item.questionCanCancel !== true || item.questionContinued', 'false'],
+    ['item.questionCallId !== undefined || item.questions?.length !== 1', 'item.questions?.length !== 1'],
+    ['!this.discussablePlan(item) || !this.pendingSheetAllowed() || this.reviewingPlan()', 'false'],
+    ['live.pending.includes(item)', 'true'],
     ['key !== this.pendingSheetKey || !this.pendingSheetAllowed()', 'false'],
     ['this.pendingReviewKey === this.pendingSheetKey &&',''],
     ["action === 'options' && !this.reviewingPlan()", "action === 'options'"],

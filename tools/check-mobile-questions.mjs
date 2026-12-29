@@ -35,7 +35,7 @@ function checkView(page, component) {
   assert.match(mount, /showClose: false/);
   assert.match(mount, /enableOutsideInteractive: false/, '待答浮窗关闭外侧透传');
   assert.match(mount, /systemMaterial: this\.sheetSystemMaterial\(\)/);
-  assert.match(mount, /keyboardAvoidMode: this\.reviewingPlan\(\) \? SheetKeyboardAvoidMode\.RESIZE_ONLY : SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/);
+  assert.match(mount, /keyboardAvoidMode: this\.pendingReviewText\(\)\.length > 0 \? SheetKeyboardAvoidMode\.RESIZE_ONLY : SheetKeyboardAvoidMode\.TRANSLATE_AND_RESIZE/);
   const disappear = mount.match(/onDisappear:\s*\(\): void => \{\s*this\.onPendingSheetDisappear\([^;]*\);\s*\}/);
   assert.ok(disappear, '待答浮窗退场需交由重入安全的 onPendingSheetDisappear 归一');
   assert.doesNotMatch(stripComments(disappear[0]), /hidePendingSheet|pendingSheetVisible\s*=(?!=)/,

@@ -1,5 +1,12 @@
 {
   "string": [
+    { "name": "mobile_plan_discuss", "value": "回到对话" },
+    { "name": "mobile_plan_end", "value": "结束本轮规划？" },
+    { "name": "mobile_plan_end_hint", "value": "保留计划模式。你可以在输入框补充要求或添加附件，发送后再继续。" },
+    { "name": "mobile_plan_stay", "value": "继续审核" },
+    { "name": "mobile_plan_execute", "value": "批准并执行" },
+    { "name": "mobile_plan_discussed", "value": "已结束本轮 · 保留计划模式" },
+    { "name": "mobile_plan_approved", "value": "方案已批准" },
     { "name": "mobile_question_single", "value": "单选" },
     { "name": "mobile_question_multi", "value": "可多选" },
     { "name": "mobile_question_input", "value": "输入回答" },
