@@ -283,9 +283,9 @@ export struct MobileFileReader {
     this.live = false;
   }
 
-  private delimited(): boolean {
+  private spreadsheet(): boolean {
     return !this.page.note && this.page.size > 0 && this.page.size <= 16777216 &&
-      /\.(csv|tsv)$/i.test(this.page.name);
+      /\.(csv|tsv|xlsx)$/i.test(this.page.name);
   }
 
   // The raw reader survives pagination. Bind only when this exact preview mounts,
@@ -311,7 +311,7 @@ export struct MobileFileReader {
 
   private onPage(): void {
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
-    this.table = !this.rawTablePath && this.delimited() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
+    this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
     const lines: string[] = fileLines(this.page.text);
     this.rows.setData(lines);
     this.lineCount = lines.length;
@@ -395,7 +395,7 @@ export struct MobileFileReader {
             this.locateLine();
           })
         }
-        if (this.delimited() && this.page.kind !== PreviewKind.BINARY) {
+        if (this.spreadsheet() && this.page.kind !== PreviewKind.BINARY) {
           if (this.table) {
             this.ReaderAction($r('app.string.mobile_files_raw'), (): void => {
               this.rawTablePath = this.page.path;
@@ -434,6 +434,7 @@ export struct MobileFileReader {
       } else if (this.table) {
         ForEach([this.page.path], (path: string) => {
           MobileTablePreview({
+            workbook: this.page.name.toLowerCase().endsWith('.xlsx'),
             byteSize: this.page.size, tab: this.page.name.toLowerCase().endsWith('.tsv'),
             insert: this.draftWriter(path),
             read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
@@ -540,7 +541,7 @@ export struct MobileFileReader {
           .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
           .onClick((): void => { this.onSaveFile(); })
           Button() {
-            Text(this.delimited() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
+            Text(this.spreadsheet() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)

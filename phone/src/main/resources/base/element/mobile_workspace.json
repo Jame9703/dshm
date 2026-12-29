@@ -351,6 +351,18 @@
     {
       "name": "mobile_table_attach",
       "value": "添加原文件"
+    },
+    {
+      "name": "mobile_book_missing",
+      "value": "%d 项公式无缓存"
+    },
+    {
+      "name": "mobile_book_hint",
+      "value": "显示保存值，不重算公式。点行号可多选。"
+    },
+    {
+      "name": "mobile_book_limit",
+      "value": "工作簿超出预览容量，请拆分后重试。"
     }
   ]
 }

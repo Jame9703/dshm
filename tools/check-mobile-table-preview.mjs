@@ -30,13 +30,13 @@ function verify(source, widget) {
   assert.ok(source.includes('this.rawTablePath = this.page.path;'));
   assert.ok(source.includes("$r('app.string.mobile_table_attach')"));
   for (const part of ['new taskpool.Task(parseDelimited', 'LazyForEach(this.source', 'taskpool.cancel',
-    'maskedDisplay(this.cellText())', 'tableSelection(this.rows', 'this.selected.length < 100',
+    'maskedDisplay(this.inspectCell())', 'tableSelection(this.rows', 'this.selected.length < 100',
     '.systemMaterial(actionButtonMaterial(accentTint()))', 'this.alive']) {
     assert.ok(widget.includes(part), part);
   }
 }
 function test(source) {
-  const code = source.replace(/^import .*$/gm, '').replace('@Concurrent', '').replaceAll('export ', '');
+  const code = source.replace(/^import .*$/gm, '').replaceAll('@Concurrent', '').replaceAll('export ', '');
   const util = { TextDecoder: { create(encoding, opts) {
     const decoder = new TextDecoder(encoding, opts);
     return { decodeToString: bytes => decoder.decode(bytes) };

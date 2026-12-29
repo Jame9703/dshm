@@ -1,4 +1,11 @@
+import { readWorkbook } from './MobileWorkbook';
+import type { WorkbookSheet } from './MobileWorkbook';
 import { util } from '@kit.ArkTS';
+
+@Concurrent
+export async function parseWorkbook(bytes: Uint8Array): Promise<WorkbookSheet[] | string> {
+  return await readWorkbook(bytes);
+}
 
 // Parse complete records, not the 120 physical lines in the text preview.
 // The WebUI limits worksheet area, including missing cells in ragged rows.

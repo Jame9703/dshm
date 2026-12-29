@@ -1,12 +1,18 @@
 import { taskpool } from '@kit.ArkTS';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
-import { parseDelimited, tableColumn, tableSelection } from './MobileDelimited';
+import type { WorkbookSheet } from './MobileWorkbook';
+import { parseWorkbook, parseDelimited, tableColumn, tableSelection } from './MobileDelimited';
 import { RowListDataSource } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint } from './MobileTheme';
 
 @Component
 export struct MobileTablePreview {
+  @Prop workbook: boolean = false;
+  @State private sheetIndex: number = 0;
+  @State private rowCount: number = 0;
+  private sheets: WorkbookSheet[] = [];
+  private list: Scroller = new Scroller();
   @Prop tab: boolean = false;
   @Prop byteSize: number = 0;
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
@@ -44,20 +50,52 @@ export struct MobileTablePreview {
         this.phase = 'failed';
         return;
       }
-      this.task = new taskpool.Task(parseDelimited, data, this.tab);
+      if (this.workbook) {
+        this.task = new taskpool.Task(parseWorkbook, data);
+      } else {
+        this.task = new taskpool.Task(parseDelimited, data, this.tab);
+      }
       const result = await taskpool.execute(this.task);
       if (!this.alive) { return; }
       if (typeof result === 'string') { this.phase = result; return; }
       if (!Array.isArray(result) || !result.length) { this.phase = 'failed'; return; }
-      this.rows = result;
-      let width = 0;
-      for (const record of this.rows) { width = Math.max(width, record.length); }
-      this.columnCount = width;
-      this.source.setData(this.rows);
+      if (this.workbook) {
+        this.sheets = result;
+        this.showSheet(0);
+      } else {
+        this.populate(result);
+      }
       this.phase = 'ready';
     } catch (_err) {
       if (this.alive) { this.phase = 'failed'; }
     } finally { this.task = undefined; }
+  }
+
+  private populate(rows: string[][]): void {
+    this.rows = rows;
+    this.rowCount = rows.length;
+    let width = 0;
+    for (const record of rows) { width = Math.max(width, record.length); }
+    this.columnCount = width;
+    this.source.setData(rows);
+  }
+
+  private showSheet(index: number): void {
+    if (!this.alive || !this.sheets[index]) { return; }
+    this.selected = [];
+    this.first = 0;
+    this.row = -1;
+    this.column = -1;
+    this.sheetIndex = index;
+    this.populate(this.sheets[index].rows);
+    if (this.phase === 'ready') { this.list.scrollEdge(Edge.Top); }
+  }
+
+  private inspectCell(): string {
+    const sheet = this.sheets[this.sheetIndex];
+    const formula = sheet?.formulas[String(this.row) + ':' + this.column] ?? '';
+    const value = this.cellText();
+    return formula && formula !== value ? value + '\n' + formula : value;
   }
 
   private toggle(index: number): void {
@@ -145,16 +183,35 @@ export struct MobileTablePreview {
       if (this.phase === 'loading') {
         LoadingProgress().width(32).height(32).color(Light.ACCENT)
       } else if (this.phase !== 'ready') {
-        Text(this.phase === 'limit' ? $r('app.string.mobile_table_limit') : this.phase === 'encoding' ?
+        Text(this.phase === 'bookLimit' ? $r('app.string.mobile_book_limit') :
+          this.phase === 'limit' ? $r('app.string.mobile_table_limit') : this.phase === 'encoding' ?
           $r('app.string.mobile_table_encoding') : $r('app.string.mobile_table_invalid'))
           .fontSize(14).fontColor(Light.TEXT_SECONDARY).textAlign(TextAlign.Center)
         Button($r('app.string.mobile_table_retry')).fontSize(14).fontColor(Light.ACCENT)
           .backgroundColor(Light.PRESS_BG).onClick((): void => { this.load(); })
       } else {
+        if (this.workbook) {
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.sheets, (sheet: WorkbookSheet, i: number) => {
+                Button(maskedDisplay(sheet.name))
+                  .height(34).constraintSize({ maxWidth: 192 }).fontSize(14)
+                  .fontColor(this.sheetIndex === i ? Light.ACCENT : Light.TEXT_SECONDARY)
+                  .backgroundColor(this.sheetIndex === i ? Light.PRESS_BG : Color.Transparent)
+                  .accessibilitySelected(this.sheetIndex === i)
+                  .onClick((): void => { if (i !== this.sheetIndex) { this.showSheet(i); } })
+              }, (_sheet: WorkbookSheet, i: number): string => String(i))
+            }
+          }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Off)
+        }
         Row() {
-          Text($r('app.string.mobile_table_size', this.rows.length, this.columnCount))
+          Text($r('app.string.mobile_table_size', this.rowCount, this.columnCount))
             .fontSize(13).fontColor(Light.TEXT_SECONDARY)
           Blank()
+          if (this.workbook && this.sheets[this.sheetIndex].missing > 0) {
+            Text($r('app.string.mobile_book_missing', this.sheets[this.sheetIndex].missing))
+              .fontSize(12).fontColor(Light.WARNING)
+          }
           if (this.columnCount > 3) {
             this.Shift(-3)
             this.Shift(3)
@@ -167,10 +224,10 @@ export struct MobileTablePreview {
             if (this.columnCount > 1) { this.Heading(1) }
             if (this.columnCount > 2) { this.Heading(2) }
           }.height(31).width('100%').backgroundColor(Light.PRESS_BG)
-          List() {
+          List({ scroller: this.list }) {
             LazyForEach(this.source, (record: string[], index: number) => {
               ListItem() { this.TableRow(record, index) }
-            }, (_record: string[], index: number): string => String(index))
+            }, (_record: string[], index: number): string => String(this.sheetIndex) + ':' + index)
           }.width('100%').layoutWeight(1).cachedCount(3)
           .divider({ strokeWidth: 0.5, color: Light.DIVIDER })
         }.layoutWeight(1).width('100%').borderRadius(13).clip(true)
@@ -183,14 +240,14 @@ export struct MobileTablePreview {
           } else if (this.row >= 0) {
             Text(tableColumn(this.column) + String(this.row + 1)).fontColor(Light.ACCENT).fontSize(13)
             Scroll() {
-              Text(maskedDisplay(this.cellText()).slice(0, 32000)).width('100%').fontSize(14)
+              Text(maskedDisplay(this.inspectCell()).slice(0, 32000)).width('100%').fontSize(14)
                 .fontColor(Light.TEXT).copyOption(CopyOptions.LocalDevice)
             }.layoutWeight(1).constraintSize({ maxHeight: 75 })
             if (this.cellText().length > 32000) {
               Text('…').fontColor(Light.TEXT_SECONDARY)
             }
           } else {
-            Text($r('app.string.mobile_table_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            Text(this.workbook ? $r('app.string.mobile_book_hint') : $r('app.string.mobile_table_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
           }
           if (this.selected.length || this.row >= 0) {
             Button($r('app.string.mobile_table_add')).height(36).fontSize(13).fontColor(Color.White)
