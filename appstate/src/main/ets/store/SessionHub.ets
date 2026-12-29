@@ -4618,14 +4618,15 @@ export class SessionHub {
     return workspaceRoot(getString(values, 'workingDirectory') ?? row.cwd);
   }
 
-  async readOfficeReveal(session: string, host: number, path: string, anchor: string): Promise<Object | undefined> {
+  async readOfficeReveal(session: string, host: number, path: string, anchor: string, page: number,
+    query: string): Promise<Object | undefined> {
     const owner = this.activity;
     const root = this.fileRootFor(session);
     const current = (): boolean => this.unaryReady && this.activity === owner && this.hostRevision === host &&
       !!session && this.selectedSessionId === session && !this.selectedSubagentParentId &&
       root.length > 1 && path.startsWith(root + '/') && root === this.fileRootFor(session);
     if (!current()) { return undefined; }
-    const result = await this.conn.officePage(path, anchor);
+    const result = await this.conn.officePage(path, anchor, page, query);
     return current() ? result : undefined;
   }
 

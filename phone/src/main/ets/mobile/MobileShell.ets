@@ -200,6 +200,7 @@ import { MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { MobileOfficeReveal } from './MobileOfficeReveal';
 import type { OfficeView } from './MobileOfficeReveal';
+import type { OfficeTarget } from './MobileRevealModel';
 import { officeCaption, officeTarget } from './MobileRevealModel';
 import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
@@ -240,7 +241,7 @@ import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
-import { MobileReferenceEditor } from './MobileReferenceEditor';
+import { MobileReferenceEditor, mobileQuoteDisplay } from './MobileReferenceEditor';
 import { maskedDisplay, needsMask } from './MobileSecretDisplay';
 import { MobileMaskedMessage } from './MobileMaskedMessage';
 import { MobileReferenceText } from './MobileReferenceText';
@@ -16196,6 +16197,9 @@ export struct MobileShell {
       if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
         return localized(ctx, $r('app.string.mobile_reveal_open'));
       }
+      if (item.toolName === 'doc_search') { return localized(ctx, $r('app.string.mobile_office_searched')); }
+      if (item.toolName === 'doc_read') { return localized(ctx, $r('app.string.mobile_office_read')); }
+      if (item.toolName === 'doc_outline') { return localized(ctx, $r('app.string.mobile_office_listed')); }
       if (item.toolName === 'create_goal') { return localized(ctx, $r('app.string.mobile_goal_created')); }
       if (item.toolName === 'get_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_read')); }
       if (item.toolName === 'update_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_updated')); }
@@ -16251,6 +16255,35 @@ export struct MobileShell {
       }
     }
     return Light.TEXT_SECONDARY;
+  }
+
+  @Builder
+  OfficeToolLink(item: TrajectoryItem, target: OfficeTarget | undefined) {
+    if (target) {
+      Row({ space: 6 }) {
+        Row({ space: 9 }) {
+          Image(fileArtwork(target.path)).width(21).height(21)
+          Text(maskedDisplay(target.path.substring(target.path.lastIndexOf('/') + 1)))
+            .fontSize(14).fontColor(Light.TEXT).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(item.toolName === 'doc_search' ? $r('app.string.mobile_office_matches') :
+            item.toolName === 'doc_outline' ? $r('app.string.mobile_office_outline') : $r('app.string.mobile_reveal_open'))
+            .fontSize(14).fontColor(Light.ACCENT)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.ACCENT])
+        }
+        .layoutWeight(1).constraintSize({ minHeight: 46 }).padding({ left: 10, right: 10 })
+        .borderRadius(14).backgroundColor(Light.SURFACE_ALT).accessibilityGroup(true)
+        .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+        .onClick((): void => { this.openOfficeReveal(item); })
+        if (item.toolName === 'doc_read' && this.toolFileTarget(item)) {
+          Button() {
+            SymbolGlyph($r('sys.symbol.folder')).fontSize(19).fontColor([Light.ACCENT])
+          }
+          .height(44).width(44).backgroundColor(Light.SURFACE_ALT).borderRadius(14)
+          .accessibilityText($r('app.string.mobile_files_locate'))
+          .onClick((): void => { this.locateToolFile(item); })
+        }
+      }.width('100%')
+    }
   }
 
   @Builder
@@ -16315,7 +16348,9 @@ export struct MobileShell {
               if (this.snap.trajectory.includes(item)) { this.openSessionTerminal(); }
             })
         }
-        if (this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
+        if (this.manualOfficeTarget(item)) {
+          this.OfficeToolLink(item, this.manualOfficeTarget(item))
+        } else if (this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
           Row({ space: 8 }) {
             Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
             Text(this.toolFileTarget(item)?.path ?? '')
@@ -17321,8 +17356,14 @@ export struct MobileShell {
       && item.toolName === 'read_image';
   }
 
+  private manualOfficeTarget(item: TrajectoryItem): OfficeTarget | undefined {
+    if (this.activeHostId || item.toolName === 'doc_reveal') { return undefined; }
+    return officeTarget(item, this.messageWorkspace, true, false);
+  }
+
   private toolRawToggle(item: TrajectoryItem): boolean {
-    return hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined;
+    return hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
+      this.manualOfficeTarget(item) !== undefined;
   }
 
   private toolRawVisible(item: TrajectoryItem): boolean {
@@ -17441,7 +17482,7 @@ export struct MobileShell {
     const host = this.hub.terminalHostRevision();
     const root = this.messageWorkspace;
     const draft = this.sessionInput;
-    const target = officeTarget(item, root);
+    const target = officeTarget(item, root, true);
     if (!target || this.activeHostId || this.sheet || this.featureSheetVisible || this.pendingSheetVisible ||
       this.sheetDismissing || !this.appForegroundActive || !this.messageSessionCurrent(owner, generation) ||
       !this.snap.connected || this.snap.subagentParentId || !this.snap.trajectory.includes(item) ||
@@ -17456,9 +17497,9 @@ export struct MobileShell {
       fit: (height: number): void => {
         if (current()) { this.officeHeight = height; }
       },
-      read: async (): Promise<Object | undefined> => {
+      read: async (anchor: string, index: number, query: string): Promise<Object | undefined> => {
         if (!current()) { return undefined; }
-        const page = await this.hub.readOfficeReveal(session, host, target.path, target.anchor);
+        const page = await this.hub.readOfficeReveal(session, host, target.path, anchor, index, query);
         return current() ? page : undefined;
       },
       insert: (text: string): boolean => {
@@ -19413,7 +19454,7 @@ export struct MobileShell {
         !this.draftQuoteCurrent(owner, revision, index, body)) { return; }
       if (!remove) {
         this.notice = '';
-        this.quoteBody = maskedDisplay(new MobileReferenceEditor(body).display);
+        this.quoteBody = maskedDisplay(mobileQuoteDisplay(body));
         this.showSheet('quotePreview');
         return;
       }
@@ -19438,7 +19479,7 @@ export struct MobileShell {
           Row({ space: 5 }) {
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.quote')).fontSize(14).fontColor([Light.ACCENT])
-              Text(maskedDisplay(officeCaption(new MobileReferenceEditor(body).display)).trim().replace(/\s+/g, ' '))
+              Text(maskedDisplay(officeCaption(mobileQuoteDisplay(body))).trim().replace(/\s+/g, ' '))
                 .fontSize(13).fontColor(Light.TEXT_SECONDARY)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 174 })
             }.height(36).accessibilityGroup(true).accessibilityDescription($r('app.string.mobile_quote_view'))
@@ -29316,7 +29357,7 @@ export struct MobileShell {
             ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' || this.sheet === 'planPreview' ||
               this.sheet === 'sentDocument' || this.sheet === 'files'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
-            : this.sheet === 'goal' || this.sheet === 'sessionGoal' ? SheetKeyboardAvoidMode.RESIZE_ONLY
+            : this.sheet === 'goal' || this.sheet === 'sessionGoal' || this.sheet === 'officeReveal' ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
@@ -29326,7 +29367,7 @@ export struct MobileShell {
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
             : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
-            : this.sheet === 'officeReveal' ? (this.officeHeight > 0 ? this.officeHeight : SheetSize.LARGE)
+            : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
             : this.sheet === 'compactPreview' ? SheetSize.LARGE
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 364
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)

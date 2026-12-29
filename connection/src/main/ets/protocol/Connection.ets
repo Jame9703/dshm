@@ -265,10 +265,10 @@ export class Connection {
     return this.auth?.hasCookie() ?? false;
   }
 
-  async officePage(path: string, anchor: string): Promise<Object | undefined> {
+  async officePage(path: string, anchor: string, pageIndex: number, query: string): Promise<Object | undefined> {
     const address = this.address;
     const mux = this.mux;
-    const page = await readOfficePage(address, this.jar, path, anchor);
+    const page = await readOfficePage(address, this.jar, path, anchor, pageIndex, query);
     return this.address === address && this.mux === mux ? page : undefined;
   }
 

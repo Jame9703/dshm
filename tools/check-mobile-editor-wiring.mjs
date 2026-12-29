@@ -91,7 +91,9 @@ function verify(editorSource = read(EDITOR), shell = read(SHELL), querySource = 
   }
 
   // 2) MobileShell 静态接线。
-  assert.ok(shell.includes("import { MobileReferenceEditor } from './MobileReferenceEditor';"), '需导入 MobileReferenceEditor');
+  assert.ok(shell.includes("import { MobileReferenceEditor, mobileQuoteDisplay } from './MobileReferenceEditor';"), '需导入编辑器与文档引用显示函数');
+  assert.ok(shell.includes('this.quoteBody = maskedDisplay(mobileQuoteDisplay(body));'), '原文预览保留文档中的字面标记');
+  assert.ok(shell.includes('maskedDisplay(officeCaption(mobileQuoteDisplay(body)))'), '标签保留原文字面标记并遮蔽敏感字段');
   assert.match(shell, /private composerEditorCacheRaw: string = '';/);
   assert.match(shell, /private composerEditorCache: MobileReferenceEditor \| undefined = undefined;/);
   assert.match(shell, /private composerSelectionStart: number = -1;/);
@@ -248,6 +250,8 @@ if (process.argv.includes('--self-test')) {
   const baseShell = read(SHELL);
   const baseEditor = read(EDITOR);
   const SHELL_MUTANTS = [
+    ['文档引用预览丢失字面标记','maskedDisplay(mobileQuoteDisplay(body))','maskedDisplay(new MobileReferenceEditor(body).display)'],
+    ['文档引用标签丢失字面标记','officeCaption(mobileQuoteDisplay(body))','officeCaption(new MobileReferenceEditor(body).display)'],
     ['onChange 直接写 raw', ".onChange(this.composerEditSink(this.sessionInput, this.editorRevision))",
       ".onChange((text: string): void => { this.editSessionInput(text); })"],
     ['缺少草稿/修订号守卫', 'if (draft !== this.sessionInput || revision !== this.editorRevision) {\n      return;\n    }',

@@ -57,6 +57,14 @@ function isWholeNumber(value: number): boolean {
   return value >= 0 && Math.floor(value) === value;
 }
 
+/** Document excerpts can contain literal session markup in the path or passage. */
+export function mobileQuoteDisplay(body: string): string {
+  if (/^\[文档引用\] \/[^\r\n]{1,4096}\.(?:docx|xlsx|pptx)#[^\r\n]{1,300}\n/i.test(body)) {
+    return body;
+  }
+  return new MobileReferenceEditor(body).display;
+}
+
 export class MobileReferenceEditor {
   readonly display: string;
   private readonly wireText: string;

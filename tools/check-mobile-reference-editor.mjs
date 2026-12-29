@@ -18,7 +18,7 @@ const read = path => readFileSync(ROOT + '/' + path, 'utf8').replace(/\r/g, '');
 
 function compile(source) {
   const js = stripTypeScriptTypes(source).replace(/^export /gm, '');
-  return runInNewContext(js + '\n;({ MobileReferenceEditor })', {});
+  return runInNewContext(js + '\n;({ MobileReferenceEditor, mobileQuoteDisplay })', {});
 }
 
 const payload = id => Buffer.from(JSON.stringify(id)).toString('base64url');
@@ -79,6 +79,16 @@ function verify(source = read(TARGET)) {
     assert.equal(quoted.edit('next',0,0),office+'next');
     assert.equal(compact('draft\n\n'+office).withoutQuote(0),'draft');
     assert.equal(compact(office+'new').withoutQuote(0),'new');
+    for (const ext of ['docx', 'XLSX', 'pptx']) {
+      const header = '[文档引用] /data/' + A + '/One.' + ext + '#part:1';
+      const wire = header + '\n> first\n> ' + B + '\n\n';
+      const literal = compact(wire);
+      assert.equal(api.mobileQuoteDisplay(literal.excerpts[0]), header + '\nfirst\n' + B);
+      assert.equal(literal.edit('next',0,0),wire+'next');
+      assert.equal(literal.withoutQuote(0),'');
+    }
+    assert.equal(api.mobileQuoteDisplay(compact('> ' + A + '\n\n').excerpts[0]), '@同名');
+    assert.equal(api.mobileQuoteDisplay('[文档引用] 说明\n' + B), '[文档引用] 说明\n@同名');
     const editor = compact(q1 + q2 + A + '🚀' + B);
     assert.deepEqual(Array.from(editor.excerpts),['red\nblue','red\nblue']);
     assert.equal(editor.display,'@同名🚀@同名');
@@ -268,6 +278,8 @@ verify();
 
 if (process.argv.includes('--self-test')) {
   const MUTANTS = [
+    ['文档摘录错误解析会话标记', '    return body;', '    return new MobileReferenceEditor(body).display;'],
+    ['普通引用错误保留会话标记', 'return new MobileReferenceEditor(body).display;', 'return body;'],
     ['坏label控制字符未拒绝', 'if (isControlCode(code)) {\n          return undefined;\n        }',
       'if (false) {\n          return undefined;\n        }'],
     ['无效payload字符未拒绝', 'if (!isBase64UrlCode(code)) {\n        return undefined;\n      }',
