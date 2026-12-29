@@ -106,6 +106,7 @@ const FILES = [
   // 漏掉它不会崩（安装点自带 try/catch），但全新安装后的第一次启动全冷
   // —— 静默白修，必须进清单。
   'boot-seed.cjs',
+  'dshm-office-content.cjs',
 ];
 const SRC_DIR = join(ROOT, 'hostcore', 'app');
 const DST_DIR = join(ROOT, 'hostruntime', 'src', 'main', 'resources', 'resfile', 'resources', 'app');

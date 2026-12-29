@@ -1,0 +1,25 @@
+{
+  "string": [
+    { "name": "mobile_copy_insert", "value": "插入路径" },
+    { "name": "mobile_copy_edit", "value": "编辑" },
+    { "name": "mobile_copy_done", "value": "完成" },
+    { "name": "mobile_copy_cancel", "value": "取消" },
+    { "name": "mobile_copy_revert", "value": "还原" },
+    { "name": "mobile_copy_changed", "value": "已修改" },
+    { "name": "mobile_copy_readonly", "value": "只读" },
+    { "name": "mobile_copy_save", "value": "另存副本 (%d)" },
+    { "name": "mobile_copy_saving", "value": "正在保存副本" },
+    { "name": "mobile_copy_saved", "value": "已保存副本" },
+    { "name": "mobile_copy_locate", "value": "在文件中查看" },
+    { "name": "mobile_copy_discard", "value": "放弃修改？" },
+    { "name": "mobile_copy_discard_text", "value": "尚未保存的内容将丢失。" },
+    { "name": "mobile_copy_discard_ok", "value": "放弃修改" },
+    { "name": "mobile_copy_keep", "value": "继续编辑" },
+    { "name": "mobile_copy_edit_limit", "value": "一次最多修改 40 处。请缩短内容或先另存副本。" },
+    { "name": "mobile_copy_edit_invalid", "value": "请输入有效文本，不能包含敏感信息或特殊控制字符。" },
+    { "name": "mobile_copy_edit_formula", "value": "不能将文本改成公式。" },
+    { "name": "mobile_copy_failure", "value": "无法保存副本，请检查工作区和文件。" },
+    { "name": "mobile_copy_unknown", "value": "未收到保存结果，请先检查文件夹里是否已有副本。" },
+    { "name": "mobile_copy_hint", "value": "完成编辑后可继续修改其他位置，另存时保留原件。" }
+  ]
+}

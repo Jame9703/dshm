@@ -18,7 +18,7 @@ const TIMEOUT_MS = 120000;
 const PYTHON_CODE = String.raw`import os,sys
 cwd=os.path.realpath(os.getcwd())
 sys.path[:]=[p for p in sys.path if p and os.path.realpath(p) != cwd]
-import json,hashlib,tempfile,zipfile,uuid
+import json,hashlib,tempfile,zipfile,uuid,errno,shutil
 
 def fail(code,message):
     print(json.dumps({'ok':False,'code':code,'error':message},ensure_ascii=False))
@@ -235,9 +235,11 @@ def main():
     directory=os.path.dirname(filename)
     base=os.path.splitext(os.path.basename(filename))[0]
     suffix=extension
-    descriptor,temporary=tempfile.mkstemp(prefix='.'+base+'.',suffix=suffix+'.tmp',dir=directory)
+    # openpyxl validates the extension when verify_saved reopens the temporary workbook.
+    descriptor,temporary=tempfile.mkstemp(prefix='.'+base+'.',suffix='.tmp'+suffix,dir=directory)
     os.close(descriptor)
     target=None
+    identity=None
     try:
         document.save(temporary)
         verify_saved(temporary,extension,expected)
@@ -250,19 +252,36 @@ def main():
             tail=' (edited)' if index==1 else ' (edited '+str(index)+')'
             candidate=os.path.join(directory,base+tail+suffix)
             try:
-                os.link(temporary,candidate)
-                target=candidate
+                try:
+                    os.link(temporary,candidate)
+                    identity=os.stat(temporary)
+                    target=candidate
+                except OSError as error:
+                    # Public document mounts may allow new files but not hard links.
+                    if error.errno not in (errno.EPERM,errno.EACCES,errno.EXDEV,errno.EOPNOTSUPP,errno.ENOSYS):
+                        raise
+                    with open(temporary,'rb') as source, open(candidate,'xb') as copy:
+                        identity=os.fstat(copy.fileno())
+                        target=candidate
+                        shutil.copyfileobj(source,copy,1024*1024)
                 break
             except FileExistsError:
+                if target is not None: raise
                 index+=1
+        saved_version=digest(target)
+        if saved_version!=digest(temporary):
+            fail('processing','Saved document copy failed verification')
+        if digest(filename)!=version:
+            fail('stale','The source document changed. Reload it before saving.')
         os.unlink(temporary)
-        result={'ok':True,'path':target,'summary':summary,'version':digest(target)}
+        result={'ok':True,'path':target,'summary':summary,'version':saved_version}
         print(json.dumps(result,ensure_ascii=False))
     except BaseException:
         try: os.unlink(temporary)
         except OSError: pass
-        if target is not None:
-            try: os.unlink(target)
+        if target is not None and identity is not None:
+            try:
+                if os.path.samestat(identity,os.lstat(target)): os.unlink(target)
             except OSError: pass
         raise
 

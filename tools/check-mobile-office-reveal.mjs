@@ -428,18 +428,21 @@ async function verifyRequest(code) {
 
 async function verifyNavigation(source) {
   const begin=source.indexOf("  @State private phase:");
-  const end=source.indexOf('  private heading(');
+  const end=source.indexOf('  @Builder',begin);
   assert.ok(begin>0&&end>begin);
-  const display=read('phone/src/main/ets/mobile/MobileSecretDisplay.ets').replaceAll('export ', '');
-  const code=buildCode(sources).split('({ officeTarget,')[0]+display+'\nclass Reader {\n'+
-    source.slice(begin,end).replaceAll('@State ','')+
-    'contextNote(){return ""}\n}\nReader';
-  const Reader=runInNewContext(stripTypeScriptTypes(code),{Scroller:class {}});
+  const validate=read('connection/src/main/ets/protocol/OfficeCopy.ets').match(/^export function officeChangeValid\([\s\S]*?^\}/m)?.[0];
+  assert.ok(validate);
+  const code=[buildCode(sources).split('({ officeTarget,')[0],read('phone/src/main/ets/mobile/MobileSecretDisplay.ets'),
+    validate, read('phone/src/main/ets/mobile/MobileOfficeDraft.ets'), 'class Reader {',
+    source.slice(begin,end).replaceAll('@State ',''), '}', '({ Reader, MobileOfficeDraft })']
+    .join('\n').replace(/^import .*;$/gm,'').replace(/^export /gm,'');
+  const {Reader,MobileOfficeDraft}=runInNewContext(stripTypeScriptTypes(code),{Scroller:class {}});
+  const target={path:'/qa/demo.docx',anchor:'',quote:'',note:''};
+  const reader=()=>Object.assign(new Reader(),{live:true,draft:new MobileOfficeDraft(target.path)});
   const calls=[], inserts=[];
   let current=true;
-  const h=new Reader();
-  h.live=true;
-  h.view={target:{path:'/qa/demo.docx'},current:()=>current,fit:()=>{},
+  const h=reader();
+  h.view={target,current:()=>current,fit:()=>{},protect:()=>{},
     insert:text=>{inserts.push(text);return true;},
     read:(anchor,page,query)=>{const pending=Promise.withResolvers();calls.push({anchor,page,query,pending});return pending.promise;}};
   const window=(n,version='a')=>({ok:true,page:0,pages:1,total:1,pageSize:20,version:version.repeat(64),
@@ -467,8 +470,7 @@ async function verifyNavigation(source) {
   current=true;const late=h.load('',0,'');h.aboutToDisappear();calls[6].pending.resolve(window(3,'b'));await late;
   assert.notEqual(h.phase,'ready');assert.notEqual(h.rows[0]?.value,'Read 3');
 
-  const fallback=new Reader();
-  fallback.live=true;
+  const fallback=reader();
   const reads=[];
   const outOfRange={...window(0),page:1,items:[]};
   const secret='sk-'+'1'.repeat(24);
@@ -487,8 +489,7 @@ async function verifyNavigation(source) {
   outOfRange.version='b'.repeat(64);
   await fallback.load('',1,'changed');
   assert.equal(fallback.phase,'stale');assert.equal(reads.length,4);
-  const changedBetweenReads=new Reader();
-  changedBetweenReads.live=true;
+  const changedBetweenReads=reader();
   changedBetweenReads.view=fallback.view;
   await changedBetweenReads.load('',1,'changed again');
   assert.equal(changedBetweenReads.phase,'stale');assert.equal(reads.length,6);

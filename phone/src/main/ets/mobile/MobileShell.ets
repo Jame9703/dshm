@@ -238,7 +238,7 @@ import { MobileSessionActions } from './MobileSessionActions';
 import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
-import type { SessionDownload } from 'connection';
+import type { OfficeChange, SessionDownload } from 'connection';
 import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './MobileCommandReceipt';
 import type { GoalReading } from './MobileCommandReceipt';
@@ -1600,6 +1600,8 @@ export struct MobileShell {
   private stagedSerial: number = 0;
   @State private officeHeight: number = 288;
   private officeView?: OfficeView;
+  @State private officeDirty: boolean = false;
+  private officeSaving: boolean = false;
   private pendingReveal?: TrajectoryItem;
   private sentDocument?: SentDocument;
   private sentDocumentTicket: number = 0;
@@ -1908,6 +1910,7 @@ export struct MobileShell {
     }
     if (this.sheet.length > 0 || this.featureSheetVisible || this.hostPickerOpen) {
       this.hostPickerOpen = false;
+      if (this.sheet === 'officeReveal' && this.officeDirty) { this.confirmOfficeClose(); return; }
       this.closeSheet();
       return;
     }
@@ -8085,7 +8088,7 @@ export struct MobileShell {
   /**
    * 交互式关闭（下滑/侧滑/点遮罩/返回键）开始收起时标记收起中。
    *
-   * 不挂 onWillDismiss：声明它后必须调用 action.dismiss()，系统会丢弃当前拖拽位移、
+   * 除了保护未保存的文档，不挂 onWillDismiss：声明它后必须调用 action.dismiss()，系统会丢弃当前拖拽位移、
    * 从完全展开位置重新播放关闭动画，表现为浮窗先向上弹一下再向下关闭。
    * onWillDisappear 统一处理手势、返回键及显式关闭。单向绑定避免旧面板退场结束时反写新面板可见性。
    */
@@ -8149,6 +8152,8 @@ export struct MobileShell {
     this.nameCurrent = undefined;
     this.displayedName = '';
     this.officeView = undefined;
+    this.officeDirty = false;
+    this.officeSaving = false;
     this.invalidateNewSessionConfirm();
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     this.sentDocument = undefined;
@@ -17728,6 +17733,22 @@ export struct MobileShell {
     this.showSheet('sentDocument');
   }
 
+  private confirmOfficeClose(): void {
+    const view = this.officeView;
+    if (!view?.current() || this.officeSaving || !this.officeDirty) { return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.mobile_copy_discard'),
+      message: $r('app.string.mobile_copy_discard_text'),
+      primaryButton: { value: $r('app.string.mobile_copy_keep'), action: (): void => {} },
+      secondaryButton: {
+        value: $r('app.string.mobile_copy_discard_ok'),
+        action: (): void => {
+          if (this.officeView === view && view.current() && this.officeDirty && !this.officeSaving) { this.closeSheet(); }
+        }
+      }
+    });
+  }
+
   private openOfficeReveal(item: TrajectoryItem): void {
     const owner = this.composerKey;
     const generation = this.connectGeneration;
@@ -17745,10 +17766,33 @@ export struct MobileShell {
       this.hub.terminalHostRevision() === host && this.messageWorkspace === root && this.snap.connected &&
       !this.snap.subagentParentId && this.hub.snapshot().trajectory.includes(item);
     this.officeHeight = 288;
+    this.officeDirty = false;
+    this.officeSaving = false;
+    let savedPath = '';
     this.officeView = {
       target: target, current: current,
       fit: (height: number): void => {
         if (current()) { this.officeHeight = height; }
+      },
+      protect: (dirty: boolean, saving: boolean): void => {
+        if (current()) {
+          this.officeDirty = dirty;
+          this.officeSaving = saving;
+        }
+      },
+      save: async (version: string, changes: OfficeChange[]): Promise<string> => {
+        if (savedPath || !current() || !this.officeSaving || !this.appForegroundActive ||
+          this.snap.subagentReadOnly || this.archiveSendBlocked()) { return ''; }
+        const result = await this.hub.saveOfficeCopy(session, host, target.path, version, changes);
+        if (!current()) { return ':unknown'; }
+        if (result.startsWith(root + '/')) { savedPath = result; }
+        return result;
+      },
+      locate: (path: string): void => {
+        if (!savedPath || path !== savedPath || !current() || !this.appForegroundActive) { return; }
+        const file: Record<string, string> = { 'path': path };
+        const target = resolveToolFileLink('doc_read', JSON.stringify(file), root);
+        if (target) { this.openFilesSheet(target); }
       },
       read: async (anchor: string, index: number, query: string): Promise<Object | undefined> => {
         if (!current()) { return undefined; }
@@ -28949,7 +28993,10 @@ export struct MobileShell {
       .border({ width: this.materialSupported ? 0 : 0.5, color: Light.TILE_BORDER })
       .accessibilityText('关闭')
       .responseRegion({ x: -6, y: -6, width: 52, height: 52 })
-      .onClick(() => { this.closeSheet(); })
+      .onClick(() => {
+        if (this.sheet === 'officeReveal' && this.officeDirty) { this.confirmOfficeClose(); return; }
+        this.closeSheet();
+      })
     }
     .width('100%')
     .height('100%')
@@ -29949,6 +29996,7 @@ export struct MobileShell {
             if (this.isSheetGuardTap(x, y, this.shellTouchDownAt)) {
               return;
             }
+            if (this.sheet === 'officeReveal' && this.officeDirty) { this.confirmOfficeClose(); return; }
             this.closeSheet();
           })
       }
@@ -29999,6 +30047,10 @@ export struct MobileShell {
           // 关闭系统蒙层（否则连续点击的第二下会落在刚出现的蒙层上把浮窗立刻点掉），
           // 改由页面内蒙层接管：短时间防误触 + 点击空白处关闭，下滑/返回键仍走系统自然手势。
           enableOutsideInteractive: true,
+          onWillDismiss: this.sheet === 'officeReveal' && this.officeDirty ? (action: DismissSheetAction): void => {
+            if (this.sheet === 'officeReveal' && this.officeDirty) { this.confirmOfficeClose(); }
+            else { action.dismiss(); }
+          } : undefined,
           onWillDisappear: (): void => { this.onFeatureSheetWillDisappear(); },
           onDisappear: () => { this.onFeatureSheetDisappear(); }
         })

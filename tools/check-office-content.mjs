@@ -133,6 +133,7 @@ try {
   assert.match(pythonCode, /from openpyxl import load_workbook/);
   assert.match(pythonCode, /from pptx import Presentation/);
   assert.match(pythonCode, /hashlib\.sha256/);
+  assert.ok(pythonCode.includes("suffix='.tmp'+suffix,dir=directory"), '临时副本须保留真实扩展名以供 openpyxl 回读');
   assert.match(pythonCode, /os\.link\(temporary,candidate\)/);
   assert.match(pythonCode, /version!=payload\.get\('version'\)/);
   assert.match(pythonCode, /sys\.path\[:\]=\[p for p in sys\.path if p and os\.path\.realpath\(p\) != cwd\]/);

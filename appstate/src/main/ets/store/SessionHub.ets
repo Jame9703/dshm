@@ -49,7 +49,7 @@ import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, 
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
 import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
 import type { AnsweredQuestion } from '../model/QuestionReply';
-import type { SessionDownload } from 'connection';
+import type { OfficeChange, SessionDownload } from 'connection';
 import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson, readPath } from 'connection';
 import {
@@ -4638,6 +4638,32 @@ export class SessionHub {
     if (!current()) { return undefined; }
     const result = await this.conn.officePage(path, anchor, page, query);
     return current() ? result : undefined;
+  }
+
+  private officeCopyWriter?: SessionActivity;
+
+  /** 只允许在当前本机会话的工作区另存。发出后切换会话，不能断言磁盘上未生成副本。 */
+  async saveOfficeCopy(session: string, host: number, path: string, version: string,
+    changes: OfficeChange[]): Promise<string> {
+    const owner = this.activity;
+    const conn = this.conn;
+    const root = this.fileRootFor(session);
+    const current = (): boolean => this.mobileAttachmentScoped && !this.mobileHostId && this.unaryReady &&
+      this.conn === conn && this.activity === owner && this.hostRevision === host &&
+      !!session && this.selectedSessionId === session && !this.selectedSubagentParentId &&
+      !this.sessions.some((row: SessionListItem): boolean => row.id === session && row.origin === 'subagent') &&
+      !this.archiveBlocksSend(session, '') && root.length > 1 && path.startsWith(root + '/') &&
+      root === this.fileRootFor(session);
+    if (this.officeCopyWriter === owner || !current()) { return ''; }
+    this.officeCopyWriter = owner;
+    try {
+      const result = await conn.saveOfficeCopy(path, version, changes);
+      return current() ? result : ':unknown';
+    } catch (_err) {
+      return ':unknown';
+    } finally {
+      if (this.officeCopyWriter === owner) { this.officeCopyWriter = undefined; }
+    }
   }
 
   private beginFileBrowser(scope: string): WorkspaceFileBrowser | undefined {

@@ -1,10 +1,20 @@
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { maskedDisplay, needsMask } from './MobileSecretDisplay';
 import { getString } from 'connection';
+import type { OfficeChange } from 'connection';
+import { MobileOfficeDraft } from './MobileOfficeDraft';
 import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 import { MobileSheetActions } from './MobileSheetActions';
 import { documentWindow, isOfficePageOverflow, officeReference } from './MobileRevealModel';
 import type { OfficeTarget, OfficePassage, OfficeWindow } from './MobileRevealModel';
+
+@Extend(Button)
+function officeActionStyle(primary: boolean) {
+  .layoutWeight(1).height(46).fontSize(15).fontWeight(primary ? 600 : 500)
+  .fontColor(primary ? Color.White : neutralText())
+  .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : (primary ? Light.ACCENT : Light.SURFACE_ALT))
+  .systemMaterial(actionButtonMaterial(primary ? accentTint() : neutralTint()))
+}
 
 export interface OfficeView {
   target: OfficeTarget;
@@ -12,15 +22,25 @@ export interface OfficeView {
   current: () => boolean;
   fit: (height: number) => void;
   insert: (text: string) => boolean;
+  save: (version: string, changes: OfficeChange[]) => Promise<string>;
+  protect: (dirty: boolean, saving: boolean) => void;
+  locate: (path: string) => void;
 }
 
 @Component
 export struct MobileOfficeReveal {
   view: OfficeView = {
     target: { path: '', anchor: '', quote: '', note: '' }, read: async (): Promise<Object | undefined> => undefined,
+    save: async (): Promise<string> => '', protect: (): void => {}, locate: (): void => {},
     fit: (_height: number): void => {}, current: (): boolean => false, insert: (_text: string): boolean => false
   };
   @State private phase: string = 'loading';
+  @State private editorText: string = '';
+  @State private error: string = '';
+  @State private editCount: number = 0;
+  @State private uncertain: boolean = false;
+  @State private savedPath: string = '';
+  private draft?: MobileOfficeDraft;
   @State private rows: OfficePassage[] = [];
   @State private selected: number = -1;
   @State private page: number = 0;
@@ -45,6 +65,7 @@ export struct MobileOfficeReveal {
   aboutToAppear(): void {
     this.live = true;
     const target = this.view.target;
+    this.draft = new MobileOfficeDraft(target.path);
     if (target.outline?.length) { this.showOutline(); }
     else { this.load(target.anchor, target.page ?? 0, target.query ?? ''); }
   }
@@ -52,6 +73,8 @@ export struct MobileOfficeReveal {
   aboutToDisappear(): void {
     this.live = false;
     this.ticket++;
+    this.draft?.clear();
+    this.editorText = '';
   }
 
   private fit(): void {
@@ -60,6 +83,8 @@ export struct MobileOfficeReveal {
     for (const row of this.rows) {
       height += 47 + 24 * Math.max(1, Math.ceil(row.value.length / 20), row.value.split('\n').length);
     }
+    if (this.editCount && this.phase === 'outline') { height += 66; }
+    if (this.error || this.uncertain) { height += 48; }
     this.view.fit(height > 645 ? 0 : Math.max(330, height));
   }
 
@@ -78,7 +103,8 @@ export struct MobileOfficeReveal {
 
   private async load(anchor: string, index: number, query: string): Promise<void> {
     const view = this.view;
-    if (!this.live || !view.current() || this.phase === 'stale') { return; }
+    if (!this.live || !view.current() || this.phase === 'stale' || this.phase === 'editing' ||
+      this.phase === 'saving' || this.phase === 'saved') { return; }
     this.phase = 'loading';
     this.searching = false;
     this.requestedAnchor = anchor;
@@ -93,10 +119,7 @@ export struct MobileOfficeReveal {
       if (page || overflow) {
         const version = getString(raw, 'version') ?? '';
         if (this.version && this.version !== version) {
-          this.rows = [];
-          this.selected = -1;
-          this.phase = 'stale';
-          this.view.fit(310);
+          this.stale();
           return;
         }
         if (page) {
@@ -128,6 +151,7 @@ export struct MobileOfficeReveal {
 
   private retry(): void {
     if (this.phase === 'stale') {
+      if (this.editCount) { return; }
       this.version = '';
       this.returnQuery = '';
       this.phase = 'loading';
@@ -167,10 +191,124 @@ export struct MobileOfficeReveal {
 
   private quote(): void {
     const row = this.rows[this.selected];
-    if (this.phase === 'ready' && row && row.value.trim() && this.live && this.view.current() &&
+    if (!this.editCount && this.phase === 'ready' && row && row.value.trim() && this.live && this.view.current() &&
       !this.view.insert(officeReference(this.view.target.path, row))) {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_reveal_busy') });
     }
+  }
+
+
+  private editable(): boolean {
+    const item = this.rows[this.selected];
+    return this.phase === 'ready' && !!item && this.draft?.canEdit(item) === true;
+  }
+
+  private beginEdit(): void {
+    const item = this.rows[this.selected];
+    if (!this.live || this.uncertain || !this.view.current() || !this.editable() || !this.draft || !item) { return; }
+    this.editorText = this.draft.value(item);
+    this.error = '';
+    this.searching = false;
+    this.phase = 'editing';
+    this.view.protect(true, false);
+    this.view.fit(436);
+  }
+
+  private finishEdit(commit: boolean): void {
+    const item = this.rows[this.selected];
+    if (!this.live || !this.view.current() || this.phase !== 'editing' || !item || !this.draft) { return; }
+    if (commit) {
+      this.error = this.draft.set(item, this.editorText);
+      if (this.error) { return; }
+      this.editCount = this.draft.count();
+    }
+    this.getUIContext().getFocusController().clearFocus();
+    this.error = '';
+    this.editorText = '';
+    this.phase = 'ready';
+    this.view.protect(this.editCount > 0, false);
+    this.fit();
+  }
+
+  private async saveCopy(): Promise<void> {
+    const view = this.view;
+    if (!this.live || !view.current() || !this.draft || !this.version || !this.editCount || this.uncertain ||
+      (this.phase !== 'ready' && this.phase !== 'empty' && this.phase !== 'outline' && this.phase !== 'failed')) { return; }
+    const changes = this.draft.changes();
+    if (changes.length !== this.editCount) { return; }
+    const token = ++this.ticket;
+    const version = this.version;
+    const previous = this.phase;
+    this.phase = 'saving';
+    this.error = '';
+    this.searching = false;
+    this.getUIContext().getFocusController().clearFocus();
+    view.protect(true, true);
+    let saved = ':unknown';
+    try {
+      saved = await view.save(version, changes);
+    } catch (_err) { /* 不自动重发。响应丢失时磁盘上可能已有副本。 */ }
+    if (!this.live || this.view !== view || !view.current() || this.ticket !== token) { return; }
+    view.protect(true, false);
+    if (saved === ':stale') {
+      this.stale();
+    } else if (saved === ':unknown' || saved === '') {
+      this.phase = previous;
+      this.uncertain = saved === ':unknown';
+      this.error = saved ? 'unknown' : 'failure';
+      this.fit();
+    } else {
+      this.draft.clear();
+      this.editCount = 0;
+      this.rows = [];
+      this.selected = -1;
+      this.savedPath = saved;
+      this.phase = 'saved';
+      view.protect(false, false);
+      view.fit(308);
+    }
+  }
+
+  private insertSavedPath(): void {
+    if (!this.live || this.phase !== 'saved' || !this.savedPath || needsMask(this.savedPath) ||
+      !this.view.current()) { return; }
+    if (!this.view.insert(this.savedPath)) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_reveal_busy') });
+    }
+  }
+
+  private stale(): void {
+    this.rows = [];
+    this.selected = -1;
+    this.phase = 'stale';
+    this.error = '';
+    this.view.fit(this.editCount ? 0 : 310);
+  }
+
+  private reload(): void {
+    if (!this.live || !this.view.current() || this.phase !== 'stale') { return; }
+    this.draft?.clear();
+    this.editCount = 0;
+    this.view.protect(false, false);
+    this.retry();
+  }
+
+  private requestReload(): void {
+    if (!this.editCount) { this.reload(); return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.mobile_copy_discard'),
+      message: $r('app.string.mobile_copy_discard_text'),
+      primaryButton: { value: $r('app.string.mobile_copy_cancel'), action: (): void => {} },
+      secondaryButton: { value: $r('app.string.mobile_copy_discard_ok'), action: (): void => { this.reload(); } }
+    });
+  }
+
+  private errorLabel(): Resource {
+    if (this.error === 'formula') { return $r('app.string.mobile_copy_edit_formula'); }
+    if (this.error === 'limit') { return $r('app.string.mobile_copy_edit_limit'); }
+    if (this.error === 'failure') { return $r('app.string.mobile_copy_failure'); }
+    if (this.error === 'unknown') { return $r('app.string.mobile_copy_unknown'); }
+    return $r('app.string.mobile_copy_edit_invalid');
   }
 
   private heading(item: OfficePassage): ResourceStr {
@@ -203,6 +341,9 @@ export struct MobileOfficeReveal {
         Text(this.heading(item)).fontSize(13).fontWeight(500)
           .fontColor(this.selected === index ? Light.ACCENT : Light.TEXT_SECONDARY)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        if (this.editCount && this.phase === 'ready' && this.draft?.changed(item.id)) {
+          Text($r('app.string.mobile_copy_changed')).fontSize(12).fontWeight(500).fontColor(Light.ACCENT)
+        }
         if (this.phase === 'outline') {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([Light.TEXT_TERTIARY])
         } else if (this.selected === index) {
@@ -210,7 +351,8 @@ export struct MobileOfficeReveal {
         }
       }.width('100%')
       if (item.value.length) {
-        Text(maskedDisplay(item.value)).fontSize(16).lineHeight(24).fontColor(Light.TEXT)
+        Text(this.editCount && this.phase === 'ready' && this.draft ? this.draft.value(item) : maskedDisplay(item.value))
+          .fontSize(16).lineHeight(24).fontColor(Light.TEXT)
           .wordBreak(WordBreak.BREAK_WORD)
       }
     }
@@ -299,12 +441,127 @@ export struct MobileOfficeReveal {
     }.width('100%').height(40).padding({ left: 6 })
   }
 
+  @Builder
+  EditPassage() {
+    Row({ space: 8 }) {
+      Text(this.heading(this.rows[this.selected])).fontSize(15).fontColor(Light.ACCENT)
+        .fontWeight(500).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.editorText !== this.rows[this.selected].value) {
+        Button($r('app.string.mobile_copy_revert')).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+          .backgroundColor(Color.Transparent).height(36).focusOnTouch(false)
+          .onClick((): void => { this.editorText = this.rows[this.selected].value; this.error = ''; })
+      }
+    }.width('100%').height(36).padding({ left: 8 })
+    TextArea({ text: this.editorText })
+      .id('mobile-office-text').layoutWeight(1).width('100%').fontSize(16).lineHeight(24)
+      .fontColor(Light.TEXT).backgroundColor(Light.FIELD_BG).borderRadius(16).padding(14)
+      .caretColor(Light.ACCENT).defaultFocus(true)
+      .onChange((value: string): void => { this.editorText = value; this.error = ''; })
+    Text(this.error ? this.errorLabel() : $r('app.string.mobile_copy_hint'))
+      .fontSize(12).lineHeight(17).fontColor(this.error ? Light.DANGER : Light.TEXT_SECONDARY)
+      .width('100%').padding({ left: 6, right: 6 })
+    MobileSheetActions({ actionHeight: 46 }) {
+      Row({ space: 10 }) {
+        Button($r('app.string.mobile_copy_cancel')).officeActionStyle(false)
+          .onClick((): void => { this.finishEdit(false); })
+        Button($r('app.string.mobile_copy_done')).officeActionStyle(true)
+          .enabled(!!this.editorText.trim()).onClick((): void => { this.finishEdit(true); })
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  CopyResult() {
+    Column({ space: 8 }) {
+      SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(28).fontColor([Light.SUCCESS])
+      Text($r('app.string.mobile_copy_saved')).fontSize(17).fontWeight(600).fontColor(Light.TEXT)
+      Text(maskedDisplay(this.savedPath.slice(this.savedPath.lastIndexOf('/') + 1)))
+        .fontSize(14).fontColor(Light.TEXT_SECONDARY).textAlign(TextAlign.Center)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+    MobileSheetActions({ actionHeight: 46 }) {
+      Row({ space: 10 }) {
+        if (!needsMask(this.savedPath)) {
+          Button($r('app.string.mobile_copy_insert')).officeActionStyle(false)
+            .onClick((): void => { this.insertSavedPath(); })
+        }
+        Button($r('app.string.mobile_copy_locate')).officeActionStyle(true).onClick((): void => {
+          if (this.live && this.view.current() && this.phase === 'saved') { this.view.locate(this.savedPath); }
+        })
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  ReaderActions() {
+    MobileSheetActions({ actionHeight: 46 }) {
+      Row({ space: 9 }) {
+        if (this.phase === 'ready' && this.query) {
+          Button($r('app.string.mobile_office_context')).officeActionStyle(false)
+            .enabled(this.selected >= 0).onClick((): void => { this.context(); })
+        } else if (this.phase === 'failed' && (this.returnQuery || this.view.target.outline?.length)) {
+          Button(this.returnQuery ? $r('app.string.mobile_office_back') : $r('app.string.mobile_office_see_outline'))
+            .officeActionStyle(false)
+            .onClick((): void => { if (this.returnQuery) { this.backToMatches(); } else { this.showOutline(); } })
+        }
+        if (this.phase === 'ready') {
+          // 直接绑定选区，避免传给 Builder 的值参数在底栏首次挂载后不再刷新。
+          Button(this.selected >= 0 && !this.editable() ? $r('app.string.mobile_copy_readonly') :
+            $r('app.string.mobile_copy_edit')).officeActionStyle(false)
+            .enabled(this.editable() && !this.uncertain)
+            .onClick((): void => { this.beginEdit(); })
+        }
+        if (this.phase === 'failed' || this.phase === 'stale') {
+          Button(this.phase === 'stale' ? $r('app.string.mobile_office_reload') : $r('app.string.mobile_table_retry'))
+            .officeActionStyle(!this.editCount || this.phase === 'stale')
+            .onClick((): void => {
+              if (this.phase === 'stale') { this.requestReload(); } else { this.retry(); }
+            })
+        }
+        if (this.editCount && this.phase !== 'stale') {
+          Button($r('app.string.mobile_copy_save', this.editCount)).officeActionStyle(true)
+            .enabled(!this.uncertain).onClick((): void => { this.saveCopy(); })
+        } else if (this.phase === 'ready') {
+          Button($r('app.string.mobile_reveal_quote')).officeActionStyle(true)
+            .enabled(!!this.rows[this.selected]?.value.trim()).onClick((): void => { this.quote(); })
+        }
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  StaleContent() {
+    Text($r('app.string.mobile_office_changed')).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+      .textAlign(TextAlign.Center).padding(8)
+    if (this.editCount) {
+      Scroll() {
+        Column({ space: 14 }) {
+          ForEach(this.draft?.changes() ?? [], (change: OfficeChange) => {
+            Column({ space: 6 }) {
+              Text(maskedDisplay(change.id)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+              Text(maskedDisplay(change.value)).fontSize(16).fontColor(Light.TEXT).copyOption(CopyOptions.LocalDevice)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (change: OfficeChange): string => change.id)
+        }.padding(14).width('100%')
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+    }
+  }
+
   build() {
     Column({ space: 8 }) {
       if (this.phase === 'ready' || this.phase === 'empty' || this.phase === 'outline') {
         this.Toolbar()
       }
-      if (this.phase === 'loading') {
+      if (this.phase === 'editing') {
+        this.EditPassage()
+      } else if (this.phase === 'saving') {
+        LoadingProgress().width(32).height(32).color(Light.ACCENT)
+        Text($r('app.string.mobile_copy_saving')).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+      } else if (this.phase === 'saved') {
+        this.CopyResult()
+      } else if (this.phase === 'stale') {
+        this.StaleContent()
+      } else if (this.phase === 'loading') {
         LoadingProgress().width(32).height(32).color(Light.ACCENT)
       } else if (this.phase === 'ready' || this.phase === 'outline') {
         if (this.note) {
@@ -323,37 +580,17 @@ export struct MobileOfficeReveal {
         })
       } else {
         Text(this.phase === 'empty' ? (this.query ? $r('app.string.mobile_office_missing') :
-          $r('app.string.mobile_office_no_text')) : this.phase === 'stale' ?
-          $r('app.string.mobile_office_changed') : $r('app.string.mobile_reveal_failed'))
+          $r('app.string.mobile_office_no_text')) : $r('app.string.mobile_reveal_failed'))
           .fontColor(Light.TEXT_SECONDARY).fontSize(15).textAlign(TextAlign.Center).layoutWeight(1)
       }
-      if (this.phase === 'ready' || this.phase === 'failed' || this.phase === 'stale') {
-        MobileSheetActions({ actionHeight: 46 }) {
-          Row({ space: 10 }) {
-            if (this.phase === 'ready' && this.query) {
-              Button($r('app.string.mobile_office_context')).layoutWeight(1).height(46).fontSize(15)
-                .fontColor(neutralText()).enabled(this.selected >= 0)
-                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
-                .systemMaterial(actionButtonMaterial(neutralTint()))
-                .onClick((): void => { this.context(); })
-            } else if (this.phase === 'failed' && (this.returnQuery || this.view.target.outline?.length)) {
-              Button(this.returnQuery ? $r('app.string.mobile_office_back') : $r('app.string.mobile_office_see_outline'))
-                .layoutWeight(1).height(46).fontSize(15).fontColor(neutralText())
-                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
-                .systemMaterial(actionButtonMaterial(neutralTint()))
-                .onClick((): void => { if (this.returnQuery) { this.backToMatches(); } else { this.showOutline(); } })
-            }
-            Button(this.phase === 'ready' ? $r('app.string.mobile_reveal_quote') :
-              this.phase === 'stale' ? $r('app.string.mobile_office_reload') : $r('app.string.mobile_table_retry'))
-              .layoutWeight(1).height(46).fontSize(16).fontWeight(600).fontColor(Color.White)
-              .enabled(this.phase !== 'ready' || !!this.rows[this.selected]?.value.trim())
-              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
-              .systemMaterial(actionButtonMaterial(accentTint()))
-              .onClick((): void => {
-                if (this.phase === 'ready') { this.quote(); } else { this.retry(); }
-              })
-          }.width('100%')
-        }
+      if (this.phase !== 'editing' && this.phase !== 'saving' && this.phase !== 'loading' &&
+        this.phase !== 'stale' && (this.error || this.uncertain)) {
+        Text(this.uncertain ? $r('app.string.mobile_copy_unknown') : this.errorLabel())
+          .fontSize(13).lineHeight(18).fontColor(Light.DANGER).width('100%').padding({ left: 8, right: 8 })
+      }
+      if (this.phase === 'ready' || this.phase === 'failed' || this.phase === 'stale' ||
+        (this.editCount > 0 && (this.phase === 'empty' || this.phase === 'outline'))) {
+        this.ReaderActions()
       }
     }
     .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)

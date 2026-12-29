@@ -16,6 +16,8 @@ import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
 import { readOfficePage } from './OfficeRead';
+import { writeOfficeCopy } from './OfficeCopy';
+import type { OfficeChange } from './OfficeCopy';
 import { workspacePost } from './WorkspacePart';
 import { requestChangeReview } from './ChangeReview';
 import { uploadSessionImage } from './ImageUpload';
@@ -270,6 +272,15 @@ export class Connection {
     const mux = this.mux;
     const page = await readOfficePage(address, this.jar, path, anchor, pageIndex, query);
     return this.address === address && this.mux === mux ? page : undefined;
+  }
+
+  async saveOfficeCopy(path: string, version: string, changes: OfficeChange[]): Promise<string> {
+    const address = this.address;
+    const mux = this.mux;
+    const jar = this.jar;
+    const auth = this.auth;
+    const result = await writeOfficeCopy(address, jar, path, version, changes);
+    return this.address === address && this.mux === mux && this.jar === jar && this.auth === auth ? result : ':unknown';
   }
 
   async workspaceBytes(scope: string, path: string, absolute: string, version: string,

@@ -17,6 +17,8 @@ export interface OfficePassage {
   id: string;
   label: string;
   value: string;
+  /** 旧回执与历史大纲没有写入许可，仅明确的 false 可进入编辑检查。 */
+  readOnly?: boolean;
 }
 
 export interface OfficePage {
@@ -72,13 +74,20 @@ export function officePage(raw: Object | undefined, anchor: string): OfficePage 
   if (anchor && /\d$/.test(anchor) && /^\d/.test(focus.substring(anchor.length))) { return undefined; }
   const items: OfficePassage[] = [];
   const seen = new Set<string>();
+  const pageTruncated = getField(raw, 'truncated') !== undefined && getBoolean(raw, 'truncated') !== false;
   for (const entry of entries) {
     const id = getString(entry, 'id') ?? '';
     const label = getString(entry, 'label') ?? '';
     const value = getString(entry, 'value');
     if (!id || !cleanId(id) || seen.has(id) || value === undefined || value.length > 8192) { return undefined; }
     seen.add(id);
-    items.push({ id: id, label: label.slice(0, 300), value: value });
+    const passage: OfficePassage = { id: id, label: label.slice(0, 300), value: value };
+    const readOnly = getBoolean(entry, 'readOnly');
+    if (readOnly !== undefined) {
+      passage.readOnly = readOnly || pageTruncated ||
+        (getField(entry, 'truncated') !== undefined && getBoolean(entry, 'truncated') !== false);
+    }
+    items.push(passage);
   }
   const index = items.findIndex((item: OfficePassage): boolean => item.id === focus);
   if (focus && index < 0) { return undefined; }
