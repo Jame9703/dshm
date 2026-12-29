@@ -288,17 +288,17 @@ function verifyStatic(source) {
     'historyImage 浮窗必须与 terminal 相同使用 TRANSLATE_AND_RESIZE');
   const insert = method(source, 'insertHistoryImageText');
   assert.match(insert,
-    /      this\.syncEditor\(\);\n      if \(this\.mobileDraftStore !== undefined\) \{\n        this\.persistMobileDraft\(draft\);\n      \}\n      this\.historyImageDraftInserted = true;\n    \} finally \{\n      this\.historyImageInserting = false;\n    \}/,
+    /      this\.syncEditor\(\);\n      if \(this\.mobileDraftStore !== undefined\) \{\n        this\.persistMobileDraft\(draft\);\n      \}\n      this\.sheetDraftInserted = true;\n    \} finally \{\n      this\.historyImageInserting = false;\n    \}/,
     'OCR 草稿插入成功后必须同步输入框、写入草稿缓存并记录待重测标记');
   assert.ok(insert.indexOf('this.syncEditor();') < insert.indexOf('this.persistMobileDraft(draft);')
-    && insert.indexOf('this.persistMobileDraft(draft);') < insert.indexOf('this.historyImageDraftInserted = true;')
-    && insert.indexOf('this.historyImageDraftInserted = true;') < insert.indexOf('this.dismissHistoryImage();'),
+    && insert.indexOf('this.persistMobileDraft(draft);') < insert.indexOf('this.sheetDraftInserted = true;')
+    && insert.indexOf('this.sheetDraftInserted = true;') < insert.indexOf('this.dismissHistoryImage();'),
     'OCR 待重测标记必须在同步输入框并写入草稿缓存之后、关闭浮窗之前设置');
   const disappear = method(source, 'onFeatureSheetDisappear');
   for (const part of [
     'this.restoreComposerFocus();',
-    'if (this.historyImageDraftInserted) {',
-    'this.historyImageDraftInserted = false;',
+    'if (this.sheetDraftInserted) {',
+    'this.sheetDraftInserted = false;',
     'this.scheduleConversationEditorMeasure();',
     'this.onImeUnderlaySheetClosed();'
   ]) {
@@ -307,7 +307,7 @@ function verifyStatic(source) {
   assert.ok(disappear.indexOf('this.restoreComposerFocus();') < disappear.indexOf('this.scheduleConversationEditorMeasure();')
     && disappear.indexOf('this.scheduleConversationEditorMeasure();') < disappear.indexOf('this.onImeUnderlaySheetClosed();'),
     'OCR 浮窗退场后必须在恢复焦点之后重测正文行数');
-  assert.ok(source.includes('private historyImageDraftInserted: boolean = false;'),
+  assert.ok(source.includes('private sheetDraftInserted: boolean = false;'),
     'OCR 待重测标记必须显式声明');
 }
 
@@ -757,7 +757,7 @@ if (process.argv.includes('--self-test')) {
     ['} else if (hasImageContent) {', '} else if (false) {'],
     ["|| this.sheet === 'historyImage'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE",
       "\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE"],
-    ['if (this.historyImageDraftInserted) {\n      this.historyImageDraftInserted = false;\n      this.scheduleConversationEditorMeasure();\n    }', '']
+    ['if (this.sheetDraftInserted) {\n      this.sheetDraftInserted = false;\n      this.scheduleConversationEditorMeasure();\n    }', '']
   ];
   for (const [from, to] of sourceMutations) {
     const mutant = shellSource.replaceAll(from, to);

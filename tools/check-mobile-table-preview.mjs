@@ -73,6 +73,14 @@ function test(source) {
   view.toggle(120);
   view.add();
   assert.equal(draft.pop(), JSON.stringify(rows[119]));
+  view.workbook = true;
+  view.sheetIndex = 0;
+  view.sheets = [{formatted:true, displays:{'119:0':'0001'}}];
+  view.add();
+  assert.deepEqual(JSON.parse(draft.pop()), ['0001','x\ny']);
+  view.rawValues = true;
+  view.add();
+  assert.deepEqual(JSON.parse(draft.pop()), ['q','x\ny']);
   view.alive = false;
   view.add();
   assert.deepEqual(draft, []);

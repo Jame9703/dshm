@@ -6,7 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 const read = name => readFileSync(new URL('../phone/src/main/ets/mobile/Mobile' + name + '.ets', import.meta.url), 'utf8');
-const code = read('Workbook');
+const format = read('WorkbookFormat');
+const code = format + '\n' + read('Workbook');
 const panel = read('TablePreview');
 
 function zip(parts) {
@@ -96,6 +97,28 @@ async function verify(source) {
   assert.equal(decoded[0].formulas['0:2'], '=2*2');
   assert.deepEqual(decoded[1].rows[0], ['','','','']);
   assert.equal(await run(source, {sheet:sheets('70000')})(bytes), 'bookLimit');
+  const styledLinks = structuredClone(links);
+  styledLinks._elements.push(el('Relationship',{Id:'styles',Type:'/styles',Target:'styles.xml'}));
+  const styles = el('styleSheet',{},
+    el('numFmts',{}, el('numFmt',{numFmtId:'164',formatCode:'000000'})),
+    el('cellXfs',{}, ...['0','164','14','10','4'].map(numFmtId => el('xf',{numFmtId}))));
+  const styled = el('worksheet',{},el('sheetData',{},el('row',{r:'1'},
+    el('c',{r:'A1',s:'1'},text('v','42')),
+    el('c',{r:'B1',s:'2'},text('v','46023')),
+    el('c',{r:'C1',s:'3'},text('f','1/8'),text('v','0.125')),
+    el('c',{r:'D1',s:'4'},text('v','1234.567')),
+    el('c',{r:'E1',s:'1',t:'s'},text('v','0')))));
+  const styleBytes = zip([...fixture,['xl/styles.xml','styles']]);
+  const styleParts = { links:styledLinks, styles, sheet:styled };
+  const [first] = structuredClone(await run(source,styleParts)(styleBytes));
+  assert.deepEqual(first.rows[0], ['42','46023','0.125','1234.567','0123']);
+  assert.equal(first.formatted,true);
+  assert.deepEqual(first.displays, {'0:0':'000042','0:1':'1/1/26','0:2':'12.50%','0:3':'1,234.57'});
+  assert.equal(first.formulas['0:2'], '=1/8');
+  const offsetBook = structuredClone(book);
+  offsetBook._elements.push(el('workbookPr',{date1904:'1'}));
+  const [offset] = await run(source,{...styleParts,book:offsetBook})(styleBytes);
+  assert.equal(offset.displays['0:1'],'1/2/30');
   const external = structuredClone(links);
   external._elements[1]._attributes.TargetMode = 'External';
   assert.equal(await run(source,{links:external})(bytes),'invalid');
@@ -118,9 +141,30 @@ function switchSheets(ui) {
   assert.equal(p.first,0);
   assert.equal(p.rows[0][0],'b');
 }
+function checkFormats(text) {
+  const render = runInNewContext(stripTypeScriptTypes(text.replaceAll('export ','')) + '\nworkbookDisplay');
+  for (const [raw, fmt, expected, epoch = false] of [
+    ['60','yyyy-mm-dd','1900-02-29'], ['61','yyyy-mm-dd','1900-03-01'],
+    ['0','yyyy-mm-dd','1904-01-01',true], ['1','yyyy-mm-dd','1900-01-01'],
+    ['46023.75','yyyy-mm-dd hh:mm:ss','2026-01-01 18:00:00'],
+    ['46023.5','yyyy"年"m"月"d"日"','2026年1月1日'],
+    ['0.75','h:mm AM/PM','6:00 PM'], ['1.5','[h]:mm:ss','36:00:00'],
+    ['0','00000','00000'],['-42','0000','-0042'],['1.005','0.00','1.01'],
+    ['99.999','0.00','100.00'],['0.00005','0.00%','0.01%'],
+    ['1234.567','¥#,##0.00','¥1,234.57'],['-1234.5','0.00;[Red](#,##0.00)','(1,234.50)'],
+    ['1.20','0.0##','1.2'],['10240','0.00E+00','1.02E+04'],
+    ['0.025','0.0E+00','2.5E-02'], ['1e-3','0.0%','0.1%'],
+    ['1234567890123456789','0000','1234567890123456789'],
+    ['123','[>1]0.0','123'],['42','0" kg"','42'],['#N/A','0.00','#N/A'],
+    ['0.002','General','0.002'],['0042','@','0042']
+  ]) assert.equal(render(raw, fmt, epoch),expected,raw+' '+fmt);
+}
+checkFormats(format);
 await verify(code);
 switchSheets(panel);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>checkFormats(format.replace("days === 60 ? 29", "days === 60 ? 28")),assert.AssertionError);
+  await assert.rejects(verify(code.replace('if (shown !== value)', 'if (false)')), assert.AssertionError);
   await assert.rejects(verify(code.replace('state && state !==', 'false && state !==')), assert.AssertionError);
   await assert.rejects(verify(code.replace('!== part.crc', '< 0')), assert.AssertionError);
   assert.throws(() => switchSheets(panel.replace('this.selected = [];','')), assert.AssertionError);

@@ -69,12 +69,14 @@ export function tableColumn(index: number): string {
   return title;
 }
 
-export function tableSelection(rows: string[][], selected: number[]): string {
+export function tableSelection(rows: string[][], selected: number[], displays?: Record<string, string>): string {
   const values: string[] = [];
   let length = 0;
   for (const index of selected.slice().sort((a: number, b: number): number => a - b)) {
     if (!rows[index]) { return ''; }
-    const record = JSON.stringify(rows[index]);
+    const valuesForRow = displays ? rows[index].map((raw: string, column: number): string =>
+      displays[String(index) + ':' + column] ?? raw) : rows[index];
+    const record = JSON.stringify(valuesForRow);
     length += record.length + 1;
     if (length > 32000) { return ''; }
     values.push(record);

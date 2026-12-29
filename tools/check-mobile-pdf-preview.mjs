@@ -186,9 +186,11 @@ function draftGuard(text) {
   assert.equal(insert('another.pdf', 'not mine'), false);
   assert.equal(insert('first.pdf', 'new'), true);
   assert.equal(ui.sessionInput.text, 'original\nnew');
+  assert.equal(ui.sessionInput.caret, ui.sessionInput.text.length);
   ui.sessionInput = { text: '' };
   assert.equal(insert('first.pdf', 'late'), false);
   assert.equal(closes, 1);
+  assert.equal(ui.sheetDraftInserted, true);
 }
 const workerSource = read('PdfText');
 await checkText(workerSource);

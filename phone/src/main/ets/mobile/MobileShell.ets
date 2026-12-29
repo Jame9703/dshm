@@ -1512,7 +1512,7 @@ export struct MobileShell {
   private historyImageGeneration: number = -1;
   private historyImageTicket: number = 0;
   private historyImageInserting: boolean = false;
-  private historyImageDraftInserted: boolean = false;
+  private sheetDraftInserted: boolean = false;
   @State private historyImageActionBusy: boolean = false;
   private historyImageActionTicket: number = 0;
   private historyImageSaving: boolean = false;
@@ -7754,8 +7754,8 @@ export struct MobileShell {
     this.clearComposerFocusTimer();
     this.sheetDismissing = false;
     this.restoreComposerFocus();
-    if (this.historyImageDraftInserted) {
-      this.historyImageDraftInserted = false;
+    if (this.sheetDraftInserted) {
+      this.sheetDraftInserted = false;
       this.scheduleConversationEditorMeasure();
     }
     this.onImeUnderlaySheetClosed();
@@ -10683,7 +10683,10 @@ export struct MobileShell {
         this.sending || this.attachBusy || this.dictationActive() || this.connectBusy) { return false; }
       const prefix = draft.text && !draft.text.endsWith('\n') ? draft.text + '\n' : draft.text;
       this.editSessionInput(prefix + text);
+      draft.caret = draft.text.length;
       this.syncEditor();
+      // The native editor can still report the pre-insertion line count behind a sheet.
+      this.sheetDraftInserted = true;
       this.closeSheet();
       return true;
     };
@@ -16324,7 +16327,7 @@ export struct MobileShell {
       if (this.mobileDraftStore !== undefined) {
         this.persistMobileDraft(draft);
       }
-      this.historyImageDraftInserted = true;
+      this.sheetDraftInserted = true;
     } finally {
       this.historyImageInserting = false;
     }

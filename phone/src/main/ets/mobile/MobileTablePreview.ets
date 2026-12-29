@@ -9,6 +9,7 @@ import { Light, accentTint } from './MobileTheme';
 @Component
 export struct MobileTablePreview {
   @Prop workbook: boolean = false;
+  @State private rawValues: boolean = false;
   @State private sheetIndex: number = 0;
   @State private rowCount: number = 0;
   private sheets: WorkbookSheet[] = [];
@@ -86,6 +87,7 @@ export struct MobileTablePreview {
     this.first = 0;
     this.row = -1;
     this.column = -1;
+    this.rawValues = false;
     this.sheetIndex = index;
     this.populate(this.sheets[index].rows);
     if (this.phase === 'ready') { this.list.scrollEdge(Edge.Top); }
@@ -109,14 +111,24 @@ export struct MobileTablePreview {
     }
   }
 
+  private displays(): Record<string, string> | undefined {
+    if (!this.workbook || this.rawValues) { return undefined; }
+    const sheet = this.sheets[this.sheetIndex];
+    return sheet?.formatted ? sheet.displays : undefined;
+  }
+
+  private visibleCell(record: string[], row: number, col: number): string {
+    return this.displays()?.[String(row) + ':' + col] ?? record[col] ?? '';
+  }
+
   private cellText(): string {
     if (this.row < 0 || !this.rows[this.row]) { return ''; }
-    return this.rows[this.row][this.column] ?? '';
+    return this.visibleCell(this.rows[this.row], this.row, this.column);
   }
 
   private add(): void {
     if (!this.alive) { return; }
-    const value = this.selected.length ? tableSelection(this.rows, this.selected) : this.cellText();
+    const value = this.selected.length ? tableSelection(this.rows, this.selected, this.displays()) : this.cellText();
     if (!value.trim() || value.length > 32000) {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_table_large') });
     } else if (!this.insert(value)) {
@@ -126,7 +138,7 @@ export struct MobileTablePreview {
 
   @Builder
   Cell(record: string[], index: number, offset: number) {
-    Text(maskedDisplay(record[this.first + offset] ?? '').slice(0, 256))
+    Text(maskedDisplay(this.visibleCell(record, index, this.first + offset)).slice(0, 256))
       .layoutWeight(1).height(43).padding({ left: 6, right: 6 }).fontSize(13)
       .fontColor(Light.TEXT).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       .wordBreak(WordBreak.BREAK_ALL)
@@ -208,6 +220,12 @@ export struct MobileTablePreview {
           Text($r('app.string.mobile_table_size', this.rowCount, this.columnCount))
             .fontSize(13).fontColor(Light.TEXT_SECONDARY)
           Blank()
+          if (this.workbook && this.sheets[this.sheetIndex].formatted) {
+            Button(this.rawValues ? $r('app.string.mobile_book_formatted') : $r('app.string.mobile_book_raw'))
+              .height(32).padding({ left: 9, right: 9 }).fontSize(13)
+              .fontColor(Light.ACCENT).backgroundColor(Light.PRESS_BG)
+              .onClick((): void => { this.rawValues = !this.rawValues; })
+          }
           if (this.workbook && this.sheets[this.sheetIndex].missing > 0) {
             Text($r('app.string.mobile_book_missing', this.sheets[this.sheetIndex].missing))
               .fontSize(12).fontColor(Light.WARNING)

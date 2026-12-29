@@ -363,6 +363,14 @@
     {
       "name": "mobile_book_limit",
       "value": "工作簿超出预览容量，请拆分后重试。"
+    },
+    {
+      "name": "mobile_book_formatted",
+      "value": "显示格式"
+    },
+    {
+      "name": "mobile_book_raw",
+      "value": "查看原值"
     }
   ]
 }

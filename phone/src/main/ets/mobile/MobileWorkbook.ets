@@ -1,3 +1,4 @@
+import { builtinFormat, workbookDisplay } from './MobileWorkbookFormat';
 import { zlib } from '@kit.BasicServicesKit';
 import { util, taskpool } from '@kit.ArkTS';
 import xml from '@ohos.convertxml';
@@ -16,6 +17,8 @@ export interface WorkbookSheet {
   rows: string[][];
   missing: number;
   formulas: Record<string, string>;
+  displays: Record<string, string>;
+  formatted: boolean;
 }
 
 // Read only the XML parts referenced by the workbook. Never extract archive paths
@@ -162,7 +165,21 @@ function savedValue(cell: Object, strings: string[]): string {
   return value;
 }
 
+function workbookFormats(styles: Object): string[] {
+  const custom = new Map<number, string>();
+  for (const fmt of children(children(styles, 'numFmts')[0], 'numFmt')) {
+    const id = Number(attribute(fmt, 'numFmtId'));
+    if (Number.isInteger(id) && id >= 0) { custom.set(id, attribute(fmt, 'formatCode')); }
+  }
+  return children(children(styles, 'cellXfs')[0], 'xf').map((item: Object): string => {
+    const id = Number(attribute(item, 'numFmtId'));
+    return custom.get(id) ?? builtinFormat(id);
+  });
+}
+
 interface WorkbookBudget {
+  formats: string[];
+  use1904: boolean;
   cells: number;
   characters: number;
 }
@@ -172,6 +189,8 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
   if (remaining < 1) { throw new Error('limit'); }
   const rows: string[][] = [];
   const formulas: Record<string, string> = {};
+  const displays: Record<string, string> = {};
+  let formatted = false;
   let missing = 0;
   let width = 1;
   const data = children(document, 'sheetData')[0];
@@ -204,6 +223,19 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
           value = expression ? '=' + expression : '';
         }
       }
+      const type = attribute(cell, 't');
+      if (value && (!type || type === 'n') && budget.formats.length > 0) {
+        const style = Number(attribute(cell, 's'));
+        const code = budget.formats[style];
+        if (code) {
+          const shown = workbookDisplay(value, code, budget.use1904);
+          if (shown !== value) {
+            displays[String(r - 1) + ':' + (col - 1)] = shown;
+            budget.characters -= shown.length;
+            formatted = true;
+          }
+        }
+      }
       budget.characters -= value.length;
       if (budget.characters < 0) { throw new Error('limit'); }
       fields.push(value);
@@ -211,7 +243,7 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
   }
   if (!rows.length) { rows.push(['']); }
   for (const fields of rows) { while (fields.length < width) { fields.push(''); } }
-  return { name: name, rows: rows, missing: missing, formulas: formulas };
+  return { name: name, rows: rows, missing: missing, formulas: formulas, displays: displays, formatted: formatted };
 }
 
 function relatedPath(target: string): string {
@@ -227,6 +259,7 @@ export async function readWorkbook(data: Uint8Array): Promise<WorkbookSheet[] | 
     const rels = await archive.part('xl/_rels/workbook.xml.rels', 'Relationships');
     const targets = new Map<string, string>();
     let strings: string[] = [];
+    let formats: string[] = [];
     for (const rel of children(rels, 'Relationship')) {
       const type = attribute(rel, 'Type');
       if (attribute(rel, 'TargetMode') === 'External') { continue; }
@@ -234,13 +267,19 @@ export async function readWorkbook(data: Uint8Array): Promise<WorkbookSheet[] | 
         const id = attribute(rel, 'Id');
         if (!id || targets.has(id)) { throw new Error('archive'); }
         targets.set(id, relatedPath(attribute(rel, 'Target')));
+      } else if (type.endsWith('/styles')) {
+        formats = workbookFormats(await archive.part(relatedPath(attribute(rel, 'Target')), 'styleSheet'));
       } else if (type.endsWith('/sharedStrings')) {
         const table = await archive.part(relatedPath(attribute(rel, 'Target')), 'sst');
         strings = children(table, 'si').map((item: Object): string => richText(item));
       }
     }
     const sheets: WorkbookSheet[] = [];
-    const budget: WorkbookBudget = { cells: 250000, characters: 8388608 };
+    const properties = children(book, 'workbookPr')[0];
+    const epoch = properties ? attribute(properties, 'date1904') : '';
+    const budget: WorkbookBudget = {
+      cells: 250000, characters: 8388608, formats: formats, use1904: epoch === '1' || epoch === 'true'
+    };
     for (const entry of children(children(book, 'sheets')[0], 'sheet')) {
       const state = attribute(entry, 'state');
       if (state && state !== 'visible') { continue; }
