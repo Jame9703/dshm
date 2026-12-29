@@ -284,7 +284,7 @@ function verifyStatic(source) {
   assert.doesNotMatch(assistantGallery, /\bImage\(/, '助手图片画廊不得另建脱离缩略图对象身份的 Image 加载');
 
   // 历史图片 OCR 浮窗与终端共用键盘避让；插回草稿返回会话后重测既有 TextArea 原生行数。
-  assert.ok(source.includes(": this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,"),
+  assert.ok(source.includes(": this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage' ||\n              this.sheet === 'sentDocument' || this.sheet === 'files'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,"),
     'historyImage 浮窗必须与 terminal 相同使用 TRANSLATE_AND_RESIZE');
   const insert = method(source, 'insertHistoryImageText');
   assert.match(insert,
@@ -755,7 +755,8 @@ if (process.argv.includes('--self-test')) {
     ['if (this.previewableImage(file)) {\n            this.MessageThumbnail(file, single)',
       'if (true) {\n            this.MessageThumbnail(file, single)'],
     ['} else if (hasImageContent) {', '} else if (false) {'],
-    ["|| this.sheet === 'historyImage'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE",
+    ["|| this.sheet === 'historyImage' ||\n              this.sheet === 'sentDocument' || this.sheet === 'files'", "|| this.sheet === 'sentDocument' || this.sheet === 'files'"],
+    ["||\n              this.sheet === 'sentDocument' || this.sheet === 'files'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE",
       "\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE"],
     ['if (this.sheetDraftInserted) {\n      this.sheetDraftInserted = false;\n      this.scheduleConversationEditorMeasure();\n    }', '']
   ];

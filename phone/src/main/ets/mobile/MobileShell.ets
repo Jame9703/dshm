@@ -28908,7 +28908,8 @@ export struct MobileShell {
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission' || this.sheet === 'modelHelp'
             ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
-            : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
+            : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage' ||
+              this.sheet === 'sentDocument' || this.sheet === 'files'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384

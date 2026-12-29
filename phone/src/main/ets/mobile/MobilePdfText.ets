@@ -8,9 +8,12 @@ import fileIO from '@ohos.fileio';
 
 // PdfDocument's text API is synchronous and path-based. Never use a workspace name or URI here.
 @Concurrent
-export async function readPdfPages(cache: string, bytes: ArrayBuffer, first: number, limit: number): Promise<string> {
-  if (!cache.startsWith('/') || cache === '/' || !Number.isInteger(first) || first < 0 ||
-    !Number.isInteger(limit) || limit <= first || limit - first > 20 || bytes.byteLength > 16777216) { return ''; }
+export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: number[]): Promise<string> {
+  if (!cache.startsWith('/') || cache === '/' || indices.length < 1 || indices.length > 20 ||
+    bytes.byteLength > 16777216) { return ''; }
+  for (let i = 0; i < indices.length; i++) {
+    if (!Number.isSafeInteger(indices[i]) || indices[i] < 0 || (i > 0 && indices[i] <= indices[i - 1])) { return ''; }
+  }
   const path = cache + '/dshm-text-' + util.generateRandomUUID() + '.pdf';
   const fd = fileIO.openSync(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | 0o200 | fs.OpenMode.NOFOLLOW, 0o600);
   if (fd < 0) { return ''; }
@@ -20,10 +23,10 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, first: num
     } finally { fs.closeSync(fd); }
     const doc = new pdfService.PdfDocument();
     try {
-      if (doc.loadDocument(path) !== pdfService.ParseResult.PARSE_SUCCESS || limit > doc.getPageCount()) { return ''; }
+      if (doc.loadDocument(path) !== pdfService.ParseResult.PARSE_SUCCESS || indices[indices.length - 1] >= doc.getPageCount()) { return ''; }
       const pages: string[] = [];
       let total: number = 0;
-      for (let i = first; i < limit; i++) {
+      for (const i of indices) {
         if (taskpool.Task.isCanceled()) { return ''; }
         const page = doc.getPage(i);
         try {

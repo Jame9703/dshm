@@ -24,6 +24,26 @@ function documentBuffer(data: Uint8Array | undefined, size: number): ArrayBuffer
   return copy;
 }
 
+// UI page numbers are one-based. Keep the worker's zero-based request bounded,
+// unique and in source order, even for overlapping or out-of-order ranges.
+function selectedPdfPages(text: string, count: number): number[] | string {
+  if (!Number.isSafeInteger(count) || count < 1 || !text.trim() || text.length > 160) { return 'invalid'; }
+  const pages: number[] = [];
+  for (const part of text.replace(/[，、]/g, ',').split(',')) {
+    const match = /^([1-9]\d*)(?:\s*[-–—]\s*([1-9]\d*))?$/.exec(part.trim());
+    if (!match) { return 'invalid'; }
+    const first = Number(match[1]);
+    const last = match[2] ? Number(match[2]) : first;
+    if (first > last || last > count || !Number.isSafeInteger(last)) { return 'invalid'; }
+    if (last - first >= 20) { return 'limit'; }
+    for (let page = first; page <= last; page++) {
+      if (!pages.includes(page - 1)) { pages.push(page - 1); }
+      if (pages.length > 20) { return 'limit'; }
+    }
+  }
+  return pages.sort((a: number, b: number): number => a - b);
+}
+
 // API 26 consumes the original bytes directly. Older controllers require a private file.
 class PdfSource {
   private path: string = '';
@@ -64,6 +84,8 @@ export struct MobilePdfPreview {
   @Prop byteSize: number = 0;
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
   insert: (text: string) => boolean = (_text: string): boolean => false;
+  @State private pageMode: string = '';
+  @State private pageInput: string = '';
   @State private extracting: boolean = false;
   private task?: taskpool.Task;
   @State private phase: string = 'loading';
@@ -114,33 +136,42 @@ export struct MobilePdfPreview {
     }
   }
 
-  private async extract(): Promise<void> {
+  private choosePages(mode: string): void {
+    if (this.extracting || !this.alive || this.phase !== 'ready') { return; }
+    this.pageInput = '';
+    this.pageMode = mode;
+  }
+
+  private confirmPages(): void {
+    if (!this.alive || this.phase !== 'ready' || !this.pageMode || this.extracting) { return; }
+    const jump = this.pageMode === 'jump';
+    const pages = selectedPdfPages(this.pageInput, this.count);
+    if (typeof pages === 'string' || (jump && pages.length !== 1)) {
+      this.getUIContext().getPromptAction().showToast({
+        message: !jump && pages === 'limit' ? $r('app.string.mobile_pdf_range_limit') :
+          $r('app.string.mobile_pdf_bad_page', this.count)
+      });
+      return;
+    }
+    this.pageMode = '';
+    if (jump) {
+      this.turn(pages[0] - this.index);
+    } else {
+      this.extract(pages);
+    }
+  }
+
+  private async extract(indices: number[]): Promise<void> {
     if (!this.alive || this.phase !== 'ready' || this.extracting) { return; }
     this.extracting = true;
     const prompt = this.getUIContext().getPromptAction();
-    let start = this.index;
-    let limit = start + 1;
     try {
-      if (this.count > 1 && this.count <= 20) {
-        try {
-          const choice = await prompt.showActionMenu({
-            title: $r('app.string.mobile_pdf_choose'),
-            buttons: [
-              { text: $r('app.string.mobile_pdf_all', this.count), color: Light.TEXT },
-              { text: $r('app.string.mobile_pdf_one', start + 1), color: Light.TEXT }
-            ]
-          });
-          if (choice.index === 0) { start = 0; limit = this.count; }
-          else if (choice.index !== 1) { return; }
-        } catch (_err) { return; }
-      }
-      if (!this.alive) { return; }
       // Recheck file identity and transfer only a fresh buffer, never the native viewer's bytes.
       const bytes = documentBuffer(await this.read(), this.byteSize);
       if (!this.alive) { return; }
       const ctx = this.getUIContext().getHostContext();
       if (!ctx || !bytes) { throw new Error('unavailable'); }
-      this.task = new taskpool.Task(readPdfPages, ctx.cacheDir, bytes, start, limit);
+      this.task = new taskpool.Task(readPdfPages, ctx.cacheDir, bytes, indices);
       const result = await taskpool.execute(this.task);
       this.task = undefined;
       if (!this.alive) { return; }
@@ -150,17 +181,19 @@ export struct MobilePdfPreview {
         return;
       }
       const pages: string[] = JSON.parse(result);
-      if (!Array.isArray(pages) || pages.length !== limit - start) { throw new Error('incomplete'); }
+      if (!Array.isArray(pages) || pages.length !== indices.length) { throw new Error('incomplete'); }
       const parts: string[] = [];
       let found = false;
       for (let i = 0; i < pages.length; i++) {
-        const label = ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_page').id, start + i + 1);
+        const label = ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_page').id, indices[i] + 1);
         const content = pages[i].trim();
         if (content) { found = true; }
         parts.push(label + '\n' + (content || ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_empty').id)));
       }
       if (!found) { prompt.showToast({ message: $r('app.string.mobile_pdf_empty') }); return; }
-      if (!this.insert(parts.join('\n\n'))) { throw new Error('changed'); }
+      const text = parts.join('\n\n');
+      if (text.length > 32000) { prompt.showToast({ message: $r('app.string.mobile_pdf_limit') }); return; }
+      if (!this.insert(text)) { throw new Error('changed'); }
     } catch (_err) {
       if (this.alive) { prompt.showToast({ message: $r('app.string.mobile_pdf_error') }); }
     } finally {
@@ -186,6 +219,51 @@ export struct MobilePdfPreview {
       .onClick((): void => { this.turn(delta); })
   }
 
+  @Builder
+  PageEditor() {
+    Row({ space: 6 }) {
+      TextInput({ text: this.pageInput, placeholder: this.pageMode === 'jump' ?
+        $r('app.string.mobile_pdf_jump_hint', this.count) : $r('app.string.mobile_pdf_range_hint') })
+        .id('mobile-pdf-pages').layoutWeight(1).height(38).fontSize(14)
+        .fontColor(Light.TEXT).placeholderColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+        .maxLength(160).enterKeyType(EnterKeyType.Go)
+        .onChange((value: string): void => { this.pageInput = value; })
+        .onSubmit((): void => { this.confirmPages(); })
+        .onAppear((): void => {
+          if (this.alive && this.pageMode === 'jump') {
+            this.getUIContext().getFocusController().requestFocus('mobile-pdf-pages');
+          }
+        })
+      if (this.pageMode === 'range') {
+        Button($r('app.string.mobile_pdf_one', this.index + 1)).height(34)
+          .fontSize(13).fontColor(Light.ACCENT).backgroundColor(Light.PRESS_BG)
+          .padding({ left: 10, right: 10 })
+          .onClick((): void => { this.pageInput = String(this.index + 1); })
+        if (this.count <= 20) {
+          Button($r('app.string.mobile_pdf_all', this.count)).height(34)
+            .fontSize(13).fontColor(Light.ACCENT).backgroundColor(Light.PRESS_BG)
+            .padding({ left: 10, right: 10 })
+            .onClick((): void => { this.pageInput = '1-' + this.count; })
+        }
+      }
+    }.width('100%')
+    MobileSheetActions({ actionHeight: 40 }) {
+      Row({ space: 10 }) {
+        Button($r('app.string.mobile_pdf_cancel')).height(40).layoutWeight(1).fontSize(14)
+          .fontColor(Light.TEXT)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .onClick((): void => { this.pageMode = ''; })
+        Button(this.pageMode === 'jump' ? $r('app.string.mobile_pdf_go') : $r('app.string.mobile_pdf_add'))
+          .height(40).layoutWeight(2).fontSize(14).fontColor(Color.White)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .enabled(this.pageInput.trim().length > 0)
+          .onClick((): void => { this.confirmPages(); })
+      }.width('100%')
+    }
+  }
+
   build() {
     Column({ space: 4 }) {
       Stack() {
@@ -205,12 +283,17 @@ export struct MobilePdfPreview {
         }
       }
       .width('100%').layoutWeight(1).borderRadius(12).clip(true).backgroundColor(Light.PRESS_BG)
-      if (this.phase === 'ready') {
+      if (this.phase === 'ready' && this.pageMode) {
+        this.PageEditor()
+      } else if (this.phase === 'ready') {
         MobileSheetActions({ actionHeight: 40 }) {
           Row({ space: 5 }) {
             this.TurnButton(-1)
             Blank()
-            Text(String(this.index + 1) + ' / ' + this.count).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            Text(String(this.index + 1) + ' / ' + this.count)
+              .fontSize(13).fontColor(Light.ACCENT).height(40).maxLines(1)
+              .accessibilityDescription($r('app.string.mobile_pdf_go'))
+              .onClick((): void => { this.choosePages('jump'); })
             Blank()
             this.TurnButton(1)
             Button(this.extracting ? $r('app.string.mobile_pdf_working') : $r('app.string.mobile_pdf_extract'))
@@ -218,10 +301,13 @@ export struct MobilePdfPreview {
               .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
               .systemMaterial(actionButtonMaterial(accentTint()))
               .enabled(!this.extracting)
-              .onClick((): void => { this.extract(); })
+              .onClick((): void => {
+                if (this.count === 1) { this.extract([0]); }
+                else { this.choosePages('range'); }
+              })
           }.width('100%').height(40)
         }
-        }
+      }
     }.width('100%').height('100%')
   }
 }

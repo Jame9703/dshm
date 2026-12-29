@@ -447,6 +447,34 @@
     {
       "name": "mobile_table_go",
       "value": "前往"
+    },
+    {
+      "name": "mobile_pdf_jump_hint",
+      "value": "输入页码，1 至 %d"
+    },
+    {
+      "name": "mobile_pdf_range_hint",
+      "value": "页码，如 2,5-7"
+    },
+    {
+      "name": "mobile_pdf_range_limit",
+      "value": "一次最多提取 20 页"
+    },
+    {
+      "name": "mobile_pdf_bad_page",
+      "value": "请检查页码，范围为 1 至 %d"
+    },
+    {
+      "name": "mobile_pdf_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_pdf_go",
+      "value": "跳转到页"
+    },
+    {
+      "name": "mobile_pdf_add",
+      "value": "提取到草稿"
     }
   ]
 }

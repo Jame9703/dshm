@@ -65,9 +65,23 @@ async function test(implementation, owner) {
     p.aboutToAppear();
     return p;
   };
+  const pick = runInNewContext(stripTypeScriptTypes(model)+'\nselectedPdfPages', {Uint8Array,ArrayBuffer});
+  assert.deepEqual(Array.from(pick('23, 2，22-23、2',24)),[1,21,22]);
+  assert.deepEqual(Array.from(pick('1–20',100)),Array.from({length:20},(_,i)=>i));
+  assert.equal(pick('1-21',24),'limit');
+  assert.equal(pick('1-20,25',25),'limit');
+  for (const value of ['','0','+2','-1','2-1','2,','1.2','1e2','25','x3','1--2']) {
+    assert.equal(pick(value,24),'invalid',value);
+  }
   const p = make();
   await p.open();
   assert.equal(p.phase, 'ready');
+  p.choosePages('jump');
+  p.pageInput='2';
+  p.confirmPages();
+  assert.equal(p.index,1);
+  assert.equal(p.pageMode,'');
+  p.turn(-1);
   p.turn(-1);
   p.turn(1);
   p.turn(1);
@@ -75,7 +89,7 @@ async function test(implementation, owner) {
   p.aboutToDisappear();
   p.controller.listener(0);
   assert.equal(p.index, 1);
-  assert.deepEqual(calls.splice(0), [8, 1, 'release']);
+  assert.deepEqual(calls.splice(0), [8, 1, 0, 1, 'release']);
   const locked = make();
   locked.controller.loadDocumentFromMemory = async () => 3;
   await locked.open();
@@ -158,14 +172,18 @@ async function checkText(source) {
     util: { generateRandomUUID: () => 'test' }
   });
   const data = new ArrayBuffer(32);
-  assert.equal(await worker('/cache', data, 0, 3), '["raw one","scan","last"]');
+  assert.equal(await worker('/cache', data, [0,1,2]), '["raw one","scan","last"]');
   assert.deepEqual(audit.splice(0), ['close', 'page0', 'packer', 'bitmap', 'rgba', 'source', 'page1', 'page2', 'release', 'unlink']);
-  assert.equal(await worker('/cache', data, 2, 3), '["last"]');
+  assert.equal(await worker('/cache', data, [2]), '["last"]');
   assert.deepEqual(audit.splice(0), ['close', 'page2', 'release', 'unlink']);
-  assert.equal(await worker('/cache', data, 0, 21), '');
+  assert.equal(await worker('/cache', data, [0,2]), '["raw one","last"]');
+  assert.deepEqual(audit.splice(0), ['close','page0','page2','release','unlink']);
+  for (const ids of [[],[0,0],[2,1],[-1],[0.5],Array.from({length:21},(_,i)=>i)]) {
+    assert.equal(await worker('/cache', data, ids), '');
+  }
   assert.deepEqual(audit.splice(0), []);
   pages[0] = 'x'.repeat(32001);
-  assert.equal(await worker('/cache', data, 0, 1), 'limit');
+  assert.equal(await worker('/cache', data, [0]), 'limit');
   assert.deepEqual(audit.splice(0), ['close', 'page0', 'release', 'unlink']);
 }
 function draftGuard(text) {
@@ -198,6 +216,7 @@ draftGuard(shell);
 await test(preview, shell);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => draftGuard(shell.replace('this.sessionInput !== draft ||\n        this.sending || this.attachBusy', 'false ||\n        this.sending || this.attachBusy')), assert.AssertionError);
+  await assert.rejects(checkText(workerSource.replace('indices[i] <= indices[i - 1]', 'false')), assert.AssertionError);
   await assert.rejects(checkText(workerSource.replace('await bitmap.release();', '')), assert.AssertionError);
   assert.throws(() => verify(workspace.replaceAll('this.readDocument(path)', ''), preview));
   await assert.rejects(test(preview, shell.replace('return current() ? bytes : undefined;', 'return bytes;')), assert.AssertionError);
