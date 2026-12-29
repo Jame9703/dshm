@@ -1130,7 +1130,12 @@ export struct MobileShell {
   @State private homeToolsVisible: boolean = false;
   @State private chatToolsVisible: boolean = false;
   @State private realtimeStarting: boolean = false;
-  @StorageProp('dshRealtimeInline') private realtimeInline: boolean = false;
+  @StorageProp('dshRealtimeInline') @Watch('syncRealtimeStart') private realtimeInline: boolean = false;
+  private realtimeTicket: number = 0;
+  private realtimeOwner: string = '';
+  private realtimeHostGeneration: number = -1;
+  private realtimeAcknowledged: boolean = false;
+  private realtimeDeadline: number = -1;
   /** 添加菜单逐项入场进度（0..6）。 */
   @State private composerRevealStep: number = 0;
   private composerRevealTimer: number = -1;
@@ -1737,6 +1742,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.stopPending) { this.clearStopRequest(); }
     this.cancelDictation();
     this.terminalShelf?.release();
@@ -1869,6 +1875,7 @@ export struct MobileShell {
   }
 
   private closeDetail(): void {
+    if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
     if (typeof this.clearSuggestions === 'function') {
@@ -3192,24 +3199,71 @@ export struct MobileShell {
       !(this.snap.archivedSessionIds ?? []).includes(this.snap.selectedSessionId) && !this.realtimeInline && /^http:\/\/127\.0\.0\.1:\d+\//.test(this.launchUrl);
   }
 
-  private async startRealtime(): Promise<void> {
-    if (!this.active || this.realtimeStarting || !this.showRealtimeStart()) return;
-    if (this.dictationActive() || this.dictationPermissionBusy) {
-      this.notice = '请先结束语音听写';
+  private cancelRealtimeStart(): void {
+    this.realtimeTicket++;
+    if (this.realtimeDeadline >= 0) clearTimeout(this.realtimeDeadline);
+    this.realtimeDeadline = -1;
+    this.realtimeOwner = '';
+    this.realtimeStarting = false;
+    this.realtimeAcknowledged = false;
+  }
+
+  private realtimeStartCurrent(): boolean {
+    return this.active && this.detailOpen && this.appForegroundActive && !this.activeHostId &&
+      this.connectGeneration === this.realtimeHostGeneration && this.snap.connected &&
+      this.realtimeOwner === this.snap.selectedSessionId && !this.snap.subagentParentId &&
+      !this.snap.subagentReadOnly && !(this.snap.archivedSessionIds ?? []).includes(this.realtimeOwner);
+  }
+
+  private syncRealtimeStart(): void {
+    if (!this.realtimeStarting) return;
+    if (!this.realtimeStartCurrent()) {
+      this.cancelRealtimeStart();
       return;
     }
+    // The host response and the inline component may arrive in either order.
+    if (!this.realtimeInline || !this.realtimeAcknowledged) return;
+    this.cancelRealtimeStart();
+    AppStorage.setOrCreate<boolean>('dshRealtimeMicBlocked', false);
+  }
+
+  private async startRealtime(): Promise<void> {
+    if (!this.active || !this.appForegroundActive || !this.detailOpen || !this.snap.connected ||
+      this.realtimeStarting || !this.showRealtimeStart()) return;
+    if (this.dictationActive() || this.dictationPermissionBusy || this.dictationPermissionDialogOpen) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_realtime_dictating'));
+      return;
+    }
+    const ticket: number = ++this.realtimeTicket;
+    this.realtimeOwner = this.snap.selectedSessionId;
+    this.realtimeHostGeneration = this.connectGeneration;
     this.realtimeStarting = true;
+    this.realtimeAcknowledged = false;
+    // Do not open the microphone on a late status update following a failed start.
+    AppStorage.setOrCreate<boolean>('dshRealtimeMicBlocked', true);
     try {
-      const result = await this.hostClient.startRealtime(this.snap.selectedSessionId);
+      const result = await this.hostClient.startRealtime(this.realtimeOwner);
+      if (ticket !== this.realtimeTicket) return;
+      if (!this.realtimeStartCurrent()) {
+        this.cancelRealtimeStart();
+        return;
+      }
       if (result.ok && result.body !== undefined && getBoolean(result.body, 'enabled') === true) {
-        AppStorage.setOrCreate<boolean>('dshRealtimeMicBlocked', false);
+        this.realtimeAcknowledged = true;
+        this.realtimeDeadline = setTimeout((): void => {
+          if (this.realtimeTicket !== ticket) return;
+          if (this.realtimeStartCurrent()) this.notice = localized(getContext(this), $r('app.string.mobile_realtime_timeout'));
+          this.cancelRealtimeStart();
+        }, 5000);
+        this.syncRealtimeStart();
       } else {
-        this.notice = result.error || '实时操控未开启';
+        this.cancelRealtimeStart();
+        this.notice = result.error || localized(getContext(this), $r('app.string.mobile_realtime_failed'));
       }
     } catch (_e) {
-      this.notice = '实时操控未开启';
-    } finally {
-      this.realtimeStarting = false;
+      if (ticket !== this.realtimeTicket) return;
+      if (this.realtimeStartCurrent()) this.notice = localized(getContext(this), $r('app.string.mobile_realtime_failed'));
+      this.cancelRealtimeStart();
     }
   }
 
@@ -3261,6 +3315,7 @@ export struct MobileShell {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
     if (!this.active) {
+      if (this.realtimeStarting) this.cancelRealtimeStart();
       this.dismissHistoryImage();
       this.releaseImeUnderlayHold();
       this.cancelSessionPressPrefetch();
@@ -3297,6 +3352,7 @@ export struct MobileShell {
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
     if (!this.appForegroundActive) {
+      if (this.realtimeStarting) this.cancelRealtimeStart();
       // DocumentViewPicker may background the app while the owner sheet remains open.
       if (!this.historyImageSaving) { this.dismissHistoryImage(); }
       this.releaseImeUnderlayHold();
@@ -3390,6 +3446,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentReport') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
@@ -3409,6 +3466,7 @@ export struct MobileShell {
 
   private applySnapshot(snapshot: HubSnapshot): void {
     const selectionChanged: boolean = snapshot.selectedSessionId !== this.lastSelectedSession;
+    if (this.realtimeStarting && (selectionChanged || !snapshot.connected)) this.cancelRealtimeStart();
     const previous: HubSnapshot | undefined = this.previousSnapshot;
     if (this.stopPending && (selectionChanged || !snapshot.connected || !snapshot.running ||
       previous?.visibleCompletedTurn !== snapshot.visibleCompletedTurn)) {
@@ -19036,7 +19094,7 @@ export struct MobileShell {
         .border({ width: 0.5, color: Light.GLASS_BORDER })
       }
     })
-    .enabled(this.dictationActive() || (!this.attachBusy && !this.sending && !this.connectBusy))
+    .enabled(this.dictationActive() || (!this.realtimeStarting && !this.realtimeInline && !this.attachBusy && !this.sending && !this.connectBusy))
     .accessibilityText(this.dictationActive()
       ? $r('app.string.mobile_dictation_listening')
       : $r('app.string.mobile_dictation_start'))
@@ -19157,7 +19215,7 @@ export struct MobileShell {
       (this.homeDictationActive() ? Light.ACCENT : Light.SURFACE_ALT))
     .systemMaterial(actionButtonMaterial(this.homeDictationActive() ? this.systemAccentTint() : this.systemNeutralTint()))
     .shadow({ radius: 14, color: Light.SHADOW_CARD, offsetX: 0, offsetY: 5 })
-    .enabled(this.homeDictationActive() || (!this.homeAttachBusy && !this.sending && !this.connectBusy
+    .enabled(this.homeDictationActive() || (!this.realtimeStarting && !this.realtimeInline && !this.homeAttachBusy && !this.sending && !this.connectBusy
       && this.composerHost === this.activeHostId))
     .accessibilityText(this.homeDictationActive()
       ? $r('app.string.mobile_dictation_listening')
@@ -19282,7 +19340,7 @@ export struct MobileShell {
           .bindPopup(this.chatToolsVisible, this.addMenuOptions(false))
 
           if (this.showRealtimeStart()) {
-            Button('实时', { type: ButtonType.Circle })
+            Button(this.realtimeStarting ? '…' : $r('app.string.mobile_realtime_short'), { type: ButtonType.Circle })
               .width(38)
               .height(38)
               .fontSize(13)
@@ -19291,7 +19349,7 @@ export struct MobileShell {
               .backgroundColor(Color.Transparent)
               .stateStyles({ pressed: { .backgroundColor(Light.GLASS_FILL) } })
               .focusOnTouch(false)
-              .accessibilityText('实时操控')
+              .accessibilityText(this.realtimeStarting ? $r('app.string.mobile_realtime_starting') : $r('app.string.mobile_realtime_start'))
               .enabled(!this.realtimeStarting)
               .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
               .onClick(() => { void this.startRealtime(); })

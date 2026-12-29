@@ -218,25 +218,91 @@ console.log('OK  不可用、接口缺失和远程页面隐藏入口，远程页
   const actions = [];
   const nativeModule = shell.slice(shell.indexOf('  private showRealtimeStart()'), shell.indexOf('  private async refreshFloating()'));
   const startRequest = client.slice(client.indexOf('  async startRealtime('), client.indexOf('  async floatingStatus('));
-  const [Shell, Client] = new Function('getBoolean', 'AppStorage',
+  const deadlines = new Map();
+  let serial = 0;
+  const [Shell, Client] = new Function('getBoolean', 'AppStorage', 'localized','getContext','$r','setTimeout','clearTimeout',
     stripTypeScriptTypes('class Shell { ' + nativeModule + ' } class Client { ' + startRequest + ' }') +
-    '\nreturn [Shell,Client]')((o,k)=>o[k], { setOrCreate(k,v){actions.push([k,v]);} });
+    '\nreturn [Shell,Client]')((o,k)=>o[k], { setOrCreate(k,v){actions.push([k,v]);} },
+      (_,key)=>key, ()=>({}), key=>key, (fn,ms)=>{assert.equal(ms,5000);deadlines.set(++serial,fn);return serial;},
+      id=>deadlines.delete(id));
   const calls=[];
   const hostClient = Object.assign(new Client(), {
     async callJson(...args) { calls.push(args); return { ok: true, body: { enabled: true } }; }
   });
   const page=Object.assign(new Shell(), {
     launchUrl: 'http://127.0.0.1:3100/?token=mock', active: true, activeHostId: '',
-    snap: { selectedSessionId: 'current' }, hostClient, dictationActive: () => false,
+    snap: { selectedSessionId: 'current',connected:true }, hostClient, dictationActive: () => false,
+    detailOpen:true, appForegroundActive:true, connectGeneration:3, realtimeTicket:0, realtimeDeadline:-1,
   });
   for (const override of [{activeHostId: 'remote'}, {snap:{selectedSessionId: ''}}, {launchUrl:'https://remote.example/'},
-    {realtimeInline:true}, {dictationActive:()=>true}, {active:false}]) {
+    {realtimeInline:true}, {dictationActive:()=>true}, {active:false}, {appForegroundActive:false}, {detailOpen:false},
+    {dictationPermissionBusy:true}, {dictationPermissionDialogOpen:true},
+    {snap:{...page.snap,subagentParentId:'parent'}}, {snap:{...page.snap,archivedSessionIds:['current']}}]) {
     await Object.assign(new Shell(), page, override).startRealtime();
   }
   assert.deepEqual(calls, []);
   await Promise.all([page.startRealtime(),page.startRealtime()]);
   assert.deepEqual(calls, [[endpoint,true,{enabled:true,sessionId:'current'}]]);
-  assert.deepEqual(actions, [['dshRealtimeMicBlocked',false]]);
+  const blocked = ['dshRealtimeMicBlocked',true], enabled = ['dshRealtimeMicBlocked',false];
+  assert.deepEqual(actions,[blocked]);
+  assert.equal(page.realtimeStarting,true,'等待实时卡片确认前保持互斥');
+  await page.startRealtime();
+  assert.equal(calls.length,1);
+  page.realtimeInline=true;
+  page.syncRealtimeStart();
+  assert.equal(page.realtimeStarting,false);
+  assert.deepEqual(actions.splice(0), [blocked, enabled]);
+  assert.equal(deadlines.size,0);
+  const deferred = () => {
+    const reply = Promise.withResolvers();
+    const ui = Object.assign(new Shell(), page, {realtimeInline:false,
+      hostClient:{startRealtime:()=>reply.promise}, snap:{...page.snap}});
+    return {reply,ui,done:ui.startRealtime()};
+  };
+  const ok = {ok:true,body:{enabled:true}};
+  for(const change of [{active:false},{detailOpen:false},{activeHostId:'other'},{connectGeneration:9},
+    {snap:{selectedSessionId:'different',connected:true}},{appForegroundActive:false}]) {
+    const {ui,reply,done}=deferred();
+    Object.assign(ui,change);
+    reply.resolve(ok);
+    await done;
+    assert.equal(ui.realtimeStarting,false);
+    assert.deepEqual(actions.splice(0),[blocked]);
+  }
+  {
+    const {ui,reply,done}=deferred();
+    ui.realtimeInline=true;
+    ui.syncRealtimeStart();
+    assert.equal(ui.realtimeStarting,true);
+    reply.resolve(ok);
+    await done;
+    assert.deepEqual(actions.splice(0),[blocked,enabled]);
+  }
+  {
+    const {ui,reply,done}=deferred();
+    ui.cancelRealtimeStart();
+    ui.hostClient={startRealtime:async()=>ok};
+    await ui.startRealtime();
+    reply.reject(Error('old failure'));
+    await done;
+    assert.equal(ui.realtimeStarting,true);
+    deadlines.get(ui.realtimeDeadline)();
+    ui.realtimeInline = true;
+    ui.syncRealtimeStart();
+    assert.deepEqual(actions.splice(0),[blocked,blocked]);
+    assert.equal(ui.realtimeStarting,false);
+    assert.equal(deadlines.size,0);
+  }
+  for (const bad of [{ok:false},{ok:true},{ok:true,body:{enabled:'yes'}},null]) {
+    const {ui,reply,done}=deferred();
+    if (bad) reply.resolve(bad); else reply.reject(Error('unavailable'));
+    await done;
+    assert.equal(ui.realtimeStarting,false);
+    assert.deepEqual(actions.splice(0),[blocked]);
+  }
+  assert.match(shell, /@Watch\('syncRealtimeStart'\) private realtimeInline/);
+  assert.match(shell, /private startDictation[^{}]*\{\s*if \(this.realtimeStarting \|\| this.realtimeInline\)/);
+  console.log('OK  回执和卡片两种到达顺序、授权弹窗、会话切换、超时、过期回调与失败均不误开麦克风');
   console.log('OK  手机原生入口绑定当前本机会话，过滤远端及空会话，重复点击只提交一次');
 }
 

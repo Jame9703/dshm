@@ -1,5 +1,11 @@
 {
   "string": [
+    { "name": "mobile_realtime_short", "value": "实时" },
+    { "name": "mobile_realtime_start", "value": "实时操控" },
+    { "name": "mobile_realtime_starting", "value": "正在连接实时操控" },
+    { "name": "mobile_realtime_dictating", "value": "请先结束语音听写" },
+    { "name": "mobile_realtime_failed", "value": "实时操控未开启" },
+    { "name": "mobile_realtime_timeout", "value": "实时操控连接超时，麦克风未开启" },
     { "name": "mobile_dictation_start", "value": "语音输入" },
     { "name": "mobile_dictation_stop", "value": "停止语音输入" },
     { "name": "mobile_dictation_listening", "value": "正在听写，点按停止" },
