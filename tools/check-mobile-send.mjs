@@ -745,6 +745,8 @@ async function verify(shellSource, hubSource) {
     const expected = 'draft\nmessage\n\n> red\n> blue\n\n';
     assert.equal(ui.sessionInput.text,expected);
     assert.equal(ui.sessionInput.caret,expected.length);
+    assert.deepEqual(Array.from(ui.composerQuotes),['red\nblue']);
+    assert.equal(ui.editorForRaw(expected).display, 'draft\nmessage\n\n');
     const archived=ui.userMessageActions(message);
     api.archivedSessionIds=['A'];
     respond({index:1});

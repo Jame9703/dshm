@@ -64,6 +64,35 @@ function verify(source = read(TARGET)) {
   const api = compile(source);
   const Editor = api.MobileReferenceEditor;
 
+  // Only complete quote paragraphs are hidden, never ordinary ">" or an in-progress line.
+  {
+    const q1 = '> red\n> blue\n\n', q2 = '> red\r\n> blue\r\n\r\n';
+    const A = mention('同名','session-a'), B = mention('同名','session-b');
+    const compact = raw => new Editor(raw).compactQuotes();
+    for (const literal of ['a > b', '    > code\n\n', '> writing\n', '>   \n\n']) {
+      assert.equal(compact(literal).display,literal);
+    }
+    const editor = compact(q1 + q2 + A + '🚀' + B);
+    assert.deepEqual(Array.from(editor.excerpts),['red\nblue','red\nblue']);
+    assert.equal(editor.display,'@同名🚀@同名');
+    assert.equal(editor.toWire(0), q1.length+q2.length);
+    for(let i=0;i<=editor.display.length;i++) assert.equal(editor.toDisplay(editor.toWire(i)),i);
+    assert.equal(editor.edit(editor.display+'!',editor.display.length,editor.display.length),q1+q2+A+'🚀'+B+'!');
+    assert.equal(editor.edit('',0,editor.display.length),q1+q2);
+    assert.equal(editor.withoutQuote(0),q2+A+'🚀'+B);
+    assert.equal(editor.withoutQuote(1),q1+A+'🚀'+B);
+    assert.equal(editor.withoutQuote(2),q1+q2+A+'🚀'+B);
+    assert.equal(compact('draft\n\n'+q1).withoutQuote(0),'draft');
+    assert.equal(compact(q1+q2).withoutQuote(1),q1);
+    assert.equal(compact('draft\n\n'+q1+'end').withoutQuote(0),'draft\n\nend');
+    const mid = compact('first\n\n'+q1+'tail');
+    assert.equal(mid.edit('first\n\ntail!',11,11),'first\n\n'+q1+'tail!');
+    assert.equal(mid.edit('first2\n\ntail',5,5),'first2\n\n'+q1+'tail');
+    assert.equal(mid.edit('first\n\nnote',7,11),'first\n\n'+q1+'note');
+    assert.equal(compact(q1).edit('after',0,0), q1+'after');
+    assert.equal(compact(q1.repeat(35)).display,q1.repeat(3));
+  }
+
   // 3) 普通无标记文本原样。
   {
     const editor = new Editor('hello 世界\n第二行');

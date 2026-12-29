@@ -196,7 +196,108 @@ export class MobileReferenceEditor {
     return cursor;
   }
 
+  // Keep the wire text unchanged. Only complete quote blocks ending in a blank
+  // line (including those inserted by the quote menu) leave the editable view.
+  private quoteStarts: number[] = [];
+  private quoteEnds: number[] = [];
+  private quotedWire: string = '';
+  readonly excerpts: string[] = [];
+
+  compactQuotes(): MobileReferenceEditor {
+    const text = this.wireText;
+    if (!text.includes('>') || !text.includes('\n\n') && !text.includes('\r\n\r\n')) { return this; }
+    const spans = /^ {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gm;
+    const starts: number[] = [];
+    const ends: number[] = [];
+    const labels: string[] = [];
+    const plain: string[] = [];
+    let last = 0;
+    let match = spans.exec(text);
+    while (match && labels.length < 32) {
+      const end = spans.lastIndex;
+      const gap = text.startsWith('\n\n', end) ? 2 : text.startsWith('\r\n\r\n', end) ? 4 : 0;
+      if (gap > 0) {
+        const body = match[0].replace(/\r\n?/g, '\n').replace(/^ {0,3}>[ \t]?/gm, '');
+        if (body.trim().length > 0) {
+          // Preserve a paragraph break between surrounding text. Never join
+          // independent fragments into a command or a session mention.
+          plain.push(text.slice(last, match.index));
+          starts.push(match.index);
+          last = end + gap;
+          ends.push(last);
+          labels.push(body);
+        }
+      }
+      match = spans.exec(text);
+    }
+    if (!labels.length) { return this; }
+    const result = new MobileReferenceEditor(plain.join('') + text.slice(last));
+    result.quotedWire = text;
+    result.quoteStarts = starts;
+    result.quoteEnds = ends;
+    for (const label of labels) { result.excerpts.push(label); }
+    return result;
+  }
+
+  withoutQuote(index: number): string {
+    if (!Number.isInteger(index) || index < 0 || index >= this.excerpts.length) { return this.quotedWire || this.wireText; }
+    const before = this.quotedWire.slice(0, this.quoteStarts[index]);
+    const after = this.quotedWire.slice(this.quoteEnds[index]);
+    // Remove the adjoining separator only when deleting the final block.
+    // Consecutive quotes own their own line endings, including identical quotes.
+    if (!after && (index === 0 || this.quoteEnds[index - 1] !== this.quoteStarts[index])) {
+      return before.replace(/(?:\r?\n){2}$/, '');
+    }
+    return before + after;
+  }
+
   toWire(offset: number): number {
+    let raw = this.plainOffset(offset);
+    for (let i = 0; i < this.quoteStarts.length; i++) {
+      if (raw < this.quoteStarts[i]) { break; }
+      raw += this.quoteEnds[i] - this.quoteStarts[i];
+    }
+    return raw;
+  }
+
+  toDisplay(offset: number): number {
+    let raw = offset;
+    for (let i = 0; i < this.quoteStarts.length; i++) {
+      if (offset <= this.quoteStarts[i]) { break; }
+      raw -= Math.min(this.quoteEnds[i], offset) - this.quoteStarts[i];
+    }
+    return this.displayOffset(raw);
+  }
+
+  edit(next: string, start: number, end: number): string {
+    const edited = this.editPlain(next, start, end);
+    if (!this.quoteStarts.length) { return edited; }
+    if (edited === this.wireText) { return this.quotedWire; }
+    const old = this.wireText;
+    const limit = Math.min(edited.length, old.length);
+    let prefix = 0;
+    const anchor = isWholeNumber(start) && start <= this.display.length ? this.plainOffset(start) : limit;
+    while (prefix < limit && prefix < anchor && edited[prefix] === old[prefix]) { prefix++; }
+    let suffix = 0;
+    while (suffix < limit - prefix && edited[edited.length - suffix - 1] === old[old.length - suffix - 1]) { suffix++; }
+    const parts: string[] = [];
+    let removed = 0;
+    let cursor = 0;
+    for (let i = 0; i < this.quoteStarts.length; i++) {
+      const at = this.quoteStarts[i] - removed;
+      let pos = at <= prefix ? at : at >= old.length - suffix ? at + edited.length - old.length : prefix;
+      // If an edit consumes the boundary, retain the quote before the affected
+      // line. The only operation deleting hidden content is the chip's close action.
+      if (pos > 0 && edited[pos - 1] !== '\n') { pos = edited.lastIndexOf('\n', pos - 1) + 1; }
+      parts.push(edited.slice(cursor, pos));
+      parts.push(this.quotedWire.slice(this.quoteStarts[i], this.quoteEnds[i]));
+      cursor = pos;
+      removed += this.quoteEnds[i] - this.quoteStarts[i];
+    }
+    return parts.join('') + edited.slice(cursor);
+  }
+
+  private plainOffset(offset: number): number {
     if (offset <= 0) {
       return 0;
     }
@@ -241,7 +342,7 @@ export class MobileReferenceEditor {
     return done;
   }
 
-  toDisplay(offset: number): number {
+  private displayOffset(offset: number): number {
     if (offset <= 0) {
       return 0;
     }
@@ -354,7 +455,7 @@ export class MobileReferenceEditor {
     return next;
   }
 
-  edit(next: string, start: number, end: number): string {
+  private editPlain(next: string, start: number, end: number): string {
     const oldText: string = this.display;
     if (next === oldText) {
       return this.wireText;

@@ -139,6 +139,10 @@
     {
       "name": "mobile_quote_copy",
       "value": "复制引用内容"
+    },
+    {
+      "name": "mobile_quote_remove",
+      "value": "移除此段引用"
     }
   ]
 }

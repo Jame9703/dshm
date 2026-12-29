@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -103,8 +104,7 @@ function collapseMethodHeaders(source) {
 
 /** 编译真实来源 MobileReferenceEditor，供草稿恢复自测走 raw/display 映射。 */
 function loadReferenceEditor() {
-  const source = collapseMethodHeaders(read(EDITOR));
-  const js = stripTs(source).replace(/^export\s+/gm, '');
+  const js = stripTypeScriptTypes(read(EDITOR)).replace(/^export\s+/gm, '');
   return vm.runInNewContext(js + '\n;({ MobileReferenceEditor })', {}).MobileReferenceEditor;
 }
 

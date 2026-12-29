@@ -849,6 +849,7 @@ export struct MobileShell {
   // IME 已经持有编辑中的正文。逐键只写草稿，避免把文本再送回 TextInput 触发第二次布局。
   private sessionInput: MobileTextDraft = new MobileTextDraft();
   @State private editorRevision: number = 0;
+  @State private composerQuotes: string[] = [];
   @State private sessionHasText: boolean = false;
   @State private sessionMissingAttachments: boolean = false;
   @State private homeInput: MobileHomeDraft = new MobileHomeDraft();
@@ -3743,6 +3744,7 @@ export struct MobileShell {
   }
 
   private conversationAttachmentStripExtra(): number {
+    if (this.composerQuotes?.length) { return this.snap.attachments.length > 0 ? 134 : 42; }
     return this.snap.attachments.length > 0 ? 92 : 0;
   }
 
@@ -6384,6 +6386,8 @@ export struct MobileShell {
   }
 
   private syncEditor(): void {
+    const quotes = this.editorForRaw(this.sessionInput.text).excerpts;
+    if (quotes.length || this.composerQuotes?.length) { this.composerQuotes = quotes.slice(); }
     this.sessionMissingAttachments = this.sessionInput.restoredNeedsAttachments;
     this.sessionHasText = this.sessionInput.text.trim().length > 0;
     this.composerSelectionStart = -1;
@@ -6495,7 +6499,7 @@ export struct MobileShell {
       if (caretDisplay > nextEditor.display.length) {
         caretDisplay = nextEditor.display.length;
       }
-      if (nextEditor.display !== displayText) {
+      if (nextEditor.display !== displayText || editor.excerpts.length !== nextEditor.excerpts.length) {
         this.syncEditor();
       }
       this.composerSelectionStart = caretDisplay;
@@ -6528,7 +6532,7 @@ export struct MobileShell {
     if (this.composerEditorCache !== undefined && this.composerEditorCacheRaw === raw) {
       return this.composerEditorCache;
     }
-    const editor: MobileReferenceEditor = new MobileReferenceEditor(raw);
+    const editor: MobileReferenceEditor = new MobileReferenceEditor(raw).compactQuotes();
     this.composerEditorCacheRaw = raw;
     this.composerEditorCache = editor;
     return editor;
@@ -18987,6 +18991,62 @@ export struct MobileShell {
     .onClick(() => { this.toggleDictation(); })
   }
 
+  private draftQuoteCurrent(owner: string, revision: number, index: number, body: string): boolean {
+    return this.editorRevision === revision && this.messageSessionCurrent(owner, this.connectGeneration) &&
+      this.userTextWritable() && this.editorForRaw(this.sessionInput.text).excerpts[index] === body;
+  }
+
+  private draftQuoteHandler(index: number, body: string, remove: boolean): () => void {
+    const owner = this.composerKey;
+    const revision = this.editorRevision;
+    const generation = this.connectGeneration;
+    const draft = this.sessionInput;
+    return (): void => {
+      if (draft !== this.sessionInput || generation !== this.connectGeneration ||
+        !this.draftQuoteCurrent(owner, revision, index, body)) { return; }
+      if (!remove) {
+        this.notice = '';
+        this.quoteBody = maskedDisplay(new MobileReferenceEditor(body).display);
+        this.showSheet('quotePreview');
+        return;
+      }
+      const next = this.editorForRaw(draft.text).withoutQuote(index);
+      this.editSessionInput(next);
+      this.syncEditor();
+      // The first measure may still describe the old TextArea during the chip strip resize.
+      const edit = this.editorRevision;
+      this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+        if (draft === this.sessionInput && edit === this.editorRevision && owner === this.composerKey) {
+          this.scheduleConversationEditorMeasure();
+        }
+      }));
+    };
+  }
+
+  @Builder
+  DraftQuoteStrip() {
+    Scroll() {
+      Row({ space: 7 }) {
+        ForEach(this.composerQuotes, (body: string, index: number) => {
+          Row({ space: 5 }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.quote')).fontSize(14).fontColor([Light.ACCENT])
+              Text(maskedDisplay(new MobileReferenceEditor(body).display).trim().replace(/\s+/g, ' '))
+                .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 174 })
+            }.height(36).accessibilityGroup(true).accessibilityDescription($r('app.string.mobile_quote_view'))
+            .onClick(this.draftQuoteHandler(index, body, false))
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.xmark')).fontSize(12).fontColor([Light.TEXT_SECONDARY])
+            }.width(30).height(30).padding(0).focusOnTouch(false)
+            .backgroundColor(Color.Transparent).accessibilityText($r('app.string.mobile_quote_remove'))
+            .onClick(this.draftQuoteHandler(index, body, true))
+          }.height(36).padding({ left: 10, right: 3 }).backgroundColor(Light.PRESS_BG).borderRadius(14)
+        }, (_body: string, index: number): string => String(this.editorRevision) + ':' + index)
+      }.padding({ left: 6, right: 4 }).constraintSize({ minWidth: '100%' }).justifyContent(FlexAlign.Start)
+    }.width('100%').height(40).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+  }
+
   @Builder
   ConversationAttachmentStrip() {
     Scroll() {
@@ -19123,6 +19183,9 @@ export struct MobileShell {
       Column({ space: 2 }) {
         if (this.snap.attachments.length > 0) {
           this.ConversationAttachmentStrip()
+        }
+        if (this.composerQuotes.length > 0) {
+          this.DraftQuoteStrip()
         }
         Row()
           .width('100%')
