@@ -18,7 +18,7 @@ function verify(text, question = card) {
   const layer = method('PendingSheetLayer');
   const pending=method('PendingCard');
   assert.match(pending,/canCancel: false,\s*canDiscuss: this\.discussablePlan\(item\)/);
-  assert.match(pending,/cancelGroup:[^\n]+this\.currentPlanDecision\(item\) \? this\.hub\.cancelQuestionGroup\(item\) : Promise\.resolve\(false\)/);
+  assert.match(pending,/cancelGroup:[^\n]+this\.discussionGoalKey\(item\) === '' \? this\.hub\.cancelQuestionGroup\(item\) : Promise\.resolve\(false\)/);
   assert.match(question,/this\.canDiscuss && this\.draft\.current\(\)\.planReview && !this\.draft\.custom\.trim\(\) && !this\.draft\.selected\.length/);
   const confirm=question.match(/^  private confirmDiscuss\(\)[\s\S]*?^  }/m)?.[0];
   assert.ok(confirm);
@@ -29,12 +29,14 @@ function verify(text, question = card) {
     choices:[{label:'Approve'},{label:'Keep planning'}]};
   const activePlan={kind:'q',sessionId:'S',questions:[choice],questionCanCancel:true};
   const live={connected:true,selectedSessionId:'S',archivedSessionIds:[],pending:[activePlan]};
-  let dialog, requests=0;
+  let dialog, requests=0, key='', changed=0;
+  const pauses=[];
   const draft={current:()=>choice,selected:[],custom:'',submitting:false,cancel(fn){this.submitting=true;fn();}};
   const ctl=Object.assign(new Controller(),{composerSession:'S',snap:{...live},hub:{snapshot:()=>live},
     pendingSheetVisible:true,pendingSheetAllowed:()=>true,reviewingPlan:()=>false,firstPendingSheetItem:()=>activePlan,
     pendingSheetItems:()=>[activePlan],active:true,canDiscuss:true,draft,
-    getUIContext:()=>({showAlertDialog:o=>{dialog=o}}),cancelGroup:()=>requests++});
+    getUIContext:()=>({showAlertDialog:o=>{dialog=o},getPromptAction:()=>({showToast(){changed++}})}),
+    discussionGoal:()=>key,pauseForDiscussion:id=>pauses.push(id),cancelGroup:()=>requests++});
   assert.equal(ctl.currentPlanDecision(activePlan),true);
   assert.ok(ctl.pendingSheetHeight()<600);
   ctl.keyboardOpen=true;assert.equal(ctl.pendingSheetHeight(),1000);ctl.keyboardOpen=false;
@@ -61,6 +63,14 @@ function verify(text, question = card) {
   ctl.draft={...draft};dialog.secondaryButton.action();assert.equal(requests,0);ctl.draft=draft;
   draft.custom='unsent';dialog.secondaryButton.action();assert.equal(requests,0);draft.custom='';
   draft.selected=['Approve'];dialog.secondaryButton.action();assert.equal(requests,0);draft.selected=[];
+  key='goal:1';dialog.secondaryButton.action();assert.equal(requests,0);assert.equal(changed,1);
+  ctl.confirmDiscuss();
+  assert.equal(dialog.secondaryButton.value,'app.string.mobile_plan_pause_action');
+  key='goal:2';dialog.secondaryButton.action();assert.equal(pauses.length,0);
+  ctl.confirmDiscuss();dialog.secondaryButton.action();dialog.secondaryButton.action();
+  assert.deepEqual(pauses,['goal:2']);assert.equal(requests,0);
+  draft.submitting=false;key=undefined;ctl.confirmDiscuss();assert.equal(changed,3);
+  key='';ctl.confirmDiscuss();
   dialog.secondaryButton.action();dialog.secondaryButton.action();assert.equal(requests,1);
 
   assert.ok(method('PendingCard').includes('planHeaderProvided: this.pendingReviewText().length > 0'));
@@ -149,10 +159,58 @@ function checkSearch(preview, reader) {
 const preview = read('ets/mobile/MobilePlanPreview.ets');
 const reader = read('ets/mobile/MobileWorkspace.ets');
 checkSearch(preview,reader);
+async function checkPause(page) {
+  const functions = ['pauseForDiscussion','discussionGoalKey','goalActionKeyFor','goalTogglePending','goalCanPause']
+    .map(name=>page.match(new RegExp('^  private (?:async )?'+name+'\\([\\s\\S]*?^  \\}', 'm'))[0]);
+  const Controller = runInNewContext(stripTypeScriptTypes('class Controller {\n'+functions.join('\n')+'\n}\nController'));
+  const plan = {sessionId:'S'};
+  const live = {goalId:'G',goalRevision:5,selectedSessionId:'S',goalPhase:'active',goalActivation:'armed'};
+  const calls=[];
+  let owned=true, refreshed=0, defer=false;
+  const gate=Promise.withResolvers();
+  const ctl=Object.assign(new Controller(),{snap:{...live},connectGeneration:1,activeHostId:'H',
+    currentPlanDecision:item=>item===plan,goalActionPendingKeys:[],goalToggleEnabled:()=>true,
+    hub:{snapshot:()=>live,async pauseGoal(id,revision){calls.push([id,revision]);return defer?gate.promise:{code:'goal.paused'};},
+      async refreshGoal(){refreshed++},cancelQuestionGroup(){assert.fail('a pause never also dismisses')}},
+    goalActionStillOwned:()=>owned});
+  const key=ctl.discussionGoalKey(plan);
+  assert.ok(key);assert.equal(ctl.discussionGoalKey({...plan}),undefined);
+  assert.equal(await ctl.pauseForDiscussion(plan,''),false);
+  for (const changes of [{goalActivation:''},{goalActivation:'disarmed'},{goalPhase:'paused'},
+    {goalRevision:6},{goalId:'different'}]) {
+    Object.assign(live,changes);assert.equal(ctl.discussionGoalKey(plan),undefined);
+    assert.equal(await ctl.pauseForDiscussion(plan,key),false);Object.assign(live,ctl.snap);
+  }
+  for(const [phase,activation,expected] of [['active','',undefined],['active','disarmed',''],['paused','disarmed',''],['complete','','']]){
+    Object.assign(live,{goalPhase:phase,goalActivation:activation});ctl.snap={...live};
+    assert.equal(ctl.discussionGoalKey(plan),expected);
+  }
+  Object.assign(live,{goalPhase:'active',goalActivation:'armed'});ctl.snap={...live};
+  ctl.connectGeneration++;assert.equal(await ctl.pauseForDiscussion(plan,key),false);ctl.connectGeneration--;
+  assert.equal(calls.length,0);
+  defer=true;
+  const first=ctl.pauseForDiscussion(plan,key);
+  assert.deepEqual(calls,[['G',5]]);assert.equal(ctl.discussionGoalKey(plan),undefined);
+  assert.equal(await ctl.pauseForDiscussion(plan,key),false);
+  gate.resolve({code:'goal.paused'});assert.equal(await first,true);assert.equal(refreshed,1);
+  assert.equal(ctl.goalActionPendingKeys.length,0);
+  owned=false;assert.equal(await ctl.pauseForDiscussion(plan,key),false);assert.equal(refreshed,1);
+  owned=true;ctl.hub.pauseGoal=async()=>({code:'goal.stale'});
+  assert.equal(await ctl.pauseForDiscussion(plan,key),false);
+  ctl.hub.pauseGoal=async()=>{throw Error('offline')};
+  await assert.rejects(ctl.pauseForDiscussion(plan,key),/offline/);
+  assert.equal(ctl.goalActionPendingKeys.length,0);
+}
 verify(source);
+await checkPause(source);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkSearch(preview.replace('readOnly: true','readOnly: false'),reader),assert.AssertionError);
   assert.throws(()=>checkSearch(preview,reader.replaceAll('!this.searchOnly && ','')),assert.AssertionError);
+  for(const before of ['live.goalRevision !== this.snap.goalRevision','live.goalId !== this.snap.goalId',
+    'key !== this.discussionGoalKey(item)',"note.code !== 'goal.paused'"]) {
+    assert.ok(source.includes(before));
+    await assert.rejects(checkPause(source.replace(before,'false')),assert.AssertionError);
+  }
   for (const anchor of ['Scroll(this.reviewScroller)', 'this.QuestionActions()', 'this.reviewGrew(); }\n      })']) {
     assert.ok(card.includes(anchor));
     assert.throws(() => verify(source, card.replace(anchor, '')), assert.AssertionError);

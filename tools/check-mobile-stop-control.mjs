@@ -258,6 +258,10 @@ function verifyHelp(page) {
     ['rejected','','plan_rejected'],['running','','plan_waiting'],['success','','plan_reviewed']]){
     assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:state,toolOutput:reason},false),'app.string.mobile_'+expected);
   }
+  assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'failed',questionAborted:true,
+    toolOutput:'Error: ask_user_question was aborted before the user answered'},false),'app.string.mobile_plan_review_cancelled');
+  assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'failed',toolOutput:'ASK_ABORTED'},false),
+    'app.string.mobile_plan_unsuccessful');
   for (const [toolName,key] of [['get_goal','read'],['update_goal','updated']]) {
     assert.equal(ui.activityLabel({toolName,toolState:'success'},false),'app.string.mobile_plan_goal_'+key);
   }

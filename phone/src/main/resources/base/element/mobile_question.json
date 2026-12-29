@@ -1,5 +1,10 @@
 {
   "string": [
+    { "name": "mobile_plan_review_cancelled", "value": "审核已取消" },
+    { "name": "mobile_plan_pause_title", "value": "暂停目标并回到对话？" },
+    { "name": "mobile_plan_pause_hint", "value": "本轮结束后保留计划模式。补充要求后，你可以在目标栏手动继续。" },
+    { "name": "mobile_plan_pause_action", "value": "暂停并返回" },
+    { "name": "mobile_plan_state_changed", "value": "目标状态已变化，请重新确认。" },
     { "name": "mobile_plan_discuss", "value": "回到对话" },
     { "name": "mobile_plan_end", "value": "结束本轮规划？" },
     { "name": "mobile_plan_end_hint", "value": "保留计划模式。你可以在输入框补充要求或添加附件，发送后再继续。" },

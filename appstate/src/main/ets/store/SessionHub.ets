@@ -10415,6 +10415,9 @@ function applyToolSlots(item: TrajectoryItem, data: Object | undefined,
     // 用户明确拒绝后命令没有执行；不能与运行时失败或审批通道不可用混淆。
     item.toolState = errorCode.found && asText(errorCode.value) === 'SANDBOX_ESCALATION_REJECTED'
       ? ToolState.REJECTED : ToolState.FAILED;
+    if (errorCode.value === 'ASK_ABORTED' && errorName.value === 'UserQuestionError') {
+      item.questionAborted = true;
+    }
     const label: string = errorName.found ? asText(errorName.value) : asText(errorCode.value);
     if (label.length > 0 && item.toolOutput.indexOf(label) < 0) {
       item.toolOutput = item.toolOutput.length === 0 ? label : `${item.toolOutput}\n[${label}]`;

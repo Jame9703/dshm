@@ -784,6 +784,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.toolName === b.toolName && a.toolState === b.toolState && a.subagentName === b.subagentName
     && a.subagentChildId === b.subagentChildId
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
+    && a.questionAborted === b.questionAborted
     && a.goalOperation === b.goalOperation && a.goalProgress === b.goalProgress && a.goalReason === b.goalReason
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
     && a.submittedPlanTitle === b.submittedPlanTitle && a.submittedPlanMarkdown === b.submittedPlanMarkdown

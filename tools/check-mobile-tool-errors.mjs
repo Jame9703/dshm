@@ -63,6 +63,17 @@ function verify(service, model) {
     close(receipt, {error:{}}), close({...receipt,source:{kind:'other',callId}})]) {
     assert.equal(invalid.toolSuccessTurn,undefined);
   }
+  const planCall = start('exit_plan_mode');
+  const aborted = result([{type:'text',text:'aborted'}],{isError:true},
+    {error:{name:'UserQuestionError',code:'ASK_ABORTED'}});
+  for(const pair of [[planCall,aborted],[aborted,planCall]]) {
+    const merged = mergeTrajectoryItem(...pair);
+    assert.equal(merged.questionAborted,true);
+    assert.equal(merged.toolState,'failed');
+  }
+  assert.equal(result([{type:'text',text:'ASK_ABORTED'}],{isError:true}).questionAborted,undefined);
+  assert.equal(result([],{isError:false},{error:{name:'UserQuestionError',code:'ASK_ABORTED'}}).questionAborted,undefined);
+  assert.equal(result([],{isError:true},{error:{name:'Other',code:'ASK_ABORTED'}}).questionAborted,undefined);
   const errorText = 'Error: 文档服务拒绝执行（403）：Document is outside the authorized workspace';
   const output = [{ type: 'text', text: errorText }];
   const call = start('doc_read');

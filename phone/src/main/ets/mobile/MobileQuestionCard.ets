@@ -375,6 +375,8 @@ export struct MobileQuestionCard {
   private wait: QuestionWait | undefined = undefined;
   @Prop canCancel: boolean = false;
   @Prop canDiscuss: boolean = false;
+  discussionGoal: () => string | undefined = (): string | undefined => undefined;
+  pauseForDiscussion: (key: string) => Promise<boolean> = (_key: string): Promise<boolean> => Promise.resolve(false);
   reviewScroller: Scroller = new Scroller();
   @Prop planHeaderProvided: boolean = false;
   reviewFocus: (focused: boolean) => void = (_focused: boolean): void => {};
@@ -428,16 +430,29 @@ export struct MobileQuestionCard {
     const current = this.draft;
     if (!this.active || !this.canDiscuss || current.submitting || !current.current().planReview ||
       current.custom.trim() || current.selected.length > 0) { return; }
+    const goal = this.discussionGoal();
+    if (goal === undefined) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_plan_state_changed') });
+      return;
+    }
     this.getUIContext().showAlertDialog({
-      title: $r('app.string.mobile_plan_end'),
-      message: $r('app.string.mobile_plan_end_hint'),
+      title: goal ? $r('app.string.mobile_plan_pause_title') : $r('app.string.mobile_plan_end'),
+      message: goal ? $r('app.string.mobile_plan_pause_hint') : $r('app.string.mobile_plan_end_hint'),
       primaryButton: { value: $r('app.string.mobile_plan_stay'), action: (): void => {} },
       secondaryButton: {
-        value: $r('app.string.mobile_plan_discuss'),
+        value: goal ? $r('app.string.mobile_plan_pause_action') : $r('app.string.mobile_plan_discuss'),
         action: (): void => {
           if (this.active && this.canDiscuss && current === this.draft && !current.submitting &&
             current.current().planReview && !current.custom.trim() && !current.selected.length) {
-            current.cancel(this.cancelGroup);
+            if (this.discussionGoal() !== goal) {
+              this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_plan_state_changed') });
+              return;
+            }
+            if (goal) {
+              current.cancel((): Promise<boolean> => this.pauseForDiscussion(goal));
+            } else {
+              current.cancel(this.cancelGroup);
+            }
           }
         }
       }

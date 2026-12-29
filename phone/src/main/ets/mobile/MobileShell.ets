@@ -3740,7 +3740,8 @@ export struct MobileShell {
       return false;
     }
     return !entry.tools.some((tool: TrajectoryItem) =>
-      (tool.toolState === ToolState.FAILED && !this.requestedPlanRevision(tool)) || tool.toolState === ToolState.REJECTED ||
+      (tool.toolState === ToolState.FAILED && !this.requestedPlanRevision(tool) &&
+        !(tool.toolName === 'exit_plan_mode' && tool.questionAborted)) || tool.toolState === ToolState.REJECTED ||
       (!active && (tool.toolState === ToolState.PENDING || tool.toolState === ToolState.RUNNING)));
   }
 
@@ -15507,6 +15508,44 @@ export struct MobileShell {
       !this.snap.archivedSessionIds.includes(item.sessionId);
   }
 
+  // Empty means an ordinary discussion. An unknown or changing activation must not be
+  // mistaken for a disarmed goal: settling the review could immediately wake the driver.
+  private discussionGoalKey(item: PendingItem): string | undefined {
+    if (!this.currentPlanDecision(item) || this.sessionGoalBusy || this.goalTogglePending()) { return undefined; }
+    const live = this.hub.snapshot();
+    if (live.goalPhase !== this.snap.goalPhase || live.goalId !== this.snap.goalId ||
+      live.goalRevision !== this.snap.goalRevision || live.goalActivation !== this.snap.goalActivation) {
+      return undefined;
+    }
+    if (live.goalPhase !== 'active' || live.goalActivation === 'disarmed') { return ''; }
+    if (!this.goalCanPause() || !this.goalToggleEnabled() || !live.goalId || !(live.goalRevision > 0)) {
+      return undefined;
+    }
+    return this.goalActionKeyFor(item.sessionId, this.activeHostId, this.connectGeneration, live.goalId, live.goalRevision);
+  }
+
+  private async pauseForDiscussion(item: PendingItem, key: string): Promise<boolean> {
+    if (!key || key !== this.discussionGoalKey(item)) { return false; }
+    const session = item.sessionId;
+    const host = this.activeHostId;
+    const generation = this.connectGeneration;
+    const id = this.snap.goalId;
+    const revision = this.snap.goalRevision;
+    this.goalActionPendingKeys.push(key);
+    try {
+      // The Host's goal-round-driver cancels the running turn on a user pause.
+      // A second ASK_CANCELLED is unsafe: it can race a re-armed goal or the next review.
+      const note = await this.hub.pauseGoal(id, revision);
+      if (!this.goalActionStillOwned(session, host, generation, id, revision) || note.code !== 'goal.paused') {
+        return false;
+      }
+      this.hub.refreshGoal().catch((_err: Object): void => {});
+      return true;
+    } finally {
+      this.goalActionPendingKeys = this.goalActionPendingKeys.filter((pending: string): boolean => pending !== key);
+    }
+  }
+
   private reviewingPlan(): boolean {
     return this.pendingReviewKey.length > 0 && this.pendingReviewKey === this.pendingSheetKey &&
       this.pendingReviewText().length > 0;
@@ -15719,6 +15758,8 @@ export struct MobileShell {
             this.hub.watchQuestionWait(item, update),
           canCancel: false,
           canDiscuss: this.discussablePlan(item),
+          discussionGoal: (): string | undefined => this.discussionGoalKey(item),
+          pauseForDiscussion: (key: string): Promise<boolean> => this.pauseForDiscussion(item, key),
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
           bodySize: this.chatBodyFontSize,
@@ -15732,7 +15773,7 @@ export struct MobileShell {
             }
             return this.hub.answerQuestionGroup(item, answers);
           },
-          cancelGroup: (): Promise<boolean> => this.currentPlanDecision(item) ? this.hub.cancelQuestionGroup(item) : Promise.resolve(false)
+          cancelGroup: (): Promise<boolean> => this.discussionGoalKey(item) === '' ? this.hub.cancelQuestionGroup(item) : Promise.resolve(false)
         }).layoutWeight(1)
       }
     }
@@ -16144,6 +16185,9 @@ export struct MobileShell {
     if (ctx === undefined) {
       return item.title || item.toolName || item.body;
     }
+    if (item.toolName === 'exit_plan_mode' && item.questionAborted && item.toolState === ToolState.FAILED) {
+      return localized(ctx, $r('app.string.mobile_plan_review_cancelled'));
+    }
     if (this.requestedPlanRevision(item)) {
       const title: string = localized(ctx, $r('app.string.mobile_revision_requested'));
       return expanded && item.toolArgs ? title + '\n\n' + item.toolArgs : title;
@@ -16196,7 +16240,7 @@ export struct MobileShell {
 
   private activityColor(item: TrajectoryItem): string {
     if (item.kind === TrajectoryKind.TOOL) {
-      if (this.requestedPlanRevision(item)) {
+      if (this.requestedPlanRevision(item) || (item.toolName === 'exit_plan_mode' && item.questionAborted)) {
         return Light.TEXT_SECONDARY;
       }
       if (item.toolState === ToolState.FAILED || item.toolState === ToolState.REJECTED) {

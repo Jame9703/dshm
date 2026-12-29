@@ -224,6 +224,8 @@ export interface TrajectoryItem {
   toolCallTurn?: number;
   /** Only a validated top-level tool/result with an explicit success flag. */
   toolSuccessTurn?: number;
+  /** Host cancelled a question before an answer; never inferred from a tool's text. */
+  questionAborted?: boolean;
   /** 交付物大小（字节；0 = 未知） */
   fileSize: number;
   /** 目标/任务标题（仅 GOAL / JOB） */
@@ -384,6 +386,7 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
       previous.toolState === ToolState.REJECTED);
   merged.toolState = next.toolState === ToolState.PENDING || lateCall ? previous.toolState : next.toolState;
   const result = next.toolState === ToolState.PENDING || lateCall ? previous : next;
+  if (result.questionAborted === true) { merged.questionAborted = true; }
   if (previous.toolDiffStatus === 'nested' || next.toolDiffStatus === 'nested') {
     merged.toolDiffStatus = 'nested';
   } else {
