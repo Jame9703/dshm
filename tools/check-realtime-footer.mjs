@@ -301,7 +301,82 @@ console.log('OK  不可用、接口缺失和远程页面隐藏入口，远程页
     assert.deepEqual(actions.splice(0),[blocked]);
   }
   assert.match(shell, /@Watch\('syncRealtimeStart'\) private realtimeInline/);
-  assert.match(shell, /private startDictation[^{}]*\{\s*if \(this.realtimeStarting \|\| this.realtimeInline\)/);
+  // 直接回放三种入口，互斥看实际行为，不依赖某条 guard 的排列顺序。
+  const entry = name => {
+    const found=shell.match(new RegExp('^  private '+name+'\\([\\s\\S]*?^  \\}', 'm'));
+    assert.ok(found,name);
+    return found[0];
+  };
+  const guards=[nativeModule,...['startDictation','mossAvailable','openMoss','stopMoss'].map(entry)].join('\n');
+  async function checkExclusion(code) {
+    const events=[];
+    const Controller=runInNewContext(stripTypeScriptTypes('class Controller {\n'+code+'\n}\nController'), {
+      TAB_HOME:'home', getContext:()=>({}), mossTurnAvailable:()=>true,
+      MOBILE_DICTATION_PERMISSION_DENIED:'denied',
+      MobileDictationSystemEnv:class {
+        checkMicPermission(){events.push('permission');return 'denied';}
+      },
+      AppStorage:{setOrCreate(){events.push('mic-lock');}},
+      getBoolean:(o,k)=>o[k],setTimeout:()=>1,clearTimeout(){},
+      localized:(_,key)=>key,$r:key=>key
+    });
+    const make=(home,opts={})=>Object.assign(new Controller(),{
+      active:true,appForegroundActive:true,detailOpen:!home,tab:'home',mossHome:home,mossToken:4,
+      activeHostId:'',composerHost:'',composerSession:'current',connectGeneration:3,
+      launchUrl:'http://127.0.0.1:3100/',snap:{selectedSessionId:'current',connected:true},
+      realtimeStarting:false,realtimeInline:false,realtimeTicket:0,realtimeDeadline:-1,
+      dictationActive:()=>false, promptDictationPermission(){events.push('prompt');},
+      cancelComposerFocusRestore(){},getUIContext:()=>({getFocusController:()=>({clearFocus(){}})}),
+      showSheet(name){events.push(name);this.sheet=name;},
+      hostClient:{async startRealtime(){events.push('request');return ok;}},
+      ...opts
+    });
+    const moss={stop(){events.push('stop');}};
+    for(const home of [true,false]){
+      // 正对照：空闲时听写能走到模拟权限，MOSS 能打开但不会直接收音。
+      make(home).startDictation(home);
+      const idle=make(home);
+      assert.equal(idle.mossAvailable(),true);
+      idle.openMoss(home);
+      assert.deepEqual(events.splice(0),['permission','prompt','moss']);
+      for(const state of [{realtimeStarting:true},{realtimeInline:true}]){
+        const ui=make(home,state);
+        ui.startDictation(home);
+        ui.openMoss(home);
+        assert.equal(ui.mossAvailable(),false);
+        assert.deepEqual(events,[],'实时启动和运行期间均不能听写或打开伴随');
+      }
+      for(const state of [{sheet:'moss'},{mossLoop:moss}]){
+        const ui=make(home,state);
+        ui.startDictation(home);
+        if(!home) await ui.startRealtime();
+        assert.deepEqual(events,[],'伴随面板或伴随循环占用时不申请听写权限、不触发实时操控');
+        assert.equal(ui.realtimeStarting,false);
+      }
+    }
+    const incoming=make(false,{mossLoop:moss,realtimeInline:true,mossPhase:'listening'});
+    incoming.syncRealtimeStart();
+    incoming.syncRealtimeStart();
+    assert.deepEqual(events,['stop'],'外部实时卡片接管时只停止一次伴随，不主动解锁麦克风');
+    assert.equal(incoming.mossPhase,'idle');
+    assert.equal(incoming.mossLoop,undefined);
+    assert.ok(incoming.mossToken>4,'停用旧语音回调');
+  }
+  await checkExclusion(guards);
+  if (process.argv.includes('--self-test')) {
+    for (const [from,to] of [
+      [entry('startDictation'),entry('startDictation').replace('this.realtimeStarting || this.realtimeInline','this.realtimeInline')],
+      [entry('startDictation'),entry('startDictation').replace('this.mossLoop || ', '')],
+      [entry('openMoss'),entry('openMoss').replace('this.realtimeStarting || this.realtimeInline','this.realtimeStarting')],
+      ['if (this.mossLoop || this.sheet === \'moss\')', 'if (this.mossLoop)'],
+      ['if (this.realtimeInline && this.mossLoop) { this.stopMoss(); }','']
+    ]) {
+      const changed=guards.replace(from,to);
+      assert.notEqual(changed,guards,'互斥变异未生效');
+      await assert.rejects(checkExclusion(changed),assert.AssertionError);
+    }
+  }
+  console.log('OK  首页和会话听写、MOSS 伴随、实时操控双向互斥');
   console.log('OK  回执和卡片两种到达顺序、授权弹窗、会话切换、超时、过期回调与失败均不误开麦克风');
   console.log('OK  手机原生入口绑定当前本机会话，过滤远端及空会话，重复点击只提交一次');
 }
