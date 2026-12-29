@@ -41,6 +41,31 @@ function fileLines(text: string): string[] {
   return rows;
 }
 
+interface FileMatch {
+  row: number;
+  start: number;
+  end: number;
+}
+
+// Literal terms only. Escaping protects punctuation in paths, code and user text.
+function findFileMatches(lines: string[], term: string, matchCase: boolean, whole: boolean): FileMatch[] {
+  const out: FileMatch[] = [];
+  if (!term || term.length > 256) return out;
+  const escaped: string = term.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
+  const pattern: RegExp = new RegExp(whole ? '(?<![\\p{L}\\p{M}\\p{N}_])' + escaped +
+    '(?![\\p{L}\\p{M}\\p{N}_])' : escaped, matchCase ? 'gu' : 'giu');
+  for (let i: number = 0; i < lines.length; i++) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null = pattern.exec(lines[i]);
+    while (match !== null) {
+      out.push({ row: i, start: match.index, end: pattern.lastIndex });
+      if (out.length >= 2000) return out;
+      match = pattern.exec(lines[i]);
+    }
+  }
+  return out;
+}
+
 @Component
 export struct MobileWorkspaceBrowser {
   @Prop @Watch('onListing') revision: number = 0;
@@ -272,6 +297,17 @@ export struct MobileFileReader {
   private rawTablePath: string = '';
   @State private markdown: boolean = false;
   @State private lineCount: number = 0;
+  private lines: string[] = [];
+  @State private finding: boolean = false;
+  @State private findTerm: string = '';
+  @State private matchCase: boolean = false;
+  @State private wholeWord: boolean = false;
+  @State private matchIndex: number = -1;
+  @State private matchRow: number = -1;
+  @State private matches: FileMatch[] = [];
+  private findTimer: number = -1;
+  private findEpoch: number = 0;
+  private findPath: string = '';
   private rows: RowListDataSource<string> = new RowListDataSource<string>();
   private controller: Scroller = new Scroller();
   private live: boolean = false;
@@ -284,6 +320,7 @@ export struct MobileFileReader {
 
   aboutToDisappear(): void {
     this.live = false;
+    this.cancelFind();
   }
 
   private spreadsheet(): boolean {
@@ -320,8 +357,12 @@ export struct MobileFileReader {
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
     this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
     const lines: string[] = fileLines(this.page.text);
+    if (this.findPath !== this.page.path || !lines.length || this.table) this.closeFind();
+    this.findPath = this.page.path;
+    this.lines = lines;
     this.rows.setData(lines);
     this.lineCount = lines.length;
+    if (this.finding) { this.searchPage(); return; }
     this.markdown = this.canRender() && (this.page.focusLine ?? 0) <= 1;
     this.locateLine();
   }
@@ -331,12 +372,129 @@ export struct MobileFileReader {
       return;
     }
     this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
-      if (!this.live || !this.lineCount || this.markdown) {
+      if (!this.live || !this.lineCount || this.markdown || this.finding) {
         return;
       }
       const index: number = (this.page.focusLine ?? 1) - this.lineNumber(0);
       this.controller.scrollToIndex(Math.min(this.lineCount - 1, Math.max(0, index - 3)), false, ScrollAlign.START);
     }));
+  }
+
+  private cancelFind(): void {
+    if (this.findTimer >= 0) clearTimeout(this.findTimer);
+    this.findTimer = -1;
+    this.findEpoch++;
+  }
+
+  private closeFind(): void {
+    this.cancelFind();
+    this.finding = false;
+    this.findTerm = '';
+    this.matchCase = false;
+    this.wholeWord = false;
+    this.matches = [];
+    this.matchIndex = -1;
+    this.matchRow = -1;
+  }
+
+  private openFind(): void {
+    this.finding = true;
+    this.markdown = false;
+  }
+
+  private focusFind(): void {
+    if (!this.live || !this.finding) return;
+    try {
+      this.getUIContext().getFocusController().requestFocus('mobile-file-find');
+    } catch (_err) {
+      // A disappearing sheet can reject focus. Leave the field available for a manual tap.
+    }
+  }
+
+  private searchPage(delay: boolean = false): void {
+    this.cancelFind();
+    this.matchRow = -1;
+    this.matchIndex = -1;
+    this.matches = [];
+    if (!this.findTerm || !this.finding) return;
+    const epoch: number = this.findEpoch;
+    const search = (): void => {
+      if (!this.live || this.findEpoch !== epoch) return;
+      this.findTimer = -1;
+      this.matches = findFileMatches(this.lines, this.findTerm, this.matchCase, this.wholeWord);
+      this.stepMatch(1);
+    };
+    if (delay) {
+      this.findTimer = setTimeout(search, 110);
+    } else {
+      search();
+    }
+  }
+
+  private stepMatch(delta: number): void {
+    const count: number = this.matches.length;
+    if (!this.finding || !count) return;
+    this.matchIndex = (this.matchIndex + delta + count) % count;
+    this.matchRow = this.matches[this.matchIndex].row;
+    const epoch: number = ++this.findEpoch;
+    this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+      if (this.live && epoch === this.findEpoch && this.matchRow >= 0) {
+        this.controller.scrollToIndex(this.matchRow, false, ScrollAlign.CENTER);
+      }
+    }));
+  }
+
+  private findButtonEnabled(kind: string): boolean {
+    if (kind === 'open') return !this.loading;
+    return kind === 'close' || this.matches.length > 0;
+  }
+
+  @Builder
+  FindButton(icon: Resource, label: Resource, kind: string, action: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(icon).fontSize(17).fontColor([this.findButtonEnabled(kind) ? Light.TEXT : Light.TEXT_TERTIARY])
+    }.height(36).width(36).backgroundColor(Color.Transparent)
+    .accessibilityText(label).focusOnTouch(false).enabled(this.findButtonEnabled(kind)).onClick(action)
+  }
+
+  @Builder
+  FindBar() {
+    Column({ space: 4 }) {
+      Row({ space: 2 }) {
+        TextInput({ text: this.findTerm, placeholder: $r('app.string.mobile_find_file') })
+          .id('mobile-file-find').layoutWeight(1).height(38).fontSize(14)
+          .fontColor(Light.TEXT).backgroundColor(Light.SURFACE_ALT)
+          .maxLength(256).enterKeyType(EnterKeyType.Search)
+          .onAppear((): void => { this.focusFind(); })
+          .onChange((value: string): void => { this.findTerm = value; this.searchPage(true); })
+          .onSubmit((): void => {
+            if (this.findTimer >= 0) this.searchPage();
+            else this.stepMatch(1);
+          })
+        Text(`${this.matchIndex + 1}/${this.matches.length}${this.matches.length >= 2000 ? '+' : ''}`)
+          .fontSize(12).fontColor(Light.TEXT_SECONDARY).margin({ left: 4 })
+        this.FindButton($r('sys.symbol.chevron_up'), $r('app.string.mobile_find_prev'), 'prev',
+          (): void => { this.stepMatch(-1); })
+        this.FindButton($r('sys.symbol.chevron_down'), $r('app.string.mobile_find_next'), 'next',
+          (): void => { this.stepMatch(1); })
+        this.FindButton($r('sys.symbol.xmark'), $r('app.string.mobile_find_close'), 'close', (): void => { this.closeFind(); })
+      }.width('100%')
+      Row({ space: 6 }) {
+        Button($r('app.string.mobile_find_case')).height(30).fontSize(12).padding({ left: 10, right: 10 })
+          .fontColor(this.matchCase ? Light.ACCENT : Light.TEXT_SECONDARY)
+          .backgroundColor(this.matchCase ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+          .focusOnTouch(false).accessibilityChecked(this.matchCase)
+          .onClick((): void => { this.matchCase = !this.matchCase; this.searchPage(); })
+        Button($r('app.string.mobile_find_whole')).height(30).fontSize(12).padding({ left: 10, right: 10 })
+          .fontColor(this.wholeWord ? Light.ACCENT : Light.TEXT_SECONDARY)
+          .backgroundColor(this.wholeWord ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+          .focusOnTouch(false).accessibilityChecked(this.wholeWord)
+          .onClick((): void => { this.wholeWord = !this.wholeWord; this.searchPage(); })
+        if (this.page.truncated) {
+          Text($r('app.string.mobile_find_partial')).fontSize(11).fontColor(Light.TEXT_TERTIARY).layoutWeight(1)
+        }
+      }.width('100%')
+    }.width('100%')
   }
 
   @Builder
@@ -346,10 +504,20 @@ export struct MobileFileReader {
         .fontFamily(this.codeFamily)
         .fontSize(11)
         .lineHeight(21)
-        .fontColor(this.lineNumber(index) === this.page.focusLine ? Light.ACCENT : Light.TEXT_TERTIARY)
+        .fontColor((this.finding ? this.matchRow === index : this.lineNumber(index) === this.page.focusLine) ? Light.ACCENT : Light.TEXT_TERTIARY)
         .width(40)
         .textAlign(TextAlign.End)
-      Text(line.length > 0 ? line : ' ')
+      Text() {
+        if (this.matchRow === index && this.matchIndex >= 0 && this.matchIndex < this.matches.length) {
+          Span(line.slice(0, this.matches[this.matchIndex].start))
+          Span(line.slice(this.matches[this.matchIndex].start, this.matches[this.matchIndex].end))
+            .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
+            .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
+          Span(line.slice(this.matches[this.matchIndex].end))
+        } else {
+          Span(line.length > 0 ? line : ' ')
+        }
+      }
         .fontFamily(this.codeFamily)
         .fontSize(13)
         .lineHeight(21)
@@ -362,7 +530,7 @@ export struct MobileFileReader {
     .alignItems(VerticalAlign.Top)
     .padding({ top: 3, bottom: 3, right: 8 })
     .borderRadius(7)
-    .backgroundColor(this.lineNumber(index) === this.page.focusLine ? Light.ACCENT_SOFT : Color.Transparent)
+    .backgroundColor((this.finding ? this.matchRow === index : this.lineNumber(index) === this.page.focusLine) ? Light.ACCENT_SOFT : Color.Transparent)
   }
 
   @Builder
@@ -427,13 +595,18 @@ export struct MobileFileReader {
           }
         }
         if (!this.table && this.page.text.length > 0) {
+          this.FindButton($r('sys.symbol.magnifyingglass'), $r('app.string.mobile_find_file'), 'open',
+            (): void => { this.openFind(); })
           this.ReaderAction($r('app.string.mobile_files_copy_page'), (): void => {
             copyMobileText(this.getUIContext(), this.page.text);
           })
         }
       }
       .width('100%')
-      .visibility(this.sent && this.page.kind === PreviewKind.BINARY ? Visibility.None : Visibility.Visible)
+      .visibility(this.finding || (this.sent && this.page.kind === PreviewKind.BINARY) ? Visibility.None : Visibility.Visible)
+      if (this.finding) {
+        this.FindBar()
+      }
       if (this.page.note) {
         Text(this.page.note)
           .fontSize(13)

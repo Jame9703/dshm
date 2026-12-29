@@ -16,6 +16,79 @@ const block = (s, fn) => {
   return m[0];
 };
 
+function checkFind(reader) {
+  const frames = [], jumps = [], timers = new Map();
+  let serial = 0;
+  const methods = ['findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
+  const code = [
+    reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
+    'class Reader {', ...methods.map(n => block(reader, n)), '}',
+    '({ Reader, findFileMatches })'
+  ].join('\n');
+  const { Reader, findFileMatches: find } = runInNewContext(stripTypeScriptTypes(code), {
+    FileFocusCallback: class { constructor(fn) { frames.push(fn); } }, ScrollAlign: { CENTER: 'center' },
+    setTimeout: fn => { timers.set(++serial, fn); return serial; },
+    clearTimeout: id => timers.delete(id)
+  });
+  const lines = ['Dog dog dog_1', '', '爱猫 猫 犬', 'DOG and dogs', '🐶.[]+.[]+'];
+  assert.equal(find(lines, 'dog', false, false).length, 5);
+  assert.equal(find(lines, 'dog', false, true).length, 3);
+  assert.equal(find(lines, 'dog', true, true).length, 1);
+  assert.equal(find(lines, '猫', true, true)[0].start, 3);
+  assert.equal(find(lines, '.[]+', true, false).length, 2);
+  assert.equal(find(lines, '.[]+', true, false)[0].start, 2);
+  assert.equal(find(['x'.repeat(10000)], 'x', true, false).length, 2000);
+  assert.equal(find(['a'], '', false, false).length, 0);
+  assert.equal(find(['@$.[]+(*)?^|{}'], '$.[]+(*)?^|{}', false, false).length, 1);
+  const ui = Object.assign(new Reader(), {
+    live: true, finding: true, findTerm: 'dog', matchCase: false, wholeWord: true, findEpoch: 0,
+    findTimer: -1, lines, getUIContext: () => ({ postFrameCallback(){} }),
+    controller: { scrollToIndex: i => jumps.push(i) },
+    rows: { setData() {} }, findPath: '/a', spreadsheet: () => false, canRender: () => false, locateLine() {}
+  });
+  const focus = Object.assign(new Reader(), { live: true, getUIContext: () => ({
+    getFocusController: () => ({ requestFocus() { throw Error('150003'); } })
+  }) });
+  focus.openFind();
+  focus.focusFind();
+  assert.equal(focus.finding, true);
+  assert.match(reader, /onAppear\(\(\): void => \{ this\.focusFind\(\);/);
+  assert.match(reader, /\.enabled\(this\.findButtonEnabled\(kind\)\)/);
+  ui.matches = [];
+  assert.equal(ui.findButtonEnabled('next'), false);
+  assert.equal(ui.findButtonEnabled('close'), true);
+  ui.searchPage();
+  assert.equal(ui.findButtonEnabled('next'), true);
+  assert.equal(ui.findButtonEnabled('prev'), true);
+  assert.equal(ui.matchIndex, 0);
+  ui.stepMatch(1);
+  assert.equal(ui.matches[ui.matchIndex].start, 4);
+  ui.stepMatch(1);
+  assert.equal(ui.matchRow, 3);
+  frames.splice(0).forEach(fn => fn());
+  assert.deepEqual(jumps.splice(0), [3], '快速定位只允许最后一次滚动');
+  ui.stepMatch(1);
+  assert.equal(ui.matchIndex, 0);
+  ui.stepMatch(-1);
+  assert.equal(ui.matchIndex, 2);
+  ui.page = { path: '/a', text: 'next\nDog' };
+  ui.onPage();
+  assert.equal(ui.matchRow, 1);
+  ui.searchPage(true);
+  const delayed = timers.get(ui.findTimer);
+  ui.page = { path: '/b', text: 'other dog' };
+  ui.onPage();
+  delayed();
+  frames.splice(0).forEach(fn => fn());
+  assert.equal(ui.finding, false);
+  assert.equal(ui.findTerm, '');
+  assert.equal(ui.matchRow, -1);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(jumps, []);
+  assert.match(reader, /Span\(line\.slice\(this\.matches\[this\.matchIndex\]\.start,[\s\S]*?textBackgroundStyle/);
+  assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
+}
+
 async function check(source) {
   const frames = [];
   const methods = ['messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
@@ -128,8 +201,13 @@ async function check(source) {
   assert.match(page,/LazyForEach\(this\.rows,/);
 }
 
+checkFind(page);
 await check(shell);
 if (process.argv.includes('--self-test')) {
+  for (const guard of ['this.findPath !== this.page.path || ', 'epoch === this.findEpoch && ', 'this.cancelFind();']) {
+    assert.ok(page.includes(guard));
+    assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);
+  }
   for (const [from,to] of [
     ['root === this.messageWorkspace && this.messageSessionCurrent(key, generation)','true'],
     ['this.hub.locateWorkspaceFile(link.path, this.composerSession)',"this.hub.openFile(link.path, '')"],

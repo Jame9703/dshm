@@ -1,5 +1,12 @@
 {
   "string": [
+    { "name": "mobile_find_file", "value": "在文件中查找" },
+    { "name": "mobile_find_prev", "value": "上一处" },
+    { "name": "mobile_find_next", "value": "下一处" },
+    { "name": "mobile_find_close", "value": "关闭查找" },
+    { "name": "mobile_find_case", "value": "区分大小写" },
+    { "name": "mobile_find_whole", "value": "整词匹配" },
+    { "name": "mobile_find_partial", "value": "仅查找本页" },
     {
       "name": "mobile_pdf_failed",
       "value": "无法预览此 PDF，请重新打开文件或保存原件后查看。"
