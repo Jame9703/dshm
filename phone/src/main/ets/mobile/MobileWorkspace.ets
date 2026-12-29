@@ -1,4 +1,5 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { fileArtwork } from './MobileFileArtwork';
 import { MobileTablePreview } from './MobileTablePreview';
 import { MobileOfficePreview } from './MobileOfficePreview';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
@@ -123,9 +124,7 @@ export struct MobileWorkspaceBrowser {
       } else {
         Blank().width(11)
       }
-      SymbolGlyph(row.node.kind === NodeKind.DIRECTORY ? $r('sys.symbol.folder') : $r('sys.symbol.doc_text'))
-        .fontSize(18)
-        .fontColor([row.node.kind === NodeKind.DIRECTORY || this.focusPath === row.node.path ? Light.ACCENT : Light.TEXT_SECONDARY])
+      Image(fileArtwork(row.node.name, row.node.kind === NodeKind.DIRECTORY)).width(21).height(21)
       Column({ space: 2 }) {
         Text(row.node.name)
           .fontSize(14)
@@ -468,7 +467,7 @@ export struct MobileFileReader {
         }, (path: string): string => path)
       } else if (this.page.kind === PreviewKind.BINARY || this.imageFailed) {
         Column({ space: 12 }) {
-          SymbolGlyph($r('sys.symbol.doc_text')).fontSize(44).fontColor([Light.ACCENT])
+          Image(fileArtwork(this.page.name)).width(48).height(48)
           Text(this.page.name).maxLines(2).fontColor(Light.TEXT).textAlign(TextAlign.Center)
           Text(formatBytes(this.page.size)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
         }.layoutWeight(1).justifyContent(FlexAlign.Center)

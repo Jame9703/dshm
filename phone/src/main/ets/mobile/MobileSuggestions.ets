@@ -3,6 +3,7 @@
  * 原生沉浸光感面板，最多露出 3 行半（约 160vp），更多候选在面板内滚动；
  * 整块面板与关闭按钮不参与焦点链，点按不抢输入框键盘焦点，无按压缩小。
  */
+import { fileArtwork } from './MobileFileArtwork';
 import { immersiveMaterialSupported, tintedMaterial } from 'platform';
 import { Light, isNativeDark, RADIUS_CARD, topControlLightColor } from './MobileTheme';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
@@ -55,11 +56,9 @@ export struct MobileSuggestions {
   }
 
   @Builder
-  KindIcon(kind: string) {
+  KindIcon(kind: string, title: string) {
     if (kind === 'folder' || kind === 'directory') {
-      SymbolGlyph($r('sys.symbol.folder'))
-        .fontSize(16)
-        .fontColor([Light.TEXT_SECONDARY])
+      Image(fileArtwork(title, true)).width(19).height(19)
     } else if (kind === 'session') {
       SymbolGlyph($r('sys.symbol.message'))
         .fontSize(16)
@@ -71,9 +70,7 @@ export struct MobileSuggestions {
         .fontSize(16)
         .fontColor([Light.TEXT_SECONDARY])
     } else {
-      SymbolGlyph($r('sys.symbol.doc_text'))
-        .fontSize(16)
-        .fontColor([Light.TEXT_SECONDARY])
+      Image(fileArtwork(title)).width(19).height(19)
     }
   }
 
@@ -81,7 +78,7 @@ export struct MobileSuggestions {
   SuggestionRow(item: MobileSuggestion) {
     Row({ space: 9 }) {
       Stack({ alignContent: Alignment.Center }) {
-        this.KindIcon(item.kind)
+        this.KindIcon(item.kind, item.title)
       }
       .width(28)
       .height(28)

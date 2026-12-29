@@ -3,14 +3,14 @@
  * 对齐 .52 deliverables/presented：仅展示文件名与简短说明，不加载远程内容，
  * 不暴露绝对路径或完整描述；默认最多展示 3 件，更多可展开/收起。
  * 工作区内文件点按定位，其余只给简短提示；长按复制文件名。
- * 单层卡片贴合 MobilePlanPreview，图标复用 WebUiIcon，按压只改变底色，
+ * 单层卡片贴合 MobilePlanPreview，图标复用 WebUI 文件图形，按压只改变底色，
  * 不缩放、不叠加卡片、不使用常驻光效。
  */
+import { fileArtwork } from './MobileFileArtwork';
 import type { PresentedDocument } from 'appstate';
 import { localizedOr } from 'platform';
 import { Light } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
-import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
 const COLLAPSED_LIMIT: number = 3;
 const BRIEF_DESCRIPTION_LIMIT: number = 40;
@@ -124,14 +124,6 @@ function briefDescription(raw: string, path: string, name: string): string {
   return text;
 }
 
-function glyphOf(path: string): WebUiGlyph {
-  const ext: string = extensionOf(baseName(path));
-  if (ext === 'XLS' || ext === 'XLSX' || ext === 'CSV' || ext === 'TSV' || ext === 'ODS') {
-    return WebUiGlyph.SHEET;
-  }
-  return WebUiGlyph.DOCUMENT_SCAN;
-}
-
 @Component
 export struct MobileDeliverables {
   @Prop files: PresentedDocument[] = [];
@@ -231,7 +223,7 @@ export struct MobileDeliverables {
     }
     Row({ space: 10 }) {
       Stack({ alignContent: Alignment.Center }) {
-        WebUiIcon({ glyph: glyphOf(item.path), iconSize: 20, color: Light.ACCENT })
+        Image(fileArtwork(item.path)).width(26).height(26)
       }
       .width(36)
       .height(36)

@@ -9,6 +9,7 @@
  * 首期覆盖：首页、会话列表、会话详情/输入区、待处理与运行中任务、我的（风格/主机/连接）。
  */
 
+import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { MobileSentDocument } from './MobileSentDocument';
@@ -615,17 +616,13 @@ struct MobileAttachmentPreview {
       } else {
         Column({ space: 4 }) {
           Row({ space: 5 }) {
-            SymbolGlyph(this.isImage ? $r('sys.symbol.picture') : $r('sys.symbol.doc_text'))
-              .fontSize(15)
-              .fontColor([Light.ACCENT])
+            Image(fileArtwork(this.attachmentName, false, this.isImage)).width(23).height(23).objectFit(ImageFit.Contain)
             if (this.canPreview) {
               SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([Light.ACCENT])
             }
           }
           .width(this.canPreview ? 40 : 24)
           .height(24)
-          .borderRadius(8)
-          .backgroundColor(Light.ACCENT_SOFT)
           .justifyContent(FlexAlign.Center)
           Text(this.attachmentName)
             .fontSize(11)
@@ -15825,9 +15822,7 @@ export struct MobileShell {
       if (this.isToolExpanded(item.id)) {
         if (this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
           Row({ space: 8 }) {
-            SymbolGlyph($r('sys.symbol.doc_text'))
-              .fontSize(16)
-              .fontColor([Light.ACCENT])
+            Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
             Text(this.toolFileTarget(item)?.path ?? '')
               .fontSize(13)
               .fontColor(Light.ACCENT)
@@ -16980,10 +16975,7 @@ export struct MobileShell {
   @Builder
   SentAttachment(file: MessageAttachment) {
     Row({ space: 9 }) {
-      SymbolGlyph(this.messageImage(file)
-        ? $r('sys.symbol.picture') : $r('sys.symbol.doc_text'))
-        .fontSize(19)
-        .fontColor([Light.ACCENT])
+      Image(fileArtwork(file.name, false, this.messageImage(file))).width(28).height(28).objectFit(ImageFit.Contain)
       Column({ space: 3 }) {
         Text(file.name || (file.kind === 'image' ? $r('app.string.mobile_message_image') : $r('app.string.mobile_message_file')))
           .fontSize(13)
@@ -17055,9 +17047,7 @@ export struct MobileShell {
   @Builder
   ToolFileLocate(item: TrajectoryItem) {
     Row({ space: 8 }) {
-      SymbolGlyph($r('sys.symbol.doc_text'))
-        .fontSize(16)
-        .fontColor([Light.ACCENT])
+      Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
       Text(this.toolFileTarget(item)?.path ?? '')
         .fontSize(13)
         .fontColor(Light.ACCENT)
