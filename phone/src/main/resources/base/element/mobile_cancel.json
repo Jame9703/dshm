@@ -22,11 +22,11 @@
     },
     {
       "name": "mobile_generation_quota",
-      "value": "当前模型额度不足，本轮生成未完成。"
+      "value": "本次请求未完成，服务端提示额度不足。"
     },
     {
       "name": "mobile_generation_auth",
-      "value": "模型服务未授权，请检查登录或凭据。"
+      "value": "本次请求未获授权，请检查账号或模型权限。"
     },
     {
       "name": "mobile_generation_rate",
@@ -43,6 +43,66 @@
     {
       "name": "mobile_generation_model",
       "value": "选择模型"
+    },
+    {
+      "name": "mobile_failure_login",
+      "value": "模型服务需要登录，请检查账号和请求地址。"
+    },
+    {
+      "name": "mobile_failure_logout",
+      "value": "账号已退出，本轮生成已停止。"
+    },
+    {
+      "name": "mobile_failure_interrupted",
+      "value": "主机在本轮结束前退出，未完成的工具操作结果未知。"
+    },
+    {
+      "name": "mobile_failure_empty",
+      "value": "模型没有返回内容。"
+    },
+    {
+      "name": "mobile_failure_arguments",
+      "value": "模型返回的工具参数无效，本轮未完成。"
+    },
+    {
+      "name": "mobile_failure_stream",
+      "value": "模型连接中途关闭，回复可能不完整。"
+    },
+    {
+      "name": "mobile_failure_service",
+      "value": "模型服务暂时不可用。"
+    },
+    {
+      "name": "mobile_failure_edit",
+      "value": "重新编辑"
+    },
+    {
+      "name": "mobile_failure_draft_busy",
+      "value": "草稿或队列中已有内容，未覆盖原有输入。"
+    },
+    {
+      "name": "mobile_usage_deveco",
+      "value": "DevEco Code 账号"
+    },
+    {
+      "name": "mobile_usage_check",
+      "value": "查询额度"
+    },
+    {
+      "name": "mobile_usage_loading",
+      "value": "查询中…"
+    },
+    {
+      "name": "mobile_usage_balance",
+      "value": "剩余额度 %s"
+    },
+    {
+      "name": "mobile_usage_used",
+      "value": "已用 / 上限"
+    },
+    {
+      "name": "mobile_usage_unavailable",
+      "value": "暂时无法查询额度，请稍后再试。"
     }
   ]
 }

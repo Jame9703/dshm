@@ -9004,6 +9004,13 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   // request and a model-authored string must never masquerade as a user stop.
   if (eventType === 'turn/end' && Number.isSafeInteger(seq) && seq > 0) {
     const reason = getRecord(data, 'reason');
+    if (getString(reason, 'kind') === 'interrupted') {
+      const interrupted = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
+      interrupted.speaker = Speaker.SYSTEM;
+      interrupted.internal = true;
+      interrupted.turnFailure = 'interrupted';
+      return interrupted;
+    }
     if (getString(reason, 'kind') === 'error') {
       // A provider message can contain request headers, identifiers and local paths.
       // Preserve only the user-facing category, never the provider's raw error.
@@ -9014,15 +9021,31 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       const failure = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
       failure.speaker = Speaker.SYSTEM;
       failure.internal = true;
-      if (code === 'QUOTA' || status === 402 ||
-        /insufficient (?:ai )?(?:credits|quota|balance)|quota exhausted|额度(?:已用尽|不足)|余额不足/i.test(message)) {
+      if (code === 'ACCOUNT_SIGNED_OUT') {
+        failure.turnFailure = 'signedOut';
+      } else if (code === 'ACCOUNT_SIGN_IN_REQUIRED') {
+        failure.turnFailure = 'signIn';
+      } else if (code === 'INTERRUPTED') {
+        failure.turnFailure = 'interrupted';
+      } else if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA' || status === 402) {
         failure.turnFailure = 'quota';
       } else if (code === 'RATE_LIMIT' || status === 429) {
         failure.turnFailure = 'rate';
+      } else if (code === 'NETWORK' || code === 'TRANSPORT' || code === 'TIMEOUT' || status === 408) {
+        failure.turnFailure = 'network';
+      } else if (code === 'SERVER' || (status >= 500 && status < 600)) {
+        failure.turnFailure = 'service';
+      } else if (/insufficient (?:ai )?(?:credits|quota|balance)|quota exhausted|额度(?:已用尽|不足)|余额不足/i.test(message)) {
+        // This is the provider's refusal for one request, not a balance lookup.
+        failure.turnFailure = 'quota';
       } else if (code === 'AUTH' || status === 401 || status === 403) {
         failure.turnFailure = 'auth';
-      } else if (code === 'NETWORK' || code === 'TIMEOUT' || status === 408) {
-        failure.turnFailure = 'network';
+      } else if (code === 'EMPTY_RESPONSE') {
+        failure.turnFailure = 'empty';
+      } else if (code === 'INVALID_TOOL_ARGUMENTS') {
+        failure.turnFailure = 'toolArgs';
+      } else if (code === 'STREAM_CLOSED') {
+        failure.turnFailure = 'stream';
       } else {
         failure.turnFailure = 'other';
       }

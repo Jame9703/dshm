@@ -1,7 +1,7 @@
 /**
  * 移动端原生 UI 的本机 Host 管理接口客户端。
  *
- * 只调用本机 Host 的 `/dshm-hosts/api/*`（配对主机列表 / 连接 / 重命名 / 移除）。
+ * 本机 Host 管理和已安装插件的只读用量接口。
  * 认证与 SessionHub 同源：用启动 URL 里的 token 在站点根换签名 cookie，再带 cookie
  * 访问同源接口；不接触任何远端主机凭据。
  */
@@ -12,6 +12,7 @@ import {
   getArray,
   getBoolean,
   getNumber,
+  getRecord,
   getString,
   HostAddress,
   HttpClient,
@@ -83,6 +84,35 @@ function parseHostRows(value: Object | undefined): MobileHostInfo[] {
     }
   }
   return out;
+}
+
+export interface DevEcoUsage {
+  balance?: number;
+  periods: string[];
+}
+
+// Do not surface arbitrary server messages, headers or sign-in information.
+export function projectDevEcoUsage(value: Object | undefined): DevEcoUsage | undefined {
+  if (getBoolean(value, 'ok') !== true) { return undefined; }
+  const usage = getRecord(value, 'usage');
+  if (getString(usage, 'kind') === 'credits') {
+    const balance = getNumber(usage, 'balance');
+    if (balance !== undefined && Number.isFinite(balance)) { return { balance: balance, periods: [] }; }
+  } else if (getString(usage, 'kind') === 'windows') {
+    const periods: string[] = [];
+    for (const item of getArray(usage, 'windows') ?? []) {
+      const name = getString(item, 'name') ?? '';
+      const used = getNumber(item, 'used');
+      const limit = getNumber(item, 'limit');
+      if (['每小时', '每周', '每月'].includes(name) && used !== undefined && limit !== undefined &&
+        Number.isFinite(used) && Number.isFinite(limit) && used >= 0 && limit > 0) {
+        periods.push(name + '  ' + used + ' / ' + limit);
+        if (periods.length === 3) { break; }
+      }
+    }
+    if (periods.length) { return { periods: periods }; }
+  }
+  return undefined;
 }
 
 export class MobileHostClient {
@@ -172,6 +202,13 @@ export class MobileHostClient {
       }
     }
     return fallback;
+  }
+
+  async devEcoUsage(): Promise<DevEcoUsage | undefined> {
+    const source = this.address;
+    if (!source?.isLoopback || !await this.ensureAuth() || this.address !== source) { return undefined; }
+    const outcome = await this.send('/api/deveco-code/usage', false, undefined, 35000);
+    return source === this.address ? projectDevEcoUsage(this.parseBody(outcome)) : undefined;
   }
 
   async listHosts(): Promise<MobileHostsResult> {

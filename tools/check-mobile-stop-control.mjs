@@ -24,10 +24,19 @@ async function verify(page, service) {
     data:{turn:2,reason:{kind,reason:{kind:cause}}}}});
   assert.equal(end('aborted','user').stoppedByUser,true);
   assert.equal(end('aborted','user').internal,true);
+  assert.equal(end('interrupted','process').turnFailure,'interrupted');
   for(const args of [['aborted','disposed'],['completed','user'],['aborted','user',-1]]) {
     assert.equal(end(...args),undefined);
   }
   for(const [error,category] of [[{code:'AUTH',message:'Insufficient AI credits to execute new tasks'},'quota'],
+    [{code:'ACCOUNT_SIGN_IN_REQUIRED',status:401},'signIn'],[{code:'ACCOUNT_SIGNED_OUT'},'signedOut'],
+    [{code:'ACCOUNT_QUOTA',status:403},'quota'],[{code:'TRANSPORT'},'network'],
+    [{code:'EMPTY_RESPONSE'},'empty'],[{code:'INVALID_TOOL_ARGUMENTS'},'toolArgs'],
+    [{code:'STREAM_CLOSED'},'stream'],[{code:'INTERRUPTED'},'interrupted'],[{status:503},'service'],
+    [{code:'AUTH',status:403,message:'Insufficient AI credits to execute new tasks.'},'quota'],
+    [{status:429,message:'Insufficient AI credits'},'rate'],
+    [{status:503,message:'Insufficient AI credits'},'service'],
+    [{code:'TRANSPORT',message:'Insufficient AI credits'},'network'],
     [{status:402},'quota'],[{code:'AUTH'},'auth'],[{status:429},'rate'],[{code:'TIMEOUT'},'network'],[{},'other']]){
     const projected = project({type:'event',event:{type:'turn/end',seq:7,data:{reason:{kind:'error',
       error:{...error,message:(error.message ?? '')+' private-marker'}}}}});
@@ -36,6 +45,43 @@ async function verify(page, service) {
     assert.ok(!projected.stoppedByUser);
   }
   assert.ok(method(page,'ConversationEntryRow').includes("entry.role === 'stopped'"));
+  const recovery = ['latestFailure','failedPrompt','failureActionLive','editFailedPrompt'].map(n=>method(page,n)).join('\n');
+  assert.doesNotMatch(recovery,/sendDraft|sendPrompt|retryGeneration|attachLocalFile|setModel/);
+  const Failure = runInNewContext(stripTypeScriptTypes('class Recovery {\n'+recovery+'\n}\nRecovery'), {
+    needsMask:value=>value.includes('sensitive'),COMPOSER_INPUT_ID_CONVERSATION:'input',$r:key=>key
+  });
+  const prompt = {role:'user',body:'user message',item:{humanPrompt:true}};
+  const failure = {role:'failure',item:{turnFailure:'quota'}};
+  const live = {trajectory:[prompt.item,failure.item],attachments:[],pending:[],queued:[],outbox:0};
+  const draft = {text:''};
+  const ui = Object.assign(new Failure(),{
+    sessionInput:draft,snap:live,cachedEntries:[prompt,failure],hub:{snapshot:()=>live},
+    archiveBlockStateFor:()=>0,messageSessionCurrent:()=>true,dictationActive:()=>false,
+    retryInputClear:()=>true,editSessionInput:value=>{draft.text=value;},syncEditor(){},
+    getUIContext:()=>({getFocusController:()=>({requestFocus(){}}),getPromptAction:()=>({showToast(){}})})
+  });
+  for (const previous of [{...prompt,role:'assistant'}, {...prompt,body:'/run action'}, {...prompt,body:'sensitive'},
+    {...prompt,sessionLabels:['other']},{...prompt,item:{humanPrompt:true,userAttachments:[{}]}},
+    {...prompt,item:{humanPrompt:true,relayKind:'schedule'}},{...prompt,item:{humanPrompt:false}}]) {
+    ui.cachedEntries=[previous,failure];
+    assert.equal(ui.failedPrompt(failure),'');
+  }
+  ui.cachedEntries=[prompt,failure];
+  for (const patch of [{running:true},{attachments:[{}]},{outbox:1},{pending:[{}]},{queued:[{}]},{subagentReadOnly:true}]) {
+    ui.hub.snapshot=()=>({...live,...patch});
+    ui.editFailedPrompt(failure);
+    assert.equal(draft.text,'');
+  }
+  ui.hub.snapshot=()=>live;
+  ui.editFailedPrompt({...failure});
+  assert.equal(draft.text,'');
+  draft.text='  ';
+  ui.editFailedPrompt(failure);
+  assert.equal(draft.text,'  ');
+  draft.text='';
+  ui.editFailedPrompt(failure);
+  assert.equal(draft.text,prompt.body);
+  assert.equal(draft.caret,prompt.body.length);
   const button = method(page,'ConversationStopButton');
   const surface = method(page,'ConversationBarSurface');
   assert.ok(button.includes('this.snap.running && !this.snap.subagentReadOnly'));
@@ -99,12 +145,44 @@ async function verify(page, service) {
   assert.equal(panel.stopPending,false);
   assert.equal(errors.length,2);
 }
+async function usageTest(client) {
+  const projection = client.match(/^export function projectDevEcoUsage\([\s\S]*?^\}/m)[0].replace('export ','');
+  const field = (o,k) => o?.[k];
+  const setup = projection+'\nclass Client {\n'+method(client,'devEcoUsage')+'\n}\n({Client, projectDevEcoUsage})';
+  const {Client,projectDevEcoUsage:readUsage} = runInNewContext(stripTypeScriptTypes(setup), {
+    getString:field,getRecord:field,getNumber:field,getArray:field,getBoolean:field
+  });
+  assert.equal(readUsage({ok:false,usage:{kind:'credits',balance:0}}),undefined);
+  assert.equal(readUsage({ok:true,usage:{kind:'credits'}}),undefined);
+  assert.equal(readUsage({ok:true,usage:{kind:'credits',balance:0}}).balance,0);
+  assert.equal(readUsage({ok:true,usage:{kind:'credits',balance:42.5}}).balance,42.5);
+  assert.deepEqual(Array.from(readUsage({ok:true,usage:{kind:'windows',windows:[
+    {name:'每小时',used:4,limit:50},{name:'unexpected',used:1,limit:2},{name:'每周',used:1,limit:0}
+  ]}}).periods),['每小时  4 / 50']);
+  const calls = [];
+  const local={isLoopback:true};
+  const api=Object.assign(new Client(),{ address:{isLoopback:false},ensureAuth:async()=>true,
+    send:async(path,post)=>{calls.push([path,post]);return {ok:true,usage:{kind:'credits',balance:1}};},
+    parseBody:v=>v });
+  assert.equal(await api.devEcoUsage(),undefined);
+  assert.equal(calls.length,0);
+  api.address=local;
+  assert.equal((await api.devEcoUsage()).balance,1);
+  assert.deepEqual(calls,[['/api/deveco-code/usage',false]]);
+  const stale=api.devEcoUsage();
+  api.address={isLoopback:true};
+  assert.equal(await stale,undefined);
+}
+const client = read('phone/src/main/ets/mobile/MobileHostClient.ets');
+await usageTest(client);
 await verify(shell,hub);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(usageTest(client.replace('!source?.isLoopback || ','')),assert.AssertionError);
   for (const [from,to] of [['this.stopPending || !this.messageSessionCurrent','!this.messageSessionCurrent'],
     ['latest.visibleCompletedTurn !== completed','false'], ['.onClick(this.stopHandler())','']]) {
     await assert.rejects(verify(shell.replace(from,to),hub),assert.AssertionError);
   }
+  await assert.rejects(verify(shell.replace('this.sessionInput.text.length || this.sessionInput.restoredNeedsAttachments', 'this.sessionInput.restoredNeedsAttachments'),hub),assert.AssertionError);
   await assert.rejects(verify(shell,hub.replace("getString(getRecord(reason, 'reason'), 'kind') === 'user'",'true')),assert.AssertionError);
   await assert.rejects(verify(shell,hub.replace("this.record('cancel accepted');","this.running = false;")),assert.AssertionError);
 }

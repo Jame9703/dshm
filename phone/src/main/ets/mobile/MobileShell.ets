@@ -248,6 +248,7 @@ import {
   RADIUS_TILE,
   accentTint,
   neutralTint,
+  neutralText,
   dangerTint,
   isNativeDark,
   sessionSegmentMaterial,
@@ -1334,6 +1335,9 @@ export struct MobileShell {
   @State private readingEntryId: string = '';
 
   private hub: SessionHub = SessionHub.shared();
+  @State private devEcoReading: string = '';
+  @State private devEcoBusy: boolean = false;
+  private devEcoTicket: number = 0;
   private hostClient: MobileHostClient = new MobileHostClient();
   private prefs: LocalPrefs = new LocalPrefs();
   private listener: HubSubscriber = (snapshot: HubSnapshot): void => {
@@ -2478,6 +2482,39 @@ export struct MobileShell {
     });
   }
 
+  private hasDevEcoUsage(): boolean {
+    return !this.activeHostId && this.snap.connected && this.snap.models.some((model: ModelOption): boolean =>
+      model.provider === 'deveco-code');
+  }
+
+  private clearDevEcoUsage(): void {
+    this.devEcoTicket++;
+    this.devEcoReading = '';
+    this.devEcoBusy = false;
+  }
+
+  private async queryDevEcoUsage(): Promise<void> {
+    if (this.devEcoBusy || !this.hasDevEcoUsage() || this.sheet !== 'modelsettings') { return; }
+    const ticket = ++this.devEcoTicket;
+    const generation = this.connectGeneration;
+    this.devEcoBusy = true;
+    this.devEcoReading = '';
+    let text = localized(getContext(this), $r('app.string.mobile_usage_unavailable'));
+    try {
+      const reading = await this.hostClient.devEcoUsage();
+      if (reading && reading.balance !== undefined) {
+        text = getContext(this).resourceManager.getStringSync($r('app.string.mobile_usage_balance').id, String(reading.balance));
+      } else if (reading && reading.periods.length) {
+        text = localized(getContext(this), $r('app.string.mobile_usage_used')) + '\n' + reading.periods.join('\n');
+      }
+    } catch (_err) { /* Unavailable readings never imply a zero balance. */ }
+    if (ticket !== this.devEcoTicket) { return; }
+    this.devEcoBusy = false;
+    if (generation === this.connectGeneration && this.sheet === 'modelsettings' && this.hasDevEcoUsage()) {
+      this.devEcoReading = text;
+    }
+  }
+
   private openModelsSheet(): void {
     this.settingsNote = '';
     this.notice = '';
@@ -3306,6 +3343,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
     this.clearPresetPreview();
@@ -7858,6 +7896,7 @@ export struct MobileShell {
 
   private resetSheetState(): void {
     this.invalidateNewSessionConfirm();
+    if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     this.sentDocument = undefined;
     this.sentDocumentTicket++;
     if (typeof this.clearSuggestions === 'function') {
@@ -17245,6 +17284,13 @@ export struct MobileShell {
   }
 
   private failureMessage(category: string): Resource {
+    if (category === 'signIn') { return $r('app.string.mobile_failure_login'); }
+    if (category === 'signedOut') { return $r('app.string.mobile_failure_logout'); }
+    if (category === 'interrupted') { return $r('app.string.mobile_failure_interrupted'); }
+    if (category === 'empty') { return $r('app.string.mobile_failure_empty'); }
+    if (category === 'toolArgs') { return $r('app.string.mobile_failure_arguments'); }
+    if (category === 'stream') { return $r('app.string.mobile_failure_stream'); }
+    if (category === 'service') { return $r('app.string.mobile_failure_service'); }
     if (category === 'quota') { return $r('app.string.mobile_generation_quota'); }
     if (category === 'auth') { return $r('app.string.mobile_generation_auth'); }
     if (category === 'rate') { return $r('app.string.mobile_generation_rate'); }
@@ -17252,26 +17298,85 @@ export struct MobileShell {
     return $r('app.string.mobile_generation_error');
   }
 
+  private latestFailure(entry: ConversationEntry): boolean {
+    return entry.role === 'failure' && !!entry.item.turnFailure && !this.snap.running &&
+      !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0 &&
+      this.cachedEntries[this.cachedEntries.length - 1] === entry;
+  }
+
+  // Only a directly adjacent, ordinary text prompt can be restored without
+  // dropping attachments, changing command semantics, or mixing earlier turns.
+  private failedPrompt(entry: ConversationEntry): string {
+    if (!this.latestFailure(entry)) { return ''; }
+    const previous = this.cachedEntries[this.cachedEntries.length - 2];
+    if (!previous || previous.role !== 'user' || !previous.item.humanPrompt || previous.item.internal ||
+      previous.item.relayKind || previous.item.userAttachments?.length || previous.sessionLabels?.length ||
+      !previous.body.trim() || previous.body.trimStart().startsWith('/') || needsMask(previous.body)) {
+      return '';
+    }
+    return previous.body;
+  }
+
+  private failureActionLive(entry: ConversationEntry): boolean {
+    if (!this.latestFailure(entry) || !this.messageSessionCurrent(this.composerKey, this.connectGeneration) ||
+      this.sheet || this.sending || this.dictationActive() || this.attachBusy || this.systemPickerActive) {
+      return false;
+    }
+    const current = this.hub.snapshot();
+    return !current.running && !current.subagentReadOnly && this.archiveBlockStateFor(current) === 0 &&
+      current.trajectory === this.snap.trajectory && current.trajectory.includes(entry.item);
+  }
+
+  private editFailedPrompt(entry: ConversationEntry): void {
+    if (!this.failureActionLive(entry)) { return; }
+    const text = this.failedPrompt(entry);
+    if (!text) { return; }
+    const current = this.hub.snapshot();
+    if (this.sessionInput.text.length || this.sessionInput.restoredNeedsAttachments ||
+      current.attachments.length || current.outbox || current.pending.length || current.queued.length ||
+      !this.retryInputClear()) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_failure_draft_busy') });
+      return;
+    }
+    this.editSessionInput(text);
+    this.sessionInput.caret = text.length;
+    this.syncEditor();
+    try {
+      this.getUIContext().getFocusController().requestFocus(COMPOSER_INPUT_ID_CONVERSATION);
+    } catch (_err) { /* The recovered draft remains available without keyboard focus. */ }
+  }
+
   @Builder
   GenerationFailure(entry: ConversationEntry) {
-    Row({ space: 9 }) {
-      SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(17).fontColor([Light.WARNING])
-      Text(this.failureMessage(entry.item.turnFailure ?? '')).fontSize(14).lineHeight(21)
-        .fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-      if ((entry.item.turnFailure === 'quota' || entry.item.turnFailure === 'auth') &&
-        this.snap.sessionModelSelectable && !this.snap.running && !this.snap.subagentReadOnly &&
-        this.archiveBlockStateFor(this.snap) === 0 && this.cachedEntries[this.cachedEntries.length - 1]?.id === entry.id) {
-        Button($r('app.string.mobile_generation_model'))
-          .fontSize(13).height(36).padding({ left: 12, right: 12 }).fontColor(Light.ACCENT)
-          .backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
-          .onClick((): void => {
-            if (this.messageSessionCurrent(this.composerKey, this.connectGeneration) &&
-              this.cachedEntries[this.cachedEntries.length - 1] === entry && !this.hub.snapshot().running) {
-              this.openModelSheet('session');
-            }
-          })
+    Column({ space: 8 }) {
+      Row({ space: 9 }) {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(17).fontColor([Light.WARNING])
+        Text(this.failureMessage(entry.item.turnFailure ?? '')).fontSize(14).lineHeight(21)
+          .fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+      }.width('100%')
+      if (this.latestFailure(entry)) {
+        Row({ space: 8 }) {
+          if ((entry.item.turnFailure === 'quota' || entry.item.turnFailure === 'auth' ||
+            entry.item.turnFailure === 'signIn' || entry.item.turnFailure === 'signedOut') &&
+            this.snap.sessionModelSelectable) {
+            Button($r('app.string.mobile_generation_model'))
+              .fontSize(13).height(36).padding({ left: 14, right: 14 }).fontColor(Light.ACCENT)
+              .backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
+              .onClick((): void => {
+                if (this.failureActionLive(entry)) { this.openModelSheet('session'); }
+              })
+          }
+          if (this.failedPrompt(entry).length > 0) {
+            Button($r('app.string.mobile_failure_edit'))
+              .fontSize(13).height(36).padding({ left: 14, right: 14 }).fontColor(neutralText())
+              .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .focusOnTouch(false)
+              .onClick((): void => { this.editFailedPrompt(entry); })
+          }
+        }
       }
-    }.width('100%').padding({ top: 5, bottom: 5 })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 5, bottom: 5 })
   }
 
   @Builder
@@ -22813,6 +22918,23 @@ export struct MobileShell {
         .opacity(this.sheetReveal ? 1 : 0)
         .translate({ y: this.sheetReveal ? 0 : 16 })
         .animation({ duration: 420, delay: 60, curve: curves.springMotion(0.36, 0.86) })
+
+        if (this.hasDevEcoUsage()) {
+          Row({ space: 10 }) {
+            Column({ space: 5 }) {
+              Text($r('app.string.mobile_usage_deveco')).fontSize(15).fontWeight(500).fontColor(Light.TEXT)
+              if (this.devEcoReading.length > 0) {
+                Text(this.devEcoReading).fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY)
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Button(this.devEcoBusy ? $r('app.string.mobile_usage_loading') : $r('app.string.mobile_usage_check'))
+              .height(38).fontSize(14).fontColor(neutralText())
+              .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(!this.devEcoBusy)
+              .onClick((): void => { this.queryDevEcoUsage(); })
+          }.width('100%').padding(16).borderRadius(RADIUS_CARD).backgroundColor(Light.SURFACE_ELEVATED)
+        }
 
         if (this.settingsNote.length > 0) {
           Row({ space: 8 }) {
