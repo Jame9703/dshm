@@ -7427,23 +7427,16 @@ export class SessionHub {
       return false;
     }
     const endpoint: string = child ? SUBAGENT_INTERRUPT_ENDPOINT : SESSION_CANCEL_ENDPOINT;
-    const result: RpcResult = await this.conn.call(endpoint, args);
-    const accepted: boolean = result.ok && (!child || getBoolean(result.value, 'accepted') === true);
+    // A retry after reauthentication could cancel the next queued turn.
+    const result: RpcResult = await this.conn.call(endpoint, args, { allowAuthRetry: false });
+    const accepted: boolean = result.ok && getBoolean(result.value, 'accepted') === true;
     if (host !== this.hostRevision || epoch !== this.followEpoch || sessionId !== this.selectedSessionId) {
       return accepted;
     }
     if (accepted) {
-      if (child) {
-        // interruptByUser 仅确认中断信号送达，真正结束以 Host 事件为准。
-        this.scheduleSessionRefresh();
-      } else {
-        this.running = false;
-        this.turnSettling = false;
-        this.runAnchor = '';
-        this.runBaselineId = '';
-        this.stopRunWatch();
-        this.liveAssistant?.reset(this.selectedSessionId);
-      }
+      // The host keeps the inbox. A delayed acknowledgement must not clear a
+      // newer turn or its live output. Only the event stream / run probe settles it.
+      this.scheduleSessionRefresh();
       this.refreshPageSoon(sessionId, 250);
       this.record('cancel accepted');
       this.notify();
@@ -9006,6 +8999,43 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const time: number = getNumber(event, 'time') ?? 0;
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
+
+  // Keep only the explicit user-cancel boundary. A host restart, a failed
+  // request and a model-authored string must never masquerade as a user stop.
+  if (eventType === 'turn/end' && Number.isSafeInteger(seq) && seq > 0) {
+    const reason = getRecord(data, 'reason');
+    if (getString(reason, 'kind') === 'error') {
+      // A provider message can contain request headers, identifiers and local paths.
+      // Preserve only the user-facing category, never the provider's raw error.
+      const error = getRecord(reason, 'error');
+      const code = getString(error, 'code') ?? '';
+      const status = getNumber(error, 'status') ?? 0;
+      const message = (getString(error, 'message') ?? '').slice(0, 512);
+      const failure = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
+      failure.speaker = Speaker.SYSTEM;
+      failure.internal = true;
+      if (code === 'QUOTA' || status === 402 ||
+        /insufficient (?:ai )?(?:credits|quota|balance)|quota exhausted|额度(?:已用尽|不足)|余额不足/i.test(message)) {
+        failure.turnFailure = 'quota';
+      } else if (code === 'RATE_LIMIT' || status === 429) {
+        failure.turnFailure = 'rate';
+      } else if (code === 'AUTH' || status === 401 || status === 403) {
+        failure.turnFailure = 'auth';
+      } else if (code === 'NETWORK' || code === 'TIMEOUT' || status === 408) {
+        failure.turnFailure = 'network';
+      } else {
+        failure.turnFailure = 'other';
+      }
+      return failure;
+    }
+    if (getString(reason, 'kind') === 'aborted' && getString(getRecord(reason, 'reason'), 'kind') === 'user') {
+      const stopped = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
+      stopped.speaker = Speaker.SYSTEM;
+      stopped.internal = true;
+      stopped.stoppedByUser = true;
+      return stopped;
+    }
+  }
 
   // .52 tool-workflow 四事件由 projectHistory / follow 专用折叠处理，缺 start 不产生条目。
   if (eventType === 'tool-workflow/run-start' || eventType === 'tool-workflow/agent-start' ||

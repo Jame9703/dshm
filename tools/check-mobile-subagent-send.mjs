@@ -156,7 +156,12 @@ async function verify(service, protocol) {
   replies.push(ok({ accepted: true }));
   assert.ok(await api.cancelTurn());
   assert.deepEqual(calls.at(-1), ['session/cancel', { request: { sessionId: 'parent' } }]);
-  assert.equal(api.running, false);
+  assert.equal(api.running, true, '确认收到中断请求不能提前清掉运行态');
+  for (const result of [ok({}), ok({ accepted:false }), failed]) {
+    replies.push(result);
+    assert.equal(await api.cancelTurn(), false);
+    assert.equal(api.running, true);
+  }
 }
 
 await verify(hub, wire);

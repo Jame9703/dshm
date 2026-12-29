@@ -833,6 +833,9 @@ export struct MobileShell {
   @State private detailAtBottom: boolean = true;
   private detailScrolling: boolean = false;
   @State private detailHasNew: boolean = false;
+  @State private stopPending: boolean = false;
+  private stopTicket: number = 0;
+  private stopTimer: number = -1;
   /** 长会话从末尾布局：贴底时由 List 自己跟随系统 RESIZE 动画，短对话仍从顶部排列。 */
   @State private detailStackFromEnd: boolean = false;
   /** 当前会话内容是否已超出一屏；只在贴底稳定后更新，避免滚动中切换布局。 */
@@ -1716,6 +1719,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    if (this.stopPending) { this.clearStopRequest(); }
     this.cancelDictation();
     this.terminalShelf?.release();
     if (this.mobileDraftStore !== undefined) {
@@ -1843,6 +1847,7 @@ export struct MobileShell {
   }
 
   private closeDetail(): void {
+    if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
     if (typeof this.clearSuggestions === 'function') {
       this.clearSuggestions();
@@ -3301,6 +3306,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
     this.clearPresetPreview();
     this.bindComposerHost();
@@ -3318,6 +3324,10 @@ export struct MobileShell {
   private applySnapshot(snapshot: HubSnapshot): void {
     const selectionChanged: boolean = snapshot.selectedSessionId !== this.lastSelectedSession;
     const previous: HubSnapshot | undefined = this.previousSnapshot;
+    if (this.stopPending && (selectionChanged || !snapshot.connected || !snapshot.running ||
+      previous?.visibleCompletedTurn !== snapshot.visibleCompletedTurn)) {
+      this.clearStopRequest();
+    }
     this.previousSnapshot = snapshot;
     const historyChanged: boolean = selectionChanged || !previous || previous.trajectory !== snapshot.trajectory;
     const pendingChanged: boolean = selectionChanged || !previous || previous.pending !== snapshot.pending;
@@ -7610,8 +7620,55 @@ export struct MobileShell {
     }
   }
 
-  private async stopTurn(): Promise<void> {
-    await this.hub.cancelTurn();
+  private clearStopRequest(): void {
+    if (this.stopTimer >= 0) { clearTimeout(this.stopTimer); }
+    this.stopTimer = -1;
+    this.stopTicket++;
+    this.stopPending = false;
+  }
+
+  private stopHandler(): () => void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const session = this.snap.selectedSessionId;
+    const completed = this.snap.visibleCompletedTurn;
+    return (): void => {
+      const latest = this.hub.snapshot();
+      if (this.stopPending || !this.messageSessionCurrent(owner, generation) || !latest.connected ||
+        !latest.running || latest.subagentReadOnly || latest.selectedSessionId !== session ||
+        latest.visibleCompletedTurn !== completed) { return; }
+      this.stopTurn(session, owner, generation, completed).catch((_err: Object): void => {});
+    };
+  }
+
+  private async stopTurn(session: string, owner: string, generation: number, completed: number): Promise<void> {
+    const ticket = ++this.stopTicket;
+    this.stopPending = true;
+    let accepted = false;
+    try {
+      accepted = await this.hub.cancelTurn(session);
+    } catch (_err) { /* No automatic retry of a turn-scoped action. */ }
+    if (this.stopTicket !== ticket) { return; }
+    const latest = this.hub.snapshot();
+    if (!this.messageSessionCurrent(owner, generation) || !latest.running || latest.visibleCompletedTurn !== completed) {
+      this.clearStopRequest();
+      return;
+    }
+    if (!accepted) {
+      this.clearStopRequest();
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_cancel_unconfirmed') });
+      return;
+    }
+    // Normal completion clears this in applySnapshot. A lost event must not
+    // permanently disable the control or automatically issue another request.
+    this.stopTimer = setTimeout((): void => {
+      if (ticket !== this.stopTicket) { return; }
+      this.clearStopRequest();
+      if (this.messageSessionCurrent(owner, generation) && this.snap.running &&
+        this.snap.visibleCompletedTurn === completed) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_cancel_unconfirmed') });
+      }
+    }, 4500);
   }
 
   private async decidePending(item: PendingItem, allow: boolean): Promise<void> {
@@ -8236,7 +8293,8 @@ export struct MobileShell {
       return this.snap.jobs.length ? jobCountLabel(this.snap.jobs) : localized(getContext(this), $r('app.string.mobile_jobs_hint'));
     }
     if (this.sheet === 'turnQueue') {
-      return localized(getContext(this), $r('app.string.mobile_queue_hint'));
+      return localized(getContext(this), !this.snap.running && this.snap.queued.length > 0
+        ? $r('app.string.mobile_cancel_queue') : $r('app.string.mobile_queue_hint'));
     }
     if (this.sheet === 'turnTodos') {
       return todoSummary(this.snap.todos);
@@ -12572,6 +12630,18 @@ export struct MobileShell {
           }
         }
         out.push(newConversationEntry(`workflow:${item.id}`, 'workflow', item.at, item));
+        continue;
+      }
+      if (item.stoppedByUser || item.turnFailure) {
+        if (current && conversationEntryHasContent(current)) { out.push(current); }
+        current = undefined;
+        if (pendingReceipts.length) {
+          const receipt = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+          pendingReceipts.length = 0;
+          if (receipt) { out.push(receipt); }
+        }
+        const endRole = item.stoppedByUser ? 'stopped' : 'failure';
+        out.push(newConversationEntry(endRole + ':' + item.id, endRole, item.at, item));
         continue;
       }
       const hasReceipt: boolean = this.hasQuestionReceipt(item);
@@ -17174,12 +17244,49 @@ export struct MobileShell {
     .onClick((): void => { this.toggleTool(entry.id); })
   }
 
+  private failureMessage(category: string): Resource {
+    if (category === 'quota') { return $r('app.string.mobile_generation_quota'); }
+    if (category === 'auth') { return $r('app.string.mobile_generation_auth'); }
+    if (category === 'rate') { return $r('app.string.mobile_generation_rate'); }
+    if (category === 'network') { return $r('app.string.mobile_generation_network'); }
+    return $r('app.string.mobile_generation_error');
+  }
+
+  @Builder
+  GenerationFailure(entry: ConversationEntry) {
+    Row({ space: 9 }) {
+      SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(17).fontColor([Light.WARNING])
+      Text(this.failureMessage(entry.item.turnFailure ?? '')).fontSize(14).lineHeight(21)
+        .fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+      if ((entry.item.turnFailure === 'quota' || entry.item.turnFailure === 'auth') &&
+        this.snap.sessionModelSelectable && !this.snap.running && !this.snap.subagentReadOnly &&
+        this.archiveBlockStateFor(this.snap) === 0 && this.cachedEntries[this.cachedEntries.length - 1]?.id === entry.id) {
+        Button($r('app.string.mobile_generation_model'))
+          .fontSize(13).height(36).padding({ left: 12, right: 12 }).fontColor(Light.ACCENT)
+          .backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
+          .onClick((): void => {
+            if (this.messageSessionCurrent(this.composerKey, this.connectGeneration) &&
+              this.cachedEntries[this.cachedEntries.length - 1] === entry && !this.hub.snapshot().running) {
+              this.openModelSheet('session');
+            }
+          })
+      }
+    }.width('100%').padding({ top: 5, bottom: 5 })
+  }
+
   @Builder
   ConversationEntryRow(entry: ConversationEntry) {
     if (entry.role === 'workflow') {
       this.ConversationWorkflowCard(entry)
     } else if (entry.role === 'compaction') {
       this.ConversationCompactMarker(entry)
+    } else if (entry.role === 'stopped') {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.stop_circle')).fontSize(14).fontColor([Light.TEXT_TERTIARY])
+        Text($r('app.string.mobile_cancel_done')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+      }.width('100%').accessibilityGroup(true)
+    } else if (entry.role === 'failure') {
+      this.GenerationFailure(entry)
     } else if (entry.item.relayKind) {
       this.AgentRelay(entry)
     } else if (entry.role === 'user') {
@@ -17641,7 +17748,7 @@ export struct MobileShell {
         content: {
           icon: new SymbolGlyphModifier($r('sys.symbol.stop_circle')).fontColor([Light.DANGER]),
           label: $r('app.string.mobile_stop_turn'),
-          action: (): void => { this.stopTurn().catch((_err: Object): void => {}); }
+          action: this.stopHandler()
         }
       });
     }
@@ -18413,6 +18520,34 @@ export struct MobileShell {
     .onClick(() => { this.toggleHomeDictation(); })
   }
 
+  @Builder
+  ConversationStopButton() {
+    if (this.snap.running && !this.snap.subagentReadOnly) {
+      Button({ type: ButtonType.Circle }) {
+        if (this.stopPending) {
+          LoadingProgress().width(20).height(20).color(Light.DANGER)
+        } else {
+          SymbolGlyph($r('sys.symbol.stop_circle')).fontSize(23).fontColor([Light.DANGER])
+        }
+      }
+      .id('mobile-chat-stop-turn')
+      .width(38).height(38)
+      .backgroundColor(Color.Transparent)
+      .border({ width: 1, color: Color.Transparent })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(Light.PRESS_BG)
+          .border({ width: 1, color: Light.CONTROL_BORDER })
+        }
+      })
+      .enabled(!this.stopPending && this.snap.connected)
+      .accessibilityText(this.stopPending ? $r('app.string.mobile_cancel_pending') : $r('app.string.mobile_cancel_turn'))
+      .focusOnTouch(false)
+      .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+      .onClick(this.stopHandler())
+    }
+  }
+
   // Keep the return action inside the existing controls, outside the reading viewport.
   @Builder
   ConversationTailButton() {
@@ -18530,7 +18665,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309))) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running ? 43 : 0))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -18556,6 +18691,7 @@ export struct MobileShell {
           .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)
           .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
           .onClick(() => { this.onComposerChip('model'); })
+          this.ConversationStopButton()
           this.ConversationDictationButton()
           ConversationSendButton({
             composerExpanded: this.expandedComposer(),
@@ -18741,6 +18877,7 @@ export struct MobileShell {
         .borderRadius(0)
         .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
         .width(this.expandedComposer() ? 'calc(100% - 52vp)'
+          : this.snap.running ? (this.detailAtBottom ? 'calc(100% - 171vp)' : 'calc(100% - 214vp)')
           : this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)')
         .height(this.conversationEditorHeight())
         .position({ x: this.expandedComposer() ? 26 : 64,

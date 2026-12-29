@@ -313,7 +313,7 @@ function conversationChecks(page) {
     [title.includes('mainTitle:this.snap.subagentParentId&&this.activeChildTitle?this.activeChildTitle:this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
       && title.includes('menu:{value:items') && title.includes('if(this.snap.running&&!this.snap.subagentReadOnly){items.push(')
       && title.includes("this.openTurnPanel('agentRoster')") && title.includes('this.returnToParent()')
-      && title.includes('this.stopTurn()') && title.includes('this.archiveCurrentSession()')
+      && title.includes('action:this.stopHandler()') && title.includes('this.archiveCurrentSession()')
       && !title.includes('stackBuilder:') && !title.includes('bottomBuilder:'),
     '详情标题、副标题和操作菜单由系统标题栏承载'],
     [destination.includes('.systemTransition(NavigationSystemTransitionType.DEFAULT)')

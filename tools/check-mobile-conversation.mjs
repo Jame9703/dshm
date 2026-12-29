@@ -597,6 +597,14 @@ async function run(shell, data) {
   assert.equal(prefixed.counts.charReads, 0);
   assert.deepEqual(prefixed.scrolls, [[60, false, 'end']]);
   assert.equal(prefixed.state.detailHasNew, false, '前插历史不能显示有新回复');
+  const interrupted = fixture(shell, data);
+  const stopped = {...message(2),internal:true,stoppedByUser:true,speaker:'system',body:''};
+  interrupted.state.applySnapshot({ ...interrupted.state.snap, phase:'live',selectedSessionId:'S',running:false,
+    trajectory:[message(0),message(1),stopped,message(4)],pending:[],sessions:[],settings:[],plugins:[],models:[],archivedSessionIds:[] });
+  assert.deepEqual(Array.from(interrupted.state.conversationEntries(), r=>r.role), ['user','assistant','stopped','user']);
+  assert.equal(interrupted.state.conversationEntries()[1].body, message(1).body, '主动中断保留已落盘的部分正文');
+  interrupted.state.applySnapshot({ ...interrupted.state.snap, trajectory:[message(0),{...stopped,stoppedByUser:false,turnFailure:'quota'}] });
+  assert.deepEqual(Array.from(interrupted.state.conversationEntries(), r=>r.role), ['user','failure']);
   const shortEnv = fixture(shell, data);
   shortEnv.state.applySnapshot({ ...shortEnv.state.snap, phase: 'live', selectedSessionId: 'S', running: false,
     trajectory: trajectory.slice(0, 2), pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });
@@ -1684,7 +1692,7 @@ async function verifyCompaction(shell, helperSource) {
   assert.ok(shell.includes("import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';"),
     '压缩标记与摘要预览从独立文件导入');
   const row = block(shell, '  ConversationEntryRow(entry: ConversationEntry) {', '\n  }');
-  assert.match(row, /if \(entry\.role === 'workflow'\) \{\s*this\.ConversationWorkflowCard\(entry\)\s*\} else if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.item\.relayKind\)/,
+  assert.match(row, /if \(entry\.role === 'workflow'\) \{\s*this\.ConversationWorkflowCard\(entry\)\s*\} else if \(entry\.role === 'compaction'\) \{\s*this\.ConversationCompactMarker\(entry\)\s*\} else if \(entry\.role === 'stopped'\)[\s\S]*?\} else if \(entry\.item\.relayKind\)/,
     '工作流与压缩条目独立成行，不进用户/助手/工具分支');
   const card = block(shell, '  AssistantTurnCard(entry: ConversationEntry) {', '\n  }');
   assert.ok(!card.includes('MobileCompactMarker') && !card.includes('ConversationCompactMarker'),
@@ -3978,8 +3986,8 @@ if (process.argv.includes('--self-test')) {
   }
   for (const [from, to] of [
     ['if (item.kind === TrajectoryKind.COMPACTION) {\n        const info', 'if (false) {\n        const info'],
-    ['else if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.item.relayKind) {',
-      'else if (entry.item.relayKind) {'],
+    ['else if (entry.role === \'compaction\') {\n      this.ConversationCompactMarker(entry)\n    } else if (entry.role === \'stopped\') {',
+      'else if (entry.role === \'stopped\') {'],
     ['if (this.sheet === \'compactPreview\' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {\n      this.closeSheet();\n    }', ''],
     ['        if (!allowed()) {\n          return \'\';\n        }\n        return typeof text', '        return typeof text'],
     ['    return this.compactPreviewSession === this.snap.selectedSessionId\n      && this.compactMarkerAllowed(this.compactPreviewId, this.compactPreviewSeq);', '    return true;'],

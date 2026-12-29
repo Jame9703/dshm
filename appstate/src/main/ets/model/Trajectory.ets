@@ -119,6 +119,10 @@ export interface TrajectoryItem {
   sessionRecallStats?: SessionRecallStat[];
   /** 仅 source.kind=user 的原始人类输入为 true；供仅紧邻前一条附加引用标签。 */
   humanPrompt?: boolean;
+  /** Explicit user abort in a durable turn/end event, never inferred from visible text. */
+  stoppedByUser?: boolean;
+  /** Sanitized terminal failure category, no provider payload. */
+  turnFailure?: string;
   /** 仅正规 assistant/message 中通过严格校验的 image 块，按出现顺序保留对象身份。 */
   assistantImages?: MessageAttachment[];
   /**
@@ -270,6 +274,8 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ||
     next.assistantImages !== undefined ? next : previous;
   merged.body = source.body;
+  merged.turnFailure = next.turnFailure ?? previous.turnFailure;
+  if (previous.stoppedByUser || next.stoppedByUser) { merged.stoppedByUser = true; }
   merged.feedbackMessageId = source.feedbackMessageId;
   merged.relayKind = source.relayKind;
   merged.relaySender = source.relaySender;
