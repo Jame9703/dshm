@@ -6,9 +6,9 @@ import { getArray, getBoolean, getField, getNumber, getRecord, getString, isReco
 import { PROJECTION_AGENT_PRESET, PROJECTION_CONVERSATION_CONTINUATION, PROJECTION_GOAL, PROJECTION_INBOX, PROJECTION_MODEL_SELECTION, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_USER_QUESTIONS } from 'dshcompat';
 import type { ModelSelection } from './Settings';
 import { projectQueuedItems } from './Wire';
-import type { QueuedItem, SessionQueuedItem } from './Wire';
+import type { QueuedAttachmentProjector, QueuedItem, SessionQueuedItem } from './Wire';
 
-function inboxRows(value: Object, owner: number): QueuedItem[] {
+function inboxRows(value: Object, owner: number, projectAttachment?: QueuedAttachmentProjector): QueuedItem[] {
   const rows: SessionQueuedItem[] = [];
   for (const lane of ['next-step', 'next-turn']) {
     const items = getArray(value, lane);
@@ -20,7 +20,7 @@ function inboxRows(value: Object, owner: number): QueuedItem[] {
       rows.push({ id: id, placement: lane === 'next-turn' ? 'queued' : 'steering', message: message });
     }
   }
-  return projectQueuedItems(rows, owner);
+  return projectQueuedItems(rows, owner, projectAttachment);
 }
 
 /** inputTokens 仅含未命中缓存的部分。推理已计入输出，不能再次加进总量。 */
@@ -319,6 +319,12 @@ export interface TurnTodo {
 }
 
 export class SessionActivity {
+  private readonly projectAttachment?: QueuedAttachmentProjector;
+
+  constructor(projectAttachment?: QueuedAttachmentProjector) {
+    this.projectAttachment = projectAttachment;
+  }
+
   todos: TurnTodo[] = [];
 
   /** session/list 不带清单，按事件序号合并 follow、page 和 control，禁止前插覆盖最新轮次。 */
@@ -607,7 +613,7 @@ export class SessionActivity {
           const kind = getString(getRecord(message, 'source'), 'kind');
           return kind !== undefined && kind.length > 0 && kind !== 'user';
         });
-      if (isRecord(value)) { this.queued = inboxRows(value, this.queueOwner); }
+      if (isRecord(value)) { this.queued = inboxRows(value, this.queueOwner, this.projectAttachment); }
     } else if (key === PROJECTION_GOAL) {
       if (!this.setGoal(value)) { return false; }
     } else if (key === PROJECTION_TODOS) {

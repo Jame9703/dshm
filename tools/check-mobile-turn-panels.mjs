@@ -21,6 +21,65 @@ function functions(source,name) {
   return m[0];
 }
 
+async function verifyQueueAttachments(real,view,q){
+  const {Panel,queueBody,queueAttachmentKey:key}=real;
+  const image={kind:'image',name:'图.png',bytes:23,mediaType:'image/png',previewable:true};
+  const file={kind:'file',name:'文档.pdf',bytes:0,mediaType:'application/pdf'};
+  const item={...q,text:'summary',editableText:undefined,attachmentBody:'',attachmentRevision:3,
+    attachments:[file,image,{...image},{...image,previewable:false}]};
+  const clone=structuredClone(item);
+  const uri='data:image/png;base64,AA==';
+  const loads=[];
+  const panel=Object.assign(new Panel(),{items:[clone],active:true,expandedThumbnail:'',
+    loadThumbnail:async(row,index)=>{loads.push([row,index]);return uri;}});
+  assert.equal(queueBody(q),q.text);
+  assert.equal(queueBody(item),'');
+  assert.equal(queueBody({...item,attachmentBody:'正文'}),'正文');
+  assert.equal(queueBody({...item,attachmentBody:file.name,attachments:[file]}),'');
+  assert.equal(panel.current(item),true,'Prop 深拷贝仍可按版本匹配');
+  assert.equal(key(item,1),key(clone,1));
+  assert.notEqual(key(item,1),key(item,2),'同名图片按原始附件下标区分');
+  for(const change of [{queueOwner:9},{id:'other'},{attachmentRevision:4}]){
+    const changed={...item,...change};
+    assert.notEqual(key(item,1),key(changed,1));
+    assert.equal(panel.current(changed),false);
+    assert.equal(await panel.thumbnail(changed,1),'');
+  }
+  panel.startEdit(item);
+  assert.equal(panel.editItem,undefined);
+  for(const index of [0,3,4,-1]){
+    assert.equal(await panel.thumbnail(item,index),'');
+    panel.toggleThumbnail(item,index);
+    assert.equal(panel.expandedThumbnail,'');
+  }
+  assert.equal(await panel.thumbnail(item,1),uri);
+  panel.toggleThumbnail(item,1);
+  assert.equal(panel.expandedThumbnail,key(item,1));
+  panel.toggleThumbnail(item,1);
+  assert.equal(panel.expandedThumbnail,'');
+  assert.deepEqual(loads,[[item,1]],'放大和收起不另取原图');
+  for(const source of ['file:///a.png','https://example.invalid/a','data:image/svg+xml;base64,AA==','']){
+    panel.loadThumbnail=async()=>source;
+    assert.equal(await panel.thumbnail(item,1),'');
+  }
+  panel.loadThumbnail=async()=>uri;
+  const request=panel.thumbnail(item,2);
+  panel.items=[{...clone,attachmentRevision:4}];
+  assert.equal(await request,'','同名同大小图片替换后丢弃旧回包');
+  panel.items=[clone];
+  const closing=panel.thumbnail(item,1);
+  panel.active=false;
+  assert.equal(await closing,'');
+  assert.match(view,/ForEach\(item\.attachments \?\? \[\],[\s\S]*?this\.QueueAttachment\(item, file, index\)/);
+  assert.match(view,/JSON\.stringify\(\[item\.queueOwner, item\.id, item\.placement,[^\]]*item\.attachmentRevision\]/);
+  const tile=member(view,'QueueAttachment');
+  assert.match(tile,/MobileThumbnail\(\{[\s\S]*?identity: queueAttachmentKey\(item, index\)/);
+  assert.match(tile,/load: .*this\.thumbnail\(item, index\)/);
+  assert.match(tile,/onOpen: .*this\.toggleThumbnail\(item, index\)/);
+  assert.match(tile,/Image\(fileArtwork\(file\.name,/);
+  assert.match(tile,/if \(file\.bytes >= 0\)[\s\S]*?formatBytes\(file\.bytes\)/);
+}
+
 async function verifyQueueReturn(Panel,view,q) {
   assert.match(view, /@Watch\('onItemsChanged'\)\s+items:/);
   assert.match(view, /mobile_queue_copy[\s\S]*?copyMobileText\(this\.getUIContext\(\), this\.draft\)/);
@@ -190,9 +249,10 @@ async function verify(body,view,model) {
   const {SessionActivity}=compileActivity(model);
   const real=runInNewContext(stripTypeScriptTypes([
     functions(view,'todoSummary'),functions(view,'sameQueuedVersion'),
-    'class Panel{',...['current','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
+    ...['queueBody','queueAttachmentKey','queuePreviewable'].map(n=>functions(view,n)),
+    'class Panel{',...['current','thumbnail','toggleThumbnail','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
     'class Shell{',...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
-    '({Panel,Shell,todoSummary})'
+    '({Panel,Shell,todoSummary,queueBody,queueAttachmentKey})'
   ].join('\n')),{Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
     TAB_TASKS:'tasks',COMPOSER_INPUT_ID_CONVERSATION:'qa',ScrollAlign:{START:'s'},
     ConversationFrame:class { constructor(run){this.run=run;} },setTimeout:()=>1,clearTimeout(){} });
@@ -222,6 +282,7 @@ async function verify(body,view,model) {
 
   const calls=[];
   const q={id:'f',queueOwner:1,placement:'queued',text:'A',editableText:'A'};
+  await verifyQueueAttachments(real,view,q);
   await verifyQueueReturn(real.Panel,view,q);
   const panel=Object.assign(new real.Panel(),{items:[{...q}],active:true, busy:'', running:true,failed:false,
     perform:async(...args)=>{calls.push(args);return false;}});
@@ -334,6 +395,13 @@ if(process.argv.includes('--self-test')){
   }
   for(const [from,to] of [
     ['original.queueOwner === current.queueOwner','true'],
+    ['original.attachmentRevision === current.attachmentRevision','true'],
+    ['item.attachmentRevision, index]', 'item.attachmentRevision]'],
+    ['item.editableText, item.attachmentRevision]', 'item.editableText]'],
+    ['file.previewable === true','true'],
+    ['return this.active && this.current(item) &&','return this.active &&'],
+    ['this.toggleThumbnail(item, index);','this.thumbnail(item, index);'],
+    ['file.bytes >= 0','file.bytes > 0'],
     ["@Watch('onItemsChanged')",''],
     ['copyMobileText(this.getUIContext(), this.draft)','copyMobileText(this.getUIContext(), item.text)'],
     ['this.returnEdit(original, this.draft)', 'this.returnEdit(original, original.text)'],

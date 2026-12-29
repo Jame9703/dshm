@@ -1,5 +1,8 @@
 {
   "string": [
+    { "name": "mobile_queue_files", "value": "附件" },
+    { "name": "mobile_queue_picture_expand", "value": "放大缩略图" },
+    { "name": "mobile_queue_picture_collapse", "value": "收起缩略图" },
     { "name": "mobile_queue_returned", "value": "未保存的修改已放回输入框" },
     {
       "name": "chat_quote",

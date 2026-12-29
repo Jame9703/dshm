@@ -26,6 +26,7 @@
  */
 
 import { SessionJob } from './Jobs';
+import type { MessageAttachment } from './Trajectory';
 
 import {
   argsFor,
@@ -862,6 +863,12 @@ export interface QueuedItem {
   text: string;
   /** 仅下一轮的纯文本可改写。按原顺序拼接，不混入展示换行或附件占位。 */
   editableText?: string;
+  /** 保序的附件摘要；原始引用仅由 Hub 持有。 */
+  attachments?: MessageAttachment[];
+  /** 附件卡片旁的纯正文，保留用户自己输入的占位文字。 */
+  attachmentBody?: string;
+  /** 同名同尺寸的内容也可能不同，组件克隆后仍用本次投影的本地序号核对。 */
+  attachmentRevision?: number;
   /** 只在客户端使用，用于拒绝从另一会话或主机保留的操作。 */
   queueOwner?: number;
 }
@@ -872,8 +879,12 @@ export function queuedItemsOf(queues: Object | undefined, sessionId: string): Se
   return raw === undefined ? emptyQueuedItems() : readQueuedArray(raw);
 }
 
+export type QueuedAttachmentProjector = (kind: string, block: Object) => MessageAttachment;
+let nextQueueAttachmentRevision: number = 0;
+
 /** 投影成呈现层条目。 */
-export function projectQueuedItems(items: SessionQueuedItem[], owner?: number): QueuedItem[] {
+export function projectQueuedItems(items: SessionQueuedItem[], owner?: number,
+  projectAttachment?: QueuedAttachmentProjector): QueuedItem[] {
   const out: QueuedItem[] = [];
   for (const item of items) {
     if (item.placement === 'context') { continue; }
@@ -883,6 +894,20 @@ export function projectQueuedItems(items: SessionQueuedItem[], owner?: number): 
       parts.every((block: Object): boolean => getString(block, 'type') === 'text' &&
         getString(block, 'text') !== undefined)) {
       row.editableText = parts.map((block: Object): string => readString(block, 'text')).join('');
+    } else if (parts !== undefined && projectAttachment !== undefined &&
+      (item.placement === 'queued' || item.placement === 'steering')) {
+      const attachments: MessageAttachment[] = [];
+      for (const block of parts) {
+        const kind: string | undefined = getString(block, 'type');
+        if ((kind === 'file' || kind === 'image') && getRecord(block, 'attachment') !== undefined) {
+          attachments.push(projectAttachment(kind, block));
+        }
+      }
+      if (attachments.length > 0) {
+        row.attachments = attachments;
+        row.attachmentBody = queuedTextOf(item.message, true);
+        row.attachmentRevision = ++nextQueueAttachmentRevision;
+      }
     }
     out.push(row);
   }
@@ -896,7 +921,7 @@ export function projectQueuedItems(items: SessionQueuedItem[], owner?: number): 
  * 显示空串会让用户看到一行**空白的待发条目**，无法判断它是"坏掉了"还是"只有附件"。
  * 因此这里如实说出块数与类型，用户才知道该不该把它取回来补文字。
  */
-function queuedTextOf(message: Object): string {
+function queuedTextOf(message: Object, bodyOnly: boolean = false): string {
   const parts: Object[] | undefined = getArray(message, 'content');
   if (parts === undefined || parts.length === 0) {
     return '（无可显示内容）';
@@ -914,6 +939,7 @@ function queuedTextOf(message: Object): string {
       nonText++;
     }
   }
+  if (bodyOnly) { return text; }
   if (text.length > 0) {
     return nonText > 0 ? `${text}\n（另有 ${nonText} 个非文本块）` : text;
   }

@@ -73,7 +73,7 @@ export interface MessageAttachment {
   /** 未知大小为 -1，零字节文件为 0。 */
   bytes: number;
   mediaType: string;
-  /** 当前会话可经 SessionHub.loadSessionImage 读取的受信图片摘要。 */
+  /** 已校验的图片摘要。轨迹可读原图，队列只允许按当前条目读取缩略图。 */
   previewable?: boolean;
   /** 仅 previewable 图片提供：已校验 width / height，供缩略图按比例显示。 */
   imageAspect?: number;

@@ -39,6 +39,7 @@ function compile(source) {
     ...events.match(/^export const (?:WATERFALL_APPROVAL|APPROVAL_ALLOWED_ONCE|APPROVAL_REJECTED):.*$/gm),
     ...aliases.match(/^export const SESSION_UPDATE_QUEUE_ENDPOINT:.*$/gm),
     extract(aliases, 'argsFor'), extract(compat('CompatIndex'), 'buildArgs'),
+    wire.match(/^let nextQueueAttachmentRevision:.*$/m)[0],
     ...['payloadFor', 'sessionUpdateQueuePayload', 'queueRemoveAction', 'queueSteerAction', 'queueEditAction',
       'readQueuedArray', 'optionalString', 'projectQueuedItems', 'queuedTextOf', 'readString'].map(n => extract(wire, n)),
     'class Hub {', ...methods.map(n => extract(source, n, true)), '}',
@@ -185,6 +186,15 @@ async function queues({ Hub, projectQueuedItems, readQueuedArray }) {
     { id: '3', placement: 'context', content: [text('do-not-copy')] }
   ]));
   assert.deepEqual(plain(legacy.map(item => item.editableText)), ['flat', 'nested']);
+  const files = () => projectQueuedItems(readQueuedArray([
+    {id:'mixed', placement:'queued', message:{content:[text('正文'), {type:'file', attachment:{name:'a.txt'}}]}}
+  ]), row.queueOwner, (kind, block) => ({kind, name:block.attachment.name, bytes:1, mediaType:'text/plain'}))[0];
+  const oldFile = files();
+  const replacement = files();
+  assert.notEqual(oldFile.attachmentRevision, replacement.attachmentRevision);
+  api.activity.queued.push(replacement);
+  await blocked(() => api.removeQueuedItem('mixed', oldFile));
+  await blocked(() => api.steerQueuedItem('mixed', oldFile));
   const content = '  edited\n  indent  ';
   const edit = () => api.editQueuedItem('a', content, row);
   const steer = () => api.steerQueuedItem('a', row);
@@ -256,6 +266,7 @@ if (process.argv.includes('--self-test')) {
     ['row.approvalTicket !== observedTicket', 'false'],
     ['delivery.sending || row.sessionId', 'false || row.sessionId'],
     ['observed.queueOwner !== row.queueOwner', 'false'],
+    ['observed.attachmentRevision !== row.attachmentRevision', 'false'],
     ['row.editableText === undefined', 'false'],
     ["getBoolean(result.value, 'accepted') === true", 'true'],
     ['this.queueWriter === owner ||', 'false ||']

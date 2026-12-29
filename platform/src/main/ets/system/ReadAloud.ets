@@ -70,6 +70,7 @@ export class ReadAloud {
   private duplexEngine: textToSpeech.TextToSpeechEngine | null = null;
   private duplexRenderer: audio.AudioRenderer | null = null;
   private duplexRendererRunning: boolean = false;
+  private duplexStartPromise: Promise<void> | null = null;
   /** 正在进行的 AudioRenderer.stop Promise：下一次 start 前先等它结束，避免旧 stop 掐断新播报。 */
   private duplexStopPromise: Promise<void> | null = null;
   private duplexRequestId: string = '';
@@ -85,6 +86,10 @@ export class ReadAloud {
   private requestSeq: number = 0;
   /** 当前正在朗读的文章/请求 ID；用于过滤停止或上一轮朗读的迟到状态事件。 */
   private currentRequestId: string = '';
+  /** 消息页的单次观察者独立于陪伴模式。终态先解绑，避免旧页面持有下一次播放。 */
+  private requestObserver?: (state: string) => void;
+  private readerRequestId: string = '';
+  private readerRelease: Promise<void> | null = null;
   /** 当前请求是否已经收到 PLAYING（TextReader 启动前的 NOT_IN_READ_LIST 不能当作播报结束）。 */
   private readerPlayingId: string = '';
   /** 正在进行的 TextReader.stop Promise：新一次 start 必须等它完成，避免旧 stop 把新播报掐断。 */
@@ -93,7 +98,7 @@ export class ReadAloud {
   private voice: string = 'female';
   /** 播报自然结束回调（连续对话据此自动重新开始收音）；只保留一个消费者。 */
   private finishHook: (() => void) | undefined = undefined;
-  private readerListenerAttached: boolean = false;
+  private readerListener?: (state: TextReader.ReadState) => void;
 
   /** 当前音色（供界面显示/确认）。 */
   getVoice(): string {
@@ -138,35 +143,56 @@ export class ReadAloud {
     }
   }
 
+  private emitReading(observer: ((state: string) => void) | undefined, state: string): void {
+    if (!observer) { return; }
+    try {
+      observer(state);
+    } catch (_err) {
+      hilog.warn(DOMAIN, TAG, '朗读状态回调异常');
+    }
+  }
+
+  private finishRequest(requestId: string, state: string): void {
+    if (!requestId || requestId !== this.currentRequestId) { return; }
+    const observer = this.requestObserver;
+    this.requestObserver = undefined;
+    this.currentRequestId = '';
+    this.readerRequestId = '';
+    this.readerPlayingId = '';
+    this.ttsStartedAt = 0;
+    if (requestId === this.duplexRequestId) { this.stopDuplexPlayback(); }
+    if (observer) { this.emitReading(observer, state); }
+    else { this.notifyFinished(); }
+  }
+
   private attachReaderStateListener(): void {
-    if (this.readerListenerAttached) {
+    if (this.readerListener) {
       return;
     }
-    this.readerListenerAttached = true;
     try {
-      TextReader.on('stateChange', (state: TextReader.ReadState): void => {
-        if (state.id.length > 0 && state.id === this.currentRequestId) {
-          hilog.info(DOMAIN, TAG, 'TextReader state=%{public}d last=%{public}s',
-            state.state, String(state.isLastArticle));
-        }
+      const listener = (state: TextReader.ReadState): void => {
         if (state.id.length === 0 || state.id !== this.currentRequestId) {
           return;
         }
+        // 同一请求已降级为 PCM 或内置播放时，不再接受 TextReader 的迟到通知。
+        if (state.id !== this.readerRequestId) { return; }
+        hilog.info(DOMAIN, TAG, 'TextReader state=%{public}d last=%{public}s',
+          state.state, String(state.isLastArticle));
         if (state.state === ReadStateCode.PLAYING) {
           this.readerPlayingId = state.id;
-          return;
+          this.emitReading(this.requestObserver, 'playing');
+        } else if (state.state === ReadStateCode.PAUSED) {
+          this.emitReading(this.requestObserver, 'paused');
+        } else if (state.state === ReadStateCode.COMPLETED) {
+          this.finishRequest(state.id, 'completed');
+        } else if (this.readerPlayingId === state.id &&
+          (state.state === ReadStateCode.NOT_IN_READ_LIST || state.state === ReadStateCode.WAITING)) {
+          this.finishRequest(state.id, 'cancelled');
         }
-        const completed: boolean = state.state === ReadStateCode.COMPLETED;
-        const leftListAfterPlaying: boolean = state.state === ReadStateCode.NOT_IN_READ_LIST &&
-          this.readerPlayingId === state.id;
-        if (completed || leftListAfterPlaying) {
-          this.currentRequestId = '';
-          this.readerPlayingId = '';
-          this.notifyFinished();
-        }
-      });
+      };
+      TextReader.on('stateChange', listener);
+      this.readerListener = listener;
     } catch (e) {
-      this.readerListenerAttached = false;
       hilog.warn(DOMAIN, TAG, '注册 TextReader 状态监听失败：%{public}s',
         (e as BusinessError).message === undefined ? String(e) : (e as BusinessError).message);
     }
@@ -206,7 +232,8 @@ export class ReadAloud {
    * @param hideMinibar 是否隐藏系统 TextReader 的悬浮播放控制条（语音伴随需要独占音频且不弹出播放按钮）
    * @returns `started` / `fallback` / `empty` / `unavailable`
    */
-  start(context: common.UIAbilityContext, text: string, hideMinibar: boolean = false): string {
+  start(context: common.UIAbilityContext, text: string, hideMinibar: boolean = false,
+    observer?: (state: string) => void): string {
     const clean: string = text.trim();
     if (clean.length === 0) {
       return 'empty';
@@ -215,6 +242,7 @@ export class ReadAloud {
     this.requestSeq++;
     const requestId: string = 'dshmread' + Date.now().toString() + 'r' + this.requestSeq.toString();
     this.currentRequestId = requestId;
+    this.requestObserver = observer;
     this.readerPlayingId = '';
     if (this.fullDuplex) {
       hilog.info(DOMAIN, TAG, '朗读走全双工 PCM 输出（音色=%{public}s len=%{public}d）',
@@ -242,11 +270,16 @@ export class ReadAloud {
   }
 
   /** 停止当前朗读（TextReader.stop / TTS.stop 都是幂等的） */
-  stop(): void {
+  stop(observer?: (state: string) => void): void {
+    if (observer && this.requestObserver !== observer) { return; }
+    const cancelled = this.requestObserver;
+    this.requestObserver = undefined;
+    const stopReader = this.readerRequestId.length > 0;
+    this.readerRequestId = '';
     // 先作废当前请求，避免 stop 自身产生的 NOT_IN_READ_LIST/COMPLETED 被当成自然播报结束。
     this.currentRequestId = '';
     this.readerPlayingId = '';
-    if (this.textReaderReady) {
+    if (this.textReaderReady && stopReader) {
       try {
         /* 保存 stop Promise，下一次 startTextReader 会等它完成后再 start；
          * 否则旧请求的异步 stop 可能晚于新 start 执行，把新播报在开头就掐断。 */
@@ -283,65 +316,17 @@ export class ReadAloud {
         }
       }
     }
+    this.emitReading(cancelled, 'cancelled');
   }
 
   /** 页面销毁/Ability 退出时释放引擎资源（幂等） */
   release(): void {
-    this.stop();
-    if (this.textReaderReady) {
-      try {
-        TextReader.release().catch((e: BusinessError): void => {
-          hilog.debug(DOMAIN, TAG, 'TextReader.release 拒绝 code=%{public}d', e.code);
-        });
-      } catch (err) {
-        hilog.debug(DOMAIN, TAG, 'TextReader.release 不适用：%{public}s', (err as BusinessError).message);
-      }
-      this.textReaderReady = false;
-    }
-    this.textReaderInit = null;
-    const engine: textToSpeech.TextToSpeechEngine | null = this.ttsEngine;
-    if (engine !== null) {
-      try {
-        engine.shutdown();
-      } catch (err) {
-        hilog.debug(DOMAIN, TAG, 'TTS.shutdown 不适用：%{public}s', (err as BusinessError).message);
-      }
-      this.ttsEngine = null;
-    }
-    this.releaseDuplexEngines();
+    this.resetEngines().catch((): void => {});
   }
 
-  /**
-   * 进入耳机语音模式前释放 TextReader/TTS 占用（2026-12-23）。
-   * 等待 TextReader.release 完成，确保其内部 AVSession 已销毁；否则随后的
-   * createAVSession 会报 session is existed（P0 实测 code=1010600011）。
-   */
+  /** 等待 TextReader 释放 AVSession 后，耳机语音模式才可创建自己的会话。 */
   async releaseForVoice(): Promise<void> {
-    this.stop();
-    if (this.textReaderInit !== null) {
-      try {
-        await this.textReaderInit;
-      } catch (_e) { /* ignore */ }
-    }
-    if (this.textReaderReady) {
-      try {
-        await TextReader.release();
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.debug(DOMAIN, TAG, 'TextReader.release 失败（耳机模式继续）：%{public}s',
-          err.message === undefined ? String(e) : err.message);
-      }
-    }
-    this.textReaderReady = false;
-    this.textReaderInit = null;
-    const engine: textToSpeech.TextToSpeechEngine | null = this.ttsEngine;
-    this.ttsEngine = null;
-    if (engine !== null) {
-      try {
-        engine.shutdown();
-      } catch (_e) { /* ignore */ }
-    }
-    this.releaseDuplexEngines();
+    await this.resetEngines();
   }
 
   /** 设备是否有 TextReader 系统能力（按 syscap 判定，不猜型号） */
@@ -356,32 +341,41 @@ export class ReadAloud {
   /** 切换音色前先停播并释放旧引擎；下次 start 按新音色重新初始化。 */
   private async resetEngines(): Promise<void> {
     this.stop();
-    if (this.textReaderInit !== null) {
-      try {
-        await this.textReaderInit;
-      } catch (_e) { /* ignore */ }
+    const engine = this.ttsEngine;
+    this.ttsEngine = null;
+    if (engine) {
+      try { engine.shutdown(); } catch (_err) { /* 已释放 */ }
+    }
+    this.releaseDuplexEngines();
+    if (this.readerRelease !== null) {
+      await this.readerRelease;
+      return;
+    }
+    const releasing = this.releaseTextReader();
+    this.readerRelease = releasing;
+    try {
+      await releasing;
+    } finally {
+      this.readerRelease = null;
+    }
+  }
+
+  private async releaseTextReader(): Promise<void> {
+    if (this.textReaderInit !== null) { await this.textReaderInit; }
+    if (this.readerStopPromise !== null) { await this.readerStopPromise; }
+    if (this.readerListener) {
+      try { TextReader.off('stateChange', this.readerListener); } catch (_err) { /* 已注销 */ }
+      this.readerListener = undefined;
     }
     if (this.textReaderReady) {
       try {
         await TextReader.release();
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.debug(DOMAIN, TAG, 'TextReader.release 失败：%{public}s',
-          err.message === undefined ? String(e) : err.message);
+      } catch (_err) {
+        hilog.debug(DOMAIN, TAG, 'TextReader.release 失败');
       }
     }
     this.textReaderReady = false;
     this.textReaderInit = null;
-    const engine: textToSpeech.TextToSpeechEngine | null = this.ttsEngine;
-    this.ttsEngine = null;
-    if (engine !== null) {
-      try {
-        engine.shutdown();
-      } catch (err) {
-        hilog.debug(DOMAIN, TAG, 'TTS.shutdown 失败：%{public}s', (err as BusinessError).message);
-      }
-    }
-    this.releaseDuplexEngines();
   }
 
   private isMaleVoice(): boolean {
@@ -459,11 +453,17 @@ export class ReadAloud {
 
   private startTextReader(context: common.UIAbilityContext, text: string, requestId: string,
     hideMinibar: boolean): void {
+    if (this.readerRelease !== null) {
+      this.readerRelease.then((): void => {
+        if (requestId === this.currentRequestId) { this.startTextReader(context, text, requestId, hideMinibar); }
+      }).catch((): void => { this.finishRequest(requestId, 'failed'); });
+      return;
+    }
     this.ensureTextReader(context).then((ready: boolean): void => {
       if (requestId !== this.currentRequestId) {
         return;
       }
-      if (!ready) {
+      if (!ready || !this.readerListener) {
         this.startFallback(text, requestId);
         return;
       }
@@ -484,6 +484,7 @@ export class ReadAloud {
         };
         const list: TextReader.ReadInfo[] = [info];
         const params: TextReader.StartParams = { startPercent: 0, isMinibarHidden: hideMinibar };
+        this.readerRequestId = requestId;
         try {
           TextReader.start(list, requestId, params).catch((e: BusinessError): void => {
             if (requestId !== this.currentRequestId) {
@@ -525,7 +526,10 @@ export class ReadAloud {
     if (this.duplexRendererRunning && this.duplexRenderer !== null) {
       this.duplexRendererRunning = false;
       try {
-        const stopTask: Promise<void> = this.duplexRenderer.stop().catch((e: BusinessError): void => {
+        const renderer = this.duplexRenderer;
+        const starting = this.duplexStartPromise;
+        const stop = starting ? starting.then((): Promise<void> => renderer.stop()) : renderer.stop();
+        const stopTask: Promise<void> = stop.catch((e: BusinessError): void => {
           hilog.debug(DOMAIN, TAG, '双工 AudioRenderer.stop 拒绝 code=%{public}d', e.code);
         });
         this.duplexStopPromise = stopTask;
@@ -552,6 +556,7 @@ export class ReadAloud {
     const renderer: audio.AudioRenderer | null = this.duplexRenderer;
     this.duplexRenderer = null;
     this.duplexRendererRunning = false;
+    this.duplexStartPromise = null;
     this.duplexStopPromise = null;
     if (renderer !== null) {
       try {
@@ -562,7 +567,7 @@ export class ReadAloud {
     }
   }
 
-  private async ensureDuplexEngine(): Promise<textToSpeech.TextToSpeechEngine> {
+  private async ensureDuplexEngine(requestId: string): Promise<textToSpeech.TextToSpeechEngine | undefined> {
     if (this.duplexEngine !== null) {
       return this.duplexEngine;
     }
@@ -579,6 +584,10 @@ export class ReadAloud {
       extraParams: extraParam
     };
     const engine: textToSpeech.TextToSpeechEngine = await textToSpeech.createEngine(params);
+    if (requestId !== this.currentRequestId) {
+      engine.shutdown();
+      return undefined;
+    }
     engine.setListener({
       onStart: (rid: string, response: textToSpeech.StartResponse): void => {
         hilog.info(DOMAIN, TAG, '双工 TTS onStart rid=%{public}s rate=%{public}d ch=%{public}d',
@@ -597,15 +606,12 @@ export class ReadAloud {
       },
       onStop: (rid: string, _response: textToSpeech.StopResponse): void => {
         hilog.info(DOMAIN, TAG, '双工 TTS onStop rid=%{public}s', rid);
+        if (rid === this.duplexRequestId) { this.finishRequest(rid, 'cancelled'); }
       },
       onError: (rid: string, errorCode: number, errorMessage: string): void => {
         hilog.warn(DOMAIN, TAG, '双工 TTS 错误 rid=%{public}s code=%{public}d：%{public}s',
           rid, errorCode, errorMessage);
-        if (rid === this.currentRequestId) {
-          this.currentRequestId = '';
-          this.stopDuplexPlayback();
-          this.notifyFinished();
-        }
+        if (rid === this.duplexRequestId) { this.finishRequest(rid, 'failed'); }
       },
       onData: (rid: string, data: ArrayBuffer, response: textToSpeech.SynthesisResponse): void => {
         if (rid !== this.duplexRequestId) {
@@ -622,7 +628,7 @@ export class ReadAloud {
     return engine;
   }
 
-  private async ensureDuplexRenderer(): Promise<audio.AudioRenderer> {
+  private async ensureDuplexRenderer(requestId: string): Promise<audio.AudioRenderer | undefined> {
     if (this.duplexRenderer !== null) {
       return this.duplexRenderer;
     }
@@ -644,7 +650,14 @@ export class ReadAloud {
       rendererInfo: rendererInfo
     };
     const renderer: audio.AudioRenderer = await audio.createAudioRenderer(options);
-    renderer.on('writeData', (data: ArrayBuffer): audio.AudioDataCallbackResult => this.writeDuplexData(data));
+    if (requestId !== this.currentRequestId) {
+      await renderer.release();
+      return undefined;
+    }
+    renderer.on('writeData', (data: ArrayBuffer): audio.AudioDataCallbackResult => {
+      if (renderer !== this.duplexRenderer) { return audio.AudioDataCallbackResult.INVALID; }
+      return this.writeDuplexData(data);
+    });
     this.duplexRenderer = renderer;
     this.duplexRendererRunning = false;
     hilog.info(DOMAIN, TAG, 'PCM AudioRenderer 已创建 fullDuplex=%{public}s rate=16000', String(this.fullDuplex));
@@ -684,6 +697,9 @@ export class ReadAloud {
     if (offset < out.length) {
       out.fill(0, offset);
     }
+    if (offset > 0 && this.duplexPlayedBytes === offset && this.duplexRequestId) {
+      this.emitReading(this.requestObserver, 'playing');
+    }
     this.maybeFinishDuplex();
     return audio.AudioDataCallbackResult.VALID;
   }
@@ -698,26 +714,26 @@ export class ReadAloud {
     this.duplexFinishScheduled = true;
     const requestId: string = this.duplexRequestId;
     setTimeout((): void => {
-      if (requestId !== this.currentRequestId) {
+      if (requestId !== this.currentRequestId || requestId !== this.duplexRequestId) { return; }
+      if (this.duplexPlayedBytes < this.duplexReceivedBytes) {
+        this.duplexFinishScheduled = false;
         return;
       }
       hilog.info(DOMAIN, TAG, '双工 PCM 播放完成 rid=%{public}s bytes=%{public}d',
         requestId, this.duplexPlayedBytes);
-      this.currentRequestId = '';
-      this.stopDuplexPlayback();
-      this.notifyFinished();
+      this.finishRequest(requestId, this.duplexPlayedBytes > 0 ? 'completed' : 'failed');
     }, 120);
   }
 
   private async startPcmTts(text: string, requestId: string): Promise<void> {
     const clipped: string = text.length > TTS_MAX_CHARS ? text.substring(0, TTS_MAX_CHARS) : text;
     try {
-      const renderer: audio.AudioRenderer = await this.ensureDuplexRenderer();
-      if (requestId !== this.currentRequestId) {
+      const renderer = await this.ensureDuplexRenderer(requestId);
+      if (!renderer || requestId !== this.currentRequestId) {
         return;
       }
-      const engine: textToSpeech.TextToSpeechEngine = await this.ensureDuplexEngine();
-      if (requestId !== this.currentRequestId) {
+      const engine = await this.ensureDuplexEngine(requestId);
+      if (!engine || requestId !== this.currentRequestId) {
         return;
       }
       this.duplexRequestId = requestId;
@@ -738,8 +754,14 @@ export class ReadAloud {
         return;
       }
       if (!this.duplexRendererRunning) {
-        await renderer.start();
+        const starting = renderer.start();
+        this.duplexStartPromise = starting;
         this.duplexRendererRunning = true;
+        try {
+          await starting;
+        } finally {
+          if (this.duplexStartPromise === starting) { this.duplexStartPromise = null; }
+        }
       }
       if (requestId !== this.currentRequestId) {
         return;
@@ -763,6 +785,7 @@ export class ReadAloud {
       hilog.warn(DOMAIN, TAG, 'PCM TTS 启动失败，降级内置 TTS：%{public}s',
         err.message === undefined ? String(e) : err.message);
       if (requestId === this.currentRequestId) {
+        this.stopDuplexPlayback();
         this.startLegacyFallback(clipped, requestId);
       }
     }
@@ -774,6 +797,8 @@ export class ReadAloud {
    * 进度判断真正播完；普通模式用 VOICE_ASSISTANT，全双工用 VOICE_COMMUNICATION 启用 3A。
    */
   private startFallback(text: string, requestId: string): void {
+    this.readerRequestId = '';
+    this.readerPlayingId = '';
     const clipped: string = text.length > TTS_MAX_CHARS ? text.substring(0, TTS_MAX_CHARS) : text;
     this.startPcmTts(clipped, requestId);
   }
@@ -801,43 +826,43 @@ export class ReadAloud {
     hilog.info(DOMAIN, TAG, '创建 Core TTS 引擎 person=%{public}d 文本长度=%{public}d', person, clipped.length);
     try {
       textToSpeech.createEngine(params).then((engine: textToSpeech.TextToSpeechEngine): void => {
-        this.ttsEngine = engine;
+        if (requestId !== this.currentRequestId) {
+          engine.shutdown();
+          return;
+        }
         engine.setListener({
           onStart: (rid: string, _response: textToSpeech.StartResponse): void => {
             hilog.info(DOMAIN, TAG, 'TTS onStart requestId=%{public}s', rid);
+            if (rid && rid === this.currentRequestId) { this.emitReading(this.requestObserver, 'playing'); }
           },
-          onComplete: (rid: string, _response: textToSpeech.CompleteResponse): void => {
+          onComplete: (rid: string, response: textToSpeech.CompleteResponse): void => {
+            // type 0 仅合成完成；内置播放器播放完毕才会上报 type 1。
+            if (response.type !== 1) { return; }
             const elapsed: number = this.ttsStartedAt > 0 ? Date.now() - this.ttsStartedAt : -1;
             hilog.info(DOMAIN, TAG, 'TTS onComplete requestId=%{public}s elapsedMs=%{public}d', rid, elapsed);
-            if (rid !== this.currentRequestId) {
-              return;
-            }
-            this.currentRequestId = '';
-            this.ttsStartedAt = 0;
-            this.notifyFinished();
+            this.finishRequest(rid, 'completed');
           },
           onStop: (rid: string, _response: textToSpeech.StopResponse): void => {
             hilog.info(DOMAIN, TAG, 'TTS onStop requestId=%{public}s', rid);
+            this.finishRequest(rid, 'cancelled');
           },
           onError: (rid: string, errorCode: number, errorMessage: string): void => {
             hilog.warn(DOMAIN, TAG, 'TTS 错误 requestId=%{public}s code=%{public}d：%{public}s',
               rid, errorCode, errorMessage);
-            if (rid !== this.currentRequestId) {
-              return;
-            }
-            this.currentRequestId = '';
-            this.ttsStartedAt = 0;
-            this.notifyFinished();
+            this.finishRequest(rid, 'failed');
           }
         });
+        this.ttsEngine = engine;
         if (requestId === this.currentRequestId) {
           this.speakWithEngine(engine, clipped, requestId);
         }
       }).catch((e: BusinessError): void => {
         hilog.warn(DOMAIN, TAG, 'TTS 引擎创建失败 code=%{public}d：%{public}s', e.code, e.message);
+        this.finishRequest(requestId, 'failed');
       });
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'TTS 引擎创建同步失败：%{public}s', (err as BusinessError).message);
+      this.finishRequest(requestId, 'failed');
     }
   }
 
@@ -850,6 +875,7 @@ export class ReadAloud {
       hilog.info(DOMAIN, TAG, 'TTS speak requestId=%{public}s 文本长度=%{public}d', requestId, text.length);
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'TTS.speak 失败：%{public}s', (err as BusinessError).message);
+      this.finishRequest(requestId, 'failed');
     }
   }
 

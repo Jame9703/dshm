@@ -13,6 +13,7 @@ export const activitySource = read('appstate/src/main/ets/model/SessionActivity.
 export function compileActivity(source = activitySource) {
   const room = [
     ...names, json,
+    wire.match(/^let nextQueueAttachmentRevision:.*$/m)[0],
     ...['projectQueuedItems', 'queuedTextOf', 'readString'].map(name =>
       wire.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0]),
     source.replace(/^import .*;$/gm, ''), '({ SessionActivity, getRecord })'

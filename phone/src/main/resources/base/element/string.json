@@ -63,6 +63,14 @@
       "value": "正在输出…"
     },
     {
+      "name": "chat_read_empty",
+      "value": "这条回答没有可朗读的文本"
+    },
+    {
+      "name": "chat_read_failed",
+      "value": "朗读失败，请检查系统语音服务"
+    },
+    {
       "name": "chat_read",
       "value": "朗读"
     },

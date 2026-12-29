@@ -1020,7 +1020,7 @@ export class SessionHub {
       this.pendingList = [];
     }
     this.attachmentList = [];
-    this.activity = new SessionActivity();
+    this.activity = new SessionActivity(this.projectQueueAttachment);
     this.jobs = [];
     this.running = false;
     this.turnSettling = false;
@@ -1073,8 +1073,11 @@ export class SessionHub {
   };
   private permissionError: string = '';
   private permissionSaving: boolean = false;
+  /** 队列只投影文件元数据，不能获得本地文档权限。 */
+  private readonly projectQueueAttachment = (kind: string, block: Object): MessageAttachment =>
+    messageAttachment(kind, block, false);
   /** 预设、统计和排队项的生命周期均限于当前主机和会话。 */
-  private activity: SessionActivity = new SessionActivity();
+  private activity: SessionActivity = new SessionActivity(this.projectQueueAttachment);
   private controlEpoch: number = 0;
   /**
    * 工作区**注册表**行（E132）：来自 `workspace/follow` 的基线/增量。
@@ -3692,7 +3695,7 @@ export class SessionHub {
       }
       // 排队项同理：它是**每个会话各自**的队列。切会话后旧列表必须清空，
       // 否则用户会对着 A 会话的队列项在 B 会话上点"插话"。
-      this.activity = new SessionActivity();
+      this.activity = new SessionActivity(this.projectQueueAttachment);
       // 用当前会话自己的列表快照填充首屏，控制流和 follow 再按各投影的 seq 补新值。
       const selected: SessionListItem | undefined = this.sessions?.find(
         (row: SessionListItem): boolean => row.id === sessionId);
@@ -6631,7 +6634,7 @@ export class SessionHub {
             const block = getRecord(frame.baseline.projections, this.selectedSessionId);
             if (getRecord(getRecord(block, 'values'), PROJECTION_INBOX) === undefined) {
               this.activity.queued = projectQueuedItems(queuedItemsOf(frame.baseline.queues, this.selectedSessionId),
-                this.activity.queueOwner);
+                this.activity.queueOwner, this.projectQueueAttachment);
             }
             this.activity.snapshot(block);
           }
@@ -6647,7 +6650,7 @@ export class SessionHub {
           // 队列帧是**整份替换**（不是增量），因此直接整体覆盖。
           // 只接受当前会话的帧：别的会话的队列与正在看的这一屏无关。
           if (frame.sessionId === this.selectedSessionId) {
-            this.activity.queued = projectQueuedItems(frame.items, this.activity.queueOwner);
+            this.activity.queued = projectQueuedItems(frame.items, this.activity.queueOwner, this.projectQueueAttachment);
             this.record(`control queue ${frame.items.length} 条`);
             this.notify();
           }
@@ -7049,7 +7052,8 @@ export class SessionHub {
     const row = owner.queued.find((item: QueuedItem): boolean => item.id === itemId);
     if (row === undefined || (row.placement !== 'queued' && row.placement !== 'steering') ||
       (observed !== undefined && (observed.id !== itemId || observed.placement !== row.placement ||
-        observed.queueOwner !== row.queueOwner || observed.text !== row.text || observed.editableText !== row.editableText)) ||
+        observed.queueOwner !== row.queueOwner || observed.attachmentRevision !== row.attachmentRevision ||
+        observed.text !== row.text || observed.editableText !== row.editableText)) ||
       (action.kind === 'edit' && (row.placement !== 'queued' || row.editableText === undefined)) ||
       (action.kind === 'steer' && (row.placement !== 'queued' || !this.running))) {
       this.lastError = '待发消息或当前轮次已变化，请重新确认。';
@@ -8267,8 +8271,39 @@ export class SessionHub {
    * 仅 thumbnail=true 时使用短时内存 LRU 与并发合并；完整预览默认走原始读取路径。
    */
   async loadSessionImage(file: MessageAttachment, thumbnail: boolean = false): Promise<string> {
+    return this.loadCheckedImage(file, thumbnail, (): boolean => this.sessionImageOwned(file));
+  }
+
+  /** @Prop 会复制摘要。只用副本定位，取图始终使用当前队列中的原件。 */
+  private queuedImage(item: QueuedItem, index: number): MessageAttachment | undefined {
+    if (!this.unaryReady || !this.controlReady || !this.selectedSessionId || !item.id ||
+      item.queueOwner !== this.activity.queueOwner || item.attachmentRevision === undefined ||
+      (item.placement !== 'queued' && item.placement !== 'steering') ||
+      !Number.isSafeInteger(index) || index < 0) {
+      return undefined;
+    }
+    const row = this.activity.queued.find((current: QueuedItem): boolean =>
+      current.id === item.id && current.queueOwner === item.queueOwner && current.placement === item.placement &&
+        current.attachmentRevision === item.attachmentRevision && current.text === item.text);
+    const file: MessageAttachment | undefined = row?.attachments?.[index];
+    const shown: MessageAttachment | undefined = item.attachments?.[index];
+    if (!file || !shown || file.kind !== 'image' || file.previewable !== true ||
+      shown.kind !== file.kind || shown.previewable !== true || shown.name !== file.name ||
+      shown.bytes !== file.bytes || shown.mediaType !== file.mediaType || shown.imageAspect !== file.imageAspect) {
+      return undefined;
+    }
+    return file;
+  }
+
+  async loadQueuedThumbnail(item: QueuedItem, index: number): Promise<string> {
+    const file = this.queuedImage(item, index);
+    if (file === undefined) { return ''; }
+    return this.loadCheckedImage(file, true, (): boolean => this.queuedImage(item, index) === file);
+  }
+
+  private async loadCheckedImage(file: MessageAttachment, thumbnail: boolean, owned: () => boolean): Promise<string> {
     try {
-      if (!this.sessionImageOwned(file)) { return ''; }
+      if (!owned()) { return ''; }
       const sessionId: string = this.selectedSessionId;
       if (sessionId.length === 0) { return ''; }
       const ref: SessionImageRef | undefined = SESSION_IMAGE_REFS.get(file);
@@ -8281,7 +8316,7 @@ export class SessionHub {
       const conn: Connection = this.conn;
       if (thumbnail !== true) {
         const uri: string = await this.readSessionImage(ref, sessionId, host, hostId, owner, conn);
-        if (!this.sessionImageContextCurrent(sessionId, host, hostId, owner, conn) || !this.sessionImageOwned(file)) {
+        if (!this.sessionImageContextCurrent(sessionId, host, hostId, owner, conn) || !owned()) {
           return '';
         }
         return uri;
@@ -8293,13 +8328,13 @@ export class SessionHub {
       const cached: SessionImageCacheEntry | undefined = this.sessionImageCache.get(key);
       if (cached !== undefined) {
         this.touchSessionImageCache(key);
-        if (!this.sessionImageScopeCurrent(scope) || !this.sessionImageOwned(file)) { return ''; }
+        if (!this.sessionImageScopeCurrent(scope) || !owned()) { return ''; }
         return cached.uri;
       }
       const pending: SessionImagePendingEntry | undefined = this.sessionImagePending.get(key);
       if (pending !== undefined) {
         const merged: string = await pending.promise;
-        if (!this.sessionImageScopeCurrent(scope) || !this.sessionImageOwned(file)) { return ''; }
+        if (!this.sessionImageScopeCurrent(scope) || !owned()) { return ''; }
         return merged;
       }
       const task: Promise<string> = this.fetchSessionImageThumbnail(ref, sessionId, host, hostId,
@@ -8319,7 +8354,7 @@ export class SessionHub {
       if (this.sessionImagePending.get(key) === entry) {
         this.sessionImagePending.delete(key);
       }
-      if (!this.sessionImageScopeCurrent(scope) || !this.sessionImageOwned(file)) { return ''; }
+      if (!this.sessionImageScopeCurrent(scope) || !owned()) { return ''; }
       return loaded;
     } catch (err) {
       return '';
@@ -10124,7 +10159,7 @@ function attachmentLeaf(raw: string): string {
 }
 
 /** .52 已落盘的 file/image 块共用 attachment 引用，仅投影允许展示的字段。 */
-function messageAttachment(kind: string, block: Object): MessageAttachment {
+function messageAttachment(kind: string, block: Object, allowDocument: boolean = true): MessageAttachment {
   const ref: Object | undefined = getRecord(block, 'attachment');
   const bytes: number = getNumber(ref, 'bytes') ?? -1;
   const mime: string = getString(ref, 'mediaType') ?? '';
@@ -10135,7 +10170,7 @@ function messageAttachment(kind: string, block: Object): MessageAttachment {
     mediaType: mime.length <= 128 &&
       /^(application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9.+_-]*$/i.test(mime) ? mime : ''
   };
-  if (kind === 'file' && ref && summary.bytes > 0 && summary.bytes <= 16 * 1024 * 1024 &&
+  if (allowDocument && kind === 'file' && ref && summary.bytes > 0 && summary.bytes <= 16 * 1024 * 1024 &&
     summary.name === getString(ref, 'name') && isDocumentAttachment(summary.name)) {
     const storedId = getString(ref, 'attachmentId') ?? '';
     if (/^sha256:[a-f0-9]{64}$/.test(storedId)) {

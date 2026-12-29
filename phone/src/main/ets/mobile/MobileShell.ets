@@ -1528,7 +1528,8 @@ export struct MobileShell {
   // 保存 Hub 发布的原始数组引用，避免把 ArkUI 的 @State 代理和原始值相比。
   private previousSnapshot: HubSnapshot | undefined = undefined;
   private readAloud: ReadAloud = ReadAloud.sharedInstance();
-  private readTimer: number = -1;
+  private readCallback?: (state: string) => void;
+  @State private readingPhase: string = '';
   private taskPollTimer: number = -1;
   /** 任务页空闲轮询降频计数：每 3 个周期（约 6 秒）刷新一次，运行中仍每 2 秒刷新。 */
   private taskPollIdleTick: number = 0;
@@ -1813,9 +1814,6 @@ export struct MobileShell {
     this.cancelEffortAutoSave();
     this.stopEffortSnapMotion();
     this.releaseEffortStarSync();
-    try {
-      this.readAloud.release();
-    } catch (e) { /* 已释放 */ }
   }
 
   /** 任务页轮询：事件流可能漏掉状态变化，这里确保运行中会话/子智能体实时刷新。 */
@@ -3490,6 +3488,7 @@ export struct MobileShell {
 
   private applySnapshot(snapshot: HubSnapshot): void {
     const selectionChanged: boolean = snapshot.selectedSessionId !== this.lastSelectedSession;
+    if (selectionChanged && this.readCallback) { this.stopReadAloud(); }
     if (this.realtimeStarting && (selectionChanged || !snapshot.connected)) this.cancelRealtimeStart();
     const previous: HubSnapshot | undefined = this.previousSnapshot;
     if (this.stopPending && (selectionChanged || !snapshot.connected || !snapshot.running ||
@@ -5158,7 +5157,7 @@ export struct MobileShell {
       this.cancelDictation();
     }
     this.pendingNativeLaunch = undefined;
-    if (this.readingEntryId.length > 0 || this.readTimer >= 0) {
+    if (this.readingEntryId.length > 0 || this.readCallback) {
       this.stopReadAloud();
     }
     const replacing: boolean = this.detailOpen;
@@ -8558,8 +8557,14 @@ export struct MobileShell {
       return this.snap.jobs.length ? jobCountLabel(this.snap.jobs) : localized(getContext(this), $r('app.string.mobile_jobs_hint'));
     }
     if (this.sheet === 'turnQueue') {
-      return localized(getContext(this), !this.snap.running && this.snap.queued.length > 0
-        ? $r('app.string.mobile_cancel_queue') : $r('app.string.mobile_queue_hint'));
+      const files = this.queuedFileCount();
+      if (!this.snap.queued.length) { return this.activeHostLabel(); }
+      if (!this.snap.running) { return localized(getContext(this), $r('app.string.mobile_cancel_queue')); }
+      if (files > 0) {
+        return this.activeHostLabel() + ' · ' + localized(getContext(this), $r('app.string.mobile_queue_files')) +
+          ' ' + String(files);
+      }
+      return localized(getContext(this), $r('app.string.mobile_queue_hint'));
     }
     if (this.sheet === 'turnTodos') {
       return todoSummary(this.snap.todos);
@@ -12592,6 +12597,23 @@ export struct MobileShell {
     this.turnPanelGeneration = this.connectGeneration;
     this.notice = '';
     this.showSheet(name);
+  }
+
+  private queuedFileCount(): number {
+    let count = 0;
+    for (const item of this.snap.queued) { count += item.attachments?.length ?? 0; }
+    return count;
+  }
+
+  private async queuedThumbnail(item: QueuedItem, index: number): Promise<string> {
+    const owner = this.turnPanelOwner;
+    const generation = this.turnPanelGeneration;
+    const ticket = this.turnNavigationTicket;
+    const current = (): boolean => this.sheet === 'turnQueue' && !this.sheetDismissing &&
+      this.turnNavigationTicket === ticket && this.messageSessionCurrent(owner, generation) && this.snap.connected;
+    if (!current()) { return ''; }
+    const image = await this.hub.loadQueuedThumbnail(item, index);
+    return current() ? image : '';
   }
 
   private returnQueuedEdit(item: QueuedItem, draft: string): boolean {
@@ -16848,9 +16870,14 @@ export struct MobileShell {
           .accessibilityText($r('app.string.chat_copy_reply'))
           .onClick(() => { copyMobileText(this.getUIContext(), this.finalReply(entry)); })
           Button({ type: ButtonType.Circle }) {
-            SymbolGlyph(this.readingEntryId === entry.id ? $r('sys.symbol.speaker_wave_3') : $r('sys.symbol.speaker_wave_2'))
-              .fontSize(17)
-              .fontColor([this.readingEntryId === entry.id ? Light.ACCENT : Light.TEXT_SECONDARY])
+            if (this.readingEntryId === entry.id && this.readingPhase === 'loading') {
+              LoadingProgress().width(17).height(17).color(Light.ACCENT)
+            } else if (this.readingEntryId === entry.id) {
+              SymbolGlyph(this.readingPhase === 'paused' ? $r('sys.symbol.pause') : $r('sys.symbol.stop_circle'))
+                .fontSize(18).fontColor([Light.ACCENT])
+            } else {
+              SymbolGlyph($r('sys.symbol.speaker_wave_2')).fontSize(17).fontColor([Light.TEXT_SECONDARY])
+            }
           }
           .width(36)
           .height(36)
@@ -20389,16 +20416,15 @@ export struct MobileShell {
     .backgroundColor(this.nativeDark ? '#101010' : '#FFFFFF')
   }
 
-  /** 朗读文本预处理：剥离 Markdown 标记与代码块，避免读出符号。 */
+  // A reader is shared with voice companion mode. Only stop the request this page started.
   private stopReadAloud(): void {
-    if (this.readTimer >= 0) {
-      clearTimeout(this.readTimer);
-      this.readTimer = -1;
-    }
+    const callback = this.readCallback;
+    this.readCallback = undefined;
     this.readingEntryId = '';
-    try {
-      this.readAloud.stop();
-    } catch (e) { /* 尚未初始化 */ }
+    this.readingPhase = '';
+    if (callback) {
+      try { this.readAloud.stop(callback); } catch (_err) { /* The engine may have been released. */ }
+    }
   }
 
   private toggleReadAloud(entry: ConversationEntry): void {
@@ -20407,30 +20433,36 @@ export struct MobileShell {
       return;
     }
     this.stopReadAloud();
-    const clean: string = speechText(this.visibleReply(entry));
-    if (clean.length === 0) {
-      this.notice = '这条回答没有可朗读的文本';
+    const clean = speechText(this.visibleReply(entry));
+    if (!clean.length) {
+      this.notice = localized(getContext(this), $r('app.string.chat_read_empty'));
       return;
     }
+    const id = entry.id;
+    const owner = this.composerKey;
+    const callback = (state: string): void => {
+      if (this.readCallback !== callback || this.readingEntryId !== id) { return; }
+      if (state === 'playing' || state === 'paused') {
+        this.readingPhase = state;
+        return;
+      }
+      this.readCallback = undefined;
+      this.readingEntryId = '';
+      this.readingPhase = '';
+      if (state === 'failed' && this.active && this.detailOpen && owner === this.composerKey) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.chat_read_failed') });
+      }
+    };
+    this.readCallback = callback;
+    this.readingEntryId = id;
+    this.readingPhase = 'loading';
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      if (ctx === undefined || ctx === null) {
-        this.notice = '当前环境不支持语音播报';
-        return;
-      }
-      const outcome: string = this.readAloud.start(ctx, clean);
-      if (outcome === 'unavailable' || outcome === 'empty') {
-        this.notice = '当前设备不支持语音播报';
-        return;
-      }
-      this.readingEntryId = entry.id;
-      const estimate: number = Math.min(300000, Math.max(4000, clean.length * 190));
-      this.readTimer = setTimeout((): void => {
-        this.readingEntryId = '';
-        this.readTimer = -1;
-      }, estimate);
-    } catch (e) {
-      this.notice = '语音播报启动失败';
+      if (!ctx) { callback('failed'); return; }
+      const outcome = this.readAloud.start(ctx, clean, false, callback);
+      if (outcome === 'unavailable' || outcome === 'empty') { callback('failed'); }
+    } catch (_err) {
+      callback('failed');
     }
   }
 
@@ -28812,6 +28844,7 @@ export struct MobileShell {
       } else if (this.sheet === 'turnQueue') {
         MobileQueuePanel({
           items: this.snap.queued, running: this.snap.running,
+          loadThumbnail: (item: QueuedItem, index: number): Promise<string> => this.queuedThumbnail(item, index),
           returnEdit: (item: QueuedItem, draft: string): boolean => this.returnQueuedEdit(item, draft),
           perform: (operation: string, item: QueuedItem, text: string): Promise<boolean> => this.changeQueued(operation, item, text)
         })
@@ -29387,7 +29420,7 @@ export struct MobileShell {
             : this.sheet === 'sentDocument' ? SheetSize.LARGE
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
-            : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86))
+            : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
             : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
             : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
             : this.sheet === 'compactPreview' ? SheetSize.LARGE

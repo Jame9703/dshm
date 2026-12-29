@@ -1,6 +1,10 @@
 /** 当前轮次的事项以及用户主动查看的发送队列。 */
 import { MobileSheetActions } from './MobileSheetActions';
-import type { QueuedItem, TurnTodo } from 'appstate';
+import type { MessageAttachment, QueuedItem, TurnTodo } from 'appstate';
+import { formatBytes } from 'appstate';
+import { MobileThumbnail } from './MobileThumbnail';
+import { fileArtwork } from './MobileFileArtwork';
+import { maskedDisplay } from './MobileSecretDisplay';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralTint } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
@@ -65,7 +69,26 @@ export struct MobileTodoPanel {
 
 function sameQueuedVersion(current: QueuedItem, original: QueuedItem): boolean {
   return original.id === current.id && original.queueOwner === current.queueOwner && current.placement === original.placement
+    && original.attachmentRevision === current.attachmentRevision
     && current.text === original.text && current.editableText === original.editableText;
+}
+
+function queueBody(item: QueuedItem): string {
+  const files = item.attachments;
+  if (!files?.length || item.attachmentBody === undefined) { return item.text; }
+  const body = item.attachmentBody;
+  if (!body.trim() || (files.length === 1 && body.trim() === files[0].name)) { return ''; }
+  return body;
+}
+
+function queueAttachmentKey(item: QueuedItem, index: number): string {
+  return JSON.stringify([item.queueOwner, item.id, item.attachmentRevision, index]);
+}
+
+function queuePreviewable(item: QueuedItem, index: number): boolean {
+  const file = item.attachments?.[index];
+  return item.queueOwner !== undefined && item.attachmentRevision !== undefined &&
+    file?.kind === 'image' && file.previewable === true;
 }
 
 @Component
@@ -76,6 +99,9 @@ export struct MobileQueuePanel {
     (_operation: string, _item: QueuedItem, _text: string): Promise<boolean> => Promise.resolve(false);
   returnEdit: (item: QueuedItem, draft: string) => boolean =
     (_item: QueuedItem, _draft: string): boolean => false;
+  loadThumbnail: (item: QueuedItem, index: number) => Promise<string> =
+    (_item: QueuedItem, _index: number): Promise<string> => Promise.resolve('');
+  @State private expandedThumbnail: string = '';
   @State private editItem: QueuedItem | undefined = undefined;
   @State private draft: string = '';
   @State private failed: boolean = false;
@@ -89,6 +115,19 @@ export struct MobileQueuePanel {
 
   private current(original: QueuedItem): boolean {
     return this.items.some((item: QueuedItem): boolean => sameQueuedVersion(item, original));
+  }
+
+  private async thumbnail(item: QueuedItem, index: number): Promise<string> {
+    if (!this.active || !queuePreviewable(item, index) || !this.current(item)) { return ''; }
+    const uri = await this.loadThumbnail(item, index);
+    return this.active && this.current(item) && /^data:image\/(?:jpeg|png|gif|webp);base64,[A-Za-z0-9+/]/.test(uri)
+      ? uri : '';
+  }
+
+  private toggleThumbnail(item: QueuedItem, index: number): void {
+    if (!this.active || !queuePreviewable(item, index) || !this.current(item)) { return; }
+    const key = queueAttachmentKey(item, index);
+    this.expandedThumbnail = this.expandedThumbnail === key ? '' : key;
   }
 
   private startEdit(item: QueuedItem): void {
@@ -209,6 +248,35 @@ export struct MobileQueuePanel {
   }
 
   @Builder
+  QueueAttachment(item: QueuedItem, file: MessageAttachment, index: number) {
+    Row({ space: 10 }) {
+      if (queuePreviewable(item, index)) {
+        MobileThumbnail({
+          identity: queueAttachmentKey(item, index),
+          aspect: file.imageAspect ?? 1,
+          widthVp: this.expandedThumbnail === queueAttachmentKey(item, index) ? 184 : 54,
+          heightVp: this.expandedThumbnail === queueAttachmentKey(item, index) ? 220 : 54,
+          load: (): Promise<string> => this.thumbnail(item, index),
+          onOpen: (): void => { this.toggleThumbnail(item, index); }
+        })
+        .accessibilityDescription(this.expandedThumbnail === queueAttachmentKey(item, index)
+          ? $r('app.string.mobile_queue_picture_collapse') : $r('app.string.mobile_queue_picture_expand'))
+      } else {
+        Image(fileArtwork(file.name, false, file.kind === 'image'))
+          .width(32).height(32).objectFit(ImageFit.Contain)
+      }
+      Column({ space: 3 }) {
+        Text(file.name ? maskedDisplay(file.name) : file.kind === 'image'
+          ? $r('app.string.mobile_message_image') : $r('app.string.mobile_message_file'))
+          .fontSize(14).fontColor(Light.TEXT).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (file.bytes >= 0) {
+          Text(formatBytes(file.bytes)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+        }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+    }.width('100%').constraintSize({ minHeight: 44 }).padding({ right: 6 })
+  }
+
+  @Builder
   QueueItem(item: QueuedItem) {
     Column({ space: 7 }) {
       Row({ space: 4 }) {
@@ -234,12 +302,17 @@ export struct MobileQueuePanel {
         }
       }
       .width('100%')
-      Text(item.text)
-        .fontSize(15)
-        .lineHeight(22)
-        .width('100%')
-        .fontColor(Light.TEXT)
-        .copyOption(CopyOptions.LocalDevice)
+      if (queueBody(item)) {
+        Text(queueBody(item))
+          .fontSize(15)
+          .lineHeight(22)
+          .width('100%')
+          .fontColor(Light.TEXT)
+          .copyOption(CopyOptions.LocalDevice)
+      }
+      ForEach(item.attachments ?? [], (file: MessageAttachment, index: number) => {
+        this.QueueAttachment(item, file, index)
+      }, (_file: MessageAttachment, index: number): string => queueAttachmentKey(item, index))
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -262,7 +335,8 @@ export struct MobileQueuePanel {
             ListItem() {
               this.QueueItem(item)
             }
-          }, (item: QueuedItem) => JSON.stringify([item.queueOwner, item.id, item.placement, item.text, item.editableText]))
+          }, (item: QueuedItem) => JSON.stringify([item.queueOwner, item.id, item.placement, item.text,
+            item.editableText, item.attachmentRevision]))
         }
         .width('100%')
         .layoutWeight(1)

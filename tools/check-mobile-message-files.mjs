@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
+import { SessionActivity } from './lib/mobile-session-activity.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
@@ -46,6 +47,7 @@ async function verify(source, trajectory) {
     'const SESSION_DOCUMENT_REFS = new WeakMap();',
     'const SESSION_IMAGE_REFS = new WeakMap();',
     'class SessionImageReader {',
+    source.match(/^  private readonly projectQueueAttachment =[\s\S]*?;/m)[0],
     '  sessionImageScope = undefined;',
     '  sessionImageCache = new Map();',
     '  sessionImageCacheOrder = [];',
@@ -54,11 +56,13 @@ async function verify(source, trajectory) {
     ...['invalidateSessionImageCache', 'ensureSessionImageScope', 'sessionImageContextCurrent',
       'sessionImageScopeCurrent', 'sessionImageOwned', 'sessionImageCacheKey', 'pruneSessionImageCache',
       'touchSessionImageCache', 'removeSessionImageCacheKey', 'storeSessionImageCache',
-      'fetchSessionImageThumbnail', 'readSessionImage', 'loadSessionImage', 'peekSessionThumbnail'].map(n => extractMethod(source, n)),
+      'fetchSessionImageThumbnail', 'readSessionImage', 'loadSessionImage', 'peekSessionThumbnail',
+      'queuedImage', 'loadQueuedThumbnail', 'loadCheckedImage'].map(n => extractMethod(source, n)),
     '}',
-    '({ projectWireRecord, mergeTrajectoryItem, makeItem, SessionImageReader, SESSION_IMAGE_REFS })'
+    '({ projectWireRecord, mergeTrajectoryItem, makeItem, SessionImageReader, SESSION_IMAGE_REFS, SESSION_DOCUMENT_REFS })'
   ];
-  const { projectWireRecord, mergeTrajectoryItem, makeItem, SessionImageReader, SESSION_IMAGE_REFS: imageRefs } = runInNewContext(
+  const { projectWireRecord, mergeTrajectoryItem, makeItem, SessionImageReader, SESSION_IMAGE_REFS: imageRefs,
+    SESSION_DOCUMENT_REFS: documentRefs } = runInNewContext(
     stripTypeScriptTypes(parts.join('\n').replaceAll('export ', '')), {
       WeakMap, Map, Date: { now: () => now }, ToolState: { PENDING: 'pending' }, Speaker: { USER: 'user', ASSISTANT: 'assistant' },
       TrajectoryKind: { MESSAGE: 'message' }, ContentSlot: { CONTENT_BLOCKS: 'content', MODEL: 'model' },
@@ -277,6 +281,82 @@ async function verify(source, trajectory) {
     created.trajectoryList = items;
     return created;
   };
+  // 通过真实 inbox 投影和 Hub 的投影回调取图，模拟 ArkUI @Prop 的深复制。
+  const queueFixture = () => {
+    const api = freshReader([]);
+    api.unaryReady = api.controlReady = true;
+    api.activity = new SessionActivity(api.projectQueueAttachment);
+    let seq = 0;
+    const update = (id = imageId, lane = 'next-turn') => {
+      const picture = {type:'image', attachment:{attachmentId:id, name:'/private-marker/图.png',
+        bytes:8, mediaType:'image/png', width:2, height:3, data:marker}};
+      const doc = {type:'file', attachment:{attachmentId:imageId, name:'报告.pdf', bytes:12, mediaType:'application/pdf'}};
+      const body = '原文（另有 1 个非文本块）';
+      const row = {id:'same', source:{kind:'user'}, content:[doc, text(body), {type:'image', data:marker}, picture]};
+      const inbox = {'next-turn':[], 'next-step':[]};
+      inbox[lane].push(row, {...row, id:'hidden', source:{kind:'system'}});
+      api.activity.update({seq:++seq, changes:[{key:'inbox',val:inbox}]});
+      assert.equal(api.activity.queued.length,1);
+      const live = api.activity.queued[0];
+      assert.equal(live.attachmentBody,body);
+      assert.equal(live.editableText,undefined);
+      assert.equal(documentRefs.has(live.attachments[0]),false,'队列文件不能授权本地文档');
+      assert.ok(imageRefs.has(live.attachments[1]));
+      const serialized = JSON.stringify(live);
+      assert.doesNotMatch(serialized,/private-marker|attachmentId|sha256:|base64/);
+      const clone = JSON.parse(serialized);
+      assert.deepEqual(clone.attachments.map(a=>[a.kind,a.name,a.bytes]),[['file','报告.pdf',12],['image','图.png',8]]);
+      return clone;
+    };
+    return {api,update};
+  };
+  {
+    const {api,update} = queueFixture();
+    const observed = update();
+    let calls = 0;
+    api.conn = {async readSessionImage(session,ref){ calls++; assert.equal(session,'session-a'); return okReply(ref); }};
+    const input = api.activity.queued[0].attachments[1];
+    assert.equal(await api.loadSessionImage(input),'','队列原件也不是历史图');
+    assert.equal(await api.loadSessionImage(input,true),'');
+    assert.equal(api.peekSessionThumbnail(input),'');
+    for (const index of [-1,0,0.5,2]) assert.equal(await api.loadQueuedThumbnail(observed,index),'');
+    for (const change of [{id:'foreign'},{queueOwner:-1},{attachmentRevision:undefined},
+      {text:'changed'},{placement:'steering'},{attachments:[]},
+      {attachments:[null,{...observed.attachments[1],name:'changed.png'}]}]) {
+      assert.equal(await api.loadQueuedThumbnail({...observed,...change},1),'');
+    }
+    assert.equal(calls,0);
+    assert.equal(await api.loadQueuedThumbnail(observed,1),dataUri);
+    assert.equal(await api.loadQueuedThumbnail(observed,1),dataUri);
+    assert.equal(calls,1);
+    const replacement = update('sha256:'+'c'.repeat(64));
+    assert.equal(await api.loadQueuedThumbnail(observed,1),'','同名同尺寸的替换不复用旧投影');
+    assert.equal(await api.loadQueuedThumbnail(replacement,1),dataUri);
+    assert.equal(calls,2);
+    const steered = update(imageId,'next-step');
+    assert.equal(await api.loadQueuedThumbnail(steered,1),dataUri);
+    api.activity.queued = [];
+    assert.equal(await api.loadQueuedThumbnail(steered,1),'','离队后拒绝缓存命中');
+  }
+  for (const key of ['removed','replaced','owner','host','session','connection','offline']) {
+    const {api,update} = queueFixture();
+    const observed = update();
+    const pending = Promise.withResolvers();
+    let calls = 0;
+    api.conn = {readSessionImage(session,ref){ calls++; return pending.promise.then(()=>okReply(ref)); }};
+    const first = api.loadQueuedThumbnail(observed,1);
+    const joined = api.loadQueuedThumbnail(observed,1);
+    assert.equal(calls,1);
+    if (key==='removed') api.activity.queued = [];
+    if (key==='replaced') update();
+    if (key==='owner') api.activity = new SessionActivity(api.projectQueueAttachment);
+    if (key==='host') api.hostRevision++;
+    if (key==='session') api.selectedSessionId = 'other';
+    if (key==='connection') api.conn = {};
+    if (key==='offline') api.controlReady = false;
+    pending.resolve();
+    assert.deepEqual(await Promise.all([first,joined]),['',''],key);
+  }
   const proj1 = makeImage(imageId);
   const proj2 = makeImage(imageId, 8, 2, 3, '同图另一投影.png');
   const img1 = proj1.userAttachments[0];
@@ -621,6 +701,9 @@ if (process.argv.includes('--self-test')) {
     ['summary.imageAspect = width / height;', 'summary.imageAspect = width;'],
     ["} else if (origin === 'skill-invocation') {", "} else if (false) {"],
     ['SESSION_IMAGE_REFS.set(summary, stored);', ''],
+    ['messageAttachment(kind, block, false);','messageAttachment(kind, block, true);'],
+    ['current.attachmentRevision === item.attachmentRevision','true'],
+    ['this.queuedImage(item, index) === file','true'],
     ["if (decoded !== bytes) { return ''; }", ''],
     ["if (uri.length === 0 || uri.length > SESSION_IMAGE_CACHE_MAX_CHARS) {", "if (false) {"],
     ['return cached.uri;', "return '';"],
