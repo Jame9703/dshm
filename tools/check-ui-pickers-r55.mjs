@@ -42,6 +42,8 @@ const FILES = {
   approval: 'entry/src/main/ets/desktop/DesktopApprovalCard.ets',
   picker: 'entry/src/main/ets/desktop/DesktopWorkspacePicker.ets',
   pane: 'entry/src/main/ets/desktop/DesktopConversationPane.ets',
+  baseColor: 'entry/src/main/resources/base/element/color.json',
+  darkColor: 'entry/src/main/resources/dark/element/color.json',
   copyZh: 'entry/src/main/resources/base/element/desktop_model_picker.json',
   copyEn: 'entry/src/main/resources/en_US/element/desktop_model_picker.json',
 };
@@ -97,6 +99,7 @@ const ROW_START = 'private WorkspaceRow(entry: DesktopWorkspacePickerEntry, menu
 
 function grabMethod(src, name) {
   let at = src.indexOf('\n  private ' + name + '(');
+  if (at < 0) at = src.indexOf('\n  private async ' + name + '(');
   if (at < 0) at = src.indexOf('\n  ' + name + '(');
   if (at < 0) throw new Error('找不到真实方法：' + name);
   const from = at + 3, lineEnd = src.indexOf('\n', from);
@@ -109,6 +112,98 @@ function grabField(src, name) {
   const from = at + 3, lineEnd = src.indexOf('\n', from);
   return src.slice(from, lineEnd).trimEnd();
 }
+// 执行真实选择与退场回调，用同一 VM 的微任务队列同步核对 Promise 结算。
+function checkSelectionReturn(model) {
+  const methods = ['pickerKey', 'chooseModel', 'chooseEffort', 'effortChoices', 'selectedModel', 'submit', 'sessionChanged',
+    'close', 'popupState', 'dismissPopup', 'cancelFocusPending', 'clearRowFeedback', 'refocusTrigger']
+    .map(name => grabMethod(model, name)).join('\n');
+  const errors = [];
+  let settled = false;
+  try {
+    const ctx = {
+      DismissReason: { PRESS_BACK: 0, TOUCH_OUTSIDE: 1 },
+      StartupFrameCallback: class { constructor(run) { this.run = run; } },
+      desktopModelMatches: (row, selection) => row.provider === selection?.provider && row.modelId === selection?.modelId,
+      complete(message) { settled = true; if (message) errors.push(message); },
+    };
+    const source = stripTypeScriptTypes('class Picker {\n' + methods + '\nsyncAnnouncement() {}\nreleasePopupViewport() {}\n}');
+    runInNewContext(source + '\n(' + replaySelection.toString() + ')(Picker).then(() => complete(), e => complete(e.message));',
+      ctx, { microtaskMode: 'afterEvaluate', timeout: 1000 });
+    if (!settled) errors.push('模型选择回放未结算');
+  } catch (err) { errors.push('模型选择回放异常 ' + err.message); }
+  return errors;
+}
+
+async function replaySelection(Picker) {
+  const frames = [], focused = [], calls = [], toasts = [];
+  function make(id, keyboard = false) {
+    const model = { provider: 'qa', modelId: 'current', supportsReasoning: true, efforts: ['low', 'high'], defaultEffort: 'high' };
+    const p = Object.assign(new Picker(), {
+      model, sessionId: id, keyboard, popupSerial: 1, opened: true, pane: 'models', busy: false, saving: false,
+      focusTimer: -1, focusToken: 0, chooseVersion: 0, selection: { provider: 'qa', modelId: 'current', effort: '' },
+      catalog: { byProvider: new Map([['qa', new Map([[model.modelId, model]])]]) },
+      getUIContext: () => ({ postFrameCallback: frame => frames.push(frame.run),
+        getFocusController: () => ({ requestFocus: key => focused.push(key) }),
+        getPromptAction: () => ({ showToast: ({ message }) => toasts.push(message) }) }),
+      onSelect: selection => new Promise(resolve => { calls.push([id, selection.modelId, selection.effort]); p.result = resolve; }),
+    });
+    return p;
+  }
+  const frame = () => { for (const run of frames.splice(0)) run(); };
+  const hidden = p => p.popupState(p.popupSerial)({ isVisible: false });
+  const finish = (p, label) => {
+    if (p.opened || !p.restoreAfterHide || frames.length > 0) throw Error(label + ' did not request restore on close');
+    hidden(p); frame();
+    if (focused.length !== 1 || focused[0] !== 'desktopModelPicker-trigger-' + p.sessionId) {
+      throw Error(label + ' wrong owner or repeated focus');
+    }
+    focused.length = 0;
+  };
+  const trigger = (p, action, same) => {
+    if (action === 'model') p.chooseModel(same ? p.model : { provider: 'qa', modelId: 'next' });
+    else { p.pane = 'effort'; p.chooseEffort(same ? 'high' : 'low'); }
+  };
+  // 先以键盘访问主栏，再触摸右栏。两个实例的菜单轮次与模型相同，焦点锚点必须带会话。
+  for (const keyboard of [true, false]) {
+    for (const action of ['model', 'effort']) {
+      for (const same of [true, false]) {
+        const p = make(keyboard ? 'main' : 'dock', keyboard);
+        const label = [keyboard ? 'keyboard' : 'pointer', action, same ? 'same' : 'different'].join(' ');
+        const before = calls.length;
+        trigger(p, action, same);
+        if (calls.length !== before + (same ? 0 : 1)) throw Error(label + ' unexpected submission count');
+        if (!same) {
+          if (!p.saving || !p.opened || frames.length) throw Error(label + ' closed before the reply');
+          p.result(''); await Promise.resolve();
+        }
+        finish(p, label);
+      }
+    }
+  }
+  for (const action of ['model', 'effort']) {
+    const busy = make('dock');
+    busy.busy = true;
+    trigger(busy, action, true);
+    if (!busy.opened || busy.restoreAfterHide) throw Error('busy ' + action + ' changed focus');
+    const failed = make('dock');
+    trigger(failed, action, false);
+    failed.result('failed'); await Promise.resolve();
+    if (!failed.opened || failed.saving || failed.restoreAfterHide || toasts.pop() !== 'failed') throw Error('selection failure');
+    for (const reason of ['outside', 'closed', 'reopen', 'session']) {
+      const p = make('dock');
+      trigger(p, action, false);
+      if (reason === 'outside') p.dismissPopup(1)({ reason: 1, dismiss() {} });
+      if (reason === 'closed') p.close(false);
+      if (reason === 'reopen') { p.close(false); p.popupSerial++; p.opened = true; }
+      if (reason === 'session') { p.sessionId = 'third'; p.sessionChanged(); }
+      p.result(''); await Promise.resolve();
+      if (p.restoreAfterHide || (reason === 'reopen' && !p.opened)) throw Error('stale ' + reason + ' reclaims focus');
+      hidden(p); frame();
+      if (focused.length) throw Error('stale ' + reason + ' focused a trigger');
+    }
+  }
+}
+
 function checkFocusReplay(model) {
   const errors = [];
   try {
@@ -226,7 +321,7 @@ function checkFocusReplay(model) {
 /**
  * R534/R545 边界回放：用真实 DesktopConversationPane 的常量与工具行宽度方法，
  * 在 32–45vp 等边界上验证 composerControlWrap 按模型 44vp 最小宽度判折行；
- * R545 起按 .row 内容盒 innerWidth <= 560 判紧凑：外层 gap 与左槽 .modes 为 12/8，
+ * .row 固定 gap 12；内容盒 innerWidth <= 560 时子组 .modes/.trailing 内部 gap 12→8，
  * .standardControls 内右槽控件到模型固定 12（不随紧凑降 8）。
  */
 function checkPaneWrapReplay(pane) {
@@ -258,7 +353,7 @@ function checkPaneWrapReplay(pane) {
     }
     for (const required of ['COMPOSER_DOCK_INSET', 'COMPOSER_TOOLBAR_GAP', 'COMPOSER_TOOLBAR_GAP_COMPACT',
       'COMPOSER_TOOLBAR_COMPACT_WIDTH', 'COMPOSER_TOOLBAR_BUTTON', 'COMPOSER_MODEL_PICKER_MIN_WIDTH',
-      'COMPOSER_PERMISSION_COMPACT_WIDTH']) {
+      'COMPOSER_PERMISSION_COMPACT_WIDTH', 'COMPOSER_VOICE_TRIGGER_WIDTH']) {
       if (!consts.some((line) => line.startsWith('const ' + required + ' ='))) {
         throw new Error('缺少常量：' + required);
       }
@@ -293,7 +388,7 @@ function checkPaneWrapReplay(pane) {
     }
     const stopAndSend = { composerShowsStop: () => true, composerShowsPrimary: () => true };
     for (const [label, width, gap, inner] of [['紧凑', 500, 8, 484], ['常规', 760, 12, 744]]) {
-      const base = inner - 32 - gap - (32 + gap);
+      const base = inner - 32 - 12 - (28 + gap);
       eq(`${label}基准模型槽预算`, roomAt(width, {}, 0, 0), base);
       eq(`${label}左槽 .modes 成本`, roomAt(width, {}, 60, 0), base - (60 + gap));
       eq(`${label}右槽 .standardControls 到模型固定 12`, roomAt(width, {}, 0, 40), base - (40 + 12));
@@ -302,7 +397,7 @@ function checkPaneWrapReplay(pane) {
     }
 
     const cases = [
-      ['基准', {}],
+      ['基准', {}], ['嵌入聊天', { embedded: true }],
       ['有权限药丸', { snapshot: { sessionId: 's', loading: false, permissions: [{ value: 'ask' }], planMode: false },
         composerPermissionWidth: 96 }],
       ['有停止+发送', { composerShowsStop: () => true, composerShowsPrimary: () => true }],
@@ -351,11 +446,15 @@ function checkPopupWidthReplay(model) {
       'popupLabelWidth', 'captionText', 'providerName', 'issueWidth', 'modelListWidth', 'effortListWidth',
       'refreshPopupWidth', 'updateResults', 'canSearch', 'selectedModel', 'effortName', 'catalogChanged',
       'issueText', 'retryLabel', 'effortChoices', 'effortLabel', 'effortKey', 'focusEffortPart', 'chooseEffort', 'pendingEffort',
-      'syncHighlight', 'moveModel', 'revealModel', 'popupKey', 'triggerKey', 'canReturnToRoot',
+      'syncHighlight', 'highlightModel', 'badgeTone', 'badgeInk', 'badgeFill', 'badgeStroke', 'badgeInset',
+      'triggerTextWidth', 'compactTrigger', 'moveModel', 'revealModel', 'popupKey', 'triggerKey', 'canReturnToRoot',
+      'popupMaxHeight', 'contentHeight', 'hasNotices', 'noticeLimit', 'listLimit', 'syncStuckProvider', 'isHighlighted',
+      'effortNavigation', 'revealEffort', 'searchPosition', 'triggerAccessibilityText', 'triggerEffortCaption',
+      'supportsEffort', 'effortCaption', 'modelCaption',
       'hasAlternateRoot', 'openAlternateRoot', 'clickTrigger',
       'effortWidthChanged', 'syncAnnouncement', 'drill', 'focusCurrentPane', 'rowPart',
       'show', 'close', 'aboutToDisappear'].map((n) => grabMethod(model, n)).join('\n');
-    let windowPx = 2400;
+    let windowPx = 2400, heightPx = 1600;
     let mode = 'ok';
     let findCalls = 0, rectCalls = 0, onCalls = 0, offCalls = 0;
     const listenerSet = new Set();
@@ -363,7 +462,7 @@ function checkPopupWidthReplay(model) {
       getWindowProperties: () => {
         rectCalls += 1;
         if (mode === 'throwRect') throw new Error('no window rect');
-        return { windowRect: { width: windowPx } };
+        return { windowRect: { width: windowPx, height: heightPx } };
       },
       on: (event, fn) => {
         if (event !== 'windowSizeChange') throw new Error('监听事件名应为 windowSizeChange：' + event);
@@ -395,6 +494,7 @@ function checkPopupWidthReplay(model) {
       clearTimeout(id) { timers.delete(id); },
       Fs: { MICRO: 11, CAPTION: 12, COMPACT: 13 },
       $r: (id) => id.includes('desktop_model_picker_') ? { id } : id,
+      Color: { Transparent: 'transparent' }, getString: (o, k) => o?.[k],
       desktopLocalizedText: (badge) => badge?.text ?? '',
       desktopModelEffort: (row, id) => row.effortLabels[row.efforts.indexOf(id)] ?? id,
       desktopModelMatches: (row, selection) => row.provider === selection?.provider && row.modelId === selection?.modelId,
@@ -423,7 +523,7 @@ function checkPopupWidthReplay(model) {
         pane: 'models', query: '', opened: false, keyboard: false, chooseVersion: 0, popupSerial: 0,
         popupLabelWidths: new Map(), catalog: catalog([long]), problem: '', teamProblem: '',
         popupMeasureTimer: -1, popupFontPixels: 0, popupFontListener: -1,
-        viewportWidth: 0, viewportWindow: undefined, onLoad: () => {},
+        viewportWidth: 0, viewportHeight: 0, noticeHeight: 0, viewportWindow: undefined, onLoad: () => {},
         scroller: { scrollToItemInGroup(...args) { revealed.push(args); } },
         chooseModel: row => chosen.push(row.modelId), submit: target => chosen.push(target.effort),
       }, patch);
@@ -431,7 +531,10 @@ function checkPopupWidthReplay(model) {
         getWindowName: () => (mode === 'noname' ? '' : 'qa-window'),
         postFrameCallback: frame => frames.push(frame.run),
         getHostContext: () => ({ getApplicationContext: () => app, resourceManager: {
-          getStringSync(id, a, b) {
+          getStringSync(id, a, b, c, d) {
+            if (id.endsWith('_search_position')) return [a, b, c, d].join('/');
+            if (id.endsWith('_current_effort')) return a + ':' + b;
+            if (id.endsWith('_current')) return a;
             if (id.endsWith('_action_error')) return 'Error ' + a;
             if (id.endsWith('_provider_warning')) return a + ' failed ' + b;
             return id;
@@ -541,16 +644,35 @@ function checkPopupWidthReplay(model) {
     q.catalogChanged();
     eq('长模型上限', q.popupWidth(), 420);
     q.updateResults('Medium');
-    eq('含徽章和勾选槽的中间宽度', q.popupWidth(), 317);
+    eq('含徽章和勾选槽的中间宽度', q.popupWidth(), 319);
     eq('名称 13/400', measured.some(([s, f, w]) => s === 'Medium' && f === 13 && w === 400), true);
     eq('徽章 11/500', measured.some(([s, f, w]) => s === 'Badge' && f === 11 && w === 500), true);
+    for (const [tone, ink, fill] of [
+      [undefined, 'desktop_surface_label_tertiary', 'transparent'],
+      ['neutral', 'desktop_surface_label_secondary', 'composer_selector_fill'],
+      ['info', 'desktop_state_business_primary', 'desktop_state_business_background'],
+      ['warning', 'desktop_state_warn_primary', 'desktop_surface_warn_tint'],
+      ['success', 'desktop_state_success_primary', 'desktop_state_success_background'],
+    ]) {
+      const choice = { ...medium, badge: { text: 'Badge', tone } };
+      const resolved = q.badgeTone(choice);
+      eq('标签未指定 tone 时使用 outline', resolved, tone ?? 'outline');
+      eq('标签描边 ' + tone, q.badgeStroke(choice), tone === undefined ? 1 : 0);
+      eq('标签字色 ' + tone, q.badgeInk(resolved), 'app.color.' + ink);
+      eq('标签底色 ' + tone, q.badgeFill(resolved), fill === 'transparent' ? fill : 'app.color.' + fill);
+      eq('测宽包含外轮廓 ' + tone, q.badgeInset(choice), tone === undefined ? 22 : 20);
+    }
+    const sizing = make({ availableTriggerWidth: 390, catalog: catalog([medium]), selection: { provider: 'qa', modelId: 'mid' } });
+    eq('触发器包含轮廓与真实字号', sizing.compactTrigger(), true);
+    sizing.availableTriggerWidth = 391;
+    eq('刚好容纳徽章显示正常触发器', sizing.compactTrigger(), false);
     const beforeMeasure = measured.length;
     for (let i = 0; i < 64; i++) {
       q.updateResults(i % 2 ? 'Med' : 'QA');
-      eq('反复筛选沿用宽度', q.popupWidth(), i % 2 ? 317 : 240);
+      eq('反复筛选沿用宽度', q.popupWidth(), i % 2 ? 319 : 240);
     }
     resize(600); eq('中间宽度受视口限制', q.popupWidth(), 276);
-    resize(2400); eq('恢复视口后恢复内容宽', q.popupWidth(), 317);
+    resize(2400); eq('恢复视口后恢复内容宽', q.popupWidth(), 319);
     eq('重复搜索/重绘/调整窗口不重复测字', measured.length, beforeMeasure);
     q.updateResults('absent'); eq('空态宽度', q.popupWidth(), 240);
     q.catalog = catalog(short, 'Heading');
@@ -566,7 +688,7 @@ function checkPopupWidthReplay(model) {
     eq('推理强度更新', q.popupWidth(), 261);
     medium.effortLabels[1] = 'Long'; q.effortWidthChanged();
     eq('推理强度长标签上限', q.popupWidth(), 420);
-    q.drill('models'); eq('回模型页恢复内容宽', q.popupWidth(), 317);
+    q.drill('models'); eq('回模型页恢复内容宽', q.popupWidth(), 319);
     eq('聚焦搜索框', focus.at(-1), 'search');
     resize(480); eq('窗口缩小时保留搜索焦点', focus.length, 2);
     resize(2400);
@@ -706,6 +828,71 @@ function checkPopupWidthReplay(model) {
     eq('已选退回根菜单仍打开', regular.opened, true);
     regular.close();
 
+    // R808：整卡高度受视口约束。变化来自已订阅的窗口读数，不重新查询尺寸。
+    const items = short.map(row => ({ ...row, providerName: 'QA', supportsReasoning: true,
+      efforts: ['low', 'high'], effortLabels: ['Low', 'High'], defaultEffort: 'high' }));
+    const nav = [];
+    const fit = make({ catalog: catalog(items), selection: { ...chosenModel, effort: 'high' },
+      effortScroller: { scrollToIndex(...args) { nav.push(args); } } });
+    fit.show(true);
+    eq('触发器读出当前模型与推理等级', fit.triggerAccessibilityText(), 'QA 模型 Gamma:High');
+    eq('常规整卡限高', fit.popupMaxHeight(), 360);
+    fit.drill('models');
+    eq('扣除内距和搜索框', fit.listLimit(), 321);
+    eq('搜索框读出高亮位置', fit.searchPosition(), 'QA 模型 Gamma/QA/3/5');
+    fit.highlightModel(0);
+    const oldPart = fit.highlightedPart;
+    fit.updateResults('Delta', 0);
+    eq('同一索引过滤后切换活动身份', fit.highlightedPart !== oldPart && fit.isHighlighted(items[3]), true);
+    eq('旧项不再高亮', fit.isHighlighted(items[0]), false);
+    fit.updateResults('', 0);
+    eq('清除过滤后原首行重新高亮', fit.isHighlighted(items[0]), true);
+    fit.updateResults('');
+    fit.moveModel(1);
+    eq('方向键更新搜索定位', fit.searchPosition(), 'QA 模型 Delta/QA/4/5');
+    eq('勾选与高亮区分', fit.isHighlighted(items[2]), false);
+    eq('聚焦未选项应铺底', fit.isHighlighted(items[3]), true);
+    fit.updateResults('missing', 0);
+    eq('空结果清除高亮定位', fit.searchPosition(), '');
+    fit.updateResults('', 0);
+    heightPx = 600; resize(1600);
+    eq('300vp 短窗整卡高度', fit.popupMaxHeight(), 204);
+    eq('300vp 短窗搜索列表', fit.listLimit(), 165);
+    fit.loading = true; fit.noticeHeight = 34;
+    eq('扣除加载行实高', fit.listLimit(), 131);
+    fit.loading = false; fit.catalog.failures = [{ id: 'x' }]; fit.noticeHeight = 250;
+    eq('告警最多保留一项及分组头', fit.listLimit(), 56);
+    fit.catalog.failures = [];
+    eq('告警消失收回预留', fit.listLimit(), 165);
+    fit.scroller.getItemRect = () => ({ y: 0, height: 80 });
+    fit.syncStuckProvider(0); eq('分组原位透明', fit.stuckProvider, '');
+    fit.scroller.getItemRect = () => ({ y: -1, height: 80 });
+    fit.syncStuckProvider(0); eq('分组吸顶铺底', fit.stuckProvider, 'qa');
+    fit.scroller.getItemRect = () => ({ y: -80, height: 80 });
+    fit.syncStuckProvider(0); eq('旧组离开撤销铺底', fit.stuckProvider, '');
+    fit.drill('effort');
+    eq('推理列表扣除整卡内距', fit.listLimit(), 196);
+    fit.revealEffort();
+    for (const run of frames.splice(0)) run();
+    eq('定位真实选中推理等级', JSON.stringify(nav.pop()), '[1,false,"nearest"]');
+    fit.focusKey = 'effort-high';
+    eq('推理方向键消费', fit.popupKey(key('down')), true);
+    eq('推理末项滚动回首项', JSON.stringify(nav.pop()), '[0,false,"nearest"]');
+    eq('推理末项焦点回首项', focus.at(-1), 'effort-low');
+    fit.focusKey = 'effort-low';
+    fit.popupKey(key('tab')); eq('推理 Tab 提交焦点项', chosen.pop(), 'low');
+    fit.focusKey = '';
+    eq('推理重试焦点不抢 Tab', fit.popupKey(key('tab')), false);
+    fit.revealEffort(); fit.back();
+    for (const run of frames.splice(0)) run();
+    eq('返回后旧帧不再滚动推理页', nav.length, 0);
+    const previousRect = rectCalls;
+    for (let i = 0; i < 64; i++) { fit.popupMaxHeight(); fit.contentHeight(); fit.listLimit(); }
+    eq('限高不触发窗口查询', rectCalls, previousRect);
+    heightPx = 180; resize(900);
+    eq('极窄高度下限', fit.listLimit(), 1);
+    fit.close(); heightPx = 1600;
+
     // 同一弹层字号、字重变化；过期的旧监听不能清除新一轮缓存。
     const f = make({ catalog: catalog([{ ...long, modelName: 'Mid' }]) });
     f.show(false);
@@ -796,7 +983,7 @@ export function judge(data) {
   need('B-08', drill.length > 0, '找不到 DrillRow Builder');
   need('B-08', drill.includes(
     "Text(value).fontSize(Fs.COMPACT).layoutWeight(1).maxLines(1).textAlign(TextAlign.End)\n" +
-    "          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.desktop_surface_label_tertiary'))"),
+    "            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.desktop_surface_label_tertiary'))"),
     'DrillRow 值字色不是 desktop_surface_label_tertiary（.cellValue label-tertiary）');
   need('B-08', !drill.includes('sys.color.font_'),
     'DrillRow 仍残留系统字色（应为 desktop_surface_label_* token）');
@@ -947,7 +1134,7 @@ export function judge(data) {
     'private composerTrailingSlotWidth(): number {\n' +
     '    // Room left for the trailing group once the leading group and the gap\n' +
     '    // between the two groups are reserved.\n' +
-    '    return Math.max(0, this.composerToolbarInnerWidth() - this.composerLeadingFixedWidth() - this.composerToolbarGap());'),
+    '    return Math.max(0, this.composerToolbarInnerWidth() - this.composerLeadingFixedWidth() - COMPOSER_TOOLBAR_GAP);'),
     'trailing 槽宽计算（left/right 第三方槽与 leading 预留）被改动');
 
   for (const msg of checkPaneWrapReplay(pane)) fails.push(`[R534] ${msg}`);
@@ -956,10 +1143,21 @@ export function judge(data) {
   const badge = sliceBetween(model, 'private Badge(model?: ModelOption) {', ['\n  @Builder']);
   need('R574', badge.length > 0 &&
     badge.includes('.fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_BADGE_LINE).fontWeight(FontWeight.Medium)') &&
-    badge.includes('.padding({ left: 8, right: 8, top: 1, bottom: 1 }).maxLines(1).borderRadius(Radius.PILL)') &&
-    badge.includes("$r('app.color.composer_selector_fill')") &&
-    badge.includes("$r('app.color.desktop_surface_label_secondary')"),
-    'Badge 未对齐 Tag 中性胶囊（11/17/500、pad 1 8、radius 999、bg-module-platform/label-secondary）');
+    badge.includes('.padding({ left: 8, right: 8, top: 1, bottom: 1 }).maxLines(1).flexShrink(0)') &&
+    badge.includes('.constraintSize({ minHeight: MODEL_PICKER_BADGE_LINE + 2 + 2 * this.badgeStroke(model) })') &&
+    badge.includes(".border({ width: this.badgeStroke(model), color: $r('app.color.desktop_hairline_l4') }).borderRadius(Radius.PILL)") &&
+    badge.includes('.backgroundColor(this.badgeFill(this.badgeTone(model))).fontColor(this.badgeInk(this.badgeTone(model)))'),
+    'Badge 未对齐 Tag 胶囊（11/17/500、pad 1 8、radius 999、outline 和四种数据 tone）');
+  need('R809', drill.includes("if (id === 'models') { this.Badge(this.selectedModel()) }") &&
+    drill.includes('Row({ space: 4 }) {') && triggerBlock.includes('this.Badge(this.selectedModel())') &&
+    triggerBlock.includes("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)"),
+    '根菜单模型值徽章、触发器徽章或宽态箭头丢失');
+  need('R809', model.includes("@State private highlightedPart: string = '';") &&
+    grabMethod(model, 'isHighlighted').includes('this.highlightedPart === this.rowPart(row)') &&
+    model.includes("desktopLocalizedText(row.badge, 'text'), this.badgeTone(row)])"),
+    '复用行应订阅高亮身份，标签 tone 切换更新行');
+  need('R809', model.includes('.padding({ left: 7, right: 7, top: 4, bottom: 2 }).fontWeight(500)\n      .constraintSize({ minHeight: MODEL_PICKER_HEADING_HEIGHT })'),
+    '分组标题应有 500 字重和 22vp 最小行盒');
   const issue = sliceBetween(model, 'private CatalogIssue(message: string, warning: boolean) {', ['\n  @Builder']);
   need('R574', issue.length > 0 && issue.includes('Row({ space: 6 }) {') &&
     issue.includes('.textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)') &&
@@ -1001,21 +1199,47 @@ export function judge(data) {
     effortRow.includes('.maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })'),
     '模型/推理行须保留勾选槽，过长名称在可用宽度内省略');
   need('R574', model.includes("TextInput({ text: this.query, placeholder: $r('app.string.desktop_chat_model_search') })\n" +
-      "          .key(this.pickerKey('search')).height(26).layoutWeight(1).fontSize(Fs.CAPTION).lineHeight(MODEL_PICKER_META_LINE).enabled(!this.saving)\n" +
-      '          .padding({ left: 7, right: 7 }).borderRadius(Radius.M).backgroundColor(Color.Transparent)\n' +
+      "          .key(this.pickerKey('search')).id(this.pickerKey('search')).height(26).width('100%')\n" +
+      '          .fontSize(Fs.CAPTION).fontWeight(FontWeight.Normal).lineHeight(MODEL_PICKER_META_LINE).enabled(!this.saving)\n' +
+      '          .placeholderFont({ size: Fs.CAPTION, weight: FontWeight.Normal })\n' +
+      '          .padding({ left: 7, right: this.query ? 34 : 7, top: 0, bottom: 0 }).borderRadius(Radius.M).backgroundColor(Color.Transparent)\n' +
+      "          .fontColor($r('app.color.desktop_surface_label_primary'))\n" +
       "          .placeholderColor($r('app.color.desktop_surface_label_caption'))") &&
     model.includes("}.width('100%').margin({ top: 2, bottom: 3 })"),
     '搜索框未对齐 .search/.searchRow（12/16、pad 7、r12、透明、placeholder caption、margin 2/3）');
-  need('R574', model.includes("Text($r('app.string.desktop_chat_model_loading')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8)\n" +
-      "        .fontColor($r('app.color.desktop_surface_label_tertiary'))"),
+  need('R574', model.includes("Text($r('app.string.desktop_model_picker_refreshing')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8)\n" +
+      "            .fontColor($r('app.color.desktop_surface_label_tertiary'))"),
     '加载状态未按 .status 取 12/18 + label-tertiary');
+
+  // R808：.51 ModelSelect / MenuGroup / MenuSurface。选中项只用勾，当前活动项和键盘焦点才铺底。
+  need('R808', popupBlock.includes('.constraintSize({ maxHeight: this.popupMaxHeight() })') &&
+    popupBlock.includes('List({ scroller: this.effortScroller })') && popupBlock.includes('.onAppear((): void => { this.revealEffort(); })') &&
+    model.split('.constraintSize({ maxHeight: this.listLimit() })').length === 3 &&
+    model.includes('.constraintSize({ maxHeight: this.noticeLimit() })'), '模型、推理与告警滚动限高');
+  need('R808', modelRow.includes('event.action !== MouseAction.Move') &&
+    modelRow.includes('!this.saving && !this.busy && this.isHighlighted(row) ?') &&
+    modelRow.includes('.accessibilitySelected(desktopModelMatches(row, this.selection))') &&
+    modelRow.includes('.height(34).borderRadius(Radius.M)') &&
+    effortRow.includes('.backgroundColor(this.rowActive(this.effortKey(id)) ?') &&
+    effortRow.includes('.height(34).borderRadius(Radius.M)'), '模型和推理行焦点、勾选、禁用及圆角');
+  need('R808', model.includes("Image($r('app.media.dsh_dock_close_fill')).width(14).height(14)") &&
+    model.includes(".key(this.pickerKey('clear')).width(24).height(24).padding(0).borderRadius(Radius.PILL)\n            .margin({ right: 4 })") &&
+    model.includes('Stack({ alignContent: Alignment.End })') &&
+    model.includes('.accessibilityDescription(this.searchPosition())'), '搜索定位、原版清除图标及右边距');
+  need('R808', model.includes("this.stuckProvider === group.id ? $r('app.color.desktop_model_group_stuck') : Color.Transparent") &&
+    model.includes('.onScrollIndex((first: number): void => { this.syncStuckProvider(first); })') &&
+    model.includes('.onDidScroll((): void => { this.syncStuckProvider(this.firstGroup); })'), '分组吸顶滚动接线');
+  for (const [key, color] of [['baseColor', '#F0F8F9FA'], ['darkColor', '#F0303136']]) {
+    need('R808', JSON.parse(data[key]).color.find(row => row.name === 'desktop_model_group_stuck')?.value === color,
+      '吸顶分组背景令牌 ' + key);
+  }
 
   // R804：实际交互路径和上游文案，与上面的真实方法回放互补。
   const list = sliceBetween(model, 'private ModelList() {', ['\n  @Builder']);
   need('R806', model.includes('@Prop placement: Placement = Placement.TopRight;') &&
     triggerBlock.includes('placement: this.placement') && triggerBlock.includes('systemMaterial: desktopMenuOptions(this.placement).systemMaterial'),
     '弹层默认锚点应为触发器右上角且保留系统材质');
-  need('R806', list.includes("if (this.selectedModel() !== undefined) { this.PaneTitle($r('app.string.desktop_chat_model')) }") &&
+  need('R806', !list.includes('this.PaneTitle(') && !popupBlock.includes('this.PaneTitle(') &&
     !list.includes('desktop_chat_model_settings') && list.includes('desktop_chat_model_empty') &&
     list.includes('.fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8)'),
     '空目录应只显示状态文案，不放返回或设置按钮');
@@ -1032,16 +1256,18 @@ export function judge(data) {
     model.includes('this.popupSerial++;') && grabMethod(model,'sessionChanged').includes('this.popupSerial++;') &&
     grabMethod(model,'aboutToDisappear').includes('this.popupSerial++;'),
     '还焦必须持有当前轮次，监听实际退场');
+  const notices = sliceBetween(model, 'private CatalogNotices() {', ['\n  @Builder']);
+  const noticeCall = 'if (this.hasNotices()) { this.CatalogNotices() }';
   const modelError = 'if (this.problem) { this.CatalogIssue(this.issueText(), false) }';
   const providerError = 'this.CatalogIssue(this.issueText(entry), true)';
   need('R804', issue.includes('Button(this.retryLabel(),') &&
     grabMethod(model, 'issueWidth').includes('this.popupLabelWidth(this.retryLabel(), Fs.MICRO, 600)'),
     '错误行按钮与测量必须共用对应面板文案');
-  need('R804', list.indexOf(modelError) >= 0 && list.indexOf(providerError) > list.indexOf(modelError) &&
-    list.indexOf('List({ scroller: this.scroller })') > list.indexOf(providerError) &&
+  need('R804', notices.indexOf(modelError) >= 0 && notices.indexOf(providerError) > notices.indexOf(modelError) &&
+    list.includes(noticeCall) && list.indexOf('List({ scroller: this.scroller })') > list.indexOf(noticeCall) &&
     list.includes('else if (!this.loading && !this.problem)') && issue.includes('this.onLoad(true);'),
     '列表重试提示应在模型组之前，加载失败不冒充空目录');
-  need('R804', popupBlock.includes(modelError) && popupBlock.includes('ForEach(this.effortChoices()') &&
+  need('R804', popupBlock.includes(noticeCall) && popupBlock.includes('ForEach(this.effortChoices()') &&
     popupBlock.includes('this.EffortRow(id, this.effortLabel(id))') && popupBlock.includes('desktop_model_picker_efforts_empty'),
     '推理页缺少重试、空态或未共享可见等级');
   need('R804', list.includes('this.updateResults(query, 0);') && list.includes("this.updateResults('', 0); this.focusAfterRender('search');") &&
@@ -1097,12 +1323,213 @@ export function judge(data) {
     'desktopFocusBox 导入回退');
 
   for (const msg of checkFocusReplay(model)) fails.push(`[FOCUS] ${msg}`);
+  for (const msg of checkSelectionReturn(model)) fails.push(`[R810] ${msg}`);
 
   return fails;
 }
 
 export function selfTest(data) {
   const arms = [
+    {
+      name: 'R810 触摸同模型未回焦',
+      expect: /pointer model same/,
+      mutate: d => ({ model: replaceOnce(d.model, "if (desktopModelMatches(model, this.selection)) { this.close(true); return; }", "if (desktopModelMatches(model, this.selection)) { this.close(this.keyboard); return; }", 'R810 触摸同模型未回焦') }),
+    },
+    {
+      name: 'R810 触摸同等级未回焦',
+      expect: /pointer effort same/,
+      mutate: d => ({ model: replaceOnce(d.model, "|| '') === id) { this.close(true); return; }", "|| '') === id) { this.close(this.keyboard); return; }", 'R810 触摸同等级未回焦') }),
+    },
+    {
+      name: 'R810 触摸异项完成未回焦',
+      expect: /pointer model different/,
+      mutate: d => ({ model: replaceOnce(d.model, "token === this.focusToken) { this.close(true); }", "token === this.focusToken) { this.close(this.keyboard); }", 'R810 触摸异项完成未回焦') }),
+    },
+    {
+      name: 'R810 外点取消后仍抢焦',
+      expect: /stale outside/,
+      mutate: d => ({ model: replaceOnce(d.model, "menu === this.popupSerial && token === this.focusToken) { this.close(true); }", "menu === this.popupSerial) { this.close(true); }", 'R810 外点取消后仍抢焦') }),
+    },
+    {
+      name: 'R810 忙碌同模型仍关闭',
+      expect: /busy model/,
+      mutate: d => ({ model: replaceOnce(d.model, "!this.opened || this.busy || this.saving || model === undefined", "!this.opened || this.saving || model === undefined", 'R810 忙碌同模型仍关闭') }),
+    },
+    {
+      name: 'R810 忙碌同级仍关闭',
+      expect: /busy effort/,
+      mutate: d => ({ model: replaceOnce(d.model, "!this.opened || this.busy || this.saving || selection === undefined", "!this.opened || this.saving || selection === undefined", 'R810 忙碌同级仍关闭') }),
+    },
+    {
+      name: 'R810 提交失败被当作成功',
+      expect: /selection failure/,
+      mutate: d => ({ model: replaceOnce(d.model, "if (!problem) {\n      if (this.opened && menu === this.popupSerial", "if (true) {\n      if (this.opened && menu === this.popupSerial", 'R810 提交失败被当作成功') }),
+    },
+    {
+      name: 'R809 首行索引相同时复用旧高亮',
+      expect: /同一索引过滤后切换活动身份/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.highlightedPart = row === undefined ? '' : this.rowPart(row);", "if (!this.highlightedPart) { this.highlightedPart = row === undefined ? '' : this.rowPart(row); }", 'R809 首行索引相同时复用旧高亮') }),
+    },
+    {
+      name: 'R809 高亮身份回退非响应字段',
+      expect: /复用行应订阅高亮身份/,
+      mutate: d => ({ model: replaceOnce(d.model, "@State private highlightedPart: string = '';", "private highlightedPart: string = '';", 'R809 高亮身份回退非响应字段') }),
+    },
+    {
+      name: 'R809 同名标签忽略色调变化',
+      expect: /复用行应订阅高亮身份/,
+      mutate: d => ({ model: replaceOnce(d.model, "desktopLocalizedText(row.badge, 'text'), this.badgeTone(row)])", "desktopLocalizedText(row.badge, 'text')])", 'R809 同名标签忽略色调变化') }),
+    },
+    {
+      name: 'R809 根菜单丢失当前徽章',
+      expect: /根菜单模型值徽章/,
+      mutate: d => ({ model: replaceOnce(d.model, "if (id === 'models') { this.Badge(this.selectedModel()) }", "", 'R809 根菜单丢失当前徽章') }),
+    },
+    {
+      name: 'R809 未知色调回退中性底',
+      expect: /标签未指定 tone 时使用 outline/,
+      mutate: d => ({ model: replaceOnce(d.model, "getString(model?.badge, 'tone') ?? 'outline'", "getString(model?.badge, 'tone') ?? 'neutral'", 'R809 未知色调回退中性底') }),
+    },
+    {
+      name: 'R809 徽章无描边',
+      expect: /标签描边/,
+      mutate: d => ({ model: replaceOnce(d.model, "MODEL_PICKER_BADGE_BORDER: number = 1;", "MODEL_PICKER_BADGE_BORDER: number = 0;", 'R809 徽章无描边') }),
+    },
+    {
+      name: 'R809 徽章描边过浅',
+      expect: /Badge 未对齐 Tag/,
+      mutate: d => ({ model: replaceOnce(d.model, "color: $r('app.color.desktop_hairline_l4') }).borderRadius(Radius.PILL)", "color: $r('app.color.desktop_hairline_l1') }).borderRadius(Radius.PILL)", 'R809 徽章描边过浅') }),
+    },
+    {
+      name: 'R809 徽章不含两侧描边',
+      expect: /测宽包含外轮廓/,
+      mutate: d => ({ model: replaceOnce(d.model, "4 + 16 + 2 * this.badgeStroke(model)", "4 + 16", 'R809 徽章不含两侧描边') }),
+    },
+    {
+      name: 'R809 标签错误复用默认颜色',
+      expect: /标签字色 info/,
+      mutate: d => ({ model: replaceOnce(d.model, "tone === 'info') { return $r('app.color.desktop_state_business_primary')", "tone === 'info') { return $r('app.color.desktop_surface_label_tertiary')", 'R809 标签错误复用默认颜色') }),
+    },
+    {
+      name: 'R809 触发器漏算徽章',
+      expect: /触发器包含轮廓/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.badgeInset(this.selectedModel()) + this.triggerTextWidth", "this.triggerTextWidth", 'R809 触发器漏算徽章') }),
+    },
+    {
+      name: 'R809 输入文字仍裁切',
+      expect: /搜索框未对齐/,
+      mutate: d => ({ model: replaceOnce(d.model, "right: this.query ? 34 : 7, top: 0, bottom: 0", "right: this.query ? 34 : 7", 'R809 输入文字仍裁切') }),
+    },
+    {
+      name: 'R809 输入占位字级过大',
+      expect: /搜索框未对齐/,
+      mutate: d => ({ model: replaceOnce(d.model, ".placeholderFont({ size: Fs.CAPTION, weight: FontWeight.Normal })", ".placeholderFont({ size: Fs.BODY, weight: FontWeight.Medium })", 'R809 输入占位字级过大') }),
+    },
+    {
+      name: 'R809 小标题高度漂移',
+      expect: /分组标题应有 500 字重/,
+      mutate: d => ({ model: replaceOnce(d.model, ".constraintSize({ minHeight: MODEL_PICKER_HEADING_HEIGHT })", "", 'R809 小标题高度漂移') }),
+    },
+    {
+      name: 'R809 触发器宽态箭头旧尺寸',
+      expect: /宽态箭头丢失/,
+      mutate: d => ({ model: replaceOnce(d.model, "Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)", "Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)", 'R809 触发器宽态箭头旧尺寸') }),
+    },
+    {
+      name: 'R808 整卡高度不扣短窗留白',
+      expect: /300vp 短窗整卡高度/,
+      mutate: d => ({ model: replaceOnce(d.model, "Math.floor(this.viewportHeight - MODEL_PICKER_VERTICAL_INSET)", "Math.floor(this.viewportHeight)", 'R808 整卡高度不扣短窗留白') }),
+    },
+    {
+      name: 'R808 列表高度忘扣搜索框',
+      expect: /扣除内距和搜索框/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.popupMaxHeight() - 8 - search", "this.popupMaxHeight() - 8", 'R808 列表高度忘扣搜索框') }),
+    },
+    {
+      name: 'R808 忘扣告警实高',
+      expect: /扣除加载行实高/,
+      mutate: d => ({ model: replaceOnce(d.model, "return Math.max(1, this.contentHeight() - notices);", "return this.contentHeight();", 'R808 忘扣告警实高') }),
+    },
+    {
+      name: 'R808 推理列表失去滚动',
+      expect: /模型、推理与告警滚动限高/,
+      mutate: d => ({ model: replaceOnce(d.model, "List({ scroller: this.effortScroller })", "Column()", 'R808 推理列表失去滚动') }),
+    },
+    {
+      name: 'R808 推理页又加额外蓝色标题',
+      expect: /空目录应只显示状态文案/,
+      mutate: d => ({ model: replaceOnce(d.model, "if (this.effortChoices().length === 0) {", "this.PaneTitle($r('app.string.desktop_chat_effort'))\\n        if (this.effortChoices().length === 0) {", 'R808 推理页又加额外蓝色标题') }),
+    },
+    {
+      name: 'R808 未取消旧页推理定位',
+      expect: /返回后旧帧不再滚动推理页/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.pane !== 'effort' || this.popupSerial !== menu", "this.popupSerial !== menu", 'R808 未取消旧页推理定位') }),
+    },
+    {
+      name: 'R808 推理焦点错位',
+      expect: /推理末项焦点回首项/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.focusAfterRender(this.effortKey(choices[index]));", "this.focusAfterRender(this.effortKey(choices[at]));", 'R808 推理焦点错位') }),
+    },
+    {
+      name: 'R808 清除按钮覆盖输入',
+      expect: /搜索框未对齐/,
+      mutate: d => ({ model: replaceOnce(d.model, "right: this.query ? 34 : 7", "right: 7", 'R808 清除按钮覆盖输入') }),
+    },
+    {
+      name: 'R808 搜索图标退回描边',
+      expect: /搜索定位、原版清除图标/,
+      mutate: d => ({ model: replaceOnce(d.model, "app.media.dsh_dock_close_fill", "app.media.dsh_dock_close", 'R808 搜索图标退回描边') }),
+    },
+    {
+      name: 'R808 搜索位置从零计数',
+      expect: /搜索框读出高亮位置/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.highlighted + 1, this.rows.length", "this.highlighted, this.rows.length", 'R808 搜索位置从零计数') }),
+    },
+    {
+      name: 'R808 触发器遗漏推理等级',
+      expect: /触发器读出当前模型与推理等级/,
+      mutate: d => ({ model: replaceOnce(d.model, "current.modelName, effort)", "current.modelName, '')", 'R808 触发器遗漏推理等级') }),
+    },
+    {
+      name: 'R808 选中常亮',
+      expect: /模型和推理行焦点/,
+      mutate: d => ({ model: replaceOnce(d.model, "!this.saving && !this.busy && this.isHighlighted(row) ?", "desktopModelMatches(row, this.selection) ?", 'R808 选中常亮') }),
+    },
+    {
+      name: 'R808 分组首行固定不透明',
+      expect: /分组原位透明/,
+      mutate: d => ({ model: replaceOnce(d.model, "rect.y < 0 && rect.y + rect.height > 0", "rect.y <= 0 && rect.y + rect.height > 0", 'R808 分组首行固定不透明') }),
+    },
+    {
+      name: 'R808 吸顶时未更新',
+      expect: /分组吸顶滚动接线/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.syncStuckProvider(this.firstGroup);", "", 'R808 吸顶时未更新') }),
+    },
+    {
+      name: 'R808 浅色吸顶背景漂移',
+      expect: /吸顶分组背景令牌/,
+      mutate: d => ({ baseColor: replaceOnce(d.baseColor, "#F0F8F9FA", "#FFF8F9FA", 'R808 浅色吸顶背景漂移') }),
+    },
+    {
+      name: 'R808 深色吸顶背景漂移',
+      expect: /吸顶分组背景令牌/,
+      mutate: d => ({ darkColor: replaceOnce(d.darkColor, "#F0303136", "#FF303136", 'R808 深色吸顶背景漂移') }),
+    },
+    {
+      name: 'R808 语音触发器回退 32',
+      expect: /基准模型槽预算/,
+      mutate: d => ({ pane: replaceOnce(d.pane, "COMPOSER_VOICE_TRIGGER_WIDTH: number = 28;", "COMPOSER_VOICE_TRIGGER_WIDTH: number = 32;", 'R808 语音触发器回退 32') }),
+    },
+    {
+      name: 'R808 外层间距跟随紧凑档',
+      expect: /基准模型槽预算/,
+      mutate: d => ({ pane: replaceOnce(d.pane, "this.composerLeadingFixedWidth() - COMPOSER_TOOLBAR_GAP);", "this.composerLeadingFixedWidth() - this.composerToolbarGap());", 'R808 外层间距跟随紧凑档') }),
+    },
+    {
+      name: 'R808 嵌入聊天强制折行',
+      expect: /嵌入聊天/,
+      mutate: d => ({ pane: replaceOnce(d.pane, "if (this.composerVoiceExpanded || !this.sessionId || snapshot === undefined ||", "if (this.embedded || this.composerVoiceExpanded || !this.sessionId || snapshot === undefined ||", 'R808 嵌入聊天强制折行') }),
+    },
     {
       name: 'R806 弹层默认左对齐',
       expect: /弹层默认锚点/,
@@ -1111,7 +1538,7 @@ export function selfTest(data) {
     {
       name: 'R806 空态强制返回标题',
       expect: /空目录应只显示状态文案/,
-      mutate: (d) => ({ model: replaceOnce(d.model, "if (this.selectedModel() !== undefined) { this.PaneTitle($r('app.string.desktop_chat_model')) }", "this.PaneTitle($r('app.string.desktop_chat_model'))", 'R806 空态强制返回标题') }),
+      mutate: (d) => ({ model: replaceOnce(d.model, "private ModelList() {", "private ModelList() {\n    this.PaneTitle($r('app.string.desktop_chat_model'))", 'R806 空态强制返回标题') }),
     },
     {
       name: 'R806 有团队时仍需二次 Esc',
@@ -1275,7 +1702,7 @@ export function selfTest(data) {
       name: 'R804 推理页未显示重试',
       expect: /推理页缺少重试/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "        if (this.problem) { this.CatalogIssue(this.issueText(), false) }\n        if (this.effortChoices()",
+        "        if (this.hasNotices()) { this.CatalogNotices() }\n        if (this.effortChoices()",
         "        if (this.effortChoices()", '推理页未显示重试') }),
     },
     {
@@ -1562,7 +1989,7 @@ export function selfTest(data) {
     {
       name: 'R574 Badge 圆角退回 4',
       expect: /\[R574\]/,
-      mutate: (d) => ({ model: replaceOnce(d.model, '.maxLines(1).borderRadius(Radius.PILL)', '.maxLines(1).borderRadius(DESKTOP_RADIUS_XS)', 'badge radius') }),
+      mutate: (d) => ({ model: replaceOnce(d.model, "color: $r('app.color.desktop_hairline_l4') }).borderRadius(Radius.PILL)", "color: $r('app.color.desktop_hairline_l4') }).borderRadius(DESKTOP_RADIUS_XS)", 'badge radius') }),
     },
     {
       name: 'R574 Badge 行高退回裸 17',
@@ -1582,8 +2009,8 @@ export function selfTest(data) {
       name: 'R574 加载状态行高退回裸 18',
       expect: /\[R574\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "Text($r('app.string.desktop_chat_model_loading')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)",
-        "Text($r('app.string.desktop_chat_model_loading')).fontSize(Fs.CAPTION).lineHeight(18)", 'loading line') }),
+        "Text($r('app.string.desktop_model_picker_refreshing')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)",
+        "Text($r('app.string.desktop_model_picker_refreshing')).fontSize(Fs.CAPTION).lineHeight(18)", 'loading line') }),
     },
     {
       name: 'R574 CatalogIssue warning 底色退回 workspace_selection',
@@ -1600,7 +2027,7 @@ export function selfTest(data) {
     {
       name: 'R574 搜索框高度退回 32',
       expect: /\[R574\]/,
-      mutate: (d) => ({ model: replaceOnce(d.model, ".key(this.pickerKey('search')).height(26)", ".key(this.pickerKey('search')).height(32)", 'search height') }),
+      mutate: (d) => ({ model: replaceOnce(d.model, ".key(this.pickerKey('search')).id(this.pickerKey('search')).height(26)", ".key(this.pickerKey('search')).id(this.pickerKey('search')).height(32)", 'search height') }),
     },
     {
       name: 'R574 ModelRow 勾选槽丢失',
@@ -1639,8 +2066,8 @@ export function selfTest(data) {
       name: 'R588 暗色字色回退 sys.color.font_tertiary',
       expect: /\[R588\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "        .fontColor($r('app.color.desktop_surface_label_tertiary'))\n    }\n    if (this.problem)",
-        "        .fontColor($r('sys.color.font_tertiary'))\n    }\n    if (this.problem)", 'loading sys color') }),
+        "            .fontColor($r('app.color.desktop_surface_label_tertiary'))\n        }\n        if (this.problem)",
+        "            .fontColor($r('sys.color.font_tertiary'))\n        }\n        if (this.problem)", 'loading sys color') }),
     },
     {
       name: 'R597 Popup 退回仅 constraintSize 无显式 width',
@@ -1679,8 +2106,8 @@ export function selfTest(data) {
     {
       name: 'R597 忽略徽章间距',
       expect: /含徽章和勾选槽/,
-      mutate: (d) => ({ model: replaceOnce(d.model, 'badge ? 4 + 16 + this.popupLabelWidth',
-        'badge ? 16 + this.popupLabelWidth', 'badge gap') }),
+      mutate: (d) => ({ model: replaceOnce(d.model, 'badge ? this.badgeInset(row) + this.popupLabelWidth',
+        'badge ? this.badgeInset(row) - 4 + this.popupLabelWidth', 'badge gap') }),
     },
     {
       name: 'R597 搜索时重复测字',

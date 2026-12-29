@@ -195,12 +195,13 @@ const COMPOSER_MIN_HEIGHT: number = 36;
 // WebUI 的 hero 输入区有更高的下限：`.hero .input { min-height: 52px }`（InputBar.module.css:255-259，
 // 两行文本 + 4 上内边距），停靠态仍是 36。
 const COMPOSER_HERO_MIN_HEIGHT: number = 52;
-// WebUI 工具行间距是 gap: 12px（InputBar.module.css:278、304-310、320），
-// 卡片容器宽度低于 560px 时收敛到 8px（InputBar.module.css:324-330）。
+// InputBar.module.css:273–330、458：.row 组间和 .standardControls 固定 12；
+// 仅 .tools / .modes / .trailing 的内部间距在内容宽度 ≤560 时收窄到 8。
 const COMPOSER_TOOLBAR_GAP: number = 12;
 const COMPOSER_TOOLBAR_GAP_COMPACT: number = 8;
 const COMPOSER_TOOLBAR_COMPACT_WIDTH: number = 560;
 const COMPOSER_TOOLBAR_BUTTON: number = 32;
+const COMPOSER_VOICE_TRIGGER_WIDTH: number = 28;
 // DesktopModelPicker 窄态触发器固定占 44vp（8 左内距 + 16 图标 + 4 间距 + 12 尾部槽 + 4 右内距，
 // ModelSelect.module.css:69-85）。工具行单行判定必须按模型实际最小宽度预留，不能沿用 32vp 按钮口径，
 // 否则分给模型 32–43vp 时仍判 NoWrap，44vp 触发器会越出 trailing 槽。
@@ -811,6 +812,8 @@ export struct DesktopConversationPane {
   private publishComposerSeatRects(): void {
     const parts: string[] = [];
     this.composerSeatBox.forEach((value: number[], key: string): void => {
+      if (this.composerVoiceExpanded && (key === 'conversation.input.permission' ||
+        key === 'conversation.input.plan' || key === 'conversation.input.model')) { return; }
       const x: number = value[0] - this.inputOverlayViewportX;
       const y: number = value[1] - this.inputOverlayViewportY;
       parts.push(JSON.stringify(key) + ':{"x":' + x + ',"y":' + y
@@ -4518,6 +4521,7 @@ export struct DesktopConversationPane {
     if (!this.inputOverlaySurfaceMounted) { return 'surface'; }
     if (this.sessionId.length === 0) { return 'session'; }
     if (!this.composerControlsVisible()) { return 'controls'; }
+    if (this.composerVoiceExpanded) { return 'voice'; }
     if (!this.composerReady) { return 'ready'; }
     if (this.composerSession !== this.sessionId) { return 'composerSession'; }
     if (this.draftSessionId !== this.sessionId) { return 'draftSession'; }
@@ -4608,7 +4612,7 @@ export struct DesktopConversationPane {
 
   /** 预留位矩形：与输入卡锚点同一算法（减视口原点），无效时推空串让页面收回右槽内容。 */
   private updateInputRightAnchor(): void {
-    if (this.inputRightNativeSession.length === 0 || this.inputRightNativeSession !== this.sessionId ||
+    if (this.composerVoiceExpanded || this.inputRightNativeSession.length === 0 || this.inputRightNativeSession !== this.sessionId ||
       this.snapshot?.sessionId !== this.inputRightNativeSession) {
       this.inputRightAnchor = '';
       return;
@@ -4626,7 +4630,7 @@ export struct DesktopConversationPane {
 
   /** 左槽预留位在页面坐标里的矩形（与右槽同一换算：原生全局位置减覆盖层视口原点）。 */
   private updateInputLeftAnchor(): void {
-    if (this.inputLeftNativeSession.length === 0 || this.inputLeftNativeSession !== this.sessionId ||
+    if (this.composerVoiceExpanded || this.inputLeftNativeSession.length === 0 || this.inputLeftNativeSession !== this.sessionId ||
       this.snapshot?.sessionId !== this.inputLeftNativeSession) {
       this.inputLeftAnchor = '';
       return;
@@ -7515,7 +7519,14 @@ export struct DesktopConversationPane {
     // Voice cancellation can be triggered during the child component's prop update.
     this.composerVoiceTimer = setTimeout((): void => {
       this.composerVoiceTimer = -1;
-      if (this.composerReady && this.sessionId === owner) { this.composerVoiceExpanded = expanded; }
+      if (!this.composerReady || this.sessionId !== owner || this.composerVoiceExpanded === expanded) { return; }
+      this.composerVoiceExpanded = expanded;
+      // InputBar.tsx:510、543：录音展开时 tools 和 standardControls 一同退出命中。
+      // 保留测得的宽度与原版页面，结束后按当前会话恢复；隐藏前签发的提交令牌不再有效。
+      if (expanded) { this.inputRightCaptureJson = ''; }
+      this.updateInputLeftAnchor();
+      this.updateInputRightAnchor();
+      this.publishComposerSeatRects();
     }, 0);
   }
 
@@ -7702,13 +7713,13 @@ export struct DesktopConversationPane {
     const actions: number = this.composerActionsWidth();
     const children: number = actions > 0 ? 3 : 2;
     const right: number = this.inputRightWidth > 0 ? this.inputRightWidth + COMPOSER_TOOLBAR_GAP : 0;
-    return COMPOSER_TOOLBAR_BUTTON + actions + (children - 1) * gap + right;
+    return COMPOSER_VOICE_TRIGGER_WIDTH + actions + (children - 1) * gap + right;
   }
 
   private composerTrailingSlotWidth(): number {
     // Room left for the trailing group once the leading group and the gap
     // between the two groups are reserved.
-    return Math.max(0, this.composerToolbarInnerWidth() - this.composerLeadingFixedWidth() - this.composerToolbarGap());
+    return Math.max(0, this.composerToolbarInnerWidth() - this.composerLeadingFixedWidth() - COMPOSER_TOOLBAR_GAP);
   }
 
   private composerInlineModelWidth(): number {
@@ -7733,7 +7744,7 @@ export struct DesktopConversationPane {
 
   private composerControlWrap(): FlexWrap {
     const snapshot = this.snapshot;
-    if (this.embedded || this.composerVoiceExpanded || !this.sessionId || snapshot === undefined ||
+    if (this.composerVoiceExpanded || !this.sessionId || snapshot === undefined ||
       snapshot.sessionId !== this.sessionId ||
       snapshot.loading || snapshot.subagent !== undefined) {
       return FlexWrap.Wrap;
@@ -8121,7 +8132,7 @@ export struct DesktopConversationPane {
         }, (marker: DesktopDraftQuoteMarker): string => [marker.offset, marker.x, marker.y, marker.width, marker.height].join(':'))
       }.width('100%').margin({ bottom: 12 })
       Flex({ wrap: this.composerControlWrap(), justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
-        space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {
+        space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) } }) {
         if (!this.composerVoiceExpanded) {
           this.ComposerControls(inTabBar)
         }
@@ -8167,6 +8178,9 @@ export struct DesktopConversationPane {
               this.takeComposerSeatRect('conversation.input.model', area);
             })
           }.flexShrink(0)
+          .visibility(this.composerVoiceExpanded ? Visibility.None : Visibility.Visible)
+          .enabled(!this.composerVoiceExpanded)
+          .accessibilityLevel(this.composerVoiceExpanded ? 'no-hide-descendants' : 'auto')
           Row() {
             DesktopVoiceInput({ host: this.host, sessionId: this.snapshot?.sessionId ?? '',
               locked: this.busy || this.snapshot?.loading !== false,

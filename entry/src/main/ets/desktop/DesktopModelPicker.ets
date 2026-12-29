@@ -4,6 +4,7 @@ import { accessibility } from '@kit.AccessibilityKit';
 import { AbilityConstant, common, Configuration, EnvironmentCallback } from '@kit.AbilityKit';
 import { KeyCode } from '@kit.InputKit';
 import type { ModelOption, ModelSelection } from 'appstate';
+import { getString } from 'connection';
 import { desktopLocalizedText } from './DesktopHostActions';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopFilterModelGroups, desktopModelEffort, desktopModelMatches } from './DesktopModelCatalog';
@@ -16,12 +17,20 @@ import { StartupFrameCallback } from '../common/DesktopStartup';
 
 const MODEL_PICKER_META_LINE: number = 16;
 const MODEL_PICKER_BADGE_LINE: number = 17;
+// Tag.module.css 的 0.5px outline 在 .51 的 Chromium 实测为 1px，含描边总高 21px。
+const MODEL_PICKER_BADGE_BORDER: number = 1;
 const MODEL_PICKER_ROOT_WIDTH: number = 240;
 const MODEL_PICKER_PANE_WIDTH: number = 420;
 const MODEL_PICKER_VIEWPORT_INSET: number = 24;
 // ModelSelect.module.css .menu / .option / .check：外框 4×2、行 7×2、间距 6、勾选槽 14。
 const MODEL_PICKER_OPTION_INSET: number = 8 + 14 + 6 + 14;
 const MODEL_PICKER_MEASURE_BATCH: number = 32;
+// .menu max-height: min(360px, 100dvh - 96px)；搜索高 26，上下间距 2 / 3。
+const MODEL_PICKER_MAX_HEIGHT: number = 360;
+const MODEL_PICKER_VERTICAL_INSET: number = 96;
+const MODEL_PICKER_SEARCH_BLOCK: number = 31;
+const MODEL_PICKER_OPTION_HEIGHT: number = 34;
+const MODEL_PICKER_HEADING_HEIGHT: number = 22;
 
 class DesktopModelFontListener extends EnvironmentCallback {
   private readonly changed: () => void;
@@ -68,6 +77,7 @@ export struct DesktopModelPicker {
   @State private query: string = '';
   @State private groups: DesktopModelGroup[] = [];
   @State private highlighted: number = -1;
+  @State private highlightedPart: string = '';
   @State private hoverKey: string = '';
   @State private focusKey: string = '';
   @State private triggerHovered: boolean = false;
@@ -79,6 +89,11 @@ export struct DesktopModelPicker {
   private searchFocused: boolean = false;
   private focusedModel: string = '';
   @State private viewportWidth: number = 0;
+  @State private viewportHeight: number = 0;
+  @State private noticeHeight: number = 0;
+  @State private stuckProvider: string = '';
+  private firstGroup: number = 0;
+  private readonly effortScroller: ListScroller = new ListScroller();
   @State private popupNaturalWidth: number = MODEL_PICKER_PANE_WIDTH;
   private readonly popupLabelWidths: Map<string, number> = new Map<string, number>();
   private popupMeasureTimer: number = -1;
@@ -210,7 +225,7 @@ export struct DesktopModelPicker {
   private focusEffortPart(): string {
     const choices = this.effortChoices();
     const selected = this.selection?.effort || this.selectedModel()?.defaultEffort || '';
-    if (choices.length === 0) { return 'back'; }
+    if (choices.length === 0) { return 'popup'; }
     return this.effortKey(choices.includes(selected) ? selected : choices[0]);
   }
 
@@ -231,9 +246,9 @@ export struct DesktopModelPicker {
     return this.selectedModel() === undefined ? '' : this.selection?.effort ?? '';
   }
 
-  private triggerTextWidth(text: ResourceStr, fontSize: number): number {
+  private triggerTextWidth(text: ResourceStr, fontSize: number, weight: number = 400): number {
     const ui = this.getUIContext();
-    return ui.px2vp(ui.getMeasureUtils().measureText({ textContent: text, fontSize: fontSize }));
+    return ui.px2vp(ui.getMeasureUtils().measureText({ textContent: text, fontSize: fontSize, fontWeight: weight }));
   }
 
   private compactTrigger(): boolean {
@@ -241,10 +256,10 @@ export struct DesktopModelPicker {
     // Use the expanded contents even while rendering only the icon.
     const badge = desktopLocalizedText(this.selectedModel()?.badge, 'text');
     const effort = this.triggerEffortCaption();
-    const width = 16 + (this.saving ? 13 : 12) + 13 + 10 +
-      Math.min(360, this.triggerTextWidth(this.modelCaption(), 13)) +
-      (badge ? 15 + this.triggerTextWidth(badge, 10) : 0) +
-      (effort ? 5 + this.triggerTextWidth(effort, 12) : 0);
+    const width = 8 + 4 + (this.saving ? 13 : 14) + 4 +
+      this.triggerTextWidth(this.modelCaption(), Fs.COMPACT) +
+      (badge ? this.badgeInset(this.selectedModel()) + this.triggerTextWidth(badge, Fs.MICRO, 500) : 0) +
+      (effort ? 4 + this.triggerTextWidth(effort, Fs.COMPACT) : 0);
     return Math.ceil(width) > this.availableTriggerWidth;
   }
 
@@ -259,7 +274,22 @@ export struct DesktopModelPicker {
     // `getStringSync(resource: Resource)` 重载，按 Resource 里编进的 bundleName/moduleName 找 HAP
     // 资源管理器；身份切换后缓存产物里的 bundleName 仍是旧值 → resMgr 为空 → 同步抛 9001002 并
     // 在 build 阶段带走进程。无选中/加载中/已选中（string）三种状态都由 captionText 统一收口。
-    return this.captionText(this.modelCaption());
+    const current = this.selectedModel();
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    if (current === undefined || resources === undefined) { return this.captionText(this.modelCaption()); }
+    const effort = this.captionText(this.triggerEffortCaption());
+    return effort ? resources.getStringSync($r('app.string.desktop_model_picker_current_effort').id, current.modelName, effort) :
+      resources.getStringSync($r('app.string.desktop_model_picker_current').id, current.modelName);
+  }
+
+  // 对应 aria-activedescendant：输入框保留焦点，按方向键时更新当前项及位置。
+  private searchPosition(): string {
+    if (!this.groups.length || this.highlighted < 0) { return ''; }
+    const row = this.rows[this.highlighted];
+    if (row === undefined) { return ''; }
+    const resources = this.getUIContext().getHostContext()?.resourceManager;
+    return resources?.getStringSync($r('app.string.desktop_model_picker_search_position').id, row.modelName,
+      this.captionText(this.providerName(row.provider, row.providerName)), this.highlighted + 1, this.rows.length) ?? row.modelName;
   }
 
   private canSearch(): boolean { return (this.catalog?.models.length ?? 0) > 4; }
@@ -285,6 +315,8 @@ export struct DesktopModelPicker {
 
   private updateResults(query: string, index: number = -1): void {
     this.clearRowFeedback();
+    this.firstGroup = 0;
+    this.stuckProvider = '';
     this.searchShown = this.canSearch();
     this.query = this.searchShown ? query : '';
     this.groups = desktopFilterModelGroups(this.catalog?.groups ?? [], this.query);
@@ -297,7 +329,7 @@ export struct DesktopModelPicker {
   private syncHighlight(): void {
     const selected = this.explicitIndex >= 0 ? this.explicitIndex :
       this.rows.findIndex((row: ModelOption): boolean => desktopModelMatches(row, this.selection));
-    this.highlighted = Math.min(Math.max(0, selected), this.rows.length - 1);
+    this.highlightModel(Math.min(Math.max(0, selected), this.rows.length - 1));
     if (this.highlighted < 0) { return; }
     // 等 ListItemGroup 完成新布局。切页、换目录、清空搜索时不让旧回调滚动新列表。
     const rows = this.rows;
@@ -327,7 +359,9 @@ export struct DesktopModelPicker {
 
   private triggerKey(event: KeyEvent): boolean {
     if (event.type !== KeyType.Down) { return false; }
-    if (this.opened && event.keyCode === KeyCode.KEYCODE_ESCAPE) { return this.popupKey(event); }
+    if (this.opened && (event.keyCode === KeyCode.KEYCODE_ESCAPE || event.keyCode === KeyCode.KEYCODE_TAB)) {
+      return this.popupKey(event);
+    }
     if (!this.opened && this.hasAlternateRoot() && (event.keyCode === KeyCode.KEYCODE_MENU ||
       (event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) === true))) {
       this.openAlternateRoot(true);
@@ -444,7 +478,7 @@ export struct DesktopModelPicker {
 
   private focusCurrentPane(): void {
     const part = this.pane === 'models' ? (this.canSearch() ? 'search' :
-      (this.highlighted < 0 && this.selectedModel() === undefined ? 'popup' : this.rowPart(this.rows[this.highlighted]))) :
+      (this.highlighted < 0 ? 'popup' : this.rowPart(this.rows[this.highlighted]))) :
       this.pane === 'effort' ? this.focusEffortPart() :
         this.pane === 'team' ? 'team-switch' : 'models-entry';
     this.focusAfterRender(part);
@@ -460,9 +494,15 @@ export struct DesktopModelPicker {
       candidate.provider === row.provider && candidate.modelId === row.modelId);
   }
 
+  // 筛选前后都可能命中第 0 行。ForEach 复用候选项时索引不变，仍需通知旧行和新行。
+  private highlightModel(index: number): void {
+    this.highlighted = index;
+    const row = this.rows[index];
+    this.highlightedPart = row === undefined ? '' : this.rowPart(row);
+  }
+
   private isHighlighted(row: ModelOption): boolean {
-    const active = this.rows[this.highlighted];
-    return active !== undefined && active.provider === row.provider && active.modelId === row.modelId;
+    return this.highlightedPart === this.rowPart(row);
   }
 
   private clearRowFeedback(): void {
@@ -511,7 +551,7 @@ export struct DesktopModelPicker {
 
   private moveModel(step: number): void {
     if (this.rows.length === 0) { return; }
-    this.highlighted = (this.highlighted + this.rows.length + step) % this.rows.length;
+    this.highlightModel((this.highlighted + this.rows.length + step) % this.rows.length);
     this.explicitIndex = this.highlighted;
     this.revealModel();
     if (!this.canSearch()) { this.focusAfterRender(this.rowPart(this.rows[this.highlighted])); }
@@ -530,6 +570,32 @@ export struct DesktopModelPicker {
     }
   }
 
+  private revealEffort(): void {
+    const menu = this.popupSerial;
+    this.getUIContext().postFrameCallback(new StartupFrameCallback((): void => {
+      if (!this.opened || this.pane !== 'effort' || this.popupSerial !== menu) { return; }
+      const index = this.effortChoices().indexOf(this.selection?.effort || this.selectedModel()?.defaultEffort || '');
+      if (index >= 0) { this.effortScroller.scrollToIndex(index, false, ScrollAlign.AUTO); }
+    }));
+  }
+
+  private effortNavigation(key: number): boolean {
+    const down = key === KeyCode.KEYCODE_DPAD_DOWN;
+    if (!down && key !== KeyCode.KEYCODE_DPAD_UP && key !== KeyCode.KEYCODE_TAB) { return false; }
+    const choices = this.effortChoices();
+    if (choices.length === 0) { return false; }
+    const at = choices.findIndex((id: string): boolean => this.effortKey(id) === this.focusKey);
+    if (key === KeyCode.KEYCODE_TAB) {
+      if (at < 0) { return false; }
+      this.chooseEffort(choices[at]);
+      return true;
+    }
+    const index = at < 0 ? (down ? 0 : choices.length - 1) : (at + choices.length + (down ? 1 : -1)) % choices.length;
+    this.effortScroller.scrollToIndex(index, false, ScrollAlign.AUTO);
+    this.focusAfterRender(this.effortKey(choices[index]));
+    return true;
+  }
+
   private popupKey(event: KeyEvent): boolean {
     if (event.type !== KeyType.Down || !this.opened) { return false; }
     this.keyboard = true;
@@ -538,7 +604,9 @@ export struct DesktopModelPicker {
       this.back();
       return true;
     }
-    if (this.pane !== 'models' || this.saving) { return false; }
+    if (this.saving || this.busy) { return false; }
+    if (this.pane === 'effort') { return this.effortNavigation(key); }
+    if (this.pane !== 'models') { return false; }
     if (key === KeyCode.KEYCODE_DPAD_UP || key === KeyCode.KEYCODE_DPAD_DOWN) {
       this.moveModel(key === KeyCode.KEYCODE_DPAD_UP ? -1 : 1);
       if (this.canSearch() && !this.searchFocused) { this.focusAfterRender('search'); }
@@ -556,21 +624,23 @@ export struct DesktopModelPicker {
   }
 
   private chooseModel(model?: ModelOption): void {
-    if (model === undefined) { return; }
-    if (desktopModelMatches(model, this.selection)) { this.close(this.keyboard); return; }
+    if (!this.opened || this.busy || this.saving || model === undefined) { return; }
+    if (desktopModelMatches(model, this.selection)) { this.close(true); return; }
     this.submit({ provider: model.provider, modelId: model.modelId, effort: '' });
   }
 
   private chooseEffort(id: string): void {
     const selection = this.selection;
-    if (selection === undefined || !this.effortChoices().includes(id)) { return; }
-    if ((selection.effort || this.selectedModel()?.defaultEffort || '') === id) { this.close(this.keyboard); return; }
+    if (!this.opened || this.busy || this.saving || selection === undefined || !this.effortChoices().includes(id)) { return; }
+    if ((selection.effort || this.selectedModel()?.defaultEffort || '') === id) { this.close(true); return; }
     this.submit({ provider: selection.provider, modelId: selection.modelId, effort: id });
   }
 
   private async submit(selection: ModelSelection): Promise<void> {
     if (this.saving || this.busy) { return; }
     const version = ++this.chooseVersion;
+    const menu = this.popupSerial;
+    const token = this.focusToken;
     this.pendingSelection = selection;
     this.saving = true;
     // R13 LOC-16：失败兜底文案资源化（此前硬编码中文，en_US 下仍显示中文）。
@@ -579,7 +649,10 @@ export struct DesktopModelPicker {
     if (version !== this.chooseVersion) { return; }
     this.pendingSelection = undefined;
     this.saving = false;
-    if (!problem) { this.close(this.keyboard); }
+    // ModelSelect.closeAfterSelection 对触摸和键盘一视同仁。外部关闭或重开后不接管新焦点。
+    if (!problem) {
+      if (this.opened && menu === this.popupSerial && token === this.focusToken) { this.close(true); }
+    }
     else { this.getUIContext().getPromptAction().showToast({ message: problem }); }
   }
 
@@ -595,12 +668,42 @@ export struct DesktopModelPicker {
       .colorFilter($r('app.color.desktop_surface_label_tertiary')).draggable(false).accessibilityLevel('no')
   }
 
+  private badgeTone(model?: ModelOption): string {
+    return getString(model?.badge, 'tone') ?? 'outline';
+  }
+
+  private badgeStroke(model?: ModelOption): number {
+    return this.badgeTone(model) === 'outline' ? MODEL_PICKER_BADGE_BORDER : 0;
+  }
+
+  private badgeInset(model?: ModelOption): number {
+    return 4 + 16 + 2 * this.badgeStroke(model);
+  }
+
+  private badgeInk(tone: string): Resource {
+    if (tone === 'info') { return $r('app.color.desktop_state_business_primary'); }
+    if (tone === 'success') { return $r('app.color.desktop_state_success_primary'); }
+    if (tone === 'warning') { return $r('app.color.desktop_state_warn_primary'); }
+    if (tone === 'neutral') { return $r('app.color.desktop_surface_label_secondary'); }
+    return $r('app.color.desktop_surface_label_tertiary');
+  }
+
+  private badgeFill(tone: string): ResourceColor {
+    if (tone === 'info') { return $r('app.color.desktop_state_business_background'); }
+    if (tone === 'success') { return $r('app.color.desktop_state_success_background'); }
+    if (tone === 'warning') { return $r('app.color.desktop_surface_warn_tint'); }
+    if (tone === 'neutral') { return $r('app.color.composer_selector_fill'); }
+    return Color.Transparent;
+  }
+
   @Builder
   private Badge(model?: ModelOption) {
     if (desktopLocalizedText(model?.badge, 'text')) {
       Text(desktopLocalizedText(model?.badge, 'text')).fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_BADGE_LINE).fontWeight(FontWeight.Medium)
-        .padding({ left: 8, right: 8, top: 1, bottom: 1 }).maxLines(1).borderRadius(Radius.PILL)
-        .backgroundColor($r('app.color.composer_selector_fill')).fontColor($r('app.color.desktop_surface_label_secondary'))
+        .padding({ left: 8, right: 8, top: 1, bottom: 1 }).maxLines(1).flexShrink(0)
+        .constraintSize({ minHeight: MODEL_PICKER_BADGE_LINE + 2 + 2 * this.badgeStroke(model) })
+        .border({ width: this.badgeStroke(model), color: $r('app.color.desktop_hairline_l4') }).borderRadius(Radius.PILL)
+        .backgroundColor(this.badgeFill(this.badgeTone(model))).fontColor(this.badgeInk(this.badgeTone(model)))
     }
   }
 
@@ -610,8 +713,11 @@ export struct DesktopModelPicker {
       // 二级入口行：ModelSelect.module.css:344-362 `.cell`（h34、r12、gap6、13/20、pad 0 8）。
       Row({ space: 6 }) {
         Text(label).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontColor($r('app.color.desktop_surface_label_primary'))
-        Text(value).fontSize(Fs.COMPACT).layoutWeight(1).maxLines(1).textAlign(TextAlign.End)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.desktop_surface_label_tertiary'))
+        Row({ space: 4 }) {
+          Text(value).fontSize(Fs.COMPACT).layoutWeight(1).maxLines(1).textAlign(TextAlign.End)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.desktop_surface_label_tertiary'))
+          if (id === 'models') { this.Badge(this.selectedModel()) }
+        }.layoutWeight(1)
         Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).supportSvg2(true).colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
       }.width('100%')
     }.key(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)
@@ -637,12 +743,25 @@ export struct DesktopModelPicker {
     }
   }
 
+  // 只观察首个可见组。与 MenuGroup 的起点哨兵一致，标题已经吸顶才铺底。
+  private syncStuckProvider(first: number): void {
+    this.firstGroup = first;
+    const group = this.groups[first];
+    let id: string = '';
+    if (group !== undefined) {
+      const rect = this.scroller.getItemRect(first);
+      if (rect.y < 0 && rect.y + rect.height > 0) { id = group.id; }
+    }
+    if (this.stuckProvider !== id) { this.stuckProvider = id; }
+  }
+
   @Builder
   private ProviderHeading(group: DesktopModelGroup) {
-    // WebUI 的分组标题不带底色：MenuGroup.module.css:19-29 .heading padding 4 7 2 / 11-16-500 / tertiary。
     Text(this.providerName(group.id, group.name)).fontSize(Fs.MICRO).lineHeight(MODEL_PICKER_META_LINE).width('100%')
-      .padding({ left: 7, right: 7, top: 4, bottom: 2 }).fontWeight(FontWeight.Medium)
-      .fontColor($r('app.color.desktop_surface_label_tertiary'))
+      .padding({ left: 7, right: 7, top: 4, bottom: 2 }).fontWeight(500)
+      .constraintSize({ minHeight: MODEL_PICKER_HEADING_HEIGHT })
+      .fontColor($r('app.color.desktop_surface_label_tertiary')).borderRadius(Radius.M)
+      .backgroundColor(this.stuckProvider === group.id ? $r('app.color.desktop_model_group_stuck') : Color.Transparent)
   }
 
   @Builder
@@ -663,19 +782,21 @@ export struct DesktopModelPicker {
           }
         }.width(14).height(14)
       }.width('100%')
-    }.key(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(Radius.M).padding({ left: 7, right: 7, top: 5, bottom: 5 })
+    }.key(this.pickerKey(this.rowPart(row))).id(this.pickerKey(this.rowPart(row))).width('100%').height(34).borderRadius(Radius.M).padding({ left: 7, right: 7, top: 5, bottom: 5 })
       .backgroundColor(!this.saving && !this.busy && this.isHighlighted(row) ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+      .accessibilityDescription(this.captionText(this.providerName(row.provider, row.providerName)))
       .accessibilitySelected(desktopModelMatches(row, this.selection)).enabled(!this.saving && !this.busy)
       .focusOnTouch(false).focusBox(desktopFocusBox())
-      .onHover((hovered: boolean): void => {
-        if (!hovered || this.saving || this.busy) { return; }
-        this.highlighted = this.indexOfRow(row);
+      .onMouse((event: MouseEvent): void => {
+        if (event.action !== MouseAction.Move || this.saving || this.busy || this.isHighlighted(row)) { return; }
+        this.highlightModel(this.indexOfRow(row));
         this.explicitIndex = this.highlighted;
+        if (!this.canSearch()) { this.focusAfterRender(this.rowPart(row)); }
       })
       .onFocus((): void => {
         if (this.saving || this.busy) { return; }
         this.focusedModel = this.rowPart(row);
-        this.highlighted = this.indexOfRow(row);
+        this.highlightModel(this.indexOfRow(row));
         this.explicitIndex = this.highlighted;
       })
       .onBlur((): void => { if (this.focusedModel === this.rowPart(row)) { this.focusedModel = ''; } })
@@ -715,24 +836,50 @@ export struct DesktopModelPicker {
   }
 
   @Builder
+  private CatalogNotices() {
+    Scroll() {
+      Column() {
+        if (this.pane === 'models' && this.loading) {
+          Text($r('app.string.desktop_model_picker_refreshing')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8)
+            .fontColor($r('app.color.desktop_surface_label_tertiary'))
+        }
+        if (this.problem) { this.CatalogIssue(this.issueText(), false) }
+        if (this.pane === 'models') {
+          ForEach(this.catalog?.failures ?? [], (entry: DesktopModelFailure): void => {
+            this.CatalogIssue(this.issueText(entry), true)
+          }, (entry: DesktopModelFailure): string => JSON.stringify([entry.id, entry.name, entry.message]))
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ maxHeight: this.noticeLimit() }).scrollBar(BarState.Auto)
+      .onAreaChange((_old: Area, area: Area): void => {
+        const height = Math.ceil(Number(area.height));
+        if (Number.isFinite(height) && this.noticeHeight !== height) { this.noticeHeight = height; }
+      })
+  }
+
+  @Builder
   private ModelList() {
-    if (this.selectedModel() !== undefined) { this.PaneTitle($r('app.string.desktop_chat_model')) }
     if (this.canSearch()) {
-      Row({ space: 4 }) {
+      Stack({ alignContent: Alignment.End }) {
         TextInput({ text: this.query, placeholder: $r('app.string.desktop_chat_model_search') })
-          .key(this.pickerKey('search')).height(26).layoutWeight(1).fontSize(Fs.CAPTION).lineHeight(MODEL_PICKER_META_LINE).enabled(!this.saving)
-          .padding({ left: 7, right: 7 }).borderRadius(Radius.M).backgroundColor(Color.Transparent)
+          .key(this.pickerKey('search')).id(this.pickerKey('search')).height(26).width('100%')
+          .fontSize(Fs.CAPTION).fontWeight(FontWeight.Normal).lineHeight(MODEL_PICKER_META_LINE).enabled(!this.saving)
+          .placeholderFont({ size: Fs.CAPTION, weight: FontWeight.Normal })
+          .padding({ left: 7, right: this.query ? 34 : 7, top: 0, bottom: 0 }).borderRadius(Radius.M).backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.desktop_surface_label_primary'))
           .placeholderColor($r('app.color.desktop_surface_label_caption'))
           .accessibilityText($r('app.string.desktop_chat_model_search'))
+          .accessibilityDescription(this.searchPosition())
           .onFocus((): void => { this.searchFocused = true; })
           .onBlur((): void => { this.searchFocused = false; })
           .onChange((query: string): void => { this.updateResults(query, 0); })
           .onKeyPreIme((event: KeyEvent): boolean => this.popupKey(event))
         if (this.query) {
           Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.dsh_dock_close')).width(12).height(12)
+            Image($r('app.media.dsh_dock_close_fill')).width(14).height(14).supportSvg2(true)
               .colorFilter($r('app.color.desktop_surface_label_secondary')).accessibilityLevel('no')
           }.key(this.pickerKey('clear')).width(24).height(24).padding(0).borderRadius(Radius.PILL)
+            .margin({ right: 4 })
             .backgroundColor(this.rowActive('search-clear') ? $r('app.color.desktop_surface_hover') : Color.Transparent)
             .enabled(!this.saving && !this.busy)
             .accessibilityText($r('app.string.desktop_chat_model_search_clear'))
@@ -744,32 +891,19 @@ export struct DesktopModelPicker {
         }
       }.width('100%').margin({ top: 2, bottom: 3 })
     }
-    if (this.loading) {
-      Text($r('app.string.desktop_chat_model_loading')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8)
-        .fontColor($r('app.color.desktop_surface_label_tertiary'))
-    }
-    if (this.problem) { this.CatalogIssue(this.issueText(), false) }
-    if ((this.catalog?.failures.length ?? 0) > 0) {
-      Scroll() {
-        Column({ space: 4 }) {
-          ForEach(this.catalog?.failures ?? [], (entry: DesktopModelFailure): void => {
-            this.CatalogIssue(this.issueText(entry), true)
-          }, (entry: DesktopModelFailure): string => JSON.stringify([entry.id, entry.name, entry.message]))
-        }.width('100%')
-      }.width('100%').constraintSize({ maxHeight: 104 }).scrollBar(BarState.Auto)
-      .fadingEdge(true)
-    }
+    if (this.hasNotices()) { this.CatalogNotices() }
     if (this.groups.length > 0) {
       List({ scroller: this.scroller }) {
         ForEach(this.groups, (group: DesktopModelGroup, index: number): void => {
           ListItemGroup({ header: this.ProviderHeading(group) }) {
             ForEach(this.groupModels(group.id), (row: ModelOption): void => { ListItem() { this.ModelRow(row) } },
-              (row: ModelOption): string => row.modelId + ':' + row.modelName + ':' + desktopLocalizedText(row.badge, 'text'))
+              (row: ModelOption): string => JSON.stringify([row.modelId, row.modelName, desktopLocalizedText(row.badge, 'text'), this.badgeTone(row)]))
           }.margin({ top: index > 0 ? 3 : 0 })
         }, (group: DesktopModelGroup): string => group.id + ':' + group.name)
-      }.width('100%').constraintSize({ maxHeight: 360 })
-      .fadingEdge(true)
-        .sticky(StickyStyle.Header).scrollBar(BarState.Auto)
+      }.width('100%').constraintSize({ maxHeight: this.listLimit() })
+        .sticky(StickyStyle.Header).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+        .onScrollIndex((first: number): void => { this.syncStuckProvider(first); })
+        .onDidScroll((): void => { this.syncStuckProvider(this.firstGroup); })
     } else if (!this.loading && !this.problem) {
       Text(this.query ? $r('app.string.desktop_chat_model_search_empty') : $r('app.string.desktop_chat_model_empty'))
         .fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE).padding(8).fontColor($r('app.color.desktop_surface_label_tertiary'))
@@ -792,7 +926,7 @@ export struct DesktopModelPicker {
           }
         }.width(14).height(14)
       }.width('100%')
-    }.key(this.pickerKey('effort-' + (id || 'default'))).width('100%').height(34).borderRadius(Radius.M)
+    }.key(this.pickerKey('effort-' + (id || 'default'))).id(this.pickerKey(this.effortKey(id))).width('100%').height(34).borderRadius(Radius.M)
       .padding({ left: 7, right: 7, top: 5, bottom: 5 })
       .backgroundColor(this.rowActive(this.effortKey(id)) ? $r('app.color.desktop_surface_hover') : Color.Transparent)
       .accessibilitySelected((this.selection?.effort || this.selectedModel()?.defaultEffort || '') === id)
@@ -874,7 +1008,7 @@ export struct DesktopModelPicker {
     while (this.popupMeasuredRows < this.rows.length) {
       const row = this.rows[this.popupMeasuredRows];
       const badge = desktopLocalizedText(row.badge, 'text');
-      const extra = badge ? 4 + 16 + this.popupLabelWidth(badge, Fs.MICRO, 500) : 0;
+      const extra = badge ? this.badgeInset(row) + this.popupLabelWidth(badge, Fs.MICRO, 500) : 0;
       width = Math.max(width, MODEL_PICKER_OPTION_INSET + this.popupLabelWidth(row.modelName, Fs.COMPACT) + extra);
       if (width >= MODEL_PICKER_PANE_WIDTH) { return MODEL_PICKER_PANE_WIDTH; }
       this.popupMeasuredWidth = width;
@@ -885,7 +1019,7 @@ export struct DesktopModelPicker {
       if (width >= MODEL_PICKER_PANE_WIDTH) { return MODEL_PICKER_PANE_WIDTH; }
     }
     if (this.loading || (!this.problem && this.groups.length === 0)) {
-      const status = this.loading ? $r('app.string.desktop_chat_model_loading') :
+      const status = this.loading ? $r('app.string.desktop_model_picker_refreshing') :
         (this.query ? $r('app.string.desktop_chat_model_search_empty') : $r('app.string.desktop_chat_model_empty'));
       width = Math.max(width, 8 + 16 + this.popupLabelWidth(status, Fs.CAPTION));
     }
@@ -959,11 +1093,41 @@ export struct DesktopModelPicker {
     return Math.max(1, Math.min(target, Math.floor(viewport - MODEL_PICKER_VIEWPORT_INSET)));
   }
 
+  private popupMaxHeight(): number {
+    if (!Number.isFinite(this.viewportHeight) || this.viewportHeight <= 0) { return MODEL_PICKER_MAX_HEIGHT; }
+    return Math.max(1, Math.min(MODEL_PICKER_MAX_HEIGHT, Math.floor(this.viewportHeight - MODEL_PICKER_VERTICAL_INSET)));
+  }
+
+  private contentHeight(): number {
+    const search = this.pane === 'models' && this.canSearch() ? MODEL_PICKER_SEARCH_BLOCK : 0;
+    return Math.max(1, this.popupMaxHeight() - 8 - search);
+  }
+
+  private hasNotices(): boolean {
+    return !!this.problem || (this.pane === 'models' && (this.loading || (this.catalog?.failures.length ?? 0) > 0));
+  }
+
+  // 多条告警独立滚动。正常短窗至少保留一个分组标题和一个选项的空间。
+  private noticeLimit(): number {
+    const room = this.contentHeight();
+    const reserve = this.pane === 'models' && this.groups.length > 0 ?
+      MODEL_PICKER_HEADING_HEIGHT + MODEL_PICKER_OPTION_HEIGHT : MODEL_PICKER_OPTION_HEIGHT;
+    return Math.max(1, Math.floor(Math.max(room / 2, room - reserve)));
+  }
+
+  private listLimit(): number {
+    const notices = this.hasNotices() ? Math.min(this.noticeHeight, this.noticeLimit()) : 0;
+    return Math.max(1, this.contentHeight() - notices);
+  }
+
   private readPopupViewport(): void {
     const owner = this.viewportWindow;
     if (owner === undefined) { return; }
     try {
-      const viewport = this.getUIContext().px2vp(owner.getWindowProperties().windowRect.width);
+      const rect = owner.getWindowProperties().windowRect;
+      const viewport = this.getUIContext().px2vp(rect.width);
+      const height = this.getUIContext().px2vp(rect.height);
+      if (Number.isFinite(height) && height > 0) { this.viewportHeight = height; }
       if (Number.isFinite(viewport) && viewport > 0) { this.viewportWidth = viewport; }
     } catch (_) {}
   }
@@ -994,6 +1158,8 @@ export struct DesktopModelPicker {
     const owner = this.viewportWindow;
     this.viewportWindow = undefined;
     this.viewportWidth = 0;
+    this.viewportHeight = 0;
+    this.noticeHeight = 0;
     if (owner === undefined) { return; }
     try { owner.off('windowSizeChange', this.viewportChanged); } catch (_) {}
   }
@@ -1002,37 +1168,48 @@ export struct DesktopModelPicker {
   private Popup() {
     Column() {
       if (this.pane === 'root') {
-        this.DrillRow('models', $r('app.string.desktop_chat_model'), this.modelCaption())
-        if (this.supportsEffort()) {
-          this.DrillRow('effort', $r('app.string.desktop_chat_effort'), this.effortCaption())
-        }
-        // R13 LOC-22：入口名与开/关态走资源（此前硬编码中文，en_US 漏译）。
-        if (this.hasTeam) {
-          this.DrillRow('team', $r('app.string.desktop_settings_r14_model_picker_team_entry'),
-            this.teamEnabled ? $r('app.string.desktop_settings_r14_model_picker_team_on') :
-              $r('app.string.desktop_settings_r14_model_picker_team_off'))
-        }
-        if (!this.catalog?.models.length) {
-          Button($r('app.string.desktop_chat_model_settings'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-            .key(this.pickerKey('settings')).focusOnTouch(false).focusBox(desktopFocusBox())
-            .onClick((): void => { this.close(); this.onSettings(); }).hoverEffect(HoverEffect.Auto).borderRadius(Radius.M).height(36).fontSize(Fs.SECONDARY)
-        }
+        Scroll() {
+          Column() {
+            this.DrillRow('models', $r('app.string.desktop_chat_model'), this.modelCaption())
+            if (this.supportsEffort()) {
+              this.DrillRow('effort', $r('app.string.desktop_chat_effort'), this.effortCaption())
+            }
+            // R13 LOC-22：入口名与开/关态走资源（此前硬编码中文，en_US 漏译）。
+            if (this.hasTeam) {
+              this.DrillRow('team', $r('app.string.desktop_settings_r14_model_picker_team_entry'),
+                this.teamEnabled ? $r('app.string.desktop_settings_r14_model_picker_team_on') :
+                  $r('app.string.desktop_settings_r14_model_picker_team_off'))
+            }
+            if (!this.catalog?.models.length) {
+              Button($r('app.string.desktop_chat_model_settings'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+                .key(this.pickerKey('settings')).focusOnTouch(false).focusBox(desktopFocusBox())
+                .onClick((): void => { this.close(); this.onSettings(); }).hoverEffect(HoverEffect.Auto).borderRadius(Radius.M).height(36).fontSize(Fs.SECONDARY)
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').constraintSize({ maxHeight: this.contentHeight() }).scrollBar(BarState.Auto)
       } else if (this.pane === 'models') {
         this.ModelList()
       } else if (this.pane === 'effort') {
-        this.PaneTitle($r('app.string.desktop_chat_effort'))
-        if (this.problem) { this.CatalogIssue(this.issueText(), false) }
+        if (this.hasNotices()) { this.CatalogNotices() }
         if (this.effortChoices().length === 0) {
           Text($r('app.string.desktop_model_picker_efforts_empty')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)
             .padding(8).fontColor($r('app.color.desktop_surface_label_tertiary'))
+        } else {
+          List({ scroller: this.effortScroller }) {
+            ForEach(this.effortChoices(), (id: string): void => {
+              ListItem() { this.EffortRow(id, this.effortLabel(id)) }
+            }, (id: string): string => JSON.stringify([id, this.effortName(id)]))
+          }.width('100%').constraintSize({ maxHeight: this.listLimit() }).scrollBar(BarState.Auto)
+            .edgeEffect(EdgeEffect.None)
+            .onAppear((): void => { this.revealEffort(); })
         }
-        ForEach(this.effortChoices(), (id: string): void => {
-          this.EffortRow(id, this.effortLabel(id))
-        }, (id: string): string => JSON.stringify([id, this.effortName(id)]))
       } else {
-        this.TeamPane()
+        Scroll() {
+          Column() { this.TeamPane() }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').constraintSize({ maxHeight: this.contentHeight() }).scrollBar(BarState.Auto)
       }
     }.key(this.pickerKey('popup')).width(this.popupWidth()).padding(4).alignItems(HorizontalAlign.Start)
+      .constraintSize({ maxHeight: this.popupMaxHeight() })
       .id(this.pickerKey('popup')).focusable(true)
       .onAppear((): void => { if (this.keyboard) { this.focusCurrentPane(); } })
       .onKeyEvent((event: KeyEvent): boolean => this.popupKey(event))
@@ -1065,7 +1242,7 @@ export struct DesktopModelPicker {
           }
           if (this.saving) { LoadingProgress().width(13).height(13).color($r('app.color.desktop_surface_label_tertiary')) }
           else {
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
               .colorFilter($r('app.color.desktop_surface_label_caption'))
               .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
               .animation({ duration: motionDuration(120, this.getUIContext().getHostContext()), curve: Curve.Ease })

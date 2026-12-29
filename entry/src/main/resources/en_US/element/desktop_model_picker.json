@@ -15,6 +15,22 @@
     {
       "name": "desktop_model_picker_more_hint",
       "value": "Long press, right-click or press Shift+F10 for more options."
+    },
+    {
+      "name": "desktop_model_picker_current",
+      "value": "Select model, current %s"
+    },
+    {
+      "name": "desktop_model_picker_current_effort",
+      "value": "Select model, current %1$s, reasoning effort %2$s"
+    },
+    {
+      "name": "desktop_model_picker_search_position",
+      "value": "%1$s, %2$s, %3$d of %4$d"
+    },
+    {
+      "name": "desktop_model_picker_refreshing",
+      "value": "Refreshing model list…"
     }
   ]
 }

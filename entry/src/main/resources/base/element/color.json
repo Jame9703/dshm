@@ -109,6 +109,10 @@
       "value": "#F5F6F7"
     },
     {
+      "name": "desktop_model_group_stuck",
+      "value": "#F0F8F9FA"
+    },
+    {
       "name": "desktop_drop_mask",
       "value": "#B3FFFFFF"
     },

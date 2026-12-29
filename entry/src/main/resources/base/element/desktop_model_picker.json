@@ -15,6 +15,22 @@
     {
       "name": "desktop_model_picker_more_hint",
       "value": "长按、右键或按 Shift+F10 打开更多选项。"
+    },
+    {
+      "name": "desktop_model_picker_current",
+      "value": "选择模型，当前 %s"
+    },
+    {
+      "name": "desktop_model_picker_current_effort",
+      "value": "选择模型，当前 %1$s，推理等级 %2$s"
+    },
+    {
+      "name": "desktop_model_picker_search_position",
+      "value": "%1$s，%2$s，第 %3$d 项，共 %4$d 项"
+    },
+    {
+      "name": "desktop_model_picker_refreshing",
+      "value": "正在刷新模型列表…"
     }
   ]
 }

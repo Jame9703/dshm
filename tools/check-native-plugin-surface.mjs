@@ -11441,6 +11441,7 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     pane.composerDockHeight = 0;
     pane.inputOverlayViewportX = 0;
     pane.inputOverlayViewportY = 0;
+    pane.composerVoiceExpanded = false;
     pane.inputRightWidth = 0;
     pane.inputRightAnchor = '';
     pane.inputLeftWidth = 0;
@@ -11630,6 +11631,7 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     return current;
   };
   const rightDenied = [
+    ['voice activity hides right controls', () => { pane.composerVoiceExpanded = true; }],
     ['draft revision changed', () => { pane.inputOverlayNativeRevision++; }],
     ['session changed', () => { pane.sessionId = 'session-B'; }],
     ['composer session changed', () => { pane.composerSession = 'session-B'; }],
@@ -11658,6 +11660,7 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
    * 只影响令牌有效性，令牌照发、提交时才失效（上一组已覆盖）。
    */
   const rightIssueDenied = [
+    ['voice activity hides right controls', () => { pane.composerVoiceExpanded = true; }],
     ['composer not ready', () => { pane.composerReady = false; }],
     ['surface unmounted', () => { pane.inputOverlaySurfaceMounted = false; }],
     ['composer controls hidden', () => { pane.composerControlsVisible = () => false; }],
@@ -27790,24 +27793,27 @@ function checkInputSideSlotLifecycle(source = conversationPane) {
 function checkComposerSlotBudget(source = conversationPane) {
   const methods = projectionMethods(source, ['composerToolbarGap', 'composerToolbarInnerWidth', 'composerHasPermission',
     'composerPlanActive', 'composerLeadingFixedWidth', 'composerActionsWidth', 'composerTrailingFixedWidth',
-    'composerTrailingSlotWidth', 'composerInlineModelWidth', 'composerControlWrap', 'inputSideReservation']);
-  const constants = source.match(/^const COMPOSER_(?:DOCK_INSET|TOOLBAR_\w+|MODEL_PICKER_MIN_WIDTH): number = \d+;/gm) ?? [];
+    'composerTrailingSlotWidth', 'composerInlineModelWidth', 'composerControlWrap', 'composerLeadingWidth',
+    'composerTrailingWidth', 'inputSideReservation', 'publishComposerSeatRects', 'scheduleComposerVoiceActivity',
+    'updateInputLeftAnchor', 'updateInputRightAnchor']);
+  const constants = source.match(/^const COMPOSER_(?:DOCK_INSET|TOOLBAR_\w+|VOICE_TRIGGER_WIDTH|MODEL_PICKER_MIN_WIDTH): number = \d+;/gm) ?? [];
   assert.ok(constants.includes('const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;'),
     'model picker threshold must stay the production 44vp constant');
+  let voiceTimer;
   const Pane = runInNewContext(stripTypeScriptTypes(constants.join('\n') + '\nclass Pane {\n' + methods + '\n}\nPane'),
-    { FlexWrap: { Wrap: 'wrap', NoWrap: 'inline' } });
+    { FlexWrap: { Wrap: 'wrap', NoWrap: 'inline' },
+      setTimeout: fn => { voiceTimer = fn; return 1; }, clearTimeout: () => { voiceTimer = undefined; } });
   const pane = Object.assign(new Pane(), { sessionId: 's', snapshot: { sessionId: 's', permissions: [], loading: false },
     composerShowsStop: () => false, composerShowsPrimary: () => true });
-  // One add, voice and send button each (3*32).
-  // Leading left slot is .modes' last item, so its gap stays 12/8; right slot + model share the real
-  // .standardControls group whose gap is fixed 12vp even in compact; outer .trailing gaps stay 12/8.
+  // InputBar.module.css .row and .standardControls keep 12; only .tools/.modes/.trailing use 12/8.
+  // VoiceInput.module.css .trigger is 28, unlike the 32vp add/send controls.
   // Inner width is not floored: 576.5vp -> 560.5 > 560, so it stays in the normal 12vp tier.
   const setWidth = (width, left, right) => Object.assign(pane, { composerToolbarWidth: width,
     inputLeftWidth: left, inputRightWidth: right });
   const expectedRoom = (width, left, right) => {
     const inner = width - 16;
     const gap = inner <= 560 ? 8 : 12;
-    return inner - 3 * 32 - left - right - (3 + Number(!!left)) * gap - (right > 0 ? 12 : 0);
+    return inner - 32 - 12 - 28 - 32 - left - right - (2 + Number(!!left)) * gap - (right > 0 ? 12 : 0);
   };
   const wrapByRoom = new Map();
   for (const width of [260, 271, 272, 287, 288, 575, 576, 576.5, 577, 800]) {
@@ -27842,6 +27848,50 @@ function checkComposerSlotBudget(source = conversationPane) {
   assert.equal(wideZero - pane.composerInlineModelWidth(), 28 + 12, 'normal left slot must keep its 12vp gap');
   assert.equal(wrapByRoom.get(43), 'wrap', '43vp must wrap below the 44vp model picker minimum');
   assert.equal(wrapByRoom.get(44), 'inline', '44vp must fit the model picker on one line');
+  // Two plugins, permission + plan and concurrent stop/send, in both hosts. At 528 the model has exactly 44vp.
+  pane.snapshot.permissions = [{}]; pane.composerPermissionWidth = 96;
+  pane.snapshot.planMode = true; pane.composerPlanWidth = 52;
+  pane.composerShowsStop = () => true;
+  for (const embedded of [false, true]) {
+    pane.embedded = embedded;
+    for (const width of [527, 528, 576, 576.5, 760]) {
+      setWidth(width, 28, 96);
+      const gap = width <= 576 ? 8 : 12;
+      const leading = 32 + 96 + 52 + 28 + 3 * gap;
+      const trailing = 96 + 12 + 28 + 64 + 3 * gap;
+      const room = width - 16 - leading - 12 - trailing;
+      const inline = room >= 44;
+      const id = (embedded ? 'dock' : 'main') + ' ' + width;
+      assert.equal(pane.composerInlineModelWidth(), room, 'model budget ' + id);
+      assert.equal(pane.composerControlWrap(), inline ? 'inline' : 'wrap', 'measured wrap ' + id);
+      assert.equal(pane.composerLeadingWidth(), inline ? leading : width - 16, 'leading width ' + id);
+      assert.equal(pane.composerTrailingWidth(), inline ? trailing + room : width - 16, 'trailing width ' + id);
+    }
+  }
+  pane.composerPermissionWidth = 0;
+  assert.equal(pane.composerControlWrap(), 'wrap', 'unmeasured permission must still wrap');
+  pane.composerPermissionWidth = 96;
+  const seats = ['permission', 'plan', 'model', 'activity', 'attachments'].map(s => 'conversation.input.' + s);
+  Object.assign(pane, { composerReady: true, composerVoiceExpanded: false, inputRightCaptureJson: 'prior',
+    composerSeatBox: new Map(seats.map(id => [id, [10, 20, 32, 28]])), inputOverlayViewportX: 0, inputOverlayViewportY: 0 });
+  for (const side of ['Left', 'Right']) {
+    const prefix = 'input' + side + 'Native';
+    Object.assign(pane, { [prefix + 'Session']: 's', [prefix + 'X']: 10, [prefix + 'Y']: 20,
+      [prefix + 'Width']: pane['input' + side + 'Width'], [prefix + 'Height']: 28 });
+  }
+  pane.updateInputLeftAnchor(); pane.updateInputRightAnchor();
+  const anchors = [pane.inputLeftAnchor, pane.inputRightAnchor];
+  assert.ok(anchors.every(Boolean), 'both plugin anchors populated before capture');
+  pane.scheduleComposerVoiceActivity('s', true); voiceTimer();
+  assert.equal(pane.composerTrailingWidth(), 744, 'expanded voice receives the entire row');
+  assert.deepEqual([pane.inputLeftAnchor, pane.inputRightAnchor], ['', ''], 'voice hides both side anchors');
+  assert.equal(pane.inputRightCaptureJson, '', 'voice revokes existing submit token');
+  assert.deepEqual(Object.keys(JSON.parse(pane.composerSeatRects)), seats.slice(3), 'voice hides covered seats only');
+  pane.scheduleComposerVoiceActivity('s', false); voiceTimer();
+  assert.deepEqual([pane.inputLeftAnchor, pane.inputRightAnchor], anchors, 'voice restores current measured anchors');
+  assert.deepEqual(Object.keys(JSON.parse(pane.composerSeatRects)), seats, 'voice restores current seats');
+  pane.scheduleComposerVoiceActivity('s', true); pane.sessionId = 'other'; voiceTimer();
+  assert.equal(pane.composerVoiceExpanded, false, 'late voice callback cannot hide a newer session');
   // Side-slot callback mapping: padding +6vp removed, 0/negative/NaN zeroed, ceil and 320 cap preserved.
   for (const [input, expected] of [[0, 0], [-4, 0], [Number.NaN, 0], [1, 1], [96, 96], [96.2, 97], [320, 320], [320.4, 320]]) {
     assert.equal(pane.inputSideReservation(input), expected, 'side-slot reservation at ' + input);
@@ -27861,6 +27911,9 @@ function checkComposerSlotBudget(source = conversationPane) {
   const trailingEnd = trailingStart < 0 ? -1 : source.indexOf('.width(this.composerTrailingWidth())', trailingStart);
   assert.ok(trailingStart >= 0 && trailingEnd > trailingStart, 'trailing toolbar group missing');
   const trailing = source.slice(trailingStart, trailingEnd);
+  assert.ok(trailing.slice(0, trailing.indexOf('this.ComposerControls(inTabBar)')).includes(
+    'space: { main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP), cross: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP) }'),
+    'outer control row must keep the fixed 12vp gap');
   assert.ok(trailing.includes('space: { main: LengthMetrics.vp(this.composerToolbarGap()), cross: LengthMetrics.vp(this.composerToolbarGap()) } }) {'),
     'trailing must keep composerToolbarGap 12/8 for its other gaps');
   const groupAt = trailing.indexOf('Row({ space: COMPOSER_TOOLBAR_GAP }) {');
@@ -27869,6 +27922,11 @@ function checkComposerSlotBudget(source = conversationPane) {
   const voiceAt = trailing.indexOf('DesktopVoiceInput({');
   assert.ok(groupAt >= 0 && groupAt < rightAt && rightAt < modelAt && modelAt < voiceAt,
     'right slot and model picker must share the fixed 12vp .standardControls subgroup');
+  const standardEnd = trailing.slice(modelAt, voiceAt);
+  assert.ok(standardEnd.includes('.visibility(this.composerVoiceExpanded ? Visibility.None : Visibility.Visible)') &&
+    standardEnd.includes('.enabled(!this.composerVoiceExpanded)') &&
+    standardEnd.includes(".accessibilityLevel(this.composerVoiceExpanded ? 'no-hide-descendants' : 'auto')"),
+    'voice must hide standard controls before the voice button');
   assert.ok(!/margin\(\{[^}]*-/.test(trailing), 'toolbar spacing must not use negative margin hacks');
 }
 
@@ -27942,6 +28000,20 @@ if (process.argv.includes('--self-test')) {
   assert.throws(() => checkSlotWithdrawal(replaceInMethod(nativeSurface,
     'private withdrawMeasuredSlots(): void {', 'this.onFooterHeight(0);', '')));
   assert.throws(() => checkComposerSlotBudget(conversationPane.replace('* gap + right;', '* gap;')));
+  for (const [before, after, reason] of [
+    ['this.composerLeadingFixedWidth() - COMPOSER_TOOLBAR_GAP', 'this.composerLeadingFixedWidth() - this.composerToolbarGap()', /model budget/],
+    ['COMPOSER_VOICE_TRIGGER_WIDTH: number = 28', 'COMPOSER_VOICE_TRIGGER_WIDTH: number = 32', /model budget/],
+    ['if (this.composerVoiceExpanded || !this.sessionId', 'if (this.embedded || this.composerVoiceExpanded || !this.sessionId', /measured wrap dock/],
+    ['main: LengthMetrics.vp(COMPOSER_TOOLBAR_GAP)', 'main: LengthMetrics.vp(this.composerToolbarGap())', /outer control row/],
+    ['this.composerVoiceExpanded || this.inputRightNativeSession.length', 'this.inputRightNativeSession.length', /voice hides both/],
+    ["key === 'conversation.input.model')) { return; }", "false)) { return; }", /voice hides covered/],
+    ["if (expanded) { this.inputRightCaptureJson = ''; }", '', /voice revokes existing/],
+    ['.enabled(!this.composerVoiceExpanded)', '.enabled(true)', /voice must hide standard/],
+  ]) {
+    const mutated = conversationPane.replace(before, after);
+    assert.notEqual(mutated, conversationPane, 'composer width or activity mutation missing: ' + before);
+    assert.throws(() => checkComposerSlotBudget(mutated), reason);
+  }
   const modelWrapLine = 'return this.composerInlineModelWidth() >= COMPOSER_MODEL_PICKER_MIN_WIDTH ? FlexWrap.NoWrap : FlexWrap.Wrap;';
   const buttonWrap = conversationPane.replace(modelWrapLine,
     'return this.composerInlineModelWidth() >= COMPOSER_TOOLBAR_BUTTON ? FlexWrap.NoWrap : FlexWrap.Wrap;');

@@ -43,6 +43,10 @@
       "value": "#353638"
     },
     {
+      "name": "desktop_model_group_stuck",
+      "value": "#F0303136"
+    },
+    {
       "name": "desktop_drop_mask",
       "value": "#B3272730"
     },
