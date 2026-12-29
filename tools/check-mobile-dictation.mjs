@@ -12,6 +12,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
@@ -845,7 +847,10 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
 
   const homeComposer = extractMethod(shell, 'HomeComposerBlock');
   const homeButton = extractMethod(shell, 'HomeDictationButton');
-  need(homeComposer.includes('this.HomeDictationButton()'), 'S39 首页输入卡缺少语音听写按钮');
+  const home = extractMethod(shell, 'HomeTab');
+  need(!homeComposer.includes('this.HomeDictationButton()') && home.includes('MobileVoiceDock({')
+    && home.includes('this.HomeDictationButton()') && home.includes('bottomGap: this.rootKeyboardOpen')
+    && homeButton.includes('actionButtonMaterial('), 'S39 首页语音按钮应独立悬浮、避让键盘并使用沉浸光感');
   need(homeComposer.includes('this.editHomeInput(text)'), 'S40 首页输入框未接入听写预览保护');
   need(homeButton.includes("SymbolGlyph($r('sys.symbol.mic'))")
     && homeButton.includes("SymbolGlyph($r('sys.symbol.square_fill'))")
@@ -995,7 +1000,124 @@ async function verify(shell, dictationSource, stringsRaw, oldSpeech, requireMicP
   return fails;
 }
 
+function checkGrip(source) {
+  const grip = read('platform/src/main/ets/system/GripHandedness.ets')
+    .replace(/^import .*;$/gm, '').replaceAll('export ', '');
+  const methods = ['syncGrip', 'stopGrip', 'aboutToAppear', 'aboutToDisappear', 'holdPosition', 'moveTo',
+    'rightEdge', 'maxRise', 'beginDrag', 'dragBy', 'endDrag']
+    .map(name => extractMethod(source, name)).join('\n');
+  const callbacks = [];
+  const removed = [];
+  const motion = {
+    HoldingHandStatus: { LEFT_HAND_HELD: 1, RIGHT_HAND_HELD: 2 },
+    on(name, fn) { assert.equal(name, 'holdingHandChanged'); callbacks.push(fn); },
+    off(name, fn) { assert.equal(name, 'holdingHandChanged'); removed.push(fn); }
+  };
+  const saved = new Map();
+  const Code = vm.runInNewContext(stripTypeScriptTypes(grip + '\nclass Dock {\n' + methods + '\n}\nDock'), {
+    HEIGHT_KEY: 'rise', AppStorage: saved, PersistentStorage: { persistProp: (key, val) => saved.set(key, val) },
+    motion, deviceInfo: { sdkApiVersion: 26 }, canIUse: () => true,
+    TouchType: { Down: 1, Up: 2, Cancel: 3 }, Curve: { EaseInOut: 1 }
+  });
+  const ui = Object.assign(new Code(), { visible: true, left: false, epoch: 0, pendingSide: 'unknown',
+    getUIContext: () => ({ animateTo: (_, change) => change() }) });
+  ui.aboutToAppear();
+  ui.syncGrip();
+  assert.equal(callbacks.length, 1);
+  callbacks[0](1);
+  assert.equal(ui.left, true);
+  callbacks[0](3);
+  callbacks[0](0);
+  assert.equal(ui.left, true);
+  ui.holdPosition(1);
+  callbacks[0](2);
+  assert.equal(ui.left, true, '按压时不换边');
+  ui.holdPosition(2);
+  assert.equal(ui.left, false);
+  ui.visible = false;
+  ui.syncGrip();
+  assert.equal(removed[0], callbacks[0]);
+  ui.visible = true;
+  ui.syncGrip();
+  callbacks[0](1);
+  assert.equal(ui.left, false, '旧监听器不可移动按钮');
+  callbacks[1](1);
+  assert.equal(ui.left, true);
+  Object.assign(ui, { availableWidth: 400, availableHeight: 800, bottomGap: 90 });
+  ui.beginDrag();
+  ui.dragBy(190, -230);
+  callbacks[1](2);
+  assert.equal(ui.left, true, '拖动期间握姿不抢位置');
+  assert.equal(ui.dragX, 200);
+  ui.endDrag(false);
+  assert.equal(ui.left, false, '按中心点吸附至右侧');
+  assert.equal(saved.get('rise'), 230);
+  ui.beginDrag();
+  ui.dragBy(-200, 40);
+  ui.endDrag(false);
+  assert.equal(ui.left, true);
+  assert.equal(ui.rise, 190);
+  ui.beginDrag();
+  ui.dragBy(900, -900);
+  assert.equal(ui.dragX, 326);
+  assert.equal(ui.rise, 636);
+  ui.endDrag(true);
+  assert.equal(ui.left, true);
+  assert.equal(ui.rise, 190);
+  ui.availableHeight = 200;
+  ui.bottomGap = 8;
+  assert.equal(ui.maxRise(), 118);
+  assert.equal(saved.get('rise'), 190, '键盘不覆盖用户设置的高度');
+  ui.beginDrag();
+  ui.dragBy(215, 0);
+  ui.endDrag(false);
+  assert.equal(ui.left, false);
+  assert.equal(saved.get('rise'), 190, '键盘压缩视口后横移不覆盖原始高度');
+  ui.beginDrag();
+  ui.dragBy(-210, 2);
+  ui.endDrag(false);
+  assert.equal(ui.left, true);
+  assert.equal(ui.rise, 190, '横向拖动时细小垂直抖动不修改高度');
+  callbacks[1](2);
+  assert.equal(ui.left, false);
+  assert.equal(ui.rise, 190);
+  ui.availableHeight = 800;
+  ui.beginDrag();
+  ui.dragBy(-70, -30);
+  ui.availableHeight = 200;
+  ui.dragBy(-80, -35);
+  ui.endDrag(false);
+  assert.equal(saved.get('rise'), 190, '拖动途中键盘展开不覆盖高度');
+  assert.equal(ui.rise, 190);
+  ui.availableHeight = 0;
+  ui.beginDrag();
+  ui.dragBy(-50, 90);
+  ui.endDrag(false);
+  assert.equal(saved.get('rise'), 190, '视口还未测量时不可清空高度');
+  ui.availableHeight = 800;
+  ui.beginDrag();
+  ui.dragBy(-201, -112);
+  ui.aboutToDisappear();
+  assert.equal(ui.dragging, false);
+  assert.equal(ui.rise, 190, '退到后台打断拖动时恢复高度');
+  assert.equal(removed[1], callbacks[1]);
+  ui.rise = 0;
+  ui.aboutToAppear();
+  assert.equal(ui.rise, 190, '重新进入恢复高度');
+  ui.aboutToDisappear();
+  assert.match(source, /PanDirection\.All/);
+  assert.match(source, /y: -Math\.min\(this\.rise, this\.maxRise\(\)\)/);
+}
+
 async function main() {
+  const dock = read('phone/src/main/ets/mobile/MobileVoiceDock.ets');
+  checkGrip(dock);
+  if (process.argv.includes('--self-test')) {
+    for (const guard of ["this.epoch !== epoch || ", "this.touching = true", "this.unsubscribe?.();", "if (this.dragging) return;", "Math.abs(this.rise - this.startRise) >= 4", "AppStorage.set<number>(HEIGHT_KEY, this.rise);"]) {
+      const changed = dock.replace(guard, guard.includes('touching') ? 'this.touching = false' : guard.includes('Math.abs') ? 'true' : '');
+      assert.throws(() => checkGrip(changed), assert.AssertionError);
+    }
+  }
   const selfTest = process.argv.includes('--self-test');
   const shellArg = process.argv.find((arg) => arg.startsWith('--shell='));
   const shellOverride = shellArg ? path.resolve(ROOT, shellArg.slice('--shell='.length)) : '';

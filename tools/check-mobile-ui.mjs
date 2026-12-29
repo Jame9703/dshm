@@ -355,15 +355,17 @@ function conversationChecks(page) {
       && /\.onScrollStart\(\(\)=>\{[^{}]*this\.detailScrollFrame=undefined;/.test(view)
       && !scroll.includes('setTimeout(') && !view.includes('.onAppear(()=>{this.scrollConversationToBottom()'),
     '按帧合并滚动，贴底时跟随至对话及待答项尾部，阅读历史时保留位置'],
-    [(homeBlock.match(/this\.HomeDictationButton\(\)/g) || []).length === 1
+    [!homeBlock.includes('HomeDictationButton(')
+      && (get('HomeTab').match(/this\.HomeDictationButton\(\)/g) || []).length === 1
+      && get('HomeTab').includes('MobileVoiceDock({visible:this.active&&this.appForegroundActive&&this.tab===TAB_HOME&&!this.detailOpen,')
       && homeBlock.includes('this.editHomeInput(text)')
       && homeDictation.includes('this.homeDictationActive()')
       && homeDictation.includes('this.toggleHomeDictation()')
-      && homeDictation.includes('.backgroundColor(Color.Transparent)')
+      && homeDictation.includes('.systemMaterial(actionButtonMaterial(')
       && homeDictation.includes('mobile_dictation_listening') && homeDictation.includes('mobile_dictation_start')
       && get('homeDictationActive').includes('this.dictationActive()&&this.dictationTargetHome')
       && get('toggleHomeDictation').includes('this.toggleDictationFor(true)'),
-    '首页输入卡保留空心麦克风语音按钮，听写中切换停止且不误触'],
+    '首页独立悬浮空心麦克风按钮，听写中切换停止且不误触'],
     [!page.includes('sys.symbol.mic_fill')
       && homeDictation.includes("SymbolGlyph($r('sys.symbol.mic'))")
       && conversationDictation.includes("SymbolGlyph($r('sys.symbol.mic'))")

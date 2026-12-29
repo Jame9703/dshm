@@ -14,7 +14,7 @@ const largeScreen = ['kernel.ALLOW_WRITABLE_CODE_MEMORY', ...network, 'PREPARE_A
 const largeScreenTools = [...tools, ...directories, ...device, 'WINDOW_TOPMOST'];
 /* 2026-12-15：全盘权限评审通过，仅 entry（2in1）声明；tablet/phone 不声明。 */
 const entryTools = [...tools, ...directories, 'ACCESS_USER_FULL_DISK', ...device, 'WINDOW_TOPMOST'];
-const phone = [...network, 'FILE_ACCESS_PERSIST', ...tools, ...device, ...floatingBall];
+const phone = [...network, 'FILE_ACCESS_PERSIST', ...tools, ...device, ...floatingBall, 'DETECT_GESTURE'];
 const tablet = [...largeScreen, 'FILE_ACCESS_PERSIST', ...largeScreenTools, ...floatingBall, 'DETECT_GESTURE', 'SET_WINDOW_TRANSPARENT'];
 /* 2026-12-16：电脑控制 CUA 的辅助操作（CONTROL_DEVICE）仅 entry/2in1：manual_settings 受限权限
    （Profile ACL 已含，AGC eligible 仅 2in1）；截屏权限也只在 entry 声明。 */

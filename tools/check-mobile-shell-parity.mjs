@@ -58,6 +58,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileControls.ets',
   'mobile/MobileDeliverables.ets',
   'mobile/MobileDictation.ets',
+  'mobile/MobileVoiceDock.ets',
   'mobile/MobileDocumentImport.ets',
   'mobile/MobileDraftStore.ets',
   'mobile/MobileFileLink.ets',

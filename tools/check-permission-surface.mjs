@@ -287,11 +287,12 @@ function selfTest() {
     /* 2026-12-07：USE_FLOAT_BALL（追加在 PHONE_EXPECTED 末尾）。 */
     ['perm_float_ball_reason', 'x'],
     ['perm_privacy_window_reason', 'x'],
+    ['perm_detect_gesture_reason', 'x'],
   ])
   const phoneSynth = (names) => synth(names, (i) => [...phoneStrEntries.keys()][i])
   const phoneCases = [
-    { name: 'phone 真·11 条（必须判绿）', text: phoneSynth(PHONE_EXPECTED), want: 0 },
-    { name: 'phone 少一条（删 RUNNING_LOCK ⇒ 必须判红）', text: phoneSynth(PHONE_EXPECTED.slice(0, -1)), want: 1 },
+    { name: 'phone 真·12 条（必须判绿）', text: phoneSynth(PHONE_EXPECTED), want: 0 },
+    { name: 'phone 少一条（删 DETECT_GESTURE ⇒ 必须判红）', text: phoneSynth(PHONE_EXPECTED.slice(0, -1)), want: 1 },
     { name: 'phone 多一条（再加一条 ⇒ 必须判红）', text: phoneSynth([...PHONE_EXPECTED, 'ohos.permission.ACCESS_BLUETOOTH']), want: 1 },
     {
       name: 'phone 换序（VIBRATE 与 READ_PASTEBOARD 对调 ⇒ 必须判红）',

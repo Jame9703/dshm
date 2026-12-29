@@ -9,6 +9,7 @@
  * 首期覆盖：首页、会话列表、会话详情/输入区、待处理与运行中任务、我的（风格/主机/连接）。
  */
 
+import { MobileVoiceDock } from './MobileVoiceDock';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
@@ -14019,8 +14020,6 @@ export struct MobileShell {
               this.openModelSheet('default');
             })
 
-            this.HomeDictationButton()
-
             HomeSendButton({
               lightState: this.homeComposerLight,
               accentTint: this.systemAccentTint(),
@@ -14374,6 +14373,13 @@ export struct MobileShell {
       this.TopGlassOverlay()
     }
     this.HomeComposerOverlay()
+    MobileVoiceDock({
+      visible: this.active && this.appForegroundActive && this.tab === TAB_HOME && !this.detailOpen,
+      availableWidth: this.shellWidth,
+      bottomGap: this.rootKeyboardOpen ? 8 : 78 + this.bottomInset
+    }) {
+      this.HomeDictationButton()
+    }
     }
     .width('100%')
     .height('100%')
@@ -19101,32 +19107,28 @@ export struct MobileShell {
     Button({ type: ButtonType.Circle }) {
       if (this.homeDictationActive()) {
         SymbolGlyph($r('sys.symbol.square_fill'))
-          .fontSize(15)
-          .fontColor([Light.ACCENT])
+          .fontSize(19)
+          .fontColor([Color.White])
       } else {
         SymbolGlyph($r('sys.symbol.mic'))
-          .fontSize(22)
+          .fontSize(26)
           .fontWeight(500)
           .fontColor([Light.TEXT])
       }
     }
-    .width(38)
-    .height(38)
-    .backgroundColor(Color.Transparent)
-    .border({ width: 1, color: Color.Transparent })
-    .stateStyles({
-      pressed: {
-        .backgroundColor(Light.PRESS_BG)
-        .border({ width: 1, color: Light.CONTROL_BORDER })
-      }
-    })
+    .id('mobile-home-voice')
+    .width(52)
+    .height(52)
+    .backgroundColor(this.materialSupported ? Color.Transparent :
+      (this.homeDictationActive() ? Light.ACCENT : Light.SURFACE_ALT))
+    .systemMaterial(actionButtonMaterial(this.homeDictationActive() ? this.systemAccentTint() : this.systemNeutralTint()))
+    .shadow({ radius: 14, color: Light.SHADOW_CARD, offsetX: 0, offsetY: 5 })
     .enabled(this.homeDictationActive() || (!this.homeAttachBusy && !this.sending && !this.connectBusy
       && this.composerHost === this.activeHostId))
     .accessibilityText(this.homeDictationActive()
       ? $r('app.string.mobile_dictation_listening')
       : $r('app.string.mobile_dictation_start'))
     .focusOnTouch(false)
-    .responseRegion({ x: -2, y: -3, width: 43, height: 44 })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
     .onTouch((event: TouchEvent) => { this.onHomeOtherTouch(event); })
     .onClick(() => { this.toggleHomeDictation(); })

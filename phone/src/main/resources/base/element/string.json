@@ -382,6 +382,10 @@
       "value": "解包核心、启动宿主、安装插件等长任务执行期间保持 CPU 不休眠，避免中途被系统降频或挂起"
     },
     {
+      "name": "perm_detect_gesture_reason",
+      "value": "在首页根据左右手握持状态调整悬浮语音按钮的位置"
+    },
+    {
       "name": "perm_privacy_window_reason",
       "value": "开启会话防截屏，防止会话内容被截屏或录屏"
     },

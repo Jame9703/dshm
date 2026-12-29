@@ -187,6 +187,16 @@
           "when": "always"
         }
       },
+      {
+        "name": "ohos.permission.DETECT_GESTURE",
+        "reason": "$string:perm_detect_gesture_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
     ],
     "abilities": [
       {
