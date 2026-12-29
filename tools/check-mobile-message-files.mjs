@@ -32,6 +32,7 @@ function extractConst(source, name) {
 async function verify(source, trajectory) {
   let now = 1000000;
   const parts = [
+    read('appstate/src/main/ets/model/AttachmentPreview.ets'),
     json,
     replies.replace(/^import .*$/gm, ''),
     ...['makeItem', 'mergeTrajectoryItem'].map(n => extract(trajectory, n)),

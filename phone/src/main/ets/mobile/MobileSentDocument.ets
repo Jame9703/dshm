@@ -1,10 +1,26 @@
 import { util } from '@kit.ArkTS';
-import { PreviewKind } from 'appstate';
+import { PreviewKind, isTextAttachment } from 'appstate';
 import type { FilePreview } from 'appstate';
 import { Light } from './MobileTheme';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
 import { MobileFileReader } from './MobileWorkspace';
+
+const TEXT_PREVIEW_LIMIT_BYTES: number = 524288;
+const MARKDOWN_NAME: RegExp = /\.(md|markdown)$/i;
+// Reject binary control characters (C0 except tab/LF/CR, DEL and C1) hidden in text.
+const BINARY_CONTROL_CHARS: RegExp = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
+
+function decodePlainText(data: Uint8Array): string | undefined {
+  try {
+    let text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(data);
+    if (text.startsWith('\uFEFF')) { text = text.substring(1); }
+    if (BINARY_CONTROL_CHARS.test(text)) { return undefined; }
+    return text;
+  } catch (_err) {
+    return undefined;
+  }
+}
 
 export interface SentDocument {
   draft?: boolean;
@@ -75,14 +91,13 @@ export struct MobileSentDocument {
         name: doc.name, path: doc.name, kind: PreviewKind.BINARY, size: doc.size,
         text: '', language: '', truncated: false, note: ''
       };
-      if (/\.(txt|md|log|json)$/i.test(doc.name) && doc.size <= 524288) {
-        try {
-          const text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(data);
-          if (!text.includes('\u0000')) {
-            page.kind = PreviewKind.TEXT;
-            page.text = text;
-          }
-        } catch (_err) { /* Still allow saving a non-UTF-8 attachment. */ }
+      if (isTextAttachment(doc.name) && doc.size <= TEXT_PREVIEW_LIMIT_BYTES) {
+        const text = decodePlainText(data);
+        if (text !== undefined) {
+          page.kind = MARKDOWN_NAME.test(doc.name) ? PreviewKind.MARKDOWN : PreviewKind.TEXT;
+          page.text = text;
+        }
+        // Invalid text stays BINARY: only original bytes can be saved or reused.
       }
       this.page = page;
       this.bytes = data;

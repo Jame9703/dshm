@@ -77,6 +77,7 @@ import {
   subagentModeLabel,
   SubagentRowState,
   Speaker,
+  isDocumentAttachment,
   ToolState,
   TrajectoryKind
 } from 'appstate';
@@ -17047,7 +17048,7 @@ export struct MobileShell {
     return file.outcome === PickOutcome.PICKED && file.bytes > 0 && file.bytes <= 16777216 &&
       !/[\\/\x00-\x1f]/.test(file.name) &&
       (isImageStaged(file) ? /^image\/(png|jpeg|gif|webp)$/.test(file.mediaType) :
-        /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(file.name)) &&
+        isDocumentAttachment(file.name)) &&
       (file.snapshot !== undefined || file.base64.length === 4 * Math.ceil(file.bytes / 3));
   }
 

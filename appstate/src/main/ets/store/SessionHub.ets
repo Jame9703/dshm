@@ -30,6 +30,7 @@
  */
 
 import { util } from '@kit.ArkTS';
+import { isDocumentAttachment } from '../model/AttachmentPreview';
 import { readStoredDocument } from './StoredDocument';
 import { Connection } from 'connection';
 import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
@@ -6788,7 +6789,7 @@ export class SessionHub {
         pendingInScope.name === name && attachmentLeaf(name) === name &&
         pendingInScope.bytes === bytes && (selection.snapshot || selection.base64 === base64) &&
         (/^image\/(png|jpeg|webp|gif)$/.test(mediaType) ||
-          /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(name))) {
+          isDocumentAttachment(name))) {
         this.pendingDocumentRefs.set(pendingInScope, { hash: '', size: bytes, name: pendingInScope.name,
           host: scopeHost, session: agentId, picked: selection });
       } else if (selection?.snapshot) {
@@ -6802,7 +6803,7 @@ export class SessionHub {
       }
       if (!scopeHost && !localImage && stored.bytes === bytes && bytes > 0 && bytes <= 16777216 &&
         /^sha256:[a-f0-9]{64}$/.test(stored.attachmentId) &&
-        /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(stored.name) &&
+        isDocumentAttachment(stored.name) &&
         attachmentLeaf(stored.name) === stored.name) {
         this.pendingDocumentRefs.set(pendingInScope, { hash: stored.attachmentId.slice(7), name: stored.name, size: bytes });
       }
@@ -10045,7 +10046,7 @@ function messageAttachment(kind: string, block: Object): MessageAttachment {
       /^(application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9.+_-]*$/i.test(mime) ? mime : ''
   };
   if (kind === 'file' && ref && summary.bytes > 0 && summary.bytes <= 16 * 1024 * 1024 &&
-    summary.name === getString(ref, 'name') && /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(summary.name)) {
+    summary.name === getString(ref, 'name') && isDocumentAttachment(summary.name)) {
     const storedId = getString(ref, 'attachmentId') ?? '';
     if (/^sha256:[a-f0-9]{64}$/.test(storedId)) {
       SESSION_DOCUMENT_REFS.set(summary, { hash: storedId.slice(7), name: summary.name, size: summary.bytes });

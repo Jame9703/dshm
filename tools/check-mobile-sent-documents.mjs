@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const mobile = path => read('phone/src/main/ets/mobile/Mobile' + path + '.ets');
+const previewTypes = read('appstate/src/main/ets/model/AttachmentPreview.ets').replaceAll('export ', '');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const storage = read('appstate/src/main/ets/store/StoredDocument.ets');
 const reader = mobile('SentDocument');
@@ -14,7 +15,7 @@ const shell = mobile('Shell');
 const method = (s, name) => s.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'))[0];
 const func = name => hub.match(new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0];
 async function verify(source, adapter) {
-  const code = [adapter, 'const SESSION_DOCUMENT_REFS = new WeakMap();',
+  const code = [previewTypes,adapter, 'const SESSION_DOCUMENT_REFS = new WeakMap();',
     func('attachmentLeaf'),func('messageAttachment'), 'class Hub {',
     ...['hasLocalDocument','ownsLocalDocument','loadLocalDocument','sessionImageContextCurrent'].map(n=>method(source,n)),
     '}','({Hub,messageAttachment,readStoredDocument})'].join('\n').replace(/^import .*$/gm,'').replaceAll('export ','');
@@ -57,6 +58,9 @@ async function verify(source, adapter) {
   assert.equal(api.hasLocalDocument(file),true);
   assert.deepEqual(Buffer.from(await load()),bytes);
   assert.equal(await api.loadLocalDocument({...file},'/files'), undefined);
+  for (const name of ['main.ets', 'Dockerfile', 'deploy.YAML', 'config.toml', 'notes.markdown', '.gitignore']) {
+    assert.equal(api.hasLocalDocument(messageAttachment('file',{attachment:{...ref,name}})),true, name);
+  }
   for(const bad of [{attachmentId:'invalid'},{name:'../sample.pdf'},{name:'a.lnk'},{bytes:16777217}]) {
     assert.equal(api.hasLocalDocument(messageAttachment('file',{attachment:{...ref,...bad}})),false);
   }
@@ -158,10 +162,46 @@ async function verifyActions(page) {
   assert.equal(ui.sessionInput.text,'keep\nanswer');
   assert.equal(ui.sentDocument.insert('duplicate'),false);
 }
+async function verifyTextPreview(component) {
+  const code = [previewTypes, component.slice(component.indexOf('const TEXT_PREVIEW_LIMIT_BYTES'), component.indexOf('export interface SentDocument')),
+    'class Reader {',method(component,'load'),'}','({Reader,isDocumentAttachment})'].join('\n');
+  const {Reader, isDocumentAttachment} = runInNewContext(stripTypeScriptTypes(code), {
+    PreviewKind:{ BINARY:'binary', MARKDOWN:'markdown', TEXT:'text' },
+    util:{TextDecoder:{create:(charset,opts)=>({decodeToString:bytes=>new TextDecoder(charset,opts).decode(bytes)})}}
+  });
+  const load = async (name, raw) => {
+    const data = Buffer.from(raw);
+    const view = Object.assign(new Reader(), {alive:true,document:{name,size:data.length,current:()=>true,read:async()=>data}});
+    await view.load();
+    assert.equal(view.phase,'ready');
+    assert.equal(view.bytes,data);
+    return view.page;
+  };
+  for (const bad of ['a.zip','test.bin','f.js.exe','../a.ts','a\\file.md','https://host/a.yml','a\0.toml','x\n.txt']) {
+    assert.equal(isDocumentAttachment(bad),false,bad);
+  }
+  for (const name of ['Main.ets','entry.tsx','data.json5','Dockerfile','.gitignore','index.html','icon.SVG','Makefile','config.toml']) {
+    const value = await load(name, '\uFEFF中文\t<svg>\r\n');
+    assert.equal(value.kind,'text',name);
+    assert.equal(value.text,'中文\t<svg>\r\n',name);
+  }
+  assert.equal((await load('note.MARKDOWN','# test')).kind,'markdown');
+  assert.equal((await load('max.rs','a'.repeat(524288))).kind,'text');
+  for (const bytes of [[0xff,0x81], [65,0,66], [97,27,33], 'a'.repeat(524289)]) {
+    const binary = await load('bad.py',bytes);
+    assert.equal(binary.kind,'binary');
+    assert.equal(binary.text,'');
+  }
+}
+await verifyTextPreview(reader);
 await verifyActions(shell);
 await verify(hub,storage);
 wiring(shell);
 if (process.argv.includes('--self-test')) {
+  for(const guard of ['fatal: true','BINARY_CONTROL_CHARS.test(text)','doc.size <= TEXT_PREVIEW_LIMIT_BYTES']) {
+    await assert.rejects(verifyTextPreview(reader.replace(guard,guard === 'fatal: true' ? 'fatal: false' :
+      guard.startsWith('doc.') ? 'true' : 'false')),assert.AssertionError);
+  }
   assert.throws(()=>wiring(shell.replace('this.openSentDocument(file)','')));
   for(const value of ['!this.mobileHostId && ', 'item.humanPrompt === true && ']) {
     await assert.rejects(verify(hub.replaceAll(value,''),storage),assert.AssertionError);

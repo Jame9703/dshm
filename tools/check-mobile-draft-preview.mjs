@@ -4,13 +4,14 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const previewTypes = read('appstate/src/main/ets/model/AttachmentPreview.ets').replaceAll('export ', '');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
 const viewer = read('phone/src/main/ets/mobile/MobileSentDocument.ets');
 const method = (text,name) => text.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'))[0];
 
 async function verify(source, page) {
-  const code = [
+  const code = [previewTypes,
     source.match(/^function attachmentLeaf\([\s\S]*?^\}/m)[0],
     'class Hub {', ...['removeAttachment','clearAttachments','consumeSubmittedFiles','attachLocalFile','hasPendingDocument','loadPendingDocument','sessionImageContextCurrent'].map(n=>method(source,n)), '}',
     'class Page {', ...['stagedKey','homeDocumentSupported','openHomeDocument','openPendingDocument','presentDraftDocument'].map(n=>method(page,n)), '}',
@@ -50,6 +51,12 @@ async function verify(source, page) {
     editHomeInput(text){this.homeInput.text=text;},editSessionInput(text){this.sessionInput.text=text;},
     syncEditor(){},getUIContext:()=>({getHostContext:()=>({filesDir:'/test'})})
   });
+  for (const name of ['demo.ets','main.py','Package.swift','config.YAML','Dockerfile','.gitignore']) {
+    assert.equal(ui.homeDocumentSupported({...picked,name}),true,name);
+  }
+  for (const name of ['bad.txt.exe','nested/a.ts','dir\\x.py','other.bin']) {
+    assert.equal(ui.homeDocumentSupported({...picked,name}),false,name);
+  }
   assert.notEqual(ui.stagedKey(picked),ui.stagedKey(other));
   ui.openHomeDocument(picked);
   const first = ui.sentDocument;
