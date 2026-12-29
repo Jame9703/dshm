@@ -565,6 +565,7 @@ export struct MobileFileReader {
       .fontSize(13).height(40).padding({ left: 10, right: 10 }).fontColor(Light.ACCENT)
       .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
       .systemMaterial(actionButtonMaterial(neutralTint()))
+      .focusOnTouch(false)
       .onClick(action)
   }
 

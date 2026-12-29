@@ -14464,6 +14464,9 @@ export struct MobileShell {
     MobileVoiceDock({
       visible: this.active && this.appForegroundActive && this.tab === TAB_HOME && !this.detailOpen,
       availableWidth: this.shellWidth,
+      composerTop: (this.homeComposerY >= 0 ? this.homeComposerY : homeComposerTopY(this.compactHome() ? 18 : 193))
+        + 15 - this.homeScrollY,
+      composerHeight: this.homeComposerBlockHeight(),
       bottomGap: this.rootKeyboardOpen ? 8 : 78 + this.bottomInset
     }) {
       this.HomeDictationButton()
@@ -29035,10 +29038,10 @@ export struct MobileShell {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission' || this.sheet === 'modelHelp'
-            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule'
-              ? SheetKeyboardAvoidMode.RESIZE_ONLY
-            : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage' ||
+            ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' ||
               this.sheet === 'sentDocument' || this.sheet === 'files'
+              ? SheetKeyboardAvoidMode.RESIZE_ONLY
+            : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384

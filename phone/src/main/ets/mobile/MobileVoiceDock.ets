@@ -11,6 +11,8 @@ export struct MobileVoiceDock {
   @Prop @Watch('syncGrip') visible: boolean = false;
   @Prop bottomGap: number = 0;
   @Prop availableWidth: number = 0;
+  @Prop composerTop: number = 0;
+  @Prop composerHeight: number = 0;
   @State private left: boolean = false;
   @State private availableHeight: number = 0;
   @State private rise: number = 0;
@@ -92,12 +94,28 @@ export struct MobileVoiceDock {
     return Math.max(0, this.availableHeight - this.bottomGap - 74);
   }
 
+  private visibleRise(): number {
+    const limit = this.maxRise();
+    const requested = Math.min(this.rise, limit);
+    if (this.dragging || !(this.composerHeight > 0)) return requested;
+    // The 64 vp host includes 6 vp of clearance around the button. Keep the whole
+    // host outside the card and its toolbar, without changing the saved height.
+    const floor = this.availableHeight - this.bottomGap;
+    const above = floor - this.composerTop;
+    const below = floor - 64 - (this.composerTop + this.composerHeight);
+    if (requested >= above || requested <= below) return requested;
+    if (below < 0) return Math.min(limit, above);
+    if (above > limit) return below;
+    return (above - requested < requested - below) ? above : below;
+  }
+
   private beginDrag(): void {
     this.startX = this.left ? 10 : this.rightEdge();
     this.dragX = this.startX;
     this.savedRise = this.rise;
     this.dragLimit = this.maxRise();
-    this.startRise = Math.min(this.rise, this.dragLimit);
+    this.startRise = this.visibleRise();
+    this.rise = this.startRise;
     this.pendingSide = 'unknown';
     this.dragging = true;
   }
@@ -141,7 +159,7 @@ export struct MobileVoiceDock {
       .justifyContent(FlexAlign.Center)
       .translate({
         x: this.dragging ? this.dragX : (this.left ? 10 : this.rightEdge()),
-        y: -Math.min(this.rise, this.maxRise())
+        y: -this.visibleRise()
       })
       .onTouch((event: TouchEvent): void => { this.holdPosition(event.type); })
       .priorityGesture(PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })

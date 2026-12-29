@@ -849,7 +849,7 @@ function runStaticChecks(shell, dictationSource, stringsRaw, oldSpeech, requireM
   const homeButton = extractMethod(shell, 'HomeDictationButton');
   const home = extractMethod(shell, 'HomeTab');
   need(!homeComposer.includes('this.HomeDictationButton()') && home.includes('MobileVoiceDock({')
-    && home.includes('this.HomeDictationButton()') && home.includes('bottomGap: this.rootKeyboardOpen')
+    && home.includes('this.HomeDictationButton()') && home.includes('bottomGap: this.rootKeyboardOpen') && home.includes('composerHeight: this.homeComposerBlockHeight()') && home.includes('15 - this.homeScrollY')
     && homeButton.includes('actionButtonMaterial('), 'S39 首页语音按钮应独立悬浮、避让键盘并使用沉浸光感');
   need(homeComposer.includes('this.editHomeInput(text)'), 'S40 首页输入框未接入听写预览保护');
   need(homeButton.includes("SymbolGlyph($r('sys.symbol.mic'))")
@@ -1004,7 +1004,7 @@ function checkGrip(source) {
   const grip = read('platform/src/main/ets/system/GripHandedness.ets')
     .replace(/^import .*;$/gm, '').replaceAll('export ', '');
   const methods = ['syncGrip', 'stopGrip', 'aboutToAppear', 'aboutToDisappear', 'holdPosition', 'moveTo',
-    'rightEdge', 'maxRise', 'beginDrag', 'dragBy', 'endDrag']
+    'rightEdge', 'maxRise', 'visibleRise', 'beginDrag', 'dragBy', 'endDrag']
     .map(name => extractMethod(source, name)).join('\n');
   const callbacks = [];
   const removed = [];
@@ -1106,15 +1106,34 @@ function checkGrip(source) {
   assert.equal(ui.rise, 190, '重新进入恢复高度');
   ui.aboutToDisappear();
   assert.match(source, /PanDirection\.All/);
-  assert.match(source, /y: -Math\.min\(this\.rise, this\.maxRise\(\)\)/);
+  assert.match(source, /y: -this\.visibleRise\(\)/);
+  Object.assign(ui,{visible:true,dragging:false,availableHeight:480,bottomGap:8,composerTop:18,composerHeight:328,rise:151});
+  // Regression: a tall composer and the IME put Send directly underneath the microphone.
+  assert.equal(ui.visibleRise(),62);
+  ui.beginDrag();
+  assert.equal(ui.startRise,62);
+  ui.dragBy(-210,0);
+  ui.endDrag(false);
+  assert.equal(ui.rise,151);
+  assert.equal(saved.get('rise'),190);
+  for(const top of [-20,18,95,193]) {
+    for(const height of [198,244,328,374]) {
+      for(const rise of [0,50,105,151,266,372,591]) {
+        Object.assign(ui,{composerTop:top,composerHeight:height,rise});
+        const y = ui.availableHeight - ui.bottomGap - 64 - ui.visibleRise();
+        assert.ok(y >= 10 && y + 64 <= 472);
+        assert.ok(y >= top + height || y + 64 <= top, '悬浮麦克风不能遮住发送、添加或权限控件');
+      }
+    }
+  }
 }
 
 async function main() {
   const dock = read('phone/src/main/ets/mobile/MobileVoiceDock.ets');
   checkGrip(dock);
   if (process.argv.includes('--self-test')) {
-    for (const guard of ["this.epoch !== epoch || ", "this.touching = true", "this.unsubscribe?.();", "if (this.dragging) return;", "Math.abs(this.rise - this.startRise) >= 4", "AppStorage.set<number>(HEIGHT_KEY, this.rise);"]) {
-      const changed = dock.replace(guard, guard.includes('touching') ? 'this.touching = false' : guard.includes('Math.abs') ? 'true' : '');
+    for (const guard of ["this.epoch !== epoch || ", "this.dragging || !(this.composerHeight > 0)", "this.touching = true", "this.unsubscribe?.();", "if (this.dragging) return;", "Math.abs(this.rise - this.startRise) >= 4", "AppStorage.set<number>(HEIGHT_KEY, this.rise);"]) {
+      const changed = dock.replace(guard, guard.includes('touching') ? 'this.touching = false' : guard.includes('Math.abs') || guard.includes('composerHeight') ? 'true' : '');
       assert.throws(() => checkGrip(changed), assert.AssertionError);
     }
   }
