@@ -103,6 +103,62 @@
     {
       "name": "mobile_usage_unavailable",
       "value": "暂时无法查询额度，请稍后再试。"
+    },
+    {
+      "name": "mobile_help_action",
+      "value": "排查问题"
+    },
+    {
+      "name": "mobile_help_title",
+      "value": "模型连接帮助"
+    },
+    {
+      "name": "mobile_help_done",
+      "value": "知道了"
+    },
+    {
+      "name": "mobile_help_connected",
+      "value": "当前主机已连接"
+    },
+    {
+      "name": "mobile_help_offline",
+      "value": "主机已断开，请先重新连接"
+    },
+    {
+      "name": "mobile_help_network",
+      "value": "检查运行模型请求的主机能否联网。使用远程主机时，也要检查那台设备的代理和网络。"
+    },
+    {
+      "name": "mobile_help_service",
+      "value": "服务繁忙或维护可能导致连接超时。稍等片刻再试，或查看服务商的状态公告。"
+    },
+    {
+      "name": "mobile_help_access",
+      "value": "在「我的 · 模型设置」确认登录状态、凭据和所选模型的访问权限。"
+    },
+    {
+      "name": "mobile_help_address",
+      "value": "自定义接口请核对服务地址和模型名称，确认密钥属于同一服务商。"
+    },
+    {
+      "name": "mobile_help_limit",
+      "value": "核对当前账号的分时用量和模型限制。单次请求被拒绝，不代表总额度已用完。"
+    },
+    {
+      "name": "mobile_help_rate",
+      "value": "短时间内的请求可能过多。暂停并发任务，稍后再试，避免连续重发。"
+    },
+    {
+      "name": "mobile_help_switch",
+      "value": "可以切换到其他可用模型，先发一条简短消息检查能否正常回复。"
+    },
+    {
+      "name": "mobile_help_resume",
+      "value": "先查看已生成的内容和工具执行记录，确认哪些步骤已经完成，避免重复操作。"
+    },
+    {
+      "name": "mobile_help_prompt",
+      "value": "试着把任务拆小，先请模型用纯文字回答，再逐步加入工具和附件。"
     }
   ]
 }

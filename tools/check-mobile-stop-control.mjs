@@ -174,9 +174,46 @@ async function usageTest(client) {
   assert.equal(await stale,undefined);
 }
 const client = read('phone/src/main/ets/mobile/MobileHostClient.ets');
+function verifyHelp(page) {
+  const methods = ['offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
+  const Help = runInNewContext(stripTypeScriptTypes('(class Help {\n'+methods.map(k=>method(page,k)).join('\n')+'\n})'),
+    { $r:id=>id, HubPhase:{LIVE:1} });
+  const failure = {id:'ev-7',turnFailure:'network'};
+  const snapshot = {selectedSessionId:'test',sessionActionHost:1,connected:true,phase:1,trajectory:[failure],
+    models:[{provider:'deveco-code'}],sessionSelection:{provider:'deveco-code'},pending:[],running:false};
+  const before = {...snapshot,running:true,trajectory:[]};
+  const shown = [];
+  const ui=Object.assign(new Help(),{appForegroundActive:true,active:true,detailOpen:true,detailAtBottom:true,
+    composerSession:'test',composerHost:'',activeHostId:'',sessionInput:{text:''},sheet:'',scanMode:'',
+    snap:snapshot,openModelHelp:key=>shown.push(key),helpReason:'network'});
+  for (const patch of [{running:false},{trajectory:[failure]},{historyLoading:true},{selectedSessionId:'other'},
+    {sessionActionHost:2}]) ui.offerModelHelp({...before,...patch},snapshot);
+  for(const patch of [{pending:[{}]},{trajectory:[{stoppedByUser:true}]},{running:true},{trajectory:[]}])
+    ui.offerModelHelp(before,{...snapshot,...patch});
+  for(const patch of [{pendingSheetVisible:true},{detailAtBottom:false},{appForegroundActive:false},
+    {sessionInput:{text:'draft'}},{sheet:'model'}]) ui.offerModelHelp.call(Object.assign(new Help(),ui,patch),before,snapshot);
+  assert.deepEqual(shown,[]);
+  ui.offerModelHelp(before,snapshot);
+  assert.deepEqual(shown,['network']);
+  for(const [kind,first] of Object.entries({network:'network',quota:'limit',auth:'access',rate:'rate',
+    service:'service',stream:'resume',empty:'resume',signIn:'access',signedOut:'access'})){
+    const tips=ui.helpTips(kind);
+    assert.equal(tips[0],'app.string.mobile_help_'+first);
+    assert.equal(new Set(tips).size,3);
+  }
+  assert.equal(ui.helpCanQuery(),true);
+  ui.activeHostId='remote';
+  assert.equal(ui.helpCanQuery(),false);
+  ui.activeHostId='';
+  snapshot.sessionSelection.provider='other';
+  assert.equal(ui.helpCanQuery(),false);
+  assert.equal((method(page,'ModelHelpContent').match(/systemMaterial\(actionButtonMaterial/g)||[]).length,3);
+}
+verifyHelp(shell);
 await usageTest(client);
 await verify(shell,hub);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>verifyHelp(shell.replace('previous.trajectory.some((row: TrajectoryItem): boolean => row.id === tail.id)','false')),assert.AssertionError);
   await assert.rejects(usageTest(client.replace('!source?.isLoopback || ','')),assert.AssertionError);
   for (const [from,to] of [['this.stopPending || !this.messageSessionCurrent','!this.messageSessionCurrent'],
     ['latest.visibleCompletedTurn !== completed','false'], ['.onClick(this.stopHandler())','']]) {

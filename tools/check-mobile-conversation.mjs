@@ -46,7 +46,7 @@ function expandPrivate(source, seeds) {
 }
 
 function fixture(shell, data, helperSource = helpers) {
-  const logicSeeds = ['applySnapshot', 'selectedSession', 'conversationEntries', 'pendingForSelected',
+  const logicSeeds = ['applySnapshot', 'offerModelHelp', 'readingPageVisible', 'selectedSession', 'conversationEntries', 'pendingForSelected',
     'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
     'questionReceiptCarrier', 'sameQuestionParts', 'messageSessionCurrent',
     'appendDeliverables', 'deliverableSessionCurrent', 'deliverablePathAllowed',

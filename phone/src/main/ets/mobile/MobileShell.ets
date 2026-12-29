@@ -1125,6 +1125,7 @@ export struct MobileShell {
   @State private composerRevealStep: number = 0;
   private composerRevealTimer: number = -1;
   /** 模型设置 / 会话模式浮层内容的整体入场动画开关。 */
+  @State private helpReason: string = '';
   @State private sheetReveal: boolean = false;
   private sheetRevealTimer: number = -1;
   @State private modelTarget: string = 'session';
@@ -2494,7 +2495,8 @@ export struct MobileShell {
   }
 
   private async queryDevEcoUsage(): Promise<void> {
-    if (this.devEcoBusy || !this.hasDevEcoUsage() || this.sheet !== 'modelsettings') { return; }
+    if (this.devEcoBusy || !(this.sheet === 'modelHelp' ? this.helpCanQuery() :
+      this.sheet === 'modelsettings' && this.hasDevEcoUsage())) { return; }
     const ticket = ++this.devEcoTicket;
     const generation = this.connectGeneration;
     this.devEcoBusy = true;
@@ -2510,7 +2512,8 @@ export struct MobileShell {
     } catch (_err) { /* Unavailable readings never imply a zero balance. */ }
     if (ticket !== this.devEcoTicket) { return; }
     this.devEcoBusy = false;
-    if (generation === this.connectGeneration && this.sheet === 'modelsettings' && this.hasDevEcoUsage()) {
+    if (generation === this.connectGeneration && (this.sheet === 'modelHelp' ? this.helpCanQuery() :
+      this.sheet === 'modelsettings' && this.hasDevEcoUsage())) {
       this.devEcoReading = text;
     }
   }
@@ -3343,6 +3346,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    if (this.sheet === 'modelHelp') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
@@ -3373,6 +3377,7 @@ export struct MobileShell {
     // 只有运行中的会话使用轨迹补齐子任务。阅读已完成的历史不必重新遍历所有工作区。
     const tasksChanged: boolean = !previous || previous.sessions !== snapshot.sessions ||
       previous.running !== snapshot.running || (snapshot.running && historyChanged);
+    if (this.sheet === 'modelHelp' && this.helpReason && selectionChanged) { this.closeSheet(); }
     if (this.sheet === 'sentDocument' && (selectionChanged || !snapshot.connected || snapshot.phase !== HubPhase.LIVE)) {
       this.closeSheet();
     }
@@ -3404,6 +3409,7 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (!selectionChanged && previous?.running && !snapshot.running) { this.offerModelHelp(previous, snapshot); }
     const archivedNow: string[] = snapshot.archivedSessionIds ?? [];
     const selectedNow: string = snapshot.selectedSessionId ?? '';
     const parentNow: string = snapshot.subagentParentId ?? '';
@@ -8078,6 +8084,7 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
+    if (this.sheet === 'modelHelp') { return localized(getContext(this), $r('app.string.mobile_help_title')); }
     if (this.sheet === 'model') {
       return this.modelFromSettings ? '选择默认模型' : '选择模型';
     }
@@ -8222,6 +8229,7 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
+    if (this.sheet === 'modelHelp') { return this.helpReason ? this.conversationModelLabel() : this.defaultModelLabel(); }
     if (this.sheet === 'model') {
       if (this.modelFromSettings) {
         return '选择新会话默认使用的模型与思考强度';
@@ -8499,6 +8507,7 @@ export struct MobileShell {
 
   /** 浮层头部是否需要返回按钮：所有子页面统一把返回收到标题栏左侧。 */
   private sheetCanGoBack(): boolean {
+    if (this.sheet === 'modelHelp') { return !this.helpReason; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) { return true; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
       return true;
@@ -8534,6 +8543,7 @@ export struct MobileShell {
   }
 
   private sheetGoBack(): void {
+    if (this.sheet === 'modelHelp' && !this.helpReason) { this.clearDevEcoUsage(); this.showSheet('modelsettings'); return; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) {
       this.hub.closeJobOutput();
       return;
@@ -17346,6 +17356,110 @@ export struct MobileShell {
     } catch (_err) { /* The recovered draft remains available without keyboard focus. */ }
   }
 
+  private offerModelHelp(previous: HubSnapshot, snapshot: HubSnapshot): void {
+    if (!previous.running || snapshot.running || !previous.connected || previous.historyLoading ||
+      snapshot.historyLoading || !snapshot.selectedSessionId || previous.selectedSessionId !== snapshot.selectedSessionId ||
+      previous.sessionActionHost !== snapshot.sessionActionHost || snapshot.pending.length ||
+      !this.detailAtBottom || !this.readingPageVisible() || this.sessionInput.text.length > 0) { return; }
+    const tail = snapshot.trajectory[snapshot.trajectory.length - 1];
+    if (!tail?.turnFailure || tail.turnFailure === 'interrupted' ||
+      previous.trajectory.some((row: TrajectoryItem): boolean => row.id === tail.id)) { return; }
+    this.openModelHelp(tail.turnFailure);
+  }
+
+  private openModelHelp(reason: string): void {
+    this.clearDevEcoUsage();
+    this.helpReason = reason;
+    this.notice = '';
+    this.showSheet('modelHelp');
+  }
+
+  private helpCanSelect(): boolean {
+    return !!this.helpReason && this.detailOpen && !this.snap.running && this.snap.connected &&
+      this.snap.sessionModelSelectable && !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0;
+  }
+
+  private helpCanQuery(): boolean {
+    const selection = this.helpReason ? this.snap.sessionSelection ??
+      (this.snap.sessionModelUsesDefault ? this.snap.defaultSelection : undefined) : this.snap.defaultSelection;
+    return selection?.provider === 'deveco-code' && this.hasDevEcoUsage();
+  }
+
+  private helpTips(reason: string): Resource[] {
+    const network = $r('app.string.mobile_help_network');
+    const service = $r('app.string.mobile_help_service');
+    const access = $r('app.string.mobile_help_access');
+    const limit = $r('app.string.mobile_help_limit');
+    const resume = $r('app.string.mobile_help_resume');
+    const switchModel = $r('app.string.mobile_help_switch');
+    if (reason === 'quota') { return [limit, access, switchModel]; }
+    if (reason === 'auth' || reason === 'signIn' || reason === 'signedOut') {
+      return [access, $r('app.string.mobile_help_address'), switchModel];
+    }
+    if (reason === 'rate') { return [$r('app.string.mobile_help_rate'), limit, switchModel]; }
+    if (reason === 'service') { return [service, switchModel, network]; }
+    if (reason === 'stream' || reason === 'interrupted') { return [resume, network, service]; }
+    if (reason === 'empty' || reason === 'toolArgs') { return [resume, $r('app.string.mobile_help_prompt'), switchModel]; }
+    return [network, service, access];
+  }
+
+  @Builder
+  ModelHelpContent() {
+    Column({ space: 10 }) {
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.helpReason) {
+            Text(this.failureMessage(this.helpReason)).fontSize(15).lineHeight(22).fontWeight(500)
+              .fontColor(Light.TEXT).width('100%')
+          }
+          Row({ space: 8 }) {
+            SymbolGlyph(this.snap.connected ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.exclamationmark_circle'))
+              .fontSize(17).fontColor([this.snap.connected ? Light.ACCENT : Light.WARNING])
+            Text(this.snap.connected ? $r('app.string.mobile_help_connected') : $r('app.string.mobile_help_offline'))
+              .fontSize(14).lineHeight(20).fontColor(Light.TEXT).layoutWeight(1)
+            if (this.helpCanQuery()) {
+              Button(this.devEcoBusy ? $r('app.string.mobile_usage_loading') : $r('app.string.mobile_usage_check'))
+                .height(36).fontSize(13).fontColor(neutralText())
+                .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint())).enabled(!this.devEcoBusy)
+                .onClick((): void => { this.queryDevEcoUsage(); })
+            }
+          }.width('100%')
+          if (this.helpCanQuery() && this.devEcoReading.length > 0) {
+            Text(this.devEcoReading).fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY).width('100%')
+          }
+          Divider().color(Light.BORDER)
+          ForEach(this.helpTips(this.helpReason), (tip: Resource, index: number) => {
+            Row({ space: 10 }) {
+              Text(String(index + 1)).fontWeight(600).fontSize(13).fontColor(Light.ACCENT)
+                .width(22).height(22).textAlign(TextAlign.Center).borderRadius(11).backgroundColor(Light.ACCENT_SOFT)
+              Text(tip).fontSize(15).lineHeight(22).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+            }.width('100%').alignItems(VerticalAlign.Top).accessibilityGroup(true)
+          }, (tip: Resource): string => String(tip.id))
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 4, bottom: 12 })
+      }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
+      Row({ space: 12 }) {
+        if (this.helpCanSelect()) {
+          Button($r('app.string.mobile_generation_model'))
+            .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(neutralText())
+            .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .onClick((): void => {
+              if (this.sheet === 'modelHelp' && this.helpCanSelect()) {
+                this.clearDevEcoUsage();
+                this.openModelSheet('session');
+              }
+            })
+        }
+        Button($r('app.string.mobile_help_done'))
+          .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(Color.White)
+          .backgroundColor(immersiveMaterialSupported() ? this.systemAccentTint() : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
+          .onClick((): void => { this.closeSheet(); })
+      }.width('100%')
+    }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
+  }
+
   @Builder
   GenerationFailure(entry: ConversationEntry) {
     Column({ space: 8 }) {
@@ -17354,8 +17468,17 @@ export struct MobileShell {
         Text(this.failureMessage(entry.item.turnFailure ?? '')).fontSize(14).lineHeight(21)
           .fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
       }.width('100%')
-      if (this.latestFailure(entry)) {
-        Row({ space: 8 }) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
+        Button($r('app.string.mobile_help_action'))
+          .fontSize(13).height(36).padding({ left: 14, right: 14 }).fontColor(neutralText())
+          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint())).focusOnTouch(false)
+          .onClick((): void => {
+            if (entry.item.turnFailure && this.snap.trajectory.includes(entry.item)) {
+              this.openModelHelp(entry.item.turnFailure);
+            }
+          })
+        if (this.latestFailure(entry)) {
           if ((entry.item.turnFailure === 'quota' || entry.item.turnFailure === 'auth' ||
             entry.item.turnFailure === 'signIn' || entry.item.turnFailure === 'signedOut') &&
             this.snap.sessionModelSelectable) {
@@ -22936,6 +23059,12 @@ export struct MobileShell {
           }.width('100%').padding(16).borderRadius(RADIUS_CARD).backgroundColor(Light.SURFACE_ELEVATED)
         }
 
+        Button($r('app.string.mobile_help_title'))
+          .fontSize(14).height(38).fontColor(neutralText())
+          .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .onClick((): void => { this.openModelHelp(''); })
+
         if (this.settingsNote.length > 0) {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.lightbulb'))
@@ -27744,7 +27873,9 @@ export struct MobileShell {
         .width('100%')
         .padding({ left: 16, right: 16 })
       }
-      if (this.sheet === 'model') {
+      if (this.sheet === 'modelHelp') {
+        this.ModelHelpContent()
+      } else if (this.sheet === 'model') {
         this.ModelSheetContent()
       } else if (this.sheet === 'permission') {
         this.PermissionSheetContent()
@@ -28396,7 +28527,7 @@ export struct MobileShell {
         .bindSheet(this.featureSheetVisible, this.FeatureSheetLayer(), {
           preferType: SheetType.BOTTOM,
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
-          keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'
+          keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission' || this.sheet === 'modelHelp'
             ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
@@ -28411,6 +28542,7 @@ export struct MobileShell {
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
+            : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
             : this.sheet === 'capture' ? 358 : (this.sheet === 'composer'
               ? 566
