@@ -7085,6 +7085,15 @@ export class SessionHub {
   }
 
   /** 移除一个排队项。 */
+  /** Even an empty queue has an owner. A reset or reconnect cannot stand in for delivery. */
+  canReturnQueuedEdit(session: string, item: QueuedItem): boolean {
+    return this.unaryReady && this.controlReady && !!session && this.selectedSessionId === session &&
+      !this.selectedSubagentParentId && !this.archivedIds.includes(session) && !!item.id &&
+      item.placement === 'queued' && item.editableText !== undefined && item.queueOwner !== undefined &&
+      item.queueOwner === this.activity.queueOwner &&
+      !this.activity.queued.some((row: QueuedItem): boolean => row.id === item.id && row.placement === 'queued');
+  }
+
   async removeQueuedItem(itemId: string, observed?: QueuedItem): Promise<boolean> {
     return await this.updateQueue(queueRemoveAction(), itemId, observed);
   }

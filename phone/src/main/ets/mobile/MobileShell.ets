@@ -12594,6 +12594,26 @@ export struct MobileShell {
     this.showSheet(name);
   }
 
+  private returnQueuedEdit(item: QueuedItem, draft: string): boolean {
+    if (this.sheet !== 'turnQueue' || !this.featureSheetVisible || this.sheetDismissing ||
+      !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration) ||
+      this.sending || this.attachBusy || this.dictationActive() || !this.snap.connected ||
+      this.snap.subagentReadOnly || this.archiveSendBlocked() ||
+      !this.hub.canReturnQueuedEdit(this.composerSession, item)) { return false; }
+    const input = this.sessionInput;
+    if (input.draftHost !== this.composerHost || input.draftSession !== this.composerSession ||
+      !draft.trim() || draft === item.editableText) { return false; }
+    // Keep existing wire references intact. Text from the queue is appended as plain input.
+    const clean = new MobileReferenceEditor(draft.replace(/[\uE100-\uE11D\uFFFC]/g, '')).display;
+    if (!clean.trim()) { return false; }
+    const next = input.text ? input.text + '\n' + clean : clean;
+    this.editSessionInput(next);
+    input.caret = next.length;
+    this.syncEditor();
+    this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_queue_returned') });
+    return true;
+  }
+
   private async changeQueued(action: string, item: QueuedItem, text: string): Promise<boolean> {
     if (this.sheet !== 'turnQueue' || !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)) {
       return false;
@@ -28792,6 +28812,7 @@ export struct MobileShell {
       } else if (this.sheet === 'turnQueue') {
         MobileQueuePanel({
           items: this.snap.queued, running: this.snap.running,
+          returnEdit: (item: QueuedItem, draft: string): boolean => this.returnQueuedEdit(item, draft),
           perform: (operation: string, item: QueuedItem, text: string): Promise<boolean> => this.changeQueued(operation, item, text)
         })
       } else if (this.sheet === 'turnTodos') {
@@ -29357,8 +29378,8 @@ export struct MobileShell {
             ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' || this.sheet === 'planPreview' ||
               this.sheet === 'sentDocument' || this.sheet === 'files'
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
-            : this.sheet === 'goal' || this.sheet === 'sessionGoal' || this.sheet === 'officeReveal' ? SheetKeyboardAvoidMode.RESIZE_ONLY
-            : this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'
+            : this.sheet === 'goal' || this.sheet === 'sessionGoal' || this.sheet === 'officeReveal' || this.sheet === 'turnQueue' ? SheetKeyboardAvoidMode.RESIZE_ONLY
+            : this.sheet === 'terminal' || this.sheet === 'historyImage'
               ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
           height: this.sheet === 'settings' && (this.settingsTab === 'theme' || this.settingsTab === 'style')
             ? 384
@@ -29366,6 +29387,7 @@ export struct MobileShell {
             : this.sheet === 'sentDocument' ? SheetSize.LARGE
             : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
             : this.sheet === 'changeReview' ? SheetSize.LARGE
+            : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86))
             : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
             : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
             : this.sheet === 'compactPreview' ? SheetSize.LARGE

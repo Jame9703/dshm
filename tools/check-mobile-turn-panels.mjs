@@ -8,6 +8,7 @@ import {compileActivity,activitySource} from './lib/mobile-session-activity.mjs'
 
 const read=n=>readFileSync(new URL('../phone/src/main/ets/mobile/'+n+'.ets',import.meta.url),'utf8');
 const shell=read('MobileShell'), panels=read('MobileTurnPanels');
+const hubSource=readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets',import.meta.url),'utf8');
 
 function member(text,name) {
   const m=text.match(new RegExp('^  (?:private )?(?:async )?'+name+'\\([\\s\\S]*?^  \\}', 'm'));
@@ -20,11 +21,176 @@ function functions(source,name) {
   return m[0];
 }
 
+async function verifyQueueReturn(Panel,view,q) {
+  assert.match(view, /@Watch\('onItemsChanged'\)\s+items:/);
+  assert.match(view, /mobile_queue_copy[\s\S]*?copyMobileText\(this\.getUIContext\(\), this\.draft\)/);
+  const draft='  草稿\n第二行 🚀  ';
+  const setup=(accept=true)=>{
+    const returned=[];
+    const panel=Object.assign(new Panel(),{items:[{...q}],active:true,running:true,busy:'',failed:false,
+      returnBlocked:false,returnEdit(item,text){
+        returned.push([item,text]);
+        if(returned.length===1) panel.onItemsChanged();
+        return accept;
+      }});
+    panel.startEdit(q);
+    panel.draft=draft;
+    const update=items=>{panel.items=items;panel.onItemsChanged();};
+    return {panel,returned,update};
+  };
+  for(const items of [[],[{...q,placement:'steering'}],[{...q,id:'other'}]]){
+    const {panel,returned,update}=setup();
+    update(items);update(items);
+    assert.deepEqual(returned,[[q,draft]],'离队或转为引导后仅回填一次，保留空格与换行');
+    assert.equal(panel.editItem,undefined);
+    assert.equal(panel.draft,'');
+  }
+  for(const result of ['saved','failed','threw']){
+    const {panel,returned,update}=setup();
+    const pending=Promise.withResolvers();
+    panel.perform=()=>pending.promise;
+    const saving=panel.run('edit',q);
+    assert.equal(panel.busy,q.id);
+    update([]);
+    assert.deepEqual(returned,[],'保存尚未结束，先等待保存结果');
+    assert.equal(panel.draft,draft);
+    if(result==='threw') pending.reject(new Error('save failed'));
+    else pending.resolve(result==='saved');
+    await saving;
+    assert.equal(panel.busy,'');
+    const expected=result==='saved'?[]:[[q,draft]];
+    assert.deepEqual(returned,expected,'保存完成后无需等下一次队列变化');
+    update([]);
+    assert.deepEqual(returned,expected);
+    assert.equal(panel.editItem,undefined);
+  }
+  for(const change of [{text:'B'},{editableText:'B'},{queueOwner:2}]){
+    const {panel,returned,update}=setup();
+    update([{...q,...change}]);
+    assert.deepEqual(returned,[],'同 id 的队列项有变化时不得覆盖');
+    assert.equal(panel.draft,draft);
+    assert.equal(panel.current(q),false);
+  }
+  for(const value of [q.editableText,'  \n']){
+    const {panel,returned,update}=setup();
+    panel.draft=value;
+    update([]);
+    assert.deepEqual(returned,[]);
+    assert.equal(panel.editItem,undefined);
+  }
+  {
+    const {panel,returned,update}=setup();
+    panel.closeEdit();
+    update([]);
+    assert.deepEqual(returned,[],'用户主动取消后不回填');
+  }
+  {
+    const {panel,returned,update}=setup();
+    panel.perform=async op=>{update([]);return op==='remove';};
+    await panel.run('remove',q);
+    update([]);
+    assert.deepEqual(returned,[],'主动删除成功后不回填');
+    assert.equal(panel.editItem,undefined);
+  }
+  {
+    const {panel,returned,update}=setup(false);
+    update([]);update([]);
+    assert.deepEqual(returned,[[q,draft]],'拒绝回填后不重复尝试');
+    assert.equal(panel.editItem,q);
+    assert.equal(panel.current(q),false);
+    assert.equal(panel.draft,draft,'保留原文供复制');
+    panel.closeEdit();
+    update([q]);
+    panel.startEdit(q);
+    panel.draft='another';
+    update([]);
+    assert.deepEqual(returned,[[q,draft],[q,'another']],'新一轮编辑可再次回填');
+  }
+  {
+    const {panel,returned,update}=setup();
+    panel.active=false;
+    update([]);
+    assert.deepEqual(returned,[],'已关闭面板不回填');
+  }
+}
+
+function verifyComposerReturn(body,hubText) {
+  assert.match(body,/returnEdit: .*=> this\.returnQueuedEdit\(item, draft\)/);
+  const {SessionActivity}=compileActivity(activitySource);
+  const {Hub,Shell}=runInNewContext(stripTypeScriptTypes([
+    read('MobileReferenceEditor').replace(/^export /gm,''),
+    'class Hub{',member(hubText,'canReturnQueuedEdit'),'}',
+    'class Shell{',...['messageSessionCurrent','archiveBlockStateFor','archiveSendBlocked','returnQueuedEdit']
+      .map(name=>member(body,name)),'}','({Hub,Shell})'
+  ].join('\n')),{$r:key=>key});
+  const draft=' 编辑后\n保留空格 🚀 ';
+  function setup(){
+    const activity=new SessionActivity();
+    const item={id:'f',queueOwner:activity.queueOwner,placement:'queued',text:'A',editableText:'A'};
+    const live={selectedSessionId:'session',connected:true,subagentParentId:'',subagentReadOnly:false,
+      queued:[],archivedSessionIds:[],attachments:[]};
+    const hub=Object.assign(new Hub(),{selectedSessionId:'session',activity,unaryReady:true,controlReady:true,archivedIds:[],
+      selectedSubagentParentId:'',snapshot:()=>live});
+    const writes=[];
+    const ctl=Object.assign(new Shell(),{hub,snap:{...live},active:true,detailOpen:true,sheet:'turnQueue',
+      appForegroundActive:true,composerKey:'A',turnPanelOwner:'A',composerSession:'session',
+      activeHostId:'h',composerHost:'h',connectGeneration:42,turnPanelGeneration:42,
+      featureSheetVisible:true,sessionInput:{text:'',caret:0,draftHost:'h',draftSession:'session'},dictationActive:()=>false,
+      editSessionInput(text){writes.push(text);this.sessionInput.text=text;},
+      syncEditor(){this.synced=this.sessionInput.text;},
+      getUIContext:()=>({getPromptAction:()=>({showToast(){}})})});
+    return {ctl,hub,live,item,writes};
+  }
+  const wire='@[已有](dsh-session:IjEi)';
+  for(const steering of [false,true]){
+    const {ctl,hub,item,writes}=setup();
+    const prefix=steering?wire:'';
+    ctl.sessionInput.text=prefix;
+    hub.activity.queued=[{...item,id:'other'}];
+    if(steering) hub.activity.queued.push({...item,placement:'steering'});
+    const text=steering?'@[新增](dsh-session:IjIi)\uE100\uFFFC\uE11D':draft;
+    const expected=steering?wire+'\n@新增':draft;
+    assert.equal(ctl.returnQueuedEdit(item,text),true);
+    assert.deepEqual(writes,[expected],'保留原有引用，仅将新内容作为纯文本追加一次');
+    assert.equal(ctl.sessionInput.caret,expected.length);
+    assert.equal(ctl.synced,expected);
+  }
+  function blocked(name,change,text=draft){
+    const state=setup();
+    const {ctl,item,writes}=state;
+    ctl.sessionInput.text=wire;
+    change(state);
+    assert.equal(ctl.returnQueuedEdit(item,text),false,name);
+    assert.deepEqual(writes,[],name);
+    assert.equal(ctl.sessionInput.text,wire);
+    assert.equal(ctl.sessionInput.caret,0);
+  }
+  for(const [target,fields] of [
+    ['ctl',{active:false,turnPanelOwner:'other',turnPanelGeneration:41,activeHostId:'other',sheet:'',
+      featureSheetVisible:false,sheetDismissing:true,sending:true,attachBusy:true,dictationActive:()=>true}],
+    ['hub',{unaryReady:false,controlReady:false,selectedSessionId:'other',selectedSubagentParentId:'parent',
+      archivedIds:['session']}],
+    ['live',{selectedSessionId:'other',archivedSessionIds:['session']}],
+    ['item',{id:'',placement:'steering',editableText:undefined,queueOwner:undefined}]
+  ]){
+    for(const [key,value] of Object.entries(fields)){
+      blocked(target+'.'+key,state=>{state[target][key]=value;});
+    }
+  }
+  for(const key of ['draftHost','draftSession']) blocked(key,({ctl})=>{ctl.sessionInput[key]='other';});
+  for(const [key,value] of Object.entries({connected:false,subagentReadOnly:true,archivedSessionIds:['session']})){
+    blocked('snap.'+key,({ctl})=>{ctl.snap[key]=value;});
+  }
+  blocked('切换后返回同会话，旧队列已失效',({hub})=>{hub.activity=new SessionActivity();});
+  blocked('同 id 尚未离队',({hub,item})=>{hub.activity.queued=[{...item,text:'changed'}];});
+  for(const text of ['A',' \n','\uE100\uFFFC']) blocked('无新文本',()=>{},text);
+}
+
 async function verify(body,view,model) {
   const {SessionActivity}=compileActivity(model);
   const real=runInNewContext(stripTypeScriptTypes([
     functions(view,'todoSummary'),functions(view,'sameQueuedVersion'),
-    'class Panel{',...['current','startEdit','closeEdit','run'].map(n=>member(view,n)),'}',
+    'class Panel{',...['current','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
     'class Shell{',...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
     '({Panel,Shell,todoSummary})'
   ].join('\n')),{Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
@@ -56,6 +222,7 @@ async function verify(body,view,model) {
 
   const calls=[];
   const q={id:'f',queueOwner:1,placement:'queued',text:'A',editableText:'A'};
+  await verifyQueueReturn(real.Panel,view,q);
   const panel=Object.assign(new real.Panel(),{items:[{...q}],active:true, busy:'', running:true,failed:false,
     perform:async(...args)=>{calls.push(args);return false;}});
   panel.startEdit({...q,placement:'steering'});
@@ -133,7 +300,28 @@ async function verify(body,view,model) {
   assert.match(body,/if \(this\.snap\.subagentReadOnly\) \{[\s\S]*?mobile_agent_back[\s\S]*?else \{\s+this\.ConversationComposer/);
 }
 await verify(shell,panels,activitySource);
+verifyComposerReturn(shell,hubSource);
 if(process.argv.includes('--self-test')){
+  for(const [name,from,to] of [
+    ['returnQueuedEdit',"input.text + '\\n' + clean",'clean'],
+    ['returnQueuedEdit','input.draftHost !== this.composerHost','false'],
+    ['returnQueuedEdit','!this.snap.connected','false'],
+    ['returnQueuedEdit','this.archiveSendBlocked()','false'],
+    ['returnQueuedEdit','input.caret = next.length','input.caret = 0'],
+    ['canReturnQueuedEdit','this.controlReady','true'],
+    ['canReturnQueuedEdit','this.unaryReady','true'],
+    ['canReturnQueuedEdit','this.selectedSessionId === session','true'],
+    ['canReturnQueuedEdit','!this.archivedIds.includes(session)','true'],
+    ['canReturnQueuedEdit','item.queueOwner === this.activity.queueOwner','true'],
+    ['canReturnQueuedEdit',"row.placement === 'queued'",'false']
+  ]){
+    const isHub=name==='canReturnQueuedEdit';
+    const source=isHub?hubSource:shell;
+    const method=member(source,name);
+    const mutant=source.replace(method,method.replace(from,to));
+    assert.notEqual(mutant,source,from);
+    assert.throws(()=>verifyComposerReturn(isHub?shell:mutant,isHub?mutant:hubSource),assert.AssertionError,from);
+  }
   for(const [from,to] of [
     ['draft !== this.sessionInput || !this.messageSessionCurrent','!this.messageSessionCurrent'],
     ['!item.streaming\n          && item.speaker','true\n          && item.speaker'],
@@ -144,7 +332,20 @@ if(process.argv.includes('--self-test')){
     assert.notEqual(mutant,shell);
     await assert.rejects(verify(mutant,panels,activitySource),assert.AssertionError,from);
   }
-  await assert.rejects(verify(shell,panels.replace('original.queueOwner === current.queueOwner','true'),activitySource),assert.AssertionError);
+  for(const [from,to] of [
+    ['original.queueOwner === current.queueOwner','true'],
+    ["@Watch('onItemsChanged')",''],
+    ['copyMobileText(this.getUIContext(), this.draft)','copyMobileText(this.getUIContext(), item.text)'],
+    ['this.returnEdit(original, this.draft)', 'this.returnEdit(original, original.text)'],
+    ['this.busy || this.returnBlocked', 'this.returnBlocked'],
+    ['this.returnBlocked = true;', 'this.returnBlocked = false;'],
+    ["item.id === original.id && item.placement === 'queued'", 'item.id === original.id'],
+    ['this.onItemsChanged();', '']
+  ]){
+    const mutant=panels.replace(from,to);
+    assert.notEqual(mutant,panels,from);
+    await assert.rejects(verify(shell,mutant,activitySource),assert.AssertionError,from);
+  }
   await assert.rejects(verify(shell,panels,activitySource.replace('this.todos = list;', 'this.todos = [];')),assert.AssertionError);
 }
-console.log('PASS 轮次任务、待发编辑、单次授权、选文引用、子代理与会话作用域');
+console.log('PASS 轮次任务、待发编辑与离队回填、单次授权、选文引用、子代理与会话作用域');

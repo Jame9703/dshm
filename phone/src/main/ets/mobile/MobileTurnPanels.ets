@@ -70,15 +70,18 @@ function sameQueuedVersion(current: QueuedItem, original: QueuedItem): boolean {
 
 @Component
 export struct MobileQueuePanel {
-  @Prop items: QueuedItem[] = [];
+  @Prop @Watch('onItemsChanged') items: QueuedItem[] = [];
   @Prop running: boolean = false;
   perform: (operation: string, item: QueuedItem, text: string) => Promise<boolean> =
     (_operation: string, _item: QueuedItem, _text: string): Promise<boolean> => Promise.resolve(false);
+  returnEdit: (item: QueuedItem, draft: string) => boolean =
+    (_item: QueuedItem, _draft: string): boolean => false;
   @State private editItem: QueuedItem | undefined = undefined;
   @State private draft: string = '';
   @State private failed: boolean = false;
   @State private busy: string = '';
   private active: boolean = false;
+  private returnBlocked: boolean = false;
 
   aboutToAppear(): void { this.active = true; }
 
@@ -90,6 +93,7 @@ export struct MobileQueuePanel {
 
   private startEdit(item: QueuedItem): void {
     if (this.busy || item.editableText === undefined || item.placement !== 'queued' || !this.current(item)) { return; }
+    this.returnBlocked = false;
     this.failed = false;
     this.editItem = item;
     this.draft = item.editableText;
@@ -99,6 +103,24 @@ export struct MobileQueuePanel {
     this.editItem = undefined;
     this.draft = '';
     this.failed = false;
+  }
+
+  private onItemsChanged(): void {
+    const original: QueuedItem | undefined = this.editItem;
+    if (!this.active || this.busy || this.returnBlocked || original === undefined) { return; }
+    // 同一条消息被其他端改写时保留编辑内容；转为插话才算离开待发队列。
+    if (this.items.some((item: QueuedItem): boolean => item.id === original.id && item.placement === 'queued')) {
+      return;
+    }
+    if (!this.draft.trim() || this.draft === original.editableText) {
+      this.closeEdit();
+      return;
+    }
+    // 先锁定本次编辑，避免回填触发同步刷新。拒写时仍可在过期提示下复制。
+    this.returnBlocked = true;
+    if (this.returnEdit(original, this.draft)) {
+      this.closeEdit();
+    }
   }
 
   private async run(operation: string, item: QueuedItem): Promise<void> {
@@ -119,7 +141,11 @@ export struct MobileQueuePanel {
     } catch (e) {
       if (this.active) { this.failed = true; }
     } finally {
-      if (this.active) { this.busy = ''; }
+      if (this.active) {
+        this.busy = '';
+        // 队列更新可能早于保存回执。成功时编辑已关闭，失败时再检查是否已离队。
+        this.onItemsChanged();
+      }
     }
   }
 

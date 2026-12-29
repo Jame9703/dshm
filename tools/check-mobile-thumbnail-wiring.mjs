@@ -284,7 +284,7 @@ function verifyStatic(source) {
   assert.doesNotMatch(assistantGallery, /\bImage\(/, '助手图片画廊不得另建脱离缩略图对象身份的 Image 加载');
 
   // 历史图片 OCR 浮窗与终端共用键盘避让；插回草稿返回会话后重测既有 TextArea 原生行数。
-  assert.ok(source.includes(": this.sheet === 'terminal' || this.sheet === 'turnQueue' || this.sheet === 'historyImage'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,"),
+  assert.ok(source.includes(": this.sheet === 'terminal' || this.sheet === 'historyImage'\n              ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,"),
     'historyImage 浮窗必须与 terminal 相同使用 TRANSLATE_AND_RESIZE');
   assert.ok(source.includes("this.sheet === 'sentDocument' || this.sheet === 'files'\n              ? SheetKeyboardAvoidMode.RESIZE_ONLY"),
     '顶部搜索时文件和附件预览均需为底栏保留键盘上方空间');

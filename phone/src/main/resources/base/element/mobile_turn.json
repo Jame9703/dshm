@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_queue_returned", "value": "未保存的修改已放回输入框" },
     {
       "name": "chat_quote",
       "value": "引用"
@@ -46,7 +47,7 @@
     },
     {
       "name": "mobile_queue_hint",
-      "value": "在执行前修改、插话或移除消息"
+      "value": "消息取走后，未保存的修改会放回输入框"
     },
     {
       "name": "mobile_queue_pending",
