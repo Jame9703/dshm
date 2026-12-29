@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_text_long_line", "value": "单行内容过长，无法分页预览，可保存原件后查看。" },
+    { "name": "mobile_text_unavailable", "value": "无法按 UTF-8 文本预览，可保存原件后查看。" },
     { "name": "mobile_find_file", "value": "在文件中查找" },
     { "name": "mobile_find_prev", "value": "上一处" },
     { "name": "mobile_find_next", "value": "下一处" },

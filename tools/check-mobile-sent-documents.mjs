@@ -164,19 +164,73 @@ async function verifyActions(page) {
 }
 async function verifyTextPreview(component) {
   const code = [previewTypes, component.slice(component.indexOf('const TEXT_PREVIEW_LIMIT_BYTES'), component.indexOf('export interface SentDocument')),
-    'class Reader {',method(component,'load'),'}','({Reader,isDocumentAttachment})'].join('\n');
+    mobile('TextPages').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
+    'class Reader {', ...['load','showTextPage','turnPage','aboutToDisappear','action'].map(n=>method(component,n)),
+    '}','({Reader,isDocumentAttachment})'].join('\n');
+  let delay;
+  let canceled = 0;
+  class Task {
+    static isCanceled() { return false; }
+    constructor(fn, bytes) { this.run = () => fn(bytes); }
+  }
   const {Reader, isDocumentAttachment} = runInNewContext(stripTypeScriptTypes(code), {
+    taskpool:{Task,execute:task=>delay ? delay.promise : task.run(),cancel:()=>canceled++},
     PreviewKind:{ BINARY:'binary', MARKDOWN:'markdown', TEXT:'text' },
     util:{TextDecoder:{create:(charset,opts)=>({decodeToString:bytes=>new TextDecoder(charset,opts).decode(bytes)})}}
   });
   const load = async (name, raw) => {
-    const data = Buffer.from(raw);
-    const view = Object.assign(new Reader(), {alive:true,document:{name,size:data.length,current:()=>true,read:async()=>data}});
+    const data = Uint8Array.from(Buffer.from(raw));
+    const view = Object.assign(new Reader(), {alive:true,loadEpoch:0,document:{name,size:data.length,current:()=>true,read:async()=>data}});
     await view.load();
     assert.equal(view.phase,'ready');
     assert.equal(view.bytes,data);
     return view.page;
   };
+  const line = '中'.repeat(31) + 'QATEST\r\n';
+  const raw = Uint8Array.from(Buffer.from(line.repeat(6000) + 'last'));
+  const saved = [];
+  const doc = {name:'big.log',size:raw.length,current:()=>true,read:async()=>raw,
+    save:async data=>saved.push(data), reuse:async data=>saved.push(data)};
+  const ui = Object.assign(new Reader(), {alive:true,loadEpoch:0,document:doc});
+  await ui.load();
+  assert.equal(ui.page.nextLine, 1001);
+  assert.equal(ui.page.text,line.repeat(1000));
+  ui.turnPage(3001);
+  assert.equal(ui.page.startLine,1);
+  ui.turnPage(1001);
+  assert.equal(ui.page.startLine,1001);
+  doc.current=()=>false;
+  ui.turnPage(2001);
+  assert.equal(ui.page.startLine,1001);
+  doc.current=()=>true;
+  for(let n=2001;n<=6001;n+=1000)ui.turnPage(n);
+  assert.equal(ui.page.text,'last');
+  assert.equal(ui.page.nextLine,undefined);
+  ui.turnPage(5001);
+  assert.equal(ui.page.text,line.repeat(1000));
+  await ui.action(true); await ui.action(false);
+  assert.equal(saved.length,2);
+  assert.equal(saved[0],raw);
+  assert.equal(saved[1],raw);
+  const first = delay = Promise.withResolvers();
+  const stale = ui.load();
+  await new Promise(setImmediate);
+  ui.aboutToDisappear();
+  assert.equal(canceled,1);
+  ui.alive=true;
+  delay = Promise.withResolvers();
+  const latest = ui.load();
+  await new Promise(setImmediate);
+  const active = ui.indexTask;
+  first.resolve('long');
+  await stale;
+  assert.equal(ui.indexTask,active);
+  assert.equal(ui.phase,'loading');
+  delay.resolve(active.run());
+  await latest;
+  assert.equal(ui.phase,'ready');
+  assert.equal(ui.page.startLine,1);
+  delay = undefined;
   for (const bad of ['a.zip','test.bin','f.js.exe','../a.ts','a\\file.md','https://host/a.yml','a\0.toml','x\n.txt']) {
     assert.equal(isDocumentAttachment(bad),false,bad);
   }

@@ -74,6 +74,11 @@ function checkFind(reader) {
   ui.page = { path: '/a', text: 'next\nDog' };
   ui.onPage();
   assert.equal(ui.matchRow, 1);
+  ui.page = { path: '/a', text: 'no match' };
+  ui.onPage();
+  frames.splice(0).forEach(fn => fn());
+  assert.deepEqual(jumps.splice(0), [0], '没有命中时从新页的第一行开始');
+  assert.equal(ui.findTerm, 'dog');
   ui.searchPage(true);
   const delayed = timers.get(ui.findTimer);
   ui.page = { path: '/b', text: 'other dog' };
@@ -85,6 +90,12 @@ function checkFind(reader) {
   assert.equal(ui.matchRow, -1);
   assert.equal(timers.size, 0);
   assert.deepEqual(jumps, []);
+  ui.markdown = true;
+  ui.canRender = () => true;
+  ui.openFind();
+  assert.equal(ui.markdown, false);
+  ui.closeFind();
+  assert.equal(ui.markdown, true, '关闭查找恢复排版视图');
   assert.match(reader, /Span\(line\.slice\(this\.matches\[this\.matchIndex\]\.start,[\s\S]*?textBackgroundStyle/);
   assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
 }

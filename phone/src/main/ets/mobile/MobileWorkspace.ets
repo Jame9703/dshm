@@ -308,6 +308,7 @@ export struct MobileFileReader {
   private findTimer: number = -1;
   private findEpoch: number = 0;
   private findPath: string = '';
+  private findWasMarkdown: boolean = false;
   private rows: RowListDataSource<string> = new RowListDataSource<string>();
   private controller: Scroller = new Scroller();
   private live: boolean = false;
@@ -362,7 +363,17 @@ export struct MobileFileReader {
     this.lines = lines;
     this.rows.setData(lines);
     this.lineCount = lines.length;
-    if (this.finding) { this.searchPage(); return; }
+    if (this.finding) {
+      this.searchPage();
+      // Without a match a new page must not inherit the old page's scroll offset.
+      if (!this.matches.length) {
+        const epoch: number = this.findEpoch;
+        this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+          if (this.live && this.finding && epoch === this.findEpoch) this.controller.scrollToIndex(0, false, ScrollAlign.START);
+        }));
+      }
+      return;
+    }
     this.markdown = this.canRender() && (this.page.focusLine ?? 0) <= 1;
     this.locateLine();
   }
@@ -389,6 +400,8 @@ export struct MobileFileReader {
   private closeFind(): void {
     this.cancelFind();
     this.finding = false;
+    if (this.findWasMarkdown && this.findPath === this.page.path && this.canRender()) this.markdown = true;
+    this.findWasMarkdown = false;
     this.findTerm = '';
     this.matchCase = false;
     this.wholeWord = false;
@@ -398,6 +411,7 @@ export struct MobileFileReader {
   }
 
   private openFind(): void {
+    this.findWasMarkdown = this.markdown;
     this.finding = true;
     this.markdown = false;
   }

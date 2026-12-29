@@ -1,4 +1,6 @@
-import { util } from '@kit.ArkTS';
+import { taskpool, util } from '@kit.ArkTS';
+import { indexTextPages } from './MobileTextPages';
+import type { TextPageSpan } from './MobileTextPages';
 import { PreviewKind, isTextAttachment } from 'appstate';
 import type { FilePreview } from 'appstate';
 import { Light } from './MobileTheme';
@@ -54,7 +56,12 @@ export struct MobileSentDocument {
   @State private phase: string = 'loading';
   @State private imageSource: string = '';
   @State private imageBusy: boolean = false;
-  private page?: FilePreview;
+  @State private page: FilePreview | undefined = undefined;
+  @State private largeNotice: string = '';
+  private indexTask?: taskpool.Task;
+  private loadEpoch: number = 0;
+  private ranges: TextPageSpan[] = [];
+  private pageIndex: number = 0;
   private bytes?: Uint8Array;
   private alive: boolean = false;
 
@@ -65,21 +72,56 @@ export struct MobileSentDocument {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.loadEpoch++;
+    if (this.indexTask) {
+      try { taskpool.cancel(this.indexTask); } catch (_err) { /* It may have completed already. */ }
+      this.indexTask = undefined;
+    }
+    this.ranges = [];
     this.imageSource = '';
     this.bytes = undefined;
     this.page = undefined;
   }
 
+  private showTextPage(index: number): boolean {
+    const data = this.bytes;
+    const doc = this.document;
+    if (!this.alive || !data || !doc.current() || index < 0 || index >= this.ranges.length) return false;
+    const span = this.ranges[index];
+    if (span.start < 0 || span.end > data.byteLength || span.end <= span.start) return false;
+    const text = decodePlainText(data.subarray(span.start, span.end));
+    if (text === undefined) return false;
+    const page: FilePreview = {
+      path: doc.name, name: doc.name, size: doc.size, kind: PreviewKind.TEXT,
+      text: text, language: '', note: '', truncated: true, startLine: span.line
+    };
+    if (index > 0) page.previousLine = this.ranges[index - 1].line;
+    if (index + 1 < this.ranges.length) page.nextLine = this.ranges[index + 1].line;
+    this.pageIndex = index;
+    this.page = page;
+    return true;
+  }
+
+  private turnPage(line: number): void {
+    const page = this.page;
+    if (!page || this.phase !== 'ready' || !this.ranges.length) return;
+    if (line === page.previousLine) this.showTextPage(this.pageIndex - 1);
+    else if (line === page.nextLine) this.showTextPage(this.pageIndex + 1);
+  }
+
   private async load(): Promise<void> {
     const doc = this.document;
+    const epoch = ++this.loadEpoch;
+    this.largeNotice = '';
+    this.ranges = [];
     this.phase = 'loading';
     try {
       const data = await doc.read();
-      if (!this.alive) { return; }
+      if (!this.alive || epoch !== this.loadEpoch || this.document !== doc) { return; }
       if (!doc.current() || !data || data.byteLength !== doc.size) { this.phase = 'failed'; return; }
       if (doc.draft && doc.image) {
         const encoded = await new util.Base64Helper().encodeToString(data);
-        if (!this.alive || !doc.current()) { return; }
+        if (!this.alive || epoch !== this.loadEpoch || this.document !== doc || !doc.current()) { return; }
         const mime = encoded.startsWith('iVBORw0KGgo') ? 'image/png' : encoded.startsWith('/9j/') ? 'image/jpeg' :
           /^R0lGOD[dl]h/.test(encoded) ? 'image/gif' : /^UklGR[g-v].{4}[BFJNRVZdhlptx159]XRUJQ/.test(encoded) ? 'image/webp' : '';
         if (!mime) { this.phase = 'failed'; return; }
@@ -99,11 +141,40 @@ export struct MobileSentDocument {
         }
         // Invalid text stays BINARY: only original bytes can be saved or reused.
       }
-      this.page = page;
       this.bytes = data;
+      if (doc.size > TEXT_PREVIEW_LIMIT_BYTES && doc.size <= 16777216 && isTextAttachment(doc.name)) {
+        // Send a separate buffer: Save and Reuse must retain the original bytes.
+        this.largeNotice = 'invalid';
+        try {
+          const task = new taskpool.Task(indexTextPages, data.slice().buffer);
+          this.indexTask = task;
+          const result = await taskpool.execute(task);
+          if (this.indexTask !== task || !this.alive || this.document !== doc || epoch !== this.loadEpoch) return;
+          if (!doc.current()) { this.phase = 'failed'; return; }
+          if (result === 'long') {
+            this.largeNotice = 'long';
+          } else if (typeof result === 'string' && result) {
+            const spans: TextPageSpan[] = JSON.parse(result);
+            if (Array.isArray(spans) && spans.length && spans[0].start === 0 &&
+              spans[spans.length - 1].end === data.byteLength) {
+              this.ranges = spans;
+              if (this.showTextPage(0)) {
+                this.largeNotice = '';
+                this.phase = 'ready';
+                return;
+              }
+            }
+          }
+        } catch (_err) { /* Keep the original file accessible if indexing failed. */ }
+        finally { if (epoch === this.loadEpoch) this.indexTask = undefined; }
+        if (!this.alive || this.document !== doc || epoch !== this.loadEpoch) return;
+        if (!doc.current()) { this.phase = 'failed'; return; }
+        this.ranges = [];
+      }
+      this.page = page;
       this.phase = 'ready';
     } catch (_err) {
-      if (this.alive) { this.phase = 'failed'; }
+      if (this.alive && this.document === doc && epoch === this.loadEpoch) { this.phase = 'failed'; }
     }
   }
 
@@ -146,7 +217,12 @@ export struct MobileSentDocument {
           onImageAction: (action: string): void => { this.imageAction(action).catch((_err: Object) => {}); }
         }).width('100%').layoutWeight(1)
       } else if (this.phase === 'ready' && this.page) {
+        if (this.largeNotice) {
+          Text(this.largeNotice === 'long' ? $r('app.string.mobile_text_long_line') : $r('app.string.mobile_text_unavailable'))
+            .fontSize(13).fontColor(Light.TEXT_SECONDARY).width('100%').padding({ left: 14, right: 14 })
+        }
         MobileFileReader({
+          onPageRequest: (line: number): void => { this.turnPage(line); },
           page: this.page, sent: true, readOnly: this.readOnly || this.document.draft === true, attaching: this.busy,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily,
           readDocument: (path: string): Promise<Uint8Array | undefined> => this.readCopy(path),
