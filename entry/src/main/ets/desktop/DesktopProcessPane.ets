@@ -678,6 +678,36 @@ export struct DesktopProcessPane {
     return this.stepPresentation(row).summary;
   }
 
+  private stepHasSummary(row: DesktopToolStep): boolean {
+    const summary = this.stepSummaryOrBlank(row);
+    return typeof summary !== 'string' || summary.length > 0;
+  }
+
+  /** ioCard code-block-small 行高：默认 codeSize 11 对应 16（WebUI markdown-code-block-small）。 */
+  private codeLineHeight(): number {
+    return this.codeSize + 5;
+  }
+
+  /** 唯一可见输出文本：纯空白输出不算内容；无输出时回退到错误信息，避免空白 OUT 占位。 */
+  private stepOutputText(row: DesktopToolStep): string {
+    if (row.item.toolOutput.trim().length > 0) { return row.item.toolOutput; }
+    if (row.error.trim().length > 0) { return row.error; }
+    return '';
+  }
+
+  /** 普通行保留 IN/OUT；diff 行对齐 ToolRow.tsx:350-361，仅失败/拒绝时渲染错误输出。 */
+  private stepOutputVisible(row: DesktopToolStep, diffOnly: boolean): boolean {
+    if (this.stepOutputText(row).length === 0) { return false; }
+    if (!diffOnly) { return true; }
+    return row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED;
+  }
+
+  /** ToolCallTree.module.css nested：每级 22 外边距 + 8 内边距；窄栏封顶 4 级，避免深层缩进挤没内容宽度。 */
+  private stepIndent(row: DesktopToolStep): number {
+    const level = Math.min(row.depth, 4);
+    return level <= 0 ? 0 : 22 + (level - 1) * 30;
+  }
+
   private structuredQuestion(row: DesktopToolStep): boolean {
     return this.stepPresentation(row).question;
   }
@@ -804,8 +834,8 @@ export struct DesktopProcessPane {
   }
 
   @Builder
-  private FileReview(row: DesktopToolStep) {
-    ForEach(this.filePreviews(row), (preview: DesktopProcessDiffPreview): void => {
+  private FileReview(row: DesktopToolStep, previews: DesktopProcessDiffPreview[]) {
+    ForEach(previews, (preview: DesktopProcessDiffPreview): void => {
       Column({ space: 4 }) {
         // DiffBlock.tsx:200 用 CodeCard `.card`（CodeCard.module.css:1-8：无描边、radius-lg、markdown-code-block 面）
         // + DiffBlock.module.css:5-18 `.body` padding 6/0/20、`.line` padding 0 22。
@@ -826,45 +856,64 @@ export struct DesktopProcessPane {
     }, (preview: DesktopProcessDiffPreview): string => row.id + ':' + preview.stage + ':' + (row.diffRevision ?? 0))
   }
 
+  // 仅当预览完整展示了变更才隐藏重复的输入。文件列表或截断的 diff 仍需要原参数。
+  private needsToolInput(previews: DesktopProcessDiffPreview[]): boolean {
+    const preview = previews[0];
+    return !preview || preview.stage === 'planned-files' || preview.truncated ||
+      preview.files.length === 0 || preview.files.some((file: DesktopProcessDiffFile): boolean =>
+        file.truncated || file.lines.length === 0);
+  }
+
   @Builder
-  private Details(row: DesktopToolStep) {
+  private Details(row: DesktopToolStep, previews: DesktopProcessDiffPreview[]) {
+    this.FileReview(row, previews)
+    this.DetailsBody(row, this.needsToolInput(previews))
+  }
+
+  @Builder
+  private DetailsBody(row: DesktopToolStep, includeInput: boolean) {
     Column({ space: 4 }) {
       // WebUI ToolRow.module.css:247-268 的 ioCard：两列 grid（max-content + 1fr，gap 14）、
       // 0.5 边、16 圆角、markdown-code-block 面；两段各自 150 上限独立滚动（126 = 150 − 上下 12 内边距，
       // WebUI 的 150 是 border-box 的整段高度），IN/OUT 之间 0.5 分隔。
-      Column() {
-        if (row.item.toolArgs) {
-          Row({ space: 14 }) {
-            Text($r('app.string.desktop_process_arguments')).fontSize(Fs.CAPTION)
-              // ToolRow.module.css:247-252 `.ioLabel` 取 --dsw-alias-label-caption。
-              .fontColor($r('app.color.desktop_surface_label_caption'))
-            Scroll() {
-              Text(row.item.toolArgs).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16)
-                .fontColor($r('sys.color.font_secondary')).width('100%').copyOption(CopyOptions.LocalDevice)
-            }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
-            .fadingEdge(true)
-          }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
-        }
-        if (row.item.toolArgs && (row.item.toolOutput || row.error)) {
-          Divider().strokeWidth(0.5).color($r('app.color.desktop_hairline_l2')).width('100%')
-        }
-        if (row.item.toolOutput || row.error) {
-          Row({ space: 14 }) {
-            Text($r('app.string.desktop_process_result')).fontSize(Fs.CAPTION)
-              .fontColor($r('app.color.desktop_surface_label_caption'))
-            Scroll() {
-              Text(row.item.toolOutput || row.error).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16)
-                .fontColor(row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED ?
-                  $r('app.color.desktop_state_error_primary') : $r('sys.color.font_secondary'))
-                .width('100%').copyOption(CopyOptions.LocalDevice)
-            }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
-            .fadingEdge(true)
-          }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
-        }
-      }.alignItems(HorizontalAlign.Start).width('100%').borderRadius(Radius.L).clip(true)
-      // ToolRow.module.css:210 — ioCard 描边取 0.5px border-l1。
-      .border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
-      .backgroundColor($r('app.color.markdown_code_block_fill')).margin({ top: 4, bottom: 4, left: 4 })
+      if ((includeInput && row.item.toolArgs.length > 0) || this.stepOutputVisible(row, !includeInput)) {
+        Column() {
+          if (includeInput && row.item.toolArgs.length > 0) {
+            Row({ space: 14 }) {
+              Text($r('app.string.desktop_process_arguments')).fontFamily(this.codeFamily).fontSize(this.codeSize)
+                .lineHeight(this.codeLineHeight())
+                // ToolRow.module.css:247-252 `.ioLabel` 取 --dsw-alias-label-caption。
+                .fontColor($r('app.color.desktop_surface_label_caption'))
+              Scroll() {
+                Text(row.item.toolArgs).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(this.codeLineHeight())
+                  .fontColor($r('sys.color.font_secondary')).width('100%').copyOption(CopyOptions.LocalDevice)
+                  .wordBreak(WordBreak.BREAK_ALL)
+              }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
+              .fadingEdge(true)
+            }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+          }
+          if (includeInput && row.item.toolArgs.length > 0 && this.stepOutputVisible(row, false)) {
+            Divider().strokeWidth(0.5).color($r('app.color.desktop_hairline_l2')).width('100%')
+          }
+          if (this.stepOutputVisible(row, !includeInput)) {
+            Row({ space: 14 }) {
+              Text($r('app.string.desktop_process_result')).fontFamily(this.codeFamily).fontSize(this.codeSize)
+                .lineHeight(this.codeLineHeight())
+                .fontColor($r('app.color.desktop_surface_label_caption'))
+              Scroll() {
+                Text(this.stepOutputText(row)).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(this.codeLineHeight())
+                  .fontColor(row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED ?
+                    $r('app.color.desktop_state_error_primary') : $r('sys.color.font_secondary'))
+                  .width('100%').copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+              }.layoutWeight(1).constraintSize({ maxHeight: 126 }).scrollBar(BarState.Auto).align(Alignment.TopStart)
+              .fadingEdge(true)
+            }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%').borderRadius(Radius.L).clip(true)
+        // ToolRow.module.css:210 — ioCard 描边取 0.5px border-l1。
+        .border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
+        .backgroundColor($r('app.color.markdown_code_block_fill')).margin({ top: 4, bottom: 4, left: 4 })
+      }
       if (!this.localOnly && this.filePath(row)) {
         Button($r('app.string.desktop_process_open_file'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
           .focusBox(desktopFocusBox()).focusOnTouch(false)
@@ -1156,10 +1205,19 @@ export struct DesktopProcessPane {
 
   @Builder
   private Step(row: DesktopToolStep) {
-    // 外层只负责层级缩进，投影从实际内容左缘开始，嵌套工具也不占用缩进区。
-    Column() {
-      this.StepContent(row)
-    }.width('100%').padding({ left: 8 + Math.min(4, row.depth) * 12 })
+    // ToolCallTree.module.css nested：每级 22px 外边距 + 0.5px 左导线 + 8px 内边距（共 30px）；根行贴左。
+    if (row.depth > 0) {
+      Column() {
+        Column() {
+          this.StepContent(row)
+        }.width('100%').padding({ left: 8 })
+        .border({ width: { left: 0.5 }, color: $r('app.color.desktop_hairline_l2') })
+      }.width('100%').padding({ left: this.stepIndent(row) }).alignItems(HorizontalAlign.Start)
+    } else {
+      Column() {
+        this.StepContent(row)
+      }.width('100%')
+    }
   }
 
   @Builder
@@ -1230,7 +1288,7 @@ export struct DesktopProcessPane {
     .fadingEdge(true)
       .align(Alignment.TopStart).padding({ left: 20, right: 20, top: 16, bottom: 16 })
       .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 12 })
-      .backgroundColor($r('app.color.workspace_panel'))
+      .backgroundColor($r('app.color.workspace_panel')).margin({ top: 4, bottom: 4, left: 4 })
   }
 
   @Builder
@@ -1260,20 +1318,20 @@ export struct DesktopProcessPane {
       .fadingEdge(true)
         .align(Alignment.TopStart).padding({ left: 20, right: 20, top: 16, bottom: 16 })
         .border({ width: 0.5, color: $r('app.color.workspace_border'), radius: 12 })
-        .backgroundColor($r('app.color.workspace_panel'))
+        .backgroundColor($r('app.color.workspace_panel')).margin({ top: 4, bottom: 4, left: 4 })
     }
   }
 
   /** ToolRow.tsx:222 / QuestionToolRow.tsx:24：没有可展开内容时没有展开功能。 */
   private stepExpandable(row: DesktopToolStep): boolean {
     if (row.questionExit !== undefined || this.questionPanels?.has(row.id) === true) { return true; }
-    if (row.item.toolArgs.length > 0 || row.item.toolOutput.length > 0 || row.error.length > 0) { return true; }
+    if (row.item.toolArgs.length > 0 || this.stepOutputText(row).length > 0) { return true; }
     return this.filePreviews(row).length > 0;
   }
 
   @Builder
   private GenericStep(row: DesktopToolStep) {
-    Column({ space: 3 }) {
+    Column() {
       Row({ space: 4 }) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           // DisclosureRow：24+delta 行高、16+delta 图标槽内 14+delta 图形、6 槽后距、
@@ -1283,6 +1341,7 @@ export struct DesktopProcessPane {
             title: this.titleText(row),
             questionTitle: this.structuredQuestion(row),
             summary: this.stepSummaryOrBlank(row),
+            hasSummary: this.stepHasSummary(row),
             summaryInterrupted: row.questionExit?.interrupted === true,
             summaryError: row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED,
             icon: this.structuredQuestion(row) ? $r('app.media.dsh_question_outline') : this.icon(this.kind(row)),
@@ -1311,8 +1370,7 @@ export struct DesktopProcessPane {
         } else if (row.questionExit !== undefined && row.questionExit.questions !== undefined) {
           this.UnansweredQuestions(row.id, row.questionExit)
         } else {
-          this.FileReview(row)
-          this.Details(row)
+          this.Details(row, this.filePreviews(row))
         }
       }
     }.width('100%')
@@ -1409,6 +1467,7 @@ struct DesktopProcessStepRow {
   @Prop title: string = '';
   @Prop questionTitle: boolean = false;
   @Prop summary: ResourceStr = '';
+  @Prop hasSummary: boolean = true;
   @Prop summaryInterrupted: boolean = false;
   @Prop summaryError: boolean = false;
   @Prop icon: Resource = $r('app.media.dsh_file_type_markdown');
@@ -1470,12 +1529,14 @@ struct DesktopProcessStepRow {
       Text(this.questionTitle ? $r('app.string.desktop_question_tool_title') : this.title)
         .fontSize(desktopSecondaryFontSize(this.bodySize)).lineHeight(24 + desktopContentFontDelta(this.bodySize))
         .fontColor(this.rowInk()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      // ToolRow.module.css:26-33 的 2×2 分隔点：与 Row space 6 叠加成两侧 8；色取 label-caption。
-      Circle().width(2).height(2).fill($r('app.color.desktop_surface_label_caption'))
-        .margin({ left: 2, right: 2 }).accessibilityLevel('no')
-      Text(this.summary).fontSize(desktopSecondaryFontSize(this.bodySize))
-        .lineHeight(24 + desktopContentFontDelta(this.bodySize)).maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor(this.summaryInk())
+      if (this.hasSummary) {
+        // ToolRow.module.css:26-33 的 2×2 分隔点：与 Row space 6 叠加成两侧 8；色取 label-caption。
+        Circle().width(2).height(2).fill($r('app.color.desktop_surface_label_caption'))
+          .margin({ left: 2, right: 2 }).accessibilityLevel('no')
+        Text(this.summary).fontSize(desktopSecondaryFontSize(this.bodySize))
+          .lineHeight(24 + desktopContentFontDelta(this.bodySize)).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor(this.summaryInk())
+      }
     }.width('100%')
     .onHover((active: boolean): void => { if (this.hovered !== active) { this.hovered = active; } })
     .hoverEffect(HoverEffect.None)

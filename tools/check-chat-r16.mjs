@@ -4,7 +4,8 @@
  *
  * 覆盖：
  *  A. a11y F9：空白会话页头隐藏整棵子树（accessibilityLevel no-hide-descendants）。
- *  B. 视觉 V15-06 / 深色 D15-07/D15-10：会话运行点与输入卡拖入描边取 desktop_state_business_primary；
+ *  B. 视觉 V15-06 / 深色 D15-07/D15-10：会话运行点取 desktop_state_business_primary；输入卡描边保持
+ *     desktop_hairline_l2 发丝，拖入反馈改由全页 DesktopDropOverlay 承载（WebUI DropOverlay.tsx）；
  *     ChatRunningStatus / CompactionRow / ContextMessageRow / TurnOutline / SkillToolRow 发丝线取
  *     desktop_hairline_l2，不再用 sys.color.brand / sys.color.comp_divider。
  *  C. 性能 F-04/F-05/F-06：ConversationPane / ActionCardPane 不再 getPreferencesSync（走 DesktopPreferencesCache）；
@@ -119,8 +120,11 @@ export function judge(src) {
     const t = src.pane;
     need('B', t.includes("Circle().width(6).height(6).fill($r('app.color.desktop_state_business_primary'))"),
       '会话运行点仍非 desktop_state_business_primary（R15 V15-06）');
-    need('B', t.includes("color: this.attachmentOver ? $r('app.color.desktop_state_business_primary') : $r('app.color.desktop_hairline_l2')"),
-      '输入卡拖入描边仍非 desktop_state_business_primary（R15 D15-10）');
+    need('B', /\.border\(\{\s*width:\s*DESKTOP_HAIRLINE_BORDER,\s*radius:\s*28,\s*color:\s*\$r\('app\.color\.desktop_hairline_l2'\)\s*\}\)/.test(t)
+      && !/color:\s*this\.attachmentOver \?/.test(t),
+      '输入卡描边未保持 desktop_hairline_l2 发丝（WebUI 拖入走 DropOverlay，不改卡边）');
+    need('B', t.includes('this.attachmentDrag.over(') && t.includes('const disabled = !this.canReadComposerAttachments();'),
+      '拖入反馈未接入全页 DesktopDropOverlay（WebUI DropOverlay.tsx）');
     need('B', !t.includes("$r('sys.color.brand')"), 'DesktopConversationPane 仍使用 sys.color.brand');
     need('B', src.chatRunning.includes(".color($r('app.color.desktop_hairline_l2'))") && !src.chatRunning.includes('comp_divider'),
       'DesktopChatRunningStatus 发丝线未取 desktop_hairline_l2（R15 D15-07）');
@@ -130,6 +134,54 @@ export function judge(src) {
       'DesktopContextMessageRow 发丝线未取 desktop_hairline_l2（R15 D15-07）');
     need('B', src.skillRow.includes("border({ width: { bottom: 0.5 }, color: $r('app.color.desktop_hairline_l2') })") &&
       !src.skillRow.includes('comp_divider'), 'DesktopSkillToolRow 发丝线未取 desktop_hairline_l2（R15 D15-07）');
+    const glyphMethod = slice(src.skillRow, 'private leadingGlyph(): Resource {', '\n  }') + '\n  }';
+    const skillHeader = slice(src.skillRow, 'private Header() {', 'private Instructions() {');
+    const skillInstructions = slice(src.skillRow, 'private Instructions() {', '  build() {');
+    need('B', glyphMethod.includes("$r('app.media.dsh_skill_outline')") &&
+      glyphMethod.includes("$r('app.media.dsh_queue_chevron_up_outline')") &&
+      glyphMethod.includes("$r('app.media.dsh_queue_chevron_down_outline')") &&
+      !src.skillRow.includes('leadingIconOpacity') && !src.skillRow.includes('chevronDownOpacity') &&
+      !src.skillRow.includes('chevronUpOpacity') &&
+      (skillHeader.match(/\bImage\(/g) || []).length === 1 &&
+      skillHeader.includes('Image(this.leadingGlyph())') &&
+      skillHeader.includes('.colorFilter(this.rowInk())') &&
+      src.skillRow.includes('constraintSize({ maxHeight: 228 })') &&
+      !src.skillRow.includes('constraintSize({ maxHeight: 260 })') &&
+      !src.skillRow.includes('Column({ space: 2 })') &&
+      src.skillRow.includes('private codeLineHeight(): number {\n    return this.codeSize + 5;\n  }') &&
+      src.skillRow.includes('private microLineHeight(): number {\n    return Fs.MICRO + 5;\n  }') &&
+      skillInstructions.includes('.lineHeight(this.codeLineHeight())') &&
+      skillInstructions.includes('.lineHeight(this.microLineHeight())') &&
+      skillInstructions.includes('.wordBreak(WordBreak.BREAK_ALL)') &&
+      skillInstructions.includes('.copyOption(CopyOptions.LocalDevice)') &&
+      !/\.lineHeight\(\s*\d/.test(skillInstructions) &&
+      src.skillRow.includes('Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })') &&
+      src.skillRow.includes('.borderRadius(Radius.XS).focusBox(desktopFocusBox()).focusOnTouch(false).accessibilitySelected(this.open)') &&
+      src.skillRow.includes("const active = this.visible && (this.view.state === 'preparing' || this.view.state === 'running');") &&
+      src.skillRow.includes("const label = this.view.state === 'preparing' ? $r('app.string.desktop_skill_tool_preparing') :"),
+      'DesktopSkillToolRow 需条件渲染单一字形/展开态 chevron-up/说明卡 228/派生行高/复制/长行/键盘/加载态（r781/r788/r795）');
+    try {
+      const glyphFn = new Function('$r', stripTypeScriptTypes(glyphMethod.replace(
+        'private leadingGlyph(): Resource {', 'function leadingGlyph() {')) + '\nreturn leadingGlyph;')(
+        (name) => name);
+      const glyphCases = [
+        [false, false, false, 'app.media.dsh_skill_outline'],
+        [false, true, true, 'app.media.dsh_skill_outline'],
+        [true, true, false, 'app.media.dsh_queue_chevron_up_outline'],
+        [true, true, true, 'app.media.dsh_queue_chevron_up_outline'],
+        [true, false, true, 'app.media.dsh_queue_chevron_down_outline'],
+        [true, false, false, 'app.media.dsh_skill_outline']
+      ];
+      for (const [expandable, open, hovered, expected] of glyphCases) {
+        const got = glyphFn.call({ canExpand: () => expandable, open, hovered });
+        if (got !== expected) {
+          need('B', false, `DesktopSkillToolRow leadingGlyph 行为不符：expandable=${expandable} open=${open} hovered=${hovered} 应为 ${expected} 实为 ${got}`);
+          break;
+        }
+      }
+    } catch (err) {
+      bad('B', `DesktopSkillToolRow leadingGlyph 行为探针无法运行：${err.message}`);
+    }
     need('B', src.outline.includes("$r('app.color.desktop_hairline_l4')") &&
       !src.outline.includes("$r('app.color.desktop_hairline_l2')") &&
       !src.outline.includes('comp_divider'),
@@ -587,13 +639,38 @@ const MUTANTS = [
   ['B', '运行点退回 sys.color.brand', (s) => ({ ...s, pane: s.pane.replace(
     "Circle().width(6).height(6).fill($r('app.color.desktop_state_business_primary'))",
     "Circle().width(6).height(6).fill($r('sys.color.brand'))") })],
-  ['B', '拖入描边退回 sys.color.brand', (s) => ({ ...s, pane: s.pane.replace(
-    "color: this.attachmentOver ? $r('app.color.desktop_state_business_primary') : $r('app.color.desktop_hairline_l2')",
-    "color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.desktop_hairline_l2')") })],
+  ['B', '拖入又改输入卡品牌色描边', (s) => ({ ...s, pane: s.pane.replace(
+    ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28, color: $r('app.color.desktop_hairline_l2') })",
+    ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28,\n      color: this.attachmentOver ? $r('app.color.desktop_state_business_primary') : $r('app.color.desktop_hairline_l2') })") })],
+  ['B', '拖入蒙层被摘掉', (s) => ({ ...s, pane: s.pane.replace('this.attachmentDrag.over(', 'this.attachmentDrag.leave(') })],
   ['B', 'CompactionRow 退回 comp_divider', (s) => ({ ...s, compaction: s.compaction.replace(
     '.borderColor($r(\'app.color.desktop_hairline_l1\'))', '.borderColor($r(\'sys.color.comp_divider\'))') })],
   ['B', 'SkillToolRow 退回 comp_divider', (s) => ({ ...s, skillRow: s.skillRow.replace(
     "color: $r('app.color.desktop_hairline_l2')", "color: $r('sys.color.comp_divider')") })],
+  ['B', 'SkillToolRow 展开态退回 chevron-down', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    "if (this.open) { return $r('app.media.dsh_queue_chevron_up_outline'); }",
+    "return $r('app.media.dsh_queue_chevron_down_outline');") })],
+  ['B', 'SkillToolRow 退回三 Image 叠放透明度', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    "        Image(this.leadingGlyph())\n          .width(14 + desktopContentFontDelta(this.bodySize)).height(14 + desktopContentFontDelta(this.bodySize))\n          .supportSvg2(true).colorFilter(this.rowInk())\n          .draggable(false).accessibilityLevel('no')",
+    "        Image($r('app.media.dsh_skill_outline'))\n          .width(14 + desktopContentFontDelta(this.bodySize)).height(14 + desktopContentFontDelta(this.bodySize))\n          .supportSvg2(true).colorFilter(this.rowInk()).opacity(this.leadingIconOpacity())\n          .draggable(false).accessibilityLevel('no')\n        Image($r('app.media.dsh_queue_chevron_down_outline'))\n          .width(14 + desktopContentFontDelta(this.bodySize)).height(14 + desktopContentFontDelta(this.bodySize))\n          .supportSvg2(true).colorFilter(this.rowInk()).opacity(this.chevronDownOpacity())\n          .draggable(false).accessibilityLevel('no')\n        Image($r('app.media.dsh_queue_chevron_up_outline'))\n          .width(14 + desktopContentFontDelta(this.bodySize)).height(14 + desktopContentFontDelta(this.bodySize))\n          .supportSvg2(true).colorFilter(this.rowInk()).opacity(this.chevronUpOpacity())\n          .draggable(false).accessibilityLevel('no')") })],
+  ['B', 'SkillToolRow leading 不再随行着色', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    '.colorFilter(this.rowInk())', '') })],
+  ['B', 'SkillToolRow 说明卡退回 260 上限', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    'constraintSize({ maxHeight: 228 })', 'constraintSize({ maxHeight: 260 })') })],
+  ['B', 'SkillToolRow 说明卡正文退回裸行高 16', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    '.lineHeight(this.codeLineHeight())', '.lineHeight(16)') })],
+  ['B', 'SkillToolRow 说明正文缺少 BREAK_ALL', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    '.wordBreak(WordBreak.BREAK_ALL)', '') })],
+  ['B', 'SkillToolRow 说明正文缺复制', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    '.copyOption(CopyOptions.LocalDevice)', '') })],
+  ['B', 'SkillToolRow 行按钮丢键盘焦点', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    '.focusBox(desktopFocusBox()).focusOnTouch(false).accessibilitySelected(this.open)',
+    '.accessibilitySelected(this.open)') })],
+  ['B', 'SkillToolRow 加载扫光失效', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    "const active = this.visible && (this.view.state === 'preparing' || this.view.state === 'running');",
+    'const active = false;') })],
+  ['B', 'SkillToolRow 恢复 Header 2px 列间距', (s) => ({ ...s, skillRow: s.skillRow.replace(
+    '  build() {\n    Column() {', '  build() {\n    Column({ space: 2 }) {') })],
   ['C', 'Pane 退回 getPreferencesSync', (s) => ({ ...s, pane: s.pane.replace(
     "desktopPreferences(context, 'dsh_desktop_conversation_view').getSync(session, false) === true",
     "preferences.getPreferencesSync(context, { name: 'dsh_desktop_conversation_view' }).getSync(session, false) === true") })],

@@ -13,9 +13,9 @@ import { composerButtonMaterial, composerMaterial, copyText, dialogMaterial, ope
   from 'platform';
 import { desktopFocusBox } from './DesktopFocus';
 import { desktopDialogEscapeClose } from './DesktopDialogKeyboard';
-import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopClipboardHasAttachments, desktopClipboardHasText,
+import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopAttachmentDragMatches, desktopClipboardHasAttachments, desktopClipboardHasText,
   desktopDroppedFiles } from './DesktopAttachmentIntake';
-import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
+import type { DesktopAttachmentDrag, DesktopDropLimits, DesktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
 import { desktopSessionMenuCopy, desktopSessionMenuExplicit, desktopSessionMenuLocale } from './DesktopSessionMenu';
@@ -491,6 +491,8 @@ export struct DesktopConversationPane {
   @Prop @Watch('insertFileReference') referenceOffer: DesktopFileReferenceOffer | undefined = undefined;
   @Prop @Watch('pendingInteractionChanged') interactions: DesktopInteraction[] = [];
   @Prop attachments: DesktopDraftAttachment[] = [];
+  /** 当前会话的拖入限制提示（与 WebUI imageLimits 投影同源）；缺省时不显示限制说明。 */
+  attachmentLimits: (id: string) => DesktopDropLimits | undefined = (_id: string): DesktopDropLimits | undefined => undefined;
   @Prop @Watch('onPermissionBusyChanged') busy: boolean = false;
   @Prop stopping: boolean = false;
   @Prop terminalOpen: boolean = false;
@@ -897,6 +899,7 @@ export struct DesktopConversationPane {
 
   /** 嵌入输入浮层随页面可见性撤销：隐藏时清旧插入令牌，挂载/清理交给既有探测复位。 */
   private composerPluginVisibilityChanged(): void {
+    if (!this.pageVisible) { this.cancelAttachmentDrag(); }
     if (this.embedded && !this.pageVisible && this.inputOverlayCaptureJson.length > 0) {
       this.inputOverlayCaptureJson = '';
     }
@@ -1284,7 +1287,8 @@ export struct DesktopConversationPane {
   private tailFollowAt: number = 0;
   /** 计时器挂起期间是否又有新内容到达（尾部跟随合并标记）。 */
   private tailFollowPending: boolean = false;
-  @State private attachmentOver: boolean = false;
+  @Consume('desktopAttachmentDrag') attachmentDrag: DesktopAttachmentDrag;
+  private attachmentDropEpoch: number = 0;
   @State private compactHeader: boolean = true;
   /** 会话头部「插件工具」浮层是否打开：只有打开时才构建桌面插件宿主，关掉即销毁。 */
   @State @Watch('composerDockModeChanged') pluginToolsOpen: boolean = false;
@@ -1543,6 +1547,7 @@ export struct DesktopConversationPane {
   }
 
   aboutToDisappear(): void {
+    this.cancelAttachmentDrag();
     this.nodePublishPending = false;
     if (this.beforeMotionTimer >= 0) { clearTimeout(this.beforeMotionTimer); this.beforeMotionTimer = -1; }
     this.stopScheduleWatch?.();
@@ -1705,6 +1710,7 @@ export struct DesktopConversationPane {
       this.closeTeamDialog();
       this.teamSaving = false;
       this.teamProblem = '';
+      this.cancelAttachmentDrag();
       this.sessionId = id;
       // 换目标会话：两段整域面一律先销毁（含正文面），旧文档的 ready / 注册读数作废。
       this.regionHeaderReady = false;
@@ -5462,9 +5468,49 @@ export struct DesktopConversationPane {
     return true;
   }
 
+  private cancelAttachmentDrag(): void {
+    this.attachmentDropEpoch++;
+    this.attachmentDrag.leave(this.getUniqueId());
+  }
+
+  private attachmentDropVisible(): boolean {
+    return this.pageVisible && this.attachmentDrag.visible() && this.composerCardInteractive() && !this.pluginToolsOpen;
+  }
+
+  private attachmentDragOver(event: DragEvent, editor: boolean): void {
+    const pane = this.getUniqueId();
+    if (!this.attachmentDropVisible() || !desktopAttachmentDragMatches(event)) {
+      this.attachmentDrag.leave(pane, editor);
+      event.setResult(DragResult.DROP_DISABLED);
+      return;
+    }
+    const disabled = !this.canReadComposerAttachments();
+    // 本应用拖出的原图只在卡内接收，不显示外部文件的全窗提示。
+    let external: boolean = false;
+    try {
+      const source = event.getDragSource();
+      const bundle = this.getUIContext().getHostContext()?.applicationInfo.name;
+      external = source.length > 0 && bundle !== undefined && source !== bundle;
+    } catch (_) {}
+    this.attachmentDrag.over(pane, this.sessionId, editor, external, disabled, this.attachmentLimits(this.sessionId));
+    event.dragBehavior = DragBehavior.COPY;
+    event.setResult(disabled ? DragResult.DROP_DISABLED : DragResult.DROP_ENABLED);
+  }
+
   private dropAttachments(event: DragEvent): void {
-    this.attachmentOver = false;
-    if (this.canReadComposerAttachments()) {
+    // 编辑器与父卡即使都收到 drop，也只能消费一次。迟到的另一目标不能覆盖首个投递结果。
+    const accepted = this.attachmentDrag.take(this.getUniqueId(), this.sessionId);
+    if (accepted === undefined) {
+      // 普通容器没有显式结果时系统按成功处理。仅保留已完成的父/子回调结果。
+      try {
+        const result = event.getResult();
+        if (result === DragResult.DRAG_SUCCESSFUL || result === DragResult.DRAG_FAILED ||
+          result === DragResult.DRAG_CANCELED) { return; }
+      } catch (_) {}
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
+    if (accepted && this.attachmentDropVisible() && this.canReadComposerAttachments()) {
       try {
         if (this.deliverAttachmentDrop(event.getData(), this.sessionId)) {
           event.setResult(DragResult.DRAG_SUCCESSFUL);
@@ -5473,10 +5519,14 @@ export struct DesktopConversationPane {
       } catch (_) {}
       const owner = this.sessionId;
       const host = this.host;
+      const epoch = this.attachmentDropEpoch;
+      let delivered: boolean = false;
       try {
         event.startDataLoading({ progressIndicator: unifiedDataChannel.ProgressIndicator.NONE,
           dataProgressListener: (progress: unifiedDataChannel.ProgressInfo, data: unifiedDataChannel.UnifiedData | null): void => {
-            if (progress.progress === 100 && data !== null && this.host === host) {
+            if (!delivered && progress.progress === 100 && data !== null && this.host === host &&
+              epoch === this.attachmentDropEpoch) {
+              delivered = true;
               this.deliverAttachmentDrop(data, owner);
             }
           } });
@@ -5488,7 +5538,7 @@ export struct DesktopConversationPane {
   }
 
   private deliverAttachmentDrop(data: unifiedDataChannel.UnifiedData, owner: string): boolean {
-    if (owner !== this.sessionId || !this.canReadComposerAttachments()) { return false; }
+    if (owner !== this.sessionId || !this.attachmentDropVisible() || !this.canReadComposerAttachments()) { return false; }
     const files = desktopDroppedFiles(data);
     if (files.uris.length === 0 && !files.hasFolder) { return false; }
     this.onDropAttachments(files);
@@ -7969,11 +8019,10 @@ export struct DesktopConversationPane {
         .borderRadius(Radius.L).padding({ left: 14, right: 8, top: 7 }).barState(BarState.Auto)
         .backgroundColor(Color.Transparent)
         .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
-        .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
-        .onDragMove((event: DragEvent): void => {
-          event.setResult(this.composerAttachmentIntakeAvailable() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
-        })
-        .onDragLeave((): void => { this.attachmentOver = false; })
+        .onDragEnter((event: DragEvent): void => { this.attachmentDragOver(event, true); })
+        .onDragMove((event: DragEvent): void => { this.attachmentDragOver(event, true); })
+        .onDragLeave((): void => { this.attachmentDrag.leave(this.getUniqueId(), true); })
+        .onDragEnd((): void => { this.attachmentDrag.leave(this.getUniqueId()); })
         .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
         .accessibilityDescription(this.composerReferenceDescription())
         .onClick((): void => {
@@ -8254,26 +8303,22 @@ export struct DesktopConversationPane {
       systemMaterial: desktopMenuOptions(Placement.TopLeft).systemMaterial,
       targetSpace: 4,
       onStateChange: (event): void => { this.composerPopupChanged(true, event.isVisible); } })
-    // WebUI `.card` 本身 `border: 0`，描边走 elevation-soft 的 0.5px l2 发丝（InputBar.module.css:68-69；
-    // gradient-shadow-text.css:33,38-39）；悬浮拖入时改品牌色。ArkUI 只能叠一层投影，第二层柔光记平台限制。
-    // 拖入描边取 `desktop_state_business_primary`（R15 D15-10/V15-06 收口）：WebUI 输入卡拖入是全屏 DropOverlay 蒙层、
-    // 不画卡边（ComposerAttachments.tsx:168-174），原生以品牌蓝描边近似投放目标高亮，不沿用 Harmony 系统品牌蓝。
-    .border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28,
-      color: this.attachmentOver ? $r('app.color.desktop_state_business_primary') : $r('app.color.desktop_hairline_l2') })
+    // 拖入提示由工作台蒙层承载。elevation-soft 保留 0.5 发丝，两层 3% 黑柔光合为一层 5% 黑近似。
+    .border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28, color: $r('app.color.desktop_hairline_l2') })
     // 非 tabBar 材质回退取 WebUI `.card` 的 `--dsw-specific-input-major`（InputBar.module.css:71；
     // design-platform.css:317,471），与既有 `desktop_surface_layer2` 亮/暗两档等值。
     .backgroundColor(inTabBar ? Color.Transparent : $r('app.color.desktop_surface_layer2'))
-    .shadow({ radius: 14, offsetY: 4, color: $r('app.color.desktop_composer_shadow'), fill: false })
+    .shadow({ radius: 16, offsetY: 4, color: $r('app.color.desktop_composer_shadow'), fill: false })
     .systemMaterial(inTabBar ? this.composerSystemMaterial : undefined)
     .overlay(this.ComposerSkinLace(), { align: Alignment.Top })
     .clip(inTabBar)
+    .onDisAppear((): void => { this.cancelAttachmentDrag(); })
     .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
     .onKeyEvent((event: KeyEvent): boolean => this.composerCardInteractive() ? this.stopShortcutKey(event, 'composer') : false)
-    .onDragEnter((): void => { this.attachmentOver = this.composerAttachmentIntakeAvailable(); })
-    .onDragMove((event: DragEvent): void => {
-      event.setResult(this.composerAttachmentIntakeAvailable() ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
-    })
-    .onDragLeave((): void => { this.attachmentOver = false; })
+    .onDragEnter((event: DragEvent): void => { this.attachmentDragOver(event, false); })
+    .onDragMove((event: DragEvent): void => { this.attachmentDragOver(event, false); })
+    .onDragLeave((): void => { this.attachmentDrag.leave(this.getUniqueId(), false); })
+    .onDragEnd((): void => { this.attachmentDrag.leave(this.getUniqueId()); })
     .onDrop((event: DragEvent): void => { this.dropAttachments(event); })
   }
 

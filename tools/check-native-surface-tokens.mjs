@@ -905,10 +905,16 @@ function checkRound2ConversationGeometry(texts, problems) {
   const rel = FILES.pane;
   if (text.length === 0) return;
 
-  // G-4：输入卡描边走 elevation-soft 的 0.5px l2 发丝，悬浮拖入才改品牌色。
-  if (!/\.border\(\{\s*width:\s*DESKTOP_HAIRLINE_BORDER,\s*radius:\s*28,\s*color: this\.attachmentOver \? \$r\('app\.color\.desktop_state_business_primary'\) : \$r\('app\.color\.desktop_hairline_l2'\)\s*\}\)/.test(text)) {
+// G-4：输入卡描边走 elevation-soft 的 0.5px l2 发丝，拖入不再改卡边；拖入反馈由全页
+  // DesktopDropOverlay 蒙层呈现（WebUI ComposerAttachments.tsx:168-174 / DropOverlay.module.css；
+  // InputBar.module.css:68-69；gradient-shadow-text.css:33,38-39）。
+  if (!/\.border\(\{\s*width:\s*DESKTOP_HAIRLINE_BORDER,\s*radius:\s*28,\s*color:\s*\$r\('app\.color\.desktop_hairline_l2'\)\s*\}\)/.test(text)
+    || /color:\s*this\.attachmentOver \?/.test(text)) {
     problems.push(`✗ ${rel}：输入卡描边未走 0.5px \`DESKTOP_HAIRLINE_BORDER\` + \`desktop_hairline_l2\``
       + '（WebUI InputBar.module.css:68-69 / gradient-shadow-text.css:33,38-39）');
+  }
+  if (!text.includes('this.attachmentDrag.over(') || !text.includes('const disabled = !this.canReadComposerAttachments();')) {
+    problems.push(`✗ ${rel}：拖入反馈未接入全页 DesktopDropOverlay（WebUI DropOverlay.tsx）`);
   }
   if (/\.border\(\{\s*width:\s*1,\s*radius:\s*28/.test(text)) {
     problems.push(`✗ ${rel}：输入卡仍是 1px 实边（WebUI 描边是 0.5px l2 发丝档）`);
@@ -943,6 +949,40 @@ function checkRound2ConversationGeometry(texts, problems) {
       if (!re.test(noticeBlock)) {
         problems.push(`✗ ${rel}：通知行缺 ${label}（WebUI InputBar.module.css:42-52 .notice）`);
       }
+    }
+  }
+}
+
+/**
+ * 判据 18b：输入卡 elevation-soft 单层拟合与底栏沉浸组合（R790）。
+ *
+ * WebUI `.card` box-shadow = `0 0 0 0.5px border-l2` + `0 4px 16px rgba(0,0,0,.03)` +
+ * `0 0 24px rgba(0,0,0,.03)`（gradient-shadow-text.css:33,38-39）。ArkUI `.shadow` 只能单层：
+ * radius 16 / offsetY 4 / 5% 黑（#0D000000）在离线 Chromium 剖面上峰值 8 级、尾长 14px，
+ * 对齐两层参考 8 级 / 13px；亮暗两档同为 #0D000000（CSS 暗色不覆写 elevation-soft）。
+ * 发丝仍走 border 0.5 desktop_hairline_l2；TabBar 内底由 THICK 系统材质承担，非 TabBar 回退 layer2。
+ */
+function checkComposerShadow(texts, problems) {
+  const pane = texts.pane;
+  const rel = FILES.pane;
+  if (pane.length > 0) {
+    if (!/\.shadow\(\{\s*radius:\s*16,\s*offsetY:\s*4,\s*color:\s*\$r\('app\.color\.desktop_composer_shadow'\),\s*fill:\s*false\s*\}\)/.test(pane)) {
+      problems.push(`✗ ${rel}：输入卡投影未取 R790 单层拟合（radius 16 / offsetY 4 / desktop_composer_shadow / fill false）`);
+    }
+    if (!pane.includes(".backgroundColor(inTabBar ? Color.Transparent : $r('app.color.desktop_surface_layer2'))") ||
+      !pane.includes('.systemMaterial(inTabBar ? this.composerSystemMaterial : undefined)') ||
+      !pane.includes('.clip(inTabBar)')) {
+      problems.push(`✗ ${rel}：输入卡底栏沉浸组合（系统材质 / 非 TabBar 回退 desktop_surface_layer2 / 圆角裁剪）被改动`);
+    }
+  }
+  for (const [key, relFile] of [['baseColor', FILES.baseColor], ['darkColor', FILES.darkColor]]) {
+    const map = parseColorEntries(texts[key], relFile, problems);
+    if (!map) continue;
+    const value = map.desktop_composer_shadow;
+    if (value === undefined) {
+      problems.push(`✗ ${relFile}：缺少 \`desktop_composer_shadow\``);
+    } else if (normHex(value) !== normHex('#0D000000')) {
+      problems.push(`✗ ${relFile}：\`desktop_composer_shadow\` = ${value}，期望 #0D000000（WebUI elevation-soft 单层拟合）`);
     }
   }
 }
@@ -1412,6 +1452,7 @@ function judge(root) {
   checkHeroWorkspaceButton(texts, problems);
   checkComposerEditorPadding(texts, problems);
   checkRound2ConversationGeometry(texts, problems);
+  checkComposerShadow(texts, problems);
   checkRound2SharedControls(texts, problems);
   checkRound3Geometry(texts, problems);
   checkRound5ChatBodySlots(texts, problems);
@@ -1849,12 +1890,24 @@ function selfTest(sourceRoot) {
         /\.padding\(\{\s*left:\s*14,\s*right:\s*8,\s*top:\s*7\s*\}\)/,
         '.padding({ left: 14, right: 12, top: 4 })'),
     },
-    {
+{
       name: '㊱ 输入卡描边回 1px workspace_border（WebUI 是 0.5px l2 发丝）',
       fileKey: 'pane',
       mutate: (text) => text.replace(
-        /\.border\(\{\s*width:\s*DESKTOP_HAIRLINE_BORDER,\s*radius:\s*28,\s*color: this\.attachmentOver \? \$r\('app\.color\.desktop_state_business_primary'\) : \$r\('app\.color\.desktop_hairline_l2'\)\s*\}\)/,
+        /\.border\(\{\s*width:\s*DESKTOP_HAIRLINE_BORDER,\s*radius:\s*28,\s*color:\s*\$r\('app\.color\.desktop_hairline_l2'\)\s*\}\)/,
         ".border({ width: 1, radius: 28, color: $r('app.color.workspace_border') })"),
+    },
+    {
+      name: '㊱b 拖入时又改输入卡品牌色描边（WebUI 是全页 DropOverlay，不改卡边）',
+      fileKey: 'pane',
+      mutate: (text) => text.replace(
+        /\.border\(\{\s*width:\s*DESKTOP_HAIRLINE_BORDER,\s*radius:\s*28,\s*color:\s*\$r\('app\.color\.desktop_hairline_l2'\)\s*\}\)/,
+        ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28,\n      color: this.attachmentOver ? $r('app.color.desktop_state_business_primary') : $r('app.color.desktop_hairline_l2') })"),
+    },
+    {
+      name: '㊱c 拖入蒙层被摘掉（回到只改卡边近似）',
+      fileKey: 'pane',
+      mutate: (text) => text.replace('this.attachmentDrag.over(', 'this.attachmentDrag.leave(')
     },
     {
       name: '㊲ 页签文字去掉行高 16（WebUI .tab line-height 16px）',
@@ -2101,6 +2154,32 @@ function selfTest(sourceRoot) {
       mutate: (text) => text.replace(
         ".backgroundColor(this.hovered ? $r('app.color.desktop_surface_hover') : Color.Transparent)",
         ".backgroundColor(this.hovered ? $r('app.color.workspace_selection') : Color.Transparent)"),
+    },
+    {
+      name: '70 输入卡投影回旧 radius 14 / 强阴影（WebUI elevation-soft 峰值 8 级）',
+      fileKey: 'pane',
+      mutate: (text) => text.replace(
+        /\.shadow\(\{\s*radius:\s*16,\s*offsetY:\s*4,\s*color:\s*\$r\('app\.color\.desktop_composer_shadow'\),\s*fill:\s*false\s*\}\)/,
+        ".shadow({ radius: 14, offsetY: 4, color: $r('app.color.desktop_composer_shadow'), fill: false })"),
+    },
+    {
+      name: '70b 输入卡投影亮档回旧值 #2B000000（过深，约 3 倍）',
+      fileKey: 'baseColor',
+      mutate: (text) => text.replace(
+        /("name":\s*"desktop_composer_shadow",\s*"value":\s*)"#[0-9A-Fa-f]+"/,
+        '$1"#2B000000"'),
+    },
+    {
+      name: '70c 输入卡投影暗档回旧值 #64000000（CSS 暗色不覆写柔光）',
+      fileKey: 'darkColor',
+      mutate: (text) => text.replace(
+        /("name":\s*"desktop_composer_shadow",\s*"value":\s*)"#[0-9A-Fa-f]+"/,
+        '$1"#64000000"'),
+    },
+    {
+      name: '70d 输入卡底栏摘掉系统材质（沉浸光感丢失）',
+      fileKey: 'pane',
+      mutate: (text) => text.replace('.systemMaterial(inTabBar ? this.composerSystemMaterial : undefined)', ''),
     },
   ];
 

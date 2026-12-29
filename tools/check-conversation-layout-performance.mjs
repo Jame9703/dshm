@@ -30,7 +30,7 @@ const methods = [
   'isNodeProjectionCurrent', 'acceptNodeProjection', 'resetNodeProjection', 'projectedNodeRegions',
   'recordNodeLaneStepRect', 'queueNodeLanePublish', 'writeNodeLaneRect', 'shiftNodeLaneRects',
   'publishNodeLaneRects', 'clearNodeProjectionState', 'nodeLaneClipValue', 'nodeLaneClipTop', 'nodeLaneClipBottom',
-  'aboutToDisappear', 'invalidateBeforeSizes', 'onTypographyChanged', 'reflowBeforeOnWidthChange'
+  'aboutToDisappear', 'cancelAttachmentDrag', 'invalidateBeforeSizes', 'onTypographyChanged', 'reflowBeforeOnWidthChange'
 ].map(name => {
   const start = source.indexOf(name === 'aboutToDisappear' ? '  aboutToDisappear(' : '  private ' + name + '(');
   const end = source.indexOf('\n  }', start);
@@ -42,6 +42,7 @@ async function check(code) {
   let serializations = 0;
   let composerDisposed = 0;
   const releasedHover = [];
+  const dragLeaves = [];
   const frames = new Map();
   let timerId = 0;
   const noop = () => {};
@@ -55,6 +56,7 @@ async function check(code) {
     releaseDesktopHoverPointer: listener => { releasedHover.push(listener); }
   });
   const p = Object.assign(new Pane(), {
+    getUniqueId: () => 19, attachmentDropEpoch: 2, attachmentDrag: { leave: id => dragLeaves.push(id) },
     outlineWide: true, visibleTranscript: [], snapshot: {}, outlineHeight: 400,
     sessionId: 'a', nodeSeatSession: '', nodeSeatRects: new Map(), nodeGeometryJson: '',
     nodePaneX: 0, nodePaneY: 0, nodePaneMeasured: true, userNodeProbeAvailable: () => true,
@@ -122,6 +124,8 @@ async function check(code) {
   assert.equal(p.nodeGeometryJson, '', 'session change');
   step('new', 15);
   p.aboutToDisappear();
+  assert.deepEqual(dragLeaves, [19], 'pane teardown must release its own drag target');
+  assert.equal(p.attachmentDropEpoch, 3, 'pane teardown must invalidate pending drop reads');
   await Promise.resolve();
   assert.equal(p.nodeGeometryJson, '', 'pane teardown');
   assert.equal(composerDisposed, 1, 'pane teardown must dispose composer');
@@ -626,7 +630,10 @@ if (process.argv.includes('--self-test')) {
       'if (false) { this.nodeBeforeSizes.clear(); }', /font change must invalidate stale sizes/],
     ['this.invalidateBeforeSizes();\n    this.queueNodeLanePublish();\n  }',
       'this.invalidateBeforeSizes();\n  }', /width change must republish/],
-    ['aboutToDisappear(): void {\n    this.nodePublishPending = false;', 'aboutToDisappear(): void {', /pane teardown/],
+    ['aboutToDisappear(): void {\n    this.cancelAttachmentDrag();\n    this.nodePublishPending = false;',
+      'aboutToDisappear(): void {\n    this.cancelAttachmentDrag();', /pane teardown/],
+    ['this.cancelAttachmentDrag();', '', /pane teardown must release its own drag target/],
+    ['this.attachmentDropEpoch++;', '', /pane teardown must invalidate pending drop reads/],
     ['this.composer.dispose();', '', /pane teardown must dispose composer/],
     ['releaseDesktopHoverPointer(this.onHoverPointer);', '', /pane teardown must release hover pointer/],
     ['if (!(rect.height - clipTop - clipBottom > 0)) { return; }', 'if (false) { return; }', /fully clipped row withdraws/],

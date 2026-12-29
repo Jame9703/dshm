@@ -36,6 +36,7 @@ function replay(workspace, cache) {
     const page = Object.assign(new Page(), { pageActive:true, startupMainWindow:main, compatibleClientPlugins:false, sidebarPanelSlots:[], hoveredChromeButton:'', surfaceHostBound:false,
       hostUrl:url, startupPanelOrigin:'', startupPanelCount:0, startupPanelTimer:-1, compatibleClientPluginsGeneration:7,
       validatedLocalResumeOrigin:()=>base, surfaceCacheHostKey:()=>base, startSurfaceRound:()=>probes++,
+      confirmEmptyPluginSections: empty => { page.emptySections = empty; },
       acceptBootstrapPluginSections: () => { applied++; } });
     for (const k of ['cancelSurfaceRound','cancelSurfaceManifestRetry','clearSurfaceDomainMirror','surfaceCacheContext',
       'prewarmTimingLog','cancelSurfaceRoundRetry','registerChatImport','armPluginBootstrapSettle',
@@ -56,8 +57,10 @@ function replay(workspace, cache) {
   p.acceptSurfaceManifest(good,6,launch);
   p.acceptSurfaceManifest(good,7,base + '/other');
   assert.equal(applied,0);
+  assert.equal(p.emptySections,undefined);
   p.acceptSurfaceManifest(good,7,launch);
   assert.deepEqual([applied,probes],[1,0]);
+  assert.equal(p.emptySections,false);
   assert.deepEqual([p.startupPanelCount,p.sidebarPanelSlots.length,p.startupOwnerPending],[0,2,true]);
   p = start(launch,original,false);
   assert.deepEqual([reads,clears,p.startupPanelCount],[0,0,0]);
@@ -80,6 +83,7 @@ function replay(workspace, cache) {
   p=start(launch); timers.get(1)(); assert.equal(p.startupPanelCount,0);
   p=start(launch); p.acceptSurfaceManifest({...good,hasThirdPartyClient:false},7,launch);
   assert.deepEqual([clears,applied,probes,p.startupPanelCount,p.startupOwnerPending],[1,0,0,0,false]);
+  assert.equal(p.emptySections,true);
   const reserve = body(workspace,'else if (this.startupPanelCount > 0 && !this.sidebarCollapsed)', '\n        }');
   assert.match(reserve,/\.height\(this\.startupPanelCount \* 34 - 2\)/);
   assert.match(reserve,/\.focusable\(false\)\.hitTestBehavior\(HitTestMode\.None\)\.accessibilityLevel\('no'\)/);

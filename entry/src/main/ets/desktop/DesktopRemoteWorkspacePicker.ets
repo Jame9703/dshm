@@ -5,8 +5,15 @@ import { Fs, Radius, Sp } from 'appstate';
 import { getArray, getBoolean, getField, getString, isRecord, RpcCancellation } from 'connection';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopFocusBox } from './DesktopFocus';
-import { DESKTOP_HAIRLINE_BORDER, DESKTOP_RADIUS_PANEL, DESKTOP_TYPE_SMALL_LINE, DESKTOP_TYPE_BODY_LINE, DESKTOP_TYPE_TABLE_LINE } from './DesktopSurfaceTokens';
+import {
+  DESKTOP_HAIRLINE_BORDER, DESKTOP_RADIUS_PANEL, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE,
+  DESKTOP_TYPE_BODY_LINE, DESKTOP_TYPE_TABLE_LINE
+} from './DesktopSurfaceTokens';
 
+// WebUI DirectoryBrowser.module.css .status/.error reserve 120px for the floating loading pill.
+const REMOTE_STATUS_GUTTER: number = 120;
+// WebUI DirectoryBrowser.module.css .loadingFloat vertical padding (2px 8px).
+const REMOTE_LOADING_PAD_Y: number = 2;
 const REMOTE_PANE_MIN_WIDTH: number = 256;
 const REMOTE_PANE_GAP: number = 12;
 const REMOTE_DUAL_PANE_MIN_WIDTH: number =
@@ -770,7 +777,8 @@ export struct DesktopRemoteWorkspacePicker {
   @Builder
   private AddressEditor(epoch: number) {
     TextInput({ text: this.address }).id('remoteAddress').defaultFocus(true).layoutWeight(1).height(22)
-      .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE).padding(0)
+      .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)
+      .fontColor($r('app.color.desktop_surface_label_primary')).padding(0)
       .backgroundColor(Color.Transparent).border({ width: 0, radius: 0 }).enableAutoFill(false)
       .accessibilityText($r('app.string.remote_workspace_address'))
       .onChange((value: string, preview?: PreviewText): void => {
@@ -838,9 +846,11 @@ export struct DesktopRemoteWorkspacePicker {
           .fontSize(Fs.COMPACT)
           .backgroundColor(Color.Transparent).borderRadius(Radius.S)
           .hoverEffect(HoverEffect.None).stateEffect(false).enabled(this.actionEnabled('remoteEdit'))
-          .opacity(this.actionEnabled('remoteEdit') ? 1 : 0.4)
           .accessibilityText($r('app.string.remote_workspace_edit'))
-          .focusBox(desktopFocusBox()).focusOnTouch(false)
+          // WebUI .crumbEditZone { outline:none }: the bar border and glyph own the focus cue.
+          // ArkUI Buttons still draw the system focus box unless it is given zero width.
+          .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+          .focusOnTouch(false)
           .onFocus((): void => { this.focusKey = 'remoteEdit'; })
           .onBlur((): void => { if (this.focusKey === 'remoteEdit') { this.focusKey = ''; } })
           .onHover((over: boolean): void => { this.hover('remoteEdit', over); })
@@ -909,6 +919,7 @@ export struct DesktopRemoteWorkspacePicker {
           .id('remoteFolder').width('100%').height(44).padding({ left: 14, right: 14, top: 7, bottom: 7 })
           .border({ width: DESKTOP_HAIRLINE_BORDER, color: $r('app.color.desktop_hairline_l4') })
           .borderRadius(Radius.L).backgroundColor(Color.Transparent).fontSize(Fs.SECONDARY)
+          .lineHeight(DESKTOP_TYPE_TABLE_LINE)
           .fontColor($r('app.color.desktop_surface_label_primary')).placeholderColor($r('app.color.desktop_surface_label_caption'))
           .enabled(!this.busy).enableAutoFill(false).defaultFocus(true)
           .accessibilityText($r('app.string.remote_workspace_name'))
@@ -921,7 +932,9 @@ export struct DesktopRemoteWorkspacePicker {
           .onKeyPreIme((event: KeyEvent): boolean => this.editorCurrent(epoch, true) && !this.composing && this.dialogKey(event))
           .onSubmit((): void => { if (this.editorCurrent(epoch, true) && this.actionEnabled('remoteCreate')) { this.createFolder(); } })
         if (this.problem !== undefined) {
-          Text(this.problem).width('100%').fontSize(Fs.CAPTION).fontColor($r('app.color.desktop_state_error_primary'))
+          Text(this.problem).width('100%').fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)
+            .fontColor($r('app.color.desktop_state_error_primary'))
+            .padding({ left: Sp.XS, right: Sp.XS, top: Sp.XS, bottom: Sp.XS })
         }
         Row({ space: Sp.S }) {
           this.Action('remoteAbortCreate', (): void => { if (this.editorCurrent(epoch, true)) { this.cancelCreate(); } })
@@ -940,26 +953,36 @@ export struct DesktopRemoteWorkspacePicker {
     Stack() {
       Column() {
         Column({ space: Sp.S }) {
-          Text($r('app.string.remote_workspace_title')).fontSize(Fs.TITLE_S).fontWeight(FontWeight.Medium)
+          Text($r('app.string.remote_workspace_title')).fontSize(Fs.TITLE_S).lineHeight(DESKTOP_TYPE_BODY_LINE)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.desktop_surface_label_primary'))
             .width('100%').constraintSize({ minHeight: 28 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           this.Location()
         }.width('100%').padding({ left: 24, right: 14, top: 16, bottom: 8 })
           .border({ width: { bottom: DESKTOP_HAIRLINE_BORDER }, color: $r('app.color.desktop_hairline_l3') })
-        Column({ space: Sp.S }) {
-          if (this.problem !== undefined && !this.creating) {
-            Text(this.problem).fontSize(Fs.CAPTION).fontColor($r('app.color.desktop_state_error_primary')).width('100%')
-            if (this.listing === undefined && !this.busy && !this.editing) {
-              this.Action('remoteRetry', (): void => { this.load(); })
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          Column() {
+            this.PaneStrip()
+            if (this.listing?.truncated === true || this.parentLevel?.truncated === true) {
+              Text($r('app.string.remote_workspace_truncated')).width('100%').fontSize(Fs.CAPTION)
+                .lineHeight(DESKTOP_TYPE_BADGE_LINE).fontColor($r('app.color.desktop_surface_label_secondary'))
+                .padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER, top: Sp.XS, bottom: Sp.XS })
             }
-          }
+            if (this.problem !== undefined && !this.creating) {
+              Text(this.problem).width('100%').fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)
+                .fontColor($r('app.color.desktop_state_error_primary'))
+                .padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER, top: Sp.XS, bottom: Sp.XS })
+              if (this.listing === undefined && !this.busy && !this.editing) {
+                this.Action('remoteRetry', (): void => { this.load(); })
+              }
+            }
+          }.width('100%').height('100%').padding({ left: 24, right: 16, top: 16, bottom: 16 })
           if (this.busy && !this.creating) {
-            Text($r('app.string.desktop_experiment_loading')).fontSize(Fs.CAPTION).width('100%')
+            Text($r('app.string.remote_workspace_loading')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)
+              .fontColor($r('app.color.desktop_surface_label_secondary'))
+              .padding({ left: Sp.S, right: Sp.S, top: REMOTE_LOADING_PAD_Y, bottom: REMOTE_LOADING_PAD_Y })
+              .backgroundColor($r('app.color.desktop_surface_layer2')).margin({ right: Sp.L, bottom: Sp.S })
           }
-          this.PaneStrip()
-          if (this.listing?.truncated === true || this.parentLevel?.truncated === true) {
-            Text($r('app.string.remote_workspace_truncated')).width('100%').fontSize(Fs.CAPTION)
-          }
-        }.layoutWeight(1).width('100%').padding({ left: 24, right: 16, top: 16, bottom: 16 })
+        }.layoutWeight(1).width('100%')
         this.Footer()
       }.width('100%').height('100%').constraintSize({ maxWidth: 680, maxHeight: 500 })
         .borderRadius(DESKTOP_RADIUS_PANEL).systemMaterial(this.pickerMaterial)

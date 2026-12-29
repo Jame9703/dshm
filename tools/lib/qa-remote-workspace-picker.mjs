@@ -63,6 +63,140 @@ function wrapCreateFolder(source, wrapper) {
     source.slice(at).replace(header, '  private async __qaCreateFolder(): Promise<void> {');
 }
 
+function builderSource(source, name) {
+  const start = source.indexOf('  @Builder\n  private ' + name + '(');
+  assert.ok(start >= 0, 'missing @Builder ' + name);
+  let end = source.indexOf('\n  @Builder', start + 1);
+  const build = source.indexOf('\n  build() {', start + 1);
+  if (end < 0 || (build >= 0 && build < end)) { end = build; }
+  assert.ok(end > start, 'missing end of @Builder ' + name);
+  return source.slice(start, end);
+}
+
+function checkRemoteEditFocus(picker) {
+  const location = builderSource(picker, 'Location');
+  const start = location.indexOf("}.id('remoteEdit')");
+  const focus = location.indexOf(".onFocus((): void => { this.focusKey = 'remoteEdit'; })", start);
+  assert.ok(start >= 0 && focus > start, 'remoteEdit focus anchors missing');
+  const edit = location.slice(start, focus);
+  assert.equal((edit.match(/\.focusBox\(/g) || []).length, 1, 'remoteEdit must declare exactly one focusBox');
+  assert.ok(edit.includes('.focusBox({ strokeWidth: LengthMetrics.vp(0) })'),
+    'remoteEdit must zero the default ArkUI focus box (WebUI outline:none)');
+  assert.ok(!edit.includes('focusBox(desktopFocusBox())'), 'remoteEdit must not draw its own ring');
+  assert.ok(!edit.includes('.opacity('), 'remoteEdit disabled state must not reduce opacity');
+  assert.ok(edit.includes('.focusOnTouch(false)'), 'remoteEdit must keep keyboard-only focus');
+  assert.ok(edit.includes(".enabled(this.actionEnabled('remoteEdit'))"), 'remoteEdit enabled semantics lost');
+  assert.ok(location.includes(".onBlur((): void => { if (this.focusKey === 'remoteEdit') { this.focusKey = ''; } })"),
+    'remoteEdit blur must clear focusKey');
+  const border = location.match(/\.border\(\{ width: 1, radius: Radius\.S, color: ([\s\S]*?) \}\)\n  \}/);
+  assert.ok(border, 'Location bar border expression missing');
+  const glyph = location.match(/Image\(\$r\('app\.media\.dsh_dock_edit'\)\)[\s\S]*?\.colorFilter\(([\s\S]*?)\)\s*\n?\s*\.draggable/);
+  assert.ok(glyph, 'remoteEdit glyph color expression missing');
+  const compile = expr => runInNewContext('(function () { return (' + expr + '); })',
+    { $r: name => name, Color: { Transparent: 'transparent' } });
+  const bar = compile(border[1]);
+  const icon = compile(glyph[1]);
+  const state = (fields = {}) => ({ editing: false, hovered: '', focusKey: '', actionEnabled: () => true, ...fields });
+  assert.equal(bar.call(state()), 'transparent', 'idle crumb bar');
+  assert.equal(bar.call(state({ editing: true })), 'app.color.desktop_hairline_l2', 'editing bar');
+  assert.equal(bar.call(state({ hovered: 'remoteEdit' })), 'app.color.desktop_hairline_l2', 'hover bar');
+  assert.equal(bar.call(state({ focusKey: 'remoteEdit' })), 'app.color.desktop_hairline_l2',
+    'keyboard focus must light crumb bar');
+  assert.equal(bar.call(state({ focusKey: 'remoteEdit', actionEnabled: () => false })), 'transparent',
+    'disabled bar stays transparent');
+  assert.equal(icon.call(state()), 'app.color.desktop_surface_label_tertiary', 'idle edit glyph');
+  assert.equal(icon.call(state({ hovered: 'remoteEdit' })), 'app.color.desktop_surface_label_primary', 'hover glyph');
+  assert.equal(icon.call(state({ focusKey: 'remoteEdit' })), 'app.color.desktop_surface_label_primary',
+    'keyboard focus must highlight edit glyph');
+  assert.equal(icon.call(state({ actionEnabled: () => false })), 'app.color.desktop_surface_label_caption',
+    'disabled glyph uses caption');
+}
+
+function remoteString(doc, name) {
+  const row = (doc.string || []).find(item => item && item.name === name);
+  assert.ok(row && typeof row.value === 'string', 'missing remote string ' + name);
+  return row.value;
+}
+
+function checkDirectoryChrome(sources) {
+  const picker = sources.picker;
+  assert.ok(picker.includes('const REMOTE_STATUS_GUTTER: number = 120;'), 'status loading gutter constant');
+  assert.ok(picker.includes('const REMOTE_LOADING_PAD_Y: number = 2;'), 'loading pill vertical pad constant');
+  const statusPad = "padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER, top: Sp.XS, bottom: Sp.XS })";
+  const inlinePad = "padding({ left: Sp.XS, right: Sp.XS, top: Sp.XS, bottom: Sp.XS })";
+  const build = picker.slice(picker.indexOf('\n  build() {'));
+  assert.ok(build.length > 0, 'build missing');
+  const titleStart = build.indexOf("Text($r('app.string.remote_workspace_title'))");
+  const titleEnd = build.indexOf('this.Location()', titleStart);
+  const title = build.slice(titleStart, titleEnd);
+  for (const token of ['.fontSize(Fs.TITLE_S)', '.lineHeight(DESKTOP_TYPE_BODY_LINE)', '.fontWeight(FontWeight.Medium)',
+    ".fontColor($r('app.color.desktop_surface_label_primary'))"]) {
+    assert.ok(title.includes(token), 'title missing ' + token);
+  }
+  checkRemoteEditFocus(picker);
+
+  const address = builderSource(picker, 'AddressEditor');
+  const addressInput = address.slice(address.indexOf("TextInput({ text: this.address })"), address.indexOf("this.Action('remoteGo'"));
+  for (const token of ['.height(22)', '.fontSize(Fs.COMPACT)', '.lineHeight(DESKTOP_TYPE_SMALL_LINE)',
+    ".fontColor($r('app.color.desktop_surface_label_primary'))", '.padding(0)']) {
+    assert.ok(addressInput.includes(token), 'address input missing ' + token);
+  }
+  const create = builderSource(picker, 'CreateDialog');
+  const createInput = create.slice(create.indexOf("TextInput({ text: this.folder"), create.indexOf("if (this.problem !== undefined)"));
+  for (const token of ['.height(44)', '.fontSize(Fs.SECONDARY)', '.lineHeight(DESKTOP_TYPE_TABLE_LINE)',
+    ".fontColor($r('app.color.desktop_surface_label_primary'))"]) {
+    assert.ok(createInput.includes(token), 'create input missing ' + token);
+  }
+  const createError = create.slice(create.indexOf('if (this.problem !== undefined) {'), create.indexOf('Row({ space: Sp.S })'));
+  for (const token of ['.fontSize(Fs.CAPTION)', '.lineHeight(DESKTOP_TYPE_BADGE_LINE)',
+    ".fontColor($r('app.color.desktop_state_error_primary'))", inlinePad]) {
+    assert.ok(createError.includes(token), 'create error missing ' + token);
+  }
+  assert.ok(!createError.includes('REMOTE_STATUS_GUTTER'), 'nested create dialog has no loading pill and must not reserve its gutter');
+
+  const stack = build.indexOf('Stack({ alignContent: Alignment.BottomEnd })');
+  const footer = build.indexOf('this.Footer()', stack);
+  assert.ok(stack >= 0 && footer > stack, 'content Stack missing');
+  const content = build.slice(stack, footer);
+  const pane = content.indexOf('this.PaneStrip()');
+  const truncatedAt = content.indexOf("Text($r('app.string.remote_workspace_truncated'))");
+  const errorAt = content.indexOf('if (this.problem !== undefined && !this.creating) {');
+  const loadingAt = content.indexOf('if (this.busy && !this.creating) {');
+  assert.ok(pane >= 0 && pane < truncatedAt && truncatedAt < errorAt && errorAt < loadingAt,
+    'status/loading order must be panes, truncated, error, floating loading');
+  const column = content.slice(0, content.indexOf('padding({ left: 24, right: 16, top: 16, bottom: 16 })'));
+  assert.ok(/Column\(\) \{\s*this\.PaneStrip\(\)/.test(column), 'content column must own PaneStrip');
+  assert.ok(content.includes("}.width('100%').height('100%').padding({ left: 24, right: 16, top: 16, bottom: 16 })"),
+    'content column must fill Stack height');
+  const truncated = content.slice(truncatedAt, errorAt);
+  for (const token of ['.fontSize(Fs.CAPTION)', '.lineHeight(DESKTOP_TYPE_BADGE_LINE)',
+    ".fontColor($r('app.color.desktop_surface_label_secondary'))", statusPad]) {
+    assert.ok(truncated.includes(token), 'truncated row missing ' + token);
+  }
+  assert.ok(content.slice(errorAt, loadingAt).includes("this.Action('remoteRetry'"), 'error row lost retry action');
+  const error = content.slice(errorAt, content.indexOf("this.Action('remoteRetry'", errorAt));
+  for (const token of ['.fontSize(Fs.CAPTION)', '.lineHeight(DESKTOP_TYPE_BADGE_LINE)',
+    ".fontColor($r('app.color.desktop_state_error_primary'))", statusPad]) {
+    assert.ok(error.includes(token), 'error row missing ' + token);
+  }
+  assert.equal((picker.match(/padding\(\{ left: Sp\.XS, right: REMOTE_STATUS_GUTTER, top: Sp\.XS, bottom: Sp\.XS \}\)/g) || []).length,
+    2, 'only the two picker status rows reserve the loading gutter');
+  assert.equal((picker.match(/padding\(\{ left: Sp\.XS, right: Sp\.XS, top: Sp\.XS, bottom: Sp\.XS \}\)/g) || []).length,
+    1, 'create error uses symmetric padding');
+  const loading = content.slice(loadingAt);
+  for (const token of ["Text($r('app.string.remote_workspace_loading'))", '.fontSize(Fs.CAPTION)',
+    '.lineHeight(DESKTOP_TYPE_BADGE_LINE)', ".fontColor($r('app.color.desktop_surface_label_secondary'))",
+    '.padding({ left: Sp.S, right: Sp.S, top: REMOTE_LOADING_PAD_Y, bottom: REMOTE_LOADING_PAD_Y })',
+    ".backgroundColor($r('app.color.desktop_surface_layer2'))",
+    '.margin({ right: Sp.L, bottom: Sp.S })']) {
+    assert.ok(loading.includes(token), 'loading pill missing ' + token);
+  }
+  assert.ok(!/padding\(\{\s*left:\s*\d/.test(loading), 'loading pill must not introduce bare padding');
+  assert.ok(!/padding\(\{\s*left:\s*\d/.test(truncated + error + createError), 'status rows must not introduce bare padding');
+  assert.equal(remoteString(sources.remoteStrings.base, 'remote_workspace_loading'), '加载中…', 'zh loading pill label');
+  assert.equal(remoteString(sources.remoteStrings.en_US, 'remote_workspace_loading'), 'Loading…', 'en loading pill label');
+}
+
 function checkPaneGeometry(sources) {
   const picker = sources.picker;
   for (const token of [
@@ -89,7 +223,9 @@ function load(root) {
   const external = read(base + 'desktop/DesktopExternalDirectoryScript.ets');
   const origin = external.slice(external.indexOf('function externalDirectoryOrigin'), external.indexOf('export function externalDirectoryScript'));
   const data = read(base + 'desktop/DesktopWorkspaceData.ets');
-  return { workspace, picker, json, origin, data };
+  const remoteBase = JSON.parse(read('entry/src/main/resources/base/element/desktop_remote_workspace.json'));
+  const remoteEn = JSON.parse(read('entry/src/main/resources/en_US/element/desktop_remote_workspace.json'));
+  return { workspace, picker, json, origin, data, remoteStrings: { base: remoteBase, en_US: remoteEn } };
 }
 
 function scenario({ workspace, picker, json, origin }) {
@@ -961,10 +1097,85 @@ async function checkRemoteCreateEdges(sources) {
 
 export async function checkRemotePicker(root, selfTest) {
   const sources = load(root);
+  checkDirectoryChrome(sources);
   checkPaneGeometry(sources);
   await checkSelectedHero(sources);
   await replay(sources);
   if (selfTest) {
+for (const [name, before, after] of [
+      ['标题丢 16/24 行高',
+        "Text($r('app.string.remote_workspace_title')).fontSize(Fs.TITLE_S).lineHeight(DESKTOP_TYPE_BODY_LINE)",
+        "Text($r('app.string.remote_workspace_title')).fontSize(Fs.TITLE_S)"],
+      ['恢复 remoteEdit 焦点环与禁用 opacity',
+        ".hoverEffect(HoverEffect.None).stateEffect(false).enabled(this.actionEnabled('remoteEdit'))\n          .accessibilityText($r('app.string.remote_workspace_edit'))\n          // WebUI .crumbEditZone { outline:none }: the bar border and glyph own the focus cue.\n          // ArkUI Buttons still draw the system focus box unless it is given zero width.\n          .focusBox({ strokeWidth: LengthMetrics.vp(0) })\n          .focusOnTouch(false)",
+        ".hoverEffect(HoverEffect.None).stateEffect(false).enabled(this.actionEnabled('remoteEdit'))\n          .opacity(this.actionEnabled('remoteEdit') ? 1 : 0.4)\n          .accessibilityText($r('app.string.remote_workspace_edit'))\n          .focusBox(desktopFocusBox()).focusOnTouch(false)"],
+      ['remoteEdit 去掉默认焦点框抑制',
+        ".focusBox({ strokeWidth: LengthMetrics.vp(0) })\n          .focusOnTouch(false)",
+        ".focusOnTouch(false)"],
+      ['remoteEdit 默认焦点框非零宽度',
+        ".focusBox({ strokeWidth: LengthMetrics.vp(0) })",
+        ".focusBox({ strokeWidth: LengthMetrics.vp(2) })"],
+      ['remoteEdit 叠加自绘 focusBox',
+        ".focusOnTouch(false)\n          .onFocus((): void => { this.focusKey = 'remoteEdit'; })",
+        ".focusBox(desktopFocusBox()).focusOnTouch(false)\n          .onFocus((): void => { this.focusKey = 'remoteEdit'; })"],
+      ['remoteEdit onFocus 不记 focusKey',
+        ".onFocus((): void => { this.focusKey = 'remoteEdit'; })",
+        ".onFocus((): void => { this.focusKey = ''; })"],
+      ['remoteEdit onBlur 不清 focusKey',
+        ".onBlur((): void => { if (this.focusKey === 'remoteEdit') { this.focusKey = ''; } })\n",
+        ".onBlur((): void => {})\n"],
+      ['键盘焦点不亮 crumbBar 边框',
+        "(this.hovered === 'remoteEdit' || this.focusKey === 'remoteEdit')) ?\n        $r('app.color.desktop_hairline_l2') : Color.Transparent })",
+        "(this.hovered === 'remoteEdit' || false)) ?\n        $r('app.color.desktop_hairline_l2') : Color.Transparent })"],
+      ['键盘焦点不亮编辑 glyph',
+        "(this.hovered === 'remoteEdit' || this.focusKey === 'remoteEdit') ?\n                  $r('app.color.desktop_surface_label_primary') : $r('app.color.desktop_surface_label_tertiary'))",
+        "(this.hovered === 'remoteEdit' || false) ?\n                  $r('app.color.desktop_surface_label_primary') : $r('app.color.desktop_surface_label_tertiary'))"],
+      ['状态/错误内边距退回裸值',
+        "padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER, top: Sp.XS, bottom: Sp.XS })",
+        "padding({ left: 4, right: 120, top: 4, bottom: 4 })"],
+      ['状态右留白常量漂移',
+        "const REMOTE_STATUS_GUTTER: number = 120;",
+        "const REMOTE_STATUS_GUTTER: number = 4;"],
+      ['loading 底色偏离 layer2',
+        ".backgroundColor($r('app.color.desktop_surface_layer2')).margin({ right: Sp.L, bottom: Sp.S })",
+        ".backgroundColor($r('app.color.desktop_surface_hover')).margin({ right: Sp.L, bottom: Sp.S })"],
+      ['loading 浮层定位漂移',
+        ".backgroundColor($r('app.color.desktop_surface_layer2')).margin({ right: Sp.L, bottom: Sp.S })",
+        ".backgroundColor($r('app.color.desktop_surface_layer2')).margin({ right: Sp.S, bottom: Sp.S })"],
+      ['内容列丢 height 100%',
+        "}.width('100%').height('100%').padding({ left: 24, right: 16, top: 16, bottom: 16 })",
+        "}.width('100%').padding({ left: 24, right: 16, top: 16, bottom: 16 })"],
+      ['截断状态色偏离 secondary',
+        ".lineHeight(DESKTOP_TYPE_BADGE_LINE).fontColor($r('app.color.desktop_surface_label_secondary'))\n                .padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER",
+        ".lineHeight(DESKTOP_TYPE_BADGE_LINE).fontColor($r('app.color.desktop_surface_label_tertiary'))\n                .padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER"],
+      ['loading 丢 12/18 行高',
+        "Text($r('app.string.remote_workspace_loading')).fontSize(Fs.CAPTION).lineHeight(DESKTOP_TYPE_BADGE_LINE)",
+        "Text($r('app.string.remote_workspace_loading')).fontSize(Fs.CAPTION)"],
+      ['loading 文案退回长文案',
+        "Text($r('app.string.remote_workspace_loading'))",
+        "Text($r('app.string.desktop_experiment_loading'))"],
+      ['新建错误恢复 120 留白',
+        "padding({ left: Sp.XS, right: Sp.XS, top: Sp.XS, bottom: Sp.XS })",
+        "padding({ left: Sp.XS, right: REMOTE_STATUS_GUTTER, top: Sp.XS, bottom: Sp.XS })"],
+      ['路径输入丢 label-primary',
+        ".fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)\n      .fontColor($r('app.color.desktop_surface_label_primary')).padding(0)",
+        ".fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE).padding(0)"],
+      ['新建输入丢 14/22 行高',
+        ".borderRadius(Radius.L).backgroundColor(Color.Transparent).fontSize(Fs.SECONDARY)\n          .lineHeight(DESKTOP_TYPE_TABLE_LINE)",
+        ".borderRadius(Radius.L).backgroundColor(Color.Transparent).fontSize(Fs.SECONDARY)"],
+    ]) {
+      assert.ok(sources.picker.includes(before), 'mutation anchor: ' + name);
+      const mutated = { ...sources, picker: sources.picker.replace(before, after) };
+      assert.notEqual(mutated.picker, sources.picker, 'mutation applied: ' + name);
+      assert.throws(() => checkDirectoryChrome(mutated), assert.AssertionError, 'undetected: ' + name);
+    }
+    for (const [locale, value] of [['base', '正在加载工作区…'], ['en_US', 'Loading workspaces…']]) {
+      const remoteStrings = { ...sources.remoteStrings, [locale]: { ...sources.remoteStrings[locale],
+        string: sources.remoteStrings[locale].string.map(item =>
+          item.name === 'remote_workspace_loading' ? { ...item, value } : item) } };
+      assert.throws(() => checkDirectoryChrome({ ...sources, remoteStrings }), assert.AssertionError,
+        'undetected long loading label: ' + locale);
+    }
     for (const [file, before, after] of [
       ['workspace', 'scope.selection !== this.nativeSelectionVersion || scope.snapshot.selectedId', 'scope.snapshot.selectedId'],
       ['workspace', 'group.id === id && group.path === row.path', 'group.id === id'],

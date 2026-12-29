@@ -11,6 +11,7 @@ import type { DesktopMenuEntry } from './DesktopMenuList';
 import { DesktopScheduleCatalog, desktopScheduleNextTime, desktopScheduleRows,
   desktopScheduleSearchKeys, desktopScheduleShowsRecommendations } from './DesktopScheduleCatalog';
 import type { DesktopScheduleCatalogSnapshot } from './DesktopScheduleCatalog';
+import { DesktopScheduleFrequency } from './DesktopScheduleFrequency';
 import { DesktopScheduleRecommendations } from './DesktopScheduleRecommendations';
 import type { DesktopScheduleLocation } from './DesktopWorkspaceHandoff';
 import { loadDesktopPluginComponentSearch } from './DesktopPluginComponentSearch';
@@ -21,6 +22,19 @@ import { desktopFocusBox } from './DesktopFocus';
 import { desktopDialogEscapeClose } from './DesktopDialogKeyboard';
 import { DESKTOP_RADIUS_PANEL } from './DesktopSurfaceTokens';
 import { StartupFrameCallback } from '../common/DesktopStartup';
+
+const SCHEDULE_TITLE_LINE = 23;
+const SCHEDULE_SUMMARY_LINE = 21;
+const SCHEDULE_BODY_LINE = 22;
+const SCHEDULE_CLOCK_PERIOD_MS = 30000;
+
+interface ScheduleRowSummary {
+  frequency: string;
+  target: number;
+  absolute: string;
+  tick: number;
+  text: string;
+}
 
 interface ScheduleRuleChoice {
   id: string;
@@ -157,6 +171,7 @@ const SCHEDULE_LIST_ID = 'desktopScheduleCatalog';
 const SCHEDULE_DETAIL_ID = 'desktopScheduleDetail';
 const SCHEDULE_DETAIL_CLOSE_ID = 'desktopScheduleCloseDetail';
 const SCHEDULE_ROW_PREFIX = 'desktopScheduleTask-';
+const SCHEDULE_SEARCH_FOCUS_ID = 'desktopScheduleSearchField';
 const MIN_INTERVAL: number = 1;
 /** 分钟档上限 30 天，小时档上限 720 小时，避免步进器滑到无意义的量级。 */
 const MAX_INTERVAL_MINUTES: number = 43200;
@@ -377,6 +392,12 @@ export struct DesktopSchedulePane {
   onLocationRestored: () => void = (): void => {};
   onRouteChange: (location: DesktopScheduleLocation) => void = (_location: DesktopScheduleLocation): void => {};
   private routeTimer: number = -1;
+  private clockTimer: number = -1;
+  private listMounted: boolean = false;
+  private rowSummaries: WeakMap<Object, ScheduleRowSummary> = new WeakMap<Object, ScheduleRowSummary>();
+  private frequency: DesktopScheduleFrequency = new DesktopScheduleFrequency(
+    (key: Resource, ...args: string[]): string => this.resourceText(key, ...args),
+    (unit: string, value: number): string => this.relativeUnitLabel(unit, value));
   @State private tasks: Object[] = [];
   @State private rows: Object[] = [];
   @State private catalogError: string = '';
@@ -451,6 +472,16 @@ export struct DesktopSchedulePane {
   @State private createMoreHovered: boolean = false;
   /** R21-2：列表筛选 chip（WebUI `TaskManagerPage.module.css` `.filterTab:hover`）自绘 hover 的归属项。 */
   @State private filterHover: string = '';
+  /** R780：列表行 hover 归属、搜索框 hover/focus/清除钮与空态按钮 hover，统一走自绘 wash。 */
+  @State private rowHoverId: string = '';
+  @State private searchHovered: boolean = false;
+  @State private searchFocused: boolean = false;
+  @State private searchClearFocused: boolean = false;
+  @State private searchClearHovered: boolean = false;
+  @State private catalogMoreHovered: boolean = false;
+  @State private emptyActionHovered: boolean = false;
+  /** R794：行摘要相对时间按 WebUI relative-clock 的 30 秒周期取样，不逐帧重建整张列表。 */
+  @State private clockNow: number = Date.now();
   /** 最近一次已播报的列表状态（目录错误 / 搜索失败 / 空态），避免同一文案重复播报。 */
   private announcedList: string = '';
   // R23-15：详情开/关焦点管理 + 列表滚动恢复（详情在窄窗会卸载列表，关闭后需回到原行）。
@@ -471,6 +502,7 @@ export struct DesktopSchedulePane {
 
   aboutToAppear(): void {
     this.active = true;
+    this.sampleClock();
     this.createMaterial = actionButtonMaterial($r('app.color.desktop_surface_label_primary'));
     this.createMoreMaterial = actionButtonMaterial($r('app.color.desktop_surface_label_primary'));
     this.pendingLocation = this.requestedLocation;
@@ -567,6 +599,7 @@ export struct DesktopSchedulePane {
     this.limitGeneration++;
     clearTimeout(this.routeTimer);
     this.routeTimer = -1;
+    this.stopClock();
     this.active = false;
     this.stopFocusRequest();
     this.pendingListScroll = undefined;
@@ -613,6 +646,34 @@ export struct DesktopSchedulePane {
   private applyRows(rows: Object[]): void {
     this.rows = rows;
     this.rowSource.reset(rows);
+    this.syncClock();
+  }
+
+  private sampleClock(): void {
+    const now = Date.now();
+    if (this.frequency.setContext(this.resourceText($r('app.string.desktop_schedule_locale')), now)) {
+      this.rowSummaries = new WeakMap<Object, ScheduleRowSummary>();
+    }
+    this.clockNow = now;
+  }
+
+  private stopClock(): void {
+    clearInterval(this.clockTimer);
+    this.clockTimer = -1;
+  }
+
+  // 一张列表只用一个时钟。窄窗进入详情、空列表或只剩非活动行时不唤醒。
+  private syncClock(): void {
+    if (!this.active || !this.listMounted ||
+      !this.rows.some((row: Object): boolean => getString(row, 'status') === 'active')) {
+      this.stopClock();
+      return;
+    }
+    if (this.clockTimer !== -1) { return; }
+    this.sampleClock();
+    this.clockTimer = setInterval((): void => {
+      if (this.active && this.listMounted) { this.sampleClock(); }
+    }, SCHEDULE_CLOCK_PERIOD_MS);
   }
 
   private refilter(): void {
@@ -700,6 +761,10 @@ export struct DesktopSchedulePane {
     if (text === this.search) { return; }
     this.takePendingLocation();
     this.search = text;
+    if (text.length === 0) {
+      this.searchClearHovered = false;
+      this.searchClearFocused = false;
+    }
     this.refilter();
   }
 
@@ -778,6 +843,136 @@ export struct DesktopSchedulePane {
   private detailToggleEnabled(row?: Object): boolean {
     return row !== undefined && !this.busy && !this.hasDraftChanges() && !this.executionActive(row) &&
       getString(row, 'status') !== 'ended' && this.catalogReady;
+  }
+
+  private rowHovered(row: Object): boolean {
+    return !this.busy && this.rowHoverId.length > 0 && this.rowHoverId === (getString(row, 'id') ?? '');
+  }
+
+  private rowEmphasized(row: Object): boolean {
+    return this.detailId() === (getString(row, 'id') ?? '') || this.rowHovered(row);
+  }
+
+  private rowFill(row: Object): ResourceColor {
+    return this.rowEmphasized(row) ? $r('app.color.desktop_surface_hover') : Color.Transparent;
+  }
+
+  private rowTitleColor(row: Object): ResourceColor {
+    return getString(row, 'status') === 'active' || this.rowEmphasized(row) ?
+      $r('app.color.desktop_surface_label_primary') : $r('app.color.desktop_surface_label_tertiary');
+  }
+
+  private rowSummaryColor(row: Object): ResourceColor {
+    return getString(row, 'status') === 'active' || this.rowEmphasized(row) ?
+      $r('app.color.desktop_surface_label_tertiary') : $r('app.color.desktop_surface_label_caption');
+  }
+
+  private searchBorderColor(): ResourceColor {
+    if (this.searchFocused || this.searchClearFocused) { return $r('app.color.desktop_state_business_primary'); }
+    return this.searchHovered ? $r('app.color.desktop_hairline_l2') : $r('app.color.desktop_hairline_l3');
+  }
+
+  private emptyCentered(): boolean {
+    return !desktopScheduleShowsRecommendations(this.catalogReady, this.rows.length, this.search, this.filter);
+  }
+
+  private resourceText(resource: Resource, ...args: string[]): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id, ...args) ?? '';
+  }
+
+  private resourceValueUnit(resource: Resource, value: number, unit: string): string {
+    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(resource.id, value, unit) ?? '';
+  }
+
+  private relativeUnitLabel(unit: string, value: number): string {
+    const one = value === 1;
+    if (unit === 'day') {
+      return this.resourceText(one ? $r('app.string.desktop_schedule_unit_day_one') :
+        $r('app.string.desktop_schedule_unit_day_other'));
+    }
+    if (unit === 'hour') {
+      return this.resourceText(one ? $r('app.string.desktop_schedule_unit_hour_one') :
+        $r('app.string.desktop_schedule_unit_hour_other'));
+    }
+    if (unit === 'minute') {
+      return this.resourceText(one ? $r('app.string.desktop_schedule_unit_minute_one') :
+        $r('app.string.desktop_schedule_unit_minute_other'));
+    }
+    return this.resourceText(one ? $r('app.string.desktop_schedule_unit_second_one') :
+      $r('app.string.desktop_schedule_unit_second_other'));
+  }
+
+  /**
+   * R794：WebUI nextRunParts / formatScheduleRelative（schedule-format.ts:462-496）：
+   * 最近的自然时钟单位、未来向上取整、逾期向下取整且至少 1，外层包一对圆括号。
+   */
+  private relativeTime(scheduled: number, now: number): string {
+    const difference = scheduled - now;
+    if (difference === 0) {
+      return '(' + this.resourceText($r('app.string.desktop_schedule_relative_now')) + ')';
+    }
+    const seconds = Math.abs(difference) / 1000;
+    let unit = 'second';
+    let unitSeconds = 1;
+    if (seconds >= 86400) {
+      unit = 'day';
+      unitSeconds = 86400;
+    } else if (seconds >= 3600) {
+      unit = 'hour';
+      unitSeconds = 3600;
+    } else if (seconds >= 60) {
+      unit = 'minute';
+      unitSeconds = 60;
+    }
+    const value = Math.max(1, difference > 0 ? Math.ceil(seconds / unitSeconds) : Math.floor(seconds / unitSeconds));
+    const label = this.relativeUnitLabel(unit, value);
+    const text = difference > 0 ?
+      this.resourceValueUnit($r('app.string.desktop_schedule_relative_future'), value, label) :
+      this.resourceValueUnit($r('app.string.desktop_schedule_relative_overdue'), value, label);
+    return text.length > 0 ? '(' + text + ')' : '';
+  }
+
+  // 只给已挂载行解析规则，读屏与可视文本共享结果。时钟仅更新相对时间，
+  // 不更新 LazyForEach 的行 key 或重新排序。
+  private rowSummaryText(row: Object): string {
+    const status = getString(row, 'status') ?? '';
+    const now = status === 'active' ? this.clockNow : 0;
+    let summary = this.rowSummaries.get(row);
+    if (summary === undefined) {
+      const frequency = this.frequency.format(row);
+      const target = status === 'active' ? Date.parse(this.nextTime(row)) : NaN;
+      summary = {
+        frequency: frequency, target: target, tick: -1, text: '',
+        absolute: Number.isFinite(target) ? this.frequency.absolute(target) : ''
+      };
+      this.rowSummaries.set(row, summary);
+    }
+    if (summary.tick === now) { return summary.text; }
+    summary.tick = now;
+    if (status !== 'active') {
+      summary.text = this.resourceText(this.statusLabel(status)) + ' · ' + summary.frequency;
+    } else if (summary.absolute.length === 0) {
+      summary.text = summary.frequency;
+    } else {
+      const prefix = this.resourceText($r('app.string.desktop_schedule_next_prefix'));
+      const relative = this.relativeTime(summary.target, now);
+      summary.text = summary.frequency + ' · ' + prefix + summary.absolute + ' ' + relative;
+    }
+    return summary.text;
+  }
+
+  private rowTitleText(row: Object): string {
+    return getString(row, 'title') || getString(row, 'prompt') || '';
+  }
+
+  private rowA11yDescription(row: Object): string {
+    const summary = this.rowSummaryText(row);
+    const prompt = getString(row, 'prompt') ?? '';
+    const title = this.rowTitleText(row);
+    if (prompt.length > 0 && prompt !== title) {
+      return summary.length > 0 ? summary + '\n' + prompt : prompt;
+    }
+    return summary;
   }
 
   private nextTime(row: Object): string {
@@ -2313,70 +2508,83 @@ export struct DesktopSchedulePane {
 
   @Builder
   private Task(row: Object) {
-    // WebUI 的 .row 是 padding 8、radius lg(16)、高度自适应（TaskManagerPage.module.css:309-320）；
-    // 标题 500 权重 + 23px 行距（.rowTitle），摘要与元信息都是 13/21（.rowSummary / .metadata）。
-    Row({ space: 12 }) {
+    // R794：严格照 TaskManagerPage.tsx TaskRow 与 module.css .row/.rowTitle/.rowSummary/.endedRow：
+    // 标题 14/23 + 摘要 13/21；摘要为「状态 · 频率」或「频率 · 下次计划时间（绝对+相对）」。
+    // 提示词不进第三行：详情、搜索键（DesktopScheduleCatalog.desktopScheduleSearchKeys）与行无障碍描述保留全文。
+    // 底色只用 desktop_surface_hover wash，禁用态交给 Button 的 enabled(false) 原生单层灰化（r749）。
+    Row({ space: 0 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         Row({ space: 12 }) {
-          // E2 D-L4：行首 16×20 时钟 glyph、上留 2（TaskManagerPage.module.css:328-334 .rowGlyph；
-          // TSX 用 IconClockOutlineRegular，对应本仓库 dsh_clock_outline，线色沿用 svg 自带的 caption 灰）。
           Image($r('app.media.dsh_clock_outline')).width(16).height(20).margin({ top: 2 })
-            .objectFit(ImageFit.Contain).accessibilityLevel('no')
+            .objectFit(ImageFit.Contain).colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
           Column({ space: 0 }) {
-            Text(getString(row, 'title') || getString(row, 'prompt') || '').width('100%').fontSize(Fs.SECONDARY).lineHeight(23)
+            Text(this.rowTitleText(row)).width('100%').fontSize(Fs.SECONDARY).lineHeight(SCHEDULE_TITLE_LINE)
               .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(getString(row, 'prompt') ?? '').width('100%').fontSize(Fs.COMPACT).lineHeight(21).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_tertiary')).margin({ top: 2 })
-            // E2 D-L2：元信息之间是同一行的「 · 」分隔（TaskManagerPage.module.css:364-374 .metadata + ::before
-            // content:' · '; padding:0 2px），不再用 7 的容器间距。
-            // 状态词只在非 active 行出现（TaskManagerPage.tsx:323-332）；频率与
-            // 「下次计划时间：」前缀、相对时间都还没有现成 desktop_* 键，本轮只落条件与去秒。
-            Row() {
-              if (getString(row, 'status') !== 'active') {
-                Text(this.statusLabel(getString(row, 'status') ?? '')).fontSize(Fs.COMPACT).lineHeight(21)
-                  .fontColor($r('sys.color.font_tertiary'))
-                Text('·').fontSize(Fs.COMPACT).lineHeight(21).fontColor($r('sys.color.font_tertiary')).padding({ left: 4, right: 4 })
-              }
-              Text(formatTime(this.nextTime(row))).fontSize(Fs.COMPACT).lineHeight(21).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor($r('sys.color.font_tertiary')).layoutWeight(1)
-            }.width('100%')
+              .fontColor(this.rowTitleColor(row))
+            Text(this.rowSummaryText(row)).width('100%').fontSize(Fs.COMPACT).lineHeight(SCHEDULE_SUMMARY_LINE).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.rowSummaryColor(row)).margin({ top: 2 })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        // E2 D-L3：行内容与 WebUI 一样左对齐到行首（.row align-items:flex-start，:309-320）。
         }.width('100%').alignItems(VerticalAlign.Top)
       }.key('desktopScheduleTask-' + (getString(row, 'id') ?? ''))
-        .id(SCHEDULE_ROW_PREFIX + (getString(row, 'id') ?? '')).layoutWeight(1).borderRadius(Radius.L)
+        .id(SCHEDULE_ROW_PREFIX + (getString(row, 'id') ?? '')).layoutWeight(1).borderRadius(Radius.L).padding(0)
+        .accessibilityText(this.rowTitleText(row)).accessibilityDescription(this.rowA11yDescription(row))
         .accessibilitySelected(this.detailId() === getString(row, 'id')).enabled(!this.busy)
         .focusBox(desktopFocusBox()).focusOnTouch(false)
-        .onClick((): void => { this.chooseEditor(row); }).hoverEffect(HoverEffect.Auto)
+        .onClick((): void => { this.chooseEditor(row); }).hoverEffect(HoverEffect.None)
       Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
+        Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true)
+          .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
       }.key('desktopScheduleTaskMenu-' + (getString(row, 'id') ?? '')).width(32).height(32).padding(0)
         .accessibilityText($r('app.string.desktop_schedule_task_options')).enabled(!this.busy)
         .focusBox(desktopFocusBox()).focusOnTouch(false)
-        .bindMenu(this.RowMenu(row), desktopMenuOptions(Placement.BottomRight)).hoverEffect(HoverEffect.Auto)
-    // E2 D-L3：行本身透明（TaskManagerPage.module.css:309-320 .row 无底色），选中才铺一层淡底
-    // （:376-378 .selectedRow = interactive-bg-hover 6%/8%，原生无这一档，取最近的一档 workspace_selection）。
+        .bindMenu(this.RowMenu(row), desktopMenuOptions(Placement.BottomRight)).hoverEffect(HoverEffect.None)
     }.width('100%').padding(8).borderRadius(Radius.L)
-      .backgroundColor(this.detailId() === getString(row, 'id') ? $r('app.color.workspace_selection') : Color.Transparent)
+      .backgroundColor(this.rowFill(row))
+      .onHover((hovered: boolean): void => {
+        const id = getString(row, 'id') ?? '';
+        if (hovered && !this.busy) { this.rowHoverId = id; }
+        else if (!hovered && this.rowHoverId === id) { this.rowHoverId = ''; }
+      })
+      .onDisAppear((): void => {
+        if (this.rowHoverId === getString(row, 'id')) { this.rowHoverId = ''; }
+      })
+      .hoverEffect(HoverEffect.None)
+  }
+
+  @Builder
+  private EmptyContent() {
+    Image($r('app.media.dsh_schedule_empty')).width(110).height(110).supportSvg2(true).accessibilityLevel('no')
+      .margin({ bottom: 12 })
+    Text(this.emptyTitle()).fontSize(Fs.SECONDARY).lineHeight(SCHEDULE_BODY_LINE).textAlign(TextAlign.Center)
+      .fontColor($r('app.color.desktop_surface_label_tertiary')).margin({ bottom: 8 })
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+      Text($r('app.string.desktop_schedule_creation_empty_action')).fontSize(Fs.SECONDARY).lineHeight(SCHEDULE_BODY_LINE)
+        .fontColor($r('app.color.desktop_surface_label_primary'))
+    }.key('desktopScheduleEmptyCreate').height(36).fontSize(Fs.SECONDARY).padding({ left: 14, right: 14, top: 0, bottom: 0 }).borderRadius(Radius.M)
+      .backgroundColor(this.emptyActionHovered && !this.busy && !this.draftBusy ?
+        $r('app.color.desktop_surface_hover') : Color.Transparent)
+      .border({ width: 0.5, color: $r('app.color.desktop_hairline_l3') })
+      .enabled(!this.busy && !this.draftBusy)
+      .focusBox(desktopFocusBox()).focusOnTouch(false)
+      .onHover((hovered: boolean): void => { this.emptyActionHovered = hovered && !this.busy && !this.draftBusy; })
+      .onDisAppear((): void => { this.emptyActionHovered = false; })
+      .hoverEffect(HoverEffect.None)
+      .onClick((): void => { this.chooseEditor(); }).margin({ top: 16 })
   }
 
   @Builder
   private EmptyCatalog() {
-    // E2 D-M11：空态 48/20 内距、图下 12、标题下 8、按钮上 16、按钮回到 md 档 36/r12（TaskManagerPage.module.css:
-    // :455-463 .empty、:472-480 标题 margin-bottom 8、:489-495 图 margin-bottom 12、:499-501 .emptyAction margin-top 16）。
-    Column({ space: 0 }) {
-      Image($r('app.media.dsh_schedule_empty')).width(110).height(110).supportSvg2(true).accessibilityLevel('no')
-        .margin({ bottom: 12 })
-      Text(this.emptyTitle()).fontSize(Fs.SECONDARY).textAlign(TextAlign.Center).fontColor($r('sys.color.font_tertiary'))
-        .margin({ bottom: 8 })
-      Button($r('app.string.desktop_schedule_creation_empty_action'), {
-        type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL
-      }).key('desktopScheduleEmptyCreate').height(36).borderRadius(Radius.M).fontSize(Fs.SECONDARY).margin({ top: 16 })
-        .enabled(!this.busy && !this.draftBusy).focusBox(desktopFocusBox()).focusOnTouch(false)
-        .onClick((): void => { this.chooseEditor(); }).hoverEffect(HoverEffect.Auto)
-    }.width('100%').padding({ left: 20, right: 20, top: 48, bottom: 48 })
-      .alignItems(HorizontalAlign.Center)
+    // R780：无推荐位时空态吃满剩余高度并垂直居中（min-height:280），有推荐位时保持 48/20 顶部排列。
+    if (this.emptyCentered()) {
+      Column({ space: 0 }) {
+        this.EmptyContent()
+      }.width('100%').height('100%').constraintSize({ minHeight: 280 }).justifyContent(FlexAlign.Center)
+        .padding({ left: 20, right: 20, top: 48, bottom: 48 }).alignItems(HorizontalAlign.Center)
+    } else {
+      Column({ space: 0 }) {
+        this.EmptyContent()
+      }.width('100%').padding({ left: 20, right: 20, top: 48, bottom: 48 }).alignItems(HorizontalAlign.Center)
+    }
   }
 
   @Builder
@@ -2412,19 +2620,65 @@ export struct DesktopSchedulePane {
       // E2 D-M9：筛选行下留 14（TaskManagerPage.module.css:148-154 .filters margin-bottom:14）。
       }.width('100%').justifyContent(FlexAlign.Start).margin({ bottom: 14 })
       Row({ space: 8 }) {
-        // WebUI 的 .searchField：高 36、radius-md(12)、0.5 的 border-l3 描边。
-        Search({ value: this.search, placeholder: $r('app.string.desktop_schedule_search') })
-          .key('desktopScheduleSearch').layoutWeight(1).height(36).borderRadius(Radius.M)
-          .border({ width: 0.5, color: $r('app.color.workspace_border') })
-          .accessibilityText($r('app.string.desktop_schedule_search'))
-          .onChange((text: string): void => { this.changeSearch(text); })
+        // R780：.searchField 36/r12/0.5 border-l3，hover 到 l2、focus 到 state-business-primary；
+        // 前导放大镜 14、清除钮 28（图标 14）右拉 -6，保持与 WebUI 同尺寸和状态。
+        Row({ space: 6 }) {
+          Image($r('app.media.dsh_workspace_search_outline')).width(14).height(14).supportSvg2(true)
+            .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
+          TextInput({ text: this.search, placeholder: $r('app.string.desktop_schedule_search') })
+            .key('desktopScheduleSearch').id(SCHEDULE_SEARCH_FOCUS_ID)
+            .accessibilityText($r('app.string.desktop_schedule_search'))
+            .layoutWeight(1).height(35).padding(0).border({ width: 0 })
+            .backgroundColor(Color.Transparent).fontSize(Fs.SECONDARY).lineHeight(SCHEDULE_BODY_LINE)
+            .fontColor($r('app.color.desktop_surface_label_primary'))
+            .placeholderColor($r('app.color.desktop_surface_label_tertiary'))
+            .onFocus((): void => { this.searchFocused = true; })
+            .onBlur((): void => { this.searchFocused = false; })
+            .onChange((text: string): void => { this.changeSearch(text); })
+          if (this.search.length > 0) {
+            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              Image($r('app.media.dsh_workspace_search_clear')).width(14).height(14).supportSvg2(true)
+                .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
+            }.key('desktopScheduleSearchClear').width(28).height(28).padding(0).margin({ right: -6 })
+              .borderRadius(Radius.S)
+              .backgroundColor(this.searchClearHovered ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+              .accessibilityText($r('app.string.desktop_schedule_search_clear')).focusBox(desktopFocusBox()).focusOnTouch(false)
+              .onFocus((): void => { this.searchClearFocused = true; })
+              .onBlur((): void => { this.searchClearFocused = false; })
+              .onDisAppear((): void => {
+                this.searchClearHovered = false;
+                this.searchClearFocused = false;
+              })
+              .onHover((hovered: boolean): void => { this.searchClearHovered = hovered; })
+              .hoverEffect(HoverEffect.None)
+              .onClick((): void => {
+                this.searchClearHovered = false;
+                this.searchClearFocused = false;
+                this.changeSearch('');
+                this.focusAfterRender([SCHEDULE_SEARCH_FOCUS_ID]);
+              })
+          }
+        }.layoutWeight(1).height(36).padding({ left: 10, right: 10 }).borderRadius(Radius.M)
+          .border({ width: 0.5, color: this.searchBorderColor() }).backgroundColor(Color.Transparent)
+          .onHover((hovered: boolean): void => {
+            this.searchHovered = hovered;
+            if (!hovered) { this.searchClearHovered = false; }
+          })
+          .hoverEffect(HoverEffect.None)
         if (this.filter !== 'active' && this.endedCount() > 0) {
-          Button({ buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true).accessibilityLevel('no')
-          }.key('desktopScheduleCatalogMore').width(35).height(35).padding(0)
-            .accessibilityText($r('app.string.desktop_schedule_catalog_options')).enabled(!this.busy)
+          Button({ buttonStyle: ButtonStyleMode.NORMAL }) {
+            Image($r('app.media.dsh_session_ellipsis')).width(16).height(16).supportSvg2(true)
+              .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
+          }.key('desktopScheduleCatalogMore').width(36).height(36).padding(0).borderRadius(Radius.M)
+            .border({ width: 0.5, color: $r('app.color.desktop_hairline_l3') })
+            .backgroundColor(this.catalogMoreHovered && !this.busy && !this.catalogLoading ?
+              $r('app.color.desktop_surface_hover') : Color.Transparent)
+            .accessibilityText($r('app.string.desktop_schedule_catalog_options')).enabled(!this.busy && !this.catalogLoading)
             .focusBox(desktopFocusBox()).focusOnTouch(false)
-            .bindMenu(this.catalogActions(), desktopMenuOptions(Placement.BottomRight)).hoverEffect(HoverEffect.Auto)
+            .onHover((hovered: boolean): void => { this.catalogMoreHovered = hovered && !this.busy && !this.catalogLoading; })
+            .onDisAppear((): void => { this.catalogMoreHovered = false; })
+            .hoverEffect(HoverEffect.None)
+            .bindMenu(this.catalogActions(), desktopMenuOptions(Placement.BottomRight))
         }
       // E2 D-M9：搜索行下留 16（TaskManagerPage.module.css:196-202 .searchTools margin-bottom:16）。
       }.width('100%').margin({ bottom: 16 })
@@ -2491,6 +2745,13 @@ export struct DesktopSchedulePane {
     // WebUI 的列表吃详情之外的 53%（详情 flex 0 0 47%，CSS:505）；窄窗详情打开时列表不构建。
     }.width(this.twoPane() ? '53%' : '100%').height('100%')
       .alignItems(HorizontalAlign.Start)
+      .onAppear((): void => { this.listMounted = true; this.syncClock(); })
+      .onDisAppear((): void => {
+        this.listMounted = false;
+        this.stopClock();
+        this.searchHovered = false;
+        this.searchFocused = false;
+      })
   }
 
   @Builder
@@ -2562,7 +2823,7 @@ export struct DesktopSchedulePane {
     // 底色兜底 + 材质；WebUI primary：亮 #0F1115/#FFFFFF/悬停 #43454A，暗 #F9FAFB/#0F1115/悬停 #EBEEF2。
     Row({ space: 0 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 6 }) {
+        Row({ space: 4 }) {
           Image($r('app.media.dsh_reference_menu_plus_inverse')).width(13).height(13).supportSvg2(true)
             .colorFilter($r('app.color.desktop_surface_label_primary_foreground')).accessibilityLevel('no')
           Text($r('app.string.desktop_schedule_creation_new')).fontSize(Fs.COMPACT)

@@ -6,8 +6,9 @@ import { emitter, pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { i18n, resourceManager } from '@kit.LocalizationKit';
 import { image } from '@kit.ImageKit';
-import { desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
-import type { DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
+import { DesktopDropOverlay } from '../desktop/DesktopDropOverlay';
+import { DesktopAttachmentDrag, desktopAttachmentUri, desktopDroppedFiles, packDesktopClipboardPicture } from '../desktop/DesktopAttachmentIntake';
+import type { DesktopDropLimits, DesktopDroppedFiles } from '../desktop/DesktopAttachmentIntake';
 import { StartupFrameCallback } from '../common/DesktopStartup';
 import { DesktopFlatSessionsSource } from '../desktop/DesktopFlatSessionsSource';
 import type { DesktopFlatSessionRow } from '../desktop/DesktopFlatSessionsSource';
@@ -272,7 +273,9 @@ import { DesktopDirectWorkspaceLease, DesktopDirectWorkspaceEpoch,
   DesktopDirectWorkspaceData, DesktopDirectWorkspaceGroup, DesktopDirectWorkspaceMessage, DesktopDirectWorkspacePublication, DesktopDirectWorkspaceSession,
   desktopDirectHasSession, getDesktopDirectWorkspaceLease } from '../desktop/DesktopDirectWorkspaceSeed';
 import { readDesktopLastPage, saveDesktopLastPage } from '../desktop/DesktopLastPage';
-import { readDesktopPluginSections, saveDesktopPluginSections, encodeDesktopPluginSections }
+import { desktopPluginSectionId, desktopPluginSectionsOwnedBy, encodeDesktopPluginSections, PLUGIN_SECTIONS_EMPTY,
+  desktopPluginSectionsEpoch, PLUGIN_SECTIONS_EPOCH, PLUGIN_SECTIONS_OWNER, readDesktopPluginSections,
+  registeredDesktopPluginSection, saveDesktopPluginSections }
   from '../desktop/DesktopPluginSections';
 import { parseDesktopSurfaceManifest, SURFACE_MANIFEST_RETRY_DELAY_MS, SURFACE_MANIFEST_TIMEOUT_MS,
   SURFACE_REFRESH_TIMEOUT_MS, surfaceManifestRevPrefix } from '../desktop/DesktopSurfaceManifest';
@@ -864,6 +867,7 @@ interface DesktopMainPaneHandlers {
     apply: (kind: string, text: string, keepOpen: boolean) => boolean,
     restoreFocus: () => void, action: string) => void;
   onAddAttachment: () => void;
+  attachmentLimits: (id: string) => DesktopDropLimits | undefined;
   onDropAttachments: (files: DesktopDroppedFiles) => void;
   onPasteAttachments: () => void;
   onOpenImage: (row: DesktopMediaAttachment) => void;
@@ -951,6 +955,7 @@ const DESKTOP_MAIN_PANE_NOOP_HANDLERS: DesktopMainPaneHandlers = {
     _apply: (kind: string, text: string, keepOpen: boolean) => boolean,
     _restoreFocus: () => void, _action: string): void => {},
   onAddAttachment: (): void => {},
+  attachmentLimits: (_id: string): DesktopDropLimits | undefined => undefined,
   onDropAttachments: (_files: DesktopDroppedFiles): void => {},
   onPasteAttachments: (): void => {},
   onOpenImage: (_row: DesktopMediaAttachment): void => {},
@@ -1247,6 +1252,7 @@ struct DesktopMainConversationHost {
       appearance: this.appearance, typography: this.paneTypography(), locale: this.locale,
       referenceOffer: this.paneReferenceOffer(),
       attachments: this.paneAttachments(),
+      attachmentLimits: this.handlers.attachmentLimits,
       onAddAttachment: this.handlers.onAddAttachment,
       onDropAttachments: this.handlers.onDropAttachments,
       onPasteAttachments: this.handlers.onPasteAttachments,
@@ -1317,6 +1323,8 @@ struct DesktopMainConversationHost {
 @Entry({ useSharedStorage: true })
 @Component
 struct DesktopWorkspace {
+  @Provide('desktopAttachmentDrag') attachmentDrag: DesktopAttachmentDrag =
+    new DesktopAttachmentDrag((): boolean => this.attachmentDropVisible());
   @StorageProp('dshHostLaunchUrl') @Watch('onHostChanged') private hostUrl: string = '';
   @StorageProp('dshSystemDirectoryHostOrigin') @Watch('refreshDirectoryAccess')
   private directoryHostOrigin: string = '';
@@ -1408,6 +1416,9 @@ struct DesktopWorkspace {
   private prewarmTimingOrigin: number = 0;
   /** 清单查询代数：换宿主 / 新查询作废旧读数，避免慢响应把旧结论写回来。 */
   private compatibleClientPluginsGeneration: number = 0;
+  // 多窗口共享目录，单窗口请求代次无法拦住另一窗口在清空前发出的清单和旧文档回报。
+  private pluginSectionsRequestEpoch: number = -1;
+  private pluginSectionsSourceEpoch: number = -1;
   /**
    * R29-1（M2）：表面清单 rev+release 缓存状态机。
    * · surfaceCacheValidated=true ⇒ 本宿主已按清单 rev+release 校验过（命中缓存 / 完成一轮刷新 / 零第三方）：
@@ -2539,6 +2550,7 @@ struct DesktopWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.attachmentDrag.active = undefined;
     this.clearStartupPanelSpace();
     // R27-1：页面销毁前注销共享设置面桥接收器并取消首开兜底定时器。
     this.releaseSettingsSharedProbeSink();
@@ -2663,6 +2675,7 @@ struct DesktopWorkspace {
   }
 
   onPageHide(): void {
+    this.attachmentDrag.active = undefined;
     this.releaseShellInspector(false);
     // R29-1：页面进入后台停掉刷新轮定时器（回前台 onPageShow → refresh 按清单 rev 决定是否补一轮）。
     this.cancelSurfaceRound();
@@ -2888,8 +2901,16 @@ struct DesktopWorkspace {
    * 只在当前还没有目录时填：插件面刚报上来的那一份更新，不能被旧的持久化值盖掉。
    */
   private restorePluginSettingsSections(): void {
-    const key: string = this.pluginSectionsHostKey();
-    if (key.length === 0 || this.pluginSectionsJson.length > 0) { return; }
+    const key: string = desktopWorkspaceSelectionHost(this.hostUrl);
+    if (!key) { return; }
+    const current: string = AppStorage.get<string>('dshPluginSettingsSections') ?? '';
+    const sameOwner: boolean = AppStorage.get<string>(PLUGIN_SECTIONS_OWNER) === key;
+    this.pluginSectionsSourceEpoch = sameOwner && current === PLUGIN_SECTIONS_EMPTY ? -1 : desktopPluginSectionsEpoch();
+    if (sameOwner && current.length > 0) { return; }
+    // 先撤销旧归属，再清镜像，避免 @Watch 把旧值写到新宿主或把换绑写成卸载。
+    AppStorage.setOrCreate<string>(PLUGIN_SECTIONS_OWNER, '');
+    AppStorage.setOrCreate<string>('dshPluginSettingsSections', '');
+    AppStorage.setOrCreate<string>(PLUGIN_SECTIONS_OWNER, key);
     const context: common.Context | undefined = this.getUIContext().getHostContext();
     if (context === undefined) { return; }
     const stored: string = readDesktopPluginSections(context, key);
@@ -2900,7 +2921,8 @@ struct DesktopWorkspace {
   private onPluginSectionsMirrored(): void {
     const context: common.Context | undefined = this.getUIContext().getHostContext();
     const key: string = this.pluginSectionsHostKey();
-    if (context === undefined || key.length === 0) { return; }
+    if (context === undefined || !this.pageActive || !this.pluginSectionsJson || !desktopPluginSectionsOwnedBy(this.hostUrl) ||
+      this.pluginSectionsJson !== AppStorage.get<string>('dshPluginSettingsSections')) { return; }
     saveDesktopPluginSections(context, key, this.pluginSectionsJson);
   }
 
@@ -2909,13 +2931,34 @@ struct DesktopWorkspace {
    *
    * 后到的报到更全：拿它覆盖前一份，而不是只认第一次。
    */
-  private acceptBootstrapPluginSections(rows: DesktopNativePluginSection[], authoritative: boolean = false): void {
+  private acceptBootstrapPluginSections(rows: DesktopNativePluginSection[]): void {
+    // readCatalog 在注册表不可读时也会报 []。完整页 ready、域就绪和缓存命中均不能证明卸载。
+    if (!this.pageActive || !desktopPluginSectionsOwnedBy(this.hostUrl) ||
+      this.pluginSectionsSourceEpoch !== desktopPluginSectionsEpoch() ||
+      AppStorage.get<string>('dshPluginSettingsSections') === PLUGIN_SECTIONS_EMPTY ||
+      (this.surfaceManifestKnown && !this.surfaceManifestHasThirdParty)) { return; }
     const value: string = encodeDesktopPluginSections(rows);
-    if ((value.length > 0 || (authoritative && rows.length === 0)) &&
-      AppStorage.get<string>('dshPluginSettingsSections') !== value) {
+    if (value.length > 0 && AppStorage.get<string>('dshPluginSettingsSections') !== value) {
       AppStorage.setOrCreate<string>('dshPluginSettingsSections', value);
     }
     this.armPluginBootstrapSettle();
+  }
+
+  /** 只有在共享空标记发布后发出的新清单，才可重新放行本窗口的目录。 */
+  private confirmEmptyPluginSections(empty: boolean): void {
+    const epoch: number = desktopPluginSectionsEpoch();
+    if (!this.pageActive || !desktopPluginSectionsOwnedBy(this.hostUrl) || this.pluginSectionsRequestEpoch !== epoch) { return; }
+    const current: string = AppStorage.get<string>('dshPluginSettingsSections') ?? '';
+    if (empty) {
+      this.pluginSectionsSourceEpoch = -1;
+      AppStorage.setOrCreate<number>(PLUGIN_SECTIONS_EPOCH, epoch + 1);
+      AppStorage.setOrCreate<string>('dshPluginSettingsSections', PLUGIN_SECTIONS_EMPTY);
+      return;
+    }
+    this.pluginSectionsSourceEpoch = epoch;
+    if (current === PLUGIN_SECTIONS_EMPTY) {
+      AppStorage.setOrCreate<string>('dshPluginSettingsSections', '');
+    }
   }
 
   /** R27-1：登记共享设置面（C）模块桥接收器（重复调用先注销旧接收器）。 */
@@ -3387,6 +3430,7 @@ struct DesktopWorkspace {
     this.compatibleManifestRequestData = data;
     this.compatibleManifestRequestHost = host;
     const generation: number = ++this.compatibleClientPluginsGeneration;
+    this.pluginSectionsRequestEpoch = desktopPluginSectionsEpoch();
     this.prewarmTimingLog('manifest.start', 'gen=' + generation);
     const settleManifest = (): void => {
       if (this.compatibleManifestRequestData === data && this.compatibleManifestRequestHost === host) {
@@ -3667,6 +3711,7 @@ struct DesktopWorkspace {
     this.surfaceManifestRev = manifest.rev;
     this.surfaceReleaseKey = manifest.releaseKey;
     this.registerChatImport(manifest);
+    this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient);
     if (!manifest.hasThirdPartyClient) {
       this.acceptCompatibleClientPlugins(false);
       this.cancelSurfaceRound();
@@ -3750,8 +3795,7 @@ struct DesktopWorkspace {
     }
     this.surfaceCacheRecord = undefined;
     clearDesktopSurfaceCache(this.surfaceCacheContext());
-    // A newly mounted surface may omit its first empty, deduplicated registration callback.
-    this.acceptBootstrapPluginSections(report.sections, true);
+    this.acceptBootstrapPluginSections(report.sections);
     this.acceptSidebarSlots(slots);
     this.acceptSidebarPanelSlots(report.sidebarPanelSlots);
   }
@@ -3904,7 +3948,7 @@ struct DesktopWorkspace {
 
   /** 缓存命中：把 rev+release 校验过的记录直接写回原生状态与域镜像（不挂任何隐藏整页）。 */
   private applySurfaceCacheRecord(record: DesktopSurfaceCacheRecord): void {
-    this.acceptBootstrapPluginSections(record.sections, true);
+    this.acceptBootstrapPluginSections(record.sections);
     this.acceptSidebarSlots(record.sidebarSlots);
     this.acceptSidebarPanelSlots(record.sidebarPanelSlots);
     this.forgeReviewRegistered = record.forgeReview;
@@ -3927,6 +3971,7 @@ struct DesktopWorkspace {
   }
 
   private onHostChanged(): void {
+    this.attachmentDrag.active = undefined;
     // R339：换宿主 / 宿主失联后旧宿主的第三方页签意图不得在新宿主复活。
     this.clearRememberedPluginTab();
     this.withdrawExternalDirectory();
@@ -7204,6 +7249,7 @@ struct DesktopWorkspace {
 
   /** 会话切换 = 浮层宿主整棵销毁（页面里的"全局菜单"属于旧会话，不能接着画在新会话上）。 */
   private onPluginShellSessionChanged(): void {
+    this.attachmentDrag.active = undefined;
     this.cancelLandingDirectory();
     if (this.sidebarRowContext?.serial === this.sidebarInlineMenuSerial) { this.closeSidebarRowContext(); }
     this.closePluginShellOverlay();
@@ -12094,6 +12140,13 @@ struct DesktopWorkspace {
     return problems.join('\n');
   }
 
+  /** 蒙层跟随整窗模态与页面可见性，投递仍只在原输入卡和编辑器上。 */
+  private attachmentDropVisible(): boolean {
+    return this.draftSendPageVisible() && this.workspaceShortcutsAvailable() &&
+      !this.settingsVisibleOverlayModalOpen() && !this.fileRowModalFocusGateOpen() &&
+      !this.switching && !this.chatImportRequest && !this.logDialogOpening;
+  }
+
   private attachDroppedFiles(files: DesktopDroppedFiles): void {
     const data = this.data;
     if (data === undefined) { return; }
@@ -14721,6 +14774,8 @@ struct DesktopWorkspace {
       (this.settingsSurface === undefined && this.settingsOverlayState !== 'open')) { return; }
     const webSection = desktopCompatibilitySettingsSection(section);
     if (!webSection) { return; }
+    const id: string = desktopPluginSectionId(section);
+    if (id && (section !== this.settingsSection || !registeredDesktopPluginSection(this.hostUrl, id))) { return; }
     this.settingsWebSection = webSection;
     this.closeSettings();
   }
@@ -17727,6 +17782,7 @@ struct DesktopWorkspace {
         this.openPluginCommandMenu(session, leading, apply, restoreFocus, action);
       },
       onAddAttachment: (): void => this.attachDocument(),
+      attachmentLimits: (id: string): DesktopDropLimits | undefined => this.data?.conversation.dropLimits(id),
       onDropAttachments: (files: DesktopDroppedFiles): void => { this.attachDroppedFiles(files); },
       onPasteAttachments: (): void => { this.attachClipboard(); },
       onOpenImage: (row: DesktopMediaAttachment): void => { this.openImagePreview(row); },
@@ -21092,6 +21148,16 @@ private SidebarDrawerScrim() {
           canRetry: this.ready && !this.hostError, onRetry: (sessionId: string, id: string): void => {
             this.data?.terminalClosures.retry(sessionId, id);
           } })
+      }
+      if (this.attachmentDrag.active?.external && this.attachmentDropVisible()) {
+        DesktopDropOverlay({
+          disabled: this.attachmentDrag.active.disabled,
+          imageCount: this.attachmentDrag.active.limits?.count ?? 0,
+          imageBytes: this.attachmentDrag.active.limits?.imageBytes ?? 0
+        })
+        .onDisAppear((): void => {
+          if (!this.attachmentDropVisible()) { this.attachmentDrag.active = undefined; }
+        })
       }
       /* 深浅色过渡：盖住切换前的一帧，颜色落定后淡出（系统没有给三方应用做这件事）。
          不参与命中测试，键盘/指针事件继续落到下面的真实界面。 */

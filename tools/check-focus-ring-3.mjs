@@ -326,9 +326,15 @@ export function judge(src) {
   if (!/MenuItem\(this\.Content\)\.id\(this\.rowId\)\.padding\(0\)\.enabled\(this\.rowEnabled\)/.test(schedMenuItem)) {
     problems.push('G: SchedulePane 选择菜单行 disabled 守卫回退');
   }
-  if (!/TextInput\(\{ text: this\.title/.test(schedule) || !/TextArea\(\{ text: this\.prompt/.test(schedule) ||
-    !/Search\(\{ value: this\.search/.test(schedule)) {
-    problems.push('G: SchedulePane 文本输入控件（TextInput/TextArea/Search）被改动');
+  const searchFocusKept = /Search\(\{ value: this\.search/.test(schedule) ||
+    (/TextInput\(\{ text: this\.search/.test(schedule) &&
+      /\.border\(\{ width: 0\.5, color: this\.searchBorderColor\(\) \}\)/.test(schedule) &&
+      /private searchBorderColor\(\): ResourceColor \{[\s\S]*?if \(this\.searchFocused \|\| this\.searchClearFocused\) \{ return \$r\('app\.color\.desktop_state_business_primary'\); \}/.test(schedule) &&
+      /\.onFocus\(\(\): void => \{ this\.searchFocused = true; \}\)/.test(schedule) &&
+      /\.onBlur\(\(\): void => \{ this\.searchFocused = false; \}\)/.test(schedule) &&
+      /\.key\('desktopScheduleSearchClear'\)[\s\S]{0,600}?\.focusBox\(desktopFocusBox\(\)\)\.focusOnTouch\(false\)/.test(schedule));
+  if (!/TextInput\(\{ text: this\.title/.test(schedule) || !/TextArea\(\{ text: this\.prompt/.test(schedule) || !searchFocusKept) {
+    problems.push('G: SchedulePane 文本输入控件（TextInput/TextArea/Search）被改动（搜索框须保留 Search 或自绘 focus-within 描边 + 清除钮焦点环）');
   }
   if (/\.systemMaterial\(this\.createMaterial\)/.test(schedule) === false) {
     problems.push('G: SchedulePane 创建钮 systemMaterial 沉浸光感回退');

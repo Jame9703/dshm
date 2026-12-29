@@ -1122,7 +1122,7 @@ const DATA = {
       "anchor": ".key('desktopScheduleCatalogMore')",
       "count": 1,
       "kind": "icon",
-      "radius": []
+      "radius": ["chain:Radius.M"]
     },
     {
       "id": "entry-DesktopShortcutDialog-icon-33",

@@ -64,7 +64,8 @@ import { DesktopSettingsDomainSlot, DesktopSettingsDomainRegistry, DesktopDomain
   from '../desktop/DesktopSettingsDomainSlot';
 import type { DesktopSettingsDomainRegistration } from '../desktop/DesktopSettingsDomainSlot';
 import { decodeSurfaceDomainRows } from '../desktop/DesktopSurfaceCache';
-import { PLUGIN_SECTION_ID_PREFIX, PLUGIN_SECTIONS_VERSION_PREFIX, desktopPluginSectionId }
+import { PLUGIN_SECTION_ID_PREFIX, PLUGIN_SECTIONS_EMPTY, PLUGIN_SECTIONS_VERSION_PREFIX,
+  desktopPluginSectionId, desktopPluginSectionInCatalog, desktopPluginSectionsOwnedBy, validDesktopPluginSectionId }
   from '../desktop/DesktopPluginSections';
 import { parseSettingsSurfacePoolCommand, settingsSurfacePoolOwnerToken, settingsSurfacePoolParkedForOwner,
   settingsOverlayDormantForOwner, SETTINGS_SURFACE_POOL_PARKED_KEY,
@@ -968,6 +969,12 @@ export struct SettingsPane {
    */
   private notePluginSectionSelected(sectionId: string): void {
     if (!this.desktopShortcuts) { return; }
+    // @Watch 不上报挂载前已有的目录。首帧恢复 / 导航点击先记录本宿主已实际见过的分区。
+    if (this.pluginSectionsJson && this.domainCatalogSignature === '[]' &&
+      desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl) &&
+      desktopPluginSectionInCatalog(this.pluginSectionsJson, this.pluginSectionIdOf(sectionId))) {
+      this.domainCatalogSignature = this.pluginSectionsJson;
+    }
     if (!this.pluginCompatible) { return; }
     if (this.pluginSectionIdOf(sectionId).length === 0) { return; }
     // R26-1：用户 / 导航真值真正进入插件分区——停掉空闲预热定时器，清掉预热撤销；已预热
@@ -1344,7 +1351,7 @@ export struct SettingsPane {
     if (target >= 0) {
       this.desktopNavScroller.scrollToIndex(target, false, ScrollAlign.AUTO);
     }
-    if (command.section === this.section) { return; }
+    if (this.retireEmptyPluginSection(command.section) || command.section === this.section) { return; }
     this.notePluginSectionSelected(command.section);
     this.onSelectSection(command.section);
   }
@@ -1660,7 +1667,9 @@ export struct SettingsPane {
         // R26-1：首帧之后空闲预热第三方原版设置面（仅当真实目录存在插件分区；延迟 900ms）。
         this.schedulePluginSurfacePrewarm();
         // R28-1：复用暖实例重开时按共享命令驱动目标分区（不重建 IndexContent / 不冷启 C）。
+        const previousCommand: number = this.poolCommandAppliedSerial;
         this.applySettingsPoolCommand();
+        if (this.poolCommandAppliedSerial === previousCommand) { this.retireEmptyPluginSection(this.section); }
         // R31-2：同步当前共享设置面宿主种类（常驻 C / 插件接口 WebUI 支互斥）与实例代次。
         this.syncSharedProbeHostInstance();
         // R27-1：已挂载 C 的共享面在场重登记（复用重开不再等 A 缺席兜底）。
@@ -1995,7 +2004,7 @@ export struct SettingsPane {
   private pluginSectionLabel(sectionId: string): string {
     const id: string = this.pluginSectionIdOf(sectionId);
     if (id.length === 0) { return ''; }
-    this.pluginSectionRows();
+    if (this.pluginSectionRows().length === 0) { return id; }
     return this.parsedPluginLabels.get(id) || id;
   }
 
@@ -2007,6 +2016,7 @@ export struct SettingsPane {
    * 会让 Preferences 落盘写坏（真机出现过 `.broken`），所以只写 ASCII、读时再解码。
    */
   private pluginSectionRows(): PluginSectionRow[] {
+    if (!desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl)) { return []; }
     if (this.parsedPluginSource === this.pluginSectionsJson) { return this.parsedPluginRows; }
     const rows: PluginSectionRow[] = [];
     this.parsedPluginSource = this.pluginSectionsJson;
@@ -2022,7 +2032,7 @@ export struct SettingsPane {
       const cut: number = pair.indexOf('=');
       if (cut <= 0) { continue; }
       const id: string = this.decodePluginSectionPart(pair.substring(0, cut));
-      if (id.length === 0 || this.parsedPluginLabels.has(id)) { continue; }
+      if (!validDesktopPluginSectionId(id) || this.parsedPluginLabels.has(id)) { continue; }
       const anchor = pair.indexOf('=', cut + 1);
       const label = this.decodePluginSectionPart(pair.substring(cut + 1, anchor < 0 ? pair.length : anchor));
       const before = anchor < 0 ? undefined : this.decodePluginSectionPart(pair.substring(anchor + 1));
@@ -2049,6 +2059,7 @@ export struct SettingsPane {
   private onPluginSurfaceUrlChanged(): void {
     // 换了宿主 / 设置入口时旧注册表、闸门与图标就绪态不能沿用：先清空，等新预检页回报。
     this.domainGate.reset();
+    this.domainCatalogSignature = '[]';
     const empty: DesktopSettingsDomainRegistration[] = [];
     this.domainRegistrations = empty;
     this.domainIconReadyIds = [];
@@ -2073,9 +2084,17 @@ export struct SettingsPane {
     this.syncSharedSettingsProbePresence();
   }
 
+  private retireEmptyPluginSection(section: string): boolean {
+    if (this.pluginSectionsJson !== PLUGIN_SECTIONS_EMPTY || !desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl) ||
+      this.pluginSectionIdOf(section).length === 0) { return false; }
+    this.onSelectSection('settings.native-plugin-interfaces');
+    return true;
+  }
+
   private onCatalogChanged(): void {
     if (this.pluginSectionsJson === this.domainCatalogSignature) { return; }
-    this.domainCatalogSignature = this.pluginSectionsJson;
+    const previousCatalog: string = this.domainCatalogSignature;
+    this.domainCatalogSignature = desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl) ? this.pluginSectionsJson : '[]';
     this.domainGate.markChanged();
     // R26-1：真实目录清空时取消 / 撤销尚未使用的预热面；目录到达后按空闲窗口排队预热。
     if (this.pluginSectionRows().length === 0) {
@@ -2088,7 +2107,9 @@ export struct SettingsPane {
     this.requestDomainRefresh();
     this.pruneHoveredNav();
     const id: string = this.pluginSectionIdOf(this.section);
-    if (id.length === 0) { return; }
+    if (id.length === 0 || this.retireEmptyPluginSection(this.section)) { return; }
+    // 冷启 / 换宿主的首批注册可能只到了一部分。仅在本面板已观察到该 id 后才按差量退回。
+    if (!desktopPluginSectionInCatalog(previousCatalog, id)) { return; }
     const rows: PluginSectionRow[] = this.pluginSectionRows();
     if (rows.length === 0) { return; }
     for (let index = 0; index < rows.length; index++) {

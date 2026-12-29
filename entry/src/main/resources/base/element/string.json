@@ -1257,6 +1257,10 @@
       "value": "未能确认请求，请先检查对话再重试。"
     },
     {
+      "name": "desktop_timeline_control_completed",
+      "value": "已完成"
+    },
+    {
       "name": "desktop_timeline_control_applied",
       "value": "计划已更新"
     },
@@ -1494,7 +1498,7 @@
     },
     {
       "name": "desktop_timeline_discussion_history",
-      "value": "本会话的全部讨论 %1$d"
+      "value": "本会话的全部讨论"
     },
     {
       "name": "desktop_timeline_discussion_tree",

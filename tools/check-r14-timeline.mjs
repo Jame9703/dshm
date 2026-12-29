@@ -41,6 +41,11 @@ const FILES = {
   r14En: 'entry/src/main/resources/en_US/element/desktop_workspace_r14.json',
   r16Base: 'entry/src/main/resources/base/element/desktop_workspace_r16.json',
   r16En: 'entry/src/main/resources/en_US/element/desktop_workspace_r16.json',
+  stringsBase: 'entry/src/main/resources/base/element/string.json',
+  stringsEn: 'entry/src/main/resources/en_US/element/string.json',
+  taskMetrics: 'entry/src/main/ets/desktop/DesktopTimelineTaskMetrics.ets',
+  baseColor: 'entry/src/main/resources/base/element/color.json',
+  darkColor: 'entry/src/main/resources/dark/element/color.json',
 };
 
 function read(rel) {
@@ -69,8 +74,41 @@ function strings(text, problems, label) {
   return map;
 }
 
+// Exercise the production mappings separately: a task and a control receipt
+// have different status vocabularies even though both use TimelineTagBadge.
+function verifyTimelineTones(src, problems) {
+  const read = (record, key) => record?.[key] ?? undefined;
+  const method = (name) => {
+    const body = src.match(new RegExp('^( *)' + '(?:private |function )' + name +
+      '\\(\\w+: (?:string|Object)\\): string \\{\\n([\\s\\S]*?)^\\1\\}', 'm'));
+    if (!body) throw new Error('missing ' + name);
+    const arg = name === 'timelineStatusTone' ? 'status' : name === 'annotationTone' ? 'entry' : 'row';
+    return new Function('getRecord', 'getString', arg, body[2]).bind(null, read, read);
+  };
+  try {
+    const task = method('timelineStatusTone'), revision = method('revisionStatus'), note = method('annotationTone');
+    const expect = (got, expected, subject) => {
+      if (got !== expected) problems.push(`✗ Timeline tone ${subject}: ${got} ≠ ${expected}`);
+    };
+    expect(revision({}), 'pending', 'revision fallback');
+    for (const [status, tone] of Object.entries({
+      pending: 'neutral', active: 'info', paused: 'neutral', blocked: 'warning', done: 'success', retired: 'quiet'
+    })) expect(task(revision({ status })), tone, status);
+    for (const [status, tone] of Object.entries({
+      applied: 'success', completed: 'success', superseded: 'neutral', unavailable: 'warning', answered: 'warning'
+    })) expect(note({ control: { outcome: { status } } }), tone, status);
+    expect(note({ control: {} }), 'info', 'waiting');
+    expect(note({ control: { delivery: 'unknown' } }), 'warning', 'unknown');
+    expect(note({ reply: null }), 'info', 'request');
+    expect(note({ reply: {} }), 'success', 'reply');
+  } catch (error) {
+    problems.push('✗ Timeline tone replay: ' + error.message);
+  }
+}
+
 function judge(t) {
   const problems = [];
+  verifyTimelineTones(t.timeline, problems);
   const need = (key, needle, label) => {
     if (!t[key].includes(needle)) problems.push(`✗ ${key}: ${label}`);
   };
@@ -350,6 +388,85 @@ function judge(t) {
     absent('handoff', "['插件', 'Plugins']", 'LOC-19 不得残留双语硬编码');
   }
 
+  // ── R785 Timeline 静态视觉对齐（r779 修订：布局/状态标签/圆角/字重/details marker）──
+  {
+    need('timeline', 'private taskStatusInk(status: string): Resource {', 'R785 任务行状态字色 helper 保留');
+    need('timeline', 'return timelineToneInk(this.taskStatusTone(status));', 'R785 任务行状态字色走共享 tone');
+    need('timeline', 'return timelineToneFill(this.taskStatusTone(status));', 'R785 任务行状态底走共享 tone');
+    need('timeline', 'private taskStatusTone(status: string): string {\n    return timelineStatusTone(status);\n  }', 'R785 taskStatusTone 委托共享状态映射');
+    need('timeline', '@Builder\nfunction TimelineTagBadge(text: ResourceStr, tone: string, key: string) {', 'R785 共享 TagBadge 11/17 药丸');
+    need('timeline', '.fontWeight(FontWeight.Medium).fontColor(timelineToneInk(tone))', 'R785 TagBadge 500 + tone 字色');
+    need('timeline', '.borderRadius(Radius.PILL).backgroundColor(timelineToneFill(tone)).key(key)', 'R785 TagBadge PILL 圆角 + key');
+    need('timeline', "if (tone === 'warning') { return $r('app.color.desktop_surface_warn_tint'); }", 'R785 Tag warning 12% warn');
+    need('timeline', "if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", 'R785 叶子 done 对勾色=state-success-primary（timeline.css:51,158）');
+    need('timeline', "TimelineTagBadge(desktopTimelineStatus(status), timelineStatusTone(status),\n              'desktopTimelineTaskDetailStatus')", 'R785 任务详情状态用共享 Tag 徽章');
+    need('timeline', 'Text(task.title).layoutWeight(1).fontSize(DESKTOP_TL_H2_FONT).fontWeight(FontWeight.Medium)', 'R785 任务详情标题 1.05em (13.65) 对齐 DetailHeader h2');
+    need('timeline', 'TimelineTagBadge(this.annotationStatus(entry), this.annotationTone(entry), this.annotationStatusKey(entry))', 'R785 讨论条目状态复用共享 Tag');
+    need('timeline', "Text(this.annotationTargetLabel(entry)).width('100%').fontSize(DESKTOP_TL_ANNOTATION_FONT).fontWeight(FontWeight.Medium)", 'R785 讨论目标 .85em');
+    need('timeline', 'private DiscussionRows(entries: Object[], withTarget: boolean) {\n    Column({ space: 12 }) {', 'R785 讨论列表 gap 12');
+    need('timeline', '.padding({ left: 12, right: 12, top: 10, bottom: 10 })', 'R785 讨论回复 10/12 内距');
+    need('timeline', ".border({ width: { left: 2 }, color: $r('app.color.desktop_state_success_primary') })", 'R785 讨论回复左边=state-success-primary');
+    need('timeline', "Text(this.time(getNumber(row, 'at') ?? 0)).fontSize(DESKTOP_TL_ANNOTATION_TIME_FONT)", 'R785 历史条目时间 .85em*.9em');
+    need('timeline', 'private revisionStatus(row: Object): string {', 'R785 历史状态读取 helper');
+    need('timeline', "TimelineTagBadge(desktopTimelineStatus(this.revisionStatus(row)), timelineStatusTone(this.revisionStatus(row)),\n          'desktopTimelineTaskHistoryStatus-' + index)", 'R785 历史条目状态复用共享 Tag');
+    need('timeline', '.padding(12).margin({ right: 8, bottom: 8 }).constraintSize({ minWidth: DESKTOP_TL_METRIC_MIN_WIDTH })', 'R785 历史指标块 padding 12 / gap 8 / 9em');
+    need('timeline', 'Text(String(this.count)).fontSize(DESKTOP_TL_TAB_COUNT_FONT).lineHeight(DESKTOP_TL_TAB_COUNT_LINE)', 'R785 任务历史计数用 tab-count 药丸');
+    need('timeline', 'const DESKTOP_TL_TAB_COUNT_RADIUS: number = 5;', 'R785 tab-count 圆角带类型常量');
+    need('timeline', '.padding({ left: 5, right: 5, top: 3, bottom: 3 }).borderRadius(DESKTOP_TL_TAB_COUNT_RADIUS)', 'R785 tab-count 圆角走常量');
+    const exemptMark = ['// token', 'exempt:'].join('-');
+    if (count(t.timeline, exemptMark) !== 29) {
+      problems.push('✗ timeline: 不得新增豁免（应保持 29 处存量）');
+    }
+    if (count(t.taskMetrics, exemptMark) !== 0) {
+      problems.push('✗ taskMetrics: 不得新增豁免');
+    }
+    need('timeline', ".border({ width: { top: 1 }, color: $r('app.color.desktop_timeline_border') })", 'R785 任务历史顶边 1px timeline-border');
+    need('timeline', "this.hoveredTaskHistory ? $r('app.color.desktop_surface_hover') : Color.Transparent", 'R785 任务历史摘要 hover = interactive-bg-hover');
+    need('timeline', "TimelineHistoryLabel({ expanded: this.historyKey === key, hovered: this.hoveredTaskHistory,\n          count: task.history.length })", 'R785 任务历史 summary 默认三角 marker');
+    need('timeline', "TimelineHistoryLabel({ discussion: true, expanded: this.browse.discussionOpen,\n            hovered: this.hoveredDiscussionHistory, count: this.controlAnnotations().length })", 'R785 会话讨论 summary 默认三角 marker');
+    need('timeline', "Text(this.expanded ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)\n        .fontColor(this.hovered ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))\n        .accessibilityLevel('no')", '讨论折叠 可放大的折叠三角及读屏隔离');
+    need('timeline', "Text(this.discussion ? $r('app.string.desktop_timeline_discussion_history') : $r('app.string.desktop_timeline_task_history'))\n        .fontSize(Fs.COMPACT).flexShrink(1)\n        .fontColor(this.hovered ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))", '讨论折叠 标题 hover 与换行');
+    need('timeline', "private SessionDiscussions(reportRoot: boolean) {\n    if (this.controlAnnotations().length > 0) {\n      Column({ space: 12 }) {", '讨论折叠 展开间距');
+    need('timeline', ".margin({ top: reportRoot ? 20 : 19 }).padding({ top: 10 })\n        .border({ width: { top: 2 }, color: $r('app.color.desktop_timeline_border') })", '讨论折叠 讨论历史上距和顶边');
+    need('timeline', ".accessibilityStateDescription(this.browse.discussionOpen ?\n            $r('app.string.desktop_a11y_section_expanded') : $r('app.string.desktop_a11y_section_collapsed'))", '讨论折叠 讨论历史读屏状态');
+    need('timeline', ".backgroundColor(this.hoveredDiscussionHistory ? $r('app.color.desktop_surface_hover') : Color.Transparent)\n          .onHover((hovered: boolean): void => { this.hoveredDiscussionHistory = hovered; }).hoverEffect(HoverEffect.None)", '讨论折叠 讨论历史悬停铺底');
+    need('timeline', ".key('desktopTimelineTaskHistoryToggle').borderRadius(Radius.M).height(34)", '讨论折叠 保持任务历史命中高度');
+    need('timeline', "ForEach([task.status], (status: string): void => {\n            TimelineTagBadge(", '讨论折叠 状态单独刷新');
+    need('timeline', "case 'completed': return $r('app.string.desktop_timeline_control_completed');", '讨论折叠 控制回执文案');
+    for (const [key, title, completed] of [['stringsBase', '本会话的全部讨论', '已完成'],
+      ['stringsEn', 'All discussions in this session', 'Completed']]) {
+      const copy = strings(t[key], problems, key);
+      if (copy.get('desktop_timeline_discussion_history') !== title ||
+        copy.get('desktop_timeline_control_completed') !== completed) {
+        problems.push('✗ 讨论折叠 本地化标题不含计数，控制回执独立文案');
+      }
+    }
+    need('timeline', "Text(this.subReportsOpen ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)", 'R785 子报告 summary 默认三角 marker');
+    need('timeline', "Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))\n                .fontSize(Fs.COMPACT)", 'R785 子报告 summary 13px');
+    absent('timeline', 'rotate({ angle: this.subReportsOpen ? 90 : 0 })', 'R785 子报告 summary 不再旋转 chevron 近似 marker');
+    absent('timeline', 'rotate({ angle: this.historyKey === key ? 90 : 0 })', 'R785 任务历史 summary 不再旋转 chevron');
+    absent('timeline', 'rotate({ angle: this.browse.discussionOpen ? 90 : 0 })', 'R785 会话讨论 summary 不再旋转 chevron');
+    absent('timeline', 'private TagBadge(text: ResourceStr, tone: string) {', 'R785 不再有结构内重复 TagBadge');
+    absent('timeline', 'Text(this.annotationStatus(entry)).fontSize(DESKTOP_TL_TAG_FONT)', 'R785 讨论状态标签不再内联复制 Tag 样式');
+    absent('timeline', "Text(desktopTimelineStatus(getString(row, 'status') ?? 'pending')).fontSize(DESKTOP_TL_TAG_FONT)", 'R785 历史状态标签不再内联复制 Tag 样式');
+    absent('timeline', 'const DESKTOP_TL_METRIC_VALUE_FONT = 14.3;', 'R785 指标字号常量单点导出（不在 Pane 复制）');
+    if ((t.timeline.match(/private RevisionMetric\(label: Resource, value: string, id: string\)/g) || []).length !== 1) {
+      problems.push('✗ timeline: RevisionMetric 应仅在 TimelineTaskHistoryList 保留 1 份（Pane 死副本删除）');
+    }
+    need('taskMetrics', 'export const DESKTOP_TL_METRIC_LABEL_FONT: number = 10.4;', 'R785 指标 dt 常量导出');
+    need('taskMetrics', 'export const DESKTOP_TL_METRIC_VALUE_FONT: number = 14.3;', 'R785 指标 dd 常量导出');
+    need('taskMetrics', 'export const DESKTOP_TL_METRIC_VALUE_LINE: number = 19.3;', 'R785 指标 dd 行高常量导出');
+    need('taskMetrics', 'export const DESKTOP_TL_METRIC_MIN_WIDTH: number = 117;', 'R785 指标 minWidth 常量导出');
+    need('taskMetrics', 'Text(label).fontSize(DESKTOP_TL_METRIC_LABEL_FONT)', 'R785 指标 dt .8em');
+    need('taskMetrics', 'Text(value).fontSize(DESKTOP_TL_METRIC_VALUE_FONT).lineHeight(DESKTOP_TL_METRIC_VALUE_LINE)', 'R785 指标 dd 1.1em / 1.35');
+    need('taskMetrics', '.borderRadius(Radius.M).constraintSize({ minWidth: DESKTOP_TL_METRIC_MIN_WIDTH }).margin({ right: 8, bottom: 8 })', 'R785 任务指标块 r12 / 9em / gap 8');
+    need('taskMetrics', ".backgroundColor($r('app.color.desktop_surface_layer1'))", 'R785 任务指标块 bg-layer-1');
+    need('taskMetrics', ".border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })", 'R785 任务指标块 0.5 border-l1');
+    need('baseColor', '"name": "desktop_timeline_border",\n      "value": "#605A5F64"', 'R785 base timeline-border = label-secondary 35% + border-l1');
+    need('darkColor', '"name": "desktop_timeline_border",\n      "value": "#63D4D7DA"', 'R785 dark timeline-border');
+    need('baseColor', '"name": "desktop_timeline_reply_background",\n      "value": "#0A22C55E"', 'R785 base 回复 4% success 底');
+    need('darkColor', '"name": "desktop_timeline_reply_background",\n      "value": "#0A22C55E"', 'R785 dark 回复 4% success 底');
+  }
   return problems;
 }
 
@@ -363,6 +480,10 @@ console.log('PASS R14 Timeline/Workspace/Schedule（V-01/V-04/V-17/V-19/R-04/P-0
 
 if (process.argv.includes('--self-test')) {
   const mutations = [
+    ['timeline', t => t.replace("status === 'done') { return 'success'", "status === 'done') { return 'quiet'"), /Timeline tone done/],
+    ['timeline', t => t.replace("status === 'completed') { return 'success'", "status === 'completed') { return 'warning'"), /Timeline tone applied/],
+    ['timeline', t => t.replace("status === 'superseded') { return 'neutral'", "status === 'superseded') { return 'info'"), /Timeline tone superseded/],
+    ['timeline', t => t.replace("getRecord(entry, 'reply') === undefined ? 'info' : 'success'", "getRecord(entry, 'reply') === undefined ? 'success' : 'info'"), /Timeline tone reply/],
     ['timeline', (t) => t.replace('const DESKTOP_TL_TREE_CONTENT_BASE = 4;', 'const DESKTOP_TL_TREE_CONTENT_BASE = 28.5;'), /V-01 内容基线 4/],
     ['timeline', (t) => t.replace('for (let index = 0; index < level; index++) { guides.push(index); }', 'for (let index = 0; index <= level; index++) { guides.push(index); }'), /V-01 竖线仅嵌套层级/],
     ['timeline', (t) => t.replace('(this.taskIndentLevel(task.depth) - 1) * DESKTOP_TL_TREE_STEP, y: 26', 'this.taskIndentLevel(task.depth) * DESKTOP_TL_TREE_STEP, y: 26'), /V-01 横杈/],
@@ -406,6 +527,39 @@ if (process.argv.includes('--self-test')) {
     ['shortcuts', (t) => t.replace("problem: shortcutMessage('not-ready')", "problem: '快捷键尚未准备好，请稍后重试。'"), /LOC-18 not-ready 资源化/],
     ['handoff', (t) => t.replace("'プラグイン', ", ''), /LOC-19 插件入口 8 语言标签表/],
     ['handoff', (t) => t.replace("labels.includes(el.getAttribute('aria-label'))", "['插件', 'Plugins'].includes(el.getAttribute('aria-label'))"), /LOC-19 导航按钮|LOC-19 不得残留/],
+    ['timeline', (t) => t.replace("TimelineTagBadge(desktopTimelineStatus(status), timelineStatusTone(status),", "Text(desktopTimelineStatus(task.status))"), /R785 任务详情状态用共享 Tag 徽章/],
+    ['timeline', (t) => t.replace('Text(task.title).layoutWeight(1).fontSize(DESKTOP_TL_H2_FONT)', 'Text(task.title).layoutWeight(1).fontSize(Fs.TITLE_M)'), /R785 任务详情标题/],
+    ['timeline', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }"), /R785 叶子 done/],
+    ['timeline', (t) => t.replace('private taskStatusTone(status: string): string {\n    return timelineStatusTone(status);\n  }', "private taskStatusTone(status: string): string {\n    if (status === 'active') { return 'info'; }\n    return 'neutral';\n  }"), /R785 taskStatusTone 委托共享状态映射/],
+    ['timeline', (t) => t.replace('TimelineTagBadge(this.annotationStatus(entry), this.annotationTone(entry), this.annotationStatusKey(entry))', 'Text(this.annotationStatus(entry)).fontSize(DESKTOP_TL_TAG_FONT)'), /R785 讨论条目状态复用共享 Tag|R785 讨论状态标签不再内联/],
+    ['timeline', (t) => t.replace("Text(this.annotationTargetLabel(entry)).width('100%').fontSize(DESKTOP_TL_ANNOTATION_FONT)", "Text(this.annotationTargetLabel(entry)).width('100%').fontSize(Fs.CAPTION)"), /R785 讨论目标/],
+    ['timeline', (t) => t.replace('private DiscussionRows(entries: Object[], withTarget: boolean) {\n    Column({ space: 12 }) {', 'private DiscussionRows(entries: Object[], withTarget: boolean) {\n    Column({ space: 8 }) {'), /R785 讨论列表 gap 12/],
+    ['timeline', (t) => t.replace("Text(this.subReportsOpen ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)", "Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).rotate({ angle: this.subReportsOpen ? 90 : 0 })"), /R785 子报告 summary 默认三角 marker|不再旋转 chevron/],
+    ['timeline', (t) => t.replace("Text(this.subReportsOpen ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)", "Text(this.subReportsOpen ? '' : '').fontSize(Fs.CAPTION).width(10).textAlign(TextAlign.Center)"), /R785 子报告 summary 默认三角 marker/],
+    ['timeline', (t) => t.replace(".fontSize(Fs.COMPACT).fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') :", ".fontSize(Fs.SECONDARY).fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') :"), /R785 子报告 summary 13px/],
+    ['timeline', (t) => t.replace("TimelineHistoryLabel({ expanded: this.historyKey === key, hovered: this.hoveredTaskHistory,\n          count: task.history.length })", "Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).rotate({ angle: this.historyKey === key ? 90 : 0 })"), /R785 任务历史 summary 默认三角 marker|不再旋转 chevron/],
+    ['timeline', (t) => t.replace("TimelineHistoryLabel({ discussion: true, expanded: this.browse.discussionOpen,\n            hovered: this.hoveredDiscussionHistory, count: this.controlAnnotations().length })", "Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).rotate({ angle: this.browse.discussionOpen ? 90 : 0 })"), /R785 会话讨论 summary 默认三角 marker|不再旋转 chevron/],
+    ['timeline', (t) => t.replace('  @Builder\n  private TaskDetail(', '  @Builder\n  private RevisionMetric(label: Resource, value: string, id: string) {}\n\n  @Builder\n  private TaskDetail('), /RevisionMetric/],
+    ['timeline', (t) => t.replace('const DESKTOP_TL_META_FONT = 10.4;', 'const DESKTOP_TL_META_FONT = 10.4;\nconst DESKTOP_TL_METRIC_VALUE_FONT = 14.3;'), /指标字号常量单点/],
+    ['timeline', (t) => t.replace('TimelineTagBadge(this.annotationStatus(entry), this.annotationTone(entry), this.annotationStatusKey(entry))', 'Text(this.annotationStatus(entry)).fontSize(DESKTOP_TL_TAG_FONT)'), /R785 讨论状态标签不再内联/],
+    ['timeline', (t) => t.replace("Text(this.expanded ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)\n        .fontColor(this.hovered ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))\n        .accessibilityLevel('no')", "Text(this.expanded ? '▾' : '▸').fontSize(Fs.CAPTION).width(10)"), /讨论折叠 可放大的折叠三角及读屏隔离/],
+    ['timeline', (t) => t.replace("Text(this.discussion ? $r('app.string.desktop_timeline_discussion_history') : $r('app.string.desktop_timeline_task_history'))\n        .fontSize(Fs.COMPACT).flexShrink(1)\n        .fontColor(this.hovered ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))", "Text('')"), /讨论折叠 标题 hover 与换行/],
+    ['timeline', (t) => t.replace("private SessionDiscussions(reportRoot: boolean) {\n    if (this.controlAnnotations().length > 0) {\n      Column({ space: 12 }) {", "Column({ space: 8 }) {"), /讨论折叠 展开间距/],
+    ['timeline', (t) => t.replace(".margin({ top: reportRoot ? 20 : 19 }).padding({ top: 10 })\n        .border({ width: { top: 2 }, color: $r('app.color.desktop_timeline_border') })", ".padding({ top: 6 })"), /讨论折叠 讨论历史上距和顶边/],
+    ['timeline', (t) => t.replace(".accessibilityStateDescription(this.browse.discussionOpen ?\n            $r('app.string.desktop_a11y_section_expanded') : $r('app.string.desktop_a11y_section_collapsed'))", ""), /讨论折叠 讨论历史读屏状态/],
+    ['timeline', (t) => t.replace(".backgroundColor(this.hoveredDiscussionHistory ? $r('app.color.desktop_surface_hover') : Color.Transparent)\n          .onHover((hovered: boolean): void => { this.hoveredDiscussionHistory = hovered; }).hoverEffect(HoverEffect.None)", ".hoverEffect(HoverEffect.Auto)"), /讨论折叠 讨论历史悬停铺底/],
+    ['timeline', (t) => t.replace(".key('desktopTimelineTaskHistoryToggle').borderRadius(Radius.M).height(34)", ".height(30)"), /讨论折叠 保持任务历史命中高度/],
+    ['timeline', (t) => t.replace("ForEach([task.status], (status: string): void => {\n            TimelineTagBadge(", "TimelineTagBadge("), /讨论折叠 状态单独刷新/],
+    ['timeline', (t) => t.replace("case 'completed': return $r('app.string.desktop_timeline_control_completed');", "case 'completed': return $r('app.string.desktop_timeline_done');"), /讨论折叠 控制回执文案/],
+    ['stringsEn', (t) => t.replace('"All discussions in this session"', '"All discussions in this session %1$d"'), /讨论折叠 本地化/],
+    ['timeline', (t) => t.replace('Text(String(this.count)).fontSize(DESKTOP_TL_TAB_COUNT_FONT).lineHeight(DESKTOP_TL_TAB_COUNT_LINE)', 'Text(String(task.history.length)).fontSize(Fs.MICRO)'), /R785 任务历史计数/],
+    ['taskMetrics', (t) => t.replace('Text(value).fontSize(DESKTOP_TL_METRIC_VALUE_FONT)', 'Text(value).fontSize(Fs.SECONDARY)'), /R785 指标 dd 1.1em/],
+    ['baseColor', (t) => t.replace('"value": "#605A5F64"', '"value": "#605A5F65"'), /R785 base timeline-border/],
+    ['darkColor', (t) => t.replace('"value": "#63D4D7DA"', '"value": "#63D4D7DB"'), /R785 dark timeline-border/],
+    ['timeline', (t) => t.replace('const DESKTOP_TL_TAB_COUNT_RADIUS: number = 5;', 'const DESKTOP_TL_TAB_COUNT_RADIUS: number = 4;'), /tab-count 圆角带类型常量/],
+    ['timeline', (t) => t.replace('.borderRadius(DESKTOP_TL_TAB_COUNT_RADIUS)', '.borderRadius(5)'), /tab-count 圆角走常量/],
+    ['timeline', (t) => t.replace('const DESKTOP_TL_TAG_FONT: number = 11; // WebUI Tag 11px', 'const DESKTOP_TL_TAG_FONT: number = 11; // ' + ['token', 'exempt:'].join('-') + ' fake'), /不得新增豁免/],
+    ['taskMetrics', (t) => t.replace('export const DESKTOP_TL_METRIC_LABEL_FONT: number = 10.4;', 'export const DESKTOP_TL_METRIC_LABEL_FONT: number = 10.4; // ' + ['token', 'exempt:'].join('-') + ' fake'), /taskMetrics: 不得新增豁免/],
   ];
   let missed = 0;
   for (const [key, mutate, expect] of mutations) {

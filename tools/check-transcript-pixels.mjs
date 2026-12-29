@@ -113,7 +113,7 @@ if (process.argv.includes('--self-test')) {
     ['process', /\.padding\(\{ top: 6, bottom: 20 \}\)/, '.padding(8)', /Diff 卡内距/],
     ['process', /return 19 \+ this\.codeSize - 11;/, 'return 16;', /diffLineHeight/],
     ['process', /Text\(line\.text\)\.fontFamily\(this\.codeFamily\)\.fontSize\(this\.codeSize\)\.lineHeight\(this\.diffLineHeight\(\)\)/, 'Text(line.text).fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(16)', /PreviewLine/],
-    ['process', /(private FileReview\(row: DesktopToolStep\) \{[\s\S]*?)\.margin\(\{ top: 4, bottom: 4, left: 4 \}\)/, '$1.margin({ top: 4, bottom: 4 })', /FileReview/],
+    ['process', /(private FileReview\([^)]*\) \{[\s\S]*?)\.margin\(\{ top: 4, bottom: 4, left: 4 \}\)/, '$1.margin({ top: 4, bottom: 4 })', /FileReview/],
     ['action', /Fs\.TITLE_S\)\.lineHeight\(ACTION_TITLE_LINE\)/, 'Fs.SECONDARY).lineHeight(22)', /动作卡标题/],
     ['action', /Fs\.COMPACT\)\.lineHeight\(ACTION_TEXT_LINE\)/, 'Fs.SECONDARY)', /动作卡正文/],
     ['action', /\.clip\(true\)\.border/, '.border', /overflow:hidden/],

@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { desktopWorkspaceSelectionHost } from './DesktopWorkspacePreference';
 import type { DesktopNativePluginSection } from './DesktopNativePluginSurface';
 
 /**
@@ -38,6 +39,46 @@ export const PLUGIN_SECTIONS_KEY: string = 'dshPluginSettingsSections';
  */
 export const PLUGIN_SECTION_ID_PREFIX: string = 'plugin-section:';
 
+/** 原版 requestedSettingsSection 会 trim 并截到 120；不要把较长的 id 误投到它的前缀。 */
+const PLUGIN_SECTION_RESERVED: string[] = [
+  'general', 'models', 'agent-presets', 'plugins', 'account', 'remote-connection', 'dshm-cloud-sync',
+  'dshm-user-extensions', 'dshm-dev-env', '@first'
+];
+
+export function validDesktopPluginSectionId(id: string): boolean {
+  if (!id || id.length > 120 || id.trim() !== id ||
+    /[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(id.replace(/ /g, '')) ||
+    id.startsWith(PLUGIN_SECTION_ID_PREFIX) || PLUGIN_SECTION_RESERVED.includes(id)) { return false; }
+  try { encodeURIComponent(id); } catch (_) { return false; }
+  return true;
+}
+
+/** 空清单标记仅对当前绑定有效，不从 Preferences 恢复。 */
+export const PLUGIN_SECTIONS_EMPTY: string = 'manifest-zero';
+export const PLUGIN_SECTIONS_OWNER: string = 'dshPluginSettingsSectionsOwner';
+export const PLUGIN_SECTIONS_EPOCH: string = 'dshPluginSettingsSectionsEpoch';
+
+export function desktopPluginSectionsEpoch(): number {
+  return AppStorage.get<number>(PLUGIN_SECTIONS_EPOCH) ?? 0;
+}
+
+export function desktopPluginSectionsOwnedBy(launchUrl: string): boolean {
+  const owner: string = desktopWorkspaceSelectionHost(launchUrl);
+  return owner.length > 0 && AppStorage.get<string>(PLUGIN_SECTIONS_OWNER) === owner;
+}
+
+/** 校验当前宿主镜像的完整 id 字段；WebUI 还会在打开时实时查 settings.section。 */
+export function registeredDesktopPluginSection(launchUrl: string, id: string): boolean {
+  return desktopPluginSectionsOwnedBy(launchUrl) &&
+    desktopPluginSectionInCatalog(AppStorage.get<string>(PLUGIN_SECTIONS_KEY) ?? '', id);
+}
+
+export function desktopPluginSectionInCatalog(catalog: string, id: string): boolean {
+  if (!validDesktopPluginSectionId(id) || !catalog.startsWith(PLUGIN_SECTIONS_VERSION)) { return false; }
+  const field: string = encodeURIComponent(id) + '=';
+  return catalog.substring(PLUGIN_SECTIONS_VERSION.length).split('&').some((row: string): boolean => row.startsWith(field));
+}
+
 /** 从导航 id 里取出原版分区 id；不是第三方分区就返回空串。 */
 export function desktopPluginSectionId(section: string): string {
   if (section.indexOf(PLUGIN_SECTION_ID_PREFIX) !== 0) { return ''; }
@@ -49,9 +90,14 @@ export function encodeDesktopPluginSections(rows: DesktopNativePluginSection[]):
   const pairs: string[] = [];
   for (let index = 0; index < rows.length; index++) {
     const row: DesktopNativePluginSection = rows[index];
-    if (row.id.length === 0) { continue; }
-    const pair: string = encodeURIComponent(row.id) + '=' + encodeURIComponent(row.label);
-    pairs.push(row.before ? pair + '=' + encodeURIComponent(row.before) : pair);
+    if (!validDesktopPluginSectionId(row.id)) { continue; }
+    try {
+      const pair: string = encodeURIComponent(row.id) + '=' + encodeURIComponent(row.label);
+      pairs.push(row.before ? pair + '=' + encodeURIComponent(row.before) : pair);
+    } catch (_) {
+      // 标签含孤立代理项时，保持原 id 可用，设置导航会用 id 兜底。
+      pairs.push(encodeURIComponent(row.id) + '=');
+    }
   }
   if (pairs.length === 0) { return ''; }
   return PLUGIN_SECTIONS_VERSION + pairs.join('&');
@@ -73,7 +119,8 @@ export function saveDesktopPluginSections(context: common.Context, origin: strin
   try {
     const store = preferences.getPreferencesSync(context, { name: PLUGIN_SECTIONS_STORE });
     if (store.getSync(origin, '') === value) { return; }
-    if (value.length > 0) { store.putSync(origin, value); } else { store.deleteSync(origin); }
+    if (value.length > 0 && value !== PLUGIN_SECTIONS_EMPTY) { store.putSync(origin, value); }
+    else { store.deleteSync(origin); }
     store.flush().catch((): void => {});
   } catch (_) {}
 }

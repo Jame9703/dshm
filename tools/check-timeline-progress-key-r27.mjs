@@ -153,7 +153,7 @@ export function judge(paneText, rulerText) {
     'R27-2：任务详情指标需按当前 view 传入实时 task（旧 by-value task 指标不更新）');
   need(taskDetail.includes('this.TaskHistory(task, target.tree + \':\' + target.id)'),
     'R27-2：任务历史开关需保留在外层（焦点节点不被实时列表重建）');
-  const taskHistory = methodSlice(p, 'private TaskHistory(task: DesktopTimelineTask, key: string) {', ['\n  @Builder\n  private RevisionMetric']);
+  const taskHistory = methodSlice(p, 'private TaskHistory(task: DesktopTimelineTask, key: string) {', ['\n  @Builder\n  private TaskDetail']);
   need(taskHistory.includes('TimelineTaskHistoryList({ task: this.task(this.target()), currentTitle: task.title,'),
     'R27-2：展开的任务历史需用 @Prop 实时 task 的子组件（旧 stale task.history 进度不更新）');
   need(taskHistory.includes(".key('desktopTimelineTaskHistoryToggle')"),
@@ -299,8 +299,8 @@ if (isMain) {
         'TimelineTaskHistoryList({ task: task, currentTitle: task.title,'),
         /历史|实时|不更新/],
       ['焦点丢失：任务历史开关被移入实时重建子组件', 'pane', (t) => t.replace(
-        '  build() {\n    Column({ space: 8 }) {\n      ForEach([this.historyRevisionKey()], (_key: string): void => {',
-        "  build() {\n    Column({ space: 8 }) {\n      Button().key('desktopTimelineTaskHistoryToggle')\n      ForEach([this.historyRevisionKey()], (_key: string): void => {"),
+        '  build() {\n    Column({ space: 12 }) {\n      ForEach([this.historyRevisionKey()], (_key: string): void => {',
+        "  build() {\n    Column({ space: 12 }) {\n      Button().key('desktopTimelineTaskHistoryToggle')\n      ForEach([this.historyRevisionKey()], (_key: string): void => {"),
         /焦点/],
       ['旧标尺块 key 含 geometry/progress（tick 换 key/焦点丢失）', 'ruler', (t) => t.replace(
         '(block: DesktopTimelineRulerBlock): string => block.report.id)',

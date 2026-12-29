@@ -113,7 +113,8 @@ function judge(t) {
 
   // ── B. TimelinePane：done 点 / 优先级 8% 底 / 报告行 6% 底与 30% 描边 ───────────
   {
-    need('pane', "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", 'done 点 70% 混色令牌');
+    need('pane', "if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", 'R785 done 点=state-success-primary（timeline.css:51,158）');
+    absent('pane', "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", 'R785 done 点不得回退 70% 混色（仅卡片状态用）');
     need('pane', "if (status === 'active') { return $r('app.color.desktop_state_business_primary'); }", 'active 点 business-primary');
     need('pane', "if (status === 'blocked') { return $r('app.color.desktop_state_warn_primary'); }", 'blocked 点 warn-primary');
     absent('pane', 'sys.color.brand', 'TimelinePane 不得残留 sys.color.brand');
@@ -258,13 +259,13 @@ if (process.argv.includes('--self-test')) {
     ['dark', (t) => dropColor(t, 'desktop_timeline_priority_secondary_background'), /dark desktop_timeline_priority_secondary_background.*缺失/],
     ['base', (t) => setColor(t, 'desktop_action_fill', '#E60A59F7'), /desktop_action_fill 应取 primary/],
     ['pluginAdd', (t) => t.replace("Text($r('app.string.desktop_plugin_install_add')).fontSize(Fs.COMPACT).lineHeight(20)\n              .fontColor($r('app.color.desktop_surface_label_primary_foreground'))", "Text($r('app.string.desktop_plugin_install_add')).fontSize(Fs.COMPACT).lineHeight(20)\n              .fontColor(HarmonyColor.ON_BRAND_TEXT)"), /插件加号按钮/],
-    ['pane', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", "if (status === 'done') { return $r('sys.color.brand'); }"), /done 点|不得残留 sys\.color\.brand/],
+    ['pane', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }"), /done 点|70% 混色/],
     ['pane', (t) => t.replace("return $r('app.color.desktop_timeline_priority_business_background');", "return $r('app.color.desktop_state_business_primary');"), /P2 8% 底/],
     ['pane', (t) => t.replace(".backgroundColor(this.taskPriorityBackground(task.priority))", ''), /优先级 8% currentColor 底/],
     ['pane', (t) => t.replace(".padding({ left: 5, right: 5, top: 1, bottom: 1 }).borderRadius(4) // token-exempt: WebUI .timeline-priority-badge 1px 5px / 4px", '.padding(0)'), /优先级 p1\/5 r4/],
     ['pane', (t) => t.replace("this.hoveredReport === report.id ? this.levelHover(report.level) : this.levelBackground(report.level)", "this.levelBackground(report.level)"), /报告行 6% 等级底/],
     ['pane', (t) => t.replace("top: this.levelBorder(report.level)", "top: $r('app.color.desktop_hairline_l1')"), /30% 等级描边|30% 等级 0\.5 描边/],
-    ['pane', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", "if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }"), /done 点/],
+    ['pane', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", "if (status === 'done') { return $r('sys.color.brand'); }"), /done 点|不得残留 sys\.color\.brand/],
     ['overview', (t) => t.replace(".backgroundColor(this.statusBackground())", ''), /概览卡根 3% 状态底/],
     ['overview', (t) => t.replace("if (status === 'retired') { return Color.Transparent; }", "if (status === 'retired') { return $r('app.color.desktop_timeline_overview_neutral_background'); }"), /retired Tag 无底/],
     ['progress', (t) => t.replace("const stripe: ResourceColor = $r('app.color.desktop_timeline_blocked_stripe');", "const stripe: ResourceColor = $r('app.color.workspace_panel');"), /blocked 条纹/],

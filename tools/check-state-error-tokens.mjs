@@ -103,15 +103,16 @@ function judge(texts) {
   if (!/row\.item\.toolState === ToolState\.FAILED \|\| row\.item\.toolState === ToolState\.REJECTED \?\s*\$r\('app\.color\.desktop_state_error_primary'\)/.test(process)) {
     problems.push('✗ ioText 失败色未取 state-error-primary（ToolRow.module.css:269-272）');
   }
-  const details = sliceOf(process, 'private Details(', '\n  }');
+  const details = process.includes('private DetailsBody(row: DesktopToolStep, includeInput: boolean) {') ?
+    sliceOf(process, 'private DetailsBody(row: DesktopToolStep, includeInput: boolean) {', '\n  }') : '';
   for (const [key, label] of [
     ['desktop_process_arguments', 'IN'],
     ['desktop_process_result', 'OUT'],
   ]) {
     const re = new RegExp(
-      `Text\\(\\$r\\('app\\.string\\.${key}'\\)\\)\\.fontSize\\(Fs\\.CAPTION\\)(?:(?!Text\\()[\\s\\S])*?\\.fontColor\\(\\$r\\('app\\.color\\.desktop_surface_label_caption'\\)\\)`);
+      `Text\\(\\$r\\('app\\.string\\.${key}'\\)\\)\\.fontFamily\\(this\\.codeFamily\\)\\.fontSize\\(this\\.codeSize\\)\\s*\\.lineHeight\\(this\\.codeLineHeight\\(\\)\\)(?:(?!Text\\()[\\s\\S])*?\\.fontColor\\(\\$r\\('app\\.color\\.desktop_surface_label_caption'\\)\\)`);
     if (!re.test(details)) {
-      problems.push(`✗ ioCard ${label} 标签未取 label-caption（desktop_surface_label_caption，ToolRow.module.css:242-252）`);
+      problems.push(`✗ ioCard ${label} 标签未取 code 字体/派生行高/label-caption（desktop_surface_label_caption，ToolRow.module.css:242-252）`);
     }
   }
   if (!/Circle\(\)\.width\(2\)\.height\(2\)\.fill\(\$r\('app\.color\.desktop_surface_label_caption'\)\)/.test(process)) {
@@ -181,18 +182,17 @@ if (process.argv.includes('--self-test')) {
       "$r('app.color.desktop_state_error_primary') : $r('sys.color.font_secondary'))",
       "$r('app.color.workspace_status_error') : $r('sys.color.font_secondary'))"), /ioText 失败色/],
     ['process', (t) => t.replace(
-      "Text($r('app.string.desktop_process_arguments')).fontSize(Fs.CAPTION)\n              // ToolRow.module.css:247-252 `.ioLabel` 取 --dsw-alias-label-caption。\n              .fontColor($r('app.color.desktop_surface_label_caption'))",
-      "Text($r('app.string.desktop_process_arguments')).fontSize(Fs.CAPTION)\n              .fontColor($r('app.color.desktop_code_caption_ink'))"), /ioCard IN 标签/],
+      "                // ToolRow.module.css:247-252 `.ioLabel` 取 --dsw-alias-label-caption。\n                .fontColor($r('app.color.desktop_surface_label_caption'))",
+      "                // ToolRow.module.css:247-252 `.ioLabel` 取 --dsw-alias-label-caption。\n                .fontColor($r('app.color.desktop_code_caption_ink'))"), /ioCard IN 标签/],
     ['process', (t) => t.replace(
-      "Text($r('app.string.desktop_process_result')).fontSize(Fs.CAPTION)\n              .fontColor($r('app.color.desktop_surface_label_caption'))",
-      "Text($r('app.string.desktop_process_result')).fontSize(Fs.CAPTION)\n              .fontColor($r('app.color.desktop_code_caption_ink'))"), /ioCard OUT 标签/],
+      "Text($r('app.string.desktop_process_result')).fontFamily(this.codeFamily).fontSize(this.codeSize)\n                .lineHeight(this.codeLineHeight())\n                .fontColor($r('app.color.desktop_surface_label_caption'))",
+      "Text($r('app.string.desktop_process_result')).fontFamily(this.codeFamily).fontSize(this.codeSize)\n                .lineHeight(this.codeLineHeight())\n                .fontColor($r('app.color.desktop_code_caption_ink'))"), /ioCard OUT 标签/],
     ['process', (t) => t.replace(
       "Circle().width(2).height(2).fill($r('app.color.desktop_surface_label_caption'))",
       "Circle().width(2).height(2).fill($r('sys.color.font_tertiary'))"), /分隔点/],
     ['process', (t) => t.replace(
-      ".fontColor($r('app.color.desktop_surface_label_caption'))\n            Scroll() {\n              Text(row.item.toolOutput",
-      ".fontColor($r('app.color.desktop_code_caption_ink'))\n            Scroll() {\n              Text(row.item.toolOutput"),
-      /desktop_code_caption_ink/],
+      "Text(this.stepOutputText(row))",
+      "Text(this.stepOutputText(row) + ' ' + $r('app.color.desktop_code_caption_ink'))"), /desktop_code_caption_ink/],
   ];
   let missed = 0;
   for (const [key, mutate, expect] of mutations) {

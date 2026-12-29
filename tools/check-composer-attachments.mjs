@@ -289,6 +289,34 @@ function compareUpstream() {
   for (const n of [0, 1, 1023, 1024, 9999, 10240, 128500, 1048576, 1073741824, 43 * 1024 ** 3]) {
     assert.equal(size(n), upstream(n));
   }
+  const dropCss = source('attachment/src/DropOverlay.module.css');
+  const dropTsx = source('attachment/src/DropOverlay.tsx');
+  assert.match(dropCss, /\.mask \{[^}]*position: fixed;[^}]*inset: 0;[^}]*z-index: 1000;[^}]*pointer-events: none;[^}]*background-color: var\(--dsw-alias-bg-mask-drop\);[^}]*backdrop-filter: blur\(10px\);/);
+  assert.match(dropCss, /\.wrap \{[^}]*padding: 0 40px;[^}]*color: var\(--dsw-alias-label-primary\);/);
+  assert.match(dropCss, /\.illustration \{[^}]*width: 115px;[^}]*height: 84px;/);
+  assert.match(dropCss, /\.title \{[^}]*margin-top: 16px;[^}]*font: var\(--dsw-font-l-20\);/);
+  assert.match(dropCss, /\.desc \{[^}]*margin-top: 16px;[^}]*font: var\(--dsw-font-s-14\);[^}]*color: var\(--dsw-alias-label-tertiary\);/);
+  assert.match(dropTsx, /disabled \? <UploadDisabledIllustration \/> : <UploadIllustration \/>/);
+  assert.match(dropTsx, /\{!disabled && labels\.desc !== undefined && <div className=\{css\.desc\}>\{labels\.desc\}<\/div>\}/);
+  const normalizeSvg = svg => svg.replaceAll('clipPath=', 'clip-path=').replaceAll('strokeWidth=', 'stroke-width=')
+    .replaceAll('strokeLinecap=', 'stroke-linecap=').replace(/\s+/g, ' ').trim();
+  const svgs = dropTsx.match(/<svg[\s\S]*?<\/svg>/g);
+  assert.deepEqual(['upload', 'upload_disabled'].map(id =>
+    normalizeSvg(read('entry/src/main/resources/base/media/dsh_drop_overlay_' + id + '.svg'))), svgs.map(normalizeSvg));
+  const dropEvents = source('attachment/src/client/drop-events.ts');
+  assert.ok(dropEvents.includes('if (!dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)) setDragActive(true)'));
+  assert.ok(dropEvents.includes("dataTransfer.dropEffect = canAcceptDrop ? 'copy' : 'none'"));
+  assert.ok(dropEvents.includes('guardModal(event, dataTransfer)'));
+  const locales = source('conversation/src/client/locales.ts');
+  assert.ok(locales.includes("'attachment.dropTitle': '文件或图片拖动到此处即可添加'"));
+  assert.ok(locales.includes("'attachment.dropDesc': '图片限制：最多 {count} 张，每张 {size}'"));
+  assert.ok(locales.includes("'attachment.dropBlocked': '当前无法添加文件或图片'"));
+  const inputBar = source('conversation/src/client/skeleton/InputBar.tsx');
+  assert.match(inputBar, /dropLimits: imageLimits === undefined \? undefined : \{\s*count: imageLimits\.maxImagesPerMessage,\s*size: imageSizeText\(imageLimits\.maxImageBytes\),\s*\},/);
+  const upstreamImageSize = executable(extract(source('conversation/src/client/image-labels.ts'), 'function imageSizeText(') + '\nimageSizeText');
+  const nativeImageSize = executable(extract(read(base + 'DesktopAttachmentIntake.ets'), 'function desktopDropImageSizeText(') + '\ndesktopDropImageSizeText');
+  for (const n of [1024, 2.5 * 1024 * 1024, 10 * 1024 * 1024, 15 * 1024 * 1024, 20 * 1024 * 1024]) assert.equal(nativeImageSize(n), upstreamImageSize(n));
+
   console.log('PASS composer, file, thumbnail and rail CSS plus byte sizes against ' + version);
 }
 
@@ -689,6 +717,222 @@ function composerQuoteHoverBehavior(source = pane, quiet = false) {
   if (!quiet) console.log('PASS quote preview: no background, business-primary text, 16vp overlay marks swap on hover/focus and stay close on hover:none via hoverPointer');
 }
 
+// WebUI DropOverlay.tsx / DropOverlay.module.css / ComposerAttachments.tsx:40-46 与 InputBar.tsx:481-485
+// 的离线契约：拖入蒙层、正常/拒绝态、限制说明、115x84 双插图、光感与点击穿透，并核对 pane 接入与清理。
+function dropOverlayContract(input = {}) {
+  const overlay = input.overlay ?? read(base + 'DesktopDropOverlay.ets');
+  const paneSource = input.pane ?? pane;
+  const intake = input.intake ?? read(base + 'DesktopAttachmentIntake.ets');
+  const conversation = input.conversation ?? read(base + 'DesktopConversation.ets');
+  const workspace = input.workspace ?? read('entry/src/main/ets/pages/DesktopWorkspace.ets');
+  const dock = input.dock ?? read(base + 'DesktopDockChatPane.ets');
+
+  assert.ok(overlay.includes('const DESKTOP_DROP_OVERLAY_BLUR: number = 10;'));
+  assert.ok(overlay.includes('const DESKTOP_DROP_OVERLAY_Z_INDEX: number = 1000;'));
+  assert.ok(overlay.includes('const DESKTOP_DROP_ILLUSTRATION_WIDTH: number = 115;'));
+  assert.ok(overlay.includes('const DESKTOP_DROP_ILLUSTRATION_HEIGHT: number = 84;'));
+  assert.ok(overlay.includes('.width(DESKTOP_DROP_ILLUSTRATION_WIDTH).height(DESKTOP_DROP_ILLUSTRATION_HEIGHT)'));
+  assert.ok(overlay.includes("this.disabled ? $r('app.media.dsh_drop_overlay_upload_disabled') : $r('app.media.dsh_drop_overlay_upload')"));
+  assert.ok(overlay.includes("this.disabled ? $r('app.string.desktop_drop_overlay_blocked') : $r('app.string.desktop_drop_overlay_title')"));
+  assert.ok(overlay.includes('return !this.disabled && this.imageCount > 0 && this.imageBytes > 0;'));
+  assert.ok(overlay.includes("$r('app.string.desktop_drop_overlay_desc', this.imageCount, desktopDropImageSizeText(this.imageBytes))"));
+  assert.ok(overlay.includes('.fontSize(Fs.TITLE_L).lineHeight(DESKTOP_DROP_TITLE_LINE).fontWeight(FontWeight.Medium)'));
+  assert.ok(overlay.includes('.fontSize(Fs.SECONDARY).lineHeight(DESKTOP_DROP_DESC_LINE).fontWeight(FontWeight.Normal)'));
+  assert.ok(overlay.includes("$r('app.color.desktop_surface_label_primary')"));
+  assert.ok(overlay.includes("$r('app.color.desktop_surface_label_tertiary')"));
+  assert.ok(overlay.includes("    .width('100%').height('100%')\n    .backgroundColor($r('app.color.desktop_drop_mask'))\n    .backdropBlur(DESKTOP_DROP_OVERLAY_BLUR)\n    .hitTestBehavior(HitTestMode.None)\n    .focusable(false)\n    .zIndex(DESKTOP_DROP_OVERLAY_Z_INDEX)"));
+
+  const baseStrings = JSON.parse(read('entry/src/main/resources/base/element/desktop_drop_overlay.json')).string;
+  const enStrings = JSON.parse(read('entry/src/main/resources/en_US/element/desktop_drop_overlay.json')).string;
+  const value = (rows, name) => rows.find(row => row.name === name)?.value;
+  assert.equal(value(baseStrings, 'desktop_drop_overlay_title'), '文件或图片拖动到此处即可添加');
+  assert.equal(value(baseStrings, 'desktop_drop_overlay_desc'), '图片限制：最多 %1$d 张，每张 %2$s');
+  assert.equal(value(baseStrings, 'desktop_drop_overlay_blocked'), '当前无法添加文件或图片');
+  assert.equal(value(enStrings, 'desktop_drop_overlay_title'), 'Drag files or images here to add them');
+  assert.equal(value(enStrings, 'desktop_drop_overlay_desc'), 'Image limit: up to %1$d images, %2$s each');
+  assert.equal(value(enStrings, 'desktop_drop_overlay_blocked'), 'Files and images cannot be added right now');
+  assert.deepEqual(baseStrings.map(row => row.name).sort(), enStrings.map(row => row.name).sort());
+  const baseColors = JSON.parse(read('entry/src/main/resources/base/element/color.json')).color;
+  const darkColors = JSON.parse(read('entry/src/main/resources/dark/element/color.json')).color;
+  assert.equal(baseColors.find(row => row.name === 'desktop_drop_mask')?.value, '#B3FFFFFF');
+  assert.equal(darkColors.find(row => row.name === 'desktop_drop_mask')?.value, '#B3272730');
+  const uploadSvg = read('entry/src/main/resources/base/media/dsh_drop_overlay_upload.svg');
+  const disabledSvg = read('entry/src/main/resources/base/media/dsh_drop_overlay_upload_disabled.svg');
+  for (const svg of [uploadSvg, disabledSvg]) assert.ok(svg.includes('width="115" height="84" viewBox="0 0 115 84"'));
+  assert.ok(uploadSvg.includes('fill="#9CE5ED"') && uploadSvg.includes('fill="#3964FE"') && uploadSvg.includes('fill="#679EFE"'));
+  assert.ok(disabledSvg.includes('fill="#979DA6"') && disabledSvg.includes('fill="#F59E0B"'));
+
+  assert.ok(overlay.includes(".margin({ top: '-3%' })"));
+  assert.ok(workspace.includes("@Provide('desktopAttachmentDrag')"));
+  assert.ok(paneSource.includes("@Consume('desktopAttachmentDrag')"));
+  assert.equal((workspace.match(/DesktopDropOverlay\(\{/g) ?? []).length, 1);
+  assert.doesNotMatch(overlay + workspace, /\.onDrop\(/, 'feedback never makes the whole window a file receiver');
+  assert.match(workspace, /if \(this\.attachmentDrag\.active\?\.external && this\.attachmentDropVisible\(\)\) \{\s*DesktopDropOverlay\(\{\s*disabled: this\.attachmentDrag\.active\.disabled,/);
+  assert.match(workspace, /private attachmentDropVisible\(\)[^}]*draftSendPageVisible\(\)[^}]*workspaceShortcutsAvailable\(\)[^}]*!this\.settingsVisibleOverlayModalOpen\(\)[^}]*!this\.fileRowModalFocusGateOpen\(\)/);
+  for (const method of ['onPageHide', 'onHostChanged', 'onPluginShellSessionChanged']) {
+    assert.ok(workspace.includes(method + '(): void {\n    this.attachmentDrag.active = undefined;'));
+  }
+  for (const editor of [true, false]) {
+    for (const event of ['onDragEnter', 'onDragMove']) {
+      assert.ok(paneSource.includes('.' + event + '((event: DragEvent): void => { this.attachmentDragOver(event, ' + editor + '); })'));
+    }
+    assert.ok(paneSource.includes('.onDragLeave((): void => { this.attachmentDrag.leave(this.getUniqueId(), ' + editor + '); })'));
+  }
+  assert.equal((paneSource.match(/\.allowDrop\(DESKTOP_ATTACHMENT_DROP_TYPES\)/g) ?? []).length, 2);
+  assert.equal((paneSource.match(/\.onDrop\(\(event: DragEvent\): void => \{ this\.dropAttachments\(event\); \}\)/g) ?? []).length, 2);
+  assert.ok(paneSource.includes('if (!this.pageVisible) { this.cancelAttachmentDrag(); }'));
+  assert.ok(paneSource.includes('this.cancelAttachmentDrag();\n      this.sessionId = id;'));
+  assert.ok(paneSource.includes('aboutToDisappear(): void {\n    this.cancelAttachmentDrag();'));
+  dropRouting(input);
+  assert.ok(!paneSource.includes("this.attachmentOver ? $r('app.color.desktop_state_business_primary')"), 'drop no longer paints the composer border');
+  assert.ok(paneSource.includes(".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28, color: $r('app.color.desktop_hairline_l2') })"));
+
+  assert.ok(intake.includes('export function desktopDropImageSizeText(bytes: number): string {'));
+  assert.ok(intake.includes('export function desktopDropLimits(count: number | undefined, imageBytes: number | undefined): DesktopDropLimits | undefined {'));
+  assert.ok(conversation.includes("import { desktopDropLimits } from './DesktopAttachmentIntake';"));
+  assert.ok(conversation.includes('  private imageDropLimits?: DesktopDropLimits;'));
+  assert.ok(conversation.includes("    this.imageDropLimits = desktopDropLimits(getNumber(limits, 'maxImagesPerMessage'), individual);"));
+  assert.match(conversation, /dropLimits\(sessionId: string\): DesktopDropLimits \| undefined \{\s*return this\.sessionId === sessionId \? this\.imageDropLimits : undefined;\s*\}/);
+  assert.ok(conversation.includes('    this.imageDropLimits = undefined;\n    this.model = undefined;'));
+  assert.ok(conversation.includes("if (changes !== undefined && Object.keys(changes).includes('imageLimits')) { this.readImageLimit(changes); }"));
+  assert.ok(workspace.includes('attachmentLimits: this.handlers.attachmentLimits,'));
+  assert.ok(workspace.includes('=> this.data?.conversation.dropLimits(id),'));
+  assert.ok(dock.includes('attachmentLimits: this.attachmentLimits,'));
+  assert.ok(dock.includes('this.target?.id === id ? this.bridge?.binding()?.conversation.dropLimits(id) : undefined;'));
+}
+
+function dropRouting(input = {}) {
+  const intake = input.intake ?? read(base + 'DesktopAttachmentIntake.ets');
+  const paneSource = input.pane ?? pane;
+  const methods = paneSource.slice(paneSource.indexOf('  private cancelAttachmentDrag('),
+    paneSource.indexOf('  private scrollToReference('));
+  const [Drag, Host] = executable(`
+    const DragBehavior = { COPY: 'copy' };
+    const DragResult = { DROP_ENABLED: 'enabled', DROP_DISABLED: 'disabled', DRAG_SUCCESSFUL: 'ok', DRAG_FAILED: 'failed', DRAG_CANCELED: 'canceled' };
+    const unifiedDataChannel = { ProgressIndicator: { NONE: 0 }};
+    const desktopDroppedFiles = data => data;
+    const DESKTOP_ATTACHMENT_DROP_TYPES = ['file', 'image'];
+    const uniformTypeDescriptor = { getTypeDescriptor: type => ({ belongsTo: parent => type === 'png' && parent === 'image' }) };
+    ${extract(intake, 'class DesktopAttachmentDrag {')}
+    ${extract(intake, 'function desktopAttachmentDragMatches(')}
+    class Host { ${methods} }
+    [DesktopAttachmentDrag, Host]`);
+  let allowed = true, visible = true, reads = 0, deliveries = 0, pending;
+  const drag = new Drag(() => visible);
+  const host = Object.assign(new Host(), {
+    getUniqueId: () => 1, sessionId: 'main', pageVisible: true, attachmentDropEpoch: 0,
+    attachmentDrag: drag, attachmentLimits: () => ({ count: 4, imageBytes: 1024 }),
+    composerCardInteractive: () => true, canReadComposerAttachments: () => allowed,
+    getUIContext: () => ({ getHostContext: () => ({ applicationInfo: { name: 'local' } }) }),
+    onDropAttachments: () => { deliveries++; },
+  });
+  const data = { uris: ['synthetic'], hasFolder: false };
+  const event = {
+    getSummary: () => ({ summary: { png: 0 } }), getDragSource: () => 'external',
+    getResult() { return this.result; },
+    setResult(result) { this.result = result; }, getData() { reads++; return data; },
+    startDataLoading(options) { reads++; pending = options.dataProgressListener; },
+  };
+  host.attachmentDragOver({ ...event, getSummary: () => ({ summary: { text: 12 } }) }, false);
+  assert.equal(drag.active, undefined, 'plain text is not a file drag');
+  const unreadable = { ...event, getSummary() { throw Error('summary unavailable'); } };
+  host.attachmentDragOver(unreadable, false);
+  assert.equal(unreadable.result, 'disabled');
+  host.dropAttachments(unreadable);
+  assert.equal(unreadable.result, 'failed', 'no implicit success when metadata is unavailable');
+  for (const result of ['ok', 'failed', 'canceled']) {
+    let writes = 0;
+    host.dropAttachments({ ...event, result, setResult() { writes++; } });
+    assert.equal(writes, 0, 'preserve terminal result ' + result);
+  }
+  const noResult = { ...event, getResult() { throw Error('result unavailable'); } };
+  host.dropAttachments(noResult);
+  assert.equal(noResult.result, 'failed');
+  const unclaimed = { ...event, result: -1 };
+  host.dropAttachments(unclaimed);
+  assert.equal(unclaimed.result, 'failed', 'unknown result must fail closed');
+  host.attachmentDragOver(event, false);
+  host.cancelAttachmentDrag();
+  host.dropAttachments(event);
+  assert.equal(event.result, 'failed', 'route changed after entering the card');
+  assert.equal(reads, 0);
+  host.attachmentDragOver({ ...event, getDragSource: () => 'local' }, true);
+  assert.equal(drag.active.external, false, 'own image drags have no window mask');
+  host.attachmentDragOver(event, false);
+  host.attachmentDragOver(event, true);
+  drag.leave(1, false);
+  assert.ok(drag.active?.editor && drag.active.external && !drag.active.disabled, 'late parent leave');
+  assert.equal(event.dragBehavior, 'copy');
+  assert.equal(drag.active.limits.count, 4);
+  drag.leave(1, true);
+  assert.equal(drag.active, undefined);
+  host.attachmentDragOver(event, false);
+  drag.over(2, 'dock', false, true, false);
+  drag.leave(1);
+  host.dropAttachments(event);
+  assert.equal(event.result, 'failed', 'stale pane cannot acknowledge a drop');
+  assert.equal(drag.active?.session, 'dock', 'late main leave/drop does not reset dock');
+  drag.leave(2);
+  visible = false;
+  host.attachmentDragOver(event, false);
+  assert.equal(drag.active, undefined, 'modal suppresses file overlay');
+  host.dropAttachments(event);
+  assert.equal(event.result, 'failed', 'modal cannot acknowledge a drop');
+  visible = true;
+  allowed = false;
+  host.attachmentDragOver(event, false);
+  assert.ok(drag.active.disabled);
+  assert.equal(event.result, 'disabled');
+  host.dropAttachments(event);
+  assert.equal(event.result, 'failed');
+  assert.equal(drag.active, undefined);
+  allowed = true;
+  host.attachmentDragOver(event, false);
+  allowed = false;
+  host.dropAttachments(event);
+  assert.equal(reads, 0, 'revoked permission before drop prevents all reads');
+  allowed = true;
+  host.attachmentDragOver(event, false);
+  host.sessionId = 'other';
+  host.dropAttachments(event);
+  assert.equal(reads, 0, 'stale session cannot transfer');
+  host.attachmentDragOver(event, true);
+  host.dropAttachments(event);
+  host.dropAttachments(event);
+  assert.equal(drag.active, undefined);
+  assert.equal(event.result, 'ok');
+  assert.equal(reads, 1);
+  assert.equal(deliveries, 1, 'parent and child deliver once');
+  const delayed = { ...event, getData() { throw Error('deferred'); } };
+  for (const invalidation of ['route', 'access', 'none']) {
+    host.attachmentDragOver(delayed, true);
+    host.dropAttachments(delayed);
+    assert.equal(drag.active, undefined);
+    if (invalidation === 'route') host.cancelAttachmentDrag();
+    if (invalidation === 'access') allowed = false;
+    pending({ progress: 100 }, data);
+    pending({ progress: 100 }, data);
+    allowed = true;
+    assert.equal(deliveries, invalidation === 'none' ? 2 : 1, invalidation);
+  }
+}
+
+function dropOverlayBehavior(intakeSource = read(base + 'DesktopAttachmentIntake.ets')) {
+  const source = extract(intakeSource, 'function desktopDropImageSizeText(') + '\n' +
+    extract(intakeSource, 'function desktopDropLimits(') + '\n[desktopDropImageSizeText, desktopDropLimits]';
+  const [sizeText, limits] = executable(source);
+  assert.equal(sizeText(10 * 1024 * 1024), '10MB');
+  assert.equal(sizeText(2.5 * 1024 * 1024), '2.5MB');
+  assert.equal(sizeText(1024 * 1024), '1MB');
+  assert.equal(sizeText(1024), '0.0MB');
+  const parsedLimits = limits(10, 10 * 1024 * 1024);
+  assert.equal(parsedLimits.count, 10);
+  assert.equal(parsedLimits.imageBytes, 10 * 1024 * 1024);
+  for (const [count, bytes] of [[undefined, 1024], [10, undefined], [0, 1024], [-1, 1024], [1.5, 1024], [10, 0], [10, -1], [10, Number.NaN], [10, Number.POSITIVE_INFINITY]]) {
+    assert.equal(limits(count, bytes), undefined, JSON.stringify([count, bytes]));
+  }
+}
+
 assert.ok(cards.includes("import { desktopFocusBox, outlineFocusBox } from './DesktopFocus';"),
   'attachment component imports the shared outline focus box helper');
 contract(composer, card);
@@ -703,6 +947,9 @@ const meta = executable(extract(cards, 'function draftFileMeta(') + '\ndraftFile
 assert.equal(meta('a.b/README', '0B'), '0B');
 assert.equal(meta('a.b\\budget.xlsx', '4.2KB'), 'XLSX 4.2KB');
 assert.equal(meta('draft.abcdefghi', '1.0MB'), 'ABCDEFGH 1.0MB');
+dropOverlayContract();
+dropOverlayBehavior();
+console.log('PASS drop overlay: normal/blocked title, 115x84 illustrations, light/dark mask blur, limit line, cleanup and non-blocking wiring');
 compareUpstream();
 if (process.argv.includes('--self-test')) {
   for (const [before, after] of [
@@ -808,6 +1055,68 @@ if (process.argv.includes('--self-test')) {
       'rail mutation anchor: ' + name);
   }
   console.log('PASS ' + railMutations.length + ' attachment rail arrow mutations');
+  const overlay = read(base + 'DesktopDropOverlay.ets');
+  const overlayMutations = [
+    ['blocked shows limits', 'return !this.disabled && this.imageCount > 0 && this.imageBytes > 0;', 'return this.imageCount > 0 && this.imageBytes > 0;'],
+    ['overlay intercepts hits', '.hitTestBehavior(HitTestMode.None)', '.hitTestBehavior(HitTestMode.Default)'],
+    ['overlay steals focus', '.focusable(false)', '.focusable(true)'],
+    ['overlay blur', 'const DESKTOP_DROP_OVERLAY_BLUR: number = 10;', 'const DESKTOP_DROP_OVERLAY_BLUR: number = 0;'],
+    ['overlay z-index', 'const DESKTOP_DROP_OVERLAY_Z_INDEX: number = 1000;', 'const DESKTOP_DROP_OVERLAY_Z_INDEX: number = 1;'],
+    ['overlay mask', ".backgroundColor($r('app.color.desktop_drop_mask'))", ".backgroundColor($r('app.color.desktop_surface_layer2'))"],
+    ['disabled illustration', "this.disabled ? $r('app.media.dsh_drop_overlay_upload_disabled') : $r('app.media.dsh_drop_overlay_upload')", "$r('app.media.dsh_drop_overlay_upload')"],
+    ['blocked title', "this.disabled ? $r('app.string.desktop_drop_overlay_blocked') : $r('app.string.desktop_drop_overlay_title')", "$r('app.string.desktop_drop_overlay_title')"],
+    ['limits colour', ".fontColor($r('app.color.desktop_surface_label_tertiary'))", ".fontColor($r('app.color.desktop_surface_label_primary'))"],
+    ['overlay width', ".width('100%').height('100%')\n    .backgroundColor", ".width('50%').height('100%')\n    .backgroundColor"]
+  ];
+  for (const [name, before, after] of overlayMutations) {
+    const mutated = overlay.replace(before, after);
+    assert.ok(mutated !== overlay && assert.throws(() => dropOverlayContract({ overlay: mutated }), assert.AssertionError, name) === undefined, 'overlay mutation anchor: ' + name);
+  }
+  const paneOverlayMutations = [
+    ['leave leaks', 'this.attachmentDrag.leave(this.getUniqueId(), true);', ''],
+    ['implicit success when unclaimed', 'if (accepted === undefined) {', 'if (accepted === undefined) { return;'],
+    ['clobber terminal success', 'result === DragResult.DRAG_SUCCESSFUL || ', ''],
+    ['clobber terminal failure', ' || result === DragResult.DRAG_FAILED', ''],
+    ['clobber cancellation', 'result === DragResult.DRAG_CANCELED', 'false'],
+    ['exception falls through as success', 'const result = event.getResult();', 'let result; try { result = event.getResult(); } catch (_) { return; }'],
+    ['drop bypasses authorization', 'this.attachmentDropVisible() && this.canReadComposerAttachments()', 'this.attachmentDropVisible()'],
+    ['session switch leaks', 'this.cancelAttachmentDrag();\n      this.sessionId = id;', 'this.sessionId = id;'],
+    ['internal window mask', 'source !== bundle', 'true'],
+    ['hidden route leaks', 'if (!this.pageVisible) { this.cancelAttachmentDrag(); }', ''],
+    ['duplicate deferred delivery', 'delivered = true;', ''],
+    ['stale deferred delivery', 'epoch === this.attachmentDropEpoch', 'true'],
+    ['non-file overlay', '!desktopAttachmentDragMatches(event)', 'false'],
+    ['blocked as enabled', 'const disabled = !this.canReadComposerAttachments();', 'const disabled = false;']
+  ];
+  for (const [name, before, after] of paneOverlayMutations) {
+    const mutated = pane.replace(before, after);
+    assert.ok(mutated !== pane && assert.throws(() => dropOverlayContract({ pane: mutated }), assert.AssertionError, name) === undefined, 'pane overlay mutation anchor: ' + name);
+  }
+  const dropIntake = read(base + 'DesktopAttachmentIntake.ets');
+  for (const [name, before, after] of [
+    ['parent clears child', 'editor === undefined || this.active.editor === editor', 'true'],
+    ['stale pane consumes drop', 'target?.pane !== pane', 'target === undefined'],
+    ['cross session', 'target.session === session && !target.disabled', '!target.disabled'],
+    ['duplicate drop', 'this.active = undefined;\n    return target.session', 'return target.session'],
+  ]) {
+    const intake = dropIntake.replace(before, after);
+    assert.notEqual(intake, dropIntake, name);
+    assert.throws(() => dropRouting({ intake }), assert.AssertionError, name);
+  }
+  const limitSourceMutations = [
+    ['limits skip integer', '!Number.isInteger(count) || ', ''],
+    ['limits allow zero', 'count <= 0 ||', 'count < 0 ||'],
+    ['limits allow nonpositive bytes', 'imageBytes <= 0', 'imageBytes < 0'],
+    ['limits allow infinite', '!Number.isFinite(imageBytes) || ', ''],
+    ['size always decimal', 'Number.isInteger(mb) ? String(mb) : mb.toFixed(1)', 'mb.toFixed(1)'],
+    ['size unit', '}MB`;', '}KB`;']
+  ];
+  for (const [name, before, after] of limitSourceMutations) {
+    const mutated = dropIntake.replace(before, after);
+    assert.ok(mutated !== dropIntake && assert.throws(() => dropOverlayBehavior(mutated), assert.AssertionError, name) === undefined, 'limit mutation anchor: ' + name);
+  }
+  console.log('PASS ' + (overlayMutations.length + paneOverlayMutations.length + limitSourceMutations.length + 4) + ' drop overlay contract/behavior mutations');
+
   console.log('PASS seven attachment layout and interaction mutations');
   console.log('PASS eight attachment failure-state mutations');
   console.log('PASS eight attachment pending-state mutations');

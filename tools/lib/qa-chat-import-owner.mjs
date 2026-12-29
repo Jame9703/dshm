@@ -67,7 +67,7 @@ async function replay(program) {
     ],
     accessibilityLabel: text => text, rememberLocalPage() {}, cancelLandingDirectory() {},
     prewarmTimingLog() {}, cancelSurfaceManifestRetry() {}, cancelSurfaceRoundRetry() {}, clearSurfaceDomainMirror() {},
-    acceptCompatibleClientPlugins() {}, cancelSurfaceRound() {}, surfaceCacheContext() {}, readBundledPanelRows() {},
+    confirmEmptyPluginSections() {}, acceptCompatibleClientPlugins() {}, cancelSurfaceRound() {}, surfaceCacheContext() {}, readBundledPanelRows() {},
     logSurfaceState() {}, clearBundledPanelRows() {}, ChatImportDialog(session) { shown.push(session); },
     getUIContext: () => ({ getPromptAction: () => prompt, getFocusController: () => ({
       requestFocus: key => focused.push(key) }) })

@@ -1,5 +1,6 @@
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
-import { desktopPluginSectionId } from './DesktopPluginSections';
+import { desktopPluginSectionId, PLUGIN_SECTION_ID_PREFIX, registeredDesktopPluginSection, validDesktopPluginSectionId }
+  from './DesktopPluginSections';
 
 export interface DesktopHandoffSubagent {
   parentSessionId: string;
@@ -125,7 +126,8 @@ export function desktopWebSettingsSection(section: string): string {
 // The WebUI remote connection plugin omits its settings panel when dshDesktop is present.
 export function desktopCompatibilitySettingsSection(section: string): string {
   const web: string = desktopWebSettingsSection(section);
-  return web === 'remote-connection' ? '' : web;
+  if (web) { return web === 'remote-connection' ? '' : web; }
+  return validDesktopPluginSectionId(desktopPluginSectionId(section)) ? section : '';
 }
 
 function desktopNativeSettingsSection(section: string): string {
@@ -218,8 +220,13 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
   if (plugin !== undefined) { destination.plugin = plugin; }
   if (destination.action === 'settings') {
     const settings = getString(raw, 'settings') ?? '';
-    if (!desktopNativeSettingsSection(settings)) { return undefined; }
-    destination.settings = settings;
+    if (desktopNativeSettingsSection(settings) && settings !== 'remote-connection') {
+      destination.settings = settings;
+    } else {
+      const id: string = desktopPluginSectionId(settings);
+      if (!registeredDesktopPluginSection(host, id)) { return undefined; }
+      destination.settings = id;
+    }
   }
   if (destination.action === 'schedule') {
     destination.schedule = readScheduleLocation(getRecord(raw, 'schedule')) ?? {};
@@ -268,7 +275,7 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
   const settings = getString(raw, 'settings') ?? '';
   // 第三方原版分区（`plugin-section:<id>`）也要能读回来：上次停在「费用」这类分区，
   // 冷启/深链接才会回到同一页；只认固定映射表会把这一页静默丢掉、退回工作台。
-  if (desktopWebSettingsSection(settings) || desktopPluginSectionId(settings).length > 0) {
+  if (desktopWebSettingsSection(settings) || validDesktopPluginSectionId(desktopPluginSectionId(settings))) {
     destination.settings = settings;
   }
   const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
@@ -299,7 +306,9 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const appearance = preference === 'light' || preference === 'dark' ? preference : 'system';
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
   const cordis = readCordisLocation(getRecord(raw, 'cordis'));
-  const settings = desktopNativeSettingsSection(getString(raw, 'settings') ?? '');
+  const webSection: string = getString(raw, 'settings') ?? '';
+  const settings: string = desktopNativeSettingsSection(webSection) ||
+    (registeredDesktopPluginSection(host, webSection) ? PLUGIN_SECTION_ID_PREFIX + webSection : '');
   const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
   const fallback: DesktopWebContext = { appearance: appearance, hasDraft: hasDraft, draft: draft,
     draftReferences: draftReferences };

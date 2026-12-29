@@ -346,7 +346,10 @@ function judge(src, strings) {
     if (!near.includes(`.accessibilityText(${name.startsWith('this.') ? name : `$r('${name}')`})`)) bad('R', `任务输入 ${key} 缺读屏名`);
   }
   need('R', /TextInput\(\{ text: this\.title/.test(src.schedule) && /TextArea\(\{ text: this\.prompt/.test(src.schedule)
-    && /Search\(\{ value: this\.search/.test(src.schedule), '任务输入控件既有锚点回退');
+    && (/Search\(\{ value: this\.search/.test(src.schedule) ||
+      (/TextInput\(\{ text: this\.search/.test(src.schedule) &&
+        /\.border\(\{ width: 0\.5, color: this\.searchBorderColor\(\) \}\)/.test(src.schedule) &&
+        /\.accessibilityText\(\$r\('app\.string\.desktop_schedule_search_clear'\)\)/.test(src.schedule))), '任务输入控件既有锚点回退');
 
   // ---- S. 文案资源 ----
   const mustHave = [
@@ -430,7 +433,8 @@ if (process.argv.includes('--self-test')) {
     ['语言菜单项丢选中态', (s) => ({ ...s, lang: s.lang.replace('.accessibilitySelected(this.locale() === option.id)\n              ', '') }), /\[P\]/],
     ['模型搜索框丢读屏名', (s) => ({ ...s, models: s.models.replace(".accessibilityText($r('app.string.desktop_chat_model_search'))\n          ", '') }), /\[Q\]/],
     ['模型空态不播报', (s) => ({ ...s, models: s.models.replace("message = this.query ? $r('app.string.desktop_chat_model_search_empty') : $r('app.string.desktop_chat_model_empty');", "message = '';") }), /\[Q\]/],
-    ['任务搜索框丢读屏名', (s) => ({ ...s, schedule: s.schedule.replace(".accessibilityText($r('app.string.desktop_schedule_search'))\n          ", '') }), /\[R\]/],
+    ['任务搜索框丢读屏名', (s) => ({ ...s, schedule: s.schedule.replace(".accessibilityText($r('app.string.desktop_schedule_search'))\n            ", '') }), /\[R\]/],
+    ['任务搜索清除钮丢读屏名', (s) => ({ ...s, schedule: s.schedule.replace(".accessibilityText($r('app.string.desktop_schedule_search_clear'))", '') }), /\[R\]/],
     ['任务列表失败分支丢搜索失败', (s) => ({ ...s, schedule: s.schedule.replace("    } else if (this.searchFailed) {\n      message = $r('app.string.desktop_schedule_search_failed');\n      key = 'f';\n      urgent = true;", '    } else if (false) {\n      urgent = true;') }), /\[R\]/],
     ['英文文案混入中文', (s, t) => ({ sources: s, strings: { base: t.base, en: new Map([...t.en, ['core_plugin_toggle_name', '插件开关']]) } }), /\[S\]/],
     ['引用文案缺失', (s, t) => ({ sources: s, strings: { base: new Map([...t.base].filter(([key]) => key !== 'core_plugin_toggle_name')), en: t.en } }), /\[S\]/],

@@ -1137,6 +1137,10 @@
       "value": "Could not confirm the request. Check the conversation before retrying."
     },
     {
+      "name": "desktop_timeline_control_completed",
+      "value": "Completed"
+    },
+    {
       "name": "desktop_timeline_control_applied",
       "value": "Plan updated"
     },
@@ -1374,7 +1378,7 @@
     },
     {
       "name": "desktop_timeline_discussion_history",
-      "value": "All discussions in this session %1$d"
+      "value": "All discussions in this session"
     },
     {
       "name": "desktop_timeline_discussion_tree",

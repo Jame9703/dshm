@@ -357,9 +357,10 @@ function judge(t) {
 
   // ── L. 未改/待 lead 项与非插件范围不回退 ──────────────────────────────────────
   {
-    // D8-04 完成点已由新令牌 desktop_timeline_done_status（70% 混合）承载；
-    // 其余状态按 StateDot 语义迁移。
-    need('pane', "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", 'D8-04 done 点 70% 混色令牌');
+    // R785：WebUI timeline.css:51 `[data-status=done]{--timeline-status:state-success-primary}`，
+    // 叶子点 timeline.css:158 用 var(--timeline-status)；70% 混色仅 .timeline-card-task .timeline-card-status（:27）。
+    need('pane', "if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", 'D8-04/R785 done 点=state-success-primary');
+    absent('pane', "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", 'D8-04 done 点不得回退 70% 混色');
     absent('pane', 'sys.color.brand', 'TimelinePane 不得残留 sys.color.brand');
     // 概览卡 3% 状态底、报告行 6%/30% 混合、blocked 22% 条纹由新令牌承载。
     need('overview', "if (status === 'retired') { return Color.Transparent; }", 'retired 状态 Tag 无底保持');
@@ -405,7 +406,7 @@ if (process.argv.includes('--self-test')) {
     ['pane', (t) => t.replace("if (head === 'P2') { return $r('app.color.desktop_state_business_primary'); }", "if (head === 'P2') { return $r('sys.color.brand'); }"), /任务 P2 business-primary/],
     ['pane', (t) => t.replace(".constraintSize({ minHeight: 38 }).padding(0).borderRadius(Radius.M)", '.padding(0).borderRadius(Radius.S)'), /报告行 minHeight 38/],
     ['pane', (t) => t.replace(".borderWidth({ left: 3, top: 0.5, right: 0.5, bottom: 0.5 })", ".borderWidth({ left: 0, top: 0.5, right: 0.5, bottom: 0.5 })"), /左 3px 等级竖条/],
-    ['pane', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }", "if (status === 'done') { return $r('sys.color.brand'); }"), /D8-04 done 点/],
+    ['pane', (t) => t.replace("if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }", "if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }"), /D8-04\/R785 done 点|70% 混色/],
     ['pane', (t) => t.replace(".backgroundColor(this.taskPriorityBackground(task.priority))", ''), /任务优先级 8% 底/],
     ['overview', (t) => t.replace(".backgroundColor(this.statusBackground())", ''), /概览卡 3% 状态底/],
     ['progress', (t) => t.replace("$r('app.color.desktop_timeline_blocked_stripe')", "$r('app.color.workspace_panel')"), /blocked 22% 条纹|blocked 条纹/],

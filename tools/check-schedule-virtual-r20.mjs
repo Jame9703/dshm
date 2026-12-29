@@ -50,7 +50,7 @@ export function judge(t) {
     '✗ 数据源：reset 未发送 onDataReloaded');
   need(schedule.includes('private rowSource: ScheduleRowsSource = new ScheduleRowsSource();'),
     '✗ 组件：缺少 rowSource 数据源字段');
-  need(schedule.includes('private applyRows(rows: Object[]): void {\n    this.rows = rows;\n    this.rowSource.reset(rows);\n  }'),
+  need(schedule.includes('private applyRows(rows: Object[]): void {\n    this.rows = rows;\n    this.rowSource.reset(rows);\n    this.syncClock();\n  }'),
     '✗ 组件：rows 赋值未同步到 LazyForEach 数据源（applyRows）');
   need(schedule.includes('this.applyRows(ordered);') && schedule.includes('this.applyRows([]);') &&
     schedule.includes('this.applyRows(this.searchIndex(query).map((position: number): Object => ordered[position]));') &&
@@ -149,6 +149,7 @@ if (process.argv.includes('--self-test')) {
   const S = 'schedule';
   const listLazy = "LazyForEach(this.rowSource, (row: Object): void => {\n          ListItem() {\n            this.Task(row)\n          }\n        }, (row: Object): string => this.rowKeys.get(row) ?? (getString(row, 'id') ?? ''))";
   const mutations = [
+    ['applyRows 未同步活动时钟', S, t => t.replace('    this.syncClock();\n', ''), /applyRows/],
     ['旧无虚拟化 Scroll 外壳', S, (t) => t.replace('List({ space: 2 }) {', 'Scroll() {\n        Column({ space: 2 }) {'), /Scroll|List|虚拟化/],
     ['旧 ForEach(this.rows) 全量构建', S, (t) => t.replace(listLazy, "ForEach(this.rows, (row: Object): void => {\n            this.Task(row)\n          }, (row: Object): string => this.rowKeys.get(row) ?? (getString(row, 'id') ?? ''))"), /ForEach|LazyForEach/],
     ['缺 cachedCount(6)', S, (t) => t.replace('      .cachedCount(6)\n', ''), /cachedCount/],

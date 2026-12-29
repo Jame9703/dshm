@@ -20,6 +20,8 @@ import {
   SESSION_PAGE_ENDPOINT, SESSION_PROMPT_ENDPOINT, SESSION_SELECT_MODEL_ENDPOINT, SESSION_UPDATE_QUEUE_ENDPOINT
 } from 'dshcompat';
 
+import { desktopDropLimits } from './DesktopAttachmentIntake';
+import type { DesktopDropLimits } from './DesktopAttachmentIntake';
 import { desktopRecallLabels } from './DesktopReferences';
 import type { DesktopSkill } from './DesktopSkills';
 import { desktopSubagentCatalog, desktopSubagentMode } from './DesktopSubagents';
@@ -642,6 +644,7 @@ export class DesktopConversation {
   private readonly echoes = new DesktopSubmissionEchoes();
   private busyEnterSteers: boolean = false;
   private imageBytesLimit?: number;
+  private imageDropLimits?: DesktopDropLimits;
   private readonly replyTimeline: DesktopReplyTimeline = new DesktopReplyTimeline();
   private readonly workflows: DesktopWorkflowTimeline = new DesktopWorkflowTimeline();
   private readonly actionCards: DesktopActionCardState = new DesktopActionCardState();
@@ -840,6 +843,7 @@ export class DesktopConversation {
     this.goals.reset();
     this.queue.reset();
     this.imageBytesLimit = undefined;
+    this.imageDropLimits = undefined;
     this.model = undefined;
     this.modelSequence = -1;
     this.permission = '';
@@ -1042,6 +1046,11 @@ export class DesktopConversation {
     return this.sessionId === sessionId ? this.imageBytesLimit : undefined;
   }
 
+  /** 拖入 DropOverlay 限制提示：沿用同一份 imageLimits 投影，仅当前会话有效。 */
+  dropLimits(sessionId: string): DesktopDropLimits | undefined {
+    return this.sessionId === sessionId ? this.imageDropLimits : undefined;
+  }
+
   private readImageLimit(values?: Object): void {
     const limits = getRecord(values, 'imageLimits');
     const individual = getNumber(limits, 'maxImageBytes');
@@ -1049,6 +1058,7 @@ export class DesktopConversation {
     if (individual !== undefined && combined !== undefined && individual > 0 && combined > 0) {
       this.imageBytesLimit = Math.min(individual, combined);
     }
+    this.imageDropLimits = desktopDropLimits(getNumber(limits, 'maxImagesPerMessage'), individual);
   }
 
   async send(sessionId: string, text: string, attachments: DesktopDraftAttachment[],
@@ -2322,7 +2332,8 @@ export class DesktopConversation {
       const composerChanged = this.composerProjection.observe(changes, getNumber(frame, 'seq') ?? -1);
       const continuationChanged = this.readContinuation(changes, getNumber(frame, 'seq') ?? -1);
       const questionsChanged = this.readQuestions(changes, getNumber(frame, 'seq') ?? -1);
-      this.readImageLimit(changes);
+      // 无关增量不清除已收到的拖入限制。
+      if (changes !== undefined && Object.keys(changes).includes('imageLimits')) { this.readImageLimit(changes); }
       const queueChanged = this.readInbox(changes, getNumber(frame, 'seq') ?? -1);
       const subagentsChanged = this.readSubagents(changes, getNumber(frame, 'seq') ?? -1);
       const cardsChanged = this.actionCards.observe(changes, getNumber(frame, 'seq') ?? 0);

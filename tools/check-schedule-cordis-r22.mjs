@@ -97,7 +97,7 @@ export function judge(t) {
     need(!/onDataReloaded\(\);\n      return;\n    \}\n    this\.listeners\.forEach\(\(listener: DataChangeListener\): void => \{ listener\.onDataReloaded/.test(source),
       '✗ Schedule：RELOAD 与增量通知重复发送');
   }
-  need(schedule.includes('private applyRows(rows: Object[]): void {\n    this.rows = rows;\n    this.rowSource.reset(rows);\n  }'),
+  need(schedule.includes('private applyRows(rows: Object[]): void {\n    this.rows = rows;\n    this.rowSource.reset(rows);\n    this.syncClock();\n  }'),
     '✗ Schedule：applyRows 同步数据源回退');
   need(schedule.includes('this.applyRows(ordered);') && schedule.includes('this.applyRows([]);') &&
     schedule.includes('this.applyRows(this.searchIndex(query).map((position: number): Object => ordered[position]));') &&
@@ -162,6 +162,7 @@ if (process.argv.includes('--self-test')) {
   const S = 'schedule';
   const C = 'cordis';
   const mutations = [
+    ['applyRows 未同步活动时钟', S, t => t.replace('    this.syncClock();\n', ''), /applyRows/],
     ['Schedule List 缺 scrollBar/edgeEffect', S,
       (t) => t.replace("\n      // R22-5（R21 视觉/无障碍 #3）：与 Timeline 两个新 List 对齐，关闭 List 默认弹簧回弹并自动显隐滚动条。\n      .scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)", ''),
       /scrollBar|edgeEffect/],

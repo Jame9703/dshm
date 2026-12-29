@@ -114,7 +114,9 @@ function judge(t) {
     need('timeline', '@State private subReportsOpen: boolean = false;', '子报告默认折叠（#2）');
     need('timeline', "Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))", 'summary 合并为单一计数文案（#2）');
     absent('timeline', "Text(' · ' + report.children.length)", '不得残留分开的 · 计数 Text（#2）');
-    need('timeline', 'Row({ space: 4 }) {\n              Image($r(\'app.media.dsh_browser_chevron_right_outline\')).width(12).height(12)', 'summary chevron 近似 marker 且去多余间距（#2）');
+    need('timeline', "Row({ space: 4 }) {\n              Text(this.subReportsOpen ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)\n                .fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))\n                .accessibilityLevel('no')", 'R785 summary 默认 disclosure 三角 marker（▸/▾）');
+    absent('timeline', '.rotate({ angle: this.subReportsOpen ? 90 : 0 })', 'R785 summary 不再用 12px chevron 近似 marker');
+    need('timeline', "Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))\n                .fontSize(Fs.COMPACT)", 'R785 summary 13px（继承 .dsh-timeline 13px）');
 
     need('timeline', '.fontSize(Fs.COMPACT).fontWeight(FontWeight.Normal).width(\'100%\')', '任务标题 13/400（#3）');
     need('timeline', 'Text(task.note).fontSize(DESKTOP_TL_EM78_FONT)', '任务 note 10.14（#3）');
@@ -141,7 +143,9 @@ function judge(t) {
     need('timeline', "this.report(this.target()?.id ?? '')!.level + 1", '页头标题取报告级别（#6）');
     need('timeline', 'desktop_visual_followup_r12_timeline_rollup_level', '页头标题含「报告 · 第 N 级」模板（#6）');
     need('timeline', 'const DESKTOP_TL_H2_FONT = 13.65;', 'h2 13.65 常量（#6）');
-    exact('timeline', '.fontSize(DESKTOP_TL_H2_FONT).fontWeight(FontWeight.Medium)', 2, 'h2 13.65/500（#6；报告标题 + 空态标题）');
+    // R785：任务详情标题也按 DetailHeader h2 1.05em/500 对齐（报告标题 + 空态标题 + 任务详情标题）。
+    exact('timeline', '.fontSize(DESKTOP_TL_H2_FONT).fontWeight(FontWeight.Medium)', 3, 'h2 13.65/500（#6/R785；报告标题 + 空态标题 + 任务详情标题）');
+    need('timeline', 'Text(task.title).layoutWeight(1).fontSize(DESKTOP_TL_H2_FONT).fontWeight(FontWeight.Medium)', 'R785 任务详情标题对齐 DetailHeader h2');
     need('timeline', 'desktopTimelineDuration(this.report(this.target()?.id ?? \'\')!.end -', '页头右侧总时长（#6）');
     need('timeline', "Text(desktopTimelineDuration(this.report(this.target()?.id ?? '')!.end -\n            this.report(this.target()?.id ?? '')!.start)).fontSize(DESKTOP_TL_MUTED_FONT)", '页头时长 11.05（#6）');
     // R22-2：页头标题/时长包进 ForEach([reportDetailKey()]) 随 viewRevision 重建，缩进 12 空格；断言语义不变。
@@ -428,6 +432,9 @@ function selfTest() {
     ['timeline', (t) => t.replace('.padding({ left: DESKTOP_TL_TREE_CONTENT_BASE + this.taskIndentLevel(task.depth) * DESKTOP_TL_TREE_STEP,', '.padding({ left: 8 + this.taskIndentLevel(task.depth) * 23,'), /行左内距 4\+24\.5\*depth/],
     ['timeline', (t) => t.replace('@State private subReportsOpen: boolean = false;', '@State private subReportsOpen: boolean = true;'), /子报告默认折叠/],
     ['timeline', (t) => t.replace("Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))", "Text($r('app.string.desktop_timeline_child_reports'))"), /summary 合并为单一计数文案/],
+    ['timeline', (t) => t.replace("Text(this.subReportsOpen ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)\n                .fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))\n                .accessibilityLevel('no')", "Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).rotate({ angle: this.subReportsOpen ? 90 : 0 }).accessibilityLevel('no')"), /summary 默认 disclosure 三角 marker|不再用 12px chevron/],
+    ['timeline', (t) => t.replace("Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))\n                .fontSize(Fs.COMPACT)", "Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))\n                .fontSize(Fs.SECONDARY)"), /R785 summary 13px/],
+    ['timeline', (t) => t.replace('Text(task.title).layoutWeight(1).fontSize(DESKTOP_TL_H2_FONT).fontWeight(FontWeight.Medium)', 'Text(task.title).layoutWeight(1).fontSize(Fs.TITLE_M).fontWeight(FontWeight.Medium)'), /R785 任务详情标题|h2 13\.65/],
     ['timeline', (t) => t.replace('.fontSize(Fs.COMPACT).fontWeight(FontWeight.Normal).width(\'100%\')', '.fontSize(Fs.SECONDARY).fontWeight(FontWeight.Medium).width(\'100%\')'), /任务标题 13\/400/],
     ['timeline', (t) => t.replace('Text(task.note).fontSize(DESKTOP_TL_EM78_FONT)', 'Text(task.note).fontSize(Fs.MICRO)'), /任务 note 10\.14/],
     ['timeline', (t) => t.replace('.constraintSize({ minWidth: DESKTOP_TL_PERCENT_MIN_WIDTH })', '.constraintSize({ minWidth: 52 })'), /任务 percent 10\.14 \/ minWidth 45/],

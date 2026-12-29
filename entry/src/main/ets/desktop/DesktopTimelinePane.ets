@@ -31,7 +31,8 @@ import { desktopTimelineStatus, emptyDesktopTimelineBrowse, readDesktopTimeline 
 import { desktopTimelinePercent } from './DesktopTimelinePreferences';
 import { DesktopTimelineProgressBar } from './DesktopTimelineProgressBar';
 import { DesktopTimelineOverview } from './DesktopTimelineOverview';
-import { DesktopTimelineTaskMetrics } from './DesktopTimelineTaskMetrics';
+import { DESKTOP_TL_METRIC_LABEL_FONT, DESKTOP_TL_METRIC_MIN_WIDTH, DESKTOP_TL_METRIC_VALUE_FONT,
+  DESKTOP_TL_METRIC_VALUE_LINE, DesktopTimelineTaskMetrics } from './DesktopTimelineTaskMetrics';
 import { DesktopTimelinePriorityControl } from './DesktopTimelinePriorityControl';
 import { desktopTimelineDuration, desktopTimelinePeriodLabel, desktopTimelineWeight } from './DesktopTimelineMetricsModel';
 import { Fs, Radius } from 'appstate';
@@ -140,6 +141,7 @@ const TIMELINE_TABPANEL_ID: string = 'desktopTimelineTabpanel';
 
 const DESKTOP_TL_TAB_COUNT_FONT = 9.75; // token-exempt: WebUI .timeline-tab-count .75em
 const DESKTOP_TL_TAB_COUNT_LINE = 10; // token-exempt: WebUI .timeline-tab-count line-height 1
+const DESKTOP_TL_TAB_COUNT_RADIUS: number = 5;
 const DESKTOP_TL_REPORT_TIME_FONT = 10.4; // token-exempt: WebUI .timeline-report-link time .8em
 const DESKTOP_TL_REPORT_TIME_LINE = 16; // token-exempt: WebUI .8em * 1.5 ≈ 15.6
 // 任务树（WebUI timeline.css:149-152）：每级 ul 的 margin-inline-start 11 + border-inline-start 1.5 + padding-inline-start 12 = 24.5；
@@ -153,6 +155,11 @@ const DESKTOP_TL_PERCENT_MIN_WIDTH = 45; // token-exempt: WebUI timeline.css:166
 const DESKTOP_TL_H2_FONT = 13.65; // token-exempt: WebUI timeline.css:230 h2 1.05em * 13
 const DESKTOP_TL_MUTED_FONT = 11.05; // token-exempt: WebUI timeline.css:67,229 .85em * 13
 const DESKTOP_TL_META_FONT = 10.4; // token-exempt: WebUI timeline.css:279 .timeline-report-meta .8em * 13
+const DESKTOP_TL_TAG_FONT: number = 11; // WebUI Tag 11px
+const DESKTOP_TL_TAG_LINE: number = 17; // WebUI Tag line-height 17px
+const DESKTOP_TL_ANNOTATION_FONT: number = 11.05; // WebUI timeline.css:251 .85em * 13
+const DESKTOP_TL_ANNOTATION_TIME_FONT: number = 9.95; // WebUI timeline.css:253 .9em * .85em * 13
+const DESKTOP_TL_TREE_POSITION_FONT: number = 9.75; // WebUI timeline.css:140 .75em * 13
 // R22-2：虚拟化列表返回焦点归还。恢复滚动落定后再等待行挂载，仍未挂载时对目标行 scrollToIndex 并继续逐帧重试。
 const TIMELINE_FOCUS_WAIT_FRAMES = 2; // token-exempt: 焦点归还等待帧数（非视觉）
 const TIMELINE_FOCUS_MAX_FRAMES = 30; // token-exempt: 焦点归还重试上限帧数（非视觉）
@@ -161,6 +168,63 @@ const TIMELINE_FOCUS_MAX_FRAMES = 30; // token-exempt: 焦点归还重试上限�
  * R20 任务 E（R15 P-12）：时间线长列表懒加载数据源（沿用项目 DesktopTranscriptListSource 的 IDataSource 增量通知模式）。
  * 只按 key 公共前后缀发 ADD/DELETE/CHANGE，整表换树/换视图时回退 RELOAD；items 顺序与内容由调用方（visibleTasks / report.children）决定。
  */
+function timelineStatusTone(status: string): string {
+  if (status === 'active') { return 'info'; }
+  if (status === 'done') { return 'success'; }
+  if (status === 'blocked') { return 'warning'; }
+  if (status === 'retired') { return 'quiet'; }
+  return 'neutral';
+}
+
+function timelineToneInk(tone: string): Resource {
+  if (tone === 'info') { return $r('app.color.desktop_state_business_primary'); }
+  if (tone === 'success') { return $r('app.color.desktop_state_success_primary'); }
+  if (tone === 'warning') { return $r('app.color.desktop_state_warn_primary'); }
+  if (tone === 'quiet') { return $r('sys.color.font_tertiary'); }
+  return $r('sys.color.font_secondary');
+}
+
+function timelineToneFill(tone: string): ResourceColor {
+  if (tone === 'info') { return $r('app.color.desktop_state_business_background'); }
+  if (tone === 'success') { return $r('app.color.desktop_state_success_background'); }
+  if (tone === 'warning') { return $r('app.color.desktop_surface_warn_tint'); }
+  if (tone === 'quiet') { return Color.Transparent; }
+  return $r('app.color.composer_selector_fill');
+}
+
+/** WebUI Tag.module.css：默认胶囊 11/17、500、padding 1px 8px、999 圆角；三处状态徽章共用。 */
+@Builder
+function TimelineTagBadge(text: ResourceStr, tone: string, key: string) {
+  Text(text).fontSize(DESKTOP_TL_TAG_FONT).lineHeight(DESKTOP_TL_TAG_LINE)
+    .fontWeight(FontWeight.Medium).fontColor(timelineToneInk(tone))
+    .padding({ left: 8, right: 8, top: 1, bottom: 1 })
+    .borderRadius(Radius.PILL).backgroundColor(timelineToneFill(tone)).key(key)
+}
+
+/** 讨论、任务历史共用 summary。三角可随字号增长，标题可换行，计数始终独立。 */
+@Component
+struct TimelineHistoryLabel {
+  @Prop expanded: boolean = false;
+  @Prop hovered: boolean = false;
+  @Prop count: number = 0;
+  @Prop discussion: boolean = false;
+
+  build() {
+    Row({ space: 7 }) {
+      Text(this.expanded ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)
+        .fontColor(this.hovered ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+        .accessibilityLevel('no')
+      Text(this.discussion ? $r('app.string.desktop_timeline_discussion_history') : $r('app.string.desktop_timeline_task_history'))
+        .fontSize(Fs.COMPACT).flexShrink(1)
+        .fontColor(this.hovered ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+      Text(String(this.count)).fontSize(DESKTOP_TL_TAB_COUNT_FONT).lineHeight(DESKTOP_TL_TAB_COUNT_LINE)
+        .fontWeight(FontWeight.Normal).fontColor($r('sys.color.font_secondary'))
+        .padding({ left: 5, right: 5, top: 3, bottom: 3 }).borderRadius(DESKTOP_TL_TAB_COUNT_RADIUS)
+        .backgroundColor($r('app.color.desktop_surface_layer1'))
+    }
+  }
+}
+
 function timelineListOperations(previousKeys: string[], keys: string[]): DataOperation[] {
   if (previousKeys.length === 0 && keys.length === 0) { return []; }
   if (previousKeys.length === 0 || keys.length === 0) { return [{ type: DataOperationType.RELOAD }]; }
@@ -316,6 +380,8 @@ export struct DesktopTimelinePane {
   @State private hoveredSubReports: boolean = false;
   @State private subReportsOpen: boolean = false;
   @State private hoveredDetailBack: boolean = false;
+  @State private hoveredTaskHistory: boolean = false;
+  @State private hoveredDiscussionHistory: boolean = false;
   @State private acknowledgedControls: Object[] = [];
   private controlTimer: number = -1;
   private controlAttempt?: TimelineControlAttempt;
@@ -1698,38 +1764,38 @@ export struct DesktopTimelinePane {
   }
 
   private taskStatusTone(status: string): string {
-    if (status === 'active') { return 'info'; }
-    if (status === 'done') { return 'success'; }
-    if (status === 'blocked') { return 'warning'; }
-    if (status === 'retired') { return 'quiet'; }
-    return 'neutral';
+    return timelineStatusTone(status);
   }
 
   // WebUI Tag.module.css：neutral=bg-module-platform（= composer_selector_fill）+ label-secondary；
-  // info/success=10% 状态色；warning=12% warn；quiet=透明底 + label-tertiary。
+  // info/success=10% 状态色；warning=12% warn；quiet=透明底 + label-tertiary；调色见 timelineToneInk/Fill。
   private taskStatusInk(status: string): Resource {
-    const tone = this.taskStatusTone(status);
-    if (tone === 'info') { return $r('app.color.desktop_state_business_primary'); }
-    if (tone === 'success') { return $r('app.color.desktop_state_success_primary'); }
-    if (tone === 'warning') { return $r('app.color.desktop_state_warn_primary'); }
-    if (tone === 'quiet') { return $r('sys.color.font_tertiary'); }
-    return $r('sys.color.font_secondary');
+    return timelineToneInk(this.taskStatusTone(status));
   }
 
   private taskStatusFill(status: string): ResourceColor {
-    const tone = this.taskStatusTone(status);
-    if (tone === 'info') { return $r('app.color.desktop_state_business_background'); }
-    if (tone === 'success') { return $r('app.color.desktop_state_success_background'); }
-    if (tone === 'warning') { return $r('app.color.desktop_surface_warn_tint'); }
-    if (tone === 'quiet') { return Color.Transparent; }
-    return $r('app.color.composer_selector_fill');
+    return timelineToneFill(this.taskStatusTone(status));
   }
 
+  /** WebUI Annotations.tsx:19-38 controlStatuses / annotationStatus 的 tone 映射。 */
+  private annotationTone(entry: Object): string {
+    const control = getRecord(entry, 'control');
+    if (control !== undefined) {
+      const status = getString(getRecord(control, 'outcome'), 'status');
+      if (status === 'applied' || status === 'completed') { return 'success'; }
+      if (status === 'superseded') { return 'neutral'; }
+      if (status === 'unavailable' || status === 'answered') { return 'warning'; }
+      return getString(control, 'delivery') === 'unknown' ? 'warning' : 'info';
+    }
+    return getRecord(entry, 'reply') === undefined ? 'info' : 'success';
+  }
+
+  /** WebUI Tag.module.css:6-62 默认胶囊：11/17、500、1px 8px 内距、999 圆角。 */
   private controlReceiptLabel(entry: Object): Resource {
     const control = getRecord(entry, 'control');
     switch (getString(getRecord(control, 'outcome'), 'status')) {
       case 'applied': return $r('app.string.desktop_timeline_control_applied');
-      case 'completed': return $r('app.string.desktop_timeline_done');
+      case 'completed': return $r('app.string.desktop_timeline_control_completed');
       case 'unavailable': return $r('app.string.desktop_timeline_control_unavailable');
       case 'superseded': return $r('app.string.desktop_timeline_control_superseded');
       case 'answered': return $r('app.string.desktop_timeline_control_answered');
@@ -1769,6 +1835,11 @@ export struct DesktopTimelinePane {
     return $r('app.string.desktop_timeline_discussion_task', tree?.title ?? '', getString(task, 'title') ?? missing);
   }
 
+  private annotationStatusKey(entry: Object): string {
+    return (getRecord(entry, 'control') === undefined ? 'desktopTimelineDiscussionStatus-' :
+      'desktopTimelineControlReceipt-') + (getString(entry, 'id') ?? '');
+  }
+
   private annotationStatus(entry: Object): Resource {
     if (getRecord(entry, 'control') !== undefined) { return this.controlReceiptLabel(entry); }
     return getRecord(entry, 'reply') === undefined ? $r('app.string.desktop_timeline_discussion_waiting') :
@@ -1777,45 +1848,46 @@ export struct DesktopTimelinePane {
 
   @Builder
   private Annotation(entry: Object, withTarget: boolean) {
-    Column({ space: 6 }) {
+    Column({ space: 8 }) {
       if (withTarget) {
-        Text(this.annotationTargetLabel(entry)).width('100%').fontSize(Fs.CAPTION).fontWeight(FontWeight.Medium)
+        Text(this.annotationTargetLabel(entry)).width('100%').fontSize(DESKTOP_TL_ANNOTATION_FONT).fontWeight(FontWeight.Medium)
           .key('desktopTimelineDiscussionTarget-' + (getString(entry, 'id') ?? ''))
       }
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Text(getRecord(entry, 'control') === undefined ? $r('app.string.desktop_timeline_discussion_user') :
-          $r('app.string.desktop_timeline_discussion_request')).fontSize(Fs.CAPTION).fontWeight(FontWeight.Medium)
-          .margin({ right: 6 })
+          $r('app.string.desktop_timeline_discussion_request')).fontSize(DESKTOP_TL_ANNOTATION_FONT)
+          .fontWeight(FontWeight.Medium).margin({ right: 6 })
         if (getNumber(entry, 'createdAt') !== undefined) {
-          Text(this.time(getNumber(entry, 'createdAt') ?? 0)).fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
-            .margin({ right: 6 })
+          Text(this.time(getNumber(entry, 'createdAt') ?? 0)).fontSize(DESKTOP_TL_ANNOTATION_TIME_FONT)
+            .fontColor($r('sys.color.font_secondary')).margin({ right: 6 })
         }
-        Text(this.annotationStatus(entry)).fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
-          .key((getRecord(entry, 'control') === undefined ? 'desktopTimelineDiscussionStatus-' :
-            'desktopTimelineControlReceipt-') + (getString(entry, 'id') ?? ''))
+        TimelineTagBadge(this.annotationStatus(entry), this.annotationTone(entry), this.annotationStatusKey(entry))
       }.width('100%')
       if (getString(entry, 'text')) { MarkdownRenderer({ text: getString(entry, 'text') ?? '', onLink: this.onLink }) }
       if (getRecord(entry, 'reply') !== undefined) {
         Column({ space: 5 }) {
           Row({ space: 8 }) {
-            Text($r('app.string.desktop_timeline_discussion_agent')).fontSize(Fs.CAPTION).fontWeight(FontWeight.Medium)
+            Text($r('app.string.desktop_timeline_discussion_agent')).fontSize(DESKTOP_TL_ANNOTATION_FONT)
+              .fontWeight(FontWeight.Medium)
             if (getNumber(getRecord(entry, 'reply'), 'createdAt') !== undefined) {
-              Text(this.time(getNumber(getRecord(entry, 'reply'), 'createdAt') ?? 0)).fontSize(Fs.MICRO)
-                .fontColor($r('sys.color.font_secondary'))
+              Text(this.time(getNumber(getRecord(entry, 'reply'), 'createdAt') ?? 0))
+                .fontSize(DESKTOP_TL_ANNOTATION_TIME_FONT).fontColor($r('sys.color.font_secondary'))
             }
           }.width('100%')
           MarkdownRenderer({ text: getString(getRecord(entry, 'reply'), 'text') ?? '', onLink: this.onLink })
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 8, top: 4, bottom: 4 })
-          .border({ width: { left: 2 }, color: $r('app.color.workspace_timeline_done') })
+        }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 4 })
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .borderRadius(Radius.M).backgroundColor($r('app.color.desktop_timeline_reply_background'))
+          .border({ width: { left: 2 }, color: $r('app.color.desktop_state_success_primary') })
       }
     }.key('desktopTimelineDiscussionRow-' + (getString(entry, 'id') ?? ''))
-      .width('100%').padding(9).alignItems(HorizontalAlign.Start).borderRadius(Radius.S)
-      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+      .width('100%').padding(12).alignItems(HorizontalAlign.Start).borderRadius(Radius.M)
+      .border({ width: 1, color: $r('app.color.desktop_timeline_border') })
   }
 
   @Builder
   private DiscussionRows(entries: Object[], withTarget: boolean) {
-    Column({ space: 8 }) {
+    Column({ space: 12 }) {
       ForEach(entries, (entry: Object): void => { this.Annotation(entry, withTarget) },
         (entry: Object): string => this.annotationKey(entry))
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1823,34 +1895,37 @@ export struct DesktopTimelinePane {
 
   @Builder
   private Discussions(kind: string, tree: string, id: string) {
-    Column({ space: 7 }) {
+    Column({ space: 12 }) {
       Text($r('app.string.desktop_timeline_discussion_count', this.targetAnnotations(kind, tree, id).length))
-        .width('100%').fontSize(Fs.SECONDARY).fontWeight(FontWeight.Medium)
+        .width('100%').fontSize(Fs.COMPACT).fontWeight(FontWeight.Medium)
       if (this.targetAnnotations(kind, tree, id).length > 0) {
         this.DiscussionRows(this.targetAnnotations(kind, tree, id), false)
       } else {
-        Text($r('app.string.desktop_timeline_discussion_empty')).width('100%').fontSize(Fs.CAPTION)
+        Text($r('app.string.desktop_timeline_discussion_empty')).width('100%').fontSize(DESKTOP_TL_ANNOTATION_FONT)
           .fontColor($r('sys.color.font_secondary'))
       }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 11 }).padding({ top: 16 })
+      .border({ width: { top: 0.5 }, color: $r('app.color.desktop_hairline_l1') })
   }
 
   @Builder
   private SessionDiscussions(reportRoot: boolean) {
     if (this.controlAnnotations().length > 0) {
-      Column({ space: 8 }) {
+      Column({ space: 12 }) {
         Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 7 }) {
-            Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).supportSvg2(true)
-              .rotate({ angle: this.browse.discussionOpen ? 90 : 0 }).accessibilityLevel('no')
-            Text($r('app.string.desktop_timeline_discussion_history', this.controlAnnotations().length)).fontSize(Fs.COMPACT)
-          }
+          TimelineHistoryLabel({ discussion: true, expanded: this.browse.discussionOpen,
+            hovered: this.hoveredDiscussionHistory, count: this.controlAnnotations().length })
         }.key('desktopTimelineDiscussionHistoryToggle').constraintSize({ minHeight: 30 })
           // WebUI timeline.css:243 `summary`：min-height 30 / padding 4 6 / radius-md 12。
           .padding({ top: 4, bottom: 4, left: 6, right: 6 }).borderRadius(Radius.M)
           .focusOnTouch(false).focusBox(desktopFocusBox())
+          .accessibilityStateDescription(this.browse.discussionOpen ?
+            $r('app.string.desktop_a11y_section_expanded') : $r('app.string.desktop_a11y_section_collapsed'))
+          .backgroundColor(this.hoveredDiscussionHistory ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+          .onHover((hovered: boolean): void => { this.hoveredDiscussionHistory = hovered; }).hoverEffect(HoverEffect.None)
+          .onDisAppear((): void => { this.hoveredDiscussionHistory = false; })
           .onClick((): void => { this.saveBrowse({ tree: this.browse.tree, folded: this.browse.folded,
-            discussionOpen: !this.browse.discussionOpen }); }).hoverEffect(HoverEffect.Auto)
+            discussionOpen: !this.browse.discussionOpen }); })
         if (this.browse.discussionOpen) {
           if (reportRoot) {
             Scroll() {
@@ -1863,8 +1938,10 @@ export struct DesktopTimelinePane {
             }.width('100%').key('desktopTimelineDiscussionHistory')
           }
         }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 6 })
-        .border({ width: { top: 0.5 }, color: $r('app.color.workspace_border') })
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        // timeline.css:242 的 28px 上距含报告根 Column 的 8 或任务 List 的 9。
+        .margin({ top: reportRoot ? 20 : 19 }).padding({ top: 10 })
+        .border({ width: { top: 2 }, color: $r('app.color.desktop_timeline_border') })
     }
   }
 
@@ -2111,15 +2188,16 @@ export struct DesktopTimelinePane {
           if (tree !== undefined) {
             Button(tree.title, { buttonStyle: ButtonStyleMode.TEXTUAL }).width('100%').key('desktopTimelineTree')
               .focusOnTouch(false).focusBox(desktopFocusBox())
-              .bindMenu(this.treeOptions(), desktopMenuOptions(Placement.BottomLeft)).hoverEffect(HoverEffect.Auto).type(ButtonType.Normal).borderRadius(Radius.M).height(36).fontSize(Fs.SECONDARY)
+              .bindMenu(this.treeOptions(), desktopMenuOptions(Placement.BottomLeft)).hoverEffect(HoverEffect.Auto).type(ButtonType.Normal).borderRadius(Radius.M).height(36).fontSize(Fs.COMPACT).fontWeight(FontWeight.Medium)
           } else {
             Button($r('app.string.desktop_timeline_choose_tree'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
               .width('100%').key('desktopTimelineTree').focusOnTouch(false).focusBox(desktopFocusBox())
-              .bindMenu(this.treeOptions(), desktopMenuOptions(Placement.BottomLeft)).hoverEffect(HoverEffect.Auto).borderRadius(Radius.M).height(36).fontSize(Fs.SECONDARY)
+              .bindMenu(this.treeOptions(), desktopMenuOptions(Placement.BottomLeft)).hoverEffect(HoverEffect.Auto).borderRadius(Radius.M).height(36).fontSize(Fs.COMPACT).fontWeight(FontWeight.Medium)
           }
           if (this.view.trees.length > 1 || tree === undefined) {
             Text((this.treeIndex(tree) + 1) + ' / ' + this.view.trees.length)
-              .key('desktopTimelineTreePosition').fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
+              .key('desktopTimelineTreePosition').fontSize(DESKTOP_TL_TREE_POSITION_FONT)
+              .fontColor($r('sys.color.font_secondary')).width('100%').textAlign(TextAlign.Center)
           }
         }.layoutWeight(1)
         if (this.view.trees.length > 1 || tree === undefined) { this.TreeArrow(false, this.treeIndex(tree) + 1) }
@@ -2207,7 +2285,7 @@ export struct DesktopTimelinePane {
   private taskDotColor(status: string): Resource {
     if (status === 'active') { return $r('app.color.desktop_state_business_primary'); }
     if (status === 'blocked') { return $r('app.color.desktop_state_warn_primary'); }
-    if (status === 'done') { return $r('app.color.desktop_timeline_done_status'); }
+    if (status === 'done') { return $r('app.color.desktop_state_success_primary'); }
     return $r('app.color.desktop_surface_label_secondary');
   }
 
@@ -2277,35 +2355,25 @@ export struct DesktopTimelinePane {
 
   @Builder
   private TaskHistory(task: DesktopTimelineTask, key: string) {
-    Column({ space: 8 }) {
+    Column({ space: 12 }) {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Row({ space: 7 }) {
-          Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).supportSvg2(true)
-            .rotate({ angle: this.historyKey === key ? 90 : 0 }).accessibilityLevel('no')
-          Text($r('app.string.desktop_timeline_task_history')).fontSize(Fs.COMPACT)
-          Text(String(task.history.length)).fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
-        }
+        TimelineHistoryLabel({ expanded: this.historyKey === key, hovered: this.hoveredTaskHistory,
+          count: task.history.length })
       }.key('desktopTimelineTaskHistoryToggle').borderRadius(Radius.M).height(34)
       .focusOnTouch(false).focusBox(desktopFocusBox())
       .accessibilityStateDescription(this.historyKey === key ?
         $r('app.string.desktop_a11y_section_expanded') : $r('app.string.desktop_a11y_section_collapsed'))
-      .onClick((): void => { this.historyKey = this.historyKey === key ? '' : key; }).hoverEffect(HoverEffect.Auto).fontSize(Fs.SECONDARY)
+      .onClick((): void => { this.historyKey = this.historyKey === key ? '' : key; }).hoverEffect(HoverEffect.None)
+      .fontSize(Fs.SECONDARY).padding({ left: 6, right: 6, top: 4, bottom: 4 })
+      .backgroundColor(this.hoveredTaskHistory ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+      .onHover((hovered: boolean): void => { this.hoveredTaskHistory = hovered; })
       if (this.historyKey === key) {
         // R27-2：历史条目列表独立子组件，@Prop task 随 view tick 更新；折叠开关留在外层不重建，焦点保持。
         TimelineTaskHistoryList({ task: this.task(this.target()), currentTitle: task.title,
           decimals: this.progressDecimals, onLink: this.onLink })
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 9 })
-      .border({ width: { top: 0.5 }, color: $r('app.color.workspace_border') })
-  }
-
-  @Builder
-  private RevisionMetric(label: Resource, value: string, id: string) {
-    Column({ space: 3 }) {
-      Text(label).fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
-      Text(value).fontSize(Fs.SECONDARY).fontWeight(FontWeight.Medium).key(id)
-    }.padding(8).margin({ right: 6, bottom: 6 }).constraintSize({ minWidth: 92 }).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.workspace_panel')).borderRadius(Radius.S)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 10 }).margin({ top: 11 })
+      .border({ width: { top: 1 }, color: $r('app.color.desktop_timeline_border') })
   }
 
   @Builder
@@ -2313,9 +2381,13 @@ export struct DesktopTimelinePane {
     Column({ space: 9 }) {
       if (task !== undefined && target !== undefined) {
         Row({ space: 8 }) {
-          Text(task.title).layoutWeight(1).fontSize(Fs.TITLE_M).fontWeight(FontWeight.Medium)
-          Text(desktopTimelineStatus(task.status)).fontSize(Fs.COMPACT).fontColor($r('sys.color.font_secondary'))
-        }.width('100%')
+          Text(task.title).layoutWeight(1).fontSize(DESKTOP_TL_H2_FONT).fontWeight(FontWeight.Medium)
+          // 仅重建状态徽章。实时 status 不进入详情 key，历史开关保留焦点。
+          ForEach([task.status], (status: string): void => {
+            TimelineTagBadge(desktopTimelineStatus(status), timelineStatusTone(status),
+              'desktopTimelineTaskDetailStatus')
+          }, (status: string): string => status)
+        }.width('100%').alignItems(VerticalAlign.Center).margin({ bottom: 3 })
         Text(this.view.trees.find((row: DesktopTimelineTree): boolean => row.id === target.tree)?.title ?? '')
           .fontSize(Fs.CAPTION).fontColor($r('sys.color.font_secondary'))
         if (task.description) { MarkdownRenderer({ text: task.description, onLink: this.onLink }) }
@@ -2439,15 +2511,15 @@ export struct DesktopTimelinePane {
       if (report.children.length > 0) {
         // WebUI ReportDetails.tsx:86-112 `<details>`（无 open 属性 → 默认折叠）+ timeline.css:264（容器上 16 内 10 + 0.5 border-l1）、
         // :243（summary h30、4/6 内距、r12、label-secondary，hover label-primary + interactive-bg-hover）、:265（列表 8px gap）。
-        // summary 文本为纯文本「children · n」；保留 12px chevron 作为浏览器默认 marker 的近似（旋转 90° 表展开）。
+        // summary 文本为纯文本「children · n」；WebUI 未自定义 `::marker`/list-style，用 ▸/▾ 实心三角对齐默认 disclosure marker。
         Column({ space: 0 }) {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             Row({ space: 4 }) {
-              Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).supportSvg2(true)
-                .colorFilter(this.hoveredSubReports ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
-                .rotate({ angle: this.subReportsOpen ? 90 : 0 }).accessibilityLevel('no')
+              Text(this.subReportsOpen ? '▾' : '▸').fontSize(Fs.CAPTION).constraintSize({ minWidth: 10 }).textAlign(TextAlign.Center)
+                .fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+                .accessibilityLevel('no')
               Text($r('app.string.desktop_visual_followup_r12_timeline_child_reports_count', report.children.length))
-                .fontSize(Fs.SECONDARY).fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') :
+                .fontSize(Fs.COMPACT).fontColor(this.hoveredSubReports ? $r('sys.color.font_primary') :
                   $r('sys.color.font_secondary'))
             }.alignItems(VerticalAlign.Center)
           }.key('desktopTimelineChildReportsToggle').constraintSize({ minHeight: 30 })
@@ -2687,6 +2759,10 @@ struct TimelineTaskHistoryList {
     return before === progress ? progress + '%' : before + '% → ' + progress + '%';
   }
 
+  private revisionStatus(row: Object): string {
+    return getString(row, 'status') ?? 'pending';
+  }
+
   private historyRevisionKey(): string {
     return this.currentTitle + ':' + JSON.stringify(this.task?.history ?? []);
   }
@@ -2705,11 +2781,12 @@ struct TimelineTaskHistoryList {
   @Builder
   private HistoryRevision(currentTitle: string, row: Object, index: number) {
     Column({ space: 6 }) {
-      Row({ space: 8 }) {
-        Text(this.time(getNumber(row, 'at') ?? 0)).fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
-        Text(desktopTimelineStatus(getString(row, 'status') ?? 'pending')).fontSize(Fs.MICRO)
-          .fontColor($r('sys.color.font_secondary'))
-      }.width('100%')
+      Row({ space: 10 }) {
+        Text(this.time(getNumber(row, 'at') ?? 0)).fontSize(DESKTOP_TL_ANNOTATION_TIME_FONT)
+          .fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+        TimelineTagBadge(desktopTimelineStatus(this.revisionStatus(row)), timelineStatusTone(this.revisionStatus(row)),
+          'desktopTimelineTaskHistoryStatus-' + index)
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (getString(row, 'title') && getString(row, 'title') !== currentTitle) {
         Text(getString(row, 'title') ?? '').fontSize(Fs.COMPACT).width('100%')
       }
@@ -2722,21 +2799,23 @@ struct TimelineTaskHistoryList {
       if (getString(row, 'description')) { MarkdownRenderer({ text: getString(row, 'description') ?? '', onLink: this.onLink }) }
       if (getString(row, 'note')) { MarkdownRenderer({ text: getString(row, 'note') ?? '', onLink: this.onLink }) }
       if (getString(row, 'details')) { MarkdownRenderer({ text: getString(row, 'details') ?? '', onLink: this.onLink }) }
-    }.width('100%').padding(9).alignItems(HorizontalAlign.Start).borderRadius(Radius.S)
-      .border({ width: 0.5, color: $r('app.color.workspace_border') })
+    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).borderRadius(Radius.M)
+      .border({ width: 1, color: $r('app.color.desktop_timeline_border') })
   }
 
   @Builder
   private RevisionMetric(label: Resource, value: string, id: string) {
-    Column({ space: 3 }) {
-      Text(label).fontSize(Fs.MICRO).fontColor($r('sys.color.font_secondary'))
-      Text(value).fontSize(Fs.SECONDARY).fontWeight(FontWeight.Medium).key(id)
-    }.padding(8).margin({ right: 6, bottom: 6 }).constraintSize({ minWidth: 92 }).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.workspace_panel')).borderRadius(Radius.S)
+    Column({ space: 6 }) {
+      Text(label).fontSize(DESKTOP_TL_METRIC_LABEL_FONT).fontColor($r('sys.color.font_secondary'))
+      Text(value).fontSize(DESKTOP_TL_METRIC_VALUE_FONT).lineHeight(DESKTOP_TL_METRIC_VALUE_LINE)
+        .fontWeight(FontWeight.Medium).key(id)
+    }.padding(12).margin({ right: 8, bottom: 8 }).constraintSize({ minWidth: DESKTOP_TL_METRIC_MIN_WIDTH })
+      .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.desktop_surface_layer1')).borderRadius(Radius.M)
+      .border({ width: 0.5, color: $r('app.color.desktop_hairline_l1') })
   }
 
   build() {
-    Column({ space: 8 }) {
+    Column({ space: 12 }) {
       ForEach([this.historyRevisionKey()], (_key: string): void => {
         if (this.task !== undefined) { this.HistoryItems(this.task) }
       }, (key: string): string => key)

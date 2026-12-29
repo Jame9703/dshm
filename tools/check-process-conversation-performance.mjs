@@ -202,6 +202,182 @@ function checkProcessHover(process, problems) {
     !child.includes('.fontColor(this.summaryInk())')) {
     problems.push('✗ DesktopProcessStepRow 失败/中止摘要色语义回退');
   }
+  if (!child.includes('@Prop hasSummary: boolean = true;') || !child.includes('if (this.hasSummary) {')) {
+    problems.push('✗ DesktopProcessStepRow 空摘要仍绘制分隔点/摘要行（hasSummary 契约回退）');
+  }
+  try {
+    const summaryFn = loadFunction(process, 'private stepHasSummary(row: DesktopToolStep): boolean {',
+      'function stepHasSummary(row) {');
+    if (summaryFn.call({ stepSummaryOrBlank: () => '' }) !== false ||
+      summaryFn.call({ stepSummaryOrBlank: () => 'done' }) !== true ||
+      summaryFn.call({ stepSummaryOrBlank: () => ({ id: 1 }) }) !== true) {
+      problems.push('✗ DesktopProcessStepRow hasSummary 空串/资源对象行为回退');
+    }
+  } catch (err) {
+    problems.push('✗ hasSummary 行为探针无法运行：' + err.message);
+  }
+  const indentMethod = methodBlock(process, 'private stepIndent(row: DesktopToolStep): number {');
+  if (!indentMethod || !/Math\.min\(row\.depth, 4\)/.test(indentMethod)) {
+    problems.push('✗ stepIndent 未限制深层缩进（窄栏内容会被挤没/长行溢出）');
+  } else {
+    try {
+      const indentFn = loadFunction(process, 'private stepIndent(row: DesktopToolStep): number {',
+        'function stepIndent(row) {');
+      const expected = [[0, 0], [-1, 0], [1, 22], [2, 52], [4, 112], [8, 112], [24, 112]];
+      for (const [depth, value] of expected) {
+        if (indentFn.call({}, { depth }) !== value) {
+          problems.push('✗ stepIndent 深层深度 ' + depth + ' 缩进应为 ' + value + '（封顶 4 级）');
+          break;
+        }
+      }
+    } catch (err) {
+      problems.push('✗ stepIndent 行为探针无法运行：' + err.message);
+    }
+  }
+  const codeLineMethod = methodBlock(process, 'private codeLineHeight(): number {');
+  if (!codeLineMethod || !codeLineMethod.includes('return this.codeSize + 5;')) {
+    problems.push('✗ codeLineHeight 未按 codeSize 派生行高（常量行高不得写裸值）');
+  } else {
+    try {
+      const lineFn = loadFunction(process, 'private codeLineHeight(): number {', 'function codeLineHeight() {');
+      if (lineFn.call({ codeSize: 11 }) !== 16 || lineFn.call({ codeSize: 13 }) !== 18) {
+        problems.push('✗ codeLineHeight 行为回退（应为 codeSize + 5）');
+      }
+    } catch (err) {
+      problems.push('✗ codeLineHeight 行为探针无法运行：' + err.message);
+    }
+  }
+  let stepOutputTextFn = undefined;
+  try {
+    stepOutputTextFn = loadFunction(process, 'private stepOutputText(row: DesktopToolStep): string {',
+      'function stepOutputText(row) {');
+    const cases = [
+      [{ item: { toolOutput: 'ok' }, error: '' }, 'ok'],
+      [{ item: { toolOutput: '  keep  ' }, error: '' }, '  keep  '],
+      [{ item: { toolOutput: ' \n\t ' }, error: 'err' }, 'err'],
+      [{ item: { toolOutput: '' }, error: '  ' }, ''],
+      [{ item: { toolOutput: '\n' }, error: '\t' }, '']
+    ];
+    for (const [row, expected] of cases) {
+      if (stepOutputTextFn.call({}, row) !== expected) {
+        problems.push('✗ stepOutputText 空白输出/错误回退行为回退：' + JSON.stringify(row));
+        break;
+      }
+    }
+  } catch (err) {
+    problems.push('✗ stepOutputText 行为探针无法运行：' + err.message);
+  }
+  try {
+    const visibleMethod = methodBlock(process, 'private stepOutputVisible(row: DesktopToolStep, diffOnly: boolean): boolean {');
+    if (!visibleMethod || !stepOutputTextFn) { throw new Error('missing stepOutputVisible'); }
+    const js = visibleMethod.replace(
+      'private stepOutputVisible(row: DesktopToolStep, diffOnly: boolean): boolean {',
+      'function stepOutputVisible(row, diffOnly) {');
+    const visibleFn = new Function('ToolState', js + '\nreturn stepOutputVisible;')({ FAILED: 'failed', REJECTED: 'rejected' });
+    const okRow = { item: { toolState: 'success', toolOutput: 'ok' }, error: '' };
+    const failRow = { item: { toolState: 'failed', toolOutput: 'bad' }, error: '' };
+    const errFallback = { item: { toolState: 'rejected', toolOutput: ' \n ' }, error: 'err' };
+    const blank = { item: { toolState: 'failed', toolOutput: '  ' }, error: ' ' };
+    const probe = { stepOutputText: (row) => stepOutputTextFn.call({}, row) };
+    const expectations = [
+      [okRow, false, true], [okRow, true, false], [failRow, true, true],
+      [errFallback, false, true], [errFallback, true, true], [blank, false, false], [blank, true, false]
+    ];
+    for (const [row, diffOnly, expected] of expectations) {
+      if (visibleFn.call(probe, row, diffOnly) !== expected) {
+        problems.push('✗ stepOutputVisible diff/空白输出行为回退：diffOnly=' + diffOnly + ' ' + JSON.stringify(row));
+        break;
+      }
+    }
+  } catch (err) {
+    problems.push('✗ stepOutputVisible 行为探针无法运行：' + err.message);
+  }
+  try {
+    const expandFn = loadFunction(process, 'private stepExpandable(row: DesktopToolStep): boolean {',
+      'function stepExpandable(row) {');
+    if (!stepOutputTextFn) { throw new Error('missing stepOutputText'); }
+    const probe = { questionPanels: undefined, stepOutputText: (row) => stepOutputTextFn.call({}, row), filePreviews: () => [] };
+    const base = { id: 'a', item: { toolArgs: '', toolOutput: ' \n ' }, error: '  ' };
+    if (expandFn.call(probe, base) !== false) { problems.push('✗ 纯空白输出仍判可展开（点击产生空白占位）'); }
+    if (expandFn.call(probe, { ...base, item: { toolArgs: '', toolOutput: ' \n ' }, error: 'boom' }) !== true) {
+      problems.push('✗ 空白输出 + 错误信息未判可展开（错误输出被吞）');
+    }
+    if (expandFn.call(probe, { ...base, item: { toolArgs: '{}', toolOutput: '' }, error: '' }) !== true) {
+      problems.push('✗ 有参数行未判可展开');
+    }
+    probe.filePreviews = () => [{ stage: 'applied' }];
+    if (expandFn.call(probe, { ...base, item: { toolArgs: '', toolOutput: '' }, error: '' }) !== true) {
+      problems.push('✗ 文件 diff 预览行未判可展开');
+    }
+  } catch (err) {
+    problems.push('✗ stepExpandable 行为探针无法运行：' + err.message);
+  }
+  const stepLayout = block(process, 'private Step(row: DesktopToolStep) {');
+  if (!stepLayout || !stepLayout.includes('.padding({ left: this.stepIndent(row) })') ||
+    !stepLayout.includes('.padding({ left: 8 })') || stepLayout.includes('(row.depth - 1) * 30')) {
+    problems.push('✗ Step nested 未走有界 stepIndent / 导线内边距 8（深层缩进溢出或缩进契约回退）');
+  }
+  const details = block(process, 'private DetailsBody(row: DesktopToolStep, includeInput: boolean) {');
+  const detailsEntry = methodBlock(process, 'private Details(row: DesktopToolStep, previews: DesktopProcessDiffPreview[]) {');
+  if (!detailsEntry.includes('this.FileReview(row, previews)') ||
+      !detailsEntry.includes('this.DetailsBody(row, this.needsToolInput(previews))')) {
+    problems.push('✗ 文件预览与 DetailsBody 必须共用同一份 diff，保留输出和打开文件操作');
+  }
+  try {
+    const needsInput = loadFunction(process.replace('(file: DesktopProcessDiffFile): boolean =>', '(file) =>'),
+      'private needsToolInput(previews: DesktopProcessDiffPreview[]): boolean {', 'function needsToolInput(previews) {');
+    const complete = { stage: 'applied', files: [{ lines: ['+x'], truncated: false }], truncated: false };
+    for (const previews of [[], [{ ...complete, stage: 'planned-files' }], [{ ...complete, truncated: true }],
+      [{ ...complete, files: [] }], [{ ...complete, files: [...complete.files, { lines: [] }] }],
+      [{ ...complete, files: [{ lines: ['+x'], truncated: true }] }]]) {
+      if (!needsInput(previews)) problems.push('✗ 不完整预览丢失原始参数');
+    }
+    if (needsInput([complete])) problems.push('✗ 完整 diff 重复展示输入');
+  } catch (err) {
+    problems.push('✗ needsToolInput 回放失败 ' + err.message);
+  }
+  if (!details) {
+    problems.push('✗ 找不到 DetailsBody builder');
+  } else {
+    for (const needle of [
+      'if ((includeInput && row.item.toolArgs.length > 0) || this.stepOutputVisible(row, !includeInput)) {',
+      'if (includeInput && row.item.toolArgs.length > 0 && this.stepOutputVisible(row, false)) {',
+      'if (this.stepOutputVisible(row, !includeInput)) {',
+      'Text(this.stepOutputText(row))'
+    ]) {
+      if (!details.includes(needle)) {
+        problems.push('✗ DetailsBody 输出显隐契约回退：' + needle);
+      }
+    }
+    if (details.includes('row.item.toolOutput || row.error') || details.includes('row.item.toolOutput.length > 0') ||
+      details.includes('|| row.error) {')) {
+      problems.push('✗ DetailsBody 仍用原始输出/空白长度判定（仅空白或仅 diff 输出会产生多余占位）');
+    }
+    if (!details.includes('if (!this.localOnly && this.filePath(row)) {') ||
+      (process.match(/this\.open\(row\)/g) || []).length !== 1) {
+      problems.push('✗ DetailsBody 打开文件操作丢失或未保留 !localOnly 权限守卫');
+    }
+    const breakCount = (details.match(/\.wordBreak\(WordBreak\.BREAK_ALL\)/g) || []).length;
+    const copyCount = (details.match(/\.copyOption\(CopyOptions\.LocalDevice\)/g) || []).length;
+    if (!details.includes('Text(row.item.toolArgs)') || breakCount !== 2) {
+      problems.push('✗ DetailsBody IN/OUT 长行缺少 wordBreak BREAK_ALL（深层缩进文本溢出）');
+    }
+    if (copyCount !== 2) {
+      problems.push('✗ DetailsBody IN/OUT 复制能力回退');
+    }
+    const ioLabels = details.match(/Text\(\$r\('app\.string\.desktop_process_(?:arguments|result)'\)\)\.fontFamily\(this\.codeFamily\)\.fontSize\(this\.codeSize\)\s*\.lineHeight\(this\.codeLineHeight\(\)\)/g) || [];
+    if (ioLabels.length !== 2) {
+      problems.push('✗ Details IN/OUT 标签未继承 ioCard 的 code 字体/派生行高（ToolRow.module.css:247-268）');
+    }
+    if (/\.lineHeight\(\s*\d/.test(details)) {
+      problems.push('✗ DetailsBody 行高仍有裸数字常量（应走 codeLineHeight 派生）');
+    }
+  }
+  const expandableMethod = methodBlock(process, 'private stepExpandable(row: DesktopToolStep): boolean {');
+  if (!expandableMethod || !expandableMethod.includes('this.stepOutputText(row).length > 0') ||
+    expandableMethod.includes('row.item.toolOutput.length > 0')) {
+    problems.push('✗ stepExpandable 未忽略纯空白输出（空白占位契约回退）');
+  }
   const step = block(process, 'private GenericStep(row: DesktopToolStep) {');
   if (!step) {
     problems.push('✗ 找不到 GenericStep builder');
@@ -212,6 +388,16 @@ function checkProcessHover(process, problems) {
   }
   if (!step.includes('expandable: this.stepExpandable(row)')) {
     problems.push('✗ GenericStep 未向行组件传入 stepExpandable（展开/禁用态箭头判定回退）');
+  }
+  if (!step.includes('hasSummary: this.stepHasSummary(row)')) {
+    problems.push('✗ GenericStep 未向行组件传递 hasSummary（空摘要分隔点判定回退）');
+  }
+  if (!step.includes('this.Details(row, this.filePreviews(row))') ||
+      step.split('this.filePreviews(row)').length !== 2) {
+    problems.push('✗ GenericStep 必须只计算一次文件预览并交给 Details');
+  }
+  if (step.includes('Column({ space: 3 })')) {
+    problems.push('✗ ProcessPane GenericStep 额外 3px 间距回退');
   }
   if (/DesktopProcessStepRow\(\{[\s\S]{0,400}?hovered\s*:/.test(step)) {
     problems.push('✗ GenericStep 向子行下发 hovered（父层仍驱动全行 hover 依赖）');
@@ -226,9 +412,7 @@ function checkProcessHover(process, problems) {
     '.onClick((): void => {',
     'this.QuestionPanelAction(row.id)',
     'this.QueuedQuestionAnswers(',
-    'this.UnansweredQuestions(',
-    'this.FileReview(row)',
-    'this.Details(row)'
+    'this.UnansweredQuestions('
   ]) {
     if (!step.includes(needle)) { problems.push('✗ GenericStep 既有交互/无障碍/展开面板契约回退：' + needle); }
   }
@@ -564,7 +748,73 @@ if (process.argv.includes('--self-test')) {
     ['transcriptRowKey 退回 JSON.stringify', (p, c) => [p, replace(c,
       "    let referenceKey = '';\n    if (item.referenceLabels !== undefined) {\n      const cachedReference = this.transcriptReferenceKeyCache?.get(item);\n      if (cachedReference !== undefined) {\n        referenceKey = cachedReference;\n      } else {\n        referenceKey = ':ref';\n        for (let i = 0; i < item.referenceLabels.length; i++) {\n          const label: string = item.referenceLabels[i];\n          referenceKey += ':' + label.length + ':' + label;\n        }\n        this.transcriptReferenceKeyCache?.set(item, referenceKey);\n      }\n    }\n    return this.sessionId + ':' + row.key + referenceKey +\n      (item.fileMentions === undefined ? '' : ':' + item.fileMentions.key);",
       "    return this.sessionId + ':' + row.key +\n      (item.referenceLabels === undefined ? '' : JSON.stringify(item.referenceLabels)) +\n      (item.fileMentions === undefined ? '' : ':' + item.fileMentions.key);")],
-      /JSON\.stringify|长度前缀/]
+      /JSON\.stringify|长度前缀/],
+    ['空摘要行仍绘制分隔点', (p, c) => [replace(p,
+      'if (this.hasSummary) {',
+      'if (true) {'), c],
+      /hasSummary|分隔点/],
+    ['hasSummary 未传入行组件', (p, c) => [replace(p,
+      '            hasSummary: this.stepHasSummary(row),\n', ''), c],
+      /hasSummary/],
+    ['不渲染 diff', (p, c) => [replace(p, 'this.FileReview(row, previews)', ''), c], /DetailsBody/],
+    ['跳过详情', (p, c) => [replace(p, 'this.Details(row, this.filePreviews(row))', ''), c], /GenericStep/],
+    ['仅有文件列表仍隐藏参数', (p, c) => [replace(p,
+      "return !preview || preview.stage === 'planned-files' ||", 'return !preview ||'), c], /不完整预览/],
+    ['截断仍隐藏输入', (p, c) => [replace(p, '|| preview.truncated ||', '||'), c], /不完整预览/],
+    ['diff 省略详情', (p, c) => [replace(p,
+      'this.DetailsBody(row, this.needsToolInput(previews))', ''), c], /DetailsBody/],
+    ['DetailsBody 隐藏 diff 行输出', (p, c) => [replace(p,
+      'if ((includeInput && row.item.toolArgs.length > 0) || this.stepOutputVisible(row, !includeInput)) {',
+      'if (includeInput && row.item.toolArgs.length > 0) {'), c],
+      /OUT|输出|DetailsBody|stepOutputVisible/],
+    ['stepOutputText 未忽略纯空白输出', (p, c) => [replace(p,
+      'if (row.item.toolOutput.trim().length > 0) { return row.item.toolOutput; }',
+      'if (row.item.toolOutput.length > 0) { return row.item.toolOutput; }'), c],
+      /stepOutputText|空白|DetailsBody/],
+    ['stepOutputVisible diff 成功行仍显示输出', (p, c) => [replace(p,
+      'if (!diffOnly) { return true; }\n    return row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED;',
+      'return true;'), c],
+      /stepOutputVisible|diff|占位/],
+    ['stepOutputVisible diff 失败行吞掉错误输出', (p, c) => [replace(p,
+      'return row.item.toolState === ToolState.FAILED || row.item.toolState === ToolState.REJECTED;',
+      'return false;'), c],
+      /stepOutputVisible|OUT|错误|diff/],
+    ['DetailsBody 行高退回裸 16', (p, c) => [replace(p,
+      '.lineHeight(this.codeLineHeight())',
+      '.lineHeight(16)'), c],
+      /codeLineHeight|裸|行高/],
+    ['DetailsBody OUT 标签丢 code 字体', (p, c) => [replace(p,
+      'Text($r(\'app.string.desktop_process_result\')).fontFamily(this.codeFamily).fontSize(this.codeSize)',
+      'Text($r(\'app.string.desktop_process_result\')).fontSize(Fs.CAPTION)'), c],
+      /标签|code 字体|codeLineHeight/],
+    ['DetailsBody 丢复制', (p, c) => [replace(p,
+      ".fontColor($r('sys.color.font_secondary')).width('100%').copyOption(CopyOptions.LocalDevice)\n                  .wordBreak(WordBreak.BREAK_ALL)",
+      ".fontColor($r('sys.color.font_secondary')).width('100%')\n                  .wordBreak(WordBreak.BREAK_ALL)"), c],
+      /复制|copyOption/],
+    ['stepExpandable 空白输出仍可展开', (p, c) => [replace(p,
+      'if (row.item.toolArgs.length > 0 || this.stepOutputText(row).length > 0) { return true; }',
+      'if (row.item.toolArgs.length > 0 || row.item.toolOutput.length > 0 || row.error.length > 0) { return true; }'), c],
+      /stepExpandable|空白|占位/],
+    ['codeLineHeight 退回裸常量', (p, c) => [replace(p,
+      'return this.codeSize + 5;',
+      'return 16;'), c],
+      /codeLineHeight|裸|行高/],
+    ['DetailsBody 打开文件丢失 !localOnly 守卫', (p, c) => [replace(p,
+      'if (!this.localOnly && this.filePath(row)) {',
+      'if (this.filePath(row)) {'), c],
+      /localOnly|打开文件/],
+    ['DetailsBody 长行缺少 BREAK_ALL', (p, c) => [replace(p,
+      '.width(\'100%\').copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)',
+      '.width(\'100%\').copyOption(CopyOptions.LocalDevice)'), c],
+      /wordBreak|溢出/],
+    ['stepIndent 深层缩进不封顶', (p, c) => [replace(p,
+      'const level = Math.min(row.depth, 4);',
+      'const level = row.depth;'), c],
+      /stepIndent|缩进|溢出/],
+    ['Step 绕过 stepIndent 无限缩进', (p, c) => [replace(p,
+      '.padding({ left: this.stepIndent(row) })',
+      '.padding({ left: row.depth > 0 ? 22 + (row.depth - 1) * 30 : 0 })'), c],
+      /stepIndent|缩进/]
   ];
   let missed = 0;
   for (const [label, mutate, expected] of mutations) {

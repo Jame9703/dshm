@@ -17,7 +17,7 @@ import type { DesktopDockConversation, DesktopWorkspaceData } from './DesktopWor
 import type { DesktopDraftAttachment, DesktopMediaAttachment } from './DesktopAttachments';
 import type { DesktopComposerDraft } from './DesktopDraftReferences';
 import type { DesktopDockChatTarget } from './DesktopRightDock';
-import type { DesktopDroppedFiles } from './DesktopAttachmentIntake';
+import type { DesktopDropLimits, DesktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopInteraction, DesktopQuestionAnswer } from './DesktopInteractions';
 import type { DesktopQuestionProgress } from './DesktopQuestionDrafts';
 import type { DesktopGoalAction, DesktopGoalRef } from './DesktopGoal';
@@ -313,6 +313,9 @@ struct DesktopDockConversationHost {
       this.bridge?.actions()?.pickAttachments(id, binding.conversation) ?? Promise.resolve(''));
   };
 
+  private readonly attachmentLimits = (id: string): DesktopDropLimits | undefined =>
+    this.target?.id === id ? this.bridge?.binding()?.conversation.dropLimits(id) : undefined;
+
   private readonly onDropAttachments = (files: DesktopDroppedFiles): void => {
     this.bridge?.run((binding, id): Promise<string> =>
       this.bridge?.actions()?.dropAttachments(id, binding.conversation, files) ?? Promise.resolve(''));
@@ -541,6 +544,7 @@ struct DesktopDockConversationHost {
       stopping: this.stopping, forking: this.forking, replyForkAllowed: this.replyForkAllowed,
       referenceOffer: this.paneReferenceOffer(),
       draft: this.paneDraft(), draftSessionId: this.target?.id ?? '', attachments: this.paneAttachments(),
+      attachmentLimits: this.attachmentLimits,
       commandError: this.problem,
       menuOptions: this.menuOptions,
       onOpenMain: this.openMain,

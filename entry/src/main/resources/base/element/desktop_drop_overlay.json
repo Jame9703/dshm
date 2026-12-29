@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "desktop_drop_overlay_title",
+      "value": "文件或图片拖动到此处即可添加"
+    },
+    {
+      "name": "desktop_drop_overlay_desc",
+      "value": "图片限制：最多 %1$d 张，每张 %2$s"
+    },
+    {
+      "name": "desktop_drop_overlay_blocked",
+      "value": "当前无法添加文件或图片"
+    }
+  ]
+}

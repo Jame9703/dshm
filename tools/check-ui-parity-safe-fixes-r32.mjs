@@ -271,15 +271,19 @@ function verifyNavResize(source) {
   const cell = slice(source, 'private desktopNavCell(', '\n  }');
   const click = slice(cell, '.onClick((): void => {', '\n      })');
   const handler = click.slice(click.indexOf('{') + 1, click.lastIndexOf('}'));
-  const methods = ['pluginSectionRows', 'decodePluginSectionPart', 'pluginSectionLabel', 'desktopNavRows', 'desktopNavSelectedIndex', 'desktopNavRowIndex', 'alignNavRail', 'applySettingsPoolCommand']
+  const methods = ['pluginSectionRows', 'decodePluginSectionPart', 'pluginSectionLabel', 'desktopNavRows', 'desktopNavSelectedIndex', 'desktopNavRowIndex', 'alignNavRail', 'applySettingsPoolCommand', 'retireEmptyPluginSection']
     .map(name => slice(source, 'private ' + name + '(', '\n  }')).join('\n');
   const domainSource = read('entry/src/main/ets/desktop/DesktopSettingsDomainSlot.ets');
   const desktopDomainSectionId = runInNewContext(stripTypeScriptTypes('(' +
     slice(domainSource, 'function desktopDomainSectionId(', '\n}') + ')'), { desktopPluginSectionId: () => '' });
-  const Nav = runInNewContext(stripTypeScriptTypes('(class Nav { ' + methods + ' click(id: string) {' + handler + '} })'),
+  const pluginSource = read('entry/src/main/ets/desktop/DesktopPluginSections.ets');
+  const pluginHelpers = pluginSource.slice(pluginSource.indexOf('const PLUGIN_SECTIONS_VERSION:'),
+    pluginSource.indexOf('export function desktopPluginSectionId(')).replaceAll('export ', '');
+  const Nav = runInNewContext(stripTypeScriptTypes(pluginHelpers + '\n(class Nav { ' + methods + ' click(id: string) {' + handler + '} })'),
     { ScrollAlign: { AUTO: 'auto' }, parseSettingsSurfacePoolCommand: signal => signal, desktopDomainSectionId,
-      PLUGIN_SECTION_ID_PREFIX: 'plugin-section:', PLUGIN_SECTIONS_VERSION_PREFIX: 'v2|', DESKTOP_REMOTE_CONNECTION: 'remote-connection' });
+      desktopWorkspaceSelectionHost: url => url, AppStorage: { get: () => 'host' }, DESKTOP_REMOTE_CONNECTION: 'remote-connection' });
   const nav = new Nav();
+  nav.desktopPluginSurfaceUrl = 'host';
   const calls = [];
   nav.parsedPluginLabels = new Map();
   nav.pluginSectionsJson = 'v2|first=First&last=Last';
@@ -347,6 +351,15 @@ function verifyNavResize(source) {
   nav.poolCommandSignal = { serial: 4, section: 'plugin-section:last' };
   nav.applySettingsPoolCommand();
   assert.deepEqual(calls.at(-1), [6, false, 'auto']);
+  nav.pluginSectionsJson = 'manifest-zero';
+  nav.desktopPluginSurfaceUrl = 'other';
+  nav.poolCommandSignal = { serial: 5, section: 'plugin-section:last' };
+  nav.applySettingsPoolCommand();
+  assert.equal(nav.section, 'plugin-section:last');
+  nav.desktopPluginSurfaceUrl = 'host';
+  nav.poolCommandSignal = { serial: 6, section: 'plugin-section:last' };
+  nav.applySettingsPoolCommand();
+  assert.equal(nav.section, 'settings.native-plugin-interfaces');
   nav.pluginSectionsJson = 'v2|a=One=remote-connection&b=Two=dshm-cloud-sync&c=Three=dshm-cloud-sync';
   assert.deepEqual(Array.from(nav.desktopNavRows()).slice(2, 8),
     ['settings.presets', 'plugin-section:a', 'remote-connection', 'plugin-section:b', 'plugin-section:c', 'dshm-cloud-sync']);

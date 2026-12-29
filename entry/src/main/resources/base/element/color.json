@@ -109,8 +109,12 @@
       "value": "#F5F6F7"
     },
     {
+      "name": "desktop_drop_mask",
+      "value": "#B3FFFFFF"
+    },
+    {
       "name": "desktop_composer_shadow",
-      "value": "#2B000000"
+      "value": "#0D000000"
     },
     {
       "name": "user_bubble_fill",
@@ -491,6 +495,14 @@
     {
       "name": "floating_transparent",
       "value": "#00000000"
+    },
+    {
+      "name": "desktop_timeline_border",
+      "value": "#605A5F64"
+    },
+    {
+      "name": "desktop_timeline_reply_background",
+      "value": "#0A22C55E"
     }
   ]
 }

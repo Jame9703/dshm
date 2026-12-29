@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "desktop_drop_overlay_title",
+      "value": "Drag files or images here to add them"
+    },
+    {
+      "name": "desktop_drop_overlay_desc",
+      "value": "Image limit: up to %1$d images, %2$s each"
+    },
+    {
+      "name": "desktop_drop_overlay_blocked",
+      "value": "Files and images cannot be added right now"
+    }
+  ]
+}

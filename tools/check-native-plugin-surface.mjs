@@ -16986,6 +16986,7 @@ checkEmbeddedComposerSurfaceBoundary(conversationPane);
 await checkEmbeddedDockRightSlot(dockChatPane, workspacePage);
 checkPluginConfig(original);
 checkSettingsSectionMirror({ nativeSurface, settingsPane, pluginSectionsModule, workspacePage });
+checkPluginSettingsHandoff();
 if (process.argv.includes('--self-test')) {
   for (const [from, to, expected] of [
     ['earlySettings && api.mode !== "settings"', 'false', /wrong API mode/],
@@ -18546,8 +18547,30 @@ if (process.argv.includes('--self-test')) {
   assert.throws(() => checkSettingsSectionMirror(
     { nativeSurface, settingsPane, pluginSectionsModule, workspacePage: bootstrapNoSettleRearm }));
   // 冷启回读：第三方分区被固定映射表丢掉时会静默退回工作台（本轮修的就是这条）。
+  for (const [name, src, before, after] of [
+    ['module', pluginSectionsModule, 'id.length > 120', 'id.length > 128'],
+    ['module', pluginSectionsModule, 'id.trim() !== id', 'false'],
+    ['page', workspacePage, 'if (id && (section !== this.settingsSection ||', 'if (id && (false ||'],
+    ['page', workspacePage, 'if (id && (section !== this.settingsSection ||', 'if ((section !== this.settingsSection || id &&'],
+    ['module', pluginSectionsModule, 'return desktopPluginSectionsOwnedBy(launchUrl) &&', 'return true &&'],
+    ['pane', settingsPane, 'if (!desktopPluginSectionInCatalog(previousCatalog, id)) { return; }', ''],
+    ['pane', settingsPane, 'this.domainCatalogSignature = this.pluginSectionsJson;', ''],
+    ['page', workspacePage, 'if (value.length > 0 && AppStorage.get<string>(\'dshPluginSettingsSections\') !== value)',
+      'if (true)'],
+    ['page', workspacePage, 'this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient);', ''],
+    ['page', workspacePage, 'this.pluginSectionsRequestEpoch !== epoch', 'false'],
+    ['page', workspacePage, 'this.pluginSectionsSourceEpoch !== desktopPluginSectionsEpoch()', 'false'],
+    ['page', workspacePage, 'if (sameOwner && current.length > 0)', 'if (sameOwner && current.length > 0 && current !== PLUGIN_SECTIONS_EMPTY)'],
+    ['handoff', handoffModule, 'PLUGIN_SECTION_ID_PREFIX + webSection', 'webSection'],
+    ['pane', settingsPane, 'this.pluginSectionsJson !== PLUGIN_SECTIONS_EMPTY', 'false']
+  ]) {
+    const mutation = src.replace(before, after);
+    assert.notEqual(mutation, src, 'missing settings handoff mutation ' + before);
+    assert.throws(() => checkPluginSettingsHandoff({ [name]: mutation }), { name: 'AssertionError' },
+      'settings handoff must reject mutation ' + before);
+  }
   const restoreDropsPluginSection = handoffModule.replace(
-    'desktopWebSettingsSection(settings) || desktopPluginSectionId(settings).length > 0',
+    'desktopWebSettingsSection(settings) || validDesktopPluginSectionId(desktopPluginSectionId(settings))',
     'desktopWebSettingsSection(settings)');
   assert.ok(restoreDropsPluginSection !== handoffModule,
     'expected plugin section restore mutation anchor was not found');
@@ -19211,13 +19234,14 @@ function checkSettingsSectionMirror(input) {
   // 否则同一份 AppStorage 会被"刚打开、还没注册全"的页面用半份目录覆盖（真机丢过「费用」）。
   assert.ok(!pane.includes('onSections'),
     'the settings pane must not write the catalog: one settle-based surface owns it');
-  assert.ok(pane.includes("import { PLUGIN_SECTION_ID_PREFIX, PLUGIN_SECTIONS_VERSION_PREFIX, desktopPluginSectionId }"),
+  assert.match(pane, /import \{ PLUGIN_SECTION_ID_PREFIX, [^}]*PLUGIN_SECTIONS_VERSION_PREFIX,\s+desktopPluginSectionId,[^}]+\}\s+from '\.\.\/desktop\/DesktopPluginSections';/,
     'the pane must share the section id prefix and version prefix instead of a private copy');
   assert.ok(pane.includes('this.pluginSectionsJson.indexOf(PLUGIN_SECTIONS_VERSION_PREFIX) !== 0'),
     'the mirror must reject values without the version prefix');
   assert.ok(pane.includes('private onCatalogChanged(): void {'),
     'the pane must react when a plugin section disappears from the catalog');
-  assert.ok(pane.includes("    this.onSelectSection('settings.native-plugin-interfaces');"),
+  assert.ok(['retireEmptyPluginSection', 'onCatalogChanged'].every(name =>
+    projectionMethods(pane, [name]).includes("    this.onSelectSection('settings.native-plugin-interfaces');")),
     'a vanished plugin section must fall back to the plugin interfaces page');
   assert.ok(pane.includes('    const rows: PluginSectionRow[] = this.pluginSectionRows();\n    if (rows.length === 0) { return; }'),
     'the fallback must not run before the catalog arrived');
@@ -19247,9 +19271,9 @@ function checkSettingsSectionMirror(input) {
     'the pane must not keep a private copy of the section id prefix');
   // 冷启 / 深链接回读：只认固定映射表会把第三方分区静默丢掉，退回工作台。
   const handoff = input.handoffModule ?? handoffModule;
-  assert.ok(handoff.includes("import { desktopPluginSectionId } from './DesktopPluginSections';"),
+  assert.match(handoff, /import \{ desktopPluginSectionId, [^}]*validDesktopPluginSectionId \}\s+from '\.\/DesktopPluginSections';/,
     'the host must parse restored settings sections through the shared parser');
-  assert.ok(handoff.includes('desktopWebSettingsSection(settings) || desktopPluginSectionId(settings).length > 0'),
+  assert.ok(handoff.includes('desktopWebSettingsSection(settings) || validDesktopPluginSectionId(desktopPluginSectionId(settings))'),
     'a restored plugin section must survive the last-page round trip');
 
   const page = input.workspacePage;
@@ -19529,6 +19553,199 @@ function checkConversationBodyOverlay(paneSource = conversationPane) {
     'an unready trajectory plugin must never block the native tray');
   assert.ok(trayBlock.includes("accessibilityLevel(this.trajectoryPluginReady ? 'auto' : 'no-hide-descendants')"),
     'an unready trajectory plugin must stay out of the accessibility tree');
+}
+
+// Execute the two handoff readers, the actual page writers and SettingsPane fallback together.
+// A ready document, a matching cache and the quick onSections callback may all report [] on mount.
+function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = handoffModule,
+  page = workspacePage, pane = settingsPane } = {}) {
+  const storage = new Map(), disk = new Map();
+  const field = (o, key) => o?.[key];
+  const store = { getSync: (key, fallback) => disk.get(key) ?? fallback,
+    putSync: (key, value) => disk.set(key, value), deleteSync: key => disk.delete(key), flush: async () => {} };
+  const clean = src => src.replace(/^import [^;]*;\s*/gm, '').replace(/^export /gm, '');
+  const code = [
+    clean(module), clean(handoff),
+    'class Workspace {', projectionMethods(page, ['pluginSectionsHostKey', 'restorePluginSettingsSections',
+      'onPluginSectionsMirrored', 'acceptBootstrapPluginSections', 'confirmEmptyPluginSections', 'openSettingsWebSection',
+      'refreshCompatibleClientPlugins', 'acceptSurfaceManifest',
+      'applySurfaceCacheRecord', 'refreshLatePanelRows', 'samePanelRows', 'sameSurfaceSections', 'applySurfaceSettingsReport']), '}',
+    'class Settings {', projectionMethods(pane, ['pluginSectionRows', 'decodePluginSectionPart', 'pluginSectionIdOf',
+      'onCatalogChanged', 'retireEmptyPluginSection', 'notePluginSectionSelected']), '}',
+    ';({ Workspace, Settings, readDesktopWebDestination, readDesktopNativeDestination, readDesktopWebContext,',
+    'desktopCompatibilitySettingsSection, buildDesktopSettingsViewScript })'
+  ].join('\n');
+  const api = runInNewContext(stripTypeScriptTypes(code), {
+    AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
+    desktopWorkspaceSelectionHost: url => url && new URL(url).origin,
+    SURFACE_MANIFEST_TIMEOUT_MS: 2000, SURFACE_MANIFEST_ENDPOINT: 'manifest', setTimeout: () => 1, clearTimeout() {},
+    parseDesktopSurfaceManifest: result => result, readDesktopSurfaceCache: () => undefined,
+    preferences: { getPreferencesSync: () => store }, parseJson: JSON.parse, getString: field, getRecord: field,
+    getField: field, getArray: field, getNumber: field, getBoolean: field, clearDesktopSurfaceCache() {},
+    surfaceCacheRecordMatches: (c, key, rev, release) => c.host === key && c.rev === rev && c.release === release
+  });
+  const host = 'https://host.invalid', other = 'https://other.invalid', key = 'dshPluginSettingsSections';
+  const ws = Object.assign(new api.Workspace(), {
+    pageActive: true, hostUrl: host + '/?window=first', getUIContext: () => ({ getHostContext: () => ({}) }),
+    surfaceManifestKnown: true, surfaceManifestHasThirdParty: true, surfaceCacheValidated: true,
+    surfaceManifestRev: 'r', surfaceReleaseKey: 'v', compatibleClientPlugins: true, settingsOverlayState: 'open',
+    closeSettings() { this.closed = true; }, armPluginBootstrapSettle() {}, acceptSidebarSlots() {},
+    acceptSidebarPanelSlots() {}, acceptShellSlotModes() {}, mirrorSurfaceDomainRows() {},
+    surfaceCacheHostKey: () => host, surfaceCacheContext() {}, compatibleClientPluginsGeneration: 0,
+    bundledPanelSlots: [], prewarmTimingLog() {}, cancelSurfaceManifestRetry() {}, cancelSurfaceRoundRetry() {},
+    clearSurfaceDomainMirror() {}, registerChatImport() {}, acceptCompatibleClientPlugins() {}, cancelSurfaceRound() {},
+    readBundledPanelRows() {}, logSurfaceState() {}, clearBundledPanelRows() {}, startSurfaceRound() {}
+  });
+  const request = window => {
+    let reply;
+    window.data = { linkAvailable: () => true, actions: { call: endpoint => {
+      assert.equal(endpoint, 'manifest');
+      return { then(callback) { reply = callback; return { catch() {} }; } };
+    } } };
+    window.refreshCompatibleClientPlugins();
+    return present => reply({ hasThirdPartyClient: present, rev: 'r', releaseKey: 'v' });
+  };
+  const mirror = (window = ws) => { window.pluginSectionsJson = storage.get(key); window.onPluginSectionsMirrored(); };
+  const selected = [];
+  const nav = Object.assign(new api.Settings(), {
+    section: 'plugin-section:usage', desktopPluginSurfaceUrl: host, parsedPluginLabels: new Map(), domainCatalogSignature: '[]',
+    domainGate: { markChanged() {} }, requestDomainRefresh() {}, pruneHoveredNav() {},
+    cancelPluginSurfacePrewarm() {}, suspendUnusedPrewarmSurface() {}, schedulePluginSurfacePrewarm() {},
+    onSelectSection: target => selected.push(target)
+  });
+  const update = () => { nav.pluginSectionsJson = storage.get(key); nav.onCatalogChanged(); };
+  const web = (settings, owner = host) => api.readDesktopWebDestination(
+    JSON.stringify({ action: 'settings', settings, host: owner }))?.settings;
+  const native = (settings, owner = host) => api.readDesktopWebContext(
+    JSON.stringify({ settings }), owner).destination?.settings;
+  const restore = settings => api.readDesktopNativeDestination(JSON.stringify({ host, sessionId: '', settings }))?.settings;
+  const send = (section, current = section) => {
+    Object.assign(ws, { settingsSection: current, closed: false, settingsWebSection: '' });
+    ws.openSettingsWebSection(section);
+    return ws.closed ? ws.settingsWebSection : '';
+  };
+  for (const [section, target] of [['settings.general', 'general'], ['settings.presets', 'agent-presets'],
+    ['settings.models', 'models'], ['settings.plugins', 'plugins'], ['account', 'account'], ['dshm-cloud-sync', 'dshm-cloud-sync']]) {
+    assert.equal(web(send(section)), target);
+    assert.equal(native(target), section);
+  }
+  assert.equal(send('remote-connection'), '');
+  assert.equal(web('remote-connection'), undefined);
+  assert.equal(native('remote-connection'), 'remote-connection');
+  assert.equal(send('settings.general', 'account'), 'general', 'the pending account view shows general');
+  const valid = ['usage', 'Usage Stats', 'two  spaces', 'a=b&c', 'x"\\</script>', 'provider:settings', 'x'.repeat(120)];
+  const invalid = ['', 'x'.repeat(121), 'plugin-section:usage', '@first', ' usage', 'usage ', 'u\tsage', 'u\u00a0sage', 'u\u3000sage',
+    '  ', 'x\nx', 'a\u0000x', 'a\u007fx', 'a\u0081x', 'a\u200bx', '\ud800',
+    'general', 'models', 'agent-presets', 'plugins', 'account', 'remote-connection',
+    'dshm-user-extensions', 'dshm-dev-env', 'dshm-cloud-sync'];
+  ws.restorePluginSettingsSections();
+  update();
+  assert.equal(send(nav.section), '');
+  assert.equal(restore(nav.section), nav.section, 'cold restore preserves intent before a catalog arrives');
+  ws.acceptBootstrapPluginSections([{ id: 'other-section', label: 'First partial registration' }]);
+  update();
+  assert.equal(selected.length, 0, 'a partial first registration cannot evict a cold selection');
+  ws.acceptBootstrapPluginSections([...valid, ...invalid].map(id => ({ id, label: 'A & B' })));
+  mirror(); update();
+  assert.deepEqual(Array.from(nav.pluginSectionRows(), row => row.id), valid);
+  assert.equal(selected.length, 0);
+  for (const id of invalid) {
+    const section = 'plugin-section:' + id;
+    assert.equal(api.desktopCompatibilitySettingsSection(section), '', JSON.stringify(id));
+    assert.equal(web(section), undefined);
+    assert.equal(restore(section), undefined);
+  }
+  assert.equal(send('plugin-section:usage', 'account'), '', 'a stale plugin selection cannot bypass the current section');
+  for (const id of valid) {
+    const section = 'plugin-section:' + id;
+    assert.equal(send(section), section);
+    assert.equal(web(section), id);
+    assert.equal(web(id), undefined);
+    assert.equal(restore(native(id)), section);
+    assert.equal(web(section, other), undefined);
+    assert.equal(native(id, other), undefined);
+    let opened;
+    runInNewContext(api.buildDesktopSettingsViewScript(web(section)), {
+      document: { querySelector: () => null }, __DSHM_OPEN_WORKSPACE_SETTINGS__: target => { opened = target; }
+    });
+    assert.equal(opened, id);
+  }
+  for (const id of ['missing', 'usa', 'A & B']) {
+    assert.equal(send('plugin-section:' + id), '');
+    assert.equal(native(id), undefined);
+    assert.equal(web('plugin-section:' + id), undefined);
+  }
+  const stored = storage.get(key);
+  // @Watch does not fire for the initial @StorageProp value. The first observed change may be a removal.
+  for (const [source, initial, retired] of [[host, 'v2|usage=A&other=B', true],
+    [other, 'v2|usage=A&other=B', false], [host, 'v2|partial=A', false]]) {
+    const actions = [];
+    const mounted = Object.assign(new api.Settings(), nav, { desktopShortcuts: true, pluginCompatible: false,
+      desktopPluginSurfaceUrl: source, domainCatalogSignature: '[]', pluginSectionsJson: initial,
+      parsedPluginLabels: new Map(), onSelectSection: target => actions.push(target) });
+    mounted.notePluginSectionSelected(mounted.section);
+    mounted.desktopPluginSurfaceUrl = host;
+    mounted.pluginSectionsJson = 'v2|other=B';
+    mounted.onCatalogChanged();
+    assert.deepEqual(actions, retired ? ['settings.native-plugin-interfaces'] : []);
+  }
+  const empty = { domainRows: [], sections: [], shellSlotModes: [], sidebarSlots: [], sidebarPanelSlots: [],
+    domainRegistry: [], fullSettings: true, forgeReview: false };
+  ws.acceptBootstrapPluginSections([]);
+  ws.applySurfaceCacheRecord(empty);
+  ws.applySurfaceSettingsReport(empty);
+  ws.surfaceCacheRecord = { ...empty, host, rev: 'r', release: 'v', sections: [{ id: 'usage', label: 'A' }] };
+  ws.refreshLatePanelRows(empty);
+  assert.equal(storage.get(key), stored, 'empty observations must not become a confirmed uninstall');
+  ws.hostUrl = other;
+  ws.onPluginSectionsMirrored();
+  assert.equal(disk.has(other), false);
+  ws.restorePluginSettingsSections();
+  assert.equal(storage.get(key), '');
+  assert.equal(send(nav.section), '');
+  request(ws)(false);
+  update();
+  assert.equal(selected.length, 0, 'an old window must ignore another host’s empty manifest');
+  ws.hostUrl = host;
+  ws.restorePluginSettingsSections();
+  assert.equal(storage.get(key), stored);
+  update();
+  const peer = Object.assign(new api.Workspace(), ws, { hostUrl: host + '/?window=second' });
+  peer.restorePluginSettingsSections();
+  request(peer)(true);
+  const delayed = request(peer);
+  request(ws)(false);
+  const lateRows = [{ id: 'stale', label: 'Late' }];
+  peer.acceptBootstrapPluginSections(lateRows);
+  assert.equal(storage.get(key), 'manifest-zero', 'another window still has a previous positive manifest');
+  peer.restorePluginSettingsSections();
+  assert.equal(storage.get(key), 'manifest-zero', 'rebinding must not restore stale disk rows');
+  mirror(); update();
+  delayed(true);
+  peer.applySurfaceSettingsReport({ ...empty, sections: lateRows });
+  peer.applySurfaceCacheRecord({ ...empty, sections: lateRows });
+  mirror(peer);
+  assert.equal(storage.get(key), 'manifest-zero', 'a manifest requested before the shared clear cannot revoke it');
+  assert.deepEqual(selected, ['settings.native-plugin-interfaces']);
+  assert.equal(disk.has(host), false);
+  assert.equal(web(nav.section), undefined);
+  assert.equal(nav.retireEmptyPluginSection('settings.general'), false);
+  request(ws)(true);
+  assert.equal(storage.get(key), '');
+  peer.acceptBootstrapPluginSections(lateRows);
+  assert.equal(storage.get(key), '', 'an old window cannot publish after another window re-enables plugins');
+  ws.acceptBootstrapPluginSections([{ id: 'usage', label: 'Restored' }]);
+  update();
+  ws.acceptBootstrapPluginSections([{ id: 'another', label: 'Another' }]);
+  update();
+  assert.equal(selected.length, 2, 'a remaining non-empty catalog still reports removal');
+  request(peer)(true);
+  peer.acceptBootstrapPluginSections([{ id: 'usage', label: 'Re-enabled' }]);
+  mirror(peer);
+  assert.equal(disk.get(host), 'v2|usage=Re-enabled');
+  assert.match(projectionMethods(page, ['acceptSurfaceManifest']),
+    /generation !== this\.compatibleClientPluginsGeneration \|\| this\.hostUrl !== host\) \{ return; \}[\s\S]+this\.confirmEmptyPluginSections\(!manifest\.hasThirdPartyClient\);/);
+  assert.match(pane, /this\.poolCommandAppliedSerial === previousCommand\) \{ this\.retireEmptyPluginSection\(this\.section\);/);
 }
 
 function projectionMethods(src, names) {
