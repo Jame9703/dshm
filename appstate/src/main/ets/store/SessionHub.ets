@@ -1150,6 +1150,10 @@ export class SessionHub {
   private feedbackRatings: Map<string, string> = new Map<string, string>();
   /** 待发附件（回执 + 展示信息；字节不留在端侧） */
   private attachmentList: PendingAttachment[] = [];
+  // A receipt is only useful for sending. Keep the verified local file reference
+  // separate from snapshots and let it expire with its exact draft item.
+  private readonly pendingDocumentRefs: WeakMap<PendingAttachment, StoredDocumentRef> =
+    new WeakMap<PendingAttachment, StoredDocumentRef>();
   /**
    * 本会话的后台任务注册表（`JOBS` 控制帧 / `BASELINE` 帧里的 `jobs`）。
    *
@@ -6752,6 +6756,13 @@ export class SessionHub {
         bytes: uploadedInScope.file.bytes > 0 ? uploadedInScope.file.bytes : bytes,
         mediaType: mediaType
       };
+      const stored = uploadedInScope.file;
+      if (!scopeHost && !localImage && stored.bytes === bytes && bytes > 0 && bytes <= 16777216 &&
+        /^sha256:[a-f0-9]{64}$/.test(stored.attachmentId) &&
+        /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(stored.name) &&
+        attachmentLeaf(stored.name) === stored.name) {
+        this.pendingDocumentRefs.set(pendingInScope, { hash: stored.attachmentId.slice(7), name: stored.name, size: bytes });
+      }
       if (!scopeHost && workspaceCopy) {
         pendingInScope.workspaceCopy = workspaceCopy;
       }
@@ -7905,6 +7916,26 @@ export class SessionHub {
       this.sessionImagePending.clear();
     }
     this.sessionImageScope = undefined;
+  }
+
+  hasPendingDocument(file: PendingAttachment): boolean {
+    const ref = this.pendingDocumentRefs.get(file);
+    return !!ref && ref.name === file.name && ref.size === file.bytes && this.mobileAttachmentScoped &&
+      !this.mobileHostId && this.conn.getConfig()?.isLoopback === true && this.unaryReady &&
+      !!this.selectedSessionId && this.attachmentList.includes(file);
+  }
+
+  async loadPendingDocument(file: PendingAttachment, filesDir: string): Promise<Uint8Array | undefined> {
+    const ref = this.pendingDocumentRefs.get(file);
+    if (!ref || !this.hasPendingDocument(file)) { return undefined; }
+    const session = this.selectedSessionId;
+    const host = this.hostRevision;
+    const owner = this.activity;
+    const connection = this.conn;
+    const current = (): boolean => this.sessionImageContextCurrent(session, host, '', owner, connection) &&
+      this.hasPendingDocument(file);
+    const bytes = await readStoredDocument(filesDir, ref.hash, ref.name, ref.size, current);
+    return current() ? bytes : undefined;
   }
 
   hasLocalDocument(file: MessageAttachment): boolean {

@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+const viewer = read('phone/src/main/ets/mobile/MobileSentDocument.ets');
+const method = (text,name) => text.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'))[0];
+
+async function verify(source, page) {
+  const code = [
+    source.match(/^function attachmentLeaf\([\s\S]*?^\}/m)[0],
+    'class Hub {', ...['attachLocalFile','hasPendingDocument','loadPendingDocument','sessionImageContextCurrent'].map(n=>method(source,n)), '}',
+    'class Page {', ...['stagedKey','homeDocumentSupported','openHomeDocument','openPendingDocument','presentDraftDocument'].map(n=>method(page,n)), '}',
+    '({Hub,Page})'
+  ].join('\n');
+  const data = Uint8Array.of(1,2,3);
+  const hash = 'd'.repeat(64);
+  let calls = 0, reads = 0;
+  const {Hub,Page} = runInNewContext(stripTypeScriptTypes(code), {
+    fileUploadPayload:()=>({}),fileUploadEndpoint:()=> 'upload',projectFileUpload:v=>v,
+    async readStoredDocument(dir,id,name,size,current) {
+      assert.equal(dir,'/test');
+      assert.equal(id,hash);
+      assert.equal(name,'document.pdf');
+      assert.equal(size,3);
+      reads++;
+      return current() ? data : undefined;
+    },
+    TAB_HOME:1,PickOutcome:{PICKED:'picked'},isImageStaged:()=>false,
+    util:{Base64Helper:class {async decode(value){return new Uint8Array(Buffer.from(value,'base64'));}}}
+  });
+  const api = Object.assign(new Hub(),{
+    unaryReady:true,mobileAttachmentScoped:true,selectedSessionId:'A',mobileHostId:'',hostRevision:1,
+    activity:{},attachmentList:[],pendingDocumentRefs:new WeakMap(),notify(){},record(){},
+    conn:{getConfig:()=>({isLoopback:true}),async call(){
+      calls++;
+      return {ok:true,value:{receiptId:'abc',file:{name:'document.pdf',bytes:3,attachmentId:'sha256:'+hash}}};
+    }}
+  });
+  const picked = {name:'document.pdf',outcome:'picked',base64:'AQID',bytes:3};
+  const other = {...picked, base64:'BAUG'};
+  const ui = Object.assign(new Page(),{
+    hub:api,active:true,tab:1,detailOpen:false,activeHostId:'',composerHost:'',connectGeneration:1,
+    stagedKeys:new WeakMap(),stagedSerial:0,homeInput:{files:[picked,other],text:'first'},sessionInput:{text:'next'},
+    sentDocumentTicket:0,showSheet(name){this.sheet=name;},closeSheet(){this.sheet='';},
+    messageSessionCurrent(){return this.detailOpen;},archiveSendBlocked(){return false;},dictationActive(){return false;},
+    editHomeInput(text){this.homeInput.text=text;},editSessionInput(text){this.sessionInput.text=text;},
+    syncEditor(){},getUIContext:()=>({getHostContext:()=>({filesDir:'/test'})})
+  });
+  assert.notEqual(ui.stagedKey(picked),ui.stagedKey(other));
+  ui.openHomeDocument(picked);
+  const first = ui.sentDocument;
+  assert.deepEqual(await first.read(),data);
+  const late = first.read();
+  ui.homeInput.files.shift();
+  assert.equal(await late,undefined);
+  assert.equal(first.insert('removed'),false);
+  ui.openHomeDocument(other);
+  assert.deepEqual(Array.from(await ui.sentDocument.read()),[4,5,6]);
+  assert.equal(ui.sentDocument.insert('extracted'),true);
+  assert.equal(ui.homeInput.text,'first\nextracted');
+  assert.equal(ui.homeInput.files.length,1);
+  assert.equal(calls,0);
+  ui.openHomeDocument(other);
+  ui.activeHostId='remote';
+  assert.equal(ui.sentDocument.insert('wrong host'),false);
+  ui.activeHostId='';
+  ui.detailOpen=true;
+  const response=await api.attachLocalFile('document.pdf','AQID',3,'application/pdf');
+  assert.equal(response.ok,true);
+  const file=api.attachmentList[0];
+  assert.equal(api.hasPendingDocument(file),true);
+  assert.equal(api.hasPendingDocument({...file}),false);
+  assert.ok(!JSON.stringify(file).includes(hash));
+  ui.openPendingDocument(file);
+  const doc=ui.sentDocument;
+  assert.deepEqual(await doc.read(),data);
+  assert.equal(doc.insert('value'),true);
+  assert.equal(ui.sessionInput.text,'next\nvalue');
+  assert.equal(api.attachmentList[0],file);
+  ui.openPendingDocument(file);
+  const request=ui.sentDocument.read();
+  api.selectedSessionId='other';
+  assert.equal(await request,undefined);
+  api.selectedSessionId='A';
+  api.attachmentList=[];
+  assert.equal(ui.sentDocument.insert('removed'),false);
+  assert.equal(await ui.sentDocument.read(),undefined);
+  assert.equal(reads,2);
+  assert.equal(calls,1);
+  api.attachmentList=[file];
+  api.mobileHostId='remote';
+  assert.equal(api.hasPendingDocument(file),false);
+  api.mobileHostId='';
+  api.conn.getConfig=()=>({isLoopback:false});
+  assert.equal(api.hasPendingDocument(file),false);
+}
+assert.ok(shell.includes('this.homeInput.files.indexOf(file)'));
+assert.ok(shell.includes('this.openPendingDocument(att);'));
+assert.ok(shell.includes('this.openHomeDocument(file);'));
+assert.ok(viewer.includes('this.document.draft === true'));
+await verify(hub,shell);
+if(process.argv.includes('--self-test')) {
+  await assert.rejects(verify(hub,shell.replace('draft.files.includes(file)','true')),assert.AssertionError);
+  await assert.rejects(verify(hub.replace('this.attachmentList.includes(file)','true'),shell),assert.AssertionError);
+  await assert.rejects(verify(hub,shell.replace('host === this.activeHostId && generation === this.connectGeneration;', 'true;')),assert.AssertionError);
+}
+console.log('PASS unsent documents, ownership, removal, no duplicate upload and host switches');

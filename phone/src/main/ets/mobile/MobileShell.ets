@@ -586,6 +586,8 @@ struct MobileAttachmentPreview {
   @Prop attachmentName: string = '';
   @Prop attachmentMeta: string = '';
   @Prop isImage: boolean = false;
+  @Prop canPreview: boolean = false;
+  onPreview: () => void = (): void => {};
   onRemove: () => void = (): void => {};
   /** 供父级在按下前记录编辑态，避免控件触摸把焦点/软键盘带走。 */
   onRemoveTouch: (event: TouchEvent) => void = (_event: TouchEvent): void => {};
@@ -610,12 +612,15 @@ struct MobileAttachmentPreview {
           })
       } else {
         Column({ space: 4 }) {
-          Row() {
+          Row({ space: 5 }) {
             SymbolGlyph(this.isImage ? $r('sys.symbol.picture') : $r('sys.symbol.doc_text'))
               .fontSize(15)
               .fontColor([Light.ACCENT])
+            if (this.canPreview) {
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([Light.ACCENT])
+            }
           }
-          .width(24)
+          .width(this.canPreview ? 40 : 24)
           .height(24)
           .borderRadius(8)
           .backgroundColor(Light.ACCENT_SOFT)
@@ -648,6 +653,9 @@ struct MobileAttachmentPreview {
         .border({ width: 0.5, color: Light.TILE_BORDER })
         .alignItems(HorizontalAlign.Start)
         .justifyContent(FlexAlign.Start)
+        .accessibilityGroup(true)
+        .accessibilityDescription(this.canPreview ? localized(getContext(this), $r('app.string.mobile_draft_doc_open')) : '')
+        .onClick((): void => { if (this.canPreview) { this.onPreview(); } })
       }
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.xmark'))
@@ -1514,6 +1522,8 @@ export struct MobileShell {
   private historyImageFile: MessageAttachment | undefined = undefined;
   private historyImageOwner: string = '';
   private historyImageGeneration: number = -1;
+  private stagedKeys: WeakMap<PickedFile, number> = new WeakMap<PickedFile, number>();
+  private stagedSerial: number = 0;
   private sentDocument?: SentDocument;
   private sentDocumentTicket: number = 0;
   private historyImageTicket: number = 0;
@@ -7368,7 +7378,9 @@ export struct MobileShell {
       const copies: string[] = pendingAttachments.map((file: PendingAttachment): string => file.workspaceCopy ?? '');
       const documents: string[] = pendingAttachments.map((file: PendingAttachment): string =>
         this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : '');
-      const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents);
+      const localNames = !this.activeHostId && !this.composerHost ?
+        pendingAttachments.map((file: PendingAttachment): string => file.name) : [];
+      const promptText: string = this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents, localNames);
       if (sendHost !== this.composerHost ||
         sendGeneration !== this.connectGeneration || sid !== this.composerSession ||
         sid !== this.snap.selectedSessionId || sid !== this.hub.snapshot().selectedSessionId ||
@@ -7535,7 +7547,8 @@ export struct MobileShell {
     }
     const promptText: string = this.documentPrompt(body.length > 0 ? body : '请查看附件',
       files.map((file: PickedFile): string => file.workspaceCopy && file.workspaceRoot === this.importRoot(true)
-        ? file.workspaceCopy : ''));
+        ? file.workspaceCopy : ''), [],
+      !this.activeHostId && !this.composerHost ? files.map((file: PickedFile): string => file.name) : []);
     const ok: boolean = await this.hub.sendPreparedPrompt(id, promptText, receipts, requestId);
     if (!ok) {
       if (this.homeInput === input) {
@@ -8076,7 +8089,8 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_compact_entry_title'));
     }
     if (this.sheet === 'sentDocument') {
-      return localized(getContext(this), $r('app.string.mobile_sent_doc_title'));
+      return localized(getContext(this), this.sentDocument?.draft ?
+        $r('app.string.mobile_draft_doc_title') : $r('app.string.mobile_sent_doc_title'));
     }
     if (this.sheet === 'historyImage') {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
@@ -11043,13 +11057,16 @@ export struct MobileShell {
   }
 
   /** 仅附上用户在这个工作区明确导入的副本名或主动添加的文档相对路径，不发送目录、绝对路径、文件 URI 或自动拼接命令。 */
-  private documentPrompt(text: string, copies: string[], documents?: string[]): string {
+  private documentPrompt(text: string, copies: string[], documents?: string[], localNames: string[] = []): string {
     let result: string = text;
     const docs: string[] = documents ?? [];
+    const unimported: string[] = [];
     const count: number = Math.max(copies.length, docs.length);
     for (let i = 0; i < count; i++) {
       const name: string = i < copies.length ? copies[i] : '';
+      let imported = false;
       if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx)$/.test(name)) {
+        imported = true;
         const label = name.endsWith('.pdf') ? $r('app.string.mobile_pdf_copy_ref') : $r('app.string.mobile_import_ref');
         result += '\n' + getContext(this).resourceManager.getStringSync(label.id, i + 1, name);
       }
@@ -11060,9 +11077,14 @@ export struct MobileShell {
       } else if (document.length > 0) {
         result += '\n' + getContext(this).resourceManager.getStringSync(
           $r('app.string.mobile_workspace_document_ref').id, i + 1, JSON.stringify('./' + document));
+      } else if (!imported && /\.(docx|xlsx|pptx|pdf)$/i.test(localNames[i] ?? '')) {
+        unimported.push(String(i + 1));
       }
     }
-    return result;
+    if (!unimported.length) { return result; }
+    const hint = getContext(this).resourceManager.getStringSync(
+      $r('app.string.mobile_unimported_ref').id, unimported.join('、'));
+    return hint + '\n\n' + result;
   }
 
   private workspaceAttachHint(): boolean {
@@ -13390,24 +13412,36 @@ export struct MobileShell {
     }
   }
 
+  private stagedKey(file: PickedFile): string {
+    let key = this.stagedKeys.get(file);
+    if (key === undefined) {
+      key = ++this.stagedSerial;
+      this.stagedKeys.set(file, key);
+    }
+    return 'staged:' + key;
+  }
+
   @Builder
   HomeAttachmentStrip() {
     Scroll() {
       Row({ space: 8 }) {
-        ForEach(this.homeInput.files, (file: PickedFile, index: number) => {
+        ForEach(this.homeInput.files, (file: PickedFile) => {
           MobileAttachmentPreview({
             source: isImageStaged(file) ? file.uri : '',
             attachmentName: file.name,
-            attachmentMeta: homeStagedMeta(file),
+            attachmentMeta: isImageStaged(file) ? homeStagedMeta(file) : formatBytes(file.bytes),
             isImage: isImageStaged(file),
+            canPreview: this.homeDocumentSupported(file),
+            onPreview: (): void => { this.openHomeDocument(file); },
             onRemove: (): void => {
-              this.removeHomeStaged(index);
+              const position = this.homeInput.files.indexOf(file);
+              if (position >= 0) { this.removeHomeStaged(position); }
             },
             onRemoveTouch: (event: TouchEvent): void => {
               this.onComposerControlTouch(true, event);
             }
           })
-        }, (file: PickedFile, index: number) => `staged:${index}:${file.name}:${file.bytes}:${file.uri.startsWith('file://') ? file.uri : ''}`)
+        }, (file: PickedFile) => this.stagedKey(file))
       }
       .padding({ left: 4, right: 4 })
       .constraintSize({ minWidth: '100%' })
@@ -16683,6 +16717,78 @@ export struct MobileShell {
     return type && size ? type + ' · ' + size : type || size;
   }
 
+  private homeDocumentSupported(file: PickedFile): boolean {
+    return file.outcome === PickOutcome.PICKED && file.bytes > 0 && file.bytes <= 16777216 &&
+      !isImageStaged(file) && !/[\\/\x00-\x1f]/.test(file.name) &&
+      /\.(pdf|csv|tsv|xlsx?|docx|pptx|txt|md|log|json)$/i.test(file.name) &&
+      file.base64.length === 4 * Math.ceil(file.bytes / 3);
+  }
+
+  private openHomeDocument(file: PickedFile): void {
+    if (!this.homeDocumentSupported(file)) { return; }
+    const draft = this.homeInput;
+    const host = this.composerHost;
+    const generation = this.connectGeneration;
+    const current = (): boolean => this.active && this.tab === TAB_HOME && !this.detailOpen &&
+      this.homeInput === draft && draft.files.includes(file) && host === this.composerHost &&
+      host === this.activeHostId && generation === this.connectGeneration;
+    this.presentDraftDocument(file.name, file.bytes, true, current,
+      async (): Promise<Uint8Array | undefined> => {
+        const bytes = await new util.Base64Helper().decode(file.base64);
+        return current() && bytes.length === file.bytes ? bytes : undefined;
+      });
+  }
+
+  private openPendingDocument(file: PendingAttachment): void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const draft = this.sessionInput;
+    const current = (): boolean => !this.activeHostId && this.messageSessionCurrent(owner, generation) &&
+      this.sessionInput === draft && this.hub.hasPendingDocument(file) && !this.archiveSendBlocked();
+    if (!current()) { return; }
+    const dir = this.getUIContext().getHostContext()?.filesDir ?? '';
+    if (dir) {
+      this.presentDraftDocument(file.name, file.bytes, false, current,
+        (): Promise<Uint8Array | undefined> => this.hub.loadPendingDocument(file, dir));
+    }
+  }
+
+  private presentDraftDocument(name: string, size: number, home: boolean, owner: () => boolean,
+    read: () => Promise<Uint8Array | undefined>): void {
+    if (this.attachBusy || this.homeAttachBusy || this.sending || this.connectBusy || !owner()) { return; }
+    const ticket = ++this.sentDocumentTicket;
+    const current = (): boolean => this.sheet === 'sentDocument' && this.sentDocumentTicket === ticket && owner();
+    this.sentDocument = {
+      name: name, size: size, draft: true, home: home, current: current,
+      read: async (): Promise<Uint8Array | undefined> => {
+        if (!current()) { return undefined; }
+        const bytes = await read();
+        return current() ? bytes : undefined;
+      },
+      save: (data: Uint8Array): Promise<void> => this.saveDocumentBytes(name, size, current,
+        (): Promise<Uint8Array | undefined> => Promise.resolve(data)),
+      reuse: (): Promise<void> => Promise.resolve(),
+      insert: (text: string): boolean => {
+        if (!text.trim() || !current() || this.attachBusy || this.homeAttachBusy || this.sending ||
+          this.connectBusy || this.dictationActive()) { return false; }
+        const draft: MobileTextDraft = home ? this.homeInput : this.sessionInput;
+        const separator = draft.text && !draft.text.endsWith('\n') ? '\n' : '';
+        const next = draft.text + separator + text;
+        if (home) { this.editHomeInput(next); }
+        else {
+          this.editSessionInput(next);
+          draft.caret = next.length;
+          this.syncEditor();
+          this.sheetDraftInserted = true;
+        }
+        this.closeSheet();
+        return true;
+      }
+    };
+    this.notice = '';
+    this.showSheet('sentDocument');
+  }
+
   private openSentDocument(file: MessageAttachment): void {
     const owner = this.composerKey;
     const generation = this.connectGeneration;
@@ -18248,6 +18354,8 @@ export struct MobileShell {
             attachmentName: att.name,
             attachmentMeta: this.attachmentMeta(att),
             isImage: att.mediaType.indexOf('image/') === 0,
+            canPreview: this.hub.hasPendingDocument(att),
+            onPreview: (): void => { this.openPendingDocument(att); },
             onRemove: (): void => {
               this.removeAttachment(att.receiptId);
             },
@@ -27519,8 +27627,9 @@ export struct MobileShell {
           .layoutWeight(1)
       } else if (this.sheet === 'sentDocument' && this.sentDocument) {
         MobileSentDocument({
-          document: this.sentDocument, busy: this.attachBusy || this.sending,
-          readOnly: this.snap.subagentReadOnly || !!this.snap.subagentParentId || this.archiveBlockStateFor(this.snap) !== 0,
+          document: this.sentDocument, busy: this.attachBusy || this.homeAttachBusy || this.sending,
+          readOnly: !this.sentDocument.home && (this.snap.subagentReadOnly || !!this.snap.subagentParentId ||
+            this.archiveBlockStateFor(this.snap) !== 0),
           bodyFamily: this.chatTextFamily, codeFamily: this.chatCodeFamily
         }).layoutWeight(1)
       } else if (this.sheet === 'historyImage') {

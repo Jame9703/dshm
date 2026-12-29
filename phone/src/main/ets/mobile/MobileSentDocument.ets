@@ -5,6 +5,8 @@ import { Light } from './MobileTheme';
 import { MobileFileReader } from './MobileWorkspace';
 
 export interface SentDocument {
+  draft?: boolean;
+  home?: boolean;
   name: string;
   size: number;
   current: () => boolean;
@@ -82,14 +84,14 @@ export struct MobileSentDocument {
     const bytes = this.bytes;
     if (!this.alive || this.busy || !bytes || !this.document.current()) { return; }
     if (save) { await this.document.save(bytes); }
-    else if (!this.readOnly) { await this.document.reuse(bytes); }
+    else if (!this.readOnly && !this.document.draft) { await this.document.reuse(bytes); }
   }
 
   build() {
     Column({ space: 10 }) {
       if (this.phase === 'ready' && this.page) {
         MobileFileReader({
-          page: this.page, sent: true, readOnly: this.readOnly, attaching: this.busy,
+          page: this.page, sent: true, readOnly: this.readOnly || this.document.draft === true, attaching: this.busy,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily,
           readDocument: (path: string): Promise<Uint8Array | undefined> => this.readCopy(path),
           bindDocument: (): ((path: string, text: string) => boolean) =>

@@ -89,7 +89,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     getField: (obj, key) => obj?.[key], getArray: (obj, key) => obj?.[key],
     notice: code => ({ code, params: {} }), noticeWith: (code, key, value) => ({ code, params: { [key]: value } }),
     getContext: () => ({ resourceManager: { getStringSync: (_, i, name) =>
-      String(name).startsWith('"./') ? 'doc ' + i + ' ' + name : 'copy ' + i + ' ./' + name } }),
+      name === undefined ? 'attachment only ' + i : String(name).startsWith('"./') ? 'doc ' + i + ' ' + name : 'copy ' + i + ' ./' + name } }),
     localized: (_, id) => id === 'app.string.mobile_goal_prefix' ? goalPrefix : id, $r: id => id,
     argsFor: (_, args) => args, getString: (obj, key) => obj?.[key], getNumber: (obj, key) => obj?.[key],
     mintRequestId: () => 'r' + ++sequence,
@@ -642,6 +642,10 @@ async function verify(shellSource, hubSource) {
       'docs/a', 'docs/.docx', 'docs/a.docx.', 'docs/a:stream.docx', 'docs/a?.docx', 'docs/a*.docx'
     ];
     assert.equal(ui.documentPrompt('read', [], unsafeDocuments), 'read');
+    assert.equal(ui.documentPrompt('read', ['', '', ''], [], ['a.docx','b.PNG','c.PDF']),
+      'attachment only 1、3\n\nread');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.xlsx'], [], ['a.xlsx']),
+      'read\ncopy 1 ./DSHM-12345678-abcd.xlsx');
     assert.equal(ui.documentPrompt('read', ['DSHM-12345678-ok\r\n注入.docx', 'DSHM-12345678-abcd.docx'], unsafeDocuments),
       'read\ncopy 2 ./DSHM-12345678-abcd.docx', '旧副本名校验必须保留');
   }
@@ -660,7 +664,7 @@ async function verify(shellSource, hubSource) {
     await ui.sendDraft();
     const sent = events('prompt')[0].parts;
     assert.equal(sent[0],
-      'read\ndoc 2 "./docs/report.docx"\ncopy 3 ./DSHM-12345678-abcd.pdf\ndoc 5 "./tables/q1.xlsx"');
+      'attachment only 4\n\nread\ndoc 2 "./docs/report.docx"\ncopy 3 ./DSHM-12345678-abcd.pdf\ndoc 5 "./tables/q1.xlsx"');
     assert.deepEqual(Array.from(sent.slice(1)), ['r1', 'r2', 'r3', 'r4', 'r5']);
     assert.ok(!sent[0].includes('/sandbox/project'));
     for (const host of [{ activeHostId: 'remote' }, { composerHost: 'remote' }]) {
@@ -1944,7 +1948,7 @@ if (process.argv.includes('--self-test')) {
       "$r('app.string.mobile_workspace_document_ref').id, i,"],
     ["this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : ''",
       "file.workspaceDocument ?? ''"],
-    ["this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents)",
+    ["this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents, localNames)",
       "this.documentPrompt(text.length > 0 ? text : '请查看附件', copies)"],
     ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx)$/.test(name)) {', 'if (name.length > 0) {'],
     ['const rows: SkillRow[] = await this.hub.mobileSkills();', 'const rows: SkillRow[] = this.snap.skills ?? [];'],

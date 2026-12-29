@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_draft_doc_open", "value": "预览待发附件" },
+    { "name": "mobile_draft_doc_title", "value": "待发附件" },
     { "name": "mobile_draft_restored_attachments", "value": "草稿中的附件需重新添加" },
     { "name": "mobile_draft_without_attachments", "value": "忽略附件" }
   ]

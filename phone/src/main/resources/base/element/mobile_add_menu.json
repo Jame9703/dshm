@@ -258,7 +258,7 @@
     },
     {
       "name": "mobile_import_message",
-      "value": "%s\n仅添加附件时，部分文档工具可能无法读取。导入会另存一份副本，并随消息附上副本名。即使取消发送，副本也会保留在以下工作区。\n%s"
+      "value": "%s\n仅添加会注明附件未导入工作区，可点附件预览并提取文字。导入会另存一份副本，并随消息附上副本名。即使取消发送，副本也会保留在以下工作区。\n%s"
     },
     {
       "name": "mobile_import_skip",
@@ -271,6 +271,10 @@
     {
       "name": "mobile_import_ref",
       "value": "附件 %d 的工作区副本为 ./%s。使用 doc_read 时请先按当前工作目录补全绝对路径。"
+    },
+    {
+      "name": "mobile_unimported_ref",
+      "value": "[附件 %s 未导入工作区，请勿为定位附件搜索文件或环境变量。]"
     },
     {
       "name": "mobile_import_failed",
