@@ -188,9 +188,10 @@ async function usageTest(client) {
 }
 const client = read('phone/src/main/ets/mobile/MobileHostClient.ets');
 function verifyHelp(page) {
-  const methods = ['openEntryHelp','offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
+  const methods = ['helpCanReviewGoal','helpCanSelect','goalToggleVisible','activityLabel','requestedPlanRevision','openEntryHelp','offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
   const Help = runInNewContext(stripTypeScriptTypes('(class Help {\n'+methods.map(k=>method(page,k)).join('\n')+'\n})'),
-    { $r:id=>id, HubPhase:{LIVE:1} });
+    { $r:id=>id, HubPhase:{LIVE:1},localized:(_,id)=>id,
+      ToolState:{FAILED:'failed',REJECTED:'rejected',RUNNING:'running',SUCCESS:'success'} });
   const failure = {id:'ev-7',turnFailure:'network'};
   const snapshot = {selectedSessionId:'test',sessionActionHost:1,connected:true,phase:1,trajectory:[failure],
     models:[{provider:'deveco-code'}],sessionSelection:{provider:'deveco-code'},pending:[],running:false};
@@ -223,6 +224,29 @@ function verifyHelp(page) {
     assert.equal(new Set(tips).size,3);
   }
   assert.equal(ui.helpCanQuery(),true);
+  ui.helpReason='interrupted';
+  ui.archiveBlockStateFor=()=>0;
+  ui.getUIContext=()=>({getHostContext:()=>({})});
+  snapshot.sessionModelSelectable=true;
+  snapshot.goalText='Test';
+  snapshot.goalId='g';
+  snapshot.goalPhase='active';
+  assert.equal(ui.helpCanQuery(),false);
+  assert.equal(ui.helpCanSelect(),false);
+  assert.equal(ui.helpCanReviewGoal(),true);
+  assert.equal(ui.helpTips('interrupted')[2],'app.string.mobile_interrupted_next');
+  snapshot.running=true;
+  assert.equal(ui.helpCanReviewGoal(),false);
+  snapshot.running=false;
+  snapshot.goalPhase='complete';
+  assert.equal(ui.helpCanReviewGoal(),false);
+  assert.equal(ui.helpTips('interrupted')[2],'app.string.mobile_interrupted_complete');
+  for(const [state,reason,expected] of [['failed','The tool call was interrupted after it was recorded, but no result','interrupted_review'],
+    ['failed','PLAN_REVISION_REQUESTED','revision_requested'],['failed','bad','plan_unsuccessful'],
+    ['rejected','','plan_rejected'],['running','','plan_waiting'],['success','','plan_reviewed']]){
+    assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:state,toolOutput:reason},false),'app.string.mobile_'+expected);
+  }
+  ui.helpReason='network';
   ui.activeHostId='remote';
   assert.equal(ui.helpCanQuery(),false);
   ui.activeHostId='';
@@ -259,6 +283,7 @@ verifyHelp(shell);
 await usageTest(client);
 await verify(shell,hub);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>verifyHelp(shell.replace("if (this.helpReason === 'interrupted') { return false; }",'')),assert.AssertionError);
   assert.throws(()=>verifyHelp(shell.replace('previous.trajectory.some((row: TrajectoryItem): boolean => row.id === tail.id)','false')),assert.AssertionError);
   await assert.rejects(usageTest(client.replace('!source?.isLoopback || ','')),assert.AssertionError);
   for (const [from,to] of [['this.stopPending || !this.messageSessionCurrent','!this.messageSessionCurrent'],

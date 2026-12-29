@@ -8103,7 +8103,10 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
-    if (this.sheet === 'modelHelp') { return localized(getContext(this), $r('app.string.mobile_help_title')); }
+    if (this.sheet === 'modelHelp') {
+      return localized(getContext(this), this.helpReason === 'interrupted' ?
+        $r('app.string.mobile_interrupted_title') : $r('app.string.mobile_help_title'));
+    }
     if (this.sheet === 'model') {
       return this.modelFromSettings ? '选择默认模型' : '选择模型';
     }
@@ -8248,7 +8251,12 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
-    if (this.sheet === 'modelHelp') { return this.helpReason ? this.conversationModelLabel() : this.defaultModelLabel(); }
+    if (this.sheet === 'modelHelp') {
+      if (this.helpReason === 'interrupted') {
+        return localized(getContext(this), $r('app.string.mobile_interrupted_subtitle'));
+      }
+      return this.helpReason ? this.conversationModelLabel() : this.defaultModelLabel();
+    }
     if (this.sheet === 'model') {
       if (this.modelFromSettings) {
         return '选择新会话默认使用的模型与思考强度';
@@ -11617,6 +11625,7 @@ export struct MobileShell {
   }
 
   private openHomeGoalEditor(): void {
+    this.notice = '';
     this.editingGoalId = '';
     this.goalRoundsDraft = this.homeInput.goalRounds > 0 ? String(this.homeInput.goalRounds) : '';
     this.homeGoalDraft = this.homeInput.goal;
@@ -15806,6 +15815,13 @@ export struct MobileShell {
       if (item.toolState === ToolState.RUNNING) {
         return localized(ctx, $r('app.string.mobile_plan_waiting'));
       }
+      if (item.toolState === ToolState.FAILED) {
+        return localized(ctx, item.toolOutput.startsWith('The tool call was interrupted after it was recorded,') ?
+          $r('app.string.mobile_interrupted_review') : $r('app.string.mobile_plan_unsuccessful'));
+      }
+      if (item.toolState === ToolState.REJECTED) {
+        return localized(ctx, $r('app.string.mobile_plan_rejected'));
+      }
     }
     if (expanded && !this.isToolExpanded('stderr:' + item.id)) { return activityDetail(item, ctx, true); }
     return expanded ? activityDetail(item, ctx) : activitySummary(item, ctx);
@@ -17441,11 +17457,12 @@ export struct MobileShell {
   }
 
   private helpCanSelect(): boolean {
-    return !!this.helpReason && this.detailOpen && !this.snap.running && this.snap.connected &&
+    return !!this.helpReason && this.helpReason !== 'interrupted' && this.detailOpen && !this.snap.running && this.snap.connected &&
       this.snap.sessionModelSelectable && !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0;
   }
 
   private helpCanQuery(): boolean {
+    if (this.helpReason === 'interrupted') { return false; }
     const selection = this.helpReason ? this.snap.sessionSelection ??
       (this.snap.sessionModelUsesDefault ? this.snap.defaultSelection : undefined) : this.snap.defaultSelection;
     return selection?.provider === 'deveco-code' && this.hasDevEcoUsage();
@@ -17464,9 +17481,19 @@ export struct MobileShell {
     }
     if (reason === 'rate') { return [$r('app.string.mobile_help_rate'), limit, switchModel]; }
     if (reason === 'service') { return [service, switchModel, network]; }
-    if (reason === 'stream' || reason === 'interrupted') { return [resume, network, service]; }
+    if (reason === 'interrupted') {
+      return [resume, $r('app.string.mobile_interrupted_plan'), this.snap.goalPhase === 'complete'
+        ? $r('app.string.mobile_interrupted_complete') : $r('app.string.mobile_interrupted_next')];
+    }
+    if (reason === 'stream') { return [resume, network, service]; }
     if (reason === 'empty' || reason === 'toolArgs') { return [resume, $r('app.string.mobile_help_prompt'), switchModel]; }
     return [network, service, access];
+  }
+
+  private helpCanReviewGoal(): boolean {
+    return this.helpReason === 'interrupted' && this.detailOpen && this.snap.connected &&
+      !this.snap.running && !this.snap.subagentReadOnly && this.goalToggleVisible() &&
+      this.archiveBlockStateFor(this.snap) === 0 && this.snap.selectedSessionId === this.composerSession;
   }
 
   @Builder
@@ -17505,13 +17532,15 @@ export struct MobileShell {
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 4, bottom: 12 })
       }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
       Row({ space: 12 }) {
-        if (this.helpCanSelect()) {
-          Button($r('app.string.mobile_generation_model'))
+        if (this.helpCanSelect() || this.helpCanReviewGoal()) {
+          Button(this.helpCanReviewGoal() ? $r('app.string.mobile_interrupted_goal') : $r('app.string.mobile_generation_model'))
             .layoutWeight(1).height(50).fontSize(15).fontWeight(600).fontColor(neutralText())
             .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
             .systemMaterial(actionButtonMaterial(neutralTint()))
             .onClick((): void => {
-              if (this.sheet === 'modelHelp' && this.helpCanSelect()) {
+              if (this.sheet === 'modelHelp' && this.helpCanReviewGoal()) {
+                this.openSessionGoalEditor();
+              } else if (this.sheet === 'modelHelp' && this.helpCanSelect()) {
                 this.clearDevEcoUsage();
                 this.openModelSheet('session');
               }
@@ -17583,7 +17612,8 @@ export struct MobileShell {
           .fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-        Button($r('app.string.mobile_help_action'))
+        Button(entry.item.turnFailure === 'interrupted' ? $r('app.string.mobile_interrupted_action') :
+          $r('app.string.mobile_help_action'))
           .fontSize(13).height(36).padding({ left: 14, right: 14 }).fontColor(neutralText())
           .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
           .systemMaterial(actionButtonMaterial(neutralTint())).focusOnTouch(false)

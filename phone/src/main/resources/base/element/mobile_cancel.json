@@ -54,7 +54,7 @@
     },
     {
       "name": "mobile_failure_interrupted",
-      "value": "主机在本轮结束前退出，未完成的工具操作结果未知。"
+      "value": "本轮结束前主机已退出，部分操作结果未知。"
     },
     {
       "name": "mobile_failure_empty",
@@ -154,7 +154,7 @@
     },
     {
       "name": "mobile_help_resume",
-      "value": "先查看已生成的内容和工具执行记录，确认哪些步骤已经完成，避免重复操作。"
+      "value": "先核对回复和工具记录，避免重复操作。"
     },
     {
       "name": "mobile_help_prompt",
@@ -187,6 +187,46 @@
     {
       "name": "mobile_retry_delay",
       "value": "计划等待 %d 毫秒"
+    },
+    {
+      "name": "mobile_interrupted_review",
+      "value": "审核已中断"
+    },
+    {
+      "name": "mobile_plan_unsuccessful",
+      "value": "方案提交失败"
+    },
+    {
+      "name": "mobile_plan_rejected",
+      "value": "方案未获批准"
+    },
+    {
+      "name": "mobile_interrupted_title",
+      "value": "本轮运行已中断"
+    },
+    {
+      "name": "mobile_interrupted_subtitle",
+      "value": "先核对进度，再决定是否继续"
+    },
+    {
+      "name": "mobile_interrupted_action",
+      "value": "如何继续"
+    },
+    {
+      "name": "mobile_interrupted_plan",
+      "value": "审核中断时，可查看原方案。若要执行，请让模型重新提交审核。"
+    },
+    {
+      "name": "mobile_interrupted_next",
+      "value": "检查目标剩余轮次，或发消息说明要从哪一步继续。"
+    },
+    {
+      "name": "mobile_interrupted_complete",
+      "value": "当前会话的目标已完成，无需重新执行。"
+    },
+    {
+      "name": "mobile_interrupted_goal",
+      "value": "查看当前目标"
     }
   ]
 }
