@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = name => readFileSync(new URL('../phone/src/main/ets/mobile/Mobile' + name + '.ets', import.meta.url), 'utf8');
 const format = read('WorkbookFormat');
-const code = format + '\n' + read('Workbook');
+const code = format + '\n' + read('OfficeArchive') + '\n' + read('Workbook');
 const panel = read('TablePreview');
 
 function zip(parts) {

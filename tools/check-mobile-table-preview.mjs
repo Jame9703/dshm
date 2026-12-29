@@ -9,7 +9,7 @@ const parser = read('Delimited');
 const ui = read('Workspace');
 const panel = read('TablePreview');
 function verify(source, widget) {
-  const part = source.split('MobileTablePreview({')[1].split('MobilePdfPreview({')[0];
+  const part = source.split('MobileTablePreview({')[1].split('MobileOfficePreview({')[0];
   assert.ok(part.includes('this.readDocument(path)'));
   assert.ok(part.includes('insert: this.draftWriter(path)'));
   assert.ok(read('Shell').includes('=> this.documentDraftTarget(),'));

@@ -379,6 +379,38 @@
     {
       "name": "mobile_xls_hint",
       "value": "仅显示保存值，点行号可加入草稿。"
+    },
+    {
+      "name": "mobile_office_slide",
+      "value": "幻灯片 %d"
+    },
+    {
+      "name": "mobile_office_no_text",
+      "value": "未找到可提取的正文"
+    },
+    {
+      "name": "mobile_office_limit",
+      "value": "文档超出预览上限，请保存原文件查看。"
+    },
+    {
+      "name": "mobile_office_failed",
+      "value": "无法预览正文，请重新打开文件或保存原件。"
+    },
+    {
+      "name": "mobile_office_selected",
+      "value": "已选 %d 项"
+    },
+    {
+      "name": "mobile_office_all",
+      "value": "提取全部文字"
+    },
+    {
+      "name": "mobile_office_hint",
+      "value": "正文预览 · 点按可多选"
+    },
+    {
+      "name": "mobile_office_large",
+      "value": "内容为空或超过 32000 字符，请分段选择。"
     }
   ]
 }

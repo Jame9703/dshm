@@ -1,5 +1,6 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
 import { MobileTablePreview } from './MobileTablePreview';
+import { MobileOfficePreview } from './MobileOfficePreview';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
 import { FrameCallback } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
@@ -295,6 +296,10 @@ export struct MobileFileReader {
     return (text: string): boolean => write(path, text);
   }
 
+  private office(): boolean {
+    return !this.page.note && this.page.kind === PreviewKind.BINARY && /\.(docx|pptx)$/i.test(this.page.name);
+  }
+
   private pdf(): boolean {
     return !this.page.note && this.page.kind === PreviewKind.BINARY &&
       this.page.name.toLowerCase().endsWith('.pdf') && canShowPdf();
@@ -441,6 +446,14 @@ export struct MobileFileReader {
             read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
           }).layoutWeight(1)
         }, (path: string): string => path)
+      } else if (this.office()) {
+        ForEach([this.page.path], (path: string) => {
+          MobileOfficePreview({
+            byteSize: this.page.size, slides: this.page.name.toLowerCase().endsWith('.pptx'),
+            insert: this.draftWriter(path),
+            read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
+          }).layoutWeight(1)
+        }, (path: string): string => path)
       } else if (this.pdf()) {
         ForEach([this.page.path], (path: string) => {
           MobilePdfPreview({
@@ -525,7 +538,7 @@ export struct MobileFileReader {
       }
       .width('100%')
       .height(40)
-      .visibility(this.pdf() || this.table ? Visibility.None : Visibility.Visible)
+      .visibility(this.pdf() || this.office() || this.table ? Visibility.None : Visibility.Visible)
       if (!this.page.note) {
         Row({ space: 10 }) {
           Button() {
@@ -542,7 +555,7 @@ export struct MobileFileReader {
           .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
           .onClick((): void => { this.onSaveFile(); })
           Button() {
-            Text(this.spreadsheet() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
+            Text(this.spreadsheet() || this.office() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)
