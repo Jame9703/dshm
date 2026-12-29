@@ -328,7 +328,7 @@ function workspaceDocumentPath(path: string): string {
   const dot: number = leaf.lastIndexOf('.');
   if (dot <= 0) { return ''; }
   const ext: string = leaf.substring(dot + 1).toLowerCase();
-  if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') { return ''; }
+  if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') { return ''; }
   return path;
 }
 

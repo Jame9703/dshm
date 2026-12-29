@@ -10,7 +10,7 @@ import type { PickedFile } from 'platform';
 const CREATE_EXCLUSIVE: number = fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | 0o200 | fs.OpenMode.NOFOLLOW;
 
 export function importableDocument(name: string): boolean {
-  return !/[\\/\x00-\x1f\x7f]/.test(name) && /^.+\.(pdf|xlsx|docx|pptx)$/i.test(name);
+  return !/[\\/\x00-\x1f\x7f]/.test(name) && /^.+\.(pdf|xlsx|docx|pptx|csv|tsv)$/i.test(name);
 }
 
 /** 逐段检查目录本身，不枚举目录内容。拒绝相对路径、URI 和任何层级的链接。 */

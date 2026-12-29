@@ -325,6 +325,7 @@ import {
   joinConversationText,
   messageTime,
   activityDetail,
+  repeatedCommandOutput,
   activitySummary,
   isCommandTool,
   newConversationEntry,
@@ -11134,7 +11135,7 @@ export struct MobileShell {
     return true;
   }
 
-  /** 仅接受工作区内规范相对路径的办公文档引用：拒绝绝对与私有路径、穿越段、控制符、双向伪装和反斜线。 */
+  /** 仅接受工作区内规范相对路径的文档和表格引用：拒绝绝对与私有路径、穿越段、控制符、双向伪装和反斜线。 */
   private safeWorkspaceDocument(raw: string | undefined): string {
     if (raw === undefined) {
       return '';
@@ -11157,7 +11158,7 @@ export struct MobileShell {
       return '';
     }
     const ext: string = leaf.substring(dot + 1).toLowerCase();
-    if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') {
+    if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {
       return '';
     }
     return path;
@@ -11172,19 +11173,23 @@ export struct MobileShell {
     for (let i = 0; i < count; i++) {
       const name: string = i < copies.length ? copies[i] : '';
       let imported = false;
-      if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx)$/.test(name)) {
+      if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx|csv|tsv)$/.test(name)) {
         imported = true;
-        const label = name.endsWith('.pdf') ? $r('app.string.mobile_pdf_copy_ref') : $r('app.string.mobile_import_ref');
+        const label = /\.(csv|tsv)$/.test(name) ? $r('app.string.mobile_table_copy_ref') :
+          name.endsWith('.pdf') ? $r('app.string.mobile_pdf_copy_ref') : $r('app.string.mobile_import_ref');
         result += '\n' + getContext(this).resourceManager.getStringSync(label.id, i + 1, name);
       }
       const document: string = i < docs.length ? this.safeWorkspaceDocument(docs[i]) : '';
-      if (document.toLowerCase().endsWith('.pdf')) {
+      if (/\.(csv|tsv)$/i.test(document)) {
+        result += '\n' + getContext(this).resourceManager.getStringSync(
+          $r('app.string.mobile_table_path_ref').id, i + 1, JSON.stringify('./' + document));
+      } else if (document.toLowerCase().endsWith('.pdf')) {
         result += '\n' + getContext(this).resourceManager.getStringSync(
           $r('app.string.mobile_pdf_path_ref').id, i + 1, JSON.stringify('./' + document));
       } else if (document.length > 0) {
         result += '\n' + getContext(this).resourceManager.getStringSync(
           $r('app.string.mobile_workspace_document_ref').id, i + 1, JSON.stringify('./' + document));
-      } else if (!imported && /\.(docx|xlsx|pptx|pdf)$/i.test(localNames[i] ?? '')) {
+      } else if (!imported && /\.(docx|xlsx|pptx|pdf|csv|tsv)$/i.test(localNames[i] ?? '')) {
         unimported.push(String(i + 1));
       }
     }
@@ -15742,6 +15747,7 @@ export struct MobileShell {
         return localized(ctx, $r('app.string.mobile_plan_waiting'));
       }
     }
+    if (expanded && !this.isToolExpanded('stderr:' + item.id)) { return activityDetail(item, ctx, true); }
     return expanded ? activityDetail(item, ctx) : activitySummary(item, ctx);
   }
 
@@ -15854,6 +15860,13 @@ export struct MobileShell {
             .onClick((): void => { this.toggleTool('raw:' + item.id); })
         }
         if (this.toolRawVisible(item)) {
+          if (repeatedCommandOutput(item).length > 0) {
+            Button(this.isToolExpanded('stderr:' + item.id)
+              ? $r('app.string.mobile_command_fold') : $r('app.string.mobile_command_unfold'))
+              .fontSize(13).height(36).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+              .focusOnTouch(false)
+              .onClick((): void => { this.toggleTool('stderr:' + item.id); })
+          }
           Text(this.activityLabel(item, true))
           .fontSize(this.toolTextFontSize())
           .lineHeight(this.toolTextLineHeight())

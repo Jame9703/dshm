@@ -949,8 +949,20 @@ export function activitySummary(item: TrajectoryItem, context: common.Context): 
   return localized(context, $r('app.string.chat_activity_event'));
 }
 
+/** 只折叠成功命令中完全相同的两段输出。不可推断宿主是否确实分别写了两个通道。 */
+export function repeatedCommandOutput(item: TrajectoryItem): string {
+  if (item.toolState !== ToolState.SUCCESS || !isCommandTool(item)) { return ''; }
+  const text = item.toolOutput;
+  const marker = '[stderr]\n';
+  const pos = text.indexOf(marker);
+  if (pos < 1 || text[pos - 1] !== '\n' || text.length !== pos * 2 + marker.length ||
+    text.indexOf(marker, pos + marker.length) >= 0) { return ''; }
+  const first = text.slice(0, pos);
+  return first === text.slice(pos + marker.length) ? first : '';
+}
+
 /** 详情保留原始多行内容。投影有时将同一字段写到标题、进度和正文，避免重复呈现。 */
-export function activityDetail(item: TrajectoryItem, context: common.Context): string {
+export function activityDetail(item: TrajectoryItem, context: common.Context, foldRepeated: boolean = false): string {
   const lines: string[] = [];
   if (item.kind === TrajectoryKind.TOOL) {
     const name: string = item.toolName || localized(context, $r('app.string.chat_activity_tool'));
@@ -959,7 +971,8 @@ export function activityDetail(item: TrajectoryItem, context: common.Context): s
       lines.push(localized(context, $r('app.string.chat_activity_args')) + '\n' + item.toolArgs);
     }
     if (item.toolOutput.length > 0) {
-      lines.push(localized(context, $r('app.string.chat_activity_output')) + '\n' + item.toolOutput);
+      const output = foldRepeated ? repeatedCommandOutput(item) || item.toolOutput : item.toolOutput;
+      lines.push(localized(context, $r('app.string.chat_activity_output')) + '\n' + output);
     }
   }
   const fields: string[] = [item.title, item.subagentName, item.fileName, item.progress, item.body];

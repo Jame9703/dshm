@@ -269,6 +269,22 @@
       "value": "导入并添加"
     },
     {
+      "name": "mobile_command_fold",
+      "value": "收起重复输出"
+    },
+    {
+      "name": "mobile_command_unfold",
+      "value": "标准错误与输出相同，查看原文"
+    },
+    {
+      "name": "mobile_table_copy_ref",
+      "value": "附件 %d 的工作区表格副本为 ./%s。请按分隔文本读取，保留字段中的引号、换行和前导零。"
+    },
+    {
+      "name": "mobile_table_path_ref",
+      "value": "附件 %d 是工作区表格 %s。请按分隔文本读取，保留字段中的引号、换行和前导零。"
+    },
+    {
       "name": "mobile_import_ref",
       "value": "附件 %d 的工作区副本为 ./%s。使用 doc_read 时请先按当前工作目录补全绝对路径。"
     },

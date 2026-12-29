@@ -634,7 +634,10 @@ async function verify(shellSource, hubSource) {
       'read\ndoc 1 "./docs/a.docx"\ncopy 2 ./DSHM-12345678-abcd.xlsx\ndoc 3 "./tables/b.xlsx"');
     assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.docx'], ['docs/report.docx']),
       'read\ncopy 1 ./DSHM-12345678-abcd.docx\ndoc 1 "./docs/report.docx"');
+    assert.equal(ui.documentPrompt('check', ['DSHM-12345678.csv', '', ''], ['', '表格/A.TSV'], ['a.csv','A.TSV','B.csv']),
+      'attachment only 3\n\ncheck\ncopy 1 ./DSHM-12345678.csv\ndoc 2 "./表格/A.TSV"');
     const unsafeDocuments = [
+      '../secret.tsv', 'docs/.hidden.csv', 'data.csv.exe', 'untrusted\ninsert.csv',
       '../private.pdf', '/sandbox/project/docs/a.docx', 'C:/docs/a.docx', 'docs/../a.docx', 'docs/./a.docx',
       'docs//a.docx', 'docs\\a.docx', 'docs/a\r\n附件 9 注入.docx', 'docs/a\nb.docx', 'docs/a\rb.docx',
       'docs/a\u0000b.docx', 'docs/a\u007fb.docx', 'docs/a\u202eb.docx', 'docs/a\u2066b.docx', 'docs/a\u2028b.docx',
@@ -1943,14 +1946,14 @@ if (process.argv.includes('--self-test')) {
     ["if (part.length === 0 || part.startsWith('.') || part.trim() !== part || part.endsWith('.')) {",
       'if (part.length === 0) {'],
     ['\\u0000-\\u001f', ''],
-    ["if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf') {", 'if (false) {'],
+    ["if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {", 'if (false) {'],
     ["$r('app.string.mobile_workspace_document_ref').id, i + 1,",
       "$r('app.string.mobile_workspace_document_ref').id, i,"],
     ["this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : ''",
       "file.workspaceDocument ?? ''"],
     ["this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents, localNames)",
       "this.documentPrompt(text.length > 0 ? text : '请查看附件', copies)"],
-    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx)$/.test(name)) {', 'if (name.length > 0) {'],
+    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx|csv|tsv)$/.test(name)) {', 'if (name.length > 0) {'],
     ['const rows: SkillRow[] = await this.hub.mobileSkills();', 'const rows: SkillRow[] = this.snap.skills ?? [];'],
     ['const skills: SkillRow[] = await this.availableSkills();', 'const skills: SkillRow[] = [];'],
     ['if (ticket !== this.suggestionTicket || !this.conversationComposerFocused) {', 'if (ticket !== this.suggestionTicket) {'],

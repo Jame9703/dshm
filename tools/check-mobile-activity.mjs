@@ -36,7 +36,7 @@ const deps = [
 ].join('\n');
 function verify(source) {
   const activity = functions(source, ['isCommandTool', 'activityLine', 'commandLine', 'activityVerb',
-    'activitySummary', 'activityDetail']);
+    'activitySummary', 'repeatedCommandOutput', 'activityDetail']);
   const { makeItem, isCommandTool, activitySummary, activityDetail } = runInNewContext(
     stripTypeScriptTypes(deps + '\n' + activity) + '\n({ makeItem, isCommandTool, activitySummary, activityDetail })', {
       ToolKind: enumOf(tools, 'ToolKind'), ToolState: enumOf(trajectory, 'ToolState'),
@@ -77,6 +77,16 @@ function verify(source) {
   assert.ok(detail.includes('参数\n' + raw) && detail.includes('输出\n' + output));
   assert.equal(detail.split(output).length, 2, '重复投影的输出只出现一次');
   assert.ok(detail.includes('1.5 s'));
+  const csv = 'code,units,price\r\n0017,31,67\r\n0032,43,51\r\n';
+  const both = csv + '[stderr]\n' + csv;
+  const repeated = { ...item, body: both, toolOutput: both };
+  assert.equal(activityDetail(repeated, null, true).split(csv).length, 2);
+  assert.ok(activityDetail(repeated).includes(both));
+  for (const patch of [{toolState:'failed'}, {toolState:'running'}, {toolName:'read_file'},
+    {toolOutput:both.replace('0017','0018')}, {toolOutput:both+'!'}, {toolOutput:both.replace('[stderr]','[stdout]')}]) {
+    const other = {...repeated,...patch};
+    assert.ok(activityDetail(other, null, true).includes('输出\n'+other.toolOutput));
+  }
   const collapsed = { ...item };
   for (const field of ['body', 'toolOutput']) {
     Object.defineProperty(collapsed, field, { get() { assert.fail('折叠摘要读取了 ' + field); } });
@@ -99,6 +109,7 @@ function verify(source) {
 verify(helpers);
 if (process.argv.includes('--self-test')) {
   for (const [from, replacement] of [
+    ['first === text.slice(pos + marker.length)', 'true'],
     ["'cmd', 'line'", "'cmd'"], ['args.length > 8192', 'false'],
     ['state === ToolState.REJECTED', 'false'], ['item.toolOutput.length > 0', 'false'],
     ['item.toolArgs.length > 0', 'false'], ['item.subagentName, item.fileName', 'item.subagentName'],

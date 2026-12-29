@@ -117,8 +117,8 @@ function create(code, fault = '') {
 async function verify(source) {
   const code = compile(source);
   const ok = create(code);
-  for (const ext of ['Pdf', 'xlsx', 'DOCX', 'pptX']) assert.equal(ok.importableDocument('test.' + ext), true);
-  for (const name of ['.pdf', '', 'a.pdf.exe', 'a.xls', 'a.jpg', 'a.doc', 'a.PDF ', '../a.pdf', 'a\\x.pdf', 'a\0x.pdf']) {
+  for (const ext of ['Pdf', 'xlsx', 'DOCX', 'pptX', 'CsV', 'TSV']) assert.equal(ok.importableDocument('test.' + ext), true);
+  for (const name of ['.csv', '../x.tsv', 'abc.csv.exe', '.pdf', '', 'a.pdf.exe', 'a.xls', 'a.jpg', 'a.doc', 'a.PDF ', '../a.pdf', 'a\\x.pdf', 'a\0x.pdf']) {
     assert.equal(ok.importableDocument(name), false, '文件名 ' + name);
     assert.equal(await ok.run(root, { ...sample, name }), '');
   }
