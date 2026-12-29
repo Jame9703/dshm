@@ -870,8 +870,7 @@ function isDirectory(path: string): boolean {
  * `context` 必须由调用方（UI 层）传入：本模块没有 UI，`getContext()` 在这里
  * 拿不到窗口上下文。传进来比在这里猜要诚实。
  *
- * 只允许单选。理由：多选会让「哪几个上传成功了」变成一个需要逐个报错的状态机，
- * 而当前的 UI 只有一个附件列表；在能逐条显示失败原因之前，多选只会制造歧义。
+ * 单选接口保留给单文件调用方。移动输入框通过 pickAttachments 分项接收选择结果。
  */
 export async function pickDocument(context: common.Context): Promise<PickedFile> {
   let uris: string[] = [];
@@ -893,6 +892,59 @@ export async function pickDocument(context: common.Context): Promise<PickedFile>
     return outcomeOf(PickOutcome.CANCELLED, '', '');
   }
   return await readPickedFile(uris[0]);
+}
+
+/** Phone multi-selection. Keep the original single-file APIs for other callers.
+ * Only open one picker-granted URI at a time and await the owner before reading the next one.
+ */
+export async function pickAttachments(context: common.Context, gallery: boolean, current: () => boolean,
+  accept: (file: PickedFile, index: number) => Promise<void>): Promise<void> {
+  const limit = 20;
+  let uris: string[] = [];
+  try {
+    if (gallery) {
+      const photos = new photoAccessHelper.PhotoViewPicker();
+      const options: photoAccessHelper.PhotoSelectOptions = {
+        MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE, maxSelectNumber: limit
+      };
+      const selection = await photos.select(options);
+      uris = selection.photoUris ?? [];
+    } else {
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = limit;
+      const documents = new picker.DocumentViewPicker(context);
+      uris = await documents.select(options);
+    }
+  } catch (err) {
+    const error = err as BusinessError;
+    if (isFolderPickerCancelCode(error.code) || (error.message ?? '').toLowerCase().includes('cancel')) { return; }
+    throw new Error('Picker failed');
+  }
+  for (let i = 0; i < uris.length; i++) {
+    if (!current()) { return; }
+    const uri = uris[i];
+    const name = nameOfUri(uri);
+    let file: fs.File | undefined;
+    let picked = outcomeOf(PickOutcome.FAILED, '', '');
+    try {
+      file = await fs.open(uri, fs.OpenMode.READ_ONLY);
+      if (!current()) { return; }
+      picked = await readScanAttachment(file.fd, name);
+    } catch (_err) {
+      // Keep processing independently granted entries. Do not surface system paths or error payloads.
+    } finally {
+      if (file !== undefined) {
+        try { await fs.close(file); } catch (_err) { /* no further access */ }
+      }
+    }
+    if (!current()) { return; }
+    picked.name = name;
+    picked.uri = uri;
+    if (gallery && picked.outcome === PickOutcome.PICKED && !picked.mediaType.startsWith('image/')) {
+      picked.mediaType = 'image/jpeg';
+    }
+    await accept(picked, i + 1);
+  }
 }
 
 /** 从系统相册选择一张图片并读成附件输入。 */

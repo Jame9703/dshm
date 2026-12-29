@@ -147,8 +147,7 @@ import {
   themeModeOf,
   ThemeMode,
   mimeTypeForName,
-  pickDocument,
-  pickImage,
+  pickAttachments,
   pickFolder,
   takePhoto,
   ReadAloud,
@@ -1128,6 +1127,8 @@ export struct MobileShell {
   @State private composerRevealStep: number = 0;
   private composerRevealTimer: number = -1;
   /** 模型设置 / 会话模式浮层内容的整体入场动画开关。 */
+  @State private attachmentIssues: string[] = [];
+  @State private attachmentAdded: number = 0;
   @State private quoteBody: string = '';
   @State private helpReason: string = '';
   @State private sheetReveal: boolean = false;
@@ -3350,7 +3351,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
-    if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview') { this.closeSheet(); }
+    if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentReport') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
@@ -3392,7 +3393,7 @@ export struct MobileShell {
     }
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
-      if (this.sheet === 'quotePreview' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
+      if (this.sheet === 'attachmentReport' || this.sheet === 'quotePreview' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
         || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
         || this.sheet === 'compactPreview'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
@@ -7925,6 +7926,7 @@ export struct MobileShell {
 
   private resetSheetState(): void {
     this.quoteBody = '';
+    this.attachmentIssues = [];
     this.invalidateNewSessionConfirm();
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     this.sentDocument = undefined;
@@ -8108,6 +8110,7 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
+    if (this.sheet === 'attachmentReport') { return localized(getContext(this), $r('app.string.mobile_batch_title')); }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_view')); }
     if (this.sheet === 'modelHelp') {
       return localized(getContext(this), this.helpReason === 'interrupted' ?
@@ -8257,6 +8260,10 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
+    if (this.sheet === 'attachmentReport') {
+      return getContext(this).resourceManager.getStringSync($r('app.string.mobile_batch_counts').id,
+        this.attachmentAdded, this.attachmentIssues.length);
+    }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_literal')); }
     if (this.sheet === 'modelHelp') {
       if (this.helpReason === 'interrupted') {
@@ -11252,7 +11259,6 @@ export struct MobileShell {
         this.persistMobileDraft(this.homeInput);
       }
     });
-    this.notice = `已添加「${picked.name}」`;
   }
 
   private removeHomeStaged(index: number): void {
@@ -11271,40 +11277,92 @@ export struct MobileShell {
     });
   }
 
-  private async pickHomeStaged(kind: string): Promise<void> {
-    if (this.homeAttachBusy) {
-      return;
+  private async collectAttachments(gallery: boolean, current: () => boolean,
+    add: (file: PickedFile) => Promise<string>): Promise<void> {
+    const issues: string[] = [];
+    let added = 0;
+    const ctx = getContext(this);
+    await pickAttachments(ctx, gallery, current, async (file: PickedFile, index: number): Promise<void> => {
+      if (!current()) { return; }
+      let reason: string = '';
+      if (file.outcome !== PickOutcome.PICKED) {
+        reason = localized(ctx, file.outcome === PickOutcome.TOO_LARGE ?
+          $r('app.string.mobile_batch_limit') : $r('app.string.mobile_batch_failed'));
+      } else {
+        try {
+          reason = await add(file);
+        } catch (_err) {
+          reason = localized(ctx, $r('app.string.mobile_batch_failed'));
+        }
+      }
+      if (!current()) { return; }
+      if (reason) {
+        const label = file.name.replace(/[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 128);
+        issues.push(String(index) + '. ' + label + '\n' + reason);
+      } else {
+        added++;
+      }
+    });
+    if (!current()) { return; }
+    if (issues.length > 0) {
+      this.notice = '';
+      this.attachmentAdded = added;
+      this.attachmentIssues = issues;
+      this.showSheet('attachmentReport');
+    } else if (added > 1) {
+      this.getUIContext().getPromptAction().showToast({
+        message: ctx.resourceManager.getStringSync($r('app.string.mobile_batch_success').id, added)
+      });
     }
+  }
+
+  @Builder
+  AttachmentReportContent() {
+    Column({ space: 12 }) {
+      Scroll() {
+        Column({ space: 12 }) {
+          ForEach(this.attachmentIssues, (reason: string) => {
+            Text(reason).width('100%').fontSize(14).lineHeight(21).fontColor(Light.TEXT)
+          }, (_reason: string, index: number): string => String(index))
+        }.width('100%')
+      }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
+      MobileSheetActions({ actionHeight: 48 }) {
+        Button($r('app.string.mobile_batch_review')).width('100%').height(48).fontColor(Color.White)
+          .fontSize(15).fontWeight(600)
+          .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .onClick((): void => { this.closeSheet(); })
+      }
+    }.width('100%').layoutWeight(1).padding({ left: 16, right: 16, bottom: 14 })
+  }
+
+  private async pickHomeStaged(kind: string): Promise<void> {
+    if (this.homeAttachBusy || this.sending || this.connectBusy) { return; }
     this.closeSheet();
-    const target: MobileHomeDraft = this.homeInput;
+    const target = this.homeInput;
+    const generation = this.connectGeneration;
+    const host = this.activeHostId;
+    const current = (): boolean => this.active && this.homeInput === target && generation === this.connectGeneration &&
+      host === this.activeHostId && host === this.composerHost && !this.detailOpen && this.tab === TAB_HOME;
     this.homeAttachBusy = true;
     this.systemPickerActive = true;
     try {
-      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-      let picked: PickedFile;
-      if (kind === 'file') {
-        picked = await pickDocument(ctx);
-      } else if (kind === 'image') {
-        picked = await pickImage(ctx);
+      if (kind === 'photo') {
+        const photo = await takePhoto(getContext(this) as common.UIAbilityContext);
+        if (!current() || photo.outcome === PickOutcome.CANCELLED) { return; }
+        if (photo.outcome === PickOutcome.PICKED) { this.addHomeStaged(photo); }
+        else { this.notice = photo.reason || localized(getContext(this), $r('app.string.mobile_batch_failed')); }
       } else {
-        picked = await takePhoto(ctx);
+        await this.collectAttachments(kind === 'image', current, async (picked: PickedFile): Promise<string> => {
+          if (!await this.offerDocumentCopy(picked, true) || !current()) {
+            return localized(getContext(this), $r('app.string.mobile_batch_skipped'));
+          }
+          this.addHomeStaged(picked);
+          return '';
+        });
       }
-      this.systemPickerActive = false;
-      if (picked.outcome === PickOutcome.CANCELLED) {
-        return;
-      }
-      if (picked.outcome === PickOutcome.TOO_LARGE || picked.outcome === PickOutcome.FAILED) {
-        this.notice = picked.reason.length > 0 ? picked.reason : '选择失败';
-        return;
-      }
-      if (kind === 'image' && picked.mediaType.indexOf('image/') !== 0) {
-        picked.mediaType = 'image/jpeg';
-      }
-      if (this.homeInput === target && await this.offerDocumentCopy(picked, true) && this.homeInput === target) {
-        this.addHomeStaged(picked);
-      }
-    } catch (e) {
-      this.notice = '添加内容失败';
+    } catch (_err) {
+      if (current()) { this.notice = localized(getContext(this), $r('app.string.mobile_batch_failed')); }
     } finally {
       this.homeAttachBusy = false;
       this.systemPickerActive = false;
@@ -11841,41 +11899,25 @@ export struct MobileShell {
     this.attachBusy = true;
     this.systemPickerActive = true;
     try {
-      const ctx: common.Context = getContext(this);
-      const picked: PickedFile = fromGallery ? await pickImage(ctx) : await pickDocument(ctx);
-      this.systemPickerActive = false;
-      if (picked.outcome === PickOutcome.CANCELLED) {
-        return;
-      }
-      if (picked.outcome === PickOutcome.TOO_LARGE || picked.outcome === PickOutcome.FAILED) {
-        if (generation === this.connectGeneration && sid === this.hub.snapshot().selectedSessionId) {
-          this.notice = picked.reason.length > 0 ? picked.reason : '选择文件失败';
+      const current = (): boolean => this.active && this.detailOpen && targetDraft === this.sessionInput &&
+        targetHost === (this.activeHostId || this.composerHost || '') && draftHost === this.composerHost &&
+        generation === this.connectGeneration && sid === this.composerSession &&
+        sid === this.hub.snapshot().selectedSessionId && !this.snap.subagentReadOnly &&
+        this.archiveBlockStateFor(this.snap) === 0;
+      await this.collectAttachments(fromGallery, current, async (picked: PickedFile): Promise<string> => {
+        if ((!fromGallery && !await this.offerDocumentCopy(picked, false)) || !current()) {
+          return localized(getContext(this), $r('app.string.mobile_batch_skipped'));
         }
-        return;
-      }
-      if (generation !== this.connectGeneration || sid !== this.hub.snapshot().selectedSessionId) {
-        return;
-      }
-      if (!fromGallery && (!await this.offerDocumentCopy(picked, false) || generation !== this.connectGeneration ||
-        sid !== this.hub.snapshot().selectedSessionId)) {
-        return;
-      }
-      const mediaType: string = fromGallery && picked.mediaType.indexOf('image/') !== 0
-        ? 'image/jpeg' : picked.mediaType;
-      const outcome: AttachOutcome = await this.hub.attachLocalFile(picked.name, picked.base64,
-        picked.bytes, mediaType, undefined, picked.uri, picked.workspaceCopy);
-      if (outcome.ok) {
+        const outcome = await this.hub.attachLocalFile(picked.name, picked.base64,
+          picked.bytes, picked.mediaType, undefined, picked.uri, picked.workspaceCopy);
+        if (!outcome.ok) { return localized(getContext(this), $r('app.string.mobile_batch_upload')); }
         this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
-      }
-      const visible: boolean = generation === this.connectGeneration
-        && targetHost === (this.activeHostId || this.composerHost || '')
-        && sid === this.hub.snapshot().selectedSessionId;
-      if (!outcome.ok && visible) {
-        this.notice = `附件「${picked.name}」添加失败：${outcome.reason}`;
-      }
-    } catch (e) {
-      if (generation === this.connectGeneration && sid === this.hub.snapshot().selectedSessionId) {
-        this.notice = '添加附件失败';
+        return '';
+      });
+    } catch (_err) {
+      if (generation === this.connectGeneration && targetDraft === this.sessionInput &&
+        sid === this.hub.snapshot().selectedSessionId) {
+        this.notice = localized(getContext(this), $r('app.string.mobile_batch_failed'));
       }
     } finally {
       this.attachBusy = false;
@@ -28105,7 +28147,9 @@ export struct MobileShell {
         .width('100%')
         .padding({ left: 16, right: 16 })
       }
-      if (this.sheet === 'quotePreview') {
+      if (this.sheet === 'attachmentReport') {
+        this.AttachmentReportContent()
+      } else if (this.sheet === 'quotePreview') {
         this.QuotePreviewContent()
       } else if (this.sheet === 'modelHelp') {
         this.ModelHelpContent()
@@ -28777,6 +28821,7 @@ export struct MobileShell {
             : this.sheet === 'sessionActions' ? 438 : this.sheet === 'sessionExport' ? 530
             : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
             : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
+            : this.sheet === 'attachmentReport' ? Math.min(550, 260 + this.attachmentIssues.length * 66)
             : this.sheet === 'quotePreview' ? 438
             : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)
             : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)

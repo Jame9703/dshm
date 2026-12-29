@@ -127,6 +127,7 @@ export {
   isFolderPickerCancelCode,
   MAX_ATTACHMENT_BYTES,
   PickOutcome,
+  pickAttachments,
   pickDocument,
   pickImage,
   pickFolder,

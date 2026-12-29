@@ -307,6 +307,38 @@
     {
       "name": "mobile_goal_prefix",
       "value": "目标："
+    },
+    {
+      "name": "mobile_batch_title",
+      "value": "未添加的附件"
+    },
+    {
+      "name": "mobile_batch_counts",
+      "value": "已添加 %d 项，未添加 %d 项"
+    },
+    {
+      "name": "mobile_batch_limit",
+      "value": "文件超过单项 16 MiB 上限"
+    },
+    {
+      "name": "mobile_batch_failed",
+      "value": "无法读取，请检查文件是否为空或已移除"
+    },
+    {
+      "name": "mobile_batch_upload",
+      "value": "上传失败，请检查连接后重新选择"
+    },
+    {
+      "name": "mobile_batch_skipped",
+      "value": "已取消添加"
+    },
+    {
+      "name": "mobile_batch_success",
+      "value": "已添加 %d 个附件"
+    },
+    {
+      "name": "mobile_batch_review",
+      "value": "返回草稿"
     }
   ]
 }

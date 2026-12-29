@@ -764,7 +764,7 @@ must(has(shell, 'selectSessionModel') && has(shell, 'ModelSheetContent') && has(
 must(has(shell, 'openPermissionSheet') && has(shell, 'PermissionSheetContent') && has(shell, 'refreshPermissionCatalog') && has(shell, 'setDefaultPermission'), '原生会话支持权限预设选择');
 must(has(shell, 'executeCommand') && has(shell, 'CommandSheetContent') && has(shell, 'findCommandForText'), '原生输入区支持斜杠命令面板与直接执行');
 must(has(shell, 'openWorkspace') && has(shell, 'toggleDirectory') && has(shell, 'openFile') && has(shell, 'FilesSheetContent'), '原生会话支持工作区文件树与文本预览');
-must(has(shell, 'pickDocument') && has(shell, 'attachLocalFile') && has(shell, 'removeAttachment'), '原生输入区支持附件选择/上传/移除');
+must(has(shell, 'pickAttachments') && has(shell, 'collectAttachments') && has(shell, 'attachLocalFile') && has(shell, 'removeAttachment'), '原生输入区支持附件选择/上传/移除');
 must(has(shell, 'steerQueuedItem') && has(shell, 'removeQueuedItem') && has(shell, 'editQueuedItem') &&
   has(shell, 'MobileQueuePanel') && has(shell, 'items: this.snap.queued') && !has(shell, 'queued.slice(0, 2)'),
   '原生会话提供完整队列，可编辑、插话或移除');
