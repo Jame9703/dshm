@@ -1,5 +1,10 @@
 {
   "string": [
+    { "name": "mobile_batch_expired", "value": "附件已变化，请重新选择" },
+    { "name": "mobile_batch_retry", "value": "重试" },
+    { "name": "mobile_batch_temporary", "value": "上传未完成" },
+    { "name": "mobile_batch_retry_failed", "value": "未能添加附件，请检查连接" },
+    { "name": "mobile_batch_keep", "value": "仅保留已添加项" },
     { "name": "mobile_output_limit_hint", "value": "已达输出上限，发送“继续”可接着回答。" },
     { "name": "mobile_plan_enter_failed", "value": "开启计划模式失败" },
     { "name": "mobile_plan_exit_failed", "value": "退出计划模式失败" },

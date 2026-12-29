@@ -9,6 +9,7 @@
  *   4. 离线排队、flushOutbox、首页 sendPreparedPrompt 不污染/不消费会话附件草稿；
  *   5. 同主机重连保留草稿，非手机调用方保持原行为，不存 base64；
  *   6. hasMobileAttachmentDraft 按当前主机查询，供 Shell 过滤空白会话。
+ *   7. 仅未响应的手机上传可重试，原对象定位插入，同名、过期和跨主机回执不串位。
  *
  * Usage: node tools/check-mobile-attachment-scope.mjs [--self-test]
  */
@@ -206,6 +207,101 @@ async function addFile(f, name, staged) {
   return await f.api.attachLocalFile(name, 'BASE64_SECRET_' + name, 11, 'text/plain', staged);
 }
 
+async function verifyUploadRetry(code) {
+  const upload = (api, name, before, staged) =>
+    api.attachLocalFile(name, 'YQ==', 1, 'text/plain', staged, undefined, undefined, undefined, undefined, before);
+  const failure = (code, httpStatus = 0) => ({ok:false,error:{code,httpStatus,message:'QA'}});
+  const transient = failure('carrier/transport');
+  {
+    const f = await createFixture(code);
+    const {api} = f;
+    api.unaryReady = false;
+    assert.equal((await upload(api,'offline')).retryable,true);
+    assert.equal((await upload(api,'home',undefined,[])).retryable,undefined);
+    assert.equal((await api.attachLocalFile('empty','',0,'text/plain')).retryable,undefined);
+    assert.equal(f.state.calls.filter(c=>c.endpoint==='upload').length,0);
+    api.unaryReady = true;
+    for (const code of ['carrier/timeout','carrier/transport','carrier/closed']) {
+      f.reply('upload',()=>failure(code));
+      assert.equal((await upload(api,'retry')).retryable,true,code);
+      assert.equal((await upload(api,'home',undefined,[])).retryable,undefined);
+    }
+    for (const answer of [failure('carrier/transport',400),failure('carrier/transport',503),
+      failure('carrier/timeout',408), failure('carrier/parse'),failure('client/stale'),
+      failure('client/cancelled'),failure('auth/unauthorized'),failure('attachment/invalid'),
+      {ok:false},{ok:true,value:undefined}]) {
+      f.reply('upload',()=>answer);
+      const result = await upload(api,'no-retry');
+      assert.equal(result.ok,false);
+      assert.equal(result.retryable,undefined);
+      assert.equal(result.pending,undefined);
+    }
+    api.conn.uploadImage=async()=>transient;
+    const image=()=>api.attachLocalFile('qa.png','iVBORw0KGgo=',8,'image/png');
+    assert.equal((await image()).retryable,true);
+    api.conn.uploadImage=async()=>{throw Error('unexpected');};
+    assert.equal((await image()).retryable,undefined);
+    assert.deepEqual(activeNames(f),[]);
+    const desktop=await createFixture(code,{mobile:false});
+    desktop.reply('upload',()=>transient);
+    assert.equal((await upload(desktop.api,'other')).retryable,undefined);
+  }
+  {
+    const f=await createFixture(code);
+    const {api}=f;
+    const first=(await upload(api,'same')).pending;
+    f.reply('upload',()=>transient);
+    assert.equal((await upload(api,'second')).retryable,true);
+    f.releaseAll();
+    const last=(await upload(api,'same')).pending;
+    assert.equal(last,api.attachmentList[1]);
+    const calls=f.state.calls.length;
+    assert.equal((await upload(api,'copy',{...last})).ok,false,'不可仅凭同名或同回执定位');
+    assert.equal((await upload(api,'home',last,[])).ok,false);
+    assert.equal(f.state.calls.length,calls);
+    f.reply('upload',reply=>({...reply,value:{...reply.value,receiptId:last.receiptId}}));
+    assert.equal((await upload(api,'duplicate',last)).ok,false);
+    f.releaseAll();
+    const second=(await upload(api,'second',last)).pending;
+    const third=(await upload(api,'third',last)).pending;
+    assert.deepEqual(activeNames(f),['same','second','third','same']);
+    [first,second,third,last].forEach((pending,i)=>assert.equal(api.attachmentList[i],pending));
+    assertNoBase64(f);
+    assert.equal(await api.sendPrompt('ordered'),true);
+    assert.deepEqual(promptParts(f),['ordered',...[first,second,third,last].map(it=>it.receiptId)]);
+  }
+  for (const invalidation of ['removed','receipt','clear','host','session','connection','return']) {
+    const f=await createFixture(code);
+    const {api}=f;
+    const anchor=(await upload(api,'last')).pending;
+    const release=f.pause('upload');
+    const operation=upload(api,'stale',anchor);
+    if (invalidation==='removed') api.removeAttachment(anchor.receiptId);
+    if (invalidation==='receipt') anchor.receiptId='different';
+    if (invalidation==='clear') api.clearAttachments();
+    if (invalidation==='host') {api.bindMobileHost('B'); await api.selectSession('A');}
+    if (invalidation==='session') await api.selectSession('B');
+    if (invalidation==='connection') api.conn={...api.conn};
+    if (invalidation==='return') {await api.selectSession('B'); await api.selectSession('A');}
+    release();
+    const result=await operation;
+    assert.equal(result.ok,false,invalidation);
+    assert.equal(result.retryable,undefined);
+    assert.ok(!activeNames(f).includes('stale'));
+    assert.ok(!parkedNames(f,'','A')?.includes('stale'));
+  }
+  for (const invalidation of ['clear','host','session']) {
+    const f=await createFixture(code);
+    const release=f.pause('upload');
+    const operation=upload(f.api,'late-failure');
+    if (invalidation==='clear') f.api.clearAttachments();
+    if (invalidation==='host') f.api.bindMobileHost('B');
+    if (invalidation==='session') await f.api.selectSession('B');
+    release(transient);
+    assert.equal((await operation).retryable,undefined,invalidation);
+  }
+}
+
 function promptParts(f, index = -1) {
   const prompts = f.state.calls.filter((entry) => entry.endpoint === 'prompt');
   const chosen = index < 0 ? prompts[prompts.length + index] : prompts[index];
@@ -231,6 +327,7 @@ async function verify(source) {
   }
 
   const code = compile(source);
+  await verifyUploadRetry(code);
 
   {
     const f = await createFixture(code);
@@ -597,6 +694,12 @@ async function verify(source) {
 }
 
 const MUTANTS = [
+  ['HTTP 拒绝误判为网络失败','(failure?.httpStatus ?? 0) === 0','true'],
+  ['插入顺序错误','nextInScope.splice(nextInScope.indexOf(before), 0, pendingInScope);','nextInScope.push(pendingInScope);'],
+  ['仅靠回执定位','this.attachmentList.includes(before)','true'],
+  ['忽略回执变化','before.receiptId === anchorReceipt','true'],
+  ['切回同名会话误接收','owner === this.activity && connection === this.conn','connection === this.conn'],
+  ['清空后允许重试','(this.attachmentClearStamps?.get(scopeKey) ?? 0) === clearStamp','true'],
   ['hasMobileAttachmentDraft 永远返回 false',
     'return current !== undefined && current.length > 0;',
     'return false;'],

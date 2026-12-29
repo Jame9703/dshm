@@ -1,0 +1,11 @@
+{
+  "string": [
+    { "name": "mobile_attachment_name_title", "value": "文件名" },
+    { "name": "mobile_attachment_name_subtitle", "value": "仅使用文件名，不包含文件内容" },
+    { "name": "mobile_attachment_name_hint", "value": "长按查看文件名" },
+    { "name": "mobile_attachment_name_copy", "value": "复制文件名" },
+    { "name": "mobile_attachment_name_insert", "value": "插入输入框" },
+    { "name": "mobile_attachment_name_hidden", "value": "文件名已隐藏" },
+    { "name": "mobile_attachment_name_restricted", "value": "此文件名无法复制或插入" }
+  ]
+}

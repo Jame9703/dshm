@@ -226,7 +226,7 @@ async function verify(arkts) {
 }
 
 function verifyShell(text) {
-  const methods = ['aboutToDisappear', 'stopReadAloud', 'toggleReadAloud'].map(name => {
+  const methods = ['aboutToDisappear', 'stopReadAloud', 'clearUploadReport', 'toggleReadAloud'].map(name => {
     const found = text.match(new RegExp('^  (?:private )?' + name + '\\([^\\n]*\\n[\\s\\S]*?^  \\}', 'm'));
     assert.ok(found, name);
     return found[0];

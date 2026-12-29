@@ -8,18 +8,21 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const pickerSource = read('platform/src/main/ets/system/FilePicker.ets');
 const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+const retrySource = read('phone/src/main/ets/mobile/MobileUploadRetry.ets')
+  .replace(/^import type .*;$/gm,'').replace('export class','class');
 function method(name) {
-  const body = shell.match(new RegExp('^  private async '+name+'\\([\\s\\S]*?^  \\}', 'm'));
+  const body = shell.match(new RegExp('^  private (?:async )?'+name+'\\([\\s\\S]*?^  \\}', 'm'));
   assert.ok(body,name);
   return body[0];
 }
 
 async function verify(code) {
   const select = code.match(/^export async function pickAttachments\([\s\S]*?^\}/m)[0].replace('export ','');
-  const app = 'class UI {\n'+['collectAttachments','pickHomeStaged','addAttachment'].map(method).join('\n')+'\n}';
+  const app = retrySource+'\nclass UI {\n'+['collectAttachments','pickHomeStaged','addAttachment',
+    'uploadPickedAttachment','clearUploadReport'].map(method).join('\n')+'\n}';
   const uris = ['first','empty','denied','large','cancel','last'];
   const closed=[], opened=[], seen=[];
-  let active=true, live=0, calls=0, gallery=false;
+  let active=true, live=0, calls=0, gallery=false, snapshotReads=0, snapshotReleases=0;
   class Picker {
     async select(options) {
       calls++;
@@ -39,7 +42,16 @@ async function verify(code) {
     },async close(f){closed.push(f.fd);live--;}},
     nameOfUri:uri=>uri,outcomeOf:value,
     PickOutcome:{PICKED:'ok',FAILED:'bad',TOO_LARGE:'large',CANCELLED:'cancelled'},
-    stageDraftFile:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
+    stageDraftFile:async(fd,name)=>{
+      const file=value(fd==='empty'?'bad':fd==='large'?'large':'ok',name);
+      if(gallery && fd==='cancel'){
+        file.base64='';
+        file.snapshot={read:async()=>{snapshotReads++;return Uint8Array.of(97,98,99);},
+          release:()=>{snapshotReleases++;}};
+      }
+      return file;
+    },
+    util:{Base64Helper:class {async encodeToString(data){return Buffer.from(data).toString('base64');}}},
     readScanAttachment:async(fd,name)=>value(fd==='empty'?'bad':fd==='large'?'large':'ok',name),
     isFolderPickerCancelCode:()=>false, TAB_HOME:'home',
     getContext:()=>({resourceManager:{getStringSync:(_id,a,b)=>a+'/'+b}}),
@@ -59,7 +71,11 @@ async function verify(code) {
   const ui=Object.assign(new api.UI(),{
     active:true,tab:'home',homeInput:{},activeHostId:'',composerHost:'',composerSession:'A',connectGeneration:1,
     snap:{selectedSessionId:'A'},sessionInput:{},hub:{snapshot:()=>({selectedSessionId:owner}),
-      attachLocalFile:async(name,_b,_size,type)=>{attached.push([name,type]);return {ok:name!=='cancel'};}},
+      mobileAttachmentDraftRevision:()=>attached.length,
+      attachLocalFile:async(name,_b,_size,type)=>{
+        attached.push([name,type]);
+        return name==='cancel' ? {ok:false,retryable:true} : {ok:true,pending:{name,receiptId:'r'+attached.length}};
+      }},
     archiveBlockStateFor:()=>0,
     offerDocumentCopy:async f=>f.name!=='cancel', addHomeStaged:f=>added.push(f.name),
     closeSheet(){this.sheet='';},showSheet(name){this.sheet=name;},
@@ -70,13 +86,24 @@ async function verify(code) {
   assert.equal(ui.sheet,'attachmentReport');
   assert.equal(ui.attachmentAdded,2);
   assert.equal(ui.attachmentIssues.length,4);
-  assert.ok(!ui.attachmentIssues.join('').includes('private path'));
+  assert.ok(!JSON.stringify(ui.attachmentIssues).includes('private path'));
   assert.equal(ui.homeAttachBusy,false);
   ui.detailOpen=true;
   gallery=true;
   await ui.addAttachment(true);
   assert.deepEqual(attached,[['first','image/jpeg'],['cancel','image/jpeg'],['last','image/jpeg']]);
   assert.equal(ui.attachmentIssues.length,4);
+  assert.equal(snapshotReads,1,'the local session must also stage large files without retaining base64');
+  assert.equal(snapshotReleases,0,'keep a retryable selection while the report is open');
+  assert.equal(ui.uploadRevision,3);
+  assert.deepEqual([...ui.issueIndices],[2,3,4,5]);
+  assert.deepEqual([...ui.retryableIndices],[5]);
+  assert.equal(ui.uploadRetry.has(5),true,'only a failed upload retains the picker selection');
+  for(const i of [1,2,3,4,6]) assert.equal(ui.uploadRetry.has(i),false);
+  const report=ui.uploadRetry;
+  ui.clearUploadReport();
+  assert.equal(report.has(5),false);
+  assert.equal(snapshotReleases,1,'close the unclaimed snapshot exactly once');
   ui.hub.attachLocalFile=async name=>{owner='B';attached.push([name]);return {ok:true};};
   await ui.addAttachment(true);
   assert.equal(attached.length,4);

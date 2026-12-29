@@ -363,6 +363,10 @@ export interface AttachOutcome {
   name: string;
   /** 失败原因（可直接展示；成功时为空串） */
   reason: string;
+  /** 手机会话页上传成功后保留原对象，供同批重试定位。 */
+  pending?: PendingAttachment;
+  /** 仅已取得文件内容，且当前手机会话的上传未得到网络响应时可重试。 */
+  retryable?: boolean;
 }
 
 /**
@@ -6718,10 +6722,11 @@ export class SessionHub {
    * @param name 展示名（Host 会再消毒一次）
    * @param base64 文件字节的规范 base64（由 `platform.pickDocument` 产出）
    * @param bytes 精确字节数（仅用于界面展示）
+   * @param before 同批重试时，插入到仍属于当前草稿的后续成功项之前。
    */
   async attachLocalFile(name: string, base64: string, bytes: number,
     mediaType: string, staged?: PendingAttachment[], previewUri?: string, workspaceCopy?: string,
-    workspaceDocument?: string, selection?: PickedFile): Promise<AttachOutcome> {
+    workspaceDocument?: string, selection?: PickedFile, before?: PendingAttachment): Promise<AttachOutcome> {
     if (this.selectedSubagentParentId) {
       return { ok: false, name: name, reason: '子智能体会话不接受文件附件。' };
     }
@@ -6730,7 +6735,18 @@ export class SessionHub {
     if (agentId.length === 0) {
       return { ok: false, name: name, reason: '请先选择一个会话：附件回执绑定在会话作用域上。' };
     }
+    const scoped: boolean = this.mobileAttachmentScoped === true && staged === undefined;
+    const canRetry: boolean = scoped && base64.length > 0 && Number.isSafeInteger(bytes) && bytes > 0;
+    const anchorReceipt: string = before?.receiptId ?? '';
+    const anchorCurrent = (): boolean => before === undefined || (scoped && anchorReceipt.length > 0 &&
+      before.receiptId === anchorReceipt && this.attachmentList.includes(before));
+    if (!anchorCurrent()) {
+      return { ok: false, name: name, reason: '待发附件已变化，请重新选择文件。' };
+    }
     if (!this.unaryReady) {
+      if (canRetry) {
+        return { ok: false, name: name, reason: '当前离线，连接恢复后可重试。', retryable: true };
+      }
       return { ok: false, name: name, reason: '当前离线，无法上传附件。连接恢复后请重新选择文件。' };
     }
     // 本机手机作用域下的受支持图片优先走原始字节图片上传（包含首页 staged 暂存），
@@ -6745,7 +6761,8 @@ export class SessionHub {
         : /^UklGR[g-v].{4}[BFJNRVZdhlptx159]XRUJQ/.test(head) ? 'image/webp' : '';
       localImage = detected.length > 0 && detected === mediaType;
     }
-    const scoped: boolean = this.mobileAttachmentScoped === true && staged === undefined;
+    const owner: SessionActivity = this.activity;
+    const connection: Connection = this.conn;
     const scopeHost: string = this.mobileHostId;
     const scopeKey: string = scopeHost.length + ':' + scopeHost + ':' + agentId;
     let clearStamp: number = 0;
@@ -6773,11 +6790,23 @@ export class SessionHub {
       result = await this.conn.call(fileUploadEndpoint(), payload);
     }
     if (scoped) {
+      const current: boolean = revision === this.hostRevision && scopeHost === this.mobileHostId &&
+        owner === this.activity && connection === this.conn && agentId === this.selectedSessionId &&
+        !this.selectedSubagentParentId && anchorCurrent();
+      if (before !== undefined && !current) {
+        return { ok: false, name: name, reason: '待发附件已变化，请重新选择文件。' };
+      }
       if (!result.ok) {
         const failure = result.error;
         const code: string = failure === undefined ? 'unknown' : failure.code;
         const message: string = failure === undefined ? '' : failure.message;
         this.record(`upload fail ${code}`);
+        // carrier/transport 也用于 HTTP 拒绝，只有未收到响应的链路错误允许保留重试。
+        if (canRetry && current && (this.attachmentClearStamps?.get(scopeKey) ?? 0) === clearStamp &&
+          (failure?.httpStatus ?? 0) === 0 &&
+          (code === 'carrier/transport' || code === 'carrier/timeout' || code === 'carrier/closed')) {
+          return { ok: false, name: name, reason: friendlyFailure(code, message), retryable: true };
+        }
         return { ok: false, name: name, reason: friendlyFailure(code, message) };
       }
       const uploadedInScope: FileUploadValue | undefined = projectFileUpload(result.value);
@@ -6797,6 +6826,10 @@ export class SessionHub {
       if (latestStamp !== clearStamp) {
         this.record('upload dropped: draft cleared');
         return { ok: false, name: name, reason: '附件草稿已清空' };
+      }
+      if (before !== undefined && this.attachmentList.some((file: PendingAttachment): boolean =>
+        file.receiptId === uploadedInScope.receiptId)) {
+        return { ok: false, name: name, reason: '上传回执重复，请重新选择文件。' };
       }
       const pendingInScope: PendingAttachment = {
         receiptId: uploadedInScope.receiptId,
@@ -6849,7 +6882,11 @@ export class SessionHub {
       const sameSession: boolean = agentId === this.selectedSessionId;
       if (sameHost && sameSession) {
         const nextInScope: PendingAttachment[] = this.attachmentList.slice();
-        nextInScope.push(pendingInScope);
+        if (before === undefined) {
+          nextInScope.push(pendingInScope);
+        } else {
+          nextInScope.splice(nextInScope.indexOf(before), 0, pendingInScope);
+        }
         this.attachmentList = nextInScope;
       } else {
         // 切换会话/主机过程中迟到的成功回执：只落到发起上传时的主机+会话草稿，不污染当前会话。
@@ -6865,7 +6902,7 @@ export class SessionHub {
       this.attachmentRevision++;
       this.notify();
       this.record(`upload ok ${uploadedInScope.file.name} ${uploadedInScope.file.bytes}B`);
-      return { ok: true, name: uploadedInScope.file.name, reason: '' };
+      return { ok: true, name: uploadedInScope.file.name, reason: '', pending: pendingInScope };
     }
     if (revision !== this.hostRevision || agentId !== this.selectedSessionId) {
       return { ok: false, name: name, reason: '请先选择一个会话再添加附件' };

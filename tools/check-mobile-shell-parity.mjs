@@ -53,6 +53,7 @@ const PURE_SHARED = new Set([
  */
 const PHONE_ONLY = new Set([
   'mobile/MarkdownView.ets',
+  'mobile/MobileAttachmentName.ets',
   'mobile/MobileChangeReview.ets',
   'mobile/MobileCompactPreview.ets',
   'mobile/MobileControls.ets',
@@ -102,6 +103,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileRecallDetails.ets',
   'mobile/MobileTurnPanels.ets',
   'mobile/MobileTurnOutline.ets',
+  'mobile/MobileUploadRetry.ets',
   'mobile/MobileScheduleClient.ets',
   'mobile/MobileSchedulePanel.ets',
   'mobile/MobileToolDiff.ets',
