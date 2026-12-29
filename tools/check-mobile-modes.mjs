@@ -31,7 +31,7 @@ function compile(service, model) {
     ...['commandsExecutePayload', 'commandsExecuteEndpoint', 'filePart'].map(n => body(wire, n)),
     ...['notice', 'noticeWith', 'firstStringOf', 'goalTextFromReply'].map(n => body(service, n)),
     'class Hub {',
-    ...['refreshGoal', 'writeGoal', 'createGoal', 'editGoal', 'pauseGoal', 'resumeGoal', 'clearGoal',
+    ...['confirmGoalActivation', 'refreshGoal', 'writeGoal', 'createGoal', 'editGoal', 'pauseGoal', 'resumeGoal', 'clearGoal',
       'handleForwardedEvent', 'executeCommand', 'consumeSubmittedFiles'].map(n => body(service, n, true)),
     '}', '({SessionActivity, Hub})'
   ].join('\n').replaceAll('export ', '');
@@ -91,6 +91,62 @@ function verifyAutomaticSources(service) {
 async function verify(service, model) {
   verifyAutomaticSources(service);
   const classes = compile(service, model);
+  {
+    const { api, calls, replies } = fixture(classes);
+    const a = api.activity;
+    api.notify = () => api.confirmGoalActivation();
+    const project = revision => {
+      const { activation, ...snapshot } = goal(revision);
+      a.setGoal({ goal: snapshot, roundsStarted: 4 });
+      api.notify();
+    };
+    a.setGoal(goal(1));
+    project(1);
+    assert.equal(a.goalActivation, 'armed');
+    assert.equal(calls.length, 0);
+    const first = Promise.withResolvers();
+    replies.push(first.promise);
+    project(2);
+    assert.equal(a.goalActivation, '', '同阶段新版不得继承旧版本激活状态');
+    project(2);
+    assert.equal(calls.length, 1, '同版本投影只读一次');
+    a.setGoalActivation(goal(2, 'active', 'disarmed'));
+    first.resolve(ok(goal(2)));
+    await new Promise(setImmediate);
+    assert.equal(a.goalActivation, 'disarmed', '激活事件先于确认回包到达');
+    replies.push(ok(goal(2)));
+    project(3);
+    await new Promise(setImmediate);
+    assert.equal(a.goalActivation, '');
+    assert.equal(a.goalRevision, 3);
+    replies.push(ok(goal(4)));
+    project(4);
+    await new Promise(setImmediate);
+    assert.equal(a.goalActivation, 'armed');
+    assert.equal(a.goalRoundsStarted, 4);
+    replies.push({ ok: false, error: { code: 'failed' } });
+    project(5);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 4, '读取失败不重复触发');
+    assert.equal(a.goalActivation, '');
+    const edit = Promise.withResolvers();
+    replies.push(edit.promise, ok(goal(6, 'active', 'disarmed')));
+    const writing = api.editGoal('新目标', 'g', 5, 9);
+    project(6);
+    assert.equal(calls.at(-1)[0], 'goals/edit');
+    edit.resolve(ok(goal(6)));
+    await writing;
+    await new Promise(setImmediate);
+    assert.equal(a.goalActivation, 'disarmed', '写入期间先到的投影在回执后确认');
+    const cleared = Promise.withResolvers();
+    replies.push(cleared.promise);
+    project(7);
+    a.setGoal(null);
+    cleared.resolve(ok(goal(7)));
+    await new Promise(setImmediate);
+    assert.equal(a.goalId, '');
+    assert.equal(a.goalActivation, '');
+  }
   const { api, calls, replies } = fixture(classes);
   const state = api.activity;
   // 与 control 和 follow 相同，按投影键各自维护 seq。
@@ -246,6 +302,7 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(verify(mutant, activity), assert.AssertionError, '未能检出 ' + from);
   }
   for (const [from, to] of [['seq <= (this.revisions.get(key) ?? -1)', 'false'],
+    ['same && phase === this.goalPhase', 'id === this.goalId && phase === this.goalPhase'],
     ['this.planPending = pending', 'this.planPending = false'], ['this.goalText = phase', 'this.goalText = false && phase']]) {
     const mutant = activity.replace(from, to);
     assert.notEqual(mutant, activity);

@@ -1717,6 +1717,7 @@ export class SessionHub {
   }
 
   private notify(): void {
+    if (this.activity.goalActivationNeeded) { this.confirmGoalActivation(); }
     const snap: HubSnapshot = this.snapshot();
     for (let i = 0; i < this.listeners.length; i++) {
       this.listeners[i](snap);
@@ -6095,7 +6096,15 @@ export class SessionHub {
   }
 
   /** 无目标的合法结果是 undefined。目标变更、激活事件或切换会话会使在途读取过期。 */
-  async refreshGoal(): Promise<void> {
+  private confirmGoalActivation(): void {
+    const owner: SessionActivity = this.activity;
+    if (!owner.goalActivationNeeded || owner.goalWriting || !this.unaryReady || !this.selectedSessionId) return;
+    // Consume once per projection revision. A failed confirmation must not loop on notify().
+    owner.goalActivationNeeded = false;
+    this.refreshGoal(true).catch((_err: Object): void => {});
+  }
+
+  async refreshGoal(activationOnly: boolean = false): Promise<void> {
     const agent: string = this.selectedSessionId;
     if (!this.unaryReady || agent.length === 0) {
       return;
@@ -6109,6 +6118,7 @@ export class SessionHub {
       this.notify();
       return;
     }
+    owner.goalActivationNeeded = false;
     const read: number = ++owner.goalReadId;
     const result: RpcResult = await this.conn.call(GOALS_GET_ENDPOINT, args);
     if (revision !== this.hostRevision || agent !== this.selectedSessionId ||
@@ -6120,6 +6130,10 @@ export class SessionHub {
       const code: string = f === undefined ? 'unknown' : f.code;
       this.goalNote = '目标读取失败：' + friendlyFailure(code, f === undefined ? '' : f.message);
       this.record('goals/get fail ' + code);
+    } else if (activationOnly) {
+      // A late or empty reply cannot replace the durable projection or revive a deleted goal.
+      if (!result.value || !owner.setGoalActivation(result.value)) return;
+      this.goalNote = '';
     } else if (owner.setGoal(result.value)) {
       this.goalNote = '';
     } else if (owner.goalId.length === 0) {
@@ -6229,6 +6243,7 @@ export class SessionHub {
       return noticeWith(success, 'objective', owner.goalText);
     } finally {
       owner.goalWriting = false;
+      if (owner === this.activity && owner.goalActivationNeeded) { this.confirmGoalActivation(); }
     }
   }
 

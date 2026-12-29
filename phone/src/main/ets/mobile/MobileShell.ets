@@ -11426,6 +11426,9 @@ export struct MobileShell {
     this.goalRoundsDraft = this.editingGoalId && this.snap.goalMaxRounds > 0 ? String(this.snap.goalMaxRounds) : '';
     this.homeGoalDraft = this.snap.goalText;
     this.showSheet('sessionGoal');
+    if (this.snap.goalPhase === 'active' && !this.snap.goalActivation && this.snap.connected) {
+      this.hub.refreshGoal(true).catch((_err: Object): void => {});
+    }
   }
 
   private currentGoalEditor(request: number): boolean {
@@ -18833,6 +18836,9 @@ export struct MobileShell {
     }
     if (this.snap.goalPhase === 'paused') {
       return $r('app.string.mobile_goal_paused');
+    }
+    if (this.snap.goalPhase === 'active' && !this.snap.goalActivation) {
+      return $r('app.string.mobile_goal_unconfirmed');
     }
     return this.canResumeGoal() ? $r('app.string.mobile_goal_ready') : $r('app.string.mobile_goal_running');
   }

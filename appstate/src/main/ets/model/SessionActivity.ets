@@ -504,6 +504,7 @@ export class SessionActivity {
   goalRevision: number = 0;
   goalPhase: string = '';
   goalActivation: string = '';
+  goalActivationNeeded: boolean = false;
   goalBlockedReason: string = '';
   goalRoundsStarted: number = 0;
   goalMaxRounds: number = 0;
@@ -530,8 +531,10 @@ export class SessionActivity {
       return false;
     }
     const same: boolean = id === this.goalId && revision === this.goalRevision;
-    const samePhase: boolean = id === this.goalId && phase === this.goalPhase;
+    // The durable projection omits process-local activation. Never carry it across revisions.
+    const samePhase: boolean = same && phase === this.goalPhase;
     const activation: string = getString(value, 'activation') ?? (samePhase ? this.goalActivation : '');
+    this.goalActivationNeeded = phase === 'active' && !activation && (!samePhase || this.goalActivationNeeded);
     if (!same || activation !== this.goalActivation) {
       this.goalReadId++;
       this.goalChangeId++;
@@ -555,6 +558,7 @@ export class SessionActivity {
       return false;
     }
     this.goalReadId++;
+    this.goalActivationNeeded = false;
     this.goalActivation = activation;
     return true;
   }

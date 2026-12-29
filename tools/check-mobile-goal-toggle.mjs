@@ -258,6 +258,7 @@ async function verify(source, resourceText) {
 
     const unknown = fixture(Shell, { snap: { goalActivation: '' } });
     assert.equal(unknown.ui.goalCanPause(), false);
+    assert.equal(unknown.ui.goalBarStateLabel(), 'mobile_goal_unconfirmed');
     assert.equal(unknown.ui.goalToggleEnabled(), false, 'active 且激活未知时暂停禁用');
     assert.equal(unknown.ui.goalToggleHint(), 'mobile_goal_pause_pending');
 

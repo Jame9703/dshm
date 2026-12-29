@@ -93,6 +93,10 @@
       "value": "切换中"
     },
     {
+      "name": "mobile_goal_unconfirmed",
+      "value": "状态待确认"
+    },
+    {
       "name": "mobile_goal_running",
       "value": "进行中"
     },
