@@ -829,6 +829,9 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
     }
     return sameAttachmentList(a.item.userAttachments, b.item.userAttachments);
   }
+  if (a.role === 'retry') {
+    return a.item.id === b.item.id && a.retryStage === b.retryStage && a.retryDue === b.retryDue;
+  }
   if (a.role === 'compaction') {
     return sameConversationItem(a.item, b.item);
   }

@@ -507,6 +507,8 @@ export interface HubSnapshot {
   sessionReadingReady: boolean;
   /** 当前会话已加载历史正文中实际出现的 turn/end 最新编号；不用服务端未送达的进度。 */
   visibleCompletedTurn: number;
+  activeRetrySeq: number;
+  retryDeadline: number;
   /** 技能清单（E135）与其读取结论（结论非空时界面必须显示它，不能假装"没有技能"） */
   skills: SkillRow[];
   skillNote: string;
@@ -1664,6 +1666,8 @@ export class SessionHub {
         ? new Map<string, SessionReadingRow>() : this.readingModel.rowsSnapshot(),
       sessionReadingReady: this.readingModel === undefined ? false : this.readingModel.ready,
       visibleCompletedTurn: this.visibleCompletedTurn ?? 0,
+      activeRetrySeq: this.activity.activeRetrySeq,
+      retryDeadline: this.activity.retryDeadline,
       skills: this.skillRows,
       skillNote: this.skillNote,
       presets: this.presetRows,
@@ -8980,6 +8984,42 @@ function submittedPlanOf(eventType: string, data: Object | undefined): Submitted
   return { callId: callId, title: match[1], markdown: markdown };
 }
 
+function providerFailureKind(error: Object | undefined): string {
+  // A provider message can contain request headers, identifiers and local paths.
+  // Preserve only the user-facing category, never the provider's raw error.
+  const code = getString(error, 'code') ?? '';
+  const status = getNumber(error, 'status') ?? 0;
+  const message = (getString(error, 'message') ?? '').slice(0, 512);
+  if (code === 'ACCOUNT_SIGNED_OUT') {
+    return 'signedOut';
+  } else if (code === 'ACCOUNT_SIGN_IN_REQUIRED') {
+    return 'signIn';
+  } else if (code === 'INTERRUPTED') {
+    return 'interrupted';
+  } else if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA' || status === 402) {
+    return 'quota';
+  } else if (code === 'RATE_LIMIT' || status === 429) {
+    return 'rate';
+  } else if (code === 'NETWORK' || code === 'TRANSPORT' || code === 'TIMEOUT' || status === 408) {
+    return 'network';
+  } else if (code === 'SERVER' || (status >= 500 && status < 600)) {
+    return 'service';
+  } else if (/insufficient (?:ai )?(?:credits|quota|balance)|quota exhausted|额度(?:已用尽|不足)|余额不足/i.test(message)) {
+    // This is the provider's refusal for one request, not a balance lookup.
+    return 'quota';
+  } else if (code === 'AUTH' || status === 401 || status === 403) {
+    return 'auth';
+  } else if (code === 'EMPTY_RESPONSE') {
+    return 'empty';
+  } else if (code === 'INVALID_TOOL_ARGUMENTS') {
+    return 'toolArgs';
+  } else if (code === 'STREAM_CLOSED') {
+    return 'stream';
+  } else {
+    return 'other';
+  }
+}
+
 /** 严格校验 `subagent/catalog` 的 childId：仅接受受限 ASCII 标识，拒绝空白、控制、路径分隔与不可见字符。 */
 function validSubagentChildId(value: string | undefined): boolean {
   return value !== undefined && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/.test(value);
@@ -9000,6 +9040,31 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const data: Object | undefined = getRecord(event, 'data');
   const shape: SessionEventShape | undefined = eventShapeOf(eventType);
 
+  if (eventType === 'llm/retry' || eventType === 'llm/retry-started') {
+    const chain = getString(data, 'retryId') ?? '';
+    const turn = getNumber(data, 'turn') ?? -1;
+    const step = getNumber(data, 'step') ?? -1;
+    const attempt = getNumber(data, 'retry') ?? 0;
+    if (!chain.trim() || chain.length > 256 || !Number.isSafeInteger(seq) || seq < 1 ||
+      !Number.isSafeInteger(turn) || turn < 1 || !Number.isSafeInteger(step) || step < 0 ||
+      !Number.isSafeInteger(attempt) || attempt < 1) { return undefined; }
+    const started = eventType === 'llm/retry-started';
+    const mode = getString(data, 'mode');
+    const maximum = started || mode === 'always' ? 0 : getNumber(data, 'maxRetries') ?? 0;
+    const delay = started ? 0 : getNumber(data, 'delayMs') ?? -1;
+    const cause = getRecord(data, 'failure');
+    if (!started && (!cause || !Number.isFinite(delay) || delay < 0 || delay > 2147483647 ||
+      (mode !== 'always' && (mode !== 'normal' || !Number.isSafeInteger(maximum) || maximum < attempt)))) {
+      return undefined;
+    }
+    const retry = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
+    retry.speaker = Speaker.SYSTEM;
+    retry.internal = true;
+    retry.modelRetry = { chain, turn, step, seq, attempt, maximum, delay,
+      cause: started ? '' : providerFailureKind(cause), started };
+    return retry;
+  }
+
   // Keep only the explicit user-cancel boundary. A host restart, a failed
   // request and a model-authored string must never masquerade as a user stop.
   if (eventType === 'turn/end' && Number.isSafeInteger(seq) && seq > 0) {
@@ -9012,43 +9077,10 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       return interrupted;
     }
     if (getString(reason, 'kind') === 'error') {
-      // A provider message can contain request headers, identifiers and local paths.
-      // Preserve only the user-facing category, never the provider's raw error.
-      const error = getRecord(reason, 'error');
-      const code = getString(error, 'code') ?? '';
-      const status = getNumber(error, 'status') ?? 0;
-      const message = (getString(error, 'message') ?? '').slice(0, 512);
       const failure = makeItem('ev-' + seq, TrajectoryKind.MESSAGE, time);
       failure.speaker = Speaker.SYSTEM;
       failure.internal = true;
-      if (code === 'ACCOUNT_SIGNED_OUT') {
-        failure.turnFailure = 'signedOut';
-      } else if (code === 'ACCOUNT_SIGN_IN_REQUIRED') {
-        failure.turnFailure = 'signIn';
-      } else if (code === 'INTERRUPTED') {
-        failure.turnFailure = 'interrupted';
-      } else if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA' || status === 402) {
-        failure.turnFailure = 'quota';
-      } else if (code === 'RATE_LIMIT' || status === 429) {
-        failure.turnFailure = 'rate';
-      } else if (code === 'NETWORK' || code === 'TRANSPORT' || code === 'TIMEOUT' || status === 408) {
-        failure.turnFailure = 'network';
-      } else if (code === 'SERVER' || (status >= 500 && status < 600)) {
-        failure.turnFailure = 'service';
-      } else if (/insufficient (?:ai )?(?:credits|quota|balance)|quota exhausted|额度(?:已用尽|不足)|余额不足/i.test(message)) {
-        // This is the provider's refusal for one request, not a balance lookup.
-        failure.turnFailure = 'quota';
-      } else if (code === 'AUTH' || status === 401 || status === 403) {
-        failure.turnFailure = 'auth';
-      } else if (code === 'EMPTY_RESPONSE') {
-        failure.turnFailure = 'empty';
-      } else if (code === 'INVALID_TOOL_ARGUMENTS') {
-        failure.turnFailure = 'toolArgs';
-      } else if (code === 'STREAM_CLOSED') {
-        failure.turnFailure = 'stream';
-      } else {
-        failure.turnFailure = 'other';
-      }
+      failure.turnFailure = providerFailureKind(getRecord(reason, 'error'));
       return failure;
     }
     if (getString(reason, 'kind') === 'aborted' && getString(getRecord(reason, 'reason'), 'kind') === 'user') {

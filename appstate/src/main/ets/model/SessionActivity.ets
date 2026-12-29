@@ -322,6 +322,30 @@ export class SessionActivity {
   todos: TurnTodo[] = [];
 
   /** session/list 不带清单，按事件序号合并 follow、page 和 control，禁止前插覆盖最新轮次。 */
+  // Keep one local deadline per session. History prepends and duplicate frames must not restart it.
+  activeRetrySeq: number = 0;
+  retryDeadline: number = 0;
+  private retryBoundary: number = 0;
+
+  private acceptRetryEvent(event: Object): void {
+    const type = getString(event, 'type');
+    if (type !== 'llm/retry' && type !== 'turn/start' && type !== 'step/start' &&
+      type !== 'step/end' && type !== 'turn/end' && type !== 'assistant/message') { return; }
+    const seq = getNumber(event, 'seq') ?? 0;
+    if (!Number.isSafeInteger(seq) || seq <= this.retryBoundary) { return; }
+    if (type === 'llm/retry') {
+      const data = getRecord(event, 'data');
+      const delay = getNumber(data, 'delayMs') ?? -1;
+      if (!getString(data, 'retryId') || !Number.isFinite(delay) || delay < 0 || delay > 2147483647) { return; }
+      this.activeRetrySeq = seq;
+      this.retryDeadline = Date.now() + delay;
+    } else {
+      this.activeRetrySeq = 0;
+      this.retryDeadline = 0;
+    }
+    this.retryBoundary = seq;
+  }
+
   private acceptTodoEvent(event: Object): void {
     const type = getString(event, 'type');
     if (type !== 'turn/start' && type !== 'todo/write') { return; }
@@ -369,6 +393,7 @@ export class SessionActivity {
     for (const record of records) {
       const event = getRecord(record, 'event');
       if (event === undefined) { continue; }
+      this.acceptRetryEvent(event);
       this.acceptTodoEvent(event);
       if (this.headOpen) { this.rememberHead(event); }
       meter.accept(event, this.replyTokens, this.replyForkSeq, this.replyUsage);
@@ -388,6 +413,7 @@ export class SessionActivity {
   }
 
   event(value: Object): void {
+    this.acceptRetryEvent(value);
     this.acceptTodoEvent(value);
     // follow 可能先于 control 到达；新一轮已开始时不要再呈现上一轮的重试入口。
     if (getString(value, 'type') === 'turn/start') {

@@ -3371,7 +3371,9 @@ export struct MobileShell {
       this.clearStopRequest();
     }
     this.previousSnapshot = snapshot;
-    const historyChanged: boolean = selectionChanged || !previous || previous.trajectory !== snapshot.trajectory;
+    const historyChanged: boolean = selectionChanged || !previous || previous.trajectory !== snapshot.trajectory ||
+      previous.activeRetrySeq !== snapshot.activeRetrySeq || (!!snapshot.activeRetrySeq &&
+        (previous.running !== snapshot.running || previous.connected !== snapshot.connected));
     const pendingChanged: boolean = selectionChanged || !previous || previous.pending !== snapshot.pending;
     const settingsChanged: boolean = !previous || previous.settings !== snapshot.settings;
     // 只有运行中的会话使用轨迹补齐子任务。阅读已完成的历史不必重新遍历所有工作区。
@@ -12659,6 +12661,7 @@ export struct MobileShell {
     // 单趟索引：真实轮次 -> 当前卡，避免为每个成功工具回执扫描全部历史条目。
     const changeOwners: Map<number, ConversationEntry> = new Map<number, ConversationEntry>();
     let highestChangeTurn: number = 0;
+    let retries: Map<string, ConversationEntry> | undefined = undefined;
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
     for (let i = 0; i < trajectory.length; i++) {
       const item: TrajectoryItem = trajectory[i];
@@ -12704,6 +12707,33 @@ export struct MobileShell {
           }
         }
         out.push(newConversationEntry(`workflow:${item.id}`, 'workflow', item.at, item));
+        continue;
+      }
+      const retry = item.modelRetry;
+      if (retry) {
+        const prior = retries?.get(retry.chain);
+        const attempt = prior?.item.modelRetry;
+        if (retry.started) {
+          if (prior && attempt && attempt.attempt === retry.attempt && attempt.turn === retry.turn &&
+            attempt.step === retry.step && retry.seq > attempt.seq) {
+            prior.retryStage = (prior.retryStage === 'waiting' || prior.retryStage === 'running') ? 'running' : 'started';
+            prior.retryDue = 0;
+          }
+          continue;
+        }
+        if (attempt && attempt.seq >= retry.seq) { continue; }
+        const row = prior ?? newConversationEntry('retry:' + item.id, 'retry', item.at, item);
+        if (!prior) {
+          if (current && conversationEntryHasContent(current)) { out.push(current); }
+          current = undefined;
+          if (!retries) { retries = new Map<string, ConversationEntry>(); }
+          retries.set(retry.chain, row);
+          out.push(row);
+        }
+        row.item = item;
+        const active = this.snap.activeRetrySeq === retry.seq;
+        row.retryStage = !active ? 'cancelled' : this.snap.connected && this.snap.running ? 'waiting' : 'scheduled';
+        row.retryDue = row.retryStage === 'waiting' ? this.snap.retryDeadline : 0;
         continue;
       }
       if (item.stoppedByUser || item.turnFailure) {
@@ -17496,6 +17526,54 @@ export struct MobileShell {
     }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
   }
 
+  private openEntryHelp(entry: ConversationEntry): void {
+    // Stable row keys survive page merges that replace the original trajectory object.
+    if (!this.detailOpen || !this.entriesReady || !entry.key || this.sheet || this.sheetDismissing) { return; }
+    const row = this.cachedEntries.find((candidate: ConversationEntry): boolean =>
+      candidate.key === entry.key && candidate.role === entry.role);
+    const reason = row?.role === 'retry' ? row.item.modelRetry?.cause : row?.item.turnFailure;
+    if (reason) { this.openModelHelp(reason); }
+  }
+
+  private retryTitle(entry: ConversationEntry): Resource {
+    if (entry.retryStage === 'waiting' || entry.retryStage === 'running') { return $r('app.string.mobile_retry_running'); }
+    if (entry.retryStage === 'cancelled') { return $r('app.string.mobile_retry_cancelled'); }
+    if (entry.retryStage === 'started') { return $r('app.string.mobile_retry_started'); }
+    return $r('app.string.mobile_retry_scheduled');
+  }
+
+  @Builder
+  ModelRetryRow(entry: ConversationEntry) {
+    Column({ space: 7 }) {
+      Row({ space: 7 }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(15).fontColor([Light.TEXT_SECONDARY])
+        Text(this.retryTitle(entry)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+        Text(String(entry.item.modelRetry?.attempt) + '/' + (entry.item.modelRetry?.maximum || '∞'))
+          .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+        if (entry.retryStage === 'waiting') {
+          MobileRetryCountdown({ deadline: entry.retryDue ?? 0 })
+        }
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_TERTIARY])
+          .rotate({ angle: this.isToolExpanded(entry.id) ? 90 : 0 })
+      }.width('100%').constraintSize({ minHeight: 38 }).accessibilityGroup(true)
+      .onClick((): void => { this.toggleTool(entry.id); })
+      if (this.isToolExpanded(entry.id)) {
+        Column({ space: 6 }) {
+          Text(this.failureMessage(entry.item.modelRetry?.cause ?? '')).fontSize(14)
+            .lineHeight(21).fontColor(Light.TEXT_SECONDARY)
+          Text((entry.item.modelRetry?.delay ?? 0) >= 1000 ?
+            $r('app.string.mobile_retry_delay_seconds', String(Math.round((entry.item.modelRetry?.delay ?? 0) / 10) / 100)) :
+            $r('app.string.mobile_retry_delay', Math.round(entry.item.modelRetry?.delay ?? 0)))
+            .fontSize(13).fontColor(Light.TEXT_TERTIARY)
+          Button($r('app.string.mobile_help_action')).height(36).fontSize(13).fontColor(neutralText())
+            .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint())).focusOnTouch(false)
+            .onClick((): void => { this.openEntryHelp(entry); })
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor(Light.PRESS_BG)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   GenerationFailure(entry: ConversationEntry) {
     Column({ space: 8 }) {
@@ -17509,11 +17587,7 @@ export struct MobileShell {
           .fontSize(13).height(36).padding({ left: 14, right: 14 }).fontColor(neutralText())
           .backgroundColor(immersiveMaterialSupported() ? neutralTint() : Light.SURFACE_ALT)
           .systemMaterial(actionButtonMaterial(neutralTint())).focusOnTouch(false)
-          .onClick((): void => {
-            if (entry.item.turnFailure && this.snap.trajectory.includes(entry.item)) {
-              this.openModelHelp(entry.item.turnFailure);
-            }
-          })
+          .onClick((): void => { this.openEntryHelp(entry); })
         if (this.latestFailure(entry)) {
           if ((entry.item.turnFailure === 'quota' || entry.item.turnFailure === 'auth' ||
             entry.item.turnFailure === 'signIn' || entry.item.turnFailure === 'signedOut') &&
@@ -17551,6 +17625,8 @@ export struct MobileShell {
       }.width('100%').accessibilityGroup(true)
     } else if (entry.role === 'failure') {
       this.GenerationFailure(entry)
+    } else if (entry.role === 'retry') {
+      this.ModelRetryRow(entry)
     } else if (entry.item.relayKind) {
       this.AgentRelay(entry)
     } else if (entry.role === 'user') {
@@ -28654,5 +28730,39 @@ export struct MobileShell {
           }
         }
       })
+  }
+}
+
+// This timer belongs only to the mounted retry row. Ticks never invalidate conversation history.
+@Component
+struct MobileRetryCountdown {
+  @Prop deadline: number = 0;
+  @State private seconds: number = 0;
+  private timer: number = -1;
+
+  aboutToAppear(): void {
+    this.tick();
+  }
+
+  aboutToDisappear(): void {
+    if (this.timer >= 0) { clearTimeout(this.timer); this.timer = -1; }
+  }
+
+  private tick(): void {
+    const remaining = this.deadline - Date.now();
+    this.seconds = Math.max(0, Math.ceil(remaining / 1000));
+    if (remaining > 0) {
+      this.timer = setTimeout((): void => {
+        this.timer = -1;
+        this.tick();
+      }, (remaining - 1) % 1000 + 1);
+    }
+  }
+
+  build() {
+    if (this.seconds > 0) {
+      Text($r('app.string.mobile_retry_seconds', this.seconds))
+        .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+    }
   }
 }

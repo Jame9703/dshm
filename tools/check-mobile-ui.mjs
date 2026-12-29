@@ -120,7 +120,10 @@ must(has(shell, 'conversationEntryHasContent') && has(shell, 'toolTarget.tools.p
 // 限定在挂载的根页、详情目标页和对应列表中检查，避免其他控件或旧注释掩盖接线回归。
 function conversationChecks(page) {
   const methods = new Map();
-  for (const [body, name] of page.matchAll(/^  (?:private )?(?:async )?(\w+)\([^\n]*\)[^{}\n]*\{[\s\S]*?^  \}/gm)) {
+  // A file may contain other ArkUI components before or after MobileShell.
+  // Only the navigation owner's build() is relevant to the root-page checks.
+  const owner = page.match(/^export struct MobileShell \{[\s\S]*?^\}/m)?.[0] ?? '';
+  for (const [body, name] of owner.matchAll(/^  (?:private )?(?:async )?(\w+)\([^\n]*\)[^{}\n]*\{[\s\S]*?^  \}/gm)) {
     methods.set(name, body.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').replace(/\s+/g, ''));
   }
   const get = name => methods.get(name) ?? '';

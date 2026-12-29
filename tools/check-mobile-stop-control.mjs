@@ -13,13 +13,26 @@ function method(code, name) {
   return m[0];
 }
 async function verify(page, service) {
-  const projection = service.match(/^export function projectWireRecord\([\s\S]*?^\}/m)[0].replace('export ','');
+  const projection = service.match(/^function providerFailureKind\([\s\S]*?^\}/m)[0]+'\n'+service.match(/^export function projectWireRecord\([\s\S]*?^\}/m)[0].replace('export ','');
   const field = (o,k) => o?.[k];
   const project = runInNewContext(stripTypeScriptTypes(projection)+'\nprojectWireRecord',{
     getString:field,getRecord:field,getNumber:field,eventShapeOf:()=>({standalone:false}),
     isAuditEventType:()=>false,isUserAuthoredEvent:()=>false,
     makeItem:(id,kind,at)=>({id,kind,at}),Speaker:{SYSTEM:'system'},TrajectoryKind:{MESSAGE:'message'}
   });
+  const retry = (patch={},type='llm/retry') => project({type:'event',event:{type,seq:7,time:9,
+    data:{retryId:'chain',turn:1,step:0,retry:2,mode:'normal',maxRetries:3,delayMs:1300,
+      failure:{status:429,message:'private /storage/test'},...patch}}});
+  const pending = retry();
+  assert.equal(pending.internal,true);
+  assert.equal(pending.turnFailure,undefined);
+  assert.equal(JSON.stringify(pending).includes('private'),false);
+  assert.equal(pending.modelRetry.cause,'rate');
+  assert.equal(pending.modelRetry.maximum,3);
+  assert.equal(retry({mode:'always'}).modelRetry.maximum,0);
+  assert.equal(retry({},'llm/retry-started').modelRetry.started,true);
+  for (const patch of [{retryId:''},{turn:0},{retry:0},{step:-1},{delayMs:-1},{delayMs:Infinity},
+    {maxRetries:1},{mode:'bogus'},{failure:undefined}]) assert.equal(retry(patch),undefined);
   const end = (kind, cause, seq=3) => project({type:'event',event:{type:'turn/end',seq,time:7,
     data:{turn:2,reason:{kind,reason:{kind:cause}}}}});
   assert.equal(end('aborted','user').stoppedByUser,true);
@@ -175,7 +188,7 @@ async function usageTest(client) {
 }
 const client = read('phone/src/main/ets/mobile/MobileHostClient.ets');
 function verifyHelp(page) {
-  const methods = ['offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
+  const methods = ['openEntryHelp','offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
   const Help = runInNewContext(stripTypeScriptTypes('(class Help {\n'+methods.map(k=>method(page,k)).join('\n')+'\n})'),
     { $r:id=>id, HubPhase:{LIVE:1} });
   const failure = {id:'ev-7',turnFailure:'network'};
@@ -195,6 +208,14 @@ function verifyHelp(page) {
   assert.deepEqual(shown,[]);
   ui.offerModelHelp(before,snapshot);
   assert.deepEqual(shown,['network']);
+  const row = {key:'retry:7#2', role:'retry', item:{modelRetry:{cause:'rate'}}};
+  ui.entriesReady = true;
+  ui.cachedEntries = [row];
+  ui.openEntryHelp({...row, key:'retry:7#1'});
+  ui.openEntryHelp({...row, item:{modelRetry:{cause:'quota'}}});
+  ui.cachedEntries = [];
+  ui.openEntryHelp(row);
+  assert.deepEqual(shown,['network','rate']);
   for(const [kind,first] of Object.entries({network:'network',quota:'limit',auth:'access',rate:'rate',
     service:'service',stream:'resume',empty:'resume',signIn:'access',signedOut:'access'})){
     const tips=ui.helpTips(kind);
@@ -209,6 +230,31 @@ function verifyHelp(page) {
   assert.equal(ui.helpCanQuery(),false);
   assert.equal((method(page,'ModelHelpContent').match(/systemMaterial\(actionButtonMaterial/g)||[]).length,3);
 }
+function verifyTimer() {
+  const code = shell.slice(shell.indexOf('struct MobileRetryCountdown'),shell.indexOf('  build() {',shell.indexOf('struct MobileRetryCountdown')))
+    .replace('struct ', 'class ').replace(/@(State|Prop) /g,'')+'}\nMobileRetryCountdown';
+  let now = 500, next, delay;
+  const Clock = runInNewContext(stripTypeScriptTypes(code),{Date:{now:()=>now},setTimeout:(cb,ms)=>{
+    next=cb;delay=ms;return 1;},clearTimeout:()=>{next=undefined;}});
+  const clock = Object.assign(new Clock(),{deadline:2900});
+  clock.aboutToAppear();
+  assert.equal(clock.seconds,3);
+  assert.equal(delay,400);
+  now+=delay;next();
+  assert.equal(clock.seconds,2);
+  clock.aboutToDisappear();
+  assert.equal(next,undefined);
+  now=2300;
+  clock.aboutToAppear();
+  assert.equal(clock.seconds,1);
+  now=3000;
+  const cb=next;
+  next=undefined;
+  cb();
+  assert.equal(clock.seconds,0);
+  assert.equal(next,undefined);
+}
+verifyTimer();
 verifyHelp(shell);
 await usageTest(client);
 await verify(shell,hub);

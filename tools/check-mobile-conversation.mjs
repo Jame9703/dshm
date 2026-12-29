@@ -597,6 +597,35 @@ async function run(shell, data) {
   assert.equal(prefixed.counts.charReads, 0);
   assert.deepEqual(prefixed.scrolls, [[60, false, 'end']]);
   assert.equal(prefixed.state.detailHasNew, false, '前插历史不能显示有新回复');
+  const retried = fixture(shell,data);
+  const retry = {...message(2),id:'ev-2',internal:true,speaker:'system',body:'',
+    modelRetry:{chain:'chainA',step:1,turn:1,attempt:1,maximum:2,seq:2,cause:'rate',delay:1400}};
+  const started = {...retry,id:'ev-3',modelRetry:{...retry.modelRetry,seq:3,started:true}};
+  const first = message(0);
+  const projectRetry = (patch) => {
+    retried.state.applySnapshot({...retried.state.snap,phase:'live',connected:true,selectedSessionId:'S',
+      running:true,pending:[],sessions:[],settings:[],plugins:[],models:[],archivedSessionIds:[],...patch});
+    return retried.state.conversationEntries();
+  };
+  const scheduled = projectRetry({trajectory:[first,retry],activeRetrySeq:2,retryDeadline:7800});
+  assert.equal(scheduled[1].retryStage,'waiting');
+  assert.equal(scheduled[1].retryDue,7800);
+  const mismatch = {...started,modelRetry:{...started.modelRetry,step:2}};
+  const untouched = projectRetry({trajectory:[first,retry,mismatch]});
+  assert.equal(untouched[1],scheduled[1]);
+  const running = projectRetry({trajectory:[first,retry,started]});
+  assert.equal(running[0],scheduled[0]);
+  assert.notEqual(running[1].key,scheduled[1].key);
+  assert.equal(running[1].retryStage,'running');
+  assert.equal(running[1].retryDue,0);
+  const completed = projectRetry({activeRetrySeq:0});
+  assert.equal(completed[1].retryStage,'started');
+  const again = {...retry,id:'ev-4',modelRetry:{...retry.modelRetry,seq:4,attempt:2}};
+  const twice = projectRetry({trajectory:[first,retry,started,again],activeRetrySeq:4,retryDeadline:8800});
+  assert.equal(twice.length,2,'same producer retry id stays on one row');
+  assert.equal(twice[1].item.modelRetry.attempt,2);
+  assert.equal(twice[1].retryDue,8800);
+  assert.equal(projectRetry({activeRetrySeq:0,running:false})[1].retryStage,'cancelled');
   const interrupted = fixture(shell, data);
   const stopped = {...message(2),internal:true,stoppedByUser:true,speaker:'system',body:''};
   interrupted.state.applySnapshot({ ...interrupted.state.snap, phase:'live',selectedSessionId:'S',running:false,

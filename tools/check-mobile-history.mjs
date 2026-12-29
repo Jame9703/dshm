@@ -248,6 +248,22 @@ function verifyActivity(Model) {
   replay.history(records(history),false);
   assert.equal(replay.replyTokens.get('ev-8'),21);
   const stream = [{type:'chunk',chunk:{type:'usage',usage}}];
+  const waiting = new Model();
+  const delayed = event(10, 'llm/retry', {retryId:'a',delayMs:7600});
+  waiting.event(delayed);
+  assert.equal(waiting.activeRetrySeq,10);
+  const due = waiting.retryDeadline;
+  assert.ok(due>0);
+  waiting.history(records([event(9,'step/end'), delayed]),false);
+  assert.equal(waiting.retryDeadline,due);
+  waiting.event(event(11,'llm/retry-started'));
+  assert.equal(waiting.activeRetrySeq,10);
+  waiting.event(event(12,'step/end'));
+  assert.equal(waiting.activeRetrySeq,0);
+  waiting.history(records([delayed]),false);
+  assert.equal(waiting.activeRetrySeq,0,'older history must not reactivate a closed retry');
+  waiting.history(records([event(20,'llm/retry',{retryId:'b', delayMs:2}),event(21,'turn/end')]),true);
+  assert.equal(waiting.activeRetrySeq,0);
   const retry = [event(1,'turn/start'),event(2,'step/start'),event(3,'assistant/attempt',{stream}),
     event(4,'llm/retry'),event(5,'llm/retry-started'),event(6,'assistant/message',{usage}),
     event(7,'step/end'),event(8,'turn/end',{reason:{kind:'completed'}})];

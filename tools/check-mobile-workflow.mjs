@@ -58,7 +58,7 @@ const STUBS = {
   familyKind: family => family
 };
 const HISTORY_FUNCS = ['safeDeliverablePath', 'safeDeliverableDescription', 'applyDeliverableSlots',
-  'validSubagentChildId', 'projectWireRecord', 'projectWireRecords', 'toolItemsOfRecord', 'firstStringOf', 'submittedPlanOf',
+  'validSubagentChildId', 'providerFailureKind', 'projectWireRecord', 'projectWireRecords', 'toolItemsOfRecord', 'firstStringOf', 'submittedPlanOf',
   'resolveSlot', 'splitBlocks', 'isToolCallBlock', 'isReasoningBlock', 'boolSlot', 'applyToolSlots',
   'projectToolDiffs', 'textFromBlocks', 'asText', 'attachmentLeaf', 'messageAttachment',
   'projectHistory', 'historyWithPrefix', 'maxSeqOfRecords', 'appendOrMerge'];

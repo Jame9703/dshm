@@ -96,8 +96,22 @@ export interface RecordedToolChange {
   createdText?: string;
 }
 
+/** Provider-reported retry metadata. The opaque chain id is only used for grouping. */
+interface ModelRetry {
+  chain: string;
+  turn: number;
+  step: number;
+  seq: number;
+  attempt: number;
+  maximum: number;
+  delay: number;
+  cause: string;
+  started: boolean;
+}
+
 /** 轨迹条目基类（用一个接口承载所有可选字段，避免 ArkTS 联合类型在 UI 中难用） */
 export interface TrajectoryItem {
+  modelRetry?: ModelRetry;
   id: string;
   /** 仅来自实际追加的助手消息，不能使用轨迹行的 ev- 序号提交反馈。 */
   feedbackMessageId?: string;
@@ -274,6 +288,7 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
   const source: TrajectoryItem = next.body.length > 0 || next.userAttachments !== undefined ||
     next.assistantImages !== undefined ? next : previous;
   merged.body = source.body;
+  merged.modelRetry = next.modelRetry ?? previous.modelRetry;
   merged.turnFailure = next.turnFailure ?? previous.turnFailure;
   if (previous.stoppedByUser || next.stoppedByUser) { merged.stoppedByUser = true; }
   merged.feedbackMessageId = source.feedbackMessageId;

@@ -159,6 +159,34 @@
     {
       "name": "mobile_help_prompt",
       "value": "试着把任务拆小，先请模型用纯文字回答，再逐步加入工具和附件。"
+    },
+    {
+      "name": "mobile_retry_running",
+      "value": "正在重试模型请求"
+    },
+    {
+      "name": "mobile_retry_cancelled",
+      "value": "已取消重试"
+    },
+    {
+      "name": "mobile_retry_started",
+      "value": "已重试模型请求"
+    },
+    {
+      "name": "mobile_retry_scheduled",
+      "value": "已安排重试"
+    },
+    {
+      "name": "mobile_retry_seconds",
+      "value": "%d 秒"
+    },
+    {
+      "name": "mobile_retry_delay_seconds",
+      "value": "计划等待 %s 秒"
+    },
+    {
+      "name": "mobile_retry_delay",
+      "value": "计划等待 %d 毫秒"
     }
   ]
 }
