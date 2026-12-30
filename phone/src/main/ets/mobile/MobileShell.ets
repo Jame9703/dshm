@@ -10,6 +10,9 @@
  */
 
 import { MobileVoiceDock } from './MobileVoiceDock';
+import { MobileWallpaper, MobileWallpaperPanel, wallpaperFill, wallpaperEdge } from './MobileWallpaper';
+import { MobileWallpaperStore } from './MobileWallpaperStore';
+import type { WallpaperChoice } from './MobileWallpaperStore';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
@@ -1629,6 +1632,9 @@ export struct MobileShell {
   private stagedKeys: WeakMap<PickedFile, number> = new WeakMap<PickedFile, number>();
   private stagedSerial: number = 0;
   @State private officeHeight: number = 288;
+  private wallpaperStore: MobileWallpaperStore = new MobileWallpaperStore();
+  @State private wallpaper: WallpaperChoice = { kind: 'off', path: '', blur: 48, glass: 64 };
+  private wallpaperEpoch: number = 0;
   private officeView?: OfficeView;
   private officeSource?: FilePreview;
   private officeOpening?: FilePreview;
@@ -1653,7 +1659,27 @@ export struct MobileShell {
   @State private sheetDismissing: boolean = false;
   private closingSheetCount: number = 0;
 
+  private hasWallpaper(): boolean {
+    return this.wallpaper.kind !== 'off';
+  }
+
+  private wallSecondary(): string {
+    return this.hasWallpaper() ? (this.nativeDark ? '#E6FFFFFF' : '#D91B202A') : Light.TEXT_SECONDARY;
+  }
+
+  private glassRadius(): number {
+    return this.hasWallpaper() ? this.wallpaper.glass * 0.62 : 0;
+  }
+
+  private restoreWallpaper(): void {
+    const epoch = ++this.wallpaperEpoch;
+    this.wallpaperStore.load(getContext(this)).then((choice: WallpaperChoice): void => {
+      if (epoch === this.wallpaperEpoch && this.sheet !== 'wallpaper') { this.wallpaper = choice; }
+    }).catch((_err: Object): void => {});
+  }
+
   aboutToAppear(): void {
+    this.restoreWallpaper();
     this.tabsThemeDark = this.nativeDark;
     setNativeDark(this.nativeDark);
     this.syncThemeModeLabel();
@@ -1827,6 +1853,7 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    this.wallpaperEpoch++;
     if (this.mossLoop) { this.stopMoss(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
@@ -8378,6 +8405,7 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
+    if (this.sheet === 'wallpaper') { return localized(getContext(this), $r('app.string.mobile_wall_title')); }
     if (this.sheet === 'moss') { return localized(getContext(this), $r('app.string.mobile_moss_title')); }
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_title')); }
     if (this.sheet === 'attachmentReport') { return localized(getContext(this), $r('app.string.mobile_batch_title')); }
@@ -8534,6 +8562,7 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
+    if (this.sheet === 'wallpaper') { return localized(getContext(this), $r('app.string.mobile_wall_subtitle')); }
     if (this.sheet === 'moss') { return localized(getContext(this), $r('app.string.mobile_moss_subtitle')); }
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_subtitle')); }
     if (this.sheet === 'attachmentReport') {
@@ -14120,8 +14149,9 @@ export struct MobileShell {
     .height(52)
     .padding({ left: 16, right: 16 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(Light.SURFACE)
-    .border({ width: 0.5, color: Light.BORDER })
+    .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE)
+    .backdropBlur(this.glassRadius())
+    .border({ width: 0.5, color: this.hasWallpaper() ? wallpaperEdge(this.nativeDark) : Light.BORDER })
     .borderRadius({
       topLeft: first ? 22 : 0,
       topRight: first ? 22 : 0,
@@ -14201,7 +14231,8 @@ export struct MobileShell {
       .padding({ left: 10, right: 10 })
       .justifyContent(FlexAlign.Center)
       .borderRadius(20)
-      .backgroundColor(Light.TILE_BG)
+      .backgroundColor(this.hasWallpaper() ? (this.materialSupported ? Color.Transparent : wallpaperFill(this.nativeDark)) : Light.TILE_BG)
+      .backdropBlur(this.materialSupported ? 0 : this.glassRadius())
       .border({ width: 0.5, color: this.nativeDark ? '#1FFFFFFF' : '#DCE3EE' })
       .shadow({ radius: 8, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 2 })
       .systemMaterial(tintedMaterial('thin', true, this.nativeDark ? '#66181A21' : '#99FFFFFF', true,
@@ -14325,7 +14356,7 @@ export struct MobileShell {
             .fontSize(16)
             .lineHeight(24)
             .fontColor(Light.TEXT)
-            .placeholderColor(Light.TEXT_TERTIARY)
+            .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
             .backgroundColor(Color.Transparent)
             .borderRadius(0)
             .padding({ left: 4, right: 4 })
@@ -14530,11 +14561,12 @@ export struct MobileShell {
       .width('100%')
       .padding({ left: 14, right: 14, top: 18, bottom: 12 })
       .borderRadius(28)
-      .backgroundColor(Light.CARD)
-      .border({ width: 0.5, color: Light.CARD_BORDER })
+      .backgroundColor(this.hasWallpaper() ? (this.materialSupported ? Color.Transparent : wallpaperFill(this.nativeDark)) : Light.CARD)
+      .backdropBlur(this.materialSupported ? 0 : this.glassRadius())
+      .border({ width: 0.5, color: this.hasWallpaper() ? wallpaperEdge(this.nativeDark) : Light.CARD_BORDER })
       .shadow({ radius: 18, color: Light.SHADOW_CARD, offsetX: 0, offsetY: 6 })
       .systemMaterial(tintedMaterial('thick', false,
-        Light.GLASS_THICK, true))
+        this.hasWallpaper() ? (this.nativeDark ? '#26FFFFFF' : '#73FFFFFF') : Light.GLASS_THICK, true))
 
         // 输入框下方工具栏（本机 / 工作空间 / 权限）
         Row({ space: 8 }) {
@@ -14772,7 +14804,7 @@ export struct MobileShell {
             Text('对话、文件与任务，一个入口完成')
               .fontSize(14)
               .letterSpacing(0.3)
-              .fontColor(Light.TEXT_SECONDARY)
+              .fontColor(this.wallSecondary())
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)
@@ -14824,7 +14856,7 @@ export struct MobileShell {
                 .fontColor(Light.TEXT)
               Text('点按查看任务进度并处理审批')
                 .fontSize(12)
-                .fontColor(Light.TEXT_SECONDARY)
+                .fontColor(this.wallSecondary())
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
@@ -15188,7 +15220,7 @@ export struct MobileShell {
             .id('sessionSearchInput')
             .fontSize(13)
             .fontColor(Light.TEXT)
-            .placeholderColor(Light.TEXT_TERTIARY)
+            .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
             .backgroundColor(Color.Transparent)
             .borderRadius(0)
             .padding({ left: 0, right: 0, top: 0, bottom: 0 })
@@ -16537,7 +16569,7 @@ export struct MobileShell {
   private activityColor(item: TrajectoryItem): string {
     if (item.kind === TrajectoryKind.TOOL) {
       if (this.requestedPlanRevision(item) || (item.toolName === 'exit_plan_mode' && item.questionAborted)) {
-        return Light.TEXT_SECONDARY;
+        return this.wallSecondary();
       }
       if (item.toolState === ToolState.FAILED || item.toolState === ToolState.REJECTED) {
         return Light.DANGER;
@@ -16546,7 +16578,7 @@ export struct MobileShell {
         return Light.ACCENT;
       }
     }
-    return Light.TEXT_SECONDARY;
+    return this.wallSecondary();
   }
 
   @Builder
@@ -17291,10 +17323,10 @@ export struct MobileShell {
           LoadingProgress()
             .width(15)
             .height(15)
-            .color(Light.TEXT_SECONDARY)
+            .color(this.wallSecondary())
           Text(entry.body.length > 0 ? $r('app.string.chat_writing') : $r('app.string.chat_thinking'))
             .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
+            .fontColor(this.wallSecondary())
         }
       }
 
@@ -17313,7 +17345,7 @@ export struct MobileShell {
       if (!entry.streaming && entry.body.length > 0) {
         Row({ space: this.shellWidth < 360 ? 1 : 4 }) {
           Button({ type: ButtonType.Circle }) {
-            WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: Light.TEXT_SECONDARY })
+            WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: this.wallSecondary() })
           }
           .width(this.shellWidth < 360 ? 31 : 36)
           .height(36)
@@ -17327,7 +17359,7 @@ export struct MobileShell {
               WebUiIcon({
                 glyph: WebUiGlyph.SPEAKER,
                 iconSize: 17,
-                color: this.readingEntryId === entry.id ? Light.ACCENT : Light.TEXT_SECONDARY
+                color: this.readingEntryId === entry.id ? Light.ACCENT : this.wallSecondary()
               })
             }
           }
@@ -17337,7 +17369,7 @@ export struct MobileShell {
           .accessibilityText(this.readingEntryId === entry.id ? $r('app.string.chat_read_stop') : $r('app.string.chat_read'))
           .onClick(() => { this.toggleReadAloud(entry); })
           Button({ type: ButtonType.Circle }) {
-            WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 17, color: Light.TEXT_SECONDARY, strokeWidth: 1.13 })
+            WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 17, color: this.wallSecondary(), strokeWidth: 1.13 })
           }
           .width(this.shellWidth < 360 ? 31 : 36)
           .height(36)
@@ -17346,7 +17378,7 @@ export struct MobileShell {
           .onClick(() => { this.shareAssistantText(entry); })
           if (this.forkPoint(entry) >= 0) {
             Button({ type: ButtonType.Circle }) {
-              WebUiIcon({ glyph: WebUiGlyph.FORK, iconSize: 17, color: Light.TEXT_SECONDARY })
+              WebUiIcon({ glyph: WebUiGlyph.FORK, iconSize: 17, color: this.wallSecondary() })
             }
             .width(this.shellWidth < 360 ? 31 : 36)
             .height(36)
@@ -17362,7 +17394,7 @@ export struct MobileShell {
               WebUiIcon({
                 glyph: this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === 'negative' ? WebUiGlyph.DISLIKE : WebUiGlyph.FEEDBACK,
                 iconSize: 17,
-                color: this.snap.feedbackRatings.has(this.feedbackTarget(entry)) ? Light.ACCENT : Light.TEXT_SECONDARY
+                color: this.snap.feedbackRatings.has(this.feedbackTarget(entry)) ? Light.ACCENT : this.wallSecondary()
               })
             }
             .width(this.shellWidth < 360 ? 31 : 36)
@@ -17375,9 +17407,9 @@ export struct MobileShell {
           if (this.replyUsage(entry) > 0) {
             Button() {
               Row({ space: 4 }) {
-                WebUiIcon({ glyph: WebUiGlyph.USAGE, iconSize: 17, color: Light.TEXT_SECONDARY })
+                WebUiIcon({ glyph: WebUiGlyph.USAGE, iconSize: 17, color: this.wallSecondary() })
                 Text(this.replyUsageLabel(this.replyUsage(entry)))
-                  .fontSize(12).fontWeight(500).fontColor(Light.TEXT_SECONDARY)
+                  .fontSize(12).fontWeight(500).fontColor(this.wallSecondary())
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .constraintSize({ maxWidth: 58 })
               }
@@ -17398,7 +17430,7 @@ export struct MobileShell {
               .minFontSize(9)
               .maxFontSize(11)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .fontColor(Light.TEXT_TERTIARY)
+              .fontColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
               .maxLines(1)
               .layoutWeight(1)
               .textAlign(TextAlign.End)
@@ -18958,7 +18990,9 @@ export struct MobileShell {
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 15, right: 15, top: 11, bottom: 11 })
             .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 6 })
-            .backgroundColor(this.nativeDark ? '#292929' : '#F0F3F9')
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : (this.nativeDark ? '#292929' : '#F0F3F9'))
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
             .width(hasMessageQuote(entry.body) ? '82%' : undefined)
             .constraintSize({ maxWidth: '82%' })
             .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
@@ -20588,7 +20622,8 @@ export struct MobileShell {
       .borderRadius(this.expandedComposer() ? 26 : 28)
       .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
       .border({ width: this.materialSupported ? 0 : 0.5, color: Light.CARD_BORDER })
-      .systemMaterial(tintedMaterial('regular', false, this.nativeDark ? '#9E29292C' : '#B5FFFFFF', true,
+      .systemMaterial(tintedMaterial('regular', false, this.hasWallpaper() ?
+        (this.nativeDark ? '#35FFFFFF' : '#94FFFFFF') : (this.nativeDark ? '#9E29292C' : '#B5FFFFFF'), true,
         topControlLightColor(this.nativeDark)))
     }
     .width('100%')
@@ -20747,7 +20782,7 @@ export struct MobileShell {
         .fontSize(16)
         .lineHeight(COMPOSER_EDITOR_LINE_HEIGHT)
         .fontColor(Light.TEXT)
-        .placeholderColor(Light.TEXT_TERTIARY)
+        .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
         .backgroundColor(Color.Transparent)
         .borderRadius(0)
         .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
@@ -20917,6 +20952,10 @@ export struct MobileShell {
   ConversationView() {
     Stack({ alignContent: Alignment.TopStart }) {
       // 独立不透明底色，避免转场透出上一页。
+      if (this.hasWallpaper()) {
+        MobileWallpaper({ kind: this.wallpaper.kind, path: this.wallpaper.path, dark: this.nativeDark,
+          strength: this.wallpaper.blur })
+      }
       Stack({ alignContent: Alignment.TopStart }) {
       if (this.snap.historyLoading === true && this.snap.trajectory.length === 0 && this.pendingForSelected().length === 0) {
         LoadingProgress()
@@ -21635,8 +21674,9 @@ export struct MobileShell {
       }
     }
     .width('100%')
-    .backgroundColor(Light.SURFACE)
-    .border({ width: 0.5, color: Light.BORDER })
+    .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE)
+    .backdropBlur(this.glassRadius())
+    .border({ width: 0.5, color: this.hasWallpaper() ? wallpaperEdge(this.nativeDark) : Light.BORDER })
     .borderRadius({
       topLeft: row.first ? RADIUS_CARD : 0,
       topRight: row.first ? RADIUS_CARD : 0,
@@ -21862,6 +21902,9 @@ export struct MobileShell {
     }
     if (action === 'models') {
       this.openModelsSheet();
+    } else if (action === 'wallpaper') {
+      this.notice = '';
+      this.showSheet('wallpaper');
     } else if (action === 'theme') {
       this.openSettingsSubpage('theme');
     } else if (action === 'style' || action === 'appearance') {
@@ -21914,6 +21957,8 @@ export struct MobileShell {
         this.MeWebIcon(WebUiGlyph.PLUGIN)
       } else if (iconKind === 'theme') {
         this.MeWebIcon(WebUiGlyph.LIGHT)
+      } else if (iconKind === 'wallpaper') {
+        SymbolGlyph($r('sys.symbol.picture')).fontSize(18).fontColor([Light.ICON])
       } else if (iconKind === 'appearance') {
         this.MeWebIcon(WebUiGlyph.LAYERS)
       } else if (iconKind === 'presets') {
@@ -21978,7 +22023,7 @@ export struct MobileShell {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(13)
-          .fontColor([Light.TEXT_TERTIARY])
+          .fontColor([this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY])
       }
       .width('100%')
       .constraintSize({ minHeight: 52 })
@@ -21992,7 +22037,7 @@ export struct MobileShell {
   MeCardDivider(inset: number) {
     Divider()
       .strokeWidth(0.5)
-      .color(Light.DIVIDER)
+      .color(this.hasWallpaper() ? (this.nativeDark ? '#33FFFFFF' : '#22000000') : Light.DIVIDER)
       .margin({ left: inset, right: 16 })
   }
 
@@ -22734,8 +22779,10 @@ export struct MobileShell {
     .clip(true)
     .linearGradient({
       angle: 135,
-      colors: [[Light.BRAND_GRAD_1, 0], [Light.BRAND_GRAD_2, 1]]
+      colors: this.hasWallpaper() ? [[wallpaperFill(this.nativeDark), 0], [wallpaperEdge(this.nativeDark), 1]] :
+        [[Light.BRAND_GRAD_1, 0], [Light.BRAND_GRAD_2, 1]]
     })
+    .backdropBlur(this.glassRadius())
     .systemMaterial(tintedMaterial('thin', false, Light.GLASS_SHADE, false))
     .border({ width: 0.8, color: Light.BORDER })
     .shadow({ radius: 12, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 3 })
@@ -22769,6 +22816,8 @@ export struct MobileShell {
             Column() {
               this.MeFeatureRow('theme', '主题', 'theme')
               this.MeCardDivider(56)
+              this.MeFeatureRow('wallpaper', localized(getContext(this), $r('app.string.mobile_wall_title')), 'wallpaper')
+              this.MeCardDivider(56)
               this.MeFeatureRow('appearance', '界面风格', 'style')
               if (this.meDisplayVisible) {
                 this.MeCardDivider(56)
@@ -22778,7 +22827,9 @@ export struct MobileShell {
             .width('100%')
             .borderRadius(RADIUS_CARD)
             .clip(true)
-            .backgroundColor(Light.SURFACE_ELEVATED)
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE_ELEVATED)
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
           }
           .width('100%')
           .padding({ bottom: 18 })
@@ -22806,7 +22857,9 @@ export struct MobileShell {
             .width('100%')
             .borderRadius(RADIUS_CARD)
             .clip(true)
-            .backgroundColor(Light.SURFACE_ELEVATED)
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE_ELEVATED)
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
           }
           .width('100%')
           .padding({ bottom: 18 })
@@ -22840,7 +22893,9 @@ export struct MobileShell {
             .width('100%')
             .borderRadius(RADIUS_CARD)
             .clip(true)
-            .backgroundColor(Light.SURFACE_ELEVATED)
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE_ELEVATED)
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
           }
           .width('100%')
           .padding({ bottom: 18 })
@@ -22856,7 +22911,9 @@ export struct MobileShell {
             .width('100%')
             .borderRadius(RADIUS_CARD)
             .clip(true)
-            .backgroundColor(Light.SURFACE_ELEVATED)
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE_ELEVATED)
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
           }
           .width('100%')
           .padding({ bottom: 18 })
@@ -22873,7 +22930,9 @@ export struct MobileShell {
             .width('100%')
             .borderRadius(RADIUS_CARD)
             .clip(true)
-            .backgroundColor(Light.SURFACE_ELEVATED)
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE_ELEVATED)
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
           }
           .width('100%')
           .padding({ bottom: 18 })
@@ -22889,7 +22948,9 @@ export struct MobileShell {
             .width('100%')
             .borderRadius(RADIUS_CARD)
             .clip(true)
-            .backgroundColor(Light.SURFACE_ELEVATED)
+            .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE_ELEVATED)
+            .backdropBlur(this.glassRadius())
+            .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
           }
           .width('100%')
         }
@@ -24247,7 +24308,7 @@ export struct MobileShell {
         .fontSize(15)
         .lineHeight(22)
         .fontColor(Light.TEXT)
-        .placeholderColor(Light.TEXT_TERTIARY)
+        .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
         .backgroundColor(Light.SURFACE_ALT)
         .borderRadius(18)
         .border({ width: 0.5, color: Light.TILE_BORDER })
@@ -24265,7 +24326,7 @@ export struct MobileShell {
           .maxLength(16)
           .fontSize(14)
           .fontColor(Light.TEXT)
-          .placeholderColor(Light.TEXT_TERTIARY)
+          .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
           .textAlign(TextAlign.End)
           .width(154)
           .height(40)
@@ -27425,7 +27486,7 @@ export struct MobileShell {
             })
               .fontSize(13)
               .fontColor(Light.TEXT)
-              .placeholderColor(Light.TEXT_TERTIARY)
+              .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
               .backgroundColor(Light.FIELD_BG)
               .borderRadius(RADIUS_PILL)
               .height(46)
@@ -27439,7 +27500,7 @@ export struct MobileShell {
               .type(InputType.Password)
               .fontSize(13)
               .fontColor(Light.TEXT)
-              .placeholderColor(Light.TEXT_TERTIARY)
+              .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
               .backgroundColor(Light.FIELD_BG)
               .borderRadius(RADIUS_PILL)
               .height(46)
@@ -27899,7 +27960,7 @@ export struct MobileShell {
               .type(InputType.Number)
               .fontSize(14)
               .fontColor(Light.TEXT)
-              .placeholderColor(Light.TEXT_TERTIARY)
+              .placeholderColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
               .backgroundColor(Light.FIELD_BG)
               .borderRadius(RADIUS_PILL)
               .height(46)
@@ -29543,6 +29604,7 @@ export struct MobileShell {
       }
       return height;
     }
+    if (this.sheet === 'wallpaper') { return this.sheetFrameHeight(false) + 481; }
     if (this.sheet === 'moss') { return this.sheetFrameHeight(false) + 218; }
     const base = this.sheetFrameHeight(false);
     if (this.sheet === 'model') {
@@ -29722,7 +29784,17 @@ export struct MobileShell {
         .width('100%')
         .padding({ left: 16, right: 16 })
       }
-      if (this.sheet === 'moss') {
+      if (this.sheet === 'wallpaper') {
+        MobileWallpaperPanel({
+          initial: this.wallpaper, dark: this.nativeDark, store: this.wallpaperStore,
+          cancel: (): void => { if (this.sheet === 'wallpaper') { this.closeSheet(); } },
+          applyChoice: (choice: WallpaperChoice): void => {
+            this.wallpaperEpoch++;
+            this.wallpaper = choice;
+            if (this.sheet === 'wallpaper') { this.closeSheet(); }
+          }
+        })
+      } else if (this.sheet === 'moss') {
         MobileMossPanel({
           phase: this.mossPhase, transcript: this.mossCaption, reason: this.mossReason, available: this.mossAvailable(),
           canRealtime: this.mossCanRealtime(),
@@ -30343,7 +30415,12 @@ export struct MobileShell {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       // 氛围背景层：落在内容下方，为 HDS 标题栏/悬浮页签和顶部玻璃提供可透视内容
-      AmbientBackdrop()
+      if (this.hasWallpaper()) {
+        MobileWallpaper({ kind: this.wallpaper.kind, path: this.wallpaper.path, dark: this.nativeDark,
+          strength: this.wallpaper.blur })
+      } else {
+        AmbientBackdrop()
+      }
 
       Column() {
         HdsNavigation(this.hdsStack) {

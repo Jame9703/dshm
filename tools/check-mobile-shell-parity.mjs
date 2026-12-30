@@ -79,6 +79,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileCommandResult.ets',
   'mobile/MobileMarkdownImage.ets',
   'mobile/MobileReplyPicture.ets',
+  'mobile/MobileWallpaper.ets',
+  'mobile/MobileWallpaperStore.ets',
   'mobile/MobileFormula.ets',
   'mobile/MobileFormulaLayout.ets',
   'mobile/MobileMarkdownMath.ets',

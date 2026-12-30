@@ -1,0 +1,61 @@
+{
+  "string": [
+    { "name": "mobile_wall_file", "value": "文件" },
+    {
+      "name": "mobile_wall_title",
+      "value": "自定义背景"
+    },
+    {
+      "name": "mobile_wall_subtitle",
+      "value": "仅在本机生效"
+    },
+    {
+      "name": "mobile_wall_warm",
+      "value": "暖砂"
+    },
+    {
+      "name": "mobile_wall_ocean",
+      "value": "潮汐"
+    },
+    {
+      "name": "mobile_wall_dusk",
+      "value": "暮色"
+    },
+    {
+      "name": "mobile_wall_photo",
+      "value": "相册"
+    },
+    {
+      "name": "mobile_wall_off",
+      "value": "默认"
+    },
+    {
+      "name": "mobile_wall_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_wall_apply",
+      "value": "应用"
+    },
+    {
+      "name": "mobile_wall_sample",
+      "value": "内容预览"
+    },
+    {
+      "name": "mobile_wall_background",
+      "value": "背景模糊"
+    },
+    {
+      "name": "mobile_wall_content",
+      "value": "内容区域模糊"
+    },
+    {
+      "name": "mobile_wall_pick_error",
+      "value": "无法读取这张图片，请换一张试试"
+    },
+    {
+      "name": "mobile_wall_save_error",
+      "value": "背景未保存，请重试"
+    }
+  ]
+}

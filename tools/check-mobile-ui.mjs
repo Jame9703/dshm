@@ -265,7 +265,7 @@ function conversationChecks(page) {
     '输入栏常驻控件收起仅隐藏并脱离命中，占位行不抢触摸、发送按钮随展开态显隐与禁用'],
     [row.includes('Text(entry.body)') && bodyText.includes('.fontSize(this.chatBodyFontSize)')
       && !bodyText.includes('.maxLines(')
-      && row.includes(".backgroundColor(this.nativeDark?'#292929':'#F0F3F9')")
+      && row.includes(".backgroundColor(this.hasWallpaper()?wallpaperFill(this.nativeDark):(this.nativeDark?'#292929':'#F0F3F9'))")
       && row.includes('.gesture(LongPressGesture(') && row.includes('this.userMessageActions(entry)')
       && get('userMessageActions').includes('this.sessionInput!==draft')
       && get('userMessageActions').includes('copyMobileText(this.getUIContext(),entry.body)')
