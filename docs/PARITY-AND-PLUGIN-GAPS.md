@@ -1037,3 +1037,10 @@ R194 已有平板添加菜单开合和返回的冒烟记录。R196–R201 已补
 - **同页热更新** 使用已核验核心的独立副本、Windows Host 和 Edge，两个本地合成插件共存。禁用 A、只留 B、再启用 A，设置分区 1→0→1，三个阶段的页面版本和前后宿主清单一致，文档及桥对象未更换，只有一次导航。用实测字段重建精简清单，回放原生接收逻辑、旧窗口迟报和再次启用。证据见 `dist/acceptance/r808-hot/report.md`、`bridge-evidence.json`。未在平板安装这两个合成插件。
 - R809 的 26 项定向检查和 R810 的 10 项复验通过，选择器自检检出 148 个变异。两份 ArkTS 源文件无检查错误，tablet 和 default 调试包型核对通过。临时入口只用于设备验收，核对普通 QA 包无夹具标记后已覆盖恢复。未改核心，未重跑全量。
 - [ ] 同条件实测仍有差值。模型列表高 358.42vp，Web 为 360px。584vp 栏的 Marina 02 + Off 触发器比 Web 宽约 2.64vp，滚底时组头位置约差 1 个设备像素。两端滚底时搜索框焦点状态不同，仍需按输入方式核实。真实右坞的插件共存、语音展开前后恢复和真机插件设置热更新仍待验收。
+
+**R813 兼容层 ARIA 页签与单选组**
+
+- `compat-ui.js` 的 `KNOWN_ROLES` 纳入标准 `tablist`、`tab`、`tabpanel`、`radiogroup`；容器映射为既有 `section`，`tab` 映射为 `button`，未知角色仍按 `unsupported` 处理，`radiogroup` 内原生同名 radio 继续走既有 `projectRadio`/`buildRadioGroupInfo`。不按插件名分支、不改 ArkTS 协议、不放宽安全边界；`client.js` 内嵌块与 `compat-ui.js` 逐字节同步。
+- `tab` 的 `aria-selected` 尚无原生协议字段表达，当前只防整页回退并保留可点击/禁用与可访问名称；选中视觉如需要须单独评审协议扩展。
+- 门禁 `check-compat-dom-adapter-r51`（20 变异）、`check-compat-real-pages-r57`（84 变异）、`check-compat-actions-r54`（105 变异）、`check-compat-cover-lowoverhead-r55`（26 变异）、`check-native-plugin-surface`、`check-compat-ui-protocol-r51` 主跑与自检通过。
+- 核心重打并放置：`dist/core/dsh-core-0.3.0-rc.4+dshm.51-openharmony-arm64.zip` sha256 `0dfa065d7ee1a601f0b9e47046dac8a259c016eef942da165fbd12f8c2e5d288`（21,977 条目）；`check-resfile-core-zip`、`assert-resfile-sync`、`check-core-openharmony-patches`（279 通过）通过。平板覆盖安装后核心容器重新解包，stamp 与 sha256 一致，Host 启动 `ok=true`（`dist/acceptance/r813-compat/`）。未安装带 ARIA 页签/单选组的未修改第三方探针，真机镜像正例仍待验。
