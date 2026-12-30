@@ -148,6 +148,9 @@ function verify(source) {
   assert.equal(summary('wait_agent',{to:'agent-1'}),'等待子代理处理');
   assert.equal(summary('interrupt_agent',{to:'agent-1'}),'停止子代理');
   assert.equal(summary('list_agents',{}),'查看子代理列表');
+  assert.equal(summary('list_subagent_models',{}),'查看模型服务');
+  assert.equal(summary('list_subagent_models',{provider:'a'}),'查看子代理模型');
+  assert.equal(summary('list_subagent_models',{provider:'a',model:'b'}),'查看思考强度');
   hidden(summary('subagent',{name:'agent-1',description:'调查日志',prompt:'secret prompt'}),
     ['subagent','agent-1','secret prompt','prompt'], '子代理摘要');
 

@@ -59,6 +59,8 @@ async function verify(page, service) {
     [{code:'EMPTY_RESPONSE'},'empty'],[{code:'INVALID_TOOL_ARGUMENTS'},'toolArgs'],
     [{code:'STREAM_CLOSED'},'stream'],[{code:'INTERRUPTED'},'interrupted'],[{status:503},'service'],
     [{code:'AUTH',status:403,message:'Insufficient AI credits to execute new tasks.'},'quota'],
+    [{code:'AUTH',status:403,message:'New session request rate exceeded. Please retry later or set up a custom model.'},'rate'],
+    [{status:403,message:'Forbidden'},'auth'],
     [{status:429,message:'Insufficient AI credits'},'rate'],
     [{status:503,message:'Insufficient AI credits'},'service'],
     [{code:'TRANSPORT',message:'Insufficient AI credits'},'network'],
@@ -68,6 +70,12 @@ async function verify(page, service) {
     assert.equal(projected.turnFailure, category);
     assert.ok(!JSON.stringify(projected).includes('private-marker'));
     assert.ok(!projected.stoppedByUser);
+  }
+  const rateError = {code:'AUTH',status:403,message:'New session request rate exceeded. Please retry later or set up a custom model. private-marker'};
+  const rateProjected = project({type:'event',event:{type:'turn/end',seq:7,data:{reason:{kind:'error',error:rateError}}}});
+  assert.equal(rateProjected.turnFailure,'rate');
+  for (const secret of ['New session request rate exceeded','Please retry later','set up a custom model','private-marker']) {
+    assert.ok(!JSON.stringify(rateProjected).includes(secret));
   }
   assert.ok(method(page,'ConversationEntryRow').includes("entry.role === 'stopped'"));
   const recovery = ['latestFailure','failedPrompt','failureActionLive','editFailedPrompt'].map(n=>method(page,n)).join('\n');

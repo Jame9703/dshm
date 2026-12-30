@@ -9697,6 +9697,10 @@ function providerFailureKind(error: Object | undefined): string {
   } else if (/insufficient (?:ai )?(?:credits|quota|balance)|quota exhausted|额度(?:已用尽|不足)|余额不足/i.test(message)) {
     // This is the provider's refusal for one request, not a balance lookup.
     return 'quota';
+  } else if ((status === 403 || code === 'AUTH') &&
+    /^\s*(?:new session )?request rate exceeded(?:[.!\s]|$)/i.test(message)) {
+    // Some providers wrap explicit new-session throttling in a generic AUTH error.
+    return 'rate';
   } else if (code === 'AUTH' || status === 401 || status === 403) {
     return 'auth';
   } else if (code === 'EMPTY_RESPONSE') {
@@ -10284,6 +10288,8 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
             name === 'job_list' || name === 'job_output' || name === 'job_kill' ||
             name === 'web_search' || name === 'web_fetch' ||
             name === 'terminal_open' || name === 'terminal_list' || name === 'terminal_close' || name === 'terminal_signal' ||
+            name === 'list_agents' || name === 'list_subagent_models' || name === 'wait_agent' ||
+            name === 'interrupt_agent' || name === 'send_message' ||
             name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read') &&
             item.toolDiffStatus !== 'nested' && getString(data, 'callId') === item.callId &&
             getString(data, 'arguments') === item.toolArgs && item.toolArgs.length <= 65536 &&

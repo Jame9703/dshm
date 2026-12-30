@@ -306,7 +306,8 @@ function verify(service, trajectory) {
   assert.equal(must(updated.webResultMeta).truncated, false);
   assert.equal(merge(merge(project(call('web_fetch')), project(result(fetchMeta))),
     project(result({ ...fetchMeta, statusCode: 200.5 }))).webResultMeta, undefined);
-  for (const name of ['terminal_open','terminal_list','terminal_signal','terminal_close','job_list','job_output','job_kill']) {
+  for (const name of ['terminal_open','terminal_list','terminal_signal','terminal_close','job_list','job_output','job_kill',
+    'list_agents','list_subagent_models','wait_agent','interrupt_agent','send_message']) {
     const request=call(name,{arguments:'{}'});
     const response=result({cwd:'/qa'});
     const live=[];
@@ -360,6 +361,8 @@ if (process.argv.includes('--self-test')) {
     [hub, 'isRecord(parseJson(item.toolArgs))', 'true'],
     [hub, "name === 'job_output'", 'false'],
     [hub, "name === 'terminal_open' || name === 'terminal_list'", 'false'],
+    [hub, "name === 'list_agents' || name === 'list_subagent_models'", 'false'],
+    [hub, "name === 'interrupt_agent' || name === 'send_message'", 'false'],
     [hub, "name === 'terminal_read') &&", 'false) &&'],
     [hub, "getString(resultMessage, 'toolCallId') === item.callId", 'true'],
     [hub, "getString(data, 'callId') === item.callId) &&", 'true) &&'],

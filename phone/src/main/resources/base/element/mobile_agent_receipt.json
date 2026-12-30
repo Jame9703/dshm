@@ -1,0 +1,204 @@
+{
+  "string": [
+    {
+      "name": "mobile_agent_level_none",
+      "value": "关闭"
+    },
+    {
+      "name": "mobile_agent_level_minimal",
+      "value": "极低"
+    },
+    {
+      "name": "mobile_agent_level_low",
+      "value": "低"
+    },
+    {
+      "name": "mobile_agent_level_medium",
+      "value": "中"
+    },
+    {
+      "name": "mobile_agent_level_high",
+      "value": "高"
+    },
+    {
+      "name": "mobile_agent_level_xhigh",
+      "value": "极高"
+    },
+    {
+      "name": "mobile_agent_level_max",
+      "value": "最高"
+    },
+    {
+      "name": "mobile_agent_receipt_capacity_both",
+      "value": "查询时有 %d 个子代理在运行，上限 %d 个"
+    },
+    {
+      "name": "mobile_agent_receipt_capacity_running",
+      "value": "同时运行的子代理 %d 个"
+    },
+    {
+      "name": "mobile_agent_receipt_capacity_limit",
+      "value": "子代理并发上限 %d 个"
+    },
+    {
+      "name": "mobile_agent_receipt_agent_main",
+      "value": "主代理"
+    },
+    {
+      "name": "mobile_agent_receipt_agent_current",
+      "value": "当前对话"
+    },
+    {
+      "name": "mobile_agent_receipt_agent_unnamed",
+      "value": "未命名代理"
+    },
+    {
+      "name": "mobile_agent_receipt_untitled",
+      "value": "未命名"
+    },
+    {
+      "name": "mobile_agent_receipt_default",
+      "value": "默认"
+    },
+    {
+      "name": "mobile_agent_receipt_status_running",
+      "value": "运行中"
+    },
+    {
+      "name": "mobile_agent_receipt_status_inactive",
+      "value": "未在运行"
+    },
+    {
+      "name": "mobile_agent_receipt_status_corrupt",
+      "value": "读取异常"
+    },
+    {
+      "name": "mobile_agent_receipt_status_unsupported",
+      "value": "暂不支持"
+    },
+    {
+      "name": "mobile_agent_receipt_status_unavailable",
+      "value": "暂时不可用"
+    },
+    {
+      "name": "mobile_agent_receipt_status_timeout",
+      "value": "等待超时"
+    },
+    {
+      "name": "mobile_agent_receipt_status_ended",
+      "value": "等待结束"
+    },
+    {
+      "name": "mobile_agent_receipt_status_no_progress",
+      "value": "暂无新进展"
+    },
+    {
+      "name": "mobile_agent_receipt_status_accepted",
+      "value": "已受理"
+    },
+    {
+      "name": "mobile_agent_receipt_status_queued",
+      "value": "已排队"
+    },
+    {
+      "name": "mobile_agent_receipt_status_delivered",
+      "value": "已送达"
+    },
+    {
+      "name": "mobile_agent_receipt_status_requested",
+      "value": "已请求停止"
+    },
+    {
+      "name": "mobile_agent_receipt_status_unknown",
+      "value": "状态未确认"
+    },
+    {
+      "name": "mobile_agent_receipt_wait_title",
+      "value": "等待代理消息"
+    },
+    {
+      "name": "mobile_agent_receipt_delivery_target",
+      "value": "发送给 %s"
+    },
+    {
+      "name": "mobile_agent_receipt_delivery_main",
+      "value": "发送给主代理"
+    },
+    {
+      "name": "mobile_agent_receipt_delivery_unknown",
+      "value": "发送消息"
+    },
+    {
+      "name": "mobile_agent_receipt_interrupt_target",
+      "value": "请求停止 %s"
+    },
+    {
+      "name": "mobile_agent_receipt_interrupt_main",
+      "value": "请求停止主代理"
+    },
+    {
+      "name": "mobile_agent_receipt_interrupt_unknown",
+      "value": "请求停止代理"
+    },
+    {
+      "name": "mobile_agent_receipt_previous_running",
+      "value": "请求前正在运行"
+    },
+    {
+      "name": "mobile_agent_receipt_previous_inactive",
+      "value": "请求前未在运行"
+    },
+    {
+      "name": "mobile_agent_receipt_previous_corrupt",
+      "value": "请求前读取异常"
+    },
+    {
+      "name": "mobile_agent_receipt_previous_unsupported",
+      "value": "请求前暂不支持"
+    },
+    {
+      "name": "mobile_agent_receipt_previous_unavailable",
+      "value": "请求前暂时不可用"
+    },
+    {
+      "name": "mobile_agent_receipt_inactive_note",
+      "value": "未运行的子代理可能仍有待办任务。"
+    },
+    {
+      "name": "mobile_agent_receipt_interrupt_note",
+      "value": "仅表示停止请求已发出，尚未确认停止。"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_agents",
+      "value": "没有可显示的代理"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_providers",
+      "value": "没有可用的模型服务"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_models",
+      "value": "没有可用的模型"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_efforts",
+      "value": "没有可选的思考强度"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_wait",
+      "value": "没有等待结果"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_delivery",
+      "value": "没有送达记录"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_interrupt",
+      "value": "没有停止请求"
+    },
+    {
+      "name": "mobile_agent_receipt_empty_generic",
+      "value": "没有可显示的结果"
+    }
+  ]
+}

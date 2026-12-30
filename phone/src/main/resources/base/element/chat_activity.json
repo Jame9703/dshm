@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "chat_step_agent_efforts", "value": "查看思考强度" },
+    { "name": "chat_step_agent_providers", "value": "查看模型服务" },
     { "name": "chat_web_loaded", "value": "已读取" },
     { "name": "chat_web_moved", "value": "网页已跳转" },
     { "name": "chat_web_failed", "value": "读取失败" },

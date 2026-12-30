@@ -255,6 +255,9 @@ import type { MobileWebResult } from './MobileWebResult';
 import { MobileTerminalReceiptCard } from './MobileTerminalReceiptCard';
 import { terminalReceipt } from './MobileTerminalReceipt';
 import type { TerminalReceiptRow } from './MobileTerminalReceipt';
+import { MobileAgentReceiptCard } from './MobileAgentReceiptCard';
+import { agentReceipt } from './MobileAgentReceipt';
+import type { AgentReceipt } from './MobileAgentReceipt';
 import { MobileCommandCard } from './MobileCommandCard';
 import { jobNoticeResult, launchJob, mobileCommandResult } from './MobileCommandResult';
 import type { MobileCommandResult } from './MobileCommandResult';
@@ -482,6 +485,7 @@ interface InlineCommandResultEntry {
   web: MobileWebResult | undefined;
   webMeta: Object | undefined;
   receipt: TerminalReceiptRow[] | undefined;
+  agent: AgentReceipt | undefined;
   id: string;
   callId: string;
   toolName: string;
@@ -17156,6 +17160,13 @@ export struct MobileShell {
     }
   }
 
+  @Builder
+  AgentReceiptBody(value: AgentReceipt | undefined) {
+    if (value !== undefined) {
+      MobileAgentReceiptCard({ value: value })
+    }
+  }
+
   /** 仅在工具详情浮窗当前打开该条目时投影文件工具回执；未打开时不读取参数或完整输出。 */
   private expandedFileResult(item: TrajectoryItem): MobileFileResult | undefined {
     if (!this.toolDetailOpen(item)) {
@@ -17193,6 +17204,7 @@ export struct MobileShell {
     const result: MobileCommandResult | undefined = item.relayKind === 'tool-jobs' ?
       jobNoticeResult(item) : mobileCommandResult(item);
     const entry: InlineCommandResultEntry = { receipt: terminalReceipt(item),
+      agent: agentReceipt(item),
       web: mobileWebResult(item), webMeta: item.webResultMeta,
       id: item.id, callId: item.callId, toolName: item.toolName,
       toolState: item.toolState, toolArgs: item.toolArgs, toolOutput: item.toolOutput,
@@ -17505,6 +17517,8 @@ export struct MobileShell {
           this.WebResultBody(item, this.commandEntry(item)?.web)
         } else if (this.commandEntry(item)?.receipt !== undefined) {
           MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [] })
+        } else if (this.commandEntry(item)?.agent !== undefined) {
+          this.AgentReceiptBody(this.commandEntry(item)?.agent)
         } else if (!this.launchTarget(item) && !this.manualOfficeTarget(item) &&
           !this.toolFileTarget(item) && !toolGoalReading(item) && !hasMobileToolDiff(item)) {
           Text(this.toolOutcome(item)).width('100%').fontSize(15).fontColor(this.activityColor(item))

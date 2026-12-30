@@ -1076,7 +1076,16 @@ function toolActionTitle(item: TrajectoryItem, context: common.Context): string 
   if (key === 'wait_agent') { return localized(context, $r('app.string.chat_step_wait_agent')); }
   if (key === 'interrupt_agent') { return localized(context, $r('app.string.chat_step_interrupt_agent')); }
   if (key === 'list_agents') { return localized(context, $r('app.string.chat_step_list_agents')); }
-  if (key === 'list_subagent_models') { return localized(context, $r('app.string.chat_step_model_list')); }
+  if (key === 'list_subagent_models') {
+    const args = activityArgs(item);
+    if (getString(args, 'model')?.trim()) {
+      return localized(context, $r('app.string.chat_step_agent_efforts'));
+    }
+    if (args && !getString(args, 'provider')?.trim()) {
+      return localized(context, $r('app.string.chat_step_agent_providers'));
+    }
+    return localized(context, $r('app.string.chat_step_model_list'));
+  }
   if (key === 'create_goal') { return localized(context, $r('app.string.chat_step_goal_create')); }
   if (key === 'get_goal') { return localized(context, $r('app.string.chat_step_goal_get')); }
   if (key === 'update_goal') { return localized(context, $r('app.string.chat_step_goal_update')); }
