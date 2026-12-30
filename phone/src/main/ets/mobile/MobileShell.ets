@@ -9104,7 +9104,7 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_queue_hint'));
     }
     if (this.sheet === 'turnTodos') {
-      return todoSummary(this.snap.todos);
+      return this.todoSubtitle();
     }
     if (this.sheet === 'agentRoster') {
       return this.snap.selectedTitle;
@@ -30948,6 +30948,44 @@ export struct MobileShell {
     .alignItems(HorizontalAlign.Center)
   }
 
+  private todoSubtitle(): string {
+    let done: number = 0;
+    let active: number = 0;
+    let pending: number = 0;
+    for (const item of this.snap.todos) {
+      if (item.status === 'completed') {
+        done++;
+      } else if (item.status === 'in_progress') {
+        active++;
+      } else {
+        pending++;
+      }
+    }
+    const parts: string[] = [];
+    if (done > 0) {
+      parts.push(localized(getContext(this), $r('app.string.mobile_task_done')) + ' ' + done);
+    }
+    if (active > 0) {
+      parts.push(localized(getContext(this), $r('app.string.mobile_task_active')) + ' ' + active);
+    }
+    if (pending > 0) {
+      parts.push(localized(getContext(this), $r('app.string.mobile_task_pending')) + ' ' + pending);
+    }
+    return parts.join(' · ');
+  }
+
+  private todoSheetHeight(): number {
+    const todos = this.snap.todos;
+    let height: number = this.sheetFrameHeight(false) + 24;
+    for (let i = 0; i < todos.length; i++) {
+      const lines: number = Math.max(1, this.sheetLines(maskedDisplay(todos[i].content), 15, 72, 24));
+      height += 26 + 22 * lines;
+      if (i > 0) { height += 4; }
+      if (height >= 620) { return 620; }
+    }
+    return height;
+  }
+
   // 共享拖条 8+4、标题行 52+8、两处 10 的间距及底部安全区。独立操作栏另占 10+72。
   private sheetFrameHeight(actions: boolean): number {
     return 96 + this.bottomInset + (actions ? 82 : 0);
@@ -31201,7 +31239,7 @@ export struct MobileShell {
       : this.sheet === 'compactPreview' ? SheetSize.LARGE
       : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
       : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
-      : this.sheet === 'turnTodos' ? Math.min(620, 154 + this.snap.todos.length * 71)
+      : this.sheet === 'turnTodos' ? this.todoSheetHeight()
       : this.sheet === 'attachmentName' ? Math.min(460, 264 + Math.floor(this.displayedName.length / 24) * 22)
       : this.sheet === 'attachmentReport' ? Math.min(550, 229 + this.attachmentIssues.length * 65)
       : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)

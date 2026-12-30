@@ -11,16 +11,19 @@ import { copyMobileText } from './MarkdownView';
 
 export function todoSummary(todos: TurnTodo[]): string {
   let done: number = 0;
-  let active: string = '';
+  let active: number = 0;
+  let label: string = '';
   for (const item of todos) {
     if (item.status === 'completed') {
       done++;
-    } else if (!active && item.status === 'in_progress') {
-      active = item.content;
+    } else if (item.status === 'in_progress') {
+      active++;
+      if (!label) { label = maskedDisplay(item.content); }
     }
   }
   const progress: string = done + '/' + todos.length;
-  return active ? progress + '  ' + active : progress;
+  if (!label) { return progress; }
+  return active > 1 ? progress + '  +' + (active - 1) + '  ' + label : progress + '  ' + label;
 }
 
 @Component
@@ -32,23 +35,24 @@ export struct MobileTodoPanel {
       ForEach(this.todos, (item: TurnTodo) => {
         ListItem() {
           Row({ space: 12 }) {
-            if (item.status === 'completed') {
-              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(20).fontColor([Light.SUCCESS])
-            } else {
-              Circle().width(17).height(17)
-                .strokeWidth(item.status === 'in_progress' ? 3 : 1.5)
-                .stroke(item.status === 'in_progress' ? Light.ACCENT : Light.TEXT_TERTIARY)
-                .fill(item.status === 'in_progress' ? Light.ACCENT_SOFT : Color.Transparent)
+            Stack({ alignContent: Alignment.Center }) {
+              if (item.status === 'completed') {
+                SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(20).fontColor([Light.SUCCESS])
+              } else {
+                Circle().width(17).height(17)
+                  .strokeWidth(item.status === 'in_progress' ? 3 : 1.5)
+                  .stroke(item.status === 'in_progress' ? Light.ACCENT : Light.TEXT_TERTIARY)
+                  .fill(item.status === 'in_progress' ? Light.ACCENT_SOFT : Color.Transparent)
+              }
             }
-            Text(item.content)
+            .width(20)
+            .height(20)
+            Text(maskedDisplay(item.content))
               .layoutWeight(1)
               .fontSize(15)
               .lineHeight(22)
               .fontColor(item.status === 'completed' ? Light.TEXT_SECONDARY : Light.TEXT)
               .copyOption(CopyOptions.LocalDevice)
-            if (item.status === 'in_progress') {
-              Text($r('app.string.mobile_task_active')).fontSize(12).fontColor(Light.ACCENT)
-            }
           }
           .width('100%')
           .padding(13)

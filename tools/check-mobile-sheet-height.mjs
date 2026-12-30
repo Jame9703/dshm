@@ -36,7 +36,7 @@ function replay(shell) {
     '面板子页未接管关闭回调');
   assert.match(shell, /if \(name !== this\.sheet \|\| name === 'files' \|\| name === 'terminal' \|\| name === 'sessionSchedule'\) \{\s*this\.panelPage = '';/,
     '切换浮窗未清理 panelPage');
-  const names = ['backgroundJobOutputKey', 'jobOutputHoldCurrent', 'openBackgroundJobOutput',
+  const names = ['todoSheetHeight', 'backgroundJobOutputKey', 'jobOutputHoldCurrent', 'openBackgroundJobOutput',
     'closeBackgroundJobOutput', 'sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
     'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
@@ -50,7 +50,7 @@ function replay(shell) {
   const fitMaxMatch = shell.match(/^const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/m);
   assert.ok(fitMaxMatch, '缺少短计划收敛上限 PLAN_PREVIEW_FIT_MAX_VP');
   const ui = runInNewContext(stripTypeScriptTypes('class Sheet {\n' + methods + '\n}\nnew Sheet()'),
-    { SheetSize, SettingKind, jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
+    { SheetSize, SettingKind, maskedDisplay: text => text, jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
       out.text.slice(0,out.text.length/2) : out.text, PLAN_PREVIEW_FIT_MAX_VP: Number(fitMaxMatch[1]), generalItemHint: item => item.hint });
   const list = n => Array.from({ length: n }, () => ({}));
   const item = { hostWritable: true, readOnly: false, kind: SettingKind.CHOICE, hint: '选择繁忙时的发送行为',
@@ -190,6 +190,12 @@ function replay(shell) {
   assert.equal(ui.openBackgroundJobOutput(ui.snap.jobs[0]),true);
   assert.equal(height('backgroundJobs'),compactJob,'重开已结束任务按内容收紧');
   ui.snap.jobOutput = undefined;
+  ui.snap.todos = Array.from({length:4},()=>({content:'Draft outline'}));
+  fit('四条短任务',height('turnTodos'),340,365);
+  ui.snap.todos[0].content = '第一行\n第二行';
+  assert.equal(height('turnTodos'),366);
+  ui.snap.todos[0].content = '长任务'.repeat(600);
+  assert.equal(height('turnTodos'),620);
   fit('MOSS', height('moss'), 325, 340);
   fit('账号入口', height('account'), 415, 450);
   assert.equal(height('account', { accountWebUrl: 'qa' }), 760);

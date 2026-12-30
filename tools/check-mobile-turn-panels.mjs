@@ -248,15 +248,26 @@ function verifyComposerReturn(body,hubText) {
 async function verify(body,view,model) {
   const {SessionActivity}=compileActivity(model);
   const real=runInNewContext(stripTypeScriptTypes([
+    read('MobileSecretDisplay').replaceAll('export ', ''),
     functions(view,'todoSummary'),functions(view,'sameQueuedVersion'),
     ...['queueBody','queueAttachmentKey','queuePreviewable'].map(n=>functions(view,n)),
     'class Panel{',...['current','thumbnail','toggleThumbnail','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
-    'class Shell{',...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
+    'class Shell{',member(body,'todoSubtitle'),...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
     '({Panel,Shell,todoSummary,queueBody,queueAttachmentKey})'
   ].join('\n')),{Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
-    TAB_TASKS:'tasks',COMPOSER_INPUT_ID_CONVERSATION:'qa',ScrollAlign:{START:'s'},
+    TAB_TASKS:'tasks',COMPOSER_INPUT_ID_CONVERSATION:'qa',getContext:()=>null,$r:key=>key,localized:(_,key)=>key.split('_').at(-1),ScrollAlign:{START:'s'},
     ConversationFrame:class { constructor(run){this.run=run;} },setTimeout:()=>1,clearTimeout(){} });
   const item=(content,status)=>({content,status});
+  const todoPage = Object.assign(new real.Shell(),{snap:{todos:[]}});
+  assert.equal(todoPage.todoSubtitle(),'');
+  const sample = 'sk-' + 'x1'.repeat(16);
+  todoPage.snap.todos = [item('A','completed'), item(sample,'in_progress'), item('C','in_progress'),item('D','pending')];
+  assert.equal(todoPage.todoSubtitle(),'done 1 · active 2 · pending 1');
+  assert.match(real.todoSummary(todoPage.snap.todos),/^1\/4  \+1  sk-.*\*$/);
+  assert.ok(!real.todoSummary(todoPage.snap.todos).includes(sample));
+  assert.equal(todoPage.snap.todos[1].content,sample);
+  todoPage.snap.todos = [item('A','completed')];
+  assert.equal(todoPage.todoSubtitle(),'done 1');
   const first=[item('A','completed'),item('B','in_progress')];
   const finished=[item('A','completed'),item('B','completed')];
   const ev=(seq,type,todos)=>({seq,type,data:{todos}});
