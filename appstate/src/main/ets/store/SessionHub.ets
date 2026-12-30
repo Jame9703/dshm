@@ -33,7 +33,7 @@ import { util } from '@kit.ArkTS';
 import { isDocumentAttachment } from '../model/AttachmentPreview';
 import { readStoredDocument } from './StoredDocument';
 import { Connection } from 'connection';
-import { WorkspaceFileBrowser, workspaceRoot } from './WorkspaceFiles';
+import { WorkspaceFileBrowser, workspaceRelativePath, workspaceRoot } from './WorkspaceFiles';
 import type { JobOutput, SessionJob } from '../model/Jobs';
 import { BackgroundJobs } from './BackgroundJobs';
 import { SessionReadingModel, SESSION_READING_FOLLOW_ENDPOINT, SESSION_READING_MARK_ENDPOINT } from './SessionReading';
@@ -791,6 +791,341 @@ interface SessionImagePendingEntry {
   promise: Promise<string>;
 }
 
+/** Markdown 正文内联图片只读：单张上限 6 MiB，最多同时合并 4 个不同的在途读取。 */
+const MARKDOWN_PICTURE_MAX_BYTES: number = 6 * 1024 * 1024;
+const MARKDOWN_PICTURE_MAX_PENDING: number = 4;
+
+interface MarkdownPicturePendingEntry {
+  promise: Promise<string>;
+}
+
+interface MarkdownDestinationResult {
+  dest: string;
+  end: number;
+}
+
+/** 去掉围栏代码块（保留行结构），块内图片语法不视为真实 Markdown 图片。 */
+function markdownFenceStrip(body: string): string[] {
+  const lines: string[] = body.split('\n');
+  const out: string[] = [];
+  let fenceChar: string = '';
+  let fenceLen: number = 0;
+  for (let i = 0; i < lines.length; i++) {
+    let line: string = lines[i];
+    if (line.endsWith('\r')) { line = line.substring(0, line.length - 1); }
+    let indent: number = 0;
+    while (indent < line.length && indent < 3 && line.charAt(indent) === ' ') { indent++; }
+    const first: string = line.charAt(indent);
+    if (fenceChar.length === 0) {
+      if (first === '`' || first === '~') {
+        let run: number = 0;
+        while (indent + run < line.length && line.charAt(indent + run) === first) { run++; }
+        if (run >= 3) {
+          fenceChar = first;
+          fenceLen = run;
+          out.push('');
+          continue;
+        }
+      }
+      out.push(line);
+    } else {
+      let run: number = 0;
+      while (indent + run < line.length && line.charAt(indent + run) === fenceChar) { run++; }
+      const rest: string = line.substring(indent + run);
+      if (first === fenceChar && run >= fenceLen && rest.trim().length === 0) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      out.push('');
+    }
+  }
+  return out;
+}
+
+/** 将行内代码跨度替换为空格，长度与原文一致，避免把示例代码当作图片。 */
+function maskMarkdownCodeSpan(line: string): string {
+  const chars: string[] = [];
+  let i: number = 0;
+  while (i < line.length) {
+    if (line.charAt(i) !== '`') {
+      chars.push(line.charAt(i));
+      i++;
+      continue;
+    }
+    let run: number = 1;
+    while (i + run < line.length && line.charAt(i + run) === '`') { run++; }
+    let j: number = i + run;
+    let close: number = -1;
+    while (j < line.length) {
+      if (line.charAt(j) === '`') {
+        let r: number = 1;
+        while (j + r < line.length && line.charAt(j + r) === '`') { r++; }
+        if (r === run) { close = j; break; }
+        j += r;
+      } else {
+        j++;
+      }
+    }
+    const end: number = close >= 0 ? close + run : i + run;
+    while (i < end) { chars.push(' '); i++; }
+  }
+  return chars.join('');
+}
+
+function markdownEscaped(text: string, index: number): boolean {
+  let count: number = 0;
+  let i: number = index - 1;
+  while (i >= 0 && text.charAt(i) === '\\') { count++; i--; }
+  return count % 2 === 1;
+}
+
+function markdownLabelKey(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function markdownUnescape(raw: string): string {
+  let out: string = '';
+  let i: number = 0;
+  while (i < raw.length) {
+    if (raw.charAt(i) === '\\' && i + 1 < raw.length) {
+      const next: string = raw.charAt(i + 1);
+      if (/[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~]/.test(next)) {
+        out += next;
+        i += 2;
+        continue;
+      }
+    }
+    out += raw.charAt(i);
+    i++;
+  }
+  return out;
+}
+
+/** 只收集单行引用定义；第一项定义优先，与 CommonMark 一致。 */
+function markdownDefinition(line: string, definitions: Map<string, string>): void {
+  let i: number = 0;
+  while (i < line.length && i < 3 && line.charAt(i) === ' ') { i++; }
+  if (line.charAt(i) !== '[' || (i > 0 && line.charAt(i - 1) === '!')) { return; }
+  let j: number = i + 1;
+  let found: number = -1;
+  while (j < line.length) {
+    const c: string = line.charAt(j);
+    if (c === '\\') { j += 2; continue; }
+    if (c === '[') { return; }
+    if (c === ']') { found = j; break; }
+    j++;
+  }
+  if (found < 0 || line.charAt(found + 1) !== ':') { return; }
+  const key: string = markdownLabelKey(line.substring(i + 1, found));
+  if (key.length === 0 || definitions.has(key)) { return; }
+  let k: number = found + 2;
+  while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) { k++; }
+  if (k >= line.length) { return; }
+  let dest: string = '';
+  if (line.charAt(k) === '<') {
+    let end: number = k + 1;
+    while (end < line.length && line.charAt(end) !== '>') {
+      if (line.charAt(end) === '\\' && end + 1 < line.length) { end += 2; continue; }
+      if (line.charAt(end) === '<') { return; }
+      end++;
+    }
+    if (end >= line.length) { return; }
+    dest = line.substring(k + 1, end);
+    k = end + 1;
+  } else {
+    let end: number = k;
+    while (end < line.length) {
+      const c2: string = line.charAt(end);
+      if (c2 === '\\' && end + 1 < line.length) { end += 2; continue; }
+      if (c2 === ' ' || c2 === '\t') { break; }
+      end++;
+    }
+    dest = line.substring(k, end);
+    k = end;
+  }
+  if (dest.length === 0) { return; }
+  while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) { k++; }
+  if (k < line.length) {
+    const opener: string = line.charAt(k);
+    let closer: string = '';
+    if (opener === '"') { closer = '"'; }
+    else if (opener === '\'') { closer = '\''; }
+    else if (opener === '(') { closer = ')'; }
+    else { return; }
+    let titleEnd: number = k + 1;
+    while (titleEnd < line.length && line.charAt(titleEnd) !== closer) {
+      if (line.charAt(titleEnd) === '\\' && titleEnd + 1 < line.length) { titleEnd += 2; continue; }
+      titleEnd++;
+    }
+    if (titleEnd >= line.length) { return; }
+    k = titleEnd + 1;
+    while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) { k++; }
+    if (k !== line.length) { return; }
+  }
+  definitions.set(key, markdownUnescape(dest));
+}
+
+/** 解析 ![alt](dest "title") 的目的地与结束位置；畸形语法返回 undefined。 */
+function markdownInlineDestination(line: string, open: number, literalSpaces: boolean = false): MarkdownDestinationResult | undefined {
+  let i: number = open + 1;
+  while (i < line.length && (line.charAt(i) === ' ' || line.charAt(i) === '\t')) { i++; }
+  if (i >= line.length) { return undefined; }
+  let dest: string = '';
+  if (line.charAt(i) === '<') {
+    i++;
+    let raw: string = '';
+    let closed: boolean = false;
+    while (i < line.length) {
+      const c: string = line.charAt(i);
+      if (c === '\\' && i + 1 < line.length) { raw += c; raw += line.charAt(i + 1); i += 2; continue; }
+      if (c === '<') { return undefined; }
+      if (c === '>') { closed = true; break; }
+      raw += c;
+      i++;
+    }
+    if (!closed) { return undefined; }
+    dest = markdownUnescape(raw);
+    i++;
+  } else {
+    let depth: number = 0;
+    let raw: string = '';
+    while (i < line.length) {
+      const c: string = line.charAt(i);
+      if (c === '\\' && i + 1 < line.length) { raw += c; raw += line.charAt(i + 1); i += 2; continue; }
+      if (c === '(') { depth++; raw += c; i++; continue; }
+      if (c === ')') {
+        if (depth === 0) { break; }
+        depth--;
+        raw += c;
+        i++;
+        continue;
+      }
+      if ((!literalSpaces && c === ' ') || c === '\t') { break; }
+      if (c === '<' || c === '>') { return undefined; }
+      raw += c;
+      i++;
+    }
+    if (raw.length === 0) { return undefined; }
+    dest = markdownUnescape(raw);
+  }
+  while (i < line.length && (line.charAt(i) === ' ' || line.charAt(i) === '\t')) { i++; }
+  if (i >= line.length) { return undefined; }
+  if (line.charAt(i) === ')') { return { dest: dest, end: i + 1 }; }
+  const opener: string = line.charAt(i);
+  let closer: string = '';
+  if (opener === '"') { closer = '"'; }
+  else if (opener === '\'') { closer = '\''; }
+  else if (opener === '(') { closer = ')'; }
+  else { return undefined; }
+  i++;
+  let titleDone: boolean = false;
+  while (i < line.length) {
+    const c: string = line.charAt(i);
+    if (c === '\\' && i + 1 < line.length) { i += 2; continue; }
+    if (c === closer) { titleDone = true; i++; break; }
+    if (closer === ')' && c === '(') { return undefined; }
+    i++;
+  }
+  if (!titleDone) { return undefined; }
+  while (i < line.length && (line.charAt(i) === ' ' || line.charAt(i) === '\t')) { i++; }
+  if (i >= line.length || line.charAt(i) !== ')') { return undefined; }
+  return { dest: dest, end: i + 1 };
+}
+
+function markdownClosingBracket(line: string, open: number): number {
+  let depth: number = 1;
+  let i: number = open + 1;
+  while (i < line.length) {
+    const c: string = line.charAt(i);
+    if (c === '\\' && i + 1 < line.length) { i += 2; continue; }
+    if (c === '[') { depth++; i++; continue; }
+    if (c === ']') {
+      depth--;
+      if (depth === 0) { return i; }
+    }
+    i++;
+  }
+  return -1;
+}
+
+/** 与手机文件链接一致，只对消息中的目的地解码一次。调用方传入的路径已校验且不再解码。 */
+function markdownPictureMatches(dest: string, target: string, root: string): boolean {
+  if (!dest || dest.length > 4096 || !root || root === '/') { return false; }
+  try {
+    let path = decodeURIComponent(dest);
+    if (/%[a-f0-9]{2}/i.test(path)) { return false; }
+    if (path.startsWith(root + '/')) { path = path.slice(root.length + 1); }
+    else if (path.startsWith('./')) { path = path.slice(2); }
+    return workspaceRelativePath(path) && path === target;
+  } catch (_err) { return false; }
+}
+
+function markdownLineHasImage(line: string, target: string, definitions: Map<string, string>, root: string): boolean {
+  let i: number = 0;
+  while (i < line.length) {
+    if (line.charAt(i) !== '!' || markdownEscaped(line, i)) { i++; continue; }
+    if (i + 1 >= line.length || line.charAt(i + 1) !== '[') { i++; continue; }
+    const close: number = markdownClosingBracket(line, i + 1);
+    if (close < 0) { return false; }
+    const alt: string = line.substring(i + 2, close);
+    const next: string = line.charAt(close + 1);
+    if (next === '(') {
+      // 标准带标题语法优先；兼容手机端文件链接允许的未编码空格。
+      const parsed = markdownInlineDestination(line, close + 1) ?? markdownInlineDestination(line, close + 1, true);
+      if (parsed !== undefined) {
+        if (markdownPictureMatches(parsed.dest, target, root)) { return true; }
+        i = parsed.end;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (next === '[') {
+      let refEnd: number = close + 2;
+      while (refEnd < line.length && line.charAt(refEnd) !== ']') {
+        if (line.charAt(refEnd) === '\\' && refEnd + 1 < line.length) { refEnd += 2; continue; }
+        if (line.charAt(refEnd) === '[') { break; }
+        refEnd++;
+      }
+      if (refEnd < line.length && line.charAt(refEnd) === ']') {
+        const explicit: string = line.substring(close + 2, refEnd);
+        const key: string = markdownLabelKey(explicit.length > 0 ? explicit : alt);
+        const dest: string | undefined = definitions.get(key);
+        if (dest !== undefined && markdownPictureMatches(dest, target, root)) { return true; }
+        i = refEnd + 1;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    const shortcutKey: string = markdownLabelKey(alt);
+    if (shortcutKey.length > 0) {
+      const shortcut: string | undefined = definitions.get(shortcutKey);
+      if (shortcut !== undefined && shortcut === target) { return true; }
+    }
+    i = close + 1;
+  }
+  return false;
+}
+
+/** 只有正文确实出现指向 target 的 Markdown 图片（排除围栏代码、行内代码和转义文本）才返回 true。 */
+function markdownBodyHasImage(body: string, target: string, root: string): boolean {
+  if (body.length > 262144 || !body.includes('![')) { return false; }
+  const lines: string[] = markdownFenceStrip(body);
+  const masked: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    masked.push(lines[i].length > 0 ? maskMarkdownCodeSpan(lines[i]) : '');
+  }
+  const definitions: Map<string, string> = new Map<string, string>();
+  for (let i = 0; i < masked.length; i++) {
+    markdownDefinition(masked[i], definitions);
+  }
+  for (let i = 0; i < masked.length; i++) {
+    if (masked[i].length <= 32768 && markdownLineHasImage(masked[i], target, definitions, root)) { return true; }
+  }
+  return false;
+}
+
 export class SessionHub {
   private static instance: SessionHub | undefined;
 
@@ -931,6 +1266,9 @@ export class SessionHub {
   private sessionImageCacheChars: number = 0;
   private sessionImagePending: Map<string, SessionImagePendingEntry> =
     new Map<string, SessionImagePendingEntry>();
+  /** Markdown 正文图片只读的短时在途合并；仅保存 data URI，不写轨迹、日志、草稿或磁盘。 */
+  private markdownPicturePending: Map<string, MarkdownPicturePendingEntry> =
+    new Map<string, MarkdownPicturePendingEntry>();
 
   /** 切换手机代理目标时隔离待发文本与回执。相同主机重连保留会话和草稿。 */
   bindMobileHost(id: string): void {
@@ -940,6 +1278,7 @@ export class SessionHub {
       return;
     }
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
+    this.markdownPicturePending?.clear();
     // 只有确有预读/定时器时才清理，保持仅提取 bindMobileHost 的旧检查无需感知预读字段。
     if (this.pressPrefetch !== undefined || this.pressPrefetchTimer >= 0) {
       this.dropPressPrefetch();
@@ -1525,6 +1864,7 @@ export class SessionHub {
     this.presetHost = -1;
     this.dropPressPrefetch();
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
+    this.markdownPicturePending?.clear();
     this.cancelFollow();
     this.cancelControl();
     this.stopWorkspaceStream();
@@ -3060,6 +3400,7 @@ export class SessionHub {
     this.unknownTypes = [];
     this.trajectoryList = [];
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
+    this.markdownPicturePending?.clear();
     if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
     this.compactionTurnEndAt = -1;
     if (this.pendingWorkflows !== undefined) { this.pendingWorkflows.clear(); }
@@ -3664,6 +4005,7 @@ export class SessionHub {
     this.liveAssistant?.reset(sessionId);
     if (changed) {
       if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
+      this.markdownPicturePending?.clear();
       this.visibleCompletedTurn = 0;
       this.sessionReadingEnteredId = sessionId;
       this.sessionReadingAttempts = new Map<string, string>();
@@ -4649,6 +4991,93 @@ export class SessionHub {
     if (row === undefined) { return ''; }
     const values: Object | undefined = getRecord(getRecord(row.raw, 'projections'), 'values');
     return workspaceRoot(getString(values, 'workingDirectory') ?? row.cwd);
+  }
+
+  /** 仅正式助手消息（ev-数字、非内部非流式）且正文确实含指向 path 的 Markdown 图片时返回该条目。 */
+  private markdownPictureMessage(messageId: string, path: string, root: string): TrajectoryItem | undefined {
+    if (!workspaceRelativePath(path) || !/^ev-\d+$/.test(messageId)) { return undefined; }
+    const items: TrajectoryItem[] = this.trajectoryList;
+    for (let i = 0; i < items.length; i++) {
+      const item: TrajectoryItem = items[i];
+      if (item.id !== messageId) { continue; }
+      if (item.kind !== TrajectoryKind.MESSAGE || item.speaker !== Speaker.ASSISTANT ||
+        item.internal || item.streaming || item.body.length === 0) { return undefined; }
+      return markdownBodyHasImage(item.body, path, root) ? item : undefined;
+    }
+    return undefined;
+  }
+
+  /** 本机、已鉴权、当前指定手机会话工作区、原消息对象与工作区根均未变化。 */
+  private markdownPictureCurrent(session: string, host: number, owner: SessionActivity, conn: Connection,
+    root: string, messageId: string, body: string, message: TrajectoryItem): boolean {
+    if (!this.mobileAttachmentScoped || this.mobileHostId.length !== 0 || !this.unaryReady ||
+      this.hostRevision !== host || this.selectedSessionId !== session || this.selectedSubagentParentId.length !== 0 ||
+      this.activity !== owner || this.conn !== conn || root.length <= 1 || root !== this.fileRootFor(session) ||
+      this.sessions.some((row: SessionListItem): boolean => row.id === session && row.origin === 'subagent') ||
+      !this.trajectoryList.includes(message) || message.id !== messageId || message.body !== body ||
+      message.streaming || message.internal || message.speaker !== Speaker.ASSISTANT) { return false; }
+    return true;
+  }
+
+  /** 每次只读使用独立临时浏览实例，不替换、不置空也不操作现有 fileBrowser、草稿或订阅。 */
+  private async fetchMarkdownPicture(conn: Connection, session: string, root: string, path: string,
+    current: () => boolean): Promise<string> {
+    const browser: WorkspaceFileBrowser = new WorkspaceFileBrowser(conn, session, root, current,
+      (): void => {}, (): string[] => [], true);
+    try {
+      return await browser.readPictureDataUri(path, MARKDOWN_PICTURE_MAX_BYTES);
+    } catch (err) {
+      return '';
+    } finally {
+      browser.dispose();
+    }
+  }
+
+  /**
+   * 读取正式助手消息正文中真实 Markdown 图片指向的工作区栅格图片，返回 data URI 或空串。
+   * 仅本机指定会话、已鉴权且相对路径位于当前工作区；读取复用严格身份校验与读后复核，
+   * 切换会话、主机、连接或消息失效后不返回内容。相同请求在途合并，最多 4 个不同在途请求。
+   */
+  async readMarkdownPicture(session: string, host: number, messageId: string, path: string): Promise<string> {
+    try {
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      const root: string = this.fileRootFor(session);
+      const found: TrajectoryItem | undefined = this.markdownPictureMessage(messageId, path, root);
+      if (found === undefined) { return ''; }
+      const message: TrajectoryItem = found;
+      const body = message.body;
+      const current = (): boolean => this.markdownPictureCurrent(session, host, owner, conn, root,
+        messageId, body, message);
+      if (!current()) { return ''; }
+      const key: string = session.length + ':' + session + ':' + host + ':' + messageId.length + ':' + messageId +
+        ':' + path.length + ':' + path;
+      const pending: MarkdownPicturePendingEntry | undefined = this.markdownPicturePending.get(key);
+      if (pending !== undefined) {
+        const shared: string = await pending.promise;
+        return current() ? shared : '';
+      }
+      if (this.markdownPicturePending.size >= MARKDOWN_PICTURE_MAX_PENDING) { return ''; }
+      const task: Promise<string> = this.fetchMarkdownPicture(conn, session, root, path, current);
+      const entry: MarkdownPicturePendingEntry = { promise: task };
+      this.markdownPicturePending.set(key, entry);
+      task.then((): void => {
+        if (this.markdownPicturePending.get(key) === entry) {
+          this.markdownPicturePending.delete(key);
+        }
+      }, (): void => {
+        if (this.markdownPicturePending.get(key) === entry) {
+          this.markdownPicturePending.delete(key);
+        }
+      });
+      const loaded: string = await task;
+      if (this.markdownPicturePending.get(key) === entry) {
+        this.markdownPicturePending.delete(key);
+      }
+      return current() ? loaded : '';
+    } catch (err) {
+      return '';
+    }
   }
 
   async readOfficeReveal(session: string, host: number, path: string, anchor: string, page: number,
@@ -8101,6 +8530,7 @@ export class SessionHub {
       return '';
     }
   }
+
 
   /** 清理缩略图内存缓存与在途合并，不触碰轨迹、草稿或磁盘。 */
   private invalidateSessionImageCache(): void {

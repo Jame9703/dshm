@@ -196,6 +196,21 @@ function verifyReplay(source) {
   const fileA = { name: 'a.png', mediaType: 'image/png', previewable: true };
   const fileB = { name: 'b.png', mediaType: 'image/png', previewable: true };
 
+  {
+    const { ui, calls } = fixture(Shell);
+    const original = openPreview(ui, undefined);
+    assert.equal(original('没有附件或工作区图片'), false);
+    ui.historyPictureName='figure.png';
+    const fromPicture=ui.historyImageInsertSink();
+    ui.sessionInput=new FakeDraft('原草稿');
+    assert.equal(fromPicture('读取文字'),true);
+    assert.equal(ui.sessionInput.text,'原草稿\n读取文字');
+    assert.equal(calls.sends,0);
+    assert.equal(calls.copies,0);
+    openPreview(ui,fileB);
+    assert.equal(fromPicture('过期文字'),false);
+  }
+
   // 非空草稿换行追加，保留原文字、附件和光标同步；成功后由父级关闭浮窗并返回 true。
   {
     const { ui, calls, attachments } = fixture(Shell);
@@ -420,10 +435,11 @@ if (process.argv.includes('--self-test')) {
     ['historyImageInsertSink', '    const connection: number = this.connectGeneration;', '    const connection: number = 0;'],
     ['historyImageInsertSink', '      return this.insertHistoryImageText(text, ticket, file, owner, generation, host, session, connection);',
       '      return this.insertHistoryImageText(text, this.historyImageTicket, this.historyImageFile, owner, generation, host, session, connection);'],
-    ['insertHistoryImageText', '    if (this.historyImageInserting || text.length === 0 || file === undefined',
-      '    if (text.length === 0 || file === undefined'],
-    ['insertHistoryImageText', '    if (this.historyImageInserting || text.length === 0 || file === undefined',
-      '    if (this.historyImageInserting || file === undefined'],
+    ['insertHistoryImageText', '(file === undefined && !this.historyPictureName)', 'file === undefined'],
+    ['insertHistoryImageText', '    if (this.historyImageInserting || text.length === 0 || (file === undefined && !this.historyPictureName)',
+      '    if (text.length === 0 || (file === undefined && !this.historyPictureName)'],
+    ['insertHistoryImageText', '    if (this.historyImageInserting || text.length === 0 || (file === undefined && !this.historyPictureName)',
+      '    if (this.historyImageInserting || (file === undefined && !this.historyPictureName)'],
     ['insertHistoryImageText', '      || ticket !== this.historyImageTicket || this.historyImageFile !== file',
       '      || this.historyImageFile !== file'],
     ['insertHistoryImageText', '      || ticket !== this.historyImageTicket || this.historyImageFile !== file',

@@ -245,6 +245,7 @@ import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './MobileCommandReceipt';
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
+import type { PictureHandle, PictureLoad } from './MobileReplyPicture';
 import { MobileCommandCard } from './MobileCommandCard';
 import { jobNoticeResult, launchJob, mobileCommandResult } from './MobileCommandResult';
 import type { MobileCommandResult } from './MobileCommandResult';
@@ -1622,6 +1623,7 @@ export struct MobileShell {
   @State private historyImageLoading: boolean = false;
   @State private historyImageFailed: boolean = false;
   private historyImageFile: MessageAttachment | undefined = undefined;
+  private historyPictureName: string = '';
   private historyImageOwner: string = '';
   private historyImageGeneration: number = -1;
   private stagedKeys: WeakMap<PickedFile, number> = new WeakMap<PickedFile, number>();
@@ -16908,6 +16910,39 @@ export struct MobileShell {
     };
   }
 
+  private answerPictureLoader(messageId: string): PictureLoad {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const session = this.composerSession;
+    const host = this.hub.terminalHostRevision();
+    const root = this.messageWorkspace;
+    const current = (): boolean => !this.activeHostId && this.appForegroundActive &&
+      this.messageSessionCurrent(owner, generation) && this.messageWorkspace === root &&
+      this.composerSession === session && this.hub.terminalHostRevision() === host &&
+      this.snap.connected && !this.snap.subagentParentId && this.hub.snapshot().trajectory.some(
+        (item: TrajectoryItem): boolean => item.id === messageId && item.speaker === Speaker.ASSISTANT &&
+          item.kind === TrajectoryKind.MESSAGE && !item.internal && !item.streaming);
+    return async (path: string): Promise<PictureHandle | undefined> => {
+      if (!current() || workspaceFile(path, root, 0)?.path !== path) { return undefined; }
+      const uri = await this.hub.readMarkdownPicture(session, host, messageId, path);
+      if (!current() || !/^data:image\/(png|jpeg|gif|webp);base64,/.test(uri)) { return undefined; }
+      const handle: PictureHandle = {
+        uri: uri,
+        open: (): void => {
+          if (!current() || this.sheet || this.featureSheetVisible || this.pendingSheetVisible || this.sheetDismissing) { return; }
+          this.releaseHistoryImage();
+          this.notice = '';
+          this.historyImageOwner = owner;
+          this.historyImageGeneration = generation;
+          this.historyPictureName = path.slice(path.lastIndexOf('/') + 1);
+          this.historyImageUri = uri;
+          this.showSheet('historyImage');
+        }
+      };
+      return handle;
+    };
+  }
+
   @Builder
   AnswerText(body: string, streaming: boolean = false, messageId: string = '') {
     MarkdownView({
@@ -16915,6 +16950,9 @@ export struct MobileShell {
       workspace: this.messageWorkspace,
       streaming: streaming,
       onFileLink: this.fileLinkAction(),
+      pictureId: !streaming && !this.activeHostId && !this.snap.subagentParentId && /^ev-[0-9]+$/.test(messageId) &&
+        body.includes('![') ? this.composerKey + ':' + this.connectGeneration + ':' + messageId : '',
+      loadPicture: this.answerPictureLoader(messageId),
       quoteEnabled: !streaming && !this.snap.subagentReadOnly && messageId.length > 0,
       onQuote: this.quoteAction(messageId),
       textColor: Light.TEXT,
@@ -17397,6 +17435,7 @@ export struct MobileShell {
     this.historyImageActionBusy = false;
     this.historyImageTicket++;
     this.historyImageFile = undefined;
+    this.historyPictureName = '';
     this.historyImageOwner = '';
     this.historyImageGeneration = -1;
     this.historyImageUri = '';
@@ -17498,7 +17537,7 @@ export struct MobileShell {
   /** 按下插入时读取最新当前会话草稿：非空换行追加，保留已有文字与附件，同步输入框后关闭浮窗；不发送、不复制、不记录。 */
   private insertHistoryImageText(text: string, ticket: number, file: MessageAttachment | undefined,
     owner: string, generation: number, host: string, session: string, connection: number): boolean {
-    if (this.historyImageInserting || text.length === 0 || file === undefined
+    if (this.historyImageInserting || text.length === 0 || (file === undefined && !this.historyPictureName)
       || ticket !== this.historyImageTicket || this.historyImageFile !== file
       || this.historyImageOwner !== owner || this.historyImageGeneration !== generation
       || host !== this.composerHost || session !== this.composerSession || connection !== this.connectGeneration
@@ -17569,11 +17608,11 @@ export struct MobileShell {
     const host: string = this.composerHost;
     const session: string = this.composerSession;
     const connection: number = this.connectGeneration;
-    if (file === undefined || source.length === 0 || source.indexOf('data:image/') !== 0
+    if ((file === undefined && !this.historyPictureName) || source.length === 0 || source.indexOf('data:image/') !== 0
       || !this.historyImageCurrent(owner, generation)) {
       return;
     }
-    const name: string = file.name;
+    const name: string = file?.name ?? this.historyPictureName;
     const context: common.Context | undefined = this.getUIContext().getHostContext();
     if (context === undefined) {
       this.applyHistoryImageActionResult('failed');

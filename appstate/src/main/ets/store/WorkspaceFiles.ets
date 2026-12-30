@@ -70,6 +70,24 @@ function safeRelative(path: string): boolean {
   return true;
 }
 
+/** 工作区内的规范相对路径；仅接受已校验的工作区子路径，不做解码或路径归一化。 */
+export function workspaceRelativePath(path: string): boolean {
+  return safeRelative(path);
+}
+
+/** 只按完整魔数识别安全栅格图片；SVG、文本及其他格式一律返回空串。 */
+function rasterImageMime(raw: Uint8Array): string {
+  const n: number = raw.length;
+  if (n >= 8 && raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4e && raw[3] === 0x47 &&
+    raw[4] === 0x0d && raw[5] === 0x0a && raw[6] === 0x1a && raw[7] === 0x0a) { return 'png'; }
+  if (n >= 3 && raw[0] === 0xff && raw[1] === 0xd8 && raw[2] === 0xff) { return 'jpeg'; }
+  if (n >= 6 && raw[0] === 0x47 && raw[1] === 0x49 && raw[2] === 0x46 && raw[3] === 0x38 &&
+    (raw[4] === 0x37 || raw[4] === 0x39) && raw[5] === 0x61) { return 'gif'; }
+  if (n >= 12 && raw[0] === 0x52 && raw[1] === 0x49 && raw[2] === 0x46 && raw[3] === 0x46 &&
+    raw[8] === 0x57 && raw[9] === 0x45 && raw[10] === 0x42 && raw[11] === 0x50) { return 'webp'; }
+  return '';
+}
+
 export function workspaceRoot(path: string): string {
   const root: string = normalPath(path).replace(/\/+$/, '');
   // 未知根、盘符根、网络共享和非绝对路径均不参与链接定位。
@@ -493,6 +511,34 @@ export class WorkspaceFileBrowser {
       finalStat.version !== expected.version || finalStat.bytes !== data.byteLength ||
       finalStat.absolutePath !== expected.absolutePath) { return undefined; }
     return data;
+  }
+
+  /**
+   * 只读读取已 stat 与读取后复核的工作区栅格图片，返回受限的 data URI。
+   * 不修改目录树、预览、监听、阅读状态、草稿或订阅；与浏览实例的现有读取状态互不影响。
+   */
+  async readPictureDataUri(path: string, maxBytes: number): Promise<string> {
+    try {
+      if (!this.valid() || !this.scope || !this.root || !safeRelative(path) ||
+        !Number.isSafeInteger(maxBytes) || maxBytes <= 0) { return ''; }
+      const expected: WorkspaceFileIdentity = await this.stat(path);
+      if (!this.valid() || !Number.isSafeInteger(expected.bytes) || expected.bytes <= 0 ||
+        expected.bytes > maxBytes) { return ''; }
+      const data: Uint8Array | undefined = await this.conn.workspaceBytes(this.scope, path,
+        expected.absolutePath, expected.version, expected.bytes);
+      if (data === undefined || !this.valid() || !Number.isSafeInteger(data.byteLength) ||
+        data.byteLength <= 0 || data.byteLength > maxBytes || data.byteLength !== expected.bytes) { return ''; }
+      const mime: string = rasterImageMime(data);
+      if (!mime) { return ''; }
+      const finalStat: WorkspaceFileIdentity = await this.stat(path);
+      if (!this.valid() || !finalStat.version || finalStat.version !== expected.version ||
+        finalStat.bytes !== expected.bytes || finalStat.absolutePath !== expected.absolutePath) { return ''; }
+      const encoded: string = await new util.Base64Helper().encodeToString(data);
+      if (!this.valid() || encoded.length === 0) { return ''; }
+      return 'data:image/' + mime + ';base64,' + encoded;
+    } catch (err) {
+      return '';
+    }
   }
 
   /** 只接受已在文件树中打开的 Office 原件。版本来自当前预览，不接受界面构造的绝对路径。 */

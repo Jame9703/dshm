@@ -7,6 +7,10 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
+import { MobileReplyPicture } from './MobileReplyPicture';
+import type { PictureLoad } from './MobileReplyPicture';
+import { splitMarkdownPictures } from './MobileMarkdownImage';
+import type { MarkdownPicture } from './MobileMarkdownImage';
 import { MobileFormula } from './MobileFormula';
 import { settledMath } from './MobileMarkdownMath';
 import type { DisplayFormula } from './MobileMarkdownMath';
@@ -277,6 +281,10 @@ export struct MarkdownView {
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
   @Prop workspace: string = '';
+  @Prop pictureId: string = '';
+  loadPicture?: PictureLoad;
+  private pictureScope: string = '';
+  private pictures?: Map<number, MarkdownPicture>;
   @Prop streaming: boolean = false;
   @Prop quoteEnabled: boolean = false;
   onQuote?: (selectedText: string) => void;
@@ -365,7 +373,9 @@ export struct MarkdownView {
   }
 
   private blocksFor(text: string): MdBlock[] {
-    if (text === this.parsedText && this.parsedStreaming === this.streaming) {
+    const scope = !this.streaming && this.pictureId && this.workspace && this.loadPicture
+      ? this.pictureId + ':' + this.workspace : '';
+    if (text === this.parsedText && this.parsedStreaming === this.streaming && this.pictureScope === scope) {
       this.blockFadeStart = [];
       return this.blocks;
     }
@@ -373,6 +383,15 @@ export struct MarkdownView {
     const previousText: string = this.parsedText;
     const parsed = parseMarkdown(text);
     let next: MdBlock[] = text.includes('|') ? this.separateTables(parsed) : parsed;
+    const oldPictures = this.pictures;
+    const scopeChanged = this.pictureScope !== scope;
+    this.pictureScope = scope;
+    this.pictures = undefined;
+    if (scope && text.includes('![')) {
+      const pictures = new Map<number, MarkdownPicture>();
+      next = splitMarkdownPictures(next, this.workspace, pictures);
+      if (pictures.size) { this.pictures = pictures; }
+    }
     const previousFormulas = this.formulas;
     const settling = this.parsedStreaming && !this.streaming;
     this.formulas = undefined;
@@ -380,7 +399,18 @@ export struct MarkdownView {
       text.includes('math') && (text.includes('~~~') || text.includes('\x60\x60\x60')));
     if (settled) {
       const formulas = new Map<number, DisplayFormula>();
-      next = settledMath(next, formulas);
+      if (this.pictures) {
+        const indexed = new Map<MdBlock, MarkdownPicture>();
+        this.pictures.forEach((picture: MarkdownPicture, index: number): void => { indexed.set(next[index], picture); });
+        this.pictures.clear();
+        next = settledMath(next, formulas);
+        for (let i = 0; i < next.length; i++) {
+          const picture = indexed.get(next[i]);
+          if (picture) { this.pictures.set(i, picture); }
+        }
+      } else {
+        next = settledMath(next, formulas);
+      }
       if (formulas.size) { this.formulas = formulas; }
     }
     const oldTables = this.liveTables;
@@ -419,7 +449,9 @@ export struct MarkdownView {
           : i < this.blocks.length && this.sameBlock(this.blocks[i], next[i]);
         const formulaChanged = previousFormulas?.get(i)?.source !== this.formulas?.get(i)?.source ||
           (settled && settling && !before && (next[i].text.includes('$') || next[i].text.includes('\\(')));
-        versions.push(unchanged && !formulaChanged ? (this.blockVersions[i] ?? 0) : this.textVersion);
+        const pictureChanged = oldPictures?.get(i)?.path !== this.pictures?.get(i)?.path ||
+          (scopeChanged && !!this.pictures?.has(i));
+        versions.push(unchanged && !formulaChanged && !pictureChanged ? (this.blockVersions[i] ?? 0) : this.textVersion);
       }
       this.blockVersions = versions;
     }
@@ -526,6 +558,17 @@ export struct MarkdownView {
   }
 
   @Builder
+  PictureView(value: MarkdownPicture | undefined) {
+    if (value && this.loadPicture) {
+      MobileReplyPicture({
+        picture: value,
+        load: this.loadPicture,
+        locate: (path: string): void => { this.onFileLink({ path: path, line: 0 }); }
+      })
+    }
+  }
+
+  @Builder
   FormulaView(value: DisplayFormula | undefined) {
     if (value) {
       MobileFormula({ node: value.node, source: value.source, mathSize: this.bodySize, color: this.bodyColor(),
@@ -535,7 +578,9 @@ export struct MarkdownView {
 
   @Builder
   blockView(block: MdBlock, index: number) {
-    if (!this.streaming && this.formulas?.has(index)) {
+    if (!this.streaming && this.pictures?.has(index)) {
+      this.PictureView(this.pictures?.get(index))
+    } else if (!this.streaming && this.formulas?.has(index)) {
       this.FormulaView(this.formulas?.get(index))
     } else if (block.kind === MdBlockKind.HEADING) {
       this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
