@@ -7,7 +7,8 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
-import { MobileLongCodeText, codeColor } from './MobileLongCodeText';
+import { inlineVisibleOffset } from './MobileInlineOffset';
+import { MobileLongCodeText, codeColor, textHitTop } from './MobileLongCodeText';
 import { codeHint, codeRuns } from './MobileCodeSyntax';
 import type { CodeRun } from './MobileCodeSyntax';
 import { isNativeDark } from './MobileTheme';
@@ -19,8 +20,8 @@ import { renderMobileFootnotes } from './MobileMarkdownFootnotes';
 import { MobileFormula } from './MobileFormula';
 import { settledMath } from './MobileMarkdownMath';
 import type { DisplayFormula } from './MobileMarkdownMath';
-import { liveMarkdownTable, parseMarkdownTable, splitTableParagraph } from './MobileMarkdownTable';
-import type { LiveMarkdownTable, MarkdownTable } from './MobileMarkdownTable';
+import { liveMarkdownTable, parseMarkdownTable, splitTableParagraph, tableHitAt } from './MobileMarkdownTable';
+import type { LiveMarkdownTable, MarkdownTable, TableHit } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
 import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
 import { FrameCallback, SelectionContainer, SelectionContainerController, SelectionContainerTextJoinStyle, UIContext } from '@kit.ArkUI';
@@ -345,7 +346,18 @@ export struct MarkdownView {
   @Prop workspace: string = '';
   @Prop pictureId: string = '';
   @Prop locateId: string = '';
-  @Prop locateOffset: number = -1;
+  @Prop @Watch('locationChanged') locateOffset: number = -1;
+  private locatedCell?: TableHit;
+  private richController?: TextController;
+  @State private richHitTop: number = -1;
+  private tableScrollers: Map<number, Scroller> = new Map<number, Scroller>();
+
+  private locationChanged(): void {
+    this.locatedAt = -1;
+    this.locatedCell = undefined;
+    this.richController = undefined;
+    this.richHitTop = -1;
+  }
   private locatedBlocks?: MdBlock[];
   private locatedAt: number = -1;
   private locatedIndex: number = -1;
@@ -933,6 +945,7 @@ export struct MarkdownView {
     this.locatedAt = this.locateOffset;
     this.locatedIndex = -1;
     this.locatedLocal = -1;
+    this.locatedCell = undefined;
     const source = this.text.replace(/\r\n/g, '\n');
     const offset = this.text.substring(0, this.locateOffset).replace(/\r\n/g, '\n').length;
     let cursor = 0;
@@ -966,10 +979,13 @@ export struct MarkdownView {
       if (offset < cursor) {
         if (offset >= start) {
           this.locatedIndex = this.mergedFollower(i) ? this.groupOwner[i] : i;
-          if (this.locatedIndex === i && block.kind === MdBlockKind.PARAGRAPH &&
-            this.isPlainText(block) && block.spans[0].text === block.text &&
+          if (block.kind === MdBlockKind.PARAGRAPH && block.text.includes('|') && block.text.includes('\n')) {
+            this.locatedCell = tableHitAt(block.text, offset - start);
+          }
+          if (this.locatedIndex === i && block.kind === MdBlockKind.PARAGRAPH && !this.locatedCell &&
             !(block.text.includes('|') && block.text.includes('\n') && parseMarkdownTable(block.text))) {
-            this.locatedLocal = offset - start;
+            this.locatedLocal = this.isPlainText(block) && block.spans[0].text === block.text
+              ? offset - start : inlineVisibleOffset(block.text, block.spans, offset - start);
           }
         }
         break;
@@ -988,7 +1004,7 @@ export struct MarkdownView {
   messageColumn() {
     Column({ space: 8 }) {
       ForEach(this.blocksFor(this.text), (block: MdBlock, index: number) => {
-        if (this.locateOffset >= 0 && this.searchBlock() === index) {
+        if (this.locateOffset >= 0 && this.searchBlock() === index && !this.locatedCell) {
           Column() {
             this.blockView(block, index)
           }
@@ -1034,9 +1050,11 @@ export struct MarkdownView {
         this.PictureView(this.pictures?.get(index))
       } else if (!this.streaming && this.formulas?.has(index)) {
         this.FormulaView(this.formulas?.get(index))
+      } else if (block.kind === MdBlockKind.PARAGRAPH && this.lineOffset(block) >= 0 && !this.isPlainText(block)) {
+        this.locatedRichText(block)
       } else if (block.kind === MdBlockKind.PARAGRAPH && this.lineOffset(block) >= 0) {
         MobileLongCodeText({
-          source: block.text, info: '', horizontal: false,
+          source: block.spans[0].text, info: '', horizontal: false,
           codeSize: this.bodySize, line: this.bodySize * 1.55, family: this.bodyFamily,
           foreground: this.bodyColor(), dark: isNativeDark(), menu: this.blockMenu(block),
           matchId: this.locateId, matchOffset: this.lineOffset(block)
@@ -1087,9 +1105,38 @@ export struct MarkdownView {
     }
   }
 
+  private richOptions(block: MdBlock): TextOptions | undefined {
+    if (this.lineOffset(block) < 0) { return undefined; }
+    if (!this.richController) { this.richController = new TextController(); }
+    return { controller: this.richController };
+  }
+
+  @Builder
+  locatedRichText(block: MdBlock) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.richTextBlock(block, this.bodySize, FontWeight.Normal, this.bodyColor(), TextAlign.Start)
+      if (this.richHitTop >= 0) {
+        Row()
+          .id('reply-content-line-' + this.locateId)
+          .width('100%').height(this.bodySize * 1.55)
+          .position({ x: 0, y: this.richHitTop })
+          .borderRadius(5)
+          .backgroundColor('#435E97FF')
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .onAreaChange((): void => {
+      if (this.richHitTop < 0 && this.richController && this.lineOffset(block) >= 0) {
+        this.richHitTop = textHitTop(this.getUIContext(), this.richController, this.visibleTextOf(block),
+          this.lineOffset(block), this.bodySize * 1.55);
+      }
+    })
+  }
+
   @Builder
   richTextBlock(block: MdBlock, size: number, weight: FontWeight, color: string, align: TextAlign) {
-    Text() {
+    Text('', this.richOptions(block)) {
       ForEach(block.spans, (sp: MdSpan) => {
         if (sp.href.length > 0 && this.linkAvailable(sp.href)) {
           // 仅链接片段注册点击和手势命中，普通样式片段不挂空回调。
@@ -1228,6 +1275,10 @@ export struct MarkdownView {
   }
 
   private tableStart(index: number, table: MarkdownTable): number {
+    if (this.locateOffset >= 0 && this.searchBlock() === index && this.locatedCell) {
+      const size = this.tableSize(table);
+      return Math.floor(Math.max(0, this.locatedCell.row - 1) / size) * size;
+    }
     const start = this.tableOffsets[index] ?? 0;
     return start < table.rows.length - 1 ? start : 0;
   }
@@ -1235,9 +1286,42 @@ export struct MarkdownView {
   private turnTable(index: number, table: MarkdownTable, direction: number): void {
     const next = this.tableStart(index, table) + this.tableSize(table) * direction;
     if (next < 0 || next >= table.rows.length - 1) return;
+    if (index === this.locatedIndex) { this.locatedCell = undefined; }
     const offsets = this.tableOffsets.slice();
     offsets[index] = next;
     this.tableOffsets = offsets;
+  }
+
+  private tableScroller(index: number): Scroller {
+    let scroller = this.tableScrollers.get(index);
+    if (!scroller) {
+      scroller = new Scroller();
+      this.tableScrollers.set(index, scroller);
+    }
+    return scroller;
+  }
+
+  private cellMatches(index: number, row: number, column: number): boolean {
+    return index >= 0 && this.locateOffset >= 0 && this.searchBlock() === index &&
+      this.locatedCell?.row === row && this.locatedCell?.column === column;
+  }
+
+  private revealCell(index: number, table: MarkdownTable, row: number, column: number): void {
+    const offset = this.locateOffset;
+    this.getUIContext().postFrameCallback(new StreamFadeFrame((): void => {
+      if (offset !== this.locateOffset || !this.cellMatches(index, row, column)) { return; }
+      const start = this.tableStart(index, table);
+      if (this.tableOffsets[index] !== start) {
+        const pages = this.tableOffsets.slice();
+        pages[index] = start;
+        this.tableOffsets = pages;
+      }
+      if (table.widths.length < 4) { return; }
+      let left = 0;
+      for (let i = 0; i < column; i++) { left += this.columnWidth(table, i, ''); }
+      try { this.tableScroller(index).scrollTo({ xOffset: left, yOffset: 0, animation: false }); }
+      catch (_err) { /* The containing reply was detached. */ }
+    }));
   }
 
   // Subscribe live cells to incoming text so growing column widths update in place.
@@ -1246,17 +1330,34 @@ export struct MarkdownView {
   }
 
   @Builder
-  tableCells(values: string[], table: MarkdownTable, header: boolean) {
+  tableCell(value: string, table: MarkdownTable, header: boolean, column: number) {
+    this.richTextBlock(this.cellBlock(value), Math.max(12, this.bodySize - 1),
+      header ? FontWeight.Bold : FontWeight.Normal, this.bodyColor(),
+      table.align[column] === 'right' ? TextAlign.End : table.align[column] === 'center' ? TextAlign.Center : TextAlign.Start)
+  }
+
+  @Builder
+  tableCells(values: string[], table: MarkdownTable, header: boolean, index: number, row: number) {
     Row() {
       ForEach(values, (value: string, column: number) => {
-        Column() {
-          this.richTextBlock(this.cellBlock(value), Math.max(12, this.bodySize - 1),
-            header ? FontWeight.Bold : FontWeight.Normal, this.bodyColor(),
-            table.align[column] === 'right' ? TextAlign.End : table.align[column] === 'center' ? TextAlign.Center : TextAlign.Start)
+        if (this.cellMatches(index, row, column)) {
+          Column() {
+            this.tableCell(value, table, header, column)
+          }
+          .id('reply-content-line-' + this.locateId)
+          .backgroundColor('#435E97FF').borderRadius(6)
+          .width(this.columnWidth(table, column, ''))
+          .layoutWeight(table.widths.length < 4 ? 1 : 0)
+          .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+          .onAppear((): void => { this.revealCell(index, table, row, column); })
+        } else {
+          Column() {
+            this.tableCell(value, table, header, column)
+          }
+          .width(this.columnWidth(table, column, this.streaming ? this.text : ''))
+          .layoutWeight(table.widths.length < 4 ? 1 : 0)
+          .padding({ left: 10, right: 10, top: 9, bottom: 9 })
         }
-        .width(this.columnWidth(table, column, this.streaming ? this.text : ''))
-        .layoutWeight(table.widths.length < 4 ? 1 : 0)
-        .padding({ left: 10, right: 10, top: 9, bottom: 9 })
       }, (_value: string, column: number) => String(column))
     }
     .alignItems(VerticalAlign.Center)
@@ -1277,9 +1378,9 @@ export struct MarkdownView {
   @Builder
   liveGrid(index: number, table: MarkdownTable) {
     Column() {
-      this.tableCells(table.rows[0], table, true)
+      this.tableCells(table.rows[0], table, true, -1, 0)
       ForEach(this.liveTableRows(index, this.text), (values: string[]) => {
-        this.tableCells(values, table, false)
+        this.tableCells(values, table, false, -1, 0)
       }, (values: string[], row: number): string => row + 1 < (this.liveTables?.[index]?.committed ?? 0)
         ? String(row) : String(row) + ':' + JSON.stringify(values))
     }
@@ -1307,11 +1408,11 @@ export struct MarkdownView {
   }
 
   @Builder
-  tableRows(table: MarkdownTable, start: number) {
+  tableRows(table: MarkdownTable, start: number, index: number) {
     Column() {
-      this.tableCells(table.rows[0], table, true)
-      ForEach(table.rows.slice(start + 1, start + 1 + this.tableSize(table)), (values: string[]) => {
-        this.tableCells(values, table, false)
+      this.tableCells(table.rows[0], table, true, index, 0)
+      ForEach(table.rows.slice(start + 1, start + 1 + this.tableSize(table)), (values: string[], row: number) => {
+        this.tableCells(values, table, false, index, start + row + 1)
       }, (_values: string[], row: number) => String(start + row))
     }
   }
@@ -1320,21 +1421,24 @@ export struct MarkdownView {
   tableOrText(block: MdBlock, index: number, table: MarkdownTable | undefined) {
     if (table !== undefined) {
       Column({ space: 4 }) {
-        // Give each page its own row subtree. Builder value parameters alone do not
-        // invalidate a previously rendered slice when the start offset changes.
-        ForEach([this.tableStart(index, table)], (start: number) => {
-          if (table.widths.length < 4) {
-            this.tableRows(table, start)
-          } else {
-            Scroll() {
-              this.tableRows(table, start)
+        // Remount only the rows when paging, keeping the horizontal viewport in place.
+        if (table.widths.length < 4) {
+          ForEach([this.tableStart(index, table)], (start: number) => {
+            this.tableRows(table, start, index)
+          }, (start: number): string => String(start))
+        } else {
+          Scroll(this.tableScroller(index)) {
+            Column() {
+              ForEach([this.tableStart(index, table)], (start: number) => {
+                this.tableRows(table, start, index)
+              }, (start: number): string => String(start))
             }
-            .width('100%')
-            .align(Alignment.Start)
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Auto)
           }
-        }, (start: number): string => String(start))
+          .width('100%')
+          .align(Alignment.Start)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Auto)
+        }
         Row({ space: 4 }) {
           if (table.rows.length - 1 > this.tableSize(table)) {
             Button($r('app.string.mobile_files_previous'))

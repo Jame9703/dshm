@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const tableSource = read('phone/src/main/ets/mobile/MobileMarkdownTable.ets').replaceAll('export ', '');
-const {liveMarkdownTable, splitTableParagraph} = runInNewContext(stripTypeScriptTypes(tableSource) + '\n({liveMarkdownTable, splitTableParagraph})');
+const {liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable} = runInNewContext(stripTypeScriptTypes(tableSource) + '\n({liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable})');
 const model = read('appstate/src/main/ets/model/Markdown.ets');
 const source = read('phone/src/main/ets/mobile/MarkdownView.ets');
 // strip 模式不转换 TS 枚举，取实际 MdBlockKind 值给同一份解析器使用。
@@ -28,6 +28,30 @@ for (const mark of ['\x60','~']) {
   const partial = parseMarkdown(open+'python\n'+short+'\n'+short+' '+mark)[0];
   assert.equal(partial.closed,false);
   assert.equal(partial.text,short+'\n'+short+' '+mark);
+}
+const inlineOffsetSource = read('phone/src/main/ets/mobile/MobileInlineOffset.ets')
+  .replace(/^import .*$/gm,'').replaceAll('export ','');
+const inlineVisibleOffset = runInNewContext(stripTypeScriptTypes(inlineOffsetSource)+'\ninlineVisibleOffset');
+function verifyInlineOffset(map) {
+  const raw = '🍁 **bold** then *italic* ~~gone~~ and \x60code\x60 [链接](https://example.org) 末尾';
+  const spans = parseInline(raw);
+  const visible = spans.map(s=>s.text).join('');
+  for(const phrase of ['🍁','bold','italic','gone','code','链接','末尾']){
+    assert.equal(map(raw,spans,raw.indexOf(phrase)),visible.indexOf(phrase),phrase);
+  }
+  for(const offset of [1,-1,raw.length,raw.indexOf('https'),raw.indexOf('**')]){
+    assert.equal(map(raw,spans,offset),-1,String(offset));
+  }
+  assert.equal(map(raw,parseInline(raw+'changed'),raw.indexOf('末尾')),-1);
+  const escaped='prefix \\* sample';
+  assert.equal(map(escaped,parseInline(escaped),escaped.indexOf('sample')),7+2);
+  assert.equal(map('**x** **x**',parseInline('**x** **x**'),8),2);
+  assert.equal(map('['.repeat(131073),[],1),-1);
+}
+verifyInlineOffset(inlineVisibleOffset);
+if(process.argv.includes('--self-test')){
+  assert.throws(()=>verifyInlineOffset((raw,spans,i)=>i),assert.AssertionError);
+  assert.throws(()=>verifyInlineOffset(()=>-1),assert.AssertionError);
 }
 const links = read('phone/src/main/ets/mobile/MobileFileLink.ets').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 const repairMobileLinkTargets = runInNewContext(stripTypeScriptTypes(links) + '\nrepairMobileLinkTargets');
@@ -259,11 +283,12 @@ function verify(view) {
   let lexes = 0;
   let parses = 0;
   const create = runInNewContext(stripTypeScriptTypes('() => new class {\n' + methods + '\n}'), {
+    inlineVisibleOffset, StreamFadeFrame: class { constructor(fn){this.onFrame=fn;} },
     codeRuns(text, lang) {
       lexes++;
       return lang === 'ts' ? [{text, kind:'plain'}] : [];
     },
-    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable, splitTableParagraph
+    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable
   });
   function newState(streaming) {
     const state = create();
@@ -323,6 +348,43 @@ function verify(view) {
   target.locateOffset=target.text.lastIndexOf('🌱');
   assert.equal(target.searchBlock(),1);
   assert.equal(target.lineOffset(target.blocks[1]),8);
+  target.text='**heading** and [x](https://example.org) then **find**';
+  target.blocks=parseMarkdown(target.text);
+  target.locateOffset=target.text.indexOf('find');
+  assert.equal(target.searchBlock(),0);
+  assert.equal(target.lineOffset(target.blocks[0]),'heading and x then '.length);
+  target.locateOffset=target.text.indexOf('https');
+  assert.equal(target.searchBlock(),0);
+  assert.equal(target.lineOffset(target.blocks[0]),-1);
+  const tabView=newState(false);
+  const rows=Array.from({length:30},(_,i)=>'|'+[i+1,'A','B','C','D','E','amber'+(i+1)].join('|')+'|');
+  const src=['|Row|N|S|W|E|Center|Key|','|-|-|-|-|-|-|-|',...rows].join('\n');
+  tabView.locateId='ev-83';
+  tabView.text='Intro\n\n'+src;
+  tabView.blocks=parseMarkdown(tabView.text);
+  tabView.mergedFollower=()=>false;
+  tabView.tableOffsets=[];
+  tabView.locateOffset=tabView.text.indexOf('amber27');
+  const parsedTable=parseMarkdownTable(src);
+  assert.equal(tabView.searchBlock(),1);
+  assert.equal(tabView.cellMatches(1,27,6),true);
+  assert.equal(tabView.cellMatches(1,27,5),false);
+  assert.equal(tabView.cellMatches(0,27,6),false);
+  assert.equal(tabView.tableStart(1,parsedTable),17);
+  const frames=[],shifts=[];
+  tabView.getUIContext=()=>({postFrameCallback:f=>frames.push(f)});
+  tabView.tableScroller=()=>({scrollTo:p=>shifts.push(p.xOffset)});
+  tabView.revealCell(1,parsedTable,27,6);
+  frames.shift().onFrame(0);
+  assert.equal(shifts[0],parsedTable.widths.slice(0,6).reduce((x,y)=>x+y,0));
+  tabView.revealCell(1,parsedTable,27,6);
+  tabView.locateOffset=-1;
+  tabView.locationChanged();
+  frames.shift().onFrame(0);
+  assert.equal(shifts.length,1,'失效回调不重复移动');
+  assert.equal(tabView.tableStart(1,parsedTable),17,'高亮消失后保留目标页');
+  tabView.turnTable(1,parsedTable,-1);
+  assert.equal(tabView.tableStart(1,parsedTable),0);
   state.syntaxCache = new WeakMap();
   const fence = {closed:false,text:'abc',lang:'ts'};
   state.streaming = true;
@@ -357,7 +419,9 @@ function verify(view) {
   assert.equal(state.tableStart(3,grid),5);
   assert.match(markdown, /!this.streaming && block.kind === MdBlockKind.PARAGRAPH[\s\S]*?parseMarkdownTable\(block.text\)/);
   const table = methodOf(markdown, 'tableOrText', 'MarkdownView').inner;
-  assert.match(table, /ForEach\(\[this\.tableStart\(index, table\)\][\s\S]*?this\.tableRows\(table, start\)[\s\S]*?=> String\(start\)/);
+  assert.match(table, /ForEach\(\[this\.tableStart\(index, table\)\][\s\S]*?this\.tableRows\(table, start, index\)[\s\S]*?=> String\(start\)/);
+  assert.equal((table.match(/=> String\(start\)/g) ?? []).length,2,'宽表窄表均须按页重建行');
+  assert.match(table,/Scroll\(this.tableScroller\(index\)\) \{\s*Column\(\) \{\s*ForEach/);
   assert.match(table, /scrollable\(ScrollDirection.Horizontal\)/);
   assert.match(table, /copyMobileText\(this.getUIContext\(\), block.text\)/);
   const first = state.blocksFor(state.text);

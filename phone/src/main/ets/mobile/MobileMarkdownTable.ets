@@ -12,6 +12,11 @@ export interface MarkdownTable {
   widths: number[];
 }
 
+export interface TableHit {
+  row: number;
+  column: number;
+}
+
 const MAX_SOURCE_BYTES: number = 128 * 1024;
 const MAX_COLUMNS: number = 24;
 const MAX_DATA_ROWS: number = 1000;
@@ -298,6 +303,143 @@ export function parseMarkdownTable(source: string): MarkdownTable | undefined {
   const widths: number[] = estimateWidths(rows, columns);
   const table: MarkdownTable = { rows: rows, align: align, widths: widths };
   return table;
+}
+
+/** 偏移是否落在已去掉两端空白的单元格原文范围内。 */
+function insideCell(line: string, start: number, end: number, offset: number): boolean {
+  const raw: string = line.substring(start, end);
+  const text: string = raw.trim();
+  if (text.length === 0) {
+    return false;
+  }
+  const lead: number = raw.indexOf(text);
+  return offset >= start + lead && offset < start + lead + text.length;
+}
+
+/** 在已去除整行首尾空白的表格行内定位列号；分隔管道、边缘空白与空单元格均拒绝。 */
+function rowCellColumn(line: string, offset: number): number | undefined {
+  let start: number = 0;
+  let end: number = line.length;
+  if (line.charAt(0) === '|') {
+    start = 1;
+  }
+  if (end > start && line.charAt(end - 1) === '|' && !escapedPipe(line, end - 1)) {
+    end -= 1;
+  }
+  if (start >= end || offset < start || offset >= end) {
+    return undefined;
+  }
+  let column: number = 0;
+  let cellStart: number = start;
+  let slashes: number = 0;
+  for (let i: number = start; i < end; i++) {
+    const c: string = line.charAt(i);
+    if (c === '|') {
+      const odd: boolean = (slashes % 2) === 1;
+      if (odd) {
+        slashes = 0;
+        continue;
+      }
+      if (offset === i) {
+        return undefined;
+      }
+      if (offset >= cellStart && offset < i) {
+        return insideCell(line, cellStart, i, offset) ? column : undefined;
+      }
+      column += 1;
+      cellStart = i + 1;
+      slashes = 0;
+      continue;
+    }
+    if (c === '\\') {
+      slashes += 1;
+    } else {
+      slashes = 0;
+    }
+  }
+  if (offset >= cellStart && offset < end) {
+    return insideCell(line, cellStart, end, offset) ? column : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * 将原始 UTF-16 偏移映射到合法 GFM 表格单元格（表头 row=0，数据行从 1 开始，列从 0 开始）。
+ * 无效表、越界偏移、分隔行、未转义竖线分隔符本身、单元格两端空白与空表格行返回 undefined。
+ */
+export function tableHitAt(source: string, offset: number): TableHit | undefined {
+  if (!Number.isInteger(offset) || offset < 0 || offset >= source.length) {
+    return undefined;
+  }
+  const table: MarkdownTable | undefined = parseMarkdownTable(source);
+  if (table === undefined) {
+    return undefined;
+  }
+  const lines: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let lineStart: number = 0;
+  for (let i: number = 0; i < source.length; i++) {
+    const code: number = source.charCodeAt(i);
+    if (code === 13) {
+      lines.push(source.substring(lineStart, i));
+      starts.push(lineStart);
+      ends.push(i);
+      if (i + 1 < source.length && source.charCodeAt(i + 1) === 10) {
+        i += 1;
+      }
+      lineStart = i + 1;
+    } else if (code === 10) {
+      lines.push(source.substring(lineStart, i));
+      starts.push(lineStart);
+      ends.push(i);
+      lineStart = i + 1;
+    }
+  }
+  lines.push(source.substring(lineStart));
+  starts.push(lineStart);
+  ends.push(source.length);
+  let lineIndex: number = -1;
+  for (let i: number = 0; i < starts.length; i++) {
+    if (offset >= starts[i] && offset < ends[i]) {
+      lineIndex = i;
+      break;
+    }
+    if (offset < starts[i]) {
+      break;
+    }
+  }
+  if (lineIndex < 0) {
+    return undefined;
+  }
+  let first: number = 0;
+  let last: number = lines.length - 1;
+  while (first <= last && lines[first].trim() === '') {
+    first += 1;
+  }
+  while (last >= first && lines[last].trim() === '') {
+    last -= 1;
+  }
+  if (lineIndex < first || lineIndex > last || lineIndex === first + 1) {
+    return undefined;
+  }
+  const row: number = lineIndex === first ? 0 : lineIndex - first - 1;
+  const rawLine: string = lines[lineIndex];
+  const trimmed: string = rawLine.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  const lead: number = rawLine.indexOf(trimmed);
+  const local: number = offset - starts[lineIndex] - lead;
+  if (local < 0 || local >= trimmed.length) {
+    return undefined;
+  }
+  const column: number | undefined = rowCellColumn(trimmed, local);
+  if (column === undefined) {
+    return undefined;
+  }
+  const hit: TableHit = { row: row, column: column };
+  return hit;
 }
 
 // The last row may still change, including escaped pipes and inline formatting.

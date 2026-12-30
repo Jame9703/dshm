@@ -1,8 +1,23 @@
 import { text as graphicsText } from '@kit.ArkGraphics2D';
-import { LengthMetrics } from '@kit.ArkUI';
+import { LengthMetrics, UIContext } from '@kit.ArkUI';
 import { taskpool } from '@kit.ArkTS';
 import { longCodeRuns } from './MobileCodeSyntax';
 import type { CodeRun } from './MobileCodeSyntax';
+
+// LayoutManager measures UTF-16 ranges in physical pixels, including wrapped lines.
+export function textHitTop(ui: UIContext, controller: TextController, source: string,
+  start: number, line: number): number {
+  if (start < 0 || start >= source.length) { return -1; }
+  try {
+    const end = start + ((source.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
+    const boxes = controller.getLayoutManager().getRectsForRange({ start: start, end: end },
+      graphicsText.RectWidthStyle.TIGHT, graphicsText.RectHeightStyle.TIGHT);
+    if (!boxes.length) { return -1; }
+    const box = boxes[0].rect;
+    const y = ui.px2vp((box.top + box.bottom) / 2) - line / 2;
+    return Number.isFinite(y) ? Math.max(0, y) : -1;
+  } catch (_err) { return -1; }
+}
 
 export function codeColor(kind: string, dark: boolean, foreground: string): string {
   switch (kind) {
@@ -113,17 +128,9 @@ export struct MobileLongCodeText {
   }
 
   private measureHit(): void {
-    const start = this.matchOffset;
-    if (!this.matchId || start < 0 || start >= this.source.length) { return; }
-    try {
-      const end = start + ((this.source.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
-      const boxes = this.controller.getLayoutManager().getRectsForRange({ start: start, end: end },
-        graphicsText.RectWidthStyle.TIGHT, graphicsText.RectHeightStyle.TIGHT);
-      if (!boxes.length) { return; }
-      const box = boxes[0].rect;
-      const y = this.getUIContext().px2vp((box.top + box.bottom) / 2) - this.line / 2;
-      if (Number.isFinite(y)) { this.hitTop = Math.max(0, y); }
-    } catch (_err) { /* A detached layout falls back to the parent block. */ }
+    if (this.matchId) {
+      this.hitTop = textHitTop(this.getUIContext(), this.controller, this.source, this.matchOffset, this.line);
+    }
   }
 
   build() {
