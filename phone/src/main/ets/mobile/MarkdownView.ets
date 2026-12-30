@@ -7,6 +7,9 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
+import { MobileFormula } from './MobileFormula';
+import { settledMath } from './MobileMarkdownMath';
+import type { DisplayFormula } from './MobileMarkdownMath';
 import { liveMarkdownTable, parseMarkdownTable, splitTableParagraph } from './MobileMarkdownTable';
 import type { LiveMarkdownTable, MarkdownTable } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
@@ -286,6 +289,7 @@ export struct MarkdownView {
   private parsedStreaming: boolean = false;
   private parsedText: string = '';
   private blocks: MdBlock[] = [];
+  private formulas?: Map<number, DisplayFormula>;
   private blockVersions: number[] = [];
   private blockFadeStart: number[] = [];
   private textVersion: number = 0;
@@ -368,7 +372,17 @@ export struct MarkdownView {
     const previousBlocks: MdBlock[] = this.blocks;
     const previousText: string = this.parsedText;
     const parsed = parseMarkdown(text);
-    const next: MdBlock[] = text.includes('|') ? this.separateTables(parsed) : parsed;
+    let next: MdBlock[] = text.includes('|') ? this.separateTables(parsed) : parsed;
+    const previousFormulas = this.formulas;
+    const settling = this.parsedStreaming && !this.streaming;
+    this.formulas = undefined;
+    const settled = !this.streaming && (text.includes('$') || text.includes('\\(') || text.includes('\\[') ||
+      text.includes('math') && (text.includes('~~~') || text.includes('\x60\x60\x60')));
+    if (settled) {
+      const formulas = new Map<number, DisplayFormula>();
+      next = settledMath(next, formulas);
+      if (formulas.size) { this.formulas = formulas; }
+    }
     const oldTables = this.liveTables;
     let tables: Array<LiveMarkdownTable | undefined> | undefined = undefined;
     if (this.streaming && text.includes('|')) {
@@ -403,7 +417,9 @@ export struct MarkdownView {
         const unchanged: boolean = before || after
           ? !!before && !!after && before.table.align === after.table.align
           : i < this.blocks.length && this.sameBlock(this.blocks[i], next[i]);
-        versions.push(unchanged ? (this.blockVersions[i] ?? 0) : this.textVersion);
+        const formulaChanged = previousFormulas?.get(i)?.source !== this.formulas?.get(i)?.source ||
+          (settled && settling && !before && (next[i].text.includes('$') || next[i].text.includes('\\(')));
+        versions.push(unchanged && !formulaChanged ? (this.blockVersions[i] ?? 0) : this.textVersion);
       }
       this.blockVersions = versions;
     }
@@ -510,8 +526,18 @@ export struct MarkdownView {
   }
 
   @Builder
+  FormulaView(value: DisplayFormula | undefined) {
+    if (value) {
+      MobileFormula({ node: value.node, source: value.source, mathSize: this.bodySize, color: this.bodyColor(),
+        secondary: this.secondaryColor, copy: (text: string): void => { copyMobileText(this.getUIContext(), text); } })
+    }
+  }
+
+  @Builder
   blockView(block: MdBlock, index: number) {
-    if (block.kind === MdBlockKind.HEADING) {
+    if (!this.streaming && this.formulas?.has(index)) {
+      this.FormulaView(this.formulas?.get(index))
+    } else if (block.kind === MdBlockKind.HEADING) {
       this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
     } else if (block.kind === MdBlockKind.CODE) {
       this.codeBlock(block, this.blockKey(index))

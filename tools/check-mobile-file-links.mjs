@@ -22,6 +22,14 @@ function markdownViewOf(source) {
   return source.slice(start, end + 2);
 }
 
+function mathExport(file,name) {
+  const src = read('phone/src/main/ets/mobile/'+file+'.ets').replaceAll('export ', '');
+  return runInNewContext(stripTypeScriptTypes(src)+'\n'+name);
+}
+const parseTex = mathExport('MobileTex','parseTex');
+const inlineTexText = mathExport('MobileInlineTex','inlineTexText');
+const math = read('phone/src/main/ets/mobile/MobileMarkdownMath.ets');
+
 function verify(links, component) {
   component = markdownViewOf(component);
   assert.doesNotMatch(links, /openExternalUrl|openFile\(|fs\.|fileIo|sendPrompt|fetch\(/);
@@ -34,10 +42,11 @@ function verify(links, component) {
   const clickAt = component.indexOf('\n  private linkAvailable(') + 1;
   assert(clickAt > 0, '缺少 linkAvailable 方法');
   const click = component.slice(clickAt, component.lastIndexOf('\n}'));
-  const code = [json, web, model.slice(model.indexOf('function span(')), links, 'class View {', methods, click, '}',
+  const code = [json, web, model.slice(model.indexOf('function span(')), links, math, 'class View {', methods, click, '}',
     '({ View, resolveMobileFileLink, resolveToolFileLink })'].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
   const external = [], opened = [];
   const api = runInNewContext(stripTypeScriptTypes(code), {
+    parseTex, inlineTexText,
     MdBlockKind, openExternalUrl: async url => { external.push(url); return true; }
   });
   const workspace = '/data/我的 工作区';
@@ -122,6 +131,9 @@ function verify(links, component) {
   renderer.openLink(workspace + '/old.md');
   assert.equal(opened.length, 2);
   assert.equal(external.length, 1);
+  const linkedMath=renderer.blocksFor('公式 $x^2$ [文件](docs/$x$.md)')[0];
+  assert.equal(linkedMath.spans[0].text.trim(),'公式 x²');
+  assert.equal(linkedMath.spans.find(s=>s.href).href,'docs/$x$.md');
   const codeSample = '[源码](docs/a(1).ts)';
   assert.equal(renderer.blocksFor('~~~\n' + codeSample + '\n~~~')[0].text, codeSample);
   const inline = renderer.blocksFor('\x60' + codeSample + '\x60')[0].spans[0];
