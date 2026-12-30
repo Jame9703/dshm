@@ -10,9 +10,9 @@
 
 | 顺序 | 操作 | 当前结论 | 对用户的影响 |
 | --- | --- | --- | --- |
-| 1 | 自动化任务从项目 A 改到 B | R812 已修正（行为门禁通过，真机待验） | 切到新项目不再携带旧预设，切回原项目恢复 |
-| 2 | 带引用、附件或待发送内容切换界面 | R812 已交付（纯函数门禁与源码检查通过，真机待验） | 可识别引用保持可点击，附件/待发送回原生恢复，无法识别的引用降级为文字 |
-| 3 | 从应用外拖文件到会话正文 | R812 已修正（拖放门禁通过，真机待验） | 正文、输入卡和编辑器都可松手投放；模态期与模态框内不投放 |
+| 1 | 自动化任务从项目 A 改到 B | R812 已修正（行为门禁与平板启动验证通过，真实项目保存待验） | 切到新项目不再携带旧预设，切回原项目恢复 |
+| 2 | 带引用、附件或待发送内容切换界面 | R812 已交付（纯函数门禁、平板构建与启动验证通过，双向切换待验） | 可识别引用保持可点击，附件/待发送回原生恢复，无法识别的引用降级为文字 |
+| 3 | 从应用外拖文件到会话正文 | R812 已修正（拖放门禁与平板启动验证通过，外部拖拽场景待验） | 正文、输入卡和编辑器都可松手投放；模态期与模态框内不投放 |
 | 4 | 浏览宿主上的目录并返回发起页 | 受宿主能力与槽位契约阻塞 | 系统选目录、选择已有工作区和浏览远端文件树是三种不同操作 |
 | 5 | 观看投屏并在画面上操作 | 原版承接，端侧依赖未齐 | 原生工作台缺少视频与叠加操作层 |
 | 6 | 切换界面后仍停在远程连接设置 | 已闭环：WebUI 桌面载体不注册该分区 | 原生可管理连接，切换入口不会误切到不存在的分区 |
@@ -28,7 +28,7 @@
 | 目标为创建会话 | 编辑器提供项目选择，已有预设随原项目保留 | 另提供预设字段。当前调用方未传预设名单，实际显示文本输入 |
 | 修改已有任务的项目 | `draftTarget` 仅在原目录与新目录相同时携带原 `agentPreset` | R812 后 `chooseTargetWorkspace` 切到新目录清空预设，切回原目录恢复原预设，同目录重选不覆盖当前输入；`target()` 仅在当前预设非空时提交 |
 
-**复现与验收**　准备一个项目 A、预设 P 的任务，改到项目 B，保持其他字段不变。对比保存请求中的 `target.create` 及重新打开后的值。再验证不换项目只改标题时原预设仍保留。行为门禁 `check-schedule-columns-r23.mjs` 已覆盖切换/切回/同目录/新建规则；尚未在真机真实项目上执行任务保存对比。保留可选其他会话的入口与修正预设继承可以分别决定。
+**复现与验收**　准备一个项目 A、预设 P 的任务，改到项目 B，保持其他字段不变。对比保存请求中的 `target.create` 及重新打开后的值。再验证不换项目只改标题时原预设仍保留。行为门禁 `check-schedule-columns-r23.mjs` 已覆盖切换/切回/同目录/新建规则；平板已完成覆盖安装与冷启动布局核对（正常 QA 包，无夹具标记），尚未在真机真实项目上执行任务保存对比。保留可选其他会话的入口与修正预设继承可以分别决定。
 
 依据为 [工作台传入的候选项](../entry/src/main/ets/pages/DesktopWorkspace.ets)、[原生任务编辑器](../entry/src/main/ets/desktop/DesktopSchedulePane.ets) 的 `desktopScheduleSessionPicker`、`desktopSchedulePresetInput`、`chooseTargetWorkspace`、`target`，以及随包 `dsh-client-ui-schedule/src/client/TaskEditorFields.tsx` 的 `draftTarget`。
 
@@ -42,13 +42,13 @@
 
 **复现与验收**　分别准备纯文字、只有引用、文字加图片和待发送草稿。双向切换并分别执行取消、确认，检查目标会话、引用是否仍可点击、附件是否重复和是否误发；带技能引用与引用块时检查返回原生后引用是否保留；待发送仅在返回同一会话且草稿未改时恢复。长会话追加记录后，核对返回时最上方的消息。
 
-依据为 [交接协议](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `buildDesktopHandoffWebDraft`、`readDesktopHandoffDraftTransfer`、`buildDesktopConversationDraftScript`、`encodeDesktopHandoffPark`、`readDesktopHandoffPark`、`scrollRatio` 和 [工作台](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `parkHandoffState`、`restoreHandoffPark`、`webSwitchConfirming`。本轮已完成纯函数门禁、源码检查与平板 DevEco 构建；真机双向切换验收尚未完成。
+依据为 [交接协议](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `buildDesktopHandoffWebDraft`、`readDesktopHandoffDraftTransfer`、`buildDesktopConversationDraftScript`、`encodeDesktopHandoffPark`、`readDesktopHandoffPark`、`scrollRatio` 和 [工作台](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `parkHandoffState`、`restoreHandoffPark`、`webSwitchConfirming`。本轮已完成纯函数门禁、源码检查、平板 DevEco 构建，以及 HSP/HAP 覆盖安装、冷启动布局与截图核对（正常界面，无夹具标记）；真机双向切换场景验收尚未完成。
 
 ### 3. 拖入外部文件
 
 WebUI 在文档级监听外部文件拖放，允许接收且没有模态框拦截时会调用添加文件。应用内文件拖动另有输入卡范围限制。ArkUI 原先将外部拖入提示铺到整窗，但实际添加文件的回调只绑定在输入卡与编辑器上；R812 会在会话正文根容器补一个仅接收外部文件拖动的投放目标，与输入卡/编辑器共享同一份 `DesktopAttachmentDrag`（按 `body`/`card`/`editor` 面区分离开清理，`take()` 仍单次消费）；应用内拖动在正文一律拒绝，模态期、页面不可见、许可不可用沿用现有门槛，主栏与右坞按各自面板归属。
 
-**复现与验收**　同一个外部文件分别放在会话正文、输入卡、编辑器和模态框上。检查正确会话只收到一份附件，取消拖动后提示消失。主栏与右坞并排时需验证归属，不能用放宽文件权限来扩大投放区。拖放门禁 `check-composer-attachments.mjs` 已覆盖投放面、模态、拒投递、离开隔离、右坞归属与重复投放；真机拖拽验收尚未完成。
+**复现与验收**　同一个外部文件分别放在会话正文、输入卡、编辑器和模态框上。检查正确会话只收到一份附件，取消拖动后提示消失。主栏与右坞并排时需验证归属，不能用放宽文件权限来扩大投放区。拖放门禁 `check-composer-attachments.mjs` 已覆盖投放面、模态、拒投递、离开隔离、右坞归属与重复投放；平板已完成覆盖安装与冷启动布局核对，外部拖拽场景验收尚未完成。
 
 依据为 [原生会话输入区](../entry/src/main/ets/desktop/DesktopConversationPane.ets) 的 `dropAttachments`、[整窗提示](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `DesktopDropOverlay` 和随包 `dsh-client-ui-attachment/src/client/drop-events.ts` 的 `installDocumentDropEvents`。
 
@@ -103,4 +103,4 @@ ArkUI 已有地址、邀请链接、二维码和配对请求管理。桌面环�
 
 - 本文是功能基线审计。未进行全功能真机遍历，未对手机壳层作同等覆盖。没有依据给出全局完成百分比。
 - 原版源码位置均相对本地随包目录 `dist/core/work/dsh-core-0.3.0-rc.4+dshm.51/node_modules/@deepseek-ai/`。原生可追溯到本仓库 `entry/src/main/ets/`。
-- 本地对照材料包括 `dist/acceptance/r809-match/summary.md`、`r810-device/focus-proof.json`、`r811-picker/measurements.json`、`r811-focus-device/`（设备布局、截图与构建校验）、`r811-restore/`（普通包恢复校验）和 `r812-merge/`（R812 平板构建日志与产物校验），除首项外同在 `dist/acceptance/` 下。材料不随仓库发布。
+- 本地对照材料包括 `dist/acceptance/r809-match/summary.md`、`r810-device/focus-proof.json`、`r811-picker/measurements.json`、`r811-focus-device/`（设备布局、截图与构建校验）、`r811-restore/`（普通包恢复校验）和 `r812-merge/`（R812 平板构建日志、产物校验与覆盖安装后的 `r812-layout.json`/`r812.jpeg`），除首项外同在 `dist/acceptance/` 下。材料不随仓库发布。
