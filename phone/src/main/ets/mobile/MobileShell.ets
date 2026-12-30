@@ -246,7 +246,7 @@ import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { OfficeChange, SessionDownload } from 'connection';
-import { MobileBackgroundJobs } from './MobileBackgroundJobs';
+import { MobileBackgroundJobs, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
 import { MobileCommandReceipt, MobileGoalReading, commandReceiptTitle, toolGoalReading } from './MobileCommandReceipt';
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
@@ -9057,6 +9057,11 @@ export struct MobileShell {
       return this.activeHostLabel() + (this.snap.selectedTitle ? ' · ' + this.snap.selectedTitle : '');
     }
     if (this.sheet === 'backgroundJobs') {
+      if (this.snap.jobOutput) {
+        const id = this.snap.jobOutput.jobId;
+        const row = this.snap.jobs.find((job: SessionJob): boolean => job.id === id);
+        if (row) { return jobTimeRange(row); }
+      }
       return this.snap.jobs.length ? jobCountLabel(this.snap.jobs) : localized(getContext(this), $r('app.string.mobile_jobs_hint'));
     }
     if (this.sheet === 'turnQueue') {
@@ -31059,8 +31064,10 @@ export struct MobileShell {
         if (!job || job.status === 'running' || job.status === 'stopping' || job.progress ||
           (job.detail && job.detail !== 'exit code: ' + job.exitCode)) { return 620; }
         const command = Math.max(1, this.sheetLines(job.label, 15, 164, 6));
-        const lines = this.sheetLines(output.text, 13, 82, 16);
-        return frame + 216 + (command - 1) * 21 + (output.duplicateChannel ? 40 : 0) + 20 * Math.max(0, lines - 2);
+        // 折叠重复通道并移除控制序列后再测行数，切换原始双路时在同一视口内滚动。
+        const lines = this.sheetLines(jobOutputCopy(output, false).trimEnd(), 13, 82, 16);
+        if (lines >= 16) { return 620; }
+        return frame + 216 + (command - 1) * 21 + 20 * Math.max(0, lines - 2);
       }
       if (!jobs.length) { return frame + (this.snap.jobsError ? 182 : 108); }
       if (jobs.length > 4) { return 620; }

@@ -49,7 +49,8 @@ function replay(shell) {
   const fitMaxMatch = shell.match(/^const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/m);
   assert.ok(fitMaxMatch, '缺少短计划收敛上限 PLAN_PREVIEW_FIT_MAX_VP');
   const ui = runInNewContext(stripTypeScriptTypes('class Sheet {\n' + methods + '\n}\nnew Sheet()'),
-    { SheetSize, SettingKind, PLAN_PREVIEW_FIT_MAX_VP: Number(fitMaxMatch[1]), generalItemHint: item => item.hint });
+    { SheetSize, SettingKind, jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
+      out.text.slice(0,out.text.length/2) : out.text, PLAN_PREVIEW_FIT_MAX_VP: Number(fitMaxMatch[1]), generalItemHint: item => item.hint });
   const list = n => Array.from({ length: n }, () => ({}));
   const item = { hostWritable: true, readOnly: false, kind: SettingKind.CHOICE, hint: '选择繁忙时的发送行为',
     choices: list(2), options: [] };
@@ -161,7 +162,10 @@ function replay(shell) {
   ui.snap.jobs = [{id:'demo',label:'echo demo',status:'completed'}];
   fit('单任务',height('backgroundJobs'),220,253);
   ui.snap.jobOutput = {jobId:'demo',text:'demo',done:true,duplicateChannel:true};
-  fit('短输出',height('backgroundJobs'),365,395);
+  fit('短输出',height('backgroundJobs'),325,355);
+  const compactJob = height('backgroundJobs');
+  ui.snap.jobOutput.text = 'one\ntwo\n'.repeat(2);
+  assert.equal(height('backgroundJobs'),compactJob,'按已合并的两行输出测量，不预留重复输出和末尾换行');
   ui.snap.jobOutput.text = 'long\n'.repeat(90);
   assert.equal(height('backgroundJobs'),620);
   ui.snap.jobOutput = {jobId:'demo',text:'demo',done:false};
@@ -266,7 +270,8 @@ if (process.argv.includes('--self-test')) {
     ['Math.max(1, rows) * 57', '56'],
     ['this.sheetFrameHeight(writable)', 'this.sheetFrameHeight(true)'],
     ['this.openNativeCloudSync();', '', 'openHarmonyPage'],
-    ['output.duplicateChannel ? 40 : 0', '0'],
+    ['jobOutputCopy(output, false).trimEnd()', 'output.text'],
+    ['frame + 216 + (command - 1) * 21', 'frame + 216 + (command - 1) * 21 + (output.duplicateChannel ? 40 : 0)'],
     ['this.ossCode ? 136 : 0', '0'],
     ['this.shellWidth < 374 ? 45 : 0', '0'],
     ['this.keyboardOpen && ((this.sheet', 'false && ((this.sheet'],

@@ -83,6 +83,8 @@
       "name": "mobile_jobs_gap",
       "value": "较早的输出已被丢弃"
     },
+    { "name": "mobile_jobs_read_denied", "value": "当前连接无权查看任务输出" },
+    { "name": "mobile_jobs_missing", "value": "任务已不存在，无法继续读取输出" },
     {
       "name": "mobile_jobs_stream_error",
       "value": "输出流中断，显示已接收的内容。"
@@ -97,11 +99,11 @@
     },
     {
       "name": "mobile_jobs_fold_streams",
-      "value": "两路输出相同，点按折叠"
+      "value": "合并相同输出"
     },
     {
       "name": "mobile_jobs_expand_streams",
-      "value": "已折叠两路相同输出，点按查看原文"
+      "value": "显示两路输出"
     },
     {
       "name": "mobile_jobs_notice",

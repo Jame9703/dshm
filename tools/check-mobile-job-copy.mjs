@@ -4,7 +4,8 @@
  *
  * 覆盖：
  *   1) MobileBackgroundJobs.ets 顶层生产逻辑在 VM 中直接编译回放：label/detail/output
- *      脱敏，JobCopyGuard 的 mounted/active、currentJob 身份、输出切换与折叠态代次；
+ *      脱敏、ANSI 控制序列清理（复用 MobileCommandResult.ets 与 MobileAnsi.ets），
+ *      JobCopyGuard 的 mounted/active、currentJob 身份、输出切换与折叠态代次；
  *   2) 任务列表与任务详情共用 JobHeader 的 WebUiIcon COPY 独立入口，停止仍走确认框，
  *      输出复制保留独立按钮并经 copyOutput 守卫；
  *   3) mobile_jobs.json 保留“复制输出”并新增“复制命令”；
@@ -22,13 +23,16 @@ const ROOT = new URL('../', import.meta.url);
 const FILES = {
   component: 'phone/src/main/ets/mobile/MobileBackgroundJobs.ets',
   secret: 'phone/src/main/ets/mobile/MobileSecretDisplay.ets',
+  ansi: 'phone/src/main/ets/mobile/MobileAnsi.ets',
+  result: 'phone/src/main/ets/mobile/MobileCommandResult.ets',
   resources: 'phone/src/main/resources/base/element/mobile_jobs.json'
 };
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
 const read = rel => readFileSync(new URL(rel, ROOT), 'utf8').replace(/\r\n?/g, '\n');
 const squash = text => text.replace(/\s+/g, ' ').trim();
 const copy = value => JSON.parse(JSON.stringify(value));
 
-function compile(component, secret) {
+function compile(component, secret, ansi, result) {
   const marker = component.indexOf('@Component');
   assert.ok(marker > 0, '缺少组件边界');
   const logic = component.slice(0, marker);
@@ -36,11 +40,20 @@ function compile(component, secret) {
     'jobDisplayDetail', 'jobOutputCopy', 'class JobCopyGuard']) {
     assert.ok(logic.includes(name), '生产逻辑缺少 ' + name);
   }
-  const code = [secret, logic].join('\n')
+  assert.match(result, /(?:^|\n)export function visibleOutput\s*\(/, 'MobileCommandResult 须导出 visibleOutput');
+  assert.match(result, /(?:^|\n)export function commandRuns\s*\(/, 'MobileCommandResult 须导出 commandRuns');
+  const helperStart = result.indexOf('function skipCsi(');
+  const helperEnd = result.indexOf('\nfunction foreground(', helperStart);
+  assert.ok(helperStart > 0 && helperEnd > helperStart, 'MobileCommandResult 缺少输出清理函数边界');
+  const helpers = result.slice(helperStart, helperEnd);
+  assert.ok(helpers.includes('function commandRuns('), '切出的清理函数缺少 commandRuns');
+  const code = [ansi, secret, helpers, logic].join('\n')
     .replace(/^import .*;$/gm, '')
     .replaceAll('export ', '');
-  const api = runInNewContext(stripTypeScriptTypes(code) + '\n({ maskedDisplay, jobIdentity, ' +
-    'jobDisplayLabel, jobCopyLabel, jobHasDetail, jobDisplayDetail, jobOutputCopy, JobCopyGuard })');
+  const api = runInNewContext(stripTypeScriptTypes(code) + '\n({ maskedDisplay, visibleOutput, commandRuns, ' +
+    'jobIdentity, jobDisplayLabel, jobCopyLabel, jobHasDetail, jobDisplayDetail, jobOutputCopy, jobTimeRange, outputErrorLabel, JobCopyGuard })',
+    { jobIsLive: j => ['running','stopping'].includes(j.status), $r: s=>s, Light: { TEXT: '#000000', TEXT_SECONDARY: '#666666', DANGER: '#cc0000', SUCCESS: '#008000',
+      WARNING: '#b36b00', ACCENT: '#0057d9' }, isNativeDark: () => false });
   return api;
 }
 
@@ -55,8 +68,8 @@ const output = (jobId, text, patch = {}) => ({
 });
 
 function verify(sources) {
-  const { component, secret, resources } = sources;
-  const api = compile(component, secret);
+  const { component, secret, ansi, result, resources } = sources;
+  const api = compile(component, secret, ansi, result);
   const mask = value => api.maskedDisplay(value);
   const maskedToken = TOKEN.slice(0, 8) + '*'.repeat(TOKEN.length - 8);
   assert.equal(mask(TOKEN), maskedToken, '合成密钥必须按 .52 规则脱敏');
@@ -91,6 +104,16 @@ function verify(sources) {
   assert.equal(api.jobDisplayDetail(job('job-1', { detail: 'exit code: 0', exitCode: 0 })), '');
   assert.equal(api.jobDisplayDetail(job('job-1', { detail: 'exit code: 2', exitCode: 3 })), 'exit code: 2');
 
+  const start = new Date(2026,4,3,21,4,7).getTime();
+  const completed = {startedAt:start,finishedAt:start+5000,status:'completed'};
+  assert.equal(api.jobTimeRange(completed),'05/03 21:04:07 – 21:04:12');
+  assert.equal(api.jobTimeRange({...completed,finishedAt:new Date(2026,4,4,1,2,3).getTime()}),
+    '05/03 21:04:07 – 05/04 01:02:03');
+  assert.equal(api.jobTimeRange({...completed,status:'running'}),'05/03 21:04:07');
+  assert.equal(api.jobTimeRange({...completed,startedAt:NaN}),'');
+  assert.equal(api.outputErrorLabel('denied'),'app.string.mobile_jobs_read_denied');
+  assert.equal(api.outputErrorLabel('not-found'),'app.string.mobile_jobs_missing');
+  assert.equal(api.outputErrorLabel('other'),'app.string.mobile_jobs_stream_error');
   assert.equal(api.jobOutputCopy(undefined, false), '');
   assert.equal(api.jobOutputCopy(output('job-1', ''), false), '');
   const outSecret = output('job-1', 'line\n' + TOKEN + '\n' + url);
@@ -106,6 +129,70 @@ function verify(sources) {
   assert.notEqual(api.jobOutputCopy(twin, false), api.jobOutputCopy(twin, true));
   const plainTwin = output('job-1', 'abab', { duplicateChannel: false });
   assert.equal(api.jobOutputCopy(plainTwin, false), 'abab', '未标记双路时不得折叠');
+
+  // ANSI：先清除颜色/控制序列，再脱敏；展示/复制均不得包含控制字符。
+  const ansiOut = output('job-1', '\x1b[1;31mRed ' + TOKEN + '\x1b[0m\n');
+  const ansiCopy = api.jobOutputCopy(ansiOut, false);
+  assert.equal(ansiCopy, 'Red ' + maskedToken + '\n', 'ANSI 色码须先清理再脱敏');
+  assert.equal(ansiCopy.includes('\x1b'), false);
+  assert.doesNotMatch(ansiCopy, CONTROL);
+  const oscOut = output('job-1', '\x1b]0;title\x07A\x1b]8;;https://x.test\x1b\\B\x9b32mC\x1b[0m\r\n');
+  const oscCopy = api.jobOutputCopy(oscOut, false);
+  assert.equal(oscCopy, 'ABC\n', 'OSC 标题/链接与 8 位 CSI 均须清理');
+  assert.doesNotMatch(oscCopy, CONTROL);
+
+  // 颜色打断合成密钥：去掉色码后仍须识别为完整密钥并脱敏。
+  const brokenToken = TOKEN.slice(0, 4) + '\x1b[31m' + TOKEN.slice(4, 16) + '\x1b[0m' +
+    '\x1b[92m' + TOKEN.slice(16) + '\x1b[0m';
+  const brokenOut = output('job-1', 'token=' + brokenToken + '\nnext');
+  const brokenCopy = api.jobOutputCopy(brokenOut, false);
+  assert.equal(brokenCopy, 'token=' + maskedToken + '\nnext', '颜色打断的密钥清理色码后仍须整体脱敏');
+  assert.equal(brokenCopy.includes(TOKEN), false);
+  assert.doesNotMatch(brokenCopy, CONTROL);
+  assert.equal(api.visibleOutput(brokenToken), maskedToken, '复用 MobileCommandResult.visibleOutput');
+
+  // 复制结果不得残留 C0/CSI/OSC/普通控制符与双向控制符。
+  const controlsOut = output('job-1', '\x00\x07\x1b[2Jok\x1b[0m\x08\x7f\u202e' + TOKEN);
+  const controlsCopy = api.jobOutputCopy(controlsOut, false);
+  assert.equal(controlsCopy, 'ok' + maskedToken);
+  assert.doesNotMatch(controlsCopy, CONTROL);
+
+  // ANSI 双路去重与折叠/展开：折叠取单份清洁文本，展开保留两份清洁文本。
+  const ansiHalf = '\x1b[31mone ' + TOKEN + '\x1b[0m\n';
+  const ansiTwin = output('job-1', ansiHalf + ansiHalf, { duplicateChannel: true, done: true });
+  const ansiFolded = api.jobOutputCopy(ansiTwin, false);
+  const ansiExpanded = api.jobOutputCopy(ansiTwin, true);
+  assert.equal(ansiTwin.text.length, ansiHalf.length * 2);
+  assert.equal(ansiFolded, 'one ' + maskedToken + '\n', 'ANSI 双路输出折叠后须清洁并脱敏');
+  assert.equal(ansiExpanded, ('one ' + maskedToken + '\n').repeat(2), '展开后保留两份清洁文本');
+  assert.notEqual(ansiFolded, ansiExpanded);
+  assert.doesNotMatch(ansiFolded, CONTROL);
+  assert.doesNotMatch(ansiExpanded, CONTROL);
+  const ansiTwinTicketGuard = new api.JobCopyGuard();
+  const ansiJob = job('job-1');
+  ansiTwinTicketGuard.update([ansiJob], true, true);
+  ansiTwinTicketGuard.syncOutput('job-1', 'done', false);
+  const ansiFoldedTicket = ansiTwinTicketGuard.outputTicket(ansiTwin, false);
+  assert.ok(ansiFoldedTicket);
+  assert.equal(ansiFoldedTicket.mode, 'fold');
+  assert.equal(ansiFoldedTicket.text, ansiFolded);
+  assert.doesNotMatch(ansiFoldedTicket.text, CONTROL);
+  ansiTwinTicketGuard.syncOutput('job-1', 'done', true);
+  assert.equal(ansiTwinTicketGuard.acceptOutput(ansiFoldedTicket), false, '折叠/展开切换后旧输出票据过期');
+  const ansiExpandedTicket = ansiTwinTicketGuard.outputTicket(ansiTwin, true);
+  assert.ok(ansiExpandedTicket);
+  assert.equal(ansiExpandedTicket.text, ansiExpanded);
+  assert.doesNotMatch(ansiExpandedTicket.text, CONTROL);
+
+  // 复制/展示不得改写原始输出文本，原文仍保留真实控制码。
+  const originalRaw = '\x1b[31m' + TOKEN + '\x1b[0m\nraw\x1b[2J';
+  const originalOut = output('job-1', originalRaw, { duplicateChannel: true, done: true });
+  const originalSnapshot = JSON.stringify(originalOut);
+  api.jobOutputCopy(originalOut, false);
+  api.jobOutputCopy(originalOut, true);
+  assert.equal(JSON.stringify(originalOut), originalSnapshot, '复制/展示不得改写原始输出对象');
+  assert.equal(originalOut.text, originalRaw, '原始输出文本须保持不变');
+  assert.match(originalOut.text, /\x1b\[/, '原始输出仍保留真实 ANSI 控制码');
 
   // JobCopyGuard：mounted/active、currentJob 身份、输出切换代次与过期回调。
   const guard = new api.JobCopyGuard();
@@ -305,6 +392,9 @@ function verify(sources) {
   const detailEnd = component.indexOf('build()', detailStart);
   assert.ok(detailStart > 0 && detailEnd > detailStart);
   const detail = component.slice(detailStart, detailEnd);
+  assert.match(detail,/if \(this\.output\?\.truncated\) \{[^}]*mobile_jobs_gap[^}]*\}\s*if \(this\.output\?\.error\) \{[^}]*outputErrorLabel/);
+  assert.ok(component.includes('Span(run.text).fontColor(runColor(run.color))'));
+  assert.ok(component.includes('commandRuns(jobRawOutput(out, this.showBoth), this.cleanOutput)'));
   assert.ok(detail.includes('this.JobHeader(item)'), '任务详情须复用 JobHeader 复制入口');
   assert.ok(detail.includes('this.JobHeader(item)'));
   assert.ok(detail.includes('this.copyOutput();'), '详情输出复制走独立守卫');
@@ -354,6 +444,8 @@ function verify(sources) {
 const sources = {
   component: read(FILES.component),
   secret: read(FILES.secret),
+  ansi: read(FILES.ansi),
+  result: read(FILES.result),
   resources: read(FILES.resources)
 };
 verify(sources);
@@ -376,7 +468,8 @@ if (process.argv.includes('--self-test')) {
       "return job.label.trim().length > 0 ? maskedDisplay(job.label) : '';",
       "return job.label.trim().length > 0 ? job.label : '';"),
     m('细节展示不脱敏', 'return maskedDisplay(raw);', 'return raw;'),
-    m('输出复制不脱敏', 'return maskedDisplay(visible);', 'return visible;'),
+    m('输出复制不脱敏', 'return visibleOutput(visible);', 'return visible;'),
+    m('输出复制先脱敏后清ANSI', 'return visibleOutput(visible);', 'return maskedDisplay(visible);'),
     m('输出忽略折叠',
       'const visible: string = output?.duplicateChannel && !showBoth ? data.slice(0, data.length / 2) : data;',
       'const visible: string = data;'),
@@ -451,6 +544,14 @@ if (process.argv.includes('--self-test')) {
       'const masked: string = value;']]]
   ]) {
     const broken = { ...sources, secret: mutate(sources.secret, patches) };
+    assert.throws(() => verify(broken), assert.AssertionError, name);
+    count++;
+  }
+  for (const [name, patches] of [
+    ['ANSI 控制序列未清除',
+      [['return maskedDisplay(stripAnsi(value)', 'return maskedDisplay(value']]]
+  ]) {
+    const broken = { ...sources, result: mutate(sources.result, patches) };
     assert.throws(() => verify(broken), assert.AssertionError, name);
     count++;
   }

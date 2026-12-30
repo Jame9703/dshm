@@ -28,17 +28,97 @@ export interface MobileCommandResult {
   cwd: string;
 }
 
+/** 丢弃 CSI 序列；未闭合或在结束字节前遇到换行、新转义时只丢弃已确认片段。 */
+function skipCsi(text: string, start: number): number {
+  let index: number = start;
+  while (index < text.length) {
+    const code: number = text.charCodeAt(index);
+    if ((code >= 0x30 && code <= 0x3f) || (code >= 0x20 && code <= 0x2f)) {
+      index++;
+      continue;
+    }
+    if (code >= 0x40 && code <= 0x7e) { return index + 1; }
+    return index;
+  }
+  return index;
+}
+
+/** 丢弃 OSC 等控制串：BEL、C1 ST 或 ESC \ 结束；未闭合时在换行或新 ESC 前截断。 */
+function skipString(text: string, start: number): number {
+  let index: number = start;
+  while (index < text.length) {
+    const code: number = text.charCodeAt(index);
+    if (code === 0x07 || code === 0x9c) { return index + 1; }
+    if (code === 0x1b) {
+      if (index + 1 < text.length && text.charCodeAt(index + 1) === 0x5c) { return index + 2; }
+      return index;
+    }
+    if (code === 0x0a) { return index; }
+    index++;
+  }
+  return index;
+}
+
+/** 丢弃 ESC 引导的 CSI、控制串和普通转义；遇到换行或其他普通字符时保留它们。 */
+function skipEscape(text: string, index: number): number {
+  const next: number = index + 1;
+  if (next >= text.length) { return text.length; }
+  const code: number = text.charCodeAt(next);
+  if (code === 0x5b) { return skipCsi(text, next + 1); }
+  if (code === 0x5d || code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) {
+    return skipString(text, next + 1);
+  }
+  let cursor: number = next;
+  while (cursor < text.length) {
+    const current: number = text.charCodeAt(cursor);
+    if (current >= 0x20 && current <= 0x2f) {
+      cursor++;
+      continue;
+    }
+    if (current >= 0x30 && current <= 0x7e) { return cursor + 1; }
+    return cursor;
+  }
+  return cursor;
+}
+
+/** 清理展示和复制用的 ANSI 与控制符；普通文本保持原样，仅归一 CRLF。 */
+function stripAnsi(value: string): string {
+  const text: string = value.replace(/\r\n?/g, '\n');
+  if (!/[\x1b\x80-\x9f]/.test(text)) { return text; }
+  const parts: string[] = [];
+  let start: number = 0;
+  let index: number = 0;
+  while (index < text.length) {
+    const code: number = text.charCodeAt(index);
+    let next: number = index;
+    if (code === 0x1b) {
+      next = skipEscape(text, index);
+    } else if (code === 0x9b) {
+      next = skipCsi(text, index + 1);
+    } else if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+      next = skipString(text, index + 1);
+    }
+    if (next > index) {
+      if (index > start) { parts.push(text.slice(start, index)); }
+      index = next;
+      start = next;
+    } else {
+      index++;
+    }
+  }
+  if (start < text.length) { parts.push(text.slice(start)); }
+  return parts.join('');
+}
+
 /** 仅清理展示和复制用的文本。去除颜色、OSC、控制字符后再遮罩，避免转义序列打断匹配。 */
-function visibleOutput(value: string): string {
-  return maskedDisplay(value.replace(/\r\n?/g, '\n')
-    .replace(/\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\|$)/g, '')
-    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
+export function visibleOutput(value: string): string {
+  return maskedDisplay(stripAnsi(value)
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ''));
 }
 
 // Only attach styling when removing SGR yields exactly the sanitized clipboard text.
 // Other controls, redaction, unsupported color modes and excessive spans fall back to plain text.
-function commandRuns(raw: string, clean: string): CommandRun[] | undefined {
+export function commandRuns(raw: string, clean: string): CommandRun[] | undefined {
   if (!raw.includes('\x1b[') && !raw.includes('\x9b')) { return undefined; }
   const value = raw.replace(/\r\n?/g, '\n');
   const sgr = /(?:\x1b\[|\x9b)([0-9;]{0,48})m/g;

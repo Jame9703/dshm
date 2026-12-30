@@ -1,3 +1,6 @@
+import { visibleOutput, commandRuns } from './MobileCommandResult';
+import { runColor } from './MobileAnsi';
+import type { CommandRun } from './MobileAnsi';
 import { MobileSheetActions } from './MobileSheetActions';
 import { jobDurationTitle, jobIsLive, jobStatusLabel, jobTickerNeeded, orderedJobs } from 'appstate';
 import type { JobOutput, SessionJob } from 'appstate';
@@ -39,10 +42,41 @@ export function jobDisplayDetail(job: SessionJob): string {
 }
 
 /** 与 .52 TerminalBlock 的 copyText={job.label} 对齐：输出单独复制，只取当前可见且脱敏后的文本。 */
-export function jobOutputCopy(output: JobOutput | undefined, showBoth: boolean): string {
+function jobRawOutput(output: JobOutput | undefined, showBoth: boolean): string {
   const data: string = output?.text ?? '';
   const visible: string = output?.duplicateChannel && !showBoth ? data.slice(0, data.length / 2) : data;
-  return maskedDisplay(visible);
+  return visible;
+}
+
+export function jobOutputCopy(output: JobOutput | undefined, showBoth: boolean): string {
+  const visible = jobRawOutput(output, showBoth);
+  return visibleOutput(visible);
+}
+
+function clockPart(n: number): string {
+  return n < 10 ? '0' + String(n) : String(n);
+}
+
+function jobStamp(time: Date, includeDate: boolean): string {
+  const day = includeDate ? clockPart(time.getMonth() + 1) + '/' + clockPart(time.getDate()) + ' ' : '';
+  return day + clockPart(time.getHours()) + ':' + clockPart(time.getMinutes()) + ':' + clockPart(time.getSeconds());
+}
+
+export function jobTimeRange(job: SessionJob): string {
+  const start = new Date(job.startedAt);
+  if (!Number.isFinite(start.getTime()) || job.startedAt <= 0) { return ''; }
+  const first = jobStamp(start, true);
+  if (job.finishedAt === undefined || job.finishedAt < job.startedAt || jobIsLive(job)) { return first; }
+  const end = new Date(job.finishedAt);
+  if (!Number.isFinite(end.getTime())) { return first; }
+  return first + ' – ' + jobStamp(end, start.toDateString() !== end.toDateString());
+}
+
+function outputErrorLabel(error: string): Resource {
+  if (error === 'denied') { return $r('app.string.mobile_jobs_read_denied'); }
+  if (error === 'not-found') { return $r('app.string.mobile_jobs_missing'); }
+  return $r('app.string.mobile_jobs_stream_error');
+
 }
 
 export interface JobCopyTicket {
@@ -153,6 +187,9 @@ export struct MobileBackgroundJobs {
   private follow: boolean = true;
   private copyGuard: JobCopyGuard = new JobCopyGuard();
   @State private showBoth: boolean = false;
+  @State private wrapped: boolean = true;
+  @State private cleanOutput: string = '';
+  @State private outputRuns: CommandRun[] = [];
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -189,8 +226,11 @@ export struct MobileBackgroundJobs {
     const switched: boolean = this.copyGuard.syncOutput(jobId, phase, this.showBoth);
     if (switched) {
       this.showBoth = false;
+      this.wrapped = true;
       this.follow = true;
     }
+    this.cleanOutput = this.visibleOutput();
+    this.outputRuns = commandRuns(jobRawOutput(out, this.showBoth), this.cleanOutput) ?? [];
   }
 
   private toggleStreams(): void {
@@ -358,54 +398,74 @@ export struct MobileBackgroundJobs {
   }
 
   @Builder
+  OutputText() {
+    Text() {
+      if (this.outputRuns.length) {
+        ForEach(this.outputRuns, (run: CommandRun) => {
+          Span(run.text).fontColor(runColor(run.color))
+            .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+        }, (run: CommandRun, index: number): string => JSON.stringify([index, run.color, run.bold, run.text]))
+      } else if (this.cleanOutput) {
+        Span(this.cleanOutput).fontColor(Light.TEXT)
+      } else {
+        Span(this.output?.done || this.output?.error ? $r('app.string.mobile_jobs_no_output') : $r('app.string.mobile_jobs_wait'))
+          .fontColor(Light.TEXT_TERTIARY)
+      }
+    }
+    .fontFamily(this.codeFamily)
+    .fontSize(13)
+    .lineHeight(20)
+    .width(this.wrapped ? '100%' : undefined)
+    .wordBreak(WordBreak.BREAK_ALL)
+    .copyOption(CopyOptions.LocalDevice)
+    .onAreaChange((): void => {
+      if (this.follow) { this.scroller.scrollEdge(Edge.Bottom); }
+    })
+  }
+
+  @Builder
   OutputView() {
     ForEach(this.rows.filter((item: SessionJob): boolean => item.id === this.output?.jobId), (item: SessionJob) => {
       this.JobHeader(item)
     }, (item: SessionJob): string => JSON.stringify(item))
-    Row({ space: 10 }) {
-      Text($r('app.string.mobile_jobs_output'))
-        .fontSize(13)
-        .fontColor(Light.TEXT_SECONDARY)
+    Row({ space: 5 }) {
       if (this.output?.loading) {
         LoadingProgress().width(16).height(16).color(Light.ACCENT)
       }
+      if (this.output?.duplicateChannel) {
+        Button(this.showBoth ? $r('app.string.mobile_jobs_fold_streams') : $r('app.string.mobile_jobs_expand_streams'))
+          .height(36).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+          .padding({ left: 4, right: 4 }).backgroundColor(Color.Transparent)
+          .focusOnTouch(false).onClick((): void => { this.toggleStreams(); })
+      }
       Blank()
-      if (this.visibleOutput().length > 0) {
+      if (this.cleanOutput) {
+        Button(this.wrapped ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
+          .height(36).fontSize(13).fontColor(this.wrapped ? Light.TEXT_SECONDARY : Light.ACCENT)
+          .padding({ left: 4, right: 4 }).backgroundColor(Color.Transparent)
+          .focusOnTouch(false).onClick((): void => { this.wrapped = !this.wrapped; })
         Button($r('app.string.mobile_jobs_copy'))
-          .height(38)
-          .fontSize(13)
-          .fontColor(Light.ACCENT)
-          .backgroundColor(Color.Transparent)
-          .onClick((): void => { this.copyOutput(); })
+          .height(36).fontSize(13).fontColor(Light.ACCENT)
+          .backgroundColor(Color.Transparent).padding({ left: 8, right: 8 })
+          .focusOnTouch(false).onClick((): void => { this.copyOutput(); })
       }
     }
     .width('100%')
-    if (this.output?.truncated || this.output?.error) {
-      Text(this.output?.error ? $r('app.string.mobile_jobs_stream_error') : $r('app.string.mobile_jobs_gap'))
-        .width('100%')
-        .fontColor(Light.WARNING)
-        .fontSize(13)
+    if (this.output?.truncated) {
+      Text($r('app.string.mobile_jobs_gap')).width('100%').fontColor(Light.WARNING).fontSize(13)
     }
-    if (this.output?.duplicateChannel) {
-      Text(this.showBoth ? $r('app.string.mobile_jobs_fold_streams') : $r('app.string.mobile_jobs_expand_streams'))
-        .fontSize(12)
-        .fontColor(Light.ACCENT)
-        .padding({ top: 8, bottom: 8 })
-        .width('100%')
-        .onClick((): void => { this.toggleStreams(); })
+    if (this.output?.error) {
+      Text(outputErrorLabel(this.output?.error ?? '')).width('100%').fontColor(Light.WARNING).fontSize(13)
     }
     Scroll(this.scroller) {
-      Text(this.visibleOutput() || (this.output?.done ? $r('app.string.mobile_jobs_no_output') : $r('app.string.mobile_jobs_wait')))
-        .fontFamily(this.codeFamily)
-        .fontSize(13)
-        .lineHeight(20)
-        .width('100%')
-        .fontColor(this.visibleOutput() ? Light.TEXT : Light.TEXT_TERTIARY)
-        .wordBreak(WordBreak.BREAK_ALL)
-        .copyOption(CopyOptions.LocalDevice)
-        .onAreaChange((): void => {
-          if (this.follow) { this.scroller.scrollEdge(Edge.Bottom); }
-        })
+      if (this.wrapped) {
+        this.OutputText()
+      } else {
+        Scroll() {
+          this.OutputText()
+        }
+        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.Start)
+      }
     }
     .layoutWeight(1)
     .width('100%')
