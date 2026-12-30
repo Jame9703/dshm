@@ -6,6 +6,9 @@
     { "name": "mobile_terminal_refresh", "value": "重新连接当前终端" },
     { "name": "mobile_terminal_manual", "value": "手动终端" },
     { "name": "mobile_terminal_view", "value": "查看终端" },
+    { "name": "mobile_terminal_number", "value": "终端 %s" },
+    { "name": "mobile_terminal_was_agent", "value": "查询时由模型控制" },
+    { "name": "mobile_terminal_was_user", "value": "查询时由你控制" },
     { "name": "mobile_terminal_agent", "value": "模型" },
     { "name": "mobile_terminal_agent_feature", "value": "模型持久终端" },
     { "name": "mobile_terminal_agent_hint", "value": "本机所有会话生效，允许模型打开交互式终端" },
@@ -91,6 +94,10 @@
     {
       "name": "mobile_terminal_ready",
       "value": "终端已连接"
+    },
+    {
+      "name": "mobile_terminal_grid",
+      "value": "已连接 · %s"
     },
     {
       "name": "mobile_terminal_local",

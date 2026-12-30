@@ -12,6 +12,7 @@ export interface TerminalReceiptRow {
   exit: string;
   signal: string;
   output: string;
+  control?: string;
 }
 
 const LIST_LIMIT = 64;
@@ -43,7 +44,7 @@ function openRows(text: string): TerminalReceiptRow[] | undefined {
     pid: '',
     exit: '',
     signal: '',
-    output: visibleText(body)
+    output: body === '(no startup output)' ? '' : visibleText(body)
   }];
 }
 
@@ -66,6 +67,7 @@ function listRows(text: string): TerminalReceiptRow[] | undefined {
       name: visibleText(match[2] ?? ''),
       kind: visibleText(match[3]),
       status: match[4] === 'running' ? 'running' : 'exited',
+      control: match[8] ?? '',
       pid: visibleText(match[7] ?? ''),
       exit: visibleText(match[5] ?? ''),
       signal: visibleText(signal),

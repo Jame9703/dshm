@@ -81,7 +81,7 @@ function mock(code, firstId = 'new-terminal') {
         maxInputBytes: 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20 } };
       if (endpoint === 'terminal/create') {
         assert.ok(uuids.has(args.request.id), 'create must use a client-generated terminal id');
-        assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: args.request.id, cols: 70, rows: 20, ...(state.path ? {shellPath: state.path} : {}) });
+        assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: args.request.id, cols: 70, rows: 20, ...state.grid, ...(state.path ? {shellPath: state.path} : {}) });
         return state.creation ?? { ok: true, value: infoFor(args.request.id) };
       }
       if (endpoint === 'terminal/rename') {
@@ -766,6 +766,103 @@ async function verify(clientSource, muxSource) {
     await terminal.stop();
   }
 
+  {
+    const { terminal, open, baseline, messages, inputs, closes, state } = mock(code);
+    assert.equal(terminal.writable, false);
+    state.grid = { cols: 40, rows: 12 };
+    terminal.fitViewport(40, 12);
+    assert.equal(inputs().length, 0, 'no resize before terminal is writable');
+    const sink = await open();
+    assert.equal(inputs().length, 0, 'opening keeps initial create size and sends no resize');
+    sink.onItem({ ...baseline, info: { ...baseline.info, ...state.grid } });
+    assert.equal(terminal.screenSize, '40×12');
+    await terminal.send('ls');
+    assert.equal(inputs().length, 1);
+    assert.deepEqual(inputs()[0].value, { type: 'write', sequence: 1, data: 'ls\r', typed: true });
+    terminal.fitViewport(42, 14);
+    terminal.fitViewport(45, 16);
+    assert.equal(inputs().length, 1);
+    sink.onItem({ type: 'ack', sequence: 1 });
+    terminal.fitViewport(45, 16);
+    assert.equal(inputs().length, 2, 'resize after writable snapshot');
+    assert.deepEqual(inputs()[1], { type: 'item', streamId: messages[1].streamId,
+      value: { type: 'resize', sequence: 2, cols: 45, rows: 16 } });
+    terminal.fitViewport(45, 16);
+    assert.equal(inputs().length, 2, 'identical viewport is deduplicated');
+    sink.onItem({ type: 'ack', sequence: 2 });
+    assert.equal(terminal.pending, false);
+    assert.equal(terminal.writable, true);
+    assert.equal(terminal.status, 'ready');
+    terminal.fitViewport(30, 10);
+    assert.equal(inputs().length, 3, 'changed viewport sends resize');
+    assert.deepEqual(inputs()[2].value, { type: 'resize', sequence: 3, cols: 30, rows: 10 });
+    await terminal.send('pwd');
+    sink.onItem({ type: 'ack', sequence: 3 });
+    assert.equal(terminal.pending, true);
+    assert.equal(terminal.acknowledged, 1);
+    assert.equal(inputs().length, 4);
+    assert.deepEqual(inputs()[3].value, { type: 'write', sequence: 4, data: 'pwd\r', typed: true });
+    sink.onItem({ type: 'ack', sequence: 4 });
+    assert.equal(terminal.acknowledged, 2, 'write acknowledgement continues after resize');
+    assert.equal(terminal.pending, false);
+    assert.equal(terminal.historyCount(), 2);
+    assert.equal(terminal.transcript(), '$ ');
+    await terminal.stop();
+    assert.equal(closes().length, 1);
+  }
+  {
+    const { terminal, open, baseline, inputs, closes } = mock(code);
+    const sink = await open();
+    sink.onItem({ ...baseline, writable: false });
+    assert.equal(terminal.writable, false);
+    terminal.fitViewport(40, 12);
+    assert.equal(inputs().length, 0, 'read-only terminal never resizes');
+    assert.equal(terminal.status, 'readonly');
+    sink.onItem({ type: 'output', sequence: 41, data: 'x' });
+    await settle();
+    assert.equal(terminal.transcript(), '$ x');
+    await terminal.stop();
+    assert.equal(closes().length, 1);
+  }
+  {
+    const { terminal, open, baseline, inputs, messages, carrier } = mock(code);
+    const old = await open();
+    old.onItem({ ...baseline, info: { ...baseline.info, cols: 70, rows: 20 } });
+    for (const size of [[0, 2], [10, -1], [NaN, 1], [300, 200]]) terminal.fitViewport(...size);
+    assert.equal(inputs().length, 0, 'invalid or already clamped sizes do not send');
+    terminal.fitViewport(25, 8);
+    assert.equal(inputs().length, 1);
+    terminal.reconnect();
+    const fresh = carrier.streams.get(messages.at(-1).streamId).sink;
+    fresh.onItem({ ...baseline, info: { ...baseline.info, cols: 70, rows: 20 } });
+    assert.deepEqual(inputs().at(-1).value, { type: 'resize', sequence: 1, cols: 25, rows: 8 });
+    old.onItem({ type: 'ack', sequence: 1, refusal: 'stale' });
+    assert.equal(terminal.writable, true);
+    terminal.fitViewport(300, 200);
+    fresh.onItem({ type: 'ack', sequence: 1 });
+    assert.deepEqual(inputs().at(-1).value, { type: 'resize', sequence: 2, cols: 70, rows: 20 });
+    fresh.onItem({ type: 'ack', sequence: 2 });
+    assert.equal(terminal.acknowledged, 0);
+    await terminal.stop();
+  }
+  {
+    const AGENT = 'agent-fit';
+    const { observe, openTerminal, infoFor, inputs, closes, creates, carrier, timers } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user' });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info: agentInfo });
+    assert.equal(agent.writable, true);
+    agent.fitViewport(40, 12);
+    assert.equal(inputs().length, 0, 'agent terminal never resizes to steal control');
+    assert.equal(agent.status, 'ready');
+    assert.equal(agent.control, 'user');
+    await agent.stop();
+    assert.equal(closes().length, 0);
+    assert.equal(creates().length, 0);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+
   const terminalAt = async (screen = '$ ') => {
     const { terminal, open, baseline } = mock(code);
     const sink = await open();
@@ -1015,8 +1112,12 @@ if (process.argv.includes('--self-test')) {
     /history cap/);
   await assert.rejects(verify(client.replace('this.history[this.history.length - 1] === line', 'false'), mux),
     /duplicate/);
-  await assert.rejects(verify(client.replace("this.inflight = '';\n    this.history = [];", "this.inflight = '';"), mux),
+  await assert.rejects(verify(client.replace('this.history = [];', ''), mux),
     /stop clears history/);
+  await assert.rejects(verify(client.replace("this.observing || !this.writable || this.pending || this.returning || this.resizePending",
+    "!this.writable || this.pending || this.returning || this.resizePending"), mux), /agent terminal never resizes/);
+  await assert.rejects(verify(client.replace("this.resizeSequence = sequence;", "this.resizeSequence = 0;"), mux));
+  await assert.rejects(verify(client.replace("this.acknowledged++;", "this.acknowledged += 2;"), mux));
   await assert.rejects(verify(client.replace('this.output.clear();', 'this.output.text = this.output.text;'), mux),
     /clear only local display buffer/);
   await assert.rejects(verify(client.replace('this.inflight = line;', 'this.inflight = line;\n    this.remember(line);'), mux),

@@ -9,6 +9,8 @@ import { nativeFontList } from './MobileSettingsCopy';
 
 const MAX_TERMINALS: number = 8;
 const TITLE_LIMIT: number = 120;
+const TERMINAL_OUTPUT_PADDING: number = 14;
+const TERMINAL_FIT_DEBOUNCE_MS: number = 160;
 
 class TerminalTabScrollFrame extends FrameCallback {
   private action: () => void;
@@ -107,8 +109,8 @@ export struct MobileTerminalPanel {
   revision: number = -1;
   canMinimize: () => boolean = (): boolean => false;
   dismiss: () => void = (): void => {};
-  @Prop terminalSize: number = 13;
-  @Prop terminalFamily: string = '';
+  @Prop @Watch('onTerminalFontChanged') terminalSize: number = 13;
+  @Prop @Watch('onTerminalFontChanged') terminalFamily: string = '';
   @State private tabs: MobileTerminalTab[] = [];
   @State private activeId: string = '';
   @State private editingId: string = '';
@@ -116,6 +118,7 @@ export struct MobileTerminalPanel {
   @State private renameError: string = '';
   @State private renaming: boolean = false;
   @State private phase: string = 'idle';
+  @State private screenSize: string = '';
   @State private transcript: string = '';
   @State private runs: CommandRun[] = [];
   @State private directory: string = '';
@@ -139,8 +142,14 @@ export struct MobileTerminalPanel {
   private transcriptScroller: Scroller = new Scroller();
   private tabScroller: Scroller = new Scroller();
   private tabScrollToken: number = 0;
+  private alive: boolean = false;
+  private outputWidthPx: number = 0;
+  private outputHeightPx: number = 0;
+  private fitTimer: number = -1;
+  private fitToken: number = 0;
 
   aboutToAppear(): void {
+    this.alive = true;
     this.observe();
     const shelf = this.shelf;
     if (!shelf) { return; }
@@ -255,6 +264,7 @@ export struct MobileTerminalPanel {
     const shelf = this.shelf;
     if (!shelf || shelf.tabs.length || !this.tabs.length || this.renaming ||
       this.editingId.length || !this.canMinimize()) { return false; }
+    this.cancelFit();
     this.tabScrollToken++;
     for (const tab of this.tabs) { tab.notify = undefined; }
     shelf.session = this.sessionId;
@@ -270,6 +280,8 @@ export struct MobileTerminalPanel {
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
+    this.cancelFit();
     const shelf = this.shelf;
     if (shelf && this.parkHandler !== undefined && shelf.parkForReturn === this.parkHandler) {
       shelf.parkForReturn = undefined;
@@ -280,6 +292,7 @@ export struct MobileTerminalPanel {
 
   // Release manual shells and detach from agent-owned processes without killing them.
   private release(): void {
+    this.cancelFit();
     this.watchToken++;
     this.cancelWatch?.();
     this.cancelWatch = undefined;
@@ -494,6 +507,7 @@ export struct MobileTerminalPanel {
     if (this.confirmReturn !== tab.id || !this.returnable) { this.confirmReturn = ''; }
     if (this.remoteKeysFor !== tab.id) { this.remoteKeysFor = ''; }
     this.phase = tab.phase;
+    this.screenSize = tab.client?.screenSize ?? '';
     this.directory = tab.directory;
     this.transcript = tab.transcript;
     this.runs = tab.runs;
@@ -542,6 +556,7 @@ export struct MobileTerminalPanel {
     this.syncTab(target);
     this.applyActive(target);
     this.tabs = remaining.slice();
+    this.scheduleFit();
     this.revealTab(target.id);
   }
 
@@ -585,6 +600,7 @@ export struct MobileTerminalPanel {
     this.onExpanded?.(true);
     this.activeId = tab.id;
     this.attachClient(tab);
+    this.applyMeasuredToTab(tab);
     this.syncTab(tab);
     this.applyActive(tab);
     this.tabs = this.tabs.slice();
@@ -607,6 +623,7 @@ export struct MobileTerminalPanel {
     previous?.stop().catch((_err: Object): void => {});
     this.resetTab(tab);
     this.attachClient(tab);
+    this.applyMeasuredToTab(tab);
     this.syncTab(tab);
     this.applyActive(tab);
     this.tabs = this.tabs.slice();
@@ -623,6 +640,7 @@ export struct MobileTerminalPanel {
     this.syncTab(target);
     this.applyActive(target);
     this.tabs = this.tabs.slice();
+    this.scheduleFit();
     this.revealTab(id);
   }
 
@@ -651,6 +669,50 @@ export struct MobileTerminalPanel {
   private terminalTextFamily(): string {
     const list: string = nativeFontList(this.terminalFamily, true);
     return list.length > 0 ? list : 'monospace';
+  }
+
+  private onTerminalFontChanged(): void {
+    this.scheduleFit();
+  }
+
+  private cancelFit(): void {
+    this.fitToken++;
+    if (this.fitTimer !== -1) {
+      clearTimeout(this.fitTimer);
+      this.fitTimer = -1;
+    }
+  }
+
+  private scheduleFit(): void {
+    if (!this.alive) return;
+    this.cancelFit();
+    const token: number = this.fitToken;
+    this.fitTimer = setTimeout((): void => {
+      if (token !== this.fitToken || !this.alive) return;
+      this.fitTimer = -1;
+      this.applyMeasuredToTab(this.activeTab());
+    }, TERMINAL_FIT_DEBOUNCE_MS);
+  }
+
+  private recordOutputArea(area: Area): void {
+    const context = this.getUIContext();
+    const inset = 2 * TERMINAL_OUTPUT_PADDING + 1;
+    this.outputWidthPx = context.vp2px(Number(area.width) - inset);
+    this.outputHeightPx = context.vp2px(Number(area.height) - inset);
+    this.scheduleFit();
+  }
+
+  private applyMeasuredToTab(tab: MobileTerminalTab | undefined): void {
+    if (!this.alive || !tab?.client || tab.agentId || tab !== this.activeTab() ||
+      !(this.outputWidthPx > 0 && this.outputHeightPx > 0)) { return; }
+    const context = this.getUIContext();
+    const glyphWidth = context.getMeasureUtils().measureText({
+      textContent: '0000000000000000', fontSize: this.terminalTextSize(), fontFamily: this.terminalTextFamily()
+    }) / 16;
+    const lineHeight = context.fp2px(this.terminalLineHeight());
+    if (glyphWidth > 0 && lineHeight > 0) {
+      tab.client.fitViewport(Math.floor(this.outputWidthPx / glyphWidth), Math.floor(this.outputHeightPx / lineHeight));
+    }
   }
 
   private canStart(): boolean {
@@ -881,6 +943,7 @@ export struct MobileTerminalPanel {
     if (this.phase === 'invalid') return $r('app.string.mobile_terminal_invalid');
     if (this.phase === 'failed') return $r('app.string.mobile_terminal_failed');
     if (this.phase === 'readonly') return $r('app.string.mobile_terminal_readonly');
+    if (!this.waiting && this.screenSize) { return $r('app.string.mobile_terminal_grid', this.screenSize); }
     return this.waiting ? $r('app.string.mobile_terminal_waiting') : $r('app.string.mobile_terminal_ready');
   }
 
@@ -1365,13 +1428,14 @@ export struct MobileTerminalPanel {
         .backgroundColor(Light.PRESS_BG)
         .border({ width: 0.5, color: Light.TILE_BORDER })
         .borderRadius(RADIUS_TILE)
-        .padding(14)
+        .padding(TERMINAL_OUTPUT_PADDING)
         .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource): void => {
           this.beginMove(source);
         })
         .onDidScroll((_x: number, _y: number, _state: ScrollState): void => { this.recordPosition(); })
         .onAreaChange((before: Area, after: Area): void => {
           if (before.height !== after.height) { this.positionTranscript(); }
+          this.recordOutputArea(after);
         })
 
       }

@@ -23,14 +23,30 @@ export struct MobileTerminalReceiptCard {
     return Light.TEXT_SECONDARY;
   }
 
+  private title(row: TerminalReceiptRow, index: number): ResourceStr {
+    if (row.name) { return row.name; }
+    const number = /^(?:pty|term)-(\d{1,8})$/.exec(row.id);
+    if (number) { return $r('app.string.mobile_terminal_number', number[1]); }
+    return this.rows.length > 1 ? $r('app.string.mobile_terminal_number', (index + 1).toString()) :
+      $r('app.string.mobile_terminal_default_title');
+  }
+
   @Builder
-  RecordLine(row: TerminalReceiptRow) {
+  RecordLine(row: TerminalReceiptRow, index: number) {
     Column({ space: 4 }) {
       Row({ space: 8 }) {
-        Text(row.name || $r('app.string.mobile_terminal_default_title')).fontColor(Light.TEXT).fontSize(14).fontWeight(500)
+        Text(this.title(row, index)).fontColor(Light.TEXT).fontSize(14).fontWeight(500)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         Text(this.badge(row.status)).fontSize(12).fontColor(this.tone(row))
       }.width('100%')
+      if (row.status === 'running' && row.control) {
+        Text(row.control === 'agent' ? $r('app.string.mobile_terminal_was_agent') :
+          $r('app.string.mobile_terminal_was_user')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+      }
+      if (row.output.trim()) {
+        Text(row.output).fontFamily('monospace').fontSize(13).lineHeight(20).fontColor(Light.TEXT)
+          .width('100%').wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+      }
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 9, bottom: 9 })
   }
 
@@ -43,7 +59,7 @@ export struct MobileTerminalReceiptCard {
           Column() {
             ForEach(this.rows, (row: TerminalReceiptRow, index: number) => {
               if (index > 0) { Divider().color(Light.HAIRLINE).strokeWidth(0.6) }
-              this.RecordLine(row)
+              this.RecordLine(row, index)
             })
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 260 }).scrollBar(BarState.Auto)

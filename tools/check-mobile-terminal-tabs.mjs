@@ -85,7 +85,7 @@ function extractMethods(source) {
 }
 
 function buildHarness(source, sandbox) {
-  const constants = [...source.matchAll(/^const (MAX_TERMINALS|TITLE_LIMIT): number = \d+;/gm)].map(m => m[0]).join('\n');
+  const constants = [...source.matchAll(/^const (MAX_TERMINALS|TITLE_LIMIT|TERMINAL_FIT_DEBOUNCE_MS|TERMINAL_OUTPUT_PADDING): number = \d+;/gm)].map(m => m[0]).join('\n');
   assert.match(constants, /MAX_TERMINALS: number = 8/);
   const tabClass = sliceBlock(source, 'class MobileTerminalTab {');
   const frameClass = sliceBlock(source, 'class TerminalTabScrollFrame extends FrameCallback {');
@@ -153,6 +153,7 @@ function makeSandbox(instances) {
     }
   }
   return {
+    setTimeout, clearTimeout,
     MobileTerminalClient: FakeClient,
     FrameCallback: class {},
     Edge: { Bottom: 'bottom' },
@@ -188,6 +189,7 @@ function makePanel(Harness) {
   h.historyCount = 0;
   h.browsing = false;
   h.renameToken = 0;
+  h.fitToken = 0; h.fitTimer = -1;
   h.serial = 0;
   h.titleSerial = 0;
   h.followEnd = true;
@@ -230,6 +232,36 @@ async function runLogic(source) {
   const Harness = buildHarness(source, sandbox);
   const fresh = () => makePanel(Harness);
 
+  {
+    const h = fresh();
+    const timers = new Map();
+    const prior = [sandbox.setTimeout, sandbox.clearTimeout];
+    let id = 0;
+    sandbox.setTimeout = fn => { timers.set(++id, fn); return id; };
+    sandbox.clearTimeout = key => timers.delete(key);
+    h.alive = true; h.terminalSize = 13;
+    const ui = h.getUIContext();
+    h.getUIContext = () => ({ ...ui, vp2px: x => x*3, fp2px: x => x*3,
+      getMeasureUtils: () => ({ measureText: ({textContent}) => 24*textContent.length }) });
+    h.handleAction();
+    const grids = [];
+    const first = h.activeTab();
+    first.client.fitViewport = (...grid) => grids.push(grid);
+    h.recordOutputArea({width: 389, height: 349});
+    const stale = timers.get(id);
+    h.recordOutputArea({width: 389, height: 189});
+    assert.equal(timers.size, 1);
+    stale(); assert.equal(grids.length, 0);
+    timers.get(id)(); timers.clear();
+    assert.deepEqual(grids, [[45, 8]]);
+    h.recordOutputArea({width: 389, height: 349});
+    const late = timers.get(id);
+    h.aboutToDisappear();
+    assert.equal(timers.size, 0);
+    late(); assert.equal(grids.length, 1);
+    [sandbox.setTimeout, sandbox.clearTimeout] = prior;
+    instances.length = 0;
+  }
   {
     const h = fresh();
     const info = {id:'model-id',title:'live',control:'agent'};
@@ -1010,7 +1042,10 @@ function verifyStatic(source, table) {
   assert.match(source, /scrollToIndex\(index, false, resized \? ScrollAlign\.CENTER : ScrollAlign\.AUTO\)/, 'recenter resized labels without moving already visible tabs on selection');
   assert.match(source, /postFrameCallback\(new TerminalTabScrollFrame/, 'one-shot post-layout reveal');
   assert.doesNotMatch(source, /Scroll\(this\.tabScroller\)/, 'legacy horizontal Scroll removed');
-  assert.doesNotMatch(source, /\bsetInterval\b|\bsetTimeout\b/, 'no persistent timer');
+  const fit = sliceBlock(source, 'private scheduleFit(): void');
+  assert.equal((fit.match(/\bsetTimeout\b/g) ?? []).length, 1);
+  assert.match(fit, /this\.cancelFit\(\)/);
+  assert.doesNotMatch(source.replace(fit, ''), /\bsetInterval\b|\bsetTimeout\b/, 'only one cancellable layout timeout');
   for (const [marker, call] of [
     ['private startTerminal(', 'this.revealTab(tab.id);'],
     ['private selectTab(', 'this.revealTab(id);'],

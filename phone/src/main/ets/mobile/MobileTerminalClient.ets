@@ -86,6 +86,11 @@ const OUTPUT_LIMIT: number = 24576;
 const INPUT_LIMIT: number = 4096;
 const HISTORY_LIMIT: number = 20;
 
+interface TerminalViewport {
+  cols: number;
+  rows: number;
+}
+
 interface TerminalInk {
   start: number;
   color: number;
@@ -230,6 +235,16 @@ export class MobileTerminalClient {
   private historyCursor: number = -1;
   private historyDraft: string = '';
   private inflight: string = '';
+  private writeSequence: number = 0;
+  private resizePending: boolean = false;
+  private resizeSequence: number = 0;
+  private viewCols: number = 0;
+  private viewRows: number = 0;
+  private maxCols: number = 80;
+  private maxRows: number = 24;
+  private gridCols: number = 0;
+  private gridRows: number = 0;
+  screenSize: string = '';
 
   constructor(sessionId: string, hostId: string, changed: () => void, agentId: string = '') {
     this.observing = agentId.length > 0;
@@ -237,6 +252,58 @@ export class MobileTerminalClient {
     this.sessionId = sessionId;
     this.hostId = hostId;
     this.changed = changed;
+  }
+
+  /** Cache the newest measured grid; the wire resize is coalesced and bounded by host limits. */
+  public fitViewport(cols: number, rows: number): void {
+    if (!Number.isFinite(cols) || !Number.isFinite(rows)) { return; }
+    const nextCols: number = Math.floor(cols);
+    const nextRows: number = Math.floor(rows);
+    if (!Number.isSafeInteger(nextCols) || !Number.isSafeInteger(nextRows) || nextCols < 2 || nextRows < 1) { return; }
+    this.viewCols = nextCols;
+    this.viewRows = nextRows;
+    this.sendResizeIfNeeded();
+  }
+
+  private viewportTarget(): TerminalViewport | undefined {
+    if (this.viewCols < 2 || this.viewRows < 1) { return undefined; }
+    const cols: number = Math.min(this.viewCols, this.maxCols);
+    const rows: number = Math.min(this.viewRows, this.maxRows);
+    if (!Number.isSafeInteger(cols) || !Number.isSafeInteger(rows) || cols < 2 || rows < 1) { return undefined; }
+    const target: TerminalViewport = { cols: cols, rows: rows };
+    return target;
+  }
+
+  private sendResizeIfNeeded(): void {
+    if (this.observing || !this.writable || this.pending || this.returning || this.resizePending || !this.current()) { return; }
+    const stream: DuplexStream | undefined = this.stream;
+    if (stream === undefined) { return; }
+    const target = this.viewportTarget();
+    if (target === undefined || (target.cols === this.gridCols && target.rows === this.gridRows)) { return; }
+    const sequence: number = this.inputSequence + 1;
+    const command: Record<string, Object> = {
+      'type': 'resize', 'sequence': sequence, 'cols': target.cols, 'rows': target.rows
+    };
+    const encoder: util.TextEncoder = new util.TextEncoder();
+    if (encoder.encodeInto(JSON.stringify(command)).length > this.frameBytes) { return; }
+    this.inputSequence = sequence;
+    this.resizePending = true;
+    this.resizeSequence = sequence;
+    this.waitForReply();
+    this.gridCols = target.cols;
+    this.gridRows = target.rows;
+    this.writeResize(stream, command, sequence).catch((_err: Object): void => {});
+  }
+
+  private async writeResize(stream: DuplexStream, command: Record<string, Object>, sequence: number): Promise<void> {
+    try {
+      if (await stream.send(command)) { return; }
+    } catch (_err) { /* Resize is never replayed after a lost response. */ }
+    if (this.stream === stream && this.resizePending && this.resizeSequence === sequence) {
+      this.resizePending = false;
+      this.resizeSequence = 0;
+      this.interrupted();
+    }
   }
 
   transcriptRuns(): CommandRun[] {
@@ -335,6 +402,11 @@ export class MobileTerminalClient {
     this.writable = false;
     this.pending = false;
     this.inflight = '';
+    this.writeSequence = 0;
+    this.resizePending = false;
+    this.resizeSequence = 0;
+    this.gridCols = 0;
+    this.gridRows = 0;
     if (!this.retained) {
       this.holdEpoch++;
       this.hold?.();
@@ -359,6 +431,11 @@ export class MobileTerminalClient {
     this.stream = undefined;
     this.inputSequence = 0;
     this.outputSequence = -1;
+    this.writeSequence = 0;
+    this.resizePending = false;
+    this.resizeSequence = 0;
+    this.gridCols = 0;
+    this.gridRows = 0;
     this.changed();
     if (!this.current()) { return; }
     if (this.hold === undefined) { this.retain(); } else { this.attach(); }
@@ -411,16 +488,21 @@ export class MobileTerminalClient {
       return;
     }
     this.directory = getString(env.value, 'cwd') ?? '';
+    const maxCols: number | undefined = getNumber(env.value, 'maxCols');
+    const maxRows: number | undefined = getNumber(env.value, 'maxRows');
+    if (maxCols !== undefined && Number.isSafeInteger(maxCols) && maxCols >= 2) { this.maxCols = maxCols; }
+    if (maxRows !== undefined && Number.isSafeInteger(maxRows) && maxRows >= 1) { this.maxRows = maxRows; }
     this.inputBytes = Math.min(INPUT_LIMIT, getNumber(env.value, 'maxInputBytes') ?? 0);
     this.frameBytes = Math.min(this.frameBytes, getNumber(env.value, 'maxBufferedBytes') ?? 0);
     if (this.observing) {
       this.retain();
       return;
     }
+    const initial = this.viewportTarget();
     const request: Record<string, Object> = {
       'id': this.id,
-      'cols': Math.min(80, getNumber(env.value, 'maxCols') ?? 80),
-      'rows': Math.min(24, getNumber(env.value, 'maxRows') ?? 24)
+      'cols': initial?.cols ?? Math.min(80, this.maxCols),
+      'rows': initial?.rows ?? Math.min(24, this.maxRows)
     };
     if (shellPath && this.hostId) {
       // The remote controller validates the path against its current discovery list.
@@ -514,6 +596,8 @@ export class MobileTerminalClient {
           return;
         }
         this.clearDeadline();
+        this.resizePending = false;
+        this.resizeSequence = 0;
         const windowInfo: Object | undefined = getRecord(value, 'inputWindow');
         if (windowInfo !== undefined) {
           this.frameBytes = Math.min(this.frameBytes, (getNumber(windowInfo, 'maxBytes') ?? 0)
@@ -533,10 +617,18 @@ export class MobileTerminalClient {
         this.directory = getString(info, 'cwd') ?? this.directory;
         this.canReturn = this.control === 'user' && getBoolean(info, 'agentReleased') !== true;
       }
+      const cols = getNumber(info, 'cols') ?? 0;
+      const rows = getNumber(info, 'rows') ?? 0;
+      if (!this.observing && Number.isSafeInteger(cols) && Number.isSafeInteger(rows) && cols >= 2 && rows >= 1) {
+        this.gridCols = cols;
+        this.gridRows = rows;
+        this.screenSize = cols.toString() + '×' + rows.toString();
+      }
       this.established = true;
       this.unconfirmed = false;
       this.writable = getBoolean(value, 'writable') === true;
       this.status = this.writable ? 'ready' : 'readonly';
+      if (this.writable && !this.observing) { this.sendResizeIfNeeded(); }
     } else if (type === 'output') {
       if (sequence !== this.outputSequence + 1) {
         this.interrupted();
@@ -553,21 +645,34 @@ export class MobileTerminalClient {
       }
       return;
     } else if (type === 'ack') {
-      if (!this.pending || sequence !== this.inputSequence) {
+      if (this.resizePending && sequence === this.resizeSequence) {
+        this.resizePending = false;
+        this.resizeSequence = 0;
+        if (!this.pending) { this.clearDeadline(); }
+        if (getString(value, 'refusal') !== undefined) {
+          this.writable = false;
+          this.status = 'readonly';
+          this.gridCols = 0;
+          this.gridRows = 0;
+        }
+      } else if (!this.resizePending && this.pending && sequence === this.writeSequence) {
+        this.clearDeadline();
+        this.pending = false;
+        this.writeSequence = 0;
+        const sent: string = this.inflight;
+        this.inflight = '';
+        if (getString(value, 'refusal') !== undefined) {
+          this.writable = false;
+          this.status = 'readonly';
+        } else {
+          this.acknowledged++;
+          if (sent.length) { this.remember(sent); }
+        }
+      } else {
         this.fail();
         return;
       }
-      this.clearDeadline();
-      this.pending = false;
-      const sent: string = this.inflight;
-      this.inflight = '';
-      if (getString(value, 'refusal') !== undefined) {
-        this.writable = false;
-        this.status = 'readonly';
-      } else {
-        this.acknowledged++;
-        if (sent.length) { this.remember(sent); }
-      }
+      if (!this.pending && this.writable && !this.observing) { this.sendResizeIfNeeded(); }
     }
     this.changed();
   }
@@ -612,6 +717,7 @@ export class MobileTerminalClient {
       return;
     }
     this.inputSequence++;
+    this.writeSequence = this.inputSequence;
     this.pending = true;
     this.inflight = line;
     this.status = 'ready';
@@ -667,6 +773,13 @@ export class MobileTerminalClient {
     this.writable = false;
     this.pending = false;
     this.inflight = '';
+    this.writeSequence = 0;
+    this.resizePending = false;
+    this.resizeSequence = 0;
+    this.gridCols = 0;
+    this.gridRows = 0;
+    this.viewCols = 0;
+    this.viewRows = 0;
     this.history = [];
     this.resetHistoryCursor();
     this.clearDeadline();

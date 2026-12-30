@@ -16834,6 +16834,10 @@ export struct MobileShell {
     if (fileResult !== undefined && fileResult.copy.length > 0) { return fileResult.copy; }
     const commandResult: MobileCommandResult | undefined = this.expandedCommandResult(item);
     if (commandResult !== undefined && commandResult.output.length > 0) { return commandResult.output; }
+    if (item.toolName === 'terminal_open' && !this.toolDetailRaw) {
+      const output = this.commandEntry(item)?.receipt?.[0]?.output ?? '';
+      return output.trim() ? output : '';
+    }
     // Never copy a hidden command, JSON payload or a job id from the friendly view.
     if (!this.toolDetailRaw && item.toolName) { return ''; }
     if (item.toolOutput.length > 0) { return maskedDisplay(item.toolOutput); }

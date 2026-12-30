@@ -48,7 +48,7 @@ function verify(raw) {
   assert.equal(unnamed.length, 1);
   assert.equal(unnamed[0].name, '');
   assert.equal(unnamed[0].kind, 'pwsh');
-  assert.equal(unnamed[0].output, '(no startup output)');
+  assert.equal(unnamed[0].output, '', '不将协议占位符当作可复制的输出');
 
   for (const [text, output] of [
     ['started terminal session t (n) [type: shell]\n\x1b[31m红色\x1b[0m\x1b]0;title\x07\r\n', '红色\n'],
@@ -92,6 +92,9 @@ function verify(raw) {
   ].join('\n');
   const listed = result(make('terminal_list', {}, listText));
   assert.equal(listed.length, 3);
+  assert.equal(listed[0].control, 'agent');
+  assert.equal(listed[1].control, '');
+  assert.equal(listed[2].control, 'user');
   assert.deepEqual(plain(listed[0]), {
     id: 'term-1', name: 'main', kind: 'shell', status: 'running',
     pid: '123', exit: '', signal: '', output: ''

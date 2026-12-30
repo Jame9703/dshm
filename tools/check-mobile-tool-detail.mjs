@@ -474,6 +474,11 @@ function verifyState(source) {
     state.copyToolDetailResult(itemA);
     assert.equal(copied.at(-1).text, 'MASKED[RAW OUTPUT A]');
 
+    const opened = { id: 'terminal', toolName: 'terminal_open', toolOutput: 'hidden header' };
+    state.commandEntry = item => item === opened ? { receipt: [{output: 'visible text'}] } : undefined;
+    assert.equal(state.toolDetailCopyText(opened), 'visible text');
+    state.commandEntry = () => ({receipt: [{output: '  '}]});
+    assert.equal(state.toolDetailCopyText(opened), '');
     const job = { id: 'job', toolName: 'job_list', toolOutput: 'bash-deadbeef [bash] completed' };
     assert.equal(state.toolDetailCopyText(job), '', '不把未展示的原始数据复制到剪贴板');
     state.toggleToolDetailRaw();
