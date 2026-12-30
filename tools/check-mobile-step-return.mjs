@@ -11,6 +11,16 @@ const DismissReason = { PRESS_BACK: 'PRESS_BACK', SLIDE_DOWN: 'SLIDE_DOWN', TOUC
 const itemA = { id: 'a', kind: 'tool', toolOutput: 'RAW A' };
 const itemB = { id: 'b', kind: 'tool', toolOutput: 'RAW B' };
 const page = { path: 'docs/a.docx', name: 'a.docx' };
+const todoModel = [
+  read('connection/src/main/ets/protocol/JsonValue.ets'),
+  read('phone/src/main/ets/mobile/MobileSecretDisplay.ets'),
+  read('phone/src/main/ets/mobile/MobileTodoHistory.ets')
+].join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const realTodoHistory = runInNewContext(stripTypeScriptTypes(todoModel + '\n({ todoHistory })'), {
+  ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
+  TrajectoryKind: { MESSAGE: 'message', REASONING: 'reasoning', TOOL: 'tool', SUBAGENT: 'subagent',
+    DELIVERABLE: 'deliverable', GOAL: 'goal', JOB: 'job', ERROR: 'error', COMPACTION: 'compaction', WORKFLOW: 'workflow' }
+}).todoHistory;
 
 const methodBlock = (source, name) => {
   const match = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
@@ -72,7 +82,8 @@ function compile(source) {
   const code = 'class Shell {\n' + scalarFields(source).join('\n') + '\n' + blocks.join('\n') + '\n}\nShell';
   const Shell = runInNewContext(stripTypeScriptTypes(code), {
     $r: name => ({ name }),
-    getContext: () => ({ moveAbilityToBackground: () => Promise.resolve() })
+    getContext: () => ({ moveAbilityToBackground: () => Promise.resolve() }),
+    todoHistory: realTodoHistory
   });
   return { Shell, handler: compileDismissHandler(source) };
 }
@@ -777,6 +788,31 @@ function verifyState(Shell, handler) {
     assert.equal(s.toolDetailReturnItem, undefined);
     assert.equal(s.closeCalls, 1);
   }
+
+  // ---------- 待办历史快照：打开复制、离开/返回重算、关闭复位 ----------
+  {
+    const todoA = { id: 'todo-a', kind: 'job', toolOutput: 'RAW A', todoSnapshot: [
+      { content: '甲', status: 'completed' }, { content: '乙', status: 'in_progress' }] };
+    const todoB = { id: 'todo-b', kind: 'job', toolOutput: 'RAW B', todoSnapshot: [
+      { content: '甲', status: 'completed' }, { content: '乙', status: 'completed' }, { content: '丙', status: 'pending' }] };
+    const s = makeState(Shell);
+    s.snap.trajectory.push(todoA, todoB);
+    s.hubState.trajectory.push(todoA, todoB);
+    s.openToolDetail(todoB);
+    assert.equal(s.sheet, 'toolDetail');
+    assert.notEqual(s.toolDetailTodo, undefined, '打开待办快照需计算历史');
+    assert.equal(s.toolDetailTodo.copy, '2/3\n✓ 甲\n✓ 乙\n· 丙', '已打开快照正确复制');
+    const ticket = s.toolDetailTicket;
+    s.showSheet('files');
+    assert.equal(s.toolDetailTodo, undefined, '离开详情清理待办历史');
+    s.sheetGoBack();
+    assert.equal(s.sheet, 'toolDetail');
+    assert.equal(s.toolDetailTicket, ticket + 2);
+    assert.notEqual(s.toolDetailTodo, undefined, '返回后需重算待办历史');
+    assert.equal(s.toolDetailTodo.copy, '2/3\n✓ 甲\n✓ 乙\n· 丙', '返回后快照仍正确复制');
+    s.closeSheet();
+    assert.equal(s.toolDetailTodo, undefined, '关闭复位待办历史');
+  }
 }
 
 function verify(source) {
@@ -880,7 +916,12 @@ if (process.argv.includes('--self-test')) {
       'return (this.sheet === \'officeReveal\' && this.officeDirty) || this.toolDetailReturnCurrent();',
       'return (this.sheet === \'officeReveal\' && this.officeDirty);')],
     ['离开工具详情未记住来源', source => mutateInMethod(source, 'showSheet',
-      'this.rememberToolDetailOrigin(name);\n        this.clearToolDetail();', 'this.clearToolDetail();')]
+      'this.rememberToolDetailOrigin(name);\n        this.clearToolDetail();', 'this.clearToolDetail();')],
+    ['恢复未重算待办历史', source => mutateInMethod(source, 'restoreToolDetailSheet',
+      'this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);',
+      'this.toolDetailTodo = undefined;')],
+    ['清理未复位待办历史', source => mutateInMethod(source, 'clearToolDetail',
+      '    this.toolDetailTodo = undefined;\n', '')]
   ];
   for (const [label, makeMutant] of cases) {
     let mutated;

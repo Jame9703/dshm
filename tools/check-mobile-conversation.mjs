@@ -38,6 +38,13 @@ const fileLink = read('MobileFileLink');
 const deliverables = read('MobileDeliverables');
 const referenceText = read('MobileReferenceText');
 const hubSource = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
+const todoHistorySource = read('MobileTodoHistory');
+const secretDisplay = read('MobileSecretDisplay');
+const jsonValue = readFileSync(new URL('../connection/src/main/ets/protocol/JsonValue.ets', import.meta.url), 'utf8');
+
+function plainModule(text) {
+  return text.replace(/^import .*$/gm, '').replace(/^export /gm, '');
+}
 
 function block(source, start, end) {
   const lo = source.indexOf(start);
@@ -66,8 +73,8 @@ function expandPrivate(source, seeds) {
   return names;
 }
 
-function fixture(shell, data, helperSource = helpers) {
-  const logicSeeds = ['turnPlans', 'isSubmittedPlan', 'planItemKey', 'applySnapshot', 'offerModelHelp', 'readingPageVisible', 'selectedSession', 'conversationEntries', 'pendingForSelected',
+function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySource) {
+  const logicSeeds = ['turnPlans', 'isSubmittedPlan', 'planItemKey', 'applySnapshot', 'offerModelHelp', 'readingPageVisible', 'selectedSession', 'pairedTodoRow', 'conversationEntries', 'pendingForSelected',
     'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
     'questionReceiptCarrier', 'sameQuestionParts', 'messageSessionCurrent',
     'appendDeliverables', 'deliverableSessionCurrent', 'deliverablePathAllowed',
@@ -108,7 +115,8 @@ function fixture(shell, data, helperSource = helpers) {
   for (const name of ['conversationBodyFontSize', 'conversationCodeFontSize', 'terminalFontSize', 'nativeFontList', 'transcriptMode']) {
     util.push(block(settings, 'function ' + name + '(', '\n}'));
   }
-  const source = [...util, ...fileUtil, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
+  const todoRuntime = [jsonValue, secretDisplay, todoSource].map(plainModule).join('\n');
+  const source = [todoRuntime, ...util, ...fileUtil, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
     // 只对独立 VM 计数，确保新行不再逐字扫描正文生成摘要。
     'const codeAt = String.prototype.charCodeAt;',
     'String.prototype.charCodeAt = function(i) { counts.charReads++; return codeAt.call(this, i); };',
@@ -120,7 +128,7 @@ function fixture(shell, data, helperSource = helpers) {
   const { state, rows, anchorGuards } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
-    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction', WORKFLOW: 'workflow' },
+    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction', WORKFLOW: 'workflow', JOB: 'job' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     px2vp: value => value, LengthMetrics: { vp: value => value },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -173,7 +181,9 @@ function fixture(shell, data, helperSource = helpers) {
       scrollBy(x, y) { scrolls.push(['by', x, y]); }
     },
     hub: { async resumeAfterForeground() { counts.resume++; } },
-    rebuildTaskRows() { counts.taskUpdates++; }
+    rebuildTaskRows() { counts.taskUpdates++; },
+    // 不绑定 Map/WeakMap 具体实现：缓存始终未命中，由真实逻辑每次判定。
+    pairedTodoCache: { size: 0, get() { return undefined; }, set() {}, delete() { return false; }, has() { return false; }, clear() {} }
   });
   state.phoneGeneralGroups = groups => groups;
   for (const name of ['refreshVisiblePlugins', 'selectComposer', 'rebuildMeRows', 'rebuildSettingRows', 'publishActiveSession',
@@ -1062,6 +1072,62 @@ function verifyQuestionReceipts(shell, helperSource) {
   entry = rows.getData(1).entry;
   assert.equal(entry.role, 'assistant');
   assert.deepEqual(Array.from(entry.parts, part => part.kind), ['question']);
+}
+
+function verifyTodoPairing(shell, todoSource = todoHistorySource) {
+  assert.match(shell, /import \{ pairedTodoCall, todoHistory \} from '\.\/MobileTodoHistory';/);
+  assert.match(shell, /import \{ MobileTodoHistoryCard \} from '\.\/MobileTodoHistoryCard';/);
+  const { state, tick } = fixture(shell, models, helpers, todoSource);
+  const todos = [{ content: '甲', status: 'completed' }, { content: '乙', status: 'pending' }];
+  const toolItem = (value, extra = {}) => ({ ...message(2), kind: 'tool', body: '',
+    toolName: 'todo_write', toolState: 'success', callId: 'todo-1',
+    toolArgs: typeof value === 'string' ? value : JSON.stringify({ todos: value }),
+    toolCallTurn: 2, toolSuccessTurn: 2, ...extra });
+  const jobItem = (snapshot, id = 3) => ({ ...message(id), kind: 'job', body: '', todoSnapshot: snapshot });
+  const apply = trajectory => {
+    state.applySnapshot({ phase: 'live', selectedSessionId: 'T', running: false,
+      trajectory, pending: [], sessions: [], settings: [], plugins: [], models: [], archivedSessionIds: [] });
+    tick();
+    return state.conversationEntries();
+  };
+  const todoTools = entries => entries.flatMap(entry => (entry.tools ?? []).filter(tool => tool.toolName === 'todo_write'));
+  const user = message(0);
+  const reply = { ...message(4), body: '完成' };
+
+  // 全文逐条一致（含顺序）才视为同一次更新的重复投影，只保留持久 JOB 行。
+  const paired = apply([user, toolItem(todos), jobItem(todos), reply]);
+  assert.equal(todoTools(paired).length, 0, '严格配对的成功 todo_write 工具行应去除');
+  assert.equal(paired.some(entry => entry.role === 'item' && entry.item.kind === 'job'), true, '保留持久待办 JOB 行');
+  const onlyJob = apply([user, toolItem(todos), jobItem(todos)]);
+  assert.deepEqual(Array.from(onlyJob, entry => entry.role), ['user', 'item'], '配对后不得留下空助手卡');
+
+  // 任何不严格等价都保留原工具行；同长度不同内容用于防止按长度缓存误判。
+  const sameLength = [{ content: '甲', status: 'completed' }, { content: '丙', status: 'pending' }];
+  const extra = [...todos, { content: '丁', status: 'pending' }];
+  for (const [name, trajectory] of [
+    ['内容不同但参数等长', [user, toolItem(sameLength), jobItem(todos), reply]],
+    ['状态不同', [user, toolItem(todos),
+      jobItem([{ content: '甲', status: 'completed' }, { content: '乙', status: 'completed' }]), reply]],
+    ['顺序不同', [user, toolItem([...todos].reverse()), jobItem(todos), reply]],
+    ['条目数量不同', [user, toolItem(todos), jobItem(extra), reply]],
+    ['非法 JSON 参数', [user, toolItem('{"todos":[{"content":"甲","status":"completed"}'), jobItem(todos), reply]],
+    ['重复条目参数', [user, toolItem([todos[0], todos[0]]), jobItem(todos), reply]],
+    ['工具失败', [user, toolItem(todos, { toolState: 'failed' }), jobItem(todos), reply]],
+    ['嵌套差异工具', [user, toolItem(todos, { toolDiffStatus: 'nested' }), jobItem(todos), reply]],
+    ['轮次不一致', [user, toolItem(todos, { toolCallTurn: 1, toolSuccessTurn: 2 }), jobItem(todos), reply]],
+    ['缺少轮次', [user, toolItem(todos, { toolCallTurn: undefined, toolSuccessTurn: undefined }), jobItem(todos), reply]],
+    ['缺少调用号', [user, toolItem(todos, { callId: '' }), jobItem(todos), reply]],
+    ['后项缺少快照', [user, toolItem(todos), jobItem(undefined), reply]],
+    ['中间夹入助手消息', [user, toolItem(todos), { ...message(3), body: '夹层' }, jobItem(todos, 5), reply]],
+    ['后项不是持久清单', [user, toolItem(todos), toolItem(todos, { id: 'todo-2', callId: 'todo-2' }), reply]]
+  ]) {
+    const entries = apply(trajectory);
+    const expected = name === '后项不是持久清单' ? 2 : 1;
+    assert.equal(todoTools(entries).length, expected, '非严格配对必须保留待办工具行：' + name);
+  }
+  const other = apply([user, { ...toolItem(todos), id: 'read-1', callId: 'read-1', toolName: 'read' }, jobItem(todos), reply]);
+  assert.equal(other.flatMap(entry => entry.tools ?? []).filter(tool => tool.toolName === 'read').length, 1,
+    '其他工具行不得被待办配对逻辑去除');
 }
 
 function verifyDeliverables(shell, helperSource, component = deliverables) {
@@ -3013,6 +3079,7 @@ function liveAssistantFixture(source) {
   let serial = 0;
   const watches = [];
   const scrolls = [];
+  const animations = [];
   const scroller = {
     scrollEdge(edge) { scrolls.push(edge); },
     scrollTo() {},
@@ -3031,6 +3098,7 @@ function liveAssistantFixture(source) {
   };
   const inst = runInNewContext(stripTypeScriptTypes('new class {\n' + methods.join('\n') + '\n}'), {
     ...liveAssistantConstants(source),
+    Curve: { EaseOut: 'easeOut' },
     Edge: { Bottom: 'bottom', Top: 'top', Start: 'start', End: 'end' },
     setTimeout(fn, ms) { const id = ++serial; timers.set(id, { fn, ms }); return id; },
     clearTimeout(id) { timers.delete(id); }
@@ -3046,10 +3114,22 @@ function liveAssistantFixture(source) {
     pendingAttempt: '', pendingBody: '', pendingReasoning: '', baselineDurableBody: '', baselineDurableReasoning: '', latestReasoning: '',
     disposeWatch: undefined, watching: false, boundSession: '', boundHost: '', watchToken: 0, graceTimer: -1, graceToken: 0,
     growCount: 0,
+    openedReasoning: [],
     onGrow() { this.growCount++; },
+    onOpenReasoning(text, session, hostKey) { this.openedReasoning.push([text, session, hostKey]); },
     getUIContext: () => ({
       postFrameCallback(frame) { const id = ++serial; timers.set(id, { fn: () => frame.onFrame ? frame.onFrame(0) : frame(0), ms: 0 }); },
-      animateTo(options, action) { if (typeof action === 'function') action(); },
+      // 与 ArkUI 一致：动作闭包同步写入终态，动画收尾由测试显式触发 onFinish。
+      animateTo(options, action) {
+        if (typeof action === 'function') action();
+        const entry = { options, done: false };
+        entry.finish = () => {
+          if (entry.done) return;
+          entry.done = true;
+          if (typeof options.onFinish === 'function') options.onFinish();
+        };
+        animations.push(entry);
+      },
       getFocusController: () => ({ clearFocus() {}, requestFocus() {} }),
       getPromptAction: () => ({ showToast() {} })
     })
@@ -3060,7 +3140,7 @@ function liveAssistantFixture(source) {
       timer.fn();
     }
   };
-  return { inst, hub, watches, timers, tick, scroller, scrolls };
+  return { inst, hub, watches, timers, tick, scroller, scrolls, animations };
 }
 
 function verifyLiveAssistant(source) {
@@ -3074,7 +3154,7 @@ function verifyLiveAssistant(source) {
   assert.equal(tails.durableEndsWith('甲'.repeat(300) + '乙'.repeat(92) + '尾段特征', '乙'.repeat(92) + '尾段特征'), true, '长文按有界尾部确认');
   assert.equal(tails.durableEndsWith('甲'.repeat(300) + '旧尾段', '乙'.repeat(200) + '新尾段'), false);
   const first = liveAssistantFixture(source);
-  const { inst, hub, watches, scrolls } = first;
+  const { inst, hub, watches, scrolls, animations } = first;
   hub.current = { sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '先想' };
   inst.aboutToAppear();
   assert.equal(watches.length, 1, '尾部组件进入后订阅实时助手');
@@ -3100,30 +3180,38 @@ function verifyLiveAssistant(source) {
   assert.equal(inst.liveBody, '你好');
   assert.equal(inst.liveReasonOpen, false, '正文开始后思考自动收起');
   assert.ok(inst.growCount > beforeBody, '正文开始触发布局增长');
+  assert.equal(inst.reasonCollapseActive, true, '思考结束的预览以动画收起');
+  assert.equal(animations.length, 1, '收起动画调用一次原生 animateTo');
+  assert.equal(animations[0].options.duration, 240, '收起动画约 240ms');
+  assert.equal(animations[0].options.curve, 'easeOut', '收起动画缓出');
+  assert.equal(inst.reasonPreviewOpacity(), 0, '预览透明度随动画收到 0');
+  assert.equal(inst.reasonPreviewHeight(), 0, '预览高度随动画收到 0');
+  assert.equal(inst.liveReasoning, '先想更多', '动画未结束前保留预览文本');
   const bodyGrow = inst.growCount;
   watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多' });
   assert.equal(inst.liveBody, '你好世界');
   assert.equal(inst.liveReasonOpen, false, '正文增长期间保持自动收起');
   assert.ok(inst.growCount > bodyGrow, '流式正文增长触发布局增长');
+  assert.equal(animations.length, 1, '正文增长不重复启动收起动画');
+  animations[0].finish();
+  assert.equal(inst.reasonCollapseActive, false, '动画收尾结束收起');
+  assert.equal(inst.reasonPreviewOpacity(), 1, '收起结束复位透明度');
+  assert.equal(inst.liveReasoning, '', '收起完成清理原地预览文本');
   const afterBodyGrow = inst.growCount;
   watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多' });
   assert.equal(inst.growCount, afterBodyGrow, '相同内容不重复增长');
   inst.toggleReasoning();
-  assert.equal(inst.liveReasonOpen, true);
-  assert.equal(inst.liveReasoning, '先想更多', '正文开始后可手动展开重看完整思考');
-  assert.ok(inst.growCount > afterBodyGrow, '手动展开思考触发布局增长');
-  const expandedGrow = inst.growCount;
-  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多' });
-  assert.equal(inst.growCount, expandedGrow, '手动展开后相同帧不重复增长');
+  assert.equal(inst.liveReasonOpen, false, '思考结束后点击不再原地展开');
+  assert.equal(inst.liveReasonFull, false, '思考结束后不进入原地全文');
+  assert.equal(inst.liveReasoning, '', '思考结束后点击不改原地预览文本');
+  assert.equal(inst.growCount, afterBodyGrow, '独立浮窗不触发尾部布局增长');
+  assert.deepEqual(inst.openedReasoning, [['先想更多', 'A', 'H:1']], '思考结束后交由外层浮窗展示完整思考');
   watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '先想更多结尾' });
-  assert.equal(inst.liveReasonOpen, true, '手动展开后不因正文已开始再次自动收起');
-  assert.equal(inst.liveReasoning, '先想更多结尾');
+  assert.equal(inst.growCount, afterBodyGrow, '正文阶段的思考变化不触发布局增长');
+  assert.equal(inst.liveReasoning, '', '正文阶段不在原地保留思考文本');
   inst.toggleReasoning();
+  assert.deepEqual(inst.openedReasoning.at(-1), ['先想更多结尾', 'A', 'H:1'], '浮窗取模型实际完整思考而非四行预览');
   assert.equal(inst.liveReasonOpen, false);
-  const foldedGrow = inst.growCount;
-  watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '你好世界', reasoning: '折叠后不显示' });
-  assert.equal(inst.growCount, foldedGrow, '折叠思考变化不触发布局增长');
-  assert.equal(inst.liveReasoning, '', '折叠后不保留不可见思考文本');
 
   inst.aboutToDisappear();
   assert.equal(watches[0].unsubscribed, true, '组件退场必须取消实时订阅');
@@ -3150,6 +3238,66 @@ function verifyLiveAssistant(source) {
   assert.equal(inst.liveBody, '重新进入', '重新进入后旧订阅仍不得写入');
   assert.equal(inst.liveAttempt, 'att-2');
   assert.equal(inst.growCount, growReentered);
+
+  // 思考流仍在输出：原地折叠/展开四行预览的手势保持不变，不打开独立浮窗。
+  const thinking = liveAssistantFixture(source);
+  thinking.hub.current = { sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '第一段思考' };
+  thinking.inst.aboutToAppear();
+  assert.equal(thinking.inst.reasoningActive, true);
+  assert.equal(thinking.inst.liveReasonOpen, true);
+  const thinkingGrow = thinking.inst.growCount;
+  thinking.inst.toggleReasoning();
+  assert.equal(thinking.inst.liveReasonOpen, false, '思考中点击仍在原地折叠预览');
+  assert.equal(thinking.inst.liveReasoning, '', '思考中折叠后不保留不可见文本');
+  assert.equal(thinking.inst.openedReasoning.length, 0, '思考中点击不打开浮窗');
+  assert.ok(thinking.inst.growCount > thinkingGrow, '思考中折叠触发布局增长');
+  thinking.inst.toggleReasoning();
+  assert.equal(thinking.inst.liveReasonOpen, true, '思考中再次点击原地展开');
+  assert.equal(thinking.inst.liveReasonFull, true, '思考中原地展开为完整思考');
+  assert.equal(thinking.inst.liveReasoning, '第一段思考');
+  assert.equal(thinking.inst.openedReasoning.length, 0, '思考中原地展开不打开浮窗');
+  assert.equal(thinking.animations.length, 0, '思考中手势不触发收起动画');
+
+  // 思考流结束：正在显示的四行预览自然收起，宽限期内点击用独立浮窗展示完整思考。
+  const ended = liveAssistantFixture(source);
+  ended.hub.current = { sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '想完了' };
+  ended.inst.aboutToAppear();
+  assert.equal(ended.inst.liveReasonOpen, true);
+  assert.equal(ended.inst.liveReasoning, '想完了');
+  ended.watches[0].listener(undefined);
+  assert.equal(ended.inst.reasoningActive, false);
+  assert.equal(ended.inst.liveReasonOpen, false, '思考流结束开始自然收起');
+  assert.equal(ended.inst.reasonCollapseActive, true, '思考流结束走收起动画');
+  assert.equal(ended.animations.length, 1);
+  assert.equal(ended.animations[0].options.duration, 240);
+  assert.equal(ended.animations[0].options.curve, 'easeOut');
+  assert.equal(ended.inst.reasonPreviewOpacity(), 0);
+  assert.equal(ended.inst.reasonPreviewHeight(), 0);
+  assert.equal(ended.inst.liveReasoning, '想完了', '动画未结束前保留预览文本');
+  assert.equal(ended.timers.size, 1, '收起动画不替代宽限清理计时');
+  ended.inst.toggleReasoning();
+  assert.equal(ended.inst.liveReasonOpen, false, '宽限期点击不在原地展开');
+  assert.deepEqual(ended.inst.openedReasoning, [['想完了', 'A', 'H:1']], '宽限期点击用浮窗展示完整思考');
+  ended.animations[0].finish();
+  assert.equal(ended.inst.reasonCollapseActive, false, '收起动画结束清理收起状态');
+  assert.equal(ended.inst.liveReasoning, '', '收起动画结束才清理原地预览文本');
+  ended.tick();
+  assert.equal(ended.inst.liveBody, '', '宽限清理照常进行');
+  ended.inst.toggleReasoning();
+  assert.equal(ended.inst.openedReasoning.length, 1, '清理后没有思考文本不打开浮窗');
+
+  // 思考结束收起动画被新事件打断：旧动画收尾不得清理新状态。
+  const interrupted = liveAssistantFixture(source);
+  interrupted.hub.current = { sessionId: 'A', attemptId: 'att-1', body: '', reasoning: '旧思考' };
+  interrupted.inst.aboutToAppear();
+  interrupted.watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '正文', reasoning: '旧思考' });
+  assert.equal(interrupted.animations.length, 1);
+  interrupted.watches[0].listener({ sessionId: 'A', attemptId: 'att-1', body: '正文', reasoning: '' });
+  assert.equal(interrupted.inst.reasonCollapseActive, false, '思考文本消失立即取消收起动画');
+  assert.equal(interrupted.inst.reasonPreviewOpacity(), 1, '取消收起后透明度复位');
+  assert.equal(interrupted.inst.liveReasoning, '');
+  interrupted.animations[0].finish();
+  assert.equal(interrupted.inst.reasonCollapseActive, false, '旧动画收尾不影响已取消状态');
 
   const hidden = liveAssistantFixture(source);
   hidden.hub.current = { sessionId: 'A', attemptId: 'att-1', body: '可见', reasoning: '' };
@@ -3262,13 +3410,16 @@ function verifyLiveAssistant(source) {
   const repeatedGrow = repeated.inst.growCount;
   repeated.watches[0].listener({ sessionId: 'A', attemptId: 'att-same', body: '好的', reasoning: '同样的思考' });
   assert.equal(repeated.inst.growCount, repeatedGrow, '相同重复帧不重复增长');
+  assert.equal(repeated.inst.liveReasoning, '', '首帧已带正文时不在原地保留思考文本');
   repeated.inst.toggleReasoning();
-  assert.equal(repeated.inst.liveReasonOpen, true);
-  assert.equal(repeated.inst.liveReasoning, '同样的思考');
-  assert.equal(repeated.inst.growCount, repeatedGrow + 1, '展开重复思考仍触发布局增长');
+  assert.equal(repeated.inst.liveReasonOpen, false, '首帧已带正文时点击不在原地展开');
+  assert.equal(repeated.inst.liveReasoning, '');
+  assert.equal(repeated.inst.growCount, repeatedGrow, '独立浮窗不改尾部布局');
+  assert.deepEqual(repeated.inst.openedReasoning, [['同样的思考', 'A', 'H:1']], '重复思考也交由浮窗展示完整文本');
   repeated.watches[0].listener({ sessionId: 'A', attemptId: 'att-same', body: '好的，继续', reasoning: '同样的思考' });
   assert.equal(repeated.inst.liveBody, '好的，继续', '旧 durable 前缀不吞当前更长流式正文');
-  assert.equal(repeated.inst.liveReasonOpen, true, '手动展开后正文继续仍保持展开');
+  assert.equal(repeated.inst.liveReasonOpen, false, '正文继续时思考保持收起');
+  assert.equal(repeated.inst.growCount, repeatedGrow + 1, '正文继续照常触发布局增长');
   assert.equal(repeated.inst.showsLive(), true);
   repeated.inst.durableBody = '好的，继续';
   repeated.inst.onDurableChanged();
@@ -3997,6 +4148,7 @@ verifyComplexRows(page, helpers);
 verifySessionImageAttachments(page, helpers);
 verifyOrderedParts(page, helpers);
 verifyQuestionReceipts(page, helpers);
+verifyTodoPairing(page);
 verifyDeliverables(page, helpers);
 await verifyTurnChanges(page, helpers);
 await verifyCompaction(page, helpers);
@@ -4006,6 +4158,23 @@ verifyAgentLink(page, helpers);
 verifyLiveTail(page, models);
 verifyLiveAssistant(liveAssistant);
 if (process.argv.includes('--self-test')) {
+  for (const [from, to, label] of [
+    ['if (item.kind === TrajectoryKind.TOOL && item.toolName === \'todo_write\' && this.pairedTodoRow(item, trajectory, i)) {',
+      'if (item.kind === TrajectoryKind.TOOL && item.toolName === \'todo_write\') {', '未配对也去除待办工具行'],
+    ['const paired: boolean = pairedTodoCall(call, next);', 'const paired: boolean = true;', '宽松配对']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '待办配对变异未生效 ' + label);
+    assert.throws(() => verifyTodoPairing(mutant), assert.AssertionError, '未检出待办配对回归 ' + label);
+  }
+  for (const [from, to, label] of [
+    ['current.length !== persisted.length', 'false', '忽略待办条数'],
+    ['current[i].content !== persisted[i].content || current[i].status !== persisted[i].status', 'false', '忽略待办内容状态']
+  ]) {
+    const mutant = todoHistorySource.replace(from, to);
+    assert.notEqual(mutant, todoHistorySource, '待办严格比较变异未生效 ' + label);
+    assert.throws(() => verifyTodoPairing(page, mutant), assert.AssertionError, '未检出待办严格比较回归 ' + label);
+  }
   assert.throws(() => verifySheetKeyboard(page.replace('this.sheetGuardArmed = fresh;', 'this.sheetGuardArmed = false;')), /同处连击/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.featureSheetVisible || !this.sheetDismissing', 'false')), /旧面板不能提前解除新面板的布局约束/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.restoreComposerFocus(true);', '')), /退场开始/);

@@ -161,6 +161,11 @@ function buildAndLoad() {
     cpSync(from, to);
     tsFiles.push(to);
   }
+  // Trajectory's type-only dependency must match the model without importing the full wire runtime.
+  const sessionActivity = readFileSync(join(ROOT, 'appstate/src/main/ets/model/SessionActivity.ets'), 'utf8');
+  const todoType = sessionActivity.match(/^export interface TurnTodo \{[^}]+\}/m);
+  if (!todoType) throw new Error('Missing TurnTodo declaration');
+  writeFileSync(join(SRC, 'SessionActivity.d.ts'), todoType[0] + '\n', 'utf8');
   const globals = join(SRC, 'globals.d.ts');
   writeFileSync(globals, GLOBALS_DTS, 'utf8');
 

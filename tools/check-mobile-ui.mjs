@@ -148,6 +148,19 @@ function conversationChecks(page) {
   const row = get('ConversationEntryRow');
   const part = get('ConversationPartView');
   const reasoning = get('ConversationReasoning');
+  const reasoningOpen = get('openReasoningPreview');
+  const reasoningHistory = get('openConversationReasoning');
+  const reasoningCurrent = get('reasoningPreviewCurrent');
+  const reasoningClear = get('clearReasoningPreview');
+  const reasoningCopy = get('copyReasoningPreview');
+  const reasoningWindow = get('ReasoningPreviewContent');
+  const featureSheet = get('FeatureSheetLayer');
+  const featureCompactHeight = get('compactFeatureHeight');
+  const sheetTitle = get('sheetTitle');
+  const sheetSubtitle = get('sheetSubtitle');
+  const resetSheet = get('resetSheetState');
+  const snapshotGuard = get('applySnapshot');
+  const hostSwitch = get('onActiveHostStorageChanged');
   const activity = get('InlineToolRow');
   const toolDetail = get('ToolDetailBody');
   const fullDetail = toolDetail.slice(toolDetail.indexOf('Text(this.activityLabel(item,true))'));
@@ -276,12 +289,57 @@ function conversationChecks(page) {
     [answer.includes('if(entry.reasoning.length>0){this.ConversationReasoning(entry)}')
       && answer.indexOf('this.ConversationReasoning(entry)') < answer.indexOf('this.WorkSteps(entry)')
       && answer.includes('this.turnIsFolded(entry)')
-      && reasoning.includes('this.toggleReasoning(entry.id)')
-      && reasoning.includes('if(this.isReasoningExpanded(entry.id)){Text(entry.reasoning)')
-      && reasoning.includes('.copyOption(CopyOptions.LocalDevice)') && !reasoning.includes('.maxLines(')
-      && get('isReasoningExpanded').includes('this.expandedReasons.indexOf(id)>=0')
-      && selections.includes('this.expandedReasons=[]'),
-    '思考独立置顶，切换会话默认收起，展开保留完整内容'],
+      && reasoning.includes("Text(entry.streaming&&entry.body.length===0?$r('app.string.chat_thinking'):$r('app.string.chat_thought'))")
+      && reasoning.includes('.onClick(()=>{this.openConversationReasoning(entry);})')
+      && reasoning.includes("accessibilityDescription($r('app.string.chat_expand'))")
+      && !reasoning.includes('entry.reasoning') && !reasoning.includes('isReasoningExpanded') && !reasoning.includes('expandedReasons')
+      && !page.includes('expandedReasons') && !page.includes('isReasoningExpanded') && !page.includes('toggleReasoning(')
+      && reasoningHistory.includes("openConversationReasoning(entry:ConversationEntry):void{if(entry.role!=='assistant'||!this.cachedEntries.includes(entry)){return;}")
+      && reasoningHistory.includes('this.openReasoningPreview(entry.reasoning,this.composerSession,this.liveHostKey());'),
+    '思考独立置顶，历史与落盘思考点击按原条目校验原会话后打开沉浸浮窗，不再原地展开'],
+    [page.includes("@State private reasoningPreviewText: string = '';")
+      && page.includes('private reasoningPreviewTicket: number = 0;')
+      && page.includes("private reasoningPreviewOwner: string = '';")
+      && page.includes('private reasoningPreviewHostRevision: number = -1;')
+      && page.includes("private reasoningPreviewSession: string = '';")
+      && reasoningOpen.includes('if(!this.appForegroundActive||text.trim().length===0||session.length===0||hostKey.length===0){return;}')
+      && reasoningOpen.includes('if(session!==this.snap.selectedSessionId||session!==this.hub.snapshot().selectedSessionId||session!==this.composerSession||hostKey!==this.liveHostKey()||!this.messageSessionCurrent(this.composerKey,this.connectGeneration)){return;}')
+      && reasoningOpen.includes('this.reasoningPreviewSession=session;this.reasoningPreviewText=text;')
+      && reasoningOpen.includes("this.showSheet('reasoningPreview');if(!this.reasoningPreviewCurrent(ticket)){this.closeSheet();}")
+      && reasoningWindow.includes('Scroll(){Text(this.reasoningPreviewText)')
+      && reasoningWindow.includes('.fontFamily(this.chatTextFamily).fontSize(this.chatBodyFontSize).lineHeight(this.chatBodyFontSize*1.55)')
+      && reasoningWindow.includes('.copyOption(CopyOptions.LocalDevice)') && !reasoningWindow.includes('.maxLines(')
+      && reasoningWindow.includes('.systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))')
+      && reasoningWindow.includes('immersiveMaterialSupported()?Color.Transparent:Light.ACCENT')
+      && reasoningWindow.includes("Button($r('app.string.mobile_reasoning_copy'))")
+      && reasoningWindow.includes('.onClick(():void=>{this.copyReasoningPreview();})')
+      && reasoningCopy.includes('if(!this.reasoningPreviewCurrent(this.reasoningPreviewTicket)){return;}')
+      && reasoningCopy.includes('copyMobileText(this.getUIContext(),this.reasoningPreviewText)')
+      && !reasoningCopy.includes('substring') && !reasoningCopy.includes('slice')
+      && featureSheet.includes("elseif(this.sheet==='reasoningPreview'&&this.reasoningPreviewCurrent(this.reasoningPreviewTicket)){this.ReasoningPreviewContent()}")
+      && sheetTitle.includes("if(this.sheet==='reasoningPreview'){returnlocalized(getContext(this),$r('app.string.mobile_reasoning_title'));}")
+      && sheetSubtitle.includes("if(this.sheet==='reasoningPreview'){returnlocalized(getContext(this),$r('app.string.mobile_reasoning_subtitle'));}")
+      && featureCompactHeight.includes("if(this.sheet==='reasoningPreview')")
+      && featureCompactHeight.includes('constsize:number=this.chatBodyFontSize;')
+      && featureCompactHeight.includes('this.sheetLines(this.reasoningPreviewText,size,40,17)')
+      && featureCompactHeight.includes('Math.min(520,')
+      && !/writeFile|writePreferences|putPreferences|savePreferences|AppStorage|Preferences|console\./.test(reasoningOpen + reasoningWindow + reasoningHistory + reasoningCopy),
+    '思考过程浮窗为独立沉浸光感浮层，只读展示模型实际给出的完整思考文本并支持整段复制，不落盘不记录'],
+    [reasoningCurrent.includes("returnthis.sheet==='reasoningPreview'&&ticket>0&&ticket===this.reasoningPreviewTicket")
+      && reasoningCurrent.includes('this.reasoningPreviewText.length>0&&this.reasoningPreviewOwner.length>0')
+      && reasoningCurrent.includes('this.messageSessionCurrent(this.reasoningPreviewOwner,this.reasoningPreviewGeneration)')
+      && reasoningCurrent.includes('this.reasoningPreviewSession===this.snap.selectedSessionId&&this.reasoningPreviewSession===this.hub.snapshot().selectedSessionId&&this.reasoningPreviewSession===this.composerSession')
+      && reasoningCurrent.includes('this.reasoningPreviewHost===this.activeHostId&&this.reasoningPreviewHost===this.composerHost')
+      && reasoningCurrent.includes('this.reasoningPreviewHostRevision===this.snap.sessionActionHost&&this.reasoningPreviewHostRevision===this.hub.terminalHostRevision()')
+      && reasoningCurrent.includes('this.snap.connected&&this.hub.snapshot().connected')
+      && !reasoningCurrent.includes('cachedEntries') && !reasoningCurrent.includes('trajectory')
+      && reasoningClear.includes("this.reasoningPreviewTicket++;this.reasoningPreviewText='';this.reasoningPreviewOwner='';this.reasoningPreviewGeneration=-1;this.reasoningPreviewHost='';this.reasoningPreviewHostRevision=-1;this.reasoningPreviewSession='';")
+      && resetSheet.includes('this.clearReasoningPreview();')
+      && hostSwitch.includes("if(this.sheet==='reasoningPreview'){this.closeSheet();}")
+      && snapshotGuard.includes("if(this.sheet==='reasoningPreview'&&(selectionChanged||!snapshot.connected||(previous!==undefined&&previous.activeRetrySeq!==snapshot.activeRetrySeq&&snapshot.activeRetrySeq!==0))){this.closeSheet();}")
+      && snapshotGuard.includes("if(this.sheet==='reasoningPreview'&&!this.reasoningPreviewCurrent(this.reasoningPreviewTicket)){this.closeSheet();}")
+      && /private liveReasoningOpen: \(text: string, session: string, hostKey: string\) => void =\s*\(text: string, session: string, hostKey: string\): void => \{ this\.openReasoningPreview\(text, session, hostKey\); \};/.test(page),
+    '思考浮窗绑定当前会话、宿主代际与连接态，迟到或旧节点回调丢弃，关闭切换时清理且不随落盘对象替换关闭'],
     [answer.includes('this.ConversationPartView(entry.parts[0])')
       && answer.includes('ForEach(entry.parts,(part:ConversationPart)=>{this.ConversationPartView(part)}')
       && part.includes("if(part.kind==='tool'){if(!this.isSubmittedPlan(part.item)){this.InlineToolRow(part.item)}elseif(this.showCodeWork){this.PlanReviewStep(part.item)}}")
@@ -337,7 +395,7 @@ function conversationChecks(page) {
       && /LazyForEach\(this\.conversationRowSource,[\s\S]*?,\(row:ConversationRow\)=>row\.key\)ListItem\(\)\{Column\(\)\{MobileLiveAssistant\(\{[\s\S]*?\}\)Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)\}\.width\('100%'\)\}/.test(view),
     '会话从末尾输入浮层留白项开始排版，避免首屏先出现历史顶部'],
     [view.includes('MobileLiveAssistant({hub:this.hub,sessionId:this.snap.selectedSessionId,hostKey:`${this.activeHostId}:${this.connectGeneration}`,visible:this.active&&this.appForegroundActive&&this.detailOpen,')
-      && view.includes('workspace:this.messageWorkspace,waiting:this.waitingForFirstResponse(),durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
+      && view.includes('workspace:this.messageWorkspace,waiting:this.waitingForFirstResponse(),durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow,onOpenReasoning:this.liveReasoningOpen})')
       && get('liveDurableTailBody').includes("if(entries[i].role==='user'||entries[i].role==='goalTrigger'){return'';}")
       && get('liveDurableTailBody').includes("if(entries[i].role==='assistant'){returnentries[i].body;}")
       && get('liveDurableTailReasoning').includes("if(entries[i].role==='user'||entries[i].role==='goalTrigger'){return'';}")
@@ -589,6 +647,31 @@ if (process.argv.includes('--self-test')) {
 const deliverablesSource = read('phone/src/main/ets/mobile/MobileDeliverables.ets');
 const deliverablesResources = read('phone/src/main/resources/base/element/mobile_deliverables.json');
 for (const [condition, message] of conversationChecks(shell)) must(condition, message);
+{
+  const reasoningResourcePath = 'phone/src/main/resources/base/element/mobile_reasoning.json';
+  const reasoningResourceExists = existsSync(join(ROOT, reasoningResourcePath));
+  const reasoningResource = reasoningResourceExists ? read(reasoningResourcePath) : '';
+  const reasoningKeys = ['mobile_reasoning_title', 'mobile_reasoning_subtitle', 'mobile_reasoning_copy'];
+  const reasoningValues = (text) => {
+    const values = new Map();
+    try {
+      const parsed = JSON.parse(text);
+      for (const row of Array.isArray(parsed.string) ? parsed.string : []) {
+        if (row && typeof row.name === 'string' && typeof row.value === 'string') values.set(row.name, row.value);
+      }
+    } catch { /* 文案资源损坏按缺失处理 */ }
+    return values;
+  };
+  const reasoningResourceOk = (text) => {
+    const values = reasoningValues(text);
+    return reasoningKeys.every(key => typeof values.get(key) === 'string' && values.get(key).trim().length > 0);
+  };
+  must(reasoningResourceExists && reasoningResourceOk(reasoningResource), '思考过程浮窗标题、副标题与复制按钮文案资源齐全');
+  if (process.argv.includes('--self-test')) {
+    const mutated = reasoningResource.replace(/("name"\s*:\s*"mobile_reasoning_copy"\s*,\s*"value"\s*:\s*)"[^"]*"/, '$1""');
+    must(mutated !== reasoningResource && !reasoningResourceOk(mutated), '检出思考过程浮窗文案资源缺失');
+  }
+}
 for (const [condition, message] of deliverablesChecks(deliverablesSource, deliverablesResources, shell)) must(condition, message);
 if (process.argv.includes('--self-test')) {
   const deliverableRows = deliverablesChecks(deliverablesSource, deliverablesResources, shell);
@@ -688,8 +771,18 @@ if (process.argv.includes('--self-test')) {
       '          MobileRecallDetails({ stats: entry.sessionRecallStats })\n        }\n        if (entry.at > 0) {\n          Text(messageTime(entry.at))\n            .fontSize(11)\n            .lineHeight(15)\n            .fontColor(Light.TEXT_TERTIARY)\n            .maxLines(1)\n            .textAlign(TextAlign.End)\n        }'],
     ['this.ConversationReasoning(entry)', ''],
     ['copyMobileText(this.getUIContext(), this.finalReply(entry))', ''],
-    ['if (this.isReasoningExpanded(entry.id))', 'if (true)'],
-    ['Text(entry.reasoning)', 'Text(entry.reasoning).maxLines(200)'],
+    ['.onClick(() => { this.openConversationReasoning(entry); })', '.onClick(() => { this.openConversationReasoning(entry.reasoning); })', '检出历史思考点击退化为旧文本形参'],
+    ["if (entry.role !== 'assistant' || !this.cachedEntries.includes(entry)) { return; }", 'if (false) { return; }', '检出历史思考入口未校验原条目会话'],
+    ['this.openReasoningPreview(entry.reasoning, this.composerSession, this.liveHostKey());', 'this.openReasoningPreview(entry.reasoning, this.snap.selectedSessionId, this.liveHostKey());', '检出历史思考未按原会话打开'],
+    ['Text(this.reasoningPreviewText)', 'Text(this.reasoningPreviewText).maxLines(4)', '检出思考浮窗正文被截断'],
+    ['session !== this.composerSession || hostKey !== this.liveHostKey()', 'false', '检出思考浮窗未校验会话与宿主'],
+    ["Button($r('app.string.mobile_reasoning_copy'))\n          .width('100%')\n          .height(48)\n          .fontSize(15)\n          .fontWeight(600)\n          .fontColor(Color.White)\n          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)\n          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))", "Button($r('app.string.mobile_reasoning_copy'))\n          .width('100%')\n          .height(48)\n          .fontSize(15)\n          .fontWeight(600)\n          .fontColor(Color.White)\n          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)", '检出思考浮窗丢失沉浸材质'],
+    ['copyMobileText(this.getUIContext(), this.reasoningPreviewText);', 'copyMobileText(this.getUIContext(), this.reasoningPreviewText.substring(0, 40));', '检出思考浮窗复制被截断'],
+    ['this.reasoningPreviewSession = session;', "this.reasoningPreviewSession = '';", '检出思考浮窗未绑定来源会话'],
+    ["if (this.sheet === 'reasoningPreview' && !this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) {", 'if (false) {', '检出思考浮窗未在校验失效时关闭'],
+    ["this.reasoningPreviewTicket++;\n    this.reasoningPreviewText = '';", 'this.reasoningPreviewTicket++;', '检出思考浮窗关闭未清理文本'],
+    ["if (this.sheet === 'reasoningPreview') { this.closeSheet(); }\n    if (this.planSwitchBusy)", 'if (this.planSwitchBusy)', '检出切宿主未关闭思考浮窗'],
+    ['onOpenReasoning: this.liveReasoningOpen', 'onOpenReasoning: (_text: string, _session: string, _hostKey: string): void => {}', '检出尾部实时思考未接外层浮窗'],
     ['this.ConversationPartView(entry.parts[0])', ''],
     ['this.ConversationPartView(part)', ''],
     ['this.AnswerText(part.text, part.item.streaming, part.item.id)', 'this.AnswerText(part.text.slice(0, 100), part.item.streaming, part.item.id)'],
@@ -1502,8 +1595,9 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
       : '';
     const tailWired = shellCode.includes("import { MobileLiveAssistant } from './MobileLiveAssistant';")
       && shellCode.includes('private liveAssistantGrow: () => void = (): void => { this.onLiveAssistantGrow(); };')
+      && /private\s+liveReasoningOpen:\s*\(text: string, session: string, hostKey: string\) => void =\s*\(text: string, session: string, hostKey: string\): void => \{ this\.openReasoningPreview\(text, session, hostKey\); \};/.test(shellCode)
       && view.includes('MobileLiveAssistant({hub:this.hub,sessionId:this.snap.selectedSessionId,hostKey:`${this.activeHostId}:${this.connectGeneration}`,visible:this.active&&this.appForegroundActive&&this.detailOpen,')
-      && view.includes('bodyFamily:this.chatTextFamily,codeFamily:this.chatCodeFamily,bodySize:this.chatBodyFontSize,codeSize:this.chatCodeFontSize,workspace:this.messageWorkspace,waiting:this.waitingForFirstResponse(),durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow})')
+      && view.includes('bodyFamily:this.chatTextFamily,codeFamily:this.chatCodeFamily,bodySize:this.chatBodyFontSize,codeSize:this.chatCodeFontSize,workspace:this.messageWorkspace,waiting:this.waitingForFirstResponse(),durableBody:this.liveDurableTailBody(),durableReasoning:this.liveDurableTailReasoning(),onGrow:this.liveAssistantGrow,onOpenReasoning:this.liveReasoningOpen})')
       && /ListItem\(\)\{Column\(\)\{MobileLiveAssistant\(\{[\s\S]*?\}\)Column\(\)\.width\('100%'\)\.height\(this\.detailComposerContentHeight\(\)\+12\)\}\.width\('100%'\)\}/.test(view)
       && /initialIndex:this\.conversationRowSource\.totalCount\(\)/.test(view);
     const componentWired = /@Component[\s\S]*?export\s+struct\s+MobileLiveAssistant\b/.test(live)
@@ -1579,12 +1673,79 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
       && compactShell.includes('this.scrollConversationToBottom(true);')
       && compactShell.includes('this.detailScroller.getItemRect(total)')
       && compactShell.includes('rect.y+rect.height<=this.detailListViewport+2');
+    const liveMethods = new Map();
+    for (const [body, name] of live.matchAll(/^  (?:private )?(?:async )?(\w+)\([^\n]*\)[^{}\n]*\{[\s\S]*?^  \}/gm)) {
+      liveMethods.set(name, body.replace(/\s+/g, ''));
+    }
+    const liveMethod = name => liveMethods.get(name) ?? '';
+    const collapse = liveMethod('collapseReasonPreview');
+    const finishCollapse = liveMethod('finishReasonCollapse');
+    const cancelCollapse = liveMethod('cancelReasonCollapse');
+    const previewHeight = liveMethod('reasonPreviewHeight');
+    const previewOpacity = liveMethod('reasonPreviewOpacity');
+    const toggleReasoning = liveMethod('toggleReasoning');
+    const onLiveView = liveMethod('onLiveView');
+    const stopWatch = liveMethod('stopWatch');
+    const resetLiveState = liveMethod('resetLiveState');
+    const collapseAnimation = /const\s+REASON_COLLAPSE_MS:\s*number\s*=\s*240;/.test(live)
+      && /@State\s+private\s+reasonCollapseActive:\s*boolean\s*=\s*false;/.test(live)
+      && /@State\s+private\s+reasonCollapseScale:\s*number\s*=\s*1;/.test(live)
+      && collapse.includes('if(!this.liveReasonOpen){return;}')
+      && collapse.includes('this.liveReasonOpen=false;this.liveReasonFull=false;this.liveReasonFollow=true;this.cancelReasonCollapse();')
+      && collapse.includes('if(this.liveReasoning.length===0){return;}')
+      && collapse.includes('this.reasonCollapseActive=true;this.reasonCollapseScale=1;')
+      && collapse.includes('consttoken:number=++this.reasonCollapseToken;')
+      && collapse.includes('ui.animateTo({duration:REASON_COLLAPSE_MS,curve:Curve.EaseOut,onFinish:():void=>{this.finishReasonCollapse(token);}},():void=>{this.reasonCollapseScale=0;})')
+      && finishCollapse.includes('if(token!==this.reasonCollapseToken||!this.reasonCollapseActive){return;}')
+      && finishCollapse.includes('this.reasonCollapseActive=false;this.reasonCollapseScale=1;')
+      && finishCollapse.includes("if(!this.liveReasonOpen&&this.liveReasoning.length>0){this.liveReasoning='';}")
+      && cancelCollapse.includes('this.reasonCollapseToken++;')
+      && cancelCollapse.includes('this.reasonCollapseActive=false;')
+      && cancelCollapse.includes('this.reasonCollapseScale=1;')
+      && previewHeight.includes('if(!this.reasonCollapseActive){returnbase;}returnbase*this.reasonPreviewOpacity();')
+      && previewOpacity.includes('if(!this.reasonCollapseActive){return1;}')
+      && previewOpacity.includes('if(scale<=0){return0;}')
+      && onLiveView.includes('if(this.hasReasoning===true){this.reasoningActive=false;this.reasoningAutoCollapsed=true;if(this.liveReasonOpen){this.collapseReasonPreview();}}')
+      && onLiveView.includes('constbodyBegan:boolean=hadReasoning&&reasoningPresence&&previousBodyLength===0&&body.length>0&&!this.reasoningAutoCollapsed;')
+      && onLiveView.includes('if(collapseAfterBody){this.collapseReasonPreview();}')
+      && onLiveView.indexOf('if(collapseAfterBody){this.collapseReasonPreview();}') > onLiveView.indexOf('this.applyStreamBody(body,priorTarget,attemptChanged)')
+      && onLiveView.includes('if(activeChanged&&!active&&!this.reasoningAutoCollapsed){this.reasoningAutoCollapsed=true;if(this.liveReasonOpen){this.collapseReasonPreview();')
+      && stopWatch.includes('this.cancelReasonCollapse();')
+      && resetLiveState.includes('this.cancelReasonCollapse();')
+      && !collapse.includes('liveBody')
+      && live.includes('if (this.liveReasonOpen || this.reasonCollapseActive) {')
+      && live.includes('.height(this.reasonPreviewHeight())')
+      && live.includes('.opacity(this.reasonPreviewOpacity())');
+    const externalReasoning = /onOpenReasoning:\s*\(text: string, session: string, hostKey: string\) => void =\s*\(_text: string, _session: string, _hostKey: string\): void => \{\};/.test(live)
+      && live.includes('.onClick((): void => { this.toggleReasoning(); })')
+      && toggleReasoning.includes("if(!this.reasoningActive){constfull:string=this.latestReasoning;if(full.length>0){this.onOpenReasoning(full,this.sessionId,this.hostKey);}return;}")
+      && toggleReasoning.includes('constnext:boolean=!this.liveReasonOpen;')
+      && toggleReasoning.includes("this.liveReasonOpen=next;this.liveReasonFull=next;this.liveReasoning=next?this.latestReasoning:'';")
+      && !toggleReasoning.slice(0, toggleReasoning.indexOf('constnext:boolean=!this.liveReasonOpen;')).includes('liveReasonOpen=')
+      && !toggleReasoning.includes('this.liveBody') && !toggleReasoning.includes('entry.body')
+      && !/writeFile|writePreferences|putPreferences|savePreferences|AppStorage|Preferences|console\./.test(toggleReasoning);
+    const previewPreserved = /const\s+REASON_VIEWPORT_LINES:\s*number\s*=\s*4;/.test(live)
+      && /private\s+reasoningFontSize\(\):\s*number\s*\{\s*const size:\s*number = this\.bodySize - 3;\s*return size < 11 \? 11 : size;\s*\}/.test(live)
+      && live.includes('return this.reasoningFontSize() + 6;')
+      && live.includes('return this.reasoningLineHeight() * REASON_VIEWPORT_LINES + 6;')
+      && compactLive.includes('Scroll(this.reasonScroller){Text(this.liveReasoning)')
+      && compactLive.includes('.fontFamily(this.bodyFamily).fontSize(this.reasoningFontSize()).lineHeight(this.reasoningLineHeight())')
+      && compactLive.includes('.copyOption(CopyOptions.LocalDevice)')
+      && compactLive.includes('.constraintSize({maxHeight:this.reasoningViewportHeight()})')
+      && compactLive.includes('.nestedScroll({scrollForward:NestedScrollMode.SELF_FIRST,scrollBackward:NestedScrollMode.SELF_FIRST})')
+      && compactLive.includes('.onScroll((_xOffset:number,_yOffset:number):void=>{this.onReasoningScroll();})')
+      && compactLive.includes('.onAreaChange((_oldArea:Area,_newArea:Area):void=>{this.onReasoningAreaChanged();})')
+      && /private\s+onReasoningScroll\(\):\s*void\s*\{[\s\S]*?const atBottom:\s*boolean = this\.reasoningAtBottom\(\);[\s\S]*?this\.liveReasonFollow = atBottom;/.test(live)
+      && live.includes('this.reasonScroller.scrollEdge(Edge.Bottom);');
     return [
       [tailWired, '会话尾部留白占位挂载 MobileLiveAssistant 并保留完整 detailComposerContentHeight() + 12 高度'],
       [componentWired && sessionBound, 'MobileLiveAssistant 独立订阅 Hub 实时视图，绑定当前会话与宿主并随消失释放'],
       [streamingLive, 'MobileLiveAssistant 流式正文与思考随帧局部刷新并复用 MarkdownView 流式渲染'],
       [handoff, 'MobileLiveAssistant 以正式落盘内容交接让位并设宽限清理，避免重复展示'],
       [helpersWired, '手机壳尾部实时占位仅在贴底未手势阅读且尾端在视口内时跟随增长'],
+      [collapseAnimation, '思考结束时正在显示的四行预览以原生缓出动画自然收起高度与透明度，正文先落节点且取消清理不残留旧回调'],
+      [externalReasoning, '思考结束后点击思考入口经受控 onOpenReasoning 交由外层浮窗展示模型实际完整思考，不原地展开'],
+      [previewPreserved, '思考中保留按正文字号派生的四行预览、内部滚动跟随、手势与复制'],
     ];
   };
   const rows = liveChecks(shellSource, liveSource);
@@ -1638,6 +1799,52 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时占位未接收正式落盘思考');
     candidate = shellSource.replace('if (!this.detailTailAtViewportEnd()) {', 'if (false) {');
     if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时占位丢失尾端贴底复核');
+    candidate = liveSource.replace('const REASON_COLLAPSE_MS: number = 240;', 'const REASON_COLLAPSE_MS: number = 0;');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起动画时长归零');
+    candidate = liveSource.replace('curve: Curve.EaseOut,', 'curve: Curve.Linear,');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起动画非缓出曲线');
+    candidate = liveSource.replace('this.reasonCollapseActive = true;\n    this.reasonCollapseScale = 1;', 'this.reasonCollapseActive = false;\n    this.reasonCollapseScale = 1;');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起动画未启动');
+    candidate = liveSource.replace('this.finishReasonCollapse(token);', 'this.finishReasonCollapse(token + 1);');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起结束回调令牌错配');
+    candidate = liveSource.replace('if (token !== this.reasonCollapseToken || !this.reasonCollapseActive) {', 'if (false) {');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起旧回调未拦截');
+    candidate = liveSource.replace('if (!this.liveReasonOpen && this.liveReasoning.length > 0) {\n      this.liveReasoning = \'\';\n    }', 'if (false) {\n      this.liveReasoning = \'\';\n    }');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起结束未清理预览文本');
+    candidate = liveSource.replace('if (this.liveReasonOpen || this.reasonCollapseActive) {', 'if (this.liveReasonOpen) {');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考收起动画节点提前卸载');
+    candidate = liveSource.replace('.height(this.reasonPreviewHeight())', '.height(this.reasoningViewportHeight())');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考预览高度不随动画收起');
+    candidate = liveSource.replace('.opacity(this.reasonPreviewOpacity())', '.opacity(1)');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考预览透明度不随动画收起');
+    candidate = liveSource.replace('      if (this.hasReasoning === true) {\n        this.reasoningActive = false;\n        this.reasoningAutoCollapsed = true;\n        if (this.liveReasonOpen) {\n          this.collapseReasonPreview();\n        }\n      }',
+      '      if (this.hasReasoning === true) {\n        this.reasoningActive = false;\n        this.reasoningAutoCollapsed = true;\n        if (this.liveReasonOpen) {\n          this.liveReasoning = \'\';\n        }\n      }');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考流结束未触发收起动画');
+    candidate = liveSource.replace('if (collapseAfterBody) {\n        this.collapseReasonPreview();\n      }', 'if (collapseAfterBody) {\n        this.liveReasoning = \'\';\n      }');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出正文开始未触发思考预览收起动画');
+    candidate = liveSource.replace('this.watching = false;\n    this.cancelReasonCollapse();', 'this.watching = false;');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出离场未取消思考收起动画');
+    candidate = liveSource.replace('onOpenReasoning: (text: string, session: string, hostKey: string) => void =\n    (_text: string, _session: string, _hostKey: string): void => {};',
+      'onOpenReasoning: (text: string, session: string, hostKey: string) => void = (): void => {};');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出 onOpenReasoning 默认空函数接口漂移');
+    candidate = liveSource.replace('if (!this.reasoningActive) {\n      // 思考已结束', 'if (false) {\n      // 思考已结束');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考结束后仍原地展开');
+    candidate = liveSource.replace('this.onOpenReasoning(full, this.sessionId, this.hostKey);', "this.onOpenReasoning(full, this.sessionId, '');");
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考浮窗回调未携带宿主代际');
+    candidate = liveSource.replace('this.onOpenReasoning(full, this.sessionId, this.hostKey);', "this.onOpenReasoning('', this.sessionId, this.hostKey);");
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考浮窗未传模型实际思考文本');
+    candidate = liveSource.replace('const REASON_VIEWPORT_LINES: number = 4;', 'const REASON_VIEWPORT_LINES: number = 3;');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考预览四行约束丢失');
+    candidate = liveSource.replace('.fontSize(this.reasoningFontSize())', '.fontSize(14)');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考预览不随正文字号派生');
+    candidate = liveSource.replace('scrollBackward: NestedScrollMode.SELF_FIRST', 'scrollBackward: NestedScrollMode.SELF_ONLY');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考预览嵌套滚动手势回归');
+    candidate = liveSource.replace('this.onReasoningScroll();', '');
+    if (candidate !== liveSource) detect(shellSource, candidate, '检出思考预览滚动跟随接线丢失');
+    candidate = shellSource.replace('onOpenReasoning: this.liveReasoningOpen', 'onOpenReasoning: (_text: string, _session: string, _hostKey: string): void => {}');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出尾部实时思考未接外层浮窗');
+    candidate = shellSource.replace('(text: string, session: string, hostKey: string): void => { this.openReasoningPreview(text, session, hostKey); };', '(): void => {};');
+    if (candidate !== shellSource) detect(candidate, liveSource, '检出实时思考外层浮窗桥接丢失');
   }
 }
 

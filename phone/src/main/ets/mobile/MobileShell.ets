@@ -278,6 +278,9 @@ import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { replyCopyText } from './MobileQuestionReply';
+import { MobileTodoHistoryCard } from './MobileTodoHistoryCard';
+import { pairedTodoCall, todoHistory } from './MobileTodoHistory';
+import type { TodoHistory } from './MobileTodoHistory';
 import { AboutPanel } from '../view/AboutPanel';
 
 import {
@@ -892,6 +895,8 @@ export struct MobileShell {
   private detailFirstVisible: number = 0;
   private detailListViewport: number = 0;
   private liveAssistantGrow: () => void = (): void => { this.onLiveAssistantGrow(); };
+  private liveReasoningOpen: (text: string, session: string, hostKey: string) => void =
+    (text: string, session: string, hostKey: string): void => { this.openReasoningPreview(text, session, hostKey); };
   private historyTouch: boolean = false;
   private historyGesture: boolean = false;
   private historyReachedStart: boolean = false;
@@ -899,7 +904,6 @@ export struct MobileShell {
   private olderTicket: number = 0;
   private historyMotion: number = 0;
   private jumpAnchorId: string = '';
-  @State private expandedReasons: string[] = [];
   @State private expandedTools: string[] = [];
   /** 展开后的命令回执缓存：字段未变时复用同一投影，避免父级重绘重建卡片并重置其内部展开状态。 */
   private inlineCommandResults: WeakMap<TrajectoryItem, InlineCommandResultEntry> =
@@ -1534,6 +1538,14 @@ export struct MobileShell {
   @State private planReviewBodyHeight: number = 0;
   @State private planReviewFinding: boolean = false;
   private planReviewTicket: number = 0;
+  /** 思考过程浮窗：只读文本快照，绑定会话/主机/连接代际与票据；不持有轨迹条目，落盘替换对象不关闭。 */
+  @State private reasoningPreviewText: string = '';
+  private reasoningPreviewTicket: number = 0;
+  private reasoningPreviewOwner: string = '';
+  private reasoningPreviewGeneration: number = -1;
+  private reasoningPreviewHost: string = '';
+  private reasoningPreviewHostRevision: number = -1;
+  private reasoningPreviewSession: string = '';
   /** 本轮改动审阅：只读，绑定会话/主机/连接代际与票据，关闭即清理。 */
   @State private changeReviewSummary: TurnChangeSummary | undefined = undefined;
   @State private changeReviewIndex: number = 0;
@@ -1565,6 +1577,10 @@ export struct MobileShell {
   private toolDetailHost: string = '';
   private toolDetailHostRevision: number = -1;
   private toolDetailSession: string = '';
+  /** 当前详情条目的待办历史：打开/恢复时按已加载轨迹计算，关闭即清理，不读实时清单。 */
+  private toolDetailTodo: TodoHistory | undefined = undefined;
+  // Cache only successful pairs. A replayed or replaced object must be checked again.
+  private pairedTodoCache: WeakMap<TrajectoryItem, TrajectoryItem> = new WeakMap<TrajectoryItem, TrajectoryItem>();
   /** 工具详情打开文件/Office/终端/后台任务时的一次性来源：只用于逐级返回原详情并恢复展开态，不重读不重发。 */
   private toolDetailReturnItem: TrajectoryItem | undefined = undefined;
   private toolDetailReturnTicket: number = 0;
@@ -1762,6 +1778,7 @@ export struct MobileShell {
     AppStorage.setOrCreate<string>('dshNativeLaunchAction', '');
     if (id === 'new-session') {
       this.tab = TAB_HOME;
+      if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
       this.detailOpen = false;
       this.notice = '';
       return;
@@ -2047,6 +2064,7 @@ export struct MobileShell {
     this.conversationComposerFocused = false;
     this.cancelDictation();
     this.stopReadAloud();
+    if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
     this.detailOpen = false;
     this.notice = '';
     if (typeof this.rebuildGroups === 'function') {
@@ -2291,15 +2309,6 @@ export struct MobileShell {
   /** 繁忙时发送是否采用插话（ui-conversation.busyEnter = steer）。 */
   private busySendSteers(): boolean {
     return busyEnterSteers(this.settingTextValue('ui-conversation.busyEnter'));
-  }
-
-  private reasoningFontSize(): number {
-    const size: number = this.chatBodyFontSize - 3;
-    return size < 11 ? 11 : size;
-  }
-
-  private reasoningLineHeight(): number {
-    return this.reasoningFontSize() + 6;
   }
 
   private toolTextFontSize(): number {
@@ -3622,6 +3631,7 @@ export struct MobileShell {
   private onActiveHostStorageChanged(): void {
     if (this.sheet === 'moss') { this.closeSheet(); }
     if (this.sheet === 'toolDetail') { this.closeSheet(); }
+    if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
@@ -3732,6 +3742,14 @@ export struct MobileShell {
       this.closeSheet();
     }
     if (this.sheet === 'toolDetail' && !this.toolDetailCurrent(this.toolDetailTicket)) {
+      this.closeSheet();
+    }
+    // 思考过程浮窗不随落盘对象替换关闭；仅离开会话、断连、换宿主代际或开始重试时清理。
+    if (this.sheet === 'reasoningPreview' && (selectionChanged || !snapshot.connected
+      || (previous !== undefined && previous.activeRetrySeq !== snapshot.activeRetrySeq && snapshot.activeRetrySeq !== 0))) {
+      this.closeSheet();
+    }
+    if (this.sheet === 'reasoningPreview' && !this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) {
       this.closeSheet();
     }
     if (this.jobDetailMounted && (selectionChanged || previous?.connected !== snapshot.connected)) {
@@ -3935,19 +3953,70 @@ export struct MobileShell {
       ? this.finalReply(entry) : entry.body;
   }
 
-  private isReasoningExpanded(id: string): boolean {
-    return this.expandedReasons.indexOf(id) >= 0;
+  /** 当前实时预览绑定的宿主代际键，与 MobileLiveAssistant 的 hostKey 同口径。 */
+  private liveHostKey(): string {
+    return `${this.activeHostId}:${this.connectGeneration}`;
   }
 
-  private toggleReasoning(id: string): void {
-    const next: string[] = this.expandedReasons.slice();
-    const index: number = next.indexOf(id);
-    if (index >= 0) {
-      next.splice(index, 1);
-    } else {
-      next.push(id);
+  /**
+   * 展开思考过程浮窗：仅接受模型已返回的 reasoning 文本，只读快照、不记录不同步落盘。
+   * 回调携带的会话与宿主必须同时等于当前详情上下文，旧会话/旧宿主的迟到回调直接丢弃。
+   */
+  private openReasoningPreview(text: string, session: string, hostKey: string): void {
+    if (!this.appForegroundActive || text.trim().length === 0 || session.length === 0 || hostKey.length === 0) { return; }
+    if (session !== this.snap.selectedSessionId || session !== this.hub.snapshot().selectedSessionId
+      || session !== this.composerSession || hostKey !== this.liveHostKey()
+      || !this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
+      return;
     }
-    this.expandedReasons = next;
+    if (this.featureSheetVisible || this.sheet.length > 0 || this.sheetDismissing || this.pendingSheetVisible) { return; }
+    const ticket: number = ++this.reasoningPreviewTicket;
+    this.reasoningPreviewOwner = this.composerKey;
+    this.reasoningPreviewGeneration = this.connectGeneration;
+    this.reasoningPreviewHost = this.activeHostId;
+    this.reasoningPreviewHostRevision = this.hub.terminalHostRevision();
+    this.reasoningPreviewSession = session;
+    this.reasoningPreviewText = text;
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('reasoningPreview');
+    if (!this.reasoningPreviewCurrent(ticket)) { this.closeSheet(); }
+  }
+
+  /** 只接受当前列表绑定的历史行，切换会话或重建后旧节点的事件不能打开浮窗。 */
+  private openConversationReasoning(entry: ConversationEntry): void {
+    if (entry.role !== 'assistant' || !this.cachedEntries.includes(entry)) { return; }
+    this.openReasoningPreview(entry.reasoning, this.composerSession, this.liveHostKey());
+  }
+
+  /** 仍属当前会话与宿主代际；不校验轨迹条目对象，落盘替换对象后保持打开。 */
+  private reasoningPreviewCurrent(ticket: number): boolean {
+    return this.sheet === 'reasoningPreview' && ticket > 0 && ticket === this.reasoningPreviewTicket
+      && this.reasoningPreviewText.length > 0 && this.reasoningPreviewOwner.length > 0
+      && this.messageSessionCurrent(this.reasoningPreviewOwner, this.reasoningPreviewGeneration)
+      && this.reasoningPreviewSession.length > 0 && this.reasoningPreviewSession === this.snap.selectedSessionId
+      && this.reasoningPreviewSession === this.hub.snapshot().selectedSessionId
+      && this.reasoningPreviewSession === this.composerSession
+      && this.reasoningPreviewHost === this.activeHostId && this.reasoningPreviewHost === this.composerHost
+      && this.reasoningPreviewHostRevision >= 0 && this.reasoningPreviewHostRevision === this.snap.sessionActionHost
+      && this.reasoningPreviewHostRevision === this.hub.terminalHostRevision()
+      && this.snap.connected && this.hub.snapshot().connected;
+  }
+
+  private clearReasoningPreview(): void {
+    this.reasoningPreviewTicket++;
+    this.reasoningPreviewText = '';
+    this.reasoningPreviewOwner = '';
+    this.reasoningPreviewGeneration = -1;
+    this.reasoningPreviewHost = '';
+    this.reasoningPreviewHostRevision = -1;
+    this.reasoningPreviewSession = '';
+  }
+
+  private copyReasoningPreview(): void {
+    if (!this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) { return; }
+    if (this.reasoningPreviewText.length > 0) { copyMobileText(this.getUIContext(), this.reasoningPreviewText); }
   }
 
   private isToolExpanded(id: string): boolean {
@@ -6131,6 +6200,7 @@ export struct MobileShell {
         this.pendingArchivedIds = this.pendingArchivedIds.concat([sid]);
       }
       this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+      if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
       this.detailOpen = false;
       this.notice = '';
       this.showArchiveUndoToast(sid, title);
@@ -6634,6 +6704,7 @@ export struct MobileShell {
       if (this.sheet === 'agentPreset') {
         this.closeSheet();
       }
+      if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
       this.detailOpen = false;
       this.locallyStartedSessions = [];
       this.selectComposer('');
@@ -6658,9 +6729,7 @@ export struct MobileShell {
     if (this.composerKey.length > 0 && this.sessionInput.text.length > 0) {
       this.sessionDrafts.set(this.composerKey, this.sessionInput);
     }
-    if (this.expandedReasons.length > 0) {
-      this.expandedReasons = [];
-    }
+    this.clearReasoningPreview();
     if (this.expandedTools.length > 0) {
       this.expandedTools = [];
     }
@@ -8337,6 +8406,8 @@ export struct MobileShell {
     // 工具详情浮窗只清理自身票据与上下文，不触碰其它浮层状态；子浮层直接关闭时一并丢弃返回来源。
     this.clearToolDetail();
     this.clearToolDetailReturn();
+    // 思考过程浮窗关闭即丢弃文本快照与来源上下文，不触碰会话列表滚动状态。
+    this.clearReasoningPreview();
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
@@ -8482,6 +8553,7 @@ export struct MobileShell {
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_title')); }
     if (this.sheet === 'attachmentReport') { return localized(getContext(this), $r('app.string.mobile_batch_title')); }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_view')); }
+    if (this.sheet === 'reasoningPreview') { return localized(getContext(this), $r('app.string.mobile_reasoning_title')); }
     if (this.sheet === 'modelHelp') {
       return localized(getContext(this), this.helpReason === 'interrupted' ?
         $r('app.string.mobile_interrupted_title') : $r('app.string.mobile_help_title'));
@@ -8635,6 +8707,9 @@ export struct MobileShell {
       if (item !== undefined && item.questionReply !== undefined && item.questionReply.length > 0) {
         return localized(getContext(this), $r('app.string.mobile_tool_answer_title'));
       }
+      if (this.toolDetailTodo !== undefined) {
+        return localized(getContext(this), $r('app.string.mobile_todo_history_title'));
+      }
       if (item?.commandName) { return localized(getContext(this), commandReceiptTitle(item)); }
       if (item?.kind === TrajectoryKind.GOAL) { return localized(getContext(this), $r('app.string.mobile_receipt_title_goal')); }
       if (item?.relayKind === 'tool-jobs') { return localized(getContext(this), $r('app.string.mobile_jobs_notice')); }
@@ -8652,6 +8727,7 @@ export struct MobileShell {
         this.attachmentAdded, this.attachmentIssues.length);
     }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_literal')); }
+    if (this.sheet === 'reasoningPreview') { return localized(getContext(this), $r('app.string.mobile_reasoning_subtitle')); }
     if (this.sheet === 'modelHelp') {
       if (this.helpReason === 'interrupted') {
         return localized(getContext(this), $r('app.string.mobile_interrupted_subtitle'));
@@ -13311,6 +13387,22 @@ export struct MobileShell {
     return true;
   }
 
+  /** 仅消除与下一项持久清单严格等价的成功 todo_write 工具行；先做廉价字段判断并查缓存，未命中才解析参数。 */
+  private pairedTodoRow(call: TrajectoryItem, trajectory: TrajectoryItem[], index: number): boolean {
+    if (call.kind !== TrajectoryKind.TOOL || call.toolName !== 'todo_write' ||
+      call.toolState !== ToolState.SUCCESS) {
+      return false;
+    }
+    const next: TrajectoryItem | undefined = index + 1 < trajectory.length ? trajectory[index + 1] : undefined;
+    if (next === undefined || next.kind !== TrajectoryKind.JOB || next.todoSnapshot === undefined) {
+      return false;
+    }
+    if (this.pairedTodoCache.get(call) === next) { return true; }
+    const paired: boolean = pairedTodoCall(call, next);
+    if (paired) { this.pairedTodoCache.set(call, next); }
+    return paired;
+  }
+
   /**
    * 对话视图条目：同一用户消息之后、下一条用户消息之前的助手消息 / 思考 / 工具 / 错误
    * 合并到一张助手卡，避免 Host 分步落盘的大模型输出显示成很多段。
@@ -13390,6 +13482,10 @@ export struct MobileShell {
           }
         }
         out.push(newConversationEntry(`workflow:${item.id}`, 'workflow', item.at, item));
+        continue;
+      }
+      // 成功 todo_write 与紧随其后的持久清单严格等价时只保留 JOB 行，避免每次写清单重复两行。
+      if (item.kind === TrajectoryKind.TOOL && item.toolName === 'todo_write' && this.pairedTodoRow(item, trajectory, i)) {
         continue;
       }
       const retry = item.modelRetry;
@@ -13847,6 +13943,7 @@ export struct MobileShell {
     this.stopReadAloud();
     const prevIndex: number = this.currentTabIndex();
     this.tab = tab;
+    if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
     this.detailOpen = false;
     this.notice = '';
     if (tab === TAB_SESSIONS && typeof this.rebuildGroups === 'function') {
@@ -16528,6 +16625,7 @@ export struct MobileShell {
   private clearToolDetail(): void {
     this.toolDetailTicket++;
     this.toolDetailItem = undefined;
+    this.toolDetailTodo = undefined;
     this.toolDetailRaw = false;
     this.toolDetailBodyHeight = 0;
     this.toolDetailOwner = '';
@@ -16659,6 +16757,7 @@ export struct MobileShell {
       this.turnPanelGeneration = -1;
     }
     this.toolDetailItem = item;
+    this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);
     this.toolDetailOwner = owner;
     this.toolDetailGeneration = generation;
     this.toolDetailHost = host;
@@ -16692,6 +16791,7 @@ export struct MobileShell {
     }
     const ticket: number = ++this.toolDetailTicket;
     this.toolDetailItem = item;
+    this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);
     this.toolDetailRaw = false;
     this.toolDetailBodyHeight = 0;
     this.toolDetailOwner = this.composerKey;
@@ -16721,6 +16821,9 @@ export struct MobileShell {
   private toolDetailCopyText(item: TrajectoryItem): string {
     if (item.questionReply !== undefined && item.questionReply.length > 0) {
       return replyCopyText(item.questionReply, this.questionReplySkippedLabel());
+    }
+    if (this.toolDetailOpen(item) && this.toolDetailTodo !== undefined) {
+      return this.toolDetailTodo.copy;
     }
     if (item.kind === TrajectoryKind.GOAL) { return ''; }
     const fileResult: MobileFileResult | undefined = this.expandedFileResult(item);
@@ -17357,6 +17460,8 @@ export struct MobileShell {
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 6, right: 6, bottom: 4 })
+      } else if (this.toolDetailTodo !== undefined) {
+        MobileTodoHistoryCard({ value: this.toolDetailTodo })
       } else {
         if (this.launchTarget(item)) {
           this.LaunchTargetButton(item, this.launchTarget(item))
@@ -17523,36 +17628,57 @@ export struct MobileShell {
     .barBackgroundBlurStyle(BlurStyle.NONE)
   }
 
+  /** 历史或已落盘的思考入口：点击只打开独立浮窗查看完整思考文本，不再原地展开。 */
   @Builder
   ConversationReasoning(entry: ConversationEntry) {
-    Column({ space: 4 }) {
-      Row({ space: 6 }) {
-        Text(entry.streaming && entry.body.length === 0 ? $r('app.string.chat_thinking') : $r('app.string.chat_thought'))
-          .fontSize(14)
-          .fontColor(Light.TEXT_SECONDARY)
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(11)
-          .fontColor([Light.TEXT_SECONDARY])
-          .rotate({ angle: this.isReasoningExpanded(entry.id) ? 90 : 0 })
-      }
-      .constraintSize({ minHeight: 38, minWidth: 94 })
-      .accessibilityGroup(true)
-      .accessibilityDescription(this.isReasoningExpanded(entry.id) ? $r('app.string.chat_collapse') : $r('app.string.chat_expand'))
-      .onClick(() => { this.toggleReasoning(entry.id); })
-      if (this.isReasoningExpanded(entry.id)) {
-        Text(entry.reasoning)
-          .fontFamily(this.chatTextFamily)
-          .fontSize(this.reasoningFontSize())
-          .lineHeight(this.reasoningLineHeight())
-          .fontColor(Light.TEXT_SECONDARY)
-          .copyOption(CopyOptions.LocalDevice)
+    Row({ space: 6 }) {
+      Text(entry.streaming && entry.body.length === 0 ? $r('app.string.chat_thinking') : $r('app.string.chat_thought'))
+        .fontSize(14)
+        .fontColor(Light.TEXT_SECONDARY)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(11)
+        .fontColor([Light.TEXT_SECONDARY])
+    }
+    .constraintSize({ minHeight: 38, minWidth: 94 })
+    .accessibilityGroup(true)
+    .accessibilityDescription($r('app.string.chat_expand'))
+    .onClick(() => { this.openConversationReasoning(entry); })
+  }
+
+  /** 思考过程浮窗正文：纯文本可选可滚动，沿用当前聊天字体与思考字号，长文在浮窗内滚动。 */
+  @Builder
+  ReasoningPreviewContent() {
+    Column({ space: 12 }) {
+      Scroll() {
+        Text(this.reasoningPreviewText)
+          .id('mobile-reasoning-preview-text')
           .width('100%')
-          .border({ width: { left: 2 }, color: Light.DIVIDER })
-          .padding({ left: 12, top: 3, bottom: 3 })
+          .fontFamily(this.chatTextFamily)
+          .fontSize(this.chatBodyFontSize)
+          .lineHeight(this.chatBodyFontSize * 1.55)
+          .fontColor(Light.TEXT)
+          .copyOption(CopyOptions.LocalDevice)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.None)
+      MobileSheetActions({ actionHeight: 48 }) {
+        Button($r('app.string.mobile_reasoning_copy'))
+          .width('100%')
+          .height(48)
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .onClick((): void => { this.copyReasoningPreview(); })
       }
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    .layoutWeight(1)
+    .padding({ left: 20, right: 20, bottom: 16 })
   }
 
   private quoteAction(messageId: string): (selection: string) => void {
@@ -21639,7 +21765,8 @@ export struct MobileShell {
                 waiting: this.waitingForFirstResponse(),
                 durableBody: this.liveDurableTailBody(),
                 durableReasoning: this.liveDurableTailReasoning(),
-                onGrow: this.liveAssistantGrow
+                onGrow: this.liveAssistantGrow,
+                onOpenReasoning: this.liveReasoningOpen
               })
               Column()
                 .width('100%')
@@ -30268,6 +30395,12 @@ export struct MobileShell {
       const size = this.chatBodyFontSize;
       return Math.min(438, base + 88 + (size + 8) * this.sheetLines(this.quoteBody, size, 40, 16));
     }
+    if (this.sheet === 'reasoningPreview') {
+      // 与思考正文同一字号/行高：短文按行数自适应，长文限高后由浮窗内滚动承载。
+      const size: number = this.chatBodyFontSize;
+      const lines: number = Math.max(1, this.sheetLines(this.reasoningPreviewText, size, 40, 17));
+      return Math.min(520, base + 88 + Math.ceil(lines * size * 1.55));
+    }
     if (this.sheet === 'capture') { return base + 4 * 48 + 3 * 4 + 12; }
     if (this.sheet === 'composer') { return base + 112 + 2 * 58 + 8 + 2 * 17 + 2 + 3 * 12 + 20; }
     if (this.sheet === 'sessionFeedback' || this.sheet === 'replyFeedback') {
@@ -30454,6 +30587,8 @@ export struct MobileShell {
         this.AttachmentReportContent()
       } else if (this.sheet === 'quotePreview') {
         this.QuotePreviewContent()
+      } else if (this.sheet === 'reasoningPreview' && this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) {
+        this.ReasoningPreviewContent()
       } else if (this.sheet === 'modelHelp') {
         this.ModelHelpContent()
       } else if (this.sheet === 'model') {

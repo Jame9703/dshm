@@ -42,7 +42,7 @@ const declaredMethods = (source) => {
 function toolDetailFields(source) {
   const names = ['toolDetailRaw', 'toolDetailBodyHeight', 'toolDetailTicket', 'toolDetailOwner',
     'toolDetailGeneration', 'toolDetailHost', 'toolDetailHostRevision', 'toolDetailSession'];
-  return names.map(name => {
+  const fields = names.map(name => {
     const match = source.match(new RegExp(
       '^  (?:@\\w+(?:\\([^)]*\\))?\\s+)*(?:private\\s+)?' + name +
       '\\s*:\\s*(?:number|boolean|string)\\s*=\\s*([^;\\n]+);', 'm'));
@@ -50,7 +50,12 @@ function toolDetailFields(source) {
     const value = match[1].trim();
     assert.ok(/^(?:-?\d+(?:\.\d+)?|true|false|'[^']*'|"[^"]*")$/.test(value), '字段初值必须为常量: ' + name);
     return name + ' = ' + value + ';';
-  }).join('\n');
+  });
+  assert.ok(source.match(
+    /^  (?:@\w+(?:\([^)]*\))?\s+)*(?:private\s+)?toolDetailTodo\s*:\s*TodoHistory\s*\|\s*undefined\s*=\s*undefined;/m),
+  '缺少工具详情字段 toolDetailTodo');
+  fields.push('toolDetailTodo = undefined;');
+  return fields.join('\n');
 }
 
 const METHODS = ['toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'openToolDetail',
@@ -60,6 +65,14 @@ const METHODS = ['toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'open
 const ToolState = { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' };
 const TrajectoryKind = { MESSAGE: 'message', REASONING: 'reasoning', TOOL: 'tool', SUBAGENT: 'subagent',
   DELIVERABLE: 'deliverable', GOAL: 'goal', JOB: 'job', ERROR: 'error', COMPACTION: 'compaction', WORKFLOW: 'workflow' };
+
+const todoModel = [
+  read('connection/src/main/ets/protocol/JsonValue.ets'),
+  read('phone/src/main/ets/mobile/MobileSecretDisplay.ets'),
+  read('phone/src/main/ets/mobile/MobileTodoHistory.ets')
+].join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const realTodoHistory = runInNewContext(stripTypeScriptTypes(todoModel + '\n({ todoHistory })'),
+  { ToolState, TrajectoryKind }).todoHistory;
 
 const resourceName = (value) => {
   if (typeof value === 'string') { return value.startsWith('app.string.') ? value.slice(11) : value; }
@@ -155,7 +168,8 @@ function compile(source) {
   const Shell = runInNewContext(stripTypeScriptTypes(code), vmWithResources({
     copyMobileText(context, text) { copied.push({ context, text }); },
     maskedDisplay(text) { masked.push(text); return 'MASKED[' + text + ']'; },
-    replyCopyText: externalReplyCopy
+    replyCopyText: externalReplyCopy,
+    todoHistory: realTodoHistory
   }));
   return { Shell, copied, masked, methodNames: methods.included, externalReplyCopy };
 }
@@ -487,6 +501,29 @@ function verifyState(source) {
     state.copyToolDetailResult(empty);
     assert.equal(copied.length, before, '空结果不得触发复制');
   }
+
+  {
+    const todoA = { id: 'todo-a', kind: 'job', toolOutput: 'RAW JOB A', todoSnapshot: [
+      { content: '甲', status: 'completed' }, { content: '乙', status: 'in_progress' }] };
+    const todoB = { id: 'todo-b', kind: 'job', toolOutput: 'RAW JOB B', todoSnapshot: [
+      { content: '甲', status: 'completed' }, { content: '乙', status: 'completed' }, { content: '丙', status: 'pending' }] };
+    const state = makeState(Shell);
+    state.snap.trajectory.push(todoA, todoB);
+    state.hubState.trajectory.push(todoA, todoB);
+    state.openToolDetail(todoB);
+    assert.equal(state.toolDetailOpen(todoB), true, '待办快照条目可打开');
+    assert.notEqual(state.toolDetailTodo, undefined, '打开需复制待办历史快照');
+    assert.equal(state.toolDetailTodo.copy, '2/3\n✓ 甲\n✓ 乙\n· 丙', '已打开快照需按上一条快照对照复制');
+    assert.equal(state.toolDetailCopyText(todoB), '2/3\n✓ 甲\n✓ 乙\n· 丙');
+    assert.equal(state.toolDetailCopyAvailable(todoB), true, '已打开待办快照可复制');
+    copied.length = 0;
+    state.copyToolDetailResult(todoB);
+    assert.equal(copied.length, 1);
+    assert.equal(copied[0].text, '2/3\n✓ 甲\n✓ 乙\n· 丙');
+    state.clearToolDetail();
+    assert.equal(state.toolDetailTodo, undefined, '关闭需复位待办历史快照');
+    assert.equal(state.toolDetailCopyAvailable(todoB), false, '关闭后待办历史不可复制');
+  }
 }
 
 function mobileQuestionReplyCalls(source) {
@@ -723,6 +760,11 @@ if (process.argv.includes('--self-test')) {
       'this.toolDetailRaw = false;', '')],
     ['清理未解绑会话', source => mutateMethod(source, 'clearToolDetail',
       "this.toolDetailSession = '';", '')],
+    ['打开未复制待办历史快照', source => mutateMethod(source, 'openToolDetail',
+      'this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);',
+      'this.toolDetailTodo = undefined;')],
+    ['清理未复位待办历史', source => mutateMethod(source, 'clearToolDetail',
+      '    this.toolDetailTodo = undefined;\n', '')],
     ['打开未拦截已有浮窗', source => mutateMethod(source, 'openToolDetail',
       'this.sheet.length > 0 || ', '')],
     ['打开未拦截待答浮层', source => mutateMethod(source, 'openToolDetail',

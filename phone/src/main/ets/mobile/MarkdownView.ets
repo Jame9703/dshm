@@ -66,6 +66,61 @@ export function copyMobileText(ui: UIContext, value: string): void {
   }).catch((_err: Object) => {});
 }
 
+interface MergedSpan {
+  text: string;
+  headingLevel: number;
+  bold: boolean;
+  italic: boolean;
+  code: boolean;
+  strike: boolean;
+  href: string;
+  marker: boolean;
+  separator: boolean;
+}
+
+/** 合并组选区跳过列表符号；跨块时用换行衔接，代理对不完整时不回填。 */
+function mergedSelectedText(spans: MergedSpan[], range: TextRange): string {
+  const first: number = range.start ?? -1;
+  const last: number = range.end ?? -1;
+  const start: number = Math.min(first, last);
+  const end: number = Math.max(first, last);
+  if (start < 0 || start === end || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+    return '';
+  }
+  let selected: string = '';
+  let offset: number = 0;
+  let pendingBreak: boolean = false;
+  for (const span of spans) {
+    const length: number = span.text.length;
+    const limit: number = offset + length;
+    if (limit > start && offset < end) {
+      if (span.separator) {
+        if (selected.length > 0) {
+          pendingBreak = true;
+        }
+      } else if (!span.marker) {
+        const from: number = Math.max(0, start - offset);
+        const to: number = Math.min(length, end - offset);
+        if (to > from) {
+          if (pendingBreak && selected.length > 0) {
+            selected += '\n';
+          }
+          pendingBreak = false;
+          selected += span.text.substring(from, to);
+        }
+      }
+    }
+    offset = limit;
+    if (offset >= end) {
+      break;
+    }
+  }
+  if (!selected.trim() || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)) {
+    return '';
+  }
+  return selected;
+}
+
 const STREAM_FADE_DURATION_MS: number = 150;
 const STREAM_FADE_START_ALPHA: string = '#66';
 
@@ -302,6 +357,11 @@ export struct MarkdownView {
   private blockVersions: number[] = [];
   private blockFadeStart: number[] = [];
   private textVersion: number = 0;
+  private groupPlanBlocks: MdBlock[] | undefined = undefined;
+  private groupPlanStreaming: boolean = false;
+  private groupOwner: number[] = [];
+  private groupEnds: number[] = [];
+  private mergedCache: Map<number, MergedSpan[]> | undefined = undefined;
 
   private visibleTextOf(block: MdBlock): string {
     if (block.kind === MdBlockKind.CODE) {
@@ -549,11 +609,179 @@ export struct MarkdownView {
     return options;
   }
 
+  private mergeableBlock(index: number): boolean {
+    const block: MdBlock = this.blocks[index];
+    if (block.kind !== MdBlockKind.HEADING && block.kind !== MdBlockKind.PARAGRAPH &&
+      block.kind !== MdBlockKind.LIST_ITEM) {
+      return false;
+    }
+    if (this.pictures?.has(index) || this.formulas?.has(index)) {
+      return false;
+    }
+    if (block.kind === MdBlockKind.PARAGRAPH && block.text.includes('|') && block.text.includes('\n') &&
+      parseMarkdownTable(block.text) !== undefined) {
+      return false;
+    }
+    return true;
+  }
+
+  /** 非流式落盘正文按连续可合并块分组；流式、图片、公式、表格与代码等保持独立绘制。 */
+  private refreshMergedGroups(): void {
+    if (this.groupPlanBlocks === this.blocks && this.groupPlanStreaming === this.streaming) {
+      return;
+    }
+    this.groupPlanBlocks = this.blocks;
+    this.groupPlanStreaming = this.streaming;
+    this.mergedCache = undefined;
+    const owner: number[] = [];
+    const ends: number[] = [];
+    const count: number = this.blocks.length;
+    for (let i: number = 0; i < count; i++) {
+      owner.push(-1);
+      ends.push(-1);
+    }
+    if (this.streaming !== true) {
+      let i: number = 0;
+      while (i < count) {
+        if (!this.mergeableBlock(i)) {
+          i++;
+          continue;
+        }
+        let j: number = i + 1;
+        while (j < count && this.mergeableBlock(j)) {
+          j++;
+        }
+        if (j - i >= 2) {
+          ends[i] = j;
+          for (let k: number = i; k < j; k++) {
+            owner[k] = i;
+          }
+        }
+        i = j;
+      }
+    }
+    this.groupOwner = owner;
+    this.groupEnds = ends;
+  }
+
+  private mergedFollower(index: number): boolean {
+    if (this.streaming) { return false; }
+    this.refreshMergedGroups();
+    const owner: number = this.groupOwner[index] ?? -1;
+    return owner >= 0 && owner !== index;
+  }
+
+  private mergedStart(index: number): boolean {
+    if (this.streaming) { return false; }
+    this.refreshMergedGroups();
+    return (this.groupOwner[index] ?? -1) === index && (this.groupEnds[index] ?? -1) > index;
+  }
+
+  /** 组首键随组内任一成员版本或边界变化，避免后续块更新时沿用旧合并文本。 */
+  private groupStamp(index: number): string {
+    if (this.streaming) { return ''; }
+    this.refreshMergedGroups();
+    const end: number = this.groupEnds[index] ?? -1;
+    if (end <= index) {
+      return '';
+    }
+    let version: number = 0;
+    for (let i: number = index; i < end; i++) {
+      const value: number = this.blockVersions[i] ?? 0;
+      if (value > version) {
+        version = value;
+      }
+    }
+    return `:${index}:${end}:${version}`;
+  }
+
+  private mergedSpanOf(text: string, headingLevel: number, bold: boolean, italic: boolean, code: boolean,
+    strike: boolean, href: string, marker: boolean, separator: boolean): MergedSpan {
+    const span: MergedSpan = {
+      text: text, headingLevel: headingLevel, bold: bold, italic: italic,
+      code: code, strike: strike, href: href, marker: marker, separator: separator
+    };
+    return span;
+  }
+
+  private buildMergedSpans(start: number, end: number): MergedSpan[] {
+    const spans: MergedSpan[] = [];
+    for (let i: number = start; i < end; i++) {
+      const block: MdBlock = this.blocks[i];
+      if (i > start) {
+        spans.push(this.mergedSpanOf('\n', 0, false, false, false, false, '', false, true));
+      }
+      if (block.kind === MdBlockKind.LIST_ITEM && block.marker.length > 0) {
+        spans.push(this.mergedSpanOf(block.marker + ' ', 0, false, false, false, false, '', true, false));
+      }
+      const headingLevel: number = block.kind === MdBlockKind.HEADING ? block.level : 0;
+      for (const sp of block.spans) {
+        if (sp.text.length === 0) {
+          continue;
+        }
+        spans.push(this.mergedSpanOf(sp.text, headingLevel, sp.bold, sp.italic, sp.code, sp.strike,
+          sp.href, false, false));
+      }
+    }
+    return spans;
+  }
+
+  private groupSpansByStart(start: number): MergedSpan[] {
+    this.refreshMergedGroups();
+    const end: number = this.groupEnds[start] ?? -1;
+    if (end <= start) {
+      return [];
+    }
+    const cached: MergedSpan[] | undefined = this.mergedCache?.get(start);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const built: MergedSpan[] = this.buildMergedSpans(start, end);
+    if (this.mergedCache === undefined) {
+      this.mergedCache = new Map<number, MergedSpan[]>();
+    }
+    this.mergedCache.set(start, built);
+    return built;
+  }
+
+  private mergedQuoteMenu(start: number): EditMenuOptions {
+    if (!this.quoteEnabled || this.streaming || this.onQuote === undefined) {
+      return SYSTEM_TEXT_MENU;
+    }
+    const spans: MergedSpan[] = this.groupSpansByStart(start);
+    if (spans.length === 0) {
+      return SYSTEM_TEXT_MENU;
+    }
+    const quoteId: TextMenuItemId = TextMenuItemId.of('chat.reply.quote');
+    const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
+      const menu: TextMenuItem[] = items.filter((item: TextMenuItem): boolean => !item.id.equals(quoteId));
+      const copy: number = menu.findIndex((item: TextMenuItem): boolean => item.id.equals(TextMenuItemId.COPY));
+      if (copy >= 0 && this.quoteEnabled && !this.streaming && this.onQuote !== undefined) {
+        const action: TextMenuItem = { id: quoteId, content: $r('app.string.chat_quote') };
+        menu.splice(copy + 1, 0, action);
+      }
+      return menu;
+    };
+    const options: EditMenuOptions = {
+      onCreateMenu: prepare,
+      onPrepareMenu: prepare,
+      onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
+        if (!item.id.equals(quoteId)) { return false; }
+        if (this.quoteEnabled && !this.streaming && this.onQuote !== undefined) {
+          const selected: string = mergedSelectedText(spans, range);
+          if (selected) { this.onQuote(selected); }
+        }
+        return true;
+      }
+    };
+    return options;
+  }
+
   build() {
     Column({ space: 8 }) {
       ForEach(this.blocksFor(this.text), (block: MdBlock, index: number) => {
         this.blockView(block, index)
-      }, (_block: MdBlock, index: number) => this.blockKey(index))
+      }, (_block: MdBlock, index: number) => this.blockKey(index) + this.groupStamp(index))
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -580,30 +808,34 @@ export struct MarkdownView {
 
   @Builder
   blockView(block: MdBlock, index: number) {
-    if (!this.streaming && this.pictures?.has(index)) {
-      this.PictureView(this.pictures?.get(index))
-    } else if (!this.streaming && this.formulas?.has(index)) {
-      this.FormulaView(this.formulas?.get(index))
-    } else if (block.kind === MdBlockKind.HEADING) {
-      this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
-    } else if (block.kind === MdBlockKind.CODE) {
-      this.codeBlock(block, this.blockKey(index))
-    } else if (block.kind === MdBlockKind.LIST_ITEM) {
-      this.listRow(block)
-    } else if (block.kind === MdBlockKind.QUOTE) {
-      this.quoteBlock(block)
-    } else if (block.kind === MdBlockKind.RULE) {
-      Divider()
-        .color(this.dividerColor)
-        .strokeWidth(0.5)
-        .width('100%')
-    } else if (this.streaming && this.liveTables?.[index]) {
-      this.liveTableView(index, this.liveTables[index])
-    } else if (!this.streaming && block.kind === MdBlockKind.PARAGRAPH &&
-      block.text.includes('|') && block.text.includes('\n')) {
-      this.tableOrText(block, index, parseMarkdownTable(block.text))
-    } else {
-      this.inlineText(block, this.bodySize, FontWeight.Normal, this.bodyColor())
+    if (!this.mergedFollower(index)) {
+      if (this.mergedStart(index)) {
+        this.mergedTextView(index)
+      } else if (!this.streaming && this.pictures?.has(index)) {
+        this.PictureView(this.pictures?.get(index))
+      } else if (!this.streaming && this.formulas?.has(index)) {
+        this.FormulaView(this.formulas?.get(index))
+      } else if (block.kind === MdBlockKind.HEADING) {
+        this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
+      } else if (block.kind === MdBlockKind.CODE) {
+        this.codeBlock(block, this.blockKey(index))
+      } else if (block.kind === MdBlockKind.LIST_ITEM) {
+        this.listRow(block)
+      } else if (block.kind === MdBlockKind.QUOTE) {
+        this.quoteBlock(block)
+      } else if (block.kind === MdBlockKind.RULE) {
+        Divider()
+          .color(this.dividerColor)
+          .strokeWidth(0.5)
+          .width('100%')
+      } else if (this.streaming && this.liveTables?.[index]) {
+        this.liveTableView(index, this.liveTables[index])
+      } else if (!this.streaming && block.kind === MdBlockKind.PARAGRAPH &&
+        block.text.includes('|') && block.text.includes('\n')) {
+        this.tableOrText(block, index, parseMarkdownTable(block.text))
+      } else {
+        this.inlineText(block, this.bodySize, FontWeight.Normal, this.bodyColor())
+      }
     }
   }
 
@@ -669,6 +901,72 @@ export struct MarkdownView {
     .textAlign(align)
     .copyOption(CopyOptions.LocalDevice)
     .editMenuOptions(this.quoteMenu(block))
+  }
+
+  private mergedSpanSize(span: MergedSpan): number {
+    const base: number = span.headingLevel > 0 ? this.headingSize(span.headingLevel) : this.bodySize;
+    return span.code ? this.inlineCodeSize(base) : base;
+  }
+
+  private mergedSpanLineHeight(span: MergedSpan): number {
+    const base: number = span.headingLevel > 0 ? this.headingSize(span.headingLevel) : this.bodySize;
+    return base * 1.55;
+  }
+
+  /** 相邻段落、标题、列表项合成一个原生可选 Text：符号与正文同一行基线，跨块选区由合并偏移换算引用文本。 */
+  @Builder
+  mergedTextView(start: number) {
+    Text() {
+      ForEach(this.groupSpansByStart(start), (span: MergedSpan, index: number) => {
+        if (span.marker) {
+          Span(span.text)
+            .fontSize(this.bodySize)
+            .fontWeight(FontWeight.Normal)
+            .fontColor(this.accentColor)
+            .lineHeight(this.bodySize * 1.55)
+            .fontFamily(this.bodyFamily)
+        } else if (span.separator) {
+          Span(span.text)
+            .fontSize(this.bodySize)
+            .fontColor(this.bodyColor())
+            .lineHeight(this.bodySize * 1.55)
+            .fontFamily(this.bodyFamily)
+        } else if (span.href.length > 0 && this.linkAvailable(span.href)) {
+          Span(span.text)
+            .fontSize(this.mergedSpanSize(span))
+            .fontWeight((span.bold || span.headingLevel > 0) ? FontWeight.Bold : FontWeight.Normal)
+            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(this.accentColor)
+            .decoration({
+              type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
+              color: this.accentColor
+            })
+            .lineHeight(this.mergedSpanLineHeight(span))
+            .fontFamily(span.code ? this.codeFamily : this.bodyFamily)
+            .onClick((): void => { this.openLink(span.href); })
+        } else {
+          Span(span.text)
+            .fontSize(this.mergedSpanSize(span))
+            .fontWeight((span.bold || span.headingLevel > 0) ? FontWeight.Bold : FontWeight.Normal)
+            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(span.code ? this.accentColor : this.bodyColor())
+            .decoration({
+              type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.None,
+              color: this.bodyColor()
+            })
+            .lineHeight(this.mergedSpanLineHeight(span))
+            .fontFamily(span.code ? this.codeFamily : this.bodyFamily)
+        }
+      }, (span: MergedSpan, index: number): string =>
+        `${index}|${span.text.length}|${span.href.length}|${span.marker ? 1 : 0}|${span.separator ? 1 : 0}`)
+    }
+    .fontSize(this.bodySize)
+    .fontFamily(this.bodyFamily)
+    .lineHeight(this.bodySize * 1.55)
+    .width('100%')
+    .textAlign(TextAlign.Start)
+    .copyOption(CopyOptions.LocalDevice)
+    .editMenuOptions(this.mergedQuoteMenu(start))
   }
 
   private cellBlock(value: string): MdBlock {
@@ -928,13 +1226,22 @@ export struct MarkdownView {
       .width('100%')
   }
 
+  private listMarkerWidth(block: MdBlock): number {
+    const width: number = Math.ceil(block.marker.length * this.bodySize * 0.68);
+    return width > 24 ? width : 24;
+  }
+
   @Builder
   listRow(block: MdBlock) {
     Row({ space: 8 }) {
       Text(block.marker)
         .fontSize(this.bodySize)
+        .fontWeight(FontWeight.Normal)
+        .fontFamily(this.bodyFamily)
+        .lineHeight(this.bodySize * 1.55)
         .fontColor(this.accentColor)
         .textAlign(TextAlign.End)
+        .constraintSize({ minWidth: this.listMarkerWidth(block) })
         .width(24)
       this.inlineText(block, this.bodySize, FontWeight.Normal, this.bodyColor())
     }

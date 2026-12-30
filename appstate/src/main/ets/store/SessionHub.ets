@@ -10534,7 +10534,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       item.progress = asText(phase.value);
     }
   } else if (kind === TrajectoryKind.JOB) {
-    applyTodoSlots(item, data, shape);
+    applyTodoSlots(item, eventType, data, shape);
   } else if (kind === TrajectoryKind.DELIVERABLE) {
     if (eventType !== 'deliverables/presented' || !applyDeliverableSlots(item, data, shape)) {
       return undefined;
@@ -10834,6 +10834,7 @@ function historyWithPrefix(older: TrajectoryItem[], live: TrajectoryItem[]): Tra
           item.workflow !== undefined || previous.workflow !== undefined ||
           item.sessionRecallLabels !== undefined || previous.sessionRecallLabels !== undefined ||
           item.sessionRecallStats !== undefined || previous.sessionRecallStats !== undefined ||
+          item.todoSnapshot !== undefined || previous.todoSnapshot !== undefined ||
           item.humanPrompt === true || previous.humanPrompt === true;
         output[at] = mergeNeeded ? mergeTrajectoryItem(previous, item) : item;
       }
@@ -11389,8 +11390,56 @@ function applyDeliverableSlots(item: TrajectoryItem, data: Object | undefined,
   return true;
 }
 
+/** 待办快照上限：仅接受有限规模的持久 todo/write 列表，超出即整体拒绝。 */
+const TODO_ITEM_LIMIT: number = 256;
+const TODO_CONTENT_LIMIT: number = 1024;
+const TODO_TOTAL_CHAR_LIMIT: number = 65536;
+
+/**
+ * 严格白名单投影持久 todo/write 的待办列表。
+ * 只读取 content（trim 后非空、不超限、去重）与 status（三态），丢弃其他字段；
+ * 任一条目缺失、类型错误、越界或重复即整体拒绝，空数组合法。
+ */
+function todoSnapshotOf(todos: Object[]): TurnTodo[] | undefined {
+  if (todos.length > TODO_ITEM_LIMIT) {
+    return undefined;
+  }
+  const snapshot: TurnTodo[] = [];
+  const titles: Set<string> = new Set<string>();
+  let total: number = 0;
+  for (let i = 0; i < todos.length; i++) {
+    const entry: Object = todos[i];
+    if (!isRecord(entry)) {
+      return undefined;
+    }
+    const rawContent: string | undefined = getString(entry, 'content');
+    const status: string | undefined = getString(entry, 'status');
+    if (rawContent === undefined || status === undefined) {
+      return undefined;
+    }
+    if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') {
+      return undefined;
+    }
+    if (rawContent.length > TODO_CONTENT_LIMIT) {
+      return undefined;
+    }
+    const content: string = rawContent.trim();
+    if (content.length === 0) {
+      return undefined;
+    }
+    if (titles.has(content)) { return undefined; }
+    titles.add(content);
+    total += content.length;
+    if (total > TODO_TOTAL_CHAR_LIMIT) {
+      return undefined;
+    }
+    snapshot.push({ content: content, status: status });
+  }
+  return snapshot;
+}
+
 /** 任务清单类事件的槽位填充（`array<{content,status}>`） */
-function applyTodoSlots(item: TrajectoryItem, data: Object | undefined,
+function applyTodoSlots(item: TrajectoryItem, eventType: string, data: Object | undefined,
   shape: SessionEventShape): void {
   const list: ResolvedSlot = resolveSlot(data, shape, ContentSlot.TODO_LIST);
   if (!list.found || !Array.isArray(list.value)) {
@@ -11412,6 +11461,13 @@ function applyTodoSlots(item: TrajectoryItem, data: Object | undefined,
   item.title = `任务清单（${done}/${todos.length}）`;
   item.progress = item.title;
   item.percent = todos.length === 0 ? -1 : Math.round(done * 100 / todos.length);
+  // 仅已持久化的 todo/write 事件赋值快照；旧 body/title/progress/percent 保持不变。
+  if (eventType === 'todo/write') {
+    const snapshot: TurnTodo[] | undefined = todoSnapshotOf(todos);
+    if (snapshot !== undefined) {
+      item.todoSnapshot = snapshot;
+    }
+  }
 }
 
 /** 上游呈现家族（`dshcompat.EventFamily`）→ 本层轨迹枚举 */

@@ -4,10 +4,13 @@
  */
 import { SessionHub } from 'appstate';
 import type { LiveAssistantView } from 'appstate';
+import { UIContext } from '@kit.ArkUI';
 import { Light } from './MobileTheme';
 import { MarkdownView } from './MarkdownView';
 
 const LIVE_HANDOFF_GRACE_MS: number = 400;
+/** 思考结束收起动画：约 240ms 缓出，仅预览容器高度与透明度收缩，不牵动正文。 */
+const REASON_COLLAPSE_MS: number = 240;
 /** 思考区固定预览行数：按当前正文字号换算高度，随字号一起变化。 */
 const REASON_VIEWPORT_LINES: number = 4;
 /** 自动跟随时的有界尾部预算，避免长思考每帧全量渲染。 */
@@ -35,6 +38,9 @@ export struct MobileLiveAssistant {
   @Prop @Watch('onDurableChanged') private durableBody: string = '';
   @Prop @Watch('onDurableChanged') private durableReasoning: string = '';
   onGrow: () => void = (): void => {};
+  /** 思考已结束时点击查看：由外层用独立沉浸光感浮窗展示模型实际给出的完整思考文本。 */
+  onOpenReasoning: (text: string, session: string, hostKey: string) => void =
+    (_text: string, _session: string, _hostKey: string): void => {};
 
   @State private liveAttempt: string = '';
   @State private liveBody: string = '';
@@ -44,6 +50,8 @@ export struct MobileLiveAssistant {
   @State private reasoningActive: boolean = false;
   @State private liveReasonFull: boolean = false;
   @State private liveReasonFollow: boolean = true;
+  @State private reasonCollapseActive: boolean = false;
+  @State private reasonCollapseScale: number = 1;
 
   private pendingAttempt: string = '';
   private pendingBody: string = '';
@@ -65,6 +73,7 @@ export struct MobileLiveAssistant {
   private paceTimer: number = -1;
   private paceToken: number = 0;
   private paceFramesLeft: number = 0;
+  private reasonCollapseToken: number = 0;
 
   aboutToAppear(): void {
     this.syncWatch();
@@ -115,6 +124,7 @@ export struct MobileLiveAssistant {
   private stopWatch(clearState: boolean): void {
     this.watchToken++;
     this.watching = false;
+    this.cancelReasonCollapse();
     const stop: (() => void) | undefined = this.disposeWatch;
     this.disposeWatch = undefined;
     this.boundSession = '';
@@ -141,6 +151,7 @@ export struct MobileLiveAssistant {
   }
 
   private resetLiveState(): void {
+    this.cancelReasonCollapse();
     if (this.liveAttempt.length > 0) { this.liveAttempt = ''; }
     if (this.liveBody.length > 0) { this.liveBody = ''; }
     if (this.liveReasoning.length > 0) { this.liveReasoning = ''; }
@@ -149,6 +160,81 @@ export struct MobileLiveAssistant {
     this.reasoningActive = false;
     this.liveReasonFull = false;
     this.liveReasonFollow = true;
+  }
+
+  /** 立即终止思考预览收起动画并复位；换会话、重试、落盘、隐藏和结束清理都走这里。 */
+  private cancelReasonCollapse(): void {
+    this.reasonCollapseToken++;
+    if (this.reasonCollapseActive) {
+      this.reasonCollapseActive = false;
+    }
+    if (this.reasonCollapseScale !== 1) {
+      this.reasonCollapseScale = 1;
+    }
+  }
+
+  /** 思考结束：正在显示的四行预览用原生动画缓出收起高度与透明度，正文不受影响。 */
+  private collapseReasonPreview(): void {
+    if (!this.liveReasonOpen) {
+      return;
+    }
+    this.liveReasonOpen = false;
+    this.liveReasonFull = false;
+    this.liveReasonFollow = true;
+    this.cancelReasonCollapse();
+    if (this.liveReasoning.length === 0) {
+      return;
+    }
+    this.reasonCollapseActive = true;
+    this.reasonCollapseScale = 1;
+    const token: number = ++this.reasonCollapseToken;
+    const ui: UIContext = this.getUIContext();
+    ui.animateTo({
+      duration: REASON_COLLAPSE_MS,
+      curve: Curve.EaseOut,
+      onFinish: (): void => {
+        this.finishReasonCollapse(token);
+      }
+    }, (): void => {
+      this.reasonCollapseScale = 0;
+    });
+  }
+
+  /** 动画收尾校验令牌，旧回调或已被取消的收起不得清理新状态。 */
+  private finishReasonCollapse(token: number): void {
+    if (token !== this.reasonCollapseToken || !this.reasonCollapseActive) {
+      return;
+    }
+    this.reasonCollapseToken++;
+    this.reasonCollapseActive = false;
+    this.reasonCollapseScale = 1;
+    if (!this.liveReasonOpen && this.liveReasoning.length > 0) {
+      this.liveReasoning = '';
+    }
+  }
+
+  /** 预览容器高度：正常为四行视口高度，收起动画期间随比例缩至零。 */
+  private reasonPreviewHeight(): number {
+    const base: number = this.reasoningViewportHeight();
+    if (!this.reasonCollapseActive) {
+      return base;
+    }
+    return base * this.reasonPreviewOpacity();
+  }
+
+  /** 预览容器透明度：收起动画期间与高度同步由 1 缓出到 0。 */
+  private reasonPreviewOpacity(): number {
+    if (!this.reasonCollapseActive) {
+      return 1;
+    }
+    const scale: number = this.reasonCollapseScale;
+    if (scale <= 0) {
+      return 0;
+    }
+    if (scale >= 1) {
+      return 1;
+    }
+    return scale;
   }
 
   private clearLiveNow(): void {
@@ -196,7 +282,8 @@ export struct MobileLiveAssistant {
       if (this.pendingAttempt.length === 0 || (this.pendingBody.length === 0 && this.pendingReasoning.length === 0)) {
         // 回到页面立即回放 undefined 时没有当前 attempt 的 pending，旧局部正文必须清掉而非继续展示。
         if (this.liveAttempt.length > 0 || this.liveBody.length > 0 || this.liveReasoning.length > 0
-          || this.hasReasoning || this.liveReasonOpen || this.reasoningActive || this.liveReasonFull) {
+          || this.hasReasoning || this.liveReasonOpen || this.reasoningActive || this.liveReasonFull
+          || this.reasonCollapseActive) {
           this.clearLiveNow();
         }
         return;
@@ -205,20 +292,12 @@ export struct MobileLiveAssistant {
         this.clearLiveNow();
         return;
       }
-      // 收到结束事件：自动收起一次，同时保留已完成思考供宽限期回看。
+      // 收到结束事件：思考结束，正在显示的预览走原生收起动画，宽限期内保留完整思考入口。
       if (this.hasReasoning === true) {
         this.reasoningActive = false;
-        if (!this.reasoningAutoCollapsed) {
-          this.reasoningAutoCollapsed = true;
-          if (this.liveReasonOpen && !this.reasoningUserToggled) {
-            this.liveReasonOpen = false;
-            this.liveReasonFull = false;
-            this.liveReasoning = '';
-            this.liveReasonFollow = true;
-          }
-        }
-        if (this.liveReasonOpen && this.liveReasonFull && this.liveReasoning !== this.latestReasoning) {
-          this.liveReasoning = this.latestReasoning;
+        this.reasoningAutoCollapsed = true;
+        if (this.liveReasonOpen) {
+          this.collapseReasonPreview();
         }
       }
       this.scheduleGraceClear();
@@ -231,6 +310,7 @@ export struct MobileLiveAssistant {
     const attemptChanged: boolean = view.attemptId !== this.pendingAttempt;
     if (attemptChanged) {
       this.cancelPacing();
+      this.cancelReasonCollapse();
       this.pendingAttempt = view.attemptId;
       this.baselineDurableBody = this.durableBody;
       this.baselineDurableReasoning = this.durableReasoning;
@@ -268,6 +348,7 @@ export struct MobileLiveAssistant {
     this.latestReasoning = reasoning;
     if (this.officialCoversLive()) {
       this.cancelPacing();
+      this.cancelReasonCollapse();
       if (this.liveBody.length > 0) { this.liveBody = ''; }
       if (this.liveReasoning.length > 0) { this.liveReasoning = ''; }
       if (this.liveReasonOpen) { this.liveReasonOpen = false; }
@@ -278,20 +359,20 @@ export struct MobileLiveAssistant {
       return;
     }
     let grew: boolean = false;
+    let collapseAfterBody: boolean = false;
     if (this.liveBody !== body) {
       const bodyBegan: boolean = hadReasoning && reasoningPresence && previousBodyLength === 0
         && body.length > 0 && !this.reasoningAutoCollapsed;
       if (bodyBegan) {
         this.reasoningAutoCollapsed = true;
-        if (this.liveReasonOpen && !this.reasoningUserToggled) {
-          this.liveReasonOpen = false;
-          this.liveReasonFull = false;
-          this.liveReasoning = '';
-          this.liveReasonFollow = true;
-        }
+        collapseAfterBody = this.liveReasonOpen;
       }
       if (this.applyStreamBody(body, priorTarget, attemptChanged)) {
         grew = true;
+      }
+      // 正文先落节点再启动预览收起，两者互不绑定动画。
+      if (collapseAfterBody) {
+        this.collapseReasonPreview();
       }
     } else if (this.paceTimer >= 0) {
       this.cancelPacing();
@@ -302,6 +383,7 @@ export struct MobileLiveAssistant {
     }
     let previewRequested: boolean = false;
     if (!reasoningPresence) {
+      this.cancelReasonCollapse();
       if (this.liveReasonOpen) {
         this.liveReasonOpen = false;
         grew = true;
@@ -318,6 +400,7 @@ export struct MobileLiveAssistant {
         this.reasoningUserToggled = false;
         if (active) {
           // 新思考默认展开，仅用有界尾部预览随流滚动，避免长思考逐帧全量重排。
+          this.cancelReasonCollapse();
           this.liveReasonOpen = true;
           this.liveReasonFull = false;
           this.liveReasonFollow = true;
@@ -325,6 +408,7 @@ export struct MobileLiveAssistant {
           previewRequested = true;
           grew = true;
         } else {
+          this.cancelReasonCollapse();
           this.liveReasonOpen = false;
           this.liveReasonFull = false;
           this.liveReasonFollow = true;
@@ -335,6 +419,7 @@ export struct MobileLiveAssistant {
         const activeChanged: boolean = active !== previousActive;
         if (activeChanged && active) {
           this.reasoningAutoCollapsed = false;
+          this.cancelReasonCollapse();
           if (!this.liveReasonOpen && !this.reasoningUserToggled) {
             this.liveReasonOpen = true;
             this.liveReasonFull = false;
@@ -346,11 +431,8 @@ export struct MobileLiveAssistant {
         }
         if (activeChanged && !active && !this.reasoningAutoCollapsed) {
           this.reasoningAutoCollapsed = true;
-          if (this.liveReasonOpen && !this.reasoningUserToggled) {
-            this.liveReasonOpen = false;
-            this.liveReasonFull = false;
-            this.liveReasoning = '';
-            this.liveReasonFollow = true;
+          if (this.liveReasonOpen) {
+            this.collapseReasonPreview();
             grew = true;
           }
         }
@@ -539,8 +621,17 @@ export struct MobileLiveAssistant {
   }
 
   private toggleReasoning(): void {
+    if (!this.reasoningActive) {
+      // 思考已结束（正文输出中或宽限期已落盘历史）：交外层沉浸光感浮窗展示完整思考，不原地展开。
+      const full: string = this.latestReasoning;
+      if (full.length > 0) {
+        this.onOpenReasoning(full, this.sessionId, this.hostKey);
+      }
+      return;
+    }
     const next: boolean = !this.liveReasonOpen;
     this.reasoningUserToggled = true;
+    this.cancelReasonCollapse();
     this.liveReasonOpen = next;
     this.liveReasonFull = next;
     this.liveReasoning = next ? this.latestReasoning : '';
@@ -1166,7 +1257,7 @@ export struct MobileLiveAssistant {
       if (this.showsLive()) {
         Column({ space: 6 }) {
           if (this.hasReasoning) {
-            Column({ space: 4 }) {
+            Column() {
               Row({ space: 6 }) {
                 Text(this.reasoningActive ? $r('app.string.chat_thinking') : $r('app.string.chat_thought'))
                   .fontSize(14)
@@ -1174,42 +1265,51 @@ export struct MobileLiveAssistant {
                 SymbolGlyph($r('sys.symbol.chevron_right'))
                   .fontSize(11)
                   .fontColor([Light.TEXT_SECONDARY])
-                  .rotate({ angle: this.liveReasonOpen ? 90 : 0 })
+                  .rotate({ angle: this.liveReasonOpen ? 90 : (this.reasonCollapseActive ? 90 * this.reasonPreviewOpacity() : 0) })
               }
               .constraintSize({ minHeight: 38, minWidth: 94 })
               .accessibilityGroup(true)
+              .id('mobile-reasoning-live')
               .accessibilityDescription(this.liveReasonOpen ? $r('app.string.chat_collapse') : $r('app.string.chat_expand'))
               .onClick((): void => { this.toggleReasoning(); })
-              if (this.liveReasonOpen) {
-                Scroll(this.reasonScroller) {
-                  Text(this.liveReasoning)
-                    .fontFamily(this.bodyFamily)
-                    .fontSize(this.reasoningFontSize())
-                    .lineHeight(this.reasoningLineHeight())
-                    .fontColor(Light.TEXT_SECONDARY)
-                    .copyOption(CopyOptions.LocalDevice)
-                    .width('100%')
-                    .constraintSize({ minHeight: this.reasoningViewportHeight() })
-                    .padding({ top: 3, bottom: 3 })
-                    .onAreaChange((_oldArea: Area, _newArea: Area): void => {
-                      this.onReasoningAreaChanged();
-                    })
+              if (this.liveReasonOpen || this.reasonCollapseActive) {
+                Column() {
+                  Scroll(this.reasonScroller) {
+                    Text(this.liveReasoning)
+                      .fontFamily(this.bodyFamily)
+                      .fontSize(this.reasoningFontSize())
+                      .lineHeight(this.reasoningLineHeight())
+                      .fontColor(Light.TEXT_SECONDARY)
+                      .copyOption(CopyOptions.LocalDevice)
+                      .width('100%')
+                      .constraintSize({ minHeight: this.reasoningViewportHeight() })
+                      .padding({ top: 3, bottom: 3 })
+                      .onAreaChange((_oldArea: Area, _newArea: Area): void => {
+                        this.onReasoningAreaChanged();
+                      })
+                  }
+                  .width('100%')
+                  .constraintSize({ maxHeight: this.reasoningViewportHeight() })
+                  .align(Alignment.TopStart)
+                  .scrollable(ScrollDirection.Vertical)
+                  .scrollBar(BarState.Off)
+                  .edgeEffect(EdgeEffect.None)
+                  .nestedScroll({
+                    scrollForward: NestedScrollMode.SELF_FIRST,
+                    scrollBackward: NestedScrollMode.SELF_FIRST
+                  })
+                  .onScroll((_xOffset: number, _yOffset: number): void => {
+                    this.onReasoningScroll();
+                  })
+                  .border({ width: { left: 2 }, color: Light.DIVIDER })
+                  .padding({ left: 12 })
                 }
                 .width('100%')
-                .constraintSize({ maxHeight: this.reasoningViewportHeight() })
-                .align(Alignment.TopStart)
-                .scrollable(ScrollDirection.Vertical)
-                .scrollBar(BarState.Off)
-                .edgeEffect(EdgeEffect.None)
-                .nestedScroll({
-                  scrollForward: NestedScrollMode.SELF_FIRST,
-                  scrollBackward: NestedScrollMode.SELF_FIRST
-                })
-                .onScroll((_xOffset: number, _yOffset: number): void => {
-                  this.onReasoningScroll();
-                })
-                .border({ width: { left: 2 }, color: Light.DIVIDER })
-                .padding({ left: 12 })
+                .id('mobile-reasoning-collapse')
+                .height(this.reasonPreviewHeight())
+                .margin({ top: 4 * this.reasonPreviewOpacity() })
+                .opacity(this.reasonPreviewOpacity())
+                .clip(true)
               }
             }
             .width('100%')

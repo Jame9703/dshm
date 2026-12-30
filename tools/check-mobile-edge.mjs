@@ -465,8 +465,19 @@ export function judge(source) {
     && list.includes('visible: this.active && this.appForegroundActive && this.detailOpen,')
     && list.includes('durableBody: this.liveDurableTailBody(),')
     && list.includes('durableReasoning: this.liveDurableTailReasoning(),')
-    && list.includes('onGrow: this.liveAssistantGrow'),
-    '尾部输入浮层留白占位必须保留 detailComposerContentHeight() + 12，并挂载绑定当前会话、可见态与增长回调的 MobileLiveAssistant 实时占位');
+    && list.includes('onGrow: this.liveAssistantGrow')
+    && list.includes('onOpenReasoning: this.liveReasoningOpen'),
+    '尾部输入浮层留白占位必须保留 detailComposerContentHeight() + 12，并挂载绑定当前会话、可见态与增长/思考浮窗回调的 MobileLiveAssistant 实时占位');
+  require(list.includes('onOpenReasoning: this.liveReasoningOpen')
+    && source.includes('private liveReasoningOpen: (text: string, session: string, hostKey: string) => void =')
+    && source.includes('(text: string, session: string, hostKey: string): void => { this.openReasoningPreview(text, session, hostKey); };')
+    && source.includes('private openConversationReasoning(entry: ConversationEntry): void {')
+    && source.includes("if (entry.role !== 'assistant' || !this.cachedEntries.includes(entry)) { return; }")
+    && source.includes('this.openReasoningPreview(entry.reasoning, this.composerSession, this.liveHostKey());')
+    && source.includes('.onClick(() => { this.openConversationReasoning(entry); })')
+    && source.includes("} else if (this.sheet === 'reasoningPreview' && this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) {\n        this.ReasoningPreviewContent()")
+    && !source.includes('Text(entry.reasoning)') && !source.includes('expandedReasons') && !source.includes('isReasoningExpanded'),
+    '尾部实时思考入口必须接到真实思考过程沉浸浮窗，历史思考按原条目校验原会话打开且不再原地展开');
   require(source.includes('private onLiveAssistantGrow(): void {')
     && source.includes('if (!this.detailTailAtViewportEnd()) {\n      return;\n    }\n    this.scrollConversationToBottom(true);')
     && source.includes('private detailTailAtViewportEnd(): boolean {')
@@ -713,6 +724,19 @@ function selfTest(shell) {
       'durableReasoning: this.liveDurableTailReasoning(),', "durableReasoning: '',")],
     ['尾部实时占位丢失尾端贴底复核', () => replaceOnce(shell,
       'if (!this.detailTailAtViewportEnd()) {', 'if (false) {')],
+    ['尾部实时占位未接思考浮窗回调', () => inView(shell,
+      'onOpenReasoning: this.liveReasoningOpen', 'onOpenReasoning: (_text: string, _session: string, _hostKey: string): void => {}')],
+    ['实时思考浮窗桥接丢失', () => replaceOnce(shell,
+      '(text: string, session: string, hostKey: string): void => { this.openReasoningPreview(text, session, hostKey); };', '(): void => {};')],
+    ['历史思考入口退回旧文本形参', () => replaceOnce(shell,
+      '.onClick(() => { this.openConversationReasoning(entry); })', '.onClick(() => { this.openConversationReasoning(entry.reasoning); })')],
+    ['历史思考入口未校验原条目会话', () => replaceOnce(shell,
+      "if (entry.role !== 'assistant' || !this.cachedEntries.includes(entry)) { return; }", 'if (false) { return; }')],
+    ['思考浮窗未挂真实内容层', () => replaceOnce(shell,
+      "} else if (this.sheet === 'reasoningPreview' && this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) {\n        this.ReasoningPreviewContent()",
+      "} else if (false) {\n        this.ReasoningPreviewContent()")],
+    ['思考浮窗退回原地展开旧状态', () => replaceOnce(shell,
+      'private cachedEntries: ConversationEntry[] = [];', 'private cachedEntries: ConversationEntry[] = [];\n  private expandedReasons: string[] = [];')],
     ['列表顶部扩展缺失（退回满高）', () => inView(shell, '.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', ".height('100%')")],
     ['列表顶部扩展量写死', () => inView(shell, '.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', '.height(`calc(100% + 64vp)`)')],
     ['列表顶部扩展方向错误', () => inView(shell, '.height(`calc(100% + ${this.conversationTopExtension()}vp)`)', '.height(`calc(100% - ${this.conversationTopExtension()}vp)`)')],

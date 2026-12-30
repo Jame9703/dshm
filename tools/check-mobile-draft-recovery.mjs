@@ -353,7 +353,7 @@ function buildHarness() {
   const body = shell.slice(shell.indexOf('export struct MobileShell'));
   const names = ['restoreCurrentMobileDrafts', 'activeDraftNeedsAttachments', 'noteMobileDraftAttachments',
     'noteSessionDraftAttachmentAdded', 'persistMobileDraft', 'persistActiveMobileDrafts',
-    'clearMobileDraftRow', 'restoreMobileDraft', 'flushMobileDraftsNow', 'selectComposer',
+    'clearMobileDraftRow', 'restoreMobileDraft', 'flushMobileDraftsNow', 'selectComposer', 'clearReasoningPreview',
     'editSessionInput', 'editHomeInput', 'acknowledgeSessionInput', 'removeAttachment',
     'writeHomeDictationPreview', 'restoreHomeDictationPreview', 'editorForRaw', 'composerRawText',
     'composerDisplayCaret', 'displayRangeEditable', 'applyComposerSelection'];

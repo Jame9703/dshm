@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mobile_reasoning_title",
+      "value": "思考过程"
+    },
+    {
+      "name": "mobile_reasoning_subtitle",
+      "value": "模型返回的思考内容"
+    },
+    {
+      "name": "mobile_reasoning_copy",
+      "value": "复制"
+    }
+  ]
+}

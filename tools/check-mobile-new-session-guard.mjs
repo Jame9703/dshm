@@ -43,7 +43,7 @@ function verifyStatic(source) {
 function compile(source) {
   const names = ['confirmNewSession', 'newSessionCurrent', 'invalidateNewSessionConfirm',
     'openNewSessionSheet', 'closeSheet', 'onFeatureSheetWillDisappear', 'resetSheetState', 'clearUploadReport',
-    'clearToolDetail', 'clearToolDetailReturn'];
+    'clearToolDetail', 'clearToolDetailReturn', 'clearReasoningPreview'];
   const code = ['class Shell {', ...names.map(name => method(source, name)), '}', 'Shell'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), {
     setAccountBrowserLogin: () => {},

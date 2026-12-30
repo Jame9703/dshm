@@ -13,6 +13,7 @@ import type { WorkflowInfo } from './Workflow';
 import { mergeWorkflowInfo } from './Workflow';
 import { mergeQuestionReply } from './QuestionReply';
 import type { AnsweredQuestion } from './QuestionReply';
+import type { TurnTodo } from './SessionActivity';
 
 /** 角色 */
 export enum Speaker {
@@ -200,6 +201,8 @@ export interface TrajectoryItem {
   compaction?: CompactionInfo;
   /** .52 tool-workflow 运行记录；WORKFLOW 条目使用，缺 run-start 时不产生条目。 */
   workflow?: WorkflowInfo;
+  /** 仅已持久化的 todo/write 事件经严格白名单校验后赋值；其余条目绝不携带。 */
+  todoSnapshot?: TurnTodo[];
   /** 工具状态（仅 TOOL） */
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
@@ -615,6 +618,16 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
         merged.toolChangeTurn = changeReceipt.turn;
       }
     }
+  }
+  // 持久 todo/write 快照：合并与分页拼接时保留，后到的合法快照优先，复制为独立数组防共享变更。
+  const todoSnapshot: TurnTodo[] | undefined = next.todoSnapshot !== undefined
+    ? next.todoSnapshot : previous.todoSnapshot;
+  if (todoSnapshot !== undefined) {
+    const copiedTodos: TurnTodo[] = [];
+    for (let i = 0; i < todoSnapshot.length; i++) {
+      copiedTodos.push({ content: todoSnapshot[i].content, status: todoSnapshot[i].status });
+    }
+    merged.todoSnapshot = copiedTodos;
   }
   merged.fileSize = next.fileSize > 0 ? next.fileSize : previous.fileSize;
   if (next.kind === TrajectoryKind.GOAL) {

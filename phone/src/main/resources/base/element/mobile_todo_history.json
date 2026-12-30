@@ -1,0 +1,88 @@
+{
+  "string": [
+    {
+      "name": "mobile_todo_history_title",
+      "value": "待办清单"
+    },
+    {
+      "name": "mobile_todo_history_progress",
+      "value": "%d/%d 已完成"
+    },
+    {
+      "name": "mobile_todo_history_baseline_initial",
+      "value": "首次记录"
+    },
+    {
+      "name": "mobile_todo_history_baseline_previous",
+      "value": "与上次清单相比"
+    },
+    {
+      "name": "mobile_todo_history_baseline_unavailable",
+      "value": "旧清单不可用"
+    },
+    {
+      "name": "mobile_todo_history_added",
+      "value": "新增 %d"
+    },
+    {
+      "name": "mobile_todo_history_updated",
+      "value": "更新 %d"
+    },
+    {
+      "name": "mobile_todo_history_removed",
+      "value": "移除 %d"
+    },
+    {
+      "name": "mobile_todo_history_no_changes",
+      "value": "清单没有变化"
+    },
+    {
+      "name": "mobile_todo_history_empty",
+      "value": "任务清单为空"
+    },
+    {
+      "name": "mobile_todo_history_unchanged",
+      "value": "%d 项未变化"
+    },
+    {
+      "name": "mobile_todo_history_expand",
+      "value": "展开未变化项目"
+    },
+    {
+      "name": "mobile_todo_history_collapse",
+      "value": "收起未变化项目"
+    },
+    {
+      "name": "mobile_todo_history_change_added",
+      "value": "新增"
+    },
+    {
+      "name": "mobile_todo_history_change_updated",
+      "value": "状态变化"
+    },
+    {
+      "name": "mobile_todo_history_change_moved",
+      "value": "顺序调整"
+    },
+    {
+      "name": "mobile_todo_history_change_removed",
+      "value": "移除"
+    },
+    {
+      "name": "mobile_todo_history_status_completed",
+      "value": "已完成"
+    },
+    {
+      "name": "mobile_todo_history_status_in_progress",
+      "value": "进行中"
+    },
+    {
+      "name": "mobile_todo_history_status_pending",
+      "value": "待处理"
+    },
+    {
+      "name": "mobile_todo_history_arrow",
+      "value": "→"
+    }
+  ]
+}

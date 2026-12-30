@@ -79,6 +79,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileTerminalReceipt.ets',
   'mobile/MobileTerminalReceiptCard.ets',
   'mobile/MobileWebCard.ets',
+  'mobile/MobileTodoHistory.ets',
+  'mobile/MobileTodoHistoryCard.ets',
   'mobile/MobileWebResult.ets',
   'mobile/MobileCommandCard.ets',
   'mobile/MobileCommandResult.ets',
