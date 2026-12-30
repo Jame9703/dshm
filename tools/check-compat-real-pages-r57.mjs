@@ -17,6 +17,9 @@
  *              相同 name 不同 form、hidden peers、DOM 隔离不误触；
  *   SAFETY     role=radio/孤立/无名/不完整无标签/跨容器不安全 radio、多选组(fieldset|同名) / mixed / 缺标签
  *              → unsupported 且 e2e 整面回退；
+ *   ARIA-ROLE  标准 role=tablist/tabpanel/radiogroup → section、role=tab → button（含 a/div、aria-label、disabled）；
+ *              radiogroup 内原生同名 radio 复用既有 radioGroup 投影；未知角色仍 unknown-role、
+ *              自定义 ARIA radio 仍 radio unsupported、页签节点超限仍 node-limit 整面回退；
  *   LABEL      邻近文本 / placeholder / label[for] 回退；选项文本不污染标题；重复标题去除；
  *   LEGACY     独立适配器默认保持 legacy checkbox kind；configureWireProjection 后投影为 switch。
  *
@@ -1942,6 +1945,144 @@ function testRadioGroups(compatSrc, core, problems) {
 
 // ───────────────────────────── privacy / 配置路径 / 协议回退 ─────────────────────────────
 
+function testAriaRoles(compatSrc, core, problems) {
+  const fail = (tag, msg) => problems.push(`${tag} ${msg}`);
+  const moduleApi = loadCompatModule(compatSrc);
+  const DOM_NAME = 'aria-mode-r813';
+
+  // 正例：标准 ARIA tablist/tab/tabpanel + radiogroup 内含原生同名 radio（既有分组投影）。
+  {
+    const env = createFakeEnv();
+    const { el } = env;
+    const tabBasic = el('button', { type: 'button', role: 'tab', 'aria-selected': 'true', 'aria-controls': 'panel-basic' }, ['常规']);
+    const tabPro = el('button', { type: 'button', role: 'tab', 'aria-selected': 'false' }, ['高级']);
+    const tabLink = el('a', { role: 'tab', href: '#panel-pro' }, ['实验']);
+    const tabDiv = el('div', { role: 'tab', 'aria-selected': 'false', 'aria-disabled': 'true' }, ['禁用页签']);
+    const tabList = el('div', { role: 'tablist', 'aria-label': '设置页签' }, [tabBasic, tabPro, tabLink, tabDiv]);
+    const panelBasic = el('div', { role: 'tabpanel', 'aria-label': '常规面板' }, [
+      el('p', {}, ['常规内容']),
+      el('button', { type: 'button' }, ['保存'])
+    ]);
+    const rBasic = el('input', { type: 'radio', name: DOM_NAME, value: 'basic', checked: true }, []);
+    const rCompat = el('input', { type: 'radio', name: DOM_NAME, value: 'compat' }, []);
+    const radioGroup = el('div', { role: 'radiogroup', 'aria-label': '运行模式' }, [
+      el('label', {}, [rBasic, '标准模式']),
+      el('label', {}, [rCompat, '兼容模式'])
+    ]);
+    const panelPro = el('div', { role: 'tabpanel', 'aria-label': '高级面板' }, [radioGroup]);
+    const root = el('div', {}, [tabList, panelBasic, panelPro]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('[ARIA-ROLE]', `ARIA 页签/单选组页应 ready，实际 ${meta.status}/${meta.reason}`);
+      ui.dispose();
+      return;
+    }
+    const nodes = treeMessage.nodes;
+    for (const node of nodes) {
+      if (!ALLOWED_HOST_KINDS.has(node.kind)) fail('[ARIA-ROLE]', `未知 kind ${node.kind}`);
+      if (node.kind === 'unsupported') fail('[ARIA-ROLE]', `ARIA 页签/单选组不应出现 unsupported: ${node.reason}`);
+    }
+    const listNode = byLabel(nodes, '设置页签', 'section');
+    if (!listNode) fail('[ARIA-ROLE]', 'tablist 未映射为 section 或 aria-label 丢失');
+    const basicTab = byLabel(nodes, '常规', 'button');
+    const proTab = byLabel(nodes, '高级', 'button');
+    const linkTab = byLabel(nodes, '实验', 'button');
+    const disabledTab = byLabel(nodes, '禁用页签', 'button');
+    if (!basicTab || !proTab || !linkTab || !disabledTab) {
+      fail('[ARIA-ROLE]', 'tab 未映射为 button 或可访问名称丢失');
+    } else {
+      if (basicTab.disabled !== false || proTab.disabled !== false) fail('[ARIA-ROLE]', '普通 tab 不应为 disabled');
+      if (disabledTab.disabled !== true) fail('[ARIA-ROLE]', 'aria-disabled tab 未保留 disabled 状态');
+      if (listNode && (basicTab.parentId !== listNode.id || proTab.parentId !== listNode.id)) {
+        fail('[ARIA-ROLE]', 'tab 应挂在 tablist 容器下');
+      }
+    }
+    if (!byLabel(nodes, '常规面板', 'section') || !byLabel(nodes, '高级面板', 'section')) {
+      fail('[ARIA-ROLE]', 'tabpanel 未映射为 section 或 aria-label 丢失');
+    }
+    const modeGroup = byLabel(nodes, '运行模式', 'section');
+    if (!modeGroup) fail('[ARIA-ROLE]', 'radiogroup 未映射为 section 或 aria-label 丢失');
+    const basicRadio = byLabel(nodes, '标准模式', 'radio');
+    const compatRadio = byLabel(nodes, '兼容模式', 'radio');
+    if (!basicRadio || !compatRadio) {
+      fail('[ARIA-ROLE]', 'radiogroup 内原生 radio 未映射为 radio（父角色丢失子树）');
+    } else {
+      if (basicRadio.checked !== true || compatRadio.checked !== false) fail('[ARIA-ROLE]', 'radiogroup 内 radio checked 异常');
+      if (basicRadio.radioGroup !== compatRadio.radioGroup || !/^rg-[a-z0-9]{1,12}$/.test(String(basicRadio.radioGroup))) {
+        fail('[ARIA-ROLE]', 'radiogroup 内 radio 未共享既有 radioGroup');
+      }
+      if (modeGroup && (basicRadio.parentId !== modeGroup.id || compatRadio.parentId !== modeGroup.id)) {
+        fail('[ARIA-ROLE]', 'radiogroup 内 radio 应挂在 radiogroup 容器下');
+      }
+    }
+    if (env.pushedRaw.join('\n').includes(DOM_NAME)) fail('[ARIA-ROLE]', 'radiogroup 内 DOM name 泄漏到推送');
+    const accepted = acceptProjectedTree(core, treeMessage);
+    if (!accepted.out.mirrored || accepted.out.tree.status !== 'ready') {
+      fail('[ARIA-ROLE]', `coordinator 未接管 ARIA 页签树（code=${accepted.out.code} status=${accepted.out.tree.status}）`);
+    } else {
+      const wireTab = accepted.out.tree.nodes.find((node) => node.label === '常规');
+      if (!wireTab || wireTab.kind !== 'button') fail('[ARIA-ROLE]', 'ArkTS 未映射 tab 为 button');
+    }
+    ui.dispose();
+  }
+
+  // 反例：未知角色（近似角色名）仍按 unknown-role 拒绝，不放宽未知角色兜底。
+  {
+    const env = createFakeEnv();
+    const root = env.el('div', {}, [
+      env.el('div', { role: 'tablist-bogus', 'aria-label': '伪页签' }, ['x']),
+      ...makeFillers(env, 20)
+    ]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('[ARIA-NEG]', `未知角色页应 ready（单节点 unsupported），实际 ${meta.status}/${meta.reason}`);
+    } else {
+      if (!treeMessage.nodes.some((node) => node.kind === 'unsupported' && node.reason === 'unknown-role')) {
+        fail('[ARIA-NEG]', '未知角色必须保留 unknown-role unsupported');
+      }
+      if (treeMessage.nodes.some((node) => node.kind === 'button' && node.label === 'x')) {
+        fail('[ARIA-NEG]', '未知角色不得映射为 button');
+      }
+    }
+    ui.dispose();
+  }
+
+  // 反例：radiogroup 内自定义 ARIA radio 无原生同名成组，保持既有 radio unsupported。
+  {
+    const env = createFakeEnv();
+    const custom = env.el('div', { role: 'radio', 'aria-checked': 'true', 'aria-label': '自定义单选' }, []);
+    const root = env.el('div', {}, [
+      env.el('div', { role: 'radiogroup', 'aria-label': '自定义组' }, [custom]),
+      ...makeFillers(env, 20)
+    ]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('[ARIA-NEG]', `自定义 radio 页应 ready（单节点 unsupported），实际 ${meta.status}/${meta.reason}`);
+    } else {
+      if (treeMessage.nodes.some((node) => node.kind === 'radio')) {
+        fail('[ARIA-NEG]', '自定义 ARIA radio 不得映射为 kind=radio');
+      }
+      if (!treeMessage.nodes.some((node) => node.kind === 'unsupported' && node.reason === 'radio')) {
+        fail('[ARIA-NEG]', '自定义 ARIA radio 必须保留 radio unsupported');
+      }
+    }
+    ui.dispose();
+  }
+
+  // 反例：tablist 页签超过节点上限时仍整页 node-limit 回退。
+  {
+    const env = createFakeEnv();
+    const tabs = [];
+    for (let i = 0; i < 300; i += 1) tabs.push(env.el('button', { type: 'button', role: 'tab' }, ['页签 ' + i]));
+    const root = env.el('div', {}, [env.el('div', { role: 'tablist' }, tabs)]);
+    const { ui, meta } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'unsupported' || meta.reason !== 'node-limit') {
+      fail('[ARIA-NEG]', `超限页签应整面 node-limit 回退，实际 ${meta.status}/${meta.reason}`);
+    }
+    ui.dispose();
+  }
+}
+
 function testPrivacyAndProjection(compatSrc, core, problems) {
   const fail = (tag, msg) => problems.push(`${tag} ${msg}`);
   const moduleApi = loadCompatModule(compatSrc);
@@ -3051,6 +3192,7 @@ function validate(src) {
     testPocketFixture(src.compatUi, core, problems);
     testSafetyFixture(src.compatUi, core, problems);
     testRadioGroups(src.compatUi, core, problems);
+    testAriaRoles(src.compatUi, core, problems);
     testPrivacyAndProjection(src.compatUi, core, problems);
   } catch (err) {
     problems.push('[RUNTIME] harness throw: ' + (err && err.stack ? err.stack : String(err)));
@@ -3237,6 +3379,28 @@ const SELF_TEST_ARMS = [
   }],
   ['protocol-checkbox-added', '[PROTOCOL]', (s) => {
     s.coordinator = s.coordinator.replace("'error', 'error'\n];", "'error', 'error',\n  'checkbox', 'switch'\n];");
+  }],
+  ['aria-tab-not-button', '[ARIA-ROLE]', (s) => {
+    s.compatUi = s.compatUi.replace("if (roleRaw === 'button' || roleRaw === 'tab') return { kind: 'button' };",
+      "if (roleRaw === 'button') return { kind: 'button' };");
+  }],
+  ['aria-anchor-tab-not-button', '[ARIA-ROLE]', (s) => {
+    s.compatUi = s.compatUi.replace("return { kind: roleRaw === 'button' || roleRaw === 'tab' ? 'button' : 'link' };",
+      "return { kind: roleRaw === 'button' ? 'button' : 'link' };");
+  }],
+  ['aria-container-not-section', '[ARIA-ROLE]', (s) => {
+    s.compatUi = s.compatUi.replace("roleRaw === 'tablist' ||\n\t\t\t\troleRaw === 'tabpanel' || roleRaw === 'radiogroup') return { kind: 'section' };", "false) return { kind: 'section' };");
+  }],
+  ['aria-unknown-role-relaxed', '[ARIA-NEG]', (s) => {
+    s.compatUi = s.compatUi.replace("return { kind: 'unsupported', reason: 'unknown-role' };",
+      "return { kind: 'button' };");
+  }],
+  ['aria-custom-radio-accepted', '[ARIA-NEG]', (s) => {
+    s.compatUi = s.compatUi.replace("if (projectRange && roleRaw === 'radio') return { kind: 'checkbox', flags: ['radio'] };",
+      "if (projectRange && roleRaw === 'radio') return { kind: 'button' };");
+  }],
+  ['aria-node-limit-relaxed', '[ARIA-NEG]', (s) => {
+    s.compatUi = s.compatUi.replace('maxNodes: 256', 'maxNodes: 512');
   }]
 ];
 

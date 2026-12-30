@@ -152,6 +152,18 @@ function judgeStatic(compat, client) {
 	if (!compatCode.includes('typeof value.compatPush === \'function\'')) fail('推送必须调用既有对象上的 compatPush');
 	if (/\.__DSHM_NATIVE_PLUGIN_COMPAT__\s*=/.test(compatCode)) fail('禁止新建窗口代理对象');
 
+	// 8.5) R813 ARIA 页签/单选组角色显式映射到既有容器/按钮；未知角色兜底保持。
+	for (const anchor of [
+		"'tablist', 'tab', 'tabpanel', 'radiogroup'",
+		"roleRaw === 'tablist'",
+		"roleRaw === 'tabpanel' || roleRaw === 'radiogroup') return { kind: 'section' };",
+		"roleRaw === 'button' || roleRaw === 'tab') return { kind: 'button' };",
+		"roleRaw === 'button' || roleRaw === 'tab' ? 'button' : 'link'"
+	]) {
+		if (!compatCode.includes(anchor)) fail('compat-ui.js 缺少 ARIA 页签/单选组映射锚点: ' + anchor);
+	}
+	if (!compatCode.includes("return { kind: 'unsupported', reason: 'unknown-role' };")) fail('未知角色兜底不得移除');
+
 	// 9) client.js 最小接入面。
 	for (const token of [
 		'compatSubscribe(options) {', 'compatUnsubscribe() {', 'compatTree(sinceRev) {', 'compatAction(action, editTicket) {', 'compatState() {',
@@ -1115,6 +1127,56 @@ function testLimitsAndUnsupported(api) {
 	}
 }
 
+function testAriaRoles(api) {
+	// R813 正例：tablist/tabpanel/radiogroup → section，tab → button；不产生 unknown-role。
+	{
+		const env = createFakeEnv();
+		const tabs = [
+			env.el('button', { type: 'button', role: 'tab', 'aria-selected': 'true' }, ['常规']),
+			env.el('a', { role: 'tab', href: '#advanced' }, ['高级']),
+			env.el('div', { role: 'tab', 'aria-disabled': 'true' }, ['实验'])
+		];
+		const panel = env.el('div', { role: 'tabpanel', 'aria-label': '常规面板' }, ['内容']);
+		const group = env.el('div', { role: 'radiogroup', 'aria-label': '模式' }, [
+			env.el('input', { type: 'radio', name: 'mode', 'aria-label': '标准' }, [])
+		]);
+		const root = env.el('div', {}, [env.el('div', { role: 'tablist', 'aria-label': '设置页签' }, tabs), panel, group]);
+		env.setRoot(root);
+		const ui = env.makeUi(api);
+		const meta = ui.subscribe({ surfaceId: 'settings:aria-roles', generation: 1 });
+		assert.equal(meta.status, 'ready');
+		const nodes = env.pushed[0].nodes;
+		assert.ok(nodes.some((node) => node.kind === 'section' && node.label === '设置页签'), 'tablist → section');
+		assert.ok(nodes.some((node) => node.kind === 'section' && node.label === '常规面板'), 'tabpanel → section');
+		assert.ok(nodes.some((node) => node.kind === 'section' && node.label === '模式'), 'radiogroup → section');
+		assert.ok(nodes.some((node) => node.kind === 'button' && node.label === '常规'), 'button role=tab → button');
+		assert.ok(nodes.some((node) => node.kind === 'button' && node.label === '高级'), 'a role=tab → button');
+		const disabled = nodes.find((node) => node.kind === 'button' && node.label === '实验');
+		assert.ok(disabled && disabled.disabled === true, 'aria-disabled tab 保留 disabled');
+		assert.equal(nodes.some((node) => node.kind === 'unsupported'), false, 'ARIA 页签/单选组不得产生 unsupported');
+	}
+	// 反例：未知角色仍按 unknown-role 拒绝；页签超限仍整页 node-limit 回退。
+	{
+		const env = createFakeEnv();
+		const children = [env.el('div', { role: 'tablist-bogus' }, ['x'])];
+		for (let i = 0; i < 20; i += 1) children.push(env.el('button', {}, ['B' + i]));
+		env.setRoot(env.el('div', {}, children));
+		const ui = env.makeUi(api);
+		assert.equal(ui.subscribe({ surfaceId: 'settings:aria-unknown', generation: 1 }).status, 'ready');
+		assert.ok(env.pushed[0].nodes.some((node) => node.kind === 'unsupported' && node.reason === 'unknown-role'));
+	}
+	{
+		const env = createFakeEnv();
+		const tabs = [];
+		for (let i = 0; i < 300; i += 1) tabs.push(env.el('button', { role: 'tab' }, ['T' + i]));
+		env.setRoot(env.el('div', {}, [env.el('div', { role: 'tablist' }, tabs)]));
+		const ui = env.makeUi(api);
+		const meta = ui.subscribe({ surfaceId: 'settings:aria-overlimit', generation: 1 });
+		assert.equal(meta.status, 'unsupported');
+		assert.equal(meta.reason, 'node-limit');
+	}
+}
+
 function testDisclosure(api) {
 	const env = createFakeEnv();
 	const summary = env.el('summary', {}, ['Advanced']);
@@ -1736,7 +1798,15 @@ function testSelfTestMutations(baseProblems) {
 		['compatTree 自动创建', (compat, client) => [compat, client.replace('compatTree(sinceRev) {\n\t\t\tif (compatUi === null) return', 'compatTree(sinceRev) {\n\t\t\tif (compatUi === null) compatController();\n\t\t\tif (compatUi === null) return')]],
 		['compatAction 退回旧签名', (compat, client) => [compat, client.replace('compatAction(action, editTicket) {', 'compatAction(action) {')]],
 		['compatAction 放宽票据校验', (compat, client) => [compat, client.replace('Number.isSafeInteger(editTicket) && editTicket > 0', 'editTicket !== undefined && editTicket !== null')]],
-		['compatAction 丢失票据转发', (compat, client) => [compat, client.replace('return compatUi.dispatch(action, editTicket);', 'return compatUi.dispatch(action);')]]
+		['compatAction 丢失票据转发', (compat, client) => [compat, client.replace('return compatUi.dispatch(action, editTicket);', 'return compatUi.dispatch(action);')]],
+		['移除 ARIA tab 映射', (compat, client) => {
+			const next = compat.replace("roleRaw === 'button' || roleRaw === 'tab') return { kind: 'button' };", "roleRaw === 'button') return { kind: 'button' };");
+			return [next, client.replace(compat.trim(), next.trim())];
+		}],
+		['移除未知角色兜底', (compat, client) => {
+			const next = compat.replace("return { kind: 'unsupported', reason: 'unknown-role' };", "return { kind: 'button' };");
+			return [next, client.replace(compat.trim(), next.trim())];
+		}]
 	];
 	let red = 0;
 	for (const [name, mutate] of mutations) {
@@ -1760,6 +1830,7 @@ function main() {
 	testDiffRevAndCoalesce(api);
 	testSteadyStateZeroScan(api);
 	testLimitsAndUnsupported(api);
+	testAriaRoles(api);
 	testEventsAndSecurity(api);
 	testRootLifecycle();
 	testClientIntegration();

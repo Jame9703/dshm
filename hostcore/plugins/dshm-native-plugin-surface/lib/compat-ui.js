@@ -91,6 +91,8 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 	const KNOWN_ROLES = new Set([
 		'heading', 'region', 'group', 'list', 'listitem', 'switch', 'checkbox', 'radio',
 		'button', 'link', 'status', 'note', 'alert', 'progressbar', 'textbox', 'searchbox',
+		// R813：标准 ARIA 页签/单选组角色显式映射到既有容器与按钮，避免整面 unknown-role 回退。
+		'tablist', 'tab', 'tabpanel', 'radiogroup',
 		'separator', 'presentation', 'none'
 	]);
 	const FOCUSABLE_KINDS = INTERACTIVE;
@@ -1318,10 +1320,10 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 		}
 		if (tag === 'a') {
 			const href = attrOf(el, 'href');
-			if (href === null && roleRaw !== 'link' && roleRaw !== 'button') return { kind: 'text' };
+			if (href === null && roleRaw !== 'link' && roleRaw !== 'button' && roleRaw !== 'tab') return { kind: 'text' };
 			const reason = linkPolicyReason(el);
 			if (reason) return { kind: 'unsupported', hard: true, reason };
-			return { kind: roleRaw === 'button' ? 'button' : 'link' };
+			return { kind: roleRaw === 'button' || roleRaw === 'tab' ? 'button' : 'link' };
 		}
 		if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
 			return { kind: 'heading', level: Number(tag.charAt(1)) };
@@ -1352,13 +1354,17 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 				const level = Number.isFinite(rawLevel) && rawLevel >= 1 && rawLevel <= 6 ? Math.floor(rawLevel) : 2;
 				return { kind: 'heading', level };
 			}
-			if (roleRaw === 'region' || roleRaw === 'group') return { kind: 'section' };
+			// R813：tablist / tabpanel / radiogroup 复用既有 section 容器（ArkUI 侧唯一有原生承载的容器），
+			// 子节点继续按既有分类遍历；radiogroup 不改变原生 radio 同 form 同名分组契约。
+			if (roleRaw === 'region' || roleRaw === 'group' || roleRaw === 'tablist' ||
+				roleRaw === 'tabpanel' || roleRaw === 'radiogroup') return { kind: 'section' };
 			if (roleRaw === 'list') return { kind: 'list' };
 			if (roleRaw === 'listitem') return { kind: 'list-item' };
 			if (roleRaw === 'switch') return { kind: 'switch' };
 			if (roleRaw === 'checkbox') return { kind: 'checkbox' };
 			if (roleRaw === 'radio') return { kind: 'checkbox', flags: ['radio'] };
-			if (roleRaw === 'button') return { kind: 'button' };
+			// R813：ARIA tab 映射为 button，保留可访问名称与 disabled；协议 v1 无 button.selected 字段，不新增。
+			if (roleRaw === 'button' || roleRaw === 'tab') return { kind: 'button' };
 			if (roleRaw === 'link') return { kind: 'link' };
 			if (roleRaw === 'status' || roleRaw === 'note') return { kind: 'notice' };
 			if (roleRaw === 'alert') return { kind: 'error' };
