@@ -264,7 +264,7 @@ export function parseMarkdownTable(source: string): MarkdownTable | undefined {
     return undefined;
   }
   const header: string[] | undefined = parseRow(headerLine, MAX_COLUMNS);
-  if (header === undefined || header.length < 2) {
+  if (header === undefined || header.length === 0) {
     return undefined;
   }
   const columns: number = header.length;
@@ -359,7 +359,7 @@ function tableOpener(lines: string[], index: number): boolean {
   const divider = lines[index + 1];
   if (!divider.includes('-') || !divider.includes('|') || /[^|:\- \t]/.test(divider)) return false;
   const header = parseRow(lines[index], MAX_COLUMNS);
-  if (!header || header.length < 2 || startsBlock(lines[index].trim())) return false;
+  if (!header || header.length === 0 || startsBlock(lines[index].trim())) return false;
   const cells = parseRow(divider, header.length);
   return !!cells && cells.length === header.length &&
     cells.every((cell: string): boolean => alignmentOf(cell) !== undefined);

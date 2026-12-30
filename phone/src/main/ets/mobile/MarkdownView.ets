@@ -11,6 +11,7 @@ import { MobileReplyPicture } from './MobileReplyPicture';
 import type { PictureLoad } from './MobileReplyPicture';
 import { splitMarkdownPictures } from './MobileMarkdownImage';
 import type { MarkdownPicture } from './MobileMarkdownImage';
+import { renderMobileFootnotes } from './MobileMarkdownFootnotes';
 import { MobileFormula } from './MobileFormula';
 import { settledMath } from './MobileMarkdownMath';
 import type { DisplayFormula } from './MobileMarkdownMath';
@@ -381,11 +382,51 @@ export struct MarkdownView {
     return controller;
   }
 
+  // SelectionContainer supplies text fragments without cell coordinates. Reconstruct TSV only
+  // for an unambiguous selection inside one visible table page, never by splitting a code Text.
+  private selectedTableText(parts: string[]): string {
+    if (parts.length > 144 || !parts[0] || !parts[parts.length - 1]) { return ''; }
+    if (!this.blocks.some((b: MdBlock): boolean => b.kind === MdBlockKind.PARAGRAPH &&
+      b.text.includes('|') && b.text.includes('\n'))) { return ''; }
+    let match = '';
+    for (let i = 0; i < this.blocks.length; i++) {
+      const block = this.blocks[i];
+      const table = block.kind === MdBlockKind.PARAGRAPH && block.text.includes('|') && block.text.includes('\n')
+        ? parseMarkdownTable(block.text) : undefined;
+      if (!table) {
+        if (this.visibleTextOf(block).endsWith(parts[0])) { return ''; }
+        continue;
+      }
+      const columns = table.widths.length;
+      const start = this.tableStart(i, table);
+      const rows = [table.rows[0]].concat(table.rows.slice(start + 1, start + 1 + this.tableSize(table)));
+      const cells: string[] = [];
+      for (const row of rows) {
+        for (const cell of row) { cells.push(this.visibleTextOf(this.cellBlock(cell))); }
+      }
+      for (let first = 0; first + parts.length <= cells.length; first++) {
+        if (!cells[first].endsWith(parts[0])) { continue; }
+        let last = 1;
+        while (last < parts.length - 1 && cells[first + last] === parts[last]) { last++; }
+        if (last !== parts.length - 1 || !cells[first + last].startsWith(parts[last])) { continue; }
+        let text = parts[0];
+        for (let j = 1; j < parts.length; j++) {
+          text += ((first + j) % columns === 0 ? '\n' : '\t') + parts[j];
+        }
+        if (match && match !== text) { return ''; }
+        match = text;
+      }
+    }
+    return match;
+  }
+
   // The OS joins independent Text nodes using newlines. Only join a marker to
   // its own item; a numeric line inside one code Text must remain untouched.
   private selectedContent(value: string): string {
     const parts = this.selectedParts;
     if (!parts || parts.length < 2 || parts.join('\n') !== value) { return value; }
+    const table = this.selectedTableText(parts);
+    if (table) { return table; }
     const markers = new Map<string, string[]>();
     for (const block of this.blocks) {
       if (block.kind !== MdBlockKind.LIST_ITEM || !block.marker) { continue; }
@@ -511,7 +552,7 @@ export struct MarkdownView {
     }
     const previousBlocks: MdBlock[] = this.blocks;
     const previousText: string = this.parsedText;
-    const parsed = parseMarkdown(text);
+    const parsed = parseMarkdown(!this.streaming && text.includes('[^') ? renderMobileFootnotes(text) : text);
     let next: MdBlock[] = text.includes('|') ? this.separateTables(parsed) : parsed;
     const oldPictures = this.pictures;
     const scopeChanged = this.pictureScope !== scope;
@@ -913,7 +954,7 @@ export struct MarkdownView {
       } else if (block.kind === MdBlockKind.HEADING) {
         this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
       } else if (block.kind === MdBlockKind.CODE) {
-        this.codeBlock(block, this.blockKey(index))
+        this.codeBlock(block, String(index) + ':' + block.lang)
       } else if (block.kind === MdBlockKind.LIST_ITEM) {
         this.listRow(block)
       } else if (block.kind === MdBlockKind.QUOTE) {
@@ -1231,6 +1272,11 @@ export struct MarkdownView {
       .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
   }
 
+  private codeLanguage(info: string): ResourceStr {
+    const token: RegExpExecArray | null = /^[\w+#-]+(?=\s|$)/.exec(info);
+    return token && token[0].length <= 32 ? token[0].toLowerCase() : $r('app.string.chat_code_label');
+  }
+
   private toggleCodeWrap(key: string): void {
     if (this.horizontalCode.includes(key)) {
       this.horizontalCode = this.horizontalCode.filter((value: string): boolean => value !== key);
@@ -1243,14 +1289,14 @@ export struct MarkdownView {
   codeBlock(block: MdBlock, key: string) {
     Column({ space: 4 }) {
       Row() {
-        Text(block.lang)
+        Text(this.codeLanguage(block.lang))
           .fontSize(11)
           .fontColor(this.secondaryColor)
           .copyOption(CopyOptions.None)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        if (block.closed && block.text.length > 0) {
+        if (block.text.length > 0) {
           Button(this.horizontalCode.includes(key) ? $r('app.string.chat_code_wrap') : $r('app.string.chat_code_scroll'))
             .fontSize(12).height(32).fontColor(this.secondaryColor).backgroundColor(Color.Transparent)
             .padding({ left: 8, right: 8 }).focusOnTouch(false)
@@ -1267,7 +1313,7 @@ export struct MarkdownView {
         .onClick(() => { copyMobileText(this.getUIContext(), block.text); })
       }
       .width('100%')
-      if (block.closed && this.horizontalCode.includes(key)) {
+      if (this.horizontalCode.includes(key)) {
         Scroll() {
           Text(block.text)
             .fontSize(this.codeSize)
@@ -1284,7 +1330,7 @@ export struct MarkdownView {
       } else if (this.fadeStartOf(block) >= 0) {
         this.fadeCodeText(block)
       } else {
-        Text(block.closed ? block.text : block.text + ' ▌')
+        Text(block.text)
           .fontSize(this.codeSize)
           .lineHeight(this.codeLineHeight())
           .fontFamily(this.codeFamily)
@@ -1308,7 +1354,7 @@ export struct MarkdownView {
     StreamFadeText({
       spans: [fadeSpan(block.text)],
       split: this.fadeStartOf(block),
-      suffixText: block.closed ? '' : ' ▌',
+      suffixText: '',
       textSize: this.codeSize,
       lineHeightValue: this.codeLineHeight(),
       inlineSize: this.codeSize + 1,

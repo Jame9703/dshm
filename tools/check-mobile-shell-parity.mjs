@@ -93,6 +93,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileFormula.ets',
   'mobile/MobileFormulaLayout.ets',
   'mobile/MobileMarkdownMath.ets',
+  'mobile/MobileMarkdownFootnotes.ets',
   'mobile/MobileInlineTex.ets',
   'mobile/MobileTex.ets',
   'mobile/MobileFileResult.ets',

@@ -39,6 +39,9 @@ function checkAll(p) {
   const cols = c => ['| ' + Array.from({ length: c }, (_, i) => 'c' + i).join(' | ') + ' |',
     '| ' + Array.from({ length: c }, () => '---').join(' | ') + ' |',
     '| ' + Array.from({ length: c }, () => 'x').join(' | ') + ' |'].join('\n');
+  eq(p(cols(1)).rows,[['c0'],['x']]);
+  eq(p('| 树种 |\n| :---: |\n| 杉树 |').align, ['center']);
+  nul('树种\n---\n杉树');
   eq(p(cols(24)).rows[0].length, 24);
   nul(cols(25));
 

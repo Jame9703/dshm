@@ -72,9 +72,10 @@ function loadView(code, top) {
   const groupSrc = sliceOf(code, '  private mergeableBlock(index: number): boolean {', '  build() {', '合并分组');
   const sizeSrc = sliceOf(code, '  private headingSize(level: number): number {', '  private bodyColor(): string {', '字号');
   const measureSrc = sliceOf(code, '  private mergedSpanSize(span: MergedSpan): number {', '  /** 相邻段落', '合并字号');
-  const body = [selectionSrc, menuSrc, quoteSrc, groupSrc, sizeSrc, measureSrc].join('\n').trimEnd();
+  const cells = sliceOf(code,'  private cellBlock(', '  private turnTable(', '表格选区');
+  const body = [selectionSrc, menuSrc, quoteSrc, groupSrc, sizeSrc, measureSrc, cells].join('\n').trimEnd();
   return runInNewContext(stripTypeScriptTypes('class MarkedView {\n' + body + '\n}\nMarkedView'), {
-    MdBlockKind, parseMarkdownTable, TextMenuItemId: MenuId, $r: key => key,
+    MdBlockKind, parseMarkdownTable, parseInline: runInNewContext(stripTypeScriptTypes(parserCode) + '\nparseInline', {MdBlockKind}), repairMobileLinkTargets: text=>text, TextMenuItemId: MenuId, $r: key => key,
     deviceInfo: device, SelectionContainerController: MockSelectionController,
     SYSTEM_TEXT_MENU: top.SYSTEM_TEXT_MENU, selectedBlockText: top.selectedBlockText,
     mergedSelectedText: top.mergedSelectedText
@@ -92,6 +93,7 @@ function createView(MarkedView, blocks, options = {}) {
   view.onQuote = options.onQuote;
   view.selectionController = undefined;
   view.selectedParts = [];
+  view.tableOffsets = [];
   view.bodySize = 15;
   view.codeSize = 13;
   view.refreshMergedGroups();
@@ -113,7 +115,7 @@ function containerNodes(view, blocks) {
       nodes.push({ text: Array.from(block.spans, s => s.text).join(''), selectable: true });
     } else if (block.kind === MdBlockKind.CODE) {
       nodes.push({ text: block.lang, selectable: false });
-      nodes.push({ text: block.closed ? block.text : block.text + ' ▌', selectable: true });
+      nodes.push({ text: block.text, selectable: true });
     } else if (block.kind !== MdBlockKind.RULE) {
       nodes.push({ text: Array.from(block.spans, s => s.text).join(''), selectable: true });
     }
@@ -432,7 +434,7 @@ function verify(code) {
 
   const codeSrc = sliceOf(code, '  codeBlock(block: MdBlock, key: string) {', '  fadeCodeText(block: MdBlock) {', '代码块');
   const codeCompact = compact(codeSrc);
-  assert.match(codeCompact, /Text\(block\.lang\) .*?\.copyOption\(CopyOptions\.None\)/);
+  assert.match(codeCompact, /Text\(this\.codeLanguage\(block\.lang\)\) .*?\.copyOption\(CopyOptions\.None\)/);
   assert.equal(codeCompact.match(/\.copyOption\(CopyOptions\.None\)/g)?.length, 1, '代码语言标签不可选复制');
   assert.equal(codeCompact.match(/\.copyOption\(CopyOptions\.LocalDevice\)/g)?.length, 2, '代码正文两分支保持独立复制');
   assert.equal(codeCompact.match(/\.editMenuOptions\(this\.blockMenu\(block\)\)/g)?.length, 2);
@@ -445,7 +447,7 @@ function verify(code) {
   assert.match(blockViewCompact, /this\.PictureView\(this\.pictures\?\.get\(index\)\)/);
   assert.match(blockViewCompact, /this\.FormulaView\(this\.formulas\?\.get\(index\)\)/);
   assert.match(blockViewCompact, /else if \(block\.kind === MdBlockKind\.LIST_ITEM\) \{ this\.listRow\(block\)/);
-  assert.match(blockViewCompact, /else if \(block\.kind === MdBlockKind\.CODE\) \{ this\.codeBlock\(block, this\.blockKey\(index\)\)/);
+  assert.match(blockViewCompact, /else if \(block\.kind === MdBlockKind\.CODE\) \{ this\.codeBlock\(block, String\(index\) \+ ':' \+ block\.lang\)/);
   assert.match(blockViewCompact, /this\.liveTableView\(index, this\.liveTables\[index\]\)/);
   assert.ok(compact(sliceOf(code, 'struct StreamFadeText {', 'export struct MarkdownView {', '流式动画')).length > 0, '保留流式渐显组件');
 
@@ -523,6 +525,16 @@ function verify(code) {
 
   // 10. 独立 VM 回放：API26 容器跨段落/列表/引用/代码选择，菜单引用与流式逐块路径隔离
   device.sdkApiVersion = 26;
+  const grid = createView(MarkedView,parseMarkdown('|Name|Count|\n|---|---:|\n|**Oak**|123|\n|Elm|456|'));
+  grid.selectedParts = ['Oak','123','Elm','45'];
+  assert.equal(grid.selectedContent(grid.selectedParts.join('\n')),'Oak\t123\nElm\t45');
+  grid.selectedParts = ['ak','123'];
+  assert.equal(grid.selectedContent('ak\n123'),'ak\t123');
+  grid.selectedParts = ['Oak','456'];
+  assert.equal(grid.selectedContent('Oak\n456'),'Oak\n456');
+  const ambiguous = createView(MarkedView,parseMarkdown('|x|x|\n|--|--|\n|x|x|'));
+  ambiguous.selectedParts = ['x','x'];
+  assert.equal(ambiguous.selectedContent('x\nx'),'x\nx');
   const replayQuoted = [];
   const replayView = createView(MarkedView, sampleBlocks, { onQuote: text => replayQuoted.push(text) });
   const container = new ReplayContainer(replayView.selectionControllerValue());

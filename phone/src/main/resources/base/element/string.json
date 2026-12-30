@@ -15,6 +15,7 @@
     { "name": "agent_mode_cordis", "value": "创造模式" },
     { "name": "agent_mode_broken", "value": "不可用" },
     { "name": "chat_copy_reply", "value": "复制回复" },
+    { "name": "chat_code_label", "value": "代码" },
     { "name": "chat_code_wrap", "value": "自动换行" },
     { "name": "chat_code_scroll", "value": "横向滚动" },
     { "name": "chat_table_stream", "value": "正在生成表格 · %d 行" },

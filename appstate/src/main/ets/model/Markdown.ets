@@ -221,7 +221,7 @@ function fenceCharOf(line: string): string {
   while (count < t.length && t.charAt(count) === c) {
     count++;
   }
-  return count >= 3 ? c : '';
+  return count >= 3 ? t.slice(0, count) : '';
 }
 
 function headingLevelOf(line: string): number {
@@ -329,14 +329,14 @@ export function parseMarkdown(src: string): MdBlock[] {
     if (fence.length > 0) {
       flush();
       const marker: string = trimmedOf(line);
-      const lang: string = marker.split(fence).join('').trim();
+      const lang: string = marker.slice(fence.length).trim();
       const body: string[] = [];
       let closed: boolean = false;
       i++;
       while (i < lines.length) {
         const probe: string = trimmedOf(lines[i]);
-        if (probe.length >= 3 && probe.charAt(0) === fence
-          && probe.split(fence).join('').trim().length === 0) {
+        // A shorter fence inside a Markdown example is content, not the closing delimiter.
+        if (probe.startsWith(fence) && fenceCharOf(probe).length === probe.length) {
           closed = true;
           i++;
           break;

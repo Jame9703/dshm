@@ -16,6 +16,19 @@ const MdBlockKind = Object.fromEntries([...kinds.matchAll(/(\w+) = '([^']+)'/g)]
 const parser = model.slice(model.indexOf('function span(')).replaceAll('export ', '');
 const { parseMarkdown, parseInline } = runInNewContext(stripTypeScriptTypes(parser) +
   '\n({ parseMarkdown, parseInline })', { MdBlockKind });
+// The outer fence length controls closure. Inner Markdown examples stay selectable as one code block.
+for (const mark of ['\x60','~']) {
+  const open = mark.repeat(4), short = mark.repeat(3);
+  const inner = ['Intro',short+'python','x = 7',short,'End[^a]'].join('\n');
+  const result = parseMarkdown(open+'Markdown title=test\n'+inner+'\n'+open+mark+'\n\nOutside');
+  assert.equal(result.length,2);
+  assert.equal(result[0].text,inner);
+  assert.equal(result[0].closed,true);
+  assert.equal(result[1].text,'Outside');
+  const partial = parseMarkdown(open+'python\n'+short+'\n'+short+' '+mark)[0];
+  assert.equal(partial.closed,false);
+  assert.equal(partial.text,short+'\n'+short+' '+mark);
+}
 const links = read('phone/src/main/ets/mobile/MobileFileLink.ets').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 const repairMobileLinkTargets = runInNewContext(stripTypeScriptTypes(links) + '\nrepairMobileLinkTargets');
 
@@ -354,7 +367,9 @@ function verify(view) {
   const rich = methodOf(markdown, 'richTextBlock', 'MarkdownView').inner;
   const code = methodOf(markdown, 'codeBlock', 'MarkdownView').inner;
   assert.match(code, /this\.toggleCodeWrap\(key\)/);
-  assert.match(code, /block.closed && this.horizontalCode.includes\(key\)[\s\S]*?Scroll\(\) \{\s*Text\(block.text\)[\s\S]*?scrollable\(ScrollDirection.Horizontal\)/);
+  assert.doesNotMatch(code, /block\.closed|▌/, '未闭合围栏也能切换横滚，且显示和复制内容不加合成光标');
+  assert.match(code, /if \(block\.text\.length > 0\)/);
+  assert.match(code, /this.horizontalCode.includes\(key\)[\s\S]*?Scroll\(\) \{\s*Text\(block.text\)[\s\S]*?scrollable\(ScrollDirection.Horizontal\)/);
   assert.equal((code.match(/editMenuOptions\(this\.blockMenu\(block\)\)/g) ?? []).length,2);
   for (const content of [plain, rich, code]) {
     assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.blockMenu\(block\)\)/,
@@ -392,13 +407,13 @@ function verify(view) {
   assert.equal(update('重新输入').length, 1);
   assert.equal(state.blocks[0].text, '重新输入');
 
-  assert.match(code, /if \(this\.fadeStartOf\(block\) >= 0\) \{\s*this\.fadeCodeText\(block\)\s*\} else \{\s*Text\(block\.closed \? block\.text : block\.text \+ ' ▌'\)/);
+  assert.match(code, /if \(this\.fadeStartOf\(block\) >= 0\) \{\s*this\.fadeCodeText\(block\)\s*\} else \{\s*Text\(block\.text\)/);
   const fadeInline = methodOf(markdown, 'fadeInlineText', 'MarkdownView').inner;
   assert.match(fadeInline, /StreamFadeText\(\{[\s\S]*spans: block\.spans,\s*split: this\.fadeStartOf\(block\),\s*suffixText: ''/);
   assert.match(fadeInline, /\.width\('100%'\)/);
   assert.match(fadeInline, /\.layoutWeight\(block\.kind === MdBlockKind\.LIST_ITEM \? 1 : 0\)/);
   const fadeCode = methodOf(markdown, 'fadeCodeText', 'MarkdownView').inner;
-  assert.match(fadeCode, /StreamFadeText\(\{[\s\S]*spans: \[fadeSpan\(block\.text\)\],\s*split: this\.fadeStartOf\(block\),\s*suffixText: block\.closed \? '' : ' ▌'/);
+  assert.match(fadeCode, /StreamFadeText\(\{[\s\S]*spans: \[fadeSpan\(block\.text\)\],\s*split: this\.fadeStartOf\(block\),\s*suffixText: ''/);
   assert.match(fadeCode, /bodyFamily: this\.codeFamily[\s\S]*codeFamily: this\.codeFamily/);
   assert.match(fadeCode, /\.width\('100%'\)/);
   assert.match(fade, /@Prop spans: MdSpan\[\] = \[\]/);
