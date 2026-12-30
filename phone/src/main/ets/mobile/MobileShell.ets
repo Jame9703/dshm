@@ -13688,6 +13688,14 @@ export struct MobileShell {
         }
         if (out.length) { out[out.length - 1].inheritedEnd = true; }
       }
+      // /goal clear 同时写入命令结果和清除事件。只合并连续序号且不跨继承分隔的成功回执。
+      if (item.kind === TrajectoryKind.GOAL && item.goalOperation === 'clear' && i > 0) {
+        const run: TrajectoryItem = trajectory[i - 1];
+        if (run.commandName === 'goal' && run.commandState === 'success' &&
+          /^\/goal\s+clear$/i.test(run.goalInput ?? '') && /^Goal cleared\.?$/.test((run.commandResult ?? '').trim()) &&
+          run.wireSeq !== undefined && run.wireSeq > 0 && item.wireSeq === run.wireSeq + 1 &&
+          inherited !== run.wireSeq) { continue; }
+      }
       // 上下文压缩在历史位置独立成行：不并入助手气泡、用户消息或思考，也不触发摘要读取。
       if (item.kind === TrajectoryKind.COMPACTION) {
         const info: CompactionInfo | undefined = item.compaction;
@@ -20197,6 +20205,8 @@ export struct MobileShell {
       this.ConversationCompactMarker(entry)
     } else if (entry.role === 'command') {
       MobileCommandReceipt({
+        dark: this.nativeDark, wallpaper: this.hasWallpaper(), blurRadius: this.glassRadius(),
+        family: this.chatTextFamily, bodySize: this.chatBodyFontSize,
         item: entry.item,
         toggle: (): void => { this.openToolDetail(entry.item); }
       })

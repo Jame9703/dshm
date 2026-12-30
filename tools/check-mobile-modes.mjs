@@ -95,6 +95,46 @@ function verifyAutomaticSources(service) {
 async function verify(service, model) {
   verifyAutomaticSources(service);
   const classes = compile(service, model);
+  // Reopening can project an older revision than the current goals/get reply.
+  for (const phase of ['paused','blocked','complete','active']) {
+    const { api, calls, replies } = fixture(classes);
+    const a = api.activity;
+    a.setGoal({ goal: goal(7), roundsStarted: 2 });
+    api.notify = () => api.confirmGoalActivation();
+    replies.push(ok(goal(8, phase, 'disarmed')));
+    api.notify();
+    await new Promise(setImmediate);
+    assert.equal(a.goalRevision, 8, '确认激活时应接纳同一目标更新的完整状态');
+    assert.equal(a.goalPhase, phase);
+    assert.equal(a.goalText, phase === 'complete' ? '' : '任务8');
+    assert.equal(a.goalActivation,'disarmed');
+    assert.equal(calls.length,1);
+  }
+  for (const value of [null, {...goal(9),id:'other'}, goal(6), {...goal(9),objective:''},
+    {...goal(9),activation:'invalid'}, {...goal(9),roundsStarted:10}, {...goal(9),goal:goal(12)}]) {
+    const { api, replies } = fixture(classes);
+    const a = api.activity;
+    a.setGoal({goal:goal(7),roundsStarted:2});
+    replies.push(ok(value));
+    await api.refreshGoal(true);
+    assert.deepEqual([a.goalId,a.goalRevision,a.goalText,a.goalActivation],['g',7,'任务7','']);
+  }
+  for (const race of ['other','clear','event','newer']) {
+    const { api, replies } = fixture(classes);
+    const a = api.activity;
+    a.setGoal({goal:goal(7),roundsStarted:2});
+    const reply = Promise.withResolvers();
+    replies.push(reply.promise);
+    const req = api.refreshGoal(true);
+    if (race==='other') { api.selectedSessionId='B'; api.activity=new classes.SessionActivity(); }
+    if (race==='clear') a.setGoal(null);
+    if (race==='event') a.setGoalActivation(goal(7,'active','armed'));
+    if (race==='newer') a.setGoal(goal(10));
+    reply.resolve(ok(goal(8,'paused','disarmed')));
+    await req;
+    assert.notEqual(a.goalPhase,'paused',race);
+    assert.notEqual(api.activity.goalPhase,'paused',race);
+  }
   {
     const { api, calls, replies } = fixture(classes);
     const a = api.activity;
@@ -374,6 +414,8 @@ if (process.argv.includes('--self-test')) {
     ['owner.goalWriting) { return', 'false) { return'],
     ['owner !== this.activity || agent !== this.selectedSessionId', 'agent !== this.selectedSessionId'],
     ['read !== owner.goalReadId', 'false'],
+    ['next <= owner.goalRevision', 'true'],
+    ['rounds > limit || !owner.setGoal(view)', '!owner.setGoal(view)'],
     ["getString(settled, 'kind') !== 'success'", 'false'],
     ['commandsExecutePayload(agent, name, attachments)', 'commandsExecutePayload(agent, name)'],
     ['this.consumeSubmittedFiles(scopeHost, agent, files)', 'this.notify()']

@@ -1058,12 +1058,12 @@ if (process.argv.includes('--self-test')) {
 // Run the actual plan/goal translation against host-format text, independent of the shell's callback stubs.
 const receipt = read('phone/src/main/ets/mobile/MobileCommandReceipt.ets');
 function checkReceipt(text, page) {
-  assert.match(page, /MobileCommandReceipt\(\{\s*item: entry\.item,\s*toggle: \(\): void => \{ this\.openToolDetail\(entry\.item\);/);
+  assert.match(page, /MobileCommandReceipt\(\{\s*dark: this\.nativeDark,[^}]+?item: entry\.item,\s*toggle: \(\): void => \{ this\.openToolDetail\(entry\.item\);/);
   assert.match(page, /MobileCommandReceipt\(\{ item: item, expanded: true \}\)/);
   const source = text.slice(text.indexOf('interface GoalCommandReceipt'), text.lastIndexOf('@Component'));
   const api = runInNewContext(stripTypeScriptTypes(source.replaceAll('export ','') +
-    '\n({commandSummary,commandDetailLead,goalCommandReceipt})'), {
-    maskedDisplay: s => s,
+    '\n({commandSummary,commandDetailLead,goalCommandReceipt,goalInputEcho,goalInputEchoParams})'), {
+    maskedDisplay: s => s.replace('private-marker','***'),
     $r: (key, rounds) => resources.get(key.replace('app.string.',''))?.replace('%s',rounds)
   });
   const plan = {commandName:'plan',commandState:'success',commandResult:'Plan mode on. Use /plan off to leave.'};
@@ -1074,6 +1074,17 @@ function checkReceipt(text, page) {
   const goal = {commandName:'goal',commandState:'success',
     commandResult:'Goal\nStatus: complete\nObjective: check\nRounds: 1/2\nActivation: disarmed\n\nCommands: /goal clear'};
   assert.equal(api.goalCommandReceipt(goal)?.objective,'check');
+  assert.equal(api.goalInputEcho(goal),'');
+  assert.equal(api.goalInputEcho({...goal,goalInput:'/goal'}),'/goal');
+  assert.equal(api.goalInputEcho({...plan,goalInput:'/goal'}),'');
+  assert.equal(api.goalInputEcho({...goal,goalInput:'/goals'}),'');
+  assert.equal(api.goalInputEchoParams({...goal,goalInput:'/goal edit private-marker /goal'}),' edit *** /goal');
+  assert.equal(api.goalInputEchoParams({...goal,goalInput:'/goal\n中文'}),'\n中文');
+  const chip = text.split('  GoalInputEcho() {')[1].split('  @Builder')[0];
+  assert.match(chip,/Span\(GOAL_INPUT_PREFIX\)/);
+  assert.match(chip,/Span\(goalInputEchoParams\(this.item\)\)/);
+  assert.doesNotMatch(chip,/onClick|onTouch|maxLines/);
+  assert.match(text,/if \(this\.expanded\) \{[\s\S]*?\} else \{\s*if \(goalInputEcho\(this\.item\)\.length > 0\) \{\s*this\.GoalInputEcho\(\)/);
   assert.equal(api.commandSummary(goal),'目标已完成 · 已执行 1/2 轮');
   assert.equal(api.goalCommandReceipt({...goal,commandResult:goal.commandResult.replace('1/2','3/2')}),undefined);
 }

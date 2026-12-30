@@ -6727,8 +6727,19 @@ export class SessionHub {
       this.goalNote = '目标读取失败：' + friendlyFailure(code, f === undefined ? '' : f.message);
       this.record('goals/get fail ' + code);
     } else if (activationOnly) {
-      // A late or empty reply cannot replace the durable projection or revive a deleted goal.
-      if (!result.value || !owner.setGoalActivation(result.value)) return;
+      // 重开时持久投影可能落后于 goals/get。相同版本只确认激活，更新版本必须是同一目标的完整视图。
+      const view = result.value;
+      if (!view || !owner.goalId || getString(view, 'id') !== owner.goalId) { return; }
+      if (!owner.setGoalActivation(view)) {
+        const next: number = getNumber(view, 'revision') ?? 0;
+        const activation: string = getString(view, 'activation') ?? '';
+        const rounds: number = getNumber(view, 'roundsStarted') ?? -1;
+        const limit: number = getNumber(view, 'maxGoalRounds') ?? 0;
+        if (next <= owner.goalRevision || getRecord(view, 'goal') !== undefined ||
+          (activation !== 'armed' && activation !== 'disarmed') ||
+          !Number.isSafeInteger(rounds) || rounds < owner.goalRoundsStarted ||
+          !Number.isSafeInteger(limit) || limit < 1 || rounds > limit || !owner.setGoal(view)) { return; }
+      }
       this.goalNote = '';
     } else if (owner.setGoal(result.value)) {
       this.goalNote = '';
@@ -10605,6 +10616,9 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
         item.goalReason = getString(reason, 'code') === 'round-limit' && started === budget ?
           'round-limit' : getString(reason, 'message');
       }
+    }
+    if (operation === 'clear' && !goal && getString(getRecord(data, 'cleared'), 'id')) {
+      item.goalOperation = 'clear';
     }
     const objective: ResolvedSlot = resolveSlot(data, shape, ContentSlot.GOAL_TITLE);
     if (objective.found) {

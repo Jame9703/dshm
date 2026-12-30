@@ -2,6 +2,7 @@ import { ToolState, TrajectoryKind } from 'appstate';
 import type { TrajectoryItem } from 'appstate';
 import { getNumber, getString, getRecord, getField, parseJson } from 'connection';
 import { Light } from './MobileTheme';
+import { wallpaperFill, wallpaperEdge } from './MobileWallpaper';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { maskedDisplay } from './MobileSecretDisplay';
 
@@ -277,6 +278,21 @@ function goalReceiptReason(item: TrajectoryItem): string {
   return receipt === undefined ? '' : maskedDisplay(receipt.reason);
 }
 
+const GOAL_INPUT_PREFIX: string = '/goal';
+
+/** Only a goal receipt whose original input is the /goal command (then whitespace or the end) echoes its input. */
+function goalInputEcho(item: TrajectoryItem): string {
+  if (item.commandName !== 'goal') { return ''; }
+  const input: string = item.goalInput ?? '';
+  return /^\/goal(?:\s|$)/.test(input) ? input : '';
+}
+
+function goalInputEchoParams(item: TrajectoryItem): string {
+  const input: string = goalInputEcho(item);
+  return input.length > GOAL_INPUT_PREFIX.length ?
+    maskedDisplay(input.substring(GOAL_INPUT_PREFIX.length)) : '';
+}
+
 /** Popup title owned by the outer layer; the receipt component only renders summary or details. */
 export function commandReceiptTitle(item: TrajectoryItem): Resource {
   if (item.commandName === 'plan') { return $r('app.string.mobile_receipt_title_plan'); }
@@ -288,7 +304,38 @@ export function commandReceiptTitle(item: TrajectoryItem): Resource {
 export struct MobileCommandReceipt {
   @Prop item: TrajectoryItem;
   @Prop expanded: boolean = false;
+  @Prop dark: boolean = false;
+  @Prop wallpaper: boolean = false;
+  @Prop blurRadius: number = 0;
+  @Prop bodySize: number = 15;
+  @Prop family: string = '';
   toggle: () => void = (): void => {};
+
+  @Builder
+  GoalInputEcho() {
+    Row() {
+      Column() {
+        Text() {
+          Span(GOAL_INPUT_PREFIX)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Light.ACCENT)
+            .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 6 })
+          Span(goalInputEchoParams(this.item)).fontColor(this.dark ? '#F2F2F2' : '#1E2025')
+        }
+        .fontFamily(this.family).fontSize(this.bodySize).lineHeight(this.bodySize + 7)
+        .wordBreak(WordBreak.BREAK_ALL)
+        .copyOption(CopyOptions.LocalDevice)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 15, right: 15, top: 11, bottom: 11 })
+      .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 6 })
+      .backgroundColor(this.wallpaper ? wallpaperFill(this.dark) : (this.dark ? '#292929' : '#F0F3F9'))
+      .backdropBlur(this.blurRadius)
+      .border({ width: this.wallpaper ? 0.6 : 0, color: wallpaperEdge(this.dark) })
+      .constraintSize({ maxWidth: '82%' })
+    }
+    .width('100%').justifyContent(FlexAlign.End)
+  }
 
   @Builder
   GoalReceiptDetails() {
@@ -321,6 +368,9 @@ export struct MobileCommandReceipt {
             .fontColor(this.item.commandState === 'error' ? Light.DANGER : Light.TEXT_SECONDARY)
         }
       } else {
+        if (goalInputEcho(this.item).length > 0) {
+          this.GoalInputEcho()
+        }
         Row({ space: 7 }) {
           if (this.item.commandName === 'goal' || this.item.commandName === 'plan') {
             WebUiIcon({ glyph: this.item.commandName === 'goal' ? WebUiGlyph.GOAL : WebUiGlyph.PLAN,

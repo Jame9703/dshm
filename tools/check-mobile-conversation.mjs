@@ -128,7 +128,7 @@ function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySo
   const { state, rows, anchorGuards } = runInNewContext(stripTypeScriptTypes(source.join('\n')), {
     DataOperationType: { ADD: 'add', DELETE: 'delete', CHANGE: 'change', RELOAD: 'reload' },
     FrameCallback: class {}, counts, TAB_ME: 'me', HubPhase: { LIVE: 'live' }, ScrollAlign: { END: 'end', START: 'start' }, ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
-    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction', WORKFLOW: 'workflow', JOB: 'job' },
+    TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool', REASONING: 'reasoning', ERROR: 'error', DELIVERABLE: 'deliverable', COMPACTION: 'compaction', WORKFLOW: 'workflow', JOB: 'job', GOAL: 'goal' },
     Speaker: { USER: 'user' }, PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
     px2vp: value => value, LengthMetrics: { vp: value => value },
     setTimeout() { throw Error('贴底不能用固定延时'); }
@@ -740,6 +740,21 @@ async function run(shell, data) {
     interrupted.state.applySnapshot({...interrupted.state.snap,trajectory:[message(0),message(1),row,message(4)]});
     return interrupted.state.conversationEntries();
   };
+  const clear = {...run,wireSeq:59,goalInput:'/goal clear',commandState:'success',commandResult:'Goal cleared.'};
+  const changed = {...message(3),id:'ev-60',wireSeq:60,kind:'goal',goalOperation:'clear',internal:false};
+  const clearGoalRows = (command, event, inheritedSeq=-1) => {
+    interrupted.state.applySnapshot({...interrupted.state.snap,inheritedSeq,trajectory:[message(0),command,event]});
+    return Array.from(interrupted.state.conversationEntries(),row=>row.role);
+  };
+  assert.deepEqual(clearGoalRows(clear,changed),['user','command'],'同一清除操作只显示一次');
+  for (const row of [{...clear,commandState:'error'},{...clear,commandResult:'No goal to clear.'},
+    {...clear,wireSeq:57},{...clear,goalInput:'/goal'},{...clear,wireSeq:undefined}]) {
+    assert.deepEqual(clearGoalRows(row,changed),['user','command','item']);
+  }
+  assert.deepEqual(clearGoalRows(clear,{...changed,goalOperation:'pause'}),['user','command','item']);
+  assert.deepEqual(clearGoalRows(clear,changed,59),['user','command','item']);
+  interrupted.state.applySnapshot({...interrupted.state.snap,inheritedSeq:-1,trajectory:[message(0),changed]});
+  assert.deepEqual(Array.from(interrupted.state.conversationEntries(),row=>row.role),['user','item']);
   const startedCommand = showCommand(run);
   assert.deepEqual(Array.from(startedCommand,r=>r.role),['user','assistant','command','user']);
   const doneCommand = showCommand({...run,commandState:'success',commandResult:'Goal\nStatus: paused'});
