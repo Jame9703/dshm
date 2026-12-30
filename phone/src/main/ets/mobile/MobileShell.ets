@@ -243,6 +243,12 @@ import { MobileBackgroundJobs } from './MobileBackgroundJobs';
 import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './MobileCommandReceipt';
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
+import { MobileCommandCard } from './MobileCommandCard';
+import { mobileCommandResult } from './MobileCommandResult';
+import type { MobileCommandResult } from './MobileCommandResult';
+import { MobileFileResultCard } from './MobileFileResultCard';
+import { mobileFileResult } from './MobileFileResult';
+import type { MobileFileResult, MobileFileResultRow } from './MobileFileResult';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
@@ -451,6 +457,23 @@ interface MobileSessionLaunch {
   sessionId: string;
   hostId: string;
   refreshing: boolean;
+}
+
+interface InlineCommandResultEntry {
+  id: string;
+  callId: string;
+  toolName: string;
+  toolState: ToolState;
+  toolArgs: string;
+  toolOutput: string;
+  toolCallTurn: number;
+  toolSuccessTurn: number;
+  cardCall: boolean;
+  toolSingleText: boolean;
+  streaming: boolean;
+  toolDiffStatus: string;
+  terminalCwd: string;
+  result: MobileCommandResult | undefined;
 }
 
 @Observed
@@ -859,6 +882,9 @@ export struct MobileShell {
   private jumpAnchorId: string = '';
   @State private expandedReasons: string[] = [];
   @State private expandedTools: string[] = [];
+  /** 展开后的命令回执缓存：字段未变时复用同一投影，避免父级重绘重建卡片并重置其内部展开状态。 */
+  private inlineCommandResults: WeakMap<TrajectoryItem, InlineCommandResultEntry> =
+    new WeakMap<TrajectoryItem, InlineCommandResultEntry>();
   /** 会话详情是否停在底部；停在底部时新消息自动跟随，否则只提示有新内容。 */
   @State private detailAtBottom: boolean = true;
   private detailScrolling: boolean = false;
@@ -3256,6 +3282,12 @@ export struct MobileShell {
     return this.activeHostId.length === 0 && this.snap.selectedSessionId.length > 0 &&
       !this.snap.subagentReadOnly && !this.snap.subagentParentId &&
       !(this.snap.archivedSessionIds ?? []).includes(this.snap.selectedSessionId) && !this.realtimeInline && /^http:\/\/127\.0\.0\.1:\d+\//.test(this.launchUrl);
+  }
+
+  private mossCanRealtime(): boolean {
+    return this.showRealtimeStart() && this.active && this.appForegroundActive && this.detailOpen &&
+      this.snap.connected && !this.mossLoop && !this.realtimeStarting &&
+      !this.dictationActive() && !this.dictationPermissionBusy && !this.dictationPermissionDialogOpen;
   }
 
   private cancelRealtimeStart(): void {
@@ -13275,7 +13307,7 @@ export struct MobileShell {
         continue;
       }
       // 系统注入的上下文提醒不是用户可见对话（官方 Web 会话区同样不展示）
-      if (item.kind === TrajectoryKind.MESSAGE
+      if (item.kind === TrajectoryKind.MESSAGE && !item.humanPrompt && !item.relayKind
         && item.body.trimStart().startsWith('<system-reminder>')) {
         continue;
       }
@@ -16397,6 +16429,9 @@ export struct MobileShell {
       if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
         return localized(ctx, $r('app.string.mobile_reveal_open'));
       }
+      if (item.toolName === 'grep') { return localized(ctx, $r('app.string.mobile_result_grep')); }
+      if (item.toolName === 'glob') { return localized(ctx, $r('app.string.mobile_result_glob')); }
+      if (item.toolName === 'read') { return localized(ctx, $r('app.string.mobile_result_read')); }
       if (item.toolName === 'doc_search') { return localized(ctx, $r('app.string.mobile_office_searched')); }
       if (item.toolName === 'doc_read') { return localized(ctx, $r('app.string.mobile_office_read')); }
       if (item.toolName === 'doc_outline') { return localized(ctx, $r('app.string.mobile_office_listed')); }
@@ -16425,8 +16460,9 @@ export struct MobileShell {
         return localized(ctx, $r('app.string.mobile_plan_rejected'));
       }
     }
-    if (expanded && !this.isToolExpanded('stderr:' + item.id)) { return activityDetail(item, ctx, true); }
-    return expanded ? activityDetail(item, ctx) : activitySummary(item, ctx);
+    if (expanded && !this.isToolExpanded('stderr:' + item.id)) { return maskedDisplay(activityDetail(item, ctx, true)); }
+    const detail = expanded ? activityDetail(item, ctx) : activitySummary(item, ctx);
+    return maskedDisplay(detail);
   }
 
   private activitySymbol(item: TrajectoryItem): Resource {
@@ -16493,6 +16529,112 @@ export struct MobileShell {
     }
   }
 
+  /** 仅在已展开时投影文件工具回执；收起态不读取参数或完整输出。 */
+  private expandedFileResult(item: TrajectoryItem): MobileFileResult | undefined {
+    if (!this.isToolExpanded(item.id)) {
+      return undefined;
+    }
+    return mobileFileResult(item, this.messageWorkspace);
+  }
+
+  /** 仅在已展开时投影命令回执；缓存同一轨迹条目的投影，保持卡片状态稳定。 */
+  private expandedCommandResult(item: TrajectoryItem): MobileCommandResult | undefined {
+    if (!this.isToolExpanded(item.id)) {
+      return undefined;
+    }
+    const callTurn: number = item.toolCallTurn ?? 0;
+    const successTurn: number = item.toolSuccessTurn ?? 0;
+    const cardCall: boolean = item.cardCall === true;
+    const singleText: boolean = item.toolSingleText === true;
+    const streaming: boolean = item.streaming === true;
+    const diffStatus: string = item.toolDiffStatus ?? '';
+    const cwd: string = item.terminalCwd ?? '';
+    const cached: InlineCommandResultEntry | undefined = this.inlineCommandResults.get(item);
+    if (cached !== undefined && cached.id === item.id && cached.callId === item.callId &&
+      cached.toolName === item.toolName && cached.toolState === item.toolState &&
+      cached.toolArgs === item.toolArgs && cached.toolOutput === item.toolOutput &&
+      cached.toolCallTurn === callTurn && cached.toolSuccessTurn === successTurn &&
+      cached.cardCall === cardCall && cached.toolSingleText === singleText &&
+      cached.streaming === streaming && cached.toolDiffStatus === diffStatus &&
+      cached.terminalCwd === cwd) {
+      return cached.result;
+    }
+    const result: MobileCommandResult | undefined = mobileCommandResult(item);
+    this.inlineCommandResults.set(item, { id: item.id, callId: item.callId, toolName: item.toolName,
+      toolState: item.toolState, toolArgs: item.toolArgs, toolOutput: item.toolOutput,
+      toolCallTurn: callTurn, toolSuccessTurn: successTurn, cardCall: cardCall, toolSingleText: singleText,
+      streaming: streaming, toolDiffStatus: diffStatus, terminalCwd: cwd, result: result });
+    return result;
+  }
+
+  /** 卡片回调绑定渲染时的会话、主机与工作区，并确认条目仍在两份当前轨迹中。 */
+  private inlineToolResultCurrent(item: TrajectoryItem, key: string, generation: number, host: string,
+    root: string): boolean {
+    return this.messageWorkspace === root && this.activeHostId === host &&
+      this.composerHost === host && this.messageSessionCurrent(key, generation) &&
+      this.snap.trajectory.includes(item) && this.hub.snapshot().trajectory.includes(item);
+  }
+
+  private inlineResultCopy(item: TrajectoryItem, expected: string): (text: string) => void {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const host: string = this.activeHostId;
+    const root: string = this.messageWorkspace;
+    return (text: string): void => {
+      if (text.length === 0 || text !== expected ||
+        !this.inlineToolResultCurrent(item, key, generation, host, root)) {
+        return;
+      }
+      copyMobileText(this.getUIContext(), text);
+    };
+  }
+
+  private inlineFileLocate(item: TrajectoryItem, result: MobileFileResult): (link: MobileFileLink) => void {
+    const key: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const host: string = this.activeHostId;
+    const root: string = this.messageWorkspace;
+    return (link: MobileFileLink): void => {
+      if (!this.inlineToolResultCurrent(item, key, generation, host, root)) {
+        return;
+      }
+      if (link.path.length === 0 || !Number.isSafeInteger(link.line) || link.line < 0) {
+        return;
+      }
+      const owned: boolean = result.rows.some((row: MobileFileResultRow): boolean =>
+        row.target !== undefined && row.target.path === link.path && row.target.line === link.line);
+      if (!owned) {
+        return;
+      }
+      this.openFilesSheet({ path: link.path, line: link.line });
+    };
+  }
+
+  @Builder
+  InlineFileResultBody(item: TrajectoryItem, result: MobileFileResult | undefined) {
+    if (result !== undefined) {
+      MobileFileResultCard({
+        result: result,
+        codeFamily: this.chatCodeFamily,
+        codeSize: this.toolTextFontSize(),
+        locate: this.inlineFileLocate(item, result),
+        copy: this.inlineResultCopy(item, result.copy)
+      })
+    }
+  }
+
+  @Builder
+  InlineCommandResultBody(item: TrajectoryItem, result: MobileCommandResult | undefined) {
+    if (result !== undefined) {
+      MobileCommandCard({
+        result: result,
+        codeFamily: this.chatCodeFamily,
+        codeSize: this.toolTextFontSize(),
+        copy: this.inlineResultCopy(item, result.output)
+      })
+    }
+  }
+
   /** 常态只建摘要，展开才读取参数和完整输出。 */
   @Builder
   InlineToolRow(item: TrajectoryItem) {
@@ -16550,7 +16692,8 @@ export struct MobileShell {
         }
         if (this.manualOfficeTarget(item)) {
           this.OfficeToolLink(item, this.manualOfficeTarget(item))
-        } else if (this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
+        } else if (this.expandedFileResult(item) === undefined &&
+          this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
           Row({ space: 8 }) {
             Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
             Text(this.toolFileTarget(item)?.path ?? '')
@@ -16576,6 +16719,11 @@ export struct MobileShell {
         this.GoalToolBody(toolGoalReading(item))
         if (hasMobileToolDiff(item)) {
           MobileToolDiff({ item: item, codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
+        }
+        if (this.expandedFileResult(item) !== undefined) {
+          this.InlineFileResultBody(item, this.expandedFileResult(item))
+        } else if (this.expandedCommandResult(item) !== undefined) {
+          this.InlineCommandResultBody(item, this.expandedCommandResult(item))
         }
         if (this.toolRawToggle(item)) {
           Button(this.isToolExpanded('raw:' + item.id) ? $r('app.string.mobile_jobs_hide_raw') : $r('app.string.mobile_jobs_show_raw'))
@@ -16891,7 +17039,11 @@ export struct MobileShell {
 
   private openReplyUsage(entry: ConversationEntry): void {
     const part: ConversationPart | undefined = entry.parts[entry.parts.length - 1];
-    if (part === undefined || part.kind !== 'text' || this.snap.trajectory.indexOf(part.item) < 0 || entry.streaming) {
+    // 补页可能用相同内容的新轨迹对象替换旧对象。仅当前会话仍在显示的回复可按稳定事件 ID 查用量。
+    if (part === undefined || part.kind !== 'text' || entry.streaming || !this.cachedEntries.includes(entry) ||
+      !this.messageSessionCurrent(this.composerKey, this.connectGeneration) ||
+      !this.snap.trajectory.some((row: TrajectoryItem): boolean => row.id === part.item.id &&
+        row.speaker === Speaker.ASSISTANT && row.kind === TrajectoryKind.MESSAGE && !row.internal)) {
       return;
     }
     const usage: ReplyUsage | undefined = this.snap.replyUsage.get(part.item.id);
@@ -17018,11 +17170,11 @@ export struct MobileShell {
         .width('100%')
       }
       if (!entry.streaming && entry.body.length > 0) {
-        Row({ space: 6 }) {
+        Row({ space: this.shellWidth < 360 ? 1 : 4 }) {
           Button({ type: ButtonType.Circle }) {
-            WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 16, color: Light.TEXT_SECONDARY })
+            WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: Light.TEXT_SECONDARY })
           }
-          .width(36)
+          .width(this.shellWidth < 360 ? 31 : 36)
           .height(36)
           .backgroundColor(Color.Transparent)
           .accessibilityText($r('app.string.chat_copy_reply'))
@@ -17030,35 +17182,32 @@ export struct MobileShell {
           Button({ type: ButtonType.Circle }) {
             if (this.readingEntryId === entry.id && this.readingPhase === 'loading') {
               LoadingProgress().width(17).height(17).color(Light.ACCENT)
-            } else if (this.readingEntryId === entry.id) {
-              SymbolGlyph(this.readingPhase === 'paused' ? $r('sys.symbol.pause') : $r('sys.symbol.stop_circle'))
-                .fontSize(18).fontColor([Light.ACCENT])
             } else {
-              SymbolGlyph($r('sys.symbol.speaker_wave_2')).fontSize(17).fontColor([Light.TEXT_SECONDARY])
+              WebUiIcon({
+                glyph: WebUiGlyph.SPEAKER,
+                iconSize: 17,
+                color: this.readingEntryId === entry.id ? Light.ACCENT : Light.TEXT_SECONDARY
+              })
             }
           }
-          .width(36)
+          .width(this.shellWidth < 360 ? 31 : 36)
           .height(36)
           .backgroundColor(Color.Transparent)
-          .responseRegion({ x: -4, y: -4, width: 40, height: 44 })
           .accessibilityText(this.readingEntryId === entry.id ? $r('app.string.chat_read_stop') : $r('app.string.chat_read'))
           .onClick(() => { this.toggleReadAloud(entry); })
           Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.share'))
-              .fontSize(16)
-              .fontColor([Light.TEXT_SECONDARY])
+            WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 17, color: Light.TEXT_SECONDARY, strokeWidth: 1.13 })
           }
-          .width(36)
+          .width(this.shellWidth < 360 ? 31 : 36)
           .height(36)
           .backgroundColor(Color.Transparent)
-          .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
           .accessibilityText($r('app.string.chat_share'))
           .onClick(() => { this.shareAssistantText(entry); })
           if (this.forkPoint(entry) >= 0) {
             Button({ type: ButtonType.Circle }) {
               WebUiIcon({ glyph: WebUiGlyph.FORK, iconSize: 17, color: Light.TEXT_SECONDARY })
             }
-            .width(36)
+            .width(this.shellWidth < 360 ? 31 : 36)
             .height(36)
             .focusOnTouch(false)
             .backgroundColor(Color.Transparent)
@@ -17069,51 +17218,47 @@ export struct MobileShell {
           }
           if (this.feedbackTarget(entry)) {
             Button({ type: ButtonType.Circle }) {
-              SymbolGlyph(this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === 'positive' ? $r('sys.symbol.hand_thumbsup')
-                : this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === 'negative' ? $r('sys.symbol.hand_thumbsdown')
-                : $r('sys.symbol.ellipsis_bubble'))
-                .fontSize(16)
-                .fontColor([this.snap.feedbackRatings.has(this.feedbackTarget(entry)) ? Light.ACCENT : Light.TEXT_SECONDARY])
+              WebUiIcon({
+                glyph: this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === 'negative' ? WebUiGlyph.DISLIKE : WebUiGlyph.FEEDBACK,
+                iconSize: 17,
+                color: this.snap.feedbackRatings.has(this.feedbackTarget(entry)) ? Light.ACCENT : Light.TEXT_SECONDARY
+              })
             }
-            .width(36)
+            .width(this.shellWidth < 360 ? 31 : 36)
             .height(36)
             .focusOnTouch(false)
             .backgroundColor(Color.Transparent)
             .accessibilityText($r('app.string.mobile_feedback_title'))
             .onClick((): void => { this.openMessageFeedback(entry).catch((_err: Object) => {}); })
           }
-          Row({ space: 6 }) {
-            if (!this.chatCompactUsage && this.replyUsage(entry) > 0) {
-              Text(`${this.replyUsage(entry)} tokens`)
-                .fontSize(11)
-                .fontColor(Light.TEXT_SECONDARY)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            if (entry.model.length > 0) {
-              Text(entry.model)
-                .fontSize(11)
-                .fontColor(Light.TEXT_TERTIARY)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-                .textAlign(TextAlign.End)
+          Row() {
+            if (this.replyUsage(entry) > 0) {
+              Button({ type: ButtonType.Circle }) {
+                WebUiIcon({ glyph: WebUiGlyph.USAGE, iconSize: 17, color: Light.TEXT_SECONDARY })
+              }
+              .width(this.shellWidth < 360 ? 31 : 36)
+              .height(36)
+              .focusOnTouch(false)
+              .backgroundColor(Color.Transparent)
+              .id('mobile-reply-usage')
+              .accessibilityText($r('app.string.mobile_usage_action'))
+              .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+              .onClick((): void => { this.openReplyUsage(entry); })
             }
             if (entry.at > 0) {
               Text(messageTime(entry.at))
                 .fontSize(11)
+                .minFontSize(9)
+                .maxFontSize(11)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .fontColor(Light.TEXT_TERTIARY)
                 .maxLines(1)
             }
           }
           .height(36)
           .layoutWeight(1)
-          .borderRadius(10)
-          .accessibilityGroup(true)
-          .accessibilityDescription(this.replyUsage(entry) > 0 ? localized(getContext(this), $r('app.string.mobile_usage_action')) : '')
-          .enabled(this.replyUsage(entry) > 0)
-          .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-          .onClick((): void => { this.openReplyUsage(entry); })
+          .justifyContent(FlexAlign.End)
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
       }
@@ -17567,7 +17712,8 @@ export struct MobileShell {
   }
 
   private toolRawToggle(item: TrajectoryItem): boolean {
-    return hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
+    return this.expandedFileResult(item) !== undefined || this.expandedCommandResult(item) !== undefined ||
+      hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
       this.manualOfficeTarget(item) !== undefined;
   }
 
@@ -18610,14 +18756,6 @@ export struct MobileShell {
         .justifyContent(FlexAlign.End)
         if (entry.sessionRecallStats !== undefined && entry.sessionRecallStats.length > 0) {
           MobileRecallDetails({ stats: entry.sessionRecallStats })
-        }
-        if (entry.at > 0) {
-          Text(messageTime(entry.at))
-            .fontSize(11)
-            .lineHeight(15)
-            .fontColor(Light.TEXT_TERTIARY)
-            .maxLines(1)
-            .textAlign(TextAlign.End)
         }
       }
       .width('100%')
@@ -20144,22 +20282,6 @@ export struct MobileShell {
           .onClick(() => { this.chatToolsVisible = true; })
           .bindPopup(this.chatToolsVisible, this.addMenuOptions(false))
 
-          if (this.showRealtimeStart()) {
-            Button(this.realtimeStarting ? '…' : $r('app.string.mobile_realtime_short'), { type: ButtonType.Circle })
-              .width(38)
-              .height(38)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Light.TEXT)
-              .backgroundColor(Color.Transparent)
-              .stateStyles({ pressed: { .backgroundColor(Light.GLASS_FILL) } })
-              .focusOnTouch(false)
-              .accessibilityText(this.realtimeStarting ? $r('app.string.mobile_realtime_starting') : $r('app.string.mobile_realtime_start'))
-              .enabled(!this.realtimeStarting)
-              .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
-              .onClick(() => { void this.startRealtime(); })
-          }
-
           Button({ type: ButtonType.Circle }) {
             WebUiIcon({ glyph: this.currentPermissionGlyph(), iconSize: 19,
               color: this.currentPermissionGlyph() === WebUiGlyph.PERMISSION_FULL_ACCESS ? Light.WARNING : Light.TEXT,
@@ -20195,7 +20317,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running ? 43 : 0) - (this.showRealtimeStart() ? 43 : 0))) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running ? 43 : 0))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -20407,12 +20529,10 @@ export struct MobileShell {
         .borderRadius(0)
         .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
         .width(this.expandedComposer() ? 'calc(100% - 52vp)'
-          : this.showRealtimeStart() ? (this.snap.running ? (this.detailAtBottom ? 'calc(100% - 214vp)' : 'calc(100% - 257vp)')
-            : (this.detailAtBottom ? 'calc(100% - 171vp)' : 'calc(100% - 214vp)'))
           : this.snap.running ? (this.detailAtBottom ? 'calc(100% - 171vp)' : 'calc(100% - 214vp)')
           : this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)')
         .height(this.conversationEditorHeight())
-        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),
+        .position({ x: this.expandedComposer() ? 26 : 64,
           y: COMPOSER_SHADOW_TOP_ROOM + this.goalStripHeight() + 6 + this.conversationAttachmentStripExtra() })
         .onAreaChange((oldArea: Area, newArea: Area): void => {
           const oldWidth: number = Number(oldArea.width);
@@ -29345,8 +29465,15 @@ export struct MobileShell {
       if (this.sheet === 'moss') {
         MobileMossPanel({
           phase: this.mossPhase, transcript: this.mossCaption, reason: this.mossReason, available: this.mossAvailable(),
+          canRealtime: this.mossCanRealtime(),
           onStart: (): void => { this.startMoss(); },
           onStop: (): void => { this.stopMoss(); this.closeSheet(); },
+          onRealtime: (): void => {
+            if (this.sheet === 'moss' && !this.mossLoop) {
+              this.closeSheet();
+              void this.startRealtime();
+            }
+          },
           onDictate: (): void => {
             if (this.sheet === 'moss' && !this.mossLoop) {
               const home = this.mossHome;

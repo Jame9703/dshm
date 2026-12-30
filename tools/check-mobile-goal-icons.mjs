@@ -22,6 +22,7 @@ const EXPECTED_ENUM = {
   SHEET: 'sheet', TEXT_SCAN: 'text-scan', MODEL: 'model', PLUGIN: 'plugin', SETTINGS: 'settings',
   SHIELD: 'shield', PERMISSION_READ_ONLY: 'permission-read-only', PERMISSION_WORKSPACE_WRITE: 'permission-workspace-write',
   PERMISSION_FULL_ACCESS: 'permission-full-access', PERMISSION_AUTO_REVIEW: 'permission-auto-review', PLAN: 'plan',
+  USAGE: 'usage', SPEAKER: 'speaker', SHARE: 'share', FEEDBACK: 'feedback', DISLIKE: 'dislike',
   GOAL: 'goal', PLAY: 'play', PAUSE: 'pause', API_OUTLINE: 'api-outline',
 };
 

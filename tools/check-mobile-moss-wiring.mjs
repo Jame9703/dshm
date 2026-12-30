@@ -23,7 +23,7 @@ const buttons = ['Home', 'Conversation'].map(target => {
   assert.ok(handlers, target + ' 麦克风短按与长按入口');
   return 'button' + target + '() { return { hold: ' + handlers[1] + ', tap: ' + handlers[2] + ' }; }';
 });
-const methods = ['toggleDictation', 'toggleHomeDictation', 'openMoss', 'startMoss', 'stopMoss', 'mossPermission',
+const methods = ['mossCanRealtime', 'showRealtimeStart', 'toggleDictation', 'toggleHomeDictation', 'openMoss', 'startMoss', 'stopMoss', 'mossPermission',
   'mossAvailable', 'mossCreateSession', 'showSheet', 'closeSheet', 'beginDetailOpen', 'onForegroundActiveChanged',
   'archiveBlockStateFor', 'archiveSendBlocked'].map(method);
 const code = [read('MossLoop'), read('MossTurn'), read('SecretDisplay'), 'class Shell {', ...methods, ...buttons,
@@ -70,7 +70,7 @@ function fixture(js, home = false) {
     }
   };
   const ui = Object.assign(new Shell(), {
-    snap, hub, active: true, appForegroundActive: true, tab: home ? 'home' : 'sessions', detailOpen: !home,
+    launchUrl: 'http://127.0.0.1:3333/', snap, hub, active: true, appForegroundActive: true, tab: home ? 'home' : 'sessions', detailOpen: !home,
     sheet: '', activeHostId: '', composerHost: '', composerSession: snap.selectedSessionId, connectGeneration: 1,
     mossToken: 0, mossPhase: 'idle', readingEntryId: '', homeInput: { text: 'home draft', files: ['local'], agentPreset: 'base' },
     sessionInput: { text: 'session draft' }, pendingForSelected: () => snap.pending,
@@ -113,6 +113,7 @@ async function verify(source) {
     assert.equal(ui.mossPhase, 'idle', '首次打开只展示选择');
     assert.equal(log.mic.length, 0);
     assert.equal(log.requested, 0);
+    assert.equal(ui.panel().canRealtime, !home);
     ui.panel().onDictate();
     assert.equal(ui.sheet, '');
     assert.deepEqual(log.dictated, [home]);

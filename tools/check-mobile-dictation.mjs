@@ -1378,8 +1378,8 @@ async function main() {
       },
       {
         label: '输入框高度写死单行',
-        shell: shell.replace('        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),',
-          '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),'),
+        shell: shell.replace('        .position({ x: this.expandedComposer() ? 26 : 64,',
+          '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'),
         dictation: dictationSource,
         strings: stringsRaw,
       },

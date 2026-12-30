@@ -20,7 +20,7 @@ function safeSegments(path: string): boolean {
   return true;
 }
 
-function workspaceFile(path: string, workspace: string, line: number): MobileFileLink | undefined {
+export function workspaceFile(path: string, workspace: string, line: number): MobileFileLink | undefined {
   const windows: boolean = /^[a-z]:[\\/]/i.test(workspace);
   let root: string = windows ? workspace.replace(/\\/g, '/') : workspace;
   let target: string = windows ? path.replace(/\\/g, '/') : path;

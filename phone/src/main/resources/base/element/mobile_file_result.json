@@ -1,0 +1,18 @@
+{
+  "string": [
+    { "name": "mobile_result_matches", "value": "%s 处匹配 · %s 个文件" },
+    { "name": "mobile_result_matches_window", "value": "显示 %s / %s 处匹配 · %s 个文件" },
+    { "name": "mobile_result_paths", "value": "%s 个路径" },
+    { "name": "mobile_result_paths_window", "value": "显示 %s / %s 个路径" },
+    { "name": "mobile_result_lines", "value": "%s 行" },
+    { "name": "mobile_result_lines_window", "value": "显示 %s / %s 行" },
+    { "name": "mobile_result_copy", "value": "复制结果" },
+    { "name": "mobile_result_hide_group", "value": "收起文件匹配" },
+    { "name": "mobile_result_show_group", "value": "展开文件匹配" },
+    { "name": "mobile_result_expand", "value": "展开中间 %s 行" },
+    { "name": "mobile_result_collapse", "value": "收起" },
+    { "name": "mobile_result_previous", "value": "上一页" },
+    { "name": "mobile_result_next", "value": "下一页" },
+    { "name": "mobile_result_empty", "value": "没有可显示的结果" }
+  ]
+}

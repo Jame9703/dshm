@@ -6,6 +6,8 @@
  *     （settings / data / plugin-pinwheel / shield）
  *   · `@deepseek-ai/dsh-client-ui-primitives/PermissionIcon.tsx`
  *     （read-only / workspace-write / full-access / auto-review）
+ *   · 消息操作行：`icons/artwork.ts` 的 database-outline（TurnUsagePanel 用量）、
+ *     speaker-outline（ReadControl 朗读）、like-outline（MessageFeedbackActions 反馈）
  *
  * 使用 ArkUI Shape + Path 按原始 16×16 path 描边渲染，颜色随原生深浅色与状态变化，
  * 不再使用系统 SymbolGlyph 近似替代。
@@ -41,7 +43,12 @@ export enum WebUiGlyph {
   GOAL = 'goal',
   PLAY = 'play',
   PAUSE = 'pause',
-  API_OUTLINE = 'api-outline'
+  API_OUTLINE = 'api-outline',
+  USAGE = 'usage',
+  SPEAKER = 'speaker',
+  SHARE = 'share',
+  DISLIKE = 'dislike',
+  FEEDBACK = 'feedback'
 }
 
 /** 原生权限值 → WebUI 对应权限自定义图标。 */
@@ -218,6 +225,30 @@ const ME_TERMINAL_STROKE: string =
 // artwork.ts > api-outline
 const API_OUTLINE_STROKE: string = 'M2 3L7 8L2 13 M9 13H14';
 
+// artwork.ts > database-outline：消息末尾用量（chat/TurnUsagePanel.tsx 的 IconDatabaseOutlineRegular，Composer 的 UsagePill 同用）
+const USAGE_CYLINDER_TOP: string =
+  'M13.1967 5.1869C13.7232 4.77378 14.0003 4.30517 14.0001 3.82819C14.0003 3.3512 13.7232 2.88259 13.1967 2.46947C12.6702 2.05635 11.9128 1.71328 11.0006 1.47475C10.0885 1.23621 9.05371 1.11062 8.00039 1.1106C6.94707 1.11057 5.9123 1.23612 5.00009 1.47461C4.08742 1.71301 3.32948 2.05604 2.80249 2.46919C2.2755 2.88235 1.99805 3.35106 1.99805 3.82819C1.99805 4.30531 2.2755 4.77402 2.80249 5.18718C3.32948 5.60033 4.08742 5.94336 5.00009 6.18176C5.9123 6.42025 6.94707 6.5458 8.00039 6.54578C9.05371 6.54575 10.0885 6.42016 11.0006 6.18163C11.9128 5.94309 12.6702 5.60002 13.1967 5.1869Z';
+const USAGE_WALL_LEFT: string = 'M2 3.80371V11.7848';
+const USAGE_WALL_RIGHT: string = 'M14 3.80371V11.7848';
+const USAGE_BODY_MID: string =
+  'M2 7.81396C2 8.60524 2.63214 9.36411 3.75736 9.92363C4.88258 10.4832 6.4087 10.7975 8 10.7975C9.5913 10.7975 11.1174 10.4832 12.2426 9.92363C13.3679 9.36411 14 8.60524 14 7.81396';
+const USAGE_BODY_BOTTOM: string =
+  'M2 11.7847C2 12.6081 2.63214 13.3977 3.75736 13.98C4.88258 14.5622 6.4087 14.8893 8 14.8893C9.5913 14.8893 11.1174 14.5622 12.2426 13.98C13.3679 13.3977 14 12.6081 14 11.7847';
+
+// artwork.ts > speaker-outline：朗读空闲态（dsh-client-ui-read-aloud ReadControl.tsx 的 IconSpeakerOutlineRegular）
+const SPEAKER_CONE: string =
+  'M2 5H4.1L7.47 1.88C7.77 1.6 8.2 1.8 8.2 2.2V13.8C8.2 14.2 7.77 14.4 7.47 14.12L4.1 11H2C1.72 11 1.5 10.78 1.5 10.5V5.5C1.5 5.22 1.72 5 2 5Z';
+const SPEAKER_WAVE_NEAR: string = 'M10.46 5.91C11.91 6.93 11.91 9.07 10.46 10.09';
+const SPEAKER_WAVE_FAR: string = 'M12.01 3.7C15 5.79 15 10.21 12.01 12.3';
+
+// artwork.ts > like-outline：反馈（dsh-client-ui-message-feedback MessageFeedbackActions.tsx 的 IconLikeOutlineRegular）
+const SHARE_ARROW_SHAFT: string = 'M8 2v7.3333';
+const SHARE_ARROW_HEAD: string = 'M5.3333 4.6667l2.6667-2.6667 2.6667 2.6667';
+const SHARE_TRAY: string = 'M3.3333 8.6667v4a0.6667 0.6667 0 0 0 0.6667 0.6667h8a0.6667 0.6667 0 0 0 0.6667-0.6667v-4';
+const DISLIKE_0: string = 'M2.46302 8.06749L3.60171 3.34299C3.81822 2.44467 4.62196 1.81162 5.546 1.8116L6.64406 1.81158L8.56202 1.81158L10.8342 1.81158C12.4911 1.81158 13.8342 3.15473 13.8342 4.81158L13.8342 8.3018C13.8342 8.85408 13.3865 9.3018 12.8342 9.3018L11.9734 9.3018C10.1506 9.3018 8.61918 12.9014 8.32311 13.6427C8.28741 13.7321 8.26499 13.8247 8.22078 13.9102C8.13494 14.0763 7.91772 14.3127 7.40961 14.1107C5.67089 13.4196 6.76856 10.1478 7.03045 9.43789C7.05498 9.37141 7.00505 9.3018 6.93419 9.3018L3.43519 9.3018C2.78811 9.3018 2.31141 8.69656 2.46302 8.06749Z';
+const FEEDBACK_LIKE_OUTLINE: string =
+  'M13.537 8.12098L12.3983 12.8455C12.1818 13.7438 11.378 14.3769 10.454 14.3769L9.35595 14.3769H7.43799H5.16577C3.50892 14.3769 2.16577 13.0337 2.16577 11.3769V7.88668C2.16577 7.33439 2.61349 6.88668 3.16577 6.88668H4.02665C5.84943 6.88668 7.38083 3.28711 7.67689 2.54578C7.71259 2.45639 7.73501 2.36373 7.77922 2.27824C7.86506 2.11221 8.08228 1.87578 8.59039 2.07775C10.3291 2.76886 9.23144 6.04071 8.96955 6.75058C8.94502 6.81707 8.99495 6.88668 9.06581 6.88668H12.5648C13.2119 6.88668 13.6886 7.49192 13.537 8.12098Z';
+
 // artwork.ts > copy-outline
 const COPY_FRONT: string = 'M3.52075 4.07373H9.91395A2 2 0 0 1 11.91395 6.07373V12.46693A2 2 0 0 1 9.91395 14.46693H3.52075A2 2 0 0 1 1.52075 12.46693V6.07373A2 2 0 0 1 3.52075 4.07373Z';
 const COPY_BACK: string = 'M11.9792 1.53296C13.36 1.53296 14.4792 2.65225 14.4792 4.03296V9.42847C14.4792 10.3756 13.9521 11.1987 13.1755 11.6228V10.3298C13.3652 10.0787 13.4792 9.7674 13.4792 9.42847V4.03296C13.4792 3.20453 12.8077 2.53296 11.9792 2.53296H6.58374C6.27966 2.53301 5.99684 2.6235 5.7605 2.77905H4.42358C4.85652 2.03463 5.66056 1.53304 6.58374 1.53296H11.9792Z';
@@ -318,6 +349,24 @@ export struct WebUiIcon {
         } else if (this.glyph === WebUiGlyph.PERMISSION_AUTO_REVIEW) {
           Path().commands(PERMISSION_SHIELD).fillOpacity(0).stroke(this.color)
           Path().commands(PERMISSION_AUTO_REVIEW_MARK).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.USAGE) {
+          Path().commands(USAGE_CYLINDER_TOP).fillOpacity(0).stroke(this.color)
+          Path().commands(USAGE_WALL_LEFT).fillOpacity(0).stroke(this.color)
+          Path().commands(USAGE_WALL_RIGHT).fillOpacity(0).stroke(this.color)
+          Path().commands(USAGE_BODY_MID).fillOpacity(0).stroke(this.color)
+          Path().commands(USAGE_BODY_BOTTOM).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.SPEAKER) {
+          Path().commands(SPEAKER_CONE).fillOpacity(0).stroke(this.color)
+          Path().commands(SPEAKER_WAVE_NEAR).fillOpacity(0).stroke(this.color)
+          Path().commands(SPEAKER_WAVE_FAR).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.SHARE) {
+          Path().commands(SHARE_ARROW_SHAFT).fillOpacity(0).stroke(this.color)
+          Path().commands(SHARE_ARROW_HEAD).fillOpacity(0).stroke(this.color)
+          Path().commands(SHARE_TRAY).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.DISLIKE) {
+          Path().commands(DISLIKE_0).fillOpacity(0).stroke(this.color)
+        } else if (this.glyph === WebUiGlyph.FEEDBACK) {
+          Path().commands(FEEDBACK_LIKE_OUTLINE).fillOpacity(0).stroke(this.color)
         } else {
           Path().commands(SHIELD_OUTLINE).fillOpacity(0).stroke(this.color)
         }

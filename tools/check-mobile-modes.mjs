@@ -75,6 +75,9 @@ function verifyAutomaticSources(service) {
   const hidden = runInNewContext(stripTypeScriptTypes(code), {
     isConversationVisibleEvent: () => true, getRecord: (v, k) => v?.[k], getString: (v, k) => v?.[k], getNumber: (v, k) => v?.[k],
   });
+  for (const kind of ['runtime-context','skill-catalog','time-context','compact-basic','ptc-mode','agent-instructions','plugin:legacy']) {
+    assert.equal(hidden({kind}),true,'迁移上下文不属于真人气泡 ' + kind);
+  }
   assert.equal(hidden({ kind: 'goal', goalId: 'g', round: 1 }), true);
   assert.equal(hidden({ kind: 'goal', round: 1 }), false);
   assert.equal(hidden({ kind: 'user' }), false, 'literal user tags must survive');

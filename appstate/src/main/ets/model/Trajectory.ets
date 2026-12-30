@@ -228,6 +228,12 @@ export interface TrajectoryItem {
   toolCallTurn?: number;
   /** Only a validated top-level tool/result with an explicit success flag. */
   toolSuccessTurn?: number;
+  /** .52 只有 tool/call 带工具名。结果先到时暂存已校验字段，配对前不向卡片公开。 */
+  cardCall?: boolean;
+  cardCandidate?: ToolCardCandidate;
+  fileResultMeta?: Object;
+  terminalCwd?: string;
+  toolSingleText?: boolean;
   /** Host cancelled a question before an answer; never inferred from a tool's text. */
   questionAborted?: boolean;
   /** 交付物大小（字节；0 = 未知） */
@@ -256,6 +262,12 @@ export interface TrajectoryItem {
   internal: boolean;
   /** 是否默认展开（如失败的工具、错误） */
   expanded: boolean;
+}
+
+interface ToolCardCandidate {
+  singleText: boolean;
+  file?: Object;
+  cwd?: string;
 }
 
 /** 构造一个带默认值的条目（ArkTS 要求显式初始化所有字段） */
@@ -468,6 +480,37 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
     merged.toolCallTurn = next.toolCallTurn;
   } else if (previous.toolCallTurn !== undefined) {
     merged.toolCallTurn = previous.toolCallTurn;
+  }
+  // 迟到的首次调用可补齐结果；已有调用后再次进入运行态则是新尝试，不沿用旧卡片。
+  if (merged.kind === TrajectoryKind.TOOL && previous.kind === TrajectoryKind.TOOL &&
+    previous.id === next.id && previous.callId === next.callId && merged.toolDiffStatus !== 'nested') {
+    const call = next.toolName || next.toolState === ToolState.RUNNING ? next : previous;
+    if (call.cardCall) { merged.cardCall = true; }
+    const receipt = lateCall && !previous.toolName ? previous : next;
+    if (!merged.toolName && receipt.cardCandidate) {
+      merged.cardCandidate = receipt.cardCandidate;
+    } else if (merged.cardCall && receipt.toolState === ToolState.SUCCESS && receipt.toolSuccessTurn !== undefined &&
+      receipt.toolSuccessTurn === call.toolCallTurn && merged.id === 'ev-call-' + merged.callId) {
+      const candidate = receipt.cardCandidate;
+      const single = candidate?.singleText ?? receipt.toolSingleText;
+      if (single) {
+        merged.toolSingleText = true;
+        // 空文本也是本次命令的原始输出，不能回落到上次的退出码。
+        merged.toolOutput = receipt.toolOutput;
+      }
+      const name = call.toolName;
+      const meta = candidate?.file ?? receipt.fileResultMeta;
+      if (meta !== undefined) {
+        const shape = getString(meta, 'shape');
+        if ((name === 'read' && single && shape === undefined) || (name === 'grep' && shape === 'matches') ||
+          (name === 'glob' && shape === 'paths')) {
+          merged.fileResultMeta = meta;
+        }
+      }
+      if (single && (name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read')) {
+        merged.terminalCwd = candidate?.cwd ?? receipt.terminalCwd;
+      }
+    }
   }
   const changeReceipt: RecordedToolChange | undefined =
     next.toolChangeCandidate !== undefined ? next.toolChangeCandidate

@@ -10,9 +10,11 @@ export struct MobileMossPanel {
   @Prop transcript: string = '';
   @Prop reason: string = '';
   @Prop available: boolean = false;
+  @Prop canRealtime: boolean = false;
   onStart: () => void = (): void => {};
   onStop: () => void = (): void => {};
   onDictate: () => void = (): void => {};
+  onRealtime: () => void = (): void => {};
   private captions: Scroller = new Scroller();
 
   private status(): Resource {
@@ -91,6 +93,13 @@ export struct MobileMossPanel {
               .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
               .systemMaterial(actionButtonMaterial(neutralTint()))
               .onClick((): void => { if (this.phase === 'idle') { this.onDictate(); } })
+            if (this.canRealtime) {
+              Button($r('app.string.mobile_realtime_start')).height(48).layoutWeight(1).fontSize(15)
+                .fontColor(neutralText())
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint()))
+                .onClick((): void => { if (this.phase === 'idle' && this.canRealtime) { this.onRealtime(); } })
+            }
             Button($r('app.string.mobile_moss_start')).height(48).layoutWeight(1).fontSize(16).fontWeight(600)
               .fontColor(immersiveMaterialSupported() ? Color.White : Light.ON_ACCENT)
               .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)

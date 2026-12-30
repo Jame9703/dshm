@@ -1,0 +1,17 @@
+{
+  "string": [
+    { "name": "mobile_run_code", "value": "退出码 %s" },
+    { "name": "mobile_run_signal", "value": "信号 %s" },
+    { "name": "mobile_run_no_exit", "value": "无退出码" },
+    { "name": "mobile_run_session", "value": "终端输出" },
+    { "name": "mobile_run_clipped", "value": "%s · 已截断" },
+    { "name": "mobile_run_copy", "value": "复制输出" },
+    { "name": "mobile_run_collapse", "value": "收起" },
+    { "name": "mobile_run_expand", "value": "展开中间 %s 行" },
+    { "name": "mobile_run_duplicate", "value": "已合并重复输出" },
+    { "name": "mobile_run_empty", "value": "无输出" },
+    { "name": "mobile_result_grep", "value": "已搜索内容" },
+    { "name": "mobile_result_glob", "value": "已查找文件" },
+    { "name": "mobile_result_read", "value": "已读取文件" }
+  ]
+}

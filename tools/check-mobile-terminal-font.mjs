@@ -15,7 +15,8 @@
  *   1) MobileSettingsCopy.ets 导出 terminalFontSize(raw:string):number，范围/默认值与 .52 一致；
  *      nativeFontList(value, true) 保留终端等宽回退；
  *   2) MobileTerminalPanel.ets 接受 @Prop terminalSize / terminalFamily，输出 transcript 与输入 TextInput 均生效；
- *   3) MobileShell.ets 绑定两项设置并传入 MobileTerminalPanel，用户气泡显示 messageTime(entry.at)；
+ *   3) MobileShell.ets 绑定两项设置并传入 MobileTerminalPanel，用户气泡禁止显示时间，
+ *      助手卡片末尾保留 messageTime(entry.at)；
  *   4) 真实源码函数在 VM 中回放（含 messageTime 格式与边界）；
  *   5) --self-test 对内存副本注入变异并确认全部判红。
  *
@@ -312,6 +313,15 @@ function userBranchRange(rowText) {
   return { start: marker, end: next };
 }
 
+function findAssistantCard(source) {
+  const match = /^  AssistantTurnCard\(entry: ConversationEntry\) \{[\s\S]*?^  \}/m.exec(source);
+  return match ? { index: match.index, text: match[0] } : null;
+}
+
+function assistantTimeBlockPattern() {
+  return /if \(entry\.at > 0\) \{\n\s+Text\(messageTime\(entry\.at\)\)\n(?:[^\n]*\n)*?\s+\}\n/;
+}
+
 function loadSettingsApi(settingsSource) {
   const cleaned = settingsSource.replace(/^export\s+/gm, '');
   const code = stripTypeScriptTypes(
@@ -444,10 +454,19 @@ function verifyShellSource(sources) {
   const range = userBranchRange(row.text);
   must(range, 'ConversationEntryRow 缺少用户消息分支');
   const branch = row.text.slice(range.start, range.end);
-  const guardIndex = branch.search(/\bentry\.at\s*>\s*0\b/);
-  must(guardIndex >= 0, '用户气泡时间缺少 entry.at > 0 守卫');
-  const timeIndex = branch.indexOf('messageTime(entry.at)');
-  must(timeIndex >= guardIndex, '用户气泡未显示 messageTime(entry.at)');
+  must(!/messageTime\s*\(/.test(branch), '用户气泡禁止显示 messageTime 时间');
+  must(!/\bentry\.at\b/.test(branch), '用户气泡分支禁止引用 entry.at');
+
+  const card = findAssistantCard(shell);
+  must(card, 'MobileShell 缺少 AssistantTurnCard');
+  const assistantGuard = card.text.search(/if \(entry\.at > 0\) \{\s*Text\(messageTime\(entry\.at\)\)/);
+  must(assistantGuard >= 0, '助手卡片末尾必须保留 entry.at > 0 守卫的 messageTime(entry.at)');
+  const timeIndex = card.text.indexOf('messageTime(entry.at)');
+  const nextTime = card.text.indexOf('messageTime(', timeIndex + 1);
+  must(nextTime < 0, '助手卡片时间必须位于末尾，其后不得再出现 messageTime 调用');
+  const actionsIndex = card.text.indexOf('chat_copy_reply');
+  must(actionsIndex >= 0, '助手卡片缺少回复操作区，无法确认时间位于末尾');
+  must(timeIndex > actionsIndex, '助手时间必须位于回复操作区之后的卡片末尾');
 }
 
 function verify(sources) {
@@ -497,6 +516,14 @@ function editUserBranch(source, edit) {
   const changed = edit(branch);
   if (changed === branch) return null;
   return source.slice(0, row.index + range.start) + changed + source.slice(row.index + range.end);
+}
+
+function editAssistantCard(source, edit) {
+  const card = findAssistantCard(source);
+  if (!card) return null;
+  const changed = edit(card.text);
+  if (changed === card.text) return null;
+  return source.slice(0, card.index) + changed + source.slice(card.index + card.text.length);
 }
 
 const MUTANTS = [
@@ -609,16 +636,42 @@ const MUTANTS = [
     const out = s.shell.replace(/\bterminalFontSize\s*\(/, 'Number(');
     return out === s.shell ? null : { ...s, shell: out };
   }],
-  ['用户气泡移除 messageTime(entry.at)', s => {
-    const out = editUserBranch(s.shell, branch => branch.replace('messageTime(entry.at)', "''"));
+  ['用户气泡仍显示 messageTime(entry.at)', s => {
+    const out = editUserBranch(s.shell, branch => {
+      const anchor = /(\n      \}\n      \.width\('100%'\)\n      \.alignItems\(HorizontalAlign\.End\))/;
+      if (!anchor.test(branch)) return branch;
+      return branch.replace(anchor,
+        "\n        if (entry.at > 0) {\n          Text(messageTime(entry.at))\n        }\n      }\n      .width('100%')\n      .alignItems(HorizontalAlign.End)");
+    });
     return out ? { ...s, shell: out } : null;
   }],
-  ['用户气泡时间误用 entry.id', s => {
-    const out = editUserBranch(s.shell, branch => branch.replace('messageTime(entry.at)', 'messageTime(entry.id)'));
+  ['用户气泡仍引用 entry.at 渲染时间', s => {
+    const out = editUserBranch(s.shell, branch => branch.replace(
+      /(\n      \}\n      \.width\('100%'\)\n      \.alignItems\(HorizontalAlign\.End\))/,
+      "\n        if (entry.at > 0) {\n          Text('')\n        }\n      }\n      .width('100%')\n      .alignItems(HorizontalAlign.End)"));
     return out ? { ...s, shell: out } : null;
   }],
-  ['用户气泡时间移除 entry.at > 0 守卫', s => {
-    const out = editUserBranch(s.shell, branch => branch.replace(/\bentry\.at\s*>\s*0\b/, 'entry.at >= 0'));
+  ['助手末尾时间被移除', s => {
+    const out = editAssistantCard(s.shell, card => card.replace('Text(messageTime(entry.at))', "Text('')"));
+    return out ? { ...s, shell: out } : null;
+  }],
+  ['助手末尾时间误用 entry.id', s => {
+    const out = editAssistantCard(s.shell, card => card.replace('messageTime(entry.at)', 'messageTime(entry.id)'));
+    return out ? { ...s, shell: out } : null;
+  }],
+  ['助手末尾时间移除 entry.at > 0 守卫', s => {
+    const out = editAssistantCard(s.shell, card => card.replace(/\bentry\.at\s*>\s*0\b/, 'entry.at >= 0'));
+    return out ? { ...s, shell: out } : null;
+  }],
+  ['助手时间前移出卡片末尾', s => {
+    const out = editAssistantCard(s.shell, card => {
+      const pattern = assistantTimeBlockPattern();
+      if (!pattern.test(card)) return card;
+      const removed = card.replace(pattern, '');
+      if (removed === card) return card;
+      return removed.replace('Column({ space: 6 }) {',
+        'Column({ space: 6 }) {\n      if (entry.at > 0) {\n        Text(messageTime(entry.at))\n      }');
+    });
     return out ? { ...s, shell: out } : null;
   }]
 ];
@@ -666,4 +719,4 @@ if (selfTestFlag) {
     process.exit(1);
   }
 }
-console.log(`PASS 手机终端字号/字体（.52 范围 10..20 默认 13、终端字体回退 monospace）与用户气泡时间（${selfTestFlag ? MUTANTS.length + ' 项自测变异' : '基础验证'}）`);
+console.log(`PASS 手机终端字号/字体（.52 范围 10..20 默认 13、终端字体回退 monospace）与时间显示（用户气泡禁止时间、助手卡片末尾保留时间，${selfTestFlag ? MUTANTS.length + ' 项自测变异' : '基础验证'}）`);

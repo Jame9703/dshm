@@ -51,7 +51,7 @@ import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
 import type { AnsweredQuestion } from '../model/QuestionReply';
 import type { OfficeChange, SessionDownload } from 'connection';
 import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
-import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson, readPath } from 'connection';
+import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, isStringArray, parseJson, readPath, toStringArray } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
   ACCOUNT_GET_PROFILE_ENDPOINT,
@@ -9230,6 +9230,91 @@ function validSubagentChildId(value: string | undefined): boolean {
   return value !== undefined && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/.test(value);
 }
 
+/** 仅保留可显示的路径。实际定位时仍由调用方独立校验所属工作区。 */
+function cardPathValid(path: string, absolute: boolean): boolean {
+  if (!path || path.length > 4096 || path.trim() !== path ||
+    /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/.test(path)) { return false; }
+  const drive = /^[a-z]:[\\/]/i.test(path);
+  const normalized = path.replace(/\\/g, '/');
+  if (absolute && !path.startsWith('/') && !drive) { return false; }
+  if (normalized.includes('//') || /(^|\/)\.\.(\/|$)/.test(normalized) ||
+    (absolute && /(^|\/)\.(\/|$)/.test(normalized))) { return false; }
+  return !(drive ? normalized.slice(2) : normalized).includes(':');
+}
+
+/** .52 read / grep / glob 的白名单投影。限制行数和字符串总量，不序列化整份 meta 或保留未知子树。 */
+function fileCardMeta(meta: Object): Object | undefined {
+  const shape = getField(meta, 'shape');
+  let budget = 65536;
+  if (shape === undefined) {
+    const path = getString(meta, 'path') ?? '';
+    const offset = getNumber(meta, 'offset') ?? 0;
+    const totalLines = getNumber(meta, 'totalLines') ?? -1;
+    const lines = getArray(meta, 'lines');
+    const lang = getString(meta, 'lang');
+    if (!cardPathValid(path, false) || !Number.isSafeInteger(offset) || offset < 1 ||
+      !Number.isSafeInteger(totalLines) || totalLines < 0 || !lines || lines.length > 2000 ||
+      (getField(meta, 'lang') !== undefined && (!lang || lang.length > 64)) ||
+      getBoolean(meta, 'truncated') === true) { return undefined; }
+    const rows: Record<string, Object>[] = [];
+    let previous = offset - 1;
+    for (const line of lines) {
+      const lineNo = getNumber(line, 'number') ?? 0;
+      const text = getString(line, 'text');
+      if (!Number.isSafeInteger(lineNo) || lineNo <= previous || lineNo > totalLines ||
+        text === undefined || text.length > 2048 || text.length > budget || /[\r\n\x00]/.test(text)) { return undefined; }
+      rows.push({ 'number': lineNo, 'text': text });
+      previous = lineNo;
+      budget -= text.length;
+    }
+    const result: Record<string, Object> = { 'path': path, 'offset': offset, 'lines': rows, 'totalLines': totalLines };
+    if (lang !== undefined) { result['lang'] = lang; }
+    return result;
+  }
+  const total = getNumber(meta, 'total') ?? -1;
+  const truncated = getBoolean(meta, 'truncated');
+  if (!Number.isSafeInteger(total) || total < 0 || truncated === undefined) { return undefined; }
+  if (shape === 'paths') {
+    const paths = getArray(meta, 'paths');
+    if (!paths || paths.length > 100 || paths.length > total || (!truncated && paths.length !== total)) {
+      return undefined;
+    }
+    if (!isStringArray(paths)) { return undefined; }
+    const names = toStringArray(paths);
+    for (const path of names) {
+      if (!cardPathValid(path, false) || path.length > budget) { return undefined; }
+      budget -= path.length;
+    }
+    const result: Record<string, Object> = { 'shape': shape, 'paths': names, 'total': total, 'truncated': truncated };
+    return result;
+  }
+  const files = getArray(meta, 'files');
+  if (shape !== 'matches' || !files || files.length > 250) { return undefined; }
+  const groups: Record<string, Object>[] = [];
+  let count = 0;
+  for (const file of files) {
+    const path = getString(file, 'path') ?? '';
+    const matches = getArray(file, 'matches');
+    if (!cardPathValid(path, false) || path.length > budget || !matches || !matches.length ||
+      count + matches.length > 250) { return undefined; }
+    budget -= path.length;
+    count += matches.length;
+    const rows: Record<string, Object>[] = [];
+    for (const match of matches) {
+      const lineNumber = getNumber(match, 'lineNumber') ?? 0;
+      const line = getString(match, 'line');
+      if (!Number.isSafeInteger(lineNumber) || lineNumber < 1 || line === undefined ||
+        line.length > 2048 || line.length > budget || /[\r\n\x00]/.test(line)) { return undefined; }
+      budget -= line.length;
+      rows.push({ 'lineNumber': lineNumber, 'line': line });
+    }
+    groups.push({ 'path': path, 'matches': rows });
+  }
+  if (count > total || (!truncated && count !== total)) { return undefined; }
+  const result: Record<string, Object> = { 'shape': shape, 'files': groups, 'total': total, 'truncated': truncated };
+  return result;
+}
+
 export function projectWireRecord(record: Object): TrajectoryItem | undefined {
   const type: string = getString(record, 'type') ?? '';
   if (type !== 'event') {
@@ -9595,6 +9680,11 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
     } else if (origin === 'runtime-context' || origin === 'skill-catalog' || origin === 'time-context') {
       item.hostContext = true;
     }
+    // 迁移记录的系统上下文不一定有 XML 外壳，不能将它当成一次真实提问而拆开助手回复。
+    if (isUserAuthoredEvent(eventType) && (item.hostContext || origin === 'compact-basic' ||
+      origin === 'agent-instructions' || origin === 'ptc-mode' || origin.startsWith('plugin:'))) {
+      item.internal = true;
+    }
     if ((origin === 'tool-goal' || origin === 'plan-mode') && getString(source, 'form') === 'notice') {
       item.internal = true;
     } else if (origin === 'goal' && getString(source, 'goalId') && (getNumber(source, 'round') ?? 0) > 0) {
@@ -9702,6 +9792,14 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
         const callTurn: number | undefined = getNumber(data, 'turn');
         if (callTurn !== undefined && Number.isSafeInteger(callTurn) && callTurn >= 1) {
           item.toolCallTurn = callTurn;
+          const name = item.toolName;
+          if ((name === 'grep' || name === 'glob' || name === 'read' ||
+            name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read') &&
+            item.toolDiffStatus !== 'nested' && getString(data, 'callId') === item.callId &&
+            getString(data, 'arguments') === item.toolArgs && item.toolArgs.length <= 65536 &&
+            isRecord(parseJson(item.toolArgs))) {
+            item.cardCall = true;
+          }
         }
       }
       const plan: SubmittedPlanView | undefined = submittedPlanOf(eventType, data);
@@ -9736,6 +9834,24 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
         item.toolState === ToolState.SUCCESS && item.toolDiffStatus !== 'nested';
       if (success && getString(resultMessage, 'role') === 'tool') {
         item.toolSuccessTurn = resultTurn;
+        if ((getField(resultMessage, 'toolCallId') === undefined || getString(resultMessage, 'toolCallId') === item.callId) &&
+          (getField(data, 'callId') === undefined || getString(data, 'callId') === item.callId) &&
+          !/[\s\x00-\x1f\x7f]/.test(item.callId) && !item.toolImages && Array.isArray(resultContent) &&
+          getBoolean(resultMeta, 'stopped') !== true && getBoolean(resultMeta, 'binary') !== true &&
+          getBoolean(resultMeta, 'isBinary') !== true && getField(resultMeta, 'diffs') === undefined) {
+          const blocks: Object[] = resultContent;
+          const textOnly = blocks.length <= 64 && blocks.every((block: Object): boolean =>
+            getString(block, 'type') === 'text' && getString(block, 'text') !== undefined &&
+            getBoolean(block, 'isError') !== true);
+          const singleText = textOnly && blocks.length === 1;
+          const cwd = getString(resultMeta, 'cwd');
+          const file = textOnly && resultMeta && (getField(resultMeta, 'shape') !== undefined ||
+            getField(resultMeta, 'lines') !== undefined) ? fileCardMeta(resultMeta) : undefined;
+          if (singleText || file) {
+            item.cardCandidate = { singleText: singleText, file: file,
+              cwd: cwd && cardPathValid(cwd, true) ? cwd : undefined };
+          }
+        }
       }
       if (success && resultTurn !== undefined && resultMeta !== undefined &&
         item.toolDiffStatus !== 'failed' && item.toolDiffStatus !== 'invalid' &&

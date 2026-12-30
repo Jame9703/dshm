@@ -166,9 +166,6 @@ function conversationChecks(page) {
   const bodyStart = row.indexOf('Text(entry.body)');
   const bodyEnd = bodyStart >= 0 ? row.indexOf('}', bodyStart) : -1;
   const bodyText = bodyStart >= 0 && bodyEnd > bodyStart ? row.slice(bodyStart, bodyEnd) : '';
-  const timeStart = row.indexOf('Text(messageTime(entry.at))');
-  const timeEnd = timeStart >= 0 ? row.indexOf('}', timeStart) : -1;
-  const timeText = timeStart >= 0 && timeEnd > timeStart ? row.slice(timeStart, timeEnd) : '';
   const contentOffsetCompensated = view.includes('.contentStartOffset(68+this.conversationTopExtension())')
     || view.includes('.contentStartOffset(this.conversationTopExtension()+68)');
   const topExtension = hasTopExtensionLayout(view);
@@ -246,8 +243,9 @@ function conversationChecks(page) {
       && get('measureConversationEditorHeight').includes('this.conversationEditorController.getTextContentLineCount()')
       && surface.includes('ConversationSendButton({')
       && surface.includes('submit:():void=>{this.sendDraft().catch((_err:Object)=>{});}')
-      && !composer.includes('ConversationSendButton('),
-    '多行输入框高度随原生行数增长，发送按钮保持独立并显式触发 sendDraft'],
+      && !composer.includes('ConversationSendButton(')
+      && composer.includes('.position({x:this.expandedComposer()?26:64,y:COMPOSER_SHADOW_TOP_ROOM+this.goalStripHeight()+6+this.conversationAttachmentStripExtra()})'),
+    '多行输入框高度随原生行数增长，发送按钮保持独立并显式触发 sendDraft，输入框位置在展开/收起两态固定为 26/64'],
     [/\.bindPopup\(this\.chatToolsVisible,this\.addMenuOptions\(false\)\)/.test(surface)
       && surface.includes('ConversationSendButton({')
       && surface.includes('this.sendDraft()') && surface.includes(".systemMaterial(tintedMaterial('regular',false,")
@@ -272,12 +270,9 @@ function conversationChecks(page) {
       && get('userMessageActions').includes('this.sessionInput!==draft')
       && get('userMessageActions').includes('copyMobileText(this.getUIContext(),entry.body)')
       && row.includes('this.AssistantTurnCard(entry)')
-      && row.includes('if(entry.at>0){Text(messageTime(entry.at))')
-      && timeText.includes('.fontSize(11)') && timeText.includes('.lineHeight(15)')
-      && timeText.includes('.fontColor(Light.TEXT_TERTIARY)') && timeText.includes('.maxLines(1)')
-      && timeText.includes('.textAlign(TextAlign.End)')
+      && !row.includes('messageTime') && !row.includes('entry.at')
       && /export function messageTime\(at: number\): string \{\s*if \(at <= 0\) \{\s*return '';\s*\}/.test(helpers),
-    '用户消息使用明暗中性底色，保留完整正文、字号和复制，时间入口有守卫并右对齐显示'],
+    '用户消息使用明暗中性底色，保留完整正文、字号和复制，禁止在用户消息下方显示时间'],
     [answer.includes('if(entry.reasoning.length>0){this.ConversationReasoning(entry)}')
       && answer.indexOf('this.ConversationReasoning(entry)') < answer.indexOf('this.WorkSteps(entry)')
       && answer.includes('this.turnIsFolded(entry)')
@@ -682,8 +677,8 @@ if (process.argv.includes('--self-test')) {
     ['  ConversationView() {', '  ConversationView() {\n    Column().backdropBlur(12)'],
     ["'#292929' : '#F0F3F9'", "'#0000FF' : '#0000FF'"],
     ['Text(entry.body)', 'Text(entry.body).maxLines(3)'],
-    ['if (entry.at > 0) {\n          Text(messageTime(entry.at))', 'Text(messageTime(entry.at))'],
-    ['          Text(messageTime(entry.at))\n            .fontSize(11)', '          Text(messageTime(entry.at))\n            .fontSize(12)'],
+    ['          MobileRecallDetails({ stats: entry.sessionRecallStats })\n        }',
+      '          MobileRecallDetails({ stats: entry.sessionRecallStats })\n        }\n        if (entry.at > 0) {\n          Text(messageTime(entry.at))\n            .fontSize(11)\n            .lineHeight(15)\n            .fontColor(Light.TEXT_TERTIARY)\n            .maxLines(1)\n            .textAlign(TextAlign.End)\n        }'],
     ['this.ConversationReasoning(entry)', ''],
     ['copyMobileText(this.getUIContext(), this.finalReply(entry))', ''],
     ['if (this.isReasoningExpanded(entry.id))', 'if (true)'],
@@ -749,8 +744,10 @@ if (process.argv.includes('--self-test')) {
       '  private editSessionFromEditor(draft: MobileTextDraft, revision: number, displayText: string): void {\n    if (false) {'],
     ['    if (draft.version !== previousVersion) {\n      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);',
       '    if (true) {\n      let caretRaw: number = nextEditor.toWire(nextCaretDisplay);'],
-    ['        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),',
-      '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),'],
+    ['        .position({ x: this.expandedComposer() ? 26 : 64,',
+      '        .position({ x: this.expandedComposer() ? 26 : (this.showRealtimeStart() ? 107 : 64),'],
+    ['        .position({ x: this.expandedComposer() ? 26 : 64,',
+      '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'],
     ['submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}'],
     ['return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;', 'return 0;']
   ];

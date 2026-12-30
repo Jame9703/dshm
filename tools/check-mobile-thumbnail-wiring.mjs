@@ -174,7 +174,7 @@ function verifyStatic(source) {
   const inline = builder(source, 'InlineToolRow');
   assert.ok(inline.includes('if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }\n      if (this.isToolExpanded(item.id)) {'),
     '工具图片缩略图必须直接显示在展开区之外');
-  assert.ok(inline.includes('if (this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {'),
+  assert.ok(inline.includes('if (this.expandedFileResult(item) === undefined &&\n          this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {'),
     '非图片工具保留原文件定位入口且图片工具不重复定位卡');
   assert.ok(inline.includes('this.locateToolFile(item)'), '非图片工具展开态必须保留原定位按钮');
 

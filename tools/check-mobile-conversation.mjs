@@ -627,6 +627,11 @@ async function run(shell, data) {
       trajectory,pending:[],sessions:[],settings:[],plugins:[],models:[],archivedSessionIds:[]});
     return planEnv.conversationEntries()[1];
   };
+  const tagged = { ...message(0), humanPrompt: true, body: '<system-reminder>literal text' };
+  replayPlan([tagged,goalTool(1,'read'),{...message(2),internal:true,hostContext:true},message(3)]);
+  assert.deepEqual(Array.from(planEnv.conversationEntries(),e=>e.role),['user','assistant']);
+  assert.equal(planEnv.conversationEntries()[0].body,tagged.body);
+  assert.equal(planEnv.conversationEntries()[1].parts.length,2);
   const turn = replayPlan(goalOrder);
   assert.deepEqual(Array.from(turn.parts,p=>p.item.toolName || p.kind),
     ['get_goal','exit_plan_mode','update_goal','text']);
@@ -2361,7 +2366,7 @@ function verifySessionReferences(shell, helperSource) {
     '仅带结构化引用标签的用户气泡使用 MobileReferenceText');
   assert.match(shell, /import \{ MobileRecallDetails \} from '\.\/MobileRecallDetails';/);
   assert.match(userBranch,
-    /\.justifyContent\(FlexAlign\.End\)\s*if \(entry\.sessionRecallStats !== undefined && entry\.sessionRecallStats\.length > 0\) \{\s*MobileRecallDetails\(\{ stats: entry\.sessionRecallStats \}\)\s*\}\s*if \(entry\.at > 0\)/,
+    /\.justifyContent\(FlexAlign\.End\)\s*if \(entry\.sessionRecallStats !== undefined && entry\.sessionRecallStats\.length > 0\) \{\s*MobileRecallDetails\(\{ stats: entry\.sessionRecallStats \}\)\s*\}\s*\}\s*\.width\('100%'\)\s*\.alignItems\(HorizontalAlign\.End\)/,
     '仅带合法引用统计的用户气泡在气泡下方按需展示 MobileRecallDetails');
   assert.ok(!/JSON\.stringify|sessionId/.test(userBranch), '用户气泡不展示 JSON 或会话 id');
   assert.match(userBranch, /this\.userMessageActions\(entry\)\.catch/);

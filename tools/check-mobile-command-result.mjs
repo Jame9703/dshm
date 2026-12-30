@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+/** 在隔离 VM 回放工具回执。不打开终端、不执行指令、不访问剪贴板或设备。 */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL('../'+path,import.meta.url),'utf8');
+const mobile = name => read('phone/src/main/ets/mobile/'+name+'.ets');
+const source = mobile('MobileCommandResult');
+const json = read('connection/src/main/ets/protocol/JsonValue.ets');
+const mask = mobile('MobileSecretDisplay');
+
+function compile(raw) {
+  const code = [json,mask,raw,'({mobileCommandResult,maskedDisplay})'].join('\n')
+    .replace(/^import .*;$/gm,'').replaceAll('export ','');
+  return runInNewContext(stripTypeScriptTypes(code),{
+    ToolState:{SUCCESS:'success'},TrajectoryKind:{TOOL:'tool'}
+  });
+}
+const shell = {command:'printf Copper1121',description:'测试输出'};
+const duplicate = 'Copper1121\n[stderr]\nCopper1121\n[exit code: 7]';
+const make = (toolName='bash',args=shell,toolOutput=duplicate)=>({
+  id:'ev-call-result',callId:'result',kind:'tool',toolName,toolArgs:JSON.stringify(args),toolOutput,
+  cardCall:true,toolSingleText:true,toolCallTurn:1,toolSuccessTurn:1,toolState:'success'
+});
+
+function verify(raw) {
+  assert.doesNotMatch(raw,/@kit\.|fileIo|sendPrompt|copyMobileText|startTerminal|openExternal|console\./);
+  const {mobileCommandResult:result,maskedDisplay}=compile(raw);
+  const sample=make();
+  const before=JSON.stringify(sample);
+  const card=result(sample);
+  assert.ok(card);
+  assert.equal(card.command,shell.command);
+  assert.equal(card.output,'Copper1121\n','退出码之后仍只保留一份重复输出，保留行末换行');
+  assert.equal(card.repeated,true);
+  assert.equal(card.exit,'7');
+  assert.equal(card.failed,true);
+  assert.equal(card.range,'');
+  assert.equal(card.truncated,false);
+  assert.equal(JSON.stringify(sample),before,'原始回执仍可查看');
+  const multi=result(make('pwsh',{command:'Write-Output 1,2',description:'多行'},'1\n2\n[stderr]\n1\n2\n'));
+  assert.equal(multi.repeated,true);
+  assert.equal(multi.output,'1\n2\n');
+  assert.equal(multi.exit,'0');
+  assert.equal(multi.failed,false);
+  for (const [marker,exit,failed] of [['','0',false],['[exit code: 7]','7',true],
+    ['[exit code: null]','null',true],['[killed by signal: SIGTERM]','SIGTERM',true]]) {
+    const output='正常\n[stderr]\n另一个通道\n';
+    const value=result(make('bash',shell,output+marker));
+    assert.equal(value.repeated,false);
+    assert.equal(value.output,output);
+    assert.equal(value.exit,exit);
+    assert.equal(value.failed,failed);
+  }
+  const cwd='/work/临时目录';
+  const noDescription=make('bash',{command:'pwd'},cwd+'\n');
+  assert.equal(result(noDescription),undefined,'持久 shell 无单次退出状态');
+  const inDir=result({...noDescription,terminalCwd:cwd});
+  assert.equal(inDir.cwd,cwd);
+  assert.equal(inDir.command,'pwd');
+  assert.equal(inDir.exit,'0');
+  for (const patch of [
+    {id:'ev-call-other'},{callId:'missing'},{kind:'message'},{toolName:'unknown'},
+    {cardCall:false},{toolSingleText:false},{toolSingleText:undefined},{toolState:'failed'},
+    {toolState:'running'},{toolDiffStatus:'nested'},{toolCallTurn:0,toolSuccessTurn:0},
+    {streaming:true},{toolCallTurn:-1,toolSuccessTurn:-1},{toolCallTurn:1.5,toolSuccessTurn:1.5},
+    {toolOutput:'x'.repeat(262145)},{toolArgs:JSON.stringify({...shell,command:'x'.repeat(32769)})},
+    {toolCallTurn:2},{toolSuccessTurn:undefined},{toolArgs:'{broken'}
+  ]) assert.equal(result({...make(),...patch}),undefined,JSON.stringify(patch));
+  for (const args of [{...shell,command:''},{...shell,command:' \t'},{...shell,description:''},
+    {...shell,timeoutMs:0},{...shell,workdir:7},{...shell,run_in_background:true},{...shell,run_in_background:'false'}]) {
+    assert.equal(result(make('bash',args)),undefined,JSON.stringify(args));
+  }
+  for (const suffix of [
+    '\n[still running after 3000ms; moved to background job job-1]',
+    '\n\n(Omitted 123 bytes. Full formatted result stored at: /qa/spill.txt. Read the retained file.)'
+  ]) assert.equal(result(make('bash',shell,'preview'+suffix)),undefined,suffix);
+  const sendArgs={sessionId:'qa',text:'echo FIRST',submit:true};
+  const sent=result(make('terminal_send',sendArgs,'FIRST\n[wait: quiet]\n[session: running]'));
+  assert.equal(sent.command,'echo FIRST');
+  assert.equal(sent.exit,'');
+  assert.equal(sent.failed,false);
+  assert.equal(sent.output,'FIRST\n[wait: quiet]\n[session: running]');
+  const userMarker='COMMAND\n[exit code: 7]';
+  const literal=result(make('terminal_send',sendArgs,userMarker));
+  assert.equal(literal.output,userMarker,'持久终端的输出不应被当作退出标志');
+  assert.equal(literal.exit,'');
+  const readArgs={sessionId:'qa',offset:0,count:2};
+  const retained=result(make('terminal_read',readArgs,'FIRST\nSECOND\n[lines: 1-2 of 2]'));
+  assert.equal(retained.exit,'');
+  assert.equal(retained.failed,false);
+  assert.equal(retained.output,'FIRST\nSECOND');
+  assert.equal(retained.range,'1–2 / 2');
+  assert.equal(retained.truncated,false);
+  const limited=result(make('terminal_read',readArgs,userMarker+'\n[lines: 0-2 of 2]\n[output truncated]'));
+  assert.equal(limited.range,'0–2 / 2');
+  assert.equal(limited.output,userMarker);
+  assert.equal(limited.truncated,true);
+  assert.equal(limited.exit,'');
+  const empty=result(make('terminal_read',{sessionId:'qa'},'(no retained output)\n[lines: 0-0 of 0]'));
+  assert.equal(empty.output,'(no retained output)');
+  assert.equal(empty.range,'0–0 / 0');
+  const beyond=result(make('terminal_read',{...readArgs,offset:7},'(no retained output)\n[lines: 7-7 of 2]'));
+  assert.equal(beyond?.range,'7–7 / 2','越过保留页尾的空页仍有合法范围');
+  for(const patch of [{offset:-1},{count:0},{count:0.3},{offset:0.7},{count:'1'},{offset:null}]) {
+    assert.equal(result(make('terminal_read',{...readArgs,...patch},'text\n[lines: 0-2 of 3]')),undefined);
+  }
+  for(const output of ['missing','text\n[lines: 7-1 of 9]','text\n[lines: 0-9 of 2]',
+    'text\n[lines: 0-1 of 2]\ntrailing text','text\n[lines: 1-2 of 9007199254740992]',
+    'text\n[lines: 9007199254740992-9007199254740992 of 1]']) {
+    assert.equal(result(make('terminal_read',readArgs,output)),undefined);
+  }
+  for (const args of [{...sendArgs,sessionId:''},{...sendArgs,submit:1},
+    {...sendArgs,text:42},{...sendArgs,run_in_background:true}]) {
+    assert.equal(result(make('terminal_send',args,'reply')),undefined);
+  }
+  assert.equal(result(make('terminal_read',{},'raw\n[lines: 1-1 of 1]')),undefined);
+  const intact='A\n[exit code: 7]\nB\n';
+  assert.equal(result(make('bash',shell,intact)).output,intact,'仅提取末行退出标记');
+  const color=result(make('bash',shell,'\x1b[31m红色\x1b[0m\n'));
+  assert.equal(color.output,'红色\n');
+  const escape=result(make('pwsh',shell,'A\x1b]0;title\x07B\x1b]8;;https://invalid.example\x1b\\C\x1b]8;;\x1b\\\r\n'));
+  assert.equal(escape.output,'ABC\n');
+  const distinct='AB\n[stderr]\nAC\n';
+  assert.equal(result(make('bash',shell,distinct)).output,distinct);
+  assert.equal(result(make('bash',shell,distinct)).repeated,false);
+  const secret='sk-'+'A1'.repeat(14);
+  const masked=result(make('bash',{...shell,command:'echo '+secret},secret+'\n'));
+  assert.equal(masked.output,maskedDisplay(secret+'\n'));
+  assert.equal(masked.command,maskedDisplay('echo '+secret));
+  assert.ok(!JSON.stringify(masked).includes(secret));
+  const embedded=secret.slice(0,2)+'\x1b[31m'+secret.slice(2)+'\x1b[0m';
+  const safe=result({...make('bash',shell,embedded),terminalCwd:cwd+'/'+secret});
+  assert.equal(safe.output,maskedDisplay(secret));
+  assert.ok(!JSON.stringify(safe).includes(secret));
+}
+
+verify(source);
+if(process.argv.includes('--self-test')) {
+  for (const [from,to] of [
+    ['item.cardCall !== true','false'],
+    ['item.toolSingleText !== true','false'],
+    ['item.toolSuccessTurn !== item.toolCallTurn','false'],
+    ["item.toolDiffStatus === 'nested'",'false'],
+    ["item.id !== 'ev-call-' + item.callId",'false'],
+    ['item.toolState !== ToolState.SUCCESS','false'],
+    ['item.streaming ||','false ||'],
+    ['item.toolOutput.length > 262144','false'],
+    ['!foreground(args)','false'],
+    ['output.includes(\' Full formatted result stored at: \')','false'],
+    ['repeated = true;', 'repeated = false;'],
+    ['status.index + 1','status.index'],
+    ['output.slice(0, pos) === output.slice(pos + marker.length)','true'],
+    ['truncated = !!tail[4];','truncated = false;'],
+    ['Number(tail[1]) !== Number(tail[2])','true'],
+    ['!Number.isSafeInteger(Number(tail[3]))','false'],
+    ['output = output.slice(0, tail.index);',''],
+    ['output: visibleOutput(output)','output: output'],
+    ['command: visibleOutput(command)','command: command']
+  ]) {
+    const mutant=source.replaceAll(from,to);
+    assert.notEqual(mutant,source,from);
+    assert.throws(()=>verify(mutant),assert.AssertionError,from);
+  }
+}
+console.log('PASS 手机命令回执：同轮配对、退出状态、重复输出、控制符、脱敏和原始回退');

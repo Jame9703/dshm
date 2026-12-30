@@ -788,6 +788,9 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.goalOperation === b.goalOperation && a.goalProgress === b.goalProgress && a.goalReason === b.goalReason
     && a.progress === b.progress && a.percent === b.percent && a.body === b.body
     && a.submittedPlanTitle === b.submittedPlanTitle && a.submittedPlanMarkdown === b.submittedPlanMarkdown
+    && a.fileResultMeta === b.fileResultMeta && a.toolSingleText === b.toolSingleText
+    && a.cardCall === b.cardCall && a.terminalCwd === b.terminalCwd
+    && a.toolCallTurn === b.toolCallTurn && a.toolSuccessTurn === b.toolSuccessTurn
     && a.toolDiffs === b.toolDiffs && a.toolDiffStatus === b.toolDiffStatus
     && a.reasoning === b.reasoning && a.toolArgs === b.toolArgs && a.toolOutput === b.toolOutput
     && a.presentedTurn === b.presentedTurn && a.changeSeq === b.changeSeq && a.changeTurn === b.changeTurn
