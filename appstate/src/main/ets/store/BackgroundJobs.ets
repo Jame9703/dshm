@@ -94,6 +94,8 @@ export class BackgroundJobs {
   private notify: () => void;
   private scope: number = ++nextScope;
   private closed: boolean = false;
+  private carrierLost: boolean = false;
+  private resumePending: boolean = false;
   private cancelList: (() => void) | undefined = undefined;
   private cancelAccess: (() => void) | undefined = undefined;
   private cancelOutput: (() => void) | undefined = undefined;
@@ -116,7 +118,20 @@ export class BackgroundJobs {
   }
 
   private live(): boolean {
-    return !this.closed && !this.error && this.current();
+    return !this.closed && !this.carrierLost && !this.error && this.current();
+  }
+
+  /** 只在旧观察者仍属当前同一会话且因载体中断时，接管未结束的只读输出锚点。 */
+  resumeFrom(previous: BackgroundJobs): void {
+    if (previous.sessionId !== this.sessionId || !previous.carrierLost || previous.closed
+      || !previous.current() || previous.output === undefined || previous.observing === undefined
+      || previous.nextByte < 0 || previous.output.done || previous.output.error.length > 0) { return; }
+    this.output = previous.output;
+    this.observing = previous.observing;
+    this.nextByte = previous.nextByte;
+    this.comparable = previous.comparable;
+    this.stderrStart = previous.stderrStart;
+    this.resumePending = true;
   }
 
   private resolve(job: SessionJob): SessionJob | undefined {
@@ -132,7 +147,11 @@ export class BackgroundJobs {
     const sink: StreamSink = {
       onItem: (frame: Object): void => { if (this.live()) { this.listFrame(frame); } },
       onError: (code: string): void => {
-        this.failList(code === 'gateway/invocation-unavailable' ? 'unsupported' : 'failed');
+        if (code === 'carrier/closed' || code === 'carrier/transport') {
+          this.carrierStop();
+        } else {
+          this.failList(code === 'gateway/invocation-unavailable' ? 'unsupported' : 'failed');
+        }
       },
       onEnd: (): void => { this.failList('failed'); }
     };
@@ -147,6 +166,41 @@ export class BackgroundJobs {
     this.loading = false;
     this.error = error;
     this.dispose();
+    this.notify();
+  }
+
+  /** 列表随载体中断：停掉所有流与退避并禁用回调，只保留只读输出锚点和游标。 */
+  private carrierStop(): void {
+    if (!this.live()) { return; }
+    this.carrierLost = true;
+    const view: JobOutput | undefined = this.output;
+    if (view && !view.done && !view.error) {
+      if (this.nextByte < 0) {
+        this.closeOutput(false);
+      } else {
+        this.output = { jobId: view.jobId, text: view.text, loading: true, done: false,
+          truncated: view.truncated, error: '' };
+      }
+    }
+    this.loading = false;
+    this.error = 'failed';
+    this.generation++;
+    this.clearRetryTimer();
+    this.retries = 0;
+    this.streamOpened = false;
+    const list: (() => void) | undefined = this.cancelList;
+    const access: (() => void) | undefined = this.cancelAccess;
+    const follow: (() => void) | undefined = this.cancelOutput;
+    this.cancelList = undefined;
+    this.cancelAccess = undefined;
+    this.cancelOutput = undefined;
+    this.rows = undefined;
+    this.permitted = false;
+    this.stopping = undefined;
+    this.stoppingId = '';
+    stopStream(list);
+    stopStream(access);
+    stopStream(follow);
     this.notify();
   }
 
@@ -165,6 +219,23 @@ export class BackgroundJobs {
     }
     this.loading = false;
     this.rows = rows;
+    if (this.resumePending) {
+      this.resumePending = false;
+      const anchor: SessionJob | undefined = this.observing;
+      const view: JobOutput | undefined = this.output;
+      const next: SessionJob | undefined = anchor
+        ? rows.find((row: SessionJob): boolean => row.id === anchor.id && row.kind === anchor.kind
+          && row.owner === anchor.owner && row.startedAt === anchor.startedAt) : undefined;
+      if (!next || !next.canObserve || !view) {
+        this.closeOutput(false);
+      } else {
+        this.observing = next;
+        this.output = { jobId: view.jobId, text: view.text, loading: true, done: false,
+          truncated: view.truncated, error: '' };
+        this.streamOpened = false;
+        this.startFollow(this.generation);
+      }
+    }
     if (this.observing && !this.resolve(this.observing)?.canObserve) { this.closeOutput(false); }
     if (this.stopping && this.resolve(this.stopping)?.status !== 'running') {
       this.stopping = undefined;
@@ -444,6 +515,7 @@ export class BackgroundJobs {
   }
 
   closeOutput(publish: boolean = true): void {
+    this.resumePending = false;
     this.generation++;
     this.clearRetryTimer();
     this.streamOpened = false;

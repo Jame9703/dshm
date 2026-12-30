@@ -246,7 +246,7 @@ import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { OfficeChange, SessionDownload } from 'connection';
-import { MobileBackgroundJobs, jobIdentity, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
+import { MobileBackgroundJobs, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
 import { MobileCommandReceipt, MobileGoalReading, commandReceiptTitle, toolGoalReading } from './MobileCommandReceipt';
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
@@ -3540,7 +3540,8 @@ export struct MobileShell {
   private backgroundJobOutputKey(job: SessionJob): string {
     return JSON.stringify([
       this.activeHostId, this.turnPanelOwner, this.turnPanelGeneration, this.snap.selectedSessionId,
-      jobIdentity(job)
+      // 重连会更换授权范围。这里只跟踪阅读位置，控制操作仍须校验 jobScope。
+      job.id, job.kind, job.owner, job.startedAt
     ]);
   }
 

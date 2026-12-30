@@ -8493,12 +8493,14 @@ export class SessionHub {
   watchBackgroundJobs(sessionId: string, force: boolean = false): void {
     if (!this.unaryReady || !sessionId || sessionId !== this.selectedSessionId) { return; }
     if (!force && this.backgroundJobs?.sessionId === sessionId) { return; }
-    this.backgroundJobs?.dispose();
+    const previous: BackgroundJobs | undefined = this.backgroundJobs;
     const host: number = this.hostRevision;
     const activity: SessionActivity = this.activity;
     const watcher: BackgroundJobs = new BackgroundJobs(this.conn, sessionId,
       (): boolean => this.unaryReady && host === this.hostRevision && activity === this.activity
         && this.selectedSessionId === sessionId, (): void => this.notify());
+    if (previous !== undefined) { watcher.resumeFrom(previous); }
+    previous?.dispose();
     this.backgroundJobs = watcher;
     watcher.start();
     if (this.backgroundJobs === watcher && watcher.loading) { this.notify(); }

@@ -50,7 +50,7 @@ function replay(shell) {
   const fitMaxMatch = shell.match(/^const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/m);
   assert.ok(fitMaxMatch, '缺少短计划收敛上限 PLAN_PREVIEW_FIT_MAX_VP');
   const ui = runInNewContext(stripTypeScriptTypes('class Sheet {\n' + methods + '\n}\nnew Sheet()'),
-    { SheetSize, SettingKind, jobIdentity: job => JSON.stringify([job.id, job.startedAt]), jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
+    { SheetSize, SettingKind, jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
       out.text.slice(0,out.text.length/2) : out.text, PLAN_PREVIEW_FIT_MAX_VP: Number(fitMaxMatch[1]), generalItemHint: item => item.hint });
   const list = n => Array.from({ length: n }, () => ({}));
   const item = { hostWritable: true, readOnly: false, kind: SettingKind.CHOICE, hint: '选择繁忙时的发送行为',
@@ -177,6 +177,11 @@ function replay(shell) {
   assert.equal(ui.openBackgroundJobOutput(running), true);
   ui.snap.jobOutput.done = true;
   assert.equal(height('backgroundJobs'),620,'完成时保持正在阅读的任务输出高度');
+  ui.snap.jobs[0].jobScope = 2;
+  assert.equal(height('backgroundJobs'),620,'自动重订阅后完成时不改变阅读位置');
+  ui.snap.jobs[0].startedAt = 123;
+  assert.equal(height('backgroundJobs'),compactJob,'新任务复用同一编号不继承高度');
+  delete ui.snap.jobs[0].startedAt;
   ui.turnPanelGeneration = 2;
   assert.equal(height('backgroundJobs'),compactJob,'另一会话的同名任务不继承高度');
   ui.turnPanelGeneration = undefined;

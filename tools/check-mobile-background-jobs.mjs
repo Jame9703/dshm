@@ -123,12 +123,16 @@ function watch(source, hub, authorized = true) {
   return f;
 }
 
-function verifyReconnect(source, hub) {
+async function verifyReconnect(source, hub) {
   const followStreams = f => f.streams.filter(s => s.name === 'job/follow');
-  const open = () => {
+  const open = (index = 0) => {
     const f = watch(source, hub);
-    assert.equal(f.api.openJobOutput(f.snap().jobs[0]), true);
+    assert.equal(f.api.openJobOutput(f.snap().jobs[index]), true);
     return f;
+  };
+  const carrierBreak = f => {
+    f.stream('job/follow').sink.onError('carrier/closed', '');
+    f.stream('job/list').sink.onError('carrier/closed', '');
   };
   const resumed = (f, from) => {
     const list = followStreams(f);
@@ -154,24 +158,254 @@ function verifyReconnect(source, hub) {
     f.api.closeJobOutput();
   }
 
-  // 整个载体断开会先释放列表。不能把旧流的续读带到新授权范围。
+  // 整个载体断开（两种顺序）后，同会话重订阅在首批新列表后从已读字节游标恢复只读输出。
   for (const listFirst of [false, true]) {
+    const f = open();
+    const oldRow = f.snap().jobs[0];
+    const oldList = f.stream('job/list');
+    const oldAccess = f.stream(access);
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 20 } }), 0));
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onItem({ type: 'output', chunks: [{ at: 4, text: 'cd', channel: 'stdout', gapBefore: true }], next: 6 });
+    assert.equal(f.snap().jobOutput.text, 'abcd');
+    assert.equal(f.snap().jobOutput.truncated, true);
+    const closeList = () => oldList.sink.onError('carrier/closed', '');
+    if (listFirst) { closeList(); }
+    first.sink.onError('carrier/closed', '');
+    if (!listFirst) { closeList(); }
+    assert.equal(f.clock.timers().length, 0);
+    f.api.watchBackgroundJobs('test', true);
+    assert.equal(followStreams(f).length, 1, '首批新列表前不得提前续读');
+    assert.equal(f.snap().jobOutput.text, 'abcd');
+    assert.equal(f.snap().jobOutput.loading, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    f.stream('job/list').sink.onItem(rows(row(live.id, { output: { earliest: 0, total: 20 } })));
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(f.snap().jobOutput.text, 'abcd');
+    assert.equal(f.snap().jobOutput.truncated, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.snap().jobOutput.loading, true);
+    const recovered = resumed(f, 6);
+    assert.equal(followStreams(f).length, 2);
+    assert.equal(f.api.openJobOutput(oldRow), false, '旧 scope 不能控制新任务');
+    assert.equal(await f.api.stopBackgroundJob(oldRow, true), 'stale', '旧 scope 不能停止新任务');
+    first.sink.onItem(output('old', 6, 9));
+    first.sink.onItem(anchor());
+    first.sink.onError('carrier/transport', 'x');
+    first.sink.onEnd();
+    oldList.sink.onItem(rows());
+    oldAccess.sink.onItem({ type: 'baseline', owner: false });
+    assert.equal(f.snap().jobOutput.text, 'abcd', '旧回调不得写入新观察');
+    assert.equal(followStreams(f).length, 2);
+    assert.equal(f.clock.timers().length, 0);
+    recovered.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 20 } }), 6));
+    recovered.sink.onItem(output('ef', 6, 8));
+    assert.equal(f.snap().jobOutput.text, 'abcdef');
+    assert.equal(f.snap().jobOutput.truncated, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    f.api.closeJobOutput();
+  }
+
+  // 新列表缺少任务或身份字段改变，不得续读。
+  {
+    const f = open();
+    f.stream('job/follow').sink.onItem(anchor());
+    carrierBreak(f);
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(shared));
+    assert.equal(followStreams(f).length, 1, '新列表缺少任务不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  for (const [label, changed] of [
+    ['id', rows(row('job-other'))],
+    ['kind', rows(row(live.id, { kind: 'edit' }))],
+    ['startedAt', rows(row(live.id, { startedAt: 4321 }))]
+  ]) {
+    const f = open();
+    f.stream('job/follow').sink.onItem(anchor());
+    carrierBreak(f);
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(changed);
+    assert.equal(followStreams(f).length, 1, '身份 ' + label + ' 改变不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open(1);
+    f.stream('job/follow').sink.onItem(anchor(shared));
+    carrierBreak(f);
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(row(shared.id, { owner: 'test' })));
+    assert.equal(followStreams(f).length, 1, '身份 owner 改变不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+
+  // 换会话、hostRevision/activity 改变不得续读。
+  {
+    const f = open();
+    f.stream('job/follow').sink.onItem(anchor());
+    carrierBreak(f);
+    f.api.hostRevision++;
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, 'hostRevision 改变不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open();
+    f.stream('job/follow').sink.onItem(anchor());
+    carrierBreak(f);
+    f.api.activity = {};
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, 'activity 改变不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open(1);
+    f.stream('job/follow').sink.onItem(anchor(shared));
+    carrierBreak(f);
+    f.api.selectedSessionId = 'other';
+    f.api.watchBackgroundJobs('other', true);
+    const nextList = f.stream('job/list');
+    assert.deepEqual(nextList.args, { request: { sessionId: 'other' } });
+    nextList.sink.onItem(rows(shared));
+    assert.equal(followStreams(f).length, 1, '换会话不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+
+  // 用户关窗或离开页面后不得续读。
+  {
     const f = open();
     const first = f.stream('job/follow');
     first.sink.onItem(anchor());
-    const closeList = () => f.stream('job/list').sink.onError('carrier/closed', '');
-    if (listFirst) closeList();
-    first.sink.onError('carrier/closed', '');
-    if (!listFirst) closeList();
+    first.sink.onItem(output('ab', 0, 2));
+    carrierBreak(f);
+    f.api.closeJobOutput();
+    assert.equal(f.snap().jobOutput, undefined);
     f.api.watchBackgroundJobs('test', true);
     f.stream('job/list').sink.onItem(rows(live));
-    assert.equal(f.clock.drain(), 0);
+    assert.equal(followStreams(f).length, 1, '用户关窗不得续读');
     assert.equal(f.snap().jobOutput, undefined);
-    assert.equal(followStreams(f).length, 1);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    carrierBreak(f);
+    f.api.unwatchBackgroundJobs();
+    assert.equal(f.snap().jobOutput, undefined);
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, '离开页面不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+
+  // 非载体错误与正常强制刷新不得续读。
+  for (const code of ['remote-access/denied', 'job/not-found', 'gateway/invocation-unavailable']) {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onError(code, 'x');
+    assert.equal(f.clock.timers().length, 0);
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, '非载体错误 ' + code + ' 不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    f.stream('job/list').sink.onError('gateway/invocation-unavailable', 'x');
+    assert.equal(f.snap().jobsError, 'unsupported');
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, '列表非载体错误不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onEnd();
+    assert.equal(f.clock.timers().length, 1);
+    f.api.watchBackgroundJobs('test', true);
+    assert.equal(f.clock.timers().length, 0);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, '退避断流强制刷新不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open();
+    const oldRow = f.snap().jobs[0];
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, '正常强制刷新不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(f.api.openJobOutput(oldRow), false, '正常强制刷新后旧 scope 不得控制');
+    first.sink.onItem(output('late', 2, 4));
+    assert.equal(f.snap().jobOutput, undefined);
   }
 
   const doneRow = total => row(live.id, { status: 'completed', finishedAt: 2050,
     output: { earliest: 0, total } });
+
+  // 不因断线重放已完成的输出，也不在等新列表时忽略用户的返回操作。
+  for (const finish of [true, false]) {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('中', 0, 3));
+    if (finish) first.sink.onItem({ type: 'status', job: doneRow(3) });
+    carrierBreak(f);
+    f.api.watchBackgroundJobs('test', true);
+    if (!finish) f.api.closeJobOutput();
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1);
+    assert.equal(f.snap().jobOutput, undefined);
+  }
+
+  // 载体恢复后保留去重所需的通道位移状态。
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 8 } }), 0));
+    first.sink.onItem(output('same', 0, 4));
+    first.sink.onItem({ type: 'output', chunks: [{ at: 4, text: 'same', channel: 'stderr' }], next: 8 });
+    assert.equal(f.snap().jobOutput.text, 'samesame');
+    carrierBreak(f);
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(row(live.id, { output: { earliest: 0, total: 8 } })));
+    const second = resumed(f, 8);
+    assert.equal(f.snap().jobOutput.text, 'samesame');
+    assert.equal(f.snap().jobOutput.truncated, false);
+    second.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 8 } }), 8));
+    second.sink.onItem({ type: 'status', job: doneRow(8) });
+    assert.equal(f.snap().jobOutput.done, true);
+    assert.equal(f.snap().jobOutput.duplicateChannel, true, '载体恢复后保持重复通道判定');
+    assert.equal(f.snap().jobOutput.truncated, false);
+    assert.equal(f.snap().jobOutput.error, '');
+  }
 
   {
     const f = open();
@@ -415,6 +649,22 @@ function verifyReconnect(source, hub) {
     assert.equal(followStreams(f).length, before);
     assert.equal(f.snap().jobOutput, undefined);
   }
+
+  // 未确认 opened，没有可靠游标，不得续读。
+  for (const listFirst of [false, true]) {
+    const f = open();
+    const first = f.stream('job/follow');
+    const oldList = f.stream('job/list');
+    const closeList = () => oldList.sink.onError('carrier/closed', '');
+    if (listFirst) { closeList(); }
+    first.sink.onError('carrier/closed', '');
+    if (!listFirst) { closeList(); }
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(followStreams(f).length, 1, '未确认 opened 不得续读');
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(f.clock.timers().length, 0);
+  }
 }
 
 async function verify(source, hub) {
@@ -619,7 +869,7 @@ async function verify(source, hub) {
   assert.equal(refresh.snap().jobsError, 'unsupported');
   assert.equal(refresh.snap().jobsLoading, false);
   assert.doesNotMatch(JSON.stringify(refresh.snap()), /must-not-be-exposed/);
-  verifyReconnect(source, hub);
+  await verifyReconnect(source, hub);
 }
 
 await verify(model, service);
@@ -628,6 +878,9 @@ if (process.argv.includes('--self-test')) {
     ['row.owner !== this.sessionId', 'false'], ['jobScope === right.jobScope', 'id === right.id'],
     ["body['from'] = this.nextByte", "body['from'] = 0"],
     ["from !== expected", 'false'], ['RETRY_LIMIT: number = 3', 'RETRY_LIMIT: number = 4'],
+    ['this.nextByte = previous.nextByte;', 'this.nextByte = 0;'],
+    ['row.startedAt === anchor.startedAt', 'true'],
+    ['!previous.current()', 'false'],
     ['this.stderrStart * 2 === next.text.length', 'false'],
     ['confirmed !== true', 'false'], ['allowAuthRetry: false', 'allowAuthRetry: true'],
     ['cursor = at + outputBytes(data)', 'cursor = at + data.length'],
@@ -646,6 +899,6 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(broken, service, target);
     await assert.rejects(verify(model, broken), assert.AssertionError, target);
   }
-  console.log('PASS 17 项后台任务变异检查');
+  console.log('PASS 20 项后台任务变异检查');
 }
 console.log('PASS 任务授权、列表替换、只读输出、字节游标、截断、停止回执、跨主机和会话隔离');
