@@ -18,7 +18,9 @@ import { liveMarkdownTable, parseMarkdownTable, splitTableParagraph } from './Mo
 import type { LiveMarkdownTable, MarkdownTable } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
 import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
-import { FrameCallback, UIContext } from '@kit.ArkUI';
+import { FrameCallback, SelectionContainer, SelectionContainerController, SelectionContainerTextJoinStyle, UIContext } from '@kit.ArkUI';
+import type { SelectionContainerAttribute, SelectionContainerEditMenuOptions } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { repairMobileLinkTargets, resolveMobileFileLink } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
@@ -362,6 +364,73 @@ export struct MarkdownView {
   private groupOwner: number[] = [];
   private groupEnds: number[] = [];
   private mergedCache: Map<number, MergedSpan[]> | undefined = undefined;
+  private selectionController: SelectionContainerController | undefined = undefined;
+  private selectedParts: string[] = [];
+
+  /** API26 已落盘正文由 SelectionContainer 统一跨块选择；旧 API 与流式路径保持原实现。 */
+  private settledSelection(): boolean {
+    return this.streaming !== true && deviceInfo.sdkApiVersion >= 26;
+  }
+
+  private selectionControllerValue(): SelectionContainerController {
+    let controller: SelectionContainerController | undefined = this.selectionController;
+    if (controller === undefined) {
+      controller = new SelectionContainerController();
+      this.selectionController = controller;
+    }
+    return controller;
+  }
+
+  // The OS joins independent Text nodes using newlines. Only join a marker to
+  // its own item; a numeric line inside one code Text must remain untouched.
+  private selectedContent(value: string): string {
+    const parts = this.selectedParts;
+    if (!parts || parts.length < 2 || parts.join('\n') !== value) { return value; }
+    const markers = new Map<string, string[]>();
+    for (const block of this.blocks) {
+      if (block.kind !== MdBlockKind.LIST_ITEM || !block.marker) { continue; }
+      const bodies = markers.get(block.marker) ?? [];
+      bodies.push(this.visibleTextOf(block));
+      markers.set(block.marker, bodies);
+    }
+    let result = parts[0];
+    for (let i = 1; i < parts.length; i++) {
+      const part = parts[i];
+      const bodies = markers.get(parts[i - 1]);
+      const joined = part.length > 0 && bodies?.some((body: string): boolean => body.startsWith(part));
+      result += (joined ? ' ' : '\n') + part;
+    }
+    return result;
+  }
+
+  private selectionQuoteMenu(): SelectionContainerEditMenuOptions {
+    const quoteId: TextMenuItemId = TextMenuItemId.of('chat.reply.quote');
+    const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
+      const menu: TextMenuItem[] = items.filter((item: TextMenuItem): boolean => !item.id.equals(quoteId));
+      const copy: number = menu.findIndex((item: TextMenuItem): boolean => item.id.equals(TextMenuItemId.COPY));
+      if (copy >= 0 && this.quoteEnabled && !this.streaming && this.onQuote !== undefined) {
+        const action: TextMenuItem = { id: quoteId, content: $r('app.string.chat_quote') };
+        menu.splice(copy + 1, 0, action);
+      }
+      return menu;
+    };
+    const options: SelectionContainerEditMenuOptions = {
+      onCreateMenu: prepare,
+      onPrepareMenu: prepare,
+      onMenuItemClick: (item: TextMenuItem, value: string): boolean => {
+        if (!item.id.equals(quoteId)) { return false; }
+        if (this.quoteEnabled && !this.streaming && this.onQuote !== undefined && value.trim().length > 0) {
+          this.onQuote(this.selectedContent(value));
+        }
+        return true;
+      }
+    };
+    return options;
+  }
+
+  private blockMenu(block: MdBlock): EditMenuOptions {
+    return this.settledSelection() ? SYSTEM_TEXT_MENU : this.quoteMenu(block);
+  }
 
   private visibleTextOf(block: MdBlock): string {
     if (block.kind === MdBlockKind.CODE) {
@@ -640,7 +709,7 @@ export struct MarkdownView {
       owner.push(-1);
       ends.push(-1);
     }
-    if (this.streaming !== true) {
+    if (this.streaming !== true && !this.settledSelection()) {
       let i: number = 0;
       while (i < count) {
         if (!this.mergeableBlock(i)) {
@@ -665,14 +734,14 @@ export struct MarkdownView {
   }
 
   private mergedFollower(index: number): boolean {
-    if (this.streaming) { return false; }
+    if (this.streaming || this.settledSelection()) { return false; }
     this.refreshMergedGroups();
     const owner: number = this.groupOwner[index] ?? -1;
     return owner >= 0 && owner !== index;
   }
 
   private mergedStart(index: number): boolean {
-    if (this.streaming) { return false; }
+    if (this.streaming || this.settledSelection()) { return false; }
     this.refreshMergedGroups();
     return (this.groupOwner[index] ?? -1) === index && (this.groupEnds[index] ?? -1) > index;
   }
@@ -778,6 +847,32 @@ export struct MarkdownView {
   }
 
   build() {
+    Column() {
+      if (this.settledSelection()) {
+        SelectionContainer({ controller: this.selectionControllerValue() }) {
+          this.messageColumn()
+        }
+        .width('100%')
+        .copyOption(CopyOptions.LocalDevice)
+        .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
+        .editMenuOptions(this.selectionQuoteMenu())
+        .onTextSelectionChange((parts: string[]): void => { this.selectedParts = parts; })
+        .onWillCopy((value: string): boolean => {
+          const text = this.selectedContent(value);
+          if (text === value) { return true; }
+          copyMobileText(this.getUIContext(), text);
+          return false;
+        })
+      } else {
+        this.messageColumn()
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  messageColumn() {
     Column({ space: 8 }) {
       ForEach(this.blocksFor(this.text), (block: MdBlock, index: number) => {
         this.blockView(block, index)
@@ -855,7 +950,7 @@ export struct MarkdownView {
         .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
         .textAlign(TextAlign.Start)
         .copyOption(CopyOptions.LocalDevice)
-        .editMenuOptions(this.quoteMenu(block))
+        .editMenuOptions(this.blockMenu(block))
     } else {
       this.richTextBlock(block, size, weight, color, TextAlign.Start)
     }
@@ -900,7 +995,7 @@ export struct MarkdownView {
     .layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)
     .textAlign(align)
     .copyOption(CopyOptions.LocalDevice)
-    .editMenuOptions(this.quoteMenu(block))
+    .editMenuOptions(this.blockMenu(block))
   }
 
   private mergedSpanSize(span: MergedSpan): number {
@@ -1151,6 +1246,7 @@ export struct MarkdownView {
         Text(block.lang)
           .fontSize(11)
           .fontColor(this.secondaryColor)
+          .copyOption(CopyOptions.None)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -1179,7 +1275,7 @@ export struct MarkdownView {
             .fontFamily(this.codeFamily)
             .fontColor(this.bodyColor())
             .copyOption(CopyOptions.LocalDevice)
-            .editMenuOptions(this.quoteMenu(block))
+            .editMenuOptions(this.blockMenu(block))
         }
         .width('100%')
         .scrollable(ScrollDirection.Horizontal)
@@ -1196,7 +1292,7 @@ export struct MarkdownView {
           .width('100%')
           .textAlign(TextAlign.Start)
           .copyOption(CopyOptions.LocalDevice)
-          .editMenuOptions(this.quoteMenu(block))
+          .editMenuOptions(this.blockMenu(block))
       }
     }
     .width('100%')
@@ -1241,6 +1337,7 @@ export struct MarkdownView {
         .lineHeight(this.bodySize * 1.55)
         .fontColor(this.accentColor)
         .textAlign(TextAlign.End)
+        .copyOption(this.settledSelection() ? CopyOptions.LocalDevice : CopyOptions.None)
         .constraintSize({ minWidth: this.listMarkerWidth(block) })
         .width(24)
       this.inlineText(block, this.bodySize, FontWeight.Normal, this.bodyColor())

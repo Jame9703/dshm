@@ -230,9 +230,11 @@ function verify(view) {
   assert.match(markdown, /@Prop text: string/);
   assert.ok(markdown.includes('copyMobileText(this.getUIContext(), block.text)'));
   assert.ok(markdown.includes('.fontFamily(this.codeFamily)') && markdown.includes('.fontFamily(this.bodyFamily)'));
-  assert.match(markdownBuild, /ForEach\(this\.blocksFor\(this\.text\),/);
-  assert.match(markdownBuild, /this\.blockView\(block, index\)/);
-  assert.match(markdownBuild, /=> this\.blockKey\(index\)/);
+  const messageColumn = methodOf(markdown, 'messageColumn', 'MarkdownView').inner;
+  assert.match(markdownBuild, /if \(this\.settledSelection\(\)\) \{\s*SelectionContainer\(\{ controller: this\.selectionControllerValue\(\) \}\) \{\s*this\.messageColumn\(\)\s*\}[\s\S]*?this\.selectionQuoteMenu\(\)[\s\S]*?\} else \{\s*this\.messageColumn\(\)/);
+  assert.match(messageColumn, /ForEach\(this\.blocksFor\(this\.text\),/);
+  assert.match(messageColumn, /this\.blockView\(block, index\)/);
+  assert.match(messageColumn, /=> this\.blockKey\(index\)/);
   assert.doesNotMatch(markdown, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
   const markdownMethods = topLevelMethods(markdown);
   for (const needed of ['fadeStartFor', 'fadeStartOf', 'blocksFor', 'sameBlock', 'isPlainText', 'blockKey', 'quoteMenu']) {
@@ -353,9 +355,9 @@ function verify(view) {
   const code = methodOf(markdown, 'codeBlock', 'MarkdownView').inner;
   assert.match(code, /this\.toggleCodeWrap\(key\)/);
   assert.match(code, /block.closed && this.horizontalCode.includes\(key\)[\s\S]*?Scroll\(\) \{\s*Text\(block.text\)[\s\S]*?scrollable\(ScrollDirection.Horizontal\)/);
-  assert.equal((code.match(/editMenuOptions\(this.quoteMenu\(block\)\)/g) ?? []).length,2);
+  assert.equal((code.match(/editMenuOptions\(this\.blockMenu\(block\)\)/g) ?? []).length,2);
   for (const content of [plain, rich, code]) {
-    assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.quoteMenu\(block\)\)/,
+    assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.blockMenu\(block\)\)/,
       '普通、富文本和代码块均扩展系统选区菜单');
     assert.doesNotMatch(content, /\.bindSelectionMenu\(|\.onTouch\(|\.gesture\(/, '不替换系统手势');
   }
@@ -631,7 +633,7 @@ function verify(view) {
 verify(source);
 if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
-    ['.editMenuOptions(this.quoteMenu(block))', ''],
+    ['.editMenuOptions(this.blockMenu(block))', ''],
     ['a.text === b.text', 'a.text.length === b.text.length'],
     ['a.closed === b.closed', 'true'],
     ['a.marker === b.marker', 'true'],

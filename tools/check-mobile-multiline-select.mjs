@@ -29,6 +29,26 @@ const items = [
   { id: MenuId.of('translate'), content: '翻译' }
 ];
 const labels = list => Array.from(list, item => item.content);
+const device = { sdkApiVersion: 23 };
+const controllerState = { created: 0 };
+class MockSelectionController {
+  constructor() { this.id = ++controllerState.created; }
+  closeSelectionMenu() {}
+  clearTextSelection() {}
+}
+// 独立 VM 回放 SDK d.ts 的 SelectionContainer 语义：仅收集可选 Text、按风格拼接并回传菜单回调。
+const ReplayContainer = runInNewContext(String.raw`
+class ReplayContainer {
+  constructor(controller) { this.controller = controller; this.copy = 0; this.style = 'NEWLINE'; this.menu = undefined; }
+  copyOption(value) { this.copy = value; return this; }
+  textJoinStyle(value) { this.style = value; return this; }
+  editMenuOptions(value) { this.menu = value; return this; }
+  selectedText(nodes) {
+    const parts = nodes.filter(node => node.selectable).map(node => node.text);
+    return parts.join(this.style === 'NEWLINE' ? '\n' : '');
+  }
+}
+ReplayContainer`);
 
 function sliceOf(code, from, to, label) {
   const a = code.indexOf(from);
@@ -46,13 +66,18 @@ function loadTop(code) {
 }
 
 function loadView(code, top) {
+  const selectionSrc = sliceOf(code, '  private settledSelection(): boolean {', '  private blockMenu(block: MdBlock): EditMenuOptions {', 'API26选区');
+  const menuSrc = sliceOf(code, '  private blockMenu(block: MdBlock): EditMenuOptions {', '  private fadeStartFor(previous: MdBlock[], block: MdBlock, index: number): number {', '块菜单与可见文本');
+  const quoteSrc = sliceOf(code, '  private quoteMenu(block: MdBlock): EditMenuOptions {', '  private mergeableBlock(index: number): boolean {', '单块引用菜单');
   const groupSrc = sliceOf(code, '  private mergeableBlock(index: number): boolean {', '  build() {', '合并分组');
   const sizeSrc = sliceOf(code, '  private headingSize(level: number): number {', '  private bodyColor(): string {', '字号');
   const measureSrc = sliceOf(code, '  private mergedSpanSize(span: MergedSpan): number {', '  /** 相邻段落', '合并字号');
-  const body = [groupSrc, sizeSrc, measureSrc].join('\n').trimEnd();
+  const body = [selectionSrc, menuSrc, quoteSrc, groupSrc, sizeSrc, measureSrc].join('\n').trimEnd();
   return runInNewContext(stripTypeScriptTypes('class MarkedView {\n' + body + '\n}\nMarkedView'), {
     MdBlockKind, parseMarkdownTable, TextMenuItemId: MenuId, $r: key => key,
-    SYSTEM_TEXT_MENU: top.SYSTEM_TEXT_MENU, mergedSelectedText: top.mergedSelectedText
+    deviceInfo: device, SelectionContainerController: MockSelectionController,
+    SYSTEM_TEXT_MENU: top.SYSTEM_TEXT_MENU, selectedBlockText: top.selectedBlockText,
+    mergedSelectedText: top.mergedSelectedText
   });
 }
 
@@ -65,10 +90,35 @@ function createView(MarkedView, blocks, options = {}) {
   view.blockVersions = options.versions ?? [];
   view.quoteEnabled = options.quoteEnabled !== false;
   view.onQuote = options.onQuote;
+  view.selectionController = undefined;
+  view.selectedParts = [];
   view.bodySize = 15;
   view.codeSize = 13;
   view.refreshMergedGroups();
   return view;
+}
+
+/** 按 blockView 的落盘渲染计划列出 Text 节点：编号/语言标签不可选，按钮不产生 Text 节点。 */
+function containerNodes(view, blocks) {
+  const nodes = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (view.mergedFollower(i)) { continue; }
+    const block = blocks[i];
+    if (view.mergedStart(i)) {
+      nodes.push({ text: Array.from(view.groupSpansByStart(i), s => s.text).join(''), selectable: true });
+    } else if (view.pictures?.has(i) || view.formulas?.has(i)) {
+      continue;
+    } else if (block.kind === MdBlockKind.LIST_ITEM) {
+      nodes.push({ text: block.marker, selectable: view.settledSelection() });
+      nodes.push({ text: Array.from(block.spans, s => s.text).join(''), selectable: true });
+    } else if (block.kind === MdBlockKind.CODE) {
+      nodes.push({ text: block.lang, selectable: false });
+      nodes.push({ text: block.closed ? block.text : block.text + ' ▌', selectable: true });
+    } else if (block.kind !== MdBlockKind.RULE) {
+      nodes.push({ text: Array.from(block.spans, s => s.text).join(''), selectable: true });
+    }
+  }
+  return nodes;
 }
 
 function verify(code) {
@@ -78,6 +128,7 @@ function verify(code) {
   const top = loadTop(code);
   const MarkedView = loadView(code, top);
   const M = top.mergedSelectedText;
+  device.sdkApiVersion = 23;
 
   // 1. 相邻标题/段落/列表项合并分组与合并片段结构
   const SAMPLE = '# 标题 🌿\n\n第一段 αβ 2026\n\n- 项目 A\n\n2. 第二项 🌟';
@@ -333,12 +384,219 @@ function verify(code) {
     assert.equal(quoted.length, 0, '状态改变后不能继续回填引用');
     assert.equal(gv.mergedQuoteMenu(0), top.SYSTEM_TEXT_MENU);
   }
+
+  // 9. API26 SelectionContainer：源码与菜单引用、流式禁用、控制器复用、旧 API 回退
+  const settledSrc = sliceOf(code, '  private settledSelection(): boolean {',
+    '  private selectionControllerValue(): SelectionContainerController {', 'API26判定');
+  assert.match(settledSrc, /this\.streaming !== true && deviceInfo\.sdkApiVersion >= 26/);
+  for (const token of ['SelectionContainer', 'SelectionContainerController', 'SelectionContainerTextJoinStyle']) {
+    assert.match(code, new RegExp('import[^\\n]*\\b' + token + '\\b[^\\n]*@kit\\.ArkUI'), '缺少导入 ' + token);
+  }
+  assert.match(code, /import[^\n]*\bSelectionContainerEditMenuOptions\b[^\n]*@kit\.ArkUI/);
+  assert.match(code, /import[^\n]*\bdeviceInfo\b[^\n]*@kit\.BasicServicesKit/);
+  const selectionMenuSrc = sliceOf(code, '  private selectionQuoteMenu(): SelectionContainerEditMenuOptions {',
+    '  private blockMenu(block: MdBlock): EditMenuOptions {', 'API26菜单');
+  assert.match(selectionMenuSrc, /onCreateMenu: prepare,/);
+  assert.match(selectionMenuSrc, /onPrepareMenu: prepare,/);
+  assert.match(selectionMenuSrc, /onMenuItemClick: \(item: TextMenuItem, value: string\): boolean =>/);
+  assert.match(selectionMenuSrc, /this\.onQuote\(this\.selectedContent\(value\)\);/);
+  const contentSrc = sliceOf(code, '  private selectedContent(value: string): string {',
+    '  private selectionQuoteMenu(): SelectionContainerEditMenuOptions {', '选区整理');
+  assert.match(contentSrc, /parts\.join\('\\n'\) !== value\) \{ return value; \}/);
+
+  const buildSrc = sliceOf(code, '  build() {', '  messageColumn() {', '构建');
+  assert.match(buildSrc,
+    /if \(this\.settledSelection\(\)\) \{\s*SelectionContainer\(\{ controller: this\.selectionControllerValue\(\) \}\) \{\s*this\.messageColumn\(\)\s*\}/);
+  const buildCompact = compact(buildSrc);
+  assert.match(buildCompact,
+    /\.copyOption\(CopyOptions\.LocalDevice\) \.textJoinStyle\(SelectionContainerTextJoinStyle\.NEWLINE\) \.editMenuOptions\(this\.selectionQuoteMenu\(\)\) \.onTextSelectionChange\(\(parts: string\[\]\): void => \{ this\.selectedParts = parts; \}\) \.onWillCopy\(\(value: string\): boolean => \{ const text = this\.selectedContent\(value\); if \(text === value\) \{ return true; \} copyMobileText\(this\.getUIContext\(\), text\); return false; \}\)/);
+  assert.match(buildSrc, /\} else \{\s*this\.messageColumn\(\)\s*\}/);
+
+  const listMarkerSrc = sliceOf(code, '  private listMarkerWidth(block: MdBlock): number {',
+    '  listRow(block: MdBlock) {', '列表标记宽度');
+  const listSrc = sliceOf(code, '  listRow(block: MdBlock) {', '  quoteBlock(block: MdBlock) {', '列表悬挂缩进');
+  assert.match(compact(listMarkerSrc), /Math\.ceil\(block\.marker\.length \* this\.bodySize \* 0\.68\)/);
+  assert.match(compact(listMarkerSrc), /return width > 24 \? width : 24;/);
+  const listCompact = compact(listSrc);
+  assert.match(listCompact, /Row\(\{ space: 8 \}\)/);
+  assert.match(listCompact,
+    /Text\(block\.marker\) .*?\.copyOption\(this\.settledSelection\(\) \? CopyOptions\.LocalDevice : CopyOptions\.None\) .*?\.constraintSize\(\{ minWidth: this\.listMarkerWidth\(block\) \}\) \.width\(24\)/);
+  assert.match(listCompact, /this\.inlineText\(block, this\.bodySize, FontWeight\.Normal, this\.bodyColor\(\)\)/);
+  assert.match(listCompact, /\.alignItems\(VerticalAlign\.Top\)/);
+  const inlineSrc = sliceOf(code, '  inlineText(block: MdBlock', '  private mergedSpanSize(span: MergedSpan): number {', '行内文本');
+  const inlineCompact = compact(inlineSrc);
+  assert.equal(inlineCompact.match(/\.layoutWeight\(block\.kind === MdBlockKind\.LIST_ITEM \? 1 : 0\)/g)?.length, 2,
+    '列表正文普通与富文本均占满剩余行宽形成悬挂缩进');
+  assert.match(inlineCompact, /if \(this\.fadeStartOf\(block\) >= 0\) \{ this\.fadeInlineText\(block, size, weight, color\) \}/);
+  assert.match(inlineCompact, /\.onClick\(\(\) => \{ this\.openLink\(sp\.href\); \}\)/);
+
+  const codeSrc = sliceOf(code, '  codeBlock(block: MdBlock, key: string) {', '  fadeCodeText(block: MdBlock) {', '代码块');
+  const codeCompact = compact(codeSrc);
+  assert.match(codeCompact, /Text\(block\.lang\) .*?\.copyOption\(CopyOptions\.None\)/);
+  assert.equal(codeCompact.match(/\.copyOption\(CopyOptions\.None\)/g)?.length, 1, '代码语言标签不可选复制');
+  assert.equal(codeCompact.match(/\.copyOption\(CopyOptions\.LocalDevice\)/g)?.length, 2, '代码正文两分支保持独立复制');
+  assert.equal(codeCompact.match(/\.editMenuOptions\(this\.blockMenu\(block\)\)/g)?.length, 2);
+  assert.match(codeCompact, /\.onClick\(\(\) => \{ copyMobileText\(this\.getUIContext\(\), block\.text\); \}\)/);
+  assert.match(codeCompact, /else if \(this\.fadeStartOf\(block\) >= 0\) \{ this\.fadeCodeText\(block\) \}/);
+
+  const blockViewSrc = sliceOf(code, '  blockView(block: MdBlock, index: number) {', '  inlineText(block: MdBlock', '块渲染');
+  const blockViewCompact = compact(blockViewSrc);
+  assert.match(blockViewCompact, /if \(!this\.mergedFollower\(index\)\) \{ if \(this\.mergedStart\(index\)\) \{ this\.mergedTextView\(index\) \}/);
+  assert.match(blockViewCompact, /this\.PictureView\(this\.pictures\?\.get\(index\)\)/);
+  assert.match(blockViewCompact, /this\.FormulaView\(this\.formulas\?\.get\(index\)\)/);
+  assert.match(blockViewCompact, /else if \(block\.kind === MdBlockKind\.LIST_ITEM\) \{ this\.listRow\(block\)/);
+  assert.match(blockViewCompact, /else if \(block\.kind === MdBlockKind\.CODE\) \{ this\.codeBlock\(block, this\.blockKey\(index\)\)/);
+  assert.match(blockViewCompact, /this\.liveTableView\(index, this\.liveTables\[index\]\)/);
+  assert.ok(compact(sliceOf(code, 'struct StreamFadeText {', 'export struct MarkdownView {', '流式动画')).length > 0, '保留流式渐显组件');
+
+  const quoted26 = [];
+  device.sdkApiVersion = 26;
+  const createdBefore = controllerState.created;
+  const v26 = createView(MarkedView, sampleBlocks, { onQuote: text => quoted26.push(text) });
+  assert.equal(v26.settledSelection(), true);
+  assert.equal(v26.groupOwner.join(','), '-1,-1,-1,-1');
+  assert.equal(v26.groupEnds.join(','), '-1,-1,-1,-1');
+  assert.equal(v26.mergedStart(0), false);
+  assert.equal(v26.mergedFollower(1), false);
+  assert.equal(v26.groupSpansByStart(0).length, 0);
+  assert.equal(v26.groupStamp(0), '');
+  assert.equal(v26.mergedQuoteMenu(0), top.SYSTEM_TEXT_MENU);
+  assert.equal(v26.blockMenu(sampleBlocks[0]), top.SYSTEM_TEXT_MENU);
+  const c1 = v26.selectionControllerValue();
+  const c2 = v26.selectionControllerValue();
+  assert.equal(c1, c2, 'SelectionContainer 控制器复用');
+  assert.equal(v26.selectionController, c1);
+  assert.equal(controllerState.created - createdBefore, 1);
+  const v26b = createView(MarkedView, sampleBlocks);
+  const c3 = v26b.selectionControllerValue();
+  assert.notEqual(c3, c1, '不同视图独立控制器');
+  assert.equal(v26b.selectionController, c3);
+
+  const menu26 = v26.selectionQuoteMenu();
+  const withQuote26 = ['全选', '复制', 'app.string.chat_quote', '翻译'];
+  const shown26 = menu26.onCreateMenu(items);
+  eq(labels(shown26), withQuote26);
+  eq(labels(menu26.onPrepareMenu(shown26)), withQuote26, '选区变化后引用项不重复');
+  eq(labels(menu26.onPrepareMenu([{ id: MenuId.of('chat.reply.quote'), content: '旧' }, items[0], items[1]])),
+    ['全选', '复制', 'app.string.chat_quote']);
+  eq(labels(menu26.onCreateMenu([{ id: MenuId.of('chat.reply.quote'), content: '旧' }, items[0], items[1]])),
+    ['全选', '复制', 'app.string.chat_quote']);
+  eq(labels(menu26.onCreateMenu([items[0]])), ['全选'], '系统禁用复制时不插入引用');
+  assert.equal(items.length, 3, '不修改系统菜单入参');
+  const quote26 = shown26[2];
+  for (const item of items) { assert.equal(menu26.onMenuItemClick(item, '标题 🌿'), false); }
+  assert.equal(quoted26.length, 0);
+  assert.equal(menu26.onMenuItemClick(quote26, '   '), true);
+  assert.equal(quoted26.length, 0, '空白选区不回调引用');
+  assert.equal(menu26.onMenuItemClick(quote26, '  标题 🌿\n第一段  '), true);
+  eq(quoted26.splice(0), ['  标题 🌿\n第一段  '], '引用收到 SelectionContainer 聚合选区原文');
+  for (const patch of [{ quoteEnabled: false }, { streaming: true }, { onQuote: undefined }]) {
+    const gv = createView(MarkedView, sampleBlocks, { onQuote: text => quoted26.push(text) });
+    const opts = gv.selectionQuoteMenu();
+    const shown = opts.onCreateMenu(items);
+    eq(labels(shown), withQuote26);
+    Object.assign(gv, patch);
+    eq(labels(opts.onCreateMenu(items)), ['全选', '复制', '翻译'], '状态改变后不再提供引用项');
+    assert.equal(opts.onMenuItemClick(shown[2], '标题'), true);
+    assert.equal(quoted26.length, 0, '状态改变后不能继续回填引用');
+    eq(labels(gv.selectionQuoteMenu().onCreateMenu(items)), ['全选', '复制', '翻译']);
+  }
+  const stream26 = createView(MarkedView, sampleBlocks, { streaming: true });
+  assert.equal(stream26.settledSelection(), false, '流式禁用 SelectionContainer');
+  assert.equal(stream26.groupOwner.join(','), '-1,-1,-1,-1');
+  assert.equal(stream26.groupEnds.join(','), '-1,-1,-1,-1');
+  assert.equal(stream26.mergedStart(0), false);
+  assert.equal(stream26.mergedFollower(1), false);
+  assert.equal(stream26.groupSpansByStart(0).length, 0);
+
+  device.sdkApiVersion = 23;
+  const v23 = createView(MarkedView, sampleBlocks, { onQuote: text => quoted26.push(text) });
+  assert.equal(v23.settledSelection(), false, 'API23 回退旧合并方案');
+  assert.equal(v23.groupOwner.join(','), '0,0,0,0');
+  assert.equal(v23.mergedStart(0), true);
+  assert.equal(v23.mergedFollower(1), true);
+  assert.notEqual(v23.blockMenu(sampleBlocks[0]), top.SYSTEM_TEXT_MENU);
+  const stream23 = createView(MarkedView, sampleBlocks, { streaming: true });
+  assert.equal(stream23.settledSelection(), false);
+  assert.equal(stream23.groupOwner.join(','), '-1,-1,-1,-1');
+  assert.equal(stream23.mergedStart(0), false);
+
+  // 10. 独立 VM 回放：API26 容器跨段落/列表/引用/代码选择，菜单引用与流式逐块路径隔离
+  device.sdkApiVersion = 26;
+  const replayQuoted = [];
+  const replayView = createView(MarkedView, sampleBlocks, { onQuote: text => replayQuoted.push(text) });
+  const container = new ReplayContainer(replayView.selectionControllerValue());
+  container.copyOption('LocalDevice').textJoinStyle('NEWLINE').editMenuOptions(replayView.selectionQuoteMenu());
+  const sampleNodes = containerNodes(replayView, sampleBlocks);
+  eq(sampleNodes.map(n => [n.text, n.selectable]), [
+    ['标题 🌿', true], ['第一段 αβ 2026', true], ['·', true], ['项目 A', true],
+    ['2.', true], ['第二项 🌟', true]
+  ]);
+  const sampleParts = sampleNodes.filter(n => n.selectable).map(n => n.text);
+  replayView.selectedParts = sampleParts;
+  const rawJoined = container.selectedText(sampleNodes);
+  assert.equal(rawJoined, '标题 🌿\n第一段 αβ 2026\n·\n项目 A\n2.\n第二项 🌟', 'API26 容器按 NEWLINE 聚合选区');
+  const CONTAINER_ALL = '标题 🌿\n第一段 αβ 2026\n· 项目 A\n2. 第二项 🌟';
+  assert.equal(replayView.selectedContent(rawJoined), CONTAINER_ALL,
+    '编号与所属列表正文以空格衔接而非换行');
+  const containerQuote = container.menu.onCreateMenu(items)[2];
+  assert.equal(container.menu.onMenuItemClick(containerQuote, rawJoined), true);
+  eq(replayQuoted.splice(0), [CONTAINER_ALL], '容器菜单引用跨块选区且编号与正文同行');
+
+  const mixed = parse('段落 **粗体** [链接](https://example.test)\n\n> 引用内容\n\n- 列表项\n\n```ts\nconst n = 1;\n```');
+  const mixedView = createView(MarkedView, mixed, { onQuote: text => replayQuoted.push(text) });
+  const mixedContainer = new ReplayContainer(mixedView.selectionControllerValue());
+  mixedContainer.copyOption('LocalDevice').textJoinStyle('NEWLINE').editMenuOptions(mixedView.selectionQuoteMenu());
+  const mixedNodes = containerNodes(mixedView, mixed);
+  eq(mixedNodes.map(n => [n.text, n.selectable]), [
+    ['段落 粗体 链接', true], ['引用内容', true], ['·', true], ['列表项', true],
+    ['ts', false], ['const n = 1;', true]
+  ]);
+  mixedView.selectedParts = mixedNodes.filter(n => n.selectable).map(n => n.text);
+  const rawMixed = mixedContainer.selectedText(mixedNodes);
+  assert.equal(rawMixed, '段落 粗体 链接\n引用内容\n·\n列表项\nconst n = 1;',
+    '跨段落/引用/列表/代码聚合，不含语言标签与链接地址');
+  const MIXED_QUOTE = '段落 粗体 链接\n引用内容\n· 列表项\nconst n = 1;';
+  assert.equal(mixedContainer.menu.onMenuItemClick(mixedContainer.menu.onCreateMenu(items)[2], rawMixed), true);
+  eq(replayQuoted.splice(0), [MIXED_QUOTE], '容器菜单引用跨块聚合原文');
+  const directContainer = new ReplayContainer(mixedView.selectionControllerValue());
+  directContainer.textJoinStyle('DIRECT');
+  assert.equal(directContainer.selectedText(mixedNodes), '段落 粗体 链接引用内容·列表项const n = 1;',
+    '回放模型区分 NEWLINE 与 DIRECT');
+
+  const numericCode = parse('说明\n\n```text\n1. first\n2. second\n```');
+  const numericView = createView(MarkedView, numericCode, { onQuote: text => replayQuoted.push(text) });
+  const codeNodes = containerNodes(numericView, numericCode);
+  eq(codeNodes.map(n => [n.text, n.selectable]), [
+    ['说明', true], ['text', false], ['1. first\n2. second', true]
+  ]);
+  numericView.selectedParts = codeNodes.filter(n => n.selectable).map(n => n.text);
+  const codeValue = numericView.selectedParts.join('\n');
+  assert.equal(numericView.selectedContent(codeValue), codeValue, '代码块内编号行不被列表拼接改写');
+  mixedView.selectedParts = ['旧选区'];
+  assert.equal(mixedView.selectedContent('新选区'), '新选区', '选区快照不匹配时原文回退');
+
+  const streamQuoteView = createView(MarkedView, sampleBlocks,
+    { streaming: true, onQuote: text => replayQuoted.push(text) });
+  assert.equal(streamQuoteView.settledSelection(), false, 'API26 流式不启用容器');
+  assert.equal(streamQuoteView.selectionController, undefined, '流式不创建容器控制器');
+  assert.equal(streamQuoteView.blockMenu(sampleBlocks[2]), top.SYSTEM_TEXT_MENU,
+    '流式保留逐块路径且沿用不插入引用的系统菜单');
+  device.sdkApiVersion = 23;
+  const legacyQuoteView = createView(MarkedView, sampleBlocks,
+    { onQuote: text => replayQuoted.push(text) });
+  const legacyMenu = legacyQuoteView.blockMenu(sampleBlocks[2]);
+  assert.notEqual(legacyMenu, top.SYSTEM_TEXT_MENU, '旧 API 保留逐块引用菜单');
+  const legacyShown = legacyMenu.onCreateMenu(items);
+  eq(labels(legacyShown), withQuote26);
+  assert.equal(legacyMenu.onMenuItemClick(legacyShown[2], { start: 0, end: 2 }), true);
+  eq(replayQuoted.splice(0), ['项目'], '旧 API 逐块引用仅取块内选区');
   return top;
 }
 
 const viewSource = read('phone/src/main/ets/mobile/MarkdownView.ets');
 verify(viewSource);
-const summary = 'Markdown 合并选择：相邻块分组、编号基线、引用偏移、图片/公式/表格/代码排除、流式与缓存、跨行换行与列表数字、多语言 Emoji、引用菜单';
+const summary = 'Markdown 多行选择：API23 合并选字（分组/编号基线/引用偏移/图片公式表格代码排除/流式缓存/跨行列表数字/多语言 Emoji/引用菜单）+ API26 SelectionContainer（落盘跨块选择、NEWLINE、菜单引用与复制回调、列表编号同行整理、控制器复用、流式禁用、列表悬挂缩进、代码语言与按钮排除、链接与渐显保留、独立 VM 回放）';
 
 if (process.argv.includes('--self-test')) {
   const mutations = [
@@ -363,7 +621,32 @@ if (process.argv.includes('--self-test')) {
     ['return span.code ? this.inlineCodeSize(base) : base;', 'return base;'],
     ['return this.bodySize + 5;', 'return this.bodySize;'],
     ['.fontSize(this.bodySize)', '.fontSize(this.bodySize + 1)'],
-    ['.lineHeight(this.bodySize * 1.55)', '.lineHeight(this.bodySize)']
+    ['.lineHeight(this.bodySize * 1.55)', '.lineHeight(this.bodySize)'],
+    ['return this.streaming !== true && deviceInfo.sdkApiVersion >= 26;', 'return deviceInfo.sdkApiVersion >= 26;'],
+    ['return this.streaming !== true && deviceInfo.sdkApiVersion >= 26;', 'return this.streaming !== true && deviceInfo.sdkApiVersion >= 23;'],
+    ['if (this.streaming !== true && !this.settledSelection()) {', 'if (this.streaming !== true) {'],
+    ['if (controller === undefined) {', 'if (true) {'],
+    ['this.selectionController = controller;', ''],
+    ['return this.settledSelection() ? SYSTEM_TEXT_MENU : this.quoteMenu(block);', 'return this.settledSelection() ? this.quoteMenu(block) : SYSTEM_TEXT_MENU;'],
+    ['onCreateMenu: prepare,', 'onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => items,'],
+    ['onPrepareMenu: prepare,', 'onPrepareMenu: (items: TextMenuItem[]): TextMenuItem[] => items,'],
+    ['menu.splice(copy + 1, 0, action);', 'menu.splice(copy, 0, action);'],
+    ['value.trim().length > 0', 'value.length > 0'],
+    ['this.onQuote(this.selectedContent(value));', 'this.onQuote(value);'],
+    ["result += (joined ? ' ' : '\\n') + part;", "result += '\\n' + part;"],
+    ["if (!parts || parts.length < 2 || parts.join('\\n') !== value) { return value; }",
+      'if (!parts || parts.length < 2) { return value; }'],
+    ['const text = this.selectedContent(value);', 'const text = value;'],
+    ['this.selectedParts = parts;', 'this.selectedParts = [];'],
+    ['.copyOption(this.settledSelection() ? CopyOptions.LocalDevice : CopyOptions.None)',
+      '.copyOption(this.settledSelection() ? CopyOptions.None : CopyOptions.LocalDevice)'],
+    ['copy >= 0 && this.quoteEnabled && !this.streaming', 'copy >= 0'],
+    ['SelectionContainerTextJoinStyle.NEWLINE', 'SelectionContainerTextJoinStyle.DIRECT'],
+    ['.editMenuOptions(this.selectionQuoteMenu())', '.editMenuOptions(SYSTEM_TEXT_MENU)'],
+    ['if (this.settledSelection()) {', 'if (false) {'],
+    ['.layoutWeight(block.kind === MdBlockKind.LIST_ITEM ? 1 : 0)', '.layoutWeight(0)'],
+    ['.constraintSize({ minWidth: this.listMarkerWidth(block) })', ''],
+    ['.copyOption(CopyOptions.None)', '.copyOption(CopyOptions.LocalDevice)']
   ];
   for (const [from, to] of mutations) {
     const mutant = viewSource.replaceAll(from, to);
