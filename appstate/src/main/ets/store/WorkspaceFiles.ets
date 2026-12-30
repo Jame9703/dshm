@@ -495,6 +495,19 @@ export class WorkspaceFileBrowser {
     return data;
   }
 
+  /** 只接受已在文件树中打开的 Office 原件。版本来自当前预览，不接受界面构造的绝对路径。 */
+  async officePath(page: FilePreview): Promise<string> {
+    const serial = this.previewRead;
+    const current = (): boolean => this.valid() && serial === this.previewRead && this.preview === page &&
+      !this.reading && !this.attaching && this.listed(page.path, page.name);
+    if (page.kind !== PreviewKind.BINARY || page.note || !/\.(docx|pptx|xlsx)$/i.test(page.name) ||
+      page.size <= 0 || page.size > 16 * 1024 * 1024 || !current()) { return ''; }
+    const identity = await this.stat(page.path);
+    if (!current() || !identity.version || identity.version !== this.previewVersion ||
+      identity.bytes !== page.size || identity.absolutePath !== this.root + '/' + page.path) { return ''; }
+    return identity.absolutePath;
+  }
+
   async original(page: FilePreview): Promise<Uint8Array | undefined> {
     if (page !== this.preview || page.note || !this.valid() || this.reading || this.attaching ||
       !this.listed(page.path, page.name)) { return undefined; }

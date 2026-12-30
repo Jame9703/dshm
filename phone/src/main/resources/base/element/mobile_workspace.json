@@ -49,6 +49,10 @@
       "value": "保存原件"
     },
     {
+      "name": "mobile_files_edit_copy",
+      "value": "编辑副本"
+    },
+    {
       "name": "mobile_files_saved",
       "value": "文件已保存"
     },

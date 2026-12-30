@@ -6992,6 +6992,18 @@ export class SessionHub {
     return { ok: true, name: uploaded.file.name, reason: '' };
   }
 
+  async workspaceOfficePath(page: FilePreview): Promise<string> {
+    const browser = this.fileBrowser;
+    if (!browser || !this.unaryReady || !this.mobileAttachmentScoped || this.mobileHostId ||
+      this.selectedSubagentParentId || browser.scope !== this.selectedSessionId || browser.preview !== page ||
+      this.archiveBlocksSend(this.selectedSessionId, '')) { return ''; }
+    const host = this.hostRevision;
+    const path = await browser.officePath(page);
+    return browser === this.fileBrowser && browser.valid() && browser.preview === page && !this.mobileHostId &&
+      this.unaryReady && this.hostRevision === host && this.selectedSessionId === browser.scope &&
+      !this.archiveBlocksSend(this.selectedSessionId, '') ? path : '';
+  }
+
   async workspaceOriginal(page: FilePreview): Promise<Uint8Array | undefined> {
     const browser = this.fileBrowser;
     if (!browser || browser.scope !== this.selectedSessionId || browser.preview !== page) { return undefined; }

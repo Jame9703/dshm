@@ -271,6 +271,8 @@ export struct MobileFileReader {
   @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
+  @Prop canEditOffice: boolean = false;
+  onEditOffice: (path: string) => void = (_path: string): void => {};
   onPageRequest: (line: number) => void = (_line: number): void => {};
   @State private table: boolean = false;
   private rawTablePath: string = '';
@@ -331,6 +333,20 @@ export struct MobileFileReader {
   private pdf(): boolean {
     return !this.page.note && this.page.kind === PreviewKind.BINARY &&
       this.page.name.toLowerCase().endsWith('.pdf') && canShowPdf();
+  }
+
+  private officeCopyName(name: string): boolean {
+    return /\.(docx|pptx|xlsx)$/i.test(name);
+  }
+
+  private canEditOfficeCopy(): boolean {
+    return this.canEditOffice && !this.sent && !this.loading && !this.page.note &&
+      this.officeCopyName(this.page.name);
+  }
+
+  private requestEditOfficeCopy(path: string): void {
+    if (!this.canEditOfficeCopy() || !path || path !== this.page.path) return;
+    this.onEditOffice(path);
   }
 
   private canRender(): boolean {
@@ -623,6 +639,19 @@ export struct MobileFileReader {
   }
 
   @Builder
+  OfficeEditAction(path: string) {
+    Button($r('app.string.mobile_files_edit_copy'))
+      .fontSize(13)
+      .height(40)
+      .padding({ left: 10, right: 10 })
+      .fontColor(Light.ACCENT)
+      .backgroundColor(Color.Transparent)
+      .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+      .focusOnTouch(false)
+      .onClick((): void => { this.requestEditOfficeCopy(path); })
+  }
+
+  @Builder
   PageAction(label: Resource, action: () => void) {
     Button(label)
       .fontSize(13).height(40).padding({ left: 10, right: 10 }).fontColor(Light.ACCENT)
@@ -652,6 +681,9 @@ export struct MobileFileReader {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
           .copyOption(CopyOptions.LocalDevice)
+        if (this.canEditOfficeCopy()) {
+          this.OfficeEditAction(this.page.path)
+        }
         if (this.canRender()) {
           this.ReaderAction(this.markdown ? $r('app.string.mobile_files_raw') : $r('app.string.mobile_files_markdown'), (): void => {
             this.markdown = !this.markdown;

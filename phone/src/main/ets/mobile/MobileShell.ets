@@ -60,6 +60,7 @@ import {
   formatBytes,
   jobCountLabel,
   jobStatusLabel,
+  PreviewKind,
   liveJobCount,
   makeItem,
   parseSettingInput,
@@ -210,7 +211,7 @@ import { MobileOfficeReveal } from './MobileOfficeReveal';
 import type { OfficeView } from './MobileOfficeReveal';
 import type { OfficeTarget } from './MobileRevealModel';
 import { officeCaption, officeTarget } from './MobileRevealModel';
-import { resolveToolFileLink, resolveMobileFileLink } from './MobileFileLink';
+import { resolveToolFileLink, resolveMobileFileLink, workspaceFile } from './MobileFileLink';
 import type { MobileFileLink } from './MobileFileLink';
 import { MobileDraftStore } from './MobileDraftStore';
 import type { SavedMobileDraft } from './MobileDraftStore';
@@ -1627,6 +1628,8 @@ export struct MobileShell {
   private stagedSerial: number = 0;
   @State private officeHeight: number = 288;
   private officeView?: OfficeView;
+  private officeSource?: FilePreview;
+  private officeOpening?: FilePreview;
   @State private officeDirty: boolean = false;
   private officeSaving: boolean = false;
   private pendingReveal?: TrajectoryItem;
@@ -8091,7 +8094,7 @@ export struct MobileShell {
     if (this.featureSheetVisible) {
       if (this.sheet === 'attachmentName' && name !== 'attachmentName') { this.nameCurrent = undefined; this.displayedName = ''; }
       if (this.sheet === 'attachmentReport' && name !== 'attachmentReport') { this.clearUploadReport(); }
-      if (this.sheet === 'officeReveal' && name !== 'officeReveal') { this.officeView = undefined; }
+      if (this.sheet === 'officeReveal' && name !== 'officeReveal') { this.officeView = undefined; this.officeSource = undefined; }
       if (this.sheet === 'sentDocument' && name !== 'sentDocument') {
         this.sentDocument = undefined;
         this.sentDocumentTicket++;
@@ -8241,7 +8244,9 @@ export struct MobileShell {
     this.turnNavigationTicket++;
     this.turnPanelOwner = '';
     this.turnPanelGeneration = -1;
-    if (this.sheet === 'files') {
+    if (this.sheet === 'files' || (this.sheet === 'officeReveal' && this.officeSource)) {
+      this.officeSource = undefined;
+      this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
       this.fileLinkLine = 0;
@@ -8686,7 +8691,8 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_compact_entry_subtitle'));
     }
     if (this.sheet === 'officeReveal') {
-      return this.activeHostLabel() + ' · ' + localized(getContext(this), $r('app.string.mobile_reveal_open'));
+      return this.activeHostLabel() + ' · ' + localized(getContext(this), this.officeSource ?
+        $r('app.string.mobile_files_edit_copy') : $r('app.string.mobile_reveal_open'));
     }
     if (this.sheet === 'sentDocument') {
       return this.sentDocument ? maskedDisplay(this.sentDocument.name) + ' · ' + formatBytes(this.sentDocument.size) : '';
@@ -8828,6 +8834,7 @@ export struct MobileShell {
 
   /** 浮层头部是否需要返回按钮：所有子页面统一把返回收到标题栏左侧。 */
   private sheetCanGoBack(): boolean {
+    if (this.sheet === 'officeReveal' && this.officeSource) { return true; }
     if (this.sheet === 'modelHelp') { return !this.helpReason; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) { return true; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
@@ -8864,6 +8871,10 @@ export struct MobileShell {
   }
 
   private sheetGoBack(): void {
+    if (this.sheet === 'officeReveal' && this.officeSource) {
+      if (this.officeDirty) { this.confirmOfficeClose(true); } else { this.backToOfficePreview(); }
+      return;
+    }
     if (this.sheet === 'modelHelp' && !this.helpReason) { this.clearDevEcoUsage(); this.showSheet('modelsettings'); return; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) {
       this.hub.closeJobOutput();
@@ -17975,7 +17986,7 @@ export struct MobileShell {
     this.showSheet('sentDocument');
   }
 
-  private confirmOfficeClose(): void {
+  private confirmOfficeClose(back: boolean = false): void {
     const view = this.officeView;
     if (!view?.current() || this.officeSaving || !this.officeDirty) { return; }
     this.getUIContext().showAlertDialog({
@@ -17985,28 +17996,79 @@ export struct MobileShell {
       secondaryButton: {
         value: $r('app.string.mobile_copy_discard_ok'),
         action: (): void => {
-          if (this.officeView === view && view.current() && this.officeDirty && !this.officeSaving) { this.closeSheet(); }
+          if (this.officeView === view && view.current() && this.officeDirty && !this.officeSaving) {
+            if (back) { this.backToOfficePreview(); } else { this.closeSheet(); }
+          }
         }
       }
     });
   }
 
+  private workspaceOfficeReady(page: FilePreview): boolean {
+    return this.sheet === 'files' && this.featureSheetVisible && !this.sheetDismissing && !this.activeHostId &&
+      this.snap.connected && this.appForegroundActive && !this.pendingSheetVisible && !this.snap.fileLoading &&
+      !this.attachBusy && !this.sending && !this.snap.subagentParentId && !this.snap.subagentReadOnly &&
+      page === this.snap.filePreview && !page.note && page.kind === PreviewKind.BINARY &&
+      page.size > 0 && page.size <= 16 * 1024 * 1024 && /\.(docx|pptx|xlsx)$/i.test(page.name) &&
+      this.messageSessionCurrent(this.filesOwner, this.filesGeneration) && !this.archiveSendBlocked();
+  }
+
+  private workspaceOfficeAction(page: FilePreview): (path: string) => void {
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const host = this.hub.terminalHostRevision();
+    const root = this.messageWorkspace;
+    const current = (): boolean => this.filesOwner === owner && this.filesGeneration === generation &&
+      this.messageWorkspace === root && this.hub.terminalHostRevision() === host && this.workspaceOfficeReady(page) &&
+      this.hub.snapshot().filePreview === page;
+    return (path: string): void => {
+      if (path !== page.path || !current() || this.officeOpening === page) { return; }
+      this.officeOpening = page;
+      this.hub.workspaceOfficePath(page).then((absolute: string): void => {
+        if (!current() || this.officeOpening !== page) { return; }
+        if (!absolute || workspaceFile(absolute, root, 0)?.path !== path) {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_reveal_failed') });
+          return;
+        }
+        this.bindOfficeView({ path: absolute, anchor: '', quote: '', note: '' }, undefined, page);
+      }).catch((_err: Object): void => {
+        if (current()) {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_reveal_failed') });
+        }
+      }).finally((): void => {
+        if (this.officeOpening === page) { this.officeOpening = undefined; }
+      });
+    };
+  }
+
+  private backToOfficePreview(): void {
+    if (this.officeSaving || !this.officeSource || !this.officeView?.current()) { return; }
+    this.officeDirty = false;
+    this.showSheet('files');
+  }
+
   private openOfficeReveal(item: TrajectoryItem): void {
+    const target = officeTarget(item, this.messageWorkspace, true);
+    if (!target || this.activeHostId || this.sheet || this.featureSheetVisible || this.pendingSheetVisible ||
+      this.sheetDismissing || !this.appForegroundActive || !this.messageSessionCurrent(this.composerKey, this.connectGeneration) ||
+      !this.snap.connected || this.snap.subagentParentId || !this.snap.trajectory.includes(item) ||
+      !this.hub.snapshot().trajectory.includes(item)) { return; }
+    this.bindOfficeView(target, item, undefined);
+  }
+
+  private bindOfficeView(target: OfficeTarget, item: TrajectoryItem | undefined, source: FilePreview | undefined): void {
     const owner = this.composerKey;
     const generation = this.connectGeneration;
     const session = this.composerSession;
     const host = this.hub.terminalHostRevision();
     const root = this.messageWorkspace;
     const draft = this.sessionInput;
-    const target = officeTarget(item, root, true);
-    if (!target || this.activeHostId || this.sheet || this.featureSheetVisible || this.pendingSheetVisible ||
-      this.sheetDismissing || !this.appForegroundActive || !this.messageSessionCurrent(owner, generation) ||
-      !this.snap.connected || this.snap.subagentParentId || !this.snap.trajectory.includes(item) ||
-      !this.hub.snapshot().trajectory.includes(item)) { return; }
     const current = (): boolean => this.sheet === 'officeReveal' && this.officeView?.target === target &&
       !this.sheetDismissing && !this.activeHostId && this.messageSessionCurrent(owner, generation) &&
       this.hub.terminalHostRevision() === host && this.messageWorkspace === root && this.snap.connected &&
-      !this.snap.subagentParentId && this.hub.snapshot().trajectory.includes(item);
+      !this.snap.subagentParentId && (item ? this.hub.snapshot().trajectory.includes(item) :
+        !!source && this.snap.filePreview === source && this.hub.snapshot().filePreview === source);
+    this.officeSource = source;
     this.officeHeight = 288;
     this.officeDirty = false;
     this.officeSaving = false;
@@ -18039,6 +18101,7 @@ export struct MobileShell {
       read: async (anchor: string, index: number, query: string): Promise<Object | undefined> => {
         if (!current()) { return undefined; }
         const page = await this.hub.readOfficeReveal(session, host, target.path, anchor, index, query);
+        if (source && current() && await this.hub.workspaceOfficePath(source) !== target.path) { return undefined; }
         return current() ? page : undefined;
       },
       insert: (text: string): boolean => {
@@ -24402,6 +24465,8 @@ export struct MobileShell {
             codeFamily: this.chatCodeFamily,
             bindDocument: (): ((path: string, text: string) => boolean) => this.documentDraftTarget(),
             readDocument: (path: string): Promise<Uint8Array | undefined> => this.readPreviewDocument(path),
+            canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
+            onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
             onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
             onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
             attaching: this.attachBusy || this.sending,
