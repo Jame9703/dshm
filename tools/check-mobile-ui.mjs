@@ -149,8 +149,8 @@ function conversationChecks(page) {
   const part = get('ConversationPartView');
   const reasoning = get('ConversationReasoning');
   const activity = get('InlineToolRow');
-  const expandedTool = activity.split('if(this.isToolExpanded(item.id)){')[1] ?? '';
-  const fullDetail = expandedTool.slice(expandedTool.indexOf('Text(this.activityLabel(item,true))'));
+  const toolDetail = get('ToolDetailBody');
+  const fullDetail = toolDetail.slice(toolDetail.indexOf('Text(this.activityLabel(item,true))'));
   const selections = get('selectComposer');
   const homeBlock = get('HomeComposerBlock');
   const homeDictation = get('HomeDictationButton');
@@ -301,16 +301,21 @@ function conversationChecks(page) {
       && activity.includes('if(this.isSubmittedPlan(item)){MobilePlanTile({')
       && activity.includes('if(isCommandTool(item)){WebUiIcon({glyph:WebUiGlyph.TERMINAL,')
       && get('activitySymbol').includes('sys.symbol.magnifyingglass')
-      && activity.includes('MobileTerminalReceiptCard({rows:this.commandEntry(item)?.receipt')
       && get('activityColor').includes('item.toolState===ToolState.FAILED||item.toolState===ToolState.REJECTED')
       && get('activityColor').includes('returnLight.DANGER;')
       && get('activityLabel').includes('expanded?activityDetail(item,ctx):activitySummary(item,ctx)')
       && activity.includes('Text(this.activityLabel(item,false))') && activity.includes('.maxLines(1)')
-      && activity.includes('sys.symbol.chevron_right') && activity.includes('this.toggleTool(item.id)')
+      && activity.includes('sys.symbol.chevron_right') && !activity.includes('isToolExpanded(item.id)') && activity.includes('this.openToolDetail(item)')
+      && activity.includes('WebUiGlyph.GOAL') && activity.includes('WebUiGlyph.LAYERS') && activity.includes('if(this.itemHasPreviewImage(item)){this.ToolImageGallery(item)}')
       && get('isToolExpanded').includes('this.expandedTools.indexOf(id)>=0') && selections.includes('this.expandedTools=[]')
-      && expandedTool.includes('this.locateToolFile(item)') && fullDetail.startsWith('Text(this.activityLabel(item,true))')
+      && toolDetail.includes('ToolDetailBody(item:TrajectoryItem){if(this.toolDetailOpen(item)){') && toolDetail.includes('this.locateToolFile(item)')
+      && toolDetail.includes('MobileTerminalReceiptCard({rows:this.commandEntry(item)?.receipt')
+      && toolDetail.includes("this.toolDetailRaw?$r('app.string.mobile_tool_hide_raw'):$r('app.string.mobile_tool_show_raw')")
+      && get('openToolDetail').includes('this.toolDetailRaw=false;')
+      && get('ToolDetailSheetContent').includes('this.ToolDetailBody(item)')
+      && fullDetail.startsWith('Text(this.activityLabel(item,true))')
       && fullDetail.includes('.copyOption(CopyOptions.LocalDevice)') && !fullDetail.includes('.maxLines('),
-    '命令、工具与特殊事件使用一行摘要，各自按需展开完整详情'],
+    '命令、工具与特殊事件使用一行摘要，点击在工具详情浮窗 ToolDetailBody 展示完整详情，默认收起原始输出并保留目标、图标与图片专用入口'],
     [answer.includes('this.toggleReadAloud(entry)') && answer.includes('this.shareAssistantText(entry)') &&
       answer.includes('copyMobileText(this.getUIContext(),this.finalReply(entry))') &&
       ['chat_read', 'chat_read_stop', 'chat_share', 'chat_copy_reply'].every(id => answer.includes('app.string.' + id)),
@@ -697,7 +702,13 @@ if (process.argv.includes('--self-test')) {
     ['this.AddToolItem(WebUiGlyph.GOAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
     ['this.AddToolItem(WebUiGlyph.PLAN,', "this.AddToolItem($r('sys.symbol.list_bullet'),"],
     ['this.AddToolItem(WebUiGlyph.TERMINAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
-    ['if (this.isToolExpanded(item.id))', 'if (true)'],
+    ['this.openToolDetail(item);', 'this.toggleTool(item.id);'],
+    ['this.ToolDetailBody(item)', ''],
+    ['if (this.toolDetailOpen(item)) {\n      if (this.launchTarget(item)) {', 'if (false) {\n      if (this.launchTarget(item)) {'],
+    ['    this.toolDetailRaw = false;\n    this.toolDetailBodyHeight = 0;\n    this.toolDetailOwner = this.composerKey;', '    this.toolDetailRaw = true;\n    this.toolDetailBodyHeight = 0;\n    this.toolDetailOwner = this.composerKey;'],
+    ['WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })', 'WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })'],
+    ['WebUiIcon({ glyph: WebUiGlyph.LAYERS, iconSize: 15, color: this.activityColor(item) })', 'WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: this.activityColor(item) })'],
+    ['      if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }', ''],
     ['if (this.isSubmittedPlan(item)) {', 'if (false) {'],
     ['item.toolState === ToolState.FAILED || item.toolState === ToolState.REJECTED', 'false'],
     ['Text(this.activityLabel(item, true))', 'Text(this.activityLabel(item, true)).maxLines(200)'],

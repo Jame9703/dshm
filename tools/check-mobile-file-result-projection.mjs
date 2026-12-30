@@ -306,7 +306,7 @@ function verify(service, trajectory) {
   assert.equal(must(updated.webResultMeta).truncated, false);
   assert.equal(merge(merge(project(call('web_fetch')), project(result(fetchMeta))),
     project(result({ ...fetchMeta, statusCode: 200.5 }))).webResultMeta, undefined);
-  for (const name of ['terminal_open','terminal_list','terminal_signal','terminal_close']) {
+  for (const name of ['terminal_open','terminal_list','terminal_signal','terminal_close','job_list','job_output','job_kill']) {
     const request=call(name,{arguments:'{}'});
     const response=result({cwd:'/qa'});
     const live=[];
@@ -358,6 +358,7 @@ if (process.argv.includes('--self-test')) {
     [hub, 'lineNumber < 1 || line === undefined', 'line === undefined'],
     [hub, 'count > total || (!truncated && count !== total)', 'count > total'],
     [hub, 'isRecord(parseJson(item.toolArgs))', 'true'],
+    [hub, "name === 'job_output'", 'false'],
     [hub, "name === 'terminal_open' || name === 'terminal_list'", 'false'],
     [hub, "name === 'terminal_read') &&", 'false) &&'],
     [hub, "getString(resultMessage, 'toolCallId') === item.callId", 'true'],

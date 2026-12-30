@@ -6,7 +6,17 @@ import { maskedDisplay } from './MobileSecretDisplay';
 import type { CommandRun } from './MobileAnsi';
 import { AnsiStyle } from './MobileAnsi';
 
+export interface JobReceiptRow {
+  id: string;
+  kind: string;
+  label: string;
+  status: string;
+}
+
 export interface MobileCommandResult {
+  jobs?: JobReceiptRow[];
+  jobState?: string;
+  jobDetail?: string;
   runs?: CommandRun[];
   command: string;
   output: string;
@@ -60,11 +70,70 @@ function foreground(args: Object): boolean {
   return getField(args, 'run_in_background') === undefined || getBoolean(args, 'run_in_background') === false;
 }
 
+/** Historical snapshots have no authority over live jobs, including recycled ids. */
+function jobResult(name: string, args: Object, text: string): MobileCommandResult | undefined {
+  const result: MobileCommandResult = { command: '', output: '', repeated: false, failed: false,
+    range: '', truncated: false, exit: '', cwd: '' };
+  if (name === 'job_list') {
+    const rows: JobReceiptRow[] = [];
+    result.jobs = rows;
+    if (text === '(no background jobs)') { return result; }
+    if (!text || text.length > 65536) { return undefined; }
+    const lines = text.split('\n');
+    if (lines.length > 64) { return undefined; }
+    for (const line of lines) {
+      const row = /^(\S{1,256}) \[([^\]]{1,128})\] (running|stopping|completed|failed|killed) — (.*)$/.exec(line);
+      if (!row) { return undefined; }
+      rows.push({ id: visibleOutput(row[1]), kind: visibleOutput(row[2]), status: row[3], label: visibleOutput(row[4]) });
+    }
+    return result;
+  }
+  const id = getString(args, 'job_id');
+  if (!id || id.length > 256 || /[\s\x00-\x1f\x7f]/.test(id)) { return undefined; }
+  const requested = name === 'job_kill' && text === 'requested cancellation of job ' + id;
+  const status = /\[status: (running|stopping|completed|failed|killed)(?:, ([^\]\r\n]{1,2048}))?\]$/.exec(text);
+  if (name === 'job_kill') {
+    if (!requested && (!status || text.slice(0, status.index) !== 'job ' + id + ' had already finished ' ||
+      status[1] === 'running' || status[1] === 'stopping')) { return undefined; }
+    const reason = getString(args, 'reason');
+    if (getField(args, 'reason') !== undefined && reason === undefined) { return undefined; }
+    result.jobs = [{ id: visibleOutput(id), kind: '', status: requested ? 'requested' : 'finished',
+      label: visibleOutput(reason ?? '') }];
+    return result;
+  }
+  if (!status || status.index < 1 || text[status.index - 1] !== '\n') { return undefined; }
+  let output = text.slice(0, status.index - 1);
+  const marker = '\n[output truncated]';
+  if (output.endsWith(marker)) {
+    result.truncated = true;
+    output = output.slice(0, -marker.length);
+  }
+  const dropped = output.indexOf('[some output was dropped from memory; full output: ');
+  if (dropped >= 0) {
+    result.truncated = true;
+    output = output.slice(0, dropped).trimEnd();
+  }
+  if (output === '(no new output)') { output = ''; }
+  const separator = '\n[stderr]\n';
+  const pos = output.indexOf(separator);
+  if (pos > 0 && output.slice(0, pos) === output.slice(pos + separator.length)) {
+    output = output.slice(0, pos);
+    result.repeated = true;
+  }
+  result.jobState = status[1];
+  result.failed = status[1] === 'failed';
+  result.jobDetail = visibleOutput(status[2] ?? '');
+  result.output = visibleOutput(output);
+  result.runs = commandRuns(output, result.output);
+  return result;
+}
+
 /** 仅对单次执行的 shell 使用宿主的结尾标记。持久终端可输出任意同形文本。 */
 export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult | undefined {
   const name = item.toolName;
   const shell = name === 'bash' || name === 'pwsh';
-  if ((!shell && name !== 'terminal_send' && name !== 'terminal_read') ||
+  const job = name === 'job_list' || name === 'job_output' || name === 'job_kill';
+  if ((!shell && !job && name !== 'terminal_send' && name !== 'terminal_read') ||
     item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS || !item.callId ||
     item.id !== 'ev-call-' + item.callId || item.cardCall !== true || item.toolSingleText !== true ||
     item.toolDiffStatus === 'nested' || item.streaming || !item.toolCallTurn || !Number.isSafeInteger(item.toolCallTurn) ||
@@ -72,6 +141,7 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
     item.toolArgs.length > 32768 || item.toolOutput.length > 262144) { return undefined; }
   const args = parseJson(item.toolArgs);
   if (!args || !foreground(args)) { return undefined; }
+  if (job) { return jobResult(name, args, item.toolOutput); }
   const cwd = item.terminalCwd ?? '';
   let command = '';
   let exit = '';

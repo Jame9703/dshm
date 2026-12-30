@@ -28,6 +28,41 @@ const make = (toolName='bash',args=shell,toolOutput=duplicate)=>({
 function verify(raw) {
   assert.doesNotMatch(raw,/@kit\.|fileIo|sendPrompt|copyMobileText|startTerminal|openExternal|console\./);
   const {mobileCommandResult:result,maskedDisplay}=compile(raw);
+  const job_id='bash-0ab1345689abcabc';
+  const job=(text,options={})=>result(make('job_output',{job_id,...options},text));
+  const single=job('Pebble1627\n[stderr]\nPebble1627\n[status: completed, exit code: 0]');
+  assert.ok(single);
+  assert.equal(single.output,'Pebble1627');
+  assert.equal(single.jobDetail,'exit code: 0');
+  assert.equal(single.jobState,'completed');
+  assert.equal(single.repeated,true);
+  assert.equal(job('out\n[stderr]\nerr\n[status: failed]').output,'out\n[stderr]\nerr');
+  assert.equal(job('(no new output)\n[status: running]').output,'');
+  const partial=job('partial\n[output truncated]\n[status: failed, exit code: 1]');
+  assert.equal(partial.failed,true);
+  assert.equal(partial.truncated,true);
+  assert.equal(partial.output,'partial');
+  const dropped=job('part\n[some output was dropped from memory; full output: /tmp/spill]\n[status: killed]');
+  assert.equal(dropped.output,'part');
+  assert.equal(dropped.truncated,true);
+  assert.equal(job('data\n[status: invalid]'),undefined);
+  assert.equal(job('data\n[status: completed]',{job_id:'  '}),undefined);
+  const list=text=>result(make('job_list',{},text));
+  assert.equal(list('(no background jobs)').jobs.length,0);
+  const jobs=list('a [bash] completed — echo hi\nb [pwsh] running — test').jobs;
+  assert.equal(jobs.length,2);
+  assert.equal(jobs[0].label,'echo hi');
+  assert.equal(jobs[1].status,'running');
+  assert.equal(list('a [bash] fake — echo'),undefined);
+  assert.equal(list(Array(65).fill('a [bash] running — echo').join('\n')),undefined);
+  const kill=text=>result(make('job_kill',{job_id,reason:'cleanup'},text));
+  assert.equal(kill('requested cancellation of job '+job_id).jobs[0].status,'requested');
+  assert.equal(kill('job '+job_id+' had already finished [status: completed]').jobs[0].status,'finished');
+  assert.equal(kill('job '+job_id+' had already finished [status: running]'),undefined);
+  assert.equal(kill('requested cancellation of job another'),undefined);
+  const token='sk-'+'x2'.repeat(14);
+  assert.ok(!JSON.stringify(job(token+'\n[status: failed, '+token+']')).includes(token));
+  assert.ok(!JSON.stringify(list('a [bash] completed — '+token)).includes(token));
   const sample=make();
   const before=JSON.stringify(sample);
   const card=result(sample);
@@ -183,6 +218,10 @@ assert.match(view,/this\.Lines\(this\.tail, this\.output\(\)\.length - this\.tai
 verify(source);
 if(process.argv.includes('--self-test')) {
   for (const [from,to] of [
+    ["name === 'job_output' ||", 'false ||'],
+    ["requested ? 'requested' : 'finished'", "'finished'"],
+    ["if (dropped >= 0)", "if (false)"],
+    ["result.output = visibleOutput(output)", "result.output = output"],
     ['item.cardCall !== true','false'],
     ['item.toolSingleText !== true','false'],
     ['item.toolSuccessTurn !== item.toolCallTurn','false'],

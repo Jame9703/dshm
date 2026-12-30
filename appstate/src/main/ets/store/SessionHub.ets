@@ -10281,6 +10281,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           item.toolCallTurn = callTurn;
           const name = item.toolName;
           if ((name === 'grep' || name === 'glob' || name === 'read' ||
+            name === 'job_list' || name === 'job_output' || name === 'job_kill' ||
             name === 'web_search' || name === 'web_fetch' ||
             name === 'terminal_open' || name === 'terminal_list' || name === 'terminal_close' || name === 'terminal_signal' ||
             name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read') &&

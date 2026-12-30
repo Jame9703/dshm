@@ -1,5 +1,12 @@
 {
   "string": [
+    { "name": "mobile_tool_done", "value": "完成" },
+    { "name": "mobile_tool_job_number", "value": "后台任务 %s" },
+    { "name": "mobile_tool_launched", "value": "任务已在后台启动" },
+    { "name": "mobile_tool_working", "value": "正在处理，请稍候" },
+    { "name": "mobile_tool_complete", "value": "操作已完成" },
+    { "name": "mobile_tool_unsuccessful", "value": "操作未完成，请查看详细信息" },
+    { "name": "mobile_tool_denied", "value": "已拒绝这项操作" },
     {
       "name": "mobile_jobs_title",
       "value": "后台任务"
@@ -107,6 +114,18 @@
     {
       "name": "mobile_jobs_show_raw",
       "value": "查看参数和输出"
+    },
+    {
+      "name": "mobile_tool_copy_result",
+      "value": "复制结果"
+    },
+    {
+      "name": "mobile_tool_show_raw",
+      "value": "查看技术详情"
+    },
+    {
+      "name": "mobile_tool_hide_raw",
+      "value": "收起技术详情"
     }
   ]
 }

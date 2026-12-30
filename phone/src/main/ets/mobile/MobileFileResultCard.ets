@@ -42,6 +42,7 @@ function resultPage(result: MobileFileResult, expanded: boolean, collapsed: numb
 @Component
 export struct MobileFileResultCard {
   @Prop @Watch('reset') result: MobileFileResult;
+  @Prop externalCopy: boolean = false;
   @Prop codeFamily: string = 'monospace';
   @Prop codeSize: number = 13;
   locate: (link: MobileFileLink) => void = (_link: MobileFileLink): void => {};
@@ -147,7 +148,7 @@ export struct MobileFileResultCard {
           .fontColor(this.wrapped ? Light.ACCENT : Light.TEXT_SECONDARY).backgroundColor(Color.Transparent)
           .onClick((): void => { this.toggleWrap(); })
       }
-      if (this.result.copy.length > 0) {
+      if (!this.externalCopy && this.result.copy.length > 0) {
         Button({ type: ButtonType.Circle }) {
           WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 16, color: Light.TEXT_SECONDARY })
         }

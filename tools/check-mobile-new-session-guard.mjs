@@ -34,6 +34,7 @@ function verifyStatic(source) {
   assert.doesNotMatch(invalidate, /newPermissionPreset|newAgentPreset|permissionDefault|homeInput/);
   assert.match(open, /this\.invalidateNewSessionConfirm\(\);/);
   assert.match(reset, /this\.invalidateNewSessionConfirm\(\);/);
+  assert.match(reset, /this\.clearToolDetail\(\);/);
   assert.doesNotMatch(reset, /newPermissionPreset\s*=|newAgentPreset\s*=|permissionDefault/);
   // 并发同事的 hub 守卫为可选参数，确认流程必须传入；首页提交流程保持不动。
   assert.match(method(source, 'submitHome'), /await this\.hub\.createSession\(agentPreset\)/);
@@ -41,7 +42,8 @@ function verifyStatic(source) {
 
 function compile(source) {
   const names = ['confirmNewSession', 'newSessionCurrent', 'invalidateNewSessionConfirm',
-    'openNewSessionSheet', 'closeSheet', 'onFeatureSheetWillDisappear', 'resetSheetState', 'clearUploadReport'];
+    'openNewSessionSheet', 'closeSheet', 'onFeatureSheetWillDisappear', 'resetSheetState', 'clearUploadReport',
+    'clearToolDetail'];
   const code = ['class Shell {', ...names.map(name => method(source, name)), '}', 'Shell'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), {
     setAccountBrowserLogin: () => {},
@@ -466,7 +468,9 @@ if (process.argv.includes('--self-test')) {
     ['  private openNewSessionSheet(): void {\n    this.invalidateNewSessionConfirm();',
       '  private openNewSessionSheet(): void {'],
     [method(shellSource, 'resetSheetState'),
-      method(shellSource, 'resetSheetState').replace('this.invalidateNewSessionConfirm();', '')]
+      method(shellSource, 'resetSheetState').replace('this.invalidateNewSessionConfirm();', '')],
+    [method(shellSource, 'resetSheetState'),
+      method(shellSource, 'resetSheetState').replace('this.clearToolDetail();', '')]
   ];
   for (const [from, to] of mutations) {
     const mutant = shellSource.replace(from, to);

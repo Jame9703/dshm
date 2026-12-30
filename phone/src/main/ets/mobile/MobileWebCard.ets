@@ -19,7 +19,9 @@ export struct MobileWebCard {
     Column({ space: 5 }) {
       Row({ space: 8 }) {
         if (this.result.status > 0) {
-          Text('HTTP ' + this.result.status).fontSize(12).fontWeight(500)
+          Text(this.result.status >= 400 ? $r('app.string.chat_web_failed') :
+            this.result.status >= 300 ? $r('app.string.chat_web_moved') : $r('app.string.chat_web_loaded'))
+            .fontSize(12).fontWeight(500)
             .fontColor(this.result.status >= 400 ? Light.DANGER : Light.SUCCESS)
         } else {
           Text(String(index + 1)).fontSize(12).fontColor(Light.TEXT_SECONDARY)

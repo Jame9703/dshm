@@ -12,7 +12,8 @@ const shell=mobile('Shell');
 function test(model, page) {
   const method=name=>page.match(new RegExp('^  private '+name+'\\([\\s\\S]*?^  \\}', 'm'))?.[0];
   const source=[read('connection/src/main/ets/protocol/JsonValue.ets'),mobile('SecretDisplay'),mobile('Ansi'),model,
-    'class Shell {',method('inlineToolResultCurrent'),method('launchTarget'),method('inspectLaunchedJob'),
+    'class Shell {',method('inlineToolResultCurrent'),method('toolDetailCurrent'),method('toolDetailOpen'),
+    method('clearToolDetail'),method('launchTarget'),method('inspectLaunchedJob'),
     '}','({launchJob,jobNoticeResult,Shell})'].join('\n').replace(/^import .*;$/gm,'').replaceAll('export ','');
   const {launchJob,jobNoticeResult,Shell}=runInNewContext(stripTypeScriptTypes(source),{
     ToolState:{SUCCESS:'ok'},TrajectoryKind:{TOOL:'tool',MESSAGE:'message'}
@@ -32,18 +33,31 @@ function test(model, page) {
     assert.equal(launchJob(call,'first',[{...job,...patch}]),undefined,JSON.stringify(patch));
   }
   const clicked=[];
-  const snap={connected:true,jobs:[job],trajectory:[call]};
+  const snap={connected:true,jobs:[job],trajectory:[call],selectedSessionId:'first',sessionActionHost:2};
+  const host={revision:2};
   const ui=Object.assign(new Shell(),{activeHostId:'local',composerHost:'local',composerKey:'k1',composerSession:'first',
-    connectGeneration:1,messageWorkspace:'/a',appForegroundActive:true,pendingSheetVisible:false,snap,sheet:'',
+    connectGeneration:1,messageWorkspace:'/a',appForegroundActive:true,pendingSheetVisible:false,snap,sheet:'toolDetail',
+    toolDetailItem:call,toolDetailTicket:5,toolDetailRaw:false,toolDetailBodyHeight:0,toolDetailOwner:'k1',
+    toolDetailGeneration:1,toolDetailHost:'local',toolDetailHostRevision:2,toolDetailSession:'first',
     messageSessionCurrent:(key,generation)=>ui.composerKey===key && generation===ui.connectGeneration,
     isToolExpanded:()=>true,openTurnPanel:name=>{ui.sheet=name;},
-    hub:{matchesJobCall:(row,id)=>id==='root' && row.owner==='first',snapshot:()=>snap,openJobOutput:row=>{clicked.push(row);return true;}}});
+    hub:{matchesJobCall:(row,id)=>id==='root' && row.owner==='first',snapshot:()=>snap,
+      terminalHostRevision:()=>host.revision,openJobOutput:row=>{clicked.push(row);return true;}}});
   const tap=ui.inspectLaunchedJob(call,job);
   assert.equal(clicked.length,0);
   for(const patch of [{appForegroundActive:false},{composerSession:'other'},{connectGeneration:4},{activeHostId:'remote'},
     {sheet:'other'},{pendingSheetVisible:true},{messageWorkspace:'/else'}]){
     const prev={...ui};Object.assign(ui,patch);tap();Object.assign(ui,prev);
   }
+  for(const patch of [{toolDetailItem:{...call}},{toolDetailTicket:0},{toolDetailOwner:'other'},
+      {toolDetailGeneration:2},{toolDetailHost:'remote'},{toolDetailSession:'other'},
+      {toolDetailHostRevision:-1},{toolDetailHostRevision:3}]){
+    const prev={...ui};Object.assign(ui,patch);tap();Object.assign(ui,prev);
+  }
+  const session=snap.selectedSessionId;snap.selectedSessionId='other';tap();snap.selectedSessionId=session;
+  const revision=host.revision;host.revision=3;tap();host.revision=revision;
+  const actionHost=snap.sessionActionHost;snap.sessionActionHost=3;tap();snap.sessionActionHost=actionHost;
+  const trajectory=snap.trajectory;snap.trajectory=[];tap();snap.trajectory=trajectory;
   for(const patch of [{startedAt:55},{jobScope:7}]){snap.jobs=[{...job,...patch}];tap();}
   snap.jobs=[job];
   const matches=ui.hub.matchesJobCall;
@@ -51,6 +65,8 @@ function test(model, page) {
   assert.deepEqual(clicked,[]);
   snap.jobs=[job];tap();tap();
   assert.equal(ui.sheet,'backgroundJobs');assert.deepEqual(clicked,[job]);
+  clicked.length=0;ui.sheet='toolDetail';ui.clearToolDetail();tap();
+  assert.equal(ui.sheet,'toolDetail');assert.deepEqual(clicked,[]);
   const notice={kind:'message',relayKind:'tool-jobs',progress:'bash echo demo [status: completed, exit code: 0]',
     body:'background job '+id+' (bash: echo demo) finished [status: completed, exit code: 0]. Output:\ndemo\n[stderr]\ndemo'};
   const result=jobNoticeResult(notice);
@@ -92,12 +108,14 @@ if(process.argv.includes('--self-test')){
     assert.ok(activitySource.includes(key));
     assert.throws(()=>verifyBindings(compileActivity(activitySource.replace(key,'false')).SessionActivity),assert.AssertionError);
   }
-  for(const [src,key] of [[code,'job.owner === session && '],[code,'job.label === command && '],
+  for(const [src,key,to] of [[code,'job.owner === session && '],[code,'job.label === command && '],
     [code,'item.toolCallTurn !== item.toolSuccessTurn ||'],[code,'item.humanPrompt ||'],
     [shell,'this.hub.matchesJobCall(row, item.callId)'],
+    [shell,'this.toolDetailItem === item && this.toolDetailCurrent(this.toolDetailTicket)','this.toolDetailItem === item'],
+    [shell,'this.sheet === \'toolDetail\' && ticket > 0 && ticket === this.toolDetailTicket','this.sheet === \'toolDetail\' && ticket === this.toolDetailTicket'],
     [code,'item.streaming || item.internal ||'],[shell,'row.startedAt !== job.startedAt'],
     [shell,'row.jobScope !== job.jobScope'],[shell,'this.messageWorkspace === root &&']]){
-    const mutant=src.replace(key,key.startsWith('this.hub.matchesJobCall')?'true':key.endsWith(' &&')||key.endsWith(' && ')||key.endsWith('||')?'':'false');
+    const mutant=src.replace(key,to ?? (key.startsWith('this.hub.matchesJobCall')?'true':key.endsWith(' &&')||key.endsWith(' && ')||key.endsWith('||')?'':'false'));
     assert.notEqual(mutant,src,key);
     assert.throws(()=>test(src===code?mutant:code,src===shell?mutant:shell),assert.AssertionError,key);
   }

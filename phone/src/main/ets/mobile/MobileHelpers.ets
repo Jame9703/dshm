@@ -899,99 +899,234 @@ function activityLine(text: string, hideJson: boolean = false): string {
   return line.replace(/[\uD800-\uDBFF]$/, '') + '…';
 }
 
-function commandLine(args: string): string {
-  const head: string = args.substring(0, 128).trimStart();
-  if (!head.startsWith('{')) {
-    return activityLine(args, true);
+function normalizedToolName(toolName: string): string {
+  let key: string = toolName.trim().toLowerCase();
+  const colon: number = key.lastIndexOf(':');
+  if (colon >= 0 && colon + 1 < key.length) {
+    key = key.substring(colon + 1);
   }
-  // 不在列表构建期间解析大参数包，也不把解析失败的 JSON 作为命令展示。
-  if (args.length > 8192) {
+  const slash: number = key.lastIndexOf('/');
+  if (slash >= 0 && slash + 1 < key.length) {
+    key = key.substring(slash + 1);
+  }
+  return key;
+}
+
+function activitySubject(text: string): string {
+  const cleaned: string = text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ');
+  const trimmed: string = cleaned.trim();
+  if (trimmed.length === 0) {
     return '';
   }
-  const parsed: Object | undefined = parseJson(args);
-  const keys: string[] = ['description', 'command', 'cmd', 'line', 'script'];
-  for (let i = 0; i < keys.length; i++) {
-    const key: string = keys[i];
-    const value: string = activityLine(getString(parsed, key) ?? '', true);
-    if (value.length > 0) {
-      return value;
-    }
-    const argv: Object[] | undefined = getArray(parsed, key);
-    if (argv !== undefined && argv.length > 0 && isStringArray(argv)) {
-      return activityLine(toStringArray(argv).join(' '), true);
+  const first: string = trimmed.charAt(0);
+  if (first === '{' || first === '[') {
+    if (trimmed.length > 8192 || parseJson(trimmed) !== undefined) {
+      return '';
     }
   }
-  return '';
+  return activityLine(trimmed, false);
 }
 
-function activityVerb(state: ToolState, command: boolean): Resource {
-  if (state === ToolState.SUCCESS) {
-    return command ? $r('app.string.chat_activity_ran') : $r('app.string.chat_activity_called');
+function activityFileName(args: Object | undefined): string {
+  const path: string = getString(args, 'file_path') || getString(args, 'path') || getString(args, 'filePath')
+    || getString(args, 'filename') || getString(args, 'file') || '';
+  if (path.length === 0) {
+    return '';
   }
-  if (state === ToolState.RUNNING) {
-    return command ? $r('app.string.chat_activity_running') : $r('app.string.chat_activity_calling');
+  const cleaned: string = path.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ');
+  let end: number = cleaned.length;
+  while (end > 0 && (cleaned.charAt(end - 1) === '/' || cleaned.charAt(end - 1) === '\\')) {
+    end--;
   }
-  if (state === ToolState.FAILED) {
-    return command ? $r('app.string.chat_activity_run_failed') : $r('app.string.chat_activity_call_failed');
-  }
-  if (state === ToolState.REJECTED) {
-    return command ? $r('app.string.chat_activity_run_rejected') : $r('app.string.chat_activity_call_rejected');
-  }
-  return command ? $r('app.string.chat_activity_wait_run') : $r('app.string.chat_activity_wait_call');
+  const trimmed: string = cleaned.substring(0, end);
+  const cut: number = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return activitySubject(trimmed.substring(cut + 1));
 }
 
-// Follow the WebUI action titles. Use arguments only as display text, never as navigation targets.
-function builtInStep(item: TrajectoryItem, context: common.Context): string {
-  let action: Resource;
-  const name = item.toolName;
-  switch (name) {
-    case 'web_fetch': action = $r('app.string.chat_web_fetch'); break;
-    case 'web_search': action = $r('app.string.chat_web_search'); break;
-    case 'terminal_open': action = $r('app.string.chat_step_open'); break;
-    case 'terminal_send': action = $r('app.string.chat_step_send'); break;
-    case 'terminal_read': action = $r('app.string.chat_step_read'); break;
-    case 'terminal_signal': action = $r('app.string.chat_step_signal'); break;
-    case 'terminal_list': action = $r('app.string.chat_step_list'); break;
-    case 'terminal_close': action = $r('app.string.chat_step_close'); break;
-    case 'read': action = $r('app.string.chat_step_file'); break;
-    case 'read_image': action = $r('app.string.chat_step_image'); break;
-    case 'write': action = $r('app.string.chat_step_write'); break;
-    case 'edit': action = $r('app.string.chat_step_edit'); break;
-    case 'glob': action = $r('app.string.chat_step_glob'); break;
-    case 'grep': action = $r('app.string.chat_step_grep'); break;
-    default: return '';
+function activityArgs(item: TrajectoryItem): Object | undefined {
+  if (item.toolArgs.length === 0 || item.toolArgs.length > 8192) {
+    return undefined;
   }
-  const args = item.toolArgs.length <= 8192 ? parseJson(item.toolArgs) : undefined;
-  let target = '';
-  if (name === 'web_search') {
-    const queries = getArray(args, 'queries');
-    if (queries && queries.length <= 10 && isStringArray(queries)) { target = toStringArray(queries).join('、'); }
-  } else if (name === 'web_fetch') {
-    const host = /^https?:\/\/([^\s@/?#\\]+)(?:[/?#]|$)/i.exec(getString(args, 'url') ?? '');
-    target = host ? host[1] : '';
-  } else if (name === 'grep' || name === 'glob') {
-    target = getString(args, 'pattern') ?? '';
-  } else if (name === 'terminal_open') {
-    target = getString(args, 'name') || getString(args, 'type') || '';
-  } else if (name.startsWith('terminal_')) {
-    if (name !== 'terminal_list') { target = getString(args, 'sessionId') ?? ''; }
-  } else {
-    const path = getString(args, 'file_path') || getString(args, 'path') || '';
-    target = path.substring(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  return parseJson(item.toolArgs);
+}
+
+function withActivitySubject(label: string, subject: string): string {
+  return subject.length > 0 ? label + ' · ' + subject : label;
+}
+
+/** 仅保留中文展示描述，避免把英文命令或内部标识带到摘要里。 */
+function activityDescription(args: Object | undefined): string {
+  const text: string = getString(args, 'description') || '';
+  if (!/[\u3400-\u9fff]/.test(text)) {
+    return '';
   }
-  const subject = activityLine(target.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' '));
-  const prefix = item.toolState === ToolState.SUCCESS ? '' : toolStateLabel(item.toolState) + ' · ';
-  return prefix + localized(context, action) + (subject ? ' · ' + subject : '');
+  return activitySubject(text);
+}
+
+function withActivitySubjects(label: string, first: string, second: string): string {
+  if (first.length > 0 && second.length > 0) {
+    return withActivitySubject(label, activityLine(first + ' · ' + second, false));
+  }
+  return withActivitySubject(label, first.length > 0 ? first : second);
+}
+
+// 只展示通俗中文动作及安全主题（文件名/搜索词），内部工具名、命令、随机 ID 与原始 JSON 留在详情。
+function toolActionTitle(item: TrajectoryItem, context: common.Context): string {
+  const key: string = normalizedToolName(item.toolName);
+  if (key === 'job_list') { return localized(context, $r('app.string.chat_job_list')); }
+  if (key === 'job_output') { return localized(context, $r('app.string.chat_job_output')); }
+  if (key === 'job_kill') { return localized(context, $r('app.string.chat_job_kill')); }
+  if (key === 'terminal_open') { return localized(context, $r('app.string.chat_step_open')); }
+  if (key === 'terminal_send') { return localized(context, $r('app.string.chat_step_send')); }
+  if (key === 'terminal_read') { return localized(context, $r('app.string.chat_step_read')); }
+  if (key === 'terminal_signal') { return localized(context, $r('app.string.chat_step_signal')); }
+  if (key === 'terminal_list') { return localized(context, $r('app.string.chat_step_list')); }
+  if (key === 'terminal_close') { return localized(context, $r('app.string.chat_step_close')); }
+  if (key === 'ask_user_question' || key === 'ask_user' || key === 'ask_question' || key === 'question') {
+    return localized(context, $r('app.string.chat_step_ask'));
+  }
+  if (key === 'subagent' || key === 'spawn_subagent' || key === 'delegate') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_subagent')),
+      activityDescription(activityArgs(item)));
+  }
+  if (key === 'bash' || key === 'pwsh' || key === 'powershell' || key === 'shell' || key === 'sh' || key === 'zsh'
+    || key === 'cmd' || key === 'command' || key === 'run_command' || key === 'run_shell' || key === 'exec'
+    || key === 'exec_command' || key === 'execute_command') {
+    return withActivitySubject(localized(context, $r('app.string.chat_activity_command')),
+      activityDescription(activityArgs(item)));
+  }
+  if (key === 'read' || key === 'read_file') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_file')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'write' || key === 'write_file') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_write')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'edit' || key === 'edit_file' || key === 'str_replace' || key === 'str_replace_editor') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_edit')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'apply_patch') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_patch')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'read_image') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_image')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'glob') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_glob')),
+      activitySubject(getString(activityArgs(item), 'pattern') || ''));
+  }
+  if (key === 'grep') {
+    const args: Object | undefined = activityArgs(item);
+    return withActivitySubject(localized(context, $r('app.string.chat_step_grep')),
+      activitySubject(getString(args, 'pattern') || getString(args, 'query') || ''));
+  }
+  if (key === 'web_search') {
+    const args: Object | undefined = activityArgs(item);
+    const queries: Object[] | undefined = getArray(args, 'queries');
+    let target: string = '';
+    if (queries !== undefined) {
+      if (queries.length > 0 && queries.length <= 10 && isStringArray(queries)) {
+        target = toStringArray(queries).join('、');
+      }
+    } else {
+      target = getString(args, 'query') || '';
+    }
+    return withActivitySubject(localized(context, $r('app.string.chat_web_search')), activitySubject(target));
+  }
+  if (key === 'web_fetch') {
+    const host = /^https?:\/\/([^\s@/?#\\]+)(?:[/?#]|$)/i.exec(getString(activityArgs(item), 'url') ?? '');
+    return withActivitySubject(localized(context, $r('app.string.chat_web_fetch')),
+      host ? activitySubject(host[1]) : '');
+  }
+  if (key === 'doc_outline') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_doc_outline')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'doc_read') {
+    const args: Object | undefined = activityArgs(item);
+    return withActivitySubjects(localized(context, $r('app.string.chat_step_doc_read')),
+      activityFileName(args), activitySubject(getString(args, 'query') || ''));
+  }
+  if (key === 'doc_search') {
+    const args: Object | undefined = activityArgs(item);
+    return withActivitySubjects(localized(context, $r('app.string.chat_step_doc_search')),
+      activityFileName(args), activitySubject(getString(args, 'query') || ''));
+  }
+  if (key === 'doc_reveal') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_doc_reveal')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'document_convert') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_doc_convert')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'document_render') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_doc_render')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'document_recalculate') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_doc_recalculate')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'send_message') { return localized(context, $r('app.string.chat_step_send_message')); }
+  if (key === 'wait_agent') { return localized(context, $r('app.string.chat_step_wait_agent')); }
+  if (key === 'interrupt_agent') { return localized(context, $r('app.string.chat_step_interrupt_agent')); }
+  if (key === 'list_agents') { return localized(context, $r('app.string.chat_step_list_agents')); }
+  if (key === 'list_subagent_models') { return localized(context, $r('app.string.chat_step_model_list')); }
+  if (key === 'create_goal') { return localized(context, $r('app.string.chat_step_goal_create')); }
+  if (key === 'get_goal') { return localized(context, $r('app.string.chat_step_goal_get')); }
+  if (key === 'update_goal') { return localized(context, $r('app.string.chat_step_goal_update')); }
+  if (key === 'exit_plan_mode' || key === 'submit_plan') { return localized(context, $r('app.string.chat_step_plan')); }
+  if (key === 'plan' || key === 'update_plan') { return localized(context, $r('app.string.chat_step_plan_write')); }
+  if (key === 'todo_write' || key === 'todo_read' || key === 'update_todos') {
+    return localized(context, $r('app.string.chat_step_todo'));
+  }
+  if (key === 'present') { return localized(context, $r('app.string.chat_step_present')); }
+  if (key === 'schedule_create') { return localized(context, $r('app.string.chat_step_schedule_create')); }
+  if (key === 'schedule_edit') { return localized(context, $r('app.string.chat_step_schedule_edit')); }
+  if (key === 'schedule_list') { return localized(context, $r('app.string.chat_step_schedule_list')); }
+  if (key === 'schedule_view') { return localized(context, $r('app.string.chat_step_schedule_view')); }
+  if (key === 'skill') { return localized(context, $r('app.string.chat_step_skill')); }
+  if (key === 'skill_list') { return localized(context, $r('app.string.chat_step_skill_list')); }
+  if (key === 'skill_save') { return localized(context, $r('app.string.chat_step_skill_save')); }
+  if (key === 'command_list') { return localized(context, $r('app.string.chat_step_command_list')); }
+  if (key === 'command_save') { return localized(context, $r('app.string.chat_step_command_save')); }
+  if (key === 'python' || key === 'run_code') { return localized(context, $r('app.string.chat_step_code')); }
+  if (key.startsWith('browser_')) { return localized(context, $r('app.string.chat_step_browser')); }
+  if (key.startsWith('device_')) { return localized(context, $r('app.string.chat_step_device')); }
+  if (key.startsWith('computer_') || key.startsWith('cua_')) {
+    return localized(context, $r('app.string.chat_step_computer'));
+  }
+  if (key === 'session_search' || key === 'session_trace' || key.startsWith('session_event_')) {
+    return localized(context, $r('app.string.chat_step_session'));
+  }
+  if (key.startsWith('team_task_')) { return localized(context, $r('app.string.chat_step_team')); }
+  if (key === 'workflow') { return localized(context, $r('app.string.chat_step_workflow')); }
+  if (key === 'remove' || key === 'delete' || key === 'fs_remove') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_remove')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'move') {
+    return withActivitySubject(localized(context, $r('app.string.chat_step_move')),
+      activityFileName(activityArgs(item)));
+  }
+  if (key === 'ralph') { return localized(context, $r('app.string.chat_step_ralph')); }
+  if (key === 'list_host') { return localized(context, $r('app.string.chat_step_host_list')); }
+  if (key === 'load_workspace_dependencies') { return localized(context, $r('app.string.chat_step_deps')); }
+  return localized(context, $r('app.string.chat_activity_generic'));
 }
 
 export function activitySummary(item: TrajectoryItem, context: common.Context): string {
   if (item.kind === TrajectoryKind.TOOL) {
-    const step = builtInStep(item, context);
-    if (step) { return step; }
-    const command: boolean = isCommandTool(item);
-    const subject: string = (command ? commandLine(item.toolArgs) : '') || activityLine(item.toolName, true)
-      || localized(context, $r('app.string.chat_activity_tool'));
-    return localized(context, activityVerb(item.toolState, command)) + ' ' + subject;
+    const title: string = toolActionTitle(item, context);
+    if (item.toolState === ToolState.SUCCESS) {
+      return title;
+    }
+    return toolStateLabel(item.toolState) + ' · ' + title;
   }
   if (item.kind === TrajectoryKind.GOAL && item.goalOperation && item.goalProgress) {
     const action = item.goalOperation === 'edit' ? $r('app.string.mobile_goal_changed') :
@@ -1041,8 +1176,7 @@ export function repeatedCommandOutput(item: TrajectoryItem): string {
 export function activityDetail(item: TrajectoryItem, context: common.Context, foldRepeated: boolean = false): string {
   const lines: string[] = [];
   if (item.kind === TrajectoryKind.TOOL) {
-    const name: string = item.toolName || localized(context, $r('app.string.chat_activity_tool'));
-    lines.push(name + ' · ' + toolStateLabel(item.toolState));
+    lines.push(toolActionTitle(item, context) + ' · ' + toolStateLabel(item.toolState));
     if (item.toolArgs.length > 0) {
       lines.push(localized(context, $r('app.string.chat_activity_args')) + '\n' + item.toolArgs);
     }

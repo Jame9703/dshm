@@ -172,11 +172,18 @@ function verifyStatic(source) {
   }
 
   const inline = builder(source, 'InlineToolRow');
-  assert.ok(inline.includes('if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }\n      if (this.isToolExpanded(item.id)) {'),
-    '工具图片缩略图必须直接显示在展开区之外');
-  assert.ok(inline.includes('if (this.expandedFileResult(item) === undefined &&\n          this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {'),
-    '非图片工具保留原文件定位入口且图片工具不重复定位卡');
-  assert.ok(inline.includes('this.locateToolFile(item)'), '非图片工具展开态必须保留原定位按钮');
+  assert.ok(inline.includes('if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }'),
+    '工具图片缩略图必须直接显示在工具行，不依赖展开区或详情浮窗');
+  assert.ok(!inline.includes('isToolExpanded(item.id)') && !inline.includes('ToolDetailBody(') && !inline.includes('expandedFileResult('),
+    '工具行原地展开已移除，详情不再渲染在工具行内');
+  assert.ok(inline.includes('this.openToolDetail(item);'), '普通工具行点击打开沉浸光感详情浮窗');
+  assert.ok(inline.includes('WebUiGlyph.GOAL') && inline.includes('WebUiGlyph.LAYERS'), '目标与后台任务图标保留在工具行');
+  const detail = builder(source, 'ToolDetailBody');
+  assert.ok(detail.includes('ToolDetailBody(item: TrajectoryItem) {\n    if (this.toolDetailOpen(item)) {'),
+    '工具详情内容迁移到 ToolDetailBody，仅在浮窗当前打开时渲染');
+  assert.match(detail, /if \(this\.expandedFileResult\(item\) === undefined &&\s+this\.toolFileTarget\(item\) !== undefined && !this\.itemHasPreviewImage\(item\)\) \{/,
+    '非图片工具在 ToolDetailBody 保留原文件定位入口且图片工具不重复定位卡');
+  assert.ok(detail.includes('this.locateToolFile(item)'), '非图片工具详情展开态必须保留原定位按钮');
 
   const gallery = builder(source, 'ToolImageGallery');
   assert.ok(gallery.includes('if (this.singleToolImage(item) !== undefined) {'), '单图与多图分支必须互斥');
@@ -744,8 +751,9 @@ if (process.argv.includes('--self-test')) {
     ['load: this.thumbnailLoader(file),', "load: (): Promise<string> => Promise.resolve(''),"],
     ['cached: this.thumbnailPeek(file),', "cached: (): string => '',"],
     ['if (this.hasTurnToolImages(entry)) {\n          this.FoldedToolImages(entry)\n        }', 'if (false) {\n          this.FoldedToolImages(entry)\n        }'],
-    ['if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }\n      if (this.isToolExpanded(item.id)) {',
-      'if (this.isToolExpanded(item.id)) {'],
+    ['      if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }', ''],
+    ['this.openToolDetail(item);', 'this.toggleTool(item.id);'],
+    ['if (this.toolDetailOpen(item)) {\n      if (this.launchTarget(item)) {', 'if (false) {\n      if (this.launchTarget(item)) {'],
     ['if (this.previewableImage(file)) {\n                    this.MessageThumbnail(file, this.userMessageSingleImage(entry))\n                  } else {\n                    this.SentAttachment(file)',
       'if (true) {\n                    this.MessageThumbnail(file, this.userMessageSingleImage(entry))\n                  } else {\n                    this.SentAttachment(file)'],
     ['aspect: file.imageAspect ?? 1,', 'aspect: 1,'],

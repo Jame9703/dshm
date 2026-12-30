@@ -1544,6 +1544,17 @@ export struct MobileShell {
   private compactPreviewHost: string = '';
   private compactPreviewHostRevision: number = -1;
   private compactPreviewSession: string = '';
+  /** 工作步骤工具详情浮窗：只读，绑定会话/主机/连接代际与票据，关闭即清理。 */
+  // Keep the original trajectory object for ownership and stale-callback checks. sheet drives visibility.
+  private toolDetailItem: TrajectoryItem | undefined = undefined;
+  @State private toolDetailRaw: boolean = false;
+  @State private toolDetailBodyHeight: number = 0;
+  private toolDetailTicket: number = 0;
+  private toolDetailOwner: string = '';
+  private toolDetailGeneration: number = -1;
+  private toolDetailHost: string = '';
+  private toolDetailHostRevision: number = -1;
+  private toolDetailSession: string = '';
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
   private feedbackTicket: number = 0;
   private feedbackSession: string = '';
@@ -3585,6 +3596,7 @@ export struct MobileShell {
 
   private onActiveHostStorageChanged(): void {
     if (this.sheet === 'moss') { this.closeSheet(); }
+    if (this.sheet === 'toolDetail') { this.closeSheet(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
     if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
@@ -3638,7 +3650,7 @@ export struct MobileShell {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
       if (this.sheet === 'attachmentName' || this.sheet === 'attachmentReport' || this.sheet === 'quotePreview' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
         || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
-        || this.sheet === 'compactPreview'
+        || this.sheet === 'compactPreview' || this.sheet === 'toolDetail'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
@@ -3692,6 +3704,9 @@ export struct MobileShell {
       this.closeSheet();
     }
     if (this.sheet === 'compactPreview' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {
+      this.closeSheet();
+    }
+    if (this.sheet === 'toolDetail' && !this.toolDetailCurrent(this.toolDetailTicket)) {
       this.closeSheet();
     }
     if (this.jobDetailMounted && (selectionChanged || previous?.connected !== snapshot.connected)) {
@@ -8148,6 +8163,7 @@ export struct MobileShell {
       if (this.sheet === 'historyImage' && name !== 'historyImage') {
         this.releaseHistoryImage();
       }
+      if (this.sheet === 'toolDetail' && name !== 'toolDetail') { this.clearToolDetail(); }
       if (name !== 'model') {
         this.stopEffortStarTimer();
       }
@@ -8282,6 +8298,8 @@ export struct MobileShell {
     this.compactPreviewHost = '';
     this.compactPreviewHostRevision = -1;
     this.compactPreviewSession = '';
+    // 工具详情浮窗只清理自身票据与上下文，不触碰其它浮层状态。
+    this.clearToolDetail();
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
@@ -8575,6 +8593,11 @@ export struct MobileShell {
     if (this.sheet === 'account') {
       return this.accountWebVisible() ? '登录 DeepSeek' : '账号管理';
     }
+    if (this.sheet === 'toolDetail') {
+      const item: TrajectoryItem | undefined = this.toolDetailItem;
+      if (item?.relayKind === 'tool-jobs') { return localized(getContext(this), $r('app.string.mobile_jobs_notice')); }
+      return item !== undefined ? this.activityLabel(item, false) : '';
+    }
     return '';
   }
 
@@ -8777,6 +8800,9 @@ export struct MobileShell {
         return '完成授权后自动返回账号管理';
       }
       return this.account.signedIn ? 'DeepSeek 账号、余额与登录状态' : 'DeepSeek 账号';
+    }
+    if (this.sheet === 'toolDetail') {
+      return '';
     }
     return '';
   }
@@ -13047,12 +13073,12 @@ export struct MobileShell {
     return true;
   }
 
-  /** 可跳转子智能体行播报打开子会话，其余行保持原展开/收起说明。 */
+  /** 可跳转子智能体行播报打开子会话，其余行播报打开步骤详情浮窗。 */
   private toolRowDescription(item: TrajectoryItem): Resource {
     if (this.subagentLinkRow(item) !== undefined) {
       return $r('app.string.mobile_agent_link_open', subagentItemTitle(item));
     }
-    return this.isToolExpanded(item.id) ? $r('app.string.chat_collapse') : $r('app.string.chat_expand');
+    return $r('app.string.chat_expand');
   }
 
   private currentChildren(): SubagentRosterRow[] {
@@ -16335,6 +16361,87 @@ export struct MobileShell {
     }
   }
 
+  private toolDetailCurrent(ticket: number): boolean {
+    const item: TrajectoryItem | undefined = this.toolDetailItem;
+    return this.sheet === 'toolDetail' && ticket > 0 && ticket === this.toolDetailTicket && item !== undefined
+      && this.toolDetailOwner.length > 0
+      && this.messageSessionCurrent(this.toolDetailOwner, this.toolDetailGeneration)
+      && this.toolDetailSession.length > 0 && this.toolDetailSession === this.snap.selectedSessionId
+      && this.toolDetailSession === this.hub.snapshot().selectedSessionId
+      && this.toolDetailHost === this.activeHostId && this.toolDetailHost === this.composerHost
+      && this.toolDetailHostRevision >= 0 && this.toolDetailHostRevision === this.snap.sessionActionHost
+      && this.toolDetailHostRevision === this.hub.terminalHostRevision()
+      && this.snap.trajectory.includes(item) && this.hub.snapshot().trajectory.includes(item);
+  }
+
+  private toolDetailOpen(item: TrajectoryItem): boolean {
+    return this.toolDetailItem === item && this.toolDetailCurrent(this.toolDetailTicket);
+  }
+
+  private clearToolDetail(): void {
+    this.toolDetailTicket++;
+    this.toolDetailItem = undefined;
+    this.toolDetailRaw = false;
+    this.toolDetailBodyHeight = 0;
+    this.toolDetailOwner = '';
+    this.toolDetailGeneration = -1;
+    this.toolDetailHost = '';
+    this.toolDetailHostRevision = -1;
+    this.toolDetailSession = '';
+  }
+
+  /** 点击工作步骤行打开只读工具详情浮窗；复用现有沉浸光感 bindSheet。 */
+  private openToolDetail(item: TrajectoryItem): void {
+    if (this.sheet.length > 0 || this.connectBusy || this.pendingSheetVisible ||
+      !this.messageSessionCurrent(this.composerKey, this.connectGeneration) ||
+      !this.snap.trajectory.includes(item) || !this.hub.snapshot().trajectory.includes(item)) {
+      return;
+    }
+    const ticket: number = ++this.toolDetailTicket;
+    this.toolDetailItem = item;
+    this.toolDetailRaw = false;
+    this.toolDetailBodyHeight = 0;
+    this.toolDetailOwner = this.composerKey;
+    this.toolDetailGeneration = this.connectGeneration;
+    this.toolDetailHost = this.activeHostId;
+    this.toolDetailHostRevision = this.hub.terminalHostRevision();
+    this.toolDetailSession = this.snap.selectedSessionId;
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('toolDetail');
+    if (!this.toolDetailCurrent(ticket)) {
+      this.closeSheet();
+    }
+  }
+
+  private toggleToolDetailRaw(): void {
+    if (!this.toolDetailCurrent(this.toolDetailTicket)) { return; }
+    this.toolDetailRaw = !this.toolDetailRaw;
+  }
+
+  private toolDetailCopyText(item: TrajectoryItem): string {
+    const fileResult: MobileFileResult | undefined = this.expandedFileResult(item);
+    if (fileResult !== undefined && fileResult.copy.length > 0) { return fileResult.copy; }
+    const commandResult: MobileCommandResult | undefined = this.expandedCommandResult(item);
+    if (commandResult !== undefined && commandResult.output.length > 0) { return commandResult.output; }
+    // Never copy a hidden command, JSON payload or a job id from the friendly view.
+    if (!this.toolDetailRaw && item.toolName) { return ''; }
+    if (item.toolOutput.length > 0) { return maskedDisplay(item.toolOutput); }
+    return '';
+  }
+
+  private toolDetailCopyAvailable(item: TrajectoryItem): boolean {
+    return this.toolDetailOpen(item) && this.toolDetailCopyText(item).length > 0;
+  }
+
+  private copyToolDetailResult(item: TrajectoryItem): void {
+    if (!this.toolDetailOpen(item)) { return; }
+    const text: string = this.toolDetailCopyText(item);
+    if (text.length === 0) { return; }
+    copyMobileText(this.getUIContext(), text);
+  }
+
   private changeReviewSubtitle(): string {
     const summary: TurnChangeSummary | undefined = this.changeReviewSummary;
     if (summary === undefined) {
@@ -16644,21 +16751,21 @@ export struct MobileShell {
     }
   }
 
-  /** 仅在已展开时投影文件工具回执；收起态不读取参数或完整输出。 */
+  /** 仅在工具详情浮窗当前打开该条目时投影文件工具回执；未打开时不读取参数或完整输出。 */
   private expandedFileResult(item: TrajectoryItem): MobileFileResult | undefined {
-    if (!this.isToolExpanded(item.id)) {
+    if (!this.toolDetailOpen(item)) {
       return undefined;
     }
     return mobileFileResult(item, this.messageWorkspace);
   }
 
-  /** 仅在已展开时投影命令回执；缓存同一轨迹条目的投影，保持卡片状态稳定。 */
+  /** 仅在工具详情浮窗当前打开时投影命令回执；缓存同一轨迹条目的投影，保持卡片状态稳定。 */
   private expandedCommandResult(item: TrajectoryItem): MobileCommandResult | undefined {
     return this.commandEntry(item)?.result;
   }
 
   private commandEntry(item: TrajectoryItem): InlineCommandResultEntry | undefined {
-    if (!this.isToolExpanded(item.id)) {
+    if (!this.toolDetailOpen(item)) {
       return undefined;
     }
     const callTurn: number = item.toolCallTurn ?? 0;
@@ -16678,7 +16785,8 @@ export struct MobileShell {
       cached.terminalCwd === cwd && cached.webMeta === item.webResultMeta) {
       return cached;
     }
-    const result: MobileCommandResult | undefined = mobileCommandResult(item);
+    const result: MobileCommandResult | undefined = item.relayKind === 'tool-jobs' ?
+      jobNoticeResult(item) : mobileCommandResult(item);
     const entry: InlineCommandResultEntry = { receipt: terminalReceipt(item),
       web: mobileWebResult(item), webMeta: item.webResultMeta,
       id: item.id, callId: item.callId, toolName: item.toolName,
@@ -16703,8 +16811,8 @@ export struct MobileShell {
     const host = this.activeHostId;
     const root = this.messageWorkspace;
     return (address: string): void => {
-      if (!this.appForegroundActive || this.sheet || this.pendingSheetVisible ||
-        !this.inlineToolResultCurrent(item, key, generation, host, root) ||
+      if (!this.appForegroundActive || this.sheet !== 'toolDetail' || this.pendingSheetVisible ||
+        !this.toolDetailOpen(item) || !this.inlineToolResultCurrent(item, key, generation, host, root) ||
         this.commandEntry(item)?.web !== result || !webDomain(address)) { return; }
       this.openAboutLink(address);
     };
@@ -16718,13 +16826,14 @@ export struct MobileShell {
     }
   }
 
-  private inlineResultCopy(item: TrajectoryItem, expected: string): (text: string) => void {
+  private inlineResultCopy(item: TrajectoryItem, expected: string, detailOnly: boolean = false): (text: string) => void {
     const key: string = this.composerKey;
     const generation: number = this.connectGeneration;
     const host: string = this.activeHostId;
     const root: string = this.messageWorkspace;
     return (text: string): void => {
       if (text.length === 0 || text !== expected ||
+        (detailOnly && !this.toolDetailOpen(item)) ||
         !this.inlineToolResultCurrent(item, key, generation, host, root)) {
         return;
       }
@@ -16738,7 +16847,7 @@ export struct MobileShell {
     const host: string = this.activeHostId;
     const root: string = this.messageWorkspace;
     return (link: MobileFileLink): void => {
-      if (!this.inlineToolResultCurrent(item, key, generation, host, root)) {
+      if (!this.toolDetailOpen(item) || !this.inlineToolResultCurrent(item, key, generation, host, root)) {
         return;
       }
       if (link.path.length === 0 || !Number.isSafeInteger(link.line) || link.line < 0) {
@@ -16754,7 +16863,7 @@ export struct MobileShell {
   }
 
   private launchTarget(item: TrajectoryItem): SessionJob | undefined {
-    if (!this.snap.connected || this.snap.subagentReadOnly || !this.isToolExpanded(item.id)) { return undefined; }
+    if (!this.snap.connected || this.snap.subagentReadOnly || !this.toolDetailOpen(item)) { return undefined; }
     const row = launchJob(item, this.composerSession, this.snap.jobs);
     return row && this.hub.matchesJobCall(row, item.callId) ? row : undefined;
   }
@@ -16765,8 +16874,8 @@ export struct MobileShell {
     const host = this.activeHostId;
     const root = this.messageWorkspace;
     return (): void => {
-      if (!this.appForegroundActive || this.sheet || this.pendingSheetVisible ||
-        !this.inlineToolResultCurrent(item, key, generation, host, root)) { return; }
+      if (!this.appForegroundActive || this.pendingSheetVisible ||
+        !this.toolDetailOpen(item) || !this.inlineToolResultCurrent(item, key, generation, host, root)) { return; }
       const row = this.launchTarget(item);
       if (!row || row.id !== job.id || row.jobScope !== job.jobScope || row.startedAt !== job.startedAt) { return; }
       this.openTurnPanel('backgroundJobs');
@@ -16795,11 +16904,11 @@ export struct MobileShell {
   InlineFileResultBody(item: TrajectoryItem, result: MobileFileResult | undefined) {
     if (result !== undefined) {
       MobileFileResultCard({
-        result: result,
+        result: result, externalCopy: true,
         codeFamily: this.chatCodeFamily,
         codeSize: this.toolTextFontSize(),
         locate: this.inlineFileLocate(item, result),
-        copy: this.inlineResultCopy(item, result.copy)
+        copy: this.inlineResultCopy(item, result.copy, this.toolDetailOpen(item))
       })
     }
   }
@@ -16808,15 +16917,15 @@ export struct MobileShell {
   InlineCommandResultBody(item: TrajectoryItem, result: MobileCommandResult | undefined) {
     if (result !== undefined) {
       MobileCommandCard({
-        result: result,
+        result: result, externalCopy: this.toolDetailOpen(item),
         codeFamily: this.chatCodeFamily,
         codeSize: this.toolTextFontSize(),
-        copy: this.inlineResultCopy(item, result.output)
+        copy: this.inlineResultCopy(item, result.output, this.toolDetailOpen(item))
       })
     }
   }
 
-  /** 常态只建摘要，展开才读取参数和完整输出。 */
+  /** 常态只建摘要；点击具体步骤打开沉浸光感详情浮窗，原地不再展开工具详情。 */
   @Builder
   InlineToolRow(item: TrajectoryItem) {
     if (this.isSubmittedPlan(item)) {
@@ -16831,6 +16940,8 @@ export struct MobileShell {
       Row({ space: 6 }) {
         if (item.kind === TrajectoryKind.GOAL || item.toolName === 'create_goal' || item.toolName === 'get_goal' || item.toolName === 'update_goal') {
           WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })
+        } else if (item.toolName === 'job_list' || item.toolName === 'job_output' || item.toolName === 'job_kill') {
+          WebUiIcon({ glyph: WebUiGlyph.LAYERS, iconSize: 15, color: this.activityColor(item) })
         } else if (isCommandTool(item)) {
           WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 15, color: this.activityColor(item) })
         } else {
@@ -16847,7 +16958,6 @@ export struct MobileShell {
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(11)
           .fontColor([Light.TEXT_TERTIARY])
-          .rotate({ angle: this.isToolExpanded(item.id) ? 90 : 0 })
       }
       .width('100%')
       .constraintSize({ minHeight: 38 })
@@ -16857,97 +16967,185 @@ export struct MobileShell {
         if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
           this.openOfficeReveal(item);
         } else if (!this.openSubagentChild(item)) {
-          this.toggleTool(item.id);
+          this.openToolDetail(item);
         }
       })
       if (this.itemHasPreviewImage(item)) {
         this.ToolImageGallery(item)
       }
-      if (this.isToolExpanded(item.id)) {
-        if (this.launchTarget(item)) {
-          this.LaunchTargetButton(item, this.launchTarget(item))
-        } else if (this.manualOfficeTarget(item)) {
-          this.OfficeToolLink(item, this.manualOfficeTarget(item))
-        } else if (this.expandedFileResult(item) === undefined &&
-          this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
-          Row({ space: 8 }) {
-            Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
-            Text(this.toolFileTarget(item)?.path ?? '')
-              .fontSize(13)
-              .fontColor(Light.ACCENT)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(11)
-              .fontColor([Light.ACCENT])
-          }
-          .padding({ left: 12, right: 12 })
-          .height(44)
-          .width('100%')
-          .borderRadius(12)
-          .backgroundColor(Light.ACCENT_SOFT)
-          .accessibilityGroup(true)
-          .accessibilityDescription($r('app.string.mobile_files_locate'))
-          .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-          .onClick((): void => { this.locateToolFile(item); })
-        }
-        this.GoalToolBody(toolGoalReading(item))
-        if (hasMobileToolDiff(item)) {
-          MobileToolDiff({ item: item, codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
-        }
-        if (this.expandedFileResult(item) !== undefined) {
-          this.InlineFileResultBody(item, this.expandedFileResult(item))
-        } else if (this.expandedCommandResult(item) !== undefined) {
-          this.InlineCommandResultBody(item, this.expandedCommandResult(item))
-        } else if (this.commandEntry(item)?.web !== undefined) {
-          this.WebResultBody(item, this.commandEntry(item)?.web)
-        } else if (this.commandEntry(item)?.receipt !== undefined) {
-          MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [],
-            codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
-        }
-        if (this.toolRawToggle(item) || this.showTerminalAction(item)) {
-          Row() {
-            if (this.toolRawToggle(item)) {
-              Button(this.isToolExpanded('raw:' + item.id) ? $r('app.string.mobile_jobs_hide_raw') : $r('app.string.mobile_jobs_show_raw'))
-                .height(38).fontSize(13).fontColor(Light.ACCENT)
-                .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
-                .onClick((): void => { this.toggleTool('raw:' + item.id); })
-            }
-            if (this.showTerminalAction(item)) {
-              Blank()
-              Button($r('app.string.mobile_terminal_view')).fontSize(13).fontColor(Light.ACCENT).height(38)
-                .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
-                .onClick((): void => {
-                  if (this.snap.trajectory.includes(item) && this.showTerminalAction(item)) { this.openSessionTerminal(); }
-                })
-            }
-          }.width('100%')
-        }
-        if (this.toolRawVisible(item)) {
-          if (repeatedCommandOutput(item).length > 0) {
-            Button(this.isToolExpanded('stderr:' + item.id)
-              ? $r('app.string.mobile_command_fold') : $r('app.string.mobile_command_unfold'))
-              .fontSize(13).height(36).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
-              .focusOnTouch(false)
-              .onClick((): void => { this.toggleTool('stderr:' + item.id); })
-          }
-          Text(this.activityLabel(item, true))
-          .fontSize(this.toolTextFontSize())
-          .lineHeight(this.toolTextLineHeight())
-          .fontFamily(this.chatCodeFamily)
-          .fontColor(Light.TEXT_SECONDARY)
-          .copyOption(CopyOptions.LocalDevice)
-          .width('100%')
-          .padding(12)
-          .borderRadius(12)
-          .backgroundColor(Light.SURFACE_ALT)
-        }
-      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     }
+  }
+
+  private toolOutcome(item: TrajectoryItem): Resource {
+    if (item.toolState === ToolState.REJECTED) { return $r('app.string.mobile_tool_denied'); }
+    if (item.toolState === ToolState.FAILED) { return $r('app.string.mobile_tool_unsuccessful'); }
+    if (item.toolState === ToolState.PENDING || item.toolState === ToolState.RUNNING) {
+      return $r('app.string.mobile_tool_working');
+    }
+    if ((item.toolName === 'bash' || item.toolName === 'pwsh') && item.toolState === ToolState.SUCCESS &&
+      item.toolOutput.startsWith('started background job ')) { return $r('app.string.mobile_tool_launched'); }
+    return $r('app.string.mobile_tool_complete');
+  }
+
+  /** 工具详情浮窗内容体：原 InlineToolRow 的展开体整体迁入，默认不展示原始参数与输出。 */
+  @Builder
+  ToolDetailBody(item: TrajectoryItem) {
+    if (this.toolDetailOpen(item)) {
+      if (this.launchTarget(item)) {
+        this.LaunchTargetButton(item, this.launchTarget(item))
+      } else if (this.manualOfficeTarget(item)) {
+        this.OfficeToolLink(item, this.manualOfficeTarget(item))
+      } else if (this.expandedFileResult(item) === undefined &&
+        this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
+        Row({ space: 8 }) {
+          Image(fileArtwork(this.toolFileTarget(item)?.path ?? '')).width(18).height(18)
+          Text(this.toolFileTarget(item)?.path ?? '')
+            .fontSize(13)
+            .fontColor(Light.ACCENT)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([Light.ACCENT])
+        }
+        .padding({ left: 12, right: 12 })
+        .height(44)
+        .width('100%')
+        .borderRadius(12)
+        .backgroundColor(Light.ACCENT_SOFT)
+        .accessibilityGroup(true)
+        .accessibilityDescription($r('app.string.mobile_files_locate'))
+        .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+        .onClick((): void => {
+          if (this.toolDetailOpen(item)) { this.locateToolFile(item); }
+        })
+      }
+      this.GoalToolBody(toolGoalReading(item))
+      if (hasMobileToolDiff(item)) {
+        MobileToolDiff({ item: item, codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
+      }
+      if (this.expandedFileResult(item) !== undefined) {
+        this.InlineFileResultBody(item, this.expandedFileResult(item))
+      } else if (this.expandedCommandResult(item) !== undefined) {
+        this.InlineCommandResultBody(item, this.expandedCommandResult(item))
+      } else if (this.commandEntry(item)?.web !== undefined) {
+        this.WebResultBody(item, this.commandEntry(item)?.web)
+      } else if (this.commandEntry(item)?.receipt !== undefined) {
+        MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [] })
+      } else if (!this.launchTarget(item) && !this.manualOfficeTarget(item) &&
+        !this.toolFileTarget(item) && !toolGoalReading(item) && !hasMobileToolDiff(item)) {
+        Text(this.toolOutcome(item)).width('100%').fontSize(15).fontColor(this.activityColor(item))
+          .padding({ left: 8, top: 8, bottom: 8 })
+      }
+      Row() {
+        Button(this.toolDetailRaw ? $r('app.string.mobile_tool_hide_raw') : $r('app.string.mobile_tool_show_raw'))
+          .height(38).fontSize(13).fontColor(Light.ACCENT)
+          .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+          .onClick((): void => { this.toggleToolDetailRaw(); })
+        if (this.showTerminalAction(item)) {
+          Blank()
+          Button($r('app.string.mobile_terminal_view')).fontSize(13).fontColor(Light.ACCENT).height(38)
+            .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+            .onClick((): void => {
+              if (this.toolDetailOpen(item) && this.snap.trajectory.includes(item) && this.showTerminalAction(item)) {
+                this.openSessionTerminal();
+              }
+            })
+        }
+      }.width('100%')
+      if (this.toolDetailRaw) {
+        if (repeatedCommandOutput(item).length > 0) {
+          Button(this.isToolExpanded('stderr:' + item.id)
+            ? $r('app.string.mobile_command_fold') : $r('app.string.mobile_command_unfold'))
+            .fontSize(13).height(36).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+            .focusOnTouch(false)
+            .onClick((): void => { this.toggleTool('stderr:' + item.id); })
+        }
+        Text(this.activityLabel(item, true))
+        .fontSize(this.toolTextFontSize())
+        .lineHeight(this.toolTextLineHeight())
+        .fontFamily(this.chatCodeFamily)
+        .fontColor(Light.TEXT_SECONDARY)
+        .copyOption(CopyOptions.LocalDevice)
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor(Light.SURFACE_ALT)
+      }
+    }
+  }
+
+  /** 工具详情浮窗滚动容器：按内容自然高度回传，超出上限时在浮窗内滚动。 */
+  @Builder
+  ToolDetailSheetContent(item: TrajectoryItem) {
+    if (this.toolDetailOpen(item)) {
+      Scroll() {
+        Column({ space: 10 }) {
+          this.ToolDetailBody(item)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 16, right: 16, bottom: 8 })
+        .onAreaChange((_old: Area, area: Area): void => {
+          const height: number = Math.ceil(Number(area.height));
+          if (this.toolDetailOpen(item) && Number.isFinite(height) && height > 0 &&
+            this.toolDetailBodyHeight !== height) {
+            this.toolDetailBodyHeight = height;
+          }
+        })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+    }
+  }
+
+  @Builder
+  ToolDetailCopyTabBar(item: TrajectoryItem) {
+    Column() {
+      Button() {
+        Text(this.toolDetailCopyAvailable(item) ? $r('app.string.mobile_tool_copy_result') : $r('app.string.mobile_tool_done'))
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(Color.White)
+      }
+      .height(50)
+      .width('100%')
+      .padding(0)
+      .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+      .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+      .enabled(this.toolDetailOpen(item))
+      .onClick((): void => {
+        if (!this.toolDetailOpen(item)) { return; }
+        if (this.toolDetailCopyAvailable(item)) { this.copyToolDetailResult(item); }
+        else { this.closeSheet(); }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 6 })
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  ToolDetailCopyButton(item: TrajectoryItem) {
+    HdsTabs() {
+      TabContent() {
+      }
+      .tabBar(this.ToolDetailCopyTabBar(item))
+    }
+    .width('100%')
+    .height(72)
+    .vertical(false)
+    .barPosition(BarPosition.End)
+    .barHeight(72)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
   }
 
   @Builder
@@ -17940,12 +18138,6 @@ export struct MobileShell {
     return files.length === 1 ? files[0] : undefined;
   }
 
-  /** 成功的图片工具原始输出与其他工具的原始输出一致，默认收起并按需展开。 */
-  private toolImageOutput(item: TrajectoryItem): boolean {
-    return item.kind === TrajectoryKind.TOOL && item.toolState === ToolState.SUCCESS
-      && item.toolName === 'read_image';
-  }
-
   private manualOfficeTarget(item: TrajectoryItem): OfficeTarget | undefined {
     if (this.activeHostId || item.toolName === 'doc_reveal') { return undefined; }
     return officeTarget(item, this.messageWorkspace, true, false);
@@ -17956,18 +18148,6 @@ export struct MobileShell {
       item.toolName === 'terminal_list' || item.toolName === 'terminal_read') &&
       item.toolState !== ToolState.FAILED && item.toolState !== ToolState.REJECTED &&
       !this.snap.subagentReadOnly && !this.archiveSendBlocked();
-  }
-
-  private toolRawToggle(item: TrajectoryItem): boolean {
-    return this.launchTarget(item) !== undefined || this.expandedFileResult(item) !== undefined ||
-      this.expandedCommandResult(item) !== undefined || this.commandEntry(item)?.receipt !== undefined ||
-      this.commandEntry(item)?.web !== undefined ||
-      hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
-      this.manualOfficeTarget(item) !== undefined;
-  }
-
-  private toolRawVisible(item: TrajectoryItem): boolean {
-    return !this.toolRawToggle(item) || this.isToolExpanded('raw:' + item.id);
   }
 
   private toolImageName(name: string): string {
@@ -18191,7 +18371,9 @@ export struct MobileShell {
 
   private openOfficeReveal(item: TrajectoryItem): void {
     const target = officeTarget(item, this.messageWorkspace, true);
-    if (!target || this.activeHostId || this.sheet || this.featureSheetVisible || this.pendingSheetVisible ||
+    const fromDetail: boolean = this.sheet === 'toolDetail' && this.toolDetailOpen(item);
+    if (!target || this.activeHostId || (this.sheet && !fromDetail) ||
+      (this.featureSheetVisible && !fromDetail) || this.pendingSheetVisible ||
       this.sheetDismissing || !this.appForegroundActive || !this.messageSessionCurrent(this.composerKey, this.connectGeneration) ||
       !this.snap.connected || this.snap.subagentParentId || !this.snap.trajectory.includes(item) ||
       !this.hub.snapshot().trajectory.includes(item)) { return; }
@@ -18676,21 +18858,8 @@ export struct MobileShell {
           .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
       }
       .width('100%')
-      if (entry.item.relayKind === 'tool-jobs' && this.isToolExpanded(entry.id) && jobNoticeResult(entry.item)) {
-        this.InlineCommandResultBody(entry.item, jobNoticeResult(entry.item))
-        Button(this.isToolExpanded('raw:' + entry.id) ? $r('app.string.mobile_jobs_hide_raw') :
-          $r('app.string.mobile_jobs_show_raw')).height(36).fontSize(13)
-          .backgroundColor(Color.Transparent).fontColor(Light.ACCENT)
-          .onClick((): void => { this.toggleTool('raw:' + entry.id); })
-        if (this.isToolExpanded('raw:' + entry.id)) {
-          Text(maskedDisplay(entry.body)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
-            .width('100%').copyOption(CopyOptions.LocalDevice)
-        }
-      } else {
-        Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body))
-          : entry.item.relayKind === 'tool-jobs'
-          ? maskedDisplay(entry.item.progress && !this.isToolExpanded(entry.id) ? entry.item.progress : entry.body)
-          : entry.body)
+      if (entry.item.relayKind !== 'tool-jobs') {
+        Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body)) : entry.body)
           .fontSize(14)
           .lineHeight(21)
           .fontColor(Light.TEXT)
@@ -18705,7 +18874,10 @@ export struct MobileShell {
     .borderRadius(16)
     .backgroundColor(Light.PRESS_BG)
     .alignItems(HorizontalAlign.Start)
-    .onClick((): void => { this.toggleTool(entry.id); })
+    .onClick((): void => {
+      if (entry.item.relayKind === 'tool-jobs') { this.openToolDetail(entry.item); }
+      else { this.toggleTool(entry.id); }
+    })
   }
 
   private failureMessage(category: string): Resource {
@@ -29745,6 +29917,8 @@ export struct MobileShell {
       : this.sheet === 'attachmentReport' ? Math.min(550, 229 + this.attachmentIssues.length * 65)
       : this.sheet === 'modelHelp' ? (this.devEcoReading ? 546 : 460)
       : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
+      : this.sheet === 'toolDetail' ? (this.toolDetailBodyHeight > 0
+        ? Math.min(620, this.sheetFrameHeight(true) + this.toolDetailBodyHeight + notice) : 420)
       : (this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.keyboardOpen ? SheetSize.LARGE : (this.editingGoalId ? 396 : 360))
       : Math.min(620, this.compactFeatureHeight() + notice);
   }
@@ -30068,6 +30242,9 @@ export struct MobileShell {
         })
           .width('100%')
           .layoutWeight(1)
+      } else if (this.sheet === 'toolDetail' && this.toolDetailItem !== undefined &&
+        this.toolDetailCurrent(this.toolDetailTicket)) {
+        this.ToolDetailSheetContent(this.toolDetailItem)
       } else if (this.sheet === 'files') {
         this.FilesSheetContent()
       } else if (this.sheet === 'settings') {
@@ -30099,6 +30276,9 @@ export struct MobileShell {
       }
       if (this.modelsAddBottomActive() || this.modelDefaultBottomActive()) {
         this.ModelFlowActionButton()
+      } else if (this.sheet === 'toolDetail' && this.toolDetailItem !== undefined &&
+        this.toolDetailCurrent(this.toolDetailTicket)) {
+        this.ToolDetailCopyButton(this.toolDetailItem)
       } else if (this.sheet === 'permission' && this.permissionTarget === 'default'
         && this.snap.connected && !this.permissionConfirmOpen
         && this.permissionOptionsFor('default').length > 0) {

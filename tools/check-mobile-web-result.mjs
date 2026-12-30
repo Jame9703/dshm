@@ -10,7 +10,8 @@ const model = mobile('WebResult'), page = mobile('Shell');
 function verify(code, shell) {
   const method = name => shell.match(new RegExp('^  private '+name+'\\([\\s\\S]*?^  \\}', 'm'))?.[0];
   const source = [read('connection/src/main/ets/protocol/JsonValue.ets'), mobile('SecretDisplay'), code,
-    'class Shell {', method('inlineToolResultCurrent'), method('webSourceAction'),
+    'class Shell {', method('inlineToolResultCurrent'), method('toolDetailCurrent'), method('toolDetailOpen'),
+    method('clearToolDetail'), method('webSourceAction'),
     '}','({Shell, mobileWebResult, webDomain})'].join('\n').replace(/^import .*;$/gm,'').replaceAll('export ','');
   const {Shell, mobileWebResult: result, webDomain} = runInNewContext(stripTypeScriptTypes(source), {
     ToolState: {SUCCESS:'success'}, TrajectoryKind: {TOOL:'tool'}
@@ -55,8 +56,14 @@ function verify(code, shell) {
     assert.equal(webDomain(bad),'',bad);
   }
   const opened=[];
+  let hostRevision=5;
+  let hubSnapshot;
   const vm = Object.assign(new Shell(),{composerKey:'A',connectGeneration:3,activeHostId:'',composerHost:'',
-    messageWorkspace:'/work',appForegroundActive:true,snap:{trajectory:[item]},hub:{snapshot:()=>vm.snap},
+    messageWorkspace:'/work',appForegroundActive:true,
+    snap:{trajectory:[item],selectedSessionId:'s1',sessionActionHost:5},
+    sheet:'toolDetail',toolDetailItem:item,toolDetailTicket:7,toolDetailRaw:false,toolDetailBodyHeight:0,
+    toolDetailOwner:'A',toolDetailGeneration:3,toolDetailHost:'',toolDetailHostRevision:5,toolDetailSession:'s1',
+    hub:{snapshot:()=>hubSnapshot ?? vm.snap,terminalHostRevision:()=>hostRevision},
     messageSessionCurrent:(k,g)=>k===vm.composerKey && g===vm.connectGeneration,
     commandEntry:()=>({web:search}),openAboutLink:u=>opened.push(u)});
   const tap=vm.webSourceAction(item,search);
@@ -68,6 +75,18 @@ function verify(code, shell) {
     const old=vm[key];vm[key]=value;tap(url);vm[key]=old;
     assert.equal(opened.length,1,key);
   }
+  for (const [key,value] of Object.entries({composerHost:'other',toolDetailItem:{...item},toolDetailTicket:0,
+    toolDetailOwner:'B',toolDetailGeneration:4,toolDetailHost:'remote',toolDetailSession:'other',
+    toolDetailHostRevision:-1,toolDetailHostRevision:6})) {
+    const old=vm[key];vm[key]=value;tap(url);vm[key]=old;
+    assert.equal(opened.length,1,key);
+  }
+  hubSnapshot={...vm.snap,selectedSessionId:'other'};tap(url);hubSnapshot=undefined;
+  hostRevision=6;tap(url);hostRevision=5;
+  vm.snap.selectedSessionId='other';tap(url);vm.snap.selectedSessionId='s1';
+  vm.snap.sessionActionHost=6;tap(url);vm.snap.sessionActionHost=5;
+  vm.clearToolDetail();tap(url);
+  assert.equal(opened.length,1,'过期工具详情不得跳转');
 }
 function verifyCard(view) {
   const toggle = view.match(/^  private toggleSource[\s\S]*?^  \}/m)?.[0];
@@ -92,5 +111,13 @@ if(process.argv.includes('--self-test')) {
     assert.throws(()=>verify(model.replace(a,b),page),assert.AssertionError,a);
   }
   assert.throws(()=>verify(model,page.replace('this.commandEntry(item)?.web !== result','false')),assert.AssertionError);
+  for (const [from,to] of [
+    ['!this.toolDetailOpen(item) || ', ''],
+    ['this.toolDetailItem === item && this.toolDetailCurrent(this.toolDetailTicket)', 'this.toolDetailItem === item'],
+    ['&& this.toolDetailSession === this.hub.snapshot().selectedSessionId', ''],
+    ['&& this.toolDetailHostRevision === this.hub.terminalHostRevision()', '']
+  ]) {
+    assert.throws(()=>verify(model,page.replace(from,to)),assert.AssertionError,from);
+  }
 }
 console.log('PASS 手机网页工具：查询、来源顺序、跳转、无效回执、过期点击');

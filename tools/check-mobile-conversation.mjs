@@ -2536,9 +2536,9 @@ function verifyAgentLink(shell, helperSource) {
   const row = block(shell, '  InlineToolRow(item: TrajectoryItem) {', '\n  }');
   assert.match(row, /\.accessibilityDescription\(this\.toolRowDescription\(item\)\)/,
     '工具行无障碍说明区分可跳转子智能体与普通展开');
-  assert.match(row, /if \(!this\.openSubagentChild\(item\)\) \{\s*this\.toggleTool\(item\.id\);\s*\}/,
-    '可导航子智能体点击跳转，其余工具行保留原展开行为');
-  assert.ok(row.includes('this.toggleTool(item.id)'), '普通工具行展开入口保持');
+  assert.match(row, /if \(!this\.openSubagentChild\(item\)\) \{\s*this\.openToolDetail\(item\);\s*\}/,
+    '可导航子智能体点击跳转，其余工具行打开详情浮窗');
+  assert.ok(!row.includes('this.toggleTool(item.id)') && row.includes('this.openToolDetail(item)'), '普通工具详情不再原地展开');
 
   const linkId = block(shell, '  private subagentLinkId(', '\n  }');
   assert.match(linkId, /if \(item\.kind !== TrajectoryKind\.SUBAGENT\) \{\s*return '';\s*\}/,
@@ -2563,8 +2563,8 @@ function verifyAgentLink(shell, helperSource) {
   assert.match(openLink, /this\.subagentMarkerAllowed\(item\)[\s\S]*?this\.subagentLinkRow\(item\)[\s\S]*?this\.openChild\(row, true\);/,
     '点击子智能体复用卡片归属校验与 openChild(row, true)');
   const description = block(shell, '  private toolRowDescription(', '\n  }');
-  assert.match(description, /this\.subagentLinkRow\(item\) !== undefined[\s\S]*?mobile_agent_link_open[\s\S]*?this\.isToolExpanded\(item\.id\) \? \$r\('app\.string\.chat_collapse'\) : \$r\('app\.string\.chat_expand'\)/,
-    '不可导航时无障碍说明保持原展开/收起');
+  assert.match(description, /this\.subagentLinkRow\(item\) !== undefined[\s\S]*?mobile_agent_link_open[\s\S]*?return \$r\('app\.string\.chat_expand'\)/,
+    '不可导航时播报展开详情');
   assert.match(block(helperSource, 'function sameConversationItem(', '\n}'),
     /a\.subagentChildId === b\.subagentChildId/, '轨迹等价比较包含 subagentChildId');
 
@@ -4243,8 +4243,8 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(verifyWorkflow(page, mutant), { code: 'ERR_ASSERTION' }, '未检出工作流模型回归 ' + from);
   }
   for (const [from, to] of [
-    ['if (!this.openSubagentChild(item)) {\n          this.toggleTool(item.id);\n        }',
-      'this.toggleTool(item.id);'],
+    ['if (!this.openSubagentChild(item)) {\n          this.openToolDetail(item);\n        }',
+      'this.openToolDetail(item);'],
     ['&& child.mode === \'continuable\'', '&& child.mode === \'external\''],
     ['&& child.mode === \'continuable\'', '&& child.mode !== \'continuable\''],
     ['&& child.mode === \'continuable\'', '&& child.mode.length >= 0'],
