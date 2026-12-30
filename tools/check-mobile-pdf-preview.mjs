@@ -12,6 +12,7 @@ function verify(ui, panel) {
   assert.ok(ui.includes('this.page.kind === PreviewKind.BINARY'));
   assert.ok(ui.includes("this.page.name.toLowerCase().endsWith('.pdf') && canShowPdf()"));
   assert.ok(ui.includes('MobilePdfPreview({'));
+  assert.match(ui,/this\.pdfControlsPath !== this\.page\.path\) \{\s+MobileSheetActions\(\{ actionHeight: 44/);
   assert.ok(ui.slice(ui.indexOf('MobilePdfPreview({')).includes('this.readDocument(path)'));
   assert.ok(panel.includes('pageFit: pdfService.PageFit.FIT_WIDTH'));
   assert.ok(panel.includes('this.controller.registerPageChangedListener'));
@@ -37,7 +38,7 @@ async function test(implementation, owner) {
   let finish, activeTask;
   const { documentBuffer, PdfSource, Panel } = runInNewContext(code, {
     readPdfPages:()=>{}, $r:id=>({id}),
-    taskpool:{Task:class {onReceiveData(cb){this.notify=cb;}}, cancel(t){t.cancelled=true;},
+    taskpool:{Task:class {constructor(fn,cache,bytes,pages,fullPage){this.pages=pages;this.fullPage=fullPage;} onReceiveData(cb){this.notify=cb;}}, cancel(t){t.cancelled=true;},
       execute(t){activeTask=t;return new Promise(resolve=>{finish=resolve;});}},
     deviceInfo, fs, Uint8Array, ArrayBuffer,
     util: { generateRandomUUID: () => 'test' },
@@ -56,7 +57,7 @@ async function test(implementation, owner) {
   assert.equal(documentBuffer(bytes, 9), undefined);
   const make = () => {
     const p = Object.assign(new Panel(), { byteSize: 8, read: async () => bytes,
-      source: new PdfSource(), phase: 'loading', index: 0, count: 0,
+      source: new PdfSource(), phase: 'loading', index: 0, count: 0, generation: 0, listening: false,
       getUIContext: () => ({ getHostContext: () => ({ cacheDir: '/cache' }) }),
       controller: {
         registerPageChangedListener(fn) { this.listener = fn; },
@@ -77,9 +78,10 @@ async function test(implementation, owner) {
   for (const value of ['','0','+2','-1','2-1','2,','1.2','1e2','25','x3','1--2']) {
     assert.equal(pick(value,24),'invalid',value);
   }
-  const draft=[],alerts=[];
+  const draft=[],alerts=[],busy=[];
   const scan=make();
   scan.phase='ready';
+  scan.onControlsChange=value=>busy.push(value);
   scan.count=12;
   scan.insert=text=>{draft.push(text);return true;};
   scan.getUIContext=()=>({getPromptAction:()=>({showToast:msg=>alerts.push(msg.message.id)}),
@@ -105,6 +107,29 @@ async function test(implementation, owner) {
   finish('["a",null,""]');
   await second;
   assert.equal(draft[0],'Page 2\na\n\nPage 6\napp.string.mobile_pdf_page_failed\n\nPage 10\napp.string.mobile_pdf_empty');
+  scan.choosePages('scan');
+  assert.equal(busy.at(-1), true);
+  scan.pageInput = '3,1';
+  scan.confirmPages();
+  await new Promise(setImmediate);
+  assert.equal(activeTask.fullPage,true);
+  assert.deepEqual(Array.from(activeTask.pages),[0,2]);
+  finish('["mixed","photo"]');
+  await new Promise(setImmediate);
+  assert.equal(busy.at(-1), false);
+  assert.equal(draft[1], 'Page 1\nmixed\n\nPage 3\nphoto');
+  scan.count=1;
+  scan.choosePages('range');
+  await new Promise(setImmediate);
+  assert.equal(activeTask.fullPage,false);
+  finish('["text"]');
+  await new Promise(setImmediate);
+  scan.choosePages('scan');
+  await new Promise(setImmediate);
+  assert.equal(activeTask.fullPage,true);
+  finish('["image"]');
+  await new Promise(setImmediate);
+  assert.deepEqual(draft.slice(2), ['Page 1\ntext','Page 1\nimage']);
   const p = make();
   await p.open();
   assert.equal(p.phase, 'ready');
@@ -126,6 +151,22 @@ async function test(implementation, owner) {
   locked.controller.loadDocumentFromMemory = async () => 3;
   await locked.open();
   assert.equal(locked.phase, 'locked');
+  locked.retry();
+  assert.equal(locked.phase, 'locked');
+  const retry = make();
+  let attempts = 0, listeners = 0;
+  retry.controller.loadDocumentFromMemory = async () => ++attempts===1 ? 1 : 0;
+  retry.controller.registerPageChangedListener = () => listeners++;
+  await retry.open();
+  assert.equal(retry.phase,'failed');
+  retry.retry();
+  retry.retry();
+  await new Promise(setImmediate);
+  assert.equal(retry.phase,'ready');
+  assert.equal(attempts,2);
+  assert.equal(listeners,1);
+  retry.aboutToDisappear();
+  assert.deepEqual(calls.splice(0), ['release','release']);
   const late = make();
   const opening = late.open();
   late.aboutToDisappear();
@@ -157,9 +198,12 @@ async function test(implementation, owner) {
 }
 async function checkText(source) {
   const audit = [],progress=[];
-  let unreadable=-1;
+  let unreadable=-1, ocrOff=false, textCalls=0, ocrCalls=0;
   const pages = [' raw one ', '', 'last'];
+  let smallPage = false;
+  const recognized = ['ocr0', 'scan', 'ocr2'];
   const program = source.replace(/^import .*$/gm, '').replace('@Concurrent', '').replace('export ', '');
+  const deviceInfo = { sdkApiVersion: 26 };
   const worker = runInNewContext(stripTypeScriptTypes(program) + '\nreadPdfPages', {
     fileIO: { openSync(path, flags, mode) {
       assert.equal(path, '/cache/dshm-text-test.pdf');
@@ -169,10 +213,11 @@ async function checkText(source) {
     } },
     fs: { OpenMode: { CREATE: 64, NOFOLLOW: 131072, WRITE_ONLY: 1 },
       writeSync: (_, b) => b.byteLength, closeSync() { audit.push('close'); }, unlinkSync() { audit.push('unlink'); } },
-    canIUse: () => true,
+    canIUse: () => !ocrOff,
     textRecognition: { recognizeText: async ({pixelMap}) => {
       assert.equal(pixelMap.format, 'rgba');
-      return { value: 'scan' };
+      ocrCalls++;
+      return { value: recognized[pixelMap.page] };
     }},
     image: {
       PixelMapFormat: { RGBA_8888: 'rgba' },
@@ -180,8 +225,8 @@ async function checkText(source) {
         packToData: async (map, options) => { assert.equal(options.format, 'image/png'); return map; },
         release: async () => audit.push('packer')
       }),
-      createImageSource: () => ({
-        createPixelMap: async options => ({ format: options.desiredPixelFormat, release: async () => audit.push('rgba') }),
+      createImageSource: encoded => ({
+        createPixelMap: async options => ({ format: options.desiredPixelFormat, page: encoded.page, release: async () => audit.push('rgba') }),
         release: async () => audit.push('source')
       })
     },
@@ -192,23 +237,61 @@ async function checkText(source) {
       getPage(i) {
         if(i===unreadable)throw Error('page unavailable');
         return {
-          getTextContent: () => pages[i], getWidth: () => 4000, getHeight: () => 8000,
+          getTextContent: () => { textCalls++; return pages[i]; }, getWidth: () => smallPage ? 580 : 4000, getHeight: () => smallPage ? 760 : 8000,
           getAreaPixelMap(_, width, height) {
-            assert.equal(width, 1000);
-            assert.equal(height, 2000);
-            return { release() { audit.push('bitmap'); } };
+            assert.equal(width, smallPage ? 1160 : 1000);
+            assert.equal(height, smallPage ? 1520 : 2000);
+            return { page: i, release() { audit.push('bitmap'); } };
           },
           release() { audit.push('page' + i); }
         };
       }
     } },
-    deviceInfo: { sdkApiVersion: 26 }, taskpool: { Task: { isCanceled: () => false,sendData:pos=>progress.push(pos) } },
+    deviceInfo, taskpool: { Task: { isCanceled: () => false,sendData:pos=>progress.push(pos) } },
     util: { generateRandomUUID: () => 'test' }
   });
   const data = new ArrayBuffer(32);
   assert.equal(await worker('/cache', data, [0,1,2]), '["raw one","scan","last"]');
+  assert.equal(textCalls, 3);
+  assert.equal(ocrCalls, 1);
   assert.deepEqual(audit.splice(0), ['close', 'page0', 'packer', 'bitmap', 'rgba', 'source', 'page1', 'page2', 'release', 'unlink']);
   assert.deepEqual(progress.splice(0),[1,2,3]);
+  textCalls=0; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [0,1,2], false), '["raw one","scan","last"]');
+  assert.equal(textCalls, 3);
+  assert.equal(ocrCalls, 1);
+  audit.splice(0);
+  textCalls=0; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [0,1,2], true), '["ocr0","scan","ocr2"]');
+  assert.equal(textCalls, 0);
+  assert.equal(ocrCalls, 3);
+  assert.deepEqual(audit.splice(0), ['close', 'packer', 'bitmap', 'rgba', 'source', 'page0', 'packer', 'bitmap', 'rgba', 'source', 'page1', 'packer', 'bitmap', 'rgba', 'source', 'page2', 'release', 'unlink']);
+  smallPage = true;
+  assert.equal(await worker('/cache',data,[0,2],true),'["ocr0","ocr2"]');
+  smallPage = false;
+  audit.splice(0);
+  ocrOff=true; textCalls=0; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [0], true), '[null]');
+  assert.equal(textCalls, 0);
+  assert.equal(ocrCalls, 0);
+  assert.ok(audit.includes('release') && audit.includes('unlink') && !audit.includes('packer'));
+  audit.splice(0);
+  assert.equal(await worker('/cache', data, [0,1,2]), '["raw one",null,"last"]');
+  assert.equal(ocrCalls, 0);
+  assert.ok(!audit.includes('packer') && audit.includes('release') && audit.includes('unlink'));
+  audit.splice(0); ocrOff=false;
+  deviceInfo.sdkApiVersion = 22;
+  textCalls=0; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [0,2]), '["ocr0","ocr2"]');
+  assert.equal(textCalls, 0);
+  assert.equal(ocrCalls, 2);
+  audit.splice(0);
+  ocrOff=true; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [2]), '[null]');
+  assert.equal(textCalls, 0);
+  assert.equal(ocrCalls, 0);
+  audit.splice(0); ocrOff=false;
+  deviceInfo.sdkApiVersion = 26;
   unreadable=1;
   assert.equal(await worker('/cache',data,[0,1,2]),'["raw one",null,"last"]');
   assert.deepEqual(audit.splice(0),['close','page0','page2','release','unlink']);
@@ -258,6 +341,12 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(checkText(workerSource.replace('pages.push(null);','')),assert.AssertionError);
   await assert.rejects(checkText(workerSource.replace('indices[i] <= indices[i - 1]', 'false')), assert.AssertionError);
   await assert.rejects(checkText(workerSource.replace('await bitmap.release();', '')), assert.AssertionError);
+  await assert.rejects(checkText(workerSource.replace(/push\(null\)/g, "push('')")), assert.AssertionError);
+  await assert.rejects(checkText(workerSource.replace(/deviceInfo\.sdkApiVersion\s*>=\s*23/, 'true')), assert.AssertionError);
+  const fullPageBody = workerSource.indexOf('{', workerSource.indexOf('function readPdfPages'));
+  const ignoreFullPage = workerSource.slice(0, fullPageBody + 1) +
+    workerSource.slice(fullPageBody + 1).replace(/\bfullPage\b/g, 'false');
+  await assert.rejects(checkText(ignoreFullPage), assert.AssertionError);
   assert.throws(() => verify(workspace.replaceAll('this.readDocument(path)', ''), preview));
   await assert.rejects(test(preview, shell.replace('return current() ? bytes : undefined;', 'return bytes;')), assert.AssertionError);
   await assert.rejects(test(preview.replace('target >= this.count', 'false'), shell), assert.AssertionError);

@@ -268,6 +268,7 @@ export struct MobileFileReader {
   readDocument: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
   onSaveFile: () => void = (): void => {};
   @State private imageFailed: boolean = false;
+  @State private pdfControlsPath: string = '';
   @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
@@ -359,6 +360,7 @@ export struct MobileFileReader {
   }
 
   private onPage(): void {
+    if (this.pdfControlsPath !== this.page.path || !this.pdf()) { this.pdfControlsPath = ''; }
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
     this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
     const lines: string[] = fileLines(this.page.text);
@@ -754,6 +756,9 @@ export struct MobileFileReader {
         ForEach([this.page.path], (path: string) => {
           MobilePdfPreview({
             byteSize: this.page.size,
+            onControlsChange: (busy: boolean): void => {
+              if (this.live && this.page.path === path) { this.pdfControlsPath = busy ? path : ''; }
+            },
             insert: this.draftWriter(path),
             read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
           }).layoutWeight(1)
@@ -838,7 +843,8 @@ export struct MobileFileReader {
           .height(40)
         }
       }
-      if (!this.searchOnly && !this.page.note) {
+      // The PDF editor owns the action row while choosing pages or extracting.
+      if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
             Button() {

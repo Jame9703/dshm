@@ -38,7 +38,7 @@
     { "name": "mobile_find_partial", "value": "仅查找本页" },
     {
       "name": "mobile_pdf_failed",
-      "value": "无法预览此 PDF，请重新打开文件或保存原件后查看。"
+      "value": "无法预览此 PDF"
     },
     {
       "name": "mobile_pdf_password",
@@ -283,6 +283,22 @@
     {
       "name": "mobile_feedback_withdrawn",
       "value": "已撤回评价"
+    },
+    {
+      "name": "mobile_pdf_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_pdf_scan",
+      "value": "整页识别"
+    },
+    {
+      "name": "mobile_pdf_scan_add",
+      "value": "识别到草稿"
+    },
+    {
+      "name": "mobile_pdf_scan_desc",
+      "value": "识别页面中的图片和文字"
     },
     {
       "name": "mobile_pdf_extract",

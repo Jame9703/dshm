@@ -8,7 +8,7 @@ import fileIO from '@ohos.fileio';
 
 // PdfDocument's text API is synchronous and path-based. Never use a workspace name or URI here.
 @Concurrent
-export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: number[]): Promise<string> {
+export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: number[], fullPage: boolean = false): Promise<string> {
   if (!cache.startsWith('/') || cache === '/' || indices.length < 1 || indices.length > 20 ||
     bytes.byteLength > 16777216) { return ''; }
   for (let i = 0; i < indices.length; i++) {
@@ -33,14 +33,17 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: n
         try {
           page = doc.getPage(i);
           let text: string = '';
-          if (deviceInfo.sdkApiVersion >= 23) {
+          if (!fullPage && deviceInfo.sdkApiVersion >= 23) {
             try { text = page.getTextContent().trim(); } catch (_err) { /* Try image recognition. */ }
           }
-          if (!text && canIUse('SystemCapability.AI.OCR.TextRecognition')) {
+          if (fullPage || text.length === 0) {
+            if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) { throw new Error('ocr unavailable'); }
             const width = page.getWidth();
             const height = page.getHeight();
             if (!(width > 0 && height > 0 && Number.isFinite(width + height))) { throw new Error('page size'); }
-            const scale = Math.min(1600 / width, 2000 / height);
+            // Limit upsampling for mixed pages to 144 dpi while retaining the scan fallback's resolution.
+            const fit = Math.min(1600 / width, 2000 / height);
+            const scale = fullPage ? Math.min(2, fit) : fit;
             const matrix = new pdfService.PdfMatrix();
             matrix.width = Math.max(1, Math.floor(width * scale));
             matrix.height = Math.max(1, Math.floor(height * scale));
