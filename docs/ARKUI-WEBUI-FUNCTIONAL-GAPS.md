@@ -1,8 +1,8 @@
 # ArkUI 工作台与 WebUI 功能差异清单
 
-2026-12-30 · 原生工作台 `entry` · 已推送基线 `codex/arkts-ui@04a4ee88` · 随包 WebUI `0.3.0-rc.4+dshm.51`
+2026-12-31 · 原生工作台 `entry` · 已推送基线 `codex/arkts-ui@efb6aac0` · 随包 WebUI `0.3.0-rc.4+dshm.51`
 
-本文只比较内置功能。以用户能否完成操作、结果写到哪里、切换页面后能恢复什么为准。排除第三方插件、纯视觉、材质、动画与性能差异。R811、R812 已随上述基线交付；其余各项按状态单独标注。
+本文只比较内置功能。以用户能否完成操作、结果写到哪里、切换页面后能恢复什么为准。排除第三方插件、纯视觉、材质、动画与性能差异。R811–R813 已随上述基线交付；其余各项按状态单独标注。
 
 ## 结论与顺序
 
@@ -31,6 +31,8 @@
 **复现与验收**　准备一个项目 A、预设 P 的任务，改到项目 B，保持其他字段不变。对比保存请求中的 `target.create` 及重新打开后的值。再验证不换项目只改标题时原预设仍保留。行为门禁 `check-schedule-columns-r23.mjs` 已覆盖切换/切回/同目录/新建规则；平板已完成覆盖安装与冷启动布局核对（正常 QA 包，无夹具标记），尚未在真机真实项目上执行任务保存对比。保留可选其他会话的入口与修正预设继承可以分别决定。
 
 依据为 [工作台传入的候选项](../entry/src/main/ets/pages/DesktopWorkspace.ets)、[原生任务编辑器](../entry/src/main/ets/desktop/DesktopSchedulePane.ets) 的 `desktopScheduleSessionPicker`、`desktopSchedulePresetInput`、`chooseTargetWorkspace`、`target`，以及随包 `dsh-client-ui-schedule/src/client/TaskEditorFields.tsx` 的 `draftTarget`。
+
+R813 还对齐了「仅一次」任务的本地时区：新建默认取本机 IANA 时区与本地当前时间 +1 小时（取不到时区回退 UTC）；编辑已有 `at`/`after` 按本机墙钟投影，无法精确往返（如夏令时重叠的较晚瞬时）时退回 UTC；保存 payload 的 `at.time_zone` 跟随当前编辑时区。行为与变异断言由 `check-schedule-columns-r23.mjs` 覆盖；平板已完成覆盖安装与页面进入核对，非 UTC 时区下的编辑器逐项真机核对尚未完成。
 
 ### 2. 草稿、引用、附件与滚动位置
 

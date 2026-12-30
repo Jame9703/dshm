@@ -114,3 +114,10 @@ JSON 报告落在 `dist/perf/perf-<时间戳>.json`，含各阶段样本、布�
 - 录屏抽帧自测：`python tools/perf/analyze-screenrecord.py --self-test`，覆盖分位 / 掉帧 / 扫光判定与首个内容帧（`firstContentFrame`）索引；`measure-cold-start-frames.mjs --self-test` 覆盖 blackdetect 区间解析与首帧偏移对齐，ffmpeg 优先取 `DSHM_FFMPEG_EXE`，其次 pylibs `imageio_ffmpeg` 二进制，再回退 PATH。
 - 离线门禁主跑：`node tools/check-p3-performance-redundancy.mjs`；变异体自检：`node tools/check-p3-performance-redundancy.mjs --self-test`（12 个变异体必须逐条判红）。
 - 真机首帧 / 帧率 / CPU / 内存 / 挂载计数 / 回收仍以上述真机剖面为准，离线门禁不能替代真机验收。
+
+
+## 8. 冷启动消息页本地预览（R813）
+
+- `HostStore` 对旧版记住的 Host 记录（缺 `localDataRoot`）仍识别本机起源；`EntryAbility` 在页面上报 host-connected 且未带本地数据根时，若与当前绑定的本机 Host 同源则保留启动作用域，避免下一次冷启动丢失本地消息预览/直读缓存。
+- 门禁 `tools/check-desktop-cold-preview.mjs`（主跑 + 7 变异自检）守记录兼容、作用域保留与预览挂载顺序；`check-desktop-cold-preview` 已登记 `.github/workflows/gates.yml`。
+- 平板 `7ZU0226403000317` 连续两次冷启动实测：S3F 首帧 214–227ms，`DSHM_DIRECT_READ` 本地直读工作区帧 232–242ms，记住的 Host 记录保留 `localDataRoot`（QA 包 `dist/acceptance/r813-cold-start/`）；完整带历史消息会话的真机首屏尚需带会话夹具复测。
