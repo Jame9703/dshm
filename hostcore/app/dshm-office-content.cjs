@@ -44,6 +44,35 @@ def put_text(paragraph,value):
     else:
         paragraph.add_run(value)
 
+def ppt_text(paragraph):
+    # python-pptx represents a:br inside a paragraph as vertical tab.
+    return paragraph.text.replace('\v','\n')
+
+def ppt_field(paragraph):
+    return any(child.tag.endswith('}fld') for child in paragraph._p)
+
+def put_ppt_text(paragraph,value):
+    if '\v' not in paragraph.text and '\n' not in value:
+        put_text(paragraph,value)
+        return
+    # Keep paragraph properties and the first run's style on each visual line.
+    # Replacing just run.text would leave all the old a:br elements in place.
+    from copy import deepcopy
+    styles=[None]
+    for child in paragraph._p:
+        if child.tag.endswith('}br'):
+            styles.append(None)
+        elif child.tag.endswith('}r') and styles[-1] is None:
+            styles[-1]=child.rPr
+    paragraph.clear()
+    for index,line in enumerate(value.split('\n')):
+        if index: paragraph.add_line_break()
+        if not line: continue
+        run=paragraph.add_run()
+        style=styles[min(index,len(styles)-1)]
+        if style is not None: run._r.insert(0,deepcopy(style))
+        run.text=line
+
 def collect_document(filename,extension):
     entries=[]
     if extension=='.docx':
@@ -79,7 +108,7 @@ def collect_document(filename,extension):
                         if paragraph.text:
                             item_id='pptx:p:'+str(slide.slide_id)+':'+str(shape.shape_id)+':'+str(paragraph_index)
                             label='Slide '+str(slide_index+1)+' shape '+str(shape.shape_id)+' paragraph '+str(paragraph_index+1)
-                            entries.append({'id':item_id,'label':label,'value':paragraph.text,'readOnly':False,'kind':'pptx:p','key':(slide.slide_id,shape.shape_id,paragraph_index),'set':lambda value,p=paragraph:put_text(p,value)})
+                            entries.append({'id':item_id,'label':label,'value':ppt_text(paragraph),'readOnly':ppt_field(paragraph),'kind':'pptx:p','key':(slide.slide_id,shape.shape_id,paragraph_index),'set':lambda value,p=paragraph:put_ppt_text(p,value)})
                 if getattr(shape,'has_table',False):
                     seen_cells=set()
                     next_cell=0
@@ -94,7 +123,7 @@ def collect_document(filename,extension):
                                 if paragraph.text:
                                     item_id='pptx:t:'+str(slide.slide_id)+':'+str(shape.shape_id)+':'+str(cell_index)+':'+str(paragraph_index)
                                     label='Slide '+str(slide_index+1)+' table '+str(cell_index+1)+' paragraph '+str(paragraph_index+1)
-                                    entries.append({'id':item_id,'label':label,'value':paragraph.text,'readOnly':False,'kind':'pptx:t','key':(slide.slide_id,shape.shape_id,cell_index,paragraph_index),'set':lambda value,p=paragraph:put_text(p,value)})
+                                    entries.append({'id':item_id,'label':label,'value':ppt_text(paragraph),'readOnly':ppt_field(paragraph),'kind':'pptx:t','key':(slide.slide_id,shape.shape_id,cell_index,paragraph_index),'set':lambda value,p=paragraph:put_ppt_text(p,value)})
         return document,entries,str(len(document.slides))+' slides'
     from openpyxl import load_workbook
     document=load_workbook(filename,data_only=False,read_only=False,keep_links=True)

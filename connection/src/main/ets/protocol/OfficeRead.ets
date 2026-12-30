@@ -42,7 +42,8 @@ export async function postOfficeContent(address: HostAddress | undefined, jar: C
   try {
     const options: http.HttpRequestOptions = {
       method: http.RequestMethod.POST, header: header, extraData: body.buffer, usingCache: false,
-      usingProxy: false, maxRedirects: 0, maxLimit: 1048576, connectTimeout: 10000, readTimeout: 30000,
+      // 宿主文档处理上限为 120 秒，留出结果校验与传输时间，避免另存尚未完成就误报超时。
+      usingProxy: false, maxRedirects: 0, maxLimit: 1048576, connectTimeout: 10000, readTimeout: 130000,
       expectDataType: http.HttpDataType.ARRAY_BUFFER
     };
     const reply = await request.request(address.origin + '/dshm-office/content', options);

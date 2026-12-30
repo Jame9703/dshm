@@ -88,6 +88,43 @@ def call(program, action, path, payload, denied=None):
         require(attempts, 'missing link attempt')
     return result
 
+def verify_soft_breaks(program):
+    from pptx.util import Pt
+    from pptx.oxml.xmlchemy import OxmlElement
+    deck=Presentation()
+    slide=deck.slides.add_slide(deck.slide_layouts[6])
+    frame=slide.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(2)).text_frame
+    cell=slide.shapes.add_table(1,1,Inches(1), Inches(4), Inches(5), Inches(2)).table.cell(0,0)
+    for paragraph in [frame.paragraphs[0],cell.text_frame.paragraphs[0]]:
+        run=paragraph.add_run()
+        run.text='标题'
+        run.font.bold=True
+        run.font.size=Pt(22)
+        paragraph.add_line_break()
+        run=paragraph.add_run()
+        run.text='说明'
+        run.font.italic=True
+    field=frame.add_paragraph()
+    node=OxmlElement('a:fld')
+    node.set('type','slidenum')
+    text=OxmlElement('a:t')
+    text.text='1'
+    node.append(text)
+    field._p.append(node)
+    path=Path.cwd()/'multiline.pptx'
+    deck.save(path)
+    page=call(program,'read',path,{'page':0})
+    require(page['ok'] and [i['value'] for i in page['items']]==['标题\n说明','1','标题\n说明'],'line break read')
+    require(page['items'][1]['readOnly'],'field protection')
+    edits=[{'id':page['items'][n]['id'],'value':v} for n,v in [(0,'改后\n第二行\n\n新行'),(2,'仅一行')]]
+    out=call(program,'edit',path,{'version':page['version'],'changes':edits})
+    require(out['ok'] and sha(path)==page['version'],'line break save')
+    slide=Presentation(out['path']).slides[0]
+    p=slide.shapes[0].text_frame.paragraphs[0]
+    require(p.text=='改后\v第二行\v\v新行','line break roundtrip')
+    require(p.runs[0].font.bold and p.runs[0].font.size==Pt(22) and p.runs[1].font.italic,'line styles')
+    require(slide.shapes[1].table.cell(0,0).text=='仅一行','cell break removal')
+
 def run(raw):
     program = compile(raw, '<host office processor>', 'exec')
     previous = os.getcwd()
@@ -149,6 +186,7 @@ def run(raw):
                 require(not damaged['ok'] and damaged['code']=='processing', 'corrupt copy accepted')
                 require(set(Path.cwd().glob('*.'+ext))==set(keep), 'unexpected publication')
                 require(all(p.is_file() and sha(p)==v for p,v in keep.items()), 'original or prior copy changed')
+            verify_soft_breaks(program)
         finally:
             os.chdir(previous)
 
@@ -171,6 +209,7 @@ const normal=execute(pythonCode);
 assert.equal(normal.status,0,normal.stderr);
 if (process.argv.includes('--self-test')) {
   const mutations=[
+    ["'value':ppt_text(paragraph)","'value':paragraph.text",'line break read'],
     ["suffix='.tmp'+suffix","suffix=suffix+'.tmp'",'temporary extension'],
     ['if error.errno not in (errno.EPERM,','if error.errno not in (','save EPERM xlsx'],
     ["open(candidate,'xb')","open(candidate,'wb')",'prior copy overwritten'],

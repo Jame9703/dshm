@@ -393,6 +393,7 @@ async function verifyRequest(code) {
   assert.equal(route,url+'/dshm-office/content');
   assert.equal(opts.method,'POST');
   assert.equal(opts.maxRedirects,0);
+  assert.equal(opts.readTimeout,130000);
   assert.equal(opts.usingProxy,false);
   assert.equal(opts.usingCache,false);
   assert.equal(opts.header.origin,url);
@@ -501,12 +502,13 @@ const transport = read('connection/src/main/ets/protocol/OfficeRead.ets');
 await verifyRequest(transport);
 verify();
 if (process.argv.includes('--self-test')) {
-  for (const [from,to] of [['maxRedirects: 0','maxRedirects: 2'],["'action': 'read'","'action': 'edit'"],
+  const transportCases = [['readTimeout: 130000','readTimeout: 30000'],['maxRedirects: 0','maxRedirects: 2'],["'action': 'read'","'action': 'edit'"],
     ['request.destroy();',''],['address.baseUrl !== address.origin','false'],
     ['page > 100000','false'],['query.length > 500','false'],['page < 0','false'],
     ['!Number.isSafeInteger(page)','false'],["'page': page","'page': 0"],["'query': query","'query': ''"],
     ['anchor.length > 300','false'],['path.length > 4096','false'],
-    ['reply.result.byteLength > 1048576','false']]) {
+    ['reply.result.byteLength > 1048576','false']];
+  for (const [from,to] of transportCases) {
     await assert.rejects(verifyRequest(transport.replace(from,to)),assert.AssertionError);
   }
   const mutations = [
@@ -581,7 +583,7 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutated, original, '变异失效 ' + before);
     assert.throws(() => verify({ ...sources, [key]: mutated }), assert.AssertionError, '未能检测回归 ' + before);
   }
-  console.log('PASS 手机 Office 文档定位目标、手动查看、分页窗口、引用截断与传输边界，自检变异 ' + mutations.length + ' 项与 13 项传输变异全部检出');
+  console.log('PASS 手机 Office 文档定位目标、手动查看、分页窗口、引用截断与传输边界，自检变异 ' + mutations.length + ' 项与 ' + transportCases.length + ' 项传输变异全部检出');
 } else {
   console.log('PASS 手机 Office 文档定位目标、分页校验与引用截断');
 }
