@@ -7,6 +7,7 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
+import { MobileLongCodeText, codeColor } from './MobileLongCodeText';
 import { codeHint, codeRuns } from './MobileCodeSyntax';
 import type { CodeRun } from './MobileCodeSyntax';
 import { isNativeDark } from './MobileTheme';
@@ -1291,40 +1292,40 @@ export struct MarkdownView {
   }
 
   private tokenColor(kind: string): string {
-    const dark = isNativeDark();
-    switch (kind) {
-      case 'keyword': return dark ? '#FAA2C1' : '#AE2258';
-      case 'number':
-      case 'constant': return dark ? '#4DABF7' : '#1768AA';
-      case 'property':
-      case 'type': return dark ? '#74C0FC' : '#185F9E';
-      case 'function': return dark ? '#B197FC' : '#6741D9';
-      case 'string':
-      case 'added': return dark ? '#69DB7C' : '#227837';
-      case 'removed': return dark ? '#FF9999' : '#B62432';
-      case 'comment': return dark ? '#ADB5BD' : '#626B76';
-      default: return this.bodyColor();
-    }
+    return codeColor(kind, isNativeDark(), this.bodyColor());
+  }
+
+  private useLongCode(block: MdBlock): boolean {
+    return (block.closed || !this.streaming) && block.text.length > 192 && block.text.length <= 32768 &&
+      !!codeHint(block.lang) && this.syntaxFor(block).length === 0;
   }
 
   @Builder
   codeText(block: MdBlock, horizontal: boolean) {
-    Text() {
-      if (this.syntaxFor(block).length > 0) {
-        ForEach(this.syntaxFor(block), (run: CodeRun) => {
-          Span(run.text).fontColor(this.tokenColor(run.kind))
-        }, (_run: CodeRun, index: number): string => String(index))
-      } else {
-        Span(block.text).fontColor(this.bodyColor())
+    if (this.useLongCode(block)) {
+      MobileLongCodeText({
+        source: block.text, info: block.lang, horizontal: horizontal,
+        codeSize: this.codeSize, line: this.codeLineHeight(), family: this.codeFamily,
+        foreground: this.bodyColor(), dark: isNativeDark(), menu: this.blockMenu(block)
+      })
+    } else {
+      Text() {
+        if (this.syntaxFor(block).length > 0) {
+          ForEach(this.syntaxFor(block), (run: CodeRun) => {
+            Span(run.text).fontColor(this.tokenColor(run.kind))
+          }, (_run: CodeRun, index: number): string => String(index))
+        } else {
+          Span(block.text).fontColor(this.bodyColor())
+        }
       }
+      .fontSize(this.codeSize)
+      .lineHeight(this.codeLineHeight())
+      .fontFamily(this.codeFamily)
+      .width(horizontal ? undefined : '100%')
+      .textAlign(TextAlign.Start)
+      .copyOption(CopyOptions.LocalDevice)
+      .editMenuOptions(this.blockMenu(block))
     }
-    .fontSize(this.codeSize)
-    .lineHeight(this.codeLineHeight())
-    .fontFamily(this.codeFamily)
-    .width(horizontal ? undefined : '100%')
-    .textAlign(TextAlign.Start)
-    .copyOption(CopyOptions.LocalDevice)
-    .editMenuOptions(this.blockMenu(block))
   }
 
   private toggleCodeWrap(key: string): void {

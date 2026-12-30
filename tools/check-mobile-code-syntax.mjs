@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const file = 'MobileCodeSyntax';
 const source = readFileSync(new URL('../phone/src/main/ets/mobile/' + file + '.ets', import.meta.url), 'utf8');
-const api = runInNewContext(stripTypeScriptTypes(source.replaceAll('export ', '')) + '\n({ codeRuns, codeHint })');
+const api = runInNewContext(stripTypeScriptTypes(source.replaceAll('export ', '')) + '\n({ codeRuns, codeHint, longCodeRuns })');
 
 const KINDS = new Set(['plain', 'keyword', 'type', 'string', 'number', 'comment', 'function', 'property', 'constant', 'added', 'removed']);
 
@@ -23,6 +23,7 @@ function normalize(runs) {
 function verify(api) {
   assert.equal(typeof api.codeRuns, 'function', 'codeRuns export');
   assert.equal(typeof api.codeHint, 'function', 'codeHint export');
+  assert.equal(typeof api.longCodeRuns, 'function', 'longCodeRuns export');
 
   const expectEmpty = (text, info, label) => {
     const runs = normalize(api.codeRuns(text, info));
@@ -333,6 +334,147 @@ function verify(api) {
     assert.equal(joined, heavy, 'heavy fallback fidelity');
   }
   assert.ok(Date.now() - started < 5000, '8192-unit input must finish in linear bounded time');
+
+  // longCodeRuns: same lexer for larger blocks with its own limits.
+  const expectLongEmpty = (text, info, label) => {
+    const runs = normalize(api.longCodeRuns(text, info));
+    assert.deepEqual(runs, [], 'long ' + label + ': expected []');
+  };
+  const expectLongRuns = (text, info, label) => {
+    const runs = normalize(api.longCodeRuns(text, info));
+    assert.ok(runs.length > 0, 'long ' + label + ': expected non-empty runs');
+    assert.ok(runs.length <= 1536, 'long ' + label + ': expected at most 1536 runs');
+    let joined = '';
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i];
+      assert.ok(run.text.length > 0, 'long ' + label + ': run text must not be empty');
+      assert.ok(KINDS.has(run.kind), 'long ' + label + ': unexpected kind ' + JSON.stringify(run.kind));
+      if (i > 0) assert.notEqual(run.kind, runs[i - 1].kind, 'long ' + label + ': adjacent runs must be merged');
+      joined += run.text;
+    }
+    assert.equal(joined, text, 'long ' + label + ': runs must join to the exact input');
+    return runs;
+  };
+  const expectLongKind = (runs, kind, needle, label) => {
+    assert.ok(hasKind(runs, kind, needle),
+      'long ' + label + ': expected ' + kind + ' run containing ' + JSON.stringify(needle));
+  };
+
+  // 64-line Python block over the old 8192-unit cap.
+  const pyLongLines = [];
+  for (let i = 0; i < 64; i++) {
+    if (i % 8 === 0) {
+      pyLongLines.push('def section_' + i + '(value):  # section ' + i);
+    } else if (i % 8 === 7) {
+      pyLongLines.push('    return value + ' + i);
+    } else {
+      pyLongLines.push('    text_' + i + ' = "detail-' + String(i).padStart(2, '0') + '-' +
+        'x'.repeat(170) + '"  # note ' + i);
+    }
+  }
+  const longPy = pyLongLines.join('\n') + '\n';
+  assert.equal(longPy.split('\n').length - 1, 64, 'long Python fixture must have 64 lines');
+  assert.ok(longPy.length > 8192 && longPy.length <= 32768, 'long Python fixture size');
+  assert.deepEqual(normalize(api.codeRuns(longPy, 'python title=long.py')), [],
+    '64-line Python must remain rejected by codeRuns');
+  const longPyRuns = expectLongRuns(longPy, 'python title=long.py', '64-line Python');
+  expectLongKind(longPyRuns, 'keyword', 'def', '64-line Python keyword');
+  expectLongKind(longPyRuns, 'function', 'section_0', '64-line Python function');
+  expectLongKind(longPyRuns, 'string', 'detail-01-', '64-line Python string');
+  expectLongKind(longPyRuns, 'comment', '# note 1', '64-line Python comment');
+  expectLongKind(longPyRuns, 'number', '63', '64-line Python number');
+
+  // Over-8192 low-density string literal: mostly one huge string.
+  const denseGap = 'abcdefghij'.repeat(900);
+  const lowDensity = 'const message = "' + denseGap + '"; // tail\n';
+  assert.ok(lowDensity.length > 8192 && lowDensity.length <= 32768, 'low-density fixture size');
+  assert.deepEqual(normalize(api.codeRuns(lowDensity, 'ts')), [],
+    'over-8192 low-density string rejected by codeRuns');
+  const lowRuns = expectLongRuns(lowDensity, 'ts', 'low-density string');
+  expectLongKind(lowRuns, 'keyword', 'const', 'low-density keyword');
+  expectLongKind(lowRuns, 'string', denseGap, 'low-density full string');
+  expectLongKind(lowRuns, 'comment', '// tail', 'low-density comment');
+  assert.ok(lowRuns.length <= 8, 'low-density string should keep few runs; got ' + lowRuns.length);
+
+  // Emoji and surrogate-pair fidelity in long code.
+  const emojiCode = 'const emoji = "中文😀"; // 注释😀\nconst pad = "' + 'a'.repeat(8400) + '";\n';
+  assert.ok(emojiCode.length > 8192 && emojiCode.length <= 32768, 'emoji fixture size');
+  assert.deepEqual(normalize(api.codeRuns(emojiCode, 'ts')), [],
+    'over-8192 emoji code rejected by codeRuns');
+  const emojiRuns = expectLongRuns(emojiCode, 'ts', 'emoji long code');
+  expectLongKind(emojiRuns, 'string', '中文😀', 'emoji string');
+  expectLongKind(emojiRuns, 'comment', '注释😀', 'emoji comment');
+
+  const emojiMax = '😀'.repeat(16384);
+  assert.equal(emojiMax.length, 32768, 'emoji fixture must be exactly 32768 UTF-16 units');
+  const emojiMaxRuns = expectLongRuns(emojiMax, 'ts', '32768 UTF-16 emoji');
+  assert.equal(emojiMaxRuns.length, 1, '32768 emoji text should form one plain run');
+  expectLongRuns('a'.repeat(32768), 'ts', '32768 plain code units');
+  expectLongEmpty(emojiMax + 'x', 'ts', '32769 UTF-16 units');
+  expectLongEmpty('a'.repeat(32769), 'ts', '32769 code units');
+  expectLongEmpty('a'.repeat(32769), 'unknownlang', 'unsupported over limit');
+
+  // Cross-line block comment stays one comment run.
+  const commentLines = [];
+  for (let i = 0; i < 160; i++) commentLines.push(' * line ' + i + ' ' + '-'.repeat(40));
+  const longComment = 'const before = 1;\n/*\n' + commentLines.join('\n') + '\n */\nconst after = 2;\n';
+  assert.ok(longComment.length > 8192 && longComment.length <= 32768, 'cross-line comment fixture size');
+  assert.deepEqual(normalize(api.codeRuns(longComment, 'ts')), [],
+    'over-8192 cross-line comment rejected by codeRuns');
+  const commentRuns = expectLongRuns(longComment, 'ts', 'cross-line block comment');
+  expectLongKind(commentRuns, 'keyword', 'const', 'cross-line comment surrounding code');
+  const commentRun = commentRuns.find(run => run.kind === 'comment');
+  assert.ok(commentRun, 'cross-line comment run must exist');
+  assert.ok(commentRun.text.startsWith('/*') && commentRun.text.endsWith('*/'),
+    'cross-line comment must cover the whole block');
+  assert.ok(commentRun.text.includes('\n * line 0 ') && commentRun.text.includes('\n * line 159 '),
+    'cross-line comment must include every line');
+  assert.equal(commentRun.text.split('\n').length, 162, 'cross-line comment must keep all lines in one run');
+  assert.ok(!commentRuns.some(run => run.kind === 'comment' && (run.text === '/*' || run.text === '*/')),
+    'cross-line comment must not be split');
+
+  // Multi-line Python triple-quoted string stays one string run.
+  const tripleLines = [];
+  for (let i = 0; i < 140; i++) tripleLines.push('embedded pattern ' + i + ' ' + 'z'.repeat(45));
+  const longTriple = 'def render():\n    doc = """\n' + tripleLines.join('\n') + '\n"""\n    return doc\n';
+  assert.ok(longTriple.length > 8192 && longTriple.length <= 32768, 'multi-line string fixture size');
+  assert.deepEqual(normalize(api.codeRuns(longTriple, 'python')), [],
+    'over-8192 multi-line string rejected by codeRuns');
+  const tripleRuns = expectLongRuns(longTriple, 'python', 'cross-line triple-quoted string');
+  expectLongKind(tripleRuns, 'keyword', 'return', 'cross-line string trailing keyword');
+  const tripleRun = tripleRuns.find(run => run.kind === 'string' && run.text.startsWith('"""'));
+  assert.ok(tripleRun, 'multi-line Python string run must exist');
+  assert.ok(tripleRun.text.endsWith('"""') && tripleRun.text.includes('\nembedded pattern 0 ') &&
+    tripleRun.text.includes('\nembedded pattern 139 '), 'multi-line string must not be split by lines');
+
+  // CRLF / unicode / whitespace fidelity for long blocks.
+  const longWeird = '// 头😀\r\n' + 'const 名 = "中文😀";\r\n\r\n' +
+    'const pad = "' + 'b'.repeat(8300) + '";\r\n// tail\r\n';
+  assert.ok(longWeird.length > 8192 && longWeird.length <= 32768, 'long fidelity fixture size');
+  assert.deepEqual(normalize(api.codeRuns(longWeird, 'ts')), [],
+    'over-8192 CRLF code rejected by codeRuns');
+  const longWeirdRuns = expectLongRuns(longWeird, 'ts title=demo', 'long CRLF fidelity');
+  expectLongKind(longWeirdRuns, 'keyword', 'const', 'long CRLF keyword');
+  expectLongKind(longWeirdRuns, 'string', '中文😀', 'long CRLF emoji string');
+  expectLongKind(longWeirdRuns, 'comment', '// 头😀', 'long CRLF comment');
+  expectLongKind(longWeirdRuns, 'comment', '// tail', 'long CRLF tail comment');
+
+  // longCodeRuns empty/unsupported fallback.
+  for (const info of ['ts', 'python', 'json', 'diff']) expectLongEmpty('', info, 'empty text ' + info);
+  for (const info of ['', 'brainfuck', 'unknownlang meta', 'title=ts', 'unknown ts']) {
+    expectLongEmpty('const x = "value"; // note', info, 'unsupported ' + JSON.stringify(info));
+  }
+
+  // Long segment limit: accepted just under, rejected over 1536 output segments.
+  const longUnder = '"a"+'.repeat(767) + '"a"';
+  const longUnderRuns = expectLongRuns(longUnder, 'ts', 'under long segment limit');
+  assert.ok(longUnderRuns.length > 192 && longUnderRuns.length <= 1536,
+    'long segment fixture must exceed old cap and fit new cap');
+  assert.deepEqual(normalize(api.codeRuns(longUnder, 'ts')), [],
+    'over-192 runs must still be rejected by codeRuns');
+  const longOver = '"a"+'.repeat(768) + '"a"';
+  expectLongEmpty(longOver, 'ts', 'over long segment limit');
+  expectLongEmpty(longOver, 'typescript title=x', 'over long segment limit with metadata');
 }
 
 verify(api);
@@ -353,10 +495,12 @@ if (process.argv.includes('--self-test')) {
     ['empty text returns a segment', {
       codeHint: api.codeHint,
       codeRuns: (text, info) => text.length === 0 ? [{ text: '', kind: 'plain' }] : clone(text, info),
+      longCodeRuns: api.longCodeRuns,
     }],
     ['unsupported language falls back to plain run', {
       codeHint: api.codeHint,
       codeRuns: (text, info) => text && api.codeHint(info) === '' ? plain(text) : clone(text, info),
+      longCodeRuns: api.longCodeRuns,
     }],
     ['corrupted fidelity', {
       codeHint: api.codeHint,
@@ -365,6 +509,7 @@ if (process.argv.includes('--self-test')) {
         if (runs.length > 0) runs[0].text = runs[0].text.slice(1) || '!';
         return runs;
       },
+      longCodeRuns: api.longCodeRuns,
     }],
     ['invalid kind', {
       codeHint: api.codeHint,
@@ -373,6 +518,7 @@ if (process.argv.includes('--self-test')) {
         if (runs.length > 0) runs[0].kind = 'unknown-kind';
         return runs;
       },
+      longCodeRuns: api.longCodeRuns,
     }],
     ['unmerged adjacent same kind', {
       codeHint: api.codeHint,
@@ -385,14 +531,17 @@ if (process.argv.includes('--self-test')) {
         }
         return runs;
       },
+      longCodeRuns: api.longCodeRuns,
     }],
     ['over 8192 accepted', {
       codeHint: api.codeHint,
       codeRuns: (text, info) => text.length > 8192 ? plain(text) : clone(text, info),
+      longCodeRuns: api.longCodeRuns,
     }],
     ['exact 8192 rejected', {
       codeHint: api.codeHint,
       codeRuns: (text, info) => text.length === 8192 ? [] : clone(text, info),
+      longCodeRuns: api.longCodeRuns,
     }],
     ['over 192 segments accepted', {
       codeHint: api.codeHint,
@@ -401,10 +550,12 @@ if (process.argv.includes('--self-test')) {
         if (runs.length === 0 && text.includes('"a"+') && text.length > 390 && text.length <= 8192) return plain(text);
         return runs;
       },
+      longCodeRuns: api.longCodeRuns,
     }],
     ['all highlighting demoted to plain', {
       codeHint: api.codeHint,
       codeRuns: (text, info) => merge(clone(text, info).map(run => ({ text: run.text, kind: 'plain' }))),
+      longCodeRuns: api.longCodeRuns,
     }],
     ['diff added/removed swapped', {
       codeHint: api.codeHint,
@@ -412,18 +563,85 @@ if (process.argv.includes('--self-test')) {
         text: run.text,
         kind: run.kind === 'added' ? 'removed' : run.kind === 'removed' ? 'added' : run.kind,
       }))),
+      longCodeRuns: api.longCodeRuns,
     }],
     ['codeHint not lowercase', {
       codeHint: info => api.codeHint(info).toUpperCase(),
       codeRuns: api.codeRuns,
+      longCodeRuns: api.longCodeRuns,
     }],
     ['codeHint unknown not empty', {
       codeHint: info => api.codeHint(info) || (info.trim() ? 'plain' : ''),
       codeRuns: api.codeRuns,
+      longCodeRuns: api.longCodeRuns,
     }],
     ['codeHint skips unsupported first token', {
       codeHint: info => api.codeHint(info) || (/\bts\b/i.test(info) ? 'ts' : ''),
       codeRuns: api.codeRuns,
+      longCodeRuns: api.longCodeRuns,
+    }],
+    ['long rejects over 8192', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => text.length > 8192 ? [] : api.longCodeRuns(text, info),
+    }],
+    ['long accepts over 32768', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => text.length > 32768 ? [{ text, kind: 'plain' }] : api.longCodeRuns(text, info),
+    }],
+    ['long rejects exact 32768', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => text.length === 32768 ? [] : api.longCodeRuns(text, info),
+    }],
+    ['long accepts over 1536 segments', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => {
+        const runs = api.longCodeRuns(text, info);
+        if (runs.length === 0 && text === '"a"+'.repeat(768) + '"a"') return plain(text);
+        return runs;
+      },
+    }],
+    ['long splits multi-line comment across lines', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => {
+        const runs = api.longCodeRuns(text, info);
+        const out = [];
+        for (const run of runs) {
+          if (run.kind === 'comment' && run.text.includes('\n')) {
+            const lines = run.text.split('\n');
+            for (let i = 0; i < lines.length; i++) {
+              if (i > 0) out.push({ text: '\n', kind: 'plain' });
+              if (lines[i].length > 0) out.push({ text: lines[i], kind: 'comment' });
+            }
+          } else {
+            out.push({ text: run.text, kind: run.kind });
+          }
+        }
+        return out;
+      },
+    }],
+    ['long demotes highlighting to plain', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => merge(Array.from(api.longCodeRuns(text, info), run => ({ text: run.text, kind: 'plain' }))),
+    }],
+    ['long corrupted fidelity', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => {
+        const runs = Array.from(api.longCodeRuns(text, info), run => ({ text: run.text, kind: run.kind }));
+        if (runs.length > 0) runs[0].text = runs[0].text.slice(1) || '!';
+        return runs;
+      },
+    }],
+    ['long unsupported language falls back to plain run', {
+      codeHint: api.codeHint,
+      codeRuns: api.codeRuns,
+      longCodeRuns: (text, info) => text && api.codeHint(info) === '' ? plain(text) : api.longCodeRuns(text, info),
     }],
   ];
   for (const [label, broken] of controls) {

@@ -1,5 +1,7 @@
 const MAX_TEXT: number = 8192;
 const MAX_RUNS: number = 192;
+const LONG_MAX_TEXT: number = 32768;
+const LONG_MAX_RUNS: number = 1536;
 
 export interface CodeRun {
   text: string;
@@ -279,6 +281,11 @@ class RunWriter {
   private kinds: string[] = [];
   private parts: string[][] = [];
   private overflowed: boolean = false;
+  private maxRuns: number;
+
+  constructor(maxRuns: number) {
+    this.maxRuns = maxRuns;
+  }
 
   add(text: string, kind: string): void {
     if (text.length === 0 || this.overflowed) { return; }
@@ -287,7 +294,7 @@ class RunWriter {
       this.parts[count - 1].push(text);
       return;
     }
-    if (count >= MAX_RUNS) {
+    if (count >= this.maxRuns) {
       this.overflowed = true;
       return;
     }
@@ -314,13 +321,14 @@ class Lexer {
   private text: string;
   private length: number;
   private lang: string;
-  private out: RunWriter = new RunWriter();
+  private out: RunWriter;
   private prevWord: string = '';
 
-  constructor(text: string, lang: string) {
+  constructor(text: string, lang: string, maxRuns: number) {
     this.text = text;
     this.length = text.length;
     this.lang = lang;
+    this.out = new RunWriter(maxRuns);
   }
 
   run(): CodeRun[] {
@@ -859,6 +867,16 @@ export function codeRuns(text: string, info: string): CodeRun[] {
   if (tag.length === 0) { return []; }
   const lang: string | undefined = ALIASES.get(tag);
   if (lang === undefined) { return []; }
-  const lexer: Lexer = new Lexer(text, lang);
+  const lexer: Lexer = new Lexer(text, lang, MAX_RUNS);
+  return lexer.run();
+}
+
+export function longCodeRuns(text: string, info: string): CodeRun[] {
+  if (text.length === 0 || text.length > LONG_MAX_TEXT) { return []; }
+  const tag: string = firstTag(info);
+  if (tag.length === 0) { return []; }
+  const lang: string | undefined = ALIASES.get(tag);
+  if (lang === undefined) { return []; }
+  const lexer: Lexer = new Lexer(text, lang, LONG_MAX_RUNS);
   return lexer.run();
 }
