@@ -1,5 +1,5 @@
 import { ToolState, TrajectoryKind } from 'appstate';
-import type { TrajectoryItem } from 'appstate';
+import type { SessionJob, TrajectoryItem } from 'appstate';
 import { getBoolean, getField, getNumber, getString, parseJson } from 'connection';
 import { maskedDisplay } from './MobileSecretDisplay';
 
@@ -91,4 +91,41 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
   }
   return { command: visibleOutput(command), output: visibleOutput(output), repeated: repeated,
     range: range, truncated: truncated, exit: visibleOutput(exit), failed: !!exit && exit !== '0', cwd: visibleOutput(cwd) };
+}
+
+/** 只从后台启动工具的真实回执定位可观察任务。普通 shell 输出和通知文本均不能成为操作入口。 */
+export function launchJob(item: TrajectoryItem, session: string, rows: SessionJob[]): SessionJob | undefined {
+  if (!session || !rows.length || (item.toolName !== 'bash' && item.toolName !== 'pwsh') ||
+    item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS || !item.callId ||
+    item.id !== 'ev-call-' + item.callId || !item.cardCall || !item.toolSingleText || item.streaming ||
+    item.toolDiffStatus === 'nested' || !item.toolCallTurn || item.toolCallTurn !== item.toolSuccessTurn ||
+    item.toolArgs.length > 32768 || item.toolOutput.length > 262144) { return undefined; }
+  const args = parseJson(item.toolArgs);
+  const command = getString(args, 'command');
+  if (!command?.trim()) { return undefined; }
+  const background = getBoolean(args, 'run_in_background');
+  const match = background === true ? /^started background job ((bash|pwsh)-[a-f0-9]{16})$/.exec(item.toolOutput) :
+    /(?:^|\n)\[still running after [^;\n]+ms; moved to background job ((bash|pwsh)-[a-f0-9]{16})\]$/.exec(item.toolOutput);
+  if (!match || match[2] !== item.toolName) { return undefined; }
+  return rows.find((job: SessionJob): boolean => job.id === match[1] && job.kind === match[2] &&
+    job.owner === session && job.label === command && job.canObserve === true &&
+    job.jobScope !== undefined && job.jobScope > 0);
+}
+
+/** .52 dsh-tool-jobs.inlineCompletionNotice 的完整正文；通知只还原静态文字，绝不发起 job/follow。 */
+export function jobNoticeResult(item: TrajectoryItem): MobileCommandResult | undefined {
+  if (item.relayKind !== 'tool-jobs' || item.kind !== TrajectoryKind.MESSAGE || item.humanPrompt ||
+    item.streaming || item.internal || item.body.length > 262144) { return undefined; }
+  const end = item.body.indexOf('\n');
+  if (end < 0 || end > 2048) { return undefined; }
+  const head = /^background job (bash|pwsh)-[a-f0-9]{16} \((bash|pwsh): (.+)\) finished \[status: (completed|failed), exit code: (-?\d{1,10})\]\. Output:$/.exec(item.body.slice(0, end));
+  if (!head || head[1] !== head[2] || item.progress !== head[1] + ' ' + head[3] + ' [status: ' + head[4] +
+    ', exit code: ' + head[5] + ']') { return undefined; }
+  let output = item.body.slice(end + 1);
+  const separator = '\n[stderr]\n';
+  const pos = output.indexOf(separator);
+  const repeated = pos > 0 && output.slice(0, pos) === output.slice(pos + separator.length);
+  if (repeated) { output = output.slice(0, pos); }
+  return { command: visibleOutput(head[3]), output: visibleOutput(output), repeated: repeated, range: '',
+    truncated: false, exit: head[5], failed: head[4] === 'failed' || head[5] !== '0', cwd: '' };
 }

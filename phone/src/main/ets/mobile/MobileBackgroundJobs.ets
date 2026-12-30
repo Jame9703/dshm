@@ -1,9 +1,9 @@
 import { MobileSheetActions } from './MobileSheetActions';
 import { jobDurationTitle, jobIsLive, jobStatusLabel, jobTickerNeeded, orderedJobs } from 'appstate';
 import type { JobOutput, SessionJob } from 'appstate';
-import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { actionButtonMaterial, copyText, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint } from './MobileTheme';
-import { copyMobileText } from './MarkdownView';
+import { maskedDisplay } from './MobileSecretDisplay';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
 function statusColor(status: string): string {
@@ -13,8 +13,122 @@ function statusColor(status: string): string {
   return Light.DANGER;
 }
 
-function jobIdentity(row: SessionJob): string {
+export function jobIdentity(row: SessionJob): string {
   return JSON.stringify([row.jobScope, row.id, row.owner, row.kind, row.startedAt]);
+}
+
+/** 列表与详情里的命令标签、状态细节、输出均只在展示/复制时脱敏，不改写模型数据。 */
+export function jobDisplayLabel(job: SessionJob): string {
+  return maskedDisplay(job.label.trim().length > 0 ? job.label : job.kind);
+}
+
+/** 独立复制入口只复制任务标签（bash 命令）；空标签不提供复制，避免把类型名当命令。 */
+export function jobCopyLabel(job: SessionJob): string {
+  return job.label.trim().length > 0 ? maskedDisplay(job.label) : '';
+}
+
+export function jobHasDetail(job: SessionJob): boolean {
+  return (job.progress !== undefined && job.progress.length > 0)
+    || (job.detail !== undefined && job.detail.length > 0 && job.detail !== 'exit code: ' + job.exitCode);
+}
+
+export function jobDisplayDetail(job: SessionJob): string {
+  if (!jobHasDetail(job)) { return ''; }
+  const raw: string = job.progress !== undefined && job.progress.length > 0 ? job.progress : (job.detail ?? '');
+  return maskedDisplay(raw);
+}
+
+/** 与 .52 TerminalBlock 的 copyText={job.label} 对齐：输出单独复制，只取当前可见且脱敏后的文本。 */
+export function jobOutputCopy(output: JobOutput | undefined, showBoth: boolean): string {
+  const data: string = output?.text ?? '';
+  const visible: string = output?.duplicateChannel && !showBoth ? data.slice(0, data.length / 2) : data;
+  return maskedDisplay(visible);
+}
+
+export interface JobCopyTicket {
+  text: string;
+  token: number;
+  kind: string;
+  target: string;
+  mode: string;
+}
+
+/**
+ * 复制入口的纯逻辑守卫：把 mounted/active、currentJob 身份、输出切换代次收在一处，
+ * 供异步复制回调判断是否已过期，避免切换输出或离开页面后弹出旧提示。
+ */
+export class JobCopyGuard {
+  private mounted: boolean = false;
+  private active: boolean = false;
+  private rows: SessionJob[] = [];
+  private outputJob: string = '';
+  private outputMode: string = 'fold';
+  private outputKey: string = '';
+  private token: number = 0;
+  private life: number = 0;
+
+  update(rows: SessionJob[], active: boolean, mounted: boolean): void {
+    const before: boolean = this.ready();
+    this.rows = rows;
+    this.active = active;
+    this.mounted = mounted;
+    if (before !== this.ready()) {
+      this.life += 1;
+      this.token += 1;
+    }
+  }
+
+  /** 返回是否切换了输出所属任务；任务切换时代次与折叠态一并重置。 */
+  syncOutput(jobId: string, phase: string, showBoth: boolean): boolean {
+    const switched: boolean = jobId !== this.outputJob;
+    this.outputJob = jobId;
+    this.outputMode = !switched && showBoth ? 'both' : 'fold';
+    const key: string = jobId ? jobId + '|' + phase + '|' + this.outputMode : '';
+    if (key !== this.outputKey) {
+      this.outputKey = key;
+      this.token += 1;
+    }
+    return switched;
+  }
+
+  private ready(): boolean {
+    return this.mounted && this.active;
+  }
+
+  private current(job: SessionJob): SessionJob | undefined {
+    const key: string = jobIdentity(job);
+    return this.rows.find((entry: SessionJob): boolean => jobIdentity(entry) === key);
+  }
+
+  labelTicket(job: SessionJob): JobCopyTicket | undefined {
+    if (!this.ready()) { return undefined; }
+    const row: SessionJob | undefined = this.current(job);
+    if (!row) { return undefined; }
+    const text: string = jobCopyLabel(row);
+    if (!text) { return undefined; }
+    return { text: text, token: this.life, kind: 'label', target: jobIdentity(row), mode: 'label' };
+  }
+
+  outputTicket(output: JobOutput | undefined, showBoth: boolean): JobCopyTicket | undefined {
+    if (!this.ready() || !output || !this.outputJob || output.jobId !== this.outputJob) { return undefined; }
+    if (!this.rows.some((entry: SessionJob): boolean => entry.id === output.jobId)) { return undefined; }
+    const mode: string = showBoth ? 'both' : 'fold';
+    if (mode !== this.outputMode) { return undefined; }
+    const text: string = jobOutputCopy(output, showBoth);
+    if (!text) { return undefined; }
+    return { text: text, token: this.token, kind: 'output', target: output.jobId, mode: mode };
+  }
+
+  acceptLabel(ticket: JobCopyTicket): boolean {
+    if (!this.ready() || ticket.kind !== 'label' || ticket.token !== this.life) { return false; }
+    return this.rows.some((entry: SessionJob): boolean => jobIdentity(entry) === ticket.target);
+  }
+
+  acceptOutput(ticket: JobCopyTicket): boolean {
+    return this.ready() && ticket.kind === 'output' && ticket.token === this.token
+      && this.outputJob === ticket.target && this.outputMode === ticket.mode
+      && this.rows.some((entry: SessionJob): boolean => entry.id === ticket.target);
+  }
 }
 
 /** 面板关闭时只解除输出订阅，不影响任务或模型自己的消费游标。 */
@@ -22,7 +136,7 @@ function jobIdentity(row: SessionJob): string {
 export struct MobileBackgroundJobs {
   @Prop @Watch('syncClock') rows: SessionJob[] = [];
   @Prop @Watch('syncClock') active: boolean = false;
-  @Prop output: JobOutput | undefined = undefined;
+  @Prop @Watch('syncOutput') output: JobOutput | undefined = undefined;
   @Prop loading: boolean = false;
   @Prop error: string = '';
   @Prop stopping: string = '';
@@ -37,10 +151,12 @@ export struct MobileBackgroundJobs {
   private timer: number = -1;
   private scroller: Scroller = new Scroller();
   private follow: boolean = true;
+  private copyGuard: JobCopyGuard = new JobCopyGuard();
   @State private showBoth: boolean = false;
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.syncOutput();
     this.syncClock();
   }
 
@@ -50,6 +166,7 @@ export struct MobileBackgroundJobs {
   }
 
   private syncClock(): void {
+    this.copyGuard.update(this.rows, this.active, this.mounted);
     const tick: boolean = this.mounted && this.active && jobTickerNeeded(this.rows);
     if (!tick && this.timer >= 0) {
       clearInterval(this.timer);
@@ -61,9 +178,51 @@ export struct MobileBackgroundJobs {
     }
   }
 
+  private syncOutput(): void {
+    const out: JobOutput | undefined = this.output;
+    const jobId: string = out ? out.jobId : '';
+    let phase: string = '';
+    if (out) {
+      phase = out.loading ? 'loading' : out.error ? 'error' : out.done ? 'done' : 'stream';
+    }
+    this.copyGuard.update(this.rows, this.active, this.mounted);
+    const switched: boolean = this.copyGuard.syncOutput(jobId, phase, this.showBoth);
+    if (switched) {
+      this.showBoth = false;
+      this.follow = true;
+    }
+  }
+
+  private toggleStreams(): void {
+    this.showBoth = !this.showBoth;
+    this.syncOutput();
+  }
+
   private currentJob(job: SessionJob): SessionJob | undefined {
     const key: string = jobIdentity(job);
     return this.rows.find((entry: SessionJob): boolean => jobIdentity(entry) === key);
+  }
+
+  private copyLabel(job: SessionJob): void {
+    const ticket: JobCopyTicket | undefined = this.copyGuard.labelTicket(job);
+    if (!ticket) { return; }
+    copyText(ticket.text).then((ok: boolean): void => {
+      if (!this.copyGuard.acceptLabel(ticket)) { return; }
+      this.getUIContext().getPromptAction().showToast({
+        message: ok ? $r('app.string.chat_copy_ok') : $r('app.string.chat_copy_error')
+      });
+    }).catch((_err: Object): void => {});
+  }
+
+  private copyOutput(): void {
+    const ticket: JobCopyTicket | undefined = this.copyGuard.outputTicket(this.output, this.showBoth);
+    if (!ticket) { return; }
+    copyText(ticket.text).then((ok: boolean): void => {
+      if (!this.copyGuard.acceptOutput(ticket)) { return; }
+      this.getUIContext().getPromptAction().showToast({
+        message: ok ? $r('app.string.chat_copy_ok') : $r('app.string.chat_copy_error')
+      });
+    }).catch((_err: Object): void => {});
   }
 
   private inspect(job: SessionJob): void {
@@ -83,7 +242,7 @@ export struct MobileBackgroundJobs {
     if (!this.active || !this.mounted || !this.stopEnabled(job)) { return; }
     this.getUIContext().showAlertDialog({
       title: $r('app.string.mobile_jobs_confirm'),
-      message: job.label || job.kind,
+      message: jobDisplayLabel(job),
       primaryButton: { value: $r('app.string.mobile_jobs_keep'), action: (): void => {} },
       secondaryButton: {
         value: $r('app.string.mobile_jobs_stop'),
@@ -117,13 +276,30 @@ export struct MobileBackgroundJobs {
     Row({ space: 10 }) {
       WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 21, color: statusColor(job.status), strokeWidth: 1.2 })
       Column({ space: 4 }) {
-        Text(job.label || job.kind)
-          .fontColor(Light.TEXT)
-          .fontWeight(FontWeight.Medium)
-          .fontSize(15)
-          .lineHeight(21)
-          .maxLines(this.output ? 6 : 2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 4 }) {
+          Text(jobDisplayLabel(job))
+            .fontColor(Light.TEXT)
+            .fontWeight(FontWeight.Medium)
+            .fontSize(15)
+            .lineHeight(21)
+            .maxLines(this.output ? 6 : 2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (jobCopyLabel(job).length > 0) {
+            Button({ type: ButtonType.Circle }) {
+              WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 15, color: Light.TEXT_SECONDARY, strokeWidth: 1.2 })
+            }
+            .width(32)
+            .height(32)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .focusOnTouch(false)
+            .accessibilityText($r('app.string.mobile_jobs_copy_label'))
+            .onClick((): void => { this.copyLabel(job); })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
         Row({ space: 7 }) {
           Text(jobStatusLabel(job.status))
             .fontColor(statusColor(job.status))
@@ -137,8 +313,8 @@ export struct MobileBackgroundJobs {
               .fontColor(Light.TEXT_SECONDARY)
           }
         }
-        if (job.progress || (job.detail && job.detail !== 'exit code: ' + job.exitCode)) {
-          Text(job.progress || job.detail || '')
+        if (jobHasDetail(job)) {
+          Text(jobDisplayDetail(job))
             .fontColor(Light.TEXT_SECONDARY)
             .fontSize(12)
             .maxLines(this.output ? 6 : 2)
@@ -178,8 +354,7 @@ export struct MobileBackgroundJobs {
   }
 
   private visibleOutput(): string {
-    const data: string = this.output?.text ?? '';
-    return this.output?.duplicateChannel && !this.showBoth ? data.slice(0, data.length / 2) : data;
+    return jobOutputCopy(this.output, this.showBoth);
   }
 
   @Builder
@@ -201,7 +376,7 @@ export struct MobileBackgroundJobs {
           .fontSize(13)
           .fontColor(Light.ACCENT)
           .backgroundColor(Color.Transparent)
-          .onClick((): void => { copyMobileText(this.getUIContext(), this.visibleOutput()); })
+          .onClick((): void => { this.copyOutput(); })
       }
     }
     .width('100%')
@@ -217,7 +392,7 @@ export struct MobileBackgroundJobs {
         .fontColor(Light.ACCENT)
         .padding({ top: 8, bottom: 8 })
         .width('100%')
-        .onClick((): void => { this.showBoth = !this.showBoth; })
+        .onClick((): void => { this.toggleStreams(); })
     }
     Scroll(this.scroller) {
       Text(this.visibleOutput() || (this.output?.done ? $r('app.string.mobile_jobs_no_output') : $r('app.string.mobile_jobs_wait')))

@@ -4,6 +4,7 @@
  */
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord } from 'connection';
 import { PROJECTION_AGENT_PRESET, PROJECTION_CONVERSATION_CONTINUATION, PROJECTION_GOAL, PROJECTION_INBOX, PROJECTION_MODEL_SELECTION, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_USER_QUESTIONS } from 'dshcompat';
+import type { SessionJob } from './Jobs';
 import type { ModelSelection } from './Settings';
 import { projectQueuedItems } from './Wire';
 import type { QueuedAttachmentProjector, QueuedItem, SessionQueuedItem } from './Wire';
@@ -796,6 +797,34 @@ export class SessionActivity {
     }
   }
 
+  /** 任务列表不含 toolCall，使用同一会话真实注册事件核对，不能仅凭终端输出中的编号。 */
+  private registeredJobs?: Map<string, string>;
+
+  private noteJob(event: Object): void {
+    const type = getString(event, 'type');
+    if (type !== 'job/registered' && type !== 'job/settled') { return; }
+    const data = getRecord(event, 'data');
+    const tool = getRecord(data, 'toolCall');
+    const call = getString(tool, 'callId');
+    const id = getString(data, 'jobId');
+    const kind = getString(data, 'kind');
+    const owner = getString(data, 'owner');
+    const label = getString(data, 'label');
+    const start = getNumber(data, 'startedAt');
+    if (!call || call.length > 256 || call !== getString(tool, 'rootCallId') ||
+      !id || id.length > 96 || !owner || owner.length > 256 || !label || label.length > 32768 ||
+      (kind !== 'bash' && kind !== 'pwsh') || start === undefined || !Number.isSafeInteger(start) || start < 0) { return; }
+    if (!this.registeredJobs) { this.registeredJobs = new Map<string, string>(); }
+    const previous = this.registeredJobs.get(id);
+    if (previous === undefined && this.registeredJobs.size >= 512) { return; }
+    const identity = JSON.stringify([owner, kind, call, label, start]);
+    this.registeredJobs.set(id, previous !== undefined && previous !== identity ? '' : identity);
+  }
+
+  matchesJobCall(row: SessionJob, call: string): boolean {
+    return this.registeredJobs?.get(row.id) === JSON.stringify([row.owner, row.kind, call, row.label, row.startedAt]);
+  }
+
   private noteInherited(event: Object): void {
     if (getString(event, 'type') !== 'session/end-seed') { return; }
     const data: Object | undefined = getRecord(event, 'data');
@@ -880,6 +909,7 @@ export class SessionActivity {
       this.acceptRetryEvent(event);
       this.acceptTodoEvent(event);
       this.noteInherited(event);
+      this.noteJob(event);
       if (this.headOpen) { this.rememberHead(event); }
       meter.accept(event, this.replyTokens, this.replyForkSeq, this.replyUsage);
     }
@@ -902,6 +932,7 @@ export class SessionActivity {
     this.acceptRetryEvent(value);
     this.acceptTodoEvent(value);
     this.noteInherited(value);
+    this.noteJob(value);
     // follow 可能先于 control 到达；新一轮已开始时不要再呈现上一轮的重试入口。
     if (getString(value, 'type') === 'turn/start') {
       this.retireRetry(getNumber(value, 'seq') ?? -1);

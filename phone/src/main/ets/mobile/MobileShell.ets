@@ -59,6 +59,7 @@ import {
   formatAccountBalance,
   formatBytes,
   jobCountLabel,
+  jobStatusLabel,
   liveJobCount,
   makeItem,
   parseSettingInput,
@@ -244,7 +245,7 @@ import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './Mobi
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import { MobileCommandCard } from './MobileCommandCard';
-import { mobileCommandResult } from './MobileCommandResult';
+import { jobNoticeResult, launchJob, mobileCommandResult } from './MobileCommandResult';
 import type { MobileCommandResult } from './MobileCommandResult';
 import { MobileFileResultCard } from './MobileFileResultCard';
 import { mobileFileResult } from './MobileFileResult';
@@ -16652,6 +16653,44 @@ export struct MobileShell {
     };
   }
 
+  private launchTarget(item: TrajectoryItem): SessionJob | undefined {
+    if (!this.snap.connected || this.snap.subagentReadOnly || !this.isToolExpanded(item.id)) { return undefined; }
+    const row = launchJob(item, this.composerSession, this.snap.jobs);
+    return row && this.hub.matchesJobCall(row, item.callId) ? row : undefined;
+  }
+
+  private inspectLaunchedJob(item: TrajectoryItem, job: SessionJob): () => void {
+    const key = this.composerKey;
+    const generation = this.connectGeneration;
+    const host = this.activeHostId;
+    const root = this.messageWorkspace;
+    return (): void => {
+      if (!this.appForegroundActive || this.sheet || this.pendingSheetVisible ||
+        !this.inlineToolResultCurrent(item, key, generation, host, root)) { return; }
+      const row = this.launchTarget(item);
+      if (!row || row.id !== job.id || row.jobScope !== job.jobScope || row.startedAt !== job.startedAt) { return; }
+      this.openTurnPanel('backgroundJobs');
+      if (this.sheet === 'backgroundJobs' && !this.hub.openJobOutput(row)) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_jobs_unavailable') });
+      }
+    };
+  }
+
+  @Builder
+  LaunchTargetButton(item: TrajectoryItem, job: SessionJob | undefined) {
+    if (job) {
+      Button() {
+        Row({ space: 8 }) {
+          WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 17, color: Light.ACCENT })
+          Text($r('app.string.mobile_jobs_output')).fontSize(14).fontColor(Light.TEXT).layoutWeight(1)
+          Text(jobStatusLabel(job.status)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_TERTIARY])
+        }.width('100%').padding({ left: 12, right: 12 })
+      }.height(44).width('100%').borderRadius(13).backgroundColor(Light.SURFACE_ALT)
+        .focusOnTouch(false).id('mobile-open-job-output').onClick(this.inspectLaunchedJob(item, job))
+    }
+  }
+
   @Builder
   InlineFileResultBody(item: TrajectoryItem, result: MobileFileResult | undefined) {
     if (result !== undefined) {
@@ -16732,7 +16771,9 @@ export struct MobileShell {
               if (this.snap.trajectory.includes(item)) { this.openSessionTerminal(); }
             })
         }
-        if (this.manualOfficeTarget(item)) {
+        if (this.launchTarget(item)) {
+          this.LaunchTargetButton(item, this.launchTarget(item))
+        } else if (this.manualOfficeTarget(item)) {
           this.OfficeToolLink(item, this.manualOfficeTarget(item))
         } else if (this.expandedFileResult(item) === undefined &&
           this.toolFileTarget(item) !== undefined && !this.itemHasPreviewImage(item)) {
@@ -17766,7 +17807,8 @@ export struct MobileShell {
   }
 
   private toolRawToggle(item: TrajectoryItem): boolean {
-    return this.expandedFileResult(item) !== undefined || this.expandedCommandResult(item) !== undefined ||
+    return this.launchTarget(item) !== undefined || this.expandedFileResult(item) !== undefined ||
+      this.expandedCommandResult(item) !== undefined ||
       hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
       this.manualOfficeTarget(item) !== undefined;
   }
@@ -18429,16 +18471,29 @@ export struct MobileShell {
           .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
       }
       .width('100%')
-      Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body))
-        : entry.item.relayKind === 'tool-jobs' && entry.item.progress && !this.isToolExpanded(entry.id)
-        ? entry.item.progress : entry.body)
-        .fontSize(14)
-        .lineHeight(21)
-        .fontColor(Light.TEXT)
-        .maxLines(this.isToolExpanded(entry.id) ? 10000 : 3)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .copyOption(CopyOptions.LocalDevice)
-        .width('100%')
+      if (entry.item.relayKind === 'tool-jobs' && this.isToolExpanded(entry.id) && jobNoticeResult(entry.item)) {
+        this.InlineCommandResultBody(entry.item, jobNoticeResult(entry.item))
+        Button(this.isToolExpanded('raw:' + entry.id) ? $r('app.string.mobile_jobs_hide_raw') :
+          $r('app.string.mobile_jobs_show_raw')).height(36).fontSize(13)
+          .backgroundColor(Color.Transparent).fontColor(Light.ACCENT)
+          .onClick((): void => { this.toggleTool('raw:' + entry.id); })
+        if (this.isToolExpanded('raw:' + entry.id)) {
+          Text(maskedDisplay(entry.body)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+            .width('100%').copyOption(CopyOptions.LocalDevice)
+        }
+      } else {
+        Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body))
+          : entry.item.relayKind === 'tool-jobs'
+          ? maskedDisplay(entry.item.progress && !this.isToolExpanded(entry.id) ? entry.item.progress : entry.body)
+          : entry.body)
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor(Light.TEXT)
+          .maxLines(this.isToolExpanded(entry.id) ? 10000 : 3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(CopyOptions.LocalDevice)
+          .width('100%')
+      }
     }
     .padding(13)
     .width('100%')
@@ -29361,6 +29416,29 @@ export struct MobileShell {
   }
 
   private compactFeatureHeight(): number {
+    if (this.sheet === 'backgroundJobs') {
+      const frame = this.sheetFrameHeight(false);
+      const jobs = this.snap.jobs;
+      const output = this.snap.jobOutput;
+      if (output) {
+        // 运行期间保持视口高度稳定。结束后按行收紧，长命令和异常仍预留完整滚动区。
+        if (output.error || output.truncated || (!output.done && !output.loading)) { return 620; }
+        const job = jobs.find((item: SessionJob): boolean => item.id === output.jobId);
+        if (!job || job.status === 'running' || job.status === 'stopping' || job.progress ||
+          (job.detail && job.detail !== 'exit code: ' + job.exitCode)) { return 620; }
+        const command = Math.max(1, this.sheetLines(job.label, 15, 164, 6));
+        const lines = this.sheetLines(output.text, 13, 82, 16);
+        return frame + 216 + (command - 1) * 21 + (output.duplicateChannel ? 40 : 0) + 20 * Math.max(0, lines - 2);
+      }
+      if (!jobs.length) { return frame + (this.snap.jobsError ? 182 : 108); }
+      if (jobs.length > 4) { return 620; }
+      let height = frame + 26;
+      for (const job of jobs) {
+        height += 96 + (job.progress || (job.detail && job.detail !== 'exit code: ' + job.exitCode) ? 40 : 0) +
+          (this.sheetLines(job.label, 15, 196, 2) > 1 ? 21 : 0);
+      }
+      return height;
+    }
     if (this.sheet === 'moss') { return this.sheetFrameHeight(false) + 218; }
     const base = this.sheetFrameHeight(false);
     if (this.sheet === 'model') {

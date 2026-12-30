@@ -142,6 +142,15 @@ function replay(shell) {
     assert.equal(ui.harmonyPage, page);
     assert.ok(height('harmony') < harmony);
   }
+  ui.snap.jobs = [{id:'demo',label:'echo demo',status:'completed'}];
+  fit('单任务',height('backgroundJobs'),220,253);
+  ui.snap.jobOutput = {jobId:'demo',text:'demo',done:true,duplicateChannel:true};
+  fit('短输出',height('backgroundJobs'),365,395);
+  ui.snap.jobOutput.text = 'long\n'.repeat(90);
+  assert.equal(height('backgroundJobs'),620);
+  ui.snap.jobOutput = {jobId:'demo',text:'demo',done:false};
+  assert.equal(height('backgroundJobs'),620);
+  ui.snap.jobOutput = undefined;
   fit('MOSS', height('moss'), 325, 340);
   fit('账号入口', height('account'), 415, 450);
   assert.equal(height('account', { accountWebUrl: 'qa' }), 760);
@@ -186,6 +195,7 @@ if (process.argv.includes('--self-test')) {
     ['Math.max(1, rows) * 57', '56'],
     ['this.sheetFrameHeight(writable)', 'this.sheetFrameHeight(true)'],
     ['this.openNativeCloudSync();', '', 'openHarmonyPage'],
+    ['output.duplicateChannel ? 40 : 0', '0'],
     ['this.ossCode ? 136 : 0', '0'],
     ['this.shellWidth < 374 ? 45 : 0', '0'],
     ['this.keyboardOpen && ((this.sheet', 'false && ((this.sheet'],

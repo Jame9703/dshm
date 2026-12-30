@@ -7973,6 +7973,10 @@ export class SessionHub {
     this.notify();
   }
 
+  matchesJobCall(row: SessionJob, call: string): boolean {
+    return row.owner === this.selectedSessionId && this.activity.matchesJobCall(row, call);
+  }
+
   openJobOutput(job: SessionJob): boolean {
     return this.backgroundJobs?.openOutput(job) ?? false;
   }

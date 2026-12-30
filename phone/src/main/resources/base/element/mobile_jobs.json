@@ -57,6 +57,10 @@
       "value": "复制输出"
     },
     {
+      "name": "mobile_jobs_copy_label",
+      "value": "复制命令"
+    },
+    {
       "name": "mobile_jobs_no_output",
       "value": "此任务没有输出"
     },
