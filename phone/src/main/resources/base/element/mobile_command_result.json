@@ -9,9 +9,6 @@
     { "name": "mobile_run_collapse", "value": "收起" },
     { "name": "mobile_run_expand", "value": "展开中间 %s 行" },
     { "name": "mobile_run_duplicate", "value": "已合并重复输出" },
-    { "name": "mobile_run_empty", "value": "无输出" },
-    { "name": "mobile_result_grep", "value": "已搜索内容" },
-    { "name": "mobile_result_glob", "value": "已查找文件" },
-    { "name": "mobile_result_read", "value": "已读取文件" }
+    { "name": "mobile_run_empty", "value": "无输出" }
   ]
 }

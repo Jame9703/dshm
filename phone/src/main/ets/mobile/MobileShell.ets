@@ -249,6 +249,9 @@ import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './Mobi
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import type { PictureHandle, PictureLoad } from './MobileReplyPicture';
+import { MobileTerminalReceiptCard } from './MobileTerminalReceiptCard';
+import { terminalReceipt } from './MobileTerminalReceipt';
+import type { TerminalReceiptRow } from './MobileTerminalReceipt';
 import { MobileCommandCard } from './MobileCommandCard';
 import { jobNoticeResult, launchJob, mobileCommandResult } from './MobileCommandResult';
 import type { MobileCommandResult } from './MobileCommandResult';
@@ -466,6 +469,7 @@ interface MobileSessionLaunch {
 }
 
 interface InlineCommandResultEntry {
+  receipt: TerminalReceiptRow[] | undefined;
   id: string;
   callId: string;
   toolName: string;
@@ -16532,9 +16536,6 @@ export struct MobileShell {
       if (!this.activeHostId && item.toolName === 'doc_reveal' && officeTarget(item, this.messageWorkspace)) {
         return localized(ctx, $r('app.string.mobile_reveal_open'));
       }
-      if (item.toolName === 'grep') { return localized(ctx, $r('app.string.mobile_result_grep')); }
-      if (item.toolName === 'glob') { return localized(ctx, $r('app.string.mobile_result_glob')); }
-      if (item.toolName === 'read') { return localized(ctx, $r('app.string.mobile_result_read')); }
       if (item.toolName === 'doc_search') { return this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_searched'))); }
       if (item.toolName === 'doc_read') { return this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_read'))); }
       if (item.toolName === 'doc_outline') { return this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_listed'))); }
@@ -16570,7 +16571,11 @@ export struct MobileShell {
 
   private activitySymbol(item: TrajectoryItem): Resource {
     if (item.kind === TrajectoryKind.TOOL) {
-      return isCommandTool(item) ? $r('sys.symbol.code') : $r('sys.symbol.wrench_and_screwdriver');
+      if (item.toolName === 'grep' || item.toolName === 'glob') { return $r('sys.symbol.magnifyingglass'); }
+      if (item.toolName === 'read_image') { return $r('sys.symbol.picture'); }
+      if (item.toolName === 'read' || item.toolName === 'write' || item.toolName === 'edit' ||
+        item.toolName.startsWith('doc_')) { return $r('sys.symbol.doc_text'); }
+      return $r('sys.symbol.wrench_and_screwdriver');
     }
     if (item.kind === TrajectoryKind.DELIVERABLE) {
       return $r('sys.symbol.doc_text');
@@ -16642,6 +16647,10 @@ export struct MobileShell {
 
   /** 仅在已展开时投影命令回执；缓存同一轨迹条目的投影，保持卡片状态稳定。 */
   private expandedCommandResult(item: TrajectoryItem): MobileCommandResult | undefined {
+    return this.commandEntry(item)?.result;
+  }
+
+  private commandEntry(item: TrajectoryItem): InlineCommandResultEntry | undefined {
     if (!this.isToolExpanded(item.id)) {
       return undefined;
     }
@@ -16660,14 +16669,16 @@ export struct MobileShell {
       cached.cardCall === cardCall && cached.toolSingleText === singleText &&
       cached.streaming === streaming && cached.toolDiffStatus === diffStatus &&
       cached.terminalCwd === cwd) {
-      return cached.result;
+      return cached;
     }
     const result: MobileCommandResult | undefined = mobileCommandResult(item);
-    this.inlineCommandResults.set(item, { id: item.id, callId: item.callId, toolName: item.toolName,
+    const entry: InlineCommandResultEntry = { receipt: terminalReceipt(item),
+      id: item.id, callId: item.callId, toolName: item.toolName,
       toolState: item.toolState, toolArgs: item.toolArgs, toolOutput: item.toolOutput,
       toolCallTurn: callTurn, toolSuccessTurn: successTurn, cardCall: cardCall, toolSingleText: singleText,
-      streaming: streaming, toolDiffStatus: diffStatus, terminalCwd: cwd, result: result });
-    return result;
+      streaming: streaming, toolDiffStatus: diffStatus, terminalCwd: cwd, result: result };
+    this.inlineCommandResults.set(item, entry);
+    return entry;
   }
 
   /** 卡片回调绑定渲染时的会话、主机与工作区，并确认条目仍在两份当前轨迹中。 */
@@ -16791,6 +16802,8 @@ export struct MobileShell {
       Row({ space: 6 }) {
         if (item.kind === TrajectoryKind.GOAL || item.toolName === 'create_goal' || item.toolName === 'get_goal' || item.toolName === 'update_goal') {
           WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })
+        } else if (isCommandTool(item)) {
+          WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 15, color: this.activityColor(item) })
         } else {
           SymbolGlyph(this.activitySymbol(item))
             .fontSize(15)
@@ -16822,15 +16835,6 @@ export struct MobileShell {
         this.ToolImageGallery(item)
       }
       if (this.isToolExpanded(item.id)) {
-        if ((item.toolName === 'terminal_open' || item.toolName === 'terminal_send' ||
-          item.toolName === 'terminal_list' || item.toolName === 'terminal_read') &&
-          item.toolState !== ToolState.FAILED && !this.snap.subagentReadOnly && !this.archiveSendBlocked()) {
-          Button($r('app.string.mobile_terminal_view')).fontSize(14).fontColor(Light.ACCENT).height(38)
-            .backgroundColor(Light.ACCENT_SOFT)
-            .onClick((): void => {
-              if (this.snap.trajectory.includes(item)) { this.openSessionTerminal(); }
-            })
-        }
         if (this.launchTarget(item)) {
           this.LaunchTargetButton(item, this.launchTarget(item))
         } else if (this.manualOfficeTarget(item)) {
@@ -16867,14 +16871,27 @@ export struct MobileShell {
           this.InlineFileResultBody(item, this.expandedFileResult(item))
         } else if (this.expandedCommandResult(item) !== undefined) {
           this.InlineCommandResultBody(item, this.expandedCommandResult(item))
+        } else if (this.commandEntry(item)?.receipt !== undefined) {
+          MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [],
+            codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
         }
-        if (this.toolRawToggle(item)) {
-          Button(this.isToolExpanded('raw:' + item.id) ? $r('app.string.mobile_jobs_hide_raw') : $r('app.string.mobile_jobs_show_raw'))
-            .height(38)
-            .fontSize(13)
-            .fontColor(Light.ACCENT)
-            .backgroundColor(Color.Transparent)
-            .onClick((): void => { this.toggleTool('raw:' + item.id); })
+        if (this.toolRawToggle(item) || this.showTerminalAction(item)) {
+          Row() {
+            if (this.toolRawToggle(item)) {
+              Button(this.isToolExpanded('raw:' + item.id) ? $r('app.string.mobile_jobs_hide_raw') : $r('app.string.mobile_jobs_show_raw'))
+                .height(38).fontSize(13).fontColor(Light.ACCENT)
+                .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+                .onClick((): void => { this.toggleTool('raw:' + item.id); })
+            }
+            if (this.showTerminalAction(item)) {
+              Blank()
+              Button($r('app.string.mobile_terminal_view')).fontSize(13).fontColor(Light.ACCENT).height(38)
+                .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+                .onClick((): void => {
+                  if (this.snap.trajectory.includes(item) && this.showTerminalAction(item)) { this.openSessionTerminal(); }
+                })
+            }
+          }.width('100%')
         }
         if (this.toolRawVisible(item)) {
           if (repeatedCommandOutput(item).length > 0) {
@@ -17903,9 +17920,16 @@ export struct MobileShell {
     return officeTarget(item, this.messageWorkspace, true, false);
   }
 
+  private showTerminalAction(item: TrajectoryItem): boolean {
+    return (item.toolName === 'terminal_open' || item.toolName === 'terminal_send' ||
+      item.toolName === 'terminal_list' || item.toolName === 'terminal_read') &&
+      item.toolState !== ToolState.FAILED && item.toolState !== ToolState.REJECTED &&
+      !this.snap.subagentReadOnly && !this.archiveSendBlocked();
+  }
+
   private toolRawToggle(item: TrajectoryItem): boolean {
     return this.launchTarget(item) !== undefined || this.expandedFileResult(item) !== undefined ||
-      this.expandedCommandResult(item) !== undefined ||
+      this.expandedCommandResult(item) !== undefined || this.commandEntry(item)?.receipt !== undefined ||
       hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
       this.manualOfficeTarget(item) !== undefined;
   }

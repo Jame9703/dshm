@@ -76,6 +76,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileOfficePreview.ets',
   'mobile/MobileOfficeReveal.ets',
   'mobile/MobileAnsi.ets',
+  'mobile/MobileTerminalReceipt.ets',
+  'mobile/MobileTerminalReceiptCard.ets',
   'mobile/MobileCommandCard.ets',
   'mobile/MobileCommandResult.ets',
   'mobile/MobileMarkdownImage.ets',

@@ -9787,7 +9787,9 @@ function fileCardMeta(meta: Object): Object | undefined {
     const rows: Record<string, Object>[] = [];
     for (const match of matches) {
       const lineNumber = getNumber(match, 'lineNumber') ?? 0;
-      const line = getString(match, 'line');
+      // grep splits on LF. CRLF files retain one trailing CR in match metadata only.
+      const rawLine = getString(match, 'line');
+      const line = rawLine !== undefined && rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
       if (!Number.isSafeInteger(lineNumber) || lineNumber < 1 || line === undefined ||
         line.length > 2048 || line.length > budget || /[\r\n\x00]/.test(line)) { return undefined; }
       budget -= line.length;
@@ -10279,6 +10281,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           item.toolCallTurn = callTurn;
           const name = item.toolName;
           if ((name === 'grep' || name === 'glob' || name === 'read' ||
+            name === 'terminal_open' || name === 'terminal_list' || name === 'terminal_close' || name === 'terminal_signal' ||
             name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read') &&
             item.toolDiffStatus !== 'nested' && getString(data, 'callId') === item.callId &&
             getString(data, 'arguments') === item.toolArgs && item.toolArgs.length <= 65536 &&

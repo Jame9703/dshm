@@ -62,6 +62,21 @@ function verify(service, trajectory) {
   const grep = { shape: 'matches', total: 5, truncated: true,
     files: [{ path: 'src/a.ts', matches: [{ lineNumber: 15, line: 'hit' }] }] };
   const glob = { shape: 'paths', total: 2, truncated: false, paths: ['src/a.ts', 'lib/a.ts'] };
+  const withLine = line => ({shape:'matches',total:1,truncated:false,
+    files:[{path:'QA1544.txt',matches:[{lineNumber:1,line}]}]});
+  const crlf = withLine('Canary1544 Amber fox\r');
+  const rawReceipt = result(crlf);
+  const streamed = [];
+  appendOrMerge(streamed,project(call('grep')));
+  appendOrMerge(streamed,project(rawReceipt));
+  for (const row of [streamed[0],history([call('grep'),rawReceipt])[0]]) {
+    assert.ok(row.fileResultMeta);
+    assert.deepEqual(plain(row.fileResultMeta),withLine('Canary1544 Amber fox'));
+  }
+  assert.equal(crlf.files[0].matches[0].line,'Canary1544 Amber fox\r');
+  for (const invalid of ['a\rb','a\r\r','a\nb','a\r\n','a\0b']) {
+    assert.equal(history([call('grep'),result(withLine(invalid))])[0].fileResultMeta,undefined);
+  }
   const metas = { read: readMeta, grep, glob };
   const empty = item => {
     assert.equal(item.fileResultMeta, undefined);
@@ -149,6 +164,20 @@ function verify(service, trajectory) {
   const clean = projected('grep', noisy);
   noisy.files[0].matches[0].line = 'changed';
   assert.deepEqual(plain(clean), grep);
+  for (const name of ['terminal_open','terminal_list','terminal_signal','terminal_close']) {
+    const request=call(name,{arguments:'{}'});
+    const response=result({cwd:'/qa'});
+    const live=[];
+    appendOrMerge(live,project(request));
+    appendOrMerge(live,project(response));
+    for (const row of [live[0],history([request,response])[0],history([response,request])[0]]) {
+      assert.equal(row.cardCall,true,name);
+      assert.equal(row.toolSingleText,true,name);
+      assert.equal(row.terminalCwd,undefined);
+      assert.equal(row.fileResultMeta,undefined);
+    }
+    empty(history([request,result({}, {}, {turn:3})])[0]);
+  }
   for (const name of ['bash', 'pwsh', 'terminal_send', 'terminal_read']) {
     const head = project(call(name));
     const terminal = (cwd, content = [text('body')]) => project(result({ cwd }, { content }));
@@ -182,10 +211,12 @@ if (process.argv.includes('--self-test')) {
     [hub, 'budget -= text.length;', ''],
     [hub, 'paths.length > 100', 'false'],
     [hub, 'paths.length > total', 'false'],
+    [hub, 'rawLine.slice(0, -1)', 'rawLine'],
     [hub, 'count + matches.length > 250', 'false'],
     [hub, 'lineNumber < 1 || line === undefined', 'line === undefined'],
     [hub, 'count > total || (!truncated && count !== total)', 'count > total'],
     [hub, 'isRecord(parseJson(item.toolArgs))', 'true'],
+    [hub, "name === 'terminal_open' || name === 'terminal_list'", 'false'],
     [hub, "name === 'terminal_read') &&", 'false) &&'],
     [hub, "getString(resultMessage, 'toolCallId') === item.callId", 'true'],
     [hub, "getString(data, 'callId') === item.callId) &&", 'true) &&'],

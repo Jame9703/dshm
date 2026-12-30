@@ -36,7 +36,7 @@ const deps = [
 ].join('\n');
 function verify(source) {
   const activity = functions(source, ['isCommandTool', 'activityLine', 'commandLine', 'activityVerb',
-    'activitySummary', 'repeatedCommandOutput', 'activityDetail']);
+    'builtInStep', 'activitySummary', 'repeatedCommandOutput', 'activityDetail']);
   const { makeItem, isCommandTool, activitySummary, activityDetail } = runInNewContext(
     stripTypeScriptTypes(deps + '\n' + activity) + '\n({ makeItem, isCommandTool, activitySummary, activityDetail })', {
       ToolKind: enumOf(tools, 'ToolKind'), ToolState: enumOf(trajectory, 'ToolState'),
@@ -55,6 +55,22 @@ function verify(source) {
   ]) {
     assert.equal(activitySummary(tool(args)), '已运行 ' + title);
   }
+  const summary = (toolName,args,state='success') => activitySummary({
+    ...tool(JSON.stringify(args)), toolName, toolState:state
+  });
+  assert.equal(summary('terminal_open',{name:'Juniper',type:'shell'}),'创建终端 · Juniper');
+  assert.equal(summary('terminal_send',{sessionId:'pty-1',text:'private input'}),'发送终端输入 · pty-1');
+  assert.equal(summary('terminal_read',{sessionId:'pty-2'},'running'),'运行中 · 读取终端 · pty-2');
+  assert.equal(summary('terminal_close',{sessionId:'pty-2'},'failed'),'失败 · 关闭终端 · pty-2');
+  assert.equal(summary('terminal_signal',{sessionId:'pty-2'},'rejected'),'被拒 · 发送终端信号 · pty-2');
+  assert.equal(summary('terminal_list',{}),'终端列表');
+  assert.equal(summary('read',{file_path:'D:\\work\\中文.txt'}),'读取文件 · 中文.txt');
+  assert.equal(summary('edit',{file_path:'/data/a.txt',new_string:'hidden'}),'编辑文件 · a.txt');
+  assert.equal(summary('write',{file_path:'/data/b.txt',content:'x'.repeat(9000)}),'写入文件');
+  assert.equal(summary('read_image',{path:'/pictures/m.jpg'}),'查看图片 · m.jpg');
+  assert.equal(summary('grep',{pattern:'abc\u202e123'}),'搜索文件内容 · abc 123');
+  assert.equal(summary('glob',{pattern:'**/*.md'}),'查找文件 · **/*.md');
+  assert.equal(summary('bash',{description:'列出文件',command:'ls'}),'已运行 列出文件');
   const long = activitySummary(tool('a'.repeat(127) + '🌈' + 'b'.repeat(1000)));
   assert.ok(long.length <= 134 && long.endsWith('…') && long.isWellFormed());
   for (const [state, command, call, status] of [
@@ -114,6 +130,7 @@ function verify(source) {
 verify(helpers);
 if (process.argv.includes('--self-test')) {
   for (const [from, replacement] of [
+    ["getString(args, 'pattern')", "getString(args, 'bad')"],
     ['first === text.slice(pos + marker.length)', 'true'],
     ["'cmd', 'line'", "'cmd'"], ['args.length > 8192', 'false'],
     ['state === ToolState.REJECTED', 'false'], ['item.toolOutput.length > 0', 'false'],

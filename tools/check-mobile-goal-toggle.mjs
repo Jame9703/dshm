@@ -514,8 +514,8 @@ if (process.argv.includes('--self-test')) {
       'this.goalWriteBlocked()\n      || this.sessionGoalBusy', '渲染路径读取 hub 快照'],
     ['    if (!this.goalTargetCurrentIn(hubSnap, session, host, generation, id, revision)) {\n      return;\n    }',
       '    if (false) {\n      return;\n    }', '快捷动作未校验新鲜目标归属'],
-    ['        if (item.kind === TrajectoryKind.GOAL || item.toolName === \'create_goal\' || item.toolName === \'get_goal\' || item.toolName === \'update_goal\') {\n          WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })\n        } else {\n          SymbolGlyph(this.activitySymbol(item))\n            .fontSize(15)\n            .fontColor([this.activityColor(item)])\n        }',
-      '        SymbolGlyph(this.activitySymbol(item))\n          .fontSize(15)\n          .fontColor([this.activityColor(item)])', '目标历史行未使用 WebUI 目标图标']
+    ['WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })',
+      'SymbolGlyph(this.activitySymbol(item))', '目标历史行未使用 WebUI 目标图标']
   ];
   for (const [from, to, label] of cases) {
     const mutated = source.replace(from, to);

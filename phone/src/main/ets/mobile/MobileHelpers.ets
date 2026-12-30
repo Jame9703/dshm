@@ -909,7 +909,7 @@ function commandLine(args: string): string {
     return '';
   }
   const parsed: Object | undefined = parseJson(args);
-  const keys: string[] = ['command', 'cmd', 'line', 'script'];
+  const keys: string[] = ['description', 'command', 'cmd', 'line', 'script'];
   for (let i = 0; i < keys.length; i++) {
     const key: string = keys[i];
     const value: string = activityLine(getString(parsed, key) ?? '', true);
@@ -940,8 +940,46 @@ function activityVerb(state: ToolState, command: boolean): Resource {
   return command ? $r('app.string.chat_activity_wait_run') : $r('app.string.chat_activity_wait_call');
 }
 
+// Follow the WebUI action titles. Use arguments only as display text, never as navigation targets.
+function builtInStep(item: TrajectoryItem, context: common.Context): string {
+  let action: Resource;
+  const name = item.toolName;
+  switch (name) {
+    case 'terminal_open': action = $r('app.string.chat_step_open'); break;
+    case 'terminal_send': action = $r('app.string.chat_step_send'); break;
+    case 'terminal_read': action = $r('app.string.chat_step_read'); break;
+    case 'terminal_signal': action = $r('app.string.chat_step_signal'); break;
+    case 'terminal_list': action = $r('app.string.chat_step_list'); break;
+    case 'terminal_close': action = $r('app.string.chat_step_close'); break;
+    case 'read': action = $r('app.string.chat_step_file'); break;
+    case 'read_image': action = $r('app.string.chat_step_image'); break;
+    case 'write': action = $r('app.string.chat_step_write'); break;
+    case 'edit': action = $r('app.string.chat_step_edit'); break;
+    case 'glob': action = $r('app.string.chat_step_glob'); break;
+    case 'grep': action = $r('app.string.chat_step_grep'); break;
+    default: return '';
+  }
+  const args = item.toolArgs.length <= 8192 ? parseJson(item.toolArgs) : undefined;
+  let target = '';
+  if (name === 'grep' || name === 'glob') {
+    target = getString(args, 'pattern') ?? '';
+  } else if (name === 'terminal_open') {
+    target = getString(args, 'name') || getString(args, 'type') || '';
+  } else if (name.startsWith('terminal_')) {
+    if (name !== 'terminal_list') { target = getString(args, 'sessionId') ?? ''; }
+  } else {
+    const path = getString(args, 'file_path') || getString(args, 'path') || '';
+    target = path.substring(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  }
+  const subject = activityLine(target.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' '));
+  const prefix = item.toolState === ToolState.SUCCESS ? '' : toolStateLabel(item.toolState) + ' · ';
+  return prefix + localized(context, action) + (subject ? ' · ' + subject : '');
+}
+
 export function activitySummary(item: TrajectoryItem, context: common.Context): string {
   if (item.kind === TrajectoryKind.TOOL) {
+    const step = builtInStep(item, context);
+    if (step) { return step; }
     const command: boolean = isCommandTool(item);
     const subject: string = (command ? commandLine(item.toolArgs) : '') || activityLine(item.toolName, true)
       || localized(context, $r('app.string.chat_activity_tool'));
