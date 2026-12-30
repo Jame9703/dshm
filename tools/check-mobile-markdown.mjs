@@ -256,8 +256,13 @@ function verify(view) {
   const methods = Array.from(markdownMethods.values())
     .filter(method => method.name !== 'build' && !method.builder)
     .map(method => method.text).join('\n');
+  let lexes = 0;
   let parses = 0;
   const create = runInNewContext(stripTypeScriptTypes('() => new class {\n' + methods + '\n}'), {
+    codeRuns(text, lang) {
+      lexes++;
+      return lang === 'ts' ? [{text, kind:'plain'}] : [];
+    },
     parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable, splitTableParagraph
   });
   function newState(streaming) {
@@ -270,6 +275,23 @@ function verify(view) {
     return state;
   }
   const state = newState(false);
+  state.syntaxCache = new WeakMap();
+  const fence = {closed:false,text:'abc',lang:'ts'};
+  state.streaming = true;
+  assert.equal(state.syntaxFor(fence).length,0);
+  assert.equal(lexes,0,'未闭合的流式代码不反复着色');
+  const complete = {...fence,closed:true};
+  const runs = state.syntaxFor(complete);
+  assert.equal(state.syntaxFor(complete),runs);
+  assert.equal(lexes,1,'横滚、重绘复用已完成代码');
+  state.streaming = false;
+  assert.equal(state.syntaxFor(fence)[0].text,'abc','未闭合但已停止输出的文本可着色');
+  const other = {...complete,text:'def'};
+  assert.equal(state.syntaxFor(other)[0].text,'def','等长内容替换后不能复用旧文本');
+  assert.equal(lexes,3);
+  const unsupported = {...complete,lang:'custom'};
+  assert.equal(state.syntaxFor(unsupported),state.syntaxFor(unsupported));
+  assert.equal(lexes,4);
   state.horizontalCode = [];
   state.toggleCodeWrap('a');
   state.toggleCodeWrap('b');
@@ -369,9 +391,13 @@ function verify(view) {
   assert.match(code, /this\.toggleCodeWrap\(key\)/);
   assert.doesNotMatch(code, /block\.closed|▌/, '未闭合围栏也能切换横滚，且显示和复制内容不加合成光标');
   assert.match(code, /if \(block\.text\.length > 0\)/);
-  assert.match(code, /this.horizontalCode.includes\(key\)[\s\S]*?Scroll\(\) \{\s*Text\(block.text\)[\s\S]*?scrollable\(ScrollDirection.Horizontal\)/);
-  assert.equal((code.match(/editMenuOptions\(this\.blockMenu\(block\)\)/g) ?? []).length,2);
-  for (const content of [plain, rich, code]) {
+  assert.match(code, /this.horizontalCode.includes\(key\)[\s\S]*?Scroll\(\) \{\s*this\.codeText\(block, true\)[\s\S]*?scrollable\(ScrollDirection.Horizontal\)/);
+  const codeBody = methodOf(markdown,'codeText','MarkdownView').inner;
+  assert.match(codeBody,/Span\(run\.text\)\.fontColor\(this\.tokenColor\(run\.kind\)\)/);
+  assert.match(codeBody,/Span\(block\.text\)/);
+  assert.match(codeBody,/width\(horizontal \? undefined : '100%'\)/);
+  assert.equal((codeBody.match(/editMenuOptions\(this\.blockMenu\(block\)\)/g) ?? []).length,1);
+  for (const content of [plain, rich, codeBody]) {
     assert.match(content, /\.copyOption\(CopyOptions\.LocalDevice\)\s*\.editMenuOptions\(this\.blockMenu\(block\)\)/,
       '普通、富文本和代码块均扩展系统选区菜单');
     assert.doesNotMatch(content, /\.bindSelectionMenu\(|\.onTouch\(|\.gesture\(/, '不替换系统手势');
@@ -407,7 +433,7 @@ function verify(view) {
   assert.equal(update('重新输入').length, 1);
   assert.equal(state.blocks[0].text, '重新输入');
 
-  assert.match(code, /if \(this\.fadeStartOf\(block\) >= 0\) \{\s*this\.fadeCodeText\(block\)\s*\} else \{\s*Text\(block\.text\)/);
+  assert.match(code, /if \(this\.fadeStartOf\(block\) >= 0\) \{\s*this\.fadeCodeText\(block\)\s*\} else \{\s*this\.codeText\(block, false\)/);
   const fadeInline = methodOf(markdown, 'fadeInlineText', 'MarkdownView').inner;
   assert.match(fadeInline, /StreamFadeText\(\{[\s\S]*spans: block\.spans,\s*split: this\.fadeStartOf\(block\),\s*suffixText: ''/);
   assert.match(fadeInline, /\.width\('100%'\)/);

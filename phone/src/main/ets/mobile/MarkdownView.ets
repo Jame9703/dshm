@@ -7,6 +7,9 @@
  * 文字流换行，不需要额外布局技巧。
  */
 
+import { codeHint, codeRuns } from './MobileCodeSyntax';
+import type { CodeRun } from './MobileCodeSyntax';
+import { isNativeDark } from './MobileTheme';
 import { MobileReplyPicture } from './MobileReplyPicture';
 import type { PictureLoad } from './MobileReplyPicture';
 import { splitMarkdownPictures } from './MobileMarkdownImage';
@@ -352,6 +355,7 @@ export struct MarkdownView {
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
   @State private tableOffsets: number[] = [];
   @State private horizontalCode: string[] = [];
+  private syntaxCache: WeakMap<MdBlock, CodeRun[]> = new WeakMap<MdBlock, CodeRun[]>();
   private liveTables?: Array<LiveMarkdownTable | undefined>;
   private parsedStreaming: boolean = false;
   private parsedText: string = '';
@@ -1273,8 +1277,54 @@ export struct MarkdownView {
   }
 
   private codeLanguage(info: string): ResourceStr {
-    const token: RegExpExecArray | null = /^[\w+#-]+(?=\s|$)/.exec(info);
-    return token && token[0].length <= 32 ? token[0].toLowerCase() : $r('app.string.chat_code_label');
+    return codeHint(info) || $r('app.string.chat_code_label');
+  }
+
+  // Only mounted, complete fences pay for lexing. A still-growing fence keeps its existing fade.
+  private syntaxFor(block: MdBlock): CodeRun[] {
+    if (this.streaming && !block.closed) { return []; }
+    const previous = this.syntaxCache.get(block);
+    if (previous !== undefined) { return previous; }
+    const runs = codeRuns(block.text, block.lang);
+    this.syntaxCache.set(block, runs);
+    return runs;
+  }
+
+  private tokenColor(kind: string): string {
+    const dark = isNativeDark();
+    switch (kind) {
+      case 'keyword': return dark ? '#FAA2C1' : '#AE2258';
+      case 'number':
+      case 'constant': return dark ? '#4DABF7' : '#1768AA';
+      case 'property':
+      case 'type': return dark ? '#74C0FC' : '#185F9E';
+      case 'function': return dark ? '#B197FC' : '#6741D9';
+      case 'string':
+      case 'added': return dark ? '#69DB7C' : '#227837';
+      case 'removed': return dark ? '#FF9999' : '#B62432';
+      case 'comment': return dark ? '#ADB5BD' : '#626B76';
+      default: return this.bodyColor();
+    }
+  }
+
+  @Builder
+  codeText(block: MdBlock, horizontal: boolean) {
+    Text() {
+      if (this.syntaxFor(block).length > 0) {
+        ForEach(this.syntaxFor(block), (run: CodeRun) => {
+          Span(run.text).fontColor(this.tokenColor(run.kind))
+        }, (_run: CodeRun, index: number): string => String(index))
+      } else {
+        Span(block.text).fontColor(this.bodyColor())
+      }
+    }
+    .fontSize(this.codeSize)
+    .lineHeight(this.codeLineHeight())
+    .fontFamily(this.codeFamily)
+    .width(horizontal ? undefined : '100%')
+    .textAlign(TextAlign.Start)
+    .copyOption(CopyOptions.LocalDevice)
+    .editMenuOptions(this.blockMenu(block))
   }
 
   private toggleCodeWrap(key: string): void {
@@ -1315,13 +1365,7 @@ export struct MarkdownView {
       .width('100%')
       if (this.horizontalCode.includes(key)) {
         Scroll() {
-          Text(block.text)
-            .fontSize(this.codeSize)
-            .lineHeight(this.codeLineHeight())
-            .fontFamily(this.codeFamily)
-            .fontColor(this.bodyColor())
-            .copyOption(CopyOptions.LocalDevice)
-            .editMenuOptions(this.blockMenu(block))
+          this.codeText(block, true)
         }
         .width('100%')
         .scrollable(ScrollDirection.Horizontal)
@@ -1330,15 +1374,7 @@ export struct MarkdownView {
       } else if (this.fadeStartOf(block) >= 0) {
         this.fadeCodeText(block)
       } else {
-        Text(block.text)
-          .fontSize(this.codeSize)
-          .lineHeight(this.codeLineHeight())
-          .fontFamily(this.codeFamily)
-          .fontColor(this.bodyColor())
-          .width('100%')
-          .textAlign(TextAlign.Start)
-          .copyOption(CopyOptions.LocalDevice)
-          .editMenuOptions(this.blockMenu(block))
+        this.codeText(block, false)
       }
     }
     .width('100%')

@@ -433,11 +433,15 @@ function verify(code) {
   assert.match(inlineCompact, /\.onClick\(\(\) => \{ this\.openLink\(sp\.href\); \}\)/);
 
   const codeSrc = sliceOf(code, '  codeBlock(block: MdBlock, key: string) {', '  fadeCodeText(block: MdBlock) {', '代码块');
+  const codeBody = compact(sliceOf(code, '  codeText(block: MdBlock, horizontal: boolean) {','  private toggleCodeWrap(', '代码块正文'));
   const codeCompact = compact(codeSrc);
+  assert.match(codeCompact, /this\.codeText\(block, true\).*this\.codeText\(block, false\)/);
+  assert.equal(codeBody.match(/Text\(\) \{/g)?.length,1,'着色片段共享同一选区');
+  assert.match(codeBody, /Span\(run\.text\).*Span\(block\.text\)/);
   assert.match(codeCompact, /Text\(this\.codeLanguage\(block\.lang\)\) .*?\.copyOption\(CopyOptions\.None\)/);
   assert.equal(codeCompact.match(/\.copyOption\(CopyOptions\.None\)/g)?.length, 1, '代码语言标签不可选复制');
-  assert.equal(codeCompact.match(/\.copyOption\(CopyOptions\.LocalDevice\)/g)?.length, 2, '代码正文两分支保持独立复制');
-  assert.equal(codeCompact.match(/\.editMenuOptions\(this\.blockMenu\(block\)\)/g)?.length, 2);
+  assert.equal(codeBody.match(/\.copyOption\(CopyOptions\.LocalDevice\)/g)?.length, 1, '代码正文两分支共用同一复制控件');
+  assert.equal(codeBody.match(/\.editMenuOptions\(this\.blockMenu\(block\)\)/g)?.length, 1);
   assert.match(codeCompact, /\.onClick\(\(\) => \{ copyMobileText\(this\.getUIContext\(\), block\.text\); \}\)/);
   assert.match(codeCompact, /else if \(this\.fadeStartOf\(block\) >= 0\) \{ this\.fadeCodeText\(block\) \}/);
 
