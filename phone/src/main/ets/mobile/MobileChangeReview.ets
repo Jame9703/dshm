@@ -4,6 +4,7 @@
  * 差异在既有系统全高沉浸浮窗内部只读呈现：仅渲染纯文本，不执行、不加载任何外部内容，
  * 不展示绝对路径；文件行由 List + LazyForEach 按需构建，避免长 diff 整表重排。
  */
+import { RowListDataSource } from './MobileModels';
 import { MobileSheetActions } from './MobileSheetActions';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeHunk, TurnChangeSummary } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
@@ -17,6 +18,12 @@ const MAX_LABEL_CHARS: number = 200;
 const UNSAFE_CHARS: RegExp =
   /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
+export interface ChangeReading {
+  split: boolean;
+  wrap: boolean;
+  first: number;
+}
+
 interface ReviewRow {
   key: string;
   kind: string;
@@ -25,6 +32,8 @@ interface ReviewRow {
   sign: string;
   text: string;
   hunkNo: number;
+  beforeText?: string;
+  afterText?: string;
 }
 
 class ReviewView {
@@ -38,6 +47,8 @@ class ReviewView {
   index: number = 0;
   total: number = 0;
   rows: ReviewRow[] = [];
+  loadedAfter: boolean = false;
+  previewLine: number = 1;
 }
 
 function escapeControl(text: string): string {
@@ -99,41 +110,34 @@ function diffMatches(diff: TurnChangeDiff, file: TurnChangeFile): boolean {
   return diff.kind === 'text' && !file.binary && !file.oversized;
 }
 
-class ReviewRowDataSource implements IDataSource {
-  private items: ReviewRow[] = [];
-  private listeners: DataChangeListener[] = [];
-
-  totalCount(): number {
-    return this.items.length;
-  }
-
-  getData(index: number): ReviewRow {
-    return this.items[index];
-  }
-
-  registerDataChangeListener(listener: DataChangeListener): void {
-    if (this.listeners.indexOf(listener) < 0) {
-      this.listeners.push(listener);
+// Pair adjacent removal/addition runs only within a hunk. Context stays aligned.
+function sideBySide(rows: ReviewRow[]): ReviewRow[] {
+  const result: ReviewRow[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const first = rows[i];
+    if (first.kind !== 'add' && first.kind !== 'del') {
+      result.push(first);
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < rows.length && rows[i].kind === 'del') { i++; }
+    const middle = i;
+    while (i < rows.length && rows[i].kind === 'add') { i++; }
+    const count = Math.max(middle - start, i - middle);
+    for (let n = 0; n < count; n++) {
+      const left = start + n < middle ? rows[start + n] : undefined;
+      const right = middle + n < i ? rows[middle + n] : undefined;
+      result.push({ key: 'pair-' + first.key + '-' + n, kind: 'pair', sign: '', text: '', hunkNo: 0,
+        oldNo: left?.oldNo ?? '', newNo: right?.newNo ?? '', beforeText: left?.text, afterText: right?.text });
     }
   }
-
-  unregisterDataChangeListener(listener: DataChangeListener): void {
-    const index: number = this.listeners.indexOf(listener);
-    if (index >= 0) {
-      this.listeners.splice(index, 1);
-    }
-  }
-
-  setData(items: ReviewRow[]): void {
-    this.items = items;
-    for (let i: number = 0; i < this.listeners.length; i++) {
-      this.listeners[i].onDataReloaded();
-    }
-  }
+  return result;
 }
 
 function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
-  total: number, toolOnly: boolean): ReviewView | undefined {
+  total: number, toolOnly: boolean, revision: number = 0): ReviewView | undefined {
   if (!diffMatches(diff, file)) {
     return undefined;
   }
@@ -142,6 +146,7 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
   view.index = index;
   view.total = total;
   view.display = safeLabel(diff.display, diff.path);
+  view.loadedAfter = diff.after === true;
   if (diff.kind === 'binary') {
     view.kind = 'binary';
     return view;
@@ -161,7 +166,10 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
   }
   const hasOld: boolean = diff.before;
   const hasNew: boolean = diff.after;
+  // LazyForEach can reuse rows across two cached diffs with identical hunk offsets.
+  const prefix = index.toString() + ':' + revision.toString() + ':';
   let emitted: number = 0;
+  let firstChange: number = 0;
   for (let h: number = 0; h < diff.hunks.length; h++) {
     if (emitted >= MAX_RENDERED_LINES) {
       view.truncated = true;
@@ -169,7 +177,7 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
     }
     const hunk: TurnChangeHunk = diff.hunks[h];
     view.rows.push({
-      key: 'h' + h + ':' + hunk.oldStart + ':' + hunk.newStart,
+      key: prefix + 'h' + h + ':' + hunk.oldStart + ':' + hunk.newStart,
       kind: toolOnly ? 'toolhunk' : 'hunk',
       oldNo: '',
       newNo: '',
@@ -194,11 +202,17 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
       let sign: string = ' ';
       if (head === '+') {
         kind = 'add';
+        if (firstChange === 0 && newNo > 0) {
+          firstChange = newNo;
+        }
         newText = hasNew ? String(newNo) : '';
         newNo++;
         sign = '+';
       } else if (head === '-') {
         kind = 'del';
+        if (firstChange === 0 && newNo > 0) {
+          firstChange = newNo;
+        }
         oldText = hasOld ? String(oldNo) : '';
         oldNo++;
         sign = '−';
@@ -209,7 +223,7 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
         newNo++;
       }
       view.rows.push({
-        key: 'l' + h + ':' + i,
+        key: prefix + 'l' + h + ':' + i,
         kind: kind,
         oldNo: oldText,
         newNo: newText,
@@ -219,7 +233,11 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
       });
       emitted++;
     }
+    if (view.truncated) {
+      break;
+    }
   }
+  view.previewLine = toolOnly || diff.coarse ? 1 : firstChange > 0 ? firstChange : 1;
   return view;
 }
 
@@ -503,10 +521,19 @@ export struct MobileChangeReview {
   @Prop @Watch('syncTarget') index: number = 0;
   loadDiff: (index: number, path: string) => Promise<TurnChangeDiff | undefined> =
     (_index: number, _path: string): Promise<TurnChangeDiff | undefined> => Promise.resolve(undefined);
+  canPreview: (index: number, path: string) => boolean = (_index: number, _path: string): boolean => false;
+  reading?: ChangeReading;
+  onPreview: (index: number, path: string, line: number, position: ChangeReading) => void =
+    (_index: number, _path: string, _line: number, _position: ChangeReading): void => {};
   @Prop codeFamily: string = 'monospace';
   @Prop codeSize: number = 13;
   @State private view: ReviewView = new ReviewView();
-  private rows: ReviewRowDataSource = new ReviewRowDataSource();
+  @State private showList: boolean = false;
+  @State private split: boolean = false;
+  @State private wrap: boolean = true;
+  private rows: RowListDataSource<ReviewRow> = new RowListDataSource<ReviewRow>();
+  private choices: RowListDataSource<TurnChangeFile> = new RowListDataSource<TurnChangeFile>();
+  private firstRow: number = 0;
   private currentIndex: number = 0;
   private active: boolean = false;
   private token: number = 0;
@@ -514,7 +541,11 @@ export struct MobileChangeReview {
 
   aboutToAppear(): void {
     this.active = true;
-    const next: number = this.clampIndex(this.index);
+    this.split = this.reading?.split ?? false;
+    this.wrap = this.reading?.wrap ?? true;
+    this.currentIndex = this.clampIndex(this.index);
+    this.firstRow = this.reading?.first ?? 0;
+    const next: number = this.currentIndex;
     this.lastTargetKey = this.targetKey(next);
     this.openFile(next);
   }
@@ -579,10 +610,20 @@ export struct MobileChangeReview {
     return localizedOr(getContext(this), $r('app.string.mobile_changes_file'), '');
   }
 
+  private fileLabel(file: TurnChangeFile): string {
+    const label: string = safeLabel(file.display, file.path);
+    if (label.length > 0) {
+      return label;
+    }
+    return localizedOr(getContext(this), $r('app.string.mobile_changes_file'), '');
+  }
+
   private openFile(index: number): void {
     this.token++;
+    this.showList = false;
     const total: number = this.summary.files.length;
     const next: number = this.clampIndex(index);
+    if (this.currentIndex !== next) { this.firstRow = 0; }
     this.currentIndex = next;
     const view = new ReviewView();
     view.index = next;
@@ -618,12 +659,12 @@ export struct MobileChangeReview {
       return;
     }
     const built: ReviewView | undefined = buildReview(result, file, index, this.summary.files.length,
-      this.summary.toolOnly === true);
+      this.summary.toolOnly === true, token);
     if (built === undefined) {
       this.showFailed(index, file);
       return;
     }
-    this.rows.setData(built.rows);
+    this.rows.setData(this.split ? sideBySide(built.rows) : built.rows);
     this.view = built;
   }
 
@@ -647,6 +688,37 @@ export struct MobileChangeReview {
 
   private retry(): void {
     this.openFile(this.view.index);
+  }
+
+  private toggleList(): void {
+    if (this.summary.files.length > 1) {
+      if (!this.showList) { this.choices.setData(this.summary.files); }
+      this.showList = !this.showList;
+    }
+  }
+
+  private canPreviewNow(): boolean {
+    if (this.view.status !== 'ready' || !this.view.loadedAfter) {
+      return false;
+    }
+    const file: TurnChangeFile | undefined = this.currentFile();
+    if (file === undefined) {
+      return false;
+    }
+    return this.canPreview(this.view.index, file.path);
+  }
+
+  private previewCurrent(): void {
+    if (!this.canPreviewNow()) {
+      return;
+    }
+    const file: TurnChangeFile | undefined = this.currentFile();
+    if (file === undefined) {
+      return;
+    }
+    this.onPreview(this.view.index, file.path, this.view.previewLine, {
+      split: this.split, wrap: this.wrap, first: this.firstRow
+    });
   }
 
   private noteLabel(): Resource {
@@ -697,24 +769,8 @@ export struct MobileChangeReview {
 
   @Builder
   ReviewHeader() {
-    Column({ space: 4 }) {
-      if (this.view.total > 1) {
-        Row({ space: 8 }) {
-          Text(this.summary.toolOnly === true
-            ? $r('app.string.mobile_changes_review_tool_turn', this.summary.turn)
-            : $r('app.string.mobile_changes_review_turn', this.summary.turn))
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          Text((this.view.index + 1) + ' / ' + this.view.total)
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-        }
-        .width('100%')
-      }
-      Row({ space: 8 }) {
+    Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Text(this.displayLabel())
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
@@ -723,14 +779,88 @@ export struct MobileChangeReview {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         if (this.view.total > 1) {
-          this.HeaderCounts(this.currentFile())
+          Text((this.view.index + 1) + '/' + this.view.total)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+          SymbolGlyph(this.showList ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+            .fontSize(11)
+            .fontColor([Light.TEXT_SECONDARY])
         }
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
+      .layoutWeight(1)
+      .padding({ left: 8, right: 6, top: 8, bottom: 8 })
+      .borderRadius(12)
+      .stateStyles({ pressed: { .backgroundColor(this.view.total > 1 ? Light.PRESS_BG : Color.Transparent) } })
+      .clickEffect(null)
+      .accessibilityGroup(true)
+      .accessibilityText(this.view.total > 1
+        ? localizedOr(getContext(this), $r('app.string.mobile_changes_pick_file_aria', this.displayLabel()), this.displayLabel())
+        : this.displayLabel())
+      .onClick((): void => {
+        this.toggleList();
+      })
+      if (this.view.total > 1) {
+        Row({ space: 8 }) {
+          this.HeaderCounts(this.currentFile())
+        }
+        .padding({ right: 4 })
+      }
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .padding({ left: 8, right: 16, top: 4, bottom: 4 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  FileListRow(file: TurnChangeFile, index: number) {
+    Row({ space: 10 }) {
+      Text(this.fileLabel(file))
+        .fontSize(14)
+        .fontWeight(index === this.view.index ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(index === this.view.index ? Light.ACCENT : Light.TEXT)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Row({ space: 8 }) {
+        this.HeaderCounts(file)
+      }
+      if (index === this.view.index) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(14)
+          .fontColor([Light.ACCENT])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .backgroundColor(index === this.view.index ? Light.ACCENT_SOFT : Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .clickEffect(null)
+    .alignItems(VerticalAlign.Center)
+    .accessibilityGroup(true)
+    .accessibilityText($r('app.string.mobile_changes_view_aria', this.fileLabel(file)))
+    .onClick((): void => {
+      this.openFile(index);
+    })
+  }
+
+  @Builder
+  FileList() {
+    List({ space: 2 }) {
+      LazyForEach(this.choices, (file: TurnChangeFile, index: number) => {
+        ListItem() {
+          this.FileListRow(file, index)
+        }
+      }, (file: TurnChangeFile, index: number): string =>
+        index + '|' + file.path + '|' + file.display + '|' + file.added + '|' + file.deleted +
+        (file.binary ? '|b' : '') + (file.oversized ? '|o' : '') + '|' + (index === this.view.index ? 'c' : ''))
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .cachedCount(8)
+    .scrollBar(BarState.Auto)
+    .padding({ left: 12, right: 12, top: 4, bottom: 8 })
   }
 
   @Builder
@@ -811,6 +941,29 @@ export struct MobileChangeReview {
   }
 
   @Builder
+  CodeText(value: string) {
+    if (this.wrap) {
+      Text(value)
+        .fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
+        .wordBreak(WordBreak.BREAK_ALL).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+    } else {
+      Scroll() {
+        Text(value).fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
+          .maxLines(1).copyOption(CopyOptions.LocalDevice)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).layoutWeight(1)
+    }
+  }
+
+  @Builder
+  DiffCell(number: string, value: string, changed: boolean, added: boolean) {
+    Row({ space: 5 }) {
+      this.RowGutter(number)
+      this.CodeText(value)
+    }.padding({ top: 4, bottom: 4, right: 5 }).layoutWeight(1).alignItems(VerticalAlign.Top)
+      .backgroundColor(changed ? (added ? Light.SUCCESS_SOFT : Light.DANGER_SOFT) : Light.SURFACE_ALT)
+  }
+
+  @Builder
   LineRow(row: ReviewRow) {
     if (row.kind === 'hunk' || row.kind === 'toolhunk') {
       Text(this.hunkLabel(row))
@@ -821,6 +974,11 @@ export struct MobileChangeReview {
         .backgroundColor(Light.ACCENT_SOFT)
         .padding({ left: 10, right: 8, top: 5, bottom: 5 })
         .wordBreak(WordBreak.BREAK_ALL)
+    } else if (this.split) {
+      Row({ space: 1 }) {
+        this.DiffCell(row.oldNo, row.beforeText ?? row.text, row.beforeText !== undefined, false)
+        this.DiffCell(row.newNo, row.afterText ?? row.text, row.afterText !== undefined, true)
+      }.width('100%').alignItems(VerticalAlign.Top)
     } else {
       Row({ space: 4 }) {
         this.RowGutter(row.oldNo)
@@ -830,12 +988,7 @@ export struct MobileChangeReview {
           .textAlign(TextAlign.Center)
           .fontSize(this.codeSize)
           .fontColor(row.kind === 'add' ? Light.SUCCESS : row.kind === 'del' ? Light.DANGER : Light.TEXT_SECONDARY)
-        Text(row.text)
-          .fontSize(this.codeSize)
-          .fontFamily(this.codeFamily)
-          .fontColor(Light.TEXT)
-          .wordBreak(WordBreak.BREAK_ALL)
-          .layoutWeight(1)
+        this.CodeText(row.text)
       }
       .alignItems(VerticalAlign.Top)
       .width('100%')
@@ -850,6 +1003,17 @@ export struct MobileChangeReview {
     if (this.view.rows.length === 0) {
       this.StatusText(this.noteLabel())
     } else {
+      Row({ space: 6 }) {
+        Button(this.split ? $r('app.string.mobile_changes_unified') : $r('app.string.mobile_changes_split'))
+          .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
+          .onClick((): void => {
+            this.split = !this.split;
+            this.rows.setData(this.split ? sideBySide(this.view.rows) : this.view.rows);
+          })
+        Button(this.wrap ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
+          .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
+          .onClick((): void => { this.wrap = !this.wrap; })
+      }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 6 })
       if (this.view.note.length > 0) {
         this.NoteBanner(this.noteLabel(), false)
       }
@@ -862,7 +1026,7 @@ export struct MobileChangeReview {
       if (this.view.clipped) {
         this.NoteBanner($r('app.string.mobile_changes_review_clipped'), true)
       }
-      List() {
+      List({ initialIndex: Math.min(this.firstRow, Math.max(0, this.rows.totalCount() - 1)) }) {
         LazyForEach(this.rows, (row: ReviewRow) => {
           ListItem() {
             this.LineRow(row)
@@ -872,6 +1036,7 @@ export struct MobileChangeReview {
       .width('100%')
       .layoutWeight(1)
       .cachedCount(6)
+      .onScrollIndex((first: number): void => { if (first >= 0) { this.firstRow = first; } })
       .scrollBar(BarState.Auto)
       .padding({ bottom: 8 })
     }
@@ -880,44 +1045,68 @@ export struct MobileChangeReview {
   @Builder
   Pager() {
     MobileSheetActions({ actionHeight: 64 }) {
-      Row({ space: 10 }) {
-        Button() {
-          Text($r('app.string.mobile_changes_review_prev'))
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(neutralText())
+      Row({ space: 8 }) {
+        if (this.view.total > 1) {
+          Button() {
+            Text($r('app.string.mobile_changes_review_prev'))
+              .fontSize(14)
+              .fontWeight(600)
+              .fontColor(neutralText())
+              .maxLines(1)
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(this.view.index > 0)
+          .opacity(this.view.index > 0 ? 1 : 0.4)
+          .accessibilityText($r('app.string.mobile_changes_review_prev_aria'))
+          .onClick((): void => {
+            this.step(-1);
+          })
         }
-        .height(44)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
-        .systemMaterial(actionButtonMaterial(neutralTint()))
-        .enabled(this.view.index > 0)
-        .opacity(this.view.index > 0 ? 1 : 0.5)
-        .accessibilityText($r('app.string.mobile_changes_review_prev_aria'))
-        .onClick((): void => {
-          this.step(-1);
-        })
         Button() {
-          Text($r('app.string.mobile_changes_review_next'))
-            .fontSize(15)
+          Text($r('app.string.mobile_changes_review_preview'))
+            .fontSize(14)
             .fontWeight(600)
             .fontColor(Color.White)
+            .maxLines(1)
         }
         .height(44)
-        .layoutWeight(1)
+        .layoutWeight(1.4)
         .padding(0)
         .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
         .systemMaterial(actionButtonMaterial(accentTint()))
-        .enabled(this.view.index + 1 < this.view.total)
-        .opacity(this.view.index + 1 < this.view.total ? 1 : 0.5)
-        .accessibilityText($r('app.string.mobile_changes_review_next_aria'))
+        .enabled(this.canPreviewNow())
+        .opacity(this.canPreviewNow() ? 1 : 0.4)
+        .accessibilityText($r('app.string.mobile_changes_review_preview_aria'))
         .onClick((): void => {
-          this.step(1);
+          this.previewCurrent();
         })
+        if (this.view.total > 1) {
+          Button() {
+            Text($r('app.string.mobile_changes_review_next'))
+              .fontSize(14)
+              .fontWeight(600)
+              .fontColor(neutralText())
+              .maxLines(1)
+          }
+          .height(44)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .enabled(this.view.index + 1 < this.view.total)
+          .opacity(this.view.index + 1 < this.view.total ? 1 : 0.4)
+          .accessibilityText($r('app.string.mobile_changes_review_next_aria'))
+          .onClick((): void => {
+            this.step(1);
+          })
+        }
       }
       .width('100%')
-      .padding({ left: 14, right: 14, top: 8, bottom: 12 })
+      .padding({ left: 12, right: 12, top: 8, bottom: 12 })
     }
   }
 
@@ -927,10 +1116,12 @@ export struct MobileChangeReview {
       Divider()
         .strokeWidth(0.5)
         .color(Light.DIVIDER)
-      if (this.summary.toolOnly === true) {
+      if (!this.showList && this.summary.toolOnly === true) {
         this.NoteBanner($r('app.string.mobile_changes_tool_note'), false)
       }
-      if (this.view.status === 'loading') {
+      if (this.showList) {
+        this.FileList()
+      } else if (this.view.status === 'loading') {
         this.LoadingView()
       } else if (this.view.status === 'failed') {
         this.FailedView()
@@ -945,9 +1136,7 @@ export struct MobileChangeReview {
       } else {
         this.StatusText($r('app.string.mobile_changes_review_missing'))
       }
-      if (this.view.total > 1) {
-        this.Pager()
-      }
+      if (!this.showList && (this.view.total > 1 || this.canPreviewNow())) { this.Pager() }
     }
     .width('100%')
     .height('100%')

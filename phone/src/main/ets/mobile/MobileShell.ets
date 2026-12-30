@@ -270,6 +270,7 @@ import { MobileThumbnail } from './MobileThumbnail';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
+import type { ChangeReading } from './MobileChangeReview';
 import { MobileCompactMarker, MobileCompactPreview } from './MobileCompactPreview';
 import { MobileReferenceEditor, mobileQuoteDisplay } from './MobileReferenceEditor';
 import { maskedDisplay, needsMask } from './MobileSecretDisplay';
@@ -1558,6 +1559,9 @@ export struct MobileShell {
   private changeReviewSeq: number = 0;
   private changeReviewTurn: number = 0;
   private changeReviewTicket: number = 0;
+  private changeEntryId: string = '';
+  private changeReading?: ChangeReading;
+  @State private changeFileTicket: number = 0;
   private changeReviewOwner: string = '';
   private changeReviewGeneration: number = -1;
   private changeReviewHost: string = '';
@@ -2039,6 +2043,7 @@ export struct MobileShell {
       this.hub.closeJobOutput();
       return;
     }
+    if (this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
       this.hub.closeFilePreview();
       return;
@@ -3760,6 +3765,9 @@ export struct MobileShell {
     }
     this.lastArchiveInputState = archiveInputBlocked ? 1 : 0;
     if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {
+      this.closeSheet();
+    }
+    if (this.changeFileTicket > 0 && this.sheet === 'files' && !this.changeFileCurrent(this.changeFileTicket)) {
       this.closeSheet();
     }
     if (this.sheet === 'changeReview' && !this.changeReviewCurrent(this.changeReviewTicket)) {
@@ -8483,6 +8491,9 @@ export struct MobileShell {
     // 改动审阅只清理自身票据与上下文，不触碰其它浮层状态。
     this.changeReviewTicket++;
     this.changeReviewSummary = undefined;
+    this.changeFileTicket = 0;
+    this.changeEntryId = '';
+    this.changeReading = undefined;
     this.changeReviewIndex = 0;
     this.changeReviewSeq = 0;
     this.changeReviewTurn = 0;
@@ -9126,6 +9137,7 @@ export struct MobileShell {
 
   /** 浮层头部是否需要返回按钮：所有子页面统一把返回收到标题栏左侧。 */
   private sheetCanGoBack(): boolean {
+    if (this.changeFileTicket > 0 && this.sheet === 'files') { return true; }
     if (this.sheet === 'officeReveal' && this.officeSource) { return true; }
     if (this.sheet === 'modelHelp') { return !this.helpReason; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) { return true; }
@@ -9173,6 +9185,7 @@ export struct MobileShell {
       this.hub.closeJobOutput();
       return;
     }
+    if (this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
       this.hub.closeFilePreview();
       return;
@@ -11254,7 +11267,7 @@ export struct MobileShell {
           this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing || !previewCurrent()) { return; }
         const live = this.hub.snapshot();
         if (live.fileFocusPath !== link.path || live.filePreview || live.fileLoading || live.fileError) { return; }
-        this.hub.openFile(link.path, name, 1).then((): void => {
+        this.hub.openFile(link.path, name, Math.max(1, link.line)).then((): void => {
           if (ticket === this.fileOpenTicket && !this.hub.snapshot().fileError) {
             this.retryFileOpen = undefined;
             this.retryFileName = '';
@@ -16986,6 +16999,7 @@ export struct MobileShell {
 
   /** 系统半模态关闭回调是否需要接管：未保存 Office 文档，或存在可返回的 toolDetail 来源。 */
   private sheetDismissHandled(): boolean {
+    if (this.sheet === 'files' && this.changeFileTicket > 0) { return true; }
     return (this.sheet === 'officeReveal' && this.officeDirty) || this.toolDetailReturnCurrent();
   }
 
@@ -17132,6 +17146,55 @@ export struct MobileShell {
       && this.changeReviewSession === this.snap.selectedSessionId;
   }
 
+  private changeFileCurrent(ticket: number): boolean {
+    const summary = this.changeReviewSummary;
+    return ticket > 0 && ticket === this.changeReviewTicket && this.changeFileTicket === ticket &&
+      this.sheet === 'files' && !!summary && summary.cwd === this.messageWorkspace &&
+      this.changeContextCurrent(this.changeReviewOwner, this.changeReviewGeneration, this.changeReviewHost,
+        this.changeReviewHostRevision, this.changeReviewSession) &&
+      this.changeEntryAllows(this.changeEntryId, this.changeReviewSeq, this.changeReviewTurn);
+  }
+
+  private changeFileAllowed(index: number, path: string): boolean {
+    const summary = this.changeReviewSummary;
+    return !!summary && !!this.messageWorkspace && summary.cwd === this.messageWorkspace &&
+      Number.isSafeInteger(index) && index >= 0 && index < summary.files.length &&
+      summary.files[index].path === path && workspaceFile(path, summary.cwd, 0) !== undefined;
+  }
+
+  private changeFilePreviewAction(): (index: number, path: string, line: number, position: ChangeReading) => void {
+    const ticket = this.changeReviewTicket;
+    return (index: number, path: string, line: number, position: ChangeReading): void => {
+      if (!this.changeReviewCurrent(ticket) || !this.changeFileAllowed(index, path) || !this.appForegroundActive ||
+        !this.featureSheetVisible || this.sheetDismissing || !this.changeEntryAllows(this.changeEntryId,
+          this.changeReviewSeq, this.changeReviewTurn)) { return; }
+      // Tool-only hunk numbers are local to the recorded fragment, not the complete file.
+      const target = this.changeReviewSummary?.toolOnly || !Number.isSafeInteger(line) || line <= 0 ? 1 : line;
+      const link = workspaceFile(path, this.messageWorkspace, target);
+      if (!link) { return; }
+      this.changeReviewIndex = index;
+      this.changeReading = position;
+      this.changeFileTicket = ticket;
+      this.openFilesSheet(link, (): boolean => this.changeFileCurrent(ticket) && this.changeFileAllowed(index, path));
+    };
+  }
+
+  private backToChangeReview(): boolean {
+    if (this.sheet !== 'files' || this.changeFileTicket <= 0) { return false; }
+    if (!this.changeFileCurrent(this.changeFileTicket)) { this.closeSheet(); return true; }
+    this.changeFileTicket = 0;
+    this.fileOpenTicket++;
+    this.retryFileOpen = undefined;
+    this.retryFileName = '';
+    this.filesOwner = '';
+    this.filesGeneration = -1;
+    this.fileLinkLine = 0;
+    this.changeReviewTicket++;
+    this.hub.closeFilePreview();
+    this.showSheet('changeReview');
+    return true;
+  }
+
   private changeEntryAllows(entryId: string, seq: number, turn: number): boolean {
     const entries: ConversationEntry[] = this.conversationEntries();
     for (let i = 0; i < entries.length; i++) {
@@ -17199,6 +17262,8 @@ export struct MobileShell {
       const safeIndex: number = Number.isSafeInteger(index) && index >= 0 && index < summary.files.length ? index : 0;
       this.changeReviewTicket++;
       const ticket: number = this.changeReviewTicket;
+      this.changeReading = undefined;
+      this.changeEntryId = entryId;
       this.changeReviewSummary = summary;
       this.changeReviewIndex = safeIndex;
       this.changeReviewSeq = seq;
@@ -31038,6 +31103,9 @@ export struct MobileShell {
           summary: this.changeReviewSummary,
           index: this.changeReviewIndex,
           loadDiff: this.changeDiffAction(),
+          canPreview: (index: number, path: string): boolean => this.changeFileAllowed(index, path),
+          reading: this.changeReading,
+          onPreview: this.changeFilePreviewAction(),
           codeFamily: this.chatCodeFamily,
           codeSize: this.chatCodeFontSize
         })
@@ -31592,6 +31660,7 @@ export struct MobileShell {
               return;
             }
             // 系统返回（含返回键/返回手势）先逐级退出子浮层自身层次或回原工具详情；下滑、点外部仍交系统正常关闭。
+            if (action.reason === DismissReason.PRESS_BACK && this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
             if (action.reason === DismissReason.PRESS_BACK && this.toolDetailBackStep()) { return; }
             action.dismiss();
           } : undefined,

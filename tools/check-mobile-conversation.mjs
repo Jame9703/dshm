@@ -81,7 +81,7 @@ function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySo
     'deliverableCanLocateAction', 'deliverableLocateAction', 'deliverableFollowAllowed', 'deliverableToggleAction',
     'appendChangeAnchor', 'changeReviewSubtitle', 'changeSummaryValid',
     'changeContextCurrent', 'changeReviewCurrent', 'changeEntryAllows', 'changeSummaryLoader', 'changeOpenAction',
-    'changeDiffAction',
+    'changeDiffAction', 'changeFileAllowed', 'changeFileCurrent', 'changeFilePreviewAction', 'backToChangeReview',
     'compactContextCurrent', 'compactMarkerAllowed', 'compactPreviewCurrent', 'openCompactPreview',
     'compactPreviewLoader',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
@@ -1796,6 +1796,39 @@ async function verifyTurnChanges(shell, helperSource) {
   open(summary2, 1);
   assert.equal(opened.length, 1);
   assert.equal(state.changeReviewIndex, 0);
+
+  // A click opens only that exact live workspace file. A tool fragment has no absolute line.
+  {
+    const files = [];
+    const before = opened.length;
+    const saved = state.openFilesSheet;
+    state.appForegroundActive = true;
+    state.openFilesSheet = (link,valid) => { state.sheet = 'files'; files.push({link,valid}); };
+    state.hub.closeFilePreview = () => {};
+    const preview = state.changeFilePreviewAction();
+    preview(0,'src/b.ts',7);
+    preview(2,'src/a.ts',7);
+    state.messageWorkspace='/another';
+    preview(0,'src/a.ts',7);
+    state.messageWorkspace='/ws';
+    assert.equal(files.length,0);
+    preview(1,'src/b.ts',7,{split:true,wrap:false,first:63});
+    assert.equal(files[0].link.line,7);
+    assert.equal(files[0].valid(),true);
+    assert.equal(state.backToChangeReview(),true);
+    assert.equal(state.changeReviewIndex,1);
+    assert.equal(files[0].valid(),false);
+    assert.deepEqual(state.changeReading,{split:true,wrap:false,first:63});
+    preview(0,'src/a.ts',7);
+    assert.equal(files.length,1);
+    state.changeReviewSummary={...summary2,toolOnly:true};
+    state.changeFilePreviewAction()(0,'src/a.ts',52);
+    assert.equal(files[1].link.line,1);
+    assert.equal(state.backToChangeReview(),true);
+    state.openFilesSheet=saved;
+    state.changeReviewSummary=summary2;
+    opened.length=before;
+  }
 
   // 关闭清理：作废票据、清空摘要与上下文，不影响其它浮层字段。
   hubCalls.splice(0);

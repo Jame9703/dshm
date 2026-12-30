@@ -151,6 +151,26 @@
     {
       "name": "mobile_changes_review_next_aria",
       "value": "查看下一文件的改动"
+    },
+    {
+      "name": "mobile_changes_split",
+      "value": "左右对照"
+    },
+    {
+      "name": "mobile_changes_unified",
+      "value": "合并显示"
+    },
+    {
+      "name": "mobile_changes_review_preview",
+      "value": "查看当前文件"
+    },
+    {
+      "name": "mobile_changes_review_preview_aria",
+      "value": "查看工作区中的最新文件"
+    },
+    {
+      "name": "mobile_changes_pick_file_aria",
+      "value": "切换文件，当前 %s"
     }
   ]
 }

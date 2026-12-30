@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const review = read('phone/src/main/ets/mobile/MobileChangeReview.ets');
 const model = read('appstate/src/main/ets/model/Trajectory.ets');
 const changes = read('appstate/src/main/ets/model/TurnChanges.ets');
 const recordedEdits = read('appstate/src/main/ets/model/RecordedEdits.ets');
@@ -30,6 +31,41 @@ function extractConst(source, name) {
   assert.ok(found, '缺少常量 ' + name);
   return found[0];
 }
+function verifyRendering(source) {
+  const code = source.slice(source.indexOf('const COLLAPSED_LIMIT'), source.indexOf('@Component'));
+  const api = runInNewContext(stripTypeScriptTypes(code) + '\n;({buildReview,sideBySide})');
+  const file = {path:'x', display:'x'};
+  const diff = {...file,kind:'text',before:true,after:true,coarse:false,hunks:[
+    {oldStart:41,newStart:51,oldLines:4,newLines:3,lines:[' a','-b','-c','+B',' d']},
+    {oldStart:70,newStart:80,oldLines:0,newLines:1,lines:['+e']}
+  ]};
+  const view=api.buildReview(diff,file,0,1,false);
+  assert.equal(view.previewLine,52);
+  assert.equal(view.loadedAfter,true);
+  assert.equal(api.buildReview(diff,file,0,1,true).previewLine,1);
+  assert.equal(api.buildReview({...diff,coarse:true},file,0,1,false).previewLine,1);
+  assert.equal(api.buildReview({...diff,after:false},file,0,1,false).loadedAfter,false);
+  const two=plain(api.sideBySide(view.rows));
+  assert.deepEqual(two.map(row=>row.kind), ['hunk','context','pair','pair','context','hunk','pair']);
+  assert.deepEqual(two.filter(row=>row.kind==='pair').map(row=>[row.oldNo,row.newNo,row.beforeText,row.afterText]),
+    [['42','52','b','B'], ['43','','c',undefined], ['','80',undefined,'e']]);
+  const prior = new Set([...view.rows,...two].map(row=>row.key));
+  for(const [index,revision] of [[1,0],[0,1]]) {
+    const fresh=api.buildReview(diff,file,index,2,false,revision);
+    for(const row of [...fresh.rows,...api.sideBySide(fresh.rows)]) {
+      assert.ok(!prior.has(row.key),'cached diff rows must not survive another file or reload');
+    }
+  }
+  assert.equal(view.rows.length,8);
+  assert.equal(new Set(two.map(row=>row.key)).size,two.length);
+}
+verifyRendering(review);
+if (process.argv.includes('--self-test')) {
+  assert.throws(()=>verifyRendering(review.replaceAll("prefix + 'l'", "'l'")),assert.AssertionError);
+  assert.throws(()=>verifyRendering(review.replace('toolOnly || diff.coarse ? 1','false ? 1')),assert.AssertionError);
+  assert.throws(()=>verifyRendering(review.replace('diff.after === true;', 'true;')),assert.AssertionError);
+}
+
 function enumOf(source, name) {
   const block = source.match(new RegExp('export enum ' + name + ' \\{[\\s\\S]*?^\\}', 'm'));
   assert.ok(block, '缺少枚举 ' + name);
