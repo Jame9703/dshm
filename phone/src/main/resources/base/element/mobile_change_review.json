@@ -121,8 +121,16 @@
       "value": "只显示前 %d 行"
     },
     {
+      "name": "mobile_changes_start",
+      "value": "回到行首"
+    },
+    {
+      "name": "mobile_changes_end",
+      "value": "查看行尾"
+    },
+    {
       "name": "mobile_changes_review_clipped",
-      "value": "过长的行已截断"
+      "value": "长行仅显示开头，切换横向滚动可查看全文"
     },
     {
       "name": "mobile_changes_single_tool",

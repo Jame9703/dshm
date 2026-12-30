@@ -33,7 +33,7 @@ function extractConst(source, name) {
 }
 function verifyRendering(source) {
   const code = source.slice(source.indexOf('const COLLAPSED_LIMIT'), source.indexOf('@Component'));
-  const api = runInNewContext(stripTypeScriptTypes(code) + '\n;({buildReview,sideBySide})');
+  const api = runInNewContext(stripTypeScriptTypes(code) + '\n;({buildReview,sideBySide,reviewAnchorIndex})');
   const file = {path:'x', display:'x'};
   const diff = {...file,kind:'text',before:true,after:true,coarse:false,hunks:[
     {oldStart:41,newStart:51,oldLines:4,newLines:3,lines:[' a','-b','-c','+B',' d']},
@@ -49,6 +49,24 @@ function verifyRendering(source) {
   assert.deepEqual(two.map(row=>row.kind), ['hunk','context','pair','pair','context','hunk','pair']);
   assert.deepEqual(two.filter(row=>row.kind==='pair').map(row=>[row.oldNo,row.newNo,row.beforeText,row.afterText]),
     [['42','52','b','B'], ['43','','c',undefined], ['','80',undefined,'e']]);
+  for(let i=0; i<view.rows.length; i++){
+    const row=view.rows[i], paired=two[api.reviewAnchorIndex(row,two,false)];
+    assert.equal(api.reviewAnchorIndex(paired,view.rows,row.kind==='add'),i);
+  }
+  const replacement={oldStart:1,newStart:1,oldLines:105,newLines:105,
+    lines:['-','+'].flatMap(sign=>Array.from({length:105},(_,i)=>sign+String(1+i)))};
+  const all=api.buildReview({...diff,hunks:[replacement,replacement]},file,0,1,true).rows;
+  const pairs=api.sideBySide(all);
+  for(const index of [40,145,251,356]){
+    const pair=api.reviewAnchorIndex(all[index],pairs,false);
+    assert.equal(pair,index<211?40:146);
+    assert.equal(api.reviewAnchorIndex(pairs[pair],all,all[index].kind==='add'),index);
+  }
+  const long='a'.repeat(16000)+'TAIL';
+  const wide=api.buildReview({...diff,hunks:[{...replacement,lines:['+'+long]}]},file,0,1,true);
+  assert.equal(wide.clipped,true);
+  assert.equal(wide.rows[1].text,long,'unwrapped lines must keep the suffix');
+  assert.match(source,/translate\(\{ x: -this\.horizontal/);
   const prior = new Set([...view.rows,...two].map(row=>row.key));
   for(const [index,revision] of [[1,0],[0,1]]) {
     const fresh=api.buildReview(diff,file,index,2,false,revision);
@@ -61,6 +79,8 @@ function verifyRendering(source) {
 }
 verifyRendering(review);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>verifyRendering(review.replace("beforeKey: left?.key", "beforeKey: undefined")),assert.AssertionError);
+  assert.throws(()=>verifyRendering(review.replace("return safe;", "return safe.slice(0,400);")),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replaceAll("prefix + 'l'", "'l'")),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace('toolOnly || diff.coarse ? 1','false ? 1')),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace('diff.after === true;', 'true;')),assert.AssertionError);

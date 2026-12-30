@@ -22,6 +22,8 @@ export interface ChangeReading {
   split: boolean;
   wrap: boolean;
   first: number;
+  horizontal: number;
+  preferNew: boolean;
 }
 
 interface ReviewRow {
@@ -32,6 +34,8 @@ interface ReviewRow {
   sign: string;
   text: string;
   hunkNo: number;
+  beforeKey?: string;
+  afterKey?: string;
   beforeText?: string;
   afterText?: string;
 }
@@ -87,7 +91,9 @@ function safeLabel(display: string, path: string): string {
 }
 
 function visibleDiffLine(text: string, view: ReviewView): string {
-  return clipText(escapeControl(text), MAX_LINE_CHARS, true, view);
+  const safe = escapeControl(text);
+  if (safe.length > MAX_LINE_CHARS) { view.clipped = true; }
+  return safe;
 }
 
 function validSummary(summary: TurnChangeSummary, turn: number): boolean {
@@ -130,10 +136,22 @@ function sideBySide(rows: ReviewRow[]): ReviewRow[] {
       const left = start + n < middle ? rows[start + n] : undefined;
       const right = middle + n < i ? rows[middle + n] : undefined;
       result.push({ key: 'pair-' + first.key + '-' + n, kind: 'pair', sign: '', text: '', hunkNo: 0,
+        beforeKey: left?.key, afterKey: right?.key,
         oldNo: left?.oldNo ?? '', newNo: right?.newNo ?? '', beforeText: left?.text, afterText: right?.text });
     }
   }
   return result;
+}
+
+// Keys include the file, read generation and hunk. Displayed line numbers alone
+// are ambiguous for tool fragments, whose counters restart at each hunk.
+function reviewAnchorIndex(source: ReviewRow, target: ReviewRow[], preferNew: boolean): number {
+  const key = source.kind === 'pair'
+    ? (preferNew ? source.afterKey ?? source.beforeKey : source.beforeKey ?? source.afterKey)
+    : source.key;
+  if (!key) { return 0; }
+  return Math.max(0, target.findIndex((row: ReviewRow): boolean =>
+    row.key === key || row.beforeKey === key || row.afterKey === key));
 }
 
 function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
@@ -534,6 +552,12 @@ export struct MobileChangeReview {
   private rows: RowListDataSource<ReviewRow> = new RowListDataSource<ReviewRow>();
   private choices: RowListDataSource<TurnChangeFile> = new RowListDataSource<TurnChangeFile>();
   private firstRow: number = 0;
+  private preferNew: boolean = false;
+  @State private layoutVersion: number = 0;
+  @State private horizontal: number = 0;
+  private panOrigin: number = 0;
+  @State private widest: number = 0;
+  @State private columnWidth: number = 0;
   private currentIndex: number = 0;
   private active: boolean = false;
   private token: number = 0;
@@ -545,6 +569,8 @@ export struct MobileChangeReview {
     this.wrap = this.reading?.wrap ?? true;
     this.currentIndex = this.clampIndex(this.index);
     this.firstRow = this.reading?.first ?? 0;
+    this.preferNew = this.reading?.preferNew ?? false;
+    this.horizontal = this.reading?.horizontal ?? 0;
     const next: number = this.currentIndex;
     this.lastTargetKey = this.targetKey(next);
     this.openFile(next);
@@ -623,7 +649,13 @@ export struct MobileChangeReview {
     this.showList = false;
     const total: number = this.summary.files.length;
     const next: number = this.clampIndex(index);
-    if (this.currentIndex !== next) { this.firstRow = 0; }
+    if (this.currentIndex !== next) {
+      this.firstRow = 0;
+      this.preferNew = false;
+      this.horizontal = 0;
+      this.widest = 0;
+    }
+    this.layoutVersion++;
     this.currentIndex = next;
     const view = new ReviewView();
     view.index = next;
@@ -717,7 +749,8 @@ export struct MobileChangeReview {
       return;
     }
     this.onPreview(this.view.index, file.path, this.view.previewLine, {
-      split: this.split, wrap: this.wrap, first: this.firstRow
+      split: this.split, wrap: this.wrap, first: this.firstRow,
+      horizontal: this.horizontal, preferNew: this.preferNew
     });
   }
 
@@ -940,17 +973,47 @@ export struct MobileChangeReview {
       .width(32)
   }
 
+  private changeLayout(split: boolean, wrap: boolean): void {
+    const anchor = this.rows.getData(this.firstRow);
+    if (split !== this.split) {
+      const target = split ? sideBySide(this.view.rows) : this.view.rows;
+      if (anchor) {
+        if (split) { this.preferNew = anchor.kind === 'add'; }
+        this.firstRow = reviewAnchorIndex(anchor, target, this.preferNew);
+      }
+      this.rows.setData(target);
+    }
+    this.split = split;
+    this.wrap = wrap;
+    this.layoutVersion++;
+  }
+
+  private panCode(offset: number): void {
+    if (this.wrap || this.columnWidth <= 0) { return; }
+    const limit = Math.max(0, this.widest - this.columnWidth);
+    this.horizontal = Math.max(0, Math.min(limit, this.panOrigin - offset));
+  }
+
   @Builder
   CodeText(value: string) {
     if (this.wrap) {
-      Text(value)
+      Text(clipText(value, MAX_LINE_CHARS, false, undefined))
         .fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
         .wordBreak(WordBreak.BREAK_ALL).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
     } else {
       Scroll() {
         Text(value).fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
           .maxLines(1).copyOption(CopyOptions.LocalDevice)
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).layoutWeight(1)
+          .onAreaChange((_old: Area, area: Area): void => {
+            this.widest = Math.max(this.widest, Number(area.width));
+          })
+          .translate({ x: -this.horizontal })
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+        .layoutWeight(1).clip(true).enableScrollInteraction(false)
+        .onAreaChange((_old: Area, area: Area): void => {
+          const width = Number(area.width);
+          if (width > 0) { this.columnWidth = width; }
+        })
     }
   }
 
@@ -1006,13 +1069,18 @@ export struct MobileChangeReview {
       Row({ space: 6 }) {
         Button(this.split ? $r('app.string.mobile_changes_unified') : $r('app.string.mobile_changes_split'))
           .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
-          .onClick((): void => {
-            this.split = !this.split;
-            this.rows.setData(this.split ? sideBySide(this.view.rows) : this.view.rows);
-          })
+          .onClick((): void => { this.changeLayout(!this.split, this.wrap); })
         Button(this.wrap ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
           .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
-          .onClick((): void => { this.wrap = !this.wrap; })
+          .onClick((): void => { this.changeLayout(this.split, !this.wrap); })
+        if (!this.wrap && (this.horizontal > 0 || (this.columnWidth > 0 && this.widest > this.columnWidth + 1))) {
+          Button(this.horizontal > 0 ? $r('app.string.mobile_changes_start') : $r('app.string.mobile_changes_end'))
+            .height(34).fontSize(13).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+            .padding({ left: 6, right: 6 })
+            .onClick((): void => {
+              this.horizontal = this.horizontal > 0 ? 0 : Math.max(0, this.widest - this.columnWidth);
+            })
+        }
       }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 6 })
       if (this.view.note.length > 0) {
         this.NoteBanner(this.noteLabel(), false)
@@ -1023,22 +1091,27 @@ export struct MobileChangeReview {
       if (this.view.truncated) {
         this.NoteBanner($r('app.string.mobile_changes_review_truncated', MAX_RENDERED_LINES), true)
       }
-      if (this.view.clipped) {
+      if (this.wrap && this.view.clipped) {
         this.NoteBanner($r('app.string.mobile_changes_review_clipped'), true)
       }
-      List({ initialIndex: Math.min(this.firstRow, Math.max(0, this.rows.totalCount() - 1)) }) {
-        LazyForEach(this.rows, (row: ReviewRow) => {
-          ListItem() {
-            this.LineRow(row)
-          }
-        }, (row: ReviewRow): string => row.key)
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .cachedCount(6)
-      .onScrollIndex((first: number): void => { if (first >= 0) { this.firstRow = first; } })
-      .scrollBar(BarState.Auto)
-      .padding({ bottom: 8 })
+      ForEach([this.layoutVersion], (version: number) => {
+        List({ initialIndex: Math.min(this.firstRow, Math.max(0, this.rows.totalCount() - 1)) }) {
+          LazyForEach(this.rows, (row: ReviewRow) => {
+            ListItem() {
+              this.LineRow(row)
+            }
+          }, (row: ReviewRow): string => row.key)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .cachedCount(6)
+        .onScrollIndex((first: number): void => { if (version === this.layoutVersion && first >= 0) { this.firstRow = first; } })
+        .scrollBar(BarState.Auto)
+        .padding({ bottom: 8 })
+        .parallelGesture(PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 6 })
+          .onActionStart((): void => { this.panOrigin = this.horizontal; })
+          .onActionUpdate((event: GestureEvent): void => { this.panCode(event.offsetX); }))
+      }, (version: number): string => String(version))
     }
   }
 
