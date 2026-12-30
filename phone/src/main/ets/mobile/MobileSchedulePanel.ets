@@ -12,9 +12,28 @@ export function scheduleTime(value: string): string {
     '  ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
 }
 
+export function scheduleFrequency(task: MobileSchedule): Resource {
+  if (task.once) { return $r('app.string.mobile_schedule_once'); }
+  if (task.everyMinutes > 0) { return $r('app.string.mobile_schedule_every', task.everyMinutes); }
+  if (!task.simple) { return $r('app.string.mobile_schedule_repeat'); }
+  switch (task.frequency) {
+    case 'MINUTELY': return $r('app.string.mobile_schedule_per_minute', task.interval);
+    case 'HOURLY': return $r('app.string.mobile_schedule_per_hour', task.interval);
+    case 'DAILY': return $r('app.string.mobile_schedule_per_day', task.interval);
+    case 'WEEKLY': return $r('app.string.mobile_schedule_per_week', task.interval);
+    case 'MONTHLY': return $r('app.string.mobile_schedule_per_month', task.interval);
+    case 'YEARLY': return $r('app.string.mobile_schedule_per_year', task.interval);
+    default: return $r('app.string.mobile_schedule_repeat');
+  }
+}
+
 @Component
 export struct MobileSchedulePanel {
   @Prop session: string = '';
+  @Prop @Watch('onVisibility') foreground: boolean = true;
+  private unsubscribe?: () => void;
+  private refreshTimer: number = -1;
+  private dirty: boolean = false;
   @Prop host: number = -1;
   @Prop @Watch('focusChanged') focusId: string = '';
   valid: () => boolean = (): boolean => false;
@@ -44,10 +63,15 @@ export struct MobileSchedulePanel {
   aboutToAppear(): void {
     this.selectedTaskId = this.focusId;
     this.client = new MobileScheduleClient(this.session, this.host, this.valid);
+    this.unsubscribe = this.client.watch((): void => { this.requestRefresh(); });
     this.refresh();
   }
 
   aboutToDisappear(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.cancelRefresh();
+    this.dirty = false;
     this.serial++;
     this.client = undefined;
     this.tasks = [];
@@ -80,17 +104,45 @@ export struct MobileSchedulePanel {
     if (ordered !== this.tasks) { this.tasks = ordered; }
   }
 
+  private cancelRefresh(): void {
+    if (this.refreshTimer >= 0) { clearTimeout(this.refreshTimer); this.refreshTimer = -1; }
+  }
+
+  private onVisibility(): void {
+    if (this.foreground) { this.requestRefresh(); }
+    else { this.cancelRefresh(); }
+  }
+
+  private requestRefresh(): void {
+    if (!this.client) { return; }
+    this.dirty = true;
+    if (!this.foreground || this.refreshTimer >= 0 || this.loading || this.editing || !this.valid()) { return; }
+    this.refreshTimer = setTimeout((): void => {
+      this.refreshTimer = -1;
+      if (this.foreground && this.dirty) { this.refresh(); }
+    }, 180);
+  }
+
   private async refresh(): Promise<void> {
-    if (this.loading || !this.client || !this.valid()) { return; }
+    const client = this.client;
+    if (this.loading || this.editing || !client || !this.valid()) { return; }
+    this.cancelRefresh();
+    this.dirty = false;
     const token = ++this.serial;
+    const opened = this.opened;
     this.loading = true;
-    this.opened = '';
-    this.records = [];
-    const list = await this.client.list();
+    const list = await client.list();
+    if (!this.current(token)) { return; }
+    const target = opened ? list?.find((row: MobileSchedule): boolean => row.id === opened) : undefined;
+    const records = target ? await client.history(target) : undefined;
     if (!this.current(token)) { return; }
     this.tasks = list ? this.pinned(list) : [];
+    this.opened = target?.id ?? '';
+    this.records = records ?? [];
+    this.historyFailed = !!target && records === undefined;
     this.failed = list === undefined;
     this.loading = false;
+    if (this.dirty) { this.requestRefresh(); }
   }
 
   private async toggleHistory(task: MobileSchedule): Promise<void> {
@@ -105,6 +157,7 @@ export struct MobileSchedulePanel {
     this.historyFailed = records === undefined;
     this.records = records ?? [];
     this.loading = false;
+    if (this.dirty) { this.requestRefresh(); }
   }
 
   private withheld(value: string, max: number): boolean {
@@ -124,6 +177,7 @@ export struct MobileSchedulePanel {
     this.originalPrompt = '';
     this.shownTitle = '';
     this.shownPrompt = '';
+    if (this.dirty) { this.requestRefresh(); }
   }
 
   private startCreate(): void {
@@ -271,7 +325,7 @@ export struct MobileSchedulePanel {
 
   @Builder
   DeliveryList() {
-    if (this.loading) {
+    if (this.loading && !this.records.length) {
       LoadingProgress().width(20).height(20)
     } else if (this.historyFailed || this.records.length === 0) {
       Text(this.historyFailed ? $r('app.string.mobile_schedule_history_fail') : $r('app.string.mobile_schedule_none'))
@@ -283,7 +337,7 @@ export struct MobileSchedulePanel {
           Text($r('app.string.mobile_schedule_delivered')).fontSize(12).fontColor(Light.SUCCESS)
           Text(scheduleTime(record.deliveredAt)).fontSize(13).fontColor(Light.TEXT)
         }
-        if (record.scheduledAt !== record.deliveredAt) {
+        if (scheduleTime(record.scheduledAt) !== scheduleTime(record.deliveredAt)) {
           Row({ space: 8 }) {
             Text($r('app.string.mobile_schedule_scheduled')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
             Text(scheduleTime(record.scheduledAt)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
@@ -312,10 +366,19 @@ export struct MobileSchedulePanel {
       Text(maskedDisplay(task.prompt)).fontSize(14).lineHeight(21).fontColor(Light.TEXT_SECONDARY)
         .maxLines(6).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row({ space: 6 }) {
-        Text(task.everyMinutes > 0 ? $r('app.string.mobile_schedule_every', task.everyMinutes) :
-          task.once ? $r('app.string.mobile_schedule_once') : $r('app.string.mobile_schedule_repeat'))
-          .fontColor(Light.TEXT_SECONDARY).fontSize(13)
-        Text(scheduleTime(task.scheduledAt)).fontColor(Light.TEXT).fontSize(13).layoutWeight(1)
+        Text(scheduleFrequency(task)).fontColor(Light.TEXT_SECONDARY).fontSize(13)
+        if (task.count > 1) {
+          Text($r('app.string.mobile_schedule_total', task.count)).fontColor(Light.TEXT_SECONDARY).fontSize(13)
+        }
+      }
+      if (task.status !== 'ended' || task.lastDeliveredAt) {
+        Row({ space: 8 }) {
+          Text(task.status === 'ended' ? $r('app.string.mobile_schedule_last') : task.status === 'paused' ?
+            $r('app.string.mobile_schedule_scheduled') : $r('app.string.mobile_schedule_date'))
+            .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+          Text(scheduleTime(task.status === 'ended' ? task.lastDeliveredAt : task.scheduledAt))
+            .fontColor(Light.TEXT).fontSize(13).layoutWeight(1)
+        }.width('100%')
       }
       Row({ space: 6 }) {
         Button(this.opened === task.id ? $r('app.string.mobile_schedule_close_history') : $r('app.string.mobile_schedule_history'))

@@ -24,7 +24,7 @@ function body(source, name, method = false) {
 function compile(service, model) {
   const constants = [
     ...aliases.match(/^export const (?:GOALS_\w+|COMMANDS_EXECUTE)_ENDPOINT:.*$/gm),
-    ...events.match(/^export const (?:PROJECTION_\w+|EVENT_(?:SETTINGS_DOCUMENT_UPDATED|CREDENTIALS_REFERENCE_UPDATED|COMMANDS_CHANGE|PERMISSION_CATALOG_CHANGED|GOAL_ACTIVATION_CHANGED)):.*$/gm)
+    ...events.match(/^export const (?:PROJECTION_\w+|EVENT_(?:SETTINGS_DOCUMENT_UPDATED|CREDENTIALS_REFERENCE_UPDATED|COMMANDS_CHANGE|PERMISSION_CATALOG_CHANGED|GOAL_ACTIVATION_CHANGED|SCHEDULE_CHANGED)):.*$/gm)
   ];
   const text = [
     ...constants, json, model.replace(/^import .*;$/gm, ''),
@@ -32,7 +32,7 @@ function compile(service, model) {
     ...['notice', 'noticeWith', 'firstStringOf', 'goalTextFromReply'].map(n => body(service, n)),
     'class Hub {',
     ...['confirmGoalActivation', 'refreshGoal', 'writeGoal', 'createGoal', 'editGoal', 'pauseGoal', 'resumeGoal', 'clearGoal',
-      'handleForwardedEvent', 'executeCommand', 'consumeSubmittedFiles'].map(n => body(service, n, true)),
+      'watchScheduleChanges', 'handleForwardedEvent', 'executeCommand', 'consumeSubmittedFiles'].map(n => body(service, n, true)),
     '}', '({SessionActivity, Hub})'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(text), {
@@ -54,6 +54,7 @@ const ok = value => ({ ok: true, value });
 function fixture(classes) {
   const calls = [], replies = [];
   const api = Object.assign(new classes.Hub(), {
+    scheduleListeners:new Set(),
     activity: new classes.SessionActivity(), controlReady: true, unaryReady: true, hostRevision: 1,
     selectedSessionId: 'A', mobileHostId: 'local', attachmentList: [], attachmentRevision: 0,
     parkedAttachments: new Map(), record() {}, notify() {},
@@ -245,6 +246,13 @@ async function verify(service, model) {
   const read = Promise.withResolvers();
   replies.push(read.promise);
   const pending = api.refreshGoal();
+  let refreshes = 0;
+  const off = api.watchScheduleChanges(() => { refreshes++; });
+  api.handleForwardedEvent({type:'emit',event:'schedule/changed'});
+  assert.equal(refreshes,1);
+  off();
+  api.handleForwardedEvent({type:'emit',event:'schedule/changed'});
+  assert.equal(refreshes,1,'unmounted panel must not refresh');
   api.handleForwardedEvent({ type: 'emit', event: 'goal/activation-changed',
     args: [{ sessionId: 'A', goal: { id: 'g', revision: 8, activation: 'disarmed' } }] });
   read.resolve(ok(goal(8)));

@@ -49,6 +49,60 @@ assert.equal(noticeId(change+'\nextra'),'');
 for (const invalid of [example.slice(0, -1), example + '\nextra', 'ordinary prompt', 'reminder_prompt_json: "hello"']) {
   assert.equal(decode(invalid), invalid);
 }
+async function verifyLivePanel(source) {
+  const timers = new Map();
+  let counter=0, catalogs=0, histories=0, detach=0, release;
+  const methods = source.slice(source.indexOf('  aboutToAppear()'),source.indexOf('  @Builder'));
+  const Panel=runInNewContext(stripTypeScriptTypes('class Panel {\n'+methods+'\n}\nPanel'), {
+    setTimeout(fn) { timers.set(++counter,fn); return counter; },
+    clearTimeout(id){ timers.delete(id); }
+  });
+  const panel = Object.assign(new Panel(), {foreground:true,dirty:false,loading:false,editing:false,refreshTimer:-1,
+    tasks:[],opened:'t',records:[],valid:()=>true,serial:0,unsubscribe(){detach++;},
+    client: {
+      async list() { catalogs++; if(catalogs===1) await new Promise(resolve=>{release=resolve;}); return [{id:'t'}]; },
+      async history(t) { histories++; assert.equal(t.id,'t');return [{scheduledAt:'x'}]; }
+    }
+  });
+  const fire=async()=>{
+    assert.equal(timers.size,1);
+    const [id,fn]=timers.entries().next().value;
+    timers.delete(id);
+    fn();
+    await new Promise(setImmediate);
+  };
+  panel.requestRefresh();panel.requestRefresh();
+  await fire();
+  assert.equal(catalogs,1);
+  panel.requestRefresh();panel.requestRefresh();
+  assert.equal(timers.size,0);
+  release();await new Promise(setImmediate);
+  assert.equal(panel.opened,'t');
+  assert.equal(panel.records.length,1);
+  await fire();
+  assert.equal(histories,2);
+  panel.editing=true;panel.instruction='draft';
+  panel.requestRefresh();
+  assert.equal(panel.instruction,'draft');
+  assert.equal(timers.size,0);
+  panel.closeEditor();await fire();
+  panel.foreground=false;panel.onVisibility();panel.requestRefresh();
+  assert.equal(timers.size,0);
+  panel.foreground=true;panel.onVisibility();
+  await fire();
+  assert.equal(catalogs,4);
+  panel.requestRefresh();panel.aboutToDisappear();
+  assert.equal(detach,1);assert.equal(timers.size,0);
+}
+await verifyLivePanel(panel);
+assert.match(store,/name === EVENT_SCHEDULE_CHANGED[\s\S]{0,100}scheduleListeners\.forEach/);
+assert.match(read('dshcompat/src/main/ets/RemoteEvents.ets'), /event: 'schedule\/changed', mode: ForwardedEventMode.EMIT/);
+if(process.argv.includes('--self-test')) {
+  for(const [from,to] of [['this.opened = target?.id', "this.opened = ''"], ['this.loading || this.editing || !this.valid()', 'this.loading || !this.valid()'],['this.unsubscribe?.();','']]){
+    assert.ok(panel.includes(from));
+    await assert.rejects(verifyLivePanel(panel.replace(from,to)),assert.AssertionError);
+  }
+}
 const now = '2026-01-01T12:00:00.000Z';
 const later = '2026-01-01T12:05:00.000Z';
 const task = { id: 'T', title: 'test', kind: 'every', prompt: 'hello', status: 'active',
@@ -133,7 +187,85 @@ async function test(source) {
   assert.equal(rows[1].id, 'U');
   assert.equal(rows[1].once, true);
   assert.equal(rows[1].everyMinutes, 0);
+  assert.equal(rows[1].count, 1);
+  assert.equal(rows[1].frequency, 'MINUTELY');
+  assert.equal(rows[1].interval, 1);
+  assert.equal(rows[1].simple, true);
   assert.deepEqual(requests.pop(), ['schedule/catalog', {}]);
+
+  // Real RRULE parsing: count/frequency/interval/simple come from the RRULE only.
+  const rrule = async (value) => load({ ...task, id: 'R', kind: 'rrule', rrule: value });
+  let parsed = await rrule('DTSTART:20260101T120000Z\nRRULE:FREQ=MINUTELY;INTERVAL=1;COUNT=2');
+  assert.equal(parsed.count, 2);
+  assert.equal(parsed.frequency, 'MINUTELY');
+  assert.equal(parsed.interval, 1);
+  assert.equal(parsed.simple, true);
+  assert.equal(parsed.once, false);
+  for (const freq of ['MINUTELY', 'HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']) {
+    parsed = await rrule('RRULE:FREQ=' + freq + ';INTERVAL=2;COUNT=3');
+    assert.equal(parsed.frequency, freq, freq);
+    assert.equal(parsed.interval, 2, freq);
+    assert.equal(parsed.count, 3, freq);
+    assert.equal(parsed.simple, true, freq);
+    assert.equal(parsed.once, false, freq);
+  }
+  parsed = await rrule('DTSTART:20260101T120000Z\nRRULE:FREQ=DAILY;INTERVAL=4;UNTIL=20260102T120000Z');
+  assert.equal(parsed.frequency, 'DAILY');
+  assert.equal(parsed.interval, 4);
+  assert.equal(parsed.count, 0);
+  assert.equal(parsed.simple, true);
+  parsed = await rrule('RRULE:FREQ=MINUTELY');
+  assert.equal(parsed.frequency, 'MINUTELY');
+  assert.equal(parsed.interval, 1);
+  assert.equal(parsed.count, 0);
+  assert.equal(parsed.simple, true);
+  parsed = await rrule('RRULE:FREQ=MINUTELY;COUNT=1');
+  assert.equal(parsed.count, 1);
+  assert.equal(parsed.frequency, 'MINUTELY');
+  assert.equal(parsed.interval, 1);
+  assert.equal(parsed.simple, true);
+  assert.equal(parsed.once, true);
+  for (const tail of ['BYDAY=MO', 'BYDAY=MO,TU;BYHOUR=9', 'BYSETPOS=1', 'WKST=MO', 'FOO=1']) {
+    parsed = await rrule('RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=3;' + tail);
+    assert.equal(parsed.frequency, 'WEEKLY', tail);
+    assert.equal(parsed.interval, 2, tail);
+    assert.equal(parsed.count, 3, tail);
+    assert.equal(parsed.simple, false, tail);
+  }
+  for (const value of ['RRULE:FREQ=MINUTELY;COUNT=0', 'RRULE:FREQ=MINUTELY;COUNT=-1',
+    'RRULE:FREQ=MINUTELY;COUNT=1.5', 'RRULE:FREQ=MINUTELY;COUNT=two', 'RRULE:FREQ=MINUTELY']) {
+    parsed = await rrule(value);
+    assert.equal(parsed.count, 0, value);
+    assert.equal(parsed.once, false, value);
+    assert.equal(parsed.frequency, 'MINUTELY', value);
+  }
+  assert.equal((await rrule('RRULE:FREQ=SECONDLY;COUNT=2')).frequency, '');
+  assert.equal((await rrule('RRULE:INTERVAL=2')).frequency, '');
+
+  // lastDeliveredAt only exposes a valid delivery addressed to this session.
+  parsed = await load({ ...task, lastDelivery: { targetSessionId: 'S', deliveredAt: later } });
+  assert.equal(parsed.lastDeliveredAt, later);
+  for (const lastDelivery of [
+    { targetSessionId: 'B', deliveredAt: later },
+    { targetSessionId: 'S', deliveredAt: 'not-a-date' },
+    { targetSessionId: 'S', deliveredAt: '' },
+    { targetSessionId: 'S' },
+    { deliveredAt: later },
+    undefined, null, 'later'
+  ]) {
+    parsed = await load({ ...task, lastDelivery });
+    assert.equal(parsed.lastDeliveredAt, '', JSON.stringify(lastDelivery));
+  }
+  assert.equal((await load({ ...task })).lastDeliveredAt, '');
+  parsed = await load();
+  next = { id: 'T', records: [
+    { targetSessionId: 'B', scheduledAt: later, deliveredAt: later },
+    { targetSessionId: 'S', scheduledAt: now, deliveredAt: later }
+  ] };
+  assert.deepEqual(structuredClone(await api.history(parsed)), [{ scheduledAt: now, deliveredAt: later }]);
+  assert.equal(requests.pop()[0], 'schedule/history');
+  assert.ok(requests.every(([name]) => name === 'schedule/catalog'));
+  requests.length = 0;
   assert.equal(await api.change({ ...rows[0] }, 'delete'), false);
   assert.equal(await api.change(rows[0], 'resume'), false);
   for (const [title, prompt, minutes] of [['', 'b', 2], ['a', ' ', 2], ['a', 'b', 0], ['a', 'b', -1],
@@ -173,7 +305,7 @@ async function test(source) {
   assert.equal(await api.create('foreign', 'result', 2), false);
   requests.pop();
   next = { id: 'T', records: ['S', 'B'].map(targetSessionId => ({ targetSessionId, scheduledAt: now, deliveredAt: now })) };
-  assert.equal((await api.history(rows[0])).length, 1);
+  assert.equal((await api.history(parsed)).length, 1);
   assert.deepEqual(requests.pop(), ['schedule/history', { id: 'T', limit: 20 }]);
   const paused = { ...task, status: 'paused' };
   for (const [from, action, to] of [[task, 'pause', paused], [paused, 'resume', task], [task, 'delete', { id: 'T', deleted: true }]]) {
@@ -404,7 +536,7 @@ if (process.argv.includes('--self-test')) {
     mutated(ts, /getString\(target,\s*['"]sessionId['"]\)\s*!==\s*session/, 'false'),
     mutated(ts, '525600', '600000'),
     mutated(ts, "'keep'", "'never'"),
-    mutated(ts, /Number\(count\)\s*===\s*1/, 'Number(count) === 2'),
+    mutated(ts, 'info.count === 1', 'info.count === 2'),
     mutated(ts, /expectedUpdatedAt(['"]?\s*\]?\s*[:=]\s*)task\.updatedAt/g, "expectedUpdatedAt$1''"),
     mutated(ts, 'this.hub.terminalHostRevision() !== this.host', 'false'),
   ]) {

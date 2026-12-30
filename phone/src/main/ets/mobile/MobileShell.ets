@@ -31056,7 +31056,7 @@ export struct MobileShell {
       } else if (this.sheet === 'sessionSchedule') {
         MobileSchedulePanel({
           session: this.composerSession, host: this.hub.terminalHostRevision(), valid: this.scheduleGuard(),
-          focusId: this.scheduleFocusId,
+          focusId: this.scheduleFocusId, foreground: this.active && this.appForegroundActive,
           onHeight: (height: number): void => {
             if (this.sheet === 'sessionSchedule' && !this.sheetDismissing && height > 0 &&
               Math.abs(this.scheduleBodyHeight - height) >= 1) { this.scheduleBodyHeight = Math.ceil(height); }

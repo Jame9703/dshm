@@ -185,6 +185,38 @@
       "value": "原任务已移除，以下是本会话的其他任务"
     },
     {
+      "name": "mobile_schedule_per_minute",
+      "value": "每 %d 分钟"
+    },
+    {
+      "name": "mobile_schedule_per_hour",
+      "value": "每 %d 小时"
+    },
+    {
+      "name": "mobile_schedule_per_day",
+      "value": "每 %d 天"
+    },
+    {
+      "name": "mobile_schedule_per_week",
+      "value": "每 %d 周"
+    },
+    {
+      "name": "mobile_schedule_per_month",
+      "value": "每 %d 个月"
+    },
+    {
+      "name": "mobile_schedule_per_year",
+      "value": "每 %d 年"
+    },
+    {
+      "name": "mobile_schedule_total",
+      "value": "共 %d 次"
+    },
+    {
+      "name": "mobile_schedule_last",
+      "value": "上次送达"
+    },
+    {
       "name": "mobile_schedule_keep",
       "value": "保持原计划"
     },

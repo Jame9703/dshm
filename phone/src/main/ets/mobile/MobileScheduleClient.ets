@@ -13,6 +13,11 @@ export interface MobileSchedule {
   running: boolean;
   once: boolean;
   everyMinutes: number;
+  count: number;
+  frequency: string;
+  interval: number;
+  simple: boolean;
+  lastDeliveredAt: string;
 }
 
 export interface MobileDelivery {
@@ -20,20 +25,48 @@ export interface MobileDelivery {
   deliveredAt: string;
 }
 
-function rruleIsOnce(rrule: string): boolean {
-  const lines: string[] = rrule.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (line.slice(0, 6).toUpperCase() !== 'RRULE:') { continue; }
-    const parts: string[] = line.slice(6).split(';');
-    for (let j = 0; j < parts.length; j++) {
-      const part = parts[j].trim();
-      if (part.slice(0, 6).toUpperCase() !== 'COUNT=') { continue; }
-      const count = part.slice(6).trim();
-      if (/^[0-9]+$/.test(count) && Number(count) === 1) { return true; }
+interface ScheduleRruleInfo {
+  once: boolean;
+  count: number;
+  frequency: string;
+  interval: number;
+  simple: boolean;
+}
+
+const RRULE_FREQUENCIES: string[] = ['MINUTELY', 'HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'];
+const RRULE_SIMPLE_FIELDS: string[] = ['FREQ', 'INTERVAL', 'COUNT', 'UNTIL'];
+
+function rrulePositiveInteger(raw: string): number {
+  if (!/^[0-9]+$/.test(raw)) { return 0; }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function parseRrule(rrule: string): ScheduleRruleInfo {
+  const info: ScheduleRruleInfo = { once: false, count: 0, frequency: '', interval: 1, simple: false };
+  if (!rrule) { return info; }
+  const rules = rrule.split('\n').map((line: string): string => line.trim())
+    .filter((line: string): boolean => /^RRULE:/i.test(line));
+  if (rules.length !== 1) { return info; }
+  const seen = new Set<string>();
+  let simple = true;
+  for (const part of rules[0].slice(6).split(';')) {
+    const pieces = part.split('=');
+    const key = pieces[0].trim().toUpperCase();
+    if (pieces.length !== 2 || seen.has(key)) { simple = false; continue; }
+    seen.add(key);
+    const raw = pieces[1].trim().toUpperCase();
+    if (!RRULE_SIMPLE_FIELDS.includes(key) || !raw) { simple = false; continue; }
+    if (key === 'FREQ' && RRULE_FREQUENCIES.includes(raw)) { info.frequency = raw; }
+    if (key === 'COUNT') { info.count = rrulePositiveInteger(raw); }
+    if (key === 'INTERVAL') {
+      const interval = rrulePositiveInteger(raw);
+      if (!interval) { simple = false; } else { info.interval = interval; }
     }
   }
-  return false;
+  info.once = info.count === 1;
+  info.simple = simple && !!info.frequency;
+  return info;
 }
 
 export function taskForSession(value: Object | undefined, session: string): MobileSchedule | undefined {
@@ -50,16 +83,25 @@ export function taskForSession(value: Object | undefined, session: string): Mobi
   if (!id || id.length > 512 || !title || !prompt || !Number.isFinite(Date.parse(scheduledAt)) ||
     (status !== 'active' && status !== 'paused' && status !== 'ended')) { return undefined; }
   const rrule = getString(value, 'rrule') ?? '';
+  const rule = parseRrule(kind === 'rrule' ? rrule : '');
   const everySeconds = getNumber(value, 'everySeconds');
-  const once = kind === 'after' || kind === 'at' || (kind === 'rrule' && rruleIsOnce(rrule));
+  const once = kind === 'after' || kind === 'at' || (kind === 'rrule' && rule.once);
   let everyMinutes = 0;
   if (kind === 'every' && everySeconds !== undefined && Number.isSafeInteger(everySeconds) && everySeconds > 0 && everySeconds % 60 === 0) {
     everyMinutes = everySeconds / 60;
   }
+  let lastDeliveredAt = '';
+  const lastDelivery = getRecord(value, 'lastDelivery');
+  const deliverySession = getString(lastDelivery, 'targetSessionId');
+  const deliveredAt = getString(lastDelivery, 'deliveredAt') ?? '';
+  if (deliverySession === session && Number.isFinite(Date.parse(deliveredAt))) {
+    lastDeliveredAt = deliveredAt;
+  }
   return {
     id: id, title: title, prompt: prompt, status: status, kind: kind, updatedAt: updatedAt,
     scheduledAt: scheduledAt, running: getBoolean(value, 'executionActive') === true,
-    once: once, everyMinutes: everyMinutes
+    once: once, everyMinutes: everyMinutes, count: rule.count, frequency: rule.frequency,
+    interval: rule.interval, simple: rule.simple, lastDeliveredAt: lastDeliveredAt
   };
 }
 
@@ -141,6 +183,12 @@ export class MobileScheduleClient {
       if (result.ok && this.current()) { return result.value; }
     } catch (_err) { /* No task contents in diagnostics. */ }
     return undefined;
+  }
+
+  watch(listener: () => void): () => void {
+    return this.hub.watchScheduleChanges((): void => {
+      if (this.current()) { listener(); }
+    });
   }
 
   async list(): Promise<MobileSchedule[] | undefined> {

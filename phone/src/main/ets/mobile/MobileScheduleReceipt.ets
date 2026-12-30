@@ -1,7 +1,7 @@
 import { ToolState, TrajectoryKind } from 'appstate';
 import type { TrajectoryItem } from 'appstate';
 import { getArray, getBoolean, getString, isRecord, parseJson } from 'connection';
-import { scheduleTime } from './MobileSchedulePanel';
+import { scheduleTime, scheduleFrequency } from './MobileSchedulePanel';
 import { taskForSession } from './MobileScheduleClient';
 import type { MobileSchedule } from './MobileScheduleClient';
 import { maskedDisplay } from './MobileSecretDisplay';
@@ -85,9 +85,11 @@ export struct MobileScheduleReceipt {
             Text(maskedDisplay(task.prompt)).fontSize(14).lineHeight(21).fontColor(Light.TEXT)
               .width('100%').copyOption(CopyOptions.LocalDevice)
           }
+          if (task.count > 1) {
+            Text($r('app.string.mobile_schedule_total', task.count)).fontColor(Light.TEXT_SECONDARY).fontSize(12)
+          }
           Row({ space: 8 }) {
-            Text(task.everyMinutes > 0 ? $r('app.string.mobile_schedule_every', task.everyMinutes) :
-              task.once ? $r('app.string.mobile_schedule_once') : $r('app.string.mobile_schedule_repeat'))
+            Text(scheduleFrequency(task))
               .fontSize(12).fontColor(Light.TEXT_SECONDARY)
             Text(scheduleTime(task.scheduledAt)).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
             if (this.manageable) {

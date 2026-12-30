@@ -70,6 +70,7 @@ import {
   EVENT_CREDENTIALS_REFERENCE_UPDATED,
   EVENT_COMMANDS_CHANGE,
   EVENT_GOAL_ACTIVATION_CHANGED,
+  EVENT_SCHEDULE_CHANGED,
   EVENT_PERMISSION_CATALOG_CHANGED,
   EVENT_SETTINGS_DOCUMENT_UPDATED,
   EVENT_TURN_END,
@@ -1211,6 +1212,12 @@ export class SessionHub {
   private selectedSubagentMode: string = '';
   private running: boolean = false;
   private eventsReady: boolean = false;
+  private scheduleListeners: Set<() => void> = new Set<() => void>();
+
+  watchScheduleChanges(listener: () => void): () => void {
+    this.scheduleListeners.add(listener);
+    return (): void => { this.scheduleListeners.delete(listener); };
+  }
   private controlReady: boolean = false;
   /**
    * **一元能力是否可用**——与「事件流是否存活」解耦。
@@ -1768,6 +1775,7 @@ export class SessionHub {
           this.phase = HubPhase.LIVE;
           this.lastError = '';
         }
+        this.scheduleListeners?.forEach(listener => { listener(); });
         this.record(`events ready clientId=${facts.clientId.substring(0, 8)} home=${facts.home}`);
         this.notify();
       },
@@ -2179,6 +2187,10 @@ export class SessionHub {
       this.record(`emit ${name}`);
       // 通知类事件只需触发一次「重新拉取」；具体投影由各页各自负责，
       // 中枢只维护会话列表这一项（它被多个页面共享）。
+      if (name === EVENT_SCHEDULE_CHANGED) {
+        this.scheduleListeners.forEach(listener => { listener(); });
+        return;
+      }
       if (isSessionListEvent(name)) {
         this.scheduleSessionRefresh();
       }

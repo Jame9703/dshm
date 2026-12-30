@@ -69,6 +69,7 @@ export const FORWARDED_EVENTS: ForwardedEvent[] = [
   { event: 'cordis/inspect-query-resolved', mode: ForwardedEventMode.EMIT, purpose: '插件检视已决 → 插件页（当前未接入）' },
   { event: 'llm/adapters-updated', mode: ForwardedEventMode.EMIT, purpose: '模型适配器变化 → 模型页刷新' },
   { event: 'permission-presets/catalog-changed', mode: ForwardedEventMode.EMIT, purpose: '权限预设目录变化 → 权限选项刷新' },
+  { event: 'schedule/changed', mode: ForwardedEventMode.EMIT, purpose: '定时任务变更 → 刷新当前任务面板' },
   { event: 'settings/document-updated', mode: ForwardedEventMode.EMIT, purpose: '设置文档变化 → 设置页刷新' },
   { event: 'user-questions/request', mode: ForwardedEventMode.WATERFALL, purpose: '**用户提问 → 提问卡**（需应答）' }
 ];
@@ -107,6 +108,8 @@ export const EVENT_COMMANDS_CHANGE: string = 'commands/change';
 export const EVENT_PERMISSION_CATALOG_CHANGED: string = 'permission-presets/catalog-changed';
 /** 目标激活状态变化 */
 export const EVENT_GOAL_ACTIVATION_CHANGED: string = 'goal/activation-changed';
+/** 任务配置或投递状态已提交，不携带任务内容。 */
+export const EVENT_SCHEDULE_CHANGED: string = 'schedule/changed';
 
 // ── 会话轨迹事件的**命名空间前缀** ──
 //
