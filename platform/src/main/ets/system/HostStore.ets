@@ -63,6 +63,29 @@ function tokenAlias(baseUrl: string): string {
   return `dsh-host-token:${baseUrl}`;
 }
 
+function isLocalOriginUrl(baseUrl: string): boolean {
+  return baseUrl === baseUrl.trim() && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(baseUrl) &&
+    Number(baseUrl.substring('http://127.0.0.1:'.length)) <= 65535;
+}
+
+/**
+ * Decide whether a remembered Host can seed local cold-start state.
+ * Legacy records saved before localDataRoot existed still identify a local origin;
+ * snapshot/direct-read paths validate origin and scope independently.
+ */
+export function localStartupOriginFor(record: RememberedHost | null, dataRoot: string): string {
+  if (!dataRoot || record === null || typeof record.baseUrl !== 'string') {
+    return '';
+  }
+  if (record.localDataRoot === undefined) {
+    return isLocalOriginUrl(record.baseUrl) ? record.baseUrl : '';
+  }
+  if (record.localDataRoot !== dataRoot) {
+    return '';
+  }
+  return isLocalOriginUrl(record.baseUrl) ? record.baseUrl : '';
+}
+
 export class HostStore {
   private store?: preferences.Preferences;
 
@@ -83,10 +106,7 @@ export class HostStore {
         return '';
       }
       const record: RememberedHost | null = JSON.parse(raw);
-      if (record === null || record.localDataRoot !== dataRoot || typeof record.baseUrl !== 'string') {
-        return '';
-      }
-      return HostStore.isLocalOrigin(record.baseUrl) ? record.baseUrl : '';
+      return localStartupOriginFor(record, dataRoot);
     } catch (_) {
       return '';
     }

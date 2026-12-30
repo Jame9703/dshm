@@ -4857,15 +4857,31 @@ return host.stop('EntryAbility.stopHostThenExit：应用退出流程').then((res
     return this.hostStoreReady;
   }
 
+  /**
+   * A page-level host-connected report may omit the local data root. Keep the
+   * startup scope when it still names the same bound local Host, otherwise the
+   * next cold start would lose the local message preview / direct read cache.
+   */
+  private connectedLocalDataRoot(url: string): string {
+    if (this.launchHostProvided || desktopStartupExternalHostRequested || !HostStore.isLocalOrigin(url)) {
+      return '';
+    }
+    const storage = this.desktopStartupStorage;
+    const origin = storage?.get<string>(KEY_DESKTOP_STARTUP_LOCAL_ORIGIN) ?? '';
+    const scope = storage?.get<string>(KEY_DESKTOP_STARTUP_LOCAL_SCOPE) ?? '';
+    return origin.length > 0 && origin === url.toLowerCase() && scope.length > 0 ? scope : '';
+  }
+
   /** 把页面报告的「刚连上的 Host」落盘（地址明文、token 加密） */
   private persistConnectedHost(url: string, token: string, localDataRoot: string = ''): void {
     if (url.length === 0) {
       return;
     }
-    if (localDataRoot.length === 0) {
+    const scope: string = localDataRoot.length > 0 ? localDataRoot : this.connectedLocalDataRoot(url);
+    if (scope.length === 0) {
       clearDesktopStartupLocalOrigin();
     }
-    this.prepareHostStore().then(() => this.hostStore.saveHost(url, '', localDataRoot)).then(() => {
+    this.prepareHostStore().then(() => this.hostStore.saveHost(url, '', scope)).then(() => {
       if (token.length > 0) {
         return this.hostStore.saveToken(url, token);
       }
