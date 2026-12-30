@@ -45,7 +45,7 @@ const TEXT_EXTENSIONS: Set<string> = new Set<string>([
 ]);
 
 const DOCUMENT_ONLY_EXTENSIONS: Set<string> = new Set<string>([
-  'pdf', 'csv', 'tsv', 'xls', 'xlsx', 'docx', 'pptx'
+  'pdf', 'csv', 'tsv', 'xls', 'xlsx', 'doc', 'docx', 'ppt', 'pptx'
 ]);
 
 function normalizeAttachmentName(name: string): string {

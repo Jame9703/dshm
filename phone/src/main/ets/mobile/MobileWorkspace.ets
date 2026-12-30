@@ -332,7 +332,7 @@ export struct MobileFileReader {
   }
 
   private office(): boolean {
-    return !this.page.note && this.page.kind === PreviewKind.BINARY && /\.(docx|pptx)$/i.test(this.page.name);
+    return !this.page.note && this.page.kind === PreviewKind.BINARY && /\.(docx?|pptx?)$/i.test(this.page.name);
   }
 
   private pdf(): boolean {
@@ -940,7 +940,8 @@ export struct MobileFileReader {
       } else if (this.office()) {
         ForEach([this.page.path], (path: string) => {
           MobileOfficePreview({
-            byteSize: this.page.size, slides: this.page.name.toLowerCase().endsWith('.pptx'),
+            byteSize: this.page.size, slides: /\.pptx?$/i.test(this.page.name),
+            legacy: /\.(doc|ppt)$/i.test(this.page.name),
             insert: this.draftWriter(path),
             read: (): Promise<Uint8Array | undefined> => this.readDocument(path)
           }).layoutWeight(1)

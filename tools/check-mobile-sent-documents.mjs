@@ -250,7 +250,11 @@ async function verifyTextPreview(component) {
   assert.equal(ui.phase,'ready');
   assert.equal(ui.page.startLine,1);
   delay = undefined;
-  for (const bad of ['a.zip','test.bin','f.js.exe','../a.ts','a\\file.md','https://host/a.yml','a\0.toml','x\n.txt']) {
+  for (const name of ['sample.Doc', 'sample.PPT']) {
+    assert.equal(isDocumentAttachment(name), true);
+    assert.equal((await load(name, 'not text')).kind, 'binary');
+  }
+  for (const bad of ['../x.doc', 'x.ppt.exe', 'a.zip','test.bin','f.js.exe','../a.ts','a\\file.md','https://host/a.yml','a\0.toml','x\n.txt']) {
     assert.equal(isDocumentAttachment(bad),false,bad);
   }
   for (const name of ['Main.ets','entry.tsx','data.json5','Dockerfile','.gitignore','index.html','icon.SVG','Makefile','config.toml']) {

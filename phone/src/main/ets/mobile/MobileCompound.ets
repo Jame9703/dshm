@@ -1,4 +1,4 @@
-// Read only a root-level Workbook stream (MS-CFB). Do not walk embedded storage,
+// Read only named root-level Office streams (MS-CFB). Do not walk embedded storage,
 // execute macros, resolve references, or extract arbitrary stream names to disk.
 const FREE_SECTOR: number = 0xffffffff;
 const END_CHAIN: number = 0xfffffffe;
@@ -71,7 +71,7 @@ function fat(data: DataView, sector: number): number[] {
   return result;
 }
 
-function workbookEntry(dir: DataView): number {
+function officeStreamEntry(dir: DataView, wanted: string): number {
   validate(dir.byteLength >= 128 && dir.getUint8(66) === 5);
   const remaining: number[] = [dir.getUint32(76, true)];
   const seen = new Set<number>();
@@ -88,7 +88,7 @@ function workbookEntry(dir: DataView): number {
     validate(len >= 2 && len <= 64 && len % 2 === 0 && dir.getUint16(p + len - 2, true) === 0);
     let name = '';
     for (let j = 0; j < len - 2; j += 2) { name += String.fromCharCode(dir.getUint16(p + j, true)); }
-    if (/^(Workbook|Book)$/i.test(name)) {
+    if (wanted === 'Workbook' ? /^(Workbook|Book)$/i.test(name) : name === wanted) {
       validate(found < 0);
       found = p;
     }
@@ -98,9 +98,15 @@ function workbookEntry(dir: DataView): number {
 }
 
 export function workbookStream(bytes: Uint8Array): Uint8Array {
-  const data = viewOf(bytes);
   validate(bytes.length >= 8 && bytes.length <= 16 * 1024 * 1024);
-  if (data.getUint16(0, true) === 0x0809) { return bytes; }
+  if (viewOf(bytes).getUint16(0, true) === 0x0809) { return bytes; }
+  return compoundStream(bytes, 'Workbook');
+}
+
+export function compoundStream(bytes: Uint8Array, name: string): Uint8Array {
+  validate(['Workbook', 'WordDocument', '0Table', '1Table', 'Current User', 'PowerPoint Document'].includes(name));
+  validate(bytes.length <= 16 * 1024 * 1024);
+  const data = viewOf(bytes);
   validate(bytes.length >= 512 && data.getUint32(0) === 0xd0cf11e0 && data.getUint32(4) === 0xa1b11ae1);
   const version = data.getUint16(26, true);
   const shift = data.getUint16(30, true);
@@ -110,7 +116,7 @@ export function workbookStream(bytes: Uint8Array): Uint8Array {
     data.getUint32(56, true) === 4096 && bytes.length % sector === 0);
   const table = fat(data, sector);
   const dir = viewOf(chain(bytes, sector, sector, data.getUint32(48, true), table, -1));
-  const record = workbookEntry(dir);
+  const record = officeStreamEntry(dir, name);
   const first = dir.getUint32(record + 116, true);
   const length = dir.getUint32(record + 120, true);
   validate(length >= 8 && (version === 3 || dir.getUint32(record + 124, true) === 0));

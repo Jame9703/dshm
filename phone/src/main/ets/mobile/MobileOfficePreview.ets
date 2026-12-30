@@ -1,3 +1,5 @@
+import { legacyWordBlocks } from './MobileLegacyWord';
+import { legacySlideBlocks } from './MobileLegacySlides';
 import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
@@ -8,13 +10,22 @@ import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint, neutralTint } from './MobileTheme';
 
 @Concurrent
-async function loadOffice(bytes: Uint8Array, slides: boolean): Promise<OfficeBlock[] | string> {
+async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean): Promise<OfficeBlock[] | string> {
+  if (legacy) {
+    try {
+      const blocks: OfficeBlock[] = slides ? legacySlideBlocks(bytes) : legacyWordBlocks(bytes);
+      return blocks.length > 0 ? blocks : 'empty';
+    } catch (err) {
+      return err instanceof Error && err.message === 'limit' ? 'limit' : 'failed';
+    }
+  }
   return await officeBlocks(bytes, slides);
 }
 
 @Component
 export struct MobileOfficePreview {
   @Prop slides: boolean = false;
+  @Prop legacy: boolean = false;
   @Prop byteSize: number = 0;
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
   insert: (text: string) => boolean = (_text: string): boolean => false;
@@ -45,7 +56,7 @@ export struct MobileOfficePreview {
       const data = await this.read();
       if (!this.alive) { return; }
       if (!data || data.length !== this.byteSize || data.length > 16777216) { this.phase = 'failed'; return; }
-      this.task = new taskpool.Task(loadOffice, data, this.slides);
+      this.task = new taskpool.Task(loadOffice, data, this.slides, this.legacy);
       const result = await taskpool.execute(this.task);
       if (!this.alive) { return; }
       if (typeof result === 'string') { this.phase = result; return; }

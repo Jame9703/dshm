@@ -65,7 +65,10 @@ async function verify(code) {
 function wiring(view) {
   const part = workspace.split('MobileOfficePreview({')[1].split('MobilePdfPreview({')[0];
   assert.ok(part.includes('this.draftWriter(path)') && part.includes('this.readDocument(path)'));
-  assert.ok(shell.includes('xlsx?|docx|pptx'));
+  assert.ok(shell.includes('xlsx?|docx?|pptx?'));
+  assert.ok(part.includes('legacy: /\\.(doc|ppt)$/i.test(this.page.name)'));
+  assert.ok(part.includes('slides: /\\.pptx?$/i.test(this.page.name)'));
+  assert.ok(view.includes('new taskpool.Task(loadOffice, data, this.slides, this.legacy)'));
   for (const token of ['return await officeBlocks','taskpool.cancel','this.alive','LazyForEach(this.source',
     'maskedDisplay(block.text)','ForEach(block.columns','maskedDisplay(value)','this.insert(text)','actionButtonMaterial(accentTint())']) assert.ok(view.includes(token));
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
