@@ -1,6 +1,36 @@
-import type { MobileCommandResult } from './MobileCommandResult';
-import { Light } from './MobileTheme';
+import type { CommandRun, MobileCommandResult } from './MobileCommandResult';
+import { Light, isNativeDark } from './MobileTheme';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+
+function runColor(code: number): string {
+  if (!code) { return Light.TEXT; }
+  switch (code % 10) {
+    case 0: return Light.TEXT_SECONDARY;
+    case 1: return Light.DANGER;
+    case 2: return Light.SUCCESS;
+    case 3: return Light.WARNING;
+    case 4: return Light.ACCENT;
+    case 5: return isNativeDark() ? '#D9A3FF' : '#8939AD';
+    case 6: return isNativeDark() ? '#66D5EA' : '#006E82';
+    default: return Light.TEXT;
+  }
+}
+
+// Slice by the same UTF-16 offsets as the plain, folded output, including partial runs.
+function runWindow(runs: CommandRun[], start: number, length: number): CommandRun[] {
+  const out: CommandRun[] = [];
+  let offset = 0;
+  for (const run of runs) {
+    if (offset >= start + length) { break; }
+    const end = offset + run.text.length;
+    if (end > start) {
+      out.push({ text: run.text.slice(Math.max(0, start - offset), start + length - offset),
+        color: run.color, bold: run.bold });
+    }
+    offset = end;
+  }
+  return out;
+}
 
 /** 不把命令、路径、退出状态和展示用的折叠提示混入复制结果。 */
 @Component
@@ -48,19 +78,30 @@ export struct MobileCommandCard {
   }
 
   @Builder
-  Code(value: string) {
-    Text(value)
+  Code(value: string, offset: number) {
+    if (this.result.runs && value.length) {
+      Text() {
+        ForEach(runWindow(this.result.runs, offset, value.length), (run: CommandRun) => {
+          Span(run.text).fontColor(runColor(run.color))
+            .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+        })
+      }
       .fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(this.codeSize + 7)
-      .fontColor(Light.TEXT).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+      .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+    } else {
+      Text(value)
+        .fontFamily(this.codeFamily).fontSize(this.codeSize).lineHeight(this.codeSize + 7)
+        .fontColor(Light.TEXT).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+    }
   }
 
   @Builder
-  Lines(value: string) {
+  Lines(value: string, offset: number) {
     if (this.wrapped) {
-      this.Code(value)
+      this.Code(value, offset)
     } else {
       Scroll() {
-        this.Code(value)
+        this.Code(value, offset)
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.Start)
     }
@@ -97,19 +138,19 @@ export struct MobileCommandCard {
         if (this.hidden && this.expanded) {
           Scroll() {
             Column() {
-              this.Lines(this.output())
+              this.Lines(this.output(), 0)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }.width('100%').constraintSize({ maxHeight: 335 }).scrollBar(BarState.Auto)
             .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
         } else {
-          this.Lines(this.head)
+          this.Lines(this.head, 0)
         }
         if (this.hidden) {
           Button(this.expanded ? $r('app.string.mobile_run_collapse') :
             $r('app.string.mobile_run_expand', String(this.hidden)))
             .width('100%').height(36).fontSize(13).fontColor(Light.ACCENT)
             .backgroundColor(Color.Transparent).onClick((): void => { this.expanded = !this.expanded; })
-          if (!this.expanded) { this.Lines(this.tail) }
+          if (!this.expanded) { this.Lines(this.tail, this.output().length - this.tail.length) }
         }
         if (this.result.repeated) {
           Text($r('app.string.mobile_run_duplicate')).fontSize(12).fontColor(Light.TEXT_TERTIARY)

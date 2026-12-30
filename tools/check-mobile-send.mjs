@@ -244,6 +244,26 @@ async function verify(shellSource, hubSource) {
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
 
+  for (const scenario of ['sent','failed','gesture','session','editing','scroll','bottom','closed','reconnect']) {
+    const { ui, api, select } = make();
+    let landed = 0;
+    ui.detailOpen = scenario !== 'closed';
+    ui.detailAtBottom = scenario === 'bottom';
+    ui.historyMotion = 1;
+    ui.scrollConversationToBottomNow = () => { landed++; };
+    ui.sessionInput.edit('Reply from history');
+    api.sendPrompt = async () => {
+      if (scenario === 'gesture') ui.historyMotion++;
+      if (scenario === 'scroll') ui.detailScrolling = true;
+      if (scenario === 'session') select('B');
+      if (scenario === 'reconnect') ui.connectGeneration++;
+      if (scenario === 'editing') ui.sessionInput.edit('new draft');
+      return scenario !== 'failed';
+    };
+    await ui.sendDraft();
+    assert.equal(landed, scenario === 'sent' ? 1 : 0, 'own-input landing: ' + scenario);
+  }
+
   {
     const { ui } = make();
     const image = file('photo.png');

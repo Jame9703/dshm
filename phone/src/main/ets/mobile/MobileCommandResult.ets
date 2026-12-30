@@ -3,7 +3,14 @@ import type { SessionJob, TrajectoryItem } from 'appstate';
 import { getBoolean, getField, getNumber, getString, parseJson } from 'connection';
 import { maskedDisplay } from './MobileSecretDisplay';
 
+export interface CommandRun {
+  text: string;
+  color: number;
+  bold: boolean;
+}
+
 export interface MobileCommandResult {
+  runs?: CommandRun[];
   command: string;
   output: string;
   repeated: boolean;
@@ -20,6 +27,45 @@ function visibleOutput(value: string): string {
     .replace(/\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\|$)/g, '')
     .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ''));
+}
+
+// Only attach styling when removing SGR yields exactly the sanitized clipboard text.
+// Other controls, redaction, unsupported color modes and excessive spans fall back to plain text.
+function commandRuns(raw: string, clean: string): CommandRun[] | undefined {
+  if (!raw.includes('\x1b[') && !raw.includes('\x9b')) { return undefined; }
+  const value = raw.replace(/\r\n?/g, '\n');
+  const sgr = /(?:\x1b\[|\x9b)([0-9;]{0,48})m/g;
+  const runs: CommandRun[] = [];
+  let start = 0;
+  let offset = 0;
+  let color = 0;
+  let bold = false;
+  let styled = false;
+  let changes = 0;
+  while (start < value.length) {
+    const match = sgr.exec(value);
+    const end = match ? match.index : value.length;
+    if (end > start) {
+      const text = value.slice(start, end);
+      if (!clean.startsWith(text, offset) || runs.length >= 192) { return undefined; }
+      runs.push({ text: text, color: color, bold: bold });
+      offset += text.length;
+      if (color || bold) { styled = true; }
+    }
+    if (!match) { break; }
+    if (++changes > 512) { return undefined; }
+    start = sgr.lastIndex;
+    for (const part of match[1].split(';')) {
+      const code = Number(part);
+      if (code === 0) { color = 0; bold = false; }
+      else if (code === 1) { bold = true; }
+      else if (code === 22) { bold = false; }
+      else if (code === 39) { color = 0; }
+      else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) { color = code; }
+      else if (code === 38 || code === 48 || code === 58) { return undefined; }
+    }
+  }
+  return styled && offset === clean.length ? runs : undefined;
 }
 
 function foreground(args: Object): boolean {
@@ -89,7 +135,8 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
       output = output.slice(0, tail.index);
     }
   }
-  return { command: visibleOutput(command), output: visibleOutput(output), repeated: repeated,
+  const clean = visibleOutput(output);
+  return { runs: commandRuns(output, clean), command: visibleOutput(command), output: clean, repeated: repeated,
     range: range, truncated: truncated, exit: visibleOutput(exit), failed: !!exit && exit !== '0', cwd: visibleOutput(cwd) };
 }
 
@@ -126,6 +173,7 @@ export function jobNoticeResult(item: TrajectoryItem): MobileCommandResult | und
   const pos = output.indexOf(separator);
   const repeated = pos > 0 && output.slice(0, pos) === output.slice(pos + separator.length);
   if (repeated) { output = output.slice(0, pos); }
-  return { command: visibleOutput(head[3]), output: visibleOutput(output), repeated: repeated, range: '',
+  const clean = visibleOutput(output);
+  return { runs: commandRuns(output, clean), command: visibleOutput(head[3]), output: clean, repeated: repeated, range: '',
     truncated: false, exit: head[5], failed: head[4] === 'failed' || head[5] !== '0', cwd: '' };
 }

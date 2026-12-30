@@ -135,8 +135,34 @@ function verify(raw) {
   const safe=result({...make('bash',shell,embedded),terminalCwd:cwd+'/'+secret});
   assert.equal(safe.output,maskedDisplay(secret));
   assert.ok(!JSON.stringify(safe).includes(secret));
+  assert.ok(!safe.runs?.length);
+  assert.ok(!card.runs?.length);
+  const line = '\x1b[1;31mRuby\x1b[0m \x1b[32mJade\x1b[0m Stone\n';
+  const colored = result(make('bash',shell,line+'[stderr]\n'+line));
+  assert.equal(colored.output,'Ruby Jade Stone\n');
+  assert.deepEqual(Array.from(colored.runs ?? [], r => [r.text,r.color,r.bold]),
+    [['Ruby',31,true],[' ',0,false],['Jade',32,false],[' Stone\n',0,false]]);
+  const many = result(make('bash',shell,'\x1b[31ma\x1b[32mb'.repeat(1000)));
+  assert.equal(many.output,'ab'.repeat(1000));
+  assert.ok(!many.runs?.length);
 }
 
+const view = mobile('MobileCommandCard');
+const sliceCode = view.slice(view.indexOf('function runWindow('), view.indexOf('/** 不把'));
+const windowOf = runInNewContext(stripTypeScriptTypes(sliceCode + '\nrunWindow'));
+const styled = compile(source).mobileCommandResult(make('bash',shell,
+  '\x1b[31m中文🌍\n' + 'line\n'.repeat(14) + '\x1b[32m末行\n'));
+const text = styled.output.slice(0,-1);
+const tail = text.split('\n').slice(-4).join('\n');
+const head = text.split('\n').slice(0,4).join('\n');
+for (const [start, expected] of [[0,head],[text.length-tail.length,tail],[0,text]]) {
+  const sliced = windowOf(styled.runs, start, expected.length);
+  assert.equal(sliced.map(r=>r.text).join(''),expected);
+  assert.equal(sliced[0].color,31);
+  assert.equal(sliced.at(-1).color,expected===head?31:32);
+}
+assert.match(view,/this\.copy\(this\.result\.output\)/);
+assert.match(view,/this\.Lines\(this\.tail, this\.output\(\)\.length - this\.tail\.length\)/);
 verify(source);
 if(process.argv.includes('--self-test')) {
   for (const [from,to] of [
@@ -157,7 +183,8 @@ if(process.argv.includes('--self-test')) {
     ['Number(tail[1]) !== Number(tail[2])','true'],
     ['!Number.isSafeInteger(Number(tail[3]))','false'],
     ['output = output.slice(0, tail.index);',''],
-    ['output: visibleOutput(output)','output: output'],
+    ['output: clean','output: output'],
+    ['runs: commandRuns(output, clean)', 'runs: undefined'],
     ['command: visibleOutput(command)','command: command']
   ]) {
     const mutant=source.replaceAll(from,to);

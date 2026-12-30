@@ -495,6 +495,19 @@ async function verifyNavigation(source) {
   await changedBetweenReads.load('',1,'changed again');
   assert.equal(changedBetweenReads.phase,'stale');assert.equal(reads.length,6);
 }
+function verifyStepLabel(source) {
+  const method = source.slice(source.indexOf('  private officeStepLabel('), source.indexOf('  private activityLabel('));
+  const code = 'class Shell {\n' + method + '}\nnew Shell()';
+  const shell = runInNewContext(stripTypeScriptTypes(code), { maskedDisplay: s => s.replace('secret', '***') });
+  shell.manualOfficeTarget = target => target;
+  assert.equal(shell.officeStepLabel(undefined, 'Read'), 'Read');
+  assert.equal(shell.officeStepLabel({ path: '/private/path/secret.xlsx', query:'hidden' }, 'Read'), 'Read · ***.xlsx');
+  for (const key of ['read', 'searched', 'listed']) {
+    assert.ok(source.includes("this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_" + key + "')))"));
+  }
+}
+const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+verifyStepLabel(shell);
 const reader=read('phone/src/main/ets/mobile/MobileOfficeReveal.ets');
 await verifyNavigation(reader);
 
@@ -502,6 +515,7 @@ const transport = read('connection/src/main/ets/protocol/OfficeRead.ets');
 await verifyRequest(transport);
 verify();
 if (process.argv.includes('--self-test')) {
+  assert.throws(() => verifyStepLabel(shell.replace('const name = maskedDisplay(target.path.substring', 'const name = (target.path.substring')), assert.AssertionError);
   const transportCases = [['readTimeout: 130000','readTimeout: 30000'],['maxRedirects: 0','maxRedirects: 2'],["'action': 'read'","'action': 'edit'"],
     ['request.destroy();',''],['address.baseUrl !== address.origin','false'],
     ['page > 100000','false'],['query.length > 500','false'],['page < 0','false'],

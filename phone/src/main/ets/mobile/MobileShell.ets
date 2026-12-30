@@ -7617,6 +7617,7 @@ export struct MobileShell {
     const version: number = input.version;
     const sendHost: string = this.composerHost;
     const sendGeneration: number = this.connectGeneration;
+    const motion = this.historyMotion;
     const sid: string = this.composerSession;
     const pendingAttachments: PendingAttachment[] = this.hub.snapshot().attachments.slice();
     const hasAttachments: boolean = pendingAttachments.length > 0;
@@ -7737,6 +7738,13 @@ export struct MobileShell {
         return;
       }
       const ok: boolean = await this.hub.sendPrompt(promptText, this.busySendSteers(), input.promptId(this.hub, attachments));
+      // Match WebUI's own-input landing. A later touch or navigation always owns the viewport.
+      if (ok && this.detailOpen && !this.detailAtBottom && !this.detailScrolling && !this.historyTouch &&
+        motion === this.historyMotion && input === this.sessionInput && version === input.version &&
+        sendGeneration === this.connectGeneration && sendHost === this.composerHost &&
+        sid === this.composerSession && sid === this.snap.selectedSessionId && sid === this.hub.snapshot().selectedSessionId) {
+        this.scrollConversationToBottomNow();
+      }
       if (ok || this.hub.promptWasQueuedOffline()) {
         this.acknowledgeSessionInput(input, version, hasAttachments);
         if (this.composerHost === sendHost && this.locallyStartedSessions && this.locallyStartedSessions.indexOf(sid) < 0) {
@@ -16501,6 +16509,13 @@ export struct MobileShell {
     };
   }
 
+  private officeStepLabel(item: TrajectoryItem, label: string): string {
+    const target = this.manualOfficeTarget(item);
+    if (!target) { return label; }
+    const name = maskedDisplay(target.path.substring(target.path.lastIndexOf('/') + 1));
+    return name ? label + ' · ' + name : label;
+  }
+
   private activityLabel(item: TrajectoryItem, expanded: boolean): string {
     const ctx: common.Context | undefined = this.getUIContext().getHostContext();
     if (ctx === undefined) {
@@ -16520,9 +16535,9 @@ export struct MobileShell {
       if (item.toolName === 'grep') { return localized(ctx, $r('app.string.mobile_result_grep')); }
       if (item.toolName === 'glob') { return localized(ctx, $r('app.string.mobile_result_glob')); }
       if (item.toolName === 'read') { return localized(ctx, $r('app.string.mobile_result_read')); }
-      if (item.toolName === 'doc_search') { return localized(ctx, $r('app.string.mobile_office_searched')); }
-      if (item.toolName === 'doc_read') { return localized(ctx, $r('app.string.mobile_office_read')); }
-      if (item.toolName === 'doc_outline') { return localized(ctx, $r('app.string.mobile_office_listed')); }
+      if (item.toolName === 'doc_search') { return this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_searched'))); }
+      if (item.toolName === 'doc_read') { return this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_read'))); }
+      if (item.toolName === 'doc_outline') { return this.officeStepLabel(item, localized(ctx, $r('app.string.mobile_office_listed'))); }
       if (item.toolName === 'create_goal') { return localized(ctx, $r('app.string.mobile_goal_created')); }
       if (item.toolName === 'get_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_read')); }
       if (item.toolName === 'update_goal') { return localized(ctx, $r('app.string.mobile_plan_goal_updated')); }
