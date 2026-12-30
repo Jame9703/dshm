@@ -1377,12 +1377,16 @@ async function verify(shellSource, hubSource) {
     assert.equal(ui.homeInput.goal, 'finish');
     assert.equal(ui.sending, false);
     hooks.clear();
+    hooks.set('getGoal', () => ({ ok: true, value: {
+      id: 'g', revision: 1, phase: 'active', objective: 'finish', maxGoalRounds: 37
+    } }));
     await ui.quickSend();
     assert.equal(events('create').length, 1);
     assert.equal(events('command').length, 2);
     assert.deepEqual(events('prompt')[0].parts.slice(1), ['file-2']);
     assert.equal(events('prompt')[0].parts[0], 'plan and goal\n\n目标：finish');
     assert.equal(api.activity.goalText, 'finish');
+    assert.equal(api.activity.goalMaxRounds, 37, 'default goal budget must come from the host');
   }
   for (const offline of [false, true]) {
     const { ui, hooks, events, log } = make();
@@ -1439,7 +1443,10 @@ async function verify(shellSource, hubSource) {
     const occurrences = (text, part) => text.split(part).length - 1;
     const order = (log, names) => log.map(call => call.name).filter(name => names.includes(name));
     {
-      const { ui, api, events, log } = make();
+      const { ui, api, events, log, hooks } = make();
+      hooks.set('getGoal', () => ({ ok: true, value: {
+        id: 'g', revision: 1, phase: 'active', objective: '整理季度数据', maxGoalRounds: 256
+      } }));
       ui.homeInput.goal = '   ';
       assert.equal(ui.homeCanSend(), false, 'blank goal alone cannot send');
       ui.homeInput.goal = '';
@@ -1455,6 +1462,7 @@ async function verify(shellSource, hubSource) {
         'goal-only home send must create, prompt, then create goal');
       assert.equal(events('goal')[0].request.objective, '整理季度数据');
       assert.equal(api.activity.goalText, '整理季度数据');
+      assert.equal(api.activity.goalMaxRounds, 256);
       assert.equal(ui.homeInput.goal, '');
       assert.equal(ui.homeInput.text, '');
       assert.equal(ui.sending, false);
@@ -1480,7 +1488,10 @@ async function verify(shellSource, hubSource) {
       assert.equal(ui.homeInput.files.length, 0);
     }
     {
-      const { ui, api, events } = make();
+      const { ui, api, events, hooks } = make();
+      hooks.set('getGoal', () => ({ ok: true, value: {
+        id: 'g', revision: 1, phase: 'active', objective: '整理季度数据', maxGoalRounds: 256
+      } }));
       ui.homeInput.edit('  整理季度数据  ');
       ui.homeInput.goal = '整理季度数据';
       await ui.quickSend();

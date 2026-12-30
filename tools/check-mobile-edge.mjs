@@ -561,7 +561,7 @@ export function judge(source) {
     && source.includes('return this.imeLayoutOpen() || this.sessionHasText || this.snap.attachments.length > 0;'),
     '保留输入栏展开判定（键盘、草稿与附件）');
   require(source.includes('private goalStripHeight(): number {')
-    && source.includes('return this.snap.goalText.length > 0 || this.planEnabled() ? 44 : 0;'),
+    && source.includes("return (this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete') || this.planEnabled() ? 44 : 0;"),
     '保留目标条 44vp 高度判定');
   require(!surface.includes('.height(this.expandedComposer() ? 102 : 56)')
     && surface.includes('.height(this.conversationCardHeight())')

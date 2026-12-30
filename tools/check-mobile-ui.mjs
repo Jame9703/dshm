@@ -227,7 +227,7 @@ function conversationChecks(page) {
       && get('openSessionGoalEditor').includes('this.homeGoalDraft=this.snap.goalText')
       && get('planEnabled').includes('this.snap.planPending?!this.snap.planActive:this.snap.planActive')
       && get('togglePlan').includes("this.hub.executeCommand(wanted?'/plan':'/planoff')")
-      && get('goalStripHeight').includes('this.snap.goalText.length>0||this.planEnabled()')
+      && get('goalStripHeight').includes("(this.snap.goalText.length>0&&this.snap.goalPhase!=='complete')||this.planEnabled()")
       && get('conversationBarHeight').includes('this.goalStripHeight()') && composer.includes('this.goalStripHeight()')
       && get('detailComposerContentHeight').includes('this.conversationBarHeight()'),
     '目标和计划位于输入浮层上方，可查看完整目标，预留高度同步变化'],

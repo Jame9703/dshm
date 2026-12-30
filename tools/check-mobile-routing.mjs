@@ -40,7 +40,7 @@ function fixture(shellSource, webSource) {
   });
   const shell = compile(shellSource, ['consumeNativeLaunchAction', 'resolveNativeLaunch',
     'onActiveHostStorageChanged', 'clearPresetPreview', 'showNativeTaskStatus',
-    'syncPendingSheet', 'hidePendingSheet', 'pendingSheetAllowed', 'firstPendingSheetItem',
+    'syncPendingSheet', 'openLongPendingPlanOnce', 'hidePendingSheet', 'pendingSheetAllowed', 'firstPendingSheetItem',
     'pendingSheetItems', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingForSelected',
     'cancelComposerFocusRestore', 'clearComposerFocusArm', 'clearComposerFocusTimer'], mocks);
   const page = compile(webSource, ['applyLaunchRoute', 'applyLaunchAction', 'onUiStyleChanged',
@@ -50,7 +50,7 @@ function fixture(shellSource, webSource) {
     activeHostId: '', connectBusy: false, notice: '', startOrRefresh() {}, bindComposerHost() {}, getUIContext,
     snap: state, composerHost: '', composerSession: '', detailOpen: false,
     pendingApprovalTicket: -1, pendingSheetVisible: false, pendingSheetKey: '',
-    pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
+    openedPlanReviews: [], pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
     pendingReady: false, cachedPending: [], featureSheetVisible: false, sheetDismissing: false, sheet: '',
     hostPickerOpen: false, aboutOpen: false, scanMode: '', huaweiAccountOpen: false, cloudSyncOpen: false,
     systemPickerActive: false, dictationPermissionBusy: false, dictationPermissionDialogOpen: false,

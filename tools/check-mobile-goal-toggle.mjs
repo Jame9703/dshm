@@ -26,7 +26,8 @@ const methodNames = [
   'goalToggleHint', 'goalWriteBlockedLocal', 'goalWriteBlocked', 'goalWriteBlockedIn', 'goalActionKeyFor',
   'goalTogglePending', 'goalToggleEnabled', 'goalContextCurrent', 'goalContextCurrentIn', 'goalRevisionNear',
   'goalTargetCurrent', 'goalTargetCurrentIn', 'goalActionStillOwned',
-  'goalClearedStillOwned', 'toggleGoalFromBar', 'goalDraftChanged', 'goalRoundsValid', 'currentGoalEditor', 'submitSessionGoal'
+  'goalClearedStillOwned', 'toggleGoalFromBar', 'goalDraftChanged', 'goalRoundsValid', 'currentGoalEditor', 'submitSessionGoal',
+  'canExtendGoalDraft', 'extendGoalDraft', 'goalEditorBusy'
 ];
 
 function compile(source) {
@@ -192,10 +193,18 @@ async function verify(source, resourceText) {
   assert.ok(banner.includes('onComposerControlTouch(false,event)'), '快捷按钮需保留键盘状态');
   assert.ok(banner.includes('tintedMaterial(') && (banner.match(/layoutWeight\(1\)/g) || []).length >= 2,
     '目标条需保留沉浸材质并在计划同开时自适应宽度');
-  assert.ok(strip.includes('this.snap.goalText.length>0||this.planEnabled()?44:0'), '目标条预留高度保持 44vp');
+  assert.ok(strip.includes("return(this.snap.goalText.length>0&&this.snap.goalPhase!=='complete')||this.planEnabled()?44:0;"),
+    '目标条预留高度保持 44vp 且 complete 目标不再占位');
 
-  assert.ok(sheet.includes('Button(this.goalToggleLabel())') && sheet.includes('.enabled(this.goalToggleEnabled())')
-    && sheet.includes('.accessibilityDescription(this.goalToggleHint())'), '编辑器需复用相同禁用逻辑与无障碍文案');
+  assert.ok(sheet.includes("Button(this.goalExhausted()?$r('app.string.mobile_goal_add_round'):this.goalToggleLabel())")
+    && sheet.includes('.enabled(this.goalExhausted()?this.canExtendGoalDraft():this.goalToggleEnabled())')
+    && sheet.includes('.accessibilityDescription(this.goalToggleHint())'), '编辑器需复用相同禁用逻辑与无障碍文案，耗尽时切为加轮');
+  assert.ok(sheet.includes('this.extendGoalDraft()'), '上限快捷按钮需仅走加轮草稿动作');
+  const extendDraft = compact(method(source, 'extendGoalDraft'));
+  assert.ok(extendDraft.includes('canExtendGoalDraft()') && extendDraft.includes('this.goalRoundsDraft')
+    && !extendDraft.includes('submitSessionGoal') && !extendDraft.includes('closeSheet')
+    && !extendDraft.includes('showToast') && !/this\.hub\.(pauseGoal|resumeGoal|editGoal|createGoal|clearGoal|refreshGoal)/.test(extendDraft),
+    '加轮仅改草稿，绝不自动发送、关闭或提示');
   assert.ok(sheet.includes("this.snap.goalPhase!=='complete'"), 'complete 状态需隐藏操作区');
   assert.equal((sheet.match(/systemMaterial\(actionButtonMaterial\(/g) || []).length, 3, '编辑器操作按钮需补齐系统光感');
   assert.equal((sheet.match(/MobileSheetActions\(/g) || []).length, 2, '目标控制和保存按钮均需底栏承载');
@@ -410,6 +419,144 @@ async function verify(source, resourceText) {
     assert.equal(popup.snap.attachments.length, 1);
   }
 
+  // 上限快捷加轮：耗尽时仅将草稿改为已开始轮数+1，不自动发送，显式保存才 edit；其余门禁不改草稿。
+  {
+    const extend = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(extend.ui);
+    assert.equal(extend.ui.goalEditorBusy(), false, '无在途动作时编辑器不忙');
+    assert.equal(extend.ui.canExtendGoalDraft(), true, '耗尽且可写时允许加轮草稿');
+    extend.ui.extendGoalDraft();
+    assert.equal(extend.ui.goalRoundsDraft, '6', '仅草稿变为已开始轮数+1');
+    assert.equal(extend.ui.homeGoalDraft, '持续推进测试目标');
+    assert.equal(extend.ui.sessionInput.text, '输入草稿');
+    assert.equal(extend.snap.attachments.length, 1);
+    assert.equal(extend.ui.sheet, 'sessionGoal');
+    assert.equal(extend.calls.length, 0, '加轮绝不自动发送');
+    assert.equal(extend.refreshes(), 0);
+    assert.equal(extend.closeCalls(), 0);
+    assert.equal(extend.toasts.length, 0);
+    assert.equal(extend.ui.goalDraftChanged(), true);
+    assert.equal(extend.ui.goalRoundsValid(), true);
+    assert.equal(extend.ui.canExtendGoalDraft(), false, '已编辑后不重复加轮');
+    extend.ui.extendGoalDraft();
+    assert.equal(extend.ui.goalRoundsDraft, '6', '重复点击不继续累加');
+    assert.equal(extend.calls.length, 0);
+    await extend.ui.submitSessionGoal();
+    assert.deepEqual(extend.calls, [['edit', '持续推进测试目标', 'g1', 2, 6]], '显式保存才 edit');
+    assert.equal(extend.closeCalls(), 1);
+
+    const overrun = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 7, goalMaxRounds: 5 } });
+    openEditor(overrun.ui);
+    assert.equal(overrun.ui.canExtendGoalDraft(), true, '已开始超过上限时仍可加轮');
+    overrun.ui.extendGoalDraft();
+    assert.equal(overrun.ui.goalRoundsDraft, '8', '按已开始轮数+1而非上限+1');
+    assert.equal(overrun.calls.length, 0);
+
+    const coldExtend = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(coldExtend.ui);
+    coldExtend.hub.snapshot = () => { throw new Error('cold render read hub snapshot'); };
+    assert.equal(coldExtend.ui.canExtendGoalDraft(), true, '加轮启用态渲染只依赖 this.snap');
+  }
+
+  // 上限快捷加轮门禁：非耗尽、只读归档、过期、已编辑、会话切换、重复、待定、超过安全整数与首页均不改草稿。
+  {
+    const notExhausted = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 2 } });
+    openEditor(notExhausted.ui);
+    assert.equal(notExhausted.ui.goalExhausted(), false);
+    assert.equal(notExhausted.ui.canExtendGoalDraft(), false, '未耗尽不可加轮');
+    notExhausted.ui.extendGoalDraft();
+    assert.equal(notExhausted.ui.goalRoundsDraft, '5', '未耗尽不改轮次草稿');
+    assert.equal(notExhausted.calls.length, 0);
+
+    for (const [label, snap] of [
+      ['只读', { subagentReadOnly: true }],
+      ['归档', { archivedSessionIds: ['A'] }]
+    ]) {
+      const blocked = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5, ...snap } });
+      openEditor(blocked.ui);
+      assert.equal(blocked.ui.canExtendGoalDraft(), false, label + '不可加轮');
+      blocked.ui.extendGoalDraft();
+      assert.equal(blocked.ui.goalRoundsDraft, '5', label + '不改轮次草稿');
+      assert.equal(blocked.calls.length, 0);
+    }
+
+    const stale = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(stale.ui);
+    stale.ui.snap.goalRevision = 3;
+    assert.equal(stale.ui.goalEditorStale(), true);
+    assert.equal(stale.ui.canExtendGoalDraft(), false, '过期不可加轮');
+    stale.ui.extendGoalDraft();
+    assert.equal(stale.ui.goalRoundsDraft, '5', '过期不改轮次草稿');
+    assert.equal(stale.calls.length, 0);
+
+    const edited = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(edited.ui);
+    edited.ui.homeGoalDraft = '改过的目标';
+    assert.equal(edited.ui.goalDraftChanged(), true);
+    assert.equal(edited.ui.canExtendGoalDraft(), false, '已编辑不可覆盖草稿');
+    edited.ui.extendGoalDraft();
+    assert.equal(edited.ui.goalRoundsDraft, '5', '已编辑不改轮次草稿');
+    assert.equal(edited.ui.homeGoalDraft, '改过的目标');
+    edited.ui.homeGoalDraft = edited.ui.snap.goalText;
+    edited.ui.goalRoundsDraft = '9';
+    assert.equal(edited.ui.canExtendGoalDraft(), false, '改过轮次不可覆盖草稿');
+    edited.ui.extendGoalDraft();
+    assert.equal(edited.ui.goalRoundsDraft, '9', '改过轮次保持原值');
+    assert.equal(edited.calls.length, 0);
+
+    const switched = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(switched.ui);
+    switched.ui.snap.selectedSessionId = 'B';
+    switched.hubSnap.selectedSessionId = 'B';
+    assert.equal(switched.ui.canExtendGoalDraft(), false, '会话切换不可加轮');
+    switched.ui.extendGoalDraft();
+    assert.equal(switched.ui.goalRoundsDraft, '5', '会话切换不改旧草稿');
+    assert.equal(switched.calls.length, 0);
+
+    const repeating = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(repeating.ui);
+    repeating.ui.sessionGoalBusy = true;
+    assert.equal(repeating.ui.goalEditorBusy(), true, '重复提交时编辑器忙碌');
+    assert.equal(repeating.ui.canExtendGoalDraft(), false, '重复请求不可加轮');
+    repeating.ui.extendGoalDraft();
+    assert.equal(repeating.ui.goalRoundsDraft, '5', '重复请求不改轮次草稿');
+    repeating.ui.sessionGoalBusy = false;
+
+    const pending = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    openEditor(pending.ui);
+    pending.ui.goalActionPendingKeys = [pending.ui.goalActionKeyFor('A', 'h1', 3, 'g1', 2)];
+    assert.equal(pending.ui.goalTogglePending(), true);
+    assert.equal(pending.ui.goalEditorBusy(), true, '待定动作时编辑器忙碌');
+    assert.equal(pending.ui.canExtendGoalDraft(), false, '待定不可加轮');
+    pending.ui.extendGoalDraft();
+    assert.equal(pending.ui.goalRoundsDraft, '5', '待定不改轮次草稿');
+    assert.equal(pending.calls.length, 0);
+
+    const huge = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: Number.MAX_SAFE_INTEGER, goalMaxRounds: Number.MAX_SAFE_INTEGER } });
+    openEditor(huge.ui);
+    assert.equal(huge.ui.goalExhausted(), true);
+    assert.equal(huge.ui.canExtendGoalDraft(), false, '超过安全整数不可加轮');
+    huge.ui.extendGoalDraft();
+    assert.equal(huge.ui.goalRoundsDraft, String(Number.MAX_SAFE_INTEGER), '超过安全整数不改草稿');
+    assert.equal(huge.calls.length, 0);
+
+    const home = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    home.ui.sheet = 'goal';
+    home.ui.editingGoalId = '';
+    home.ui.goalRoundsDraft = '5';
+    home.ui.homeGoalDraft = '首页目标草稿';
+    assert.equal(home.ui.canExtendGoalDraft(), false, '首页不可加轮');
+    home.ui.extendGoalDraft();
+    assert.equal(home.ui.goalRoundsDraft, '5', '首页轮次草稿保持不变');
+    assert.equal(home.ui.homeGoalDraft, '首页目标草稿');
+    assert.equal(home.calls.length, 0);
+
+    const composer = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '', goalRoundsStarted: 5 } });
+    composer.ui.extendGoalDraft();
+    assert.equal(composer.ui.goalRoundsDraft, '5', '非目标浮窗不改草稿');
+    assert.equal(composer.ui.homeGoalDraft, '目标编辑草稿');
+  }
+
   // 编辑器：同一禁用逻辑、只读/归档拦截、并发防抖、过期目标拦截与新浮窗保护。
   {
     const ok = fixture(Shell, { snap: { goalPhase: 'paused', goalActivation: '' } });
@@ -507,9 +654,13 @@ if (process.argv.includes('--self-test')) {
       '      if (false) {\n        return;\n      }\n      if (id.length > 0) {', '编辑器过期回包仍可关闭新浮窗'],
     ['if (this.goalRequest === request) { this.sessionGoalBusy = false; }', 'this.sessionGoalBusy = false;', '旧操作解锁新编辑器'],
     ['.enabled(this.goalToggleEnabled())', '.enabled(true)', '快捷按钮禁用逻辑缺失'],
-    ["Button(this.goalToggleLabel())",
-      "Button(this.canResumeGoal() ? $r('app.string.mobile_goal_resume') : $r('app.string.mobile_goal_pause'))",
-      '编辑器未复用统一标签与禁用逻辑'],
+    ["Button(this.goalExhausted() ? $r('app.string.mobile_goal_add_round') : this.goalToggleLabel())",
+      "Button(this.goalToggleLabel())",
+      '编辑器上限按钮未切换为加轮快捷操作'],
+    ['this.goalExhausted() ? this.canExtendGoalDraft() : this.goalToggleEnabled()', 'true',
+      '上限按钮禁用门禁缺失'],
+    ['return (this.snap.goalText.length > 0 && this.snap.goalPhase !== \'complete\') || this.planEnabled() ? 44 : 0;',
+      'return this.snap.goalText.length > 0 || this.planEnabled() ? 44 : 0;', '目标条预留高度未随 complete 收起'],
     ['this.goalWriteBlockedLocal()\n      || this.sessionGoalBusy',
       'this.goalWriteBlocked()\n      || this.sessionGoalBusy', '渲染路径读取 hub 快照'],
     ['    if (!this.goalTargetCurrentIn(hubSnap, session, host, generation, id, revision)) {\n      return;\n    }',
@@ -524,4 +675,4 @@ if (process.argv.includes('--self-test')) {
   }
 }
 
-console.log('PASS 手机目标条快捷暂停/恢复：冷渲染不读 hub、状态禁用、轮次进度、只读归档拦截、防抖、过期回包、浮窗保护与目标历史图标');
+console.log('PASS 手机目标条快捷暂停/恢复与上限加轮草稿：冷渲染不读 hub、状态禁用、轮次进度、只读归档拦截、防抖、过期回包、浮窗保护与目标历史图标');

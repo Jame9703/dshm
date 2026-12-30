@@ -1675,6 +1675,7 @@ export struct MobileShell {
   @State private pendingSheetVisible: boolean = false;
   @State private pendingSheetKey: string = '';
   @State private pendingReviewKey: string = '';
+  private openedPlanReviews: string[] = [];
   private pendingReviewScroller: Scroller = new Scroller();
   private reviewEditorKey: string = '';
   private pendingSheetIdentity: WeakMap<PendingItem, number> = new WeakMap<PendingItem, number>();
@@ -8081,6 +8082,12 @@ export struct MobileShell {
       } catch (err) {
         goalFailed = true;
       }
+      // The create response contains only a ref. Resolve the host default after the write
+      // if a projection with the actual budget has not arrived yet.
+      if (!goalFailed && goalRounds === 0 && this.stillSendingHome(input, generation, id) &&
+        !this.hub.snapshot().goalMaxRounds) {
+        this.hub.refreshGoal().catch((_err: Object): void => {});
+      }
       if (!goalFailed && input.goal.trim() === goal && input.goalRounds === goalRounds) {
         input.goal = '';
         input.goalRounds = 0;
@@ -12158,6 +12165,29 @@ export struct MobileShell {
       Number(this.goalRoundsDraft) !== this.snap.goalMaxRounds);
   }
 
+  private goalEditorBusy(): boolean {
+    return this.sessionGoalBusy || (this.sheet === 'sessionGoal' && this.goalTogglePending());
+  }
+
+  private canExtendGoalDraft(): boolean {
+    return this.sheet === 'sessionGoal' && !!this.editingGoalId && this.detailOpen &&
+      this.goalSession === this.snap.selectedSessionId && this.goalHost === this.activeHostId &&
+      this.composerHost === this.activeHostId && this.goalGeneration === this.connectGeneration &&
+      this.goalExhausted() && Number.isSafeInteger(this.snap.goalRoundsStarted + 1) &&
+      !this.goalEditorStale() && !this.goalEditorBusy() && !this.goalWriteBlockedLocal() && !this.goalDraftChanged();
+  }
+
+  private extendGoalDraft(): void {
+    if (!this.canExtendGoalDraft()) { return; }
+    const live = this.hub.snapshot();
+    if (this.goalWriteBlockedIn(live) || !this.goalTargetCurrentIn(live, this.goalSession, this.goalHost,
+      this.goalGeneration, this.editingGoalId, this.editingGoalRevision) ||
+      live.goalRoundsStarted !== this.snap.goalRoundsStarted || live.goalMaxRounds !== this.snap.goalMaxRounds ||
+      live.goalPhase !== this.snap.goalPhase || live.goalActivation !== this.snap.goalActivation) { return; }
+    // Budget edits are local until Save. Resuming always remains a separate action.
+    this.goalRoundsDraft = String(live.goalRoundsStarted + 1);
+  }
+
   private goalRoundsValid(): boolean {
     if (this.goalRoundsDraft.length === 0) {
       return !this.editingGoalId || this.snap.goalMaxRounds <= 0;
@@ -15878,6 +15908,25 @@ export struct MobileShell {
    * 按 Host 快照、前后台、详情归属、连接与其它浮层状态收敛待答浮窗。
    * 回答成功不在这里乐观关闭：以 Host pending 消失为准，失败时条目仍在，浮窗保留供重试。
    */
+  // Small plans already fit in the approval card. Open longer ones in the same
+  // sheet once per request, keeping the read-only page separate from approval.
+  private openLongPendingPlanOnce(item: PendingItem, key: string): void {
+    const questions = item.questions;
+    if (item.kind !== PendingKind.QUESTION || item.sessionId !== this.composerSession ||
+      !questions || questions.length !== 1 || !questions[0].planReview) { return; }
+    const text = questions[0].detail;
+    if (!text || (text.length <= 180 && text.split('\n').length <= 6)) { return; }
+    const identity = item.questionCallId ? 'call:' + item.questionCallId : 'request:' + item.id;
+    const scope = JSON.stringify([this.activeHostId, item.sessionId, identity]);
+    if (this.openedPlanReviews.includes(scope)) { return; }
+    this.openedPlanReviews.push(scope);
+    if (this.openedPlanReviews.length > 64) { this.openedPlanReviews.shift(); }
+    this.pendingReviewKey = key;
+    this.planReviewTicket++;
+    this.planReviewBodyHeight = 0;
+    this.planReviewFinding = false;
+  }
+
   private syncPendingSheet(): void {
     // 旧待决项已被换掉时清掉其审核票号，避免残留禁用新题；仍在列表中的在途审核保留票号。
     if (this.pendingApprovalTicket >= 0) {
@@ -15902,6 +15951,7 @@ export struct MobileShell {
           // 首次弹出前主动收回主输入框恢复计划并清焦点；已弹出后的输入焦点保持不动。
           this.cancelComposerFocusRestore();
           this.pendingSheetKey = key;
+          this.openLongPendingPlanOnce(item, key);
           this.pendingSheetShowTicket++;
           this.pendingSheetVisible = true;
           try {
@@ -15911,7 +15961,8 @@ export struct MobileShell {
           }
           return;
         }
-        if (this.pendingSheetKey !== key) {
+        const changed = this.pendingSheetKey !== key;
+        if (changed) {
           this.pendingSheetKey = key;
         }
         if (this.pendingReviewKey.length > 0 && this.pendingReviewKey !== key) {
@@ -15920,6 +15971,7 @@ export struct MobileShell {
           this.planReviewBodyHeight = 0;
           this.planReviewFinding = false;
         }
+        if (changed) { this.openLongPendingPlanOnce(item, key); }
         return;
       }
     }
@@ -20871,7 +20923,7 @@ export struct MobileShell {
   }
 
   private goalStripHeight(): number {
-    return this.snap.goalText.length > 0 || this.planEnabled() ? 44 : 0;
+    return (this.snap.goalText.length > 0 && this.snap.goalPhase !== 'complete') || this.planEnabled() ? 44 : 0;
   }
 
   private goalStateLabel(): Resource {
@@ -20977,6 +21029,7 @@ export struct MobileShell {
             .focusOnTouch(false)
             .accessibilityGroup(true)
             .onClick(() => {
+              if (this.sessionGoalBusy || this.goalTogglePending()) { return; }
               this.armComposerFocusRestore(COMPOSER_FOCUS_CONVERSATION);
               this.openSessionGoalEditor();
             })
@@ -25075,7 +25128,7 @@ export struct MobileShell {
   HomeGoalSheetContent() {
     Column({ space: 10 }) {
       TextArea({ text: $$this.homeGoalDraft, placeholder: $r('app.string.mobile_goal_objective') })
-        .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
+        .enabled(!this.goalEditorBusy() && !this.goalEditorStale())
         .fontSize(15)
         .lineHeight(22)
         .fontColor(Light.TEXT)
@@ -25102,7 +25155,7 @@ export struct MobileShell {
           .width(154)
           .height(40)
           .backgroundColor(Light.SURFACE_ALT)
-          .enabled(!this.sessionGoalBusy && !this.goalEditorStale())
+          .enabled(!this.goalEditorBusy() && !this.goalEditorStale())
           .onChange((value: string): void => { this.goalRoundsDraft = value; })
       }
       .width('100%')
@@ -25114,7 +25167,7 @@ export struct MobileShell {
           .fontColor(Light.DANGER)
           .width('100%')
       } else if (this.editingGoalId && !this.goalDraftChanged() && (this.goalExhausted() || this.snap.goalBlockedReason)) {
-        Text(this.goalExhausted() ? $r('app.string.mobile_goal_exhausted') : maskedDisplay(this.snap.goalBlockedReason))
+        Text(this.goalExhausted() ? $r('app.string.mobile_goal_add_hint') : maskedDisplay(this.snap.goalBlockedReason))
           .fontSize(13).lineHeight(18).fontColor(Light.TEXT_SECONDARY).maxLines(2).width('100%')
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -25122,7 +25175,7 @@ export struct MobileShell {
         !this.goalDraftChanged()) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
-            Button(this.goalToggleLabel())
+            Button(this.goalExhausted() ? $r('app.string.mobile_goal_add_round') : this.goalToggleLabel())
               .fontColor(Light.ACCENT)
               .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
               .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
@@ -25130,8 +25183,12 @@ export struct MobileShell {
               .height(44)
               .layoutWeight(1)
               .accessibilityDescription(this.goalToggleHint())
-              .enabled(this.goalToggleEnabled())
+              .enabled(this.goalExhausted() ? this.canExtendGoalDraft() : this.goalToggleEnabled())
               .onClick((): void => {
+                if (this.goalExhausted()) {
+                  this.extendGoalDraft();
+                  return;
+                }
                 this.submitSessionGoal(this.canResumeGoal() ? 'resume' : 'pause').catch((_err: Object) => {});
               })
             Button($r('app.string.mobile_goal_clear'))
@@ -25143,7 +25200,7 @@ export struct MobileShell {
               .layoutWeight(1)
               .onClick((): void => { this.confirmClearGoal(); })
           }
-          .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
+          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
           .width('100%')
         }
       } else {
@@ -25166,7 +25223,7 @@ export struct MobileShell {
           .padding(0)
           .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
-          .enabled(!this.sessionGoalBusy && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
+          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
           .onClick(() => {
             if (this.sheet === 'sessionGoal') {
               this.submitSessionGoal().catch((_err: Object) => {});

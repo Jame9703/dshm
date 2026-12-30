@@ -176,7 +176,7 @@ function makeState(Shell, overrides = {}) {
     dictationPermissionBusy: false, dictationPermissionDialogOpen: false,
     keyboardOpen: false, pendingApprovalTicket: -1, connectGeneration: 0, composerKey: 'hostA|hostA|sessA',
     pendingSheetVisible: false, pendingSheetKey: '',
-    pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
+    openedPlanReviews: [], pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,
     pendingSheetTicket: 0, pendingSheetOpenTicket: 0, pendingSheetShowTicket: 0, pendingSheetFocusTicket: 0,
     pendingReady: false, cachedPending: [],
     focusClears: 0, focusCancels: 0,
@@ -202,6 +202,29 @@ function makeState(Shell, overrides = {}) {
 }
 
 function verifySheetState(Shell) {
+  const pendingPlan = question('p1', {questionCallId:'c1', questions:[{planReview:true,detail:'long plan '.repeat(25)}]});
+  const plan = makeState(Shell, {snap:{pending:[pendingPlan]}});
+  plan.syncPendingSheet();
+  assert.ok(plan.pendingSheetVisible && plan.pendingSheetKey);
+  assert.equal(plan.pendingReviewKey, plan.pendingSheetKey);
+  plan.pendingReviewKey = '';
+  plan.syncPendingSheet();
+  assert.equal(plan.pendingReviewKey,'','return to review sticks');
+  plan.hidePendingSheet();
+  setPending(plan,[{...pendingPlan, id:'new-delivery'}]);
+  plan.syncPendingSheet();
+  assert.equal(plan.pendingReviewKey,'','same call is not reopened after redelivery');
+  setPending(plan,[{...pendingPlan, questionCallId:'c2'}]);
+  plan.syncPendingSheet();
+  assert.equal(plan.pendingReviewKey, plan.pendingSheetKey);
+  setPending(plan,[question('p3',{questions:[{planReview:true,detail:'short plan'}]})]);
+  plan.syncPendingSheet();
+  assert.equal(plan.pendingReviewKey,'','short plan already visible');
+  plan.hidePendingSheet();
+  plan.activeHostId = plan.composerHost = 'hostB';
+  setPending(plan,[pendingPlan]);
+  plan.syncPendingSheet();
+  assert.ok(plan.pendingReviewKey && plan.pendingReviewKey === plan.pendingSheetKey,'different host is independent');
   const q1 = question('q1', { at: 10 });
   const state = makeState(Shell, { snap: { pending: [q1] } });
   state.syncPendingSheet();
@@ -811,7 +834,7 @@ if (process.argv.includes('--self-test')) {
       'if (!this.active || !this.appForegroundActive || !this.detailOpen || this.connectBusy) {\n      return false;\n    }',
       'if (!this.active) {\n      return false;\n    }')],
     ['检出条目切换不重建浮窗键', source => mutateInMethod(source, 'syncPendingSheet',
-      'if (this.pendingSheetKey !== key) {\n          this.pendingSheetKey = key;\n        }', '')],
+      'if (changed) {\n          this.pendingSheetKey = key;\n        }', '')],
     ['检出浮窗键未写入', source => mutateInMethod(source, 'syncPendingSheet',
       'this.pendingSheetKey = key;', "this.pendingSheetKey = '';")],
     ['检出会话过滤缺失', source => mutateInMethod(source, 'pendingForSelected',

@@ -234,6 +234,14 @@
       "value": "目标已更新"
     },
     {
+      "name": "mobile_goal_add_round",
+      "value": "增加 1 轮"
+    },
+    {
+      "name": "mobile_goal_add_hint",
+      "value": "调高上限并保存后，点「继续目标」恢复执行。"
+    },
+    {
       "name": "mobile_goal_exhausted",
       "value": "已到轮次上限，请调高上限并保存后再继续。"
     },
