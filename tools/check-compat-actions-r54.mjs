@@ -2913,6 +2913,76 @@ async function validateDynamic(src, problems) {
     push('[DISPATCH]', `hostcore 动作夹具异常: ${err && err.stack ? err.stack : String(err)}`);
   }
 
+  // ── 7) R815 file input 动作：可见/隐藏 label 关联/禁用/无关联按钮触发 ──
+  try {
+    const api = loadCompatModule(src.compatUi);
+    const env = createFakeEnv();
+    const el = env.el;
+    let visibleClicks = 0, hiddenClicks = 0, disabledClicks = 0, triggerClicks = 0, fileClicks = 0;
+    const visible = el('input', { type: 'file', 'aria-label': '导入配置' }, []);
+    visible.addEventListener('click', () => { visibleClicks += 1; });
+    const hidden = el('input', { type: 'file', id: 'hidden-upload', hidden: true }, []);
+    hidden.addEventListener('click', () => { hiddenClicks += 1; });
+    const disabled = el('input', { type: 'file', disabled: true, 'aria-label': '禁用上传' }, []);
+    disabled.addEventListener('click', () => { disabledClicks += 1; });
+    const hiddenUnlinked = el('input', { type: 'file', hidden: true }, []);
+    hiddenUnlinked.addEventListener('click', () => { fileClicks += 1; });
+    const trigger = el('button', { type: 'button' }, ['选择文件']);
+    trigger.addEventListener('click', () => { triggerClicks += 1; hiddenUnlinked.click(); });
+    const root = el('div', {}, [
+      el('label', { for: 'hidden-upload' }, ['上传配置']),
+      hidden, visible, disabled, trigger, hiddenUnlinked
+    ]);
+    env.setRoot(root);
+    const ui = env.makeUi(api);
+    const meta = ui.subscribe({ surfaceId: SURFACE_ID, generation: 1 });
+    if (!meta || meta.status !== 'ready') {
+      push('[FILE-ACTION]', `file 夹具未 ready（${meta && meta.status}/${meta && meta.reason}）`);
+    }
+    await flushEnv(env);
+    const nodes = latestTreeNodes(env.pushed);
+    const find = (label) => [...nodes.values()].find((n) => n.kind === 'button' && n.label === label) || null;
+    const visibleNode = find('导入配置');
+    const hiddenNode = find('上传配置');
+    const disabledNode = find('禁用上传');
+    const triggerNode = find('选择文件');
+    if (!visibleNode || !hiddenNode || !disabledNode || !triggerNode) {
+      push('[FILE-ACTION]', `file button 节点缺失 visible=${!!visibleNode} hidden=${!!hiddenNode} disabled=${!!disabledNode} trigger=${!!triggerNode}`);
+    }
+    if (disabledNode && disabledNode.disabled !== true) push('[FILE-ACTION]', '禁用 file input 未保留 disabled');
+    env.events.length = 0;
+    let r = visibleNode ? ui.dispatch({ nodeId: visibleNode.id, type: 'click', seq: 201 }) : null;
+    if (!r || r.accepted !== true || visibleClicks !== 1) {
+      push('[FILE-ACTION]', `可见 file click 异常 accepted=${r && r.accepted} clicks=${visibleClicks}`);
+    }
+    if (env.events.some((e) => e.type === 'input' || e.type === 'change') || visible.value !== '') {
+      push('[FILE-ACTION]', '可见 file click 伪造选择/change');
+    }
+    env.events.length = 0;
+    r = hiddenNode ? ui.dispatch({ nodeId: hiddenNode.id, type: 'click', seq: 202 }) : null;
+    if (!r || r.accepted !== true || hiddenClicks !== 1) {
+      push('[FILE-ACTION]', `隐藏 label file click 异常 accepted=${r && r.accepted} reason=${r && r.reason} clicks=${hiddenClicks}`);
+    }
+    if (env.events.some((e) => e.type === 'input' || e.type === 'change') || hidden.value !== '') {
+      push('[FILE-ACTION]', '隐藏 label file click 伪造选择/change');
+    }
+    r = disabledNode ? ui.dispatch({ nodeId: disabledNode.id, type: 'click', seq: 203 }) : null;
+    if (!r || r.accepted !== false || r.reason !== 'disabled' || disabledClicks !== 0) {
+      push('[FILE-ACTION]', `禁用 file 未拒绝 reason=${r && r.reason}`);
+    }
+    env.events.length = 0;
+    r = triggerNode ? ui.dispatch({ nodeId: triggerNode.id, type: 'click', seq: 204 }) : null;
+    if (!r || r.accepted !== true || triggerClicks !== 1 || fileClicks !== 1) {
+      push('[FILE-ACTION]', `可见按钮触发隐藏 input 链路异常 accepted=${r && r.accepted} t=${triggerClicks} f=${fileClicks}`);
+    }
+    if ([...nodes.values()].filter((n) => n.kind === 'button').length !== 4) {
+      push('[FILE-ACTION]', '隐藏无关联 file input 产生了额外 button');
+    }
+    ui.dispose();
+  } catch (err) {
+    push('[FILE-ACTION]', `file action 夹具异常: ${err && err.stack ? err.stack : String(err)}`);
+  }
+
   await checkCompatDeferred({
     src, core, ORIGIN, SURFACE_ID, push, createFakeEnv, loadCompatModule, loadSurfaceHarness,
     flushEnv, tick, latestTreeNodes
@@ -3312,6 +3382,16 @@ const SELF_TEST_ARMS = [
   }],
   ['integer-input-type-lost', '[INPUT]', (s) => {
     s.view = s.view.replace('(this.slot.integerInput ? InputType.Number : InputType.Normal)', 'InputType.Normal');
+  }],
+  ['file-hidden-click-rejected', '[FILE-ACTION]', (s) => {
+    s.compatUi = s.compatUi.replace("const hiddenFileClick = (type === 'click' || type === 'toggle') && kind === 'button' && isFileInput(el) &&\n\t\t\t\thasVisibleFileInputLabel(el, doc, actionComputedStyle);", 'const hiddenFileClick = false;');
+  }],
+  ['file-click-forges-change', '[FILE-ACTION]', (s) => {
+    s.compatUi = s.compatUi.replace("if ((tag === 'button' || tag === 'input' || tag === 'a' || tag === 'summary') && typeof el.click === 'function') {",
+      "if ((tag === 'button' || tag === 'input' || tag === 'a' || tag === 'summary') && typeof el.click === 'function') {\n\t\t\t\tif (tag === 'input' && inputTypeOf(el) === 'file') { el.value = 'fake'; dispatchElementEvent(el, makeEvent('change', { bubbles: true })); }");
+  }],
+  ['file-disabled-dropped', '[FILE-ACTION]', (s) => {
+    s.compatUi = s.compatUi.replace("else if (INTERACTIVE.has(kind)) node.disabled = isDisabled(el);", "else if (INTERACTIVE.has(kind) && kind !== 'button') node.disabled = isDisabled(el);");
   }]
 ];
 

@@ -2282,6 +2282,180 @@ function testTableProjection(compatSrc, core, problems) {
   }
 }
 
+function testFileInput(compatSrc, core, problems) {
+  const fail = (msg) => problems.push('[FILE] ' + msg);
+  const moduleApi = loadCompatModule(compatSrc);
+
+  // 正例：可见 + label(for/包裹) 关联隐藏 file input → button；click 走真实 el.click 不伪造选择；
+  // 隐藏无关联 input 不投影，可见按钮内 input.click() 既有路径保持。
+  {
+    const env = createFakeEnv();
+    const { el } = env;
+    let visibleClicks = 0, multipleClicks = 0, disabledClicks = 0;
+    let forClicks = 0, wrappedClicks = 0, triggerClicks = 0, hiddenInputClicks = 0;
+    const visible = el('input', { type: 'file', 'aria-label': '导入配置' }, []);
+    visible.addEventListener('click', () => { visibleClicks += 1; });
+    const multiple = el('input', { type: 'file', multiple: true, accept: '.json,.yaml', 'aria-label': '批量导入' }, []);
+    multiple.addEventListener('click', () => { multipleClicks += 1; });
+    const forInput = el('input', { type: 'file', id: 'upload-file', hidden: true }, []);
+    forInput.addEventListener('click', () => { forClicks += 1; });
+    const wrappedInput = el('input', { type: 'file', hidden: true }, []);
+    wrappedInput.addEventListener('click', () => { wrappedClicks += 1; });
+    const disabled = el('input', { type: 'file', disabled: true, 'aria-label': '锁定上传' }, []);
+    disabled.addEventListener('click', () => { disabledClicks += 1; });
+    const hiddenUnlinked = el('input', { type: 'file', hidden: true }, []);
+    hiddenUnlinked.addEventListener('click', () => { hiddenInputClicks += 1; });
+    const trigger = el('button', { type: 'button' }, ['触发上传']);
+    trigger.addEventListener('click', () => { triggerClicks += 1; hiddenUnlinked.click(); });
+    const root = el('div', {}, [
+      el('label', { for: 'upload-file' }, ['关联标签']),
+      forInput, visible, multiple,
+      el('label', {}, ['包裹上传', wrappedInput]),
+      disabled,
+      el('div', {}, [el('span', {}, ['相邻说明']), el('input', { type: 'file' }, [])]),
+      trigger, hiddenUnlinked
+    ]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('可见/隐藏 file 夹具应 ready，实际 ' + meta.status + '/' + meta.reason);
+      ui.dispose();
+    } else {
+      const nodes = treeMessage.nodes;
+      const visibleNode = byLabel(nodes, '导入配置', 'button');
+      const multipleNode = byLabel(nodes, '批量导入', 'button');
+      const forNode = byLabel(nodes, '关联标签', 'button');
+      const wrappedNode = byLabel(nodes, '包裹上传', 'button');
+      const disabledNode = byLabel(nodes, '锁定上传', 'button');
+      const nearbyNode = byLabel(nodes, '相邻说明', 'button');
+      const triggerNode = byLabel(nodes, '触发上传', 'button');
+      for (const [name, node] of [['aria', visibleNode], ['multiple', multipleNode], ['label-for', forNode],
+        ['wrapped', wrappedNode], ['disabled', disabledNode], ['nearby', nearbyNode], ['trigger', triggerNode]]) {
+        if (!node) fail('缺少 file 相关 button 节点: ' + name);
+      }
+      if (disabledNode && disabledNode.disabled !== true) fail('disabled file input 未保留 disabled=true');
+      if (nodes.some((node) => node.kind === 'unsupported')) fail('file 夹具不应出现 unsupported');
+      if (nodes.filter((node) => node.kind === 'button' && node.label === '触发上传').length !== 1) fail('隐藏无关联 input 不应产生额外 button');
+      const accepted = acceptProjectedTree(core, treeMessage);
+      if (!accepted.out.mirrored || accepted.out.tree.status !== 'ready') {
+        fail('coordinator/mirror 未接管 file button 树: ' + accepted.out.code + '/' + accepted.out.tree.status);
+      } else {
+        const wire = accepted.out.tree.nodes;
+        for (const label of ['导入配置', '批量导入', '关联标签', '包裹上传', '锁定上传', '相邻说明']) {
+          if (!byLabel(wire, label, 'button')) fail('e2e mirror 丢失 file button: ' + label);
+        }
+      }
+      if (visibleNode) {
+        env.resetEvents();
+        const r = ui.dispatch({ nodeId: visibleNode.id, type: 'click', seq: 1 });
+        if (!r || r.accepted !== true || visibleClicks !== 1) fail('可见 file button click 未 accepted/未触发 input.click()');
+        const types = env.events.map((event) => event.type);
+        if (types.includes('input') || types.includes('change')) fail('file click 伪造了 input/change 事件: ' + types.join(','));
+        if (visible.value !== '') fail('file click 伪造了选择结果 value');
+      }
+      if (multipleNode) {
+        const r = ui.dispatch({ nodeId: multipleNode.id, type: 'click', seq: 2 });
+        if (!r || r.accepted !== true || multipleClicks !== 1) fail('multiple file button click 异常');
+      }
+      if (disabledNode) {
+        const r = ui.dispatch({ nodeId: disabledNode.id, type: 'click', seq: 3 });
+        if (!r || r.accepted !== false || r.reason !== 'disabled' || disabledClicks !== 0) {
+          fail('disabled file input 未按 disabled 拒绝: ' + (r && r.reason));
+        }
+      }
+      if (forNode) {
+        env.resetEvents();
+        const r = ui.dispatch({ nodeId: forNode.id, type: 'click', seq: 4 });
+        if (!r || r.accepted !== true || forClicks !== 1) fail('隐藏 file + label[for] click 未放行');
+        if (env.events.some((event) => event.type === 'input' || event.type === 'change') || forInput.value !== '') {
+          fail('隐藏 label[for] file click 伪造选择结果');
+        }
+      }
+      if (wrappedNode) {
+        const r = ui.dispatch({ nodeId: wrappedNode.id, type: 'click', seq: 5 });
+        if (!r || r.accepted !== true || wrappedClicks !== 1) fail('隐藏 file + 包裹 label click 未放行');
+      }
+      if (triggerNode) {
+        env.resetEvents();
+        const r = ui.dispatch({ nodeId: triggerNode.id, type: 'click', seq: 6 });
+        if (!r || r.accepted !== true || triggerClicks !== 1 || hiddenInputClicks !== 1) {
+          fail('可见按钮触发隐藏 input.click() 既有链路失效');
+        }
+        if (env.events.some((event) => event.type === 'input' || event.type === 'change') || hiddenUnlinked.value !== '') {
+          fail('隐藏触发链路伪造选择结果');
+        }
+      }
+      ui.dispose();
+    }
+  }
+
+  // 反例：危险属性/事件属性整页回退 file-input。
+  for (const [name, attrs] of [
+    ['capture', { type: 'file', capture: 'environment', 'aria-label': '拍照' }],
+    ['webkitdirectory', { type: 'file', webkitdirectory: true, 'aria-label': '目录' }],
+    ['directory', { type: 'file', directory: true, 'aria-label': '目录' }],
+    ['onchange', { type: 'file', onchange: 'evil()', 'aria-label': '事件' }]
+  ]) {
+    const env = createFakeEnv();
+    const root = env.el('div', {}, [env.el('input', attrs, [])]);
+    const { ui, meta } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'unsupported' || meta.reason !== 'file-input') {
+      fail(name + ' file input 应整页回退 file-input，实际 ' + meta.status + '/' + meta.reason);
+    }
+    ui.dispose();
+  }
+
+  // 反例：可见无名称 → missing-label；隐藏无关联/错配/隐藏 label 保持跳过且不产生 unsupported。
+  {
+    const env = createFakeEnv();
+    const fillers = makeFillers(env, 20);
+    const root = env.el('div', {}, [...fillers, env.el('input', { type: 'file' }, [])]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('无名称可见 file input 不应整页硬回退，实际 ' + meta.status + '/' + meta.reason);
+    } else {
+      const bad = treeMessage.nodes.find((node) => node.kind === 'unsupported' && node.reason === 'missing-label');
+      if (!bad) fail('无名称可见 file input 缺少 missing-label 降级');
+    }
+    ui.dispose();
+  }
+  {
+    const env = createFakeEnv();
+    const fillers = makeFillers(env, 20);
+    const hidden = env.el('input', { type: 'file', hidden: true }, []);
+    const root = env.el('div', {}, [hidden, ...fillers]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('隐藏无关联 file input 不应回退，实际 ' + meta.status + '/' + meta.reason);
+    } else {
+      if (treeMessage.nodes.some((node) => node.kind === 'unsupported')) fail('隐藏无关联 file input 产生 unsupported');
+      if (treeMessage.nodes.filter((node) => node.kind === 'button').length !== 20) fail('隐藏无关联 file input 产生额外 button');
+    }
+    ui.dispose();
+  }
+  {
+    const env = createFakeEnv();
+    const fillers = makeFillers(env, 20);
+    const root = env.el('div', {}, [
+      env.el('label', { for: 'someone-else' }, ['错误关联']),
+      env.el('input', { type: 'file', id: 'actual-file', hidden: true }, []),
+      env.el('label', { for: 'hidden-target', hidden: true }, ['隐藏标签']),
+      env.el('input', { type: 'file', id: 'hidden-target', hidden: true }, []),
+      ...fillers
+    ]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('隐藏错配/隐藏 label file input 不应回退，实际 ' + meta.status + '/' + meta.reason);
+    } else {
+      const nodes = treeMessage.nodes;
+      if (byLabel(nodes, '错误关联', 'button')) fail('label[for] 指向其他 id 仍错误关联 file input');
+      if (byLabel(nodes, '隐藏标签', 'button')) fail('隐藏 label 不应投影隐藏 file input');
+      if (nodes.some((node) => node.kind === 'unsupported')) fail('隐藏错配不应产生 unsupported');
+      if (nodes.filter((node) => node.kind === 'button').length !== 20) fail('隐藏错配应只保留既有按钮');
+    }
+    ui.dispose();
+  }
+}
+
 function testPrivacyAndProjection(compatSrc, core, problems) {
   const fail = (tag, msg) => problems.push(`${tag} ${msg}`);
   const moduleApi = loadCompatModule(compatSrc);
@@ -3393,6 +3567,7 @@ function validate(src) {
     testRadioGroups(src.compatUi, core, problems);
     testAriaRoles(src.compatUi, core, problems);
     testTableProjection(src.compatUi, core, problems);
+    testFileInput(src.compatUi, core, problems);
     testPrivacyAndProjection(src.compatUi, core, problems);
   } catch (err) {
     problems.push('[RUNTIME] harness throw: ' + (err && err.stack ? err.stack : String(err)));
@@ -3622,6 +3797,25 @@ const SELF_TEST_ARMS = [
   ['table-nested-accepted', '[TABLE-NEG]', (s) => {
     s.compatUi = s.compatUi.replace("if (tagOf(node) === 'table') return { failure: 'nested-table', hasCaption: false, cellCount: 0 };", "if (false) return { failure: 'nested-table', hasCaption: false, cellCount: 0 };");
     s.compatUi = s.compatUi.replace("if (tableDepth > 0) { hardFailure = 'nested-table'; return; }", "if (false) { hardFailure = 'nested-table'; return; }");
+  }],
+  ['file-not-projected', '[FILE]', (s) => {
+    s.compatUi = s.compatUi.replace("return { kind: 'button', fileInput: true };", "return { kind: 'unsupported', hard: true, reason: 'file-input' };");
+  }],
+  ['file-danger-attrs-allowed', '[FILE]', (s) => {
+    s.compatUi = s.compatUi.replace("if (attrOf(el, FILE_INPUT_BLOCKED_ATTRS[i]) !== null) return true;", '')
+      .replace("return hasCompoundBlockedAttr(el);", 'return false;');
+  }],
+  ['file-missing-label-accepted', '[FILE]', (s) => {
+    s.compatUi = s.compatUi.replace("if (effective.kind === 'button' && effective.fileInput === true) {",
+      "if (false && effective.kind === 'button' && effective.fileInput === true) {");
+  }],
+  ['file-hidden-label-not-projected', '[FILE]', (s) => {
+    s.compatUi = s.compatUi.replace("const hiddenFileTrigger = isFileInput(el) && hasVisibleFileInputLabel(el, doc, computedStyle);",
+      'const hiddenFileTrigger = false;');
+  }],
+  ['file-hidden-click-rejected', '[FILE]', (s) => {
+    s.compatUi = s.compatUi.replace("const hiddenFileClick = (type === 'click' || type === 'toggle') && kind === 'button' && isFileInput(el) &&\n\t\t\t\thasVisibleFileInputLabel(el, doc, actionComputedStyle);",
+      'const hiddenFileClick = false;');
   }]
 ];
 

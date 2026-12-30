@@ -8396,7 +8396,12 @@ ${fileRowReadyField}${fileRowModalProbe ? '          overlayCloseRequested: valu
   }
 
   private canOpenFileSelector(): boolean {
-    if (!this.alive || !this.controllerAttached || !this.readyDoc || this.webHitTest() !== HitTestMode.Default) {
+    if (!this.alive || !this.controllerAttached || !this.readyDoc) {
+      return false;
+    }
+    // R815：兼容镜像覆盖时 C 面 hitTest 为 None，原生镜像按钮触发的 file input 仍需弹出系统选择器；
+    // 其他非 Default 命中面继续拒绝，保持既有选择器约束。
+    if (this.webHitTest() !== HitTestMode.Default && this.compatShadowCovering?.() !== true) {
       return false;
     }
     try {

@@ -641,6 +641,7 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 	}
 
 	function resolveAccessibleLabel(doc, el, kind, source, computedStyleFn) {
+		if (isFileInput(el)) return resolveFileInputLabel(doc, el, computedStyleFn);
 		const labelledBy = resolveLabelledByExplicit(doc, attrOf(el, 'aria-labelledby'), computedStyleFn);
 		if (labelledBy.length > 0) return labelledBy;
 		const aria = clipText(attrOf(el, 'aria-label'));
@@ -1397,6 +1398,75 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 	const COMPOUND_WRAPPER_TAGS = new Set(['div', 'span', 'p', 'strong', 'em', 'label', 'b', 'i', 'u', 'small', 'mark', 'code', 'kbd', 's', 'time', 'abbr', 'sub', 'sup', 'br']);
 	const COMPOUND_BLOCKED_ATTRS = Object.freeze(['formaction', 'formmethod', 'formtarget', 'formnovalidate', 'onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown', 'onkeyup', 'onfocus', 'onblur', 'onmousedown', 'onmouseup', 'onpointerdown', 'onpointerup']);
 	function hasCompoundBlockedAttr(el) { for (let i = 0; i < COMPOUND_BLOCKED_ATTRS.length; i += 1) if (attrOf(el, COMPOUND_BLOCKED_ATTRS[i]) !== null) return true; return false; }
+	// R815：文件输入仅投影为普通按钮（沿用既有 click 动作）；capture/目录类及表单覆盖/事件处理属性仍整页回退。
+	const FILE_INPUT_BLOCKED_ATTRS = Object.freeze(['capture', 'webkitdirectory', 'directory', 'mozdirectory', 'nwdirectory', 'nwsaveas']);
+	function isFileInput(el) { return tagOf(el) === 'input' && inputTypeOf(el) === 'file'; }
+	function fileInputBlocked(el) {
+		for (let i = 0; i < FILE_INPUT_BLOCKED_ATTRS.length; i += 1) if (attrOf(el, FILE_INPUT_BLOCKED_ATTRS[i]) !== null) return true;
+		return hasCompoundBlockedAttr(el);
+	}
+	function findFileInputLabels(el, docRef) {
+		const labels = [];
+		const add = (node) => {
+			if (node === null || node === undefined || tagOf(node) !== 'label') return;
+			if (labels.length >= 2 || labels.indexOf(node) >= 0) return;
+			labels.push(node);
+		};
+		const nativeLabels = el !== null && el !== undefined ? el.labels : null;
+		if (nativeLabels !== null && nativeLabels !== undefined && typeof nativeLabels.length === 'number') {
+			for (let i = 0; i < nativeLabels.length; i += 1) add(nativeLabels[i]);
+		}
+		let parent = el !== null && el !== undefined ? el.parentElement : null;
+		let depth = 0;
+		while (parent !== null && parent !== undefined && depth < 8) {
+			if (tagOf(parent) === 'label') add(parent);
+			parent = parent.parentElement;
+			depth += 1;
+		}
+		const id = el !== null && el !== undefined ? attrOf(el, 'id') : null;
+		if (id !== null && id.trim().length > 0 && docRef !== null && docRef !== undefined) {
+			const start = docRef.body || docRef.documentElement;
+			if (start !== null && start !== undefined) {
+				const wanted = id.trim();
+				const stack = [{ node: start, depth: 0 }];
+				let visited = 0;
+				while (stack.length > 0 && visited < 1024) {
+					const item = stack.pop();
+					visited += 1;
+					if (item.depth > 16) continue;
+					const node = item.node;
+					if (tagOf(node) === 'label' && (attrOf(node, 'for') || '').trim() === wanted) add(node);
+					if (labels.length >= 2) break;
+					const children = childElements(node);
+					for (let i = children.length - 1; i >= 0; i -= 1) stack.push({ node: children[i], depth: item.depth + 1 });
+				}
+			}
+		}
+		return labels;
+	}
+	function hasVisibleFileInputLabel(el, docRef, computedStyleFn) {
+		const labels = findFileInputLabels(el, docRef);
+		for (let i = 0; i < labels.length; i += 1) {
+			if (!isHiddenElement(labels[i], computedStyleFn)) return true;
+		}
+		return false;
+	}
+	function resolveFileInputLabel(docRef, el, computedStyleFn) {
+		const explicit = resolveLabelledByExplicit(docRef, attrOf(el, 'aria-labelledby'), computedStyleFn);
+		if (explicit.length > 0) return explicit;
+		const aria = clipText(attrOf(el, 'aria-label'));
+		if (aria.length > 0) return aria;
+		const labels = findFileInputLabels(el, docRef);
+		const parts = [];
+		for (let i = 0; i < labels.length; i += 1) {
+			const value = textOf(labels[i], 'screen', computedStyleFn);
+			if (value.length > 0) parts.push(value);
+		}
+		if (parts.length > 0) return clipText(parts.join(' '));
+		const near = nearbyLabelOf(el);
+		if (near.length > 0) return near;
+		return clipText(attrOf(el, 'title'));
+	}
 	function hasCompoundInteractiveDescendant(el, depth) { if (depth > 24) return false; const list = childElements(el); for (let i = 0; i < list.length; i += 1) { const child = list[i], tag = tagOf(child); if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button' || tag === 'a' || roleOf(child) !== '' || attrOf(child, 'tabindex') !== null || attrOf(child, 'contenteditable') !== null || hasCompoundInteractiveDescendant(child, depth + 1)) return true; } return false; }
 
 	function linkPolicyReason(el) {
@@ -1467,7 +1537,10 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 		if (tag === 'input') {
 			const type = inputTypeOf(el);
 			if (type === 'hidden') return { skip: true };
-			if (type === 'file') return { kind: 'unsupported', hard: true, reason: 'file-input' };
+			if (type === 'file') {
+				if (fileInputBlocked(el)) return { kind: 'unsupported', hard: true, reason: 'file-input' };
+				return { kind: 'button', fileInput: true };
+			}
 			if (projectRange && (type === 'radio' || roleRaw === 'radio')) return { kind: 'checkbox', flags: ['radio'] };
 			if (roleRaw === 'switch') return { kind: 'switch' };
 			if (type === 'checkbox') return { kind: 'checkbox' };
@@ -1614,6 +1687,10 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 	}
 
 	function resolveLabel(doc, el, kind, source) {
+		if (isFileInput(el)) {
+			const fileLabel = resolveFileInputLabel(doc, el, null);
+			if (fileLabel.length > 0) return fileLabel;
+		}
 		const ariaLabel = clipText(attrOf(el, 'aria-label'));
 		if (ariaLabel.length > 0) return ariaLabel;
 		const labelledBy = resolveLabelledBy(doc, attrOf(el, 'aria-labelledby'));
@@ -2793,7 +2870,8 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 
 			function visit(el, parentId, parentPath, counters, depth) {
 				if (aborted || el === null || el === undefined) return;
-				if (isHiddenElement(el, computedStyle)) return;
+				const hiddenFileTrigger = isFileInput(el) && hasVisibleFileInputLabel(el, doc, computedStyle);
+				if (isHiddenElement(el, computedStyle) && !hiddenFileTrigger) return;
 				const info = classifyElement(el, projectionOn, compoundDisclosure);
 				if (info.table === true) {
 					if (tableDepth > 0) { hardFailure = 'nested-table'; return; }
@@ -2902,6 +2980,14 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 					effective.kind === 'textarea' || effective.kind === 'switch' || effective.kind === 'checkbox')) {
 					effective.resolvedLabel = resolveLabel(doc, el, effective.kind, effective);
 					if (effective.resolvedLabel.length === 0) {
+						emit('unsupported', el, { kind: 'unsupported', reason: 'missing-label' }, parentId, parentPath, counters, depth, '');
+						return;
+					}
+				}
+				if (effective.kind === 'button' && effective.fileInput === true) {
+					effective.resolvedLabel = resolveFileInputLabel(doc, el, computedStyle);
+					if (effective.resolvedLabel.length === 0) {
+						if (isHiddenElement(el, computedStyle)) return;
 						emit('unsupported', el, { kind: 'unsupported', reason: 'missing-label' }, parentId, parentPath, counters, depth, '');
 						return;
 					}
@@ -3605,8 +3691,11 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 				: null;
 			const el = state.nodeElements.get(nodeId);
 			if (el === null || el === undefined) return rejectAction(seq, 'stale-node');
-			if (!elementSameOrigin(el) || hiddenForAction(el, state.root, actionComputedStyle)) return rejectAction(seq, 'stale-node');
 			const kind = state.nodeKinds.get(nodeId) || '';
+			// 仅放行「可见 label 关联的隐藏 file input」button 投影的 click；其余隐藏节点仍按 stale-node 拒绝。
+			const hiddenFileClick = (type === 'click' || type === 'toggle') && kind === 'button' && isFileInput(el) &&
+				hasVisibleFileInputLabel(el, doc, actionComputedStyle);
+			if (!elementSameOrigin(el) || (!hiddenFileClick && hiddenForAction(el, state.root, actionComputedStyle))) return rejectAction(seq, 'stale-node');
 			if (kind === 'unsupported' || kind === '') return rejectAction(seq, 'unsupported-node');
 			// DOM 属性可能在上次快照与本次动作之间改变。
 			if (kind === 'select' && isMultipleSelect(el)) return rejectAction(seq, 'multiple-select');

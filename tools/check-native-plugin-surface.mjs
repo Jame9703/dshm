@@ -28946,4 +28946,46 @@ if (process.argv.includes('--self-test')) {
     'self-test: shrinkable left placeholder must fail');
 }
 
+function checkCompatFileSelectorCoverage(source) {
+  const methodMatch = /private canOpenFileSelector\(\): boolean \{([\s\S]*?)\n  \}\n/.exec(source);
+  assert.ok(methodMatch, 'missing canOpenFileSelector');
+  const body = methodMatch[1];
+  assert.ok(body.includes('if (!this.alive || !this.controllerAttached || !this.readyDoc) {'),
+    'canOpenFileSelector must keep alive/controller/readyDoc guards');
+  assert.ok(body.includes('if (this.webHitTest() !== HitTestMode.Default && this.compatShadowCovering?.() !== true) {'),
+    'R815: canOpenFileSelector must allow only Default hit-test or active compat mirror covering');
+  assert.ok(body.includes('return this.acceptDocument(this.controller.getUrl());'),
+    'canOpenFileSelector must keep current-document origin acceptance');
+  const selectorMatch = /\.onShowFileSelector\(\(event: OnShowFileSelectorEvent\): boolean => \{([\s\S]*?)\n      \}\)/.exec(source);
+  assert.ok(selectorMatch, 'missing onShowFileSelector');
+  const selector = selectorMatch[1];
+  assert.ok(selector.includes('this.canOpenFileSelector() && !event.fileSelector.isCapture() &&'),
+    'R815: onShowFileSelector must keep canOpenFileSelector and reject capture');
+  assert.ok(selector.includes('(mode === FileSelectorMode.FileOpenMode || mode === FileSelectorMode.FileOpenMultipleMode)'),
+    'R815: onShowFileSelector must keep FileOpen/FileOpenMultiple allowlist');
+  assert.ok(selector.includes('event.result.handleFileList([]);') && selector.includes('return true;'),
+    'R815: rejected file selector must handle empty list and consume event');
+}
+checkCompatFileSelectorCoverage(nativeSurface);
+if (process.argv.includes('--self-test')) {
+  const oldSelectorGate = replaceInMethod(nativeSurface, 'private canOpenFileSelector(): boolean {',
+    'this.webHitTest() !== HitTestMode.Default && this.compatShadowCovering?.() !== true',
+    'this.webHitTest() !== HitTestMode.Default');
+  assert.notEqual(oldSelectorGate, nativeSurface, 'self-test: missing R815 compat covering selector anchor');
+  assert.throws(() => checkCompatFileSelectorCoverage(oldSelectorGate), { name: 'AssertionError' });
+  const selectorAllowsCapture = nativeSurface.replace(
+    'this.canOpenFileSelector() && !event.fileSelector.isCapture() &&',
+    'this.canOpenFileSelector() &&');
+  assert.notEqual(selectorAllowsCapture, nativeSurface, 'self-test: missing R815 capture reject anchor');
+  assert.throws(() => checkCompatFileSelectorCoverage(selectorAllowsCapture), { name: 'AssertionError' });
+  const selectorAllowsOtherMode = nativeSurface.replace(
+    '(mode === FileSelectorMode.FileOpenMode || mode === FileSelectorMode.FileOpenMultipleMode)',
+    'true');
+  assert.notEqual(selectorAllowsOtherMode, nativeSurface, 'self-test: missing R815 selector mode anchor');
+  assert.throws(() => checkCompatFileSelectorCoverage(selectorAllowsOtherMode), { name: 'AssertionError' });
+  const selectorWithoutEmptyList = nativeSurface.replace('event.result.handleFileList([]);', '');
+  assert.notEqual(selectorWithoutEmptyList, nativeSurface, 'self-test: missing R815 empty file list anchor');
+  assert.throws(() => checkCompatFileSelectorCoverage(selectorWithoutEmptyList), { name: 'AssertionError' });
+}
+
 console.log('Native plugin settings, right-dock (+ file factories), main panels, session header, shell overlay, native menu, command menu, sidebar-more, sidebar slots (+ panel row factories), conversation views, assistant actions, composer seats, hero frame, node lane and conversation regions passed.');
