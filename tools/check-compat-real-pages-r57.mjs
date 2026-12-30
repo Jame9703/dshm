@@ -20,6 +20,10 @@
  *   ARIA-ROLE  标准 role=tablist/tabpanel/radiogroup → section、role=tab → button（含 a/div、aria-label、disabled）；
  *              radiogroup 内原生同名 radio 复用既有 radioGroup 投影；未知角色仍 unknown-role、
  *              自定义 ARIA radio 仍 radio unsupported、页签节点超限仍 node-limit 整面回退；
+ *   TABLE      <table> 受控投影：table→section、thead/tbody/tfoot 拍平、tr→list-item（coordinator→row）、
+ *              caption→text、td/th 保留文本与子控件（按钮/开关/输入动作与 patch）；
+ *   TABLE-NEG  嵌套表格 nested-table、行>32/列>16/单元格>128 table-limit、contenteditable、role=grid 整面回退；
+ *              隐藏表格不进树、空表格不产生空 section；
  *   LABEL      邻近文本 / placeholder / label[for] 回退；选项文本不污染标题；重复标题去除；
  *   LEGACY     独立适配器默认保持 legacy checkbox kind；configureWireProjection 后投影为 switch。
  *
@@ -2083,6 +2087,201 @@ function testAriaRoles(compatSrc, core, problems) {
   }
 }
 
+function testTableProjection(compatSrc, core, problems) {
+  const fail = (tag, msg) => problems.push(`${tag} ${msg}`);
+  const moduleApi = loadCompatModule(compatSrc);
+
+  // 正例：caption/thead/tbody/tfoot + 表头/单元格 + 单元格内按钮/开关/输入动作。
+  {
+    const env = createFakeEnv();
+    const { el } = env;
+    let clicks = 0;
+    const refresh = el('button', { type: 'button' }, ['刷新']);
+    refresh.addEventListener('click', () => { clicks += 1; });
+    const toggle = el('input', { type: 'checkbox', 'aria-label': '启用统计' }, []);
+    const limit = el('input', { type: 'text', 'aria-label': '阈值', value: '10' }, []);
+    const table = el('table', { 'aria-label': '运行统计' }, [
+      el('caption', {}, ['本周概览']),
+      el('thead', {}, [el('tr', {}, [el('th', {}, ['指标']), el('th', {}, ['控制'])])]),
+      el('tbody', {}, [
+        el('tr', {}, [el('td', {}, ['请求数']), el('td', {}, [refresh, toggle])]),
+        el('tr', {}, [el('td', {}, ['延迟上限']), el('td', {}, [limit])])
+      ]),
+      el('tfoot', {}, [el('tr', {}, [el('td', {}, ['合计']), el('td', {}, ['OK'])])])
+    ]);
+    const root = el('div', {}, [table]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('[TABLE]', '统计表应 ready，实际 ' + meta.status + '/' + meta.reason);
+    } else {
+      const nodes = treeMessage.nodes;
+      for (const node of nodes) {
+        if (!ALLOWED_HOST_KINDS.has(node.kind)) fail('[TABLE]', '未知 kind ' + node.kind);
+        if (node.kind === 'unsupported') fail('[TABLE]', '表格不应出现 unsupported: ' + node.reason);
+      }
+      const section = byLabel(nodes, '运行统计', 'section');
+      if (!section) fail('[TABLE]', 'table 未映射为 section 或 aria-label 丢失');
+      if (!byPredicate(nodes, (node) => node.kind === 'text' && node.text === '本周概览')) {
+        fail('[TABLE]', 'caption 未映射为文本');
+      }
+      const rows = nodes.filter((node) => node.kind === 'list-item');
+      if (rows.length !== 4) fail('[TABLE]', 'tr 未映射为 4 个 list-item，实际 ' + rows.length);
+      for (const expected of ['指标', '控制', '请求数', '延迟上限', '合计', 'OK']) {
+        if (!byPredicate(nodes, (node) => node.kind === 'text' && node.text === expected)) {
+          fail('[TABLE]', '单元格文本缺失: ' + expected);
+        }
+      }
+      if (section && rows.some((row) => row.parentId !== section.id)) {
+        fail('[TABLE]', 'thead/tbody/tfoot 未扁平化到 table 的 section 下');
+      }
+      const refreshNode = byLabel(nodes, '刷新', 'button');
+      const toggleNode = byLabel(nodes, '启用统计', 'switch');
+      const limitNode = byLabel(nodes, '阈值', 'text-input');
+      if (!refreshNode || !toggleNode || !limitNode) {
+        fail('[TABLE]', '单元格内按钮/开关/输入未投影');
+      }
+      if (refreshNode && !rows.some((row) => row.id === refreshNode.parentId)) {
+        fail('[TABLE]', '单元格内控件未挂在行容器下');
+      }
+      const accepted = acceptProjectedTree(core, treeMessage);
+      if (!accepted.out.mirrored || accepted.out.tree.status !== 'ready') {
+        fail('[TABLE]', 'coordinator 未接管表格树（code=' + accepted.out.code + ' status=' + accepted.out.tree.status + '）');
+      } else {
+        const wire = accepted.out.tree.nodes;
+        if (!wire.some((node) => node.kind === 'section' && node.label === '运行统计')) fail('[TABLE]', 'ArkTS 未保留表格 section');
+        if (!wire.some((node) => node.kind === 'row')) fail('[TABLE]', 'ArkTS 未将 tr 行映射为 row');
+        if (!wire.some((node) => node.kind === 'button' && node.label === '刷新')) fail('[TABLE]', 'ArkTS 丢失单元格按钮');
+        if (!wire.some((node) => node.kind === 'switch' && node.label === '启用统计')) fail('[TABLE]', 'ArkTS 丢失单元格开关');
+        if (!wire.some((node) => node.kind === 'text-input' && node.label === '阈值')) fail('[TABLE]', 'ArkTS 丢失单元格输入');
+      }
+      if (refreshNode) {
+        env.resetEvents();
+        const result = ui.dispatch({ nodeId: refreshNode.id, type: 'click', seq: 1 });
+        if (!result || result.accepted !== true || clicks !== 1) fail('[TABLE]', '单元格按钮点击未触达真实 button');
+      }
+      if (toggleNode) {
+        env.resetEvents();
+        const result = ui.dispatch({ nodeId: toggleNode.id, type: 'toggle', seq: 2 });
+        if (!result || result.accepted !== true || toggle.checked !== true) fail('[TABLE]', '单元格开关 toggle 未翻转真实 checkbox');
+        const types = env.events.map((event) => event.type);
+        if (!types.includes('change') || !types.includes('click')) fail('[TABLE]', '单元格开关未派发 change/click: ' + types.join(','));
+        env.flush();
+        const patch = env.pushed[env.pushed.length - 1];
+        const up = patch && patch.type === 'patch' && patch.upserts.find((node) => node.id === toggleNode.id);
+        if (!up || up.checked !== true) fail('[TABLE]', '单元格开关 patch 未更新 checked');
+        if (accepted.out.mirrored && patch && patch.type === 'patch') {
+          const fed = acceptProjectedPatch(core, accepted.co, accepted.gen, patch);
+          if (!fed.ok || !fed.mirrored) fail('[TABLE]', '单元格开关 patch coordinator 拒绝（code=' + fed.code + '）');
+        }
+      }
+      if (limitNode) {
+        env.resetEvents();
+        const result = ui.dispatch({ nodeId: limitNode.id, type: 'input', value: '25', commit: true, seq: 3 });
+        if (!result || result.accepted !== true || limit.value !== '25') fail('[TABLE]', '单元格输入未写入真实 input');
+        const types = env.events.map((event) => event.type);
+        if (!types.includes('input')) fail('[TABLE]', '单元格输入未派发 input: ' + types.join(','));
+        env.flush();
+        const patch = env.pushed[env.pushed.length - 1];
+        const up = patch && patch.type === 'patch' && patch.upserts.find((node) => node.id === limitNode.id);
+        if (!up || up.value !== '25') fail('[TABLE]', '单元格输入 patch 值异常');
+        if (accepted.out.mirrored && patch && patch.type === 'patch') {
+          const fed = acceptProjectedPatch(core, accepted.co, accepted.gen, patch);
+          if (!fed.ok || !fed.mirrored) fail('[TABLE]', '单元格输入 patch coordinator 拒绝（code=' + fed.code + '）');
+        }
+      }
+    }
+    ui.dispose();
+  }
+
+  // 反例：嵌套表格（直接或跨层包裹）仍整页回退，不递归展开。
+  for (const variant of ['direct', 'wrapped']) {
+    const env = createFakeEnv();
+    const inner = env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, ['内层'])])])]);
+    const innerHost = variant === 'wrapped' ? env.el('span', {}, [inner]) : inner;
+    const outer = env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, [innerHost])])])]);
+    const { ui, meta } = subscribeProjected(moduleApi, env, env.el('div', {}, [outer]));
+    if (meta.status !== 'unsupported' || meta.reason !== 'nested-table') {
+      fail('[TABLE-NEG]', '嵌套表格（' + variant + '）应整页 nested-table 回退，实际 ' + meta.status + '/' + meta.reason);
+    }
+    ui.dispose();
+  }
+
+  // 反例：行/列/单元格超限整页 table-limit 回退。
+  const overs = [
+    ['rows', () => {
+      const env = createFakeEnv();
+      const rows = [];
+      for (let i = 0; i < 33; i += 1) rows.push(env.el('tr', {}, [env.el('td', {}, ['R' + i])]));
+      return { env, root: env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, rows)])]) };
+    }],
+    ['cols', () => {
+      const env = createFakeEnv();
+      const cells = [];
+      for (let i = 0; i < 17; i += 1) cells.push(env.el('td', {}, ['C' + i]));
+      return { env, root: env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, cells)])])]) };
+    }],
+    ['cells', () => {
+      const env = createFakeEnv();
+      const rows = [];
+      for (let i = 0; i < 9; i += 1) {
+        const cells = [];
+        for (let j = 0; j < 15; j += 1) cells.push(env.el('td', {}, [String(i) + ':' + String(j)]));
+        rows.push(env.el('tr', {}, cells));
+      }
+      return { env, root: env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, rows)])]) };
+    }]
+  ];
+  for (const [label, build] of overs) {
+    const built = build();
+    const { ui, meta } = subscribeProjected(moduleApi, built.env, built.root);
+    if (meta.status !== 'unsupported' || meta.reason !== 'table-limit') {
+      fail('[TABLE-NEG]', '超限表格（' + label + '）应整页 table-limit 回退，实际 ' + meta.status + '/' + meta.reason);
+    }
+    ui.dispose();
+  }
+
+  // 反例：单元格 contenteditable 与 table role=grid 保持硬回退，不放宽编辑面/复杂角色。
+  {
+    const env = createFakeEnv();
+    const cell = env.el('td', { contenteditable: 'true' }, ['可编辑']);
+    const root = env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [cell])])])]);
+    const { ui, meta } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'unsupported' || meta.reason !== 'contenteditable') {
+      fail('[TABLE-NEG]', 'contenteditable 单元格应 contenteditable 回退，实际 ' + meta.status + '/' + meta.reason);
+    }
+    ui.dispose();
+  }
+  {
+    const env = createFakeEnv();
+    const root = env.el('div', {}, [env.el('table', { role: 'grid' }, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, ['X'])])])])]);
+    const { ui, meta } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'unsupported' || meta.reason !== 'role') {
+      fail('[TABLE-NEG]', 'role=grid 表格应 role 回退，实际 ' + meta.status + '/' + meta.reason);
+    }
+    ui.dispose();
+  }
+
+  // 隐藏/空表格行为：隐藏内容不进树、空表不产生空 section，旁侧内容正常。
+  {
+    const env = createFakeEnv();
+    const { el } = env;
+    const hiddenTable = el('table', { hidden: '' }, [el('tbody', {}, [el('tr', {}, [el('td', {}, ['隐藏统计'])])])]);
+    const emptyTable = el('table', { 'aria-label': '空表' }, [el('tbody', {}, [el('tr', {}, [])])]);
+    const root = el('div', {}, [hiddenTable, emptyTable, el('button', { type: 'button' }, ['保留按钮'])]);
+    const { ui, meta, treeMessage } = subscribeProjected(moduleApi, env, root);
+    if (meta.status !== 'ready' || !treeMessage) {
+      fail('[TABLE]', '隐藏/空表格页应 ready，实际 ' + meta.status + '/' + meta.reason);
+    } else {
+      const nodes = treeMessage.nodes;
+      if (nodes.some((node) => node.text === '隐藏统计')) fail('[TABLE]', '隐藏表格内容进入树');
+      if (nodes.some((node) => node.kind === 'section')) fail('[TABLE]', '空表格不应产生 section 容器');
+      if (!byLabel(nodes, '保留按钮', 'button')) fail('[TABLE]', '隐藏/空表格旁按钮丢失');
+      if (nodes.some((node) => node.kind === 'unsupported')) fail('[TABLE]', '隐藏/空表格不应产生 unsupported');
+    }
+    ui.dispose();
+  }
+}
+
 function testPrivacyAndProjection(compatSrc, core, problems) {
   const fail = (tag, msg) => problems.push(`${tag} ${msg}`);
   const moduleApi = loadCompatModule(compatSrc);
@@ -3193,6 +3392,7 @@ function validate(src) {
     testSafetyFixture(src.compatUi, core, problems);
     testRadioGroups(src.compatUi, core, problems);
     testAriaRoles(src.compatUi, core, problems);
+    testTableProjection(src.compatUi, core, problems);
     testPrivacyAndProjection(src.compatUi, core, problems);
   } catch (err) {
     problems.push('[RUNTIME] harness throw: ' + (err && err.stack ? err.stack : String(err)));
@@ -3401,6 +3601,27 @@ const SELF_TEST_ARMS = [
   }],
   ['aria-node-limit-relaxed', '[ARIA-NEG]', (s) => {
     s.compatUi = s.compatUi.replace('maxNodes: 256', 'maxNodes: 512');
+  }],
+  ['table-not-projected', '[TABLE]', (s) => {
+    s.compatUi = s.compatUi.replace("return { kind: 'section', table: true };", "return { kind: 'unsupported', hard: true, reason: 'tag' };");
+  }],
+  ['table-row-not-container', '[TABLE]', (s) => {
+    s.compatUi = s.compatUi.replace("if (tag === 'tr') return { kind: 'list-item' };", "if (tag === 'tr') return { kind: 'text' };");
+  }],
+  ['table-cell-drops-controls', '[TABLE]', (s) => {
+    s.compatUi = s.compatUi.replace("if (tag === 'td' || tag === 'th') return childElements(el).length > 0 ? { flatten: true } : { kind: 'text' };", "if (tag === 'td' || tag === 'th') return { kind: 'text' };");
+  }],
+  ['table-empty-emits-node', '[TABLE]', (s) => {
+    s.compatUi = s.compatUi.replace('if (!audit.hasCaption && audit.cellCount === 0) return;', 'if (false) return;');
+  }],
+  ['table-limits-relaxed', '[TABLE-NEG]', (s) => {
+    s.compatUi = s.compatUi.replace('maxTableRows: 32', 'maxTableRows: 64')
+      .replace('maxTableCols: 16', 'maxTableCols: 32')
+      .replace('maxTableCells: 128', 'maxTableCells: 512');
+  }],
+  ['table-nested-accepted', '[TABLE-NEG]', (s) => {
+    s.compatUi = s.compatUi.replace("if (tagOf(node) === 'table') return { failure: 'nested-table', hasCaption: false, cellCount: 0 };", "if (false) return { failure: 'nested-table', hasCaption: false, cellCount: 0 };");
+    s.compatUi = s.compatUi.replace("if (tableDepth > 0) { hardFailure = 'nested-table'; return; }", "if (false) { hardFailure = 'nested-table'; return; }");
   }]
 ];
 

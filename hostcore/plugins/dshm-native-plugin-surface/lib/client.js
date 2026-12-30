@@ -181,7 +181,12 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 		maxUnsupportedRatio: 0.1,
 		coalesceMs: 80,
 		maxActionValue: 8192,
-		maxSurfaceId: 120
+		maxSurfaceId: 120,
+		// R814：受控表格投影上限（行/列/单元格/子树扫描），超过或嵌套表格整页回退。
+		maxTableRows: 32,
+		maxTableCols: 16,
+		maxTableCells: 128,
+		maxTableScan: 2048
 	});
 
 	const ACTION_TYPES = Object.freeze(['click', 'toggle', 'select', 'input', 'change', 'focus', 'blur']);
@@ -204,7 +209,7 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 	const CONTAINER_KINDS = new Set(['section', 'list', 'list-item']);
 	const HARD_TAGS = new Set([
 		'canvas', 'iframe', 'frame', 'frameset', 'object', 'embed', 'video', 'audio',
-		'table', 'map', 'portal', 'dialog', 'datalist', 'output'
+		'map', 'portal', 'dialog', 'datalist', 'output'
 	]);
 	const HARD_ROLES = new Set([
 		'dialog', 'alertdialog', 'menu', 'menubar', 'listbox', 'combobox', 'tree',
@@ -1400,6 +1405,61 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 		return isUnsafeHref(attrOf(el, 'href')) ? 'unsafe-link' : '';
 	}
 
+	function inspectTable(tableEl, computedStyleFn) {
+		const direct = childElements(tableEl);
+		const rows = [];
+		let hasCaption = false;
+		for (let i = 0; i < direct.length; i += 1) {
+			const child = direct[i];
+			const childTag = tagOf(child);
+			if (isHiddenElement(child, computedStyleFn)) continue;
+			if (childTag === 'caption') {
+				if (clipText(child.textContent).length > 0 || childElements(child).length > 0) hasCaption = true;
+			} else if (childTag === 'thead' || childTag === 'tbody' || childTag === 'tfoot') {
+				const groupRows = childElements(child);
+				for (let j = 0; j < groupRows.length; j += 1) {
+					const row = groupRows[j];
+					if (tagOf(row) === 'tr' && !isHiddenElement(row, computedStyleFn)) rows.push(row);
+				}
+			} else if (childTag === 'tr') {
+				rows.push(child);
+			}
+		}
+		if (rows.length > LIMITS.maxTableRows) return { failure: 'table-limit', hasCaption: false, cellCount: 0 };
+		let cellCount = 0;
+		for (let i = 0; i < rows.length; i += 1) {
+			const cells = childElements(rows[i]);
+			let colCount = 0;
+			for (let j = 0; j < cells.length; j += 1) {
+				const cell = cells[j];
+				const cellTag = tagOf(cell);
+				if ((cellTag !== 'td' && cellTag !== 'th') || isHiddenElement(cell, computedStyleFn)) continue;
+				colCount += 1;
+				cellCount += 1;
+				if (colCount > LIMITS.maxTableCols || cellCount > LIMITS.maxTableCells) {
+					return { failure: 'table-limit', hasCaption: false, cellCount: 0 };
+				}
+			}
+		}
+		// 嵌套表格与超大可见子树显式回退，避免递归展开 DOM。
+		const stack = [];
+		for (let i = direct.length - 1; i >= 0; i -= 1) {
+			if (!isHiddenElement(direct[i], computedStyleFn)) stack.push(direct[i]);
+		}
+		let scanned = 0;
+		while (stack.length > 0) {
+			scanned += 1;
+			if (scanned > LIMITS.maxTableScan) return { failure: 'table-limit', hasCaption: false, cellCount: 0 };
+			const node = stack.pop();
+			if (tagOf(node) === 'table') return { failure: 'nested-table', hasCaption: false, cellCount: 0 };
+			const kids = childElements(node);
+			for (let i = kids.length - 1; i >= 0; i -= 1) {
+				if (!isHiddenElement(kids[i], computedStyleFn)) stack.push(kids[i]);
+			}
+		}
+		return { failure: '', hasCaption: hasCaption, cellCount: cellCount };
+	}
+
 	function classifyElement(el, projectRange, projectCompound) {
 		const tag = tagOf(el);
 		const roleRaw = (attrOf(el, 'role') || '').trim().toLowerCase().split(/\s+/)[0] || '';
@@ -1462,6 +1522,28 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 		if (tag === 'img') return { kind: 'unsupported', reason: 'image' };
 		if (tag === 'hr') return { kind: 'skip' };
 		if (tag === 'progress' || tag === 'meter') return { kind: 'loading' };
+		// R814：受控表格投影。table 复用既有 section 容器（ArkUI 有原生承载），行映射 list-item（协调器 → row/text），
+		// 分组/单元格拍平保留文本与子控件；嵌套表格与超限在 inspectTable 中整页回退。
+		if (tag === 'table') {
+			const tableEditable = attrOf(el, 'contenteditable');
+			if (tableEditable !== null && tableEditable.trim().toLowerCase() !== 'false') {
+				return { kind: 'unsupported', hard: true, reason: 'contenteditable' };
+			}
+			if (roleRaw === 'presentation' || roleRaw === 'none') return { skip: true };
+			if (HARD_ROLES.has(roleRaw)) return { kind: 'unsupported', hard: true, reason: 'role' };
+			if (attrOf(el, 'aria-modal') === 'true') return { kind: 'unsupported', hard: true, reason: 'modal' };
+			return { kind: 'section', table: true };
+		}
+		if (tag === 'thead' || tag === 'tbody' || tag === 'tfoot' || tag === 'tr' || tag === 'td' || tag === 'th') {
+			const cellEditable = attrOf(el, 'contenteditable');
+			if (cellEditable !== null && cellEditable.trim().toLowerCase() !== 'false') {
+				return { kind: 'unsupported', hard: true, reason: 'contenteditable' };
+			}
+			if (tag === 'tr') return { kind: 'list-item' };
+			if (tag === 'td' || tag === 'th') return childElements(el).length > 0 ? { flatten: true } : { kind: 'text' };
+			return { flatten: true };
+		}
+		if (tag === 'caption') return hasInteractiveDescendant(el, 0) ? { flatten: true } : { kind: 'text' };
 		if (HARD_TAGS.has(tag)) return { kind: 'unsupported', hard: true, reason: 'tag' };
 		if (tag === 'label') {
 			return hasInteractiveDescendant(el, 0) ? { flatten: true } : { kind: 'text' };
@@ -2547,6 +2629,7 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 			let failure = '';
 			let unsupportedCount = 0;
 			let aborted = false;
+			let tableDepth = 0;
 
 			function makeId(key) {
 				const base = stableIdOfKey(key);
@@ -2712,6 +2795,19 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 				if (aborted || el === null || el === undefined) return;
 				if (isHiddenElement(el, computedStyle)) return;
 				const info = classifyElement(el, projectionOn, compoundDisclosure);
+				if (info.table === true) {
+					if (tableDepth > 0) { hardFailure = 'nested-table'; return; }
+					const audit = inspectTable(el, computedStyle);
+					if (audit.failure.length > 0) { hardFailure = audit.failure; return; }
+					if (!audit.hasCaption && audit.cellCount === 0) return;
+					tableDepth += 1;
+					try {
+						emit('section', el, { kind: 'section' }, parentId, parentPath, counters, depth, '');
+					} finally {
+						tableDepth -= 1;
+					}
+					return;
+				}
 				if (info.skip === true) return;
 				if (info.hard === true) {
 					if (projectionOn && (info.reason || '') === 'svg' && isDecorativeSvg(el, root)) return;

@@ -12,6 +12,8 @@
  *   textarea/button/link/notice/loading/error）、稳定 id、diff/rev/seq。
  * · 稳态 0 次 DOM 全扫 / 0 次几何读取；MutationObserver 回调只标脏 + rAF/80ms 合并。
  * · 节点上限 / 深度 / 选项 / 树体积 / 未知节点比例 → unsupported。
+ * · R814 表格受控投影：table→section、thead/tbody/tfoot 拍平、tr→list-item、caption→text、
+ *   td/th 保留文本与子控件；嵌套表格/行>32/列>16/单元格>128/编辑面仍整页回退；隐藏/空表格不产节点。
  * · 事件白名单、原生 setter + InputEvent、焦点/选区/输入法组合态、禁用/陈旧/跨文档拒绝。
  * · 凭据不读取不序列化、零日志、零存储/网络/跨源访问；单对象代理复用、不重复注册。
  * · 旧 snapshot / 贡献探针 / 目录 module 字段保留；legacy 默认未启用（零观察器/零挂载）。
@@ -163,6 +165,30 @@ function judgeStatic(compat, client) {
 		if (!compatCode.includes(anchor)) fail('compat-ui.js 缺少 ARIA 页签/单选组映射锚点: ' + anchor);
 	}
 	if (!compatCode.includes("return { kind: 'unsupported', reason: 'unknown-role' };")) fail('未知角色兜底不得移除');
+
+	// 8.6) R814 受控表格投影：HARD_TAGS 不再硬拒 table；table/行/单元格/caption 映射与上限/嵌套回退锚点。
+	const hardTagsMatch = /const HARD_TAGS = new Set\(\[([\s\S]*?)\]\);/.exec(compatCode);
+	if (hardTagsMatch === null) fail('缺少 HARD_TAGS');
+	else if (/\btable\b/.test(hardTagsMatch[1])) fail('R814：table 不得留在 HARD_TAGS');
+	for (const anchor of [
+		"return { kind: 'section', table: true };",
+		"if (tag === 'tr') return { kind: 'list-item' };",
+		"if (tag === 'td' || tag === 'th') return childElements(el).length > 0 ? { flatten: true } : { kind: 'text' };",
+		"if (tag === 'caption') return hasInteractiveDescendant(el, 0) ? { flatten: true } : { kind: 'text' };",
+		'maxTableRows: 32',
+		'maxTableCols: 16',
+		'maxTableCells: 128',
+		'maxTableScan: 2048',
+		"return { failure: 'nested-table', hasCaption: false, cellCount: 0 };",
+		"return { failure: 'table-limit', hasCaption: false, cellCount: 0 };",
+		'if (info.table === true) {',
+		'if (audit.failure.length > 0) { hardFailure = audit.failure; return; }'
+	]) {
+		if (!compatCode.includes(anchor)) fail('compat-ui.js 缺少 R814 表格投影锚点: ' + anchor);
+	}
+	if (!compatCode.includes("if (HARD_TAGS.has(tag)) return { kind: 'unsupported', hard: true, reason: 'tag' };")) {
+		fail('通用硬标签兜底不得移除');
+	}
 
 	// 9) client.js 最小接入面。
 	for (const token of [
@@ -1177,6 +1203,111 @@ function testAriaRoles(api) {
 	}
 }
 
+function testTableProjection(api) {
+	// R814 正例：table→section、thead/tbody/tfoot 拍平、tr→list-item、caption→text、td/th 保留文本与控件。
+	{
+		const env = createFakeEnv();
+		let clicks = 0;
+		const refresh = env.el('button', { type: 'button' }, ['刷新']);
+		refresh.addEventListener('click', () => { clicks += 1; });
+		const toggle = env.el('input', { type: 'checkbox', 'aria-label': '启用统计' }, []);
+		const limit = env.el('input', { type: 'text', 'aria-label': '阈值' }, [], { value: '10' });
+		const table = env.el('table', { 'aria-label': '运行统计' }, [
+			env.el('caption', {}, ['本周概览']),
+			env.el('thead', {}, [env.el('tr', {}, [env.el('th', {}, ['指标']), env.el('th', {}, ['控制'])])]),
+			env.el('tbody', {}, [
+				env.el('tr', {}, [env.el('td', {}, ['请求数']), env.el('td', {}, [refresh, toggle])]),
+				env.el('tr', {}, [env.el('td', {}, ['延迟上限']), env.el('td', {}, [limit])])
+			]),
+			env.el('tfoot', {}, [env.el('tr', {}, [env.el('td', {}, ['合计']), env.el('td', {}, ['OK'])])])
+		]);
+		env.setRoot(env.el('div', {}, [table]));
+		const ui = env.makeUi(api, { checkboxAsSwitch: true });
+		const meta = ui.subscribe({ surfaceId: 'settings:table', generation: 1 });
+		assert.equal(meta.status, 'ready');
+		const nodes = env.pushed[0].nodes;
+		const section = nodes.find((node) => node.kind === 'section' && node.label === '运行统计');
+		assert.ok(section, 'table → section');
+		assert.ok(nodes.some((node) => node.kind === 'text' && node.text === '本周概览'), 'caption → text');
+		const rows = nodes.filter((node) => node.kind === 'list-item');
+		assert.equal(rows.length, 4, 'tr → list-item');
+		for (const label of ['指标', '控制', '请求数', '延迟上限', '合计', 'OK']) {
+			assert.ok(nodes.some((node) => node.kind === 'text' && node.text === label), 'cell text ' + label);
+		}
+		const button = nodes.find((node) => node.kind === 'button' && node.label === '刷新');
+		const sw = nodes.find((node) => node.kind === 'switch' && node.label === '启用统计');
+		const input = nodes.find((node) => node.kind === 'text-input' && node.label === '阈值');
+		assert.ok(button && sw && input, 'cell controls projected');
+		assert.equal(nodes.some((node) => node.kind === 'unsupported'), false, 'table must not produce unsupported');
+		assert.equal(ui.dispatch({ nodeId: button.id, type: 'click', seq: 1 }).accepted, true);
+		assert.equal(clicks, 1, 'cell button click');
+		assert.equal(ui.dispatch({ nodeId: sw.id, type: 'toggle', seq: 2 }).accepted, true);
+		assert.equal(toggle.checked, true, 'cell switch toggle');
+		assert.equal(ui.dispatch({ nodeId: input.id, type: 'input', value: '25', commit: true, seq: 3 }).accepted, true);
+		assert.equal(limit.value, '25', 'cell input write');
+	}
+	// 反例：嵌套表格、行/列/单元格超限、编辑面与复杂角色整页回退。
+	for (const [name, build, reason] of [
+		['nested', (env) => {
+			const inner = env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, ['内层'])])])]);
+			env.setRoot(env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, [inner])])])])]));
+		}, 'nested-table'],
+		['wrapped-nested', (env) => {
+			const inner = env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, ['内层'])])])]);
+			env.setRoot(env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, [env.el('span', {}, [inner])])])])])]));
+		}, 'nested-table'],
+		['rows', (env) => {
+			const rows = [];
+			for (let i = 0; i < 33; i += 1) rows.push(env.el('tr', {}, [env.el('td', {}, ['R' + i])]));
+			env.setRoot(env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, rows)])]));
+		}, 'table-limit'],
+		['cols', (env) => {
+			const cells = [];
+			for (let i = 0; i < 17; i += 1) cells.push(env.el('td', {}, ['C' + i]));
+			env.setRoot(env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, cells)])])]));
+		}, 'table-limit'],
+		['cells', (env) => {
+			const rows = [];
+			for (let i = 0; i < 9; i += 1) {
+				const cells = [];
+				for (let j = 0; j < 15; j += 1) cells.push(env.el('td', {}, [String(i) + ':' + String(j)]));
+				rows.push(env.el('tr', {}, cells));
+			}
+			env.setRoot(env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, rows)])]));
+		}, 'table-limit'],
+		['contenteditable-cell', (env) => {
+			env.setRoot(env.el('div', {}, [env.el('table', {}, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', { contenteditable: 'true' }, ['可编辑'])])])])]));
+		}, 'contenteditable'],
+		['grid-role', (env) => {
+			env.setRoot(env.el('div', {}, [env.el('table', { role: 'grid' }, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, ['X'])])])])]));
+		}, 'role']
+	]) {
+		const env = createFakeEnv();
+		build(env);
+		const ui = env.makeUi(api);
+		const meta = ui.subscribe({ surfaceId: 'settings:table-' + name, generation: 1 });
+		assert.equal(meta.status, 'unsupported', name + ' 必须整页回退');
+		assert.equal(meta.reason, reason, name + ' 原因');
+	}
+	// 隐藏/空表格：隐藏内容不进树、空表不产生 section，旁侧内容正常。
+	{
+		const env = createFakeEnv();
+		env.setRoot(env.el('div', {}, [
+			env.el('table', { hidden: '' }, [env.el('tbody', {}, [env.el('tr', {}, [env.el('td', {}, ['隐藏统计'])])])]),
+			env.el('table', { 'aria-label': '空表' }, [env.el('tbody', {}, [env.el('tr', {}, [])])]),
+			env.el('button', { type: 'button' }, ['保留按钮'])
+		]));
+		const ui = env.makeUi(api);
+		const meta = ui.subscribe({ surfaceId: 'settings:table-empty', generation: 1 });
+		assert.equal(meta.status, 'ready');
+		const nodes = env.pushed[0].nodes;
+		assert.equal(nodes.some((node) => node.text === '隐藏统计'), false, '隐藏表格内容不得进树');
+		assert.equal(nodes.some((node) => node.kind === 'section'), false, '空表格不得产生 section');
+		assert.ok(nodes.some((node) => node.kind === 'button' && node.label === '保留按钮'), '旁侧按钮保留');
+		assert.equal(nodes.some((node) => node.kind === 'unsupported'), false, '隐藏/空表格不得产生 unsupported');
+	}
+}
+
 function testDisclosure(api) {
 	const env = createFakeEnv();
 	const summary = env.el('summary', {}, ['Advanced']);
@@ -1806,6 +1937,18 @@ function testSelfTestMutations(baseProblems) {
 		['移除未知角色兜底', (compat, client) => {
 			const next = compat.replace("return { kind: 'unsupported', reason: 'unknown-role' };", "return { kind: 'button' };");
 			return [next, client.replace(compat.trim(), next.trim())];
+		}],
+		['移除表格映射', (compat, client) => {
+			const next = compat.replace("return { kind: 'section', table: true };", "return { kind: 'unsupported', hard: true, reason: 'tag' };");
+			return [next, client.replace(compat.trim(), next.trim())];
+		}],
+		['放宽表格上限', (compat, client) => {
+			const next = compat.replace('maxTableCells: 128', 'maxTableCells: 256');
+			return [next, client.replace(compat.trim(), next.trim())];
+		}],
+		['移除嵌套表格兜底', (compat, client) => {
+			const next = compat.replace("if (tagOf(node) === 'table') return { failure: 'nested-table', hasCaption: false, cellCount: 0 };", '');
+			return [next, client.replace(compat.trim(), next.trim())];
 		}]
 	];
 	let red = 0;
@@ -1831,6 +1974,7 @@ function main() {
 	testSteadyStateZeroScan(api);
 	testLimitsAndUnsupported(api);
 	testAriaRoles(api);
+	testTableProjection(api);
 	testEventsAndSecurity(api);
 	testRootLifecycle();
 	testClientIntegration();
