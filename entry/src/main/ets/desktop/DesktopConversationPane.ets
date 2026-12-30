@@ -202,10 +202,10 @@ const COMPOSER_TOOLBAR_GAP_COMPACT: number = 8;
 const COMPOSER_TOOLBAR_COMPACT_WIDTH: number = 560;
 const COMPOSER_TOOLBAR_BUTTON: number = 32;
 const COMPOSER_VOICE_TRIGGER_WIDTH: number = 28;
-// DesktopModelPicker 窄态触发器固定占 44vp（8 左内距 + 16 图标 + 4 间距 + 12 尾部槽 + 4 右内距，
+// DesktopModelPicker 窄态触发器固定占 46vp（8 左内距 + 16 图标 + 4 间距 + 14 尾部槽 + 4 右内距，
 // ModelSelect.module.css:69-85）。工具行单行判定必须按模型实际最小宽度预留，不能沿用 32vp 按钮口径，
-// 否则分给模型 32–43vp 时仍判 NoWrap，44vp 触发器会越出 trailing 槽。
-const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;
+// 否则分给模型 32–45vp 时仍判 NoWrap，46vp 触发器会越出 trailing 槽。
+const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 46;
 const COMPOSER_PERMISSION_COMPACT_WIDTH: number = 220;
 // 权限药丸菜单按内容量宽后再钳住（同共享 Menu 行度量：MenuSurface 4vp×2 + 行内 8vp×2 计 24，
 // 图标/尾勾各 14vp + 6vp 间隙计 20，Auto 的 EXP badge 连间隙预留 40）。
@@ -903,6 +903,7 @@ export struct DesktopConversationPane {
   /** 嵌入输入浮层随页面可见性撤销：隐藏时清旧插入令牌，挂载/清理交给既有探测复位。 */
   private composerPluginVisibilityChanged(): void {
     if (!this.pageVisible) { this.cancelAttachmentDrag(); }
+    if (!this.pageVisible) { this.inputRightCaptureJson = ''; }
     if (this.embedded && !this.pageVisible && this.inputOverlayCaptureJson.length > 0) {
       this.inputOverlayCaptureJson = '';
     }
@@ -2424,6 +2425,9 @@ export struct DesktopConversationPane {
   }
 
   private pluginToolsChanged(): void {
+    // URL 可能直接在两个已认证宿主间切换，不能让同名会话沿用上一页的测量和动作令牌。
+    this.resetInputRightPlaceholder();
+    this.inputOverlayCaptureJson = '';
     this.updateInputOverlaySurfaceMount();
     if (this.pluginToolsOpen && !this.pluginToolsAvailable()) { this.closePluginTools(); }
   }
@@ -4517,8 +4521,8 @@ export struct DesktopConversationPane {
    * 右坞按整包载荷暂存并在成功后清场）。
    */
   private inputRightRefusal(): string {
-    if (this.embedded && !this.pageVisible) { return 'hidden'; }
-    if (!this.inputOverlaySurfaceMounted) { return 'surface'; }
+    if (!this.pageVisible || this.pluginToolsOpen) { return 'hidden'; }
+    if (!this.inputOverlaySurfaceMounted || !this.pluginCompatible || !this.pluginLaunchUrl) { return 'surface'; }
     if (this.sessionId.length === 0) { return 'session'; }
     if (!this.composerControlsVisible()) { return 'controls'; }
     if (this.composerVoiceExpanded) { return 'voice'; }
@@ -7757,7 +7761,7 @@ export struct DesktopConversationPane {
       return FlexWrap.Wrap;
     }
     // A measured single row can use native linear traversal across both control groups.
-    // 模型槽至少要容下 DesktopModelPicker 的 44vp 窄态触发器（32–43vp 时须折行）。
+    // 模型槽至少要容下 DesktopModelPicker 的 46vp 窄态触发器（32–45vp 时须折行）。
     return this.composerInlineModelWidth() >= COMPOSER_MODEL_PICKER_MIN_WIDTH ? FlexWrap.NoWrap : FlexWrap.Wrap;
   }
 

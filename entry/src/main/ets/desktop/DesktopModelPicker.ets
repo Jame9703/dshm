@@ -20,6 +20,7 @@ const MODEL_PICKER_BADGE_LINE: number = 17;
 // Tag.module.css 的 0.5px outline 在 .51 的 Chromium 实测为 1px，含描边总高 21px。
 const MODEL_PICKER_BADGE_BORDER: number = 1;
 const MODEL_PICKER_ROOT_WIDTH: number = 240;
+const MODEL_PICKER_TRIGGER_MAX_WIDTH: number = 360;
 const MODEL_PICKER_PANE_WIDTH: number = 420;
 const MODEL_PICKER_VIEWPORT_INSET: number = 24;
 // ModelSelect.module.css .menu / .option / .check：外框 4×2、行 7×2、间距 6、勾选槽 14。
@@ -106,6 +107,7 @@ export struct DesktopModelPicker {
   private rows: ModelOption[] = [];
   private chooseVersion: number = 0;
   private keyboard: boolean = false;
+  private mouseActivation: boolean = false;
   private focusTimer: number = -1;
   private focusToken: number = 0;
   private popupSerial: number = 0;
@@ -251,22 +253,34 @@ export struct DesktopModelPicker {
     return ui.px2vp(ui.getMeasureUtils().measureText({ textContent: text, fontSize: fontSize, fontWeight: weight }));
   }
 
-  private compactTrigger(): boolean {
-    if (this.availableTriggerWidth < 0) { return false; }
-    // Use the expanded contents even while rendering only the icon.
+  // control-row-layout.ts 以实际展开的整颗触发器计宽；360 上限包括图标、内距、徽章与推理等级。
+  private expandedTriggerWidth(): number {
     const badge = desktopLocalizedText(this.selectedModel()?.badge, 'text');
     const effort = this.triggerEffortCaption();
-    const width = 8 + 4 + (this.saving ? 13 : 14) + 4 +
+    const width = 8 + 4 + 14 + 4 +
       this.triggerTextWidth(this.modelCaption(), Fs.COMPACT) +
       (badge ? this.badgeInset(this.selectedModel()) + this.triggerTextWidth(badge, Fs.MICRO, 500) : 0) +
       (effort ? 4 + this.triggerTextWidth(effort, Fs.COMPACT) : 0);
-    return Math.ceil(width) > this.availableTriggerWidth;
+    return Math.min(width, MODEL_PICKER_TRIGGER_MAX_WIDTH);
+  }
+
+  private compactTrigger(): boolean {
+    return this.availableTriggerWidth >= 0 && this.availableTriggerWidth < MODEL_PICKER_TRIGGER_MAX_WIDTH &&
+      this.expandedTriggerWidth() > this.availableTriggerWidth;
+  }
+
+  private triggerContentSize(): SizeOptions {
+    // Row 需要确定的主轴宽度才执行 flexShrink。只有触发器碰到上限才给定，短名称保留原生自然宽度。
+    if ((this.availableTriggerWidth < 0 || this.availableTriggerWidth >= MODEL_PICKER_TRIGGER_MAX_WIDTH) &&
+      this.expandedTriggerWidth() === MODEL_PICKER_TRIGGER_MAX_WIDTH) {
+      return { width: MODEL_PICKER_TRIGGER_MAX_WIDTH - 8 - 4 };
+    }
+    return {};
   }
 
   private triggerSize(): SizeOptions {
-    // ModelSelect.module.css:20,69-85：高恒 28；InputBar.module.css:288-291 窄态只隐藏文字，
-    // 仍保留 16 图标 + 4 间距 + 12 箭头，加内距 8/4 得 44。
-    return this.compactTrigger() ? { width: 44, height: 28 } : { height: 28 };
+    // 紧凑态只隐藏文字，内距 8/4 + 16 数据图标 + 4 间距 + 14 箭头或进度。
+    return this.compactTrigger() ? { width: 46, height: 28 } : { height: 28 };
   }
 
   private triggerAccessibilityText(): string {
@@ -303,7 +317,7 @@ export struct DesktopModelPicker {
     if (this.pane === 'models') {
       const changed = this.searchShown !== this.canSearch();
       this.updateResults(this.query, changed ? -1 : this.explicitIndex);
-      if (changed && this.keyboard) { this.focusCurrentPane(); }
+      if (changed) { this.focusEnteredPane(); }
     } else { this.effortWidthChanged(); }
   }
 
@@ -473,7 +487,21 @@ export struct DesktopModelPicker {
     this.pane = pane;
     if (pane === 'models') { this.updateResults(''); }
     else { this.syncAnnouncement(); }
-    if (this.keyboard) { this.focusCurrentPane(); }
+    this.focusEnteredPane();
+  }
+
+  private notePickerPointer(source: SourceType, tool: SourceTool): void {
+    this.keyboard = false;
+    this.mouseActivation = tool !== SourceTool.Finger && tool !== SourceTool.Pen &&
+      (source === SourceType.Mouse || tool === SourceTool.MOUSE || tool === SourceTool.TOUCHPAD);
+  }
+
+  private focusEnteredPane(): void {
+    if (this.keyboard) { this.focusCurrentPane(); return; }
+    if (this.pane !== 'models') { return; }
+    // 同一台设备可随时在鼠标与触摸间切换。触摸/笔进入时定位已选行，避免唤起软键盘。
+    if (this.mouseActivation && this.canSearch()) { this.focusAfterRender('search'); }
+    else if (this.highlighted >= 0) { this.focusAfterRender(this.rowPart(this.rows[this.highlighted])); }
   }
 
   private focusCurrentPane(): void {
@@ -605,6 +633,25 @@ export struct DesktopModelPicker {
       return true;
     }
     if (this.saving || this.busy) { return false; }
+    if (this.pane === 'root') {
+      const forward = key === KeyCode.KEYCODE_DPAD_DOWN || key === KeyCode.KEYCODE_TAB;
+      const backward = key === KeyCode.KEYCODE_DPAD_UP;
+      if (forward || backward) {
+        const entries: string[] = ['models-entry'];
+        if (this.supportsEffort()) { entries.push('effort-entry'); }
+        if (this.hasTeam) { entries.push('team-entry'); }
+        if (!this.catalog?.models.length) { entries.push('settings'); }
+        const focused = this.focusKey ? this.focusKey : '';
+        const current = focused.startsWith('drill-') ? focused.slice(6) + '-entry' :
+          (focused === 'settings' ? 'settings' : '');
+        const at = entries.indexOf(current);
+        const next = at < 0 ? (forward ? entries[0] : entries[entries.length - 1]) :
+          entries[(at + entries.length + (forward ? 1 : -1)) % entries.length];
+        this.focusAfterRender(next);
+        return true;
+      }
+      return false;
+    }
     if (this.pane === 'effort') { return this.effortNavigation(key); }
     if (this.pane !== 'models') { return false; }
     if (key === KeyCode.KEYCODE_DPAD_UP || key === KeyCode.KEYCODE_DPAD_DOWN) {
@@ -720,10 +767,24 @@ export struct DesktopModelPicker {
         }.layoutWeight(1)
         Image($r('app.media.dsh_browser_chevron_right_outline')).width(12).height(12).supportSvg2(true).colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
       }.width('100%')
-    }.key(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)
+    }.key(this.pickerKey(id + '-entry')).id(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)
       .backgroundColor(this.rowActive('drill-' + id) ? $r('app.color.desktop_surface_hover') : Color.Transparent)
-      .focusable(true).defaultFocus(id === 'models').enabled(!this.saving && !this.busy).focusOnTouch(false).focusBox(desktopFocusBox())
+      .defaultFocus(id === 'models').enabled(!this.saving && !this.busy).focusOnTouch(false).focusBox(desktopFocusBox())
       .onClick((): void => { this.drill(id); }).hoverEffect(HoverEffect.None).fontSize(Fs.SECONDARY)
+      .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Down) { this.notePickerPointer(event.source, event.sourceTool); }
+      })
+      .onMouse((event: MouseEvent): void => {
+        if (event.action === MouseAction.Press) { this.notePickerPointer(event.source, event.sourceTool); }
+      })
+      .onKeyPreIme((event: KeyEvent): boolean => {
+        if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_SPACE) {
+          if (event.type === KeyType.Down) { this.keyboard = true; this.drill(id); }
+          return true;
+        }
+        if (event.type === KeyType.Down) { this.keyboard = true; }
+        return false;
+      })
       .onHover((hovered: boolean): void => { this.updateHover('drill-' + id, hovered); })
       .onFocus((): void => { this.updateFocus('drill-' + id, true); })
       .onBlur((): void => { this.updateFocus('drill-' + id, false); })
@@ -869,6 +930,8 @@ export struct DesktopModelPicker {
           .fontColor($r('app.color.desktop_surface_label_primary'))
           .placeholderColor($r('app.color.desktop_surface_label_caption'))
           .accessibilityText($r('app.string.desktop_chat_model_search'))
+          // 仅禁止程序聚焦时自动弹键盘。直接点击 TextInput 仍走系统编辑路径。
+          .enableKeyboardOnFocus(false)
           .accessibilityDescription(this.searchPosition())
           .onFocus((): void => { this.searchFocused = true; })
           .onBlur((): void => { this.searchFocused = false; })
@@ -1182,7 +1245,9 @@ export struct DesktopModelPicker {
             }
             if (!this.catalog?.models.length) {
               Button($r('app.string.desktop_chat_model_settings'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-                .key(this.pickerKey('settings')).focusOnTouch(false).focusBox(desktopFocusBox())
+                .key(this.pickerKey('settings')).id(this.pickerKey('settings')).focusOnTouch(false).focusBox(desktopFocusBox())
+                .onFocus((): void => { this.focusKey = 'settings'; })
+                .onBlur((): void => { if (this.focusKey === 'settings') { this.focusKey = ''; } })
                 .onClick((): void => { this.close(); this.onSettings(); }).hoverEffect(HoverEffect.Auto).borderRadius(Radius.M).height(36).fontSize(Fs.SECONDARY)
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1211,7 +1276,7 @@ export struct DesktopModelPicker {
     }.key(this.pickerKey('popup')).width(this.popupWidth()).padding(4).alignItems(HorizontalAlign.Start)
       .constraintSize({ maxHeight: this.popupMaxHeight() })
       .id(this.pickerKey('popup')).focusable(true)
-      .onAppear((): void => { if (this.keyboard) { this.focusCurrentPane(); } })
+      .onAppear((): void => { this.focusEnteredPane(); })
       .onKeyEvent((event: KeyEvent): boolean => this.popupKey(event))
   }
 
@@ -1222,9 +1287,9 @@ export struct DesktopModelPicker {
           // R534 窄态：16 数据图标 + 4 间距 + 12 尾部槽（箭头/saving 进度），加内距 8/4 恰为 44；静态 UI 不加动画。
           Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true)
             .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')
-          if (this.saving) { LoadingProgress().width(12).height(12).color($r('app.color.desktop_surface_label_tertiary')) }
+          if (this.saving) { LoadingProgress().width(14).height(14).color($r('app.color.desktop_surface_label_tertiary')).flexShrink(0) }
           else {
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true).flexShrink(0)
               .colorFilter($r('app.color.desktop_surface_label_caption'))
               .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
           }
@@ -1234,22 +1299,24 @@ export struct DesktopModelPicker {
           this.Badge(this.selectedModel())
           // `.trigger` 行高 20px（ModelSelect.module.css:29），13/20/400。
           Text(this.modelCaption()).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontWeight(FontWeight.Normal).flexShrink(1)
             .fontColor(!this.busy || this.opened ? $r('app.color.desktop_surface_label_secondary') : $r('app.color.desktop_surface_label_dimmed')).constraintSize({ maxWidth: 360 })
           if (this.triggerEffortCaption()) {
             Text(this.triggerEffortCaption()).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)
-              .maxLines(1).fontColor($r('app.color.desktop_surface_label_caption'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontWeight(FontWeight.Normal).flexShrink(1000)
+              .fontColor($r('app.color.desktop_surface_label_caption'))
           }
-          if (this.saving) { LoadingProgress().width(13).height(13).color($r('app.color.desktop_surface_label_tertiary')) }
+          if (this.saving) { LoadingProgress().width(14).height(14).color($r('app.color.desktop_surface_label_tertiary')).flexShrink(0) }
           else {
-            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true)
+            Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true).flexShrink(0)
               .colorFilter($r('app.color.desktop_surface_label_caption'))
               .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')
               .animation({ duration: motionDuration(120, this.getUIContext().getHostContext()), curve: Curve.Ease })
           }
         }
-      }
+      }.size(this.triggerContentSize())
     }.key(this.pickerKey('trigger')).id(this.pickerKey('trigger')).size(this.triggerSize())
+      .constraintSize({ maxWidth: MODEL_PICKER_TRIGGER_MAX_WIDTH })
       .padding({ left: 8, right: 4 }).borderRadius(Radius.S).focusOnTouch(false).focusBox(desktopFocusBox())
       .accessibilityText(this.triggerAccessibilityText())
       .accessibilityDescription(this.hasAlternateRoot() ? this.captionText($r('app.string.desktop_model_picker_more_hint')) : '')
@@ -1257,11 +1324,15 @@ export struct DesktopModelPicker {
       .enabled(!this.busy || this.opened).accessibilitySelected(this.opened)
       .onHover((hovered: boolean): void => { this.triggerHovered = hovered && (!this.busy || this.opened); })
       .onTouch((event: TouchEvent): void => {
-        if (event.type === TouchType.Down) { this.suppressRelease = false; }
+        if (event.type === TouchType.Down) {
+          this.suppressRelease = false;
+          this.notePickerPointer(event.source, event.sourceTool);
+        }
       })
       .parallelGesture(LongPressGesture({ duration: 420 }).allowedTypes([SourceTool.Finger, SourceTool.Pen])
         .onAction((): void => { this.openAlternateRoot(false, true); }))
       .onMouse((event: MouseEvent): void => {
+        if (event.action === MouseAction.Press) { this.notePickerPointer(event.source, event.sourceTool); }
         if (event.button !== MouseButton.Right || !this.hasAlternateRoot()) { return; }
         if (event.action === MouseAction.Press) { event.stopPropagation(); }
         if (event.action === MouseAction.Release) {

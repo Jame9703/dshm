@@ -131,7 +131,7 @@ export function judge(src) {
     [".accessibilitySelected(desktopModelMatches(row, this.selection)).enabled(!this.saving && !this.busy)\n      .focusOnTouch(false).focusBox(desktopFocusBox())", 'ModelRow'],
     [".height(16).padding(0).enabled(!this.loading && !this.saving).focusOnTouch(false).focusBox(desktopFocusBox())", '目录重试钮'],
     [".accessibilityText($r('app.string.desktop_chat_model_search_clear'))\n            .focusOnTouch(false).focusBox(desktopFocusBox())", '搜索清除钮'],
-    [".key(this.pickerKey('settings')).focusOnTouch(false).focusBox(desktopFocusBox())", '设置入口钮'],
+    [".key(this.pickerKey('settings')).id(this.pickerKey('settings')).focusOnTouch(false).focusBox(desktopFocusBox())", '设置入口钮'],
     ['.enabled(!this.saving && !this.busy).focusOnTouch(false).focusBox(desktopFocusBox())\n      .onClick((): void => { this.chooseEffort(id); })', 'EffortRow'],
     ['.enabled(this.teamReady && !this.busy && !this.teamSaving)\n        .focusOnTouch(false).focusBox(desktopFocusBox())', '团队 Toggle'],
     ['.padding({ left: 8, right: 4 }).borderRadius(Radius.S).focusOnTouch(false).focusBox(desktopFocusBox())', '触发器']

@@ -891,9 +891,11 @@ export struct DesktopDockChatPane {
 
     const generation = this.generation;
     const id = target.id;
+    const launchUrl = this.pluginLaunchUrl;
+    const pluginEpoch = this.pluginEpoch;
     const alive = (): boolean => generation === this.generation && this.actions === actions &&
       this.binding === binding && this.target?.id === id && this.shown && this.pluginPageVisible &&
-      this.pluginCompatible && this.pluginLaunchUrl.length > 0 &&
+      this.pluginCompatible && this.pluginLaunchUrl === launchUrl && this.pluginEpoch === pluginEpoch &&
       this.snapshot?.sessionId === id && this.snapshot?.loading === false && !this.stopping &&
       sameDesktopDraft(this.draft, captureDraft) &&
       this.attachments.length === captureFiles.length &&
@@ -902,18 +904,25 @@ export struct DesktopDockChatPane {
       this.composerPromptAllowed &&
       actions.composerActionAllowed(id, SESSION_PROMPT_ENDPOINT);
 
+    // chatAction 也会在执行被跳过或草稿归属失效时返回空串，必须同时拿到本次 send 的真实成功回执。
+    let sent: boolean = false;
     this.problem = '';
     actions.run(id, (session: string): Promise<string> => {
       if (session !== id || !alive()) { return Promise.resolve(''); }
       const prompt: string = this.rightSubmitPrompt(text, sentDraft);
       return binding.conversation.send(id, prompt, sentFiles, actions.exportLog,
-        (feedbackSession: string): Promise<string> => actions.feedback(feedbackSession, binding.conversation), false);
+        (feedbackSession: string): Promise<string> => actions.feedback(feedbackSession, binding.conversation), false)
+        .then((result: string): string => {
+          sent = result === '';
+          return result;
+        });
     }).then((problem: string): void => {
-      const accepted: boolean = problem === '';
+      const accepted: boolean = sent && problem === '';
       const currentActions = this.actions;
       // 发送完成会刷新会话快照并重建 dock actions 对象；清场必须以当前 actions 写入同一
       // generation/target，不能因 actions 身份变化跳过本坞清场（否则成功发送后草稿残留）。
-      if (generation !== this.generation || currentActions === undefined ||
+      if (generation !== this.generation || this.binding !== binding || this.pluginLaunchUrl !== launchUrl ||
+        currentActions === undefined || currentActions.readAttachments === undefined ||
         currentActions.readDraft === undefined || currentActions.writeDraft === undefined ||
         currentActions.writeAttachments === undefined || this.target?.id !== id || !accepted) { return; }
       // 成功只清本右坞会话：草稿清空、本次已发附件移除；主栏与其他会话不触碰。
@@ -925,6 +934,8 @@ export struct DesktopDockChatPane {
       const sentIds: Set<string> = new Set(sentFiles.map((file: DesktopDraftAttachment): string => file.receiptId));
       currentActions.writeAttachments(id, currentActions.readAttachments(id)
         .filter((file: DesktopDraftAttachment): boolean => !sentIds.has(file.receiptId)));
+      // 工作台替换会话附件数组，右坞仍持有旧引用，和普通发送一样重新读取。
+      this.attachments = currentActions.readAttachments(id);
     });
     return true;
   }

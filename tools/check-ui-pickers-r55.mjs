@@ -320,7 +320,7 @@ function checkFocusReplay(model) {
 
 /**
  * R534/R545 边界回放：用真实 DesktopConversationPane 的常量与工具行宽度方法，
- * 在 32–45vp 等边界上验证 composerControlWrap 按模型 44vp 最小宽度判折行；
+ * 在 32–47vp 等边界上验证 composerControlWrap 按模型 46vp 最小宽度判折行；
  * .row 固定 gap 12；内容盒 innerWidth <= 560 时子组 .modes/.trailing 内部 gap 12→8，
  * .standardControls 内右槽控件到模型固定 12（不随紧凑降 8）。
  */
@@ -404,11 +404,11 @@ function checkPaneWrapReplay(pane) {
       ['有左右第三方槽', { inputLeftWidth: 60, inputRightWidth: 40 }],
     ];
     for (const [label, patch] of cases) {
-      for (const target of [0, 31, 32, 33, 40, 43, 44, 45, 80, 455, 456, 500]) {
+      for (const target of [0, 31, 32, 33, 40, 43, 44, 45, 46, 47, 80, 455, 456, 500]) {
         const p = probe(patch);
         const w = widthFor(p, target);
         if (w < 0) { errors.push(`${label}：找不到分给模型 ${target}vp 的工具行宽度`); continue; }
-        const want = target >= 44 ? 'NoWrap' : 'Wrap';
+        const want = target >= 46 ? 'NoWrap' : 'Wrap';
         let got;
         try { got = p.composerControlWrap(); } catch (e) { got = 'throw:' + e.message; }
         if (got !== want) {
@@ -447,7 +447,8 @@ function checkPopupWidthReplay(model) {
       'refreshPopupWidth', 'updateResults', 'canSearch', 'selectedModel', 'effortName', 'catalogChanged',
       'issueText', 'retryLabel', 'effortChoices', 'effortLabel', 'effortKey', 'focusEffortPart', 'chooseEffort', 'pendingEffort',
       'syncHighlight', 'highlightModel', 'badgeTone', 'badgeInk', 'badgeFill', 'badgeStroke', 'badgeInset',
-      'triggerTextWidth', 'compactTrigger', 'moveModel', 'revealModel', 'popupKey', 'triggerKey', 'canReturnToRoot',
+      'triggerTextWidth', 'expandedTriggerWidth', 'compactTrigger', 'triggerContentSize', 'triggerSize',
+      'notePickerPointer', 'focusEnteredPane', 'moveModel', 'revealModel', 'popupKey', 'triggerKey', 'canReturnToRoot',
       'popupMaxHeight', 'contentHeight', 'hasNotices', 'noticeLimit', 'listLimit', 'syncStuckProvider', 'isHighlighted',
       'effortNavigation', 'revealEffort', 'searchPosition', 'triggerAccessibilityText', 'triggerEffortCaption',
       'supportsEffort', 'effortCaption', 'modelCaption',
@@ -486,6 +487,7 @@ function checkPopupWidthReplay(model) {
       async off(event, id) { if (event === 'environment') fonts.delete(id); },
     };
     const ctx = {
+      SourceType: { Mouse: 'mouse' }, SourceTool: { Finger: 'finger', Pen: 'pen', MOUSE: 'mouse', TOUCHPAD: 'pad' },
       EnvironmentCallback: class {},
       StartupFrameCallback: class { constructor(run) { this.run = run; } },
       ScrollAlign: { AUTO: 'nearest' }, KeyType: { Down: 'down' },
@@ -547,7 +549,7 @@ function checkPopupWidthReplay(model) {
           if (textContent === 'throws') throw Error('unavailable');
           if (textContent === 'invalid') return NaN;
           // 2 px/vp。使用分数宽度暴露错误换算或向下取整。
-          return 2 * scale * weight * ({ Long: 600, Medium: 218.25, Mid: 210, Badge: 36, Heading: 250, 'Error Warning': 260, 'Company failed Warning': 245, 'Error Narrow': 187, 'app.string.desktop_common_retry': 29, 'app.string.desktop_chat_model_reload': 48 }[textContent] ?? 80);
+          return 2 * scale * weight * ({ Long: 600, Medium: 218.25, Mid: 210, Badge: 36, Heading: 250, 'Error Warning': 260, 'Company failed Warning': 245, 'Error Narrow': 187, Low: 29, High: 34, 'app.string.desktop_common_retry': 29, 'app.string.desktop_chat_model_reload': 48 }[textContent] ?? 80);
         } }),
       });
       return p;
@@ -662,10 +664,24 @@ function checkPopupWidthReplay(model) {
       eq('标签底色 ' + tone, q.badgeFill(resolved), fill === 'transparent' ? fill : 'app.color.' + fill);
       eq('测宽包含外轮廓 ' + tone, q.badgeInset(choice), tone === undefined ? 22 : 20);
     }
-    const sizing = make({ availableTriggerWidth: 390, catalog: catalog([medium]), selection: { provider: 'qa', modelId: 'mid' } });
+    const sizing = make({ availableTriggerWidth: 339, catalog: catalog([medium]), selection: { provider: 'qa', modelId: 'mid' } });
     eq('触发器包含轮廓与真实字号', sizing.compactTrigger(), true);
-    sizing.availableTriggerWidth = 391;
+    sizing.availableTriggerWidth = 339.25;
     eq('刚好容纳徽章显示正常触发器', sizing.compactTrigger(), false);
+    eq('含徽章及推理等级真实触发器宽度', sizing.expandedTriggerWidth(), 339.25);
+    const huge = { ...medium, modelName: 'Long' };
+    sizing.catalog = catalog([huge]);
+    for (const room of [0, 28, 44, 45, 46, 359.5, 360, 500]) {
+      sizing.availableTriggerWidth = room;
+      eq('超长模型整颗触发器上限', sizing.expandedTriggerWidth(), 360);
+      eq('按整钮 360 判断折叠 ' + room, sizing.compactTrigger(), room < 360);
+      eq('窄态占用 46 ' + room, sizing.triggerSize().width, room < 360 ? 46 : undefined);
+      eq('超长名称内盒 ' + room, sizing.triggerContentSize().width, room < 360 ? undefined : 348);
+    }
+    sizing.availableTriggerWidth = -1;
+    eq('未取到可用宽时仍限长名内盒', sizing.triggerContentSize().width, 348);
+    sizing.catalog = catalog([medium]);
+    eq('短名宽度不人为校准', sizing.triggerContentSize().width, undefined);
     const beforeMeasure = measured.length;
     for (let i = 0; i < 64; i++) {
       q.updateResults(i % 2 ? 'Med' : 'QA');
@@ -828,6 +844,24 @@ function checkPopupWidthReplay(model) {
     eq('已选退回根菜单仍打开', regular.opened, true);
     regular.close();
 
+    // R811：根菜单键盘入口轮转与首尾回绕。
+    const rootItems = [{ ...long, supportsReasoning: true, efforts: ['low', 'high'],
+      effortLabels: ['Low', 'High'], defaultEffort: 'high' }];
+    const rootNav = make({ catalog: catalog(rootItems), hasTeam: true, opened: true, pane: 'root',
+      focusKey: 'drill-models', selection: { provider: 'qa', modelId: 'long', effort: 'high' } });
+    eq('根菜单下移聚焦推理入口', rootNav.popupKey(key('down')), true);
+    eq('根菜单下移落点', focus.at(-1), 'effort-entry');
+    rootNav.focusKey = 'drill-effort';
+    rootNav.popupKey(key('tab'));
+    eq('根菜单 Tab 继续前进', focus.at(-1), 'team-entry');
+    rootNav.focusKey = 'drill-team';
+    rootNav.popupKey(key('down'));
+    eq('根菜单末项下移回绕首项', focus.at(-1), 'models-entry');
+    rootNav.focusKey = 'drill-models';
+    rootNav.popupKey(key('up'));
+    eq('根菜单首项上移回绕末项', focus.at(-1), 'team-entry');
+    rootNav.close();
+
     // R808：整卡高度受视口约束。变化来自已订阅的窗口读数，不重新查询尺寸。
     const items = short.map(row => ({ ...row, providerName: 'QA', supportsReasoning: true,
       efforts: ['low', 'high'], effortLabels: ['Low', 'High'], defaultEffort: 'high' }));
@@ -893,6 +927,31 @@ function checkPopupWidthReplay(model) {
     eq('极窄高度下限', fit.listLimit(), 1);
     fit.close(); heightPx = 1600;
 
+    // 同个弹层可从键盘切换到触控，也可从触屏切换为鼠标，不按窗口宽度推断输入源。
+    for (const [source, tool, searchExpected] of [
+      ['mouse', 'mouse', true], ['touch', 'pad', true], ['touch', 'finger', false],
+      ['mouse', 'pen', false], ['touch', 'unknown', false],
+    ]) {
+      const p = make({ catalog: catalog(short), selection: chosenModel });
+      p.show(true);
+      p.notePickerPointer(source, tool);
+      p.drill('models');
+      eq('按入口输入源聚焦 ' + tool, focus.at(-1), searchExpected ? 'search' : p.rowPart(short[2]));
+      eq('指针入口不冒充键盘操作', p.keyboard, false);
+      p.close();
+      p.notePickerPointer(source, tool);
+      p.selection = undefined;
+      p.show(false); p.focusEnteredPane();
+      eq('未选直开按输入源聚焦 ' + tool, focus.at(-1), searchExpected ? 'search' : p.rowPart(short[0]));
+      p.close();
+    }
+    const delayedCatalog = make({ catalog: catalog(short.slice(0, 2)) });
+    delayedCatalog.notePickerPointer('mouse', 'mouse');
+    delayedCatalog.show(false); delayedCatalog.focusEnteredPane();
+    eq('短列表不寻找搜索框', focus.at(-1), delayedCatalog.rowPart(short[0]));
+    delayedCatalog.catalog = catalog(short); delayedCatalog.catalogChanged();
+    eq('鼠标打开目录异步扩容后聚焦搜索', focus.at(-1), 'search');
+    delayedCatalog.close();
     // 同一弹层字号、字重变化；过期的旧监听不能清除新一轮缓存。
     const f = make({ catalog: catalog([{ ...long, modelName: 'Mid' }]) });
     f.show(false);
@@ -993,8 +1052,8 @@ export function judge(data) {
   need('B-08', !drill.includes('width(14).height(14)'), 'DrillRow 仍残留 14×14 箭头');
   need('REGRESS', drill.includes('Row({ space: 6 }) {') &&
     drill.includes('Text(label).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontColor($r(\'app.color.desktop_surface_label_primary\'))') &&
-    drill.includes(".key(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)") &&
-    drill.includes(".focusable(true).defaultFocus(id === 'models').enabled(!this.saving && !this.busy).focusOnTouch(false).focusBox(desktopFocusBox())") &&
+    drill.includes(".key(this.pickerKey(id + '-entry')).id(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)") &&
+    drill.includes(".defaultFocus(id === 'models').enabled(!this.saving && !this.busy).focusOnTouch(false).focusBox(desktopFocusBox())") &&
     drill.includes(".onClick((): void => { this.drill(id); })") &&
     drill.includes('.hoverEffect(HoverEffect.None)') &&
     !drill.includes('HoverEffect.Auto') &&
@@ -1086,36 +1145,36 @@ export function judge(data) {
     model.includes("import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"),
     'ModelPicker bindPopup 外框半径未显式取 DESKTOP_RADIUS_LG（MenuSurface 非 compact 默认 16）');
 
-  // ── R534：模型触发器窄态保留 16 图标 + 12 尾部槽（ModelSelect.module.css:69-85）──────────────
+  // ── R534：模型触发器窄态保留 16 图标 + 14 尾部槽（ModelSelect.module.css:69-85）──────────────
   const triggerAt = model.indexOf('  build() {');
   const triggerBlock = triggerAt >= 0 ? model.slice(triggerAt) : '';
   const compactAt = triggerBlock.indexOf('if (this.compactTrigger()) {');
   const compactElse = compactAt >= 0 ? triggerBlock.indexOf('} else {', compactAt) : -1;
   const compactBranch = compactElse > compactAt ? triggerBlock.slice(compactAt, compactElse) : '';
-  need('R534', model.includes('return this.compactTrigger() ? { width: 44, height: 28 } : { height: 28 };'),
-    '窄态模型触发器宽度不是 44（8 内距 + 16 图标 + 4 间距 + 12 尾部槽 + 4 内距，Web 窄态只隐藏文字）');
-  // 44vp 预算：saving 进度占 12 箭头槽（13 会得 45 溢出）；静态 UI 不得在窄态分支新增动画。
+  need('R534', model.includes('return this.compactTrigger() ? { width: 46, height: 28 } : { height: 28 };'),
+    '窄态模型触发器宽度不是 46（8 内距 + 16 图标 + 4 间距 + 14 尾部槽 + 4 内距，Web 窄态只隐藏文字）');
+  // 46vp 预算：saving 进度和箭头共用 14vp 槽；静态 UI 不得在窄态分支新增动画。
   need('R534', compactBranch.includes("Image($r('app.media.dsh_model_data_outline')).width(16).height(16)") &&
     compactBranch.includes(".colorFilter($r('app.color.desktop_surface_label_tertiary'))") &&
-    compactBranch.includes('if (this.saving) { LoadingProgress().width(12).height(12)') &&
+    compactBranch.includes('if (this.saving) { LoadingProgress().width(14).height(14)') &&
     !compactBranch.includes('LoadingProgress().width(13)') &&
-    compactBranch.includes("Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)") &&
+    compactBranch.includes("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)") &&
     compactBranch.includes(".colorFilter($r('app.color.desktop_surface_label_caption'))") &&
     !compactBranch.includes('.animation('),
-    '窄态触发器须保留 16 数据图标 + 12 尾部槽（saving 为 12 进度），图标/箭头取主题 token 且无动画');
+    '窄态触发器须保留 16 数据图标 + 14 尾部槽（saving 为 14 进度），图标/箭头取主题 token 且无动画');
   need('REGRESS', triggerBlock.includes(".key(this.pickerKey('trigger')).id(this.pickerKey('trigger')).size(this.triggerSize())") &&
     triggerBlock.includes(".padding({ left: 8, right: 4 }).borderRadius(Radius.S).focusOnTouch(false).focusBox(desktopFocusBox())") &&
     triggerBlock.includes("this.triggerHovered && (!this.busy || this.opened) ? $r('app.color.desktop_surface_hover') : Color.Transparent") &&
     triggerBlock.includes('.hoverEffect(HoverEffect.None)'),
     '模型触发器 28 高 / padding 8,4 / hover / 焦点回退');
 
-  // ── R534：工具行单行判定按模型触发器 44vp 最小宽度（DesktopConversationPane）──────────────
+  // ── R534：工具行单行判定按模型触发器 46vp 最小宽度（DesktopConversationPane）──────────────
   need('R534', pane.includes('const COMPOSER_TOOLBAR_BUTTON: number = 32;') &&
-    pane.includes('// DesktopModelPicker 窄态触发器固定占 44vp（8 左内距 + 16 图标 + 4 间距 + 12 尾部槽 + 4 右内距，\n' +
+    pane.includes('// DesktopModelPicker 窄态触发器固定占 46vp（8 左内距 + 16 图标 + 4 间距 + 14 尾部槽 + 4 右内距，\n' +
       '// ModelSelect.module.css:69-85）。工具行单行判定必须按模型实际最小宽度预留，不能沿用 32vp 按钮口径，\n' +
-      '// 否则分给模型 32–43vp 时仍判 NoWrap，44vp 触发器会越出 trailing 槽。') &&
-    pane.includes('const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;'),
-    '工具行缺少模型触发器 44vp 最小宽度常量或仍与 32vp 按钮共用口径');
+      '// 否则分给模型 32–45vp 时仍判 NoWrap，46vp 触发器会越出 trailing 槽。') &&
+    pane.includes('const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 46;'),
+    '工具行缺少模型触发器 46vp 最小宽度常量或仍与 32vp 按钮共用口径');
   const wrapMethod = grabMethod(pane, 'composerControlWrap');
   need('R534', wrapMethod.includes(
     'return this.composerInlineModelWidth() >= COMPOSER_MODEL_PICKER_MIN_WIDTH ? FlexWrap.NoWrap : FlexWrap.Wrap;'),
@@ -1125,7 +1184,7 @@ export function judge(data) {
   need('R534', pane.includes(
     'availableTriggerWidth: this.composerToolbarWidth === 0 ? -1 : Math.max(0, this.composerInlineModelWidth()),'),
     '模型选择器 availableTriggerWidth 不再取自真实剩余槽宽（会导致宽态/窄态判定失真）');
-  // 其他 32vp 按钮与宽态不随模型 44vp 门槛漂移。
+  // 其他 32vp 按钮与宽态不随模型 46vp 门槛漂移。
   need('REGRESS', pane.includes(
     'const besideAdd = width - COMPOSER_TOOLBAR_BUTTON - this.composerToolbarGap();\n' +
     '    const available = this.composerPermissionCompact(width) && besideAdd >= COMPOSER_TOOLBAR_BUTTON ? besideAdd : width;'),
@@ -1150,7 +1209,7 @@ export function judge(data) {
     'Badge 未对齐 Tag 胶囊（11/17/500、pad 1 8、radius 999、outline 和四种数据 tone）');
   need('R809', drill.includes("if (id === 'models') { this.Badge(this.selectedModel()) }") &&
     drill.includes('Row({ space: 4 }) {') && triggerBlock.includes('this.Badge(this.selectedModel())') &&
-    triggerBlock.includes("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)"),
+    triggerBlock.slice(compactElse).includes("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)"),
     '根菜单模型值徽章、触发器徽章或宽态箭头丢失');
   need('R809', model.includes("@State private highlightedPart: string = '';") &&
     grabMethod(model, 'isHighlighted').includes('this.highlightedPart === this.rowPart(row)') &&
@@ -1211,6 +1270,27 @@ export function judge(data) {
       "            .fontColor($r('app.color.desktop_surface_label_tertiary'))"),
     '加载状态未按 .status 取 12/18 + label-tertiary');
 
+  const list = sliceBetween(model, 'private ModelList() {', ['\n  @Builder']);
+  // .51 真实菜单量值：横向上限属于整颗按钮，箭头与等待态两种布局均为 14。
+  const wide = triggerBlock.slice(compactElse);
+  need('R811', triggerBlock.includes('}.size(this.triggerContentSize())') &&
+    triggerBlock.includes('.constraintSize({ maxWidth: MODEL_PICKER_TRIGGER_MAX_WIDTH })') &&
+    wide.includes('Text(this.modelCaption()).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)') &&
+    wide.includes('Text(this.triggerEffortCaption()).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)') &&
+    wide.includes('.fontWeight(FontWeight.Normal).flexShrink(1)') &&
+    wide.includes('.fontWeight(FontWeight.Normal).flexShrink(1000)') &&
+    wide.includes("if (this.saving) { LoadingProgress().width(14).height(14)") &&
+    wide.includes(".colorFilter($r('app.color.desktop_surface_label_caption'))") &&
+    triggerBlock.split('.rotate({ angle: this.opened ? 180 : 0 })').length === 3, '完整标签、推理等级、箭头与最大宽度');
+  need('R811', triggerBlock.includes('this.notePickerPointer(event.source, event.sourceTool);') &&
+    drill.includes('if (event.type === TouchType.Down) { this.notePickerPointer(event.source, event.sourceTool); }') &&
+    drill.includes('if (event.action === MouseAction.Press) { this.notePickerPointer(event.source, event.sourceTool); }') &&
+    drill.includes('if (event.type === KeyType.Down) { this.keyboard = true; }') &&
+    popupBlock.includes('.onAppear((): void => { this.focusEnteredPane(); })') &&
+    list.includes('.enableKeyboardOnFocus(false)') && !list.includes('.focusOnTouch(false).enableKeyboardOnFocus') &&
+    !list.slice(list.indexOf('TextInput('), list.indexOf('if (this.query)')).includes('.focusOnTouch(false)'),
+    '真实指针和键盘入口、非点击聚焦不拉起软键盘、用户点击仍可编辑');
+
   // R808：.51 ModelSelect / MenuGroup / MenuSurface。选中项只用勾，当前活动项和键盘焦点才铺底。
   need('R808', popupBlock.includes('.constraintSize({ maxHeight: this.popupMaxHeight() })') &&
     popupBlock.includes('List({ scroller: this.effortScroller })') && popupBlock.includes('.onAppear((): void => { this.revealEffort(); })') &&
@@ -1235,7 +1315,6 @@ export function judge(data) {
   }
 
   // R804：实际交互路径和上游文案，与上面的真实方法回放互补。
-  const list = sliceBetween(model, 'private ModelList() {', ['\n  @Builder']);
   need('R806', model.includes('@Prop placement: Placement = Placement.TopRight;') &&
     triggerBlock.includes('placement: this.placement') && triggerBlock.includes('systemMaterial: desktopMenuOptions(this.placement).systemMaterial'),
     '弹层默认锚点应为触发器右上角且保留系统材质');
@@ -1330,6 +1409,61 @@ export function judge(data) {
 
 export function selfTest(data) {
   const arms = [
+    {
+      name: 'R811 非点击自动拉起软键盘',
+      expect: /非点击聚焦不拉起软键盘/,
+      mutate: d => ({ model: replaceOnce(d.model, ".enableKeyboardOnFocus(false)", ".enableKeyboardOnFocus(true)", 'R811 非点击自动拉起软键盘') }),
+    },
+    {
+      name: 'R811 直接点击无法编辑',
+      expect: /用户点击仍可编辑/,
+      mutate: d => ({ model: replaceOnce(d.model, ".enableKeyboardOnFocus(false)", ".focusOnTouch(false).enableKeyboardOnFocus(false)", 'R811 直接点击无法编辑') }),
+    },
+    {
+      name: 'R811 鼠标点击未聚焦搜索框',
+      expect: /按入口输入源聚焦 mouse/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.mouseActivation && this.canSearch()", "false && this.canSearch()", 'R811 鼠标点击未聚焦搜索框') }),
+    },
+    {
+      name: 'R811 触摸误判为鼠标',
+      expect: /按入口输入源聚焦 finger/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.mouseActivation && this.canSearch()", "this.canSearch()", 'R811 触摸误判为鼠标') }),
+    },
+    {
+      name: 'R811 笔触误判为鼠标',
+      expect: /按入口输入源聚焦 pen/,
+      mutate: d => ({ model: replaceOnce(d.model, "tool !== SourceTool.Pen &&", "true &&", 'R811 笔触误判为鼠标') }),
+    },
+    {
+      name: 'R811 触控板无法聚焦搜索框',
+      expect: /按入口输入源聚焦 pad/,
+      mutate: d => ({ model: replaceOnce(d.model, " || tool === SourceTool.TOUCHPAD", "", 'R811 触控板无法聚焦搜索框') }),
+    },
+    {
+      name: 'R811 目录慢加载忽略鼠标入口',
+      expect: /鼠标打开目录异步扩容后聚焦搜索/,
+      mutate: d => ({ model: replaceOnce(d.model, "if (changed) { this.focusEnteredPane(); }", "if (changed && this.keyboard) { this.focusEnteredPane(); }", 'R811 目录慢加载忽略鼠标入口') }),
+    },
+    {
+      name: 'R811 超长触发器失去上限',
+      expect: /超长模型整颗触发器上限/,
+      mutate: d => ({ model: replaceOnce(d.model, "return Math.min(width, MODEL_PICKER_TRIGGER_MAX_WIDTH);", "return width;", 'R811 超长触发器失去上限') }),
+    },
+    {
+      name: 'R811 整钮上限未扣内距',
+      expect: /超长名称内盒/,
+      mutate: d => ({ model: replaceOnce(d.model, "return { width: MODEL_PICKER_TRIGGER_MAX_WIDTH - 8 - 4 };", "return { width: MODEL_PICKER_TRIGGER_MAX_WIDTH };", 'R811 整钮上限未扣内距') }),
+    },
+    {
+      name: 'R811 宽态推理标签不先退让',
+      expect: /完整标签、推理等级、箭头与最大宽度/,
+      mutate: d => ({ model: replaceOnce(d.model, ".fontWeight(FontWeight.Normal).flexShrink(1000)", ".fontWeight(FontWeight.Normal).flexShrink(1)", 'R811 宽态推理标签不先退让') }),
+    },
+    {
+      name: 'R811 折行前误用整数比较',
+      expect: /刚好容纳徽章显示正常触发器/,
+      mutate: d => ({ model: replaceOnce(d.model, "this.expandedTriggerWidth() > this.availableTriggerWidth", "Math.ceil(this.expandedTriggerWidth()) > this.availableTriggerWidth", 'R811 折行前误用整数比较') }),
+    },
     {
       name: 'R810 触摸同模型未回焦',
       expect: /pointer model same/,
@@ -1433,7 +1567,8 @@ export function selfTest(data) {
     {
       name: 'R809 触发器宽态箭头旧尺寸',
       expect: /宽态箭头丢失/,
-      mutate: d => ({ model: replaceOnce(d.model, "Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)", "Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)", 'R809 触发器宽态箭头旧尺寸') }),
+      mutate: d => ({ model: d.model.slice(0, d.model.lastIndexOf("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)")) +
+        d.model.slice(d.model.lastIndexOf("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)")).replace("Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14)", "Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12)") }),
     },
     {
       name: 'R808 整卡高度不扣短窗留白',
@@ -1758,8 +1893,8 @@ export function selfTest(data) {
       name: 'REGRESS DrillRow 行高被改 36',
       expect: /\[REGRESS\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        ".key(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)",
-        ".key(this.pickerKey(id + '-entry')).width('100%').height(36).padding({ left: 8, right: 8 }).borderRadius(Radius.M)", 'drill height') }),
+        ".key(this.pickerKey(id + '-entry')).id(this.pickerKey(id + '-entry')).width('100%').height(34).padding({ left: 8, right: 8 }).borderRadius(Radius.M)",
+        ".key(this.pickerKey(id + '-entry')).id(this.pickerKey(id + '-entry')).width('100%').height(36).padding({ left: 8, right: 8 }).borderRadius(Radius.M)", 'drill height') }),
     },
     {
       name: 'REGRESS DrillRow hoverEffect 退回 Auto',
@@ -1906,22 +2041,22 @@ export function selfTest(data) {
       name: 'R534 窄态模型触发器宽度回退 28',
       expect: /\[R534\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        'return this.compactTrigger() ? { width: 44, height: 28 } : { height: 28 };',
+        'return this.compactTrigger() ? { width: 46, height: 28 } : { height: 28 };',
         'return this.compactTrigger() ? { width: 28, height: 28 } : { height: 28 };', 'compact width') }),
     },
     {
       name: 'R534 窄态模型触发器丢尾部箭头',
       expect: /\[R534\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        "Image($r('app.media.dsh_queue_chevron_down_outline')).width(12).height(12).supportSvg2(true)\n              .colorFilter($r('app.color.desktop_surface_label_caption'))\n              .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')\n          }\n        } else {",
+        "Image($r('app.media.dsh_queue_chevron_down_outline')).width(14).height(14).supportSvg2(true).flexShrink(0)\n              .colorFilter($r('app.color.desktop_surface_label_caption'))\n              .rotate({ angle: this.opened ? 180 : 0 }).accessibilityLevel('no')\n          }\n        } else {",
         "}\n        } else {", 'compact chevron') }),
     },
     {
-      name: 'R534 窄态 saving 进度 13px 超出 44',
+      name: 'R534 窄态 saving 进度少 1px',
       expect: /\[R534\]/,
       mutate: (d) => ({ model: replaceOnce(d.model,
-        'if (this.saving) { LoadingProgress().width(12).height(12)',
-        'if (this.saving) { LoadingProgress().width(13).height(13)', 'compact saving size') }),
+        "Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true)\n            .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')\n          if (this.saving) { LoadingProgress().width(14).height(14)",
+        "Image($r('app.media.dsh_model_data_outline')).width(16).height(16).supportSvg2(true)\n            .colorFilter($r('app.color.desktop_surface_label_tertiary')).accessibilityLevel('no')\n          if (this.saving) { LoadingProgress().width(13).height(13)", 'compact saving size') }),
     },
     {
       name: 'R534 窄态分支重新加回动画',
@@ -1948,18 +2083,18 @@ export function selfTest(data) {
       name: 'R534 模型最小宽度常量被改回 32',
       expect: /\[R534\]/,
       mutate: (d) => ({ pane: replaceOnce(d.pane,
-        'const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;',
+        'const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 46;',
         'const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 32;', 'model min width') }),
     },
     {
-      name: 'R534 模型最小宽度常量被放宽到 45',
+      name: 'R534 模型最小宽度常量退回 45',
       expect: /\[R534\]/,
       mutate: (d) => ({ pane: replaceOnce(d.pane,
-        'const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;',
+        'const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 46;',
         'const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 45;', 'model min width 45') }),
     },
     {
-      name: 'REGRESS 权限药丸 32vp 并排门槛被误改 44',
+      name: 'REGRESS 权限药丸 32vp 并排门槛被误改 46',
       expect: /\[REGRESS\]/,
       mutate: (d) => ({ pane: replaceOnce(d.pane,
         'besideAdd >= COMPOSER_TOOLBAR_BUTTON ? besideAdd : width;',
@@ -1970,7 +2105,7 @@ export function selfTest(data) {
       expect: /\[R534\]/,
       mutate: (d) => ({ pane: replaceOnce(d.pane,
         'availableTriggerWidth: this.composerToolbarWidth === 0 ? -1 : Math.max(0, this.composerInlineModelWidth()),',
-        'availableTriggerWidth: this.composerToolbarWidth === 0 ? -1 : Math.max(44, this.composerInlineModelWidth()),', 'available trigger width') }),
+        'availableTriggerWidth: this.composerToolbarWidth === 0 ? -1 : Math.max(46, this.composerInlineModelWidth()),', 'available trigger width') }),
     },
     {
       name: 'R534 紧凑 gap 阈值把 innerWidth<=560 改成 <',

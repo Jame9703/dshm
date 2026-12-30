@@ -17,6 +17,8 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { getArray, getNumber, getString, isRecord } from './lib/ets-runtime.mjs';
@@ -150,7 +152,17 @@ function sameDraft(a, b) {
     });
 }
 
-/* ── 离线 VM 夹具：镜像 DesktopDockChatPane.submitInputRight 的判定与清场 ── */
+// 只替换外部依赖。提交、迟到回执和清场直接运行生产方法，避免手写副本掩盖跳过发送后的误清理。
+function loadSubmit(source) {
+  const start = source.indexOf('  private submitInputRight(');
+  const end = source.indexOf('\n  }', start);
+  assert.ok(start >= 0 && end > start, '无法提取右坞独立提交方法');
+  const code = 'class Dock {\n' + source.slice(start, end + 4) + '\n}\nDock.prototype.submitInputRight';
+  return runInNewContext(stripTypeScriptTypes(code), {
+    SESSION_PROMPT_ENDPOINT, EMPTY_DESKTOP_DRAFT: { text: '', references: [] }, sameDesktopDraft: sameDraft,
+  });
+}
+const submitRight = loadSubmit(DOCK_SOURCE);
 
 function make(overrides = {}) {
   const calls = { run: [], allowed: [], send: [], readDraft: [], writeDraft: [],
@@ -204,74 +216,17 @@ function make(overrides = {}) {
   const { draftText, references, attachments: _files, approval: _approval, sendResult: _result,
     text: _text, ...panelOverrides } = overrides;
   Object.assign(pane, panelOverrides);
-  pane.submitInputRight = (text, payloadJson) => submitRight(pane, text, payloadJson);
+  Object.assign(pane, {
+    submitInputRight: submitRight, decodeRightSubmitPayload: decodePayload, draftSubmissionWellFormed: wellFormed,
+    mergeRightSubmitFiles: mergeFiles, mergeRightSubmitReferences: mergeRefs,
+    rightSubmitPrompt(text, staged) {
+      const serialized = serializePrompt(staged);
+      return serialized.trim().length > 0 ? serialized : text;
+    },
+  });
   return { pane, calls, draft, attachments, mainDraft, mainAttachments, binding, control };
 }
 
-function submitRight(pane, text, payloadJson) {
-  const actions = pane.actions;
-  const binding = pane.binding;
-  const target = pane.target;
-  const snapshot = pane.snapshot;
-  if (actions === undefined || binding === undefined || target === undefined || snapshot === undefined ||
-    target.id.length === 0 || !pane.shown || !pane.pluginPageVisible || !pane.pluginCompatible ||
-    pane.pluginLaunchUrl.length === 0 || !pane.composerPromptAllowed ||
-    pane.busy || pane.stopping ||
-    snapshot.sessionId !== target.id || snapshot.loading !== false ||
-    text.length > TEXT_MAX || text.trim().length === 0 ||
-    !actions.composerActionAllowed(target.id, SESSION_PROMPT_ENDPOINT)) {
-    return false;
-  }
-  const payload = decodePayload(payloadJson);
-  if (payload === undefined || !wellFormed(pane.draft, pane.attachments)) { return false; }
-
-  // 受理时冻结本会话暂存草稿/附件快照；迟到回执必须比对这份快照，载荷并入项不计入暂存比对。
-  const captureDraft = { text: pane.draft.text,
-    references: pane.draft.references.map((reference) => ({ ...reference })) };
-  const captureFiles = pane.attachments.map((file) => ({ ...file }));
-  const sentFiles = mergeFiles(pane.attachments, payload.attachments);
-  const sentDraft = {
-    text: pane.draft.text,
-    references: mergeRefs(pane.draft.references, payload.references)
-  };
-  if (!wellFormed(sentDraft, sentFiles)) { return false; }
-
-  const generation = pane.generation;
-  const id = target.id;
-  const alive = () => generation === pane.generation && pane.actions === actions &&
-    pane.binding === binding && pane.target?.id === id && pane.shown && pane.pluginPageVisible &&
-    pane.pluginCompatible && pane.pluginLaunchUrl.length > 0 &&
-    pane.snapshot?.sessionId === id && pane.snapshot?.loading === false && !pane.stopping &&
-    sameDraft(pane.draft, captureDraft) &&
-    pane.attachments.length === captureFiles.length &&
-    pane.attachments.every((file, index) => file.receiptId === captureFiles[index].receiptId) &&
-    pane.composerPromptAllowed &&
-    actions.composerActionAllowed(id, SESSION_PROMPT_ENDPOINT);
-
-  pane.problem = '';
-  actions.run(id, (session) => {
-    if (session !== id || !alive()) { return Promise.resolve(''); }
-    const serialized = serializePrompt(sentDraft);
-    const prompt = serialized.trim().length > 0 ? serialized : text;
-    return binding.conversation.send(id, prompt, sentFiles, actions.exportLog,
-      (feedbackSession) => actions.feedback(feedbackSession, binding.conversation), false);
-  }).then((problem) => {
-    const accepted = problem === '';
-    const currentActions = pane.actions;
-    if (generation !== pane.generation || currentActions === undefined ||
-      typeof currentActions.readDraft !== 'function' || typeof currentActions.writeDraft !== 'function' ||
-      typeof currentActions.writeAttachments !== 'function' || pane.target?.id !== id || !accepted) { return; }
-    // 成功只清本右坞会话：草稿清空、本次已发附件移除；主栏与其他会话不触碰。
-    if (sameDraft(currentActions.readDraft(id), sentDraft)) {
-      currentActions.writeDraft(id, { text: '', references: [] });
-      pane.draft = { text: '', references: [] };
-    }
-    const sentIds = new Set(sentFiles.map((file) => file.receiptId));
-    currentActions.writeAttachments(id, currentActions.readAttachments(id)
-      .filter((file) => !sentIds.has(file.receiptId)));
-  });
-  return true;
-}
 
 const flush = async () => { for (let i = 0; i < 6; i++) { await Promise.resolve(); } };
 
@@ -438,6 +393,8 @@ async function replay() {
 
   // 7. 迟到回执：受理后状态一变即作废，stale callback 解析空串且不发送。
   const stale = [
+    ['插件刷新', (t) => { t.pane.pluginEpoch = 2; }],
+    ['宿主链接改变', (t) => { t.pane.pluginLaunchUrl = 'http://127.0.0.1:19091/'; }],
     ['世代改变', (t) => { t.pane.generation++; }],
     ['actions 被替换', (t) => { t.pane.actions = {}; }],
     ['绑定被替换', (t) => { t.pane.binding = { conversation: { send() { t.calls.main.push('replacement'); return Promise.resolve(''); } } }; }],
@@ -466,6 +423,8 @@ async function replay() {
     deferred.resolve('');
     await flush();
     assert.equal(t.calls.send.length, 0, label + ' 迟到回执不得触发发送链');
+    assert.deepEqual(t.calls.writeDraft, [], label + ' 跳过发送不得清空草稿');
+    assert.deepEqual(t.calls.writeAttachments, [], label + ' 跳过发送不得清空附件');
     assert.deepEqual(t.calls.main, [], label + ' 不得走主栏钩子');
   }
   const wrongSession = make();
@@ -474,14 +433,26 @@ async function replay() {
   assert.equal(wrongSession.pane.submitInputRight('继续'), true);
   await flush();
   assert.equal(wrongSession.calls.send.length, 0, '旧会话回执不得发送');
+  assert.deepEqual(wrongSession.calls.writeDraft, [], '旧会话回执不得清空草稿');
+  assert.deepEqual(wrongSession.calls.writeAttachments, [], '旧会话回执不得清空附件');
 }
 
-function selfTest() {
+async function selfTest() {
   let ok = true;
   console.log('--self-test：变异体必须判红 --');
   const baseline = staticContract();
   console.log(`  基线：${baseline.length} 处问题（应为 0）`);
   if (baseline.length !== 0) { ok = false; }
+  const skipped = make();
+  const mutant = DOCK_SOURCE.replace("sent && problem === ''", "problem === ''");
+  assert.notEqual(mutant, DOCK_SOURCE, '缺失跳过发送的清场负例锚点');
+  skipped.pane.submitInputRight = loadSubmit(mutant);
+  skipped.pane.actions.run = (_id, operation) => operation('stale');
+  assert.equal(skipped.pane.submitInputRight('继续'), true);
+  await flush();
+  assert.equal(skipped.calls.send.length, 0);
+  assert.ok(skipped.calls.writeDraft.length > 0 && skipped.calls.writeAttachments.length > 0,
+    '放宽回执条件后必须能复现跳过发送却清场');
 
   // 每个变异臂：把对应源码换成变异体，再按契约谓词判缺；谓词不成立即判红。
   const arms = [
@@ -535,7 +506,7 @@ async function main() {
 
 const invoked = process.argv[2];
 if (invoked === '--self-test') {
-  const ok = selfTest();
+  const ok = await selfTest();
   process.exit(ok ? 0 : 1);
 } else {
   await main();

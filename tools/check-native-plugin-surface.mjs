@@ -11429,6 +11429,9 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     pane.composerDraft = draft;
     pane.inputOverlayNativeRevision = 12;
     pane.pluginLaunchUrl = 'https://client.example/plugins';
+    pane.pageVisible = true;
+    pane.pluginCompatible = true;
+    pane.pluginToolsOpen = false;
     pane.inputOverlaySurfaceMounted = false;
     pane.inputOverlaySurfaceSession = '';
     // 换会话分支会清空原版座位缓存并撤销侧槽预留；夹具必须带着生产的初始字段。
@@ -11631,6 +11634,10 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     return current;
   };
   const rightDenied = [
+    ['main page hidden', () => { pane.pageVisible = false; }],
+    ['covered by plugin tools', () => { pane.pluginToolsOpen = true; }],
+    ['plugin removed', () => { pane.pluginCompatible = false; }],
+    ['host no longer available', () => { pane.pluginLaunchUrl = ''; }],
     ['voice activity hides right controls', () => { pane.composerVoiceExpanded = true; }],
     ['draft revision changed', () => { pane.inputOverlayNativeRevision++; }],
     ['session changed', () => { pane.sessionId = 'session-B'; }],
@@ -11660,6 +11667,10 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
    * 只影响令牌有效性，令牌照发、提交时才失效（上一组已覆盖）。
    */
   const rightIssueDenied = [
+    ['main page hidden', () => { pane.pageVisible = false; }],
+    ['covered by plugin tools', () => { pane.pluginToolsOpen = true; }],
+    ['plugin removed', () => { pane.pluginCompatible = false; }],
+    ['host no longer available', () => { pane.pluginLaunchUrl = ''; }],
     ['voice activity hides right controls', () => { pane.composerVoiceExpanded = true; }],
     ['composer not ready', () => { pane.composerReady = false; }],
     ['surface unmounted', () => { pane.inputOverlaySurfaceMounted = false; }],
@@ -11965,6 +11976,13 @@ async function checkEmbeddedDockRightSlot(dockSource = dockChatPane, workspace =
   assert.deepEqual(ok.calls.main, [], 'the independent submit must never call the main composer send hook');
   assert.equal(ok.pane.problem, '');
 
+  // DesktopWorkspace.setAttachments replaces the stored array. The dock's @State is a separate view.
+  const detached = make({ attachments: stagedFiles });
+  detached.pane.attachments = detached.attachments.slice();
+  assert.equal(detached.pane.submitInputRight('继续'), true);
+  await flush();
+  assert.equal(detached.pane.attachments.length, 0, 'dock must release already sent attachments from its live pane');
+
   // 合法整包载荷：动作自带的附件/引用并入本次发送。
   const withPayload = make({ draftText: 'p', references: [{ start: 0, end: 1, kind: 'quote', label: 'p' }], attachments: [] });
   const payload = JSON.stringify({
@@ -12068,6 +12086,8 @@ async function checkEmbeddedDockRightSlot(dockSource = dockChatPane, workspace =
     ['target changed', (t) => { t.pane.target = { id: 'old-owner' }; }],
     ['hidden after acceptance', (t) => { t.pane.shown = false; }],
     ['page hidden after acceptance', (t) => { t.pane.pluginPageVisible = false; }],
+    ['plugin epoch changed', (t) => { t.pane.pluginEpoch = 2; }],
+    ['host launch URL changed', (t) => { t.pane.pluginLaunchUrl = 'http://127.0.0.1:19091/'; }],
     ['snapshot session changed', (t) => { t.pane.snapshot = { sessionId: 'old-session', loading: false }; }],
     ['loading after acceptance', (t) => { t.pane.snapshot = { sessionId: 'dock-1', loading: true }; }],
     ['stopping after acceptance', (t) => { t.pane.stopping = true; }],
@@ -12088,6 +12108,8 @@ async function checkEmbeddedDockRightSlot(dockSource = dockChatPane, workspace =
     await flush();
     assert.equal(t.calls.send.length, 0, label + ' must not trigger the dock send binding');
     assert.deepEqual(t.calls.main, [], label + ' must not trigger the main send');
+    assert.deepEqual(t.calls.writeDraft, [], label + ' skipped send must preserve the draft');
+    assert.deepEqual(t.calls.writeAttachments, [], label + ' skipped send must preserve attachments');
   }
   const wrongSession = make();
   wrongSession.control.defer = true;
@@ -12097,6 +12119,18 @@ async function checkEmbeddedDockRightSlot(dockSource = dockChatPane, workspace =
   wrongSession.control.deferred.resolve('');
   await flush();
   assert.equal(wrongSession.calls.send.length, 0, 'a stale session callback must not send');
+  assert.deepEqual(wrongSession.calls.writeDraft, [], 'wrong session must not clear the dock draft');
+  assert.deepEqual(wrongSession.calls.writeAttachments, [], 'wrong session must not clear dock files');
+
+  // The workspace returns '' after an ownership fence changes. That cannot turn a failed send into success.
+  const masked = make({sendResult:'rejected', attachments:stagedFiles});
+  masked.control.defer = true;
+  assert.equal(masked.pane.submitInputRight('继续'), true);
+  assert.equal(await masked.control.deferred.operation('dock-1'), 'rejected');
+  masked.control.deferred.resolve('');
+  await flush();
+  assert.deepEqual(masked.calls.writeDraft, [], 'a masked failure cannot erase the draft');
+  assert.deepEqual(masked.calls.writeAttachments, [], 'a masked failure cannot erase the files');
 }
 
 function checkInputOverlaySurfaceMount(source) {
@@ -19035,6 +19069,17 @@ if (process.argv.includes('--self-test')) {
     'if (session !== id || !alive()) { return Promise.resolve(\'\'); }', 'if (!alive()) { return Promise.resolve(\'\'); }');
   assert.ok(dockStaleSessionAllowed !== dockChatPane, 'expected dock stale-session mutation anchor was not found');
   await assert.rejects(checkEmbeddedDockRightSlot(dockStaleSessionAllowed, workspacePage));
+  for (const [before, after, reason] of [
+    ["const accepted: boolean = sent && problem === '';", "const accepted: boolean = problem === '';", /preserve the draft/],
+    ["sent = result === '';", "sent = true;", /masked failure/],
+    ['this.pluginLaunchUrl === launchUrl && this.pluginEpoch === pluginEpoch', 'this.pluginEpoch === pluginEpoch', /host launch URL changed/],
+    ['this.pluginLaunchUrl === launchUrl && this.pluginEpoch === pluginEpoch', 'this.pluginLaunchUrl === launchUrl', /plugin epoch changed/],
+    ['this.attachments = currentActions.readAttachments(id);', '', /already sent attachments/],
+  ]) {
+    const changed = dockChatPane.replace(before, after);
+    assert.notEqual(changed, dockChatPane, 'missing dock ownership guard ' + before);
+    await assert.rejects(checkEmbeddedDockRightSlot(changed, workspacePage), reason);
+  }
   const dockMainRoute = workspacePage.replace(
     "pluginLaunchUrl: this.dockChatPluginPageVisible(index, tab) ? this.hostUrl : '',",
     "pluginLaunchUrl: this.dockChatPluginPageVisible(index, tab) ? this.hostUrl : '',\n" +
@@ -27732,7 +27777,8 @@ function checkInputSideSlotLifecycle(source = conversationPane) {
     return source.slice(start, end + 4);
   };
   const methods = ['  private resetInputRightPlaceholder(): void {', '  private pluginEpochChanged(): void {',
-    '  private composerDockModeChanged(): void {'].map(method).join('\n');
+    '  private composerDockModeChanged(): void {', '  private pluginToolsChanged(): void {',
+    '  private composerPluginVisibilityChanged(): void {'].map(method).join('\n');
   const Slot = runInNewContext(stripTypeScriptTypes(
     'class Slot {\n' + methods + '\n}\nSlot', { mode: 'strip' }),
   { EMPTY_DESKTOP_DRAFT: {} });
@@ -27748,6 +27794,7 @@ function checkInputSideSlotLifecycle(source = conversationPane) {
     clearComposerDockState() { this.dockCleared = true; },
     resetNodeLaneSlots() {}, resetUserNodeSlots() {},
     updateInputOverlaySurfaceMount() { this.surfaceUpdated = true; },
+    cancelAttachmentDrag() {},
     composerDockAllowed() { return true; },
   }, patch);
   const assertWithdrawn = (s, label) => {
@@ -27763,6 +27810,13 @@ function checkInputSideSlotLifecycle(source = conversationPane) {
   const epoch = make({});
   epoch.pluginEpochChanged();
   assertWithdrawn(epoch, 'plugin epoch change');
+  const rebound = make({ pluginLaunchUrl: 'https://new.example', inputOverlayCaptureJson: 'old' });
+  rebound.pluginToolsChanged();
+  assertWithdrawn(rebound, 'plugin host change');
+  assert.equal(rebound.inputOverlayCaptureJson, '', 'URL change must withdraw old insertion token');
+  const background = make({ pageVisible: false, embedded: false });
+  background.composerPluginVisibilityChanged();
+  assert.equal(background.inputRightCaptureJson, '', 'background main pane must drop the right token');
   const tools = make({ pluginToolsOpen: true });
   tools.composerDockModeChanged();
   assertWithdrawn(tools, 'plugin tools overlay');
@@ -27797,8 +27851,8 @@ function checkComposerSlotBudget(source = conversationPane) {
     'composerTrailingWidth', 'inputSideReservation', 'publishComposerSeatRects', 'scheduleComposerVoiceActivity',
     'updateInputLeftAnchor', 'updateInputRightAnchor']);
   const constants = source.match(/^const COMPOSER_(?:DOCK_INSET|TOOLBAR_\w+|VOICE_TRIGGER_WIDTH|MODEL_PICKER_MIN_WIDTH): number = \d+;/gm) ?? [];
-  assert.ok(constants.includes('const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;'),
-    'model picker threshold must stay the production 44vp constant');
+  assert.ok(constants.includes('const COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 46;'),
+    'compact model button needs 8 + 16 + 4 + 14 + 4 = 46vp');
   let voiceTimer;
   const Pane = runInNewContext(stripTypeScriptTypes(constants.join('\n') + '\nclass Pane {\n' + methods + '\n}\nPane'),
     { FlexWrap: { Wrap: 'wrap', NoWrap: 'inline' },
@@ -27816,14 +27870,14 @@ function checkComposerSlotBudget(source = conversationPane) {
     return inner - 32 - 12 - 28 - 32 - left - right - (2 + Number(!!left)) * gap - (right > 0 ? 12 : 0);
   };
   const wrapByRoom = new Map();
-  for (const width of [260, 271, 272, 287, 288, 575, 576, 576.5, 577, 800]) {
+  for (const width of [260, 271, 272, 287, 288, 289, 290, 575, 576, 576.5, 577, 800]) {
     for (const [left, right] of [[0, 0], [0, 96], [28, 96], [28, 0]]) {
       setWidth(width, left, right);
       const room = expectedRoom(width, left, right);
       assert.equal(pane.composerToolbarInnerWidth(), width - 16, 'unfloored inner width at ' + width);
       assert.equal(pane.composerInlineModelWidth(), room, 'model budget at ' + [width, left, right]);
       const wrap = pane.composerControlWrap();
-      assert.equal(wrap, room >= 44 ? 'inline' : 'wrap', 'model wrap at ' + [width, left, right, room]);
+      assert.equal(wrap, room >= 46 ? 'inline' : 'wrap', 'model wrap at ' + [width, left, right, room]);
       wrapByRoom.set(room, wrap);
     }
   }
@@ -27846,21 +27900,21 @@ function checkComposerSlotBudget(source = conversationPane) {
   const wideZero = pane.composerInlineModelWidth();
   setWidth(800, 28, 0);
   assert.equal(wideZero - pane.composerInlineModelWidth(), 28 + 12, 'normal left slot must keep its 12vp gap');
-  assert.equal(wrapByRoom.get(43), 'wrap', '43vp must wrap below the 44vp model picker minimum');
-  assert.equal(wrapByRoom.get(44), 'inline', '44vp must fit the model picker on one line');
-  // Two plugins, permission + plan and concurrent stop/send, in both hosts. At 528 the model has exactly 44vp.
+  for (const width of [43, 44, 45]) assert.equal(wrapByRoom.get(width), 'wrap', width + 'vp is below 46vp');
+  assert.equal(wrapByRoom.get(46), 'inline', '46vp must fit the model picker on one line');
+  // Two plugins, permission + plan and concurrent stop/send, in both hosts. At 530 the model has exactly 46vp.
   pane.snapshot.permissions = [{}]; pane.composerPermissionWidth = 96;
   pane.snapshot.planMode = true; pane.composerPlanWidth = 52;
   pane.composerShowsStop = () => true;
   for (const embedded of [false, true]) {
     pane.embedded = embedded;
-    for (const width of [527, 528, 576, 576.5, 760]) {
+    for (const width of [527, 528, 529, 530, 576, 576.5, 760]) {
       setWidth(width, 28, 96);
       const gap = width <= 576 ? 8 : 12;
       const leading = 32 + 96 + 52 + 28 + 3 * gap;
       const trailing = 96 + 12 + 28 + 64 + 3 * gap;
       const room = width - 16 - leading - 12 - trailing;
-      const inline = room >= 44;
+      const inline = room >= 46;
       const id = (embedded ? 'dock' : 'main') + ' ' + width;
       assert.equal(pane.composerInlineModelWidth(), room, 'model budget ' + id);
       assert.equal(pane.composerControlWrap(), inline ? 'inline' : 'wrap', 'measured wrap ' + id);
@@ -28022,7 +28076,9 @@ if (process.argv.includes('--self-test')) {
   const strictWrap = conversationPane.replace(modelWrapLine,
     'return this.composerInlineModelWidth() > COMPOSER_MODEL_PICKER_MIN_WIDTH ? FlexWrap.NoWrap : FlexWrap.Wrap;');
   assert.notEqual(strictWrap, conversationPane, 'self-test: composer model threshold anchor (strict mutant)');
-  assert.throws(() => checkComposerSlotBudget(strictWrap), 'rejecting the 44vp boundary must fail');
+  assert.throws(() => checkComposerSlotBudget(strictWrap), 'rejecting the 46vp boundary must fail');
+  assert.throws(() => checkComposerSlotBudget(conversationPane.replace(
+    'COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 46;', 'COMPOSER_MODEL_PICKER_MIN_WIDTH: number = 44;')), /46vp/);
   const paddedSideSlot = conversationPane.replace(
     'return width > 0 ? Math.min(320, Math.ceil(width)) : 0;',
     'return width > 0 ? Math.min(320, Math.ceil(width) + 6) : 0;');
