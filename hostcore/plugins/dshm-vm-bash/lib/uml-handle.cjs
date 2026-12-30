@@ -85,17 +85,39 @@ function createUmlHandle(spec, acquire) {
    * 缺 lossy 会被 snapshotJsonValue() 判为"非无损 JSON"，所有 bash 在返回阶段被拒。 */
   const makeCollector = (mode) => ({
     chunks: [],
+    total: 0,
     sealed: false,
     maxBytes: mode && typeof mode.maxBytes === 'number' ? mode.maxBytes : 0,
     push(text) {
       if (this.sealed || typeof text !== 'string' || text.length === 0) return;
-      this.chunks.push(Buffer.from(text, 'utf8'));
+      // Coalesce short console packets in fixed-size pages. An idle poll need not
+      // concatenate, decode or even traverse bytes already consumed by this reader.
+      const bytes = Buffer.from(text, 'utf8');
+      for (let at = 0; at < bytes.length;) {
+        const pos = this.total % 8192;
+        if (!pos) this.chunks.push(Buffer.alloc(8192));
+        const count = Math.min(8192 - pos, bytes.length - at);
+        bytes.copy(this.chunks[this.chunks.length - 1], pos, at, at + count);
+        this.total += count;
+        at += count;
+      }
     },
     seal() { this.sealed = true; },
-    readFrom() {
-      const full = Buffer.concat(this.chunks);
+    readFrom(fromByte) {
+      // Keep the no-argument legacy snapshot shape. Observers use independent absolute UTF-8 cursors.
+      const cursor = fromByte === undefined ? {} : { nextOffset: this.total };
+      let from = Number.isSafeInteger(fromByte) && fromByte >= 0 ? Math.min(fromByte, this.total) : 0;
+      const requested = from;
+      while (from < this.total && (this.chunks[Math.floor(from / 8192)][from % 8192] & 0xc0) === 0x80) from++;
+      const full = Buffer.allocUnsafe(this.total - from);
+      for (let at = from; at < this.total;) {
+        const pos = at % 8192;
+        const count = Math.min(8192 - pos, this.total - at);
+        this.chunks[Math.floor(at / 8192)].copy(full, at - from, pos, pos + count);
+        at += count;
+      }
       const limit = this.maxBytes > 0 ? this.maxBytes : full.length;
-      if (full.length <= limit) return { text: full.toString('utf8'), lossy: false };
+      if (full.length <= limit) return { text: full.toString('utf8'), lossy: from !== requested, ...cursor };
       /*
        * 【第17轮 P2：截断不能只留开头】
        *
@@ -117,6 +139,7 @@ function createUmlHandle(spec, acquire) {
         text: `${head}\n…[dshm] 输出过长：共 ${totalLines} 行 / ${full.length} 字节，`
           + `中间省略约 ${omitted} 行（限制 ${limit} 字节）；需要全文请把输出重定向到文件再分段读取…\n${tail}`,
         lossy: true,
+        ...cursor,
         totalLines,
       };
     },
@@ -137,6 +160,20 @@ function createUmlHandle(spec, acquire) {
    *   已提交且在途                 → 只能停会话（UML console 没有 tty/前台进程组，
    *                                  停会话是回收 console 的唯一手段——见文件头注释）。 */
   let submitted = false;
+  let streamed = 0;
+  // The guest console is a single stream. Publish to one channel while running
+  // so observers see a contiguous prefix. Mirror to stderr only once at EOF.
+  const onOutput = (text) => {
+    if (completed || !text) return;
+    streamed += text.length;
+    if (wantOut) {
+      collected.stdout.push(text);
+      stdout?.write(text);
+    } else if (wantErr) {
+      collected.stderr.push(text);
+      stderr?.write(text);
+    }
+  };
   const cancelToken = `uml-handle-${++handleSeq}`;
 
   Promise.resolve()
@@ -167,16 +204,18 @@ function createUmlHandle(spec, acquire) {
         return null;
       }
       submitted = true;
-      return session.exec(script, { cancelToken });
+      return session.exec(script, { cancelToken, onOutput });
     })
     .then((result) => {
       if (completed || result === null) return;
+      // Older sessions may deliver only a final snapshot or just a partial live prefix.
+      if (result.stdout?.length > streamed) onOutput(result.stdout.slice(streamed));
+      if (completed) return;
       completed = true;
-      /* console 合并流：两份收集器写同一份输出；这是 UML 的物理限制，不假装分离。 */
-      collected.stdout?.push(result.stdout);
-      collected.stderr?.push(result.stdout);
-      stdout?.write(result.stdout);
-      stderr?.write(result.stdout);
+      if (wantOut && wantErr) {
+        collected.stderr.push(result.stdout);
+        stderr?.write(result.stdout);
+      }
       resolveDone({ exitCode: result.code, signal: null });
     }, (error) => {
       if (!completed) {
