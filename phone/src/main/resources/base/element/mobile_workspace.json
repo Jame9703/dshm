@@ -77,6 +77,10 @@
       "value": "筛选已展开的文件和目录"
     },
     {
+      "name": "mobile_files_retry_open",
+      "value": "重新打开"
+    },
+    {
       "name": "mobile_files_refresh",
       "value": "刷新"
     },

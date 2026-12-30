@@ -33,13 +33,13 @@ function compile(impl, hubImpl = hub) {
     impl.replace(/^import [^;]*;/gm, ''),
     take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
-    ...['fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
+    ...['confirmFileMention', 'fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
       'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths']
       .map(name => take(hubImpl, name, true)),
     '}', '({ Hub, workspaceDocumentPath })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
-    argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
+    Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
     util: { TextEncoder, Base64Helper: class {
       async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
     } },
@@ -179,6 +179,44 @@ async function verifyAttachments(Hub) {
 
 async function verify(impl = browser, hubImpl = hub) {
   const { Hub, workspaceDocumentPath } = compile(impl, hubImpl);
+  {
+    const {api,calls,hooks,watches}=fixture(Hub);
+    const body='@a.txt @src/';
+    Object.assign(api, {mobileAttachmentScoped:true,unaryReady:true,hostRevision:8,selectedSubagentParentId:'',
+      trajectoryList:[{id:'ev-8',speaker:'user',humanPrompt:true,body}],mentionChecks:new Map(),confirmedMentions:new Set()});
+    const check=(path='a.txt',folder=false)=>api.confirmFileMention('s','/sandbox/project','ev-8',body,path,folder);
+    const confirm=async (answer,path,folder=false)=>{
+      hooks.set('stat',()=>answer);
+      return check(path,folder);
+    };
+    assert.equal(await check('../a.txt'),false);
+    assert.equal(calls.length,0);
+    assert.equal(await confirm(ok({version:'v',absolutePath:'/outside/a.txt'}),'a.txt'),false);
+    assert.equal(await confirm(ok({absolutePath:'/sandbox/project/a.txt'}),'a.txt'),false);
+    assert.equal(await confirm(failure('workspace-file/not-found'),'a.txt'),false);
+    for(const kind of ['symlink','directory']) {
+      const denied={ok:false,error:{code:'workspace-file/not-regular-file',details:JSON.stringify({kind})}};
+      assert.equal(await confirm(denied,'src',true),kind==='directory');
+    }
+    let finish;
+    hooks.set('stat',()=>new Promise(resolve=>{finish=resolve;}));
+    const first=check(), second=check();
+    await new Promise(setImmediate);
+    const good=ok({version:'v',absolutePath:'/sandbox/project/a.txt'});
+    api.hostRevision++;
+    finish(good);
+    assert.deepEqual(await Promise.all([first,second]),[false,false]);
+    assert.equal(await confirm(good,'a.txt'),true);
+    const count=calls.length;
+    assert.equal(await check(),true);
+    assert.equal(calls.length,count);
+    assert.equal(watches.length,0);
+    assert.ok(calls.every(call=>call.name==='stat'));
+    assert.equal(calls.length,7, 'parallel callers share a single metadata request');
+    assert.ok(!api.fileBrowser);
+    api.trajectoryList=[];
+    assert.equal(await check(),false);
+  }
   for (const mobile of [true, false]) {
     const f = fixture(Hub);
     f.api.mobileAttachmentScoped = mobile;

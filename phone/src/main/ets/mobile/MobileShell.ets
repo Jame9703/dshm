@@ -275,6 +275,8 @@ import { MobileReferenceEditor, mobileQuoteDisplay } from './MobileReferenceEdit
 import { maskedDisplay, needsMask } from './MobileSecretDisplay';
 import { MobileMaskedMessage } from './MobileMaskedMessage';
 import { MobileReferenceText } from './MobileReferenceText';
+import { MobilePathText } from './MobilePathText';
+import { pathMentions } from './MobilePathMention';
 import { promptAction } from '@kit.ArkUI';
 import { hasMessageQuote, MobileQuotedMessage } from './MobileQuotedMessage';
 import { MobileRecallDetails } from './MobileRecallDetails';
@@ -1609,6 +1611,8 @@ export struct MobileShell {
   private filesOwner: string = '';
   private filesGeneration: number = -1;
   private fileOpenTicket: number = 0;
+  @State private retryFileName: string = '';
+  private retryFileOpen?: () => void;
   private lastGroupsSessions: SessionListItem[] | undefined = undefined;
   private lastGroupsArchived: string[] | undefined = undefined;
   private lastGroupsWorkspace: WorkspaceRow[] | undefined = undefined;
@@ -8515,6 +8519,8 @@ export struct MobileShell {
       this.filesOwner = '';
       this.filesGeneration = -1;
       this.fileOpenTicket++;
+      this.retryFileOpen = undefined;
+      this.retryFileName = '';
       this.fileLinkLine = 0;
       this.hub.closeFilePreview();
     }
@@ -11223,20 +11229,37 @@ export struct MobileShell {
     }
     this.notice = '';
     const ticket = ++this.fileOpenTicket;
+    this.retryFileOpen = undefined;
+    this.retryFileName = '';
     this.filesOwner = this.composerKey;
     this.filesGeneration = this.connectGeneration;
     this.fileLinkLine = link?.line ?? 0;
     this.hub.closeFilePreview();
     this.showSheet('files');
     if (link !== undefined) {
+      const name = link.path.slice(link.path.lastIndexOf('/') + 1);
+      if (previewCurrent) {
+        this.retryFileName = name;
+        this.retryFileOpen = (): void => {
+          if (this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing ||
+            !this.appForegroundActive || this.pendingSheetVisible || this.fileOpenTicket !== ticket ||
+            !previewCurrent()) { return; }
+          const live = this.hub.snapshot();
+          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent); }
+        };
+      }
       this.hub.locateWorkspaceFile(link.path, this.composerSession).then((located: boolean): void => {
         // Ordinary links only reveal the tree. Preview requires a separate, explicit tap.
         if (!previewCurrent || !located || ticket !== this.fileOpenTicket || !this.appForegroundActive ||
           this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing || !previewCurrent()) { return; }
         const live = this.hub.snapshot();
         if (live.fileFocusPath !== link.path || live.filePreview || live.fileLoading || live.fileError) { return; }
-        const name = link.path.slice(link.path.lastIndexOf('/') + 1);
-        this.hub.openFile(link.path, name, 1).catch((_err: Object): void => {});
+        this.hub.openFile(link.path, name, 1).then((): void => {
+          if (ticket === this.fileOpenTicket && !this.hub.snapshot().fileError) {
+            this.retryFileOpen = undefined;
+            this.retryFileName = '';
+          }
+        }).catch((_err: Object): void => {});
       }).catch((_err: Object) => {});
     } else {
       this.hub.openWorkspace(this.composerSession).catch((_err: Object) => {});
@@ -11444,6 +11467,8 @@ export struct MobileShell {
       return;
     }
     this.fileOpenTicket++;
+    this.retryFileOpen = undefined;
+    this.retryFileName = '';
     if (node.kind === NodeKind.DIRECTORY) {
       this.hub.toggleDirectory(node.path).catch((_err: Object) => {});
     } else {
@@ -16934,6 +16959,8 @@ export struct MobileShell {
       this.filesOwner = '';
       this.filesGeneration = -1;
       this.fileOpenTicket++;
+      this.retryFileOpen = undefined;
+      this.retryFileName = '';
       this.fileLinkLine = 0;
       this.hub.closeFilePreview();
     } else if (leaving === 'backgroundJobs') {
@@ -19493,6 +19520,36 @@ export struct MobileShell {
     }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
   }
 
+  private checkMentionAction(entry: ConversationEntry): (path: string, folder: boolean) => Promise<boolean> {
+    const key = this.composerKey;
+    const generation = this.connectGeneration;
+    const root = this.messageWorkspace;
+    const message = entry.item.id;
+    const body = entry.body;
+    return async (path: string, folder: boolean): Promise<boolean> => {
+      if (!this.appForegroundActive || !this.deliverableSessionCurrent(key, generation, root)) { return false; }
+      const found = await this.hub.confirmFileMention(this.composerSession, root, message, body, path, folder);
+      return found && this.deliverableSessionCurrent(key, generation, root);
+    };
+  }
+
+  private openMentionAction(entry: ConversationEntry): (path: string) => void {
+    const key = this.composerKey;
+    const generation = this.connectGeneration;
+    const root = this.messageWorkspace;
+    const message = entry.item.id;
+    const body = entry.body;
+    return (path: string): void => {
+      const valid = (): boolean => this.deliverableSessionCurrent(key, generation, root) &&
+        this.conversationEntries().some((row: ConversationEntry): boolean =>
+          row.role === 'user' && row.item.id === message && row.item.humanPrompt === true &&
+          !row.item.relayKind && row.body === body &&
+          pathMentions(body, root, row.sessionLabels ?? []).some(hit => !hit.folder && hit.path === path));
+      if (this.featureSheetVisible || this.pendingSheetVisible || !this.appForegroundActive || !valid()) { return; }
+      this.openFilesSheet({ path: path, line: 0 }, valid);
+    };
+  }
+
   private userTextWritable(): boolean {
     const live = this.hub.snapshot();
     return !this.sending && !this.dictationActive() && !this.sheet &&
@@ -19922,6 +19979,14 @@ export struct MobileShell {
                   bodySize: this.chatBodyFontSize,
                   dark: this.nativeDark,
                   open: (body: string): void => { this.openQuotePreview(entry, body); }
+                })
+              } else if (entry.item.humanPrompt && !entry.item.relayKind && this.messageWorkspace &&
+                entry.body.length <= 32768 && entry.body.includes('@') && this.snap.connected) {
+                MobilePathText({
+                  text: entry.body, labels: entry.sessionLabels ?? [], root: this.messageWorkspace,
+                  owner: this.composerKey + ':' + this.connectGeneration + ':' + entry.item.id,
+                  family: this.chatTextFamily, bodySize: this.chatBodyFontSize, dark: this.nativeDark,
+                  check: this.checkMentionAction(entry), open: this.openMentionAction(entry)
                 })
               } else if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {
                 MobileReferenceText({
@@ -25490,6 +25555,29 @@ export struct MobileShell {
 
   @Builder
   FilesSheetContent() {
+    if (this.retryFileName && this.snap.fileError && !this.snap.fileLoading) {
+      Column({ space: 10 }) {
+        Blank()
+        Text(this.retryFileName).fontSize(16).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
+        Text(this.snap.fileError).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+          .textAlign(TextAlign.Center).maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Blank()
+        MobileSheetActions({ actionHeight: 44 }) {
+          Button($r('app.string.mobile_files_retry_open')).height(44).width('100%')
+            .fontSize(15).fontColor(Color.White)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+            .onClick((): void => { this.retryFileOpen?.(); })
+        }
+      }.width('100%').layoutWeight(1).padding({ left: 16, right: 16, bottom: 12 })
+    } else {
+      this.WorkspaceBrowserBody()
+    }
+  }
+
+  @Builder
+  WorkspaceBrowserBody() {
     Stack() {
       MobileWorkspaceBrowser({
         revision: this.fileListingRevision,
@@ -25503,6 +25591,8 @@ export struct MobileShell {
         onRefresh: (): void => {
           if (this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) {
             this.fileOpenTicket++;
+            this.retryFileOpen = undefined;
+            this.retryFileName = '';
             this.hub.refreshWorkspaceFiles().catch((_err: Object) => {});
           }
         }
@@ -30617,6 +30707,10 @@ export struct MobileShell {
   }
 
   private featureSheetHeight(): number | SheetSize {
+    if (this.sheet === 'files' && this.retryFileName && this.snap.fileError && !this.snap.fileLoading) {
+      return 242 + this.sheetLines(this.snap.fileError, 14, 64, 4) * 20 +
+        (this.sheetLines(this.retryFileName, 16, 64, 2) - 1) * 22;
+    }
     if (this.accountWebVisible()) { return 760; }
     // 输入法显示时不收紧表单；模型和权限沿用原来的键盘占位策略。
     if (this.keyboardOpen && ((this.sheet === 'settings' && !!this.generalItemKey) ||

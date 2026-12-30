@@ -127,6 +127,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileReferenceEditor.ets',
   'mobile/MobileQuotedMessage.ets',
   'mobile/MobileReferenceText.ets',
+  'mobile/MobilePathMention.ets',
+  'mobile/MobilePathText.ets',
   'mobile/MobileRecallDetails.ets',
   'mobile/MobileTurnPanels.ets',
   'mobile/MobileTurnOutline.ets',

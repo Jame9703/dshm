@@ -33,7 +33,7 @@ import { util } from '@kit.ArkTS';
 import { isDocumentAttachment } from '../model/AttachmentPreview';
 import { readStoredDocument } from './StoredDocument';
 import { Connection } from 'connection';
-import { WorkspaceFileBrowser, workspaceRelativePath, workspaceRoot } from './WorkspaceFiles';
+import { WorkspaceFileBrowser, workspaceMentionExists, workspaceRelativePath, workspaceRoot } from './WorkspaceFiles';
 import type { JobOutput, SessionJob } from '../model/Jobs';
 import { BackgroundJobs } from './BackgroundJobs';
 import { SessionReadingModel, SESSION_READING_FOLLOW_ENDPOINT, SESSION_READING_MARK_ENDPOINT } from './SessionReading';
@@ -1268,6 +1268,8 @@ export class SessionHub {
   private sessionImagePending: Map<string, SessionImagePendingEntry> =
     new Map<string, SessionImagePendingEntry>();
   /** Markdown 正文图片只读的短时在途合并；仅保存 data URI，不写轨迹、日志、草稿或磁盘。 */
+  private mentionChecks: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
+  private confirmedMentions: Set<string> = new Set<string>();
   private markdownPictureActive: number = 0;
   private markdownPictureQueue: Array<() => void> = [];
   private markdownPicturePending: Map<string, MarkdownPicturePendingEntry> =
@@ -1282,6 +1284,7 @@ export class SessionHub {
     }
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     this.markdownPicturePending?.clear();
+    this.confirmedMentions?.clear();
     // 只有确有预读/定时器时才清理，保持仅提取 bindMobileHost 的旧检查无需感知预读字段。
     if (this.pressPrefetch !== undefined || this.pressPrefetchTimer >= 0) {
       this.dropPressPrefetch();
@@ -1891,6 +1894,7 @@ export class SessionHub {
     this.dropPressPrefetch();
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     this.markdownPicturePending?.clear();
+    this.confirmedMentions?.clear();
     this.cancelFollow();
     this.cancelControl();
     this.stopWorkspaceStream();
@@ -3427,6 +3431,7 @@ export class SessionHub {
     this.trajectoryList = [];
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     this.markdownPicturePending?.clear();
+    this.confirmedMentions?.clear();
     if (this.pendingCompactionSummaries !== undefined) { this.pendingCompactionSummaries.clear(); }
     this.compactionTurnEndAt = -1;
     if (this.pendingWorkflows !== undefined) { this.pendingWorkflows.clear(); }
@@ -4032,6 +4037,7 @@ export class SessionHub {
     if (changed) {
       if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
       this.markdownPicturePending?.clear();
+      this.confirmedMentions?.clear();
       this.visibleCompletedTurn = 0;
       this.sessionReadingEnteredId = sessionId;
       this.sessionReadingAttempts = new Map<string, string>();
@@ -5012,6 +5018,38 @@ export class SessionHub {
   // ─────────────────── 工作区文件（workspaceFiles/*） ───────────────────
 
   /** .52 优先使用会话 workingDirectory，其次是 header.cwd；不以全局或新会话目录代替。 */
+  /** Only metadata for a visible user-authored path. Opening still revalidates the file. */
+  async confirmFileMention(session: string, root: string, message: string, text: string,
+    path: string, folder: boolean): Promise<boolean> {
+    const owner = this.activity;
+    const host = this.hostRevision;
+    const epoch = this.connectionEpoch;
+    const current = (): boolean => this.mobileAttachmentScoped && this.unaryReady && !!session &&
+      session === this.selectedSessionId && !this.selectedSubagentParentId && this.activity === owner &&
+      this.hostRevision === host && this.connectionEpoch === epoch && root === this.fileRootFor(session);
+    if (!current() || !workspaceRelativePath(path) || !/^ev-\d+$/.test(message) ||
+      !this.trajectoryList.some((row: TrajectoryItem): boolean => row.id === message && row.humanPrompt === true &&
+        row.speaker === Speaker.USER && !row.internal && !row.relayKind && (row.userText ?? row.body) === text)) {
+      return false;
+    }
+    const key = JSON.stringify([String(host), String(epoch), session, root, folder ? 'd' : 'f', path]);
+    if (this.confirmedMentions.has(key)) { return true; }
+    let pending = this.mentionChecks.get(key);
+    if (!pending) {
+      if (this.mentionChecks.size >= 8) { return false; }
+      pending = workspaceMentionExists(this.conn, session, root, path, folder);
+      this.mentionChecks.set(key, pending);
+    }
+    try {
+      if (!await pending || !current()) { return false; }
+      if (this.confirmedMentions.size >= 256) { this.confirmedMentions.clear(); }
+      this.confirmedMentions.add(key);
+      return true;
+    } finally {
+      if (this.mentionChecks.get(key) === pending) { this.mentionChecks.delete(key); }
+    }
+  }
+
   private fileRootFor(scope: string): string {
     const row: SessionListItem | undefined = this.sessions.find((item: SessionListItem): boolean => item.id === scope);
     if (row === undefined) { return ''; }

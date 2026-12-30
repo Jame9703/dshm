@@ -127,6 +127,8 @@ function checkFind(reader) {
 }
 
 async function check(source) {
+  const retryPanel = source.slice(source.indexOf('  FilesSheetContent() {'), source.indexOf('  WorkspaceBrowserBody() {'));
+  assert.match(retryPanel,/this\.retryFileOpen\?\.\(\);[\s\S]*?\.layoutWeight\(1\)/,'retry must fit under sheet header');
   const frames = [];
   const methods = ['deliverableSessionCurrent','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
     'requestOlder','preserveOlderAnchor','retryInputClear','retryFailure','openReplyUsage'];
@@ -192,6 +194,22 @@ async function check(source) {
     click(path);state.featureSheetVisible=false;click(path);
     resolvers[0](true);await Promise.resolve();assert.equal(opened.length,0);
     resolvers[1](false);await Promise.resolve();assert.equal(opened.length,0);
+  }
+  {
+    const {state,click,resolvers,opened}=delivery();
+    click(path);
+    state.snap.fileError = 'missing';
+    resolvers[0](false);
+    await Promise.resolve();
+    const retry = state.retryFileOpen;
+    assert.equal(state.retryFileName,'a#3.txt');
+    retry(); retry();
+    assert.equal(resolvers.length,2,'stale retry cannot reopen');
+    state.snap.fileError='';
+    resolvers[1](true);
+    await new Promise(setImmediate);
+    assert.deepEqual(opened,[['dir/a#3.txt','a#3.txt',1]]);
+    assert.equal(state.retryFileOpen,undefined);
   }
   const list = [];
   flattenVisible([{name:'dir',path:'dir',kind:'directory', loaded:true, children:[

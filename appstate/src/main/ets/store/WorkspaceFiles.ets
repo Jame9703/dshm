@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { Connection, getArray, getBoolean, getNumber, getString } from 'connection';
+import { Connection, getArray, getBoolean, getNumber, getString, parseJson } from 'connection';
 import type { RpcResult, StreamSink } from 'connection';
 import { argsFor, WORKSPACE_FILES_CHANGES_ENDPOINT, WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
 import { NodeKind, PreviewKind } from '../model/Workspace';
@@ -105,6 +105,36 @@ function relativeFile(input: string, root: string): string {
     path = path.substring(2);
   }
   return safeRelative(path) ? path : '';
+}
+
+/**
+ * 只核对工作区提及目标是否存在：只读调用 workspaceFiles/stat 元数据，不读取内容、不列目录、不改树。
+ * 文件按 stat 同一规则校验绝对路径与版本；目录仅认 typed 错误及其 details.kind=directory 证据。
+ */
+export async function workspaceMentionExists(conn: Connection, scope: string, root: string,
+  path: string, folder: boolean): Promise<boolean> {
+  try {
+    const checkedRoot: string = workspaceRoot(root);
+    if (!scope || !checkedRoot || checkedRoot !== root || !safeRelative(path)) { return false; }
+    const target: WorkspaceTarget = { workspaceFileScopeId: scope, path: path };
+    const args: Object | undefined = argsFor(WORKSPACE_FILES_STAT_ENDPOINT, target);
+    if (args === undefined) { return false; }
+    const result: RpcResult = await conn.call(WORKSPACE_FILES_STAT_ENDPOINT, args);
+    if (result.ok) {
+      if (folder || result.value === undefined || result.value === null) { return false; }
+      const version: string = getString(result.value, 'version') ?? '';
+      const absolutePath: string = getString(result.value, 'absolutePath') ?? '';
+      return version.length > 0 && normalPath(absolutePath) === checkedRoot + '/' + path;
+    }
+    const code: string = result.error?.code ?? '';
+    if (!folder || code !== 'workspace-file/not-regular-file') { return false; }
+    // 本地 RPC 在 Envelope 中把 error.details 对象序列化为字符串存入 RemoteFailure.details。
+    const rawDetails: string = result.error?.details ?? '';
+    const details: Object | undefined = parseJson(rawDetails);
+    return getString(details, 'kind') === 'directory';
+  } catch (_err) {
+    return false;
+  }
 }
 
 function findNode(nodes: FileNode[], path: string): FileNode | undefined {
