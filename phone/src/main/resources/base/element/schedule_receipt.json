@@ -17,10 +17,6 @@
       "value": "操作未成功，可展开技术详情查看原因"
     },
     {
-      "name": "schedule_receipt_snapshot",
-      "value": "操作时的任务状态"
-    },
-    {
       "name": "schedule_receipt_paused",
       "value": "已暂停"
     },

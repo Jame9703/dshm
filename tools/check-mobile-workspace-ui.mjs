@@ -97,6 +97,12 @@ function checkFind(reader) {
   assert.equal(ui.markdown, false);
   ui.closeFind();
   assert.equal(ui.markdown, true, '关闭查找恢复排版视图');
+  ui.rawMarkdownPath = ui.page.path;
+  ui.onPage();
+  assert.equal(ui.markdown, false, 'closing file actions preserves the requested source view');
+  ui.rawMarkdownPath = '';
+  ui.onPage();
+  assert.equal(ui.markdown,true);
   const requested = [];
   const results = [{row:3,start:0,end:2}, {row:2010,start:0,end:2},{row:5199,start:1,end:3}];
   Object.assign(ui, { finding:true, findTerm:'do', fullSearch:true, fullSearchAvailable:true, markdown:false,

@@ -5,6 +5,8 @@
     { "name": "mobile_terminal_claim", "value": "接管输入" },
     { "name": "mobile_terminal_refresh", "value": "重新连接当前终端" },
     { "name": "mobile_terminal_manual", "value": "手动终端" },
+    { "name": "mobile_terminal_idle_title", "value": "本机" },
+    { "name": "mobile_terminal_remote_title", "value": "远程主机" },
     { "name": "mobile_terminal_view", "value": "查看终端" },
     { "name": "mobile_terminal_number", "value": "终端 %s" },
     { "name": "mobile_terminal_was_agent", "value": "查询时由模型控制" },
@@ -101,11 +103,11 @@
     },
     {
       "name": "mobile_terminal_local",
-      "value": "仅运行可信命令。目录和变量仅对当前行有效，关闭后命令可能仍在运行。"
+      "value": "仅运行可信命令。目录和变量仅当前行有效，关闭后命令可能仍在运行。"
     },
     {
       "name": "mobile_terminal_remote",
-      "value": "命令在当前远程主机上以用户权限执行，仅运行你信任的命令。"
+      "value": "命令以用户权限在远程主机执行，仅运行可信命令。"
     },
     {
       "name": "mobile_terminal_open",
@@ -214,6 +216,18 @@
     {
       "name": "mobile_terminal_clear_input",
       "value": "清空输入"
+    },
+    {
+      "name": "mobile_terminal_more",
+      "value": "更多"
+    },
+    {
+      "name": "mobile_terminal_more_accessibility",
+      "value": "打开终端更多选项"
+    },
+    {
+      "name": "mobile_terminal_back",
+      "value": "返回"
     }
   ]
 }

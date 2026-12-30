@@ -32,7 +32,7 @@ const METHODS = ['toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'tool
   'clearToolDetailReturn', 'rememberToolDetailOrigin', 'toolDetailReturnCurrent', 'toolDetailReturnRoot',
   'toolDetailBackStep', 'restoreToolDetailSheet', 'sheetDismissHandled', 'toolDetailReturnAvailable',
   'messageSessionCurrent', 'attachPreviewFile', 'showSheet', 'confirmOfficeClose', 'backToOfficePreview', 'sheetCanGoBack',
-  'sheetGoBack', 'onShellBackTick', 'openToolDetail', 'toggleToolDetailRaw'];
+  'sheetGoBack', 'onShellBackTick', 'panelBackStep', 'openToolDetail', 'openToolDetailRaw', 'closeToolDetailRaw'];
 
 function featureSheetOptions(source) {
   const start = source.indexOf('.bindSheet(this.featureSheetVisible,');
@@ -151,6 +151,42 @@ function verifyWiring(source) {
   has(methodBlock(source, 'toolDetailBackStep'),
     "if (this.sheet === 'terminal' && this.terminalShelf.parkForReturn?.() !== true) { return true; }",
     '终端离开前必须 park 真实标签');
+  // 新增：面板子页、新 schedule 子页与工具原始数据技术子页（替代旧 toggle）。
+  assert.equal(source.includes('toggleToolDetailRaw'), false, '旧 toggle 应已由技术子页方法取代');
+  const root = methodBlock(source, 'toolDetailReturnRoot');
+  has(root, 'if (this.panelPage.length > 0) { return false; }', '面板子页不算子浮层最外层');
+  const dismissHandled = methodBlock(source, 'sheetDismissHandled');
+  has(dismissHandled, 'if (this.panelPage.length > 0) { return true; }', '面板子页需接管系统返回');
+  has(dismissHandled, "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }", '工具原始数据子页需接管系统返回');
+  const canGoBack = methodBlock(source, 'sheetCanGoBack');
+  has(canGoBack, 'if (this.panelPage.length > 0) { return true; }', '面板子页显示顶栏返回');
+  has(canGoBack, "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }", '技术子页显示顶栏返回');
+  const goBack = methodBlock(source, 'sheetGoBack');
+  has(goBack, 'if (this.panelBackStep()) { return; }', '顶栏返回先走面板子页逐级返回');
+  has(goBack, "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { this.closeToolDetailRaw(); return; }",
+    '技术子页顶栏返回详情');
+  has(back, "if (this.sheet === 'toolDetail' && this.toolDetailRaw) {\n      this.closeToolDetailRaw();\n      return;\n    }\n    if (this.panelBackStep()) { return; }",
+    '系统返回先退技术子页与面板子页再处理来源');
+  has(feature, "if (action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.toolDetailRaw) {\n              this.closeToolDetailRaw();\n              return;\n            }\n            if (action.reason === DismissReason.PRESS_BACK && this.panelBackStep()) { return; }",
+    'onWillDismiss 系统返回先退技术子页与面板子页');
+  const panel = methodBlock(source, 'panelBackStep');
+  for (const token of [
+    "if (this.panelPage === 'scheduleEdit' || this.panelPage === 'scheduleHistory') {",
+    "this.panelPage = 'scheduleDetail';",
+    "if (this.panelPage === 'scheduleDetail' || this.panelPage === 'scheduleNew') {",
+    "if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {",
+    "if (this.sheet === 'files' && this.panelPage === 'fileTools') {"
+  ]) { has(panel, token, 'panelBackStep 缺少: ' + token); }
+  const openRaw = methodBlock(source, 'openToolDetailRaw');
+  has(openRaw, 'if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }',
+    '技术子页打开需校验详情有效且未打开');
+  has(openRaw, 'this.toolDetailRaw = true;', '技术子页打开需置 raw');
+  has(openRaw, 'this.toolDetailBodyHeight = 0;', '技术子页打开需清高度等待重测');
+  const closeRaw = methodBlock(source, 'closeToolDetailRaw');
+  has(closeRaw, 'if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }',
+    '技术子页关闭需校验详情有效且已打开');
+  has(closeRaw, 'this.toolDetailRaw = false;', '技术子页关闭需收起 raw');
+  has(closeRaw, 'this.toolDetailBodyHeight = this.toolDetailSummaryHeight;', '技术子页返回恢复首页高度');
 }
 
 function makeState(Shell, patch = {}) {
@@ -161,7 +197,7 @@ function makeState(Shell, patch = {}) {
   state.showCalls = [];
   state.dialogs = dialogs;
   Object.assign(state, {
-    sheet: '', featureSheetVisible: false, sheetDismissing: false, hostPickerOpen: false,
+    sheet: '', panelPage: '', featureSheetVisible: false, sheetDismissing: false, hostPickerOpen: false,
     active: true, appForegroundActive: true, detailOpen: true, connectBusy: false,
     activeHostId: 'hostA', composerHost: 'hostA', composerSession: 'sessA', composerKey: 'hostA|hostA|sessA',
     connectGeneration: 3, messageWorkspace: 'wsA',
@@ -169,7 +205,7 @@ function makeState(Shell, patch = {}) {
     dictation: undefined, dictationPermissionBusy: false, dictationPermissionHome: false,
     inlineParent: '', inlineHost: '',
     officeView: undefined, officeSource: undefined, officeOpening: undefined, officeDirty: false, officeSaving: false,
-    closeCalls: 0, focusClears: 0, parkCalls: 0, parkResult: true,
+    toolDetailSummaryHeight: 0, closeCalls: 0, focusClears: 0, parkCalls: 0, parkResult: true,
     settingsTab: '', modelsPage: '', diagnosticsPage: '', generalItemKey: '', newSessionPage: '', pairingPage: '',
     devicePage: '', harmonyPage: '', helpReason: '', modelPickShowList: false, modelFromSettings: false,
     permissionConfirmOpen: false, mossLoop: false
@@ -253,8 +289,8 @@ function openOrigin(state, options = {}) {
   assert.equal(state.sheet, 'toolDetail', '基线应打开工具详情');
   assert.equal(state.featureSheetVisible, true);
   if (options.raw !== false) {
-    state.toggleToolDetailRaw();
-    assert.equal(state.toolDetailRaw, true, '基线应展开 raw');
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true, '基线应展开工具原始数据子页');
   }
   if (options.height !== undefined) { state.toolDetailBodyHeight = options.height; }
   const ticket = state.toolDetailTicket;
@@ -330,8 +366,13 @@ function verifyState(Shell, handler) {
     assert.equal(s.showCalls.length, shows);
     assert.equal(s.sheet, 'toolDetail');
     assert.equal(s.toolDetailRaw, true);
-    s.toggleToolDetailRaw();
-    assert.equal(s.toolDetailRaw, false, '恢复后详情仍可切换 raw');
+    s.closeToolDetailRaw();
+    assert.equal(s.toolDetailRaw, false, '技术子页返回详情可收起 raw');
+    assert.equal(s.sheet, 'toolDetail');
+    assert.equal(s.toolDetailBodyHeight, 0, '关闭技术子页后高度归零等待重测');
+    s.openToolDetailRaw();
+    assert.equal(s.toolDetailRaw, true, '详情仍可重新打开技术子页');
+    assert.equal(s.toolDetailBodyHeight, 0);
   }
   // 系统返回键 tick 逐级回工具详情
   {
@@ -345,7 +386,12 @@ function verifyState(Shell, handler) {
     assert.equal(s.toolDetailTicket, ticket + 2);
     assert.equal(s.closeCalls, 0);
     s.onShellBackTick();
-    assert.equal(s.closeCalls, 1, '恢复后再按返回按原有逻辑关闭浮窗');
+    assert.equal(s.sheet, 'toolDetail', '技术子页返回先回工具详情，不得跳级关闭');
+    assert.equal(s.toolDetailRaw, false, '技术子页返回收起 raw');
+    assert.equal(s.toolDetailBodyHeight, 0);
+    assert.equal(s.closeCalls, 0, '技术子页返回不得关闭浮窗');
+    s.onShellBackTick();
+    assert.equal(s.closeCalls, 1, '详情层再按返回按原有逻辑关闭浮窗');
     assert.equal(s.sheet, '');
   }
   // PRESS_BACK onWillDismiss：默认 raw 收起态 + 陈旧回调防误关
@@ -789,6 +835,209 @@ function verifyState(Shell, handler) {
     assert.equal(s.closeCalls, 1);
   }
 
+  // ---------- 工具原始数据技术子页：替代旧 toggle，打开/返回详情，不关闭浮窗 ----------
+  {
+    const s = makeState(Shell);
+    s.openToolDetail(itemA);
+    assert.equal(s.sheet, 'toolDetail');
+    assert.equal(s.toolDetailRaw, false);
+    assert.equal(s.sheetCanGoBack(), false, '普通详情不显示顶栏返回');
+    assert.equal(s.sheetDismissHandled(), false, '普通详情无需接管系统返回');
+    s.toolDetailBodyHeight = 180;
+    s.openToolDetailRaw();
+    assert.equal(s.toolDetailRaw, true, '技术子页只允许打开');
+    assert.equal(s.sheet, 'toolDetail');
+    assert.equal(s.toolDetailBodyHeight, 0, '打开技术子页清高度等待重测');
+    assert.equal(s.sheetCanGoBack(), true, '技术子页显示顶栏返回');
+    assert.equal(s.sheetDismissHandled(), true, '技术子页需接管系统返回');
+    s.toolDetailBodyHeight = 123;
+    s.openToolDetailRaw();
+    assert.equal(s.toolDetailRaw, true, '重复打开保持技术子页');
+    assert.equal(s.toolDetailBodyHeight, 123, '已打开技术子页不重复清高度');
+    const shows = s.showCalls.length;
+    const acts = press(s);
+    assert.deepEqual(acts, [], '技术子页 PRESS_BACK 不得 dismiss');
+    assert.equal(s.toolDetailRaw, false, 'PRESS_BACK 收起技术子页');
+    assert.equal(s.sheet, 'toolDetail', '技术子页返回停留详情');
+    assert.equal(s.toolDetailBodyHeight, 180, '恢复打开前的高度');
+    assert.equal(s.closeCalls, 0, '技术子页返回不得关闭浮窗');
+    assert.equal(s.showCalls.length, shows, '技术子页返回不重新打开浮窗');
+    s.sheetGoBack();
+    assert.equal(s.sheet, 'toolDetail', '详情无返回来源时顶栏返回不改层');
+    s.toolDetailBodyHeight = 90;
+    s.openToolDetailRaw();
+    s.sheetGoBack();
+    assert.equal(s.toolDetailRaw, false, '顶栏返回收起技术子页');
+    assert.equal(s.toolDetailBodyHeight, 90);
+    assert.equal(s.sheet, 'toolDetail');
+    assert.equal(s.closeCalls, 0);
+  }
+  {
+    const s = makeState(Shell);
+    s.openToolDetail(itemA);
+    s.sheetGoBack();
+    s.closeToolDetailRaw();
+    assert.equal(s.toolDetailRaw, false, '未打开技术子页时关闭为空操作');
+    s.openToolDetailRaw();
+    s.snap.trajectory = [itemB];
+    s.toolDetailRaw = false;
+    s.toolDetailBodyHeight = 55;
+    const before = s.showCalls.length;
+    s.openToolDetailRaw();
+    assert.equal(s.toolDetailRaw, false, '详情失效不得打开技术子页');
+    assert.equal(s.toolDetailBodyHeight, 55, '失效打开不得改写高度');
+    s.toolDetailRaw = true;
+    s.closeToolDetailRaw();
+    assert.equal(s.toolDetailRaw, true, '详情失效不得关闭技术子页');
+    assert.equal(s.toolDetailBodyHeight, 55);
+    assert.equal(s.showCalls.length, before);
+  }
+
+  // ---------- 新 schedule 子页：编辑/投递记录返回详情，详情/新建返回列表 ----------
+  for (const page of ['scheduleEdit', 'scheduleHistory']) {
+    for (const via of ['top', 'back', 'dismiss']) {
+      const s = makeState(Shell);
+      s.sheet = 'sessionSchedule';
+      s.panelPage = page;
+      s.featureSheetVisible = true;
+      assert.equal(s.sheetCanGoBack(), true, page + ' 显示顶栏返回');
+      assert.equal(s.sheetDismissHandled(), true, page + ' 需由 onWillDismiss 接管');
+      assert.equal(s.toolDetailReturnRoot(), false, page + ' 面板子页不算最外层');
+      if (via === 'top') s.sheetGoBack();
+      else if (via === 'back') s.onShellBackTick();
+      else assert.deepEqual(press(s), [], page + ' PRESS_BACK 不得 dismiss');
+      assert.equal(s.panelPage, 'scheduleDetail', page + ' 先返回任务详情');
+      assert.equal(s.sheet, 'sessionSchedule', page + ' 返回详情不切换浮窗');
+      assert.equal(s.closeCalls, 0, page + ' 返回详情不得关闭浮窗');
+      if (via === 'top') s.sheetGoBack();
+      else if (via === 'back') s.onShellBackTick();
+      else assert.deepEqual(press(s), [], page + ' 详情再返回不得 dismiss');
+      assert.equal(s.panelPage, '', page + ' 详情再返回任务列表');
+      assert.equal(s.sheet, 'sessionSchedule', page + ' 回列表仍留在调度浮窗');
+      assert.equal(s.closeCalls, 0, page + ' 回列表不得关闭浮窗');
+    }
+  }
+  for (const page of ['scheduleDetail', 'scheduleNew']) {
+    const s = makeState(Shell);
+    s.sheet = 'sessionSchedule';
+    s.panelPage = page;
+    s.featureSheetVisible = true;
+    assert.equal(s.sheetCanGoBack(), true);
+    assert.equal(s.sheetDismissHandled(), true);
+    s.panelBackStep();
+    assert.equal(s.panelPage, '', page + ' 直接返回列表');
+    assert.equal(s.sheet, 'sessionSchedule');
+    assert.equal(s.panelBackStep(), false, '列表层交回原有返回流程');
+    assert.equal(s.closeCalls, 0);
+  }
+  for (const [sheet, page] of [['terminal', 'terminalOptions'], ['files', 'fileTools']]) {
+    const s = makeState(Shell);
+    s.sheet = sheet;
+    s.panelPage = page;
+    s.featureSheetVisible = true;
+    assert.equal(s.sheetCanGoBack(), true, page + ' 显示顶栏返回');
+    assert.equal(s.sheetDismissHandled(), true, page + ' 接管系统返回');
+    assert.equal(s.panelBackStep(), true, page + ' 子页返回主页面');
+    assert.equal(s.panelPage, '');
+    assert.equal(s.sheet, sheet, page + ' 仍留在原浮窗');
+    assert.equal(s.toolDetailBackStep(), false, '无来源面板子页不得走工具返回');
+  }
+  {
+    const s = makeState(Shell);
+    s.sheet = 'sessionSchedule';
+    s.panelPage = '';
+    assert.equal(s.panelBackStep(), false, '调度主页无子页返回');
+    s.sheet = 'files';
+    s.panelPage = '';
+    assert.equal(s.panelBackStep(), false, '文件主页无子页返回');
+  }
+
+  // ---------- 工具来源返回不跳级：面板子页/预览/技术子页逐层退回 ----------
+  for (const via of ['top', 'back', 'dismiss']) {
+    const s = makeState(Shell);
+    const ticket = openOrigin(s, { child: 'files', height: 210 });
+    s.panelPage = 'fileTools';
+    assert.equal(s.toolDetailReturnRoot(), false, '文件更多子页不算最外层');
+    assert.equal(s.toolDetailBackStep(), false, 'toolDetailBackStep 不得跳过 fileTools');
+    assert.equal(s.sheetCanGoBack(), true);
+    if (via === 'top') s.sheetGoBack();
+    else if (via === 'back') s.onShellBackTick();
+    else assert.deepEqual(press(s), [], 'fileTools PRESS_BACK 不得 dismiss');
+    assert.equal(s.panelPage, '', '先退出 fileTools');
+    assert.equal(s.sheet, 'files', '退出 fileTools 不直接跳回详情');
+    assert.equal(s.toolDetailReturnTicket, ticket, '面板子页返回保留来源');
+    if (via === 'top') s.sheetGoBack();
+    else if (via === 'back') s.onShellBackTick();
+    else assert.deepEqual(press(s), [], '文件根层 PRESS_BACK 不得 dismiss');
+    assert.equal(s.sheet, 'toolDetail', '文件最外层再返回详情');
+    assert.equal(s.toolDetailRaw, true);
+    assert.equal(s.toolDetailBodyHeight, 210);
+    assert.equal(s.toolDetailReturnTicket, 0);
+  }
+  {
+    const s = makeState(Shell);
+    openOrigin(s, { child: 'files', height: 190 });
+    s.snap.filePreview = page;
+    s.hubState.filePreview = page;
+    s.panelPage = 'fileTools';
+    assert.equal(s.toolDetailBackStep(), true, '预览层先由自身返回处理');
+    assert.equal(s.hubState.filePreview, undefined, '先关闭文件预览');
+    assert.equal(s.snap.filePreview, undefined);
+    assert.equal(s.sheet, 'files', '关预览不直接跳回详情');
+    assert.equal(s.panelPage, 'fileTools', '关预览不改写面板子页');
+    assert.equal(s.toolDetailReturnCurrent(), true, '关预览保留工具来源');
+    s.onShellBackTick();
+    assert.equal(s.panelPage, '', '再退出 fileTools');
+    assert.equal(s.sheet, 'files');
+    assert.equal(s.toolDetailReturnCurrent(), true);
+    s.onShellBackTick();
+    assert.equal(s.sheet, 'toolDetail', '最外层最后才回工具详情');
+    assert.equal(s.toolDetailRaw, true);
+    assert.equal(s.toolDetailBodyHeight, 190);
+    assert.equal(s.toolDetailReturnTicket, 0);
+  }
+  for (const page of ['scheduleEdit', 'scheduleHistory', 'scheduleDetail', 'scheduleNew']) {
+    const s = makeState(Shell);
+    const ticket = openOrigin(s, { child: 'sessionSchedule', height: 130 });
+    s.panelPage = page;
+    assert.equal(s.toolDetailReturnRoot(), false, page + ' 不算最外层');
+    assert.equal(s.toolDetailBackStep(), false, page + ' 不得跳过面板子页回详情');
+    s.sheetGoBack();
+    const afterFirst = page === 'scheduleEdit' || page === 'scheduleHistory' ? 'scheduleDetail' : '';
+    assert.equal(s.panelPage, afterFirst, page + ' 先按面板层次返回');
+    assert.equal(s.sheet, 'sessionSchedule', page + ' 不直接离开调度浮窗');
+    assert.equal(s.toolDetailReturnTicket, ticket, page + ' 保留工具来源');
+    if (afterFirst !== '') {
+      s.sheetGoBack();
+      assert.equal(s.panelPage, '', page + ' 再返回任务列表');
+      assert.equal(s.sheet, 'sessionSchedule');
+      assert.equal(s.toolDetailReturnTicket, ticket, '回列表仍保留工具来源');
+    }
+    s.onShellBackTick();
+    assert.equal(s.sheet, 'toolDetail', page + ' 调度最外层返回工具详情');
+    assert.equal(s.toolDetailRaw, true);
+    assert.equal(s.toolDetailBodyHeight, 130);
+    assert.equal(s.toolDetailReturnTicket, 0);
+    assert.equal(s.closeCalls, 0);
+  }
+  {
+    const s = makeState(Shell);
+    openOrigin(s, { child: 'terminal', height: 80 });
+    s.panelPage = 'terminalOptions';
+    assert.equal(s.toolDetailBackStep(), false, '终端更多子页不得跳过并 park');
+    assert.deepEqual(press(s), [], 'terminalOptions PRESS_BACK 不得 dismiss');
+    assert.equal(s.panelPage, '');
+    assert.equal(s.sheet, 'terminal');
+    assert.equal(s.parkCalls, 0, '仅退出更多子页不 park 实时标签');
+    assert.equal(s.toolDetailReturnCurrent(), true);
+    assert.deepEqual(press(s), [], '终端最外层 PRESS_BACK 由 park 后恢复接管');
+    assert.equal(s.parkCalls, 1);
+    assert.equal(s.sheet, 'toolDetail');
+    assert.equal(s.toolDetailRaw, true);
+    assert.equal(s.toolDetailBodyHeight, 80);
+    assert.equal(s.toolDetailReturnTicket, 0);
+  }
+
   // ---------- 待办历史快照：打开复制、离开/返回重算、关闭复位 ----------
   {
     const todoA = { id: 'todo-a', kind: 'job', toolOutput: 'RAW A', todoSnapshot: [
@@ -921,7 +1170,41 @@ if (process.argv.includes('--self-test')) {
       'this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);',
       'this.toolDetailTodo = undefined;')],
     ['清理未复位待办历史', source => mutateInMethod(source, 'clearToolDetail',
-      '    this.toolDetailTodo = undefined;\n', '')]
+      '    this.toolDetailTodo = undefined;\n', '')],
+    ['编辑/投递记录返回未回详情', source => mutateInMethod(source, 'panelBackStep',
+      "this.panelPage = 'scheduleDetail';", "this.panelPage = '';")],
+    ['任务详情/新建返回未回列表', source => mutateInMethod(source, 'panelBackStep',
+      "if (this.panelPage === 'scheduleDetail' || this.panelPage === 'scheduleNew') {\n        this.panelPage = '';",
+      "if (this.panelPage === 'scheduleDetail' || this.panelPage === 'scheduleNew') {\n        this.panelPage = 'scheduleDetail';")],
+    ['终端更多子页未逐级返回', source => mutateInMethod(source, 'panelBackStep',
+      "if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {", 'if (false) {')],
+    ['文件更多子页未逐级返回', source => mutateInMethod(source, 'panelBackStep',
+      "if (this.sheet === 'files' && this.panelPage === 'fileTools') {", 'if (false) {')],
+    ['面板子页被当成工具来源最外层', source => mutateInMethod(source, 'toolDetailReturnRoot',
+      'if (this.panelPage.length > 0) { return false; }', '')],
+    ['顶栏返回跳过面板子页', source => mutateInMethod(source, 'sheetGoBack',
+      'if (this.panelBackStep()) { return; }\n', '')],
+    ['顶栏返回跳过技术子页', source => mutateInMethod(source, 'sheetGoBack',
+      "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { this.closeToolDetailRaw(); return; }\n", '')],
+    ['系统返回跳过面板子页', source => mutateInMethod(source, 'onShellBackTick',
+      'if (this.panelBackStep()) { return; }\n', '')],
+    ['系统返回跳过技术子页', source => mutateInMethod(source, 'onShellBackTick',
+      "if (this.sheet === 'toolDetail' && this.toolDetailRaw) {\n      this.closeToolDetailRaw();\n      return;\n    }\n", '')],
+    ['技术子页打开未清高度', source => mutateInMethod(source, 'openToolDetailRaw',
+      'this.toolDetailBodyHeight = 0;', '')],
+    ['技术子页重复打开清高度', source => mutateInMethod(source, 'openToolDetailRaw',
+      'if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }',
+      'if (!this.toolDetailCurrent(this.toolDetailTicket)) { return; }')],
+    ['技术子页关闭未恢复高度', source => mutateInMethod(source, 'closeToolDetailRaw',
+      'this.toolDetailBodyHeight = this.toolDetailSummaryHeight;', '')],
+    ['技术子页未接管系统返回', source => mutateInMethod(source, 'sheetDismissHandled',
+      "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n", '')],
+    ['面板子页未接管系统返回', source => mutateInMethod(source, 'sheetDismissHandled',
+      'if (this.panelPage.length > 0) { return true; }\n', '')],
+    ['技术子页未显示顶栏返回', source => mutateInMethod(source, 'sheetCanGoBack',
+      "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n", '')],
+    ['面板子页未显示顶栏返回', source => mutateInMethod(source, 'sheetCanGoBack',
+      'if (this.panelPage.length > 0) { return true; }\n', '')]
   ];
   for (const [label, makeMutant] of cases) {
     let mutated;

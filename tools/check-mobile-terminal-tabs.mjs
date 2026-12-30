@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['RefreshTerminal', 'AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
+const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'MoreEntry', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'TerminalOptions', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -92,7 +92,7 @@ function buildHarness(source, sandbox) {
   const methods = extractMethods(source);
   for (const name of [
     'release', 'startTerminal', 'selectTab', 'closeActive', 'confirmRename', 'onClientChanged', 'removeTab', 'syncTab',
-    'revealTab', 'showHistoryToolbar'
+    'revealTab', 'showHistoryToolbar', 'optionsOpen', 'openOptions', 'leaveOptions', 'onPageChanged'
   ]) {
     assert.ok(methods.some(m => new RegExp('\\b' + name + '\\(').test(m)), 'panel missing ' + name);
   }
@@ -168,6 +168,7 @@ function makeSandbox(instances) {
 
 function makePanel(Harness) {
   const h = new Harness();
+  h.page = '';
   h.sessionId = 'S';
   h.hostId = '';
   h.watchToken = 0; h.agents = []; h.bundle = ''; h.bundleStatus = '';
@@ -998,6 +999,75 @@ async function runLogic(source) {
     assert.equal(h.phase, 'idle');
     assert.equal(h.showHistoryToolbar(), false);
   }
+
+  // 终端主视图与更多页：page 双向切换、重命名与 shell 状态保护、挂起改名不提前结束。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.handleAction();
+    await settle();
+    const tab = h.tabs[0];
+    const client = tab.client;
+    client.emitReady('output');
+    assert.equal(h.optionsOpen(), false);
+    assert.equal(h.page, '');
+    h.leaveOptions();
+    assert.equal(h.page, '');
+    h.startRename();
+    h.leaveOptions();
+    assert.equal(h.editingId, tab.id, 'leave from main view keeps rename editor');
+    h.cancelRename();
+    assert.equal(h.editingId, '');
+    h.openOptions();
+    assert.equal(h.optionsOpen(), true);
+    assert.equal(h.page, 'terminalOptions');
+    assert.equal(h.activeId, tab.id);
+    assert.equal(h.tabs.length, 1);
+
+    h.toggleShells();
+    await settle();
+    assert.equal(h.shellMode, 'ready');
+    h.startRename();
+    h.onPageChanged();
+    assert.equal(h.editingId, tab.id, 'options page keeps rename editor');
+    assert.equal(h.shellMode, 'ready', 'options page keeps shell list');
+    h.page = '';
+    h.onPageChanged();
+    assert.equal(h.editingId, '', 'leaving options cancels rename');
+    assert.equal(h.renameDraft, '');
+    assert.equal(h.shellMode, '', 'leaving options hides shell options');
+    assert.equal(h.shellOptions.length, 0);
+    assert.equal(h.tabs.length, 1);
+    assert.equal(client.stopCalls, 0);
+
+    h.openOptions();
+    h.startRename();
+    h.leaveOptions();
+    assert.equal(h.page, '');
+    assert.equal(h.editingId, '', 'back from options cancels rename');
+    assert.equal(h.optionsOpen(), false);
+    h.openOptions();
+    h.startRename();
+    h.setRenameDraft(tab.id, '请求中');
+    const pending = Promise.withResolvers();
+    client.renameHandler = () => pending.promise;
+    h.confirmRename();
+    assert.equal(h.renaming, true);
+    h.leaveOptions();
+    assert.equal(h.page, '');
+    assert.equal(h.editingId, tab.id, 'pending rename survives leaving options');
+    h.openOptions();
+    assert.equal(h.optionsOpen(), false, 'renaming refuses opening more page');
+    assert.equal(h.page, '');
+    pending.resolve(true);
+    await settle();
+    assert.equal(tab.title, '请求中');
+    assert.equal(h.renaming, false);
+    assert.equal(h.editingId, '');
+    h.openOptions();
+    assert.equal(h.optionsOpen(), true);
+    h.release();
+  }
 }
 
 function verifyStatic(source, table) {
@@ -1012,7 +1082,8 @@ function verifyStatic(source, table) {
     'mobile_terminal_default_title', 'mobile_terminal_new', 'mobile_terminal_limit_reached', 'mobile_terminal_limit_hint',
     'mobile_terminal_tab_accessibility', 'mobile_terminal_rename', 'mobile_terminal_rename_accessibility',
     'mobile_terminal_rename_placeholder', 'mobile_terminal_rename_confirm', 'mobile_terminal_rename_cancel',
-    'mobile_terminal_rename_error_empty', 'mobile_terminal_rename_error_long', 'mobile_terminal_rename_error_failed'
+    'mobile_terminal_rename_error_empty', 'mobile_terminal_rename_error_long', 'mobile_terminal_rename_error_failed',
+    'mobile_terminal_more', 'mobile_terminal_more_accessibility', 'mobile_terminal_back'
   ]) assert.ok(names.has(name), 'missing ' + name);
   assert.match(source, /const MAX_TERMINALS: number = 8;/);
   assert.match(source, /parkForReturn\?: \(\) => boolean = undefined;/, 'shelf exposes return parking hook');
@@ -1026,6 +1097,40 @@ function verifyStatic(source, table) {
   assert.match(mount, /shelf\.matches\(this.sessionId, this.hostId, this.revision\)/);
   assert.match(source, /mobile_terminal_minimize/);
   assert.match(source, /mobile_terminal_resume|this\.dismiss\(\)/);
+  assert.match(source, /@Link @Watch\('onPageChanged'\) page: string;/, 'panel page link');
+  assert.match(source, /private optionsOpen\(\): boolean \{\s*return this\.page === 'terminalOptions';\s*\}/, 'more page predicate');
+  assert.match(source, /private openOptions\(\): void \{\s*if \(this\.renaming\) return;\s*this\.page = 'terminalOptions';\s*\}/, 'more entry guard');
+  assert.match(source, /private leaveOptions\(\): void \{\s*if \(!this\.optionsOpen\(\)\) return;\s*if \(this\.editingId\.length > 0\) \{ this\.cancelRename\(\); \}\s*this\.page = '';\s*\}/, 'more back restores main view');
+  assert.match(source, /private onPageChanged\(\): void \{\s*if \(this\.optionsOpen\(\)\) return;\s*if \(this\.editingId\.length > 0\) \{ this\.cancelRename\(\); \}\s*this\.hideShells\(\);\s*\}/, 'external page change closes editors and shells');
+  const more = sliceBlock(source, 'MoreEntry() {');
+  assert.match(more, /\.enabled\(!this\.renaming\)/, 'more entry disabled while renaming');
+  assert.match(more, /accessibilityText\(\$r\('app\.string\.mobile_terminal_more_accessibility'\)\)/, 'more entry accessibility');
+  assert.match(more, /\.onClick\(\(\): void => \{ this\.openOptions\(\); \}\)/, 'more entry opens options');
+  const options = sliceBlock(source, 'TerminalOptions() {');
+  assert.doesNotMatch(options, /mobile_terminal_back|leaveOptions\(\)/, 'duplicate back button removed from more page');
+  assert.doesNotMatch(options, /Button\(\$r\('app\.string\.mobile_terminal_(rename|shell|prev|next|clear|reconnect)'\)/, 'options actions use full rows instead of old compact buttons');
+  for (const handler of ['this.startRename()', 'this.toggleShells()', 'this.launchShell(shell)', 'this.recallPrevious()',
+    'this.recallNext()', 'this.clearDisplay()', 'this.reconnectAction(this.activeTab())']) {
+    assert.ok(options.includes(handler), 'missing option action ' + handler);
+  }
+  assert.ok((options.match(/\.constraintSize\(\{ minHeight: 52 \}\)/g) ?? []).length >= 8, 'option actions are full-height rows');
+  assert.ok(options.includes('this.ShellOptions') === false && options.includes('this.ShellButton') === false, 'shell controls are inline rows');
+  assert.ok(options.includes('this.changeBundle()'), 'agent feature toggle lives in more page');
+  assert.match(options, /if \(this\.phase === 'ready' && this\.followEnd && !this\.confirmReturn\)/, 'refresh visibility guard');
+  assert.match(options, /\.id\('mobile-terminal-refresh'\)/, 'refresh retained in more page');
+  assert.match(options, /\.accessibilityText\(\$r\('app\.string\.mobile_terminal_refresh'\)\)/, 'refresh accessibility retained');
+  assert.match(options, /\.onClick\(this\.reconnectAction\(this\.activeTab\(\)\)\)/, 'refresh reconnects active tab');
+  const buildBlock = sliceBlock(source, 'build() {');
+  assert.match(buildBlock, /Stack\(\{ alignContent: Alignment\.TopStart \}\)/, 'terminal panel uses stacked main and more views');
+  assert.match(buildBlock, /this\.MoreEntry\(\)/, 'more entry reachable with and without tabs');
+  assert.match(buildBlock, /this\.TerminalOptions\(\)/, 'more view mounted in panel');
+  assert.match(buildBlock, /\.opacity\(this\.optionsOpen\(\) \? 0 : 1\)/, 'main view fades behind more page');
+  assert.match(buildBlock, /\.hitTestBehavior\(this\.optionsOpen\(\) \? HitTestMode\.BLOCK_DESCENDANTS : HitTestMode\.Default\)/, 'main view blocks input behind more page');
+  assert.match(buildBlock, /\.clip\(true\)/, 'sliding views stay clipped');
+  assert.match(options, /\.opacity\(this\.optionsOpen\(\) \? 1 : 0\)/, 'more page hidden until opened');
+  assert.match(options, /\.hitTestBehavior\(this\.optionsOpen\(\) \? HitTestMode\.Default : HitTestMode\.BLOCK_DESCENDANTS\)/, 'hidden more page blocks input');
+  assert.doesNotMatch(buildBlock, /this\.ShellButton\(\)|this\.ShellOptions\(\)|RefreshTerminal/, 'main view keeps only terminal output and status');
+  assert.doesNotMatch(options, /RefreshTerminal/, 'legacy refresh helper removed');
   assert.match(source, /Text\('\+'\)/, 'plus button retained');
   assert.match(source, /\.maxLength\(TITLE_LIMIT\)/, 'rename input uses shared title limit');
   assert.match(source, /current\.rename\(value\)\.then\(\(ok: boolean\): void =>/, 'rename waits for backend boolean');
@@ -1035,7 +1140,7 @@ function verifyStatic(source, table) {
   assert.match(source, /ForEach\(\[this\.activeId\], \(tabId: string\) =>/, 'composer keyed by active tab');
   assert.match(source, /if \(tabId !== this\.activeId\) return;/, 'stale draft guarded by tab id');
   assert.match(source, /tab\.id \+ ':' \+ tab\.title \+ ':' \+ tab\.phase/, 'tab chip key tracks title and status');
-  assert.match(source, /import \{ FrameCallback \} from '@kit\.ArkUI';/, 'frame callback import');
+  assert.match(source, /import \{ FrameCallback, curves \} from '@kit\.ArkUI';/, 'frame callback and curve import');
   assert.match(source, /List\(\{ space: 6, scroller: this\.tabScroller \}\)/, 'horizontal tab List uses scroller');
   assert.match(source, /ListItem\(\) \{\s*this\.TerminalTabChip\(tab\)/, 'each tab chip is a ListItem');
   assert.match(source, /\.listDirection\(Axis\.Horizontal\)/, 'tab List scrolls horizontally');
@@ -1055,14 +1160,17 @@ function verifyStatic(source, table) {
     assert.ok(sliceBlock(source, marker).includes(call), 'missing reveal in ' + marker);
   }
   assert.doesNotMatch(sliceBlock(source, 'private onClientChanged('), /revealTab/, 'output updates never scroll tabs');
-  const statusBlock = source.slice(source.indexOf('Text(this.statusLabel())'), source.indexOf('if (this.showHistoryToolbar())'));
+  const statusStart = source.indexOf('Text(this.statusLabel())');
+  const statusBlock = source.slice(statusStart, source.indexOf('Blank()', statusStart));
   assert.ok(statusBlock.length > 0 && statusBlock.includes('Light.TEXT'), 'status text block');
   assert.doesNotMatch(statusBlock, /maxLines|textOverflow/, 'status must stay fully readable');
-  assert.match(statusBlock, /\.width\('100%'\)/, 'status uses full width');
-  assert.ok(statusBlock.includes('this.RefreshTerminal()'), 'cleared screen keeps refresh in the status row');
-  assert.ok(sliceBlock(source, 'if (this.showHistoryToolbar())').includes('this.RefreshTerminal()'),
-    'active transcript keeps refresh');
-  assert.match(source, /if \(this\.showHistoryToolbar\(\)\) \{/, 'toolbar only rendered when useful');
+  assert.match(statusBlock, /Text\(this\.statusLabel\(\)\)\.layoutWeight\(1\)/, 'status shares full row width');
+  assert.match(statusBlock, /\.width\('100%'\)\.alignItems\(VerticalAlign\.Center\)/, 'status row uses full width');
+  assert.doesNotMatch(statusBlock, /mobile-terminal-refresh|RefreshTerminal/, 'main status keeps only resume/reconnect');
+  assert.ok(statusBlock.includes('this.resumeOutput()'), 'reading view keeps jump-to-latest in status row');
+  assert.ok(statusBlock.includes('this.reconnectAction(this.activeTab())'), 'disconnected states keep reconnect in status row');
+  assert.match(source, /if \(this\.showHistoryToolbar\(\) && \(this\.historyCount > 0 \|\| this\.browsing\)\) \{/, 'history navigation only rendered when useful');
+  assert.ok(options.includes('$r(\'app.string.mobile_terminal_prev\')') && options.includes('$r(\'app.string.mobile_terminal_next\')'), 'history navigation lives in more page');
   assert.match(sliceBlock(source, 'private showHistoryToolbar()'),
     /phase === 'idle' \|\| this\.phase === 'closed'/, 'idle and closed hide toolbar');
   assert.match(source, /\.systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \? accentTint\(\) : dangerTint\(\)\)\)/,
@@ -1110,6 +1218,18 @@ async function main() {
     const noToolbarGuard = panel.replace("if (this.phase === 'idle' || this.phase === 'closed') return false;", '');
     assert.notEqual(noToolbarGuard, panel);
     await assert.rejects(runLogic(noToolbarGuard), /closed hides toolbar/);
+    const openWhileRenaming = panel.replace('if (this.renaming) return;\n    this.page = \'terminalOptions\';', 'this.page = \'terminalOptions\';');
+    assert.notEqual(openWhileRenaming, panel);
+    await assert.rejects(runLogic(openWhileRenaming), /renaming refuses opening more page/);
+    const leaveOnMain = panel.replace('if (!this.optionsOpen()) return;\n    if (this.editingId.length > 0)', 'if (this.editingId.length > 0)');
+    assert.notEqual(leaveOnMain, panel);
+    await assert.rejects(runLogic(leaveOnMain), /leave from main view keeps rename editor/);
+    const pageChangeWhileOpen = panel.replace('if (this.optionsOpen()) return;', 'if (false) return;');
+    assert.notEqual(pageChangeWhileOpen, panel);
+    await assert.rejects(runLogic(pageChangeWhileOpen), /options page keeps rename editor/);
+    const shellLeak = panel.replace('if (this.editingId.length > 0) { this.cancelRename(); }\n    this.hideShells();', 'if (this.editingId.length > 0) { this.cancelRename(); }');
+    assert.notEqual(shellLeak, panel);
+    await assert.rejects(runLogic(shellLeak), /leaving options hides shell options/);
   }
   console.log('PASS mobile terminal tabs: manual open, up to 8 tabs, switch/ack isolation, rename states, close retry, release, tab reveal and status toolbar');
 }

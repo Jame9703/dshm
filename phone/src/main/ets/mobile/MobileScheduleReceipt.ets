@@ -1,7 +1,7 @@
 import { ToolState, TrajectoryKind } from 'appstate';
 import type { TrajectoryItem } from 'appstate';
 import { getArray, getBoolean, getString, isRecord, parseJson } from 'connection';
-import { scheduleTime, scheduleFrequency } from './MobileSchedulePanel';
+import { scheduleTime } from './MobileSchedulePanel';
 import { taskForSession } from './MobileScheduleClient';
 import type { MobileSchedule } from './MobileScheduleClient';
 import { maskedDisplay } from './MobileSecretDisplay';
@@ -66,35 +66,33 @@ export struct MobileScheduleReceipt {
     return $r('app.string.schedule_receipt_error');
   }
 
+  private shortStatus(task: MobileSchedule): Resource {
+    if (task.status === 'paused') { return $r('app.string.schedule_receipt_paused'); }
+    if (task.status === 'ended') { return $r('app.string.schedule_receipt_ended'); }
+    return $r('app.string.schedule_receipt_active');
+  }
+
   build() {
     Column({ space: 8 }) {
       if (this.value.tasks.length === 0) {
         Text(this.note()).fontSize(14).fontColor(Light.TEXT_SECONDARY)
       } else {
-        Text($r('app.string.schedule_receipt_snapshot')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
         ForEach(this.value.tasks, (task: MobileSchedule, index: number) => {
           if (index > 0) { Divider().strokeWidth(0.5).color(Light.HAIRLINE) }
-          Row({ space: 8 }) {
-            Text(maskedDisplay(task.title)).fontSize(15).fontWeight(500).fontColor(Light.TEXT)
-              .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(task.status === 'paused' ? $r('app.string.schedule_receipt_paused') :
-              task.status === 'ended' ? $r('app.string.schedule_receipt_ended') : $r('app.string.schedule_receipt_active'))
-              .fontSize(12).fontColor(Light.TEXT_SECONDARY)
-          }.width('100%')
-          if (this.value.outcome !== 'list') {
-            Text(maskedDisplay(task.prompt)).fontSize(14).lineHeight(21).fontColor(Light.TEXT)
-              .width('100%').copyOption(CopyOptions.LocalDevice)
-          }
-          if (task.count > 1) {
-            Text($r('app.string.mobile_schedule_total', task.count)).fontColor(Light.TEXT_SECONDARY).fontSize(12)
-          }
-          Row({ space: 8 }) {
-            Text(scheduleFrequency(task))
-              .fontSize(12).fontColor(Light.TEXT_SECONDARY)
-            Text(scheduleTime(task.scheduledAt)).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+          Row({ space: 10 }) {
+            Column({ space: 3 }) {
+              Text(maskedDisplay(task.title)).fontSize(15).fontWeight(500).fontColor(Light.TEXT)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Row({ space: 8 }) {
+                Text(this.shortStatus(task)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+                Text(scheduleTime(task.scheduledAt)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+                  .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%')
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
             if (this.manageable) {
-              Button($r('app.string.schedule_receipt_manage')).height(36).fontSize(13).fontColor(Light.ACCENT)
-                .backgroundColor(Color.Transparent).padding({ left: 6, right: 6 })
+              Button($r('app.string.schedule_receipt_manage')).height(32).fontSize(13).fontColor(Light.ACCENT)
+                .backgroundColor(Color.Transparent).padding({ left: 4, right: 4 })
                 .onClick((): void => { this.onManage(task.id); })
             }
           }.width('100%')

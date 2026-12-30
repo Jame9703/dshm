@@ -58,7 +58,7 @@
     },
     {
       "name": "mobile_schedule_retry",
-      "value": "刷新"
+      "value": "重试"
     },
     {
       "name": "mobile_schedule_paused",

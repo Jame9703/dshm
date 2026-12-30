@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "mobile_sheet_page_schedule_detail",
+      "value": "任务详情"
+    },
+    {
+      "name": "mobile_sheet_page_schedule_edit",
+      "value": "编辑任务"
+    },
+    {
+      "name": "mobile_sheet_page_schedule_new",
+      "value": "新建任务"
+    },
+    {
+      "name": "mobile_sheet_page_schedule_history",
+      "value": "投递记录"
+    },
+    {
+      "name": "mobile_sheet_page_terminal_options",
+      "value": "更多"
+    },
+    {
+      "name": "mobile_sheet_page_file_tools",
+      "value": "更多"
+    },
+    {
+      "name": "mobile_sheet_page_tool_raw",
+      "value": "技术详情"
+    }
+  ]
+}

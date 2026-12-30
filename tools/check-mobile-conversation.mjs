@@ -3485,10 +3485,58 @@ function verifyLiveAssistant(source) {
   assert.equal(reasoningRepeat.inst.growCount, 1, '仅思考可见时也触发布局增长');
 }
 
+function verifyPanelPages(shell) {
+  const layer = block(shell, '  FeatureSheetLayer() {', '\n  }');
+  assert.match(layer, /this\.sheet === 'sessionSchedule'\) \{[\s\S]*?MobileSchedulePanel\(\{\s*page: \$panelPage,/,
+    '调度浮窗需把新 schedule 子页绑定到统一返回');
+  assert.match(layer, /this\.sheet === 'terminal' && this\.detailOpen[\s\S]*?MobileTerminalPanel\(\{\s*page: \$panelPage,/,
+    '终端浮窗需把更多子页绑定到统一返回');
+  const browser = block(shell, '  WorkspaceBrowserBody() {', '\n  }');
+  assert.ok(browser.includes("toolsOpen: this.panelPage === 'fileTools',") &&
+    browser.includes("onTools: (open: boolean): void => { this.panelPage = open ? 'fileTools' : ''; },"),
+    '文件阅读器需双向同步更多子页');
+  const title = block(shell, '  private sheetTitle(): string {', '\n  }');
+  for (const [sheet, page, key] of [
+    ['terminal', 'terminalOptions', 'mobile_sheet_page_terminal_options'],
+    ['sessionSchedule', 'scheduleDetail', 'mobile_sheet_page_schedule_detail'],
+    ['sessionSchedule', 'scheduleEdit', 'mobile_sheet_page_schedule_edit'],
+    ['sessionSchedule', 'scheduleNew', 'mobile_sheet_page_schedule_new'],
+    ['sessionSchedule', 'scheduleHistory', 'mobile_sheet_page_schedule_history'],
+    ['files', 'fileTools', 'mobile_sheet_page_file_tools']
+  ]) {
+    assert.ok(title.includes("if (this.panelPage === '" + page + "') {") && title.includes(key),
+      '浮窗子页标题缺失: ' + sheet + '/' + page);
+  }
+  assert.match(title, /this\.sheet === 'toolDetail'\) \{\s*if \(this\.toolDetailRaw\) \{\s*return localized\(getContext\(this\), \$r\('app\.string\.mobile_sheet_page_tool_raw'\)\);\s*\}/,
+    '工具原始数据技术子页需独立标题');
+  const back = block(shell, '  private panelBackStep(): boolean {', '\n  }');
+  const Panel = runInNewContext(stripTypeScriptTypes('class Panel {\n' + back + '\n}\nPanel'), {});
+  const state = new Panel();
+  const step = (sheet, page) => {
+    state.sheet = sheet;
+    state.panelPage = page;
+    return state.panelBackStep();
+  };
+  assert.equal(step('sessionSchedule', 'scheduleEdit'), true);
+  assert.equal(state.panelPage, 'scheduleDetail', '编辑任务返回任务详情');
+  assert.equal(step('sessionSchedule', 'scheduleHistory'), true);
+  assert.equal(state.panelPage, 'scheduleDetail', '投递记录返回任务详情');
+  assert.equal(step('sessionSchedule', 'scheduleDetail'), true);
+  assert.equal(state.panelPage, '', '任务详情返回列表');
+  assert.equal(step('sessionSchedule', 'scheduleNew'), true);
+  assert.equal(state.panelPage, '', '新建任务返回列表');
+  assert.equal(step('sessionSchedule', ''), false, '调度主列表交回原返回流程');
+  assert.equal(step('terminal', 'terminalOptions'), true);
+  assert.equal(state.panelPage, '', '终端更多返回主页面');
+  assert.equal(step('files', 'fileTools'), true);
+  assert.equal(state.panelPage, '', '文件更多返回主页面');
+  assert.equal(step('toolDetail', 'fileTools'), false, '非面板浮窗不消费面板返回');
+}
+
 async function verifyNavigation(shell) {
   const funcs = ['imeLayoutOpen', 'syncRootKeyboardOpen', 'releaseImeUnderlayHold', 'cancelImeUnderlayTimer', 'onChromeLayoutChanged', 'showSelectedConversation', 'beginDetailOpen',
     'openSession', 'openSubagentSession', 'closeDetail', 'clearLocatedMessage', 'flushSnapshotNow',
-    'onShellBackTick'].map(n => block(shell, '  private ' + n + '(', '\n  }'));
+    'panelBackStep', 'onShellBackTick'].map(n => block(shell, '  private ' + n + '(', '\n  }'));
   const log = [];
   const state = runInNewContext(stripTypeScriptTypes('new class {\n' + funcs.join('\n') + '\n}'), {
     TAB_SESSIONS: 'sessions', TAB_TASKS: 'tasks', clearTimeout() {},
@@ -3500,7 +3548,8 @@ async function verifyNavigation(shell) {
   Object.assign(state, {
     readingEntryId: '', readTimer: -1, keyboardOpen: false, syncPendingSheet() {},
     snap: snap(), pendingSnapshot: snap(), snapshotFlushTimer: 77, active: true, scanMode: '',
-    tab: 'sessions', detailOpen: false, sheet: '', hostPickerOpen: false, featureSheetVisible: false,
+    tab: 'sessions', detailOpen: false, sheet: '', panelPage: '', toolDetailRaw: false, changeFileTicket: 0,
+    hostPickerOpen: false, featureSheetVisible: false,
     cancelComposerFocusRestore() {}, cancelDictation() {}, dictationActive() {return false;}, cancelSessionPressPrefetch() {}, clearSessionPressTimers() {},
     cancelSessionSearchTimers() {}, syncHomeViewportCompact() {}, stopReadAloud() {}, resetSheetState() { this.sheet = ''; this.resets = (this.resets ?? 0) + 1; }, onNeedLightChrome() {},
     hub: {snapshot: snap, cancelPressPrefetch() {}, selectSession: select, selectSubagent: (parent, child) => select(child), async refreshGoal() {}},
@@ -4175,6 +4224,7 @@ verifySheetKeyboard(page);
 await verifyReadingAck(page);
 verifyFirstHistory(page);
 verifyComposerHeight(page);
+verifyPanelPages(page);
 await verifyNavigation(page);
 await run(page, models);
 verifyComplexRows(page, helpers);
@@ -4209,6 +4259,10 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => verifyTodoPairing(page, mutant), assert.AssertionError, '未检出待办严格比较回归 ' + label);
   }
   assert.throws(() => verifySheetKeyboard(page.replace('this.sheetGuardArmed = fresh;', 'this.sheetGuardArmed = false;')), /同处连击/);
+  assert.throws(() => verifyPanelPages(page.replace("this.panelPage = 'scheduleDetail';", "this.panelPage = '';")), assert.AssertionError,
+    '未检出编辑/投递记录返回跳级');
+  assert.throws(() => verifyPanelPages(page.replace("page: $panelPage,", '')), assert.AssertionError,
+    '未检出调度面板子页绑定丢失');
   assert.throws(() => verifySheetKeyboard(page.replace('this.featureSheetVisible || !this.sheetDismissing', 'false')), /旧面板不能提前解除新面板的布局约束/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.restoreComposerFocus(true);', '')), /退场开始/);
   assert.throws(() => verifySheetKeyboard(page.replace('this.imeUnderlayHeight = this.shellHeight;', '')), /512/);

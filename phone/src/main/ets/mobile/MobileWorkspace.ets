@@ -6,7 +6,7 @@ import { fileArtwork } from './MobileFileArtwork';
 import { MobileTablePreview } from './MobileTablePreview';
 import { MobileOfficePreview } from './MobileOfficePreview';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
-import { FrameCallback } from '@kit.ArkUI';
+import { FrameCallback, curves } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
 import type { FileNode, FilePreview } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
@@ -258,6 +258,9 @@ export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
   @Prop sent: boolean = false;
   @Prop searchOnly: boolean = false;
+  @Prop @Watch('onToolsPage') toolsOpen: boolean = false;
+  onToolsHeight?: (height: number) => void;
+  onTools: (open: boolean) => void = (_open: boolean): void => {};
   onCloseSearch: () => void = (): void => {};
   @Prop readOnly: boolean = false;
   @Prop loading: boolean = false;
@@ -277,6 +280,7 @@ export struct MobileFileReader {
   onPageRequest: (line: number) => void = (_line: number): void => {};
   @State private table: boolean = false;
   private rawTablePath: string = '';
+  private rawMarkdownPath: string = '';
   @State private markdown: boolean = false;
   @State private lineCount: number = 0;
   private lines: string[] = [];
@@ -359,8 +363,17 @@ export struct MobileFileReader {
     return index + (this.page.startLine ?? 1);
   }
 
+  private onToolsPage(): void {
+    if (this.toolsOpen && this.finding) this.closeFind();
+  }
+
+  private fileToolsEnabled(): boolean {
+    return !this.searchOnly && !this.sent;
+  }
+
   private onPage(): void {
     if (this.pdfControlsPath !== this.page.path || !this.pdf()) { this.pdfControlsPath = ''; }
+    if (this.rawMarkdownPath !== this.page.path) { this.rawMarkdownPath = ''; }
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
     this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
     const lines: string[] = fileLines(this.page.text);
@@ -384,7 +397,7 @@ export struct MobileFileReader {
       }
       return;
     }
-    this.markdown = this.canRender() && (this.page.focusLine ?? 0) <= 1;
+    this.markdown = !this.rawMarkdownPath && this.canRender() && (this.page.focusLine ?? 0) <= 1;
     this.locateLine();
   }
 
@@ -663,9 +676,188 @@ export struct MobileFileReader {
       .onClick(action)
   }
 
-  build() {
+  private toolsHas(kind: string): boolean {
+    if (kind === 'copyPath') return !this.sent;
+    if (kind === 'copyPage') return !this.table && this.page.text.length > 0;
+    if (kind === 'render') return this.canRender();
+    if (kind === 'sheet') return this.spreadsheet() && this.page.kind !== PreviewKind.BINARY;
+    if (kind === 'edit') return this.canEditOfficeCopy();
+    if (kind === 'save') return !this.page.note && this.pdfControlsPath !== this.page.path;
+    return false;
+  }
+
+  private toolsDividerAfter(kind: string): boolean {
+    const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save'];
+    let seen = false;
+    for (let i = 0; i < order.length; i++) {
+      const key: string = order[i];
+      if (key === kind) {
+        seen = true;
+      } else if (seen && this.toolsHas(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Builder
+  FileToolsRow(icon: Resource, label: Resource, enabled: boolean, divider: boolean, action: () => void) {
+    Column() {
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(icon)
+            .fontSize(18)
+            .fontColor([Light.ICON])
+        }
+        .width(28)
+        .height(28)
+        Text(label)
+          .fontSize(15)
+          .fontWeight(500)
+          .fontColor(Light.TEXT)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+      .enabled(enabled)
+      .opacity(enabled ? 1 : 0.4)
+      .accessibilityGroup(true)
+      .onClick(action)
+      if (divider) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(Light.DIVIDER)
+          .margin({ left: 56, right: 16 })
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  MinimalHeader() {
+    Row({ space: 4 }) {
+      if (!this.table && this.page.text.length > 0) {
+        this.FindButton($r('sys.symbol.magnifyingglass'), $r('app.string.mobile_find_file'), 'open',
+          (): void => { this.openFind(); })
+      }
+      Blank()
+      Button($r('app.string.mobile_file_more'))
+        .fontSize(13)
+        .height(40)
+        .padding({ left: 12, right: 12 })
+        .fontColor(Light.ACCENT)
+        .backgroundColor(Color.Transparent)
+        .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+        .focusOnTouch(false)
+        .onClick((): void => {
+          // Reserve the menu's natural height before the sheet begins to shrink.
+          let rows: number = 0;
+          for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save']) {
+            if (this.toolsHas(key)) { rows++; }
+          }
+          this.onToolsHeight?.(rows * 53);
+          this.onTools(true);
+        })
+    }
+    .width('100%')
+    .visibility(this.finding ? Visibility.Hidden : Visibility.Visible)
+  }
+
+  @Builder
+  ToolsPage() {
+    Scroll() {
+      Column() {
+        if (this.toolsHas('copyPath')) {
+          this.FileToolsRow($r('sys.symbol.link'), $r('app.string.mobile_files_copy_path'), true,
+            this.toolsDividerAfter('copyPath'), (): void => {
+              copyMobileText(this.getUIContext(), this.page.path);
+              this.onTools(false);
+            })
+        }
+        if (this.toolsHas('copyPage')) {
+          this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_files_copy_page'), true,
+            this.toolsDividerAfter('copyPage'), (): void => {
+              copyMobileText(this.getUIContext(), this.page.text);
+              this.onTools(false);
+            })
+        }
+        if (this.toolsHas('render')) {
+          if (this.markdown) {
+            this.FileToolsRow($r('sys.symbol.textformat'), $r('app.string.mobile_file_tools_raw'), true,
+              this.toolsDividerAfter('render'), (): void => {
+                this.rawMarkdownPath = this.page.path;
+                this.markdown = false;
+                this.locateLine();
+                this.onTools(false);
+              })
+          } else {
+            this.FileToolsRow($r('sys.symbol.textformat'), $r('app.string.mobile_file_tools_formatted'), true,
+              this.toolsDividerAfter('render'), (): void => {
+                this.rawMarkdownPath = '';
+                this.markdown = true;
+                this.onTools(false);
+              })
+          }
+        }
+        if (this.toolsHas('sheet')) {
+          if (this.table) {
+            this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_file_tools_raw'), true,
+              this.toolsDividerAfter('sheet'), (): void => {
+                this.rawTablePath = this.page.path;
+                this.table = false;
+                this.locateLine();
+                this.onTools(false);
+              })
+          } else {
+            this.FileToolsRow($r('sys.symbol.list_bullet'), $r('app.string.mobile_file_tools_table'), true,
+              this.toolsDividerAfter('sheet'), (): void => {
+                this.rawTablePath = '';
+                this.table = true;
+                this.onTools(false);
+              })
+          }
+        }
+        if (this.toolsHas('edit')) {
+          this.FileToolsRow($r('sys.symbol.square_and_pencil'), $r('app.string.mobile_files_edit_copy'), true,
+            this.toolsDividerAfter('edit'), (): void => {
+              this.requestEditOfficeCopy(this.page.path);
+              this.onTools(false);
+            })
+        }
+        if (this.toolsHas('save')) {
+          this.FileToolsRow($r('sys.symbol.arrow_down'), $r('app.string.mobile_files_save_original'),
+            !this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216,
+            this.toolsDividerAfter('save'), (): void => {
+              this.onSaveFile();
+              this.onTools(false);
+            })
+        }
+      }
+      .width('100%')
+      .backgroundColor(Light.SURFACE_ELEVATED)
+      .borderRadius(16)
+      .clip(true)
+      .onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })
+    }
+    .align(Alignment.TopStart)
+    .scrollBar(BarState.Auto)
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, bottom: 12 })
+  }
+
+  @Builder
+  ReaderPage() {
     Column({ space: 9 }) {
-      Row({ space: 3 }) {
+      if (this.fileToolsEnabled()) {
+        this.MinimalHeader()
+      } else {
+        Row({ space: 3 }) {
         Button({ type: ButtonType.Circle }) {
           WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: Light.TEXT_SECONDARY })
         }
@@ -716,6 +908,7 @@ export struct MobileFileReader {
       }
       .width('100%')
       .visibility(this.searchOnly || this.finding || (this.sent && this.page.kind === PreviewKind.BINARY) ? Visibility.None : Visibility.Visible)
+      }
       if (this.finding) {
         this.FindBar()
       }
@@ -812,7 +1005,8 @@ export struct MobileFileReader {
       } else {
         Blank()
       }
-      if (!this.searchOnly && !this.pdf() && !this.office() && !this.table) {
+      if (!this.searchOnly && !this.pdf() && !this.office() && !this.table &&
+        (this.page.previousLine !== undefined || this.page.nextLine !== undefined)) {
         MobileSheetActions({ actionHeight: 40 }) {
           Row() {
             if (this.page.previousLine !== undefined) {
@@ -847,6 +1041,7 @@ export struct MobileFileReader {
       if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
+            if (!this.fileToolsEnabled()) {
             Button() {
               Text($r('app.string.mobile_files_save_original'))
                 .fontSize(15)
@@ -860,6 +1055,7 @@ export struct MobileFileReader {
             .systemMaterial(actionButtonMaterial(neutralTint()))
             .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
             .onClick((): void => { this.onSaveFile(); })
+            }
             Button() {
               Text(this.sent ? $r('app.string.mobile_sent_doc_reuse') :
                 this.spreadsheet() || this.office() ? $r('app.string.mobile_table_attach') : $r('app.string.mobile_files_attach'))
@@ -882,5 +1078,43 @@ export struct MobileFileReader {
     .width('100%')
     .height('100%')
     .padding({ left: 14, right: 14, bottom: 12 })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column() {
+        this.ReaderPage()
+      }
+      .width('100%')
+      .height('100%')
+      .translate({ x: this.fileToolsEnabled() && this.toolsOpen ? '-28%' : '0%' })
+      .scale({
+        x: this.fileToolsEnabled() && this.toolsOpen ? 0.96 : 1,
+        y: this.fileToolsEnabled() && this.toolsOpen ? 0.96 : 1
+      })
+      .opacity(this.fileToolsEnabled() && this.toolsOpen ? 0 : 1)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.fileToolsEnabled() && this.toolsOpen ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+      .enabled(!(this.fileToolsEnabled() && this.toolsOpen))
+      if (this.fileToolsEnabled()) {
+        Column() {
+          this.ToolsPage()
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.toolsOpen ? '0%' : '28%' })
+        .scale({
+          x: this.toolsOpen ? 1 : 0.96,
+          y: this.toolsOpen ? 1 : 0.96
+        })
+        .opacity(this.toolsOpen ? 1 : 0)
+        .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+        .hitTestBehavior(this.toolsOpen ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+        .enabled(this.toolsOpen)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true)
   }
 }

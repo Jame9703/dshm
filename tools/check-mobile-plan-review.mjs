@@ -154,7 +154,7 @@ function checkSearch(preview, reader) {
   assert.match(reader, /if \(this.searchOnly\) this.openFind\(\)/);
   assert.match(reader, /if \(this.searchOnly\) this.onCloseSearch\(\)/);
   assert.match(reader, /if \(!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path\) \{\s+MobileSheetActions/);
-  assert.match(reader, /if \(!this.searchOnly && !this.pdf\(\) && !this.office\(\) && !this.table\)/);
+  assert.match(reader, /if \(!this\.searchOnly && !this\.pdf\(\) && !this\.office\(\) && !this\.table &&\s+\(this\.page\.previousLine !== undefined \|\| this\.page\.nextLine !== undefined\)\)/);
 }
 const preview = read('ets/mobile/MobilePlanPreview.ets');
 const reader = read('ets/mobile/MobileWorkspace.ets');
@@ -453,7 +453,7 @@ checkPlanWidget(preview);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkSearch(preview.replace('readOnly: true','readOnly: false'),reader),assert.AssertionError);
   assert.throws(()=>checkSearch(preview,reader.replaceAll('!this.searchOnly && ','')),assert.AssertionError);
-  assert.throws(()=>checkSearch(preview,reader.replace(' && this.pdfControlsPath !== this.page.path','')),assert.AssertionError);
+  assert.throws(()=>checkSearch(preview,reader.replace('if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path) {','if (!this.searchOnly && !this.page.note) {')),assert.AssertionError);
   for(const before of ['live.goalRevision !== this.snap.goalRevision','live.goalId !== this.snap.goalId',
     'key !== this.discussionGoalKey(item)',"note.code !== 'goal.paused'"]) {
     assert.ok(source.includes(before));

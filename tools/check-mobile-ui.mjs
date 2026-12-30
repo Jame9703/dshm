@@ -163,7 +163,10 @@ function conversationChecks(page) {
   const hostSwitch = get('onActiveHostStorageChanged');
   const activity = get('InlineToolRow');
   const toolDetail = get('ToolDetailBody');
-  const fullDetail = toolDetail.slice(toolDetail.indexOf('Text(this.activityLabel(item,true))'));
+  const toolDetailRaw = get('ToolDetailRawContent');
+  const detailSheet = get('ToolDetailSheetContent');
+  const openDetailRaw = get('openToolDetailRaw');
+  const closeDetailRaw = get('closeToolDetailRaw');
   const selections = get('selectComposer');
   const homeBlock = get('HomeComposerBlock');
   const homeDictation = get('HomeDictationButton');
@@ -184,6 +187,10 @@ function conversationChecks(page) {
   const topExtension = hasTopExtensionLayout(view);
   const clippedViewport = hasClippedViewport(view);
   const noManualTopMask = hasNoManualTopMask(view);
+  const detailBodyAt = detailSheet.indexOf('this.ToolDetailBody(item)');
+  const detailRawAt = detailSheet.indexOf('if(this.toolDetailRaw){this.ToolDetailRawContent(item)}');
+  const detailDefaultLayer = detailBodyAt >= 0 && detailRawAt > detailBodyAt ? detailSheet.slice(detailBodyAt, detailRawAt) : '';
+  const detailRawLayer = detailRawAt >= 0 ? detailSheet.slice(detailRawAt) : '';
   return [
     [root.includes('HdsNavigation(this.hdsStack){') && root.includes('.mode(NavigationMode.Stack)')
       && root.includes('.navDestination(this.ConversationDestination)') && root.includes('.hideTitleBar(true,false)')
@@ -368,12 +375,39 @@ function conversationChecks(page) {
       && get('isToolExpanded').includes('this.expandedTools.indexOf(id)>=0') && selections.includes('this.expandedTools=[]')
       && toolDetail.includes('ToolDetailBody(item:TrajectoryItem){if(this.toolDetailOpen(item)){') && toolDetail.includes('this.locateToolFile(item)')
       && toolDetail.includes('MobileTerminalReceiptCard({rows:this.commandEntry(item)?.receipt')
-      && toolDetail.includes("this.toolDetailRaw?$r('app.string.mobile_tool_hide_raw'):$r('app.string.mobile_tool_show_raw')")
+      && toolDetail.includes("$r('app.string.mobile_tool_show_raw')")
+      && !toolDetail.includes('mobile_tool_hide_raw') && !toolDetail.includes('toggleToolDetailRaw')
+      && !toolDetail.includes('activityLabel(item,true)')
+      && toolDetail.includes('if(this.toolDetailOpen(item)){this.openToolDetailRaw();}')
       && get('openToolDetail').includes('this.toolDetailRaw=false;')
-      && get('ToolDetailSheetContent').includes('this.ToolDetailBody(item)')
-      && fullDetail.startsWith('Text(this.activityLabel(item,true))')
-      && fullDetail.includes('.copyOption(CopyOptions.LocalDevice)') && !fullDetail.includes('.maxLines('),
-    '命令、工具与特殊事件使用一行摘要，点击在工具详情浮窗 ToolDetailBody 展示完整详情，默认收起原始输出并保留目标、图标与图片专用入口'],
+      && detailSheet.includes('Stack({alignContent:Alignment.TopStart})')
+      && detailBodyAt >= 0 && detailRawAt > detailBodyAt
+      && detailDefaultLayer.includes(".translate({x:this.toolDetailRaw?'-28%':'0%'})")
+      && detailDefaultLayer.includes('.opacity(this.toolDetailRaw?0:1)')
+      && detailDefaultLayer.includes('.hitTestBehavior(this.toolDetailRaw?HitTestMode.BLOCK_DESCENDANTS:HitTestMode.Default)')
+      && detailRawLayer.includes(".translate({x:this.toolDetailRaw?'0%':'28%'})")
+      && detailRawLayer.includes('.opacity(this.toolDetailRaw?1:0)')
+      && detailRawLayer.includes('.hitTestBehavior(this.toolDetailRaw?HitTestMode.Default:HitTestMode.BLOCK_DESCENDANTS)')
+      && (detailSheet.match(/curves\.springMotion\(0\.34,0\.86\)/g) || []).length === 2
+      && detailSheet.includes('this.ToolDetailBody(item)')
+      && toolDetailRaw.includes('ToolDetailRawContent(item:TrajectoryItem){if(this.toolDetailOpen(item)&&this.toolDetailRaw){')
+      && toolDetailRaw.includes('Text(this.activityLabel(item,true))')
+      && toolDetailRaw.includes('.copyOption(CopyOptions.LocalDevice)') && !toolDetailRaw.includes('.maxLines(')
+      && (page.match(/this\.ToolDetailRawContent\(/g)||[]).length===1
+      && !root.includes('ToolDetailRawContent') && !tabs.includes('ToolDetailRawContent')
+      && !root.includes('activityLabel(item,true)') && !tabs.includes('activityLabel(item,true)')
+      && openDetailRaw.includes('if(!this.toolDetailCurrent(this.toolDetailTicket)||this.toolDetailRaw){return;}')
+      && openDetailRaw.includes('this.toolDetailSummaryHeight=this.toolDetailBodyHeight;')
+      && openDetailRaw.includes('this.toolDetailRaw=true;') && openDetailRaw.includes('this.toolDetailBodyHeight=0;')
+      && closeDetailRaw.includes('if(!this.toolDetailCurrent(this.toolDetailTicket)||!this.toolDetailRaw){return;}')
+      && closeDetailRaw.includes('this.toolDetailRaw=false;')
+      && closeDetailRaw.includes('this.toolDetailBodyHeight=this.toolDetailSummaryHeight;')
+      && get('sheetGoBack').includes("if(this.sheet==='toolDetail'&&this.toolDetailRaw){this.closeToolDetailRaw();return;}")
+      && get('sheetCanGoBack').includes("if(this.sheet==='toolDetail'&&this.toolDetailRaw){returntrue;}")
+      && get('sheetDismissHandled').includes("if(this.sheet==='toolDetail'&&this.toolDetailRaw){returntrue;}")
+      && get('onShellBackTick').includes("if(this.sheet==='toolDetail'&&this.toolDetailRaw){this.closeToolDetailRaw();return;}")
+      && page.includes("if (action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.toolDetailRaw) {"),
+    '命令、工具与特殊事件使用一行摘要，点击在工具详情浮窗 ToolDetailBody 展示完整详情，原始输出仅经独立子页查看，主页不直接展开并保留目标、图标与图片专用入口'],
     [answer.includes('this.toggleReadAloud(entry)') && answer.includes('this.shareAssistantText(entry)') &&
       answer.includes('copyMobileText(this.getUIContext(),this.finalReply(entry))') &&
       ['chat_read', 'chat_read_stop', 'chat_share', 'chat_copy_reply'].every(id => answer.includes('app.string.' + id)),
@@ -861,7 +895,29 @@ if (process.argv.includes('--self-test')) {
     ['        .position({ x: this.expandedComposer() ? 26 : 64,',
       '        .height(44)\n        .position({ x: this.expandedComposer() ? 26 : 64,'],
     ['submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }', 'submit: (): void => {}'],
-    ['return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;', 'return 0;']
+    ['return extra < 0 ? 0 : extra > maxExtra ? maxExtra : extra;', 'return 0;'],
+    ['          if (this.toolDetailRaw) {\n            this.ToolDetailRawContent(item)', '          if (true) {\n            this.ToolDetailRawContent(item)', '检出技术详情层未受子页态门控'],
+    ['.opacity(this.toolDetailRaw ? 0 : 1)', '.opacity(1)', '检出详情原页未隐藏'],
+    ['.hitTestBehavior(this.toolDetailRaw ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)', '.hitTestBehavior(HitTestMode.Default)', '检出详情原页未阻止触摸'],
+    ['.opacity(this.toolDetailRaw ? 1 : 0)', '.opacity(1)', '检出技术详情层隐藏时未隐藏'],
+    ['.hitTestBehavior(this.toolDetailRaw ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)', '.hitTestBehavior(HitTestMode.Default)', '检出技术详情层隐藏时未阻止触摸'],
+    ['.animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })', '.animation({ duration: 380, curve: Curve.Linear })', '检出技术详情层缺少弹簧滑动'],
+    ['if (this.toolDetailOpen(item) && this.toolDetailRaw) {', 'if (this.toolDetailOpen(item)) {', '检出原始数据子页未校验子页态'],
+    ['if (this.toolDetailOpen(item) && this.toolDetailRaw) {', 'if (this.toolDetailRaw) {', '检出原始数据子页未校验当前条目'],
+    ['if (this.toolDetailOpen(item)) { this.openToolDetailRaw(); }', 'if (this.toolDetailOpen(item)) { this.closeToolDetailRaw(); }', '检出原始数据按钮错误接线'],
+    ['if (this.toolDetailOpen(item)) { this.openToolDetailRaw(); }', 'if (this.toolDetailOpen(item)) { this.toggleToolDetailRaw(); }', '检出原始数据按钮退回旧开关'],
+    ['if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }', 'if (this.toolDetailRaw) { return; }', '检出打开原始子页缺少当前性守卫'],
+    ['if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }', 'if (!this.toolDetailRaw) { return; }', '检出关闭原始子页缺少当前性守卫'],
+    ['if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }', 'if (!this.toolDetailCurrent(this.toolDetailTicket)) { return; }', '检出关闭原始子页缺少子页态守卫'],
+    ['  private openToolDetailRaw(): void {\n    if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }\n    this.toolDetailSummaryHeight = this.toolDetailBodyHeight;\n    this.toolDetailRaw = true;', '  private openToolDetailRaw(): void {\n    if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }\n    this.toolDetailSummaryHeight = this.toolDetailBodyHeight;\n    this.toolDetailRaw = false;', '检出打开原始子页未置位'],
+    ['  private closeToolDetailRaw(): void {\n    if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }\n    this.toolDetailRaw = false;\n    this.toolDetailBodyHeight = this.toolDetailSummaryHeight;', '  private closeToolDetailRaw(): void {\n    if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }\n    this.toolDetailRaw = false;\n    this.toolDetailBodyHeight = 0;', '检出关闭原始子页未恢复详情高度'],
+    ['    this.toolDetailSummaryHeight = this.toolDetailBodyHeight;\n    this.toolDetailRaw = true;', '    this.toolDetailRaw = true;', '检出打开原始子页未保存详情高度'],
+    ["    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { this.closeToolDetailRaw(); return; }\n", '', '检出顶栏返回未退出原始子页'],
+    ["  private sheetCanGoBack(): boolean {\n    if (this.panelPage.length > 0) { return true; }\n    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }", "  private sheetCanGoBack(): boolean {\n    if (this.panelPage.length > 0) { return true; }", '检出顶栏返回钮未识别原始子页'],
+    ["  private sheetDismissHandled(): boolean {\n    if (this.panelPage.length > 0) { return true; }\n    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }", "  private sheetDismissHandled(): boolean {\n    if (this.panelPage.length > 0) { return true; }", '检出系统关闭未接管原始子页'],
+    ["    if (this.sheet === 'toolDetail' && this.toolDetailRaw) {\n      this.closeToolDetailRaw();\n      return;\n    }\n", '', '检出系统返回键未退出原始子页'],
+    ["action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.toolDetailRaw", 'action.reason === DismissReason.PRESS_BACK && false', '检出系统返回手势未退出原始子页'],
+    ['this.RootTabsStack(dark)', 'this.ToolDetailRawContent(item)\n              this.RootTabsStack(dark)', '检出主页直接展开原始信息']
   ];
   for (const [before, after, name] of regressions) {
     const mutant = shell.replace(before, after);

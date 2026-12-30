@@ -1,11 +1,12 @@
 import { runColor } from './MobileAnsi';
 import type { CommandRun } from './MobileAnsi';
 import { MobileSheetActions } from './MobileSheetActions';
-import { FrameCallback } from '@kit.ArkUI';
+import { FrameCallback, curves } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
 import { AgentShell, AgentTerminalSource, MobileTerminalClient, MobileTerminalShell } from './MobileTerminalClient';
 import { nativeFontList } from './MobileSettingsCopy';
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
 const MAX_TERMINALS: number = 8;
 const TITLE_LIMIT: number = 120;
@@ -94,8 +95,10 @@ export class MobileTerminalShelf {
 export struct MobileTerminalPanel {
   @Prop @Watch('onTargetChanged') sessionId: string = '';
   @Prop @Watch('onTargetChanged') hostId: string = '';
+  @Link @Watch('onPageChanged') page: string;
   shelf?: MobileTerminalShelf;
   source?: AgentTerminalSource;
+  onOptionsHeight?: (height: number) => void;
   onExpanded?: (expanded: boolean) => void;
   private watchToken: number = 0;
   private cancelWatch?: () => void;
@@ -249,6 +252,27 @@ export struct MobileTerminalPanel {
 
   private minimize(): void {
     if (this.park()) { this.dismiss(); }
+  }
+
+  private optionsOpen(): boolean {
+    return this.page === 'terminalOptions';
+  }
+
+  private openOptions(): void {
+    if (this.renaming) return;
+    this.page = 'terminalOptions';
+  }
+
+  private leaveOptions(): void {
+    if (!this.optionsOpen()) return;
+    if (this.editingId.length > 0) { this.cancelRename(); }
+    this.page = '';
+  }
+
+  private onPageChanged(): void {
+    if (this.optionsOpen()) return;
+    if (this.editingId.length > 0) { this.cancelRename(); }
+    this.hideShells();
   }
 
   // Return-to-source parking: hand the live tabs to the shelf without dismissing the panel.
@@ -1044,7 +1068,7 @@ export struct MobileTerminalPanel {
               .fontSize(14).height(36).fontColor(Light.TEXT)
               .backgroundColor(Light.SURFACE_ALT)
               .accessibilityText(shell.name + ' · ' + shell.path)
-              .onClick((): void => { this.launchShell(shell); })
+              .onClick((): void => { this.launchShell(shell); this.page = ''; })
           }, (shell: MobileTerminalShell): string => shell.path)
         }
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
@@ -1052,6 +1076,23 @@ export struct MobileTerminalPanel {
       Text(this.shellMode === 'loading' ? $r('app.string.mobile_terminal_shell_loading') :
         $r('app.string.mobile_terminal_shell_empty')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
     }
+  }
+
+  @Builder
+  MoreEntry() {
+    Button() {
+      Text($r('app.string.mobile_terminal_more'))
+        .fontSize(12)
+        .fontColor(Light.TEXT_SECONDARY)
+    }
+    .height(32)
+    .padding({ left: 8, right: 8 })
+    .backgroundColor(Light.SURFACE_ALT)
+    .borderRadius(RADIUS_TILE)
+    .focusOnTouch(false)
+    .enabled(!this.renaming)
+    .accessibilityText($r('app.string.mobile_terminal_more_accessibility'))
+    .onClick((): void => { this.openOptions(); })
   }
 
   @Builder
@@ -1104,21 +1145,7 @@ export struct MobileTerminalPanel {
         .layoutWeight(1)
         .height(34)
 
-        this.ShellButton()
-        Button() {
-          Text($r('app.string.mobile_terminal_rename'))
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-        }
-        .height(32)
-        .padding({ left: 8, right: 8 })
-        .backgroundColor(Light.SURFACE_ALT)
-        .borderRadius(RADIUS_TILE)
-        .focusOnTouch(false)
-        .visibility(this.activeTab()?.agentId ? Visibility.None : Visibility.Visible)
-        .enabled(!this.renaming && this.editingId.length === 0 && this.tabs.length > 0 && !this.activeTab()?.agentId)
-        .accessibilityText($r('app.string.mobile_terminal_rename_accessibility'))
-        .onClick((): void => { this.startRename(); })
+        this.MoreEntry()
 
         Button() {
           Text('+')
@@ -1237,22 +1264,6 @@ export struct MobileTerminalPanel {
           }, (item: AgentShell): string => item.id + ':' + item.title + ':' + item.control)
         }
       }.height(40).width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-    } else if (!this.tabs.length && !this.agents.length && this.bundle) {
-      Row({ space: 8 }) {
-        Column({ space: 3 }) {
-          Text($r('app.string.mobile_terminal_agent_feature')).fontSize(15).fontColor(Light.TEXT).fontWeight(500)
-          Text(this.bundleStatus === 'failed' ? $r('app.string.mobile_terminal_change_failed') :
-            this.bundleStatus === 'restart' ? $r('app.string.mobile_terminal_restart') :
-              $r('app.string.mobile_terminal_agent_hint')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.bundleStatus === 'busy') {
-          LoadingProgress().width(30).height(30).color(Light.ACCENT)
-        } else {
-          Button(this.bundle === 'on' ? $r('app.string.mobile_terminal_disable') : $r('app.string.mobile_terminal_enable'))
-            .height(38).fontSize(14).fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT)
-            .onClick((): void => { this.changeBundle(); })
-        }
-      }.width('100%').padding({ top: 5, bottom: 6 })
     }
   }
 
@@ -1265,121 +1276,263 @@ export struct MobileTerminalPanel {
   }
 
   @Builder
-  RefreshTerminal() {
-    if (this.phase === 'ready' && this.followEnd && !this.confirmReturn) {
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(15).fontColor([Light.TEXT_SECONDARY])
-      }
-      .id('mobile-terminal-refresh').width(30).height(30).focusOnTouch(false)
-      .accessibilityText($r('app.string.mobile_terminal_refresh'))
-      .backgroundColor(Color.Transparent).enabled(!this.waiting && !this.renaming && !this.editingId)
-      .onClick(this.reconnectAction(this.activeTab()))
-    }
-  }
-
-  build() {
-    Column({ space: 8 }) {
-      this.AgentChoices()
-      if (this.tabs.length > 0) {
-        this.TerminalTabs()
-      } else {
-        Row({ space: 8 }) {
-          Text($r('app.string.mobile_terminal_manual')).fontSize(15).fontColor(Light.TEXT).layoutWeight(1)
-          this.ShellButton()
-        }.width('100%').height(38)
-      }
-      this.ShellOptions()
-
-      if (this.editingId.length > 0) {
-        this.RenameEditor(this.editingId)
-      }
-
-      if (this.phase === 'idle' && !this.shellMode) {
-        Text(this.hostId ? $r('app.string.mobile_terminal_remote') : $r('app.string.mobile_terminal_local'))
-          .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY).width('100%')
-      } else if (this.phase !== 'idle' && (this.phase !== 'ready' || !this.showHistoryToolbar())) {
-        Row({ space: 8 }) {
-          Text(this.statusLabel()).layoutWeight(1)
-            .fontSize(14).fontWeight(FontWeight.Medium)
-            .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
-          this.RefreshTerminal()
-          if (this.phase === 'disconnected' || this.phase === 'unconfirmed' || this.phase === 'readonly') {
-            Button(this.phase === 'readonly' ? $r('app.string.mobile_terminal_claim') :
-              $r('app.string.mobile_terminal_reconnect'))
-              .height(34).fontSize(14).fontColor(Light.ACCENT)
-              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT_SOFT)
-              .systemMaterial(actionButtonMaterial(neutralTint()))
-              .focusOnTouch(false).enabled(!this.waiting && !this.renaming && !this.editingId)
-              .onClick(this.reconnectAction(this.activeTab()))
+  TerminalOptions() {
+    Column() {
+      Scroll() {
+        Column() {
+          if (this.editingId.length > 0) {
+            this.RenameEditor(this.editingId)
+          } else if (this.activeTab() !== undefined && !this.activeTab()?.agentId) {
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(18).fontColor([Light.ICON])
+              }.width(28).height(28)
+              Text($r('app.string.mobile_terminal_rename'))
+                .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(14)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .enabled(!this.renaming && this.tabs.length > 0 && !this.activeTab()?.agentId)
+            .opacity(!this.renaming && this.tabs.length > 0 && !this.activeTab()?.agentId ? 1 : 0.4)
+            .accessibilityText($r('app.string.mobile_terminal_rename_accessibility'))
+            .onClick((): void => { this.startRename(); })
           }
-        }.width('100%')
-      }
 
-      if (this.showHistoryToolbar()) {
-        Row({ space: 6 }) {
-          if (!this.followEnd) {
-            Button(this.newer ? $r('app.string.mobile_terminal_latest') : $r('app.string.mobile_terminal_bottom'))
-              .layoutWeight(1).height(28).padding({ left: 4, right: 4 })
-              .fontSize(13).fontColor(Light.ACCENT)
-              .backgroundColor(Light.SURFACE_ALT).focusOnTouch(false)
-              .onClick((): void => { this.resumeOutput(); })
-          } else if (this.phase === 'ready') {
-            Text(this.statusLabel())
-              .layoutWeight(1)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Light.SUCCESS)
+          Row({ space: 12 }) {
+            Stack() {
+              WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
+            }.width(28).height(28)
+            Text($r('app.string.mobile_terminal_shell'))
+              .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }
-          this.RefreshTerminal()
-          if (this.historyCount > 0 || this.browsing) {
-            Button() {
+          .width('100%')
+          .constraintSize({ minHeight: 52 })
+          .padding({ left: 16, right: 16 })
+          .alignItems(VerticalAlign.Center)
+          .borderRadius(14)
+          .backgroundColor(Color.Transparent)
+          .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+          .enabled(!this.editingId.length && this.tabs.length < MAX_TERMINALS && !!this.sessionId)
+          .opacity(!this.editingId.length && this.tabs.length < MAX_TERMINALS && !!this.sessionId ? 1 : 0.4)
+          .onClick((): void => { this.toggleShells(); })
+
+          if (this.shellMode === 'ready') {
+            ForEach(this.shellOptions, (shell: MobileTerminalShell) => {
+              Row({ space: 12 }) {
+                Stack() {
+                  WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 18, color: Light.TEXT_SECONDARY, strokeWidth: 1.2 })
+                }.width(28).height(28)
+                Column({ space: 2 }) {
+                  Text(shell.name)
+                    .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(shell.path)
+                    .fontSize(12).fontColor(Light.TEXT_SECONDARY).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 52 })
+              .padding({ left: 16, right: 16 })
+              .alignItems(VerticalAlign.Center)
+              .borderRadius(14)
+              .backgroundColor(Color.Transparent)
+              .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+              .accessibilityText(shell.name + ' · ' + shell.path)
+              .onClick((): void => { this.launchShell(shell); })
+            }, (shell: MobileTerminalShell): string => shell.path)
+          } else if (this.shellMode) {
+            Text(this.shellMode === 'loading' ? $r('app.string.mobile_terminal_shell_loading') :
+              $r('app.string.mobile_terminal_shell_empty'))
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+          }
+
+          if (this.showHistoryToolbar() && (this.historyCount > 0 || this.browsing)) {
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(18).fontColor([Light.ICON])
+              }.width(28).height(28)
               Text($r('app.string.mobile_terminal_prev'))
-                .fontSize(12)
-                .fontColor(Light.TEXT_SECONDARY)
+                .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).layoutWeight(1)
             }
-            .height(28)
-            .padding({ left: 10, right: 10 })
-            .backgroundColor(Light.SURFACE_ALT)
-            .borderRadius(RADIUS_TILE)
-            .focusOnTouch(false)
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(14)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
             .enabled(this.historyCount > 0 && (this.canWrite || this.phase === 'readonly') && !this.waiting)
+            .opacity(this.historyCount > 0 && (this.canWrite || this.phase === 'readonly') && !this.waiting ? 1 : 0.4)
             .accessibilityText($r('app.string.mobile_terminal_prev_accessibility'))
-            .onClick((): void => { this.recallPrevious(); })
-            Button() {
+            .onClick((): void => { this.recallPrevious(); this.page = ''; })
+
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(18).fontColor([Light.ICON])
+              }.width(28).height(28)
               Text($r('app.string.mobile_terminal_next'))
-                .fontSize(12)
-                .fontColor(Light.TEXT_SECONDARY)
+                .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).layoutWeight(1)
             }
-            .height(28)
-            .padding({ left: 10, right: 10 })
-            .backgroundColor(Light.SURFACE_ALT)
-            .borderRadius(RADIUS_TILE)
-            .focusOnTouch(false)
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(14)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
             .enabled(this.browsing && (this.canWrite || this.phase === 'readonly') && !this.waiting)
+            .opacity(this.browsing && (this.canWrite || this.phase === 'readonly') && !this.waiting ? 1 : 0.4)
             .accessibilityText($r('app.string.mobile_terminal_next_accessibility'))
-            .onClick((): void => { this.recallNext(); })
+            .onClick((): void => { this.recallNext(); this.page = ''; })
           }
-          Button() {
-            Text($r('app.string.mobile_terminal_clear'))
-              .fontSize(12)
-              .fontColor(Light.TEXT_SECONDARY)
+
+          if (this.transcript.length > 0) {
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.xmark')).fontSize(18).fontColor([Light.ICON])
+              }.width(28).height(28)
+              Text($r('app.string.mobile_terminal_clear'))
+                .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).layoutWeight(1)
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(14)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .accessibilityText($r('app.string.mobile_terminal_clear_accessibility'))
+            .onClick((): void => { this.clearDisplay(); this.page = ''; })
           }
-          .height(28)
-          .padding({ left: 10, right: 10 })
-          .backgroundColor(Light.SURFACE_ALT)
-          .borderRadius(RADIUS_TILE)
-          .focusOnTouch(false)
-          .enabled(this.transcript.length > 0)
-          .accessibilityText($r('app.string.mobile_terminal_clear_accessibility'))
-          .onClick((): void => { this.clearDisplay(); })
+
+          if (this.phase === 'ready' && this.followEnd && !this.confirmReturn) {
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.arrow_counterclockwise')).fontSize(18).fontColor([Light.ICON])
+              }.width(28).height(28)
+              Text($r('app.string.mobile_terminal_reconnect'))
+                .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).layoutWeight(1)
+            }
+            .id('mobile-terminal-refresh')
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(14)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .enabled(!this.waiting && !this.renaming && !this.editingId)
+            .opacity(!this.waiting && !this.renaming && !this.editingId ? 1 : 0.4)
+            .accessibilityText($r('app.string.mobile_terminal_refresh'))
+            .onClick(this.reconnectAction(this.activeTab()))
+          }
+
+          if (!this.tabs.length && !this.agents.length && this.bundle) {
+            Row({ space: 12 }) {
+              Stack() {
+                WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 18, color: Light.ICON, strokeWidth: 1.2 })
+              }.width(28).height(28)
+              Column({ space: 3 }) {
+                Text($r('app.string.mobile_terminal_agent_feature'))
+                  .fontSize(15).fontWeight(500).letterSpacing(0.1).fontColor(Light.TEXT).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(this.bundleStatus === 'failed' ? $r('app.string.mobile_terminal_change_failed') :
+                  this.bundleStatus === 'restart' ? $r('app.string.mobile_terminal_restart') :
+                    $r('app.string.mobile_terminal_agent_hint'))
+                  .fontSize(12).lineHeight(17).fontColor(Light.TEXT_SECONDARY)
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              if (this.bundleStatus === 'busy') {
+                LoadingProgress().width(26).height(26).color(Light.ACCENT)
+              } else {
+                Text(this.bundle === 'on' ? $r('app.string.mobile_terminal_disable') : $r('app.string.mobile_terminal_enable'))
+                  .fontSize(14).fontColor(Light.ACCENT)
+              }
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(14)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .enabled(this.bundleStatus !== 'busy')
+            .onClick((): void => { this.changeBundle(); })
+          }
         }
         .width('100%')
-        .justifyContent(FlexAlign.End)
-        .alignItems(VerticalAlign.Center)
+        .alignItems(HorizontalAlign.Start)
+        .onAreaChange((_old: Area, area: Area): void => { this.onOptionsHeight?.(Number(area.height)); })
       }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, bottom: 14 })
+    .translate({ x: this.optionsOpen() ? '0%' : '28%' })
+    .scale({
+      x: this.optionsOpen() ? 1 : 0.96,
+      y: this.optionsOpen() ? 1 : 0.96
+    })
+    .opacity(this.optionsOpen() ? 1 : 0)
+    .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+    .hitTestBehavior(this.optionsOpen() ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+  }
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column({ space: 8 }) {
+        this.AgentChoices()
+        if (this.tabs.length > 0) {
+          this.TerminalTabs()
+        } else {
+          Row({ space: 8 }) {
+            Text(this.hostId ? $r('app.string.mobile_terminal_remote_title') : $r('app.string.mobile_terminal_idle_title')).fontSize(15).fontWeight(500)
+              .fontColor(Light.TEXT).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            this.MoreEntry()
+          }.width('100%').height(38).alignItems(VerticalAlign.Center)
+        }
 
-      if (this.phase === 'idle') {
-        Blank().layoutWeight(1)
+        if (this.phase === 'idle') {
+          Text(this.hostId ? $r('app.string.mobile_terminal_remote') : $r('app.string.mobile_terminal_local'))
+            .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY).width('100%')
+        } else {
+          Row({ space: 8 }) {
+            Text(this.statusLabel()).layoutWeight(1)
+              .fontSize(14).fontWeight(FontWeight.Medium)
+              .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+            if (!this.followEnd && this.showHistoryToolbar()) {
+              Button(this.newer ? $r('app.string.mobile_terminal_latest') : $r('app.string.mobile_terminal_bottom'))
+                .height(28).padding({ left: 10, right: 10 })
+                .fontSize(13).fontColor(Light.ACCENT)
+                .backgroundColor(Light.SURFACE_ALT).focusOnTouch(false)
+                .onClick((): void => { this.resumeOutput(); })
+            }
+            if (this.phase === 'disconnected' || this.phase === 'unconfirmed' || this.phase === 'readonly') {
+              Button(this.phase === 'readonly' ? $r('app.string.mobile_terminal_claim') :
+                $r('app.string.mobile_terminal_reconnect'))
+                .height(34).fontSize(14).fontColor(Light.ACCENT)
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT_SOFT)
+                .systemMaterial(actionButtonMaterial(neutralTint()))
+                .focusOnTouch(false).enabled(!this.waiting && !this.renaming && !this.editingId)
+                .onClick(this.reconnectAction(this.activeTab()))
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }
+
+        if (this.phase === 'idle') {
+          Blank().layoutWeight(1)
       } else {
         Scroll(this.transcriptScroller) {
           Column({ space: 10 }) {
@@ -1499,9 +1652,23 @@ export struct MobileTerminalPanel {
           }
         }.width('100%')
       }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 16, bottom: 14 })
+      .translate({ x: this.optionsOpen() ? '-28%' : '0%' })
+      .scale({
+        x: this.optionsOpen() ? 0.96 : 1,
+        y: this.optionsOpen() ? 0.96 : 1
+      })
+      .opacity(this.optionsOpen() ? 0 : 1)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.optionsOpen() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+
+      this.TerminalOptions()
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, bottom: 14 })
+    .clip(true)
   }
 }

@@ -59,7 +59,7 @@ function toolDetailFields(source) {
 }
 
 const METHODS = ['toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'openToolDetail',
-  'toggleToolDetailRaw', 'toolDetailCopyText', 'toolDetailCopyAvailable', 'copyToolDetailResult',
+  'openToolDetailRaw', 'closeToolDetailRaw', 'toolDetailCopyText', 'toolDetailCopyAvailable', 'copyToolDetailResult',
   'messageSessionCurrent'];
 
 const ToolState = { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' };
@@ -209,15 +209,75 @@ function verifyView(source, labels) {
   assert.match(source, /@State private toolDetailRaw: boolean = false;/, '原始数据必须默认隐藏');
   assert.match(source, /private toolDetailItem: TrajectoryItem \| undefined = undefined;/);
   const body = methodBlock(source, 'ToolDetailBody');
-  const rawAt = body.indexOf('if (this.toolDetailRaw) {');
-  assert.ok(rawAt > 0, '工具详情原始数据必须受展开开关保护');
-  const rawLabels = [...body.matchAll(/activityLabel\(item, true\)/g)];
-  assert.equal(rawLabels.length, 1, '原始数据仅在展开区渲染一次');
-  assert.ok(rawLabels[0].index > rawAt, '默认视图不得渲染原始数据');
-  assert.ok(body.includes(
-    "Button(this.toolDetailRaw ? $r('app.string.mobile_tool_hide_raw') : $r('app.string.mobile_tool_show_raw'))"),
-  '原始数据按钮需按开关切换文案');
-  assert.ok(body.includes('.onClick((): void => { this.toggleToolDetailRaw(); })'), '原始数据按钮需接线开关');
+  assert.ok(!body.includes('toolDetailRaw') && !body.includes('toggleToolDetailRaw'),
+    '工具详情默认页不得内联展开或开关原始数据');
+  assert.ok(!body.includes('activityLabel(item, true)'), '工具详情默认页不得渲染原始数据');
+  assert.ok(body.includes("Button($r('app.string.mobile_tool_show_raw'))"), '原始数据按钮需固定进入独立子页文案');
+  assert.ok(/\.onClick\(\(\): void => \{\s*if \(this\.toolDetailOpen\(item\)\) \{ this\.openToolDetailRaw\(\); \}\s*\}\)/.test(body),
+    '原始数据按钮需校验当前条目后打开独立子页');
+  const raw = methodBlock(source, 'ToolDetailRawContent');
+  const rawGuard = '  ToolDetailRawContent(item: TrajectoryItem) {\n    if (this.toolDetailOpen(item) && this.toolDetailRaw) {\n      Scroll() {';
+  const rawAt = raw.indexOf(rawGuard);
+  assert.ok(rawAt === 0, '原始数据子页必须同时受当前条目与子页态保护');
+  assert.ok(raw.includes("if (this.toolDetailOpen(item) && this.toolDetailRaw) { this.toggleTool('stderr:' + item.id); }"),
+    '原始数据子页的重复输出开关同样需校验当前性与子页态');
+  assert.equal([...source.matchAll(/activityLabel\(item, true\)/g)].length, 1, '原始数据仅在独立子页渲染一次');
+  const rawLabels = [...raw.matchAll(/activityLabel\(item, true\)/g)];
+  assert.equal(rawLabels.length, 1, '独立子页仅渲染原始数据一次');
+  assert.ok(rawLabels[0].index > rawAt, '子页默认关闭时不得渲染原始数据');
+  assert.ok(raw.includes('.copyOption(CopyOptions.LocalDevice)') && !raw.includes('.maxLines('), '原始数据子页需完整可选展示');
+  assert.ok(raw.includes('if (this.toolDetailOpen(item) && this.toolDetailRaw && Number.isFinite(height)'),
+    '原始数据子页高度回传需校验当前性与子页态');
+  const sheet = methodBlock(source, 'ToolDetailSheetContent');
+  assert.ok(sheet.includes('if (this.toolDetailOpen(item)) {'), '工具详情浮窗需校验当前条目');
+  assert.ok(sheet.includes('Stack({ alignContent: Alignment.TopStart })'), '工具详情需以层叠容器承载常驻原页与独立技术详情层');
+  const rawCallGuard = '          if (this.toolDetailRaw) {\n            this.ToolDetailRawContent(item)\n          }';
+  const rawCallAt = sheet.indexOf(rawCallGuard);
+  assert.ok(rawCallAt > 0, '原始数据子页必须受子页态门控后才加载');
+  const defaultLayer = sheet.slice(0, rawCallAt);
+  const rawLayer = sheet.slice(rawCallAt);
+  assert.ok(defaultLayer.includes('this.ToolDetailBody(item)'), '原详情页需常驻于技术详情层之前');
+  assert.ok(defaultLayer.includes(".translate({ x: this.toolDetailRaw ? '-28%' : '0%' })"), '技术详情展开时原详情页需滑出');
+  assert.ok(defaultLayer.includes('.opacity(this.toolDetailRaw ? 0 : 1)'), '技术详情展开时原详情页必须隐藏');
+  assert.ok(defaultLayer.includes('.hitTestBehavior(this.toolDetailRaw ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)'),
+    '技术详情展开时原详情页必须阻止触摸');
+  assert.ok(rawLayer.includes(".translate({ x: this.toolDetailRaw ? '0%' : '28%' })"), '技术详情层需独立弹簧滑入');
+  assert.ok(rawLayer.includes('.opacity(this.toolDetailRaw ? 1 : 0)'), '技术详情层仅在子页态显示');
+  assert.ok(rawLayer.includes('.hitTestBehavior(this.toolDetailRaw ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)'),
+    '技术详情层隐藏时必须阻止触摸');
+  assert.equal([...sheet.matchAll(/curves\.springMotion\(0\.34, 0\.86\)/g)].length, 2, '原详情页与技术详情层均需弹簧滑动');
+  assert.equal([...source.matchAll(/this\.ToolDetailRawContent\(/g)].length, 1,
+    '原始数据子页仅允许从工具详情浮窗进入');
+  const ownerAt = source.indexOf('export struct MobileShell {');
+  assert.ok(ownerAt >= 0, '缺少 MobileShell 组件');
+  const rootAt = source.indexOf('\n  build() {\n', ownerAt);
+  assert.ok(rootAt > ownerAt, '缺少 MobileShell 根页面 build');
+  const rootEnd = source.indexOf('\n  }\n', rootAt + 1);
+  const root = source.slice(rootAt, rootEnd > rootAt ? rootEnd : source.length);
+  assert.ok(!root.includes('ToolDetailRawContent') && !root.includes('activityLabel(item, true)') &&
+    !root.includes('openToolDetailRaw'), '主页不得直接展开原始数据');
+  const tabs = methodBlock(source, 'RootTabsStack');
+  assert.ok(!tabs.includes('ToolDetailRawContent') && !tabs.includes('activityLabel(item, true)'),
+    '主页页签不得直接展开原始数据');
+  for (const name of ['openToolDetailRaw', 'closeToolDetailRaw']) {
+    assert.ok(methodBlock(source, name).includes('this.toolDetailCurrent(this.toolDetailTicket)'),
+      name + '需校验当前性');
+  }
+  assert.ok(methodBlock(source, 'sheetDismissHandled').includes(
+    "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n"),
+  '系统关闭回调需接管原始数据子页');
+  assert.ok(methodBlock(source, 'sheetCanGoBack').includes(
+    "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n"),
+  '顶栏返回钮需识别原始数据子页');
+  assert.ok(methodBlock(source, 'sheetGoBack').includes(
+    "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { this.closeToolDetailRaw(); return; }\n"),
+  '顶栏返回需先退出原始数据子页');
+  assert.ok(methodBlock(source, 'onShellBackTick').includes(
+    "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) {\n      this.closeToolDetailRaw();\n      return;\n    }\n"),
+  '系统返回键需先退出原始数据子页');
+  assert.match(source,
+    /if \(action\.reason === DismissReason\.PRESS_BACK && this\.sheet === 'toolDetail' && this\.toolDetailRaw\) \{\s*this\.closeToolDetailRaw\(\);\s*return;\s*\}/,
+    '系统返回手势需先退出原始数据子页');
   const copyTab = methodBlock(source, 'ToolDetailCopyTabBar');
   assert.ok(copyTab.includes("app.string.mobile_tool_copy_result"), '复制按钮缺少文案');
   assert.ok(copyTab.includes('.enabled(this.toolDetailOpen(item))') && copyTab.includes('mobile_tool_done'), '无可复制内容时显示完成');
@@ -264,6 +324,10 @@ function verifyState(source) {
   assert.equal(fresh.toolDetailSession, '');
   assert.equal(fresh.toolDetailOpen(itemA), false);
   assert.equal(fresh.toolDetailCurrent(0), false);
+  fresh.openToolDetailRaw();
+  fresh.closeToolDetailRaw();
+  assert.equal(fresh.toolDetailRaw, false, '无有效详情时打开原始子页不得生效');
+  assert.equal(fresh.toolDetailBodyHeight, 0);
 
   for (const [label, change] of [
     ['已有浮窗', state => { state.sheet = 'model'; }],
@@ -317,10 +381,26 @@ function verifyState(source) {
     assert.equal(state.toolDetailOpen(itemA), true);
     assert.equal(state.toolDetailOpen(itemB), false);
     assert.equal(state.toolDetailOpen({ ...itemA }), false, '仅同一轨迹对象可打开');
-    state.toggleToolDetailRaw();
-    assert.equal(state.toolDetailRaw, true, '开启原始数据');
-    state.toggleToolDetailRaw();
-    assert.equal(state.toolDetailRaw, false, '再次点击隐藏原始数据');
+    state.toolDetailBodyHeight = 44;
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailBodyHeight, 44, '未处于原始子页时关闭应为空操作');
+    state.toolDetailBodyHeight = 0;
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true, '打开独立原始数据子页');
+    assert.equal(state.toolDetailBodyHeight, 0, '进入子页需重新测量高度');
+    state.toolDetailBodyHeight = 33;
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailBodyHeight, 33, '已在原始子页时重复打开应为空操作');
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, false, '返回详情需隐藏原始数据');
+    assert.equal(state.toolDetailBodyHeight, 0, '返回详情需重置高度');
+    state.toolDetailBodyHeight = 55;
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true);
+    assert.equal(state.toolDetailBodyHeight, 0, '再次进入子页需重置高度');
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, false);
+    assert.equal(state.toolDetailBodyHeight, 55, '返回详情需恢复进入子页前的详情高度');
 
     const identity = makeState(Shell);
     identity.openToolDetail(itemA);
@@ -356,12 +436,18 @@ function verifyState(source) {
     apply(state);
     assert.equal(state.toolDetailCurrent(state.toolDetailTicket), false, label + '必须失效');
     assert.equal(state.toolDetailOpen(itemA), false, label + '不得继续指向旧条目');
-    state.toggleToolDetailRaw();
+    state.openToolDetailRaw();
     assert.equal(state.toolDetailRaw, false, label + '失效后不得展开原始数据');
+    state.toolDetailRaw = true;
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true, label + '失效后迟到返回不得改写子页状态');
+    state.toolDetailRaw = false;
     undo(state);
     assert.equal(state.toolDetailCurrent(state.toolDetailTicket), true, label + '恢复后应重新有效');
-    state.toggleToolDetailRaw();
-    assert.equal(state.toolDetailRaw, true, label + '恢复后开关应正常');
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true, label + '恢复后原始子页应正常');
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, false, label + '恢复后返回详情应正常');
     undo(state);
   }
 
@@ -414,8 +500,25 @@ function verifyState(source) {
   {
     const state = makeState(Shell);
     state.openToolDetail(itemA);
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true);
+    state.snap.selectedSessionId = 'sessB';
+    assert.equal(state.toolDetailCurrent(state.toolDetailTicket), false, '原始数据子页随会话变化失效');
+    assert.equal(state.toolDetailOpen(itemA), false, '原始数据子页失效后不得继续指向旧条目');
+    assert.equal(state.toolDetailCopyAvailable(itemA), false, '原始子页失效后不可复制');
+    copied.length = 0;
+    state.copyToolDetailResult(itemA);
+    assert.equal(copied.length, 0, '原始子页失效后不得复制');
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true, '失效后迟到返回不得改写子页状态');
+    assert.equal(state.sheet, 'toolDetail', '失效后迟到返回不得切换浮窗');
+  }
+
+  {
+    const state = makeState(Shell);
+    state.openToolDetail(itemA);
     const oldTicket = state.toolDetailTicket;
-    state.toggleToolDetailRaw();
+    state.openToolDetailRaw();
     assert.equal(state.toolDetailRaw, true);
     state.toolDetailBodyHeight = 88;
     state.clearToolDetail();
@@ -430,9 +533,12 @@ function verifyState(source) {
     assert.equal(state.toolDetailSession, '');
     assert.equal(state.toolDetailCurrent(oldTicket), false);
     assert.equal(state.toolDetailOpen(itemA), false);
+    state.openToolDetailRaw();
+    assert.equal(state.toolDetailRaw, false, '清理后迟到打开不得展开原始数据');
     state.toolDetailRaw = true;
-    state.toggleToolDetailRaw();
-    assert.equal(state.toolDetailRaw, true, '清理后迟到开关不得翻转');
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true, '清理后迟到返回不得改写子页状态');
+    state.toolDetailRaw = false;
     state.sheet = '';
     state.openToolDetail(itemA);
     assert.equal(state.toolDetailTicket, oldTicket + 2, '重开必须使用新票据');
@@ -481,9 +587,10 @@ function verifyState(source) {
     assert.equal(state.toolDetailCopyText(opened), '');
     const job = { id: 'job', toolName: 'job_list', toolOutput: 'bash-deadbeef [bash] completed' };
     assert.equal(state.toolDetailCopyText(job), '', '不把未展示的原始数据复制到剪贴板');
-    state.toggleToolDetailRaw();
+    state.openToolDetailRaw();
     assert.equal(state.toolDetailCopyText(job), 'MASKED[' + job.toolOutput + ']');
-    state.toggleToolDetailRaw();
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailCopyText(job), '', '返回详情后不得复制未展示原始数据');
     assert.equal(state.toolDetailCopyAvailable(itemB), false, '未打开条目不可复制');
     const before = copied.length;
     state.copyToolDetailResult(itemB);
@@ -601,9 +708,11 @@ function verifyAnsweredBehavior(compiled) {
     assert.equal(copied.length, 1);
     assert.equal(copied[0].context, state.uiContext);
     assert.equal(copied[0].text, expected);
-    state.toggleToolDetailRaw();
+    state.openToolDetailRaw();
     assert.equal(state.toolDetailRaw, true);
     assert.equal(state.toolDetailCopyText(ask), expected, '展开原始数据后仍复制格式化问答');
+    state.closeToolDetailRaw();
+    assert.equal(state.toolDetailRaw, false);
     state.clearToolDetail();
     assert.equal(state.toolDetailCopyAvailable(ask), false, '清理后已回答历史不可复制');
     const before = copied.length;
@@ -748,17 +857,70 @@ if (process.argv.includes('--self-test')) {
       'this.toolDetailRaw = false;', 'this.toolDetailRaw = true;')],
     ['打开时未重置高度与提示', source => mutateMethod(source, 'openToolDetail',
       'this.toolDetailBodyHeight = 0;', '')],
-    ['原始数据缺少展开守卫', source => mutateMethod(source, 'ToolDetailBody',
+    ['原始数据子页未校验子页态', source => mutateMethod(source, 'ToolDetailRawContent',
+      '    if (this.toolDetailOpen(item) && this.toolDetailRaw) {\n      Scroll() {',
+      '    if (this.toolDetailOpen(item)) {\n      Scroll() {')],
+    ['原始数据子页未校验当前条目', source => mutateMethod(source, 'ToolDetailRawContent',
+      '    if (this.toolDetailOpen(item) && this.toolDetailRaw) {\n      Scroll() {',
+      '    if (this.toolDetailRaw) {\n      Scroll() {')],
+    ['原始数据子页重复输出开关未校验', source => mutateMethod(source, 'ToolDetailRawContent',
+      "if (this.toolDetailOpen(item) && this.toolDetailRaw) { this.toggleTool('stderr:' + item.id); }",
+      "this.toggleTool('stderr:' + item.id);")],
+    ['原始数据子页高度回传未校验', source => mutateMethod(source, 'ToolDetailRawContent',
+      'if (this.toolDetailOpen(item) && this.toolDetailRaw && Number.isFinite(height) && height > 0 &&',
+      'if (Number.isFinite(height) && height > 0 &&')],
+    ['原始数据按钮未进入独立子页', source => mutateMethod(source, 'ToolDetailBody',
+      'if (this.toolDetailOpen(item)) { this.openToolDetailRaw(); }',
+      'if (this.toolDetailOpen(item)) { this.toggleToolDetailRaw(); }')],
+    ['原始数据按钮未校验当前条目', source => mutateMethod(source, 'ToolDetailBody',
+      'if (this.toolDetailOpen(item)) { this.openToolDetailRaw(); }', 'this.openToolDetailRaw();')],
+    ['原始数据按钮未接线子页', source => mutateMethod(source, 'ToolDetailBody',
+      'if (this.toolDetailOpen(item)) { this.openToolDetailRaw(); }', '')],
+    ['详情默认页内联展开原始数据', source => mutateMethod(source, 'ToolDetailSheetContent',
       'if (this.toolDetailRaw) {', 'if (true) {')],
-    ['原始数据按钮文案不切换', source => mutateMethod(source, 'ToolDetailBody',
-      "this.toolDetailRaw ? $r('app.string.mobile_tool_hide_raw') : $r('app.string.mobile_tool_show_raw')",
-      "$r('app.string.mobile_tool_show_raw')")],
-    ['原始数据开关未接线', source => mutateMethod(source, 'ToolDetailBody',
-      'this.toggleToolDetailRaw();', '')],
-    ['开关缺少当前性守卫', source => mutateMethod(source, 'toggleToolDetailRaw',
-      '    if (!this.toolDetailCurrent(this.toolDetailTicket)) { return; }\n', '')],
-    ['开关不翻转', source => mutateMethod(source, 'toggleToolDetailRaw',
-      'this.toolDetailRaw = !this.toolDetailRaw;', 'this.toolDetailRaw = false;')],
+    ['技术详情展开时原页未隐藏', source => mutateMethod(source, 'ToolDetailSheetContent',
+      '.opacity(this.toolDetailRaw ? 0 : 1)', '.opacity(1)')],
+    ['技术详情展开时原页未阻止触摸', source => mutateMethod(source, 'ToolDetailSheetContent',
+      '.hitTestBehavior(this.toolDetailRaw ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)',
+      '.hitTestBehavior(HitTestMode.Default)')],
+    ['技术详情层隐藏时未隐藏', source => mutateMethod(source, 'ToolDetailSheetContent',
+      '.opacity(this.toolDetailRaw ? 1 : 0)', '.opacity(1)')],
+    ['技术详情层隐藏时未阻止触摸', source => mutateMethod(source, 'ToolDetailSheetContent',
+      '.hitTestBehavior(this.toolDetailRaw ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)',
+      '.hitTestBehavior(HitTestMode.Default)')],
+    ['技术详情层缺少弹簧滑动', source => mutateMethod(source, 'ToolDetailSheetContent',
+      'curves.springMotion(0.34, 0.86)', 'Curve.Linear')],
+    ['打开原始子页缺少当前性守卫', source => mutateMethod(source, 'openToolDetailRaw',
+      '    if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }\n', '')],
+    ['原始子页重复打开未拦截', source => mutateMethod(source, 'openToolDetailRaw',
+      ' || this.toolDetailRaw) { return; }', ') { return; }')],
+    ['打开原始子页不置位', source => mutateMethod(source, 'openToolDetailRaw',
+      'this.toolDetailRaw = true;', 'this.toolDetailRaw = false;')],
+    ['打开原始子页未保存详情高度', source => mutateMethod(source, 'openToolDetailRaw',
+      '    this.toolDetailSummaryHeight = this.toolDetailBodyHeight;\n', '')],
+    ['打开原始子页未重置高度', source => mutateMethod(source, 'openToolDetailRaw',
+      'this.toolDetailBodyHeight = 0;', '')],
+    ['关闭原始子页缺少当前性守卫', source => mutateMethod(source, 'closeToolDetailRaw',
+      '    if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }\n', '')],
+    ['关闭原始子页缺少子页态守卫', source => mutateMethod(source, 'closeToolDetailRaw',
+      '    if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }\n',
+      '    if (!this.toolDetailCurrent(this.toolDetailTicket)) { return; }\n')],
+    ['关闭原始子页不隐藏', source => mutateMethod(source, 'closeToolDetailRaw',
+      'this.toolDetailRaw = false;', 'this.toolDetailRaw = true;')],
+    ['关闭原始子页未恢复详情高度', source => mutateMethod(source, 'closeToolDetailRaw',
+      'this.toolDetailBodyHeight = this.toolDetailSummaryHeight;', 'this.toolDetailBodyHeight = 0;')],
+    ['顶栏返回未退出原始子页', source => mutateMethod(source, 'sheetGoBack',
+      "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { this.closeToolDetailRaw(); return; }\n", '')],
+    ['顶栏返回钮未识别原始子页', source => mutateMethod(source, 'sheetCanGoBack',
+      "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n", '')],
+    ['系统关闭未接管原始子页', source => mutateMethod(source, 'sheetDismissHandled',
+      "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n", '')],
+    ['系统返回键未退出原始子页', source => mutateMethod(source, 'onShellBackTick',
+      "    if (this.sheet === 'toolDetail' && this.toolDetailRaw) {\n      this.closeToolDetailRaw();\n      return;\n    }\n", '')],
+    ['系统返回手势未退出原始子页', source => source.replace(
+      "if (action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.toolDetailRaw) {\n              this.closeToolDetailRaw();\n              return;\n            }", '')],
+    ['主页直接展开原始信息', source => source.replace('this.RootTabsStack(dark)',
+      "this.ToolDetailRawContent(item)\n              this.RootTabsStack(dark)")],
     ['清理未递增票据', source => mutateMethod(source, 'clearToolDetail',
       'this.toolDetailTicket++;', '')],
     ['清理未重置展开状态', source => mutateMethod(source, 'clearToolDetail',

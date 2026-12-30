@@ -1199,6 +1199,10 @@ export struct MobileShell {
   private turnPanelOwner: string = '';
   private scheduleFocusId: string = '';
   @State private scheduleBodyHeight: number = 0;
+  /** 浮窗内子页：空串为主页面；scheduleDetail/scheduleEdit/scheduleNew/scheduleHistory/terminalOptions/fileTools 复用统一返回与标题动画。 */
+  @State private panelPage: string = '';
+  @State private fileToolsHeight: number = 0;
+  @State private terminalOptionsHeight: number = 0;
   private turnPanelGeneration: number = -1;
   private turnNavigationTicket: number = 0;
   @State private locatedEntryId: string = '';
@@ -1585,6 +1589,7 @@ export struct MobileShell {
   private toolDetailItem: TrajectoryItem | undefined = undefined;
   @State private toolDetailRaw: boolean = false;
   @State private toolDetailBodyHeight: number = 0;
+  private toolDetailSummaryHeight: number = 0;
   private toolDetailTicket: number = 0;
   private toolDetailOwner: string = '';
   private toolDetailGeneration: number = -1;
@@ -2047,6 +2052,11 @@ export struct MobileShell {
       this.hub.closeJobOutput();
       return;
     }
+    if (this.sheet === 'toolDetail' && this.toolDetailRaw) {
+      this.closeToolDetailRaw();
+      return;
+    }
+    if (this.panelBackStep()) { return; }
     if (this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
       this.hub.closeFilePreview();
@@ -8379,6 +8389,9 @@ export struct MobileShell {
       if (name !== 'model') {
         this.stopEffortStarTimer();
       }
+      if (name !== this.sheet || name === 'files' || name === 'terminal' || name === 'sessionSchedule') {
+        this.panelPage = '';
+      }
       this.sheet = name;
       if (name === 'model' || name === 'permission') {
         this.beginImeUnderlayHold();
@@ -8390,6 +8403,7 @@ export struct MobileShell {
     if (name === 'model' || name === 'permission') {
       this.beginImeUnderlayHold();
     }
+    this.panelPage = '';
     this.sheet = name;
     this.armSheetTouchGuard();
     this.featureSheetVisible = true;
@@ -8557,6 +8571,9 @@ export struct MobileShell {
       this.composerRevealTimer = -1;
     }
     this.composerRevealStep = 0;
+    this.panelPage = '';
+    this.fileToolsHeight = 0;
+    this.terminalOptionsHeight = 0;
     this.sheet = '';
     this.newSessionPage = '';
     this.agentPresetDraft = undefined;
@@ -8732,12 +8749,27 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_add_scan'));
     }
     if (this.sheet === 'terminal') {
+      if (this.panelPage === 'terminalOptions') {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_terminal_options'));
+      }
       return localized(getContext(this), $r('app.string.mobile_add_terminal'));
     }
     if (this.sheet === 'messageSearch') {
       return localized(getContext(this), $r('app.string.mobile_message_search_title'));
     }
     if (this.sheet === 'sessionSchedule') {
+      if (this.panelPage === 'scheduleDetail') {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_schedule_detail'));
+      }
+      if (this.panelPage === 'scheduleEdit') {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_schedule_edit'));
+      }
+      if (this.panelPage === 'scheduleNew') {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_schedule_new'));
+      }
+      if (this.panelPage === 'scheduleHistory') {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_schedule_history'));
+      }
       return localized(getContext(this), $r('app.string.mobile_schedule_title'));
     }
     if (this.sheet === 'turnOutline') {
@@ -8792,6 +8824,9 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
     if (this.sheet === 'files') {
+      if (this.panelPage === 'fileTools') {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_file_tools'));
+      }
       return this.snap.filePreview?.name || '工作区文件';
     }
     if (this.sheet === 'settings') {
@@ -8819,6 +8854,9 @@ export struct MobileShell {
       return this.accountWebVisible() ? '登录 DeepSeek' : '账号管理';
     }
     if (this.sheet === 'toolDetail') {
+      if (this.toolDetailRaw) {
+        return localized(getContext(this), $r('app.string.mobile_sheet_page_tool_raw'));
+      }
       const item: TrajectoryItem | undefined = this.toolDetailItem;
       if (item !== undefined && item.questionReply !== undefined && item.questionReply.length > 0) {
         return localized(getContext(this), $r('app.string.mobile_tool_answer_title'));
@@ -8941,13 +8979,13 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_capture_hint'));
     }
     if (this.sheet === 'terminal') {
-      return localized(getContext(this), $r('app.string.mobile_terminal_scope'));
+      return '';
     }
     if (this.sheet === 'messageSearch') {
       return this.activeHostLabel();
     }
     if (this.sheet === 'sessionSchedule') {
-      return localized(getContext(this), $r('app.string.mobile_schedule_subtitle'));
+      return '';
     }
     if (this.sheet === 'turnOutline') {
       return localized(getContext(this), $r('app.string.mobile_turn_outline_subtitle'));
@@ -9006,7 +9044,7 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
     }
     if (this.sheet === 'files') {
-      return this.activeHostLabel() + ' · ' + this.workspaceLabelOfSelected();
+      return '';
     }
     if (this.sheet === 'settings') {
       return this.settingsPageSubtitle();
@@ -9140,8 +9178,34 @@ export struct MobileShell {
     return '连接状态、未识别事件与运行日志';
   }
 
+  /** 面板子页逐级返回：编辑/记录回详情，详情/新建/更多回主页面；无子页时交回原有流程。 */
+  private panelBackStep(): boolean {
+    if (this.sheet === 'sessionSchedule') {
+      if (this.panelPage === 'scheduleEdit' || this.panelPage === 'scheduleHistory') {
+        this.panelPage = 'scheduleDetail';
+        return true;
+      }
+      if (this.panelPage === 'scheduleDetail' || this.panelPage === 'scheduleNew') {
+        this.panelPage = '';
+        return true;
+      }
+      return false;
+    }
+    if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
+      this.panelPage = '';
+      return true;
+    }
+    if (this.sheet === 'files' && this.panelPage === 'fileTools') {
+      this.panelPage = '';
+      return true;
+    }
+    return false;
+  }
+
   /** 浮层头部是否需要返回按钮：所有子页面统一把返回收到标题栏左侧。 */
   private sheetCanGoBack(): boolean {
+    if (this.panelPage.length > 0) { return true; }
+    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }
     if (this.changeFileTicket > 0 && this.sheet === 'files') { return true; }
     if (this.sheet === 'officeReveal' && this.officeSource) { return true; }
     if (this.sheet === 'modelHelp') { return !this.helpReason; }
@@ -9181,6 +9245,8 @@ export struct MobileShell {
   }
 
   private sheetGoBack(): void {
+    if (this.panelBackStep()) { return; }
+    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { this.closeToolDetailRaw(); return; }
     if (this.sheet === 'officeReveal' && this.officeSource) {
       if (this.officeDirty) { this.confirmOfficeClose(true); } else { this.backToOfficePreview(); }
       return;
@@ -16922,8 +16988,9 @@ export struct MobileShell {
       this.snap.trajectory.includes(item) && this.hub.snapshot().trajectory.includes(item);
   }
 
-  /** 当前子浮层是否处在自身最外层（更深的预览/输出/officeSource 仍由各自原有返回处理）。 */
+  /** 当前子浮层是否处在自身最外层（面板子页、更深的预览/输出/officeSource 仍由各自原有返回处理）。 */
   private toolDetailReturnRoot(): boolean {
+    if (this.panelPage.length > 0) { return false; }
     if (this.sheet === 'files') {
       return this.snap.filePreview === undefined && this.hub.snapshot().filePreview === undefined;
     }
@@ -17005,8 +17072,10 @@ export struct MobileShell {
     return true;
   }
 
-  /** 系统半模态关闭回调是否需要接管：未保存 Office 文档，或存在可返回的 toolDetail 来源。 */
+  /** 系统半模态关闭回调是否需要接管：面板子页、工具原始数据子页、未保存 Office 文档或可返回的 toolDetail 来源。 */
   private sheetDismissHandled(): boolean {
+    if (this.panelPage.length > 0) { return true; }
+    if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }
     if (this.sheet === 'files' && this.changeFileTicket > 0) { return true; }
     return (this.sheet === 'officeReveal' && this.officeDirty) || this.toolDetailReturnCurrent();
   }
@@ -17043,9 +17112,19 @@ export struct MobileShell {
     }
   }
 
-  private toggleToolDetailRaw(): void {
-    if (!this.toolDetailCurrent(this.toolDetailTicket)) { return; }
-    this.toolDetailRaw = !this.toolDetailRaw;
+  /** 打开独立的工具原始数据子页：复用 toolDetailRaw，不铺开原详情内容。 */
+  private openToolDetailRaw(): void {
+    if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }
+    this.toolDetailSummaryHeight = this.toolDetailBodyHeight;
+    this.toolDetailRaw = true;
+    this.toolDetailBodyHeight = 0;
+  }
+
+  /** 工具原始数据子页返回详情并重新测量内容高度。 */
+  private closeToolDetailRaw(): void {
+    if (!this.toolDetailCurrent(this.toolDetailTicket) || !this.toolDetailRaw) { return; }
+    this.toolDetailRaw = false;
+    this.toolDetailBodyHeight = this.toolDetailSummaryHeight;
   }
 
   /** 已回答历史详情的跳过文案；底部复制全部与卡片回显保持一致。 */
@@ -17834,10 +17913,12 @@ export struct MobileShell {
             .padding({ left: 8, top: 8, bottom: 8 })
         }
         Row() {
-          Button(this.toolDetailRaw ? $r('app.string.mobile_tool_hide_raw') : $r('app.string.mobile_tool_show_raw'))
+          Button($r('app.string.mobile_tool_show_raw'))
             .height(38).fontSize(13).fontColor(Light.ACCENT)
             .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
-            .onClick((): void => { this.toggleToolDetailRaw(); })
+            .onClick((): void => {
+              if (this.toolDetailOpen(item)) { this.openToolDetailRaw(); }
+            })
           if (this.showTerminalAction(item)) {
             Blank()
             Button($r('app.string.mobile_terminal_view')).fontSize(13).fontColor(Light.ACCENT).height(38)
@@ -17849,52 +17930,42 @@ export struct MobileShell {
               })
           }
         }.width('100%')
-        if (this.toolDetailRaw) {
+      }
+    }
+  }
+
+  /** 独立的工具原始数据子页：只展示当前条目的原始技术内容，复用原有脱敏/展开/复制守卫。 */
+  @Builder
+  ToolDetailRawContent(item: TrajectoryItem) {
+    if (this.toolDetailOpen(item) && this.toolDetailRaw) {
+      Scroll() {
+        Column({ space: 10 }) {
           if (repeatedCommandOutput(item).length > 0) {
             Button(this.isToolExpanded('stderr:' + item.id)
               ? $r('app.string.mobile_command_fold') : $r('app.string.mobile_command_unfold'))
               .fontSize(13).height(36).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
               .focusOnTouch(false)
-              .onClick((): void => { this.toggleTool('stderr:' + item.id); })
+              .onClick((): void => {
+                if (this.toolDetailOpen(item) && this.toolDetailRaw) { this.toggleTool('stderr:' + item.id); }
+              })
           }
           Text(this.activityLabel(item, true))
-          .fontSize(this.toolTextFontSize())
-          .lineHeight(this.toolTextLineHeight())
-          .fontFamily(this.chatCodeFamily)
-          .fontColor(Light.TEXT_SECONDARY)
-          .copyOption(CopyOptions.LocalDevice)
-          .width('100%')
-          .padding(12)
-          .borderRadius(12)
-          .backgroundColor(Light.SURFACE_ALT)
-        }
-      }
-    }
-  }
-
-  /** 工具详情浮窗滚动容器：按内容自然高度回传，超出上限时在浮窗内滚动。 */
-  @Builder
-  ToolDetailSheetContent(item: TrajectoryItem) {
-    if (this.toolDetailOpen(item)) {
-      Scroll() {
-        Column({ space: 10 }) {
-          if (item.questionReply !== undefined && item.questionReply.length > 0) {
-            MobileQuestionReply({
-              questions: item.questionReply ?? [],
-              detail: true
-            })
-          } else if (item.commandName) {
-            MobileCommandReceipt({ item: item, expanded: true })
-          } else {
-            this.ToolDetailBody(item)
-          }
+            .fontSize(this.toolTextFontSize())
+            .lineHeight(this.toolTextLineHeight())
+            .fontFamily(this.chatCodeFamily)
+            .fontColor(Light.TEXT_SECONDARY)
+            .copyOption(CopyOptions.LocalDevice)
+            .width('100%')
+            .padding(12)
+            .borderRadius(12)
+            .backgroundColor(Light.SURFACE_ALT)
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 16, right: 16, bottom: 8 })
         .onAreaChange((_old: Area, area: Area): void => {
           const height: number = Math.ceil(Number(area.height));
-          if (this.toolDetailOpen(item) && Number.isFinite(height) && height > 0 &&
+          if (this.toolDetailOpen(item) && this.toolDetailRaw && Number.isFinite(height) && height > 0 &&
             this.toolDetailBodyHeight !== height) {
             this.toolDetailBodyHeight = height;
           }
@@ -17904,6 +17975,74 @@ export struct MobileShell {
       .layoutWeight(1)
       .align(Alignment.TopStart)
       .scrollBar(BarState.Auto)
+    }
+  }
+
+  /** 工具详情浮窗滚动容器：按内容自然高度回传，技术子页与详情同款弹簧进出，默认不创建原始数据。 */
+  @Builder
+  ToolDetailSheetContent(item: TrajectoryItem) {
+    if (this.toolDetailOpen(item)) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
+          Scroll() {
+            Column({ space: 10 }) {
+              if (item.questionReply !== undefined && item.questionReply.length > 0) {
+                MobileQuestionReply({
+                  questions: item.questionReply ?? [],
+                  detail: true
+                })
+              } else if (item.commandName) {
+                MobileCommandReceipt({ item: item, expanded: true })
+              } else {
+                this.ToolDetailBody(item)
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 16, right: 16, bottom: 8 })
+            .onAreaChange((_old: Area, area: Area): void => {
+              const height: number = Math.ceil(Number(area.height));
+              if (this.toolDetailOpen(item) && !this.toolDetailRaw && Number.isFinite(height) && height > 0 &&
+                this.toolDetailBodyHeight !== height) {
+                this.toolDetailBodyHeight = height;
+              }
+            })
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .align(Alignment.TopStart)
+          .scrollBar(BarState.Auto)
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.toolDetailRaw ? '-28%' : '0%' })
+        .scale({
+          x: this.toolDetailRaw ? 0.96 : 1,
+          y: this.toolDetailRaw ? 0.96 : 1
+        })
+        .opacity(this.toolDetailRaw ? 0 : 1)
+        .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+        .hitTestBehavior(this.toolDetailRaw ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+
+        Column() {
+          if (this.toolDetailRaw) {
+            this.ToolDetailRawContent(item)
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.toolDetailRaw ? '0%' : '28%' })
+        .scale({
+          x: this.toolDetailRaw ? 1 : 0.96,
+          y: this.toolDetailRaw ? 1 : 0.96
+        })
+        .opacity(this.toolDetailRaw ? 1 : 0)
+        .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+        .hitTestBehavior(this.toolDetailRaw ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .clip(true)
     }
   }
 
@@ -25716,7 +25855,7 @@ export struct MobileShell {
         .visibility(this.snap.filePreview === undefined ? Visibility.Visible : Visibility.Hidden)
       if (this.snap.filePreview !== undefined) {
         Column({ space: 4 }) {
-          if (this.workspaceAttachHint()) {
+          if (this.panelPage !== 'fileTools' && this.workspaceAttachHint()) {
             Text($r('app.string.mobile_workspace_attach_hint'))
               .fontSize(12)
               .lineHeight(17)
@@ -25726,6 +25865,11 @@ export struct MobileShell {
           }
           MobileFileReader({
             page: this.snap.filePreview,
+            toolsOpen: this.panelPage === 'fileTools',
+            onToolsHeight: (height: number): void => {
+              if (this.sheet === 'files' && height > 0) { this.fileToolsHeight = Math.ceil(height); }
+            },
+            onTools: (open: boolean): void => { this.panelPage = open ? 'fileTools' : ''; },
             loading: this.snap.fileLoading,
             bodyFamily: this.chatTextFamily,
             codeFamily: this.chatCodeFamily,
@@ -30823,8 +30967,19 @@ export struct MobileShell {
   }
 
   private featureSheetHeight(): number | SheetSize {
-    if (this.sheet === 'sessionSchedule' && !this.keyboardOpen && this.scheduleBodyHeight < 470) {
-      return Math.max(322, this.scheduleBodyHeight + 214);
+    if (this.sheet === 'sessionSchedule' && !this.keyboardOpen) {
+      const history = this.panelPage === 'scheduleHistory';
+      const editor = this.panelPage === 'scheduleEdit' || this.panelPage === 'scheduleNew';
+      if (this.scheduleBodyHeight <= 0) { return editor ? 500 : this.panelPage === 'scheduleDetail' ? 400 : 248; }
+      const full = this.scheduleBodyHeight + (history ? 126 : 190);
+      if (full > 620 && !editor) { return SheetSize.LARGE; }
+      return Math.min(620, Math.max(history ? 204 : 248, full));
+    }
+    if (this.sheet === 'files' && this.panelPage === 'fileTools') {
+      return Math.min(590, Math.max(210, this.fileToolsHeight + 126));
+    }
+    if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
+      return Math.min(620, Math.max(242, this.terminalOptionsHeight + 136));
     }
     if (this.sheet === 'files' && this.retryFileName && this.snap.fileError && !this.snap.fileLoading) {
       return 242 + this.sheetLines(this.snap.fileError, 14, 64, 4) * 20 +
@@ -30844,7 +30999,7 @@ export struct MobileShell {
       : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
       : this.sheet === 'changeReview' ? SheetSize.LARGE
       : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
-      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 376)
+      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 292)
       : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
       : this.sheet === 'compactPreview' ? SheetSize.LARGE
       : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
@@ -30920,12 +31075,14 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.sheetSubtitle())
-              .fontSize(12)
-              .lineHeight(17)
-              .fontColor(Light.TEXT_SECONDARY)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.sheetSubtitle().length > 0) {
+              Text(this.sheetSubtitle())
+                .fontSize(12)
+                .lineHeight(17)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
@@ -31029,7 +31186,11 @@ export struct MobileShell {
         .padding({ left: 9, right: 9 })
       } else if (this.sheet === 'terminal' && this.detailOpen && this.snap.selectedSessionId.length > 0) {
         MobileTerminalPanel({
+          page: $panelPage,
           onExpanded: (expanded: boolean): void => { this.terminalExpanded = expanded; },
+          onOptionsHeight: (height: number): void => {
+            if (this.sheet === 'terminal' && height > 0) { this.terminalOptionsHeight = Math.ceil(height); }
+          },
           source: new AgentTerminalSource(), shelf: this.terminalShelf, revision: this.hub.terminalHostRevision(),
           canMinimize: this.terminalGuard(),
           dismiss: (): void => { this.closeSheet(); },
@@ -31055,6 +31216,7 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'sessionSchedule') {
         MobileSchedulePanel({
+          page: $panelPage,
           session: this.composerSession, host: this.hub.terminalHostRevision(), valid: this.scheduleGuard(),
           focusId: this.scheduleFocusId, foreground: this.active && this.appForegroundActive,
           onHeight: (height: number): void => {
@@ -31712,6 +31874,12 @@ export struct MobileShell {
           // 改由页面内蒙层接管：短时间防误触 + 点击空白处关闭，下滑/返回键仍走系统自然手势。
           enableOutsideInteractive: true,
           onWillDismiss: this.sheetDismissHandled() ? (action: DismissSheetAction): void => {
+            // 面板子页与工具原始数据子页优先消费系统返回，逐级回到上一层。
+            if (action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.toolDetailRaw) {
+              this.closeToolDetailRaw();
+              return;
+            }
+            if (action.reason === DismissReason.PRESS_BACK && this.panelBackStep()) { return; }
             // 同一次返回若已由页面返回路径恢复详情，陈旧的关闭回调不得再关掉工具详情。
             if (action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.featureSheetVisible) { return; }
             if (this.sheet === 'officeReveal' && this.officeDirty) {

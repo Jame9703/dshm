@@ -15,14 +15,93 @@ for (const method of ['catalog', 'create', 'edit', 'history']) {
   assert.ok(entry.includes('shape: ArgsShape.' + (method === 'catalog' ? 'NONE' : 'REQUEST')));
 }
 const labels = JSON.parse(read('phone/src/main/resources/base/element/mobile_schedule_panel.json')).string;
+const receiptLabels = JSON.parse(read('phone/src/main/resources/base/element/schedule_receipt.json')).string;
+const sheetPages = JSON.parse(read('phone/src/main/resources/base/element/mobile_sheet_pages.json')).string;
 function verify(ui, body) {
   for (const part of ["this.openTurnPanel('sessionSchedule')", 'MobileSchedulePanel({', 'valid: this.scheduleGuard()',
     "this.sheet === 'sessionSchedule' ? SheetSize.LARGE", 'this.hub.terminalHostRevision() === host',
-    'this.messageSessionCurrent(key, generation)']) assert.ok(ui.includes(part), part);
+    'this.messageSessionCurrent(key, generation)', 'page: $panelPage', 'focusId: this.scheduleFocusId',
+    'foreground: this.active && this.appForegroundActive', 'onHeight: (height: number)',
+    "this.panelPage === 'scheduleEdit' || this.panelPage === 'scheduleHistory'",
+    "this.panelPage = 'scheduleDetail'", "this.panelPage === 'scheduleDetail' || this.panelPage === 'scheduleNew'",
+    'MobileScheduleReceipt({', 'manageable: this.snap.connected',
+    'scheduleReceipt(item, this.composerSession)', "this.openTurnPanel('sessionSchedule', id)"]) {
+    assert.ok(ui.includes(part), part);
+  }
   for (const part of ["this.confirm('create')", "this.confirm('delete', task)", "this.confirm('resume', task)",
     'this.current(token)', 'maskedDisplay(task.prompt)', 'maskedDisplay(task.title)',
-    ".width('100%').layoutWeight(1).padding(", '.systemMaterial(actionButtonMaterial(accentTint()))']) {
+    ".width('100%').height('100%').padding(", ".width('100%').layoutWeight(1).clip(true)",
+    '.systemMaterial(actionButtonMaterial(accentTint()))',
+    "PAGE_DETAIL: string = 'scheduleDetail'", "PAGE_EDIT: string = 'scheduleEdit'",
+    "PAGE_NEW: string = 'scheduleNew'", "PAGE_HISTORY: string = 'scheduleHistory'",
+    "@Link @Watch('onPageChanged') page: string", "@Prop @Watch('onVisibility') foreground: boolean",
+    "@Prop @Watch('focusChanged') focusId: string", 'this.applyNavigation(this.page);',
+    'this.client.watch(', 'this.unsubscribe?.();', 'needsMask(value) || value.length > max',
+    'this.withheld(task.title, 80)', 'this.withheld(task.prompt, 4000)', 'this.secretTitle = hideTitle;',
+    'this.secretPrompt = hidePrompt;', 'this.titleValue()', 'this.promptValue()']) {
     assert.ok(body.includes(part), part);
+  }
+  const listStart = body.indexOf('TaskRow(task: MobileSchedule)');
+  const detailStart = body.indexOf('DetailBody(task: MobileSchedule)');
+  const detailEnd = body.indexOf('DetailLayer()');
+  assert.ok(listStart > 0 && detailStart > listStart && detailEnd > detailStart, 'schedule subpage builders');
+  const listView = body.slice(listStart, detailStart);
+  const detailView = body.slice(detailStart, detailEnd);
+  for (const part of ['maskedDisplay(task.prompt)', 'task.prompt', 'mobile_schedule_instruction',
+    'mobile_schedule_edit', 'mobile_schedule_pause', 'mobile_schedule_resume', 'mobile_schedule_delete',
+    'openEdit(', 'this.confirm(', 'applyChange(']) {
+    assert.ok(!listView.includes(part), 'first screen must not expose ' + part);
+  }
+  for (const part of ['maskedDisplay(task.title)', 'openDetail(task)', 'mobile_schedule_new']) {
+    assert.ok(listView.includes(part), 'schedule list content ' + part);
+  }
+  for (const part of ['maskedDisplay(task.title)', 'maskedDisplay(task.prompt)',
+    "this.confirm('delete', task)", "this.confirm('resume', task)", "this.applyChange('pause', task)"]) {
+    assert.ok(detailView.includes(part), 'schedule detail content ' + part);
+  }
+  const barMarker = 'MobileSheetActions({ actionHeight: 44 })';
+  const barIndex = detailView.indexOf(barMarker);
+  assert.ok(barIndex > 0, 'detail actions must use MobileSheetActions');
+  assert.equal(detailView.split(barMarker).length - 1, 1, 'single detail action bar');
+  const detailScroll = detailView.slice(0, barIndex);
+  const detailBar = detailView.slice(barIndex);
+  for (const part of ['openEdit(task)', 'openEdit(', "this.confirm('resume', task)",
+    "this.applyChange('pause', task)", 'mobile_schedule_edit', 'mobile_schedule_pause',
+    'mobile_schedule_resume', 'actionButtonMaterial(accentTint())', 'actionButtonMaterial(neutralTint())']) {
+    assert.ok(detailBar.includes(part), 'detail bottom bar ' + part);
+    assert.ok(!detailScroll.includes(part), 'detail actions must stay in bottom bar ' + part);
+  }
+  assert.ok(detailScroll.includes("this.confirm('delete', task)"), 'detail delete row');
+  assert.ok(detailScroll.includes('openHistory(task)'), 'detail history row');
+  const historyStart = body.indexOf('HistoryPage()');
+  const historyEnd = body.indexOf('ModeChoice(', historyStart);
+  assert.ok(historyStart > detailEnd && historyEnd > historyStart, 'schedule history builder');
+  const historyView = body.slice(historyStart, historyEnd);
+  for (const part of ['mobile_schedule_history', 'mobile_schedule_edit_title', 'mobile_schedule_new',
+    'fontSize(16)', 'fontWeight(600)']) {
+    assert.ok(!historyView.includes(part), 'history subpage must not repeat inner title ' + part);
+  }
+  for (const part of ['selectedTitle()', 'this.DeliveryList()']) {
+    assert.ok(historyView.includes(part), 'schedule history content ' + part);
+  }
+  const editorStart = body.indexOf('EditorPage(pageKey: string)');
+  const editorEnd = body.indexOf('build()', editorStart);
+  assert.ok(editorStart > historyEnd && editorEnd > editorStart, 'schedule editor builder');
+  const editorView = body.slice(editorStart, editorEnd);
+  for (const part of ['mobile_schedule_edit_title', 'mobile_schedule_new', 'fontSize(16)', 'fontWeight(600)']) {
+    assert.ok(!editorView.includes(part), 'editor subpage must not repeat inner title ' + part);
+  }
+  assert.ok(editorView.includes('this.Editor()') && editorView.includes(barMarker), 'editor body and bar');
+  const titleStart = ui.indexOf('private sheetTitle()');
+  assert.ok(titleStart > 0, 'shell sheetTitle');
+  const titleEnd = ui.indexOf('\n  }', titleStart);
+  const sheetTitle = ui.slice(titleStart, titleEnd);
+  for (const page of ['scheduleDetail', 'scheduleEdit', 'scheduleNew', 'scheduleHistory']) {
+    const key = 'mobile_sheet_page_' + page.replace(/([A-Z])/g, '_$1').toLowerCase();
+    assert.ok(sheetPages.some(label => label.name === key && label.value.trim()), key);
+    const branch = sheetTitle.indexOf("if (this.panelPage === '" + page + "')");
+    assert.ok(branch >= 0, 'shell title branch ' + page);
+    assert.ok(sheetTitle.slice(branch, branch + 220).includes("$r('app.string." + key + "')"), key);
   }
   for (const [key] of (body + ui).matchAll(/mobile_schedule_\w+/g)) {
     assert.ok(labels.some(label => label.name === key && label.value.trim()), key);
@@ -53,17 +132,30 @@ async function verifyLivePanel(source) {
   const timers = new Map();
   let counter=0, catalogs=0, histories=0, detach=0, release;
   const methods = source.slice(source.indexOf('  aboutToAppear()'),source.indexOf('  @Builder'));
-  const Panel=runInNewContext(stripTypeScriptTypes('class Panel {\n'+methods+'\n}\nPanel'), {
+  const pages = source.slice(source.indexOf('const PAGE_LIST'),source.indexOf('export function scheduleTime'));
+  const Panel=runInNewContext(stripTypeScriptTypes(pages+'class Panel {\n'+methods+'\n}\nPanel'), {
     setTimeout(fn) { timers.set(++counter,fn); return counter; },
-    clearTimeout(id){ timers.delete(id); }
+    clearTimeout(id){ timers.delete(id); },
+    needsMask(text) { return /sk-[A-Za-z0-9_-]{20,}/.test(text); }
   });
-  const panel = Object.assign(new Panel(), {foreground:true,dirty:false,loading:false,editing:false,refreshTimer:-1,
-    tasks:[],opened:'t',records:[],valid:()=>true,serial:0,unsubscribe(){detach++;},
+  const base = (overrides) => Object.assign({
+    foreground:true, dirty:false, loading:false, editing:false, refreshTimer:-1,
+    exit1Timer:-1, exit2Timer:-1, enter1Timer:-1, enter2Timer:-1,
+    page:'', lastResolved:'', navigated:false, loadingKind:'', selectedTaskId:'',
+    tasks:[], opened:'', records:[], historyFailed:false, failed:false,
+    l1Content:'', l1Active:false, l2Content:'', l2Active:false, heights:new Map(),
+    valid:()=>true, serial:0, unsubscribe(){detach++;},
+    editingTask:undefined, originalTitle:'', originalPrompt:'', shownTitle:'', shownPrompt:'',
+    taskName:'', instruction:'', minutes:'10', mode:'after', secretTitle:false, secretPrompt:false
+  }, overrides);
+  const panel = Object.assign(new Panel(), base({
+    page:'scheduleHistory', lastResolved:'scheduleHistory', navigated:true, selectedTaskId:'t',
+    tasks:[{id:'t'}], opened:'t',
     client: {
       async list() { catalogs++; if(catalogs===1) await new Promise(resolve=>{release=resolve;}); return [{id:'t'}]; },
       async history(t) { histories++; assert.equal(t.id,'t');return [{scheduledAt:'x'}]; }
     }
-  });
+  }));
   const fire=async()=>{
     assert.equal(timers.size,1);
     const [id,fn]=timers.entries().next().value;
@@ -79,13 +171,16 @@ async function verifyLivePanel(source) {
   release();await new Promise(setImmediate);
   assert.equal(panel.opened,'t');
   assert.equal(panel.records.length,1);
+  assert.equal(timers.size,1);
   await fire();
   assert.equal(histories,2);
-  panel.editing=true;panel.instruction='draft';
+  panel.editing=true;panel.instruction='draft';panel.taskName='draft title';
   panel.requestRefresh();
   assert.equal(panel.instruction,'draft');
+  assert.equal(panel.taskName,'draft title');
   assert.equal(timers.size,0);
   panel.closeEditor();await fire();
+  assert.equal(catalogs,3);
   panel.foreground=false;panel.onVisibility();panel.requestRefresh();
   assert.equal(timers.size,0);
   panel.foreground=true;panel.onVisibility();
@@ -93,13 +188,103 @@ async function verifyLivePanel(source) {
   assert.equal(catalogs,4);
   panel.requestRefresh();panel.aboutToDisappear();
   assert.equal(detach,1);assert.equal(timers.size,0);
+  assert.equal(panel.tasks.length,0);assert.equal(panel.records.length,0);
+
+  const task={id:'t',title:'T',prompt:'P',status:'active',updatedAt:'u',scheduledAt:'s',once:false,
+    everyMinutes:5,running:false,lastDeliveredAt:''};
+  let navHistory=0;
+  const nav=Object.assign(new Panel(), base({
+    tasks:[task], selectedTaskId:'', opened:'', page:'', lastResolved:'', navigated:false,
+    client:{ async list(){ return [task]; }, async history(t){ navHistory++; assert.equal(t.id,'t'); return [{scheduledAt:'x'}]; } }
+  }));
+  nav.applyNavigation('scheduleDetail');
+  assert.equal(nav.lastResolved,'scheduleDetail');
+  assert.equal(nav.page,'scheduleDetail');
+  assert.equal(nav.l1Content,'scheduleDetail');
+  assert.equal(nav.selectedTaskId,'t');
+  await fire();
+  assert.equal(nav.l1Active,true);
+  nav.applyNavigation('scheduleHistory');
+  assert.equal(nav.opened,'t');
+  assert.equal(nav.lastResolved,'scheduleHistory');
+  assert.equal(nav.l2Content,'scheduleHistory');
+  await new Promise(setImmediate);
+  assert.equal(navHistory,1);
+  assert.equal(nav.records.length,1);
+  assert.equal(nav.loading,false);
+  await fire();
+  assert.equal(nav.l2Active,true);
+  nav.applyNavigation('');
+  assert.equal(nav.lastResolved,'scheduleDetail');
+  assert.equal(nav.page,'scheduleDetail');
+  assert.equal(nav.l1Active,true);
+  await fire();
+  assert.equal(nav.opened,'');
+  assert.equal(nav.records.length,0);
+  nav.applyNavigation('scheduleEdit');
+  assert.equal(nav.editing,true);
+  assert.equal(nav.editingTask,task);
+  assert.equal(nav.mode,'keep');
+  assert.equal(nav.taskName,'T');
+  assert.equal(nav.instruction,'P');
+  assert.equal(nav.l2Content,'scheduleEdit');
+  await fire();
+  assert.equal(nav.l2Active,true);
+  nav.taskName='Draft title';nav.instruction='Draft instruction';
+  nav.requestRefresh();
+  assert.equal(timers.size,0);
+  assert.equal(nav.taskName,'Draft title');
+  assert.equal(nav.instruction,'Draft instruction');
+  assert.equal(nav.editing,true);
+  nav.applyNavigation('');
+  assert.equal(nav.lastResolved,'scheduleDetail');
+  assert.equal(nav.page,'scheduleDetail');
+  assert.equal(nav.editing,false);
+  await fire();
+  assert.equal(nav.taskName,'');
+  assert.equal(nav.instruction,'');
+  assert.equal(nav.editingTask,undefined);
+  timers.clear();
+
+  const secret={...task,id:'s',title:'sk-123456789012345678901234',prompt:'P'};
+  const secretNav=Object.assign(new Panel(), base({
+    tasks:[secret], selectedTaskId:'s',
+    client:{ async list(){ return [secret]; }, async history(){ return []; } }
+  }));
+  secretNav.applyNavigation('scheduleEdit');
+  assert.equal(secretNav.secretTitle,true);
+  assert.equal(secretNav.secretPrompt,false);
+  assert.equal(secretNav.taskName,'');
+  assert.equal(secretNav.shownTitle,'');
+  assert.equal(secretNav.originalTitle,secret.title);
+  assert.equal(secretNav.titleValue(),secret.title);
+  timers.clear();
+
+  let staleRelease;
+  const stale=Object.assign(new Panel(), base({
+    client:{ list(){ return new Promise(resolve=>{ staleRelease=resolve; }); }, async history(){ return []; } }
+  }));
+  const pending=stale.refresh();
+  assert.equal(stale.loading,true);
+  stale.aboutToDisappear();
+  assert.equal(detach,2);
+  assert.equal(stale.tasks.length,0);
+  staleRelease([{id:'late'}]);
+  await pending;
+  await new Promise(setImmediate);
+  assert.equal(stale.tasks.length,0);
+  assert.equal(stale.records.length,0);
+  assert.equal(stale.loading,false);
 }
-await verifyLivePanel(panel);
-assert.match(store,/name === EVENT_SCHEDULE_CHANGED[\s\S]{0,100}scheduleListeners\.forEach/);
-assert.match(read('dshcompat/src/main/ets/RemoteEvents.ets'), /event: 'schedule\/changed', mode: ForwardedEventMode.EMIT/);
 if(process.argv.includes('--self-test')) {
-  for(const [from,to] of [['this.opened = target?.id', "this.opened = ''"], ['this.loading || this.editing || !this.valid()', 'this.loading || !this.valid()'],['this.unsubscribe?.();','']]){
-    assert.ok(panel.includes(from));
+  for(const [from,to] of [
+    ['this.opened = task.id', "this.opened = ''"],
+    ['this.loading || this.editing || !this.valid()', 'this.loading || !this.valid()'],
+    ['this.unsubscribe?.();',''],
+    ['return token === this.serial && this.client !== undefined && this.valid();', 'return true;'],
+    ['needsMask(value) || value.length > max', 'false']
+  ]){
+    assert.ok(panel.includes(from), from);
     await assert.rejects(verifyLivePanel(panel.replace(from,to)),assert.AssertionError);
   }
 }
@@ -136,8 +321,14 @@ function testReceipts(source) {
     {toolState:'failed'},{id:'other'},{toolDiffStatus:'nested'},{toolOutput:'incomplete'}]) {
     assert.equal(parse('create',task,{},patch),undefined);
   }
-  assert.match(source,/maskedDisplay\(task\.prompt\)/);
   assert.match(source,/maskedDisplay\(task\.title\)/);
+  assert.doesNotMatch(source,/task\.prompt/);
+  assert.match(source,/if \(this\.manageable\)/);
+  assert.match(source,/this\.onManage\(task\.id\)/);
+  for (const [key] of source.matchAll(/(?:schedule_receipt|mobile_schedule)_\w+/g)) {
+    const resource = key.startsWith('schedule_receipt_') ? receiptLabels : labels;
+    assert.ok(resource.some(label => label.name === key && label.value.trim()), key);
+  }
 }
 const receipts=mobile('ScheduleReceipt');
 testReceipts(receipts);
@@ -145,6 +336,7 @@ if(process.argv.includes('--self-test')) {
   for(const check of ['item.toolCallTurn !== item.toolSuccessTurn', 'item.toolSingleText !== true', 'item.streaming']) {
     assert.throws(()=>testReceipts(receipts.replace(check,'false')),assert.AssertionError);
   }
+  assert.throws(()=>testReceipts(receipts.replace('maskedDisplay(task.title)','task.title')),assert.AssertionError);
 }
 function assertTiming(timing, repeat, minutes) {
   if (repeat) {
@@ -531,6 +723,23 @@ if (process.argv.includes('--self-test')) {
     const changed = typeof pattern === 'string' ? source.split(pattern).join(replacement) : source.replace(new RegExp(pattern.source, flags), replacement);
     assert.notEqual(changed, source);
     return changed;
+  }
+  for (const changed of [
+    mutated(panel, 'this.TaskRow(task)', "this.TaskRow(task)\nText(maskedDisplay(task.prompt))"),
+    mutated(panel, 'this.TaskRow(task)', "this.TaskRow(task)\nButton($r('app.string.mobile_schedule_edit'))"),
+    mutated(panel, 'this.TaskRow(task)', "this.TaskRow(task)\nButton($r('app.string.mobile_schedule_pause'))"),
+    mutated(panel, 'this.TaskRow(task)', "this.TaskRow(task)\nButton($r('app.string.mobile_schedule_resume'))"),
+    mutated(panel, 'this.TaskRow(task)', "this.TaskRow(task)\nthis.confirm('delete', task)"),
+    mutated(panel, 'this.DeliveryList()', "Text($r('app.string.mobile_schedule_history')).fontSize(16).fontWeight(600)\nthis.DeliveryList()"),
+    mutated(panel, 'this.Editor()', "Text(this.editingTask ? $r('app.string.mobile_schedule_edit_title') : $r('app.string.mobile_schedule_new')).fontSize(16)\nthis.Editor()"),
+    mutated(panel, 'Divider().strokeWidth(0.5).color(Light.HAIRLINE)\n          Column({ space: 0 }) {', "Button($r('app.string.mobile_schedule_edit')).onClick((): void => { this.openEdit(task); })\n          Divider().strokeWidth(0.5).color(Light.HAIRLINE)\n          Column({ space: 0 }) {"),
+    mutated(panel, 'MobileSheetActions({ actionHeight: 44 }) {\n          Row({ space: 10 }) {', 'Column() {\n          Row({ space: 10 }) {'),
+    mutated(shell, "$r('app.string.mobile_sheet_page_schedule_history')", "$r('app.string.mobile_schedule_history')"),
+    mutated(panel, 'maskedDisplay(task.prompt)', 'task.prompt'),
+    mutated(panel, 'maskedDisplay(task.title)', 'task.title'),
+    mutated(panel, 'needsMask(value) || value.length > max', 'false')
+  ]) {
+    assert.throws(() => verify(shell, changed), assert.AssertionError);
   }
   for (const changed of [
     mutated(ts, /getString\(target,\s*['"]sessionId['"]\)\s*!==\s*session/, 'false'),

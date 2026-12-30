@@ -25,11 +25,22 @@ function replay(shell) {
   assert.match(feature, /SheetKeyboardAvoidMode\.RESIZE_ONLY/);
   assert.match(binding(shell, '.bindSheet($$this.hostPickerOpen, this.HostPickerLayer(),'),
     /height: this\.hostPickerHeight\(\),/);
+  assert.match(shell, /@State private panelPage: string = '';/, '缺少 panelPage 状态');
+  assert.match(shell, /MobileTerminalPanel\(\{\s*page: \$panelPage,/, '终端面板未绑定 panelPage');
+  assert.match(shell, /MobileSchedulePanel\(\{\s*page: \$panelPage,/, '计划面板未绑定 panelPage');
+  assert.match(shell, /private sheetCanGoBack\(\): boolean \{\s*if \(this\.panelPage\.length > 0\) \{ return true; \}/,
+    '面板子页缺少标题栏返回');
+  assert.match(shell, /private toolDetailReturnRoot\(\): boolean \{\s*if \(this\.panelPage\.length > 0\) \{ return false; \}/,
+    '面板子页阻挡来源回退');
+  assert.match(shell, /private sheetDismissHandled\(\): boolean \{\s*if \(this\.panelPage\.length > 0\) \{ return true; \}/,
+    '面板子页未接管关闭回调');
+  assert.match(shell, /if \(name !== this\.sheet \|\| name === 'files' \|\| name === 'terminal' \|\| name === 'sessionSchedule'\) \{\s*this\.panelPage = '';/,
+    '切换浮窗未清理 panelPage');
   const names = ['sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
     'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
     'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
-    'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'openHarmonyPage'];
+    'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'openHarmonyPage', 'panelBackStep'];
   const methods = names.map(name => {
     const found = shell.match(new RegExp('^  private ' + name + '\\([\\s\\S]*?^  \\}', 'm'));
     assert.ok(found, '缺少浮窗高度方法 ' + name);
@@ -51,6 +62,7 @@ function replay(shell) {
     floatingNote: '', ossCode: '', devEcoReading: '', account: { signedIn: false, loginAuthorizeUrl: '' },
     accountNote: '', accountWebUrl: '', chatBodyFontSize: 16, quoteBody: '一行', chatCompactUsage: true,
     planPreviewMarkdown: '', planPreviewBodyHeight: 0, planPreviewFinding: false,
+    panelPage: '', terminalOptionsHeight: 0, fileToolsHeight: 0, scheduleBodyHeight: 0, terminalExpanded: false, retryFileName: '' , fileLoading: false,
     snap: { connected: true, models: list(1), piAiProviders: [], providerCatalog: [], credentials: [], presets: list(2),
       unknownEventTypes: [], trace: [], lastError: '', permissionDefaultPresent: true, permissionDefaultWritable: true,
       selectedSessionId: 'a', permissionError: '', todos: list(1), queued: list(1), agentPreset: '', statsTurns: 2 },
@@ -178,7 +190,16 @@ function replay(shell) {
   for (const key of ['goal', 'sessionGoal', 'turnQueue', 'officeReveal']) assert.equal(height(key), SheetSize.LARGE);
   ui.keyboardOpen = false;
   for (const key of ['messageSearch', 'turnOutline', 'historyImage', 'sentDocument',
-    'sessionSchedule', 'changeReview', 'compactPreview']) assert.equal(height(key), SheetSize.LARGE);
+    'changeReview', 'compactPreview']) assert.equal(height(key), SheetSize.LARGE);
+  assert.equal(height('sessionSchedule', { panelPage: '', scheduleBodyHeight: 0 }), 248);
+  assert.equal(height('sessionSchedule', { panelPage: '', scheduleBodyHeight: 200 }), 390);
+  assert.equal(height('sessionSchedule', { panelPage: 'scheduleDetail', scheduleBodyHeight: 0 }), 400);
+  assert.equal(height('sessionSchedule', { panelPage: 'scheduleEdit', scheduleBodyHeight: 0 }), 500);
+  assert.equal(height('sessionSchedule', { panelPage: 'scheduleDetail', scheduleBodyHeight: 300 }), 490);
+  assert.equal(height('sessionSchedule', { panelPage: 'scheduleEdit', scheduleBodyHeight: 470 }), 620);
+  assert.equal(height('sessionSchedule', { panelPage: '', scheduleBodyHeight: 470 }), SheetSize.LARGE);
+  assert.equal(height('sessionSchedule', { panelPage: 'scheduleNew', scheduleBodyHeight: 0, keyboardOpen: true }), SheetSize.LARGE);
+  ui.keyboardOpen = false; ui.panelPage = ''; ui.scheduleBodyHeight = 0;
   const planPreview = (changes = {}) => height('planPreview', { planPreviewMarkdown: '短计划正文',
     planPreviewBodyHeight: 0, planPreviewFinding: false, keyboardOpen: false, notice: '', shellWidth: 390,
     materialSupported: true, ...changes });
@@ -194,7 +215,40 @@ function replay(shell) {
   ui.keyboardOpen = false;
   assert.equal(height('officeReveal', { officeHeight: 351 }), 351);
   assert.equal(height('sessionExport'), 364);
-  assert.equal(height('files'), 620);
+  assert.equal(height('terminal', { panelPage: '', terminalExpanded: false }), 292);
+  assert.equal(height('terminal', { panelPage: '', terminalExpanded: true }), 620);
+  assert.equal(height('terminal', { panelPage: 'terminalOptions', terminalExpanded: false, terminalOptionsHeight: 90 }), 242);
+  assert.equal(height('terminal', { panelPage: 'terminalOptions', terminalExpanded: true, terminalOptionsHeight: 310 }), 446);
+  assert.equal(height('terminal', { panelPage: 'terminalOptions', keyboardOpen: true, terminalOptionsHeight: 720 }), 620);
+  ui.keyboardOpen = false; ui.terminalExpanded = false; ui.panelPage = '';
+  assert.equal(height('files', { panelPage: 'fileTools', fileToolsHeight: 208 }), 334);
+  assert.equal(height('files', { panelPage: '' }), 620);
+
+  const back = (sheet, page) => {
+    ui.sheet = sheet;
+    ui.panelPage = page;
+    return ui.panelBackStep();
+  };
+  assert.equal(back('sessionSchedule', 'scheduleEdit'), true);
+  assert.equal(ui.panelPage, 'scheduleDetail');
+  assert.equal(back('sessionSchedule', 'scheduleHistory'), true);
+  assert.equal(ui.panelPage, 'scheduleDetail');
+  assert.equal(back('sessionSchedule', 'scheduleDetail'), true);
+  assert.equal(ui.panelPage, '');
+  assert.equal(back('sessionSchedule', 'scheduleNew'), true);
+  assert.equal(ui.panelPage, '');
+  assert.equal(back('sessionSchedule', ''), false);
+  assert.equal(ui.panelPage, '');
+  assert.equal(back('terminal', 'terminalOptions'), true);
+  assert.equal(ui.panelPage, '');
+  assert.equal(back('terminal', ''), false);
+  assert.equal(back('files', 'fileTools'), true);
+  assert.equal(ui.panelPage, '');
+  assert.equal(back('files', ''), false);
+  assert.equal(back('settings', 'terminalOptions'), false);
+  assert.equal(ui.panelPage, 'terminalOptions');
+  ui.sheet = '';
+  ui.panelPage = '';
 }
 
 replay(source);
@@ -222,7 +276,12 @@ if (process.argv.includes('--self-test')) {
     ['if (this.keyboardOpen || this.planPreviewFinding) { return SheetSize.LARGE; }', 'if (this.keyboardOpen) { return SheetSize.LARGE; }', 'planPreviewSheetHeight'],
     ['this.planPreviewBodyHeight > 0 ? this.planPreviewBodyHeight', 'false ? this.planPreviewBodyHeight', 'planPreviewSheetHeight'],
     ['return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;', 'return total;', 'planPreviewSheetHeight'],
-    ['return 34 + (this.materialSupported ? 56 : 44);', 'return 56;', 'planPreviewChrome']
+    ['return 34 + (this.materialSupported ? 56 : 44);', 'return 56;', 'planPreviewChrome'],
+    ['this.terminalOptionsHeight + 136','500', 'featureSheetHeight'],
+    ['this.fileToolsHeight + 126','520', 'featureSheetHeight'],
+    ["if (this.sheet === 'sessionSchedule' && !this.keyboardOpen) {", 'if (false) {', 'featureSheetHeight'],
+    ["if (this.panelPage === 'scheduleEdit' || this.panelPage === 'scheduleHistory') {", 'if (false) {', 'panelBackStep'],
+    ['page: $panelPage,', "page: '',"]
   ];
   for (const [from, to, method] of mutations) {
     const start = method ? source.indexOf('  private ' + method + '(') : 0;

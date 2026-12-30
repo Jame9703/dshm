@@ -667,7 +667,7 @@ function verifyReentry(Shell) {
 }
 
 function compileBack(source) {
-  const code = 'class Shell {\n' + methodBlock(source, 'onShellBackTick') + '\n}\nShell';
+  const code = 'class Shell {\n' + methodBlock(source, 'onShellBackTick') + '\n' + methodBlock(source, 'panelBackStep') + '\n}\nShell';
   return runInNewContext(stripTypeScriptTypes(code), {
     getContext: () => ({ moveAbilityToBackground: () => Promise.resolve() })
   });
