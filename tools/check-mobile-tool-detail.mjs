@@ -1,15 +1,25 @@
 #!/usr/bin/env node
 /** 手机工具详情浮窗门禁：静态接线守卫 + 隔离 VM 回放 MobileShell 工具详情状态机，不连接 Host、设备或网络。 */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8').replaceAll('\r', '');
 const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
-const resourceData = JSON.parse(read('phone/src/main/resources/base/element/mobile_jobs.json'));
-const resources = new Map((Array.isArray(resourceData.string) ? resourceData.string : [])
-  .map(entry => [entry.name, entry.value]));
+const replyComponent = read('phone/src/main/ets/mobile/MobileQuestionReply.ets');
+const resourceDir = 'phone/src/main/resources/base/element/';
+const resources = new Map();
+for (const file of readdirSync(new URL('../' + resourceDir, import.meta.url))) {
+  if (!file.endsWith('.json')) { continue; }
+  let data;
+  try { data = JSON.parse(read(resourceDir + file)); } catch { continue; }
+  for (const entry of Array.isArray(data.string) ? data.string : []) {
+    if (entry && typeof entry.name === 'string' && typeof entry.value === 'string') resources.set(entry.name, entry.value);
+  }
+}
+const skippedLabel = resources.get('mobile_question_reply_skipped') ?? '已跳过';
+const answerLabel = resources.get('mobile_question_reply_answer_label') ?? '回答：';
 
 const itemA = { id: 'a', toolOutput: 'RAW OUTPUT A' };
 const itemB = { id: 'b', toolOutput: 'RAW OUTPUT B' };
@@ -18,6 +28,15 @@ const methodBlock = (source, name) => {
   const match = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
   assert.ok(match, '缺少 MobileShell.' + name);
   return match[0];
+};
+
+const declaredMethods = (source) => {
+  const names = new Set();
+  for (const line of source.split('\n')) {
+    const match = line.match(/^  (?:(?:private|public|protected|async)\s+)*([A-Za-z_]\w*)\s*\(/);
+    if (match) { names.add(match[1]); }
+  }
+  return names;
 };
 
 function toolDetailFields(source) {
@@ -38,21 +57,113 @@ const METHODS = ['toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'open
   'toggleToolDetailRaw', 'toolDetailCopyText', 'toolDetailCopyAvailable', 'copyToolDetailResult',
   'messageSessionCurrent'];
 
+const ToolState = { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' };
+const TrajectoryKind = { MESSAGE: 'message', REASONING: 'reasoning', TOOL: 'tool', SUBAGENT: 'subagent',
+  DELIVERABLE: 'deliverable', GOAL: 'goal', JOB: 'job', ERROR: 'error', COMPACTION: 'compaction', WORKFLOW: 'workflow' };
+
+const resourceName = (value) => {
+  if (typeof value === 'string') { return value.startsWith('app.string.') ? value.slice(11) : value; }
+  if (value && typeof value === 'object' && typeof value.name === 'string') {
+    return value.name.startsWith('app.string.') ? value.name.slice(11) : value.name;
+  }
+  return '';
+};
+const $r = (name) => ({ name: typeof name === 'string' ? name : '' });
+const localized = (_context, resource) => {
+  const key = resourceName(resource);
+  return resources.get(key) ?? (typeof resource === 'string' ? resource : '');
+};
+const localizedOr = (context, resource, fallback) => {
+  const value = localized(context, resource);
+  return value.length > 0 ? value : (typeof fallback === 'string' ? fallback : '');
+};
+const getContext = () => ({});
+const vmWithResources = (extra) => ({
+  $r, localized, localizedOr, getContext, ToolState, TrajectoryKind, ...extra
+});
+
+function collectMethods(source) {
+  const names = declaredMethods(source);
+  for (const name of METHODS) { assert.ok(names.has(name), '缺少 MobileShell.' + name); }
+  const queue = METHODS.slice();
+  if (names.has('replyCopyText')) { queue.push('replyCopyText'); }
+  if (names.has('toolOutcome') && methodBlock(source, 'toolOutcome').includes('TrajectoryKind.GOAL')) {
+    queue.push('toolOutcome');
+  }
+  const seen = new Set();
+  const blocks = [];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (seen.has(name) || !names.has(name)) { continue; }
+    seen.add(name);
+    const block = methodBlock(source, name);
+    blocks.push(block);
+    for (const call of block.matchAll(/this\.([A-Za-z_]\w*)\s*\(/g)) {
+      if (names.has(call[1]) && !seen.has(call[1])) { queue.push(call[1]); }
+    }
+  }
+  return { code: blocks.join('\n'), names, included: seen };
+}
+
+function extraFields(source, code, methodNames, existing) {
+  let out = '';
+  for (const ref of new Set([...code.matchAll(/this\.([A-Za-z_]\w*)/g)].map(match => match[1]))) {
+    if (existing.has(ref) || methodNames.has(ref)) { continue; }
+    const scalar = source.match(new RegExp('^  (?:@\\w+(?:\\([^)]*\\))?\\s+)*(?:private\\s+)?' + ref +
+      '\\s*:\\s*(?:number|boolean|string)\\s*=\\s*([^;\\n]+);', 'm'));
+    if (scalar && /^(?:-?\d+(?:\.\d+)?|true|false|'[^']*'|"[^"]*")$/.test(scalar[1].trim())) {
+      existing.add(ref);
+      out += ref + ' = ' + scalar[1].trim() + ';\n';
+      continue;
+    }
+    const list = source.match(new RegExp('^  (?:@\\w+(?:\\([^)]*\\))?\\s+)*(?:private\\s+)?' + ref +
+      '\\s*:\\s*[^=\\n]+=\\s*\\[\\];', 'm'));
+    if (list) {
+      existing.add(ref);
+      out += ref + ' = [];\n';
+    }
+  }
+  return out;
+}
+
+function exportedReplyCopy(source) {
+  const match = source.match(/^export function replyCopyText\([\s\S]*?^}/m);
+  if (!match) { return undefined; }
+  try {
+    const helpers = [...source.matchAll(/^(?:export )?function [A-Za-z_]\w*\([\s\S]*?^}/gm)]
+      .map(entry => entry[0]).filter(entry => !entry.startsWith('export function replyCopyText')).join('\n');
+    const constants = [...source.matchAll(/^(?:export )?const [A-Za-z_]\w*[^=\n]*=\s*[^;\n]+;/gm)]
+      .map(entry => entry[0]).join('\n');
+    return runInNewContext(stripTypeScriptTypes(constants + '\n' + match[0].replace(/^export /, '') + '\n' +
+      helpers + '\nreplyCopyText'), vmWithResources({ copyMobileText() {} }));
+  } catch {
+    return undefined;
+  }
+}
+
 function compile(source) {
-  const code = 'class Shell {\n' + toolDetailFields(source) + '\n' +
-    METHODS.map(name => methodBlock(source, name)).join('\n') + '\n}\nShell';
+  const existing = new Set();
+  const baseFields = toolDetailFields(source);
+  for (const line of baseFields.split('\n')) { existing.add(line.split(' ')[0]); }
+  const methods = collectMethods(source);
+  const fields = baseFields + '\n' + extraFields(source, methods.code, declaredMethods(source), existing);
+  const code = 'class Shell {\n' + fields + '\n' + methods.code + '\n}\nShell';
   const copied = [];
   const masked = [];
-  const Shell = runInNewContext(stripTypeScriptTypes(code), {
+  const externalReplyCopy = exportedReplyCopy(replyComponent);
+  assert.equal(typeof externalReplyCopy, 'function', 'MobileQuestionReply 需导出可执行的 replyCopyText');
+  const Shell = runInNewContext(stripTypeScriptTypes(code), vmWithResources({
     copyMobileText(context, text) { copied.push({ context, text }); },
-    maskedDisplay(text) { masked.push(text); return 'MASKED[' + text + ']'; }
-  });
-  return { Shell, copied, masked };
+    maskedDisplay(text) { masked.push(text); return 'MASKED[' + text + ']'; },
+    replyCopyText: externalReplyCopy
+  }));
+  return { Shell, copied, masked, methodNames: methods.included, externalReplyCopy };
 }
 
 function makeState(Shell) {
   const state = new Shell();
-  const ui = { getFocusController: () => ({ clearFocus: () => { state.focusClears++; } }) };
+  const ui = { getFocusController: () => ({ clearFocus: () => { state.focusClears++; } }),
+    getHostContext: () => ({}) };
   Object.assign(state, {
     sheet: '', pendingSheetVisible: false, connectBusy: false, notice: '',
     active: true, detailOpen: true, activeHostId: 'hostA', composerHost: 'hostA',
@@ -372,9 +483,190 @@ function verifyState(source) {
   }
 }
 
+function mobileQuestionReplyCalls(source) {
+  const calls = [];
+  for (const match of source.matchAll(/MobileQuestionReply\(\{/g)) {
+    const rest = source.slice(match.index);
+    const end = rest.search(/\n\s*\}\)/);
+    calls.push(end > 0 ? rest.slice(0, end) : rest.slice(0, 800));
+  }
+  return calls;
+}
+
+function verifyAnsweredSource(source, replySource) {
+  const copyBlock = methodBlock(source, 'toolDetailCopyText');
+  const sheetBlock = methodBlock(source, 'ToolDetailSheetContent');
+  const usesQuestionReply = (block) => /questionReply/.test(block) || [...block.matchAll(/this\.([A-Za-z_]\w*)\s*\(/g)]
+    .some(match => { try { return methodBlock(source, match[1]).includes('questionReply'); } catch { return false; } });
+  assert.equal(declaredMethods(source).has('replyCopyText'), false, 'MobileShell 不得内置 replyCopyText stub 替代真实实现');
+  assert.ok(usesQuestionReply(copyBlock), '工具详情复制需识别已回答历史 questionReply');
+  assert.ok(/replyCopyText\s*\(/.test(copyBlock), '已回答历史复制需调用 replyCopyText(questions, skipped)');
+  assert.ok(/MobileQuestionReply\s*\(/.test(sheetBlock), 'ToolDetailSheetContent 需渲染 MobileQuestionReply');
+  assert.ok(/detail\s*:\s*true/.test(sheetBlock), 'ToolDetailSheetContent 的 MobileQuestionReply 需 detail: true');
+  assert.ok(usesQuestionReply(sheetBlock), '工具详情浮窗仅对已回答历史条目渲染问答卡片');
+  const wired = mobileQuestionReplyCalls(source).some(call => /openToolDetail\s*\(/.test(call) && /part\.item|questionReply/.test(call));
+  assert.ok(wired, '已回答历史需通过现有 openToolDetail 打开');
+  if (!/this\.replyCopyText\s*\(/.test(copyBlock)) {
+    assert.match(replySource, /^export function replyCopyText\(/m,
+      '工具详情直接调用 replyCopyText 时需由 MobileQuestionReply 导出');
+  }
+  assert.match(replySource, /@Prop\s+detail\s*:\s*boolean/, 'MobileQuestionReply 需声明 detail 属性支持浮窗嵌入');
+  return true;
+}
+
+function verifyAnsweredBehavior(compiled) {
+  const { Shell, copied, externalReplyCopy } = compiled;
+  assert.equal(typeof externalReplyCopy, 'function', '缺少真实 replyCopyText 实现');
+  const replyQuestions = [
+    { id: 'q1', header: '发布方式', question: '怎么发布？', values: ['灰度', '   ', '自定义'] },
+    { id: 'q2', header: '回滚', question: '回滚', values: ['是'] },
+    { id: 'q3', header: '', question: '备注', values: ['   ', ''] }
+  ];
+  const expected = '发布方式 — 怎么发布？\n' + answerLabel + '灰度, 自定义\n\n回滚\n' + answerLabel +
+    '是\n\n备注\n' + skippedLabel;
+  const probe = makeState(Shell);
+  assert.equal(typeof probe.replyCopyText, 'undefined', '不得以 Shell 内 stub 替代真实 replyCopyText');
+  assert.equal(externalReplyCopy(replyQuestions, skippedLabel), expected,
+    '真实 replyCopyText 需按题拼接、过滤空白答案并标注跳过');
+
+  const withItem = (item) => {
+    const state = makeState(Shell);
+    state.snap.trajectory.push(item);
+    state.hubState.trajectory.push(item);
+    return state;
+  };
+  const ask = { id: 'ask-1', callId: 'ask-1', kind: 'tool', toolName: 'ask_user_question', toolState: 'success',
+    toolArgs: '{"questions":[{"id":"q1","question":"秘密参数"}]}',
+    toolOutput: '{"answers":[{"id":"q1","selected":["秘密输出"]}]}', questionReply: replyQuestions };
+  {
+    const state = withItem(ask);
+    state.openToolDetail(ask);
+    assert.deepEqual(state.showCalls, ['toolDetail'], '已回答历史通过现有 toolDetail 浮窗打开');
+    assert.equal(state.toolDetailItem, ask);
+    assert.equal(state.toolDetailRaw, false, '已回答历史默认不展开原始数据');
+    assert.equal(state.toolDetailOpen(ask), true);
+    assert.equal(state.toolDetailCopyAvailable(ask), true, '已回答历史可复制问答');
+    assert.equal(state.toolDetailCopyText(ask), expected, '工具详情优先复制格式化问答而非工具原始输出');
+    assert.ok(!state.toolDetailCopyText(ask).includes('秘密'), '已回答历史复制不得泄露原始参数或输出');
+    copied.length = 0;
+    state.copyToolDetailResult(ask);
+    assert.equal(copied.length, 1);
+    assert.equal(copied[0].context, state.uiContext);
+    assert.equal(copied[0].text, expected);
+    state.toggleToolDetailRaw();
+    assert.equal(state.toolDetailRaw, true);
+    assert.equal(state.toolDetailCopyText(ask), expected, '展开原始数据后仍复制格式化问答');
+    state.clearToolDetail();
+    assert.equal(state.toolDetailCopyAvailable(ask), false, '清理后已回答历史不可复制');
+    const before = copied.length;
+    state.copyToolDetailResult(ask);
+    assert.equal(copied.length, before, '清理后不得复制已回答历史');
+  }
+  {
+    const late = { id: 'late-1', callId: '', kind: 'message', toolName: '', toolOutput: '', toolState: 'success',
+      body: '回答正文', questionReply: [{ id: 'q1', header: '', question: '继续吗', values: ['继续'] }] };
+    const state = withItem(late);
+    state.openToolDetail(late);
+    assert.equal(state.toolDetailOpen(late), true, '迟到已回答历史同样通过 openToolDetail 打开');
+    assert.equal(state.toolDetailCopyText(late), '继续吗\n' + answerLabel + '继续');
+    state.snap.selectedSessionId = 'sessB';
+    assert.equal(state.toolDetailOpen(late), false, '会话变化后已回答历史详情失效');
+    assert.equal(state.toolDetailCopyAvailable(late), false);
+  }
+  {
+    const emptyReply = { id: 'read-1', callId: 'read-1', kind: 'tool', toolName: 'read', toolState: 'success',
+      toolArgs: '', toolOutput: 'RAW READ', questionReply: [] };
+    const state = withItem(emptyReply);
+    state.openToolDetail(emptyReply);
+    assert.equal(state.toolDetailCopyText(emptyReply), '', '空 questionReply 不当作已回答历史复制');
+    assert.equal(state.toolDetailCopyAvailable(emptyReply), false);
+  }
+  for (const [label, change] of [
+    ['已有浮窗', state => { state.sheet = 'model'; }],
+    ['连接忙碌', state => { state.connectBusy = true; }],
+    ['待答浮层显示', state => { state.pendingSheetVisible = true; }],
+    ['输入会话不一致', state => { state.composerSession = 'sessB'; }],
+    ['快照会话不一致', state => { state.snap.selectedSessionId = 'sessB'; }],
+    ['Hub 会话不一致', state => { state.hubState.selectedSessionId = 'sessB'; }]
+  ]) {
+    const state = makeState(Shell);
+    state.snap.trajectory.push(ask);
+    state.hubState.trajectory.push(ask);
+    change(state);
+    const originalSheet = state.sheet;
+    state.openToolDetail(ask);
+    assert.equal(state.showCalls.length, 0, label + '不得打开已回答历史详情');
+    assert.equal(state.sheet, originalSheet, label + '不得切换浮窗');
+    assert.equal(state.toolDetailTicket, 0, label + '不得消耗票据');
+    assert.equal(state.toolDetailItem, undefined, label + '不得绑定条目');
+  }
+}
+
+function goalDetailRegion(source) {
+  const body = methodBlock(source, 'ToolDetailBody');
+  const helpers = [];
+  let region = body;
+  for (const match of body.matchAll(/this\.([A-Za-z_]\w*)\s*\(/g)) {
+    const name = match[1];
+    if (helpers.indexOf(name) >= 0) { continue; }
+    try {
+      const block = methodBlock(source, name);
+      if (block.includes('TrajectoryKind.GOAL')) {
+        helpers.push(name);
+        region += '\n' + block;
+      }
+    } catch { /* 非 MobileShell 方法或未声明 */ }
+  }
+  return { body, region, helpers };
+}
+
+function verifyGoalSource(source) {
+  const { body, region, helpers } = goalDetailRegion(source);
+  assert.ok(region.includes('TrajectoryKind.GOAL'), 'GOAL 详情需识别 TrajectoryKind.GOAL');
+  assert.ok(!/ToolState\.PENDING/.test(region), 'GOAL 默认详情不得使用 ToolState.PENDING');
+  assert.ok(/item\.title|item\.goalProgress|activityLabel\(\s*item|activitySummary\(\s*item|activityDetail\(\s*item/.test(region),
+    'GOAL 详情需显示真实标题');
+  assert.ok(/item\.progress|item\.goalProgress|activityLabel\(\s*item|activitySummary\(\s*item|activityDetail\(\s*item|mobile_goal_|goalBarStateLabel|goalStateLabel/.test(region),
+    'GOAL 详情需显示真实状态');
+  for (const name of helpers) {
+    const block = methodBlock(source, name);
+    assert.ok(!/toolOutcome\s*\(/.test(block) && !/ToolState\.PENDING/.test(block),
+      'GOAL 专属分支不得回退通用工具 PENDING 文案: ' + name);
+  }
+  const fallbackAt = body.lastIndexOf('this.toolOutcome(item)');
+  let goalAt = body.search(/item\.kind\s*===\s*TrajectoryKind\.GOAL/);
+  if (goalAt < 0) { goalAt = body.indexOf('TrajectoryKind.GOAL'); }
+  for (const name of helpers) {
+    const index = body.indexOf('this.' + name + '(');
+    if (index >= 0 && (goalAt < 0 || index < goalAt)) { goalAt = index; }
+  }
+  if (fallbackAt >= 0) {
+    const excludesGoal = /item\.kind\s*!==\s*TrajectoryKind\.GOAL/.test(body.slice(0, fallbackAt));
+    assert.ok((goalAt >= 0 && goalAt < fallbackAt) || excludesGoal, 'GOAL 分支需先于通用工具状态回退渲染');
+  }
+  return true;
+}
+
+function verifyGoals(compiled, source) {
+  verifyGoalSource(source);
+  if (compiled.methodNames.has('toolOutcome') && methodBlock(source, 'toolOutcome').includes('TrajectoryKind.GOAL')) {
+    const state = makeState(compiled.Shell);
+    for (const progress of ['active', 'paused', 'blocked', 'complete']) {
+      const goal = { id: 'g-' + progress, kind: 'goal', progress, title: '完成发布', toolState: 'pending' };
+      const label = resourceName(state.toolOutcome(goal));
+      assert.notEqual(label, 'mobile_tool_working', 'GOAL ' + progress + ' 不得显示工具处理中');
+      assert.ok(label.includes('goal'), 'GOAL ' + progress + ' 需返回目标状态文案');
+    }
+  }
+}
+
 function verify(source, labels) {
   verifyView(source, labels);
   verifyState(source);
+  const compiled = compile(source);
+  verifyAnsweredSource(source, replyComponent);
+  verifyAnsweredBehavior(compiled);
+  verifyGoals(compiled, source);
 }
 
 verify(shell, resources);
@@ -476,12 +768,89 @@ if (process.argv.includes('--self-test')) {
       '    this.clearToolDetail();\n', '')],
     ['快照失效未关闭详情', source => source.replace(
       "    if (this.sheet === 'toolDetail' && !this.toolDetailCurrent(this.toolDetailTicket)) {\n" +
-      "      this.closeSheet();\n    }\n", '')]
+      "      this.closeSheet();\n    }\n", '')],
+    ['已回答历史详情未嵌入问答卡片', source => mutateMethod(source, 'ToolDetailSheetContent',
+      'detail: true', 'detail: false')],
+    ['复制未优先格式化问答', source => mutateMethod(source, 'toolDetailCopyText',
+      '    if (item.questionReply !== undefined && item.questionReply.length > 0) {\n' +
+      '      return replyCopyText(item.questionReply, this.questionReplySkippedLabel());\n    }\n', '')],
+    ['历史问答未通过 openToolDetail 打开', source => mutateMethod(source, 'AssistantTurnCard',
+      'onOpen: (): void => { this.openToolDetail(part.item); }', 'onOpen: (): void => {}')],
+    ['目标详情限定 PENDING', source => mutateMethod(source, 'ToolDetailBody',
+      'if (item.kind === TrajectoryKind.GOAL) {',
+      'if (item.kind === TrajectoryKind.GOAL && item.toolState === ToolState.PENDING) {')]
   ];
   for (const [label, mutate] of mutants) {
     const mutated = mutate(shell);
     assert.notEqual(mutated, shell, '变异未生效: ' + label);
     assert.throws(() => verify(mutated, resources), assert.AssertionError, '漏检回归: ' + label);
   }
+
+  const goodGoal = 'class Shell {\n  ToolDetailBody(item: TrajectoryItem) {\n    if (this.toolDetailOpen(item)) {\n' +
+    '      if (item.kind === TrajectoryKind.GOAL) {\n        Text(this.activityLabel(item, false))\n' +
+    '      } else if (!this.launchTarget(item)) {\n        Text(this.toolOutcome(item))\n      }\n    }\n  }\n}\n';
+  assert.throws(() => verifyGoalSource('class Shell {\n  ToolDetailBody(item: TrajectoryItem) {\n' +
+    '    Text(this.toolOutcome(item))\n  }\n}\n'), assert.AssertionError, '无 GOAL 分支应被检出');
+  assert.equal(verifyGoalSource(goodGoal), true, '合成 GOAL 分支应通过静态保护');
+  assert.throws(() => verifyGoalSource(goodGoal.replace('Text(this.activityLabel(item, false))',
+    'Text(this.toolOutcome(item))')), assert.AssertionError, 'GOAL 回退工具状态应被检出');
+  assert.throws(() => verifyGoalSource(goodGoal.replace('if (item.kind === TrajectoryKind.GOAL)',
+    'if (item.kind === TrajectoryKind.GOAL && item.toolState === ToolState.PENDING)')),
+  assert.AssertionError, 'GOAL 使用 PENDING 应被检出');
+  const lateGoal = goodGoal.replace(
+    '      if (item.kind === TrajectoryKind.GOAL) {\n        Text(this.activityLabel(item, false))\n' +
+    '      } else if (!this.launchTarget(item)) {\n        Text(this.toolOutcome(item))\n      }',
+    '      if (!this.launchTarget(item)) {\n        Text(this.toolOutcome(item))\n' +
+    '      } else if (item.kind === TrajectoryKind.GOAL) {\n        Text(this.activityLabel(item, false))\n      }');
+  assert.notEqual(lateGoal, goodGoal);
+  assert.throws(() => verifyGoalSource(lateGoal), assert.AssertionError, 'GOAL 分支位于回退之后应被检出');
+
+  const goodReply = '@Component\nexport struct MobileQuestionReply {\n  @Prop detail: boolean = false;\n}\n' +
+    'export function replyCopyText(questions: AnsweredQuestion[], skipped: string): string {\n  return skipped;\n}\n';
+  const goodAnswered = 'class Shell {\n  ToolDetailSheetContent(item: TrajectoryItem) {\n' +
+    '    if (this.toolDetailOpen(item)) {\n      if (item.questionReply && item.questionReply.length > 0) {\n' +
+    '        MobileQuestionReply({\n          questions: item.questionReply,\n          at: item.at,\n          detail: true\n' +
+    '        })\n      }\n    }\n  }\n  toolDetailCopyText(item: TrajectoryItem): string {\n' +
+    '    if (item.questionReply && item.questionReply.length > 0) {\n      return replyCopyText(item.questionReply, \'已跳过\');\n    }\n    return \'\';\n  }\n' +
+    '  AssistantTurnCard(entry: ConversationEntry) {\n    MobileQuestionReply({\n      questions: part.item.questionReply ?? [],\n' +
+    '      at: part.item.at,\n      onDetail: (): void => { this.openToolDetail(part.item); }\n    })\n  }\n}\n';
+  assert.equal(verifyAnsweredSource(goodAnswered, goodReply), true, '合成已回答历史应通过静态保护');
+  assert.throws(() => verifyAnsweredSource(goodAnswered.replace('detail: true', 'detail: false'), goodReply),
+    assert.AssertionError, '缺少 detail:true 应被检出');
+  assert.throws(() => verifyAnsweredSource(goodAnswered.replace('this.openToolDetail(part.item);', ''), goodReply),
+    assert.AssertionError, '未通过 openToolDetail 打开应被检出');
+  assert.throws(() => verifyAnsweredSource(goodAnswered, goodReply.replace('@Prop detail', '@Prop extra')),
+    assert.AssertionError, 'MobileQuestionReply 缺少 detail 属性应被检出');
+  assert.throws(() => verifyAnsweredSource(goodAnswered.replace('  toolDetailCopyText(',
+    '  replyCopyText(): string { return \'\'; }\n  toolDetailCopyText('), goodReply),
+  assert.AssertionError, 'MobileShell 内置 replyCopyText stub 应被检出');
+}
+// Run the actual plan/goal translation against host-format text, independent of the shell's callback stubs.
+const receipt = read('phone/src/main/ets/mobile/MobileCommandReceipt.ets');
+function checkReceipt(text, page) {
+  assert.match(page, /MobileCommandReceipt\(\{\s*item: entry\.item,\s*toggle: \(\): void => \{ this\.openToolDetail\(entry\.item\);/);
+  assert.match(page, /MobileCommandReceipt\(\{ item: item, expanded: true \}\)/);
+  const source = text.slice(text.indexOf('interface GoalCommandReceipt'), text.lastIndexOf('@Component'));
+  const api = runInNewContext(stripTypeScriptTypes(source.replaceAll('export ','') +
+    '\n({commandSummary,commandDetailLead,goalCommandReceipt})'), {
+    maskedDisplay: s => s,
+    $r: (key, rounds) => resources.get(key.replace('app.string.',''))?.replace('%s',rounds)
+  });
+  const plan = {commandName:'plan',commandState:'success',commandResult:'Plan mode on. Use /plan off to leave.'};
+  assert.equal(api.commandSummary(plan),'已开启计划模式');
+  assert.ok(api.commandDetailLead(plan).includes('批准'));
+  assert.equal(api.commandSummary({...plan,commandResult:'Plan mode off.'}),'已退出计划模式');
+  assert.notEqual(api.commandSummary({...plan,commandState:'error'}),'已开启计划模式');
+  const goal = {commandName:'goal',commandState:'success',
+    commandResult:'Goal\nStatus: complete\nObjective: check\nRounds: 1/2\nActivation: disarmed\n\nCommands: /goal clear'};
+  assert.equal(api.goalCommandReceipt(goal)?.objective,'check');
+  assert.equal(api.commandSummary(goal),'目标已完成 · 已执行 1/2 轮');
+  assert.equal(api.goalCommandReceipt({...goal,commandResult:goal.commandResult.replace('1/2','3/2')}),undefined);
+}
+checkReceipt(receipt,shell);
+if (process.argv.includes('--self-test')) {
+  assert.throws(()=>checkReceipt(receipt.replace('Plan mode off.', 'invalid'),shell), assert.AssertionError);
+  assert.throws(()=>checkReceipt(receipt,shell.replace('this.openToolDetail(entry.item); }' + '\n      })',
+    'this.toggleTool(entry.item.id); }\n      })')),assert.AssertionError);
 }
 console.log('PASS 手机工具详情：默认隐藏原始数据、浮窗开关、动作复制、跨主机/会话/票据失效与自检');

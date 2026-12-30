@@ -704,7 +704,7 @@ if (process.argv.includes('--self-test')) {
     ['this.AddToolItem(WebUiGlyph.TERMINAL,', "this.AddToolItem($r('sys.symbol.scope'),"],
     ['this.openToolDetail(item);', 'this.toggleTool(item.id);'],
     ['this.ToolDetailBody(item)', ''],
-    ['if (this.toolDetailOpen(item)) {\n      if (this.launchTarget(item)) {', 'if (false) {\n      if (this.launchTarget(item)) {'],
+    ['if (this.toolDetailOpen(item)) {\n      if (item.kind === TrajectoryKind.GOAL) {', 'if (false) {\n      if (item.kind === TrajectoryKind.GOAL) {'],
     ['    this.toolDetailRaw = false;\n    this.toolDetailBodyHeight = 0;\n    this.toolDetailOwner = this.composerKey;', '    this.toolDetailRaw = true;\n    this.toolDetailBodyHeight = 0;\n    this.toolDetailOwner = this.composerKey;'],
     ['WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })', 'WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })'],
     ['WebUiIcon({ glyph: WebUiGlyph.LAYERS, iconSize: 15, color: this.activityColor(item) })', 'WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 15, color: this.activityColor(item) })'],
@@ -1083,7 +1083,7 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
   }
 }
 
-// 历史已答题只读卡片：共享字段、组件只读渲染（展开/复制/标记跳过）与消息页接入，并保留审批/计划入口。
+// 历史已答题只读回执：摘要点击经 onOpen 打开原生详情浮窗，详情内只读渲染（题干/回答/跳过/复制）与消息页接入，并保留审批/计划入口。
 {
   const replyPath = 'phone/src/main/ets/mobile/MobileQuestionReply.ets';
   const replyExists = existsSync(join(ROOT, replyPath));
@@ -1243,18 +1243,52 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     }
     const renderOk = questionRendered && headerRendered && answerRendered && resourcesComplete && skipMarked;
 
-    const toggleNames = [...reply.matchAll(/@State\s+(?:private\s+)?(\w+)\s*:\s*boolean\s*=\s*false\b/g)].map(match => match[1]);
-    const expandToggle = toggleNames.some(name => {
-      const flipped = new RegExp('this\\.' + name + '\\s*=\\s*!\\s*this\\.' + name).test(reply)
-        || new RegExp('this\\.' + name + '\\s*=\\s*(?:true|false)').test(reply);
-      const conditional = new RegExp('if\\s*\\(\\s*(?:!\\s*)?this\\.' + name + '\\b|this\\.' + name + '\\s*\\?|visibility\\(\\s*this\\.' + name + '\\b|maxLines\\(\\s*this\\.' + name + '\\b').test(reply);
-      return flipped && conditional;
-    });
-    const literalText = [...reply.matchAll(/'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"/g)]
-      .map(match => match[1] ?? match[2] ?? '').join('\n');
-    const labelPool = literalText + '\n' + referencedKeys.map(key => mobileStrings.get(key) ?? '').join('\n');
-    const expandLabels = /展开|expand/i.test(labelPool) && /收起|collapse|minimize|fold/i.test(labelPool);
-    const expandOk = expandToggle && expandLabels && /\.onClick\s*\(/.test(reply);
+    const summaryStart = reply.indexOf('SummaryRow() {');
+    const summaryEnd = summaryStart >= 0 ? reply.indexOf('@Builder', summaryStart) : -1;
+    const summaryBuilder = summaryStart >= 0 && summaryEnd > summaryStart ? reply.slice(summaryStart, summaryEnd) : '';
+    const detailPropDefault = /@Prop\s+(?:private\s+)?detail\s*:\s*boolean\s*=\s*false\b/.test(reply);
+    const openCallback = /onOpen\s*:\s*\(\s*\)\s*=>\s*void\s*=\s*\(\s*\)\s*:\s*void\s*=>\s*\{\s*\}\s*;/.test(reply);
+    const noExpandState = !/@State\b/.test(reply) && !/\.expanded\b|toggleExpanded/.test(reply);
+    const summaryClickOk = detailPropDefault && openCallback && noExpandState
+      && /\.onClick\s*\(\(\)\s*:\s*void\s*=>\s*\{\s*this\.onOpen\(\)\s*;\s*\}\s*\)/.test(summaryBuilder)
+      && !/this\.DetailBody\(\)/.test(summaryBuilder);
+    const detailDefaultOk = detailPropDefault && openCallback
+      && /build\s*\(\s*\)\s*\{[\s\S]*?if\s*\(\s*this\.detail\s*\)\s*\{\s*this\.DetailBody\(\)\s*\}[\s\S]*?this\.SummaryRow\(\)/.test(reply)
+      && !/if\s*\(\s*this\.detail\s*\)\s*\{\s*this\.DetailBody\(\)/.test(summaryBuilder);
+    const detailStart = reply.indexOf('DetailBody() {');
+    const detailBuilder = detailStart >= 0 ? reply.slice(detailStart, reply.indexOf('build() {', detailStart)) : '';
+    const questionBlockStart = reply.indexOf('QuestionBlock(item: AnsweredQuestion');
+    const answerListStart = reply.indexOf('AnswerList(item: AnsweredQuestion');
+    const questionBlock = questionBlockStart >= 0 ? reply.slice(questionBlockStart, detailStart > questionBlockStart ? detailStart : reply.length) : '';
+    const answerList = answerListStart >= 0 ? reply.slice(answerListStart, questionBlockStart > answerListStart ? questionBlockStart : reply.length) : '';
+    const detailBodyOk = detailBuilder.includes('ForEach(this.questions')
+      && detailBuilder.includes('this.QuestionBlock(item, this.multi())')
+      && detailBuilder.includes("$r('app.string.mobile_question_reply_empty')")
+      && questionBlock.includes('Text(item.header)') && questionBlock.includes('Text(item.question)')
+      && questionBlock.includes('this.CopyItemButton(item)') && questionBlock.includes('this.AnswerList(item)')
+      && answerList.includes("$r('app.string.mobile_question_reply_skipped')")
+      && answerList.includes('copyOption(CopyOptions.LocalDevice)')
+      && /answerValues\(item\)\.length\s*===\s*0/.test(answerList);
+    const copyItemStart = reply.indexOf('CopyItemButton(item: AnsweredQuestion');
+    const copyItemBuilder = copyItemStart >= 0 ? reply.slice(copyItemStart, summaryStart > copyItemStart ? summaryStart : reply.length) : '';
+    const shellMethods = new Map([...methodsOf(shellCode), ...methodsOf(panelsCode)]);
+    const detailSheet = shellMethods.get('ToolDetailSheetContent') ?? '';
+    const detailSheetReply = callArgs(detailSheet, 'MobileQuestionReply').some(arg =>
+      /\bquestions\s*:\s*item\.questionReply\b/.test(arg) && /\bdetail\s*:\s*true\b/.test(arg));
+    const shellImportsCopyText = /import\s*\{[^}]*\breplyCopyText\b[^}]*\}\s*from\s*'\.\/MobileQuestionReply'/.test(shellCode);
+    const detailCopyMethod = shellMethods.get('toolDetailCopyText') ?? '';
+    const copyTab = shellMethods.get('ToolDetailCopyTabBar') ?? '';
+    const detailCopyOk = /export\s+function\s+replyCopyText\s*\(\s*questions\s*:\s*AnsweredQuestion\[\]\s*,\s*skipped\s*:\s*string\s*\)\s*:\s*string\s*\{[\s\S]*?join\s*\(\s*'\\n\\n'\s*\)/.test(reply)
+      && /replyCopyText\(\s*\[item\]\s*,\s*this\.skippedLabel\(\)\s*\)/.test(copyItemBuilder)
+      && /copyMobileText\(/.test(copyItemBuilder)
+      && shellImportsCopyText
+      && /if\s*\(\s*item\.questionReply\s*!==\s*undefined\s*&&\s*item\.questionReply\.length\s*>\s*0\s*\)\s*\{\s*return\s+replyCopyText\(\s*item\.questionReply\s*,\s*this\.questionReplySkippedLabel\(\)\s*\)\s*;\s*\}/.test(detailCopyMethod)
+      && /\$r\('app\.string\.mobile_question_reply_skipped'\)/.test(shellMethods.get('questionReplySkippedLabel') ?? '')
+      && /copyMobileText\(this\.getUIContext\(\),\s*text\)/.test(shellMethods.get('copyToolDetailResult') ?? '')
+      && copyTab.includes('this.hasQuestionReceipt(item)')
+      && copyTab.includes('app.string.mobile_tool_copy_all')
+      && copyTab.includes('this.toolDetailCopyAvailable(item)')
+      && copyTab.includes('this.copyToolDetailResult(item)');
 
     const copyImport = reply.match(/import\s*\{([^}]*)\}\s*from\s*'\.\/MarkdownView'/);
     const copyImportOk = copyImport !== undefined && /\bcopyMobileText\b/.test(copyImport[1]);
@@ -1277,7 +1311,6 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
 
     const importedReply = [shellCode, panelsCode].some(code =>
       /import\s*\{[^}]*\bMobileQuestionReply\b[^}]*\}\s*from\s*'\.\/MobileQuestionReply'/.test(code));
-    const shellMethods = new Map([...methodsOf(shellCode), ...methodsOf(panelsCode)]);
     const conversationRow = shellMethods.get('ConversationEntryRow') ?? '';
     const assistantCard = shellMethods.get('AssistantTurnCard') ?? '';
     const questionPartsMethod = shellMethods.get('questionParts') ?? '';
@@ -1287,7 +1320,13 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     const replyCalls = callArgs(assistantCard, 'MobileQuestionReply');
     const replyCallOk = replyCalls.length > 0 && replyCalls.some(arg =>
       /\bquestions\s*:/.test(arg) && /\bat\s*:/.test(arg) && /\bquestionReply\b/.test(arg)
+      && /\bonOpen\s*:\s*\(\s*\)\s*:\s*void\s*=>\s*\{\s*this\.openToolDetail\(part\.item\)\s*;\s*\}/.test(arg)
+      && !/\bdetail\s*:/.test(arg)
       && !/\bquestions\s*:\s*\[\s*\]/.test(arg) && !/\bat\s*:\s*0\b/.test(arg));
+    const openDetailMethod = shellMethods.get('openToolDetail') ?? '';
+    const openDetailOk = /this\.toolDetailItem\s*=\s*item\s*;/.test(openDetailMethod)
+      && /this\.showSheet\(\s*'toolDetail'\s*\)/.test(openDetailMethod)
+      && shellCode.includes("this.sheet === 'toolDetail'");
     const questionCardGuard = /if\s*\(\s*this\.questionParts\(entry\)\.length\s*>\s*0\s*\)/.test(assistantCard)
       && /ForEach\s*\(\s*this\.questionParts\(entry\)\s*,\s*\(\s*part\s*:\s*ConversationPart\s*\)/.test(assistantCard)
       && assistantCard.indexOf('MobileQuestionReply(') > assistantCard.indexOf('this.questionParts(entry)');
@@ -1304,6 +1343,7 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
       && /Text\(entry\.body\)/.test(conversationRow)
       && /this\.AssistantTurnCard\(entry\)/.test(conversationRow);
     const historyWired = importedReply && replyCallOk && questionCardGuard && receiptFlow && ordinaryUserBubble;
+    const summaryPopupOk = summaryClickOk && historyWired && openDetailOk;
     const planWired = [shellCode, panelsCode].some(code =>
       /import\s*\{[^}]*\b(?:MobilePlanTile|MobilePlanPreview)\b[^}]*\}\s*from\s*'\.\/MobilePlanPreview'/.test(code)
       && /\b(?:MobilePlanTile|MobilePlanPreview)\s*\(/.test(code));
@@ -1326,9 +1366,12 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
       [componentContract, 'MobileQuestionReply 按约定导出并接收 questions: AnsweredQuestion[] 与 at: number'],
       [!readOnlyForbidden && strictArkTs, 'MobileQuestionReply 只读且符合严格 ArkTS 子集（无 any/unknown/as、无提交/输入控件）'],
       [renderOk, '已答题卡片逐题展示题目与答案，缺失答案标记跳过且文案资源齐全'],
-      [expandOk, '已答题卡片默认收起，可点击展开/收起'],
+      [summaryPopupOk, '已答题摘要点击 onOpen 经 Shell 打开原生详情浮窗，不再原地展开'],
+      [detailDefaultOk, '已答题卡片默认 detail 为 false 仅显示摘要，历史入口不传详情开关'],
+      [detailBodyOk && detailSheetReply, '详情浮窗以 detail: true 逐题渲染题头、题干、回答与跳过状态'],
+      [detailCopyOk, '已答题卡片与详情浮窗复制入口复用 replyCopyText 完整复制问答文本'],
       [copyOk, '已答题卡片复制完整题目与答案文本'],
-      [importedReply && historyWired, '手机壳接入 MobileQuestionReply({questions,at})，历史已答分支先于普通用户气泡'],
+      [importedReply && historyWired, '手机壳接入 MobileQuestionReply({questions,at,onOpen})，历史已答分支先于普通用户气泡'],
       [approvalPlanPreserved, '保留待处理审批/提问与计划预览原有链路'],
     ];
   };
@@ -1354,8 +1397,14 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出已答题卡片写操作/非只读回归');
     candidate = replySource.replace('@Component', 'const leaked: any = 1;\n@Component');
     if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出严格 ArkTS 子集回归');
-    candidate = replySource.replace(/(this\.\w+)\s*=\s*!\s*\1/, '$1 = $1');
-    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出展开/收起切换回归');
+    candidate = replySource.replace('this.onOpen();', '');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出已答题摘要点击打开详情缺失');
+    candidate = replySource.replace('@Prop detail: boolean = false;', '@Prop detail: boolean = true;');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出已答题卡片默认显示详情回归');
+    candidate = replySource.replace('this.QuestionBlock(item, this.multi())', "Text('')");
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出详情逐题渲染缺失');
+    candidate = replySource.replace('this.CopyItemButton(item)', '');
+    if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出详情复制按钮缺失');
     candidate = replySource.replaceAll('copyMobileText(', 'noCopy(');
     if (mutatedReply(candidate)) addMutant({ ...baseInput, reply: candidate }, '检出复制入口缺失');
     candidate = replySource.replace(/\$r\('app\.string\.[^']*skip[^']*'\)/gi, "$r('app.string.mobile_questions_expand')")
@@ -1372,6 +1421,13 @@ must(has(transport, 'hb.platformActiveHost') && has(transport, 'sessionStorage.s
     }
     candidate = shellSource.replaceAll('MobileQuestionReply(', 'LegacyReply(');
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出 MobileQuestionReply 接线缺失');
+    candidate = shellSource.replace('onOpen: (): void => { this.openToolDetail(part.item); }', '');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出已答题摘要点击原生详情浮窗接线缺失');
+    candidate = shellSource.replace('questions: item.questionReply ?? [],\n              detail: true',
+      'questions: item.questionReply ?? [],\n              detail: false');
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出详情浮窗 detail 开关缺失');
+    candidate = shellSource.replace('return replyCopyText(item.questionReply, this.questionReplySkippedLabel());', "return '';");
+    if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出详情浮窗复制问答文本缺失');
     candidate = shellSource.replace("kind: 'question'", "kind: 'tool'");
     if (candidate !== shellSource) addMutant({ ...baseInput, shell: candidate }, '检出已答题回执部件未进入只读卡片链路');
     candidate = shellSource.replace('if (this.questionParts(entry).length > 0) {', 'if (false) {');

@@ -126,6 +126,18 @@
     {
       "name": "mobile_tool_hide_raw",
       "value": "收起技术详情"
+    },
+    {
+      "name": "mobile_tool_copy_all",
+      "value": "复制全部"
+    },
+    {
+      "name": "mobile_tool_answer_title",
+      "value": "我的回答"
+    },
+    {
+      "name": "mobile_tool_goal_progress",
+      "value": "进度 %s"
     }
   ]
 }

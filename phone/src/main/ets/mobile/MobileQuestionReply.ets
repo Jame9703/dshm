@@ -1,6 +1,7 @@
 /**
- * 已答题只读回显卡片（对齐 .52 QuestionReplyView / question-reply.ts）。
- * 单题直接展示，多题默认折叠为一行摘要并可展开逐题查看；
+ * 已答题回执与只读详情（对齐 .52 QuestionReplyView / question-reply.ts）。
+ * 会话历史里折叠为单行摘要，点击通过 onOpen 交给 Shell 打开详情浮窗；
+ * detail 为 true 时在详情浮窗内不带重复标题地逐题展示题干、回答与跳过状态；
  * 回答仅按纯文本回显与复制，不发请求、不解析 Markdown，也不执行其中的任何内容。
  */
 import type { AnsweredQuestion } from 'appstate';
@@ -8,6 +9,8 @@ import { localizedOr } from 'platform';
 import { Light, RADIUS_TILE } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
+
+const REPLY_COPY_ANSWER_LABEL: string = '回答：';
 
 function answerValues(item: AnsweredQuestion): string[] {
   const values: string[] = [];
@@ -31,44 +34,35 @@ function headingOf(item: AnsweredQuestion): string {
   return item.question;
 }
 
-function clockLabel(at: number): string {
-  if (!(at > 0)) {
-    return '';
+function replyBlockText(item: AnsweredQuestion, skipped: string): string {
+  const values: string[] = answerValues(item);
+  const answer: string = values.length === 0 ? skipped
+    : REPLY_COPY_ANSWER_LABEL + values.join(', ');
+  return headingOf(item) + '\n' + answer;
+}
+
+/** 汇总整组问答为剪贴板纯文本：保留题头、题干、空行分隔与原有回答格式。 */
+export function replyCopyText(questions: AnsweredQuestion[], skipped: string): string {
+  const blocks: string[] = [];
+  for (let i: number = 0; i < questions.length; i++) {
+    blocks.push(replyBlockText(questions[i], skipped));
   }
-  const date: Date = new Date(at);
-  const hour: number = date.getHours();
-  const minute: number = date.getMinutes();
-  const hourText: string = hour < 10 ? '0' + hour : hour.toString();
-  const minuteText: string = minute < 10 ? '0' + minute : minute.toString();
-  return hourText + ':' + minuteText;
+  return blocks.join('\n\n');
 }
 
 @Component
 export struct MobileQuestionReply {
   @Prop questions: AnsweredQuestion[];
   @Prop at: number = 0;
-  @State private expanded: boolean = false;
+  @Prop detail: boolean = false;
+  onOpen: () => void = (): void => {};
 
   private multi(): boolean {
     return this.questions.length > 1;
   }
 
-  private showAll(): boolean {
-    return !this.multi() || this.expanded;
-  }
-
-  private toggleExpanded(): void {
-    if (this.multi()) {
-      this.expanded = !this.expanded;
-    }
-  }
-
   private skippedLabel(): string {
     return localizedOr(getContext(this), $r('app.string.mobile_question_reply_skipped'), '已跳过');
-  }
-
-  private answerLabel(): string {
-    return localizedOr(getContext(this), $r('app.string.mobile_question_reply_answer_label'), '回答：');
   }
 
   private answeredCount(): number {
@@ -85,35 +79,6 @@ export struct MobileQuestionReply {
     return this.questions.length - this.answeredCount();
   }
 
-  private itemText(item: AnsweredQuestion): string {
-    const values: string[] = answerValues(item);
-    const answer: string = values.length === 0 ? this.skippedLabel()
-      : this.answerLabel() + values.join(', ');
-    return headingOf(item) + '\n' + answer;
-  }
-
-  private groupText(): string {
-    const blocks: string[] = [];
-    for (let i: number = 0; i < this.questions.length; i++) {
-      blocks.push(this.itemText(this.questions[i]));
-    }
-    return blocks.join('\n\n');
-  }
-
-  @Builder
-  CopyGroupButton() {
-    Button({ type: ButtonType.Circle }) {
-      WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 16, color: Light.TEXT_SECONDARY })
-    }
-    .width(36)
-    .height(36)
-    .backgroundColor(Color.Transparent)
-    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-    .accessibilityText(this.multi() ? $r('app.string.mobile_question_reply_copy_group_aria')
-      : $r('app.string.mobile_question_reply_copy'))
-    .onClick((): void => { copyMobileText(this.getUIContext(), this.groupText()); })
-  }
-
   @Builder
   CopyItemButton(item: AnsweredQuestion) {
     Button({ type: ButtonType.Circle }) {
@@ -124,80 +89,60 @@ export struct MobileQuestionReply {
     .backgroundColor(Color.Transparent)
     .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
     .accessibilityText($r('app.string.mobile_question_reply_copy_item_aria'))
-    .onClick((): void => { copyMobileText(this.getUIContext(), this.itemText(item)); })
+    .onClick((): void => { copyMobileText(this.getUIContext(), replyCopyText([item], this.skippedLabel())); })
   }
 
   @Builder
-  Header() {
-    Row({ space: 4 }) {
-      if (this.multi()) {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.checkmark_circle'))
-            .fontSize(17)
-            .fontColor([Light.ACCENT])
-          if (this.answeredCount() === 0) {
-            Text($r('app.string.mobile_question_reply_skipped_count', this.skippedCount()))
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Light.ACCENT)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-          } else if (this.skippedCount() > 0) {
-            Text($r('app.string.mobile_question_reply_mixed', this.answeredCount(), this.skippedCount()))
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Light.ACCENT)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-          } else {
-            Text($r('app.string.mobile_question_reply_count', this.questions.length))
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Light.ACCENT)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-          }
-          SymbolGlyph($r('sys.symbol.chevron_down'))
-            .fontSize(13)
-            .fontColor([Light.TEXT_SECONDARY])
-            .rotate({ angle: this.expanded ? 180 : 0 })
-        }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 36 })
-        .alignItems(VerticalAlign.Center)
-        .stateStyles({ pressed: { .opacity(0.65) } })
-        .accessibilityText(this.expanded ? $r('app.string.mobile_question_reply_collapse')
-          : $r('app.string.mobile_question_reply_expand'))
-        .onClick((): void => { this.toggleExpanded(); })
-      } else {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.checkmark_circle'))
-            .fontSize(17)
-            .fontColor([Light.ACCENT])
-          Text(this.answeredCount() === 0 ? $r('app.string.mobile_question_reply_skipped')
-            : $r('app.string.mobile_question_reply_answered'))
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Light.ACCENT)
-            .maxLines(1)
-        }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 36 })
-        .alignItems(VerticalAlign.Center)
-      }
-      if (clockLabel(this.at).length > 0) {
-        Text(clockLabel(this.at))
-          .fontSize(12)
-          .fontColor(Light.TEXT_TERTIARY)
+  SummaryRow() {
+    Row({ space: 8 }) {
+      SymbolGlyph($r('sys.symbol.checkmark_circle'))
+        .fontSize(17)
+        .fontColor([Light.ACCENT])
+      if (this.answeredCount() === 0) {
+        Text(this.multi() ? $r('app.string.mobile_question_reply_skipped_count', this.skippedCount())
+          : $r('app.string.mobile_question_reply_skipped'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.ACCENT)
           .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      } else if (this.multi() && this.skippedCount() > 0) {
+        Text($r('app.string.mobile_question_reply_mixed', this.answeredCount(), this.skippedCount()))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.ACCENT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      } else if (this.multi()) {
+        Text($r('app.string.mobile_question_reply_count', this.questions.length))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.ACCENT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      } else {
+        Text($r('app.string.mobile_question_reply_answered'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.ACCENT)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       }
-      this.CopyGroupButton()
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(13)
+        .fontColor([Light.TEXT_SECONDARY])
     }
     .width('100%')
+    .constraintSize({ minHeight: 36 })
     .alignItems(VerticalAlign.Center)
+    .stateStyles({ pressed: { .opacity(0.65) } })
+    .accessibilityGroup(true)
+    .accessibilityText($r('app.string.mobile_question_reply_expand'))
+    .onClick((): void => { this.onOpen(); })
   }
 
   @Builder
@@ -268,7 +213,8 @@ export struct MobileQuestionReply {
     .alignItems(HorizontalAlign.Start)
   }
 
-  build() {
+  @Builder
+  DetailBody() {
     Column() {
       if (this.questions.length === 0) {
         Text($r('app.string.mobile_question_reply_empty'))
@@ -278,33 +224,48 @@ export struct MobileQuestionReply {
           .width('100%')
           .padding({ left: 2, right: 8, top: 9, bottom: 9 })
       } else {
-        this.Header()
-        if (this.showAll()) {
-          Column() {
-            ForEach(this.questions, (item: AnsweredQuestion, index: number) => {
-              if (index > 0) {
-                Divider()
-                  .strokeWidth(0.5)
-                  .color(Light.DIVIDER)
-                  .margin({ top: 10, bottom: 10 })
-              }
-              this.QuestionBlock(item, this.multi())
-            }, (item: AnsweredQuestion, index: number): string =>
-              JSON.stringify([item.id, index, item.header, item.question, item.values]))
+        ForEach(this.questions, (item: AnsweredQuestion, index: number) => {
+          if (index > 0) {
+            Divider()
+              .strokeWidth(0.5)
+              .color(Light.DIVIDER)
+              .margin({ top: 10, bottom: 10 })
           }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-          .margin({ top: 6 })
-          .padding({ left: 2, right: 6, bottom: 4 })
-        }
+          this.QuestionBlock(item, this.multi())
+        }, (item: AnsweredQuestion, index: number): string =>
+          JSON.stringify([item.id, index, item.header, item.question, item.values]))
       }
     }
     .width('100%')
-    .constraintSize({ minHeight: 52 })
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 12, right: 4, top: 8, bottom: 8 })
-    .borderRadius(RADIUS_TILE)
-    .backgroundColor(Light.SURFACE)
-    .border({ width: 0.5, color: Light.TILE_BORDER })
+  }
+
+  build() {
+    Column() {
+      if (this.detail) {
+        this.DetailBody()
+      } else if (this.questions.length === 0) {
+        Text($r('app.string.mobile_question_reply_empty'))
+          .fontSize(13)
+          .lineHeight(18)
+          .fontColor(Light.TEXT_TERTIARY)
+          .width('100%')
+          .padding({ left: 2, right: 8, top: 9, bottom: 9 })
+      } else {
+        this.SummaryRow()
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: this.detail ? 0 : 52 })
+    .alignItems(HorizontalAlign.Start)
+    .padding({
+      left: this.detail ? 2 : 12,
+      right: this.detail ? 2 : 4,
+      top: this.detail ? 2 : 8,
+      bottom: this.detail ? 2 : 8
+    })
+    .borderRadius(this.detail ? 0 : RADIUS_TILE)
+    .backgroundColor(this.detail ? Color.Transparent : Light.SURFACE)
+    .border({ width: this.detail ? 0 : 0.5, color: Light.TILE_BORDER })
   }
 }

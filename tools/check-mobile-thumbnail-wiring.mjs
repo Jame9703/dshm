@@ -753,7 +753,7 @@ if (process.argv.includes('--self-test')) {
     ['if (this.hasTurnToolImages(entry)) {\n          this.FoldedToolImages(entry)\n        }', 'if (false) {\n          this.FoldedToolImages(entry)\n        }'],
     ['      if (this.itemHasPreviewImage(item)) {\n        this.ToolImageGallery(item)\n      }', ''],
     ['this.openToolDetail(item);', 'this.toggleTool(item.id);'],
-    ['if (this.toolDetailOpen(item)) {\n      if (this.launchTarget(item)) {', 'if (false) {\n      if (this.launchTarget(item)) {'],
+    ['ToolDetailBody(item: TrajectoryItem) {\n    if (this.toolDetailOpen(item)) {', 'ToolDetailBody(item: TrajectoryItem) {\n    if (false) {'],
     ['if (this.previewableImage(file)) {\n                    this.MessageThumbnail(file, this.userMessageSingleImage(entry))\n                  } else {\n                    this.SentAttachment(file)',
       'if (true) {\n                    this.MessageThumbnail(file, this.userMessageSingleImage(entry))\n                  } else {\n                    this.SentAttachment(file)'],
     ['aspect: file.imageAspect ?? 1,', 'aspect: 1,'],
