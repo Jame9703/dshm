@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "mobile_host_auth_failed",
+      "value": "主机认证失败，请检查连接设置"
+    },
+    {
+      "name": "mobile_host_recovering",
+      "value": "正在重新连接本机服务…"
+    },
+    {
+      "name": "mobile_local_offline",
+      "value": "本机服务暂时不可用"
+    },
+    {
+      "name": "mobile_host_offline",
+      "value": "暂时无法连接主机"
+    },
+    {
+      "name": "mobile_host_reconnect",
+      "value": "重新连接"
+    },
+    {
+      "name": "mobile_host_connecting",
+      "value": "正在连接主机…"
+    },
+    {
+      "name": "mobile_host_wait",
+      "value": "连接后将自动显示会话"
+    }
+  ]
+}

@@ -1177,6 +1177,7 @@ export class SessionHub {
    * 两件事分开表达 —— 这与 `running` / `unaryReady` 各自独立的做法一致。
    */
   private connecting: boolean = false;
+  private connectionEpoch: number = 0;
   /** 启动宽限期（毫秒）。取值理由见 `enterDegradedOrGrace`。 */
   private static readonly STARTUP_GRACE_MS: number = 12000;
   private hostName: string = '';
@@ -1687,7 +1688,7 @@ export class SessionHub {
     }
   }
 
-  async connect(): Promise<boolean> {
+  async connect(onAuthFailure?: (transport: boolean) => void): Promise<boolean> {
     /*
      * ⚠️ 2026-10-31 第三次修（docs/331）：这里**不能再**因 `phase === CONNECTING` 早退。
      *
@@ -1715,30 +1716,64 @@ export class SessionHub {
     this.notify();
 
     const eventHost: number = this.hostRevision;
+    const epoch = ++this.connectionEpoch;
+    const current = (): boolean => epoch === this.connectionEpoch && eventHost === this.hostRevision;
     const auth = await this.conn.authenticate();
-    if (eventHost !== this.hostRevision) { return false; }
+    if (!current()) { return false; }
     if (!auth.ok) {
       this.connecting = false;
+      if (onAuthFailure !== undefined) {
+        onAuthFailure(auth.transportFailure === true);
+      }
       this.enterDegradedOrGrace(
         authAdvice(auth.status, auth.reason === undefined ? '未提供原因' : auth.reason));
       return false;
     }
 
+    // The transport can finish its own backoff after start() returns false.
+    // Use the same initialization path once, without resending an accepted prompt.
+    let awaitingRecovery = false;
+    const activate = async (): Promise<void> => {
+      this.openControlStream();
+      // E132：工作区注册表变更流——删除与归档都以它的 id 为键
+      this.openWorkspaceStream();
+      this.openSessionReadingStream();
+      this.clearGrace();
+      this.connecting = false;
+      this.everLive = true;
+      this.phase = HubPhase.LIVE;
+      // 认证与载体已就绪：一元能力从此可用，且**不随事件流的生死变化**
+      this.unaryReady = true;
+      this.notify();
+      await this.refreshSessions();
+      if (!current()) { return; }
+      // 静态事实（模型目录 / 插件清单）随后拉一次：无参只读，失败不影响连接
+      await this.loadStaticFacts();
+      if (current()) { this.flushOutbox(); }
+    };
     const sink: EventSink = {
       onReady: (facts: HostFacts) => {
-        if (eventHost !== this.hostRevision) { return; }
+        if (!current()) { return; }
         // 重新订阅后，仍待处理的请求由网关重新投递，旧卡不能用本次 clientId 应答。
         this.clearWaterfalls();
         this.eventsReady = true;
+        if (awaitingRecovery) {
+          awaitingRecovery = false;
+          this.lastError = '';
+          activate().catch((_err: Object): void => {});
+        } else if (this.unaryReady && this.phase === HubPhase.DEGRADED) {
+          this.phase = HubPhase.LIVE;
+          this.lastError = '';
+        }
         this.record(`events ready clientId=${facts.clientId.substring(0, 8)} home=${facts.home}`);
         this.notify();
       },
       onEvent: (event: Object) => {
-        if (eventHost !== this.hostRevision) { return; }
+        if (!current()) { return; }
         this.handleForwardedEvent(event);
       },
       onEnd: (error?: string) => {
-        if (eventHost !== this.hostRevision) { return; }
+        if (!current()) { return; }
         this.eventsReady = false;
         this.releaseQuestionWaits();
         if (error !== undefined && error.length > 0) {
@@ -1751,30 +1786,17 @@ export class SessionHub {
     };
 
     const started = await this.conn.start(sink);
-    if (eventHost !== this.hostRevision) { return false; }
+    if (!current()) { return false; }
     if (!started) {
+      awaitingRecovery = true;
       this.connecting = false;
       this.enterDegradedOrGrace(
         this.conn.getLastError() ?? '连接未建立：请检查 Host 是否在运行、令牌是否有效');
       return false;
     }
 
-    this.openControlStream();
-    // E132：工作区注册表变更流——删除与归档都以它的 id 为键
-    this.openWorkspaceStream();
-    this.openSessionReadingStream();
-    this.clearGrace();
-    this.connecting = false;
-    this.everLive = true;
-    this.phase = HubPhase.LIVE;
-    // 认证与载体已就绪：一元能力从此可用，且**不随事件流的生死变化**
-    this.unaryReady = true;
-    this.notify();
-    await this.refreshSessions();
-    // 静态事实（模型目录 / 插件清单）随后拉一次：无参只读，失败不影响连接
-    await this.loadStaticFacts();
-    this.flushOutbox();
-    return true;
+    await activate();
+    return current();
   }
 
   /**
@@ -1855,6 +1877,8 @@ export class SessionHub {
 
   /** 断开并释放所有流（仅一个窗口会调用；其他窗口只订阅快照） */
   async disconnect(): Promise<void> {
+    this.connectionEpoch++;
+    this.clearGrace();
     this.backgroundJobs?.dispose();
     this.backgroundJobs = undefined;
     this.fileBrowser?.dispose();

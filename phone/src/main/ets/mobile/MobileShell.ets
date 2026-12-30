@@ -1622,6 +1622,11 @@ export struct MobileShell {
   private archiveRestoreErrorKey: string = '';
   private lastArchiveInputState: number = 0;
   private connectedKey: string = '';
+  @State private hostIssue: string = '';
+  private hostRetryMounted: boolean = false;
+  private hostRetryTimer: number = -1;
+  private hostRetryCount: number = 0;
+  private hostRetryTicket: number = 0;
   private cachedLocalWorkspace: string = '';
   private cachedLocalWorkspaceRead: boolean = false;
   private hostsInflight: boolean = false;
@@ -1741,6 +1746,7 @@ export struct MobileShell {
   }
 
   aboutToAppear(): void {
+    this.hostRetryMounted = true;
     this.restoreWallpaper();
     this.tabsThemeDark = this.nativeDark;
     setNativeDark(this.nativeDark);
@@ -1916,7 +1922,9 @@ export struct MobileShell {
   }
 
   aboutToDisappear(): void {
+    this.hostRetryMounted = false;
     this.wallpaperEpoch++;
+    if (this.hostIssue) { this.cancelHostRetry(); }
     if (this.mossLoop) { this.stopMoss(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
@@ -3497,6 +3505,7 @@ export struct MobileShell {
   }
 
   private onActiveChanged(): void {
+    if (!this.active && this.hostIssue) { this.cancelHostRetry(); }
     if (!this.active && this.mossLoop) { this.stopMoss(); }
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
@@ -3534,8 +3543,12 @@ export struct MobileShell {
     }
   }
 
-  /** 回到前台：补上后台期间跳过的快照更新（不重新订阅/不重建连接）。 */
+  /** 回到前台补齐快照，仅对尚未进入事件流的本机认证传输失败继续重试。 */
   private onForegroundActiveChanged(): void {
+    if (this.hostIssue === 'waiting') {
+      if (this.appForegroundActive) { this.scheduleHostRetry(); }
+      else { this.cancelHostRetry(); }
+    }
     if (!this.appForegroundActive && this.mossLoop) { this.stopMoss(); }
     if (this.jobDetailMounted) { this.syncBackgroundJobs(); }
     this.syncPendingSheet();
@@ -3711,6 +3724,10 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (snapshot.connected && snapshot.phase === HubPhase.LIVE && this.hostIssue) {
+      this.cancelHostRetry();
+      this.hostIssue = '';
+    }
     if (this.planSwitchBusy && (selectionChanged || !snapshot.connected || !this.detailOpen ||
       (this.planSwitchAccepted && this.planEnabled() === this.planSwitchTarget))) {
       this.clearPlanSwitch();
@@ -5168,8 +5185,12 @@ export struct MobileShell {
     const hostId: string = this.activeHostId;
     const key: string = `${this.launchUrl}|${hostId}`;
     if (!force && key === this.connectedKey) {
+      if (this.hostIssue === 'waiting') { this.scheduleHostRetry(); }
       return;
     }
+    this.cancelHostRetry();
+    this.hostIssue = '';
+    this.hostRetryCount = 0;
     this.connectedKey = key;
     const generation: number = ++this.connectGeneration;
     const url: string = this.connectUrlFor(hostId);
@@ -5193,17 +5214,77 @@ export struct MobileShell {
       this.notice = 'Host 地址无法解析';
       return;
     }
-    const ok: boolean = await hub.connect();
+    await this.connectConfiguredHost(generation, hostId);
+  }
+
+  private cancelHostRetry(): void {
+    this.hostRetryTicket++;
+    if (this.hostRetryTimer >= 0) {
+      clearTimeout(this.hostRetryTimer);
+      this.hostRetryTimer = -1;
+    }
+  }
+
+  private retryHostCurrent(generation: number): boolean {
+    return this.hostRetryMounted && this.active && this.appForegroundActive && !this.connectBusy && !!this.launchUrl &&
+      generation === this.connectGeneration && this.connectedKey === this.launchUrl + '|' + this.activeHostId;
+  }
+
+  private scheduleHostRetry(): void {
+    const generation = this.connectGeneration;
+    if (this.hostRetryTimer >= 0 || this.hostIssue !== 'waiting' || this.activeHostId ||
+      !this.retryHostCurrent(generation)) { return; }
+    const ticket = ++this.hostRetryTicket;
+    this.hostRetryTimer = setTimeout((): void => {
+      if (ticket !== this.hostRetryTicket) { return; }
+      this.hostRetryTimer = -1;
+      if (this.hostIssue === 'waiting' && !this.activeHostId && this.retryHostCurrent(generation)) {
+        this.retryInitialHost(false);
+      }
+    }, this.hostRetryCount === 0 ? 1200 : 3500);
+  }
+
+  private retryInitialHost(manual: boolean): void {
+    const generation = this.connectGeneration;
+    if (!this.hostIssue || !this.retryHostCurrent(generation)) { return; }
+    this.cancelHostRetry();
+    if (this.hub.snapshot().connected) { this.hostIssue = ''; return; }
+    if (this.hostIssue === 'link') {
+      // The socket already owns its backoff. Only an explicit retry may replace it.
+      if (manual) { this.startOrRefresh(true).catch((_err: Object) => {}); }
+      return;
+    }
+    if (!manual && (this.hostIssue !== 'waiting' || this.activeHostId || this.hostRetryCount >= 2)) { return; }
+    this.hostRetryCount = manual ? 0 : this.hostRetryCount + 1;
+    this.connectBusy = true;
+    this.hostIssue = 'retrying';
+    this.syncPendingSheet();
+    this.connectConfiguredHost(generation, this.activeHostId).catch((_err: Object) => {});
+  }
+
+  private async connectConfiguredHost(generation: number, hostId: string): Promise<void> {
+    const hub = this.hub;
+    let issue: string = 'link';
+    let ok: boolean = false;
+    try {
+      ok = await hub.connect((transport: boolean): void => {
+        issue = !transport ? 'auth' : !hostId && this.hostRetryCount < 2 ? 'waiting' : 'offline';
+      });
+    } catch (_err) {
+      // Never replay a partially established connection as a cold HTTP failure.
+      ok = hub.snapshot().connected;
+    }
     if (generation !== this.connectGeneration) {
       return;
     }
     this.connectBusy = false;
     this.syncPendingSheet();
+    this.hostIssue = ok || hub.snapshot().connected ? '' : issue;
     if (!ok) {
-      const fresh: HubSnapshot = hub.snapshot();
-      this.notice = fresh.lastError.length > 0 ? fresh.lastError : '连接 Host 失败';
+      if (!this.hostIssue) { return; }
+      if (this.hostIssue === 'waiting') { this.scheduleHostRetry(); }
       if (hostId.length > 0) {
-        this.hostsError = this.notice;
+        this.hostsError = localized(getContext(this), this.hostIssueLabel());
         this.loadHosts().catch((_err: Object) => {});
       }
       return;
@@ -11606,7 +11687,9 @@ export struct MobileShell {
   }
 
   private homeComposerBarHeight(): number {
-    return this.compactHome() ? this.homeComposerBlockHeight() + 30 : 340 + this.homeComposerAttachmentExtra();
+    // Match the spacer plus the 15vp shadow margins. An oversized transparent
+    // TabBar consumes taps on the first row below the composer.
+    return this.homeComposerBlockHeight() + 30;
   }
 
   private homeCanSend(): boolean {
@@ -14238,9 +14321,35 @@ export struct MobileShell {
 
   // ───────────────────────── 首页 ─────────────────────────
 
+  private hostIssueLabel(): Resource {
+    if (this.hostIssue === 'auth') { return $r('app.string.mobile_host_auth_failed'); }
+    if (this.hostIssue === 'waiting' || this.hostIssue === 'retrying') { return $r('app.string.mobile_host_recovering'); }
+    return this.activeHostId ? $r('app.string.mobile_host_offline') : $r('app.string.mobile_local_offline');
+  }
+
+  @Builder
+  HostRecovery() {
+    MobileSheetActions({ actionHeight: 40 }) {
+      Row({ space: 10 }) {
+        if (this.hostIssue === 'retrying' || this.hostIssue === 'waiting') {
+          LoadingProgress().width(18).height(18).color(Light.ACCENT)
+        }
+        Text(this.hostIssueLabel()).fontSize(14).fontColor(Light.TEXT).layoutWeight(1).maxLines(2)
+        Button($r('app.string.mobile_host_reconnect'))
+          .height(38).fontSize(14).fontColor(Color.White).padding({ left: 14, right: 14 })
+          .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .focusOnTouch(false).enabled(!this.connectBusy)
+          .onClick((): void => { this.retryInitialHost(true); })
+      }.width('100%')
+    }
+  }
+
   @Builder
   StatusHint() {
-    if (this.notice.length > 0) {
+    if (this.hostIssue && !this.snap.connected) {
+      this.HostRecovery()
+    } else if (this.notice.length > 0) {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
           .fontSize(16)
@@ -15746,16 +15855,19 @@ export struct MobileShell {
       .borderRadius(RADIUS_TILE)
       .backgroundColor(Light.TILE_BG)
       .border({ width: 0.5, color: Light.TILE_BORDER })
-      Text(this.snap.phase === HubPhase.LIVE ? (this.showArchived ? '没有归档会话' : '暂无会话') : '正在连接 Host…')
+      Text(this.snap.phase === HubPhase.LIVE ? (this.showArchived ? '没有归档会话' : '暂无会话') :
+        this.snap.phase === HubPhase.DEGRADED ? $r('app.string.mobile_host_offline') : $r('app.string.mobile_host_connecting'))
         .fontSize(15)
         .fontWeight(500)
         .letterSpacing(0.1)
         .fontColor(Light.TEXT)
-      Text(this.snap.lastError.length > 0 ? this.snap.lastError : '连接就绪后，这里会列出当前主机的全部会话。')
-        .fontSize(12)
-        .fontColor(Light.TEXT_SECONDARY)
-        .textAlign(TextAlign.Center)
-        .lineHeight(19)
+      if (this.snap.phase !== HubPhase.LIVE) {
+        Text($r('app.string.mobile_host_wait'))
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+          .textAlign(TextAlign.Center)
+          .lineHeight(19)
+      }
     }
     .width('100%')
     .padding({ left: 24, right: 24, top: 28, bottom: 28 })
@@ -15775,7 +15887,7 @@ export struct MobileShell {
           if (this.sessionSearching()) {
             EmptyCard($r('sys.symbol.magnifyingglass'), '没有匹配的会话',
               '换个关键词试试，或清空搜索查看全部会话。')
-          } else {
+          } else if (!this.hostIssue || this.snap.connected) {
             this.SessionsEmptyCard()
           }
         }
@@ -15789,7 +15901,7 @@ export struct MobileShell {
       .scrollBar(BarState.Off)
     } else {
       List({ space: 10, scroller: this.sessionsScroller }) {
-        if (this.notice.length > 0) {
+        if (this.notice.length > 0 || this.hostIssue) {
           ListItem() {
             this.StatusHint()
           }

@@ -84,7 +84,11 @@ function fixture(shellSource, webSource) {
 }
 
 async function verify(shellSource, webSource) {
-  for (const name of ['applySnapshot', 'startOrRefresh']) {
+  assert.match(method(shellSource, 'startOrRefresh'), /await this\.connectConfiguredHost\(generation, hostId\)/,
+    'initial connection must reach shared completion');
+  assert.match(method(shellSource, 'retryInitialHost'), /this\.connectConfiguredHost\(generation, this\.activeHostId\)/,
+    'retry must reach shared completion');
+  for (const name of ['applySnapshot', 'connectConfiguredHost']) {
     assert.match(method(shellSource, name), /this\.resolveNativeLaunch\(\)/, name + ' must replay pending action');
   }
   const make = () => fixture(shellSource, webSource);
@@ -197,6 +201,10 @@ async function verify(shellSource, webSource) {
 
 await verify(mobile, web);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verify(mobile.replace('await this.connectConfiguredHost(generation, hostId);', ''), web),
+    /initial connection must reach/);
+  await assert.rejects(verify(mobile.replace('this.connectConfiguredHost(generation, this.activeHostId)', 'skip()'), web),
+    /retry must reach/);
   await assert.rejects(verify(mobile, web.replace("this.dispatchOpenSession(sid, '');",
     "this.dispatchWebAction('open-session');")), /native notification/);
   await assert.rejects(verify(mobile.replace('rec.anyActive === true', 'false'), web), /concurrent task/);

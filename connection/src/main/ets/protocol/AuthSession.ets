@@ -24,6 +24,8 @@ export interface AuthOutcome {
   reason?: string;
   /** 失败时的可执行建议 */
   advice?: string;
+  /** 仅当 exchange 未收到 HTTP 响应（载体失败）时为 true */
+  transportFailure?: boolean;
 }
 
 /** 是否为「认证相关」的失败状态（需要重绑） */
@@ -85,7 +87,8 @@ export class AuthSession {
         ok: false,
         status: 0,
         reason: `无法连接到 ${this.address.authority}：${outcome.transportError ?? '未知网络错误'}`,
-        advice: '检查地址与端口是否正确、Host 是否在运行、设备与 Host 是否在同一网络。'
+        advice: '检查地址与端口是否正确、Host 是否在运行、设备与 Host 是否在同一网络。',
+        transportFailure: true
       };
     }
     if (this.jar.hasFor(this.address.authority)) {
