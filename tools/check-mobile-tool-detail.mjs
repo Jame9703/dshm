@@ -210,10 +210,16 @@ function verifyView(source, labels) {
   assert.ok(copyTab.includes('if (this.toolDetailCopyAvailable(item)) { this.copyToolDetailResult(item); }') && copyTab.includes('else { this.closeSheet(); }'), '复制与完成动作');
 
   assert.ok(methodBlock(source, 'showSheet').includes(
-    "if (this.sheet === 'toolDetail' && name !== 'toolDetail') { this.clearToolDetail(); }"),
-  '切换到其它浮窗时必须清理工具详情');
-  assert.ok(methodBlock(source, 'resetSheetState').includes('this.clearToolDetail();'),
-    '关闭浮窗时必须清理工具详情');
+    "      if (this.sheet === 'toolDetail' && name !== 'toolDetail') {\n" +
+    "        this.rememberToolDetailOrigin(name);\n" +
+    "        this.clearToolDetail();\n" +
+    "      } else if (this.toolDetailReturnTicket > 0 && !this.toolDetailChildSheet(name)) {\n" +
+    "        this.clearToolDetailReturn();\n" +
+    "      }"),
+  '切换到其它浮窗时必须清理工具详情，仅保留来自 toolDetail 的子浮层一次性返回来源');
+  assert.ok(methodBlock(source, 'resetSheetState').includes(
+    '    this.clearToolDetail();\n    this.clearToolDetailReturn();'),
+  '关闭浮窗时必须清理工具详情及返回来源');
   assert.ok(methodBlock(source, 'onActiveHostStorageChanged').includes(
     "if (this.sheet === 'toolDetail') { this.closeSheet(); }"), '主机存储变化必须关闭工具详情');
   assert.ok(source.includes(
@@ -763,7 +769,7 @@ if (process.argv.includes('--self-test')) {
     ['复制未脱敏输出', source => mutateMethod(source, 'toolDetailCopyText',
       'return maskedDisplay(item.toolOutput);', 'return item.toolOutput;')],
     ['切换浮窗未清理详情', source => mutateMethod(source, 'showSheet',
-      "      if (this.sheet === 'toolDetail' && name !== 'toolDetail') { this.clearToolDetail(); }\n", '')],
+      '        this.clearToolDetail();\n', '')],
     ['关闭浮窗未清理详情', source => mutateMethod(source, 'resetSheetState',
       '    this.clearToolDetail();\n', '')],
     ['快照失效未关闭详情', source => source.replace(

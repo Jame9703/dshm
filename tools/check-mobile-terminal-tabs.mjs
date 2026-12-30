@@ -366,6 +366,101 @@ async function runLogic(source) {
     }
   }
 
+  // Returning to the source toolDetail parks live tabs without dismiss or process loss.
+  {
+    instances.length = 0;
+    const shelf = new Shelf();
+    const h = fresh();
+    let dismissed = 0;
+    const owner = { shelf, revision: 3, canMinimize: () => true, dismiss: () => { dismissed++; } };
+    Object.assign(h, owner);
+    assert.equal(shelf.parkForReturn, undefined);
+    h.aboutToAppear();
+    assert.equal(typeof shelf.parkForReturn, 'function', 'mount registers return hook');
+    assert.equal(shelf.parkForReturn(), true, 'empty panel parks trivially');
+    assert.equal(dismissed, 0);
+    h.startTerminal();
+    const a = instances[0];
+    a.emitReady('first');
+    h.setDraft(h.tabs[0].id, 'unsent one');
+    h.startTerminal();
+    const b = instances[1];
+    b.emitReady('second');
+    h.setDraft(h.tabs[1].id, 'unsent two');
+    h.renaming = true;
+    assert.equal(shelf.parkForReturn(), false, 'renaming refuses parking');
+    assert.equal(h.tabs.length, 2);
+    assert.equal(shelf.tabs.length, 0);
+    h.renaming = false;
+    h.editingId = h.tabs[0].id;
+    assert.equal(shelf.parkForReturn(), false, 'open rename editor refuses parking');
+    assert.equal(h.editingId, '', 'first back exits the name editor');
+    assert.equal(h.tabs[1].line, 'unsent two');
+    h.confirmReturn = h.tabs[1].id;
+    assert.equal(shelf.parkForReturn(), false);
+    assert.equal(h.confirmReturn, '');
+    h.shellMode = 'ready';
+    assert.equal(shelf.parkForReturn(), false);
+    assert.equal(h.shellMode, '');
+    h.canMinimize = () => false;
+    assert.equal(shelf.parkForReturn(), false, 'scope mismatch refuses parking');
+    assert.equal(h.tabs.length, 2);
+    assert.equal(dismissed, 0);
+    h.canMinimize = () => true;
+    assert.equal(shelf.parkForReturn(), true);
+    assert.equal(h.tabs.length, 0);
+    assert.equal(h.activeId, '');
+    assert.equal(dismissed, 0, 'parking must not dismiss the panel');
+    assert.equal(shelf.tabs.length, 2);
+    assert.equal(shelf.active, 'terminal-2');
+    assert.equal(shelf.tabs[0].line, 'unsent one');
+    assert.equal(shelf.tabs[1].line, 'unsent two');
+    assert.equal(shelf.tabs[0].client, a);
+    assert.equal(shelf.tabs[1].client, b);
+    assert.equal(a.stopCalls + b.stopCalls, 0, 'parking keeps live processes');
+    a.emitReady('after park');
+    assert.equal(shelf.tabs[0].transcript, 'first', 'parked tabs detach from the old panel');
+    assert.equal(shelf.parkForReturn(), true, 'nothing left to park');
+    assert.equal(shelf.tabs.length, 2);
+
+    // The next panel owns the hook; the old panel disappearing must not unbind it.
+    const next = Object.assign(fresh(), owner);
+    next.aboutToAppear();
+    assert.equal(next.tabs.length, 2);
+    assert.equal(next.activeId, 'terminal-2');
+    assert.equal(next.activeClient(), b);
+    assert.equal(next.transcript, 'second');
+    assert.equal(next.line, 'unsent two');
+    next.selectTab(next.tabs[0].id);
+    assert.equal(next.line, 'unsent one');
+    assert.equal(b.sendCalls.length + a.sendCalls.length, 0, 'restore never reissues input');
+    const nextHook = shelf.parkForReturn;
+    h.aboutToDisappear();
+    assert.equal(shelf.parkForReturn, nextHook, 'old panel must not unbind new panel');
+    assert.equal(shelf.tabs.length, 0, 'restored shelf is empty');
+    assert.equal(next.tabs.length, 2);
+    assert.equal(a.stopCalls + b.stopCalls, 0);
+    next.startTerminal();
+    const c = instances[2];
+    c.emitReady('third');
+    assert.equal(shelf.parkForReturn(), true);
+    assert.equal(next.tabs.length, 0);
+    assert.equal(shelf.tabs.length, 3);
+    assert.equal(shelf.active, 'terminal-3');
+    assert.equal(dismissed, 0);
+    assert.equal(a.stopCalls + b.stopCalls + c.stopCalls, 0);
+    next.aboutToDisappear();
+    assert.equal(shelf.parkForReturn, undefined, 'last panel unregisters its own hook');
+    assert.equal(shelf.tabs.length, 3, 'disappear keeps parked tabs');
+    assert.equal(a.stopCalls + b.stopCalls + c.stopCalls, 0);
+    const third = Object.assign(fresh(), owner);
+    third.aboutToAppear();
+    assert.equal(third.tabs.length, 3);
+    assert.equal(third.activeId, 'terminal-3');
+    third.aboutToDisappear();
+    assert.equal(a.stopCalls + b.stopCalls + c.stopCalls, 3, 'explicit close still stops clients');
+  }
+
   // Non-following tabs hold a stable reading snapshot, including across a panel remount.
   {
     instances.length = 0;
@@ -888,7 +983,12 @@ function verifyStatic(source, table) {
     'mobile_terminal_rename_error_empty', 'mobile_terminal_rename_error_long', 'mobile_terminal_rename_error_failed'
   ]) assert.ok(names.has(name), 'missing ' + name);
   assert.match(source, /const MAX_TERMINALS: number = 8;/);
-  assert.match(source, /aboutToDisappear\(\): void \{\s*this\.release\(\);/);
+  assert.match(source, /parkForReturn\?: \(\) => boolean = undefined;/, 'shelf exposes return parking hook');
+  const disappear = sliceBlock(source, 'aboutToDisappear(): void');
+  assert.match(disappear, /shelf\.parkForReturn === this\.parkHandler/, 'disappear only clears its own hook');
+  assert.ok(disappear.includes('this.release();'), 'disappear still releases tabs');
+  assert.doesNotMatch(sliceBlock(source, 'private parkForReturn(): boolean'), /dismiss/, 'return parking never dismisses');
+  assert.match(sliceBlock(source, 'private minimize(): void'), /if \(this\.park\(\)\) \{ this\.dismiss\(\); \}/, 'minimize reuses park then dismisses');
   const mount = sliceBlock(source, 'aboutToAppear(): void');
   assert.doesNotMatch(mount, /new MobileTerminalClient|startTerminal\(|openClient\(|\.send\(/, 'mount may only resume held clients');
   assert.match(mount, /shelf\.matches\(this.sessionId, this.hostId, this.revision\)/);
@@ -963,6 +1063,15 @@ async function main() {
     const noSelectScroll = panel.replace('this.revealTab(id);', '');
     assert.notEqual(noSelectScroll, panel);
     await assert.rejects(runLogic(noSelectScroll));
+    const parkDismisses = panel.replace('    if (!this.tabs.length) { return true; }\n    return this.park();', '    if (!this.tabs.length) { return true; }\n    if (!this.park()) { return false; }\n    this.dismiss();\n    return true;');
+    assert.notEqual(parkDismisses, panel);
+    await assert.rejects(runLogic(parkDismisses), /parking must not dismiss the panel/);
+    const staleUnbind = panel.replace('shelf && this.parkHandler !== undefined && shelf.parkForReturn === this.parkHandler', 'shelf');
+    assert.notEqual(staleUnbind, panel);
+    await assert.rejects(runLogic(staleUnbind), /old panel must not unbind new panel/);
+    const renamingParks = panel.replace('if (!shelf || shelf.tabs.length || !this.tabs.length || this.renaming ||', 'if (!shelf || shelf.tabs.length || !this.tabs.length ||');
+    assert.notEqual(renamingParks, panel);
+    await assert.rejects(runLogic(renamingParks), /2 !== 0/, 'renaming guard stays shared by minimize and return parking');
     const noToolbarGuard = panel.replace("if (this.phase === 'idle' || this.phase === 'closed') return false;", '');
     assert.notEqual(noToolbarGuard, panel);
     await assert.rejects(runLogic(noToolbarGuard), /closed hides toolbar/);

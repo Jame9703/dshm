@@ -61,6 +61,8 @@ export class MobileTerminalShelf {
   session: string = '';
   host: string = '';
   revision: number = -1;
+  // Bound by the mounted panel so returning to toolDetail can park live tabs without dismissing.
+  parkForReturn?: () => boolean = undefined;
 
   matches(session: string, host: string, revision: number): boolean {
     return !!session && session === this.session && host === this.host && this.revision === revision;
@@ -95,6 +97,7 @@ export struct MobileTerminalPanel {
   onExpanded?: (expanded: boolean) => void;
   private watchToken: number = 0;
   private cancelWatch?: () => void;
+  private parkHandler?: () => boolean = undefined;
   @State private agents: AgentShell[] = [];
   @State private bundle: string = '';
   @State private bundleStatus: string = '';
@@ -140,7 +143,11 @@ export struct MobileTerminalPanel {
   aboutToAppear(): void {
     this.observe();
     const shelf = this.shelf;
-    if (!shelf || !shelf.tabs.length) { return; }
+    if (!shelf) { return; }
+    const park = (): boolean => this.parkForReturn();
+    this.parkHandler = park;
+    shelf.parkForReturn = park;
+    if (!shelf.tabs.length) { return; }
     if (!shelf.matches(this.sessionId, this.hostId, this.revision) || !this.canMinimize()) {
       shelf.release();
       return;
@@ -232,9 +239,22 @@ export struct MobileTerminalPanel {
   }
 
   private minimize(): void {
+    if (this.park()) { this.dismiss(); }
+  }
+
+  // Return-to-source parking: hand the live tabs to the shelf without dismissing the panel.
+  private parkForReturn(): boolean {
+    if (this.editingId) { this.cancelRename(); return false; }
+    if (this.confirmReturn) { this.confirmReturn = ''; return false; }
+    if (this.shellMode) { this.hideShells(); return false; }
+    if (!this.tabs.length) { return true; }
+    return this.park();
+  }
+
+  private park(): boolean {
     const shelf = this.shelf;
     if (!shelf || shelf.tabs.length || !this.tabs.length || this.renaming ||
-      this.editingId.length || !this.canMinimize()) { return; }
+      this.editingId.length || !this.canMinimize()) { return false; }
     this.tabScrollToken++;
     for (const tab of this.tabs) { tab.notify = undefined; }
     shelf.session = this.sessionId;
@@ -246,10 +266,15 @@ export struct MobileTerminalPanel {
     shelf.tabs = this.tabs.slice();
     this.tabs = [];
     this.activeId = '';
-    this.dismiss();
+    return true;
   }
 
   aboutToDisappear(): void {
+    const shelf = this.shelf;
+    if (shelf && this.parkHandler !== undefined && shelf.parkForReturn === this.parkHandler) {
+      shelf.parkForReturn = undefined;
+    }
+    this.parkHandler = undefined;
     this.release();
   }
 

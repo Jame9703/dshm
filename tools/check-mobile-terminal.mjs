@@ -941,7 +941,10 @@ async function verify(clientSource, muxSource) {
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
   assert.ok(resources.some(row => row.name === ref[1] && row.value), ref[1]);
 }
-assert.match(panel, /aboutToDisappear\(\): void \{\s*this\.release\(\)/);
+const teardown = method(panel, 'aboutToDisappear');
+assert.match(teardown, /shelf\.parkForReturn === this\.parkHandler\) \{\s*shelf\.parkForReturn = undefined;/);
+assert.match(teardown, /this\.parkHandler = undefined;\s*this\.release\(\);\s*\}$/, 'unregister before releasing remaining terminals');
+assert.doesNotMatch(teardown, /\breturn\b/, 'terminal teardown must not skip release');
 assert.match(panel, /@Watch\('onTargetChanged'\) sessionId/);
 assert.match(panel, /@Watch\('onTargetChanged'\) hostId/);
 assert.match(panel, /copyOption\(CopyOptions\.LocalDevice\)/, 'copy support retained');

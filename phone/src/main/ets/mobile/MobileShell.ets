@@ -1565,6 +1565,17 @@ export struct MobileShell {
   private toolDetailHost: string = '';
   private toolDetailHostRevision: number = -1;
   private toolDetailSession: string = '';
+  /** 工具详情打开文件/Office/终端/后台任务时的一次性来源：只用于逐级返回原详情并恢复展开态，不重读不重发。 */
+  private toolDetailReturnItem: TrajectoryItem | undefined = undefined;
+  private toolDetailReturnTicket: number = 0;
+  private toolDetailReturnOwner: string = '';
+  private toolDetailReturnGeneration: number = -1;
+  private toolDetailReturnHost: string = '';
+  private toolDetailReturnHostRevision: number = -1;
+  private toolDetailReturnSession: string = '';
+  private toolDetailReturnWorkspace: string = '';
+  private toolDetailReturnRaw: boolean = false;
+  private toolDetailReturnHeight: number = 0;
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
   private feedbackTicket: number = 0;
   private feedbackSession: string = '';
@@ -1999,7 +2010,11 @@ export struct MobileShell {
     }
     if (this.sheet.length > 0 || this.featureSheetVisible || this.hostPickerOpen) {
       this.hostPickerOpen = false;
-      if (this.sheet === 'officeReveal' && this.officeDirty) { this.confirmOfficeClose(); return; }
+      if (this.sheet === 'officeReveal' && this.officeDirty) {
+        this.confirmOfficeClose(this.toolDetailReturnCurrent());
+        return;
+      }
+      if (this.toolDetailReturnCurrent() && this.toolDetailBackStep()) { return; }
       this.closeSheet();
       return;
     }
@@ -8173,7 +8188,12 @@ export struct MobileShell {
       if (this.sheet === 'historyImage' && name !== 'historyImage') {
         this.releaseHistoryImage();
       }
-      if (this.sheet === 'toolDetail' && name !== 'toolDetail') { this.clearToolDetail(); }
+      if (this.sheet === 'toolDetail' && name !== 'toolDetail') {
+        this.rememberToolDetailOrigin(name);
+        this.clearToolDetail();
+      } else if (this.toolDetailReturnTicket > 0 && !this.toolDetailChildSheet(name)) {
+        this.clearToolDetailReturn();
+      }
       if (this.sheet === 'planPreview' && name !== 'planPreview') {
         this.planPreviewBodyHeight = 0;
         this.planPreviewFinding = false;
@@ -8314,8 +8334,9 @@ export struct MobileShell {
     this.compactPreviewHost = '';
     this.compactPreviewHostRevision = -1;
     this.compactPreviewSession = '';
-    // 工具详情浮窗只清理自身票据与上下文，不触碰其它浮层状态。
+    // 工具详情浮窗只清理自身票据与上下文，不触碰其它浮层状态；子浮层直接关闭时一并丢弃返回来源。
     this.clearToolDetail();
+    this.clearToolDetailReturn();
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
     this.feedbackSession = '';
@@ -8962,6 +8983,7 @@ export struct MobileShell {
     if (this.sheet === 'devicecontrol' && this.devicePage.length > 0) {
       return true;
     }
+    if (this.toolDetailReturnAvailable()) { return true; }
     return this.sheet === 'harmony' && this.harmonyPage.length > 0;
   }
 
@@ -8979,6 +9001,7 @@ export struct MobileShell {
       this.hub.closeFilePreview();
       return;
     }
+    if (this.toolDetailReturnCurrent() && this.toolDetailBackStep()) { return; }
     if (this.accountWebVisible()) {
       this.closeAccountWeb();
       return;
@@ -11330,6 +11353,9 @@ export struct MobileShell {
       this.sending || !page || page.note || this.snap.fileLoading) {
       return;
     }
+    // An identical path opened later belongs to a different preview and must stay open.
+    const ownsPreview = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
+      this.snap.filePreview === page && this.hub.snapshot().filePreview === page;
     this.attachBusy = true;
     const targetDraft: MobileTextDraft = this.sessionInput;
     const draftHost: string = this.composerHost;
@@ -11339,7 +11365,7 @@ export struct MobileShell {
       if (result.ok) {
         this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
       }
-      if (this.sheet === 'files' && this.messageSessionCurrent(owner, generation) && this.snap.filePreview?.path === page.path) {
+      if (ownsPreview()) {
         if (result.ok) {
           this.closeSheet();
         } else {
@@ -11347,7 +11373,7 @@ export struct MobileShell {
         }
       }
     } catch (err) {
-      if (this.sheet === 'files' && this.messageSessionCurrent(owner, generation)) {
+      if (ownsPreview()) {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_attach_failure') });
       }
     } finally {
@@ -16511,6 +16537,152 @@ export struct MobileShell {
     this.toolDetailSession = '';
   }
 
+  /** 工具详情可直接打开的子浮层：只有这些入口建立一次性返回来源。 */
+  private toolDetailChildSheet(name: string): boolean {
+    return name === 'files' || name === 'officeReveal' || name === 'terminal' || name === 'backgroundJobs';
+  }
+
+  private clearToolDetailReturn(): void {
+    this.toolDetailReturnItem = undefined;
+    this.toolDetailReturnTicket = 0;
+    this.toolDetailReturnOwner = '';
+    this.toolDetailReturnGeneration = -1;
+    this.toolDetailReturnHost = '';
+    this.toolDetailReturnHostRevision = -1;
+    this.toolDetailReturnSession = '';
+    this.toolDetailReturnWorkspace = '';
+    this.toolDetailReturnRaw = false;
+    this.toolDetailReturnHeight = 0;
+  }
+
+  /** 离开 toolDetail 进入子浮层前抓取现场；来源只保留一次，子浮层内继续下钻不改写它。 */
+  private rememberToolDetailOrigin(name: string): void {
+    this.clearToolDetailReturn();
+    const item: TrajectoryItem | undefined = this.toolDetailItem;
+    if (!this.toolDetailChildSheet(name) || item === undefined || !this.featureSheetVisible || this.sheetDismissing ||
+      this.toolDetailTicket <= 0 || !this.toolDetailCurrent(this.toolDetailTicket)) { return; }
+    this.toolDetailReturnItem = item;
+    this.toolDetailReturnTicket = this.toolDetailTicket;
+    this.toolDetailReturnOwner = this.toolDetailOwner;
+    this.toolDetailReturnGeneration = this.toolDetailGeneration;
+    this.toolDetailReturnHost = this.toolDetailHost;
+    this.toolDetailReturnHostRevision = this.toolDetailHostRevision;
+    this.toolDetailReturnSession = this.toolDetailSession;
+    this.toolDetailReturnWorkspace = this.messageWorkspace;
+    this.toolDetailReturnRaw = this.toolDetailRaw;
+    this.toolDetailReturnHeight = this.toolDetailBodyHeight;
+  }
+
+  /**
+   * 返回来源仍然有效：来源票据是离开前最后一次 toolDetail 票据（离开清理只递增一次），
+   * 且同主机、同会话、同工作区、同连接代际、现场条目仍同时存在于页面与 Hub 轨迹。
+   */
+  private toolDetailReturnCurrent(): boolean {
+    const item: TrajectoryItem | undefined = this.toolDetailReturnItem;
+    return item !== undefined && this.featureSheetVisible && !this.sheetDismissing &&
+      this.toolDetailReturnTicket > 0 && this.toolDetailReturnTicket + 1 === this.toolDetailTicket &&
+      this.toolDetailReturnOwner.length > 0 &&
+      this.messageSessionCurrent(this.toolDetailReturnOwner, this.toolDetailReturnGeneration) &&
+      this.toolDetailReturnSession.length > 0 && this.toolDetailReturnSession === this.snap.selectedSessionId &&
+      this.toolDetailReturnSession === this.hub.snapshot().selectedSessionId &&
+      this.toolDetailReturnWorkspace === this.messageWorkspace &&
+      this.toolDetailReturnHost === this.activeHostId && this.toolDetailReturnHost === this.composerHost &&
+      this.toolDetailReturnHostRevision >= 0 && this.toolDetailReturnHostRevision === this.snap.sessionActionHost &&
+      this.toolDetailReturnHostRevision === this.hub.terminalHostRevision() &&
+      this.snap.connected && this.appForegroundActive &&
+      this.snap.trajectory.includes(item) && this.hub.snapshot().trajectory.includes(item);
+  }
+
+  /** 当前子浮层是否处在自身最外层（更深的预览/输出/officeSource 仍由各自原有返回处理）。 */
+  private toolDetailReturnRoot(): boolean {
+    if (this.sheet === 'files') {
+      return this.snap.filePreview === undefined && this.hub.snapshot().filePreview === undefined;
+    }
+    if (this.sheet === 'backgroundJobs') { return this.snap.jobOutput === undefined && this.hub.snapshot().jobOutput === undefined; }
+    if (this.sheet === 'officeReveal') {
+      return this.officeSource === undefined && !this.officeDirty && !this.officeSaving && this.officeView !== undefined;
+    }
+    return this.sheet === 'terminal';
+  }
+
+  /** 子浮层有来源时逐级退：先退自身层次，最外层再恢复原工具详情。 */
+  private toolDetailBackStep(): boolean {
+    if (!this.toolDetailReturnCurrent()) { return false; }
+    if (this.sheet === 'files' && (this.snap.filePreview !== undefined || this.hub.snapshot().filePreview !== undefined)) {
+      this.hub.closeFilePreview();
+      return true;
+    }
+    if (this.sheet === 'backgroundJobs' && (this.snap.jobOutput !== undefined || this.hub.snapshot().jobOutput !== undefined)) {
+      this.hub.closeJobOutput();
+      return true;
+    }
+    if (this.sheet === 'officeReveal') {
+      if (this.officeSaving) { return true; }
+      if (this.officeDirty) { this.confirmOfficeClose(true); return true; }
+      if (this.officeSource !== undefined) {
+        this.backToOfficePreview();
+        return true;
+      }
+    }
+    if (!this.toolDetailChildSheet(this.sheet) || !this.toolDetailReturnRoot()) { return false; }
+    // Returning from a live manual tab must park it before the panel is unmounted.
+    if (this.sheet === 'terminal' && this.terminalShelf.parkForReturn?.() !== true) { return true; }
+    return this.restoreToolDetailSheet();
+  }
+
+  /** 原地切回 toolDetail 并恢复原展开态：复用详情字段与 showSheet，不重读、不重发工具调用。 */
+  private restoreToolDetailSheet(): boolean {
+    const item: TrajectoryItem | undefined = this.toolDetailReturnItem;
+    if (item === undefined || !this.toolDetailReturnCurrent() || !this.toolDetailReturnRoot()) {
+      this.clearToolDetailReturn();
+      return false;
+    }
+    const owner: string = this.toolDetailReturnOwner;
+    const generation: number = this.toolDetailReturnGeneration;
+    const host: string = this.toolDetailReturnHost;
+    const revision: number = this.toolDetailReturnHostRevision;
+    const session: string = this.toolDetailReturnSession;
+    const raw: boolean = this.toolDetailReturnRaw;
+    const height: number = this.toolDetailReturnHeight;
+    const leaving: string = this.sheet;
+    this.clearToolDetailReturn();
+    if (leaving === 'files') {
+      this.officeOpening = undefined;
+      this.filesOwner = '';
+      this.filesGeneration = -1;
+      this.fileLinkLine = 0;
+      this.hub.closeFilePreview();
+    } else if (leaving === 'backgroundJobs') {
+      this.hub.closeJobOutput();
+      this.turnNavigationTicket++;
+      this.turnPanelOwner = '';
+      this.turnPanelGeneration = -1;
+    }
+    this.toolDetailItem = item;
+    this.toolDetailOwner = owner;
+    this.toolDetailGeneration = generation;
+    this.toolDetailHost = host;
+    this.toolDetailHostRevision = revision;
+    this.toolDetailSession = session;
+    this.toolDetailRaw = raw;
+    this.toolDetailBodyHeight = height;
+    this.toolDetailTicket++;
+    this.showSheet('toolDetail');
+    if (!this.toolDetailCurrent(this.toolDetailTicket)) { this.closeSheet(); }
+    return true;
+  }
+
+  /** 系统半模态关闭回调是否需要接管：未保存 Office 文档，或存在可返回的 toolDetail 来源。 */
+  private sheetDismissHandled(): boolean {
+    return (this.sheet === 'officeReveal' && this.officeDirty) || this.toolDetailReturnCurrent();
+  }
+
+  /** 顶栏返回钮：子浮层最外层，或来自 toolDetail 且尚可确认/返回的 Office 文档。 */
+  private toolDetailReturnAvailable(): boolean {
+    return this.toolDetailReturnCurrent() && this.toolDetailChildSheet(this.sheet) &&
+      (this.sheet !== 'officeReveal' || (this.officeSource === undefined && !this.officeSaving));
+  }
+
   /** 点击工作步骤行打开只读工具详情浮窗；复用现有沉浸光感 bindSheet。 */
   private openToolDetail(item: TrajectoryItem): void {
     if (this.sheet.length > 0 || this.connectBusy || this.pendingSheetVisible ||
@@ -18523,7 +18695,14 @@ export struct MobileShell {
         value: $r('app.string.mobile_copy_discard_ok'),
         action: (): void => {
           if (this.officeView === view && view.current() && this.officeDirty && !this.officeSaving) {
-            if (back) { this.backToOfficePreview(); } else { this.closeSheet(); }
+            if (back && this.officeSource) {
+              this.backToOfficePreview();
+            } else if (back && this.toolDetailReturnCurrent()) {
+              this.officeDirty = false;
+              if (!this.restoreToolDetailSheet()) { this.closeSheet(); }
+            } else {
+              this.closeSheet();
+            }
           }
         }
       }
@@ -30969,9 +31148,16 @@ export struct MobileShell {
           // 关闭系统蒙层（否则连续点击的第二下会落在刚出现的蒙层上把浮窗立刻点掉），
           // 改由页面内蒙层接管：短时间防误触 + 点击空白处关闭，下滑/返回键仍走系统自然手势。
           enableOutsideInteractive: true,
-          onWillDismiss: this.sheet === 'officeReveal' && this.officeDirty ? (action: DismissSheetAction): void => {
-            if (this.sheet === 'officeReveal' && this.officeDirty) { this.confirmOfficeClose(); }
-            else { action.dismiss(); }
+          onWillDismiss: this.sheetDismissHandled() ? (action: DismissSheetAction): void => {
+            // 同一次返回若已由页面返回路径恢复详情，陈旧的关闭回调不得再关掉工具详情。
+            if (action.reason === DismissReason.PRESS_BACK && this.sheet === 'toolDetail' && this.featureSheetVisible) { return; }
+            if (this.sheet === 'officeReveal' && this.officeDirty) {
+              this.confirmOfficeClose(action.reason === DismissReason.PRESS_BACK && this.toolDetailReturnCurrent());
+              return;
+            }
+            // 系统返回（含返回键/返回手势）先逐级退出子浮层自身层次或回原工具详情；下滑、点外部仍交系统正常关闭。
+            if (action.reason === DismissReason.PRESS_BACK && this.toolDetailBackStep()) { return; }
+            action.dismiss();
           } : undefined,
           onWillDisappear: (): void => { this.onFeatureSheetWillDisappear(); },
           onDisappear: () => { this.onFeatureSheetDisappear(); }
