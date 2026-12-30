@@ -13,6 +13,34 @@ const aliases = read(protocol + 'Aliases.ets');
 const descriptors = read(protocol + 'Endpoints.ets');
 const clone = value => JSON.parse(JSON.stringify(value));
 
+// 任务续读每次只能挂一个退避计时器。取消时从队列移除，不等真实墙钟。
+function createClock() {
+  let id = 0;
+  const pending = new Map();
+  return {
+    setTimeout(fn, delay) {
+      pending.set(++id, { id, fn, delay });
+      return id;
+    },
+    clearTimeout(handle) { pending.delete(handle); },
+    timers() { return [...pending.values()]; },
+    step() {
+      const [next] = pending.values();
+      assert.ok(next, '没有等待中的续读');
+      pending.delete(next.id);
+      next.fn();
+    },
+    drain() {
+      let count = 0;
+      while (pending.size) {
+        assert.ok(++count <= 4, '续读没有终止');
+        this.step();
+      }
+      return count;
+    }
+  };
+}
+
 function block(source, name, method = false) {
   const pattern = (method ? '^  (?:private )?(?:async )?' : 'function ') + name +
     '\\([\\s\\S]*?^' + (method ? '  ' : '') + '\\}';
@@ -36,13 +64,16 @@ function fixture(source, hub) {
   assert.equal(fields.length, 5);
   const imports = aliases.match(/^export const (?:JOB_LIST|JOB_FOLLOW|JOB_KILL|REMOTE_ACCESS_FOLLOW)_ENDPOINT:.*$/gm);
   assert.equal(imports.length, 4);
+  const body = source.replace(/^import\s[\s\S]*?from\s+['"][^'"]+['"];\r?\n/gm, '');
   const code = [
     ...imports, block(aliases, 'argsFor'), block(read(protocol + 'CompatIndex.ets'), 'buildArgs'),
-    read('connection/src/main/ets/protocol/JsonValue.ets'), source.slice(source.indexOf('let nextScope:')),
+    read('connection/src/main/ets/protocol/JsonValue.ets'), body,
     'new class { snapshot() { return {', ...fields, '}; }', ...members, '}'
   ].join('\n').replaceAll('export ', '');
+  const clock = createClock();
   const api = runInNewContext(stripTypeScriptTypes(code), {
-    endpointOf: descriptor, ArgsShape: { REQUEST: 'REQUEST', NONE: 'NONE' }
+    endpointOf: descriptor, ArgsShape: { REQUEST: 'REQUEST', NONE: 'NONE' },
+    setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout
   });
   const streams = [], calls = [];
   Object.assign(api, {
@@ -65,7 +96,7 @@ function fixture(source, hub) {
       }
     }
   });
-  return { api, calls, streams, snap: () => api.snapshot(), stream: name => streams.findLast(s => s.name === name) };
+  return { api, calls, streams, clock, snap: () => api.snapshot(), stream: name => streams.findLast(s => s.name === name) };
 }
 
 const row = (id, fields = {}) => ({
@@ -90,6 +121,300 @@ function watch(source, hub, authorized = true) {
   f.stream('job/list').sink.onItem(rows(live, shared));
   if (authorized) f.stream(access).sink.onItem(owner);
   return f;
+}
+
+function verifyReconnect(source, hub) {
+  const followStreams = f => f.streams.filter(s => s.name === 'job/follow');
+  const open = () => {
+    const f = watch(source, hub);
+    assert.equal(f.api.openJobOutput(f.snap().jobs[0]), true);
+    return f;
+  };
+  const resumed = (f, from) => {
+    const list = followStreams(f);
+    const found = list[list.length - 1];
+    assert.ok(found, '缺少 job/follow 流');
+    assert.deepEqual(found.args, { request: { sessionId: 'test', jobId: live.id, from } });
+    assert.equal(typeof found.args.request.from, 'number');
+    return found;
+  };
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('中', 0, 3));
+    first.sink.onEnd();
+    const original = f.api.conn.openStream;
+    f.api.conn.openStream = () => undefined;
+    f.clock.step();
+    assert.equal(f.snap().jobOutput.text, '中');
+    f.api.conn.openStream = original;
+    f.clock.step();
+    resumed(f, 3);
+    f.api.closeJobOutput();
+  }
+
+  // 整个载体断开会先释放列表。不能把旧流的续读带到新授权范围。
+  for (const listFirst of [false, true]) {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    const closeList = () => f.stream('job/list').sink.onError('carrier/closed', '');
+    if (listFirst) closeList();
+    first.sink.onError('carrier/closed', '');
+    if (!listFirst) closeList();
+    f.api.watchBackgroundJobs('test', true);
+    f.stream('job/list').sink.onItem(rows(live));
+    assert.equal(f.clock.drain(), 0);
+    assert.equal(f.snap().jobOutput, undefined);
+    assert.equal(followStreams(f).length, 1);
+  }
+
+  const doneRow = total => row(live.id, { status: 'completed', finishedAt: 2050,
+    output: { earliest: 0, total } });
+
+  {
+    const f = open();
+    const clock = f.clock;
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('你', 0, 3));
+    first.sink.onItem(output('😀', 3, 7));
+    assert.equal(f.snap().jobOutput.text, '你😀');
+    first.sink.onEnd();
+    assert.equal(followStreams(f).length, 1);
+    assert.equal(clock.timers().length, 1);
+    assert.equal(f.snap().jobOutput.text, '你😀');
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.snap().jobOutput.done, false);
+    const delays = [clock.timers()[0].delay];
+    clock.step();
+    let current = resumed(f, 7);
+    current.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 20 } }), 7));
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.snap().jobOutput.text, '你😀');
+    current.sink.onItem(output('!', 7, 8));
+    assert.equal(f.snap().jobOutput.text, '你😀!');
+    current.sink.onError('carrier/transport', 'must-not-be-exposed');
+    assert.equal(followStreams(f).length, 2);
+    assert.equal(clock.timers().length, 1);
+    delays.push(clock.timers()[0].delay);
+    clock.step();
+    current = resumed(f, 8);
+    current.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 30 } }), 8));
+    current.sink.onItem(output('中', 8, 11));
+    assert.equal(f.snap().jobOutput.text, '你😀!中');
+    current.sink.onError('carrier/closed', 'must-not-be-exposed');
+    assert.equal(followStreams(f).length, 3);
+    assert.equal(clock.timers().length, 1);
+    delays.push(clock.timers()[0].delay);
+    clock.step();
+    current = resumed(f, 11);
+    current.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 30 } }), 11));
+    current.sink.onItem(output('a', 11, 12));
+    assert.equal(f.snap().jobOutput.text, '你😀!中a');
+    current.sink.onEnd();
+    assert.equal(followStreams(f).length, 4);
+    assert.equal(clock.timers().length, 0);
+    assert.equal(f.snap().jobOutput.error, 'failed');
+    assert.equal(f.snap().jobOutput.loading, false);
+    assert.equal(f.snap().jobOutput.text, '你😀!中a');
+    assert.ok(delays[0] > 0 && delays[1] > delays[0] && delays[2] > delays[1], '重连需要退避');
+    assert.doesNotMatch(JSON.stringify(f.snap()), /must-not-be-exposed/);
+    assert.equal(f.api.openJobOutput(f.snap().jobs[0]), true, '预算耗尽后应允许手动重试');
+    assert.equal(followStreams(f).length, 5);
+    const manual = f.stream('job/follow');
+    assert.equal(f.snap().jobOutput.text, '');
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.snap().jobOutput.loading, true);
+    manual.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 1 } }), 0));
+    manual.sink.onItem(output('z', 0, 1));
+    assert.equal(f.snap().jobOutput.text, 'z');
+    manual.sink.onItem({ type: 'status', job: doneRow(1) });
+    assert.equal(f.snap().jobOutput.done, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(clock.timers().length, 0);
+  }
+
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 57 } }), 0));
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onEnd();
+    f.clock.step();
+    const second = resumed(f, 2);
+    second.sink.onItem(anchor(row(live.id, { output: { earliest: 42, total: 57 } }), 2));
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.snap().jobOutput.text, 'ab');
+    assert.equal(f.snap().jobOutput.truncated, true, '续读位置已被淘汰时立即提示缺失');
+    second.sink.onItem(output('lost', 53, 57, { lossy: true }));
+    assert.equal(f.snap().jobOutput.text, 'ablost');
+    assert.equal(f.snap().jobOutput.truncated, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    second.sink.onItem({ type: 'status', job: row(live.id, { status: 'completed', finishedAt: 2050,
+      output: { earliest: 42, total: 57 } }) });
+    assert.equal(f.snap().jobOutput.done, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.clock.timers().length, 0);
+  }
+
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onEnd();
+    f.clock.step();
+    const second = resumed(f, 2);
+    second.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 10 } }), 1));
+    assert.equal(f.snap().jobOutput.error, 'failed');
+    assert.equal(f.clock.timers().length, 0);
+    f.clock.drain();
+    assert.equal(followStreams(f).length, 2);
+  }
+
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor());
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onEnd();
+    f.clock.step();
+    const second = resumed(f, 2);
+    second.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 1 } }), 2));
+    assert.equal(f.snap().jobOutput.error, 'failed');
+    assert.equal(f.clock.timers().length, 0);
+    f.clock.drain();
+    assert.equal(followStreams(f).length, 2);
+  }
+
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 8 } }), 0));
+    first.sink.onItem(output('same', 0, 4));
+    first.sink.onEnd();
+    f.clock.step();
+    const second = resumed(f, 4);
+    second.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 8 } }), 4));
+    second.sink.onItem({ type: 'output', chunks: [{ at: 4, text: 'same', channel: 'stderr' }], next: 8 });
+    assert.equal(f.snap().jobOutput.text, 'samesame');
+    second.sink.onItem({ type: 'status', job: doneRow(8) });
+    assert.equal(f.snap().jobOutput.done, true);
+    assert.equal(f.snap().jobOutput.duplicateChannel, true);
+    assert.equal(f.snap().jobOutput.truncated, false);
+  }
+
+  {
+    const f = open();
+    f.stream('job/follow').sink.onEnd();
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(f.snap().jobOutput.error, 'failed');
+    assert.equal(followStreams(f).length, 1);
+    assert.equal(f.clock.drain(), 0);
+  }
+  for (const code of ['carrier/transport', 'carrier/closed']) {
+    const f = open();
+    f.stream('job/follow').sink.onError(code, 'x');
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(f.snap().jobOutput.error, 'failed');
+  }
+  for (const code of ['remote-access/denied', 'auth/unauthorized']) {
+    const f = open();
+    const follow = f.stream('job/follow').sink;
+    follow.onItem(anchor());
+    follow.onError(code, 'x');
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(f.snap().jobOutput.error, 'denied');
+    assert.equal(followStreams(f).length, 1);
+  }
+  {
+    const f = open();
+    const follow = f.stream('job/follow').sink;
+    follow.onItem(anchor());
+    follow.onItem(output('ok', 0, 2));
+    follow.onItem(output('bad', 1, 4));
+    assert.equal(f.snap().jobOutput.error, 'failed');
+    assert.equal(f.clock.timers().length, 0);
+    const before = followStreams(f).length;
+    f.clock.drain();
+    assert.equal(followStreams(f).length, before);
+  }
+  {
+    const f = open();
+    const follow = f.stream('job/follow').sink;
+    follow.onItem(anchor());
+    follow.onError('job/not-found', 'x');
+    assert.equal(f.snap().jobOutput.error, 'not-found');
+    assert.equal(f.clock.timers().length, 0);
+  }
+  {
+    const f = open();
+    const follow = f.stream('job/follow').sink;
+    follow.onItem(anchor(row(live.id, { output: { earliest: 0, total: 2 } }), 0));
+    follow.onItem(output('ok', 0, 2));
+    follow.onItem({ type: 'status', job: doneRow(2) });
+    assert.equal(f.snap().jobOutput.done, true);
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.clock.timers().length, 0);
+    follow.onEnd();
+    follow.onError('carrier/transport', 'x');
+    assert.equal(f.clock.timers().length, 0);
+    const before = followStreams(f).length;
+    f.clock.drain();
+    assert.equal(followStreams(f).length, before);
+  }
+
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 10 } }), 0));
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onEnd();
+    assert.equal(f.clock.timers().length, 1);
+    f.clock.step();
+    const second = resumed(f, 2);
+    second.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 10 } }), 2));
+    first.sink.onItem(output('old', 2, 5));
+    first.sink.onError('carrier/transport', 'x');
+    first.sink.onEnd();
+    assert.equal(f.snap().jobOutput.text, 'ab');
+    assert.equal(f.snap().jobOutput.error, '');
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(followStreams(f).length, 2);
+    second.sink.onItem(output('c', 2, 3));
+    assert.equal(f.snap().jobOutput.text, 'abc');
+    second.sink.onEnd();
+    assert.equal(f.clock.timers().length, 1);
+    f.api.closeJobOutput();
+    assert.equal(f.clock.timers().length, 0);
+    assert.equal(f.snap().jobOutput, undefined);
+    second.sink.onEnd();
+    second.sink.onError('carrier/transport', 'x');
+    second.sink.onItem(output('late', 3, 7));
+    const before = followStreams(f).length;
+    f.clock.drain();
+    assert.equal(followStreams(f).length, before);
+    assert.equal(f.snap().jobOutput, undefined);
+  }
+
+  {
+    const f = open();
+    const first = f.stream('job/follow');
+    first.sink.onItem(anchor(row(live.id, { output: { earliest: 0, total: 10 } }), 0));
+    first.sink.onItem(output('ab', 0, 2));
+    first.sink.onEnd();
+    assert.equal(f.clock.timers().length, 1);
+    f.api.unwatchBackgroundJobs();
+    assert.equal(f.clock.timers().length, 0);
+    const before = followStreams(f).length;
+    first.sink.onEnd();
+    first.sink.onError('carrier/transport', 'x');
+    f.clock.drain();
+    assert.equal(followStreams(f).length, before);
+    assert.equal(f.snap().jobOutput, undefined);
+  }
 }
 
 async function verify(source, hub) {
@@ -215,6 +540,15 @@ async function verify(source, hub) {
   receive(output('stale', 57, 62));
   assert.equal(ring.snap().jobOutput.text.endsWith('a'), true);
   second.onEnd();
+  assert.equal(ring.snap().jobOutput.error, '', '退避重连窗口内不能提前失败');
+  assert.equal(ring.clock.timers().length, 1);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    ring.clock.step();
+    const retry = ring.stream('job/follow');
+    assert.deepEqual(retry.args, { request: { sessionId: 'test', jobId: live.id, from: 32771 } });
+    retry.sink.onEnd();
+  }
+  assert.equal(ring.clock.timers().length, 0);
   assert.equal(ring.snap().jobOutput.error, 'failed', '没有 status 的断流不能当成读完');
   ring.api.openJobOutput(ring.snap().jobs[0]);
   ring.stream('job/follow').sink.onItem(anchor());
@@ -285,12 +619,15 @@ async function verify(source, hub) {
   assert.equal(refresh.snap().jobsError, 'unsupported');
   assert.equal(refresh.snap().jobsLoading, false);
   assert.doesNotMatch(JSON.stringify(refresh.snap()), /must-not-be-exposed/);
+  verifyReconnect(source, hub);
 }
 
 await verify(model, service);
 if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
     ['row.owner !== this.sessionId', 'false'], ['jobScope === right.jobScope', 'id === right.id'],
+    ["body['from'] = this.nextByte", "body['from'] = 0"],
+    ["from !== expected", 'false'], ['RETRY_LIMIT: number = 3', 'RETRY_LIMIT: number = 4'],
     ['this.stderrStart * 2 === next.text.length', 'false'],
     ['confirmed !== true', 'false'], ['allowAuthRetry: false', 'allowAuthRetry: true'],
     ['cursor = at + outputBytes(data)', 'cursor = at + data.length'],
@@ -309,6 +646,6 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(broken, service, target);
     await assert.rejects(verify(model, broken), assert.AssertionError, target);
   }
-  console.log('PASS 14 项后台任务变异检查');
+  console.log('PASS 17 项后台任务变异检查');
 }
 console.log('PASS 任务授权、列表替换、只读输出、字节游标、截断、停止回执、跨主机和会话隔离');

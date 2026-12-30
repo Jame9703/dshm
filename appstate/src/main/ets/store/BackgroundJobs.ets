@@ -8,6 +8,7 @@ import type { JobOutput, SessionJob } from '../model/Jobs';
 
 let nextScope: number = 0;
 const OUTPUT_LIMIT: number = 32768;
+const RETRY_LIMIT: number = 3;
 
 function stopStream(cancel: (() => void) | undefined): void {
   if (cancel !== undefined) {
@@ -103,6 +104,9 @@ export class BackgroundJobs {
   private comparable: boolean = true;
   private permitted: boolean = false;
   private stopping: SessionJob | undefined = undefined;
+  private streamOpened: boolean = false;
+  private retries: number = 0;
+  private retryTimer: number = -1;
 
   constructor(conn: Connection, sessionId: string, current: () => boolean, notify: () => void) {
     this.conn = conn;
@@ -264,51 +268,117 @@ export class BackgroundJobs {
     const row: SessionJob | undefined = this.resolve(job);
     if (!row || !row.canObserve) { return false; }
     if (this.observing && sameJob(row, this.observing) && this.output && !this.output.error) { return true; }
-    const payload: Record<string, string> = { 'sessionId': this.sessionId, 'jobId': row.id };
-    const args: Object | undefined = argsFor(JOB_FOLLOW_ENDPOINT, payload);
-    if (args === undefined) { return false; }
     this.closeOutput(false);
     this.observing = row;
     this.output = { jobId: row.id, text: '', loading: true, done: false, truncated: false, error: '' };
-    const generation: number = this.generation;
+    const opened: boolean = this.startFollow(this.generation);
+    if (opened) { this.notify(); }
+    return opened;
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer >= 0) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = -1;
+    }
+  }
+
+  /** 每条新流独立 generation；重连请求传数字 from=上次 nextByte。 */
+  private startFollow(generation: number): boolean {
+    const row: SessionJob | undefined = this.observing;
+    if (!row || !this.output || generation !== this.generation || !this.live()) { return false; }
+    const body: Record<string, Object> = { 'sessionId': this.sessionId, 'jobId': row.id };
+    if (this.nextByte >= 0) { body['from'] = this.nextByte; }
+    const args: Object | undefined = argsFor(JOB_FOLLOW_ENDPOINT, body);
+    if (args === undefined) { this.finishOutput('failed'); return false; }
+    this.streamOpened = false;
     const valid = (): boolean => generation === this.generation && this.resolve(row) !== undefined;
     const sink: StreamSink = {
       onItem: (frame: Object): void => {
         if (valid()) { this.followFrame(frame, row); }
       },
-      onError: (code: string): void => { if (valid()) { this.finishOutput(failure(code)); } },
-      onEnd: (): void => { if (valid()) { this.finishOutput('failed'); } }
+      onError: (code: string): void => {
+        if (!valid()) { return; }
+        if (code === 'carrier/closed' || code === 'carrier/transport') {
+          this.interrupted(failure(code));
+        } else {
+          this.finishOutput(failure(code));
+        }
+      },
+      onEnd: (): void => {
+        if (valid()) { this.interrupted('failed'); }
+      }
     };
     const cancel: (() => void) | undefined = this.conn.openStream(JOB_FOLLOW_ENDPOINT, args, sink);
     if (!valid()) { stopStream(cancel); return false; }
-    if (cancel === undefined) { this.finishOutput('failed'); return false; }
+    if (cancel === undefined) { this.interrupted('failed'); return false; }
     this.cancelOutput = cancel;
-    this.notify();
     return true;
+  }
+
+  private interrupted(error: string): void {
+    // 首个 opened 之前没有可靠的续读位置。重试只观察原任务，不重新执行命令。
+    if (this.nextByte < 0 || this.retries >= RETRY_LIMIT) { this.finishOutput(error); return; }
+    const delay: number = 250 * Math.pow(2, this.retries);
+    this.retries += 1;
+    this.generation += 1;
+    this.clearRetryTimer();
+    this.streamOpened = false;
+    const cancel: (() => void) | undefined = this.cancelOutput;
+    this.cancelOutput = undefined;
+    stopStream(cancel);
+    const view: JobOutput | undefined = this.output;
+    if (!view) { return; }
+    this.output = { jobId: view.jobId, text: view.text, loading: true, done: false,
+      truncated: view.truncated, error: '' };
+    const generation: number = this.generation;
+    this.retryTimer = setTimeout((): void => {
+      if (generation !== this.generation) { return; }
+      this.retryTimer = -1;
+      this.startFollow(generation);
+    }, delay);
+    this.notify();
   }
 
   private followFrame(frame: Object, job: SessionJob): void {
     const view: JobOutput | undefined = this.output;
     if (!view) { return; }
     const type: string = getString(frame, 'type') ?? '';
-    if (type === 'output' && this.nextByte >= 0) {
-      if (!this.append(frame, view)) { this.finishOutput('failed'); }
+    if (!this.streamOpened) {
+      if (type !== 'opened') { this.finishOutput('failed'); return; }
+      const raw: Object | undefined = getRecord(frame, 'job');
+      const row: SessionJob | undefined = raw ? readRow(raw, this.scope) : undefined;
+      const output: Object | undefined = raw ? getRecord(raw, 'output') : undefined;
+      if (!row || !sameJob(row, job) || !output) { this.finishOutput('failed'); return; }
+      const from: number = coordinate(frame, 'from');
+      const total: number = coordinate(output, 'total');
+      const expected: number = this.nextByte >= 0 ? this.nextByte : coordinate(output, 'earliest');
+      if (from < 0 || total < 0 || from !== expected || from > total) {
+        this.finishOutput('failed');
+        return;
+      }
+      const first: boolean = this.nextByte < 0;
+      this.streamOpened = true;
+      this.nextByte = from;
+      this.output = { jobId: job.id, text: first ? '' : view.text, loading: false, done: false,
+        truncated: view.truncated || (first && from > 0) || from < coordinate(output, 'earliest'), error: '' };
+      this.notify();
       return;
     }
+    if (type === 'output') {
+      if (this.nextByte < 0 || !this.append(frame, view)) { this.finishOutput('failed'); }
+      return;
+    }
+    if (type !== 'status') { this.finishOutput('failed'); return; }
     const raw: Object | undefined = getRecord(frame, 'job');
     const row: SessionJob | undefined = raw ? readRow(raw, this.scope) : undefined;
-    if (!row || !sameJob(row, job)) { this.finishOutput('failed'); return; }
-    const output: Object | undefined = getRecord(raw, 'output');
-    if (type === 'opened' && this.nextByte < 0 && coordinate(frame, 'from') === coordinate(output, 'earliest')) {
-      this.nextByte = coordinate(frame, 'from');
-      this.output = { jobId: job.id, text: '', loading: false, done: false, truncated: this.nextByte > 0, error: '' };
-      this.notify();
-    } else if (type === 'status' && this.nextByte >= 0 && row.status !== 'running' && row.status !== 'stopping'
-      && coordinate(output, 'total') >= this.nextByte) {
-      this.finishOutput('', coordinate(output, 'total') > this.nextByte);
-    } else {
+    const output: Object | undefined = raw ? getRecord(raw, 'output') : undefined;
+    if (!row || !sameJob(row, job) || !output || row.status === 'running' || row.status === 'stopping'
+      || coordinate(output, 'total') < this.nextByte) {
       this.finishOutput('failed');
+      return;
     }
+    this.finishOutput('', coordinate(output, 'total') > this.nextByte);
   }
 
   private append(frame: Object, view: JobOutput): boolean {
@@ -357,6 +427,8 @@ export class BackgroundJobs {
     const view: JobOutput | undefined = this.output;
     if (!view) { return; }
     this.generation++;
+    this.clearRetryTimer();
+    this.streamOpened = false;
     const cancel: (() => void) | undefined = this.cancelOutput;
     this.cancelOutput = undefined;
     const next: JobOutput = { jobId: view.jobId, text: view.text, loading: false, done: !error,
@@ -373,6 +445,8 @@ export class BackgroundJobs {
 
   closeOutput(publish: boolean = true): void {
     this.generation++;
+    this.clearRetryTimer();
+    this.streamOpened = false;
     const cancel: (() => void) | undefined = this.cancelOutput;
     this.cancelOutput = undefined;
     this.observing = undefined;
@@ -380,6 +454,7 @@ export class BackgroundJobs {
     this.nextByte = -1;
     this.comparable = true;
     this.stderrStart = -1;
+    this.retries = 0;
     stopStream(cancel);
     if (publish && this.live()) { this.notify(); }
   }
