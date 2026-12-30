@@ -1044,3 +1044,9 @@ R194 已有平板添加菜单开合和返回的冒烟记录。R196–R201 已补
 - `tab` 的 `aria-selected` 尚无原生协议字段表达，当前只防整页回退并保留可点击/禁用与可访问名称；选中视觉如需要须单独评审协议扩展。
 - 门禁 `check-compat-dom-adapter-r51`（20 变异）、`check-compat-real-pages-r57`（84 变异）、`check-compat-actions-r54`（105 变异）、`check-compat-cover-lowoverhead-r55`（26 变异）、`check-native-plugin-surface`、`check-compat-ui-protocol-r51` 主跑与自检通过。
 - 核心重打并放置：`dist/core/dsh-core-0.3.0-rc.4+dshm.51-openharmony-arm64.zip` sha256 `0dfa065d7ee1a601f0b9e47046dac8a259c016eef942da165fbd12f8c2e5d288`（21,977 条目）；`check-resfile-core-zip`、`assert-resfile-sync`、`check-core-openharmony-patches`（279 通过）通过。平板覆盖安装后核心容器重新解包，stamp 与 sha256 一致，Host 启动 `ok=true`（`dist/acceptance/r813-compat/`）。未安装带 ARIA 页签/单选组的未修改第三方探针，真机镜像正例仍待验。
+
+**R814–R815 兼容层表格与文件输入**
+
+- R814：`table` 从 `HARD_TAGS` 移出并受控投影（`section` + 拍平 thead/tbody/tfoot + `tr`→`list-item` + caption/td/th 文本与子控件），上限 32 行/16 列/128 单元格/2048 扫描；嵌套表格、超限、contenteditable、`role=grid` 等仍整页回退。门禁 r51 23 变异、r57 90 变异通过。
+- R815：可见或 label 关联的 `input[type=file]` 投影为 `button`（aria/label/相邻文本命名，保留禁用态，click 调用真实 `input.click()`，不伪造选择）；危险属性（capture/webkitdirectory 等）仍回退；兼容镜像覆盖时 `canOpenFileSelector` 放行既有系统选择器路径且仍仅允许 FileOpen/FileOpenMultiple。门禁 r51 27 变异、r57 95 变异、r54 108 变异、native-plugin-surface 新增选择器约束变异均通过。
+- 核心重打并放置 sha256 `96806e7a77289776e7a4a15376a63a44ddb8b460a32b5ba23e9d600710abf2aa`（21,977 条目）；`check-resfile-core-zip`、`assert-resfile-sync`（58 件）、`check-core-openharmony-patches`（279 通过）通过。平板覆盖安装后核心重新解包，设备 stamp 与 sha256 一致，Host 启动 `ok=true`（`dist/acceptance/r814-compat/`）；未安装带表格/文件输入的未修改第三方探针，真机镜像正例与文件选择器弹出/取消/选中写回仍待验。
