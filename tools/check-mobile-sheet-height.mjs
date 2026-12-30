@@ -36,7 +36,8 @@ function replay(shell) {
     '面板子页未接管关闭回调');
   assert.match(shell, /if \(name !== this\.sheet \|\| name === 'files' \|\| name === 'terminal' \|\| name === 'sessionSchedule'\) \{\s*this\.panelPage = '';/,
     '切换浮窗未清理 panelPage');
-  const names = ['sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
+  const names = ['backgroundJobOutputKey', 'jobOutputHoldCurrent', 'openBackgroundJobOutput',
+    'closeBackgroundJobOutput', 'sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
     'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
     'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
@@ -49,7 +50,7 @@ function replay(shell) {
   const fitMaxMatch = shell.match(/^const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/m);
   assert.ok(fitMaxMatch, '缺少短计划收敛上限 PLAN_PREVIEW_FIT_MAX_VP');
   const ui = runInNewContext(stripTypeScriptTypes('class Sheet {\n' + methods + '\n}\nnew Sheet()'),
-    { SheetSize, SettingKind, jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
+    { SheetSize, SettingKind, jobIdentity: job => JSON.stringify([job.id, job.startedAt]), jobOutputCopy: (out, both) => out.duplicateChannel && !both ?
       out.text.slice(0,out.text.length/2) : out.text, PLAN_PREVIEW_FIT_MAX_VP: Number(fitMaxMatch[1]), generalItemHint: item => item.hint });
   const list = n => Array.from({ length: n }, () => ({}));
   const item = { hostWritable: true, readOnly: false, kind: SettingKind.CHOICE, hint: '选择繁忙时的发送行为',
@@ -170,6 +171,19 @@ function replay(shell) {
   assert.equal(height('backgroundJobs'),620);
   ui.snap.jobOutput = {jobId:'demo',text:'demo',done:false};
   assert.equal(height('backgroundJobs'),620);
+  const running = { ...ui.snap.jobs[0], status: 'running' };
+  ui.hub = { openJobOutput: () => true, closeJobOutput() {} };
+  ui.messageSessionCurrent = () => true;
+  assert.equal(ui.openBackgroundJobOutput(running), true);
+  ui.snap.jobOutput.done = true;
+  assert.equal(height('backgroundJobs'),620,'完成时保持正在阅读的任务输出高度');
+  ui.turnPanelGeneration = 2;
+  assert.equal(height('backgroundJobs'),compactJob,'另一会话的同名任务不继承高度');
+  ui.turnPanelGeneration = undefined;
+  ui.closeBackgroundJobOutput();
+  assert.equal(height('backgroundJobs'),compactJob,'返回后清除保持标记');
+  assert.equal(ui.openBackgroundJobOutput(ui.snap.jobs[0]),true);
+  assert.equal(height('backgroundJobs'),compactJob,'重开已结束任务按内容收紧');
   ui.snap.jobOutput = undefined;
   fit('MOSS', height('moss'), 325, 340);
   fit('账号入口', height('account'), 415, 450);

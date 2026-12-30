@@ -14,6 +14,7 @@ function test(model, page) {
   const source=[read('connection/src/main/ets/protocol/JsonValue.ets'),mobile('SecretDisplay'),mobile('Ansi'),model,
     'class Shell {',method('inlineToolResultCurrent'),method('toolDetailCurrent'),method('toolDetailOpen'),
     method('clearToolDetail'),method('launchTarget'),method('inspectLaunchedJob'),
+    method('openBackgroundJobOutput'),method('backgroundJobOutputKey'),
     '}','({launchJob,jobNoticeResult,Shell})'].join('\n').replace(/^import .*;$/gm,'').replaceAll('export ','');
   const {launchJob,jobNoticeResult,Shell}=runInNewContext(stripTypeScriptTypes(source),{
     ToolState:{SUCCESS:'ok'},TrajectoryKind:{TOOL:'tool',MESSAGE:'message'}
@@ -40,7 +41,7 @@ function test(model, page) {
     toolDetailItem:call,toolDetailTicket:5,toolDetailRaw:false,toolDetailBodyHeight:0,toolDetailOwner:'k1',
     toolDetailGeneration:1,toolDetailHost:'local',toolDetailHostRevision:2,toolDetailSession:'first',
     messageSessionCurrent:(key,generation)=>ui.composerKey===key && generation===ui.connectGeneration,
-    isToolExpanded:()=>true,openTurnPanel:name=>{ui.sheet=name;},
+    isToolExpanded:()=>true,openTurnPanel:name=>{ui.sheet=name;ui.turnPanelOwner=ui.composerKey;ui.turnPanelGeneration=ui.connectGeneration;},
     hub:{matchesJobCall:(row,id)=>id==='root' && row.owner==='first',snapshot:()=>snap,
       terminalHostRevision:()=>host.revision,openJobOutput:row=>{clicked.push(row);return true;}}});
   const tap=ui.inspectLaunchedJob(call,job);

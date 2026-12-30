@@ -246,7 +246,7 @@ import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { OfficeChange, SessionDownload } from 'connection';
-import { MobileBackgroundJobs, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
+import { MobileBackgroundJobs, jobIdentity, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
 import { MobileCommandReceipt, MobileGoalReading, commandReceiptTitle, toolGoalReading } from './MobileCommandReceipt';
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
@@ -1192,6 +1192,7 @@ export struct MobileShell {
   private inlineHost: string = '';
   @State private activeChildTitle: string = '';
   private jobDetailMounted: boolean = false;
+  private jobOutputHoldKey: string = '';
   @State private actionItem: SessionListItem | undefined = undefined;
   private actionHost: number = -1;
   private actionTicket: number = 0;
@@ -2057,7 +2058,7 @@ export struct MobileShell {
       return;
     }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) {
-      this.hub.closeJobOutput();
+      this.closeBackgroundJobOutput();
       return;
     }
     if (this.sheet === 'toolDetail' && this.toolDetailRaw) {
@@ -3534,6 +3535,33 @@ export struct MobileShell {
     } else {
       this.hub.unwatchBackgroundJobs();
     }
+  }
+
+  private backgroundJobOutputKey(job: SessionJob): string {
+    return JSON.stringify([
+      this.activeHostId, this.turnPanelOwner, this.turnPanelGeneration, this.snap.selectedSessionId,
+      jobIdentity(job)
+    ]);
+  }
+
+  private openBackgroundJobOutput(job: SessionJob): boolean {
+    if (this.sheet !== 'backgroundJobs' ||
+      !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration) ||
+      !this.hub.openJobOutput(job)) {
+      return false;
+    }
+    const live: boolean = job.status === 'running' || job.status === 'stopping';
+    this.jobOutputHoldKey = live ? this.backgroundJobOutputKey(job) : '';
+    return true;
+  }
+
+  private closeBackgroundJobOutput(): void {
+    this.jobOutputHoldKey = '';
+    this.hub.closeJobOutput();
+  }
+
+  private jobOutputHoldCurrent(job: SessionJob): boolean {
+    return !!this.jobOutputHoldKey && this.jobOutputHoldKey === this.backgroundJobOutputKey(job);
   }
 
   private onActiveChanged(): void {
@@ -8547,7 +8575,7 @@ export struct MobileShell {
       this.clearSuggestions();
     }
     this.releaseHistoryImage();
-    if (this.sheet === 'backgroundJobs') { this.hub.closeJobOutput(); }
+    if (this.sheet === 'backgroundJobs') { this.closeBackgroundJobOutput(); }
     this.actionItem = undefined;
     this.actionHost = -1;
     this.actionTicket++;
@@ -9318,7 +9346,7 @@ export struct MobileShell {
     }
     if (this.sheet === 'modelHelp' && !this.helpReason) { this.clearDevEcoUsage(); this.showSheet('modelsettings'); return; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) {
-      this.hub.closeJobOutput();
+      this.closeBackgroundJobOutput();
       return;
     }
     if (this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
@@ -17160,7 +17188,7 @@ export struct MobileShell {
       return true;
     }
     if (this.sheet === 'backgroundJobs' && (this.snap.jobOutput !== undefined || this.hub.snapshot().jobOutput !== undefined)) {
-      this.hub.closeJobOutput();
+      this.closeBackgroundJobOutput();
       return true;
     }
     if (this.sheet === 'officeReveal') {
@@ -17203,7 +17231,7 @@ export struct MobileShell {
       this.fileLinkLine = 0;
       this.hub.closeFilePreview();
     } else if (leaving === 'backgroundJobs') {
-      this.hub.closeJobOutput();
+      this.closeBackgroundJobOutput();
       this.turnNavigationTicket++;
       this.turnPanelOwner = '';
       this.turnPanelGeneration = -1;
@@ -17834,7 +17862,7 @@ export struct MobileShell {
       const row = this.launchTarget(item);
       if (!row || row.id !== job.id || row.jobScope !== job.jobScope || row.startedAt !== job.startedAt) { return; }
       this.openTurnPanel('backgroundJobs');
-      if (this.sheet === 'backgroundJobs' && !this.hub.openJobOutput(row)) {
+      if (this.sheet === 'backgroundJobs' && !this.openBackgroundJobOutput(row)) {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_jobs_unavailable') });
       }
     };
@@ -31058,11 +31086,12 @@ export struct MobileShell {
       const jobs = this.snap.jobs;
       const output = this.snap.jobOutput;
       if (output) {
-        // 运行期间保持视口高度稳定。结束后按行收紧，长命令和异常仍预留完整滚动区。
+        // 从运行态打开后维持同一视口，重开已完成任务时按内容收紧。
         if (output.error || output.truncated || (!output.done && !output.loading)) { return 620; }
         const job = jobs.find((item: SessionJob): boolean => item.id === output.jobId);
         if (!job || job.status === 'running' || job.status === 'stopping' || job.progress ||
           (job.detail && job.detail !== 'exit code: ' + job.exitCode)) { return 620; }
+        if (this.jobOutputHoldCurrent(job)) { return 620; }
         const command = Math.max(1, this.sheetLines(job.label, 15, 164, 6));
         // 折叠重复通道并移除控制序列后再测行数，切换原始双路时在同一视口内滚动。
         const lines = this.sheetLines(jobOutputCopy(output, false).trimEnd(), 13, 82, 16);
@@ -31430,8 +31459,7 @@ export struct MobileShell {
           output: this.snap.jobOutput, stopping: this.snap.jobStoppingId,
           active: this.appForegroundActive && this.detailOpen, codeFamily: this.chatCodeFamily,
           onInspect: (job: SessionJob): boolean => {
-            return this.sheet === 'backgroundJobs' && this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)
-              && this.hub.openJobOutput(job);
+            return this.openBackgroundJobOutput(job);
           },
           onStopRequest: async (job: SessionJob): Promise<string> => {
             if (this.sheet !== 'backgroundJobs' || !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)) {

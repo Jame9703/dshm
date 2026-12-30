@@ -28,7 +28,7 @@ const methodBlock = (source, name) => {
   return match[0];
 };
 
-const METHODS = ['toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'toolDetailChildSheet',
+const METHODS = ['closeBackgroundJobOutput', 'toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'toolDetailChildSheet',
   'clearToolDetailReturn', 'rememberToolDetailOrigin', 'toolDetailReturnCurrent', 'toolDetailReturnRoot',
   'toolDetailBackStep', 'restoreToolDetailSheet', 'sheetDismissHandled', 'toolDetailReturnAvailable',
   'messageSessionCurrent', 'attachPreviewFile', 'showSheet', 'confirmOfficeClose', 'backToOfficePreview', 'sheetCanGoBack',

@@ -188,6 +188,7 @@ export struct MobileBackgroundJobs {
   private copyGuard: JobCopyGuard = new JobCopyGuard();
   @State private showBoth: boolean = false;
   @State private wrapped: boolean = true;
+  @State private labelExpanded: boolean = false;
   @State private cleanOutput: string = '';
   @State private outputRuns: CommandRun[] = [];
 
@@ -228,6 +229,7 @@ export struct MobileBackgroundJobs {
       this.showBoth = false;
       this.wrapped = true;
       this.follow = true;
+      this.labelExpanded = false;
     }
     this.cleanOutput = this.visibleOutput();
     this.outputRuns = commandRuns(jobRawOutput(out, this.showBoth), this.cleanOutput) ?? [];
@@ -269,6 +271,7 @@ export struct MobileBackgroundJobs {
     if (!this.active || !this.mounted || !this.currentJob(job)?.canObserve) { return; }
     this.follow = true;
     this.showBoth = false;
+    this.labelExpanded = false;
     if (!this.onInspect(job)) {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_jobs_unavailable') });
     }
@@ -311,20 +314,61 @@ export struct MobileBackgroundJobs {
     this.getUIContext().getPromptAction().showToast({ message: label });
   }
 
+  private labelLong(job: SessionJob): boolean {
+    const text: string = jobDisplayLabel(job);
+    return text.length > 22 || text.indexOf('\n') >= 0;
+  }
+
+  private toggleLabel(job: SessionJob): void {
+    if (!this.output || !this.labelLong(job)) { return; }
+    this.labelExpanded = !this.labelExpanded;
+  }
+
   @Builder
   JobHeader(job: SessionJob) {
     Row({ space: 10 }) {
       WebUiIcon({ glyph: WebUiGlyph.TERMINAL, iconSize: 21, color: statusColor(job.status), strokeWidth: 1.2 })
       Column({ space: 4 }) {
         Row({ space: 4 }) {
-          Text(jobDisplayLabel(job))
-            .fontColor(Light.TEXT)
-            .fontWeight(FontWeight.Medium)
-            .fontSize(15)
-            .lineHeight(21)
-            .maxLines(this.output ? 6 : 2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.output) {
+            Column({ space: 2 }) {
+              Scroll() {
+                Text(jobDisplayLabel(job))
+                  .fontColor(Light.TEXT)
+                  .fontWeight(FontWeight.Medium)
+                  .fontSize(15)
+                  .lineHeight(21)
+                  .maxLines(this.labelExpanded ? undefined : 2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .width('100%')
+              .scrollable(this.labelExpanded ? ScrollDirection.Vertical : ScrollDirection.None)
+              .scrollBar(this.labelExpanded ? BarState.Auto : BarState.Off)
+              .constraintSize({ maxHeight: this.labelExpanded ? 116 : 42 })
+              if (this.labelLong(job)) {
+                Row() {
+                  Blank()
+                  SymbolGlyph(this.labelExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                    .fontSize(14)
+                    .fontColor([Light.TEXT_SECONDARY])
+                }
+                .width('100%')
+              }
+            }
+            .width('100%')
             .layoutWeight(1)
+            .gesture(TapGesture().onAction((_event: GestureEvent): void => { this.toggleLabel(job); }))
+          } else {
+            Text(jobDisplayLabel(job))
+              .fontColor(Light.TEXT)
+              .fontWeight(FontWeight.Medium)
+              .fontSize(15)
+              .lineHeight(21)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
           if (jobCopyLabel(job).length > 0) {
             Button({ type: ButtonType.Circle }) {
               WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 15, color: Light.TEXT_SECONDARY, strokeWidth: 1.2 })
@@ -428,26 +472,37 @@ export struct MobileBackgroundJobs {
     ForEach(this.rows.filter((item: SessionJob): boolean => item.id === this.output?.jobId), (item: SessionJob) => {
       this.JobHeader(item)
     }, (item: SessionJob): string => JSON.stringify(item))
-    Row({ space: 5 }) {
+    Row({ space: 2 }) {
       if (this.output?.loading) {
         LoadingProgress().width(16).height(16).color(Light.ACCENT)
       }
       if (this.output?.duplicateChannel) {
-        Button(this.showBoth ? $r('app.string.mobile_jobs_fold_streams') : $r('app.string.mobile_jobs_expand_streams'))
-          .height(36).fontSize(13).fontColor(Light.TEXT_SECONDARY)
-          .padding({ left: 4, right: 4 }).backgroundColor(Color.Transparent)
-          .focusOnTouch(false).onClick((): void => { this.toggleStreams(); })
+        Button({ type: ButtonType.Circle }) {
+          WebUiIcon({ glyph: WebUiGlyph.LAYERS, iconSize: 16,
+            color: this.showBoth ? Light.ACCENT : Light.TEXT_SECONDARY, strokeWidth: 1.2 })
+        }
+        .width(36).height(36).backgroundColor(Color.Transparent)
+        .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+        .focusOnTouch(false)
+        .accessibilityText(this.showBoth ? $r('app.string.mobile_jobs_fold_streams')
+          : $r('app.string.mobile_jobs_expand_streams'))
+        .onClick((): void => { this.toggleStreams(); })
       }
       Blank()
       if (this.cleanOutput) {
         Button(this.wrapped ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
-          .height(36).fontSize(13).fontColor(this.wrapped ? Light.TEXT_SECONDARY : Light.ACCENT)
-          .padding({ left: 4, right: 4 }).backgroundColor(Color.Transparent)
-          .focusOnTouch(false).onClick((): void => { this.wrapped = !this.wrapped; })
-        Button($r('app.string.mobile_jobs_copy'))
-          .height(36).fontSize(13).fontColor(Light.ACCENT)
-          .backgroundColor(Color.Transparent).padding({ left: 8, right: 8 })
-          .focusOnTouch(false).onClick((): void => { this.copyOutput(); })
+          .height(36).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+          .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+          .focusOnTouch(false)
+          .onClick((): void => { this.wrapped = !this.wrapped; })
+        Button({ type: ButtonType.Circle }) {
+          WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 16, color: Light.ACCENT, strokeWidth: 1.2 })
+        }
+        .width(36).height(36).backgroundColor(Color.Transparent)
+        .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+        .focusOnTouch(false)
+        .accessibilityText($r('app.string.mobile_jobs_copy'))
+        .onClick((): void => { this.copyOutput(); })
       }
     }
     .width('100%')
