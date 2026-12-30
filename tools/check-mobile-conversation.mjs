@@ -1167,8 +1167,8 @@ function verifyDeliverables(shell, helperSource, component = deliverables) {
   assert.match(row, /entry\.role === 'item'\) \{[\s\S]*?entry\.deliverables\.length > 0[\s\S]*?this\.ConversationDeliverables\(entry\)[\s\S]*?this\.InlineToolRow\(entry\.item\)/,
     '独立交付事件显示原生卡片，旧单文件记录保留原工具行');
   const locate = block(shell, '  private deliverableLocateAction(', '\n  }');
-  assert.ok(locate.includes('resolveMobileFileLink(path, workspace)') && locate.includes('this.openFilesSheet(link)'),
-    '点击项走既有 resolveMobileFileLink 与 openFilesSheet');
+  assert.ok(locate.includes('workspaceFile(path, workspace, 0)') && locate.includes('this.openFilesSheet(link)'),
+    '交付路径按字面校验后定位');
   assert.ok(!/openFile\(|workspaceOriginal|filePreview|hub\./.test(locate), '点击定位不自动读取文件');
 
   const { state, rows, events, tick } = fixture(shell, models, helperSource);

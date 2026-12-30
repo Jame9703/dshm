@@ -1608,6 +1608,7 @@ export struct MobileShell {
   @State private fileLinkLine: number = 0;
   private filesOwner: string = '';
   private filesGeneration: number = -1;
+  private fileOpenTicket: number = 0;
   private lastGroupsSessions: SessionListItem[] | undefined = undefined;
   private lastGroupsArchived: string[] | undefined = undefined;
   private lastGroupsWorkspace: WorkspaceRow[] | undefined = undefined;
@@ -8513,6 +8514,7 @@ export struct MobileShell {
       this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
+      this.fileOpenTicket++;
       this.fileLinkLine = 0;
       this.hub.closeFilePreview();
     }
@@ -11215,18 +11217,27 @@ export struct MobileShell {
       && this.snap.selectedSessionId === this.composerSession && this.hub.snapshot().selectedSessionId === this.composerSession;
   }
 
-  private openFilesSheet(link?: MobileFileLink): void {
+  private openFilesSheet(link?: MobileFileLink, previewCurrent?: () => boolean): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
     this.notice = '';
+    const ticket = ++this.fileOpenTicket;
     this.filesOwner = this.composerKey;
     this.filesGeneration = this.connectGeneration;
     this.fileLinkLine = link?.line ?? 0;
     this.hub.closeFilePreview();
     this.showSheet('files');
     if (link !== undefined) {
-      this.hub.locateWorkspaceFile(link.path, this.composerSession).catch((_err: Object) => {});
+      this.hub.locateWorkspaceFile(link.path, this.composerSession).then((located: boolean): void => {
+        // Ordinary links only reveal the tree. Preview requires a separate, explicit tap.
+        if (!previewCurrent || !located || ticket !== this.fileOpenTicket || !this.appForegroundActive ||
+          this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing || !previewCurrent()) { return; }
+        const live = this.hub.snapshot();
+        if (live.fileFocusPath !== link.path || live.filePreview || live.fileLoading || live.fileError) { return; }
+        const name = link.path.slice(link.path.lastIndexOf('/') + 1);
+        this.hub.openFile(link.path, name, 1).catch((_err: Object): void => {});
+      }).catch((_err: Object) => {});
     } else {
       this.hub.openWorkspace(this.composerSession).catch((_err: Object) => {});
     }
@@ -11376,11 +11387,11 @@ export struct MobileShell {
       if (!this.deliverableSessionCurrent(key, generation, workspace)) {
         return false;
       }
-      return resolveMobileFileLink(path, workspace) !== undefined;
+      return workspaceFile(path, workspace, 0) !== undefined;
     };
   }
 
-  private deliverableLocateAction(entry: ConversationEntry): (path: string) => void {
+  private deliverableLocateAction(entry: ConversationEntry, preview: boolean = false): (path: string) => void {
     const key: string = this.composerKey;
     const generation: number = this.connectGeneration;
     const workspace: string = this.messageWorkspace;
@@ -11392,8 +11403,13 @@ export struct MobileShell {
       if (!this.deliverablePathAllowed(entryId, path)) {
         return;
       }
-      const link: MobileFileLink | undefined = resolveMobileFileLink(path, workspace);
-      if (link !== undefined) {
+      // A presented path is a literal filename, not a Markdown URL with a fragment.
+      const link: MobileFileLink | undefined = workspaceFile(path, workspace, 0);
+      if (link === undefined || (preview && (this.featureSheetVisible || !this.appForegroundActive))) { return; }
+      if (preview) {
+        this.openFilesSheet(link, (): boolean => this.deliverableSessionCurrent(key, generation, workspace) &&
+          this.deliverablePathAllowed(entryId, path));
+      } else {
         this.openFilesSheet(link);
       }
     };
@@ -11427,6 +11443,7 @@ export struct MobileShell {
     if (this.sheet !== 'files' || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration) || this.snap.fileLoading) {
       return;
     }
+    this.fileOpenTicket++;
     if (node.kind === NodeKind.DIRECTORY) {
       this.hub.toggleDirectory(node.path).catch((_err: Object) => {});
     } else {
@@ -16916,6 +16933,7 @@ export struct MobileShell {
       this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
+      this.fileOpenTicket++;
       this.fileLinkLine = 0;
       this.hub.closeFilePreview();
     } else if (leaving === 'backgroundJobs') {
@@ -18182,6 +18200,7 @@ export struct MobileShell {
     MobileDeliverables({
       files: entry.deliverables,
       canLocate: this.deliverableCanLocateAction(),
+      onPreview: this.deliverableLocateAction(entry, true),
       onLocate: this.deliverableLocateAction(entry),
       onToggle: this.deliverableToggleAction(entry)
     })
@@ -25483,6 +25502,7 @@ export struct MobileShell {
         onChoose: (node: FileNode): void => { this.tapFileNode(node); },
         onRefresh: (): void => {
           if (this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) {
+            this.fileOpenTicket++;
             this.hub.refreshWorkspaceFiles().catch((_err: Object) => {});
           }
         }

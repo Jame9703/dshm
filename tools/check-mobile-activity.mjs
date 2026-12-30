@@ -94,6 +94,13 @@ function verify(source) {
   hidden(summary('job_output',{job_id:'bash-1'}), ['job_output','bash-1','job_id','{'], '任务输出摘要');
   hidden(summary('job_kill',{job_id:'bash-2',reason:'private'}), ['job_kill','bash-2','private','reason'], '停止任务摘要');
 
+  for (const [name,title] of Object.entries({
+    subagent_fork:'创建分支子代理', session_send_message:'给会话发消息', spawn_teammate:'创建协作队友',
+    schedule_delete:'删除定时任务', schedule_update:'更新定时任务', cordis_inspect:'查看插件与提供者',
+    cordis_inspect_list:'查看插件与提供者', cordis_inspect_query:'查询运行时状态',
+    cordis_inspect_self:'查看已加载插件', lsp:'分析代码'
+  })) assert.equal(summary(name, {message:'private', query:'secret',name:'hidden'}),title,name);
+
   // 终端：不展示 sessionId、name 或输入内容。
   assert.equal(summary('terminal_open',{name:'Juniper',type:'shell'}),'打开终端');
   assert.equal(summary('terminal_send',{sessionId:'pty-1',text:'private input'}),'向终端输入内容');

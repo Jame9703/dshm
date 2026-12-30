@@ -128,11 +128,12 @@ function checkFind(reader) {
 
 async function check(source) {
   const frames = [];
-  const methods = ['messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
+  const methods = ['deliverableSessionCurrent','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
     'requestOlder','preserveOlderAnchor','retryInputClear','retryFailure','openReplyUsage'];
   const code = [
     page.slice(page.indexOf('function flattenVisible'), page.indexOf('@Component')),
     usage.slice(usage.indexOf('function tokenLabel'), usage.indexOf('@Component')),
+    read('MobileFileLink').split('/** 与 WebUI')[0].replace(/^import .*$/gm,'').replaceAll('export ',''),
     'class Actions {', ...methods.map(name => block(source, name)), '}',
     '({Actions, visibleFiles, flattenVisible, fileLines, tokenLabel, cacheRate})'
   ].join('\n');
@@ -141,6 +142,57 @@ async function check(source) {
       NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
       ScrollAlign: { START: 'start' }, LengthMetrics:{vp:v=>v}, $r:v=>v
     });
+  // Direct preview starts only on an explicit action and rechecks the live file owner.
+  const entry = {id:'entry',deliverables:[{path:'/ws/dir/a#3.txt'}]};
+  function delivery() {
+    const opened = [], resolvers = [];
+    const state = Object.assign(new Actions(), {
+      active:true, appForegroundActive:true, detailOpen:true, composerKey:'A:1', connectGeneration:9,
+      activeHostId:'A', composerHost:'A', composerSession:'1', messageWorkspace:'/ws', fileOpenTicket:0,
+      snap:{selectedSessionId:'1',fileFocusPath:'dir/a#3.txt'}, conversationEntries:()=>[entry],
+      showSheet(name){ this.sheet=name;this.featureSheetVisible=true; },
+      hub:{
+        snapshot:()=>state.snap,closeFilePreview(){},
+        openFile:async(...args)=>opened.push(args),
+        locateWorkspaceFile:(path,sid)=>new Promise(resolve=>{
+          assert.equal(path,'dir/a#3.txt');assert.equal(sid,'1');resolvers.push(resolve);
+        })
+      }
+    });
+    return {state,opened,resolvers,click:state.deliverableLocateAction(entry,true)};
+  }
+  const path=entry.deliverables[0].path;
+  {
+    const {state,click,resolvers,opened} = delivery();
+    for(const outside of ['/ws/other.txt','/ws/../a','https://example.org','file:///tmp/a']) click(outside);
+    assert.equal(resolvers.length,0);
+    click(path);
+    click(path);
+    assert.equal(resolvers.length,1);
+    assert.deepEqual(opened,[]);
+    resolvers[0](true); await Promise.resolve();
+    assert.deepEqual(opened,[['dir/a#3.txt','a#3.txt',1]]);
+    state.featureSheetVisible=false;
+    state.deliverableLocateAction(entry)(path);
+    resolvers[1](true); await Promise.resolve();
+    assert.equal(opened.length,1,'locate does not preview');
+  }
+  for(const mutate of [
+    s=>s.sheetDismissing=true, s=>s.featureSheetVisible=false, s=>s.appForegroundActive=false,
+    s=>s.activeHostId='B', s=>s.connectGeneration++, s=>s.composerSession='2', s=>s.messageWorkspace='/other',
+    s=>s.snap.fileFocusPath='other', s=>s.snap.fileError='failed', s=>s.snap.fileLoading=true,
+    s=>s.conversationEntries=()=>[],s=>s.snap.filePreview={path:'other'},s=>s.fileOpenTicket++
+  ]) {
+    const {state,click,resolvers,opened}=delivery();
+    click(path); mutate(state); resolvers[0](true); await Promise.resolve();
+    assert.equal(opened.length,0,String(mutate));
+  }
+  {
+    const {state,click,resolvers,opened}=delivery();
+    click(path);state.featureSheetVisible=false;click(path);
+    resolvers[0](true);await Promise.resolve();assert.equal(opened.length,0);
+    resolvers[1](false);await Promise.resolve();assert.equal(opened.length,0);
+  }
   const list = [];
   flattenVisible([{name:'dir',path:'dir',kind:'directory', loaded:true, children:[
     {name:'A b.md',path:'dir/A b.md',kind:'file',children:[]}
@@ -247,6 +299,9 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);
   }
   for (const [from,to] of [
+    ['ticket !== this.fileOpenTicket', 'false'],
+    ['!previewCurrent || !located', '!previewCurrent'],
+    ['live.fileFocusPath !== link.path', 'false'],
     ['root === this.messageWorkspace && this.messageSessionCurrent(key, generation)','true'],
     ['this.hub.locateWorkspaceFile(link.path, this.composerSession)',"this.hub.openFile(link.path, '')"],
     ['(page.nextLine !== line && page.previousLine !== line)','false'],

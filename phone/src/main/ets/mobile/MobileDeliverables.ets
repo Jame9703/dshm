@@ -129,6 +129,7 @@ export struct MobileDeliverables {
   @Prop files: PresentedDocument[] = [];
   canLocate: (path: string) => boolean = (_path: string): boolean => false;
   onLocate: (path: string) => void = (_path: string): void => {};
+  onPreview: (path: string) => void = (_path: string): void => {};
   onToggle: (expanding: boolean) => void = (_expanding: boolean): void => {};
   @State private expanded: boolean = false;
   private copiedAt: number = 0;
@@ -214,6 +215,25 @@ export struct MobileDeliverables {
   }
 
   @Builder
+  PreviewButton(item: PresentedDocument) {
+    Text($r('app.string.mobile_deliverables_preview'))
+      .fontSize(13)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(Light.ACCENT)
+      .maxLines(1)
+      .constraintSize({ minWidth: 44, minHeight: 44 })
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .borderRadius(12)
+      .backgroundColor(Color.Transparent)
+      .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+      .clickEffect(null)
+      .accessibilityText($r('app.string.mobile_deliverables_preview_aria', this.displayName(item.path)))
+      .onClick((): void => {
+        if (Date.now() - this.copiedAt >= LONG_PRESS_CLICK_GUARD_MS) { this.onPreview(item.path); }
+      })
+  }
+
+  @Builder
   DeliverableRow(item: PresentedDocument, index: number) {
     if (index > 0) {
       Divider()
@@ -221,57 +241,61 @@ export struct MobileDeliverables {
         .color(Light.DIVIDER)
         .margin({ left: 52, right: 8 })
     }
-    Row({ space: 10 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Image(fileArtwork(item.path)).width(26).height(26)
-      }
-      .width(36)
-      .height(36)
-      .borderRadius(10)
-      .backgroundColor(Light.TILE_BG)
-      .border({ width: 0.5, color: Light.TILE_BORDER })
+    Row() {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image(fileArtwork(item.path)).width(26).height(26)
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(10)
+        .backgroundColor(Light.TILE_BG)
+        .border({ width: 0.5, color: Light.TILE_BORDER })
 
-      Column({ space: 2 }) {
-        Text(this.displayName(item.path))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Light.TEXT)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-        Text(this.detailOf(item))
-          .fontSize(12)
-          .lineHeight(16)
-          .fontColor(Light.TEXT_SECONDARY)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
+        Column({ space: 2 }) {
+          Text(this.displayName(item.path))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Light.TEXT)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Text(this.detailOf(item))
+            .fontSize(12)
+            .lineHeight(16)
+            .fontColor(Light.TEXT_SECONDARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
       }
       .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      .constraintSize({ minHeight: 56 })
+      .padding({ left: 6, right: 8, top: 8, bottom: 8 })
+      .borderRadius(12)
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(Color.Transparent)
+      .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+      .clickEffect(null)
+      .accessibilityGroup(true)
+      .accessibilityText(this.rowAria(item))
+      .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
+        this.copyName(item.path);
+      }))
+      .onClick((): void => {
+        this.openFile(item);
+      })
 
       if (this.canLocate(item.path)) {
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(11)
-          .fontColor([Light.TEXT_TERTIARY])
+        this.PreviewButton(item)
       }
     }
     .width('100%')
-    .constraintSize({ minHeight: 56 })
-    .padding({ left: 6, right: 8, top: 8, bottom: 8 })
-    .borderRadius(12)
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(Color.Transparent)
-    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-    .clickEffect(null)
-    .accessibilityGroup(true)
-    .accessibilityText(this.rowAria(item))
-    .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
-      this.copyName(item.path);
-    }))
-    .onClick((): void => {
-      this.openFile(item);
-    })
+    .padding({ right: 4 })
   }
 
   @Builder

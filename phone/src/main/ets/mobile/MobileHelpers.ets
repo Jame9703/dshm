@@ -989,6 +989,8 @@ function toolActionTitle(item: TrajectoryItem, context: common.Context): string 
     return withActivitySubject(localized(context, $r('app.string.chat_step_subagent')),
       activityDescription(activityArgs(item)));
   }
+  if (key === 'subagent_fork') { return localized(context, $r('app.string.chat_step_subagent_fork')); }
+  if (key === 'spawn_teammate') { return localized(context, $r('app.string.chat_step_spawn_teammate')); }
   if (key === 'bash' || key === 'pwsh' || key === 'powershell' || key === 'shell' || key === 'sh' || key === 'zsh'
     || key === 'cmd' || key === 'command' || key === 'run_command' || key === 'run_shell' || key === 'exec'
     || key === 'exec_command' || key === 'execute_command') {
@@ -1073,6 +1075,7 @@ function toolActionTitle(item: TrajectoryItem, context: common.Context): string 
       activityFileName(activityArgs(item)));
   }
   if (key === 'send_message') { return localized(context, $r('app.string.chat_step_send_message')); }
+  if (key === 'session_send_message') { return localized(context, $r('app.string.chat_step_session_send')); }
   if (key === 'wait_agent') { return localized(context, $r('app.string.chat_step_wait_agent')); }
   if (key === 'interrupt_agent') { return localized(context, $r('app.string.chat_step_interrupt_agent')); }
   if (key === 'list_agents') { return localized(context, $r('app.string.chat_step_list_agents')); }
@@ -1099,6 +1102,14 @@ function toolActionTitle(item: TrajectoryItem, context: common.Context): string 
   if (key === 'schedule_edit') { return localized(context, $r('app.string.chat_step_schedule_edit')); }
   if (key === 'schedule_list') { return localized(context, $r('app.string.chat_step_schedule_list')); }
   if (key === 'schedule_view') { return localized(context, $r('app.string.chat_step_schedule_view')); }
+  if (key === 'schedule_delete') { return localized(context, $r('app.string.chat_step_schedule_delete')); }
+  if (key === 'schedule_update') { return localized(context, $r('app.string.chat_step_schedule_update')); }
+  if (key === 'cordis_inspect' || key === 'cordis_inspect_list') {
+    return localized(context, $r('app.string.chat_step_cordis_inspect'));
+  }
+  if (key === 'cordis_inspect_query') { return localized(context, $r('app.string.chat_step_cordis_query')); }
+  if (key === 'cordis_inspect_self') { return localized(context, $r('app.string.chat_step_cordis_self')); }
+  if (key === 'lsp') { return localized(context, $r('app.string.chat_step_lsp')); }
   if (key === 'skill') { return localized(context, $r('app.string.chat_step_skill')); }
   if (key === 'skill_list') { return localized(context, $r('app.string.chat_step_skill_list')); }
   if (key === 'skill_save') { return localized(context, $r('app.string.chat_step_skill_save')); }

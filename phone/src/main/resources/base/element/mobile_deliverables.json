@@ -17,6 +17,14 @@
       "value": "长按可复制文件名"
     },
     {
+      "name": "mobile_deliverables_preview",
+      "value": "预览"
+    },
+    {
+      "name": "mobile_deliverables_preview_aria",
+      "value": "预览 %s"
+    },
+    {
       "name": "mobile_deliverables_aria_separator",
       "value": "，"
     },

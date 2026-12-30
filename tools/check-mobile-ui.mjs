@@ -569,7 +569,7 @@ function deliverablesChecks(componentSource, resourceSource, page) {
     && !/\b(?:any|unknown)\b/.test(strip(componentSource))
     && !/\bas\s+[A-Za-z_]/.test(strip(componentSource));
 
-  const builder = get('ConversationDeliverables').includes('MobileDeliverables({files:entry.deliverables,canLocate:this.deliverableCanLocateAction(),onLocate:this.deliverableLocateAction(entry)')
+  const builder = get('ConversationDeliverables').includes('MobileDeliverables({files:entry.deliverables,canLocate:this.deliverableCanLocateAction(),onPreview:this.deliverableLocateAction(entry,true),onLocate:this.deliverableLocateAction(entry)')
     && (!component.includes('onToggle:') || get('ConversationDeliverables').includes('onToggle:this.deliverableToggleAction(entry)'));
   const assistant = get('AssistantTurnCard');
   const assistantSlot = assistant.indexOf('if(entry.deliverables.length>0){this.ConversationDeliverables(entry)}');
@@ -583,10 +583,12 @@ function deliverablesChecks(componentSource, resourceSource, page) {
     && merged.includes('if(entry.deliverables[j].path===doc.path){found=j;break;}')
     && merged.includes('entry.deliverables[found]=next;') && merged.includes('entry.deliverables.push(next);');
   const canLocate = get('deliverableCanLocateAction').includes('this.deliverableSessionCurrent(key,generation,workspace)')
-    && get('deliverableCanLocateAction').includes('resolveMobileFileLink(path,workspace)!==undefined');
+    && get('deliverableCanLocateAction').includes('workspaceFile(path,workspace,0)!==undefined');
   const locate = get('deliverableLocateAction').includes('this.deliverableSessionCurrent(key,generation,workspace)')
-    && get('deliverableLocateAction').includes('this.deliverablePathAllowed(entryId,path)')
-    && get('deliverableLocateAction').includes('resolveMobileFileLink(path,workspace)')
+    && get('deliverableLocateAction').includes('if(!this.deliverablePathAllowed(entryId,path)){return;}')
+    && get('deliverableLocateAction').includes('&&this.deliverablePathAllowed(entryId,path));')
+    && component.includes('this.onPreview(item.path);')
+    && get('deliverableLocateAction').includes('workspaceFile(path,workspace,0)')
     && get('deliverableLocateAction').includes('this.openFilesSheet(link)');
   const scoped = get('deliverableSessionCurrent').includes('workspace.length>0&&workspace===this.messageWorkspace&&this.messageSessionCurrent(key,generation)')
     && get('deliverablePathAllowed').includes('entries[i].id!==entryId')
@@ -699,6 +701,10 @@ if (process.argv.includes('--self-test')) {
   if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出独立交付条目未优先渲染交付物卡');
   candidate = shell.replace('if (!this.deliverablePathAllowed(entryId, path)) {', 'if (false) {');
   if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出交付物定位绕过条目路径校验');
+  candidate = shell.replace('this.deliverablePathAllowed(entryId, path));', 'true);');
+  detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出交付物预览丢失二次校验');
+  candidate = deliverablesSource.replace('this.onPreview(item.path);', '');
+  detectDeliverable(candidate, deliverablesResources, shell, '检出交付物预览按钮失效');
   candidate = shell.replace('doc.path.trim().length === 0', 'false');
   if (candidate !== shell) detectDeliverable(deliverablesSource, deliverablesResources, candidate, '检出交付物空白路径未过滤');
   candidate = shell.replace('entry.deliverables[found] = next;', 'entry.deliverables.push(next);');
