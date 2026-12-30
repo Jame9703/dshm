@@ -567,6 +567,15 @@ export struct MobileTerminalPanel {
     this.revealTab(tab.id);
   }
 
+  private reconnectAction(tab: MobileTerminalTab | undefined): () => void {
+    const client = tab?.client;
+    return (): void => {
+      if (!tab || !client || tab !== this.activeTab() || tab.client !== client ||
+        this.renaming || this.editingId || this.waiting || this.confirmReturn) { return; }
+      client.reconnect();
+    };
+  }
+
   private restartActive(tab: MobileTerminalTab): void {
     const previous: MobileTerminalClient | undefined = tab.client;
     tab.client = undefined;
@@ -824,6 +833,7 @@ export struct MobileTerminalPanel {
   private tabStatusColor(tab: MobileTerminalTab): string {
     if (tab.phase === 'ready') return tab.waiting ? Light.ACCENT : Light.SUCCESS;
     if (tab.phase === 'starting' || tab.phase === 'stopping') return Light.ACCENT;
+    if (tab.phase === 'unconfirmed' || tab.phase === 'disconnected') { return Light.WARNING; }
     if (tab.phase === 'closeFailed' || tab.phase === 'failed' || tab.phase === 'uncertain') {
       return Light.DANGER;
     }
@@ -839,6 +849,8 @@ export struct MobileTerminalPanel {
     if (this.phase === 'starting') return $r('app.string.mobile_terminal_starting');
     if (this.phase === 'stopping') return $r('app.string.mobile_terminal_stopping');
     if (this.phase === 'closed') return $r('app.string.mobile_terminal_closed');
+    if (this.phase === 'disconnected') return $r('app.string.mobile_terminal_disconnected');
+    if (this.phase === 'unconfirmed') return $r('app.string.mobile_terminal_uncertain');
     if (this.phase === 'uncertain') return $r('app.string.mobile_terminal_uncertain');
     if (this.phase === 'closeFailed') return $r('app.string.mobile_terminal_close_failed');
     if (this.phase === 'invalid') return $r('app.string.mobile_terminal_invalid');
@@ -1164,6 +1176,19 @@ export struct MobileTerminalPanel {
     return this.tabs.some((tab: MobileTerminalTab): boolean => tab.agentId === id);
   }
 
+  @Builder
+  RefreshTerminal() {
+    if (this.phase === 'ready' && this.followEnd && !this.confirmReturn) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(15).fontColor([Light.TEXT_SECONDARY])
+      }
+      .id('mobile-terminal-refresh').width(30).height(30).focusOnTouch(false)
+      .accessibilityText($r('app.string.mobile_terminal_refresh'))
+      .backgroundColor(Color.Transparent).enabled(!this.waiting && !this.renaming && !this.editingId)
+      .onClick(this.reconnectAction(this.activeTab()))
+    }
+  }
+
   build() {
     Column({ space: 8 }) {
       this.AgentChoices()
@@ -1185,11 +1210,21 @@ export struct MobileTerminalPanel {
         Text(this.hostId ? $r('app.string.mobile_terminal_remote') : $r('app.string.mobile_terminal_local'))
           .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY).width('100%')
       } else if (this.phase !== 'idle' && (this.phase !== 'ready' || !this.showHistoryToolbar())) {
-        Text(this.statusLabel())
-          .width('100%')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+        Row({ space: 8 }) {
+          Text(this.statusLabel()).layoutWeight(1)
+            .fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+          this.RefreshTerminal()
+          if (this.phase === 'disconnected' || this.phase === 'unconfirmed' || this.phase === 'readonly') {
+            Button(this.phase === 'readonly' ? $r('app.string.mobile_terminal_claim') :
+              $r('app.string.mobile_terminal_reconnect'))
+              .height(34).fontSize(14).fontColor(Light.ACCENT)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT_SOFT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .focusOnTouch(false).enabled(!this.waiting && !this.renaming && !this.editingId)
+              .onClick(this.reconnectAction(this.activeTab()))
+          }
+        }.width('100%')
       }
 
       if (this.showHistoryToolbar()) {
@@ -1207,6 +1242,7 @@ export struct MobileTerminalPanel {
               .fontWeight(FontWeight.Medium)
               .fontColor(Light.SUCCESS)
           }
+          this.RefreshTerminal()
           if (this.historyCount > 0 || this.browsing) {
             Button() {
               Text($r('app.string.mobile_terminal_prev'))

@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "mobile_terminal_reconnect", "value": "重新连接" },
+    { "name": "mobile_terminal_disconnected", "value": "终端连接中断" },
+    { "name": "mobile_terminal_claim", "value": "接管输入" },
+    { "name": "mobile_terminal_refresh", "value": "重新连接当前终端" },
     { "name": "mobile_terminal_manual", "value": "手动终端" },
     { "name": "mobile_terminal_view", "value": "查看终端" },
     { "name": "mobile_terminal_agent", "value": "模型" },

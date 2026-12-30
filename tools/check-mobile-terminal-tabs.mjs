@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
+const UI_METHODS = new Set(['RefreshTerminal', 'AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -514,7 +514,15 @@ async function runLogic(source) {
     c2.emit();
     assert.equal(h.transcript, 'first output');
     assert.equal(h.line, 'draft one');
+    const reconnect = h.reconnectAction(first);
+    let reattached = 0;
+    first.client.reconnect = () => { reattached++; };
+    reconnect();
+    assert.equal(reattached,1);
+    assert.equal(h.line,'draft one');
     h.selectTab(second.id);
+    reconnect();
+    assert.equal(reattached,1,'stale reconnect after switching tabs');
     assert.equal(h.waiting, true);
     assert.equal(h.transcript, 'second output more');
     h.selectTab(first.id);
@@ -916,6 +924,9 @@ function verifyStatic(source, table) {
   assert.ok(statusBlock.length > 0 && statusBlock.includes('Light.TEXT'), 'status text block');
   assert.doesNotMatch(statusBlock, /maxLines|textOverflow/, 'status must stay fully readable');
   assert.match(statusBlock, /\.width\('100%'\)/, 'status uses full width');
+  assert.ok(statusBlock.includes('this.RefreshTerminal()'), 'cleared screen keeps refresh in the status row');
+  assert.ok(sliceBlock(source, 'if (this.showHistoryToolbar())').includes('this.RefreshTerminal()'),
+    'active transcript keeps refresh');
   assert.match(source, /if \(this\.showHistoryToolbar\(\)\) \{/, 'toolbar only rendered when useful');
   assert.match(sliceBlock(source, 'private showHistoryToolbar()'),
     /phase === 'idle' \|\| this\.phase === 'closed'/, 'idle and closed hide toolbar');

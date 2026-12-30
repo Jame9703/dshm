@@ -207,10 +207,15 @@ export class MobileTerminalClient {
   private readonly sessionId: string;
   private readonly hostId: string;
   private readonly changed: () => void;
-  private readonly output: MobileTerminalOutput = new MobileTerminalOutput();
+  private output: MobileTerminalOutput = new MobileTerminalOutput();
   private hold: (() => void) | undefined = undefined;
   private stream: DuplexStream | undefined = undefined;
   private alive: boolean = true;
+  private linkEpoch: number = 0;
+  private holdEpoch: number = 0;
+  private retained: boolean = false;
+  private established: boolean = false;
+  private unconfirmed: boolean = false;
   private owned: boolean = false;
   private renamePending: boolean = false;
   private renameToken: number = 0;
@@ -313,10 +318,50 @@ export class MobileTerminalClient {
 
   private waitForReply(): void {
     this.clearDeadline();
+    const epoch = this.linkEpoch;
     this.deadline = setTimeout((): void => {
+      if (epoch !== this.linkEpoch) { return; }
       this.deadline = -1;
-      this.fail();
+      this.interrupted();
     }, 15000);
+  }
+
+  // A display stream is disposable. Keep the independent process hold until explicit close.
+  private interrupted(): void {
+    if (!this.established || !this.current()) { this.fail(); return; }
+    this.unconfirmed = this.unconfirmed || this.pending;
+    this.linkEpoch++;
+    this.clearDeadline();
+    this.writable = false;
+    this.pending = false;
+    this.inflight = '';
+    if (!this.retained) {
+      this.holdEpoch++;
+      this.hold?.();
+      this.hold = undefined;
+    }
+    const old = this.stream;
+    this.stream = undefined;
+    old?.close();
+    this.status = this.unconfirmed ? 'unconfirmed' : 'disconnected';
+    this.changed();
+  }
+
+  reconnect(): void {
+    if (!this.established || !this.current() || this.pending || this.returning || this.renamePending ||
+      (this.status !== 'ready' && this.status !== 'readonly' && this.status !== 'disconnected' &&
+        this.status !== 'unconfirmed')) { return; }
+    if (!this.hub.snapshot().connected) { this.interrupted(); return; }
+    this.linkEpoch++;
+    this.writable = false;
+    this.status = 'starting';
+    this.stream?.close();
+    this.stream = undefined;
+    this.inputSequence = 0;
+    this.outputSequence = -1;
+    this.changed();
+    if (!this.current()) { return; }
+    if (this.hold === undefined) { this.retain(); } else { this.attach(); }
   }
 
   private fail(): void {
@@ -399,34 +444,51 @@ export class MobileTerminalClient {
   }
 
   private retain(): void {
+    const token = ++this.holdEpoch;
+    const lost = (): void => {
+      if (this.holdEpoch !== token) { return; }
+      this.holdEpoch++;
+      this.retained = false;
+      const release = this.hold;
+      this.hold = undefined;
+      release?.();
+      this.interrupted();
+    };
     this.waitForReply();
     const sink: StreamSink = {
       onItem: (value: Object): void => {
+        if (this.holdEpoch !== token) { return; }
         if (!this.current() || getString(value, 'type') !== 'retained') {
           this.fail();
-        } else if (this.stream === undefined) {
+        } else if (this.stream === undefined && this.status === 'starting') {
+          this.retained = true;
           this.attach();
         }
       },
-      onError: (_code: string, _message: string): void => { this.fail(); },
-      onEnd: (): void => { this.fail(); }
+      onError: lost,
+      onEnd: lost
     };
     const requestHold: Record<string, Object> = { 'sessionId': this.sessionId, 'id': this.id };
     const args: Object | undefined = buildArgs('terminal/retain', requestHold);
     if (args !== undefined) this.hold = this.connection.openStream('terminal/retain', args, sink);
-    if (this.hold === undefined) this.fail();
+    if (this.hold === undefined) lost();
   }
 
   private attach(): void {
+    const token = ++this.linkEpoch;
+    this.waitForReply();
+    const lost = (): void => {
+      if (token === this.linkEpoch) { this.interrupted(); }
+    };
     const sink: StreamSink = {
-      onItem: (value: Object): void => { this.receive(value); },
-      onError: (_code: string, _message: string): void => { this.fail(); },
-      onEnd: (): void => { this.fail(); }
+      onItem: (value: Object): void => { if (token === this.linkEpoch) { this.receive(value); } },
+      onError: lost,
+      onEnd: lost
     };
     const requestAttach: Record<string, Object> = { 'agentId': this.sessionId, 'id': this.id };
     const args: Object | undefined = buildArgs('terminal/attach', requestAttach);
     if (args !== undefined) this.stream = this.connection.openDuplexStream('terminal/attach', args, sink);
-    if (this.stream === undefined) this.fail();
+    if (this.stream === undefined) lost();
   }
 
   private receive(value: Object): void {
@@ -458,6 +520,7 @@ export class MobileTerminalClient {
             - (getNumber(windowInfo, 'frameOverheadBytes') ?? 0));
         }
         this.outputSequence = sequence;
+        this.output = new MobileTerminalOutput();
         this.output.append(getString(value, 'screen') ?? '');
       }
       if (getString(info, 'state') !== 'running') {
@@ -470,11 +533,13 @@ export class MobileTerminalClient {
         this.directory = getString(info, 'cwd') ?? this.directory;
         this.canReturn = this.control === 'user' && getBoolean(info, 'agentReleased') !== true;
       }
+      this.established = true;
+      this.unconfirmed = false;
       this.writable = getBoolean(value, 'writable') === true;
       this.status = this.writable ? 'ready' : 'readonly';
     } else if (type === 'output') {
       if (sequence !== this.outputSequence + 1) {
-        this.fail();
+        this.interrupted();
         return;
       }
       this.outputSequence = sequence;
@@ -500,7 +565,7 @@ export class MobileTerminalClient {
         this.writable = false;
         this.status = 'readonly';
       } else {
-        this.acknowledged = sequence;
+        this.acknowledged++;
         if (sent.length) { this.remember(sent); }
       }
     }
@@ -552,7 +617,11 @@ export class MobileTerminalClient {
     this.status = 'ready';
     this.waitForReply();
     this.changed();
-    if (!await stream.send(command) && this.pending) this.fail();
+    const sequence = this.inputSequence;
+    try {
+      if (await stream.send(command)) { return; }
+    } catch (_err) { /* No acknowledgement: never replay the write. */ }
+    if (this.stream === stream && this.pending && this.inputSequence === sequence) { this.interrupted(); }
   }
 
   async handBack(confirmed: boolean): Promise<string> {
@@ -590,6 +659,8 @@ export class MobileTerminalClient {
   async stop(result: string = 'closed'): Promise<void> {
     if (!this.alive && this.status !== 'closeFailed') return;
     this.alive = false;
+    this.linkEpoch++;
+    this.holdEpoch++;
     this.owned = false;
     this.renameToken++;
     this.renamePending = false;

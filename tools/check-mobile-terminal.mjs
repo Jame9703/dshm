@@ -233,8 +233,70 @@ async function verify(clientSource, muxSource) {
     if (fault === 'readonly') await terminal.stop();
     await settle();
     assert.equal(inputs().length, ['readonly', 'ownership'].includes(fault) ? 0 : 1, 'no unsafe write or replay');
+    if (['sequence','deadline','disconnect'].includes(fault)) {
+      assert.equal(terminal.status,'unconfirmed','pending input remains uncertain');
+      assert.equal(closes().length,0,'stream loss must not kill the PTY');
+      assert.equal(terminal.transcript(), '$ ');
+      assert.equal(terminal.historyCount(), 0, 'not recorded before ack');
+      terminal.reconnect();
+      const attach = [...carrier.streams.values()].at(-1).sink;
+      sink.onItem({type:'ack',sequence:1});
+      sink.onEnd();
+      assert.equal(terminal.acknowledged,0);
+      attach.onItem({...baseline,sequence:81,screen:'$ one done\n$ '});
+      assert.equal(terminal.transcript(),'$ one done\n$ ','replace baseline without duplication');
+      assert.equal(inputs().length,1,'reconnect never resends');
+      await terminal.send('two');
+      assert.equal(inputs().length,2);
+      attach.onItem({type:'ack',sequence:1});
+      assert.equal(terminal.status,'ready');
+      assert.equal(terminal.historyUp(''),'two');
+      await terminal.stop();
+    }
     assert.equal(closes().length, 1);
     assert.equal(carrier.streams.size, 0);
+  }
+  {
+    const {terminal,open,baseline,messages,carrier,creates,closes,inputs,state}=mock(code);
+    const old=await open();
+    old.onItem({...baseline,writable:false});
+    const originalHold=carrier.streams.get(messages[0].streamId).sink;
+    terminal.reconnect();
+    terminal.reconnect();
+    assert.equal(messages.filter(m=>m.endpoint==='terminal/attach').length,2,'one attach per click');
+    const attach=messages.at(-1);
+    assert.deepEqual(attach.payload.args,{agentId:'S',id:baseline.info.id});
+    const fresh=carrier.streams.get(attach.streamId).sink;
+    fresh.onItem({...baseline,screen:'restored'});
+    old.onError('stale','ignored');
+    assert.equal(terminal.writable,true);
+    await terminal.send('new');
+    terminal.reconnect();
+    assert.equal(terminal.pending,true);
+    fresh.onItem({type:'ack',sequence:1});
+    originalHold.onEnd();
+    assert.equal(terminal.status,'disconnected');
+    assert.equal(terminal.transcript(),'restored');
+    assert.equal(closes().length,0);
+    const count=messages.length;
+    state.session='other';
+    terminal.reconnect();
+    assert.equal(messages.length,count);
+    state.session='S';
+    terminal.reconnect();
+    assert.equal(messages.at(-1).endpoint,'terminal/retain');
+    carrier.streams.get(messages.at(-1).streamId).sink.onItem({type:'retained'});
+    assert.equal(messages.at(-1).endpoint,'terminal/attach');
+    const again=carrier.streams.get(messages.at(-1).streamId).sink;
+    again.onItem(baseline);
+    originalHold.onEnd();
+    await terminal.send('next');
+    again.onItem({type:'ack',sequence:1});
+    assert.equal(terminal.acknowledged,2,'ack changes across sequence restart');
+    assert.equal(inputs().length,2);
+    assert.equal(creates().length,1,'must not create a new shell on reconnect');
+    await terminal.stop();
+    assert.equal(closes().length,1);
   }
   {
     const { terminal, messages, inputs, open, baseline } = mock(code);
@@ -620,6 +682,17 @@ async function verify(clientSource, muxSource) {
     assert.equal(handBacks().length, 2);
     await agent.send('after-return');
     assert.equal(inputs().length, beforeReturnWrite, 'no write after control invalidation');
+    agent.reconnect();
+    const reclaim = messages.at(-1);
+    assert.equal(reclaim.endpoint, 'terminal/attach');
+    assert.deepEqual(reclaim.payload.args, {agentId:'S',id:AGENT});
+    carrier.streams.get(reclaim.streamId).sink.onItem({type:'snapshot', sequence:0, screen:'restored',
+      info:{...agentInfo,control:'agent'}, writable:true});
+    assert.equal(agent.writable,true);
+    assert.equal(agent.control,'agent','reclaiming writable view sends no keystrokes');
+    assert.equal(inputs().length,beforeReturnWrite);
+    opened.sink.onEnd();
+    assert.equal(agent.status,'ready');
     await agent.stop();
     assert.equal(closes().length, 0, 'agent terminal stop never closes');
     assert.equal(creates().length, 0, 'agent terminal never creates');
@@ -926,6 +999,10 @@ verifyRoster(mux);
 assert.throws(()=>verifyRoster(mux.replace("terminalRoster: endpoint === 'terminal/watch'",'terminalRoster: false')),assert.AssertionError);
 await verify(client, mux);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verify(client.replace('this.acknowledged++;','this.acknowledged = sequence;'), mux),
+    /ack changes across sequence restart/);
+  await assert.rejects(verify(client.replace('if (token === this.linkEpoch) { this.interrupted(); }','this.interrupted();'), mux));
+
   await assert.rejects(verify(client.replace('if (!this.hostId) return;', ''), mux), /no control input/);
   await assert.rejects(verify(client, mux.replace("'type': 'item'", "'type': 'write'")), /input wire/);
   await assert.rejects(verify(client.replace('this.revision === this.hub.terminalHostRevision()', 'true'), mux),
