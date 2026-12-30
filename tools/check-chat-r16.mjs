@@ -642,7 +642,7 @@ const MUTANTS = [
   ['B', '拖入又改输入卡品牌色描边', (s) => ({ ...s, pane: s.pane.replace(
     ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28, color: $r('app.color.desktop_hairline_l2') })",
     ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28,\n      color: this.attachmentOver ? $r('app.color.desktop_state_business_primary') : $r('app.color.desktop_hairline_l2') })") })],
-  ['B', '拖入蒙层被摘掉', (s) => ({ ...s, pane: s.pane.replace('this.attachmentDrag.over(', 'this.attachmentDrag.leave(') })],
+  ['B', '拖入蒙层被摘掉', (s) => ({ ...s, pane: s.pane.replaceAll('this.attachmentDrag.over(', 'this.attachmentDrag.leave(') })],
   ['B', 'CompactionRow 退回 comp_divider', (s) => ({ ...s, compaction: s.compaction.replace(
     '.borderColor($r(\'app.color.desktop_hairline_l1\'))', '.borderColor($r(\'sys.color.comp_divider\'))') })],
   ['B', 'SkillToolRow 退回 comp_divider', (s) => ({ ...s, skillRow: s.skillRow.replace(

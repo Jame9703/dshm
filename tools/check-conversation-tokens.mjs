@@ -254,7 +254,7 @@ if (process.argv.includes('--self-test')) {
       ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28, color: $r('app.color.desktop_hairline_l2') })",
       ".border({ width: DESKTOP_HAIRLINE_BORDER, radius: 28,\n      color: this.attachmentOver ? $r('sys.color.brand') : $r('app.color.desktop_hairline_l2') })"),
       /拖入描边仍用 sys\.color\.brand/],
-    ['pane', (t) => t.replace('this.attachmentDrag.over(', 'this.attachmentDrag.leave('), /DesktopDropOverlay/],
+    ['pane', (t) => t.replaceAll('this.attachmentDrag.over(', 'this.attachmentDrag.leave('), /DesktopDropOverlay/],
     ['pane', (t) => t.replace(
       ".fontColor(this.showTrajectory === trajectory ? $r('app.color.desktop_state_business_primary') :\n          $r('app.color.desktop_surface_label_tertiary'))",
       ".fontColor(this.showTrajectory === trajectory ? $r('sys.color.brand') :\n          $r('app.color.desktop_surface_label_tertiary'))"),

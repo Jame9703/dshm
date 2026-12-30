@@ -582,11 +582,11 @@
     },
     {
       "name": "desktop_web_switch_draft_message",
-      "value": "Text in the input box carries over to WebUI. References, attachments, and pending sends do not."
+      "value": "Text and recognized references carry over to WebUI. Attachments and pending sends do not enter WebUI and are restored when you return to the native workspace. Unrecognized references appear as plain text."
     },
     {
       "name": "desktop_web_switch_draft_pending",
-      "value": "Any message still waiting to send will be canceled when you switch."
+      "value": "A message still waiting to send is restored when you return to the native workspace with the draft unchanged."
     },
     {
       "name": "desktop_web_switch_draft_cancel",

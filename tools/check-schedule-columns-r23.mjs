@@ -1,6 +1,12 @@
 // 第 23 轮任务 15 门禁：Schedule 两栏条件（P1）+ 详情开/关焦点管理（P2）。
 // 只读源码，不修改任何文件；--self-test 对关键锚点做变异并确认判红。
 //
+// R812 追加：自动化任务切换项目后的预设继承（对齐 WebUI TaskEditorFields.tsx draftTarget）。
+//   · 编辑已有任务：非空 agentPreset 只在原目录与当前目录相同时随原记录保留；切到别的项目清掉
+//     原项目预设并同步清空预设输入框，切回原目录恢复原记录预设；同目录重复选择不覆盖刚改的预设。
+//   · 新建任务：当前项目下显式输入的预设随该目标提交，切换项目后旧项目预设不带过去。
+//   · 会话目标不写 create/agentPreset；只改标题等不换项目时 targetChanged() 为 false，不重写原目标。
+//
 // WebUI 真源：
 //   1) TaskManagerPage.module.css:505-511 `.detailPane{flex:0 0 47%}` / `.listPane{flex:1}`，
 //      :1403-1416 `@media (max-width:760px){ .hasDetails .listPane{display:none} .detailPane{flex-basis:100%} }`：
@@ -259,6 +265,20 @@ export function judge(t) {
     create.includes('.systemMaterial(this.createMaterial)') && create.includes('.systemMaterial(this.createMoreMaterial)'),
     '✗ [R780 新建按钮] 新建 split 图标间距应为 4，保留原沉浸材质与 hover/禁用链，禁用不得叠 opacity');
 
+  // G. R812 预设继承（对齐 WebUI draftTarget）
+  const chooseWorkspace = slice(schedule, 'private chooseTargetWorkspace(', ['/** 预设触发器：']) ?? '';
+  need(chooseWorkspace.length > 0, '✗ R812 预设继承：找不到 chooseTargetWorkspace');
+  need(chooseWorkspace.includes('if (path.trim() === this.cwd.trim()) { return; }'),
+    '✗ R812 预设继承：同一目录重复选择应直接返回，不覆盖用户刚输入或选择的预设');
+  need(chooseWorkspace.includes("this.cwd = path;\n    this.preset = path.trim() === this.originalDirectory.trim() ? this.originalPreset : '';"),
+    '✗ R812 预设继承：切换项目应清空原项目预设，切回原目录恢复原记录预设');
+  const targetFn = slice(schedule, 'private target(): Record<string, Object> {', ['private async save(']) ?? '';
+  need(targetFn.includes("if (this.preset.trim().length > 0) {\n        create['agentPreset'] = this.preset.trim();\n      }"),
+    '✗ R812 预设继承：target() 的 agentPreset 只能在当前预设非空时写入 create');
+  need(schedule.includes("TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })") &&
+    schedule.includes('.onChange((value: string): void => { this.preset = value; })'),
+    '✗ R812 预设继承：desktopSchedulePresetInput 文本输入必须回显并写回同一个 preset 字段');
+
   return problems;
 }
 
@@ -375,6 +395,63 @@ function verifySummaries(sources) {
   }
 }
 
+// R812：直接执行 chooseTargetWorkspace / target / targetChanged，核对切项目、切回原项目与新建任务。
+function verifyPresetInheritance(sources) {
+  const { schedule } = sources;
+  const program = 'class TestPane {\n' +
+    slice(schedule, 'private chooseTargetWorkspace(', ['/** 预设触发器：']) +
+    slice(schedule, 'private target(): Record<string, Object> {', ['private async save(']) +
+    slice(schedule, 'private targetChanged(): boolean {', ['private async rebaseDraft(']) +
+    '\n}\nTestPane';
+  const TestPane = runInNewContext(stripTypeScriptTypes(program), {});
+  const same = (actual, expected, message) => assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected, message);
+  const edit = new TestPane();
+  Object.assign(edit, {
+    targetKind: 'new_once', targetSession: '', cwd: 'A', preset: 'P',
+    originalTarget: 'new_once', originalSession: '', originalDirectory: 'A', originalPreset: 'P',
+  });
+  assert.equal(edit.targetChanged(), false, '只改标题等不换项目时 target 不应判定为变更（不重写原预设）');
+  same(edit.target(), { kind: 'new_once', create: { cwd: 'A', agentPreset: 'P' } },
+    '目录未变时显式提交 target 仍携带原预设');
+  edit.chooseTargetWorkspace('B');
+  assert.equal(edit.cwd, 'B');
+  assert.equal(edit.preset, '', '切到新项目后原项目预设必须清空（预设输入框同步）');
+  assert.equal(edit.targetChanged(), true);
+  same(edit.target(), { kind: 'new_once', create: { cwd: 'B' } },
+    '切到新项目不得把原项目 agentPreset 随新目录提交');
+  edit.chooseTargetWorkspace('A');
+  assert.equal(edit.preset, 'P', '切回原目录恢复原记录预设');
+  assert.equal(edit.targetChanged(), false, '切回原目录后 target 恢复原状');
+  same(edit.target(), { kind: 'new_once', create: { cwd: 'A', agentPreset: 'P' } });
+  edit.preset = 'Q';
+  edit.chooseTargetWorkspace('A');
+  assert.equal(edit.preset, 'Q', '同一目录重复选择不覆盖刚改的预设');
+  same(edit.target(), { kind: 'new_once', create: { cwd: 'A', agentPreset: 'Q' } });
+  edit.chooseTargetWorkspace('B');
+  edit.preset = 'Q';
+  same(edit.target(), { kind: 'new_once', create: { cwd: 'B', agentPreset: 'Q' } },
+    '切到新项目后用户显式输入的新预设按新项目提交');
+  const fresh = new TestPane();
+  Object.assign(fresh, {
+    targetKind: 'new_once', targetSession: '', cwd: 'A', preset: '',
+    originalTarget: 'new_once', originalSession: '', originalDirectory: 'A', originalPreset: '',
+  });
+  fresh.preset = 'P';
+  same(fresh.target(), { kind: 'new_once', create: { cwd: 'A', agentPreset: 'P' } },
+    '新建任务当前项目下显式输入的预设随该目标提交');
+  fresh.chooseTargetWorkspace('B');
+  assert.equal(fresh.preset, '');
+  same(fresh.target(), { kind: 'new_once', create: { cwd: 'B' } },
+    '新建任务切换项目后旧项目预设不得带到新项目');
+  const session = new TestPane();
+  Object.assign(session, {
+    targetKind: 'session', targetSession: ' s1 ', cwd: 'A', preset: 'P',
+    originalTarget: 'session', originalSession: ' s1 ', originalDirectory: '', originalPreset: '',
+  });
+  same(session.target(), { kind: 'session', sessionId: 's1' },
+    '会话目标不写 create/agentPreset');
+}
+
 function load() {
   const out = {};
   for (const [key, rel] of Object.entries(FILES)) {
@@ -386,6 +463,7 @@ function load() {
 const sources = load();
 const problems = judge(sources);
 verifySummaries(sources);
+verifyPresetInheritance(sources);
 if (problems.length) {
   for (const p of problems) console.error(p);
   console.error(`判红 ${problems.length} 条。`);
@@ -393,6 +471,7 @@ if (problems.length) {
 }
 console.log('PASS schedule-columns-r23（两栏 twoPane/showList 条件修正 + 行/详情 id + 详情开/关焦点归还 + 列表滚动恢复）');
 console.log('PASS R794 列表页静态视觉（两行布局、频率/状态/下次时间/相对时间、搜索与无障碍保留、搜索框、空态、新建禁用态）');
+console.log('PASS R812 预设继承（切项目不携带原项目 agentPreset、切回原目录恢复、同目录保持、新建任务预设归属当前项目）');
 
 if (process.argv.includes('--self-test')) {
   const S = 'schedule';
@@ -497,6 +576,17 @@ if (process.argv.includes('--self-test')) {
     ['R780 空态按钮 hover 丢 disabled 守卫', S, (t) => t.replace(
       'this.emptyActionHovered && !this.busy && !this.draftBusy ?', 'this.emptyActionHovered ?'), /R780 双重灰化|R780 空态按钮/],
     ['R780 新建图标间距回 6', S, (t) => t.replace("Row({ space: 4 }) {\n          Image($r('app.media.dsh_reference_menu_plus_inverse'))", "Row({ space: 6 }) {\n          Image($r('app.media.dsh_reference_menu_plus_inverse'))"), /R780 新建按钮/],
+    ['R812 切项目仍保留原预设（回退旧实现）', S, (t) => t.replace(
+      "if (path.trim() === this.cwd.trim()) { return; }\n    this.cwd = path;\n    this.preset = path.trim() === this.originalDirectory.trim() ? this.originalPreset : '';",
+      'this.cwd = path;'), /R812 预设继承/],
+    ['R812 切回原目录不恢复原预设', S, (t) => t.replace(
+      "this.preset = path.trim() === this.originalDirectory.trim() ? this.originalPreset : '';",
+      "this.preset = '';"), /R812 预设继承/],
+    ['R812 同目录重复选择清掉刚改预设', S, (t) => t.replace(
+      "if (path.trim() === this.cwd.trim()) { return; }\n    ", ''), /R812 预设继承/],
+    ['R812 预设输入解除 preset 绑定', S, (t) => t.replace(
+      "TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })",
+      "TextInput({ text: '', placeholder: $r('app.string.desktop_schedule_field_preset') })"), /R812 预设继承/],
   ];
   let missed = 0;
   for (const [name, key, mutate, expect] of mutations) {

@@ -778,8 +778,14 @@ function dropOverlayContract(input = {}) {
     }
     assert.ok(paneSource.includes('.onDragLeave((): void => { this.attachmentDrag.leave(this.getUniqueId(), ' + editor + '); })'));
   }
-  assert.equal((paneSource.match(/\.allowDrop\(DESKTOP_ATTACHMENT_DROP_TYPES\)/g) ?? []).length, 2);
+  assert.equal((paneSource.match(/\.allowDrop\(DESKTOP_ATTACHMENT_DROP_TYPES\)/g) ?? []).length, 3);
   assert.equal((paneSource.match(/\.onDrop\(\(event: DragEvent\): void => \{ this\.dropAttachments\(event\); \}\)/g) ?? []).length, 2);
+  assert.equal((paneSource.match(/\.onDrop\(\(event: DragEvent\): void => \{ this\.dropBodyAttachments\(event\); \}\)/g) ?? []).length, 1);
+  assert.ok(paneSource.includes("import { DESKTOP_ATTACHMENT_DROP_SURFACE_BODY, DESKTOP_ATTACHMENT_DROP_TYPES, desktopAttachmentDragMatches,"));
+  assert.ok(paneSource.includes('.onDragEnter((event: DragEvent): void => { this.attachmentBodyDragOver(event); })'));
+  assert.ok(paneSource.includes('.onDragMove((event: DragEvent): void => { this.attachmentBodyDragOver(event); })'));
+  assert.ok(paneSource.includes('.onDragLeave((): void => {\n      this.attachmentDrag.leave(this.getUniqueId(), false, DESKTOP_ATTACHMENT_DROP_SURFACE_BODY);\n    })'));
+  assert.ok(paneSource.includes('.onDragEnd((): void => { this.attachmentDrag.leave(this.getUniqueId()); })\n    .onDrop((event: DragEvent): void => { this.dropBodyAttachments(event); })'));
   assert.ok(paneSource.includes('if (!this.pageVisible) { this.cancelAttachmentDrag(); }'));
   assert.ok(paneSource.includes('this.cancelAttachmentDrag();\n      this.sessionId = id;'));
   assert.ok(paneSource.includes('aboutToDisappear(): void {\n    this.cancelAttachmentDrag();'));
@@ -812,6 +818,7 @@ function dropRouting(input = {}) {
     const unifiedDataChannel = { ProgressIndicator: { NONE: 0 }};
     const desktopDroppedFiles = data => data;
     const DESKTOP_ATTACHMENT_DROP_TYPES = ['file', 'image'];
+    const DESKTOP_ATTACHMENT_DROP_SURFACE_BODY = 'body';
     const uniformTypeDescriptor = { getTypeDescriptor: type => ({ belongsTo: parent => type === 'png' && parent === 'image' }) };
     ${extract(intake, 'class DesktopAttachmentDrag {')}
     ${extract(intake, 'function desktopAttachmentDragMatches(')}
@@ -915,6 +922,77 @@ function dropRouting(input = {}) {
     allowed = true;
     assert.equal(deliveries, invalidation === 'none' ? 2 : 1, invalidation);
   }
+
+  // 会话正文投放面：只接外部文件拖动，与输入卡/编辑器共享单次投递。
+  let bodyDeliveries = 0;
+  host.onDropAttachments = () => { bodyDeliveries++; };
+  const bodyEvent = () => ({ ...event, result: -1 });
+  const bodyOver = bodyEvent();
+  host.attachmentBodyDragOver(bodyOver);
+  assert.equal(bodyOver.result, 'enabled');
+  assert.equal(drag.active?.surface, 'body');
+  assert.ok(drag.active?.external && drag.active.editor === false && drag.active.pane === 1);
+  drag.leave(1, false);
+  assert.equal(drag.active?.surface, 'body', 'card leave keeps body target');
+  drag.leave(1, false, 'body');
+  assert.equal(drag.active, undefined, 'body leave clears body target');
+  host.attachmentDragOver(event, false);
+  drag.leave(1, false, 'body');
+  assert.equal(drag.active?.surface, 'card', 'body leave keeps card target');
+  drag.leave(1, false);
+  assert.equal(drag.active, undefined);
+  const bodyDrop = bodyEvent();
+  host.attachmentBodyDragOver(bodyDrop);
+  host.dropBodyAttachments(bodyDrop);
+  assert.equal(bodyDrop.result, 'ok');
+  assert.equal(bodyDeliveries, 1, 'body drop delivers once');
+  assert.equal(drag.active, undefined);
+  const bodyRepeat = bodyEvent();
+  host.dropBodyAttachments(bodyRepeat);
+  assert.equal(bodyRepeat.result, 'failed', 'body drop cannot deliver twice');
+
+  const bodyInternal = { ...event, result: -1, getDragSource: () => 'local' };
+  host.attachmentBodyDragOver(bodyInternal);
+  assert.equal(bodyInternal.result, 'disabled', 'in-app drag is not accepted on the conversation body');
+  assert.equal(drag.active, undefined);
+  host.dropBodyAttachments(bodyInternal);
+  assert.equal(bodyInternal.result, 'failed');
+  host.attachmentDragOver({ ...event, getDragSource: () => 'local' }, true);
+  assert.equal(drag.active?.surface, 'editor');
+  const bodyInternalDrop = { ...event, result: -1, getDragSource: () => 'local' };
+  host.attachmentBodyDragOver(bodyInternalDrop);
+  host.dropBodyAttachments(bodyInternalDrop);
+  assert.equal(bodyInternalDrop.result, 'failed', 'in-app drag dropped on body never attaches');
+  assert.equal(drag.active, undefined, 'rejected body drop clears stale in-pane target');
+  assert.equal(bodyDeliveries, 1);
+
+  visible = false;
+  const bodyModal = bodyEvent();
+  host.attachmentBodyDragOver(bodyModal);
+  assert.equal(bodyModal.result, 'disabled', 'modal blocks the conversation body target');
+  assert.equal(drag.active, undefined);
+  host.dropBodyAttachments(bodyModal);
+  assert.equal(bodyModal.result, 'failed');
+  visible = true;
+
+  allowed = false;
+  const bodyBlocked = bodyEvent();
+  host.attachmentBodyDragOver(bodyBlocked);
+  assert.equal(bodyBlocked.result, 'disabled');
+  assert.equal(drag.active?.surface, 'body');
+  assert.ok(drag.active?.disabled);
+  host.dropBodyAttachments(bodyBlocked);
+  assert.equal(bodyBlocked.result, 'failed');
+  assert.equal(bodyDeliveries, 1);
+  assert.equal(drag.active, undefined);
+  allowed = true;
+
+  drag.over(2, 'dock', false, true, false, undefined, 'body');
+  drag.leave(1, false, 'body');
+  assert.equal(drag.active?.pane, 2, 'stale main body leave keeps dock body');
+  assert.equal(drag.active?.session, 'dock');
+  drag.leave(2);
+  assert.equal(drag.active, undefined);
 }
 
 function dropOverlayBehavior(intakeSource = read(base + 'DesktopAttachmentIntake.ets')) {
@@ -1086,7 +1164,12 @@ if (process.argv.includes('--self-test')) {
     ['duplicate deferred delivery', 'delivered = true;', ''],
     ['stale deferred delivery', 'epoch === this.attachmentDropEpoch', 'true'],
     ['non-file overlay', '!desktopAttachmentDragMatches(event)', 'false'],
-    ['blocked as enabled', 'const disabled = !this.canReadComposerAttachments();', 'const disabled = false;']
+    ['blocked as enabled', 'const disabled = !this.canReadComposerAttachments();', 'const disabled = false;'],
+    ['body accepts in-app drag', '!desktopAttachmentDragMatches(event) || !this.attachmentDragExternal(event)',
+      '!desktopAttachmentDragMatches(event)'],
+    ['body ignores modal', 'if (!this.attachmentDropVisible() || !desktopAttachmentDragMatches(event) || !this.attachmentDragExternal(event))',
+      'if (!desktopAttachmentDragMatches(event) || !this.attachmentDragExternal(event))'],
+    ['body drop accepts in-app drag', 'this.dropAttachments(event);\n  }', 'event.setResult(DragResult.DRAG_FAILED);\n  }']
   ];
   for (const [name, before, after] of paneOverlayMutations) {
     const mutated = pane.replace(before, after);
@@ -1094,7 +1177,11 @@ if (process.argv.includes('--self-test')) {
   }
   const dropIntake = read(base + 'DesktopAttachmentIntake.ets');
   for (const [name, before, after] of [
-    ['parent clears child', 'editor === undefined || this.active.editor === editor', 'true'],
+    ['parent clears child', "if (target.editor === editor && target.surface === (editor ? 'editor' : 'card')) {\n        this.active = undefined;\n      }",
+      'if (target.editor === editor) { this.active = undefined; }'],
+    ['body surface merges into card', "const resolved = surface ?? (editor ? 'editor' : 'card');", "const resolved = editor ? 'editor' : 'card';"],
+    ['body leave ignores surface', "if (surface !== undefined) {\n      if (target.surface === surface) { this.active = undefined; }\n      return;\n    }",
+      'if (surface !== undefined) { this.active = undefined; return; }'],
     ['stale pane consumes drop', 'target?.pane !== pane', 'target === undefined'],
     ['cross session', 'target.session === session && !target.disabled', '!target.disabled'],
     ['duplicate drop', 'this.active = undefined;\n    return target.session', 'return target.session'],

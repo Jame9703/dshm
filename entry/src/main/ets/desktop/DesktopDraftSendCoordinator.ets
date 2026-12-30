@@ -342,6 +342,22 @@ export class DesktopDraftSendCoordinator {
   }
 
   /**
+   * Page handoff: re-arm one Waiting intent captured before leaving the
+   * workbench for the WebUI. Only an idle coordinator with a bound target
+   * accepts it; the normal capability gates still decide Hold vs Submit.
+   */
+  restoreWaiting(draft: DesktopComposerDraft, attachmentIds: string[]): DesktopDraftSendDecision {
+    if (this.intent !== undefined || !this.target.token) { return DesktopDraftSendDecision.Ignore; }
+    const given = desktopDraftSendCopyDraft(draft);
+    const ids: string[] = [];
+    for (const id of attachmentIds) { if (id && !ids.includes(id)) { ids.push(id); } }
+    if (desktopDraftSendEmpty(given, ids)) { return DesktopDraftSendDecision.Ignore; }
+    this.intent = this.newIntent(given, ids);
+    this.restored = false;
+    return this.advance();
+  }
+
+  /**
    * Process restart: the store has restored a draft, but a previous pending send
    * must be reconfirmed by the user. Returns the restored notice (or '' when the
    * page decided not to surface it).

@@ -35,6 +35,24 @@ export function desktopDraftCommandDeletion(draft: DesktopComposerDraft, start: 
   return chip?.kind === 'command' && chip.start === 0 ? caret === 1 : undefined;
 }
 
+// Web 交接回归：WebUI 已识别的引用优先，原生原有的非重叠引用（例如 WebUI 没有 chip 的技能引用）继续保留。
+export function mergeDesktopDraftReferences(preferred: DesktopDraftReference[],
+  existing: DesktopDraftReference[]): DesktopDraftReference[] {
+  if (preferred.length === 0) { return existing; }
+  const kept: DesktopDraftReference[] = [];
+  for (const reference of existing) {
+    const overlaps = preferred.some((part: DesktopDraftReference): boolean =>
+      reference.start < part.end && part.start < reference.end);
+    if (!overlaps) { kept.push(reference); }
+  }
+  if (kept.length === 0) { return preferred; }
+  const merged: DesktopDraftReference[] = preferred.slice();
+  for (const reference of kept) { merged.push(reference); }
+  merged.sort((left: DesktopDraftReference, right: DesktopDraftReference): number =>
+    left.start - right.start || left.end - right.end);
+  return merged;
+}
+
 export function sameDesktopDraft(left: DesktopComposerDraft, right: DesktopComposerDraft): boolean {
   return left.text === right.text && left.references.length === right.references.length &&
     left.references.every((reference: DesktopDraftReference, index: number): boolean => {

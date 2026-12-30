@@ -1,7 +1,7 @@
 {
   "string": [
     { "name": "desktop_web_draft_title", "value": "Switch to the native workspace?" },
-    { "name": "desktop_web_draft_message", "value": "Text from the WebUI input box carries over to the native workspace. References and attachments do not." },
+    { "name": "desktop_web_draft_message", "value": "Text and recognized references from the WebUI input box carry over to the native workspace. Attachments and unrecognized references do not." },
     { "name": "desktop_web_draft_cancel", "value": "Stay in WebUI" },
     { "name": "desktop_web_draft_continue", "value": "Switch workspace" }
   ]

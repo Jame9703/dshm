@@ -7573,7 +7573,8 @@ struct WebApp {
     const open = (): void => { this.openDesktopWorkspaceDestination(target, document); };
     const afterDraft = (): void => {
       if (target.draft !== undefined && target.sessionId) {
-        this.runDesktopWorkspaceScript(buildDesktopConversationDraftScript(target.sessionId, target.draft),
+        this.runDesktopWorkspaceScript(
+          buildDesktopConversationDraftScript(target.sessionId, target.draft, target.draftReferences),
           target.host, document, (_saved: boolean): void => { open(); }, 4);
       } else { open(); }
     };
@@ -9857,8 +9858,9 @@ struct WebApp {
       if (ready && snapshot.hasDraft === undefined) {
         throw new Error('WebUI 状态已变更');
       }
-      // 文字草稿会带回原生工作台；引用/附件无法还原时才提示。
-      const draftBlocked = (snapshot.draftReferences ?? 0) > 0 ||
+      // 文字与可识别的引用会带回原生工作台；无法识别的引用、待发送附件或只有空白/缺失文字时才提示。
+      const draftBlocked = (snapshot.unportableReferences ?? 0) > 0 ||
+        snapshot.hasDraftAttachments === true ||
         (snapshot.hasDraft === true && (snapshot.draft === undefined || snapshot.draft.trim().length === 0));
       if (draftBlocked) {
         try {

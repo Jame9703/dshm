@@ -14,10 +14,14 @@ interface DesktopAttachmentTarget {
   pane: number;
   session: string;
   editor: boolean;
+  surface: string;
   external: boolean;
   disabled: boolean;
   limits?: DesktopDropLimits;
 }
+
+/** 会话正文投放面：只接收外部文件拖动，应用内文件拖动仍限输入卡与编辑器。 */
+export const DESKTOP_ATTACHMENT_DROP_SURFACE_BODY: string = 'body';
 
 /** 每个工作台一份。编辑器和外卡共享一次投递，旧目标的 leave 不得清除新目标。 */
 export class DesktopAttachmentDrag {
@@ -29,17 +33,30 @@ export class DesktopAttachmentDrag {
   }
 
   over(pane: number, session: string, editor: boolean, external: boolean, disabled: boolean,
-    limits?: DesktopDropLimits): void {
+    limits?: DesktopDropLimits, surface?: string): void {
+    const resolved = surface ?? (editor ? 'editor' : 'card');
     const target = this.active;
     if (target?.pane === pane && target.session === session && target.editor === editor &&
-      target.external === external && target.disabled === disabled && target.limits === limits) { return; }
-    this.active = { pane: pane, session: session, editor: editor, external: external, disabled: disabled, limits: limits };
+      target.surface === resolved && target.external === external && target.disabled === disabled &&
+      target.limits === limits) { return; }
+    this.active = { pane: pane, session: session, editor: editor, surface: resolved, external: external,
+      disabled: disabled, limits: limits };
   }
 
-  leave(pane: number, editor?: boolean): void {
-    if (this.active?.pane === pane && (editor === undefined || this.active.editor === editor)) {
-      this.active = undefined;
+  leave(pane: number, editor?: boolean, surface?: string): void {
+    const target = this.active;
+    if (target?.pane !== pane) { return; }
+    if (surface !== undefined) {
+      if (target.surface === surface) { this.active = undefined; }
+      return;
     }
+    if (editor !== undefined) {
+      if (target.editor === editor && target.surface === (editor ? 'editor' : 'card')) {
+        this.active = undefined;
+      }
+      return;
+    }
+    this.active = undefined;
   }
 
   take(pane: number, session: string): boolean | undefined {

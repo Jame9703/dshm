@@ -11,7 +11,7 @@
 | 顺序 | 操作 | 当前结论 | 对用户的影响 |
 | --- | --- | --- | --- |
 | 1 | 自动化任务从项目 A 改到 B | 已确认写入规则不同 | 旧预设可能随新目录提交 |
-| 2 | 带引用、附件或待发送内容切换界面 | 已确认交接范围有限 | 可以带走文字，不能完整迁移编辑状态 |
+| 2 | 带引用、附件或待发送内容切换界面 | 已交接文字与可识别引用；附件、待发送跨页暂存 | 可识别引用保持可点击，附件/待发送回原生恢复，无法识别的引用降级为文字 |
 | 3 | 从应用外拖文件到会话正文 | 已确认接收区域不同 | 看到整窗提示，也应在输入卡或编辑器内松手 |
 | 4 | 浏览宿主上的目录并返回发起页 | 依赖宿主能力，原生未完整接管 | 系统选目录、选择已有工作区和浏览远端文件树是三种不同操作 |
 | 5 | 观看投屏并在画面上操作 | 原版承接，端侧依赖未齐 | 原生工作台缺少视频与叠加操作层 |
@@ -34,13 +34,15 @@
 
 ### 2. 草稿、引用、附件与滚动位置
 
-- 同一会话可以交接文字草稿。交接解析器只接收去除首尾空白后仍有内容、原字符串长度不超过 200,000 的文字。
-- 从 WebUI 返回时，接收到的文字以空引用列表写入原生草稿。文件引用、已附文件和待发送状态不能靠这条通道恢复。原生切换前对无法携带的内容有确认提示。这里不能推断源端文件已删除。
+- 同一会话可以交接文字草稿与可识别引用。交接解析器只接收去除首尾空白后仍有内容、原字符串长度不超过 200,000 的文字。
+- 原生→WebUI：文件、目录、会话引用、引用块和行首命令按 WebUI 校验规则映射存入 `dsh.conversation.<session>` 的持久草稿（`references`/`quotes`/`command`）；技能引用在 WebUI 中保持纯文字，文本未改时返回原生会保留原技能引用。无法映射的引用不写入 WebUI，并计入切换前确认提示；附件和等待发送不进入 WebUI。
+- 原生页销毁前把可见会话的附件（含图片回执）与等待发送的冻结草稿暂存到窗口共享 LocalStorage（`dshDesktopHandoffPark`）；回到原生且 WebUI 返回同一会话、草稿文字未变时恢复。WebUI 已发送/清空或改了草稿时不恢复等待发送，避免重复发送；暂存超限/失败时退回原有提示与取消路径。
+- WebUI→原生：只带回能映射回原生模型的引用、引用块与行首命令；WebUI 附件只在页面内存中保存，与无法识别的引用、畸形范围一起不写入原生草稿，并触发切换前确认。带回草稿与原生已有草稿文字一致时合并保留原生非重叠引用，避免清空技能引用。
 - 滚动位置通过相对比例恢复。历史分页或消息高度变化后，返回位置可能落在另一条消息上。
 
-**复现与验收**　分别准备纯文字、只有引用、文字加图片和待发送草稿。双向切换并分别执行取消、确认，检查目标会话、引用是否仍可点击、附件是否重复和是否误发。长会话追加记录后，核对返回时最上方的消息。
+**复现与验收**　分别准备纯文字、只有引用、文字加图片和待发送草稿。双向切换并分别执行取消、确认，检查目标会话、引用是否仍可点击、附件是否重复和是否误发；带技能引用与引用块时检查返回原生后引用是否保留；待发送仅在返回同一会话且草稿未改时恢复。长会话追加记录后，核对返回时最上方的消息。
 
-依据为 [交接协议](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `readHandoffDraft`、`buildDesktopConversationDraftScript`、`scrollRatio` 和 [工作台](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `webDraft`、`webSwitchConfirming`。
+依据为 [交接协议](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `buildDesktopHandoffWebDraft`、`readDesktopHandoffDraftTransfer`、`buildDesktopConversationDraftScript`、`encodeDesktopHandoffPark`、`readDesktopHandoffPark`、`scrollRatio` 和 [工作台](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `parkHandoffState`、`restoreHandoffPark`、`webSwitchConfirming`。本轮仅完成纯函数门禁与源码检查，未做 DevEco 构建与真机切换验收。
 
 ### 3. 拖入外部文件
 

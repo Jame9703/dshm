@@ -586,11 +586,11 @@
     },
     {
       "name": "desktop_web_switch_draft_message",
-      "value": "输入框里的文字会一起带进 WebUI；引用、附件和仍在等待的发送不会保留。"
+      "value": "输入框里的文字和可识别的引用会一起带进 WebUI；附件和等待发送的内容不会进入 WebUI，回到原生工作台后会恢复；无法识别的引用会以纯文字显示。"
     },
     {
       "name": "desktop_web_switch_draft_pending",
-      "value": "仍在等待的发送会在切换后取消。"
+      "value": "仍在等待的发送会在回到原生工作台且草稿未改动时恢复。"
     },
     {
       "name": "desktop_web_switch_draft_cancel",

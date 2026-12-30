@@ -160,7 +160,8 @@ import type { DesktopTimelinePreferences } from '../desktop/DesktopTimelinePrefe
 import { DesktopDockChatPane } from '../desktop/DesktopDockChatPane';
 import { DesktopReplyMedia } from '../desktop/DesktopReplyMedia';
 import type { DesktopDockChatActions } from '../desktop/DesktopDockChatPane';
-import { EMPTY_DESKTOP_DRAFT, sameDesktopDraft, serializeDesktopDraftPrompt } from '../desktop/DesktopDraftReferences';
+import { EMPTY_DESKTOP_DRAFT, mergeDesktopDraftReferences, sameDesktopDraft, serializeDesktopDraftPrompt }
+  from '../desktop/DesktopDraftReferences';
 import { DesktopComposerDraftStore } from '../desktop/DesktopComposerDraftStore';
 import type { DesktopComposerDraft, DesktopDraftReference } from '../desktop/DesktopDraftReferences';
 import { DesktopShortcutDialog } from '../desktop/DesktopShortcutDialog';
@@ -252,9 +253,12 @@ import { DesktopWorkspacePicker } from '../desktop/DesktopWorkspacePicker';
 import type {
   DesktopWorkspacePickerRequest, DesktopWorkspacePickerRow, DesktopWorkspacePickerSnapshot
 } from '../desktop/DesktopWorkspacePickerModel';
-import { desktopCompatibilitySettingsSection, desktopTerminalShellHint, readDesktopNativeDestination } from '../desktop/DesktopWorkspaceHandoff';
-import type { DesktopCordisWebLocation, DesktopHandoffSubagent, DesktopNativeDestination, DesktopPluginLocation,
-  DesktopScheduleLocation, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
+import { buildDesktopHandoffWebDraft, desktopCompatibilitySettingsSection, desktopTerminalShellHint,
+  encodeDesktopHandoffPark, HANDOFF_DRAFT_LIMIT, readDesktopHandoffPark, readDesktopNativeDestination }
+  from '../desktop/DesktopWorkspaceHandoff';
+import type { DesktopCordisWebLocation, DesktopHandoffPark, DesktopHandoffParkedAttachment,
+  DesktopHandoffParkedPicture, DesktopHandoffParkedSend, DesktopHandoffSubagent, DesktopNativeDestination,
+  DesktopPluginLocation, DesktopScheduleLocation, DesktopWebDestination } from '../desktop/DesktopWorkspaceHandoff';
 // 桌面强制 MAIN 启动：从窗口级 LocalStorage 消费 EntryAbility 写入的、校验过的启动目标。
 import { decodeDesktopLaunchRequest } from '../desktop/DesktopLaunchRoute';
 import type { DesktopLaunchRequest } from '../desktop/DesktopLaunchRoute';
@@ -1536,6 +1540,12 @@ struct DesktopWorkspace {
   private savedSessionId?: string;
   @LocalStorageLink('dshDesktopWebHandoff') private webHandoff: string = '';
   @LocalStorageLink('dshDesktopNativeHandoff') private nativeHandoff: string = '';
+  /** 切去 WebUI 前暂存的可见会话附件与等待发送；回原生工作台时恢复。 */
+  @LocalStorageLink('dshDesktopHandoffPark') private handoffPark: string = '';
+  /** 本次切页由 handoffPark 接管草稿发送，生命周期收起时不取消等待意图。 */
+  private handoffParking: boolean = false;
+  private handoffPendingSend?: DesktopHandoffParkedSend = undefined;
+  private handoffPendingSession: string = '';
   // 桌面强制 MAIN 启动的窗口级交付槽位：EntryAbility 写，这里读后清空。
   // @Watch 不会在初始值上触发，冷启动另在 aboutToAppear 里显式消费一次。
   @LocalStorageLink('dshDesktopLaunchRequest') @Watch('onDesktopLaunchRequestChanged')
@@ -2591,7 +2601,7 @@ struct DesktopWorkspace {
     this.themeFadeEpoch++;
     this.releaseThemeFade();
     this.detachKnockReceiver();
-    this.draftSend.cancel();
+    if (!this.handoffParking) { this.draftSend.cancel(); }
     this.clearDirectWorkspaceRead();
     this.flushLocalWorkspaceResume();
     this.cancelLocalResumeIntent();
@@ -2692,7 +2702,7 @@ struct DesktopWorkspace {
     }
     this.closePluginShellOverlay();
     this.cancelFileRowTarget();
-    this.cancelWaitingDraftSend();
+    if (!this.handoffParking) { this.cancelWaitingDraftSend(); }
     // 碰一碰：页面隐藏不是 detach，文件留在接收器队列；回到前台再补发，不空转。
     this.knockReadyDestination = '';
     this.clearDirectWorkspaceRead();
@@ -5543,8 +5553,9 @@ struct DesktopWorkspace {
       this.refreshDraftSendView();
       return;
     }
+    const restored = this.takeHandoffPendingSend();
     this.refreshDraftSendView();
-    if (decision === DesktopDraftSendDecision.Submit) {
+    if (decision === DesktopDraftSendDecision.Submit || restored === DesktopDraftSendDecision.Submit) {
       this.submitFrozenDraft(false);
     }
     // 碰一碰：按 FILE_UPLOAD_ENDPOINT 的真实权限判断，而不是 prompt/sessionSendable；
@@ -5605,6 +5616,142 @@ struct DesktopWorkspace {
       if (file.receiptId) { ids.push(file.receiptId); }
     }
     return ids;
+  }
+
+  private handoffParkAttachment(file: DesktopDraftAttachment, preview: boolean): DesktopHandoffParkedAttachment {
+    const parked: DesktopHandoffParkedAttachment = { receiptId: file.receiptId, name: file.name,
+      bytes: file.bytes, mediaType: file.mediaType };
+    const picture = file.picture;
+    if (picture !== undefined) {
+      const copy: DesktopHandoffParkedPicture = { id: picture.id, name: picture.name, bytes: picture.bytes,
+        image: picture.image };
+      if (picture.width !== undefined) { copy.width = picture.width; }
+      if (picture.height !== undefined) { copy.height = picture.height; }
+      if (picture.reference !== undefined) { copy.reference = picture.reference; }
+      if (preview && picture.draftImageSource !== undefined) { copy.draftImageSource = picture.draftImageSource; }
+      parked.picture = copy;
+    }
+    return parked;
+  }
+
+  private handoffRestoreAttachment(parked: DesktopHandoffParkedAttachment): DesktopDraftAttachment {
+    const file: DesktopDraftAttachment = { receiptId: parked.receiptId, name: parked.name,
+      bytes: parked.bytes, mediaType: parked.mediaType };
+    const picture = parked.picture;
+    if (picture !== undefined) {
+      const restored: DesktopMediaAttachment = { id: picture.id, name: picture.name, bytes: picture.bytes,
+        image: picture.image };
+      if (picture.width !== undefined) { restored.width = picture.width; }
+      if (picture.height !== undefined) { restored.height = picture.height; }
+      if (picture.reference !== undefined) { restored.reference = picture.reference; }
+      if (picture.draftImageSource !== undefined) { restored.draftImageSource = picture.draftImageSource; }
+      file.picture = restored;
+    }
+    return file;
+  }
+
+  /**
+   * 切去 WebUI 前暂存可见会话的附件与等待发送。WebUI 带不走这两类内容，
+   * 但窗口共享 LocalStorage 能让重建后的原生页把它们恢复出来，而不是随
+   * 页面销毁一起丢失。
+   */
+  private parkHandoffState(session: string): boolean {
+    this.handoffParking = false;
+    this.handoffPark = '';
+    if (!session) { return false; }
+    const waiting = this.draftSend.phase() === DesktopDraftSendPhase.Waiting;
+    const view = waiting ? this.draftSend.view() : undefined;
+    const pendingDraft = view?.sentDraft;
+    const attachments = this.draftSendAttachments(session);
+    if (attachments.length === 0 && pendingDraft === undefined) { return false; }
+    const parked: DesktopHandoffPark = { host: this.hostUrl, sessionId: session, attachments: [] };
+    for (const file of attachments) { parked.attachments.push(this.handoffParkAttachment(file, true)); }
+    if (pendingDraft !== undefined && view !== undefined) {
+      const pending: DesktopHandoffParkedSend = { draft: pendingDraft, attachmentIds: view.sentAttachmentIds };
+      parked.pendingSend = pending;
+    }
+    let encoded = encodeDesktopHandoffPark(parked);
+    if (!encoded) {
+      parked.attachments = [];
+      for (const file of attachments) { parked.attachments.push(this.handoffParkAttachment(file, false)); }
+      encoded = encodeDesktopHandoffPark(parked);
+    }
+    if (!encoded) { return false; }
+    this.handoffPark = encoded;
+    this.handoffParking = true;
+    return true;
+  }
+
+  private handoffSessionMatches(webId: string, nativeId: string): boolean {
+    if (!webId || !nativeId) { return false; }
+    if (webId === nativeId) { return true; }
+    if (!webId.startsWith('session-') && 'session-' + webId === nativeId) { return true; }
+    return webId.startsWith('session-') && webId.slice('session-'.length) === nativeId;
+  }
+
+  private restoreHandoffPark(returned: DesktopNativeDestination | undefined,
+    selection: DesktopNativeDestination | undefined): void {
+    const encoded = this.handoffPark;
+    this.handoffPark = '';
+    this.handoffPendingSend = undefined;
+    this.handoffPendingSession = '';
+    if (!encoded) { return; }
+    const park = readDesktopHandoffPark(encoded);
+    if (park === undefined || park.host !== this.hostUrl || !park.sessionId) { return; }
+    if (park.attachments.length > 0) {
+      const existing = park.sessionId === this.sessionId ? this.attachments :
+        (this.attachmentsBySession.get(park.sessionId) ?? []);
+      const merged: DesktopDraftAttachment[] = existing.slice();
+      const seen: Set<string> = new Set<string>();
+      for (const file of merged) { if (file.receiptId) { seen.add(file.receiptId); } }
+      for (const parkedFile of park.attachments) {
+        if (seen.has(parkedFile.receiptId)) { continue; }
+        seen.add(parkedFile.receiptId);
+        merged.push(this.handoffRestoreAttachment(parkedFile));
+      }
+      this.setAttachments(park.sessionId, merged);
+    }
+    const pending = park.pendingSend;
+    if (pending === undefined || returned === undefined || selection === undefined ||
+      returned.host !== this.hostUrl || returned.draft === undefined ||
+      returned.draft !== pending.draft.text ||
+      !this.handoffSessionMatches(selection.sessionId, park.sessionId)) { return; }
+    this.handoffPendingSend = pending;
+    this.handoffPendingSession = park.sessionId;
+  }
+
+  private takeHandoffPendingSend(): DesktopDraftSendDecision {
+    const pending = this.handoffPendingSend;
+    if (pending === undefined) { return DesktopDraftSendDecision.Ignore; }
+    const session = this.workbenchSessionId();
+    if (!session) { return DesktopDraftSendDecision.Ignore; }
+    if (session !== this.handoffPendingSession) {
+      // Startup can briefly expose the seed target before the restored selection settles.
+      if (!this.ready && (!this.sessionId || this.sessionId === this.handoffPendingSession)) {
+        return DesktopDraftSendDecision.Ignore;
+      }
+      this.handoffPendingSend = undefined;
+      this.handoffPendingSession = '';
+      return DesktopDraftSendDecision.Ignore;
+    }
+    const draft = this.workbenchDraft(session);
+    if (draft.text !== pending.draft.text) {
+      if (!this.ready) { return DesktopDraftSendDecision.Ignore; }
+      this.handoffPendingSend = undefined;
+      this.handoffPendingSession = '';
+      return DesktopDraftSendDecision.Ignore;
+    }
+    const receiptIds = this.draftSendReceiptIds(session);
+    const missing = pending.attachmentIds.some((id: string): boolean => !receiptIds.includes(id));
+    if (missing) {
+      this.handoffPendingSend = undefined;
+      this.handoffPendingSession = '';
+      return DesktopDraftSendDecision.Ignore;
+    }
+    if (!this.draftSendTarget().token) { return DesktopDraftSendDecision.Ignore; }
+    this.handoffPendingSend = undefined;
+    this.handoffPendingSession = '';
+    return this.draftSend.restoreWaiting(pending.draft, pending.attachmentIds);
   }
 
   /**
@@ -7720,6 +7867,7 @@ struct DesktopWorkspace {
       preference.remember(destination.terminalShell);
     }
     const selection = destination?.preserveSession === true ? undefined : destination;
+    if (!this.switching) { this.restoreHandoffPark(returned, selection); }
     const schedule = destination?.schedule;
     const plugin = schedule === undefined ? destination?.plugin : undefined;
     const byMember = new Map<string, DesktopWorkspaceGroup>();
@@ -7758,7 +7906,11 @@ struct DesktopWorkspace {
          * 输入框是空的（提示还停在「已恢复上次草稿」的旧状态）。
          */
         const draftSession = this.resolveSessionId(selection.sessionId);
-        const webDraft: DesktopComposerDraft = { text: returned.draft, references: [] };
+        const existing = this.draftStore().read(returned.host, draftSession);
+        const webReferences: DesktopDraftReference[] = returned.draftReferences ?? [];
+        const references = existing.text === returned.draft ?
+          mergeDesktopDraftReferences(webReferences, existing.references) : webReferences;
+        const webDraft: DesktopComposerDraft = { text: returned.draft, references: references };
         this.draftStore().write(returned.host, draftSession, webDraft);
       }
       if (returned?.scrollRatio !== undefined) { this.webScrollRestoreRatio = returned.scrollRatio; }
@@ -11646,6 +11798,10 @@ struct DesktopWorkspace {
       this.resetSessionFeedbackNotices();
       this.closeImagePreview();
       this.draft = this.readDraft(session.id);
+      if (this.handoffPendingSession && this.handoffPendingSession !== session.id) {
+        this.handoffPendingSend = undefined;
+        this.handoffPendingSession = '';
+      }
       this.transcriptAnchorFirst = -1;
       this.transcriptAnchorCount = 0;
       this.attachments = this.attachmentsBySession.get(session.id) ?? [];
@@ -15604,16 +15760,21 @@ struct DesktopWorkspace {
     const visibleSession = this.workbenchSessionId();
     const visibleDraft = this.workbenchDraft(visibleSession);
     const waitingSend = this.draftSend.phase() === DesktopDraftSendPhase.Waiting;
-    // 文字草稿会随交接一起带进 WebUI；只有引用、附件、待发送这类无法跨端还原的内容才需要确认。
+    // 文字与可识别的引用/引用块/前导命令会随交接带进 WebUI；技能引用在 WebUI 是纯文本，
+    // 无法表示的范围、附件和等待发送仍需切换前确认。
     const carriesDraft = !leaveExperiment && session.length > 0 && session === visibleSession &&
-      visibleDraft.text.length > 0 && visibleDraft.text.length <= 200000;
+      visibleDraft.text.trim().length > 0 && visibleDraft.text.length <= HANDOFF_DRAFT_LIMIT;
+    const handoffDraft = carriesDraft ?
+      buildDesktopHandoffWebDraft(visibleDraft.text, visibleDraft.references) : undefined;
+    const unportableReferences = carriesDraft ?
+      (handoffDraft?.unportable ?? 0) : visibleDraft.references.length;
     // 界面位置按「首个可见条目的相对位置」折算成 0–1 的比例：两端列表的消息粒度不同
     // （原生按 transcript 块、WebUI 按 DOM 行），只能按比例对齐到相近的一段。
     const carriesAnchor = !leaveExperiment && session.length > 0 && session === visibleSession &&
       this.transcriptAnchorCount > 1 && this.transcriptAnchorFirst >= 0;
-    if (visibleDraft.references.length > 0 ||
+    if (unportableReferences > 0 ||
       this.draftSendAttachments(visibleSession).length > 0 || waitingSend ||
-      (visibleDraft.text.length > 0 && !carriesDraft)) {
+      (visibleDraft.text.trim().length > 0 && !carriesDraft)) {
       this.webSwitchConfirming = true;
       try {
         let message = this.accessibilityLabel($r('app.string.desktop_web_switch_draft_message'));
@@ -15649,7 +15810,10 @@ struct DesktopWorkspace {
       bundle: plugin?.kind === 'package' ? plugin.name : '', plugin: plugin, cordis: cordis, settings: settings,
       schedule: schedule, terminalShell: terminalShell
     };
-    if (carriesDraft) { target.draft = visibleDraft.text; }
+    if (carriesDraft) {
+      target.draft = visibleDraft.text;
+      if (visibleDraft.references.length > 0) { target.draftReferences = visibleDraft.references; }
+    }
     if (carriesAnchor) {
       target.scrollRatio = Math.min(1, Math.max(0, this.transcriptAnchorFirst / (this.transcriptAnchorCount - 1)));
     }
@@ -15672,6 +15836,7 @@ struct DesktopWorkspace {
           this.nativeSelectionVersion !== selection) { throw new Error('工作台已变更'); }
       }
       this.webHandoff = leaveExperiment && terminalShell === undefined ? '' : JSON.stringify(target);
+      this.parkHandoffState(visibleSession);
       hilog.warn(DOMAIN, TAG, 'DSHM-TRACE 从 ArkUI 打开 WebUI');
       await ui.getRouter().replaceUrl({ url: WEB_WORKSPACE_PAGE });
     } catch (_) {
@@ -15679,6 +15844,8 @@ struct DesktopWorkspace {
         await setDesktopWorkspaceEnabled(context, true).catch((): void => {});
       }
       this.webHandoff = '';
+      this.handoffPark = '';
+      this.handoffParking = false;
       this.switching = false;
       // R40-1：切页失败回到工作台后补排空闲预热（switching 门禁已解除）。
       this.prewarmTimingLog('prewarm.opportunity', 'reason=switch-cancelled');

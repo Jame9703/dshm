@@ -1,6 +1,9 @@
 import { getArray, getBoolean, getField, getNumber, getRecord, getString, parseJson } from 'connection';
 import { desktopPluginSectionId, PLUGIN_SECTION_ID_PREFIX, registeredDesktopPluginSection, validDesktopPluginSectionId }
   from './DesktopPluginSections';
+import { desktopNormalizeDraftCommand } from './DesktopDraftReferences';
+import type { DesktopComposerDraft, DesktopDraftReference } from './DesktopDraftReferences';
+import { desktopQuoteLabel, desktopQuoteWire } from './DesktopMessageQuotes';
 
 export interface DesktopHandoffSubagent {
   parentSessionId: string;
@@ -76,6 +79,8 @@ export interface DesktopWebDestination {
   bundle: string;
   /** 输入框里已提交的文字；切换后由 WebUI 恢复成该会话的草稿。 */
   draft?: string;
+  /** 原生草稿里的引用范围；切换前按 WebUI 草稿格式写入对应会话。 */
+  draftReferences?: DesktopDraftReference[];
   /** 会话列表的滚动位置（0–1）：首个可见条目的相对位置，切换后按比例还原。 */
   scrollRatio?: number;
   terminalShell?: string;
@@ -93,6 +98,8 @@ export interface DesktopNativeDestination {
   mode: string;
   /** WebUI 输入框里的文字；回到原生后落进该会话的草稿库。 */
   draft?: string;
+  /** WebUI 草稿里可映射回原生模型的引用范围。 */
+  draftReferences?: DesktopDraftReference[];
   /** WebUI 会话列表的滚动位置（0–1）；回到原生后按比例还原。 */
   scrollRatio?: number;
   terminalShell?: string;
@@ -149,8 +156,12 @@ export interface DesktopWebContext {
   hasDraft?: boolean;
   /** WebUI 当前会话输入框里的文字（可带回原生）。 */
   draft?: string;
-  /** 该草稿里的引用条数；引用无法跨端还原，据此决定是否需要提示。 */
+  /** WebUI 草稿里的引用条数（兼容计数；真正能否还原看 unportableReferences）。 */
   draftReferences?: number;
+  /** WebUI 草稿里无法映射回原生模型的引用/引用块条数，据此决定是否需要提示。 */
+  unportableReferences?: number;
+  /** WebUI 输入区当前可见的待发送附件（WebUI 附件只在页面内存里，无法跨端带回）。 */
+  hasDraftAttachments?: boolean;
 }
 
 function readPluginLocation(value?: Object): DesktopPluginLocation | undefined {
@@ -192,7 +203,17 @@ function readHandoffAncestors(values: Object[] | undefined, childId: string, par
   return ancestors;
 }
 
-const HANDOFF_DRAFT_LIMIT: number = 200000;
+export const HANDOFF_DRAFT_LIMIT: number = 200000;
+const HANDOFF_REFERENCE_LIMIT: number = 2048;
+const HANDOFF_LABEL_LIMIT: number = 4096;
+const HANDOFF_ATTACHMENT_LIMIT: number = 64;
+const HANDOFF_PARK_LIMIT: number = 16000000;
+const HANDOFF_REFERENCE_KINDS: Set<string> = new Set<string>(['file', 'directory', 'session', 'skill', 'quote', 'command']);
+// WebUI user-text 引用规则同款：@[label](dsh-session:<base64url>) 与 /<non-space>。
+const HANDOFF_SESSION_MENTION: RegExp = new RegExp('^@\\[[^\\]\\r\\n]+\\]\\(dsh-session:[A-Za-z0-9_-]+\\)$');
+const HANDOFF_COMMAND_TOKEN: RegExp = new RegExp('^/\\S+$');
+const HANDOFF_MENTION_CONTROL: RegExp = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f]');
+const HANDOFF_TRAILING_PUNCTUATION: RegExp = new RegExp('[.,;:!?，。；：！？]$');
 
 function readHandoffDraft(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 && value.length <= HANDOFF_DRAFT_LIMIT ? value : undefined;
@@ -200,6 +221,431 @@ function readHandoffDraft(value: string | undefined): string | undefined {
 
 function readHandoffScrollRatio(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
+}
+
+export interface DesktopHandoffWebReference {
+  source: string;
+  ref: string;
+  offset: number;
+  length: number;
+  label: string;
+  appearance: string;
+  clipboardText: string;
+}
+
+export interface DesktopHandoffWebQuote {
+  offset: number;
+  length: number;
+  text: string;
+}
+
+export interface DesktopHandoffWebCommand {
+  token: string;
+}
+
+export interface DesktopHandoffWebSnapshot {
+  text: string;
+  references: DesktopHandoffWebReference[];
+  quotes?: DesktopHandoffWebQuote[];
+  command?: DesktopHandoffWebCommand;
+}
+
+export interface DesktopHandoffWebDraft {
+  snapshot: DesktopHandoffWebSnapshot;
+  unportable: number;
+}
+
+export interface DesktopHandoffDraftTransfer {
+  references: DesktopDraftReference[];
+  unportable: number;
+}
+
+export interface DesktopHandoffParkedPicture {
+  id: string;
+  name: string;
+  bytes: number;
+  image: boolean;
+  width?: number;
+  height?: number;
+  reference?: Object;
+  draftImageSource?: string;
+}
+
+export interface DesktopHandoffParkedAttachment {
+  receiptId: string;
+  name: string;
+  bytes: number;
+  mediaType: string;
+  picture?: DesktopHandoffParkedPicture;
+}
+
+export interface DesktopHandoffParkedSend {
+  draft: DesktopComposerDraft;
+  attachmentIds: string[];
+}
+
+export interface DesktopHandoffPark {
+  host: string;
+  sessionId: string;
+  attachments: DesktopHandoffParkedAttachment[];
+  pendingSend?: DesktopHandoffParkedSend;
+}
+
+interface DesktopHandoffParkedId {
+  value: string;
+}
+
+interface DesktopHandoffParkedSendRecord {
+  draft: DesktopComposerDraft;
+  attachmentIds: DesktopHandoffParkedId[];
+}
+
+interface DesktopHandoffParkRecord {
+  host: string;
+  sessionId: string;
+  attachments: DesktopHandoffParkedAttachment[];
+  pendingSend?: DesktopHandoffParkedSendRecord;
+}
+
+function handoffMentionValid(kind: string, token: string): boolean {
+  if (!token || token.length > HANDOFF_LABEL_LIMIT || HANDOFF_MENTION_CONTROL.test(token)) { return false; }
+  if (kind === 'session') { return HANDOFF_SESSION_MENTION.test(token); }
+  if (kind !== 'file' && kind !== 'directory') { return false; }
+  if (!token.startsWith('@') || token.startsWith('@[')) { return false; }
+  let path: string = '';
+  if (token.startsWith('@"')) {
+    if (token.length <= 3 || !token.endsWith('"') || token.slice(2, -1).indexOf('"') >= 0) { return false; }
+    path = token.slice(2, -1);
+  } else {
+    if (new RegExp('[\\s"]').test(token) || HANDOFF_TRAILING_PUNCTUATION.test(token)) { return false; }
+    path = token.slice(1);
+  }
+  if (!path || path.length > HANDOFF_LABEL_LIMIT) { return false; }
+  return kind === 'directory' ? path.endsWith('/') : !path.endsWith('/');
+}
+
+function handoffMentionBoundary(kind: string, text: string, offset: number): boolean {
+  if (kind === 'session') { return true; }
+  return offset === 0 || /\s/.test(text.charAt(offset - 1));
+}
+
+function handoffQuoteExcerpt(wire: string): string | undefined {
+  if (!wire || wire.length > HANDOFF_DRAFT_LIMIT || wire.indexOf('\r') >= 0) { return undefined; }
+  const lines: string[] = wire.split('\n');
+  const textLines: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith('> ')) { return undefined; }
+    textLines.push(line.slice(2));
+  }
+  const text: string = textLines.join('\n');
+  if (text.trim().length === 0) { return undefined; }
+  return desktopQuoteWire(text) === wire ? text : undefined;
+}
+
+/**
+ * 把原生草稿映射成 WebUI 持久草稿格式。文件/目录/会话引用、引用块和行首命令按
+ * WebUI 的校验规则生成；技能引用在 WebUI 本来就是纯文本，其余无法表示的范围计入
+ * unportable 供切换前提示，文字本身仍完整保留。
+ */
+export function buildDesktopHandoffWebDraft(text: string, references: DesktopDraftReference[]): DesktopHandoffWebDraft {
+  const snapshot: DesktopHandoffWebSnapshot = { text: text, references: [] };
+  if (!text || text.length > HANDOFF_DRAFT_LIMIT) {
+    return { snapshot: snapshot, unportable: references.length };
+  }
+  const sorted: DesktopDraftReference[] = references.slice();
+  sorted.sort((left: DesktopDraftReference, right: DesktopDraftReference): number =>
+    left.start - right.start || left.end - right.end);
+  const webReferences: DesktopHandoffWebReference[] = [];
+  const quotes: DesktopHandoffWebQuote[] = [];
+  let commandToken: string = '';
+  let cursor: number = 0;
+  let unportable: number = 0;
+  for (const reference of sorted) {
+    const validSpan: boolean = Number.isSafeInteger(reference.start) && Number.isSafeInteger(reference.end) &&
+      reference.start >= 0 && reference.end > reference.start && reference.end <= text.length &&
+      reference.start >= cursor;
+    if (!validSpan) { unportable += 1; continue; }
+    const token: string = text.slice(reference.start, reference.end);
+    if (reference.kind === 'command') {
+      if (reference.start !== 0 || commandToken.length > 0 || !HANDOFF_COMMAND_TOKEN.test(token) ||
+        reference.label !== token) { unportable += 1; continue; }
+      commandToken = token;
+      cursor = reference.end;
+      continue;
+    }
+    if (commandToken.length > 0 && reference.start < commandToken.length) { unportable += 1; continue; }
+    if (reference.kind === 'file' || reference.kind === 'directory' || reference.kind === 'session') {
+      if (!handoffMentionValid(reference.kind, token) ||
+        !handoffMentionBoundary(reference.kind, text, reference.start) ||
+        reference.label.length > HANDOFF_LABEL_LIMIT ||
+        webReferences.length + quotes.length >= HANDOFF_REFERENCE_LIMIT) {
+        unportable += 1;
+        cursor = reference.end;
+        continue;
+      }
+      const label: string = reference.label.length > 0 ? reference.label : token;
+      const appearance: string = reference.kind === 'file' ? 'file' :
+        reference.kind === 'directory' ? 'folder' : 'session';
+      webReferences.push({ source: 'reference', ref: token, offset: reference.start,
+        length: reference.end - reference.start, label: label, appearance: appearance, clipboardText: token });
+      cursor = reference.end;
+      continue;
+    }
+    if (reference.kind === 'quote') {
+      const excerpt = handoffQuoteExcerpt(token);
+      if (excerpt === undefined || webReferences.length + quotes.length >= HANDOFF_REFERENCE_LIMIT) {
+        unportable += 1;
+        cursor = reference.end;
+        continue;
+      }
+      quotes.push({ offset: reference.start, length: reference.end - reference.start, text: excerpt });
+      cursor = reference.end;
+      continue;
+    }
+    if (reference.kind === 'skill') {
+      // WebUI 的技能引用本身就是普通 /name 文本；文字不丢，文本未变返回时原生 chip 由合并逻辑保留。
+      cursor = reference.end;
+      continue;
+    }
+    unportable += 1;
+    cursor = reference.end;
+  }
+  snapshot.references = webReferences;
+  if (quotes.length > 0) { snapshot.quotes = quotes; }
+  if (commandToken.length > 0) { snapshot.command = { token: commandToken }; }
+  return { snapshot: snapshot, unportable: unportable };
+}
+
+/**
+ * 把 WebUI 草稿里的引用/引用块/命令严格映射回原生草稿引用范围；畸形或不属于
+ * 原生模型的内容计入 unportable，不冒险写入原生草稿库。
+ */
+export function readDesktopHandoffDraftTransfer(text: string, rawReferences: Object[] | undefined,
+  rawQuotes: Object[] | undefined, rawCommand: Object | undefined): DesktopHandoffDraftTransfer {
+  const spans: DesktopDraftReference[] = [];
+  let unportable: number = 0;
+  if (!text || text.length > HANDOFF_DRAFT_LIMIT) {
+    return { references: spans, unportable: (rawReferences?.length ?? 0) + (rawQuotes?.length ?? 0) +
+      (rawCommand !== undefined ? 1 : 0) };
+  }
+  let commandEnd: number = 0;
+  if (rawCommand !== undefined) {
+    const token = getString(rawCommand, 'token');
+    const spelling: string = token !== undefined ? token.trimEnd() : '';
+    if (token !== undefined && token.length <= HANDOFF_LABEL_LIMIT && spelling.length > 0 &&
+      HANDOFF_COMMAND_TOKEN.test(spelling) && text.startsWith(spelling)) {
+      spans.push({ start: 0, end: spelling.length, kind: 'command', label: spelling });
+      commandEnd = spelling.length;
+    } else {
+      unportable += 1;
+    }
+  }
+  for (const raw of rawReferences ?? []) {
+    if (spans.length >= HANDOFF_REFERENCE_LIMIT) { unportable += 1; continue; }
+    const source = getString(raw, 'source');
+    const ref = getString(raw, 'ref');
+    const offset = getNumber(raw, 'offset');
+    const length = getNumber(raw, 'length');
+    const label = getString(raw, 'label');
+    const appearance = getString(raw, 'appearance');
+    const clipboardText = getString(raw, 'clipboardText');
+    const kind: string = source === 'reference' && appearance === 'file' ? 'file' :
+      source === 'reference' && appearance === 'folder' ? 'directory' :
+      source === 'reference' && appearance === 'session' ? 'session' : '';
+    if (getBoolean(raw, 'invalid') === true || !kind || ref === undefined || clipboardText === undefined ||
+      label === undefined || offset === undefined ||
+      length === undefined || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 ||
+      length <= 0 || offset + length > text.length || length !== clipboardText.length || ref !== clipboardText ||
+      text.slice(offset, offset + length) !== clipboardText || !handoffMentionValid(kind, clipboardText) ||
+      !handoffMentionBoundary(kind, text, offset) ||
+      label.length > HANDOFF_LABEL_LIMIT || clipboardText.length > HANDOFF_LABEL_LIMIT ||
+      offset < commandEnd) {
+      unportable += 1;
+      continue;
+    }
+    spans.push({ start: offset, end: offset + length, kind: kind, label: label.length > 0 ? label : clipboardText });
+  }
+  for (const raw of rawQuotes ?? []) {
+    if (spans.length >= HANDOFF_REFERENCE_LIMIT) { unportable += 1; continue; }
+    const offset = getNumber(raw, 'offset');
+    const length = getNumber(raw, 'length');
+    const quoteText = getString(raw, 'text');
+    if (offset === undefined || length === undefined || quoteText === undefined || !Number.isSafeInteger(offset) ||
+      !Number.isSafeInteger(length) || offset < 0 || length <= 0 || offset + length > text.length ||
+      quoteText.trim().length === 0 || quoteText.length > HANDOFF_DRAFT_LIMIT || offset < commandEnd) {
+      unportable += 1;
+      continue;
+    }
+    const wire: string = desktopQuoteWire(quoteText);
+    if (wire.length !== length || text.slice(offset, offset + length) !== wire) {
+      unportable += 1;
+      continue;
+    }
+    spans.push({ start: offset, end: offset + length, kind: 'quote', label: desktopQuoteLabel(quoteText) });
+  }
+  spans.sort((left: DesktopDraftReference, right: DesktopDraftReference): number =>
+    left.start - right.start || left.end - right.end);
+  const valid: DesktopDraftReference[] = [];
+  let cursor: number = 0;
+  for (const span of spans) {
+    if (span.start < cursor || span.end <= span.start || span.end > text.length) {
+      unportable += 1;
+      continue;
+    }
+    valid.push(span);
+    cursor = span.end;
+  }
+  const normalized = desktopNormalizeDraftCommand({ text: text, references: valid });
+  if (normalized.references.length !== valid.length) { unportable += valid.length - normalized.references.length; }
+  return { references: normalized.references, unportable: unportable };
+}
+
+function desktopHandoffCopyDraft(draft: DesktopComposerDraft): DesktopComposerDraft {
+  const references: DesktopDraftReference[] = [];
+  for (const reference of draft.references) {
+    references.push({ start: reference.start, end: reference.end, kind: reference.kind, label: reference.label });
+  }
+  const copy: DesktopComposerDraft = { text: draft.text, references: references };
+  if (draft.recalledSequence !== undefined) { copy.recalledSequence = draft.recalledSequence; }
+  return copy;
+}
+
+function readHandoffReferenceList(raws: Object[] | undefined, text: string): DesktopDraftReference[] | undefined {
+  if (raws === undefined || raws.length > HANDOFF_REFERENCE_LIMIT) { return undefined; }
+  const references: DesktopDraftReference[] = [];
+  let lastEnd: number = 0;
+  for (const raw of raws) {
+    const start = getNumber(raw, 'start');
+    const end = getNumber(raw, 'end');
+    const kind = getString(raw, 'kind');
+    const label = getString(raw, 'label');
+    if (start === undefined || end === undefined || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start < lastEnd || end <= start || end > text.length || kind === undefined || !HANDOFF_REFERENCE_KINDS.has(kind) ||
+      label === undefined || label.length > HANDOFF_LABEL_LIMIT) { return undefined; }
+    references.push({ start: start, end: end, kind: kind, label: label });
+    lastEnd = end;
+  }
+  return references;
+}
+
+function readDesktopHandoffDraft(value: Object | undefined): DesktopComposerDraft | undefined {
+  if (value === undefined) { return undefined; }
+  const text = getString(value, 'text');
+  if (text === undefined || text.length > HANDOFF_DRAFT_LIMIT) { return undefined; }
+  const references = readHandoffReferenceList(getArray(value, 'references'), text);
+  if (references === undefined) { return undefined; }
+  const normalized = desktopNormalizeDraftCommand({ text: text, references: references });
+  return { text: normalized.text, references: normalized.references };
+}
+
+function readDesktopHandoffParkedAttachment(raw: Object): DesktopHandoffParkedAttachment | undefined {
+  const receiptId = getString(raw, 'receiptId');
+  const name = getString(raw, 'name');
+  const bytes = getNumber(raw, 'bytes');
+  const mediaType = getString(raw, 'mediaType');
+  if (!receiptId || receiptId.length > HANDOFF_LABEL_LIMIT || name === undefined || name.length > HANDOFF_LABEL_LIMIT ||
+    bytes === undefined || !Number.isFinite(bytes) || bytes < 0 || mediaType === undefined ||
+    mediaType.length > HANDOFF_LABEL_LIMIT) { return undefined; }
+  const attachment: DesktopHandoffParkedAttachment = { receiptId: receiptId, name: name, bytes: bytes,
+    mediaType: mediaType };
+  const rawPicture = getRecord(raw, 'picture');
+  if (rawPicture !== undefined) {
+    const id = getString(rawPicture, 'id');
+    const pictureName = getString(rawPicture, 'name');
+    const pictureBytes = getNumber(rawPicture, 'bytes');
+    const image = getBoolean(rawPicture, 'image');
+    if (id && id.length <= HANDOFF_LABEL_LIMIT && pictureName !== undefined &&
+      pictureName.length <= HANDOFF_LABEL_LIMIT && pictureBytes !== undefined && Number.isFinite(pictureBytes) &&
+      pictureBytes >= 0 && image !== undefined) {
+      const picture: DesktopHandoffParkedPicture = { id: id, name: pictureName, bytes: pictureBytes, image: image };
+      const width = getNumber(rawPicture, 'width');
+      if (width !== undefined && Number.isFinite(width)) { picture.width = width; }
+      const height = getNumber(rawPicture, 'height');
+      if (height !== undefined && Number.isFinite(height)) { picture.height = height; }
+      const reference = getRecord(rawPicture, 'reference');
+      if (reference !== undefined) { picture.reference = reference; }
+      const source = getString(rawPicture, 'draftImageSource');
+      if (source !== undefined && source.length <= HANDOFF_PARK_LIMIT) { picture.draftImageSource = source; }
+      attachment.picture = picture;
+    }
+  }
+  return attachment;
+}
+
+export function encodeDesktopHandoffPark(park: DesktopHandoffPark): string {
+  if (!park.host || !park.sessionId || park.host.length > HANDOFF_LABEL_LIMIT ||
+    park.sessionId.length > HANDOFF_LABEL_LIMIT || park.attachments.length > HANDOFF_ATTACHMENT_LIMIT) {
+    return '';
+  }
+  for (const attachment of park.attachments) {
+    if (!attachment.receiptId || attachment.receiptId.length > HANDOFF_LABEL_LIMIT ||
+      attachment.name.length > HANDOFF_LABEL_LIMIT || attachment.mediaType.length > HANDOFF_LABEL_LIMIT ||
+      !Number.isFinite(attachment.bytes) || attachment.bytes < 0) { return ''; }
+    const picture = attachment.picture;
+    if (picture !== undefined && (!picture.id || picture.id.length > HANDOFF_LABEL_LIMIT ||
+      picture.name.length > HANDOFF_LABEL_LIMIT || !Number.isFinite(picture.bytes) || picture.bytes < 0 ||
+      (picture.draftImageSource !== undefined && picture.draftImageSource.length > HANDOFF_PARK_LIMIT))) {
+      return '';
+    }
+  }
+  const record: DesktopHandoffParkRecord = { host: park.host, sessionId: park.sessionId,
+    attachments: park.attachments };
+  if (park.pendingSend !== undefined) {
+    const draft = park.pendingSend.draft;
+    if (draft.text.length > HANDOFF_DRAFT_LIMIT || draft.references.length > HANDOFF_REFERENCE_LIMIT ||
+      park.pendingSend.attachmentIds.length > HANDOFF_ATTACHMENT_LIMIT) { return ''; }
+    for (const reference of draft.references) {
+      if (!Number.isSafeInteger(reference.start) || !Number.isSafeInteger(reference.end) ||
+        reference.start < 0 || reference.end <= reference.start || reference.end > draft.text.length ||
+        !HANDOFF_REFERENCE_KINDS.has(reference.kind) || reference.label.length > HANDOFF_LABEL_LIMIT) {
+        return '';
+      }
+    }
+    const ids: DesktopHandoffParkedId[] = [];
+    for (const id of park.pendingSend.attachmentIds) {
+      if (!id || id.length > HANDOFF_LABEL_LIMIT) { return ''; }
+      ids.push({ value: id });
+    }
+    record.pendingSend = { draft: desktopHandoffCopyDraft(draft), attachmentIds: ids };
+  }
+  try {
+    const encoded: string = JSON.stringify(record);
+    return encoded.length <= HANDOFF_PARK_LIMIT ? encoded : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+export function readDesktopHandoffPark(value: string): DesktopHandoffPark | undefined {
+  if (!value || value.length > HANDOFF_PARK_LIMIT) { return undefined; }
+  const raw = parseJson(value);
+  const host = getString(raw, 'host');
+  const sessionId = getString(raw, 'sessionId');
+  if (!host || !sessionId || host.length > HANDOFF_LABEL_LIMIT || sessionId.length > HANDOFF_LABEL_LIMIT) {
+    return undefined;
+  }
+  const attachments: DesktopHandoffParkedAttachment[] = [];
+  for (const item of getArray(raw, 'attachments') ?? []) {
+    if (attachments.length >= HANDOFF_ATTACHMENT_LIMIT) { break; }
+    const attachment = readDesktopHandoffParkedAttachment(item);
+    if (attachment !== undefined) { attachments.push(attachment); }
+  }
+  const park: DesktopHandoffPark = { host: host, sessionId: sessionId, attachments: attachments };
+  const rawPending = getRecord(raw, 'pendingSend');
+  if (rawPending !== undefined) {
+    const draft = readDesktopHandoffDraft(getRecord(rawPending, 'draft'));
+    const ids: string[] = [];
+    if (draft !== undefined) {
+      for (const item of getArray(rawPending, 'attachmentIds') ?? []) {
+        const id = getString(item, 'value');
+        if (id && !ids.includes(id)) { ids.push(id); }
+      }
+      if (ids.length <= HANDOFF_ATTACHMENT_LIMIT) {
+        park.pendingSend = { draft: draft, attachmentIds: ids };
+      }
+    }
+  }
+  return park;
 }
 
 export function readDesktopWebDestination(value: string): DesktopWebDestination | undefined {
@@ -211,7 +657,11 @@ export function readDesktopWebDestination(value: string): DesktopWebDestination 
     workspaceId: getString(raw, 'workspaceId') ?? '', action: getString(raw, 'action') ?? '',
     bundle: getString(raw, 'bundle') ?? '' };
   const draft = readHandoffDraft(getString(raw, 'draft'));
-  if (draft !== undefined) { destination.draft = draft; }
+  if (draft !== undefined) {
+    destination.draft = draft;
+    const references = readHandoffReferenceList(getArray(raw, 'draftReferences'), draft);
+    if (references !== undefined && references.length > 0) { destination.draftReferences = references; }
+  }
   const ratio = readHandoffScrollRatio(getNumber(raw, 'scrollRatio'));
   if (ratio !== undefined) { destination.scrollRatio = ratio; }
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
@@ -263,7 +713,11 @@ export function readDesktopNativeDestination(value: string): DesktopNativeDestin
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId,
     parentId: getString(raw, 'parentId') ?? '', mode: getString(raw, 'mode') ?? '' };
   const draft = readHandoffDraft(getString(raw, 'draft'));
-  if (draft !== undefined) { destination.draft = draft; }
+  if (draft !== undefined) {
+    destination.draft = draft;
+    const references = readHandoffReferenceList(getArray(raw, 'draftReferences'), draft);
+    if (references !== undefined && references.length > 0) { destination.draftReferences = references; }
+  }
   const ratio = readHandoffScrollRatio(getNumber(raw, 'scrollRatio'));
   if (ratio !== undefined) { destination.scrollRatio = ratio; }
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
@@ -300,8 +754,16 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   const draft = readHandoffDraft(getString(raw, 'draft'));
   const scrollRatio = readHandoffScrollRatio(getNumber(raw, 'scrollRatio'));
   const referenceCount = getNumber(raw, 'draftReferences');
-  const draftReferences = referenceCount !== undefined && Number.isSafeInteger(referenceCount) && referenceCount >= 0 ?
+  const legacyReferences = referenceCount !== undefined && Number.isSafeInteger(referenceCount) && referenceCount >= 0 ?
     referenceCount : undefined;
+  const rawReferences = getArray(raw, 'references');
+  const rawQuotes = getArray(raw, 'quotes');
+  const rawCommand = getRecord(raw, 'command');
+  const transferArrays = rawReferences !== undefined || rawQuotes !== undefined || rawCommand !== undefined;
+  const transfer = readDesktopHandoffDraftTransfer(draft ?? '', rawReferences, rawQuotes, rawCommand);
+  const draftReferences = legacyReferences ?? transfer.references.length + transfer.unportable;
+  const unportableReferences = transfer.unportable + (transferArrays ? 0 : (legacyReferences ?? 0));
+  const hasDraftAttachments = getBoolean(raw, 'hasDraftAttachments') === true;
   const preference = getString(raw, 'appearance');
   const appearance = preference === 'light' || preference === 'dark' ? preference : 'system';
   const plugin = readPluginLocation(getRecord(raw, 'plugin'));
@@ -311,7 +773,8 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
     (registeredDesktopPluginSection(host, webSection) ? PLUGIN_SECTION_ID_PREFIX + webSection : '');
   const schedule = readScheduleLocation(getRecord(raw, 'schedule'));
   const fallback: DesktopWebContext = { appearance: appearance, hasDraft: hasDraft, draft: draft,
-    draftReferences: draftReferences };
+    draftReferences: draftReferences, unportableReferences: unportableReferences,
+    hasDraftAttachments: hasDraftAttachments };
   const terminalShell = desktopTerminalShellHint(getString(raw, 'terminalShell'));
   if (plugin !== undefined || cordis !== undefined || settings || schedule !== undefined || terminalShell !== undefined) {
     fallback.destination = { host: host, sessionId: '', parentId: '', mode: '', plugin: plugin, cordis: cordis,
@@ -328,7 +791,10 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
     return fallback;
   }
   const destination: DesktopNativeDestination = { host: host, sessionId: sessionId, parentId: '', mode: '' };
-  if (draft !== undefined) { destination.draft = draft; }
+  if (draft !== undefined) {
+    destination.draft = draft;
+    if (transfer.references.length > 0) { destination.draftReferences = transfer.references; }
+  }
   if (scrollRatio !== undefined) { destination.scrollRatio = scrollRatio; }
   if (terminalShell !== undefined) { destination.terminalShell = terminalShell; }
   if (child !== undefined) {
@@ -344,7 +810,8 @@ export function readDesktopWebContext(value: string, host: string): DesktopWebCo
   if (settings) { destination.settings = settings; }
   if (schedule !== undefined) { destination.schedule = schedule; }
   return { appearance: appearance, destination: destination, hasDraft: hasDraft, draft: draft,
-    draftReferences: draftReferences };
+    draftReferences: draftReferences, unportableReferences: unportableReferences,
+    hasDraftAttachments: hasDraftAttachments };
 }
 
 export function buildDesktopWebContextScript(page: string): string {
@@ -414,7 +881,15 @@ export function buildDesktopWebContextScript(page: string): string {
     "         !!input.querySelector('[data-composer-chip],[data-composer-quote],[data-composer-text-ref]'))) return true;\n" +
     "    return visible(input) && hasAttachment(seat);\n" +
     "  });\n" +
-    "  var draft, draftReferences;\n" +
+    "  var hasDraftAttachments = Array.from(document.querySelectorAll('[data-composer-seat]')).some(seat => {\n" +
+    "    if (!visible(seat)) return false;\n" +
+    "    var input = seat.querySelector('[data-composer-input]');\n" +
+    "    return visible(input) && hasAttachment(seat);\n" +
+    "  });\n" +
+    "  var maxRefs = " + JSON.stringify(HANDOFF_REFERENCE_LIMIT) + ", maxLabel = " +
+    JSON.stringify(HANDOFF_LABEL_LIMIT) + ", maxDraft = " + JSON.stringify(HANDOFF_DRAFT_LIMIT) + ";\n" +
+    "  var copyString = function (value, max) { return typeof value === 'string' ? value.slice(0, max) : undefined; };\n" +
+    "  var draft, draftReferences, references, quotes, command;\n" +
     "  try {\n" +
     "    if (selection?.sessionId) {\n" +
     "      var stored = JSON.parse(localStorage.getItem('dsh.conversation.' + selection.sessionId) || 'null');\n" +
@@ -422,7 +897,29 @@ export function buildDesktopWebContextScript(page: string): string {
     "      if (typeof saved === 'string') draft = saved;\n" +
     "      else if (saved && typeof saved.text === 'string') {\n" +
     "        draft = saved.text;\n" +
-    "        draftReferences = Array.isArray(saved.references) ? saved.references.length : 0;\n" +
+    "        if (Array.isArray(saved.references)) {\n" +
+    "          draftReferences = saved.references.length;\n" +
+    "          var rawRefs = saved.references.slice(0, maxRefs);\n" +
+    "          if (saved.references.length > maxRefs) rawRefs.push({ source: 'overflow' });\n" +
+    "          references = rawRefs.map(item => {\n" +
+    "            if (!item || typeof item !== 'object') return item;\n" +
+    "            return { source: copyString(item.source, 64), ref: copyString(item.ref, maxLabel),\n" +
+    "              offset: item.offset, length: item.length, label: copyString(item.label, maxLabel),\n" +
+    "              appearance: copyString(item.appearance, 32), clipboardText: copyString(item.clipboardText, maxLabel),\n" +
+    "              invalid: item.invalid === true ? true : undefined };\n" +
+    "          });\n" +
+    "        } else { draftReferences = 0; }\n" +
+    "        if (Array.isArray(saved.quotes)) {\n" +
+    "          var rawQuotes = saved.quotes.slice(0, maxRefs);\n" +
+    "          if (saved.quotes.length > maxRefs) rawQuotes.push({ offset: 0, length: 0, text: '' });\n" +
+    "          quotes = rawQuotes.map(item => {\n" +
+    "            if (!item || typeof item !== 'object') return item;\n" +
+    "            return { offset: item.offset, length: item.length, text: copyString(item.text, maxDraft) };\n" +
+    "          });\n" +
+    "        }\n" +
+    "        if (saved.command && typeof saved.command.token === 'string') {\n" +
+    "          command = saved.command.token.length <= maxLabel ? { token: saved.command.token } : { token: '' };\n" +
+    "        }\n" +
     "      }\n" +
     "    }\n" +
     "  } catch (_) {}\n" +
@@ -443,7 +940,8 @@ export function buildDesktopWebContextScript(page: string): string {
     "    if (best) scrollRatio = Math.min(1, Math.max(0, best.scrollTop / (best.scrollHeight - best.clientHeight)));\n" +
     "  })();\n" +
     "  return JSON.stringify({ appearance: document.documentElement.getAttribute('data-ds-theme-source'), " +
-    "hasDraft, draft, draftReferences, scrollRatio, selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
+    "hasDraft, draft, draftReferences, references, quotes, command, hasDraftAttachments, scrollRatio, " +
+    "selection, plugin, cordis, ancestors, settings, schedule, terminalShell });\n" +
     "})()";
 }
 
@@ -621,21 +1119,28 @@ export function buildDesktopWorkspaceSessionScript(target: DesktopWebDestination
 }
 
 /**
- * 切换前把原生输入框里的文字写进 WebUI 该会话的持久草稿。
- * WebUI 的输入框挂载时从 localStorage 的 dsh.conversation.<session> 读回草稿，
- * 所以必须在会话打开之前写入；只带文字，引用/附件无法跨端还原。
+ * 切换前把原生草稿映射成 WebUI 持久草稿，写进该会话的 dsh.conversation.<session>。
+ * WebUI 的输入框挂载时从 localStorage 读回草稿，所以必须在会话打开之前写入；
+ * 文件/目录/会话引用、引用块和行首命令按 WebUI 的草稿校验规则一起写入，其余内容
+ * 仍保留完整文字（无法识别的范围由调用方在切换前提示）。
  */
-export function buildDesktopConversationDraftScript(sessionId: string, text: string): string {
-  if (!sessionId || !text) { return 'false'; }
+export function buildDesktopConversationDraftScript(sessionId: string, text: string,
+  references?: DesktopDraftReference[]): string {
+  if (!sessionId || !text || text.length > HANDOFF_DRAFT_LIMIT) { return 'false'; }
   const key = JSON.stringify('dsh.conversation.' + sessionId);
-  const value = JSON.stringify(text);
+  const snapshot: DesktopHandoffWebSnapshot = buildDesktopHandoffWebDraft(text, references ?? []).snapshot;
+  const encoded = JSON.stringify(snapshot);
+  if (!encoded) { return 'false'; }
+  // 用 JS 源码里的 \uXXXX 转义代替原始 U+2028/U+2029 行分隔符，解析回来仍是原字符。
+  const value = encoded.replace(new RegExp('\\u2028', 'g'), '\\u2028')
+    .replace(new RegExp('\\u2029', 'g'), '\\u2029');
   return '(function () { try {' +
     ' var key = ' + key + ';' +
     ' var raw = localStorage.getItem(key);' +
     ' var store = null;' +
     ' try { store = raw ? JSON.parse(raw) : null; } catch (_) { store = null; }' +
     ' if (!store || typeof store !== "object") store = {};' +
-    ' store.draft = { text: ' + value + ', references: [] };' +
+    ' store.draft = ' + value + ';' +
     ' localStorage.setItem(key, JSON.stringify(store));' +
     ' return true; } catch (_) { return false; } })()';
 }

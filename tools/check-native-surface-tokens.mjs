@@ -1907,7 +1907,7 @@ function selfTest(sourceRoot) {
     {
       name: '㊱c 拖入蒙层被摘掉（回到只改卡边近似）',
       fileKey: 'pane',
-      mutate: (text) => text.replace('this.attachmentDrag.over(', 'this.attachmentDrag.leave(')
+      mutate: (text) => text.replaceAll('this.attachmentDrag.over(', 'this.attachmentDrag.leave(')
     },
     {
       name: '㊲ 页签文字去掉行高 16（WebUI .tab line-height 16px）',

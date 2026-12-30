@@ -13,8 +13,8 @@ import { composerButtonMaterial, composerMaterial, copyText, dialogMaterial, ope
   from 'platform';
 import { desktopFocusBox } from './DesktopFocus';
 import { desktopDialogEscapeClose } from './DesktopDialogKeyboard';
-import { DESKTOP_ATTACHMENT_DROP_TYPES, desktopAttachmentDragMatches, desktopClipboardHasAttachments, desktopClipboardHasText,
-  desktopDroppedFiles } from './DesktopAttachmentIntake';
+import { DESKTOP_ATTACHMENT_DROP_SURFACE_BODY, DESKTOP_ATTACHMENT_DROP_TYPES, desktopAttachmentDragMatches,
+  desktopClipboardHasAttachments, desktopClipboardHasText, desktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { DesktopAttachmentDrag, DesktopDropLimits, DesktopDroppedFiles } from './DesktopAttachmentIntake';
 import type { ModelOption, ModelSelection } from 'appstate';
 import { desktopAssistantReasoningText } from './DesktopConversation';
@@ -5485,6 +5485,15 @@ export struct DesktopConversationPane {
     return this.pageVisible && this.attachmentDrag.visible() && this.composerCardInteractive() && !this.pluginToolsOpen;
   }
 
+  private attachmentDragExternal(event: DragEvent): boolean {
+    // 本应用拖出的原图只在卡内接收，不显示外部文件的全窗提示。
+    try {
+      const source = event.getDragSource();
+      const bundle = this.getUIContext().getHostContext()?.applicationInfo.name;
+      return source.length > 0 && bundle !== undefined && source !== bundle;
+    } catch (_) { return false; }
+  }
+
   private attachmentDragOver(event: DragEvent, editor: boolean): void {
     const pane = this.getUniqueId();
     if (!this.attachmentDropVisible() || !desktopAttachmentDragMatches(event)) {
@@ -5493,16 +5502,35 @@ export struct DesktopConversationPane {
       return;
     }
     const disabled = !this.canReadComposerAttachments();
-    // 本应用拖出的原图只在卡内接收，不显示外部文件的全窗提示。
-    let external: boolean = false;
-    try {
-      const source = event.getDragSource();
-      const bundle = this.getUIContext().getHostContext()?.applicationInfo.name;
-      external = source.length > 0 && bundle !== undefined && source !== bundle;
-    } catch (_) {}
+    const external = this.attachmentDragExternal(event);
     this.attachmentDrag.over(pane, this.sessionId, editor, external, disabled, this.attachmentLimits(this.sessionId));
     event.dragBehavior = DragBehavior.COPY;
     event.setResult(disabled ? DragResult.DROP_DISABLED : DragResult.DROP_ENABLED);
+  }
+
+  /** 会话正文只接外部文件拖动（与 WebUI 文档级监听一致）；模态期、应用内拖动一律拒绝。 */
+  private attachmentBodyDragOver(event: DragEvent): void {
+    const pane = this.getUniqueId();
+    if (!this.attachmentDropVisible() || !desktopAttachmentDragMatches(event) || !this.attachmentDragExternal(event)) {
+      this.attachmentDrag.leave(pane, false, DESKTOP_ATTACHMENT_DROP_SURFACE_BODY);
+      event.setResult(DragResult.DROP_DISABLED);
+      return;
+    }
+    const disabled = !this.canReadComposerAttachments();
+    this.attachmentDrag.over(pane, this.sessionId, false, true, disabled, this.attachmentLimits(this.sessionId),
+      DESKTOP_ATTACHMENT_DROP_SURFACE_BODY);
+    event.dragBehavior = DragBehavior.COPY;
+    event.setResult(disabled ? DragResult.DROP_DISABLED : DragResult.DROP_ENABLED);
+  }
+
+  private dropBodyAttachments(event: DragEvent): void {
+    const pane = this.getUniqueId();
+    if (!this.attachmentDropVisible() || !desktopAttachmentDragMatches(event) || !this.attachmentDragExternal(event)) {
+      this.attachmentDrag.leave(pane);
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
+    this.dropAttachments(event);
   }
 
   private dropAttachments(event: DragEvent): void {
@@ -9087,6 +9115,15 @@ export struct DesktopConversationPane {
     }.width('100%').height('100%').padding({
       bottom: this.conversationFooterHeight - this.composerTranscriptOverlap()
     })
+    // 正文区外部文件拖入：与输入卡/编辑器共享同一份 DesktopAttachmentDrag 单次投递。
+    .allowDrop(DESKTOP_ATTACHMENT_DROP_TYPES)
+    .onDragEnter((event: DragEvent): void => { this.attachmentBodyDragOver(event); })
+    .onDragMove((event: DragEvent): void => { this.attachmentBodyDragOver(event); })
+    .onDragLeave((): void => {
+      this.attachmentDrag.leave(this.getUniqueId(), false, DESKTOP_ATTACHMENT_DROP_SURFACE_BODY);
+    })
+    .onDragEnd((): void => { this.attachmentDrag.leave(this.getUniqueId()); })
+    .onDrop((event: DragEvent): void => { this.dropBodyAttachments(event); })
     // 整域替换（第五轮）：正文面就绪且属于当前会话时，原生正文让位（Hidden 保留占位，
     // Stack 高度与底部输入区位置不变）；输入区 / 底部栈不在此列，永远保持原生可见可点。
     .visibility(this.regionBodyReplacesNative() ? Visibility.Hidden : Visibility.Visible)

@@ -1625,7 +1625,16 @@ export struct DesktopSchedulePane {
     return current.length > 0 ? current : $r('app.string.desktop_schedule_workspace_pick');
   }
 
-  private chooseTargetWorkspace(path: string): void { this.cwd = path; }
+  /**
+   * 切换目标工作区（对齐 WebUI TaskEditorFields.tsx draftTarget）：非空 agentPreset 只在原目录与
+   * 当前目录相同时随原记录保留。切到别的项目时清掉原目录带来的预设（预设菜单/文本输入同步回显），
+   * 切回原目录再恢复原记录的预设；同一目录重复选择不覆盖用户刚输入或选择的预设。
+   */
+  private chooseTargetWorkspace(path: string): void {
+    if (path.trim() === this.cwd.trim()) { return; }
+    this.cwd = path;
+    this.preset = path.trim() === this.originalDirectory.trim() ? this.originalPreset : '';
+  }
 
   /** 预设触发器：下拉里能找到就显示名字，否则「选择 Agent 预设」。 */
   private targetPresetLabel(): ResourceStr {
