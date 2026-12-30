@@ -332,6 +332,22 @@ export class SessionActivity {
   activeRetrySeq: number = 0;
   retryDeadline: number = 0;
   private retryBoundary: number = 0;
+  /** 当前历史窗口内最后一条有效继承历史标记（session/end-seed data.inherited===true）的真实序号，-1 表示没有。 */
+  inheritedSeq: number = -1;
+
+  private noteInherited(event: Object): void {
+    if (getString(event, 'type') !== 'session/end-seed') { return; }
+    const data: Object | undefined = getRecord(event, 'data');
+    if (getBoolean(data, 'inherited') !== true) { return; }
+    const seq: number = getNumber(event, 'seq') ?? -1;
+    if (!Number.isSafeInteger(seq) || seq < 0) { return; }
+    if (seq > this.inheritedSeq) { this.inheritedSeq = seq; }
+  }
+
+  /** 历史窗口被清空或重置时丢弃旧标记，避免再次装载页时复活。 */
+  resetInherited(): void {
+    this.inheritedSeq = -1;
+  }
 
   private acceptRetryEvent(event: Object): void {
     const type = getString(event, 'type');
@@ -401,6 +417,7 @@ export class SessionActivity {
       if (event === undefined) { continue; }
       this.acceptRetryEvent(event);
       this.acceptTodoEvent(event);
+      this.noteInherited(event);
       if (this.headOpen) { this.rememberHead(event); }
       meter.accept(event, this.replyTokens, this.replyForkSeq, this.replyUsage);
     }
@@ -421,6 +438,7 @@ export class SessionActivity {
   event(value: Object): void {
     this.acceptRetryEvent(value);
     this.acceptTodoEvent(value);
+    this.noteInherited(value);
     // follow 可能先于 control 到达；新一轮已开始时不要再呈现上一轮的重试入口。
     if (getString(value, 'type') === 'turn/start') {
       this.retireRetry(getNumber(value, 'seq') ?? -1);

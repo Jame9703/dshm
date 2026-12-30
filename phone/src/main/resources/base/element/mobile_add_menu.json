@@ -186,6 +186,10 @@
       "value": "扫描为附件，或将识别的文字插入草稿"
     },
     {
+      "name": "mobile_fork_inherited",
+      "value": "以上为继承的历史消息"
+    },
+    {
       "name": "mobile_fork",
       "value": "从此回复创建分支"
     },

@@ -818,7 +818,7 @@ function sameChangeAnchors(a: TurnChangeAnchor[], b: TurnChangeAnchor[]): boolea
 }
 
 export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry): boolean {
-  if (a.id !== b.id || a.role !== b.role || a.at !== b.at || a.model !== b.model
+  if (a.id !== b.id || a.role !== b.role || a.inheritedEnd !== b.inheritedEnd || a.at !== b.at || a.model !== b.model
     || a.streaming !== b.streaming || a.parts.length !== b.parts.length || a.reasoning !== b.reasoning
     || a.presentedTurn !== b.presentedTurn || !samePresentedDocuments(a.deliverables, b.deliverables)
     || !sameChangeAnchors(a.changes, b.changes)) {

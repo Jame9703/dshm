@@ -632,6 +632,20 @@ async function run(shell, data) {
   assert.deepEqual(Array.from(planEnv.conversationEntries(),e=>e.role),['user','assistant']);
   assert.equal(planEnv.conversationEntries()[0].body,tagged.body);
   assert.equal(planEnv.conversationEntries()[1].parts.length,2);
+  const forkEnv = fixture(shell,data).state;
+  const history = [message(0),message(1),message(2),message(3)].map((row,i)=>({...row,wireSeq:i*10+1}));
+  const renderFork = (items,inheritedSeq) => {
+    forkEnv.applySnapshot({...forkEnv.snap,phase:'live',selectedSessionId:'fork',running:false,
+      trajectory:items,inheritedSeq,pending:[],sessions:[],settings:[],plugins:[],models:[],archivedSessionIds:[]});
+    return Array.from(forkEnv.conversationEntries(),e=>e.inheritedEnd ? e.role+'*' : e.role);
+  };
+  assert.deepEqual(renderFork(history,undefined), ['user','assistant','user','assistant']);
+  assert.deepEqual(renderFork(history,20), ['user','assistant*','user','assistant']);
+  assert.deepEqual(renderFork(history,33), ['user','assistant','user','assistant*']);
+  assert.deepEqual(renderFork(history,undefined), ['user','assistant','user','assistant']);
+  assert.deepEqual(renderFork(history.slice(2),20), ['user','assistant']);
+  assert.deepEqual(renderFork(history,20), ['user','assistant*','user','assistant']);
+  assert.deepEqual(renderFork([history[0],history[1],history[3]],20), ['user','assistant*','assistant']);
   const turn = replayPlan(goalOrder);
   assert.deepEqual(Array.from(turn.parts,p=>p.item.toolName || p.kind),
     ['get_goal','exit_plan_mode','update_goal','text']);

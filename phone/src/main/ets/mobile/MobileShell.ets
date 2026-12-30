@@ -3573,7 +3573,7 @@ export struct MobileShell {
     }
     this.previousSnapshot = snapshot;
     const historyChanged: boolean = selectionChanged || !previous || previous.trajectory !== snapshot.trajectory ||
-      previous.activeRetrySeq !== snapshot.activeRetrySeq || (!!snapshot.activeRetrySeq &&
+      previous.inheritedSeq !== snapshot.inheritedSeq || previous.activeRetrySeq !== snapshot.activeRetrySeq || (!!snapshot.activeRetrySeq &&
         (previous.running !== snapshot.running || previous.connected !== snapshot.connected));
     const pendingChanged: boolean = selectionChanged || !previous || previous.pending !== snapshot.pending;
     const settingsChanged: boolean = !previous || previous.settings !== snapshot.settings;
@@ -13197,8 +13197,22 @@ export struct MobileShell {
     const planCards: TrajectoryItem[] = [];
     let retries: Map<string, ConversationEntry> | undefined = undefined;
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
+    // 标记属于前一条可见消息，不给搜索、跳转和引用增加虚拟序号。
+    const inherited = this.snap.inheritedSeq ?? -1;
+    let beforeCut = inherited >= 0;
     for (let i = 0; i < trajectory.length; i++) {
       const item: TrajectoryItem = trajectory[i];
+      if (beforeCut && item.wireSeq !== undefined && item.wireSeq > inherited) {
+        beforeCut = false;
+        if (current && conversationEntryHasContent(current)) { out.push(current); }
+        current = undefined;
+        if (pendingReceipts.length) {
+          const receipt = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+          pendingReceipts.length = 0;
+          if (receipt) { out.push(receipt); }
+        }
+        if (out.length) { out[out.length - 1].inheritedEnd = true; }
+      }
       // 上下文压缩在历史位置独立成行：不并入助手气泡、用户消息或思考，也不触发摘要读取。
       if (item.kind === TrajectoryKind.COMPACTION) {
         const info: CompactionInfo | undefined = item.compaction;
@@ -13521,6 +13535,7 @@ export struct MobileShell {
         out.push(carrier);
       }
     }
+    if (beforeCut && out.length) { out[out.length - 1].inheritedEnd = true; }
     for (const plan of planCards) {
       const owner = planOwners?.get(plan.artifactTurn ?? -1);
       if (owner) {
@@ -20549,7 +20564,19 @@ export struct MobileShell {
   @Builder
   ConversationRowItem(row: ConversationRow) {
     if (row.entry !== undefined) {
-      this.ConversationEntryRow(row.entry);
+      if (row.entry.inheritedEnd) {
+        Column({ space: 14 }) {
+          this.ConversationEntryRow(row.entry)
+          Row({ space: 10 }) {
+            Divider().layoutWeight(1).strokeWidth(0.7).color(Light.HAIRLINE)
+            Text($r('app.string.mobile_fork_inherited')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '80%' })
+            Divider().layoutWeight(1).strokeWidth(0.7).color(Light.HAIRLINE)
+          }.width('100%').padding({ top: 5, bottom: 5 })
+        }.width('100%')
+      } else {
+        this.ConversationEntryRow(row.entry)
+      }
     }
   }
 

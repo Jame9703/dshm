@@ -416,6 +416,8 @@ export interface HubSnapshot {
   historyLoading?: boolean;
   /** 仅表示已装载窗口之前还有服务端历史，不包含首次加载和尾部刷新。 */
   historyHasMore?: boolean;
+  /** 当前历史窗口内最后一条有效继承历史标记的真实序号；无标记或 rewind 子会话时不提供。 */
+  inheritedSeq?: number;
   olderLoading?: boolean;
   olderFailed?: boolean;
   /** 仅在当前会话允许手动继续生成时返回失败序号，-1 代表不可操作。 */
@@ -1610,9 +1612,22 @@ export class SessionHub {
     this.listeners = next;
   }
 
+  /** 仅返回当前已装载窗口内的真实继承标记序号；rewind 子会话按 WebUI 规则不显示分隔。 */
+  private visibleInheritedSeq(): number {
+    const seq: number = this.activity.inheritedSeq;
+    const window: HubHistoryWindow | undefined = this.historyWindow;
+    if (!Number.isSafeInteger(seq) || seq < 0 || window === undefined || seq < window.first || seq > window.last) {
+      return -1;
+    }
+    const selected: SessionListItem | undefined = this.sessions?.find(
+      (row: SessionListItem): boolean => row.id === this.selectedSessionId);
+    if (selected !== undefined && selected.origin === 'rewind') { return -1; }
+    return seq;
+  }
+
   snapshot(): HubSnapshot {
     const feedbackRevision: number = this.currentFeedbackRevision();
-    return {
+    const snap: HubSnapshot = {
       phase: this.phase,
       hostName: this.hostName,
       authority: this.authority,
@@ -1727,6 +1742,9 @@ export class SessionHub {
       jobOutput: this.backgroundJobs?.output,
       jobStoppingId: this.backgroundJobs?.stoppingId ?? ''
     };
+    const inheritedSeq: number = this.visibleInheritedSeq();
+    if (inheritedSeq >= 0) { snap.inheritedSeq = inheritedSeq; }
+    return snap;
   }
 
   private notify(reveal?: TrajectoryItem): void {
@@ -3046,6 +3064,7 @@ export class SessionHub {
     this.workflowAbandonFrom = -1;
     this.workflowAbandonAt = -1;
     this.visibleCompletedTurn = 0;
+    this.activity.resetInherited();
     this.clearWaterfalls();
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
@@ -8681,10 +8700,12 @@ export class SessionHub {
 export function projectWireRecords(record: Object): TrajectoryItem[] {
   const primary: TrajectoryItem | undefined = projectWireRecord(record);
   const out: TrajectoryItem[] = [];
+  const wireEvent: Object | undefined = getRecord(record, 'event');
+  const wireSeq = getNumber(wireEvent, 'seq');
   if (primary !== undefined) {
+    primary.wireSeq = wireSeq;
     out.push(primary);
   }
-  const wireEvent: Object | undefined = getRecord(record, 'event');
   const wireType: string = getString(wireEvent, 'type') ?? '';
   const wireData: Object | undefined = wireEvent === undefined ? undefined : getRecord(wireEvent, 'data');
   const wireSource: Object | undefined = getRecord(wireData, 'source');
@@ -8699,6 +8720,7 @@ export function projectWireRecords(record: Object): TrajectoryItem[] {
   }
   const tools: TrajectoryItem[] = toolItemsOfRecord(record);
   for (let i = 0; i < tools.length; i++) {
+    tools[i].wireSeq = wireSeq;
     out.push(tools[i]);
   }
   return out;
@@ -10085,6 +10107,7 @@ function projectHistory(records: Object[] | undefined,
       }
       if (recType === 'tool-workflow/run-start' && at === undefined) {
         const item: TrajectoryItem = makeItem(wId, TrajectoryKind.WORKFLOW, wTime);
+        item.wireSeq = getNumber(recEvent, 'seq');
         item.speaker = Speaker.ASSISTANT;
         item.internal = false;
         item.workflow = nextInfo;
