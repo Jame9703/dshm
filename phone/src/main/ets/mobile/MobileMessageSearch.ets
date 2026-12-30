@@ -3,10 +3,12 @@ import { SessionHub, Speaker, TrajectoryKind } from 'appstate';
 import type { HubSnapshot, SessionListItem, TrajectoryItem } from 'appstate';
 import { getArray, getBoolean, getString } from 'connection';
 import type { RpcResult } from 'connection';
+import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { MobileSheetActions } from './MobileSheetActions';
 import { sessionSearchUnavailable } from 'dshcompat';
 import { sessionCwdLabel, sessionTitle } from './MobileHelpers';
 import { maskedDisplay } from './MobileSecretDisplay';
-import { Light } from './MobileTheme';
+import { Light, neutralTint, neutralText } from './MobileTheme';
 
 interface MessageHit {
   id: string;
@@ -15,6 +17,34 @@ interface MessageHit {
   generation: number;
   messageId?: string;
   speaker?: Speaker;
+  offset?: number;
+  highlightStart?: number;
+  highlightLength?: number;
+}
+
+interface SearchCursor {
+  index: number;
+  offset: number;
+}
+
+interface HitRange {
+  start: number;
+  end: number;
+}
+
+interface SnippetResult {
+  snippet: string;
+  highlightStart: number;
+  highlightLength: number;
+}
+
+interface PageScan {
+  hits: MessageHit[];
+  more: boolean;
+  startIndex: number;
+  startOffset: number;
+  nextIndex: number;
+  nextOffset: number;
 }
 
 function searchableSession(item: SessionListItem): boolean {
@@ -33,18 +63,70 @@ function visibleMessage(item: TrajectoryItem): string {
 
 /** 转义后按字面量查找，保留原文中的偏移，避免大小写转换改变 UTF-16 长度。 */
 function literalQuery(text: string): RegExp {
-  return new RegExp(text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'), 'i');
+  return new RegExp(text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'), 'gi');
 }
 
-function matchedSnippet(item: TrajectoryItem, pattern: RegExp): string {
-  const text: string = visibleMessage(item);
-  const index: number = text.search(pattern);
-  if (index < 0) { return ''; }
-  let start: number = Math.max(0, index - 56);
-  let end: number = Math.min(text.length, start + 232);
-  if (start > 0 && /[\uDC00-\uDFFF]/.test(text.charAt(start))) { start--; }
-  if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) { end++; }
-  return (start > 0 ? '…' : '') + maskedDisplay(text).substring(start, end) + (end < text.length ? '…' : '');
+/** 从指定 UTF-16 偏移开始查找下一处命中；调用前文本已遮蔽，偏移与原文等长。 */
+function nextMatch(text: string, pattern: RegExp, from: number): HitRange | undefined {
+  pattern.lastIndex = Math.max(0, from);
+  const found: RegExpExecArray | null = pattern.exec(text);
+  if (!found || found[0].length === 0) { return undefined; }
+  const start: number = found.index;
+  return { start: start, end: start + found[0].length };
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xD800 && code <= 0xDBFF;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xDC00 && code <= 0xDFFF;
+}
+
+/**
+ * 为单处命中生成紧凑片段：优先显示命中所在行，超长行按窗口截取；
+ * 完整覆盖查询词，不拆分代理对，并记录高亮在片段中的位置。
+ */
+function hitSnippet(text: string, start: number, end: number): SnippetResult {
+  const MAX_SPAN: number = 232;
+  const CONTEXT_BEFORE: number = 56;
+  let lineStart: number = start;
+  let back: number = 0;
+  while (lineStart > 0 && back <= MAX_SPAN) {
+    if (text.charCodeAt(lineStart - 1) === 10) { break; }
+    lineStart--;
+    back++;
+  }
+  let lineEnd: number = end;
+  let forward: number = 0;
+  while (lineEnd < text.length && forward <= MAX_SPAN) {
+    if (text.charCodeAt(lineEnd) === 10) { break; }
+    lineEnd++;
+    forward++;
+  }
+  let from: number;
+  let to: number;
+  if (lineEnd - lineStart <= MAX_SPAN && lineStart <= start && lineEnd >= end) {
+    from = lineStart;
+    to = lineEnd;
+  } else {
+    from = Math.max(0, start - CONTEXT_BEFORE);
+    to = Math.min(text.length, from + MAX_SPAN);
+    if (to < end) { to = Math.min(text.length, end + 24); }
+    if (from > start) { from = start; }
+  }
+  if (to < end) { to = end; }
+  if (from > start) { from = start; }
+  if (from > 0 && from < text.length && isLowSurrogate(text.charCodeAt(from))) { from--; }
+  if (to > 0 && to < text.length && isHighSurrogate(text.charCodeAt(to - 1))) { to++; }
+  const prefix: string = from > 0 && text[from - 1] !== '\n' ? '…' : '';
+  const suffix: string = to < text.length && text[to] !== '\n' ? '…' : '';
+  const snippet: string = prefix + text.substring(from, to) + suffix;
+  return {
+    snippet: snippet,
+    highlightStart: prefix.length + start - from,
+    highlightLength: end - start
+  };
 }
 
 @Component
@@ -55,8 +137,8 @@ export struct MobileMessageSearch {
   @Prop @Watch('reset') owner: string = '';
   @Prop @Watch('reset') active: boolean = false;
   onOpen: (item: SessionListItem) => void = (_item: SessionListItem): void => {};
-  onLocate: (item: SessionListItem, messageId: string) => void =
-    (_item: SessionListItem, _messageId: string): void => {};
+  onLocate: (item: SessionListItem, messageId: string, offset: number) => void =
+    (_item: SessionListItem, _messageId: string, _offset: number): void => {};
 
   @State private query: string = '';
   @State private hits: MessageHit[] = [];
@@ -70,6 +152,15 @@ export struct MobileMessageSearch {
   private generation: number = 0;
   private host: number = -1;
   private selected: string = '';
+  private pageStartIndex: number = -1;
+  private pageStartOffset: number = 0;
+  private nextIndex: number = -1;
+  private nextOffset: number = 0;
+  @State private pageStack: SearchCursor[] = [];
+  private cacheIndex: number = -1;
+  private cacheId: string = '';
+  private cacheSource: string = '';
+  private cacheMasked: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -80,6 +171,10 @@ export struct MobileMessageSearch {
   aboutToDisappear(): void {
     this.mounted = false;
     this.invalidate();
+    this.clearPages();
+    this.hits = [];
+    this.more = false;
+    this.phase = 'idle';
   }
 
   private invalidate(): void {
@@ -90,8 +185,21 @@ export struct MobileMessageSearch {
     }
   }
 
+  private clearPages(): void {
+    this.pageStartIndex = -1;
+    this.pageStartOffset = 0;
+    this.nextIndex = -1;
+    this.nextOffset = 0;
+    this.pageStack = [];
+    this.cacheIndex = -1;
+    this.cacheId = '';
+    this.cacheSource = '';
+    this.cacheMasked = '';
+  }
+
   private reset(): void {
     this.invalidate();
+    this.clearPages();
     this.host = this.hub.terminalHostRevision();
     this.selected = this.hub.snapshot().selectedSessionId;
     this.localOnly = this.currentConversation;
@@ -122,6 +230,7 @@ export struct MobileMessageSearch {
     const query: string = text.trim();
     if (immediate && this.phase === 'loading' && this.timer < 0 && this.query.trim() === query) { return; }
     this.invalidate();
+    this.clearPages();
     this.query = text;
     this.hits = [];
     this.more = false;
@@ -179,6 +288,62 @@ export struct MobileMessageSearch {
     }
   }
 
+  /** 复用最近一条消息的遮蔽文本，避免同一超大消息跨页时重复遮蔽扫描。 */
+  private maskedMessage(index: number, item: TrajectoryItem, source: string): string {
+    if (this.cacheIndex === index && this.cacheId === item.id && this.cacheSource === source) {
+      return this.cacheMasked;
+    }
+    const masked: string = maskedDisplay(source);
+    this.cacheIndex = index;
+    this.cacheId = item.id;
+    this.cacheSource = source;
+    this.cacheMasked = masked;
+    return masked;
+  }
+
+  /** 只扫描到当前页 20 条加一条前瞻，不保留全部命中，也不从最新消息重扫整份历史。 */
+  private scanPage(snapshot: HubSnapshot, session: SessionListItem, query: string,
+    cursorIndex: number, cursorOffset: number, generation: number): PageScan {
+    const hits: MessageHit[] = [];
+    const pattern: RegExp = literalQuery(query);
+    const title: string = maskedDisplay(sessionTitle(session));
+    const top: number = Math.min(cursorIndex, snapshot.trajectory.length - 1);
+    let startIndex: number = -1;
+    let startOffset: number = 0;
+    for (let index: number = top; index >= 0; index--) {
+      const item: TrajectoryItem = snapshot.trajectory[index];
+      const source: string = visibleMessage(item);
+      if (!source) { continue; }
+      const text: string = this.maskedMessage(index, item, source);
+      let from: number = index === cursorIndex ? Math.max(0, cursorOffset) : 0;
+      while (from <= text.length) {
+        const range: HitRange | undefined = nextMatch(text, pattern, from);
+        if (!range) { break; }
+        if (hits.length === 20) {
+          return {
+            hits: hits, more: true, startIndex: startIndex, startOffset: startOffset,
+            nextIndex: index, nextOffset: range.start
+          };
+        }
+        if (hits.length === 0) {
+          startIndex = index;
+          startOffset = range.start;
+        }
+        const part: SnippetResult = hitSnippet(text, range.start, range.end);
+        hits.push({
+          id: session.id, title: title, snippet: part.snippet, generation: generation,
+          messageId: item.id, speaker: item.speaker, offset: range.start,
+          highlightStart: part.highlightStart, highlightLength: part.highlightLength
+        });
+        from = range.end > range.start ? range.end : range.start + 1;
+      }
+    }
+    return {
+      hits: hits, more: false, startIndex: startIndex, startOffset: startOffset,
+      nextIndex: -1, nextOffset: 0
+    };
+  }
+
   private findLoaded(snapshot: HubSnapshot, query: string, generation: number): void {
     const session: SessionListItem | undefined = snapshot.sessions.find((item: SessionListItem): boolean =>
       item.id === this.selected && searchableSession(item));
@@ -186,25 +351,71 @@ export struct MobileMessageSearch {
       this.phase = 'unlisted';
       return;
     }
-    const pattern: RegExp = literalQuery(query);
-    const hits: MessageHit[] = [];
-    for (let i: number = snapshot.trajectory.length - 1; i >= 0; i--) {
-      const item: TrajectoryItem = snapshot.trajectory[i];
-      const snippet: string = matchedSnippet(item, pattern);
-      if (!snippet) { continue; }
-      if (hits.length === 20) {
-        this.more = true;
-        break;
+    const scan: PageScan = this.scanPage(snapshot, session, query, snapshot.trajectory.length - 1, 0, generation);
+    this.hits = scan.hits;
+    this.more = scan.more;
+    this.pageStartIndex = scan.startIndex;
+    this.pageStartOffset = scan.startOffset;
+    this.nextIndex = scan.nextIndex;
+    this.nextOffset = scan.nextOffset;
+    this.pageStack = [];
+    this.phase = scan.hits.length > 0 ? 'ready' : 'empty';
+  }
+
+  /** 上下翻页只在本机已加载正文中继续扫描，不向主机发起任何请求。 */
+  private turnPage(delta: number): void {
+    if (!this.localOnly || this.phase !== 'ready' || !this.mounted || !this.active || delta === 0) { return; }
+    const snapshot: HubSnapshot | undefined = this.current(this.generation);
+    if (!snapshot || !snapshot.connected) { return; }
+    const query: string = this.query.trim();
+    if (!query) { return; }
+    const session: SessionListItem | undefined = snapshot.sessions.find((item: SessionListItem): boolean =>
+      item.id === this.selected && searchableSession(item));
+    if (!session) { return; }
+    if (delta > 0) {
+      if (!this.more || this.nextIndex < 0) { return; }
+      this.pageStack.push({ index: this.pageStartIndex, offset: this.pageStartOffset });
+      const nextGeneration: number = this.generation + 1;
+      const scan: PageScan = this.scanPage(snapshot, session, query, this.nextIndex, this.nextOffset, nextGeneration);
+      if (scan.hits.length === 0) {
+        this.pageStack.pop();
+        return;
       }
-      hits.push({ id: session.id, title: maskedDisplay(sessionTitle(session)), snippet: snippet, generation: generation,
-        messageId: item.id, speaker: item.speaker });
+      this.generation = nextGeneration;
+      this.hits = scan.hits;
+      this.more = scan.more;
+      this.pageStartIndex = scan.startIndex;
+      this.pageStartOffset = scan.startOffset;
+      this.nextIndex = scan.nextIndex;
+      this.nextOffset = scan.nextOffset;
+      return;
     }
-    this.hits = hits;
-    this.phase = hits.length > 0 ? 'ready' : 'empty';
+    if (this.pageStack.length === 0) { return; }
+    const previous: SearchCursor | undefined = this.pageStack.pop();
+    if (!previous) { return; }
+    const prevGeneration: number = this.generation + 1;
+    const scan: PageScan = this.scanPage(snapshot, session, query, previous.index, previous.offset, prevGeneration);
+    if (scan.hits.length === 0) {
+      this.pageStack.push(previous);
+      return;
+    }
+    this.generation = prevGeneration;
+    this.hits = scan.hits;
+    this.more = scan.more;
+    this.pageStartIndex = scan.startIndex;
+    this.pageStartOffset = scan.startOffset;
+    this.nextIndex = scan.nextIndex;
+    this.nextOffset = scan.nextOffset;
   }
 
   /** 主机未启用全文索引时只查询现有目录，不枚举会话历史。 */
   private findTitles(snapshot: HubSnapshot, query: string, generation: number): void {
+    const hits = this.titleMatches(snapshot, query, generation);
+    this.hits = hits;
+    this.phase = hits.length > 0 ? 'ready' : 'unsupported';
+  }
+
+  private titleMatches(snapshot: HubSnapshot, query: string, generation: number): MessageHit[] {
     const key: string = query.toLowerCase();
     const labels: Map<string, string> = new Map<string, string>();
     for (const workspace of snapshot.workspaceRows) {
@@ -217,7 +428,7 @@ export struct MobileMessageSearch {
     for (const item of snapshot.sessions) {
       if (!searchableSession(item) || item.blank || archived.has(item.id) !== this.archivedOnly) { continue; }
       const label: string = labels.get(item.cwd) ?? sessionCwdLabel(item.cwd.replace(/\\/g, '/'));
-      if (!item.title.toLowerCase().includes(key) && !label.toLowerCase().includes(key)
+      if (!maskedDisplay(sessionTitle(item)).toLowerCase().includes(key) && !maskedDisplay(label).toLowerCase().includes(key)
         && !item.id.toLowerCase().includes(key)) { continue; }
       if (hits.length === 20) {
         this.more = true;
@@ -225,8 +436,7 @@ export struct MobileMessageSearch {
       }
       hits.push({ id: item.id, title: maskedDisplay(sessionTitle(item)), snippet: maskedDisplay(label), generation: generation });
     }
-    this.hits = hits;
-    this.phase = hits.length > 0 ? 'ready' : 'unsupported';
+    return hits;
   }
 
   private accept(result: RpcResult, snapshot: HubSnapshot, generation: number): void {
@@ -236,7 +446,8 @@ export struct MobileMessageSearch {
       this.phase = 'failed';
       return;
     }
-    const hits: MessageHit[] = [];
+    const hits = this.titleMatches(snapshot, this.query.trim(), generation);
+    const seen = new Set<string>();
     for (const row of items) {
       const id: string = getString(row, 'sessionId') ?? '';
       const snippet: string = getString(row, 'snippet') ?? '';
@@ -246,13 +457,33 @@ export struct MobileMessageSearch {
       }
       const item: SessionListItem | undefined = snapshot.sessions.find((entry: SessionListItem): boolean =>
         entry.id === id && searchableSession(entry));
-      if (item && !hits.some((previous: MessageHit): boolean => previous.id === id)) {
+      if (!item || item.blank || snapshot.archivedSessionIds.includes(id) !== this.archivedOnly || seen.has(id)) { continue; }
+      seen.add(id);
+      const local = hits.find((hit: MessageHit): boolean => hit.id === id);
+      if (local) {
+        local.snippet = maskedDisplay(snippet);
+      } else if (hits.length < 20) {
         hits.push({ id: id, title: maskedDisplay(sessionTitle(item)), snippet: maskedDisplay(snippet), generation: generation });
-      }
+      } else { this.more = true; }
     }
     this.hits = hits;
-    this.more = hasMore;
+    this.more = this.more || hasMore;
     this.phase = hits.length > 0 ? 'ready' : items.length > 0 ? 'unlisted' : 'empty';
+  }
+
+  /** 定位前复查消息正文、遮蔽结果与命中偏移仍指向同一处，旧页代次直接失效。 */
+  private hitStillValid(message: TrajectoryItem, hit: MessageHit): boolean {
+    if (message.speaker !== hit.speaker || hit.offset === undefined) { return false; }
+    const query: string = this.query.trim();
+    if (!query) { return false; }
+    const text: string = maskedDisplay(visibleMessage(message));
+    const offset: number = hit.offset;
+    if (!Number.isInteger(offset) || offset < 0 || offset >= text.length) { return false; }
+    const range: HitRange | undefined = nextMatch(text, literalQuery(query), offset);
+    if (!range || range.start !== offset) { return false; }
+    const part: SnippetResult = hitSnippet(text, range.start, range.end);
+    return part.snippet === hit.snippet && part.highlightStart === hit.highlightStart
+      && part.highlightLength === hit.highlightLength;
   }
 
   private choose(hit: MessageHit): void {
@@ -264,18 +495,20 @@ export struct MobileMessageSearch {
       const message: TrajectoryItem | undefined = latest.trajectory.find((entry: TrajectoryItem): boolean =>
         entry.id === hit.messageId);
       if (!this.localOnly || !this.currentConversation || this.selected !== hit.id || !message
-        || message.speaker !== hit.speaker || matchedSnippet(message, literalQuery(this.query.trim())) !== hit.snippet) {
+        || hit.offset === undefined || !this.hitStillValid(message, hit)) {
         this.change(this.query, true);
         return;
       }
+      const offset: number = hit.offset;
       this.reset();
-      this.onLocate(item, hit.messageId);
-    } else if (latest.connected && item && (!this.noIndex || (!item.blank
-      && latest.archivedSessionIds.includes(item.id) === this.archivedOnly))) {
+      this.onLocate(item, hit.messageId, offset);
+    } else if (latest.connected && item && !item.blank &&
+      latest.archivedSessionIds.includes(item.id) === this.archivedOnly) {
       this.reset();
       this.onOpen(item);
     } else {
       this.invalidate();
+      this.clearPages();
       this.hits = [];
       this.more = false;
       this.phase = latest.connected ? 'unlisted' : 'offline';
@@ -324,45 +557,69 @@ export struct MobileMessageSearch {
         .placeholderColor(Light.TEXT_TERTIARY)
         .onChange((text: string): void => { this.change(text, false); })
         .onSubmit((text: string): void => { this.change(text, true); })
-      if (this.localOnly && this.phase !== 'idle') {
+      if (this.localOnly && this.phase !== 'idle' && this.phase !== 'ready') {
         Text($r('app.string.mobile_message_search_local_scope')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
       } else if (!this.localOnly && this.noIndex) {
         Text($r('app.string.mobile_message_search_fallback')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
       }
       if (this.phase === 'ready') {
-        if (this.more) {
+        if (this.more && !this.localOnly) {
           Text($r('app.string.mobile_message_search_more')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
         }
-        List({ space: 6 }) {
-          ForEach(this.hits, (hit: MessageHit, index: number) => {
-            ListItem() {
-              Column({ space: 5 }) {
-                if (hit.messageId !== undefined) {
-                  Row({ space: 5 }) {
-                    Text((index + 1).toString()).fontSize(13).fontColor(Light.TEXT_TERTIARY)
-                    Text(hit.speaker === Speaker.USER ? $r('app.string.mobile_message_search_question') :
-                      $r('app.string.mobile_message_search_reply'))
-                      .fontSize(15).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+        ForEach([this.hits[0]?.generation ?? 0], (page: number) => {
+          List({ space: 4 }) {
+            ForEach(this.hits, (hit: MessageHit, index: number) => {
+              ListItem() {
+                Column({ space: 3 }) {
+                  if (hit.messageId !== undefined) {
+                    if (index === 0 || this.hits[index - 1]?.messageId !== hit.messageId) {
+                      Text(hit.speaker === Speaker.USER ? $r('app.string.mobile_message_search_question') :
+                        $r('app.string.mobile_message_search_reply'))
+                        .fontSize(12).fontColor(Light.TEXT_TERTIARY)
+                    }
+                  } else {
+                    Text(hit.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
-                } else {
-                  Text(hit.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  this.HitSnippet(hit)
                 }
-                Text(hit.snippet).fontSize(14).lineHeight(21).fontColor(Light.TEXT_SECONDARY)
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+                .padding({ left: 11, right: 11, top: 9, bottom: 9 })
+                .borderRadius(12)
+                .backgroundColor(Light.SURFACE_ALT)
+                .accessibilityGroup(true)
+                .onClick((): void => { this.choose(hit); })
               }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .padding(13)
-              .borderRadius(15)
-              .backgroundColor(Light.SURFACE_ALT)
-              .accessibilityGroup(true)
-              .onClick((): void => { this.choose(hit); })
-            }
-          }, (hit: MessageHit): string => hit.generation + '/' + (hit.messageId ?? hit.id))
+            }, (hit: MessageHit): string =>
+              hit.generation + '/' + (hit.messageId ?? hit.id) + '/' + (hit.offset ?? -1))
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .scrollBar(BarState.Auto)
+        }, (page: number): string => String(page))
+        if (this.localOnly && (this.more || this.pageStack.length > 0)) {
+          MobileSheetActions({ actionHeight: 40 }) {
+            Row({ space: 10 }) {
+              Button($r('app.string.mobile_message_search_prev_page'))
+                .height(40).layoutWeight(1).fontSize(14).fontColor(neutralText())
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint()))
+                .focusOnTouch(false).enabled(this.pageStack.length > 0)
+                .opacity(this.pageStack.length > 0 ? 1 : 0.4)
+                .onClick((): void => { this.turnPage(-1); })
+              Text($r('app.string.mobile_message_search_range', this.pageStack.length * 20 + 1,
+                this.pageStack.length * 20 + this.hits.length))
+                .fontSize(13).fontColor(Light.TEXT_SECONDARY)
+              Button($r('app.string.mobile_message_search_next_page'))
+                .height(40).layoutWeight(1).fontSize(14).fontColor(neutralText())
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint()))
+                .focusOnTouch(false).enabled(this.more).opacity(this.more ? 1 : 0.4)
+                .onClick((): void => { this.turnPage(1); })
+            }.width('100%')
+          }
         }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
       } else {
         Row({ space: 8 }) {
           if (this.phase === 'loading') {
@@ -386,5 +643,23 @@ export struct MobileMessageSearch {
     .width('100%')
     .layoutWeight(1)
     .padding({ left: 14, right: 14, top: 6, bottom: 16 })
+  }
+
+  @Builder
+  HitSnippet(hit: MessageHit) {
+    if (hit.highlightStart !== undefined && hit.highlightLength !== undefined
+      && hit.highlightStart >= 0 && hit.highlightLength > 0
+      && hit.highlightStart + hit.highlightLength <= hit.snippet.length) {
+      Text() {
+        Span(hit.snippet.substring(0, hit.highlightStart))
+        Span(hit.snippet.substring(hit.highlightStart, hit.highlightStart + hit.highlightLength))
+          .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
+          .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
+        Span(hit.snippet.substring(hit.highlightStart + hit.highlightLength))
+      }
+      .fontSize(14).lineHeight(21).fontColor(Light.TEXT_SECONDARY).width('100%')
+    } else {
+      Text(hit.snippet).fontSize(14).lineHeight(21).fontColor(Light.TEXT_SECONDARY).width('100%')
+    }
   }
 }

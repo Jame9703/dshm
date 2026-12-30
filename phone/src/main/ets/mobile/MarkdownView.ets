@@ -344,6 +344,11 @@ export struct MarkdownView {
   @Prop codeFamily: string = 'monospace';
   @Prop workspace: string = '';
   @Prop pictureId: string = '';
+  @Prop locateId: string = '';
+  @Prop locateOffset: number = -1;
+  private locatedBlocks?: MdBlock[];
+  private locatedAt: number = -1;
+  private locatedIndex: number = -1;
   @Prop fileMentions: Map<string, string> | undefined = undefined;
   onMentionFile?: (value: string, path: string) => void;
   loadPicture?: PictureLoad;
@@ -919,11 +924,48 @@ export struct MarkdownView {
     .alignItems(HorizontalAlign.Start)
   }
 
+  // Map the original UTF-16 offset only while locating. Repeated lines resolve in source order.
+  private searchBlock(): number {
+    if (this.locateOffset < 0 || this.locateOffset >= this.text.length || this.streaming || !this.locateId) { return -1; }
+    if (this.locatedBlocks === this.blocks && this.locatedAt === this.locateOffset) { return this.locatedIndex; }
+    this.locatedBlocks = this.blocks;
+    this.locatedAt = this.locateOffset;
+    this.locatedIndex = -1;
+    const source = this.text.replace(/\r\n/g, '\n');
+    const offset = this.text.substring(0, this.locateOffset).replace(/\r\n/g, '\n').length;
+    let cursor = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const block = this.blocks[i];
+      if (!block.text) { continue; }
+      const start = source.indexOf(block.text, cursor);
+      if (start < 0) { return -1; }
+      cursor = start + block.text.length;
+      if (offset < cursor) {
+        if (offset >= start) {
+          this.locatedIndex = this.mergedFollower(i) ? this.groupOwner[i] : i;
+        }
+        break;
+      }
+    }
+    return this.locatedIndex;
+  }
+
   @Builder
   messageColumn() {
     Column({ space: 8 }) {
       ForEach(this.blocksFor(this.text), (block: MdBlock, index: number) => {
-        this.blockView(block, index)
+        if (this.locateOffset >= 0 && this.searchBlock() === index) {
+          Column() {
+            this.blockView(block, index)
+          }
+          .id('reply-content-search-' + this.locateId)
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .backgroundColor('#435E97FF')
+          .borderRadius(8)
+        } else {
+          this.blockView(block, index)
+        }
       }, (_block: MdBlock, index: number) => this.blockKey(index) + this.groupStamp(index))
     }
     .width('100%')

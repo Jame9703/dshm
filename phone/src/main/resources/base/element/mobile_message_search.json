@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_message_search_range", "value": "%d–%d" },
     { "name": "mobile_message_search_title", "value": "搜索消息" },
     { "name": "mobile_message_search_placeholder", "value": "搜索会话中的消息" },
     { "name": "mobile_message_search_metadata", "value": "搜索会话标题、工作区或会话 ID" },
@@ -20,6 +21,8 @@
     { "name": "mobile_message_search_unsupported", "value": "列表中没有匹配项。打开会话后可查找已加载的消息。" },
     { "name": "mobile_message_search_failed", "value": "暂时无法搜索消息" },
     { "name": "mobile_message_search_retry", "value": "重试" },
-    { "name": "mobile_message_search_more", "value": "搜索结果有数量限制，可添加关键词缩小范围" }
+    { "name": "mobile_message_search_more", "value": "搜索结果有数量限制，可添加关键词缩小范围" },
+    { "name": "mobile_message_search_prev_page", "value": "上一页" },
+    { "name": "mobile_message_search_next_page", "value": "下一页" }
   ]
 }

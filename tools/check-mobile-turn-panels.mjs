@@ -351,6 +351,15 @@ async function verify(body,view,model) {
   ctl.locateMessage({id:'session'},'part2');
   frames.shift().run();frames.shift().run();
   assert.deepEqual(moves,[1,53]);
+  ctl.visibleBodyY=id=>id==='search-part2'?312:165;
+  ctl.locateMessage({id:'session'},'part2',145);
+  assert.equal(ctl.locatedOffset,145);
+  assert.equal(ctl.locatedMessageId,'part2');
+  frames.shift().run(); frames.shift().run();
+  assert.deepEqual(moves.splice(2),[1,200],'优先对齐实际命中段落');
+  ctl.clearLocatedMessage();
+  assert.equal(ctl.locatedOffset,-1);
+  assert.equal(ctl.locatedMessageId,'');
   ctl.locateMessage({id:'session'},'old');
   ctl.connectGeneration++;
   frames.shift().run();

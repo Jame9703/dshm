@@ -72,8 +72,20 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
   assert.match(source, /onChange\([^\n]+this\.change\(text, false\)/);
   assert.match(source, /onSubmit\([^\n]+this\.change\(text, true\)/);
   assert.match(source, /onClick\([^\n]+this\.choose\(hit\)/);
-  assert.match(source, /Text\(hit\.snippet\)/);
-  assert.match(source, /=> hit\.generation \+ '\/' \+ \(hit\.messageId \?\? hit\.id\)\)/);
+  assert.match(source, /interface MessageHit\s*\{[\s\S]*?\boffset\s*\?\s*:\s*number\b/);
+  assert.match(source, /onLocate:\s*\(item:\s*SessionListItem,\s*messageId:\s*string,\s*offset:\s*number\)\s*=>\s*void/);
+  assert.match(source, /private\s+(?:async\s+)?turnPage\s*\(\s*delta\s*:\s*number\s*\)/);
+  assert.match(source, /this\.onLocate\(item,\s*hit\.messageId,\s*[^\n]+\)/);
+  assert.match(source, /hit\.snippet/);
+  assert.match(source, /Span\(|RichText|highlight/i);
+  const listAt = source.search(/ForEach\(\s*this\.hits/);
+  assert.ok(listAt >= 0, '找不到消息命中列表');
+  const listSource = source.slice(listAt);
+  const keyAt = listSource.search(/\},\s*\([^)]*\)\s*(?::\s*string\s*)?=>/);
+  assert.ok(keyAt >= 0, '找不到消息结果键生成器');
+  const keyExpr = listSource.slice(keyAt).match(/=>\s*([^\n]+)/);
+  assert.ok(keyExpr, '找不到消息结果键');
+  assert.match(keyExpr[1], /offset|\b(?:index|idx|seq|ordinal|i)\b/);
   assert.match(source, /@Prop @Watch\('reset'\) currentConversation:/);
   assert.match(source, /this\.setScope\(false\)/);
   assert.match(source, /this\.setScope\(true\)/);
@@ -115,7 +127,7 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
     } }
   });
   Object.assign(ui, { active: true, owner: 'owner', currentConversation, seedQuery,
-    onOpen: item => opened.push(item), onLocate: (item, id) => located.push([item, id]) });
+    onOpen: item => opened.push(item), onLocate: (item, id, offset) => located.push([item, id, offset]) });
   ui.aboutToAppear();
   return { ui, api, tasks, calls, opened, located, tick() {
     assert.equal(tasks.size, 1);
@@ -125,6 +137,26 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
 
 async function verify(source, service) {
   const start = () => fixture(source, service);
+  // Match WebUI search scope even when the host content index is available.
+  {
+    const f = start();
+    f.api.sessions = [root,rewind,{...root,id:'blank',blank:true},{...root,id:'saved'}];
+    f.api.archivedSessionIds=['saved'];
+    f.ui.change('测试会话',true);
+    f.calls[0].resolve(ok([hit('saved'),hit('rewind'),hit('blank'),hit('root','补充正文'),hit('root','重复')]));
+    await flush();
+    assert.deepEqual(clone(f.ui.hits.map(row=>row.id)),['root','rewind']);
+    assert.equal(f.ui.hits[0].snippet,'补充正文');
+    f.api.archivedSessionIds.push('root');
+    f.ui.choose(f.ui.hits[0]);
+    assert.equal(f.opened.length,0,'归档范围变化不再允许打开旧卡');
+    f.ui.archivedOnly=true;
+    f.ui.reset();
+    f.ui.change('测试会话',true);
+    f.calls[1].resolve(ok([hit('rewind')]));
+    await flush();
+    assert.deepEqual(clone(f.ui.hits.map(row=>row.id)),['root','saved']);
+  }
   const { ui, api, tasks, calls, opened } = start();
   for (const invalid of ['   ', 'a\u0000b', '😀'.repeat(251)]) {
     ui.change(invalid, true);
@@ -272,21 +304,35 @@ async function verifyLocal(source, endpoint = aliases) {
   f.tick();
   assert.equal(calls.length, 0);
   assert.deepEqual(clone(ui.hits.map(item => item.messageId)), ['duplicate', 'later', 'earlier']);
+  assert.deepEqual(clone(ui.hits.map(item => item.offset)), [3, 3, 3]);
+  assert.equal(ui.more, false);
   const target = ui.hits[1];
   ui.choose(target);
   ui.choose(target);
-  assert.deepEqual(located, [[root, 'later']]);
+  assert.deepEqual(located, [[root, 'later', 3]]);
   assert.equal(f.opened.length, 0);
   api.trajectory = [message('masked', { body: 'https://guest:FICTIONAL421@example.invalid/test' })];
   ui.change('guest', true);
+  assert.equal(ui.hits.length, 1);
+  assert.equal(ui.hits[0].offset, 8);
   assert.equal(ui.hits[0].snippet, 'https://guest:************@example.invalid/test');
+  ui.change('FICTIONAL421', true);
+  assert.equal(ui.phase, 'empty', '搜索前先遮蔽敏感文字，不能命中被遮蔽内容');
+  assert.equal(ui.hits.length, 0);
+  api.trajectory = [message('masked-context', { body: 'abc https://guest:FICTIONAL421@example.invalid/test abc' })];
+  ui.change('abc', true);
+  const maskedBody = api.trajectory[0].body;
+  assert.deepEqual(clone(ui.hits.map(item => item.offset)), [0, maskedBody.lastIndexOf('abc')]);
+  assert.ok(ui.hits.every(item => item.snippet.includes('***') && !item.snippet.includes('FICTIONAL421')));
+  api.trajectory = [];
   ui.change('未匹配', true);
   assert.equal(ui.phase, 'empty');
   api.trajectory = Array.from({ length: 21 }, (_, i) => message('m' + i, { body: '😀'.repeat(80) + 'a' + '😀'.repeat(180) }));
   ui.change('a', true);
   assert.equal(ui.hits.length, 20);
   assert.equal(ui.more, true);
-  assert.ok(ui.hits.every(row => row.snippet.length <= 236 && row.snippet.isWellFormed() && row.snippet.includes('a')));
+  assert.ok(ui.hits.every(row => row.offset === 160 && row.snippet.length <= 236
+    && row.snippet.isWellFormed() && row.snippet.includes('a')));
   const stale = ui.hits[0];
   api.trajectory = [];
   ui.choose(stale);
@@ -307,7 +353,8 @@ async function verifyLocal(source, endpoint = aliases) {
 
   for (const change of [
     api => { api.hostRevision++; }, api => { api.selectedSessionId = rewind.id; },
-    api => { api.trajectory[0].internal = true; }, api => { api.trajectory[0].body = '不同的内容'; }
+    api => { api.trajectory[0].internal = true; }, api => { api.trajectory[0].body = '不同的内容'; },
+    api => { api.trajectory[0].body = '  正文'; }, api => { api.trajectory[0].speaker = 'assistant'; }
   ]) {
     const item = local();
     item.api.trajectory = [message('same')];
@@ -317,6 +364,220 @@ async function verifyLocal(source, endpoint = aliases) {
     item.ui.choose(old);
     assert.equal(item.located.length, 0);
     assert.equal(item.calls.length, 0);
+  }
+
+  {
+    const f = local();
+    const body = 'x'.repeat(240) + 'ALPHA foo ' + 'y'.repeat(240) + '\n'
+      + 'z'.repeat(240) + 'BETA foo';
+    const first = body.indexOf('foo');
+    const second = body.indexOf('foo', first + 3);
+    f.api.trajectory = [message('old', { body: 'foo old' }), message('multi', { body })];
+    f.ui.change('foo', true);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.ui.more, false);
+    assert.deepEqual(clone(f.ui.hits.map(row => [row.messageId, row.offset])),
+      [['multi', first], ['multi', second], ['old', 0]]);
+    const firstHit = f.ui.hits[0];
+    const secondHit = f.ui.hits[1];
+    assert.ok(firstHit.snippet.includes('ALPHA') && firstHit.snippet.includes('foo'));
+    assert.ok(!firstHit.snippet.includes('BETA'));
+    assert.ok(secondHit.snippet.includes('BETA') && secondHit.snippet.includes('foo'));
+    assert.ok(!secondHit.snippet.includes('ALPHA'));
+    assert.notEqual(firstHit.snippet, secondHit.snippet);
+    assert.ok(f.ui.hits.every(row => row.snippet.isWellFormed() && row.snippet.includes('foo')));
+    f.ui.choose(secondHit);
+    assert.deepEqual(f.located, [[root, 'multi', second]]);
+
+    const firstChoice = local();
+    firstChoice.api.trajectory = [message('multi', { body })];
+    firstChoice.ui.change('foo', true);
+    assert.equal(firstChoice.ui.hits[0].offset, first);
+    firstChoice.ui.choose(firstChoice.ui.hits[0]);
+    assert.deepEqual(firstChoice.located, [[root, 'multi', first]]);
+  }
+  {
+    const f = local();
+    f.api.trajectory = [message('emoji', { body: '😀foo😀foo' })];
+    f.ui.change('foo', true);
+    assert.deepEqual(clone(f.ui.hits.map(row => row.offset)), [2, 7]);
+    assert.ok(f.ui.hits.every(row => row.snippet.isWellFormed() && row.snippet.includes('foo')));
+    f.ui.choose(f.ui.hits[1]);
+    assert.deepEqual(f.located, [[root, 'emoji', 7]]);
+  }
+  {
+    const f = local();
+    const body = 'xy' + '😀'.repeat(80) + 'a' + '😀'.repeat(180);
+    f.api.trajectory = [message('split', { body })];
+    f.ui.change('a', true);
+    assert.equal(f.ui.hits.length, 1);
+    assert.equal(f.ui.hits[0].offset, 162);
+    assert.ok(f.ui.hits[0].snippet.length <= 236);
+    assert.ok(f.ui.hits[0].snippet.isWellFormed());
+    assert.ok(f.ui.hits[0].snippet.includes('a'));
+  }
+  {
+    const f = local();
+    const query = '😀'.repeat(250);
+    assert.equal(query.length, 500);
+    f.api.trajectory = [message('long', { body: 'x' + query + 'y' })];
+    f.ui.change(query, true);
+    assert.equal(f.ui.phase, 'ready');
+    assert.equal(f.ui.hits.length, 1);
+    assert.equal(f.ui.hits[0].offset, 1);
+    assert.ok(f.ui.hits[0].snippet.includes(query), '片段完整显示 500 字符查询词');
+    assert.ok(f.ui.hits[0].snippet.isWellFormed());
+  }
+  {
+    const f = local();
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('p' + i, { body: 'a ' + i }));
+    f.ui.change('a', true);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.ui.hits.length, 20);
+    assert.equal(f.ui.more, true);
+    assert.deepEqual(clone(f.ui.hits.map(row => row.messageId)),
+      Array.from({ length: 20 }, (_, i) => 'p' + (20 - i)));
+    await f.ui.turnPage(1);
+    assert.equal(f.calls.length, 0, '翻页不请求 Host');
+    assert.equal(f.ui.hits.length, 1);
+    assert.equal(f.ui.more, false);
+    assert.deepEqual(clone(f.ui.hits.map(row => row.messageId)), ['p0']);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    assert.equal(f.ui.more, false);
+    await f.ui.turnPage(-1);
+    assert.equal(f.ui.hits.length, 20);
+    assert.equal(f.ui.more, true);
+    assert.equal(f.ui.hits[0].messageId, 'p20');
+    assert.equal(f.ui.hits[19].messageId, 'p1');
+    await f.ui.turnPage(-1);
+    assert.equal(f.ui.hits.length, 20);
+    assert.equal(f.ui.more, true);
+    assert.equal(f.ui.hits[0].messageId, 'p20');
+    assert.equal(f.ui.hits[19].messageId, 'p1');
+    assert.equal(f.calls.length, 0);
+  }
+  {
+    const f = local();
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('q' + i, { body: 'hit ' + i }));
+    f.ui.change('hit', true);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    const hit = f.ui.hits[0];
+    assert.equal(hit.messageId, 'q0');
+    assert.equal(hit.offset, 0);
+    f.ui.choose(hit);
+    assert.deepEqual(f.located, [[root, 'q0', 0]]);
+  }
+  {
+    const f = local();
+    f.api.trajectory = [message('old', { body: 'hit old' }), message('newest', { body: 'hit '.repeat(22) })];
+    f.ui.change('hit', true);
+    assert.equal(f.ui.hits.length, 20);
+    assert.equal(f.ui.more, true);
+    assert.ok(f.ui.hits.every(row => row.messageId === 'newest'));
+    assert.deepEqual(clone(f.ui.hits.map(row => row.offset)),
+      Array.from({ length: 20 }, (_, i) => i * 4));
+    await f.ui.turnPage(1);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.ui.hits.length, 3);
+    assert.equal(f.ui.more, false);
+    assert.deepEqual(clone(f.ui.hits.map(row => [row.messageId, row.offset])),
+      [['newest', 80], ['newest', 84], ['old', 0]]);
+  }
+  {
+    const f = local();
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('r' + i, { body: 'a b ' + i }));
+    f.ui.change('a', true);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    assert.equal(f.ui.more, false);
+    f.ui.change('b', true);
+    assert.equal(f.ui.hits.length, 20);
+    assert.equal(f.ui.more, true);
+    assert.equal(f.ui.hits[0].messageId, 'r20');
+    assert.equal(f.calls.length, 0);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    f.ui.change('', true);
+    assert.equal(f.ui.phase, 'idle');
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.ui.more, false);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 0);
+    f.ui.change('a', true);
+    assert.equal(f.ui.hits.length, 20);
+    assert.equal(f.ui.more, true);
+    assert.equal(f.ui.hits[0].messageId, 'r20');
+  }
+  {
+    const f = local();
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('s' + i, { body: 'foo ' + i }));
+    f.ui.change('foo', true);
+    const oldPage = f.ui.hits[0];
+    assert.equal(oldPage.messageId, 's20');
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    f.ui.choose(oldPage);
+    assert.equal(f.located.length, 0, '旧页结果不能定位');
+    assert.equal(f.opened.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+  for (const mutate of [
+    row => { row.offset = row.offset + 1; },
+    row => { row.offset = undefined; }
+  ]) {
+    const f = local();
+    f.api.trajectory = [message('bad-offset', { body: 'abc foo tail' })];
+    f.ui.change('foo', true);
+    assert.equal(f.ui.hits[0].offset, 4);
+    mutate(f.ui.hits[0]);
+    f.ui.choose(f.ui.hits[0]);
+    assert.equal(f.located.length, 0, '偏移不再命中原文时不能定位');
+  }
+  {
+    const f = local();
+    f.api.trajectory = [message('same', { body: 'foo foo' })];
+    f.ui.change('foo', true);
+    const old = f.ui.hits[1];
+    f.ui.change('bar', true);
+    f.ui.choose(old);
+    assert.equal(f.located.length, 0, '换词后的旧结果不能定位');
+    assert.equal(f.calls.length, 0);
+  }
+  {
+    const f = local();
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('t' + i, { body: 'topic ' + i }));
+    f.ui.change('topic', true);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    f.api.selectedSessionId = rewind.id;
+    f.ui.choose(f.ui.hits[0]);
+    assert.equal(f.located.length, 0, '切会话后的旧页结果不能定位');
+    f.ui.reset();
+    assert.equal(f.ui.query, '');
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.ui.more, false);
+    assert.equal(f.ui.phase, 'idle');
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+  {
+    const f = local();
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('u' + i, { body: 'topic ' + i }));
+    f.ui.change('topic', true);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    f.ui.active = false;
+    f.ui.reset();
+    assert.equal(f.ui.query, '');
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.ui.more, false);
+    assert.equal(f.ui.phase, 'idle');
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.calls.length, 0);
   }
 
   for (const response of [disabled, { ok: false, error: { code: 'SESSION_QUERY_SEARCH_DISABLED' } }]) {
@@ -337,8 +598,10 @@ async function verifyLocal(source, endpoint = aliases) {
     item.ui.change('reSEARch', true);
     assert.deepEqual(clone(item.ui.hits.map(row => row.id)), ['root', 'rewind']);
     assert.equal(item.calls.length, 1, '本次搜索面板中禁用索引后仅匹配本地目录');
+    assert.equal(item.ui.hits.every(row => row.offset === undefined), true);
     item.ui.choose(item.ui.hits[1]);
     assert.deepEqual(item.opened, [rewind]);
+    assert.equal(item.located.length, 0);
     item.ui.archivedOnly = true;
     item.ui.reset();
     item.ui.change('archived', true);

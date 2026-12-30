@@ -275,6 +275,23 @@ function verify(view) {
     return state;
   }
   const state = newState(false);
+  const located = newState(false);
+  located.locateId='ev-31';
+  located.mergedFollower=()=>false;
+  located.text='😀 heading\r\n\r\n'+Array.from({length:31},(_,i)=>(i+1)+'. repeated word').join('\r\n');
+  located.blocks=parseMarkdown(located.text);
+  located.locateOffset=located.text.indexOf('25. repeated')+4;
+  assert.equal(located.searchBlock(),25,'UTF-16 位置区分重复正文及回车换行');
+  assert.equal(located.searchBlock(),25);
+  located.locateOffset=located.text.lastIndexOf('word');
+  assert.equal(located.searchBlock(),31);
+  located.streaming=true;
+  assert.equal(located.searchBlock(),-1);
+  located.streaming=false;
+  located.locateOffset=located.text.length;
+  assert.equal(located.searchBlock(),-1);
+  located.locateOffset=-1;
+  assert.equal(located.searchBlock(),-1);
   state.syntaxCache = new WeakMap();
   const fence = {closed:false,text:'abc',lang:'ts'};
   state.streaming = true;

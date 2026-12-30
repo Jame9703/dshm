@@ -1210,6 +1210,8 @@ export struct MobileShell {
   private turnPanelGeneration: number = -1;
   private turnNavigationTicket: number = 0;
   @State private locatedEntryId: string = '';
+  @State private locatedMessageId: string = '';
+  @State private locatedOffset: number = -1;
   private locateEpoch: number = 0;
   private locateTimer: number = -1;
   private forking: boolean = false;
@@ -13005,9 +13007,11 @@ export struct MobileShell {
       this.locateTimer = -1;
     }
     this.locatedEntryId = '';
+    this.locatedMessageId = '';
+    this.locatedOffset = -1;
   }
 
-  private locateMessage(item: SessionListItem, messageId: string): void {
+  private locateMessage(item: SessionListItem, messageId: string, offset: number = -1): void {
     const generation: number = this.connectGeneration;
     const key: string = this.composerKey;
     if (!messageId || this.sheet !== 'messageSearch' || !this.messageSessionCurrent(key, generation) ||
@@ -13028,6 +13032,10 @@ export struct MobileShell {
     this.closeSheet();
     this.clearLocatedMessage();
     this.locatedEntryId = entry.id;
+    if (entry.role === 'assistant' && offset >= 0) {
+      this.locatedOffset = offset;
+      this.locatedMessageId = messageId;
+    }
     this.detailAtBottom = false;
     this.detailStackFromEnd = false;
     this.detailScrollFrame = undefined;
@@ -13049,8 +13057,9 @@ export struct MobileShell {
           if (epoch !== this.locateEpoch || motion !== this.historyMotion || !this.messageSessionCurrent(key, generation)) {
             return;
           }
-          const y: number | undefined = this.visibleBodyY(messageId);
-          if (y !== undefined && y > 112) {
+          const hit = offset >= 0 ? this.visibleBodyY('search-' + messageId) : undefined;
+          const y = hit ?? this.visibleBodyY(messageId);
+          if (y !== undefined && (y > 112 || (hit !== undefined && y < 92))) {
             try { this.detailScroller.scrollBy(0, y - 112); } catch (_) { /* 页面已切换 */ }
           }
         }));
@@ -18337,6 +18346,8 @@ export struct MobileShell {
       workspace: this.messageWorkspace,
       streaming: streaming,
       onFileLink: this.fileLinkAction(),
+      locateId: messageId,
+      locateOffset: messageId && this.locatedMessageId === messageId ? this.locatedOffset : -1,
       fileMentions: this.replyMentions(messageId, body, streaming),
       onMentionFile: this.replyMentionAction(messageId, body),
       pictureId: !streaming && !this.activeHostId && !this.snap.subagentParentId && /^ev-[0-9]+$/.test(messageId) &&
@@ -31347,7 +31358,9 @@ export struct MobileShell {
           seedQuery: this.detailOpen ? '' : this.sessionQuery,
           currentConversation: this.detailOpen,
           archivedOnly: this.showArchived,
-          onLocate: (item: SessionListItem, messageId: string): void => { this.locateMessage(item, messageId); },
+          onLocate: (item: SessionListItem, messageId: string, offset: number): void => {
+            this.locateMessage(item, messageId, offset);
+          },
           onOpen: (item: SessionListItem): void => {
             if (this.sheet === 'messageSearch' && !this.connectBusy && this.activeHostId === this.composerHost) {
               this.closeSheet();
