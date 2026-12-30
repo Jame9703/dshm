@@ -7,7 +7,7 @@
  * 与 D3 §3.2 / §3.3 的界面规格一一对应。
  */
 
-import { getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson } from 'connection';
+import { getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, parseJson } from 'connection';
 import type { ToolDiff } from './ToolDiff';
 import type { WorkflowInfo } from './Workflow';
 import { mergeWorkflowInfo } from './Workflow';
@@ -234,6 +234,7 @@ export interface TrajectoryItem {
   cardCall?: boolean;
   cardCandidate?: ToolCardCandidate;
   fileResultMeta?: Object;
+  webResultMeta?: Object;
   terminalCwd?: string;
   toolSingleText?: boolean;
   /** Host cancelled a question before an answer; never inferred from a tool's text. */
@@ -270,6 +271,8 @@ interface ToolCardCandidate {
   singleText: boolean;
   file?: Object;
   cwd?: string;
+  web?: Object;
+  webTool?: string;
 }
 
 /** 构造一个带默认值的条目（ArkTS 要求显式初始化所有字段） */
@@ -508,6 +511,22 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
         if ((name === 'read' && single && shape === undefined) || (name === 'grep' && shape === 'matches') ||
           (name === 'glob' && shape === 'paths')) {
           merged.fileResultMeta = meta;
+        }
+      }
+      const webMeta: Object | undefined = candidate?.web ?? receipt.webResultMeta;
+      const webTool: string | undefined = candidate?.webTool;
+      if (single && webMeta !== undefined) {
+        const searchSources: Object[] | undefined = getArray(webMeta, 'sources');
+        const fetchUrl: string | undefined = getString(webMeta, 'url');
+        const fetchCode: number | undefined = getNumber(webMeta, 'statusCode');
+        const webTruncated: boolean | undefined = getBoolean(webMeta, 'truncated');
+        const searchOk: boolean = webTruncated !== undefined && searchSources !== undefined &&
+          getField(webMeta, 'url') === undefined && getField(webMeta, 'statusCode') === undefined;
+        const fetchOk: boolean = webTruncated !== undefined && fetchUrl !== undefined &&
+          fetchCode !== undefined && getField(webMeta, 'sources') === undefined;
+        if ((name === 'web_search' && searchOk && (webTool === undefined || webTool === 'web_search')) ||
+          (name === 'web_fetch' && fetchOk && (webTool === undefined || webTool === 'web_fetch'))) {
+          merged.webResultMeta = webMeta;
         }
       }
       if (single && (name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read')) {

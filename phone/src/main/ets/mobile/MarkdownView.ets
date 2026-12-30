@@ -288,6 +288,7 @@ export struct MarkdownView {
   @Prop streaming: boolean = false;
   @Prop quoteEnabled: boolean = false;
   onQuote?: (selectedText: string) => void;
+  onWebLink?: (href: string) => void;
   onFileLink: (target: MobileFileLink) => void = (_target: MobileFileLink): void => {};
 
   // ForEach 直接订阅 text，解析结果只属于当前视图，无需再把每个块交给状态代理。
@@ -957,6 +958,7 @@ export struct MarkdownView {
   }
 
   private openLink(href: string): void {
+    if (this.onWebLink) { this.onWebLink(href); return; }
     if (isOpenableUrl(href)) {
       openExternalUrl(href).catch((_err: Object): void => {});
       return;

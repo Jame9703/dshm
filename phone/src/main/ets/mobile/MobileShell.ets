@@ -249,6 +249,9 @@ import { MobileCommandReceipt, MobileGoalReading, toolGoalReading } from './Mobi
 import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import type { PictureHandle, PictureLoad } from './MobileReplyPicture';
+import { MobileWebCard } from './MobileWebCard';
+import { mobileWebResult, webDomain } from './MobileWebResult';
+import type { MobileWebResult } from './MobileWebResult';
 import { MobileTerminalReceiptCard } from './MobileTerminalReceiptCard';
 import { terminalReceipt } from './MobileTerminalReceipt';
 import type { TerminalReceiptRow } from './MobileTerminalReceipt';
@@ -469,6 +472,8 @@ interface MobileSessionLaunch {
 }
 
 interface InlineCommandResultEntry {
+  web: MobileWebResult | undefined;
+  webMeta: Object | undefined;
   receipt: TerminalReceiptRow[] | undefined;
   id: string;
   callId: string;
@@ -16571,6 +16576,8 @@ export struct MobileShell {
 
   private activitySymbol(item: TrajectoryItem): Resource {
     if (item.kind === TrajectoryKind.TOOL) {
+      if (item.toolName === 'web_fetch') { return $r('sys.symbol.link'); }
+      if (item.toolName === 'web_search') { return $r('sys.symbol.magnifyingglass'); }
       if (item.toolName === 'grep' || item.toolName === 'glob') { return $r('sys.symbol.magnifyingglass'); }
       if (item.toolName === 'read_image') { return $r('sys.symbol.picture'); }
       if (item.toolName === 'read' || item.toolName === 'write' || item.toolName === 'edit' ||
@@ -16668,11 +16675,12 @@ export struct MobileShell {
       cached.toolCallTurn === callTurn && cached.toolSuccessTurn === successTurn &&
       cached.cardCall === cardCall && cached.toolSingleText === singleText &&
       cached.streaming === streaming && cached.toolDiffStatus === diffStatus &&
-      cached.terminalCwd === cwd) {
+      cached.terminalCwd === cwd && cached.webMeta === item.webResultMeta) {
       return cached;
     }
     const result: MobileCommandResult | undefined = mobileCommandResult(item);
     const entry: InlineCommandResultEntry = { receipt: terminalReceipt(item),
+      web: mobileWebResult(item), webMeta: item.webResultMeta,
       id: item.id, callId: item.callId, toolName: item.toolName,
       toolState: item.toolState, toolArgs: item.toolArgs, toolOutput: item.toolOutput,
       toolCallTurn: callTurn, toolSuccessTurn: successTurn, cardCall: cardCall, toolSingleText: singleText,
@@ -16687,6 +16695,27 @@ export struct MobileShell {
     return this.messageWorkspace === root && this.activeHostId === host &&
       this.composerHost === host && this.messageSessionCurrent(key, generation) &&
       this.snap.trajectory.includes(item) && this.hub.snapshot().trajectory.includes(item);
+  }
+
+  private webSourceAction(item: TrajectoryItem, result: MobileWebResult): (address: string) => void {
+    const key = this.composerKey;
+    const generation = this.connectGeneration;
+    const host = this.activeHostId;
+    const root = this.messageWorkspace;
+    return (address: string): void => {
+      if (!this.appForegroundActive || this.sheet || this.pendingSheetVisible ||
+        !this.inlineToolResultCurrent(item, key, generation, host, root) ||
+        this.commandEntry(item)?.web !== result || !webDomain(address)) { return; }
+      this.openAboutLink(address);
+    };
+  }
+
+  @Builder
+  WebResultBody(item: TrajectoryItem, result: MobileWebResult | undefined) {
+    if (result) {
+      MobileWebCard({ result: result, family: this.chatTextFamily, textSize: this.toolTextFontSize(),
+        open: this.webSourceAction(item, result) })
+    }
   }
 
   private inlineResultCopy(item: TrajectoryItem, expected: string): (text: string) => void {
@@ -16871,6 +16900,8 @@ export struct MobileShell {
           this.InlineFileResultBody(item, this.expandedFileResult(item))
         } else if (this.expandedCommandResult(item) !== undefined) {
           this.InlineCommandResultBody(item, this.expandedCommandResult(item))
+        } else if (this.commandEntry(item)?.web !== undefined) {
+          this.WebResultBody(item, this.commandEntry(item)?.web)
         } else if (this.commandEntry(item)?.receipt !== undefined) {
           MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [],
             codeFamily: this.chatCodeFamily, codeSize: this.toolTextFontSize() })
@@ -17930,6 +17961,7 @@ export struct MobileShell {
   private toolRawToggle(item: TrajectoryItem): boolean {
     return this.launchTarget(item) !== undefined || this.expandedFileResult(item) !== undefined ||
       this.expandedCommandResult(item) !== undefined || this.commandEntry(item)?.receipt !== undefined ||
+      this.commandEntry(item)?.web !== undefined ||
       hasMobileToolDiff(item) || this.toolImageOutput(item) || toolGoalReading(item) !== undefined ||
       this.manualOfficeTarget(item) !== undefined;
   }

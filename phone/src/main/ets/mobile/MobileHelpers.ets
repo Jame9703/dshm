@@ -945,6 +945,8 @@ function builtInStep(item: TrajectoryItem, context: common.Context): string {
   let action: Resource;
   const name = item.toolName;
   switch (name) {
+    case 'web_fetch': action = $r('app.string.chat_web_fetch'); break;
+    case 'web_search': action = $r('app.string.chat_web_search'); break;
     case 'terminal_open': action = $r('app.string.chat_step_open'); break;
     case 'terminal_send': action = $r('app.string.chat_step_send'); break;
     case 'terminal_read': action = $r('app.string.chat_step_read'); break;
@@ -961,7 +963,13 @@ function builtInStep(item: TrajectoryItem, context: common.Context): string {
   }
   const args = item.toolArgs.length <= 8192 ? parseJson(item.toolArgs) : undefined;
   let target = '';
-  if (name === 'grep' || name === 'glob') {
+  if (name === 'web_search') {
+    const queries = getArray(args, 'queries');
+    if (queries && queries.length <= 10 && isStringArray(queries)) { target = toStringArray(queries).join('、'); }
+  } else if (name === 'web_fetch') {
+    const host = /^https?:\/\/([^\s@/?#\\]+)(?:[/?#]|$)/i.exec(getString(args, 'url') ?? '');
+    target = host ? host[1] : '';
+  } else if (name === 'grep' || name === 'glob') {
     target = getString(args, 'pattern') ?? '';
   } else if (name === 'terminal_open') {
     target = getString(args, 'name') || getString(args, 'type') || '';

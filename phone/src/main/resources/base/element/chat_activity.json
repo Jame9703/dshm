@@ -1,5 +1,10 @@
 {
   "string": [
+    { "name": "chat_web_search", "value": "搜索网页" },
+    { "name": "chat_web_fetch", "value": "读取网页" },
+    { "name": "chat_web_empty", "value": "未找到相关结果" },
+    { "name": "chat_web_short", "value": "网页内容已截断" },
+    { "name": "chat_web_more", "value": "仅显示部分来源" },
     { "name": "chat_step_open", "value": "创建终端" },
     { "name": "chat_step_send", "value": "发送终端输入" },
     { "name": "chat_step_read", "value": "读取终端" },

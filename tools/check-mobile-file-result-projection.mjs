@@ -50,7 +50,9 @@ function verify(service, trajectory) {
   const ev = (seq, type, data) => ({ type: 'event', event: { seq, type, time: seq, surfaceOp: 'append', data } });
   const call = (name, extra = {}) => ev(13, 'tool/call', {
     name, callId, turn: 2, arguments: JSON.stringify(name === 'read' ? { file_path: 'a.ts', offset: 7 } :
-      name === 'grep' || name === 'glob' ? { pattern: 'test' } : { command: 'demo' }), ...extra
+      name === 'grep' || name === 'glob' ? { pattern: 'test' } :
+      name === 'web_search' ? { queries: ['qa'] } :
+      name === 'web_fetch' ? { url: 'https://qa.example/a' } : { command: 'demo' }), ...extra
   });
   const text = value => ({ type: 'text', text: value });
   const result = (meta, message = {}, extra = {}) => ev(14, 'tool/result', {
@@ -164,6 +166,146 @@ function verify(service, trajectory) {
   const clean = projected('grep', noisy);
   noisy.files[0].matches[0].line = 'changed';
   assert.deepEqual(plain(clean), grep);
+  const searchMeta = { sources: [
+    { url: 'https://a.example/1', title: 'A', snippet: 'snip', publishedAt: '2026-01-01' },
+    { url: 'https://b.example/2' }
+  ], truncated: false, answer: 'answer' };
+  const fetchMeta = { url: 'https://example.com/page', statusCode: 200, truncated: true };
+  const webMetas = { web_search: searchMeta, web_fetch: fetchMeta };
+  const must = value => { assert.ok(value); return value; };
+  const webEmpty = row => {
+    assert.equal(row.webResultMeta, undefined);
+    assert.equal(row.fileResultMeta, undefined);
+    assert.equal(row.terminalCwd, undefined);
+  };
+  for (const [name, meta] of Object.entries(webMetas)) {
+    const head = call(name);
+    const output = name === 'web_search' ? 'search raw' : 'fetch raw';
+    const tail = result(meta, { content: [text(output)] });
+    const a = project(head), b = project(tail);
+    webEmpty(a); webEmpty(b);
+    assert.equal(a.cardCandidate, undefined);
+    assert.equal(b.cardCandidate.webTool, name);
+    const live = [];
+    appendOrMerge(live, a);
+    appendOrMerge(live, b);
+    const page = history([head, tail]);
+    assert.equal(page.length, 1);
+    for (const row of [merge(a, b), merge(b, a), live[0], page[0], history([tail, head])[0],
+      prefix(history([head]), history([tail]))[0], prefix(page, history([head, tail]))[0]]) {
+      assert.deepEqual(plain(must(row.webResultMeta)), meta, '按原顺序保留白名单字段 ' + name);
+      assert.equal(row.cardCandidate, undefined);
+      assert.equal(row.toolSingleText, true);
+      assert.equal(row.fileResultMeta, undefined);
+      assert.equal(row.terminalCwd, undefined);
+      assert.equal(row.toolOutput, output);
+      assert.equal(row.toolArgs, head.event.data.arguments);
+      assert.equal(row.toolCallTurn, 2);
+      assert.equal(row.toolSuccessTurn, 2);
+    }
+    const replay = [];
+    appendOrMerge(replay, a);
+    appendOrMerge(replay, b);
+    appendOrMerge(replay, project(tail));
+    assert.equal(replay.length, 1);
+    assert.deepEqual(plain(must(replay[0].webResultMeta)), meta, '重放保持 ' + name);
+    const good = merge(a, b);
+    for (const patch of [{ turn: 3 }, { turn: 0 }, { turn: 2.5 }, { turn: undefined },
+      { parentCallId: 'parent' }, { arguments: '[]' }, { arguments: 'bad' }, { callId: 'different' }]) {
+      webEmpty(merge(project(call(name, patch)), b));
+    }
+    for (const invalid of [result(meta, { isError: true }), result(meta, { isError: undefined }),
+      result(meta, { toolCallId: 'wrong' }), result(meta, { role: 'assistant' }),
+      result(meta, { source: { kind: 'other', callId } }), result(meta, {}, { parentCallId: 'parent' }),
+      result(meta, {}, { error: {} }), result(meta, {}, { turn: 3 }),
+      result(meta, {}, { turn: 0 }), result(meta, {}, { callId: 'wrong' }),
+      result(meta, { content: [] }), result(meta, { content: [text('a'), text('b')] }),
+      result(meta, { content: [text('a'), { type: 'image' }] }),
+      result({ ...meta, stopped: true }), result({ ...meta, binary: true }),
+      result({ ...meta, isBinary: true }), result({ ...meta, diffs: [] })]) {
+      const row = project(invalid);
+      webEmpty(merge(a, row));
+      webEmpty(merge(row, a));
+      webEmpty(merge(good, row));
+    }
+    webEmpty(merge(good, a));
+    webEmpty(merge(a, { ...b, callId: 'other' }));
+    webEmpty(merge({ ...a, callId: 'other' }, b));
+    webEmpty(merge(a, { ...b, id: 'other' }));
+    webEmpty(merge(good, project(result(undefined))));
+    webEmpty(merge(good, project(result({}))));
+    webEmpty(merge(project(call('bash')), b));
+    for (const other of ['bash', 'grep', 'glob', 'read', 'pwsh', 'web_search', 'web_fetch']) {
+      if (other !== name) webEmpty(merge(project(call(other)), b));
+    }
+  }
+  const projectedWeb = (name, meta) => merge(project(call(name)), project(result(meta))).webResultMeta;
+  for (const patch of [
+    { truncated: undefined }, { truncated: 'false' }, { truncated: null },
+    { sources: undefined }, { sources: {} }, { sources: 'x' },
+    { sources: [null] }, { sources: [[]] }, { sources: ['https://x'] },
+    { sources: [{}] }, { sources: [{ url: 1 }] }, { sources: [{ url: null }] },
+    { sources: [{ url: 'https://x', title: 1 }] },
+    { sources: [{ url: 'https://x', title: null }] },
+    { sources: [{ url: 'https://x', snippet: {} }] },
+    { sources: [{ url: 'https://x', publishedAt: false }] },
+    { answer: 1 }, { answer: null }, { answer: {} }]) {
+    assert.equal(projectedWeb('web_search', { ...searchMeta, ...patch }), undefined, JSON.stringify(patch));
+  }
+  for (const patch of [
+    { url: 1 }, { url: null }, { url: {} }, { url: undefined },
+    { statusCode: '200' }, { statusCode: 200.5 }, { statusCode: null },
+    { statusCode: NaN }, { statusCode: Infinity },
+    { truncated: undefined }, { truncated: 'true' }]) {
+    assert.equal(projectedWeb('web_fetch', { ...fetchMeta, ...patch }), undefined, JSON.stringify(patch));
+  }
+  assert.equal(must(projectedWeb('web_fetch', { ...fetchMeta, statusCode: 404 })).statusCode, 404);
+  assert.deepEqual(plain(must(projectedWeb('web_search', {
+    sources: [{ url: 'https://x', title: '', snippet: '', publishedAt: '', ignore: 1 }],
+    truncated: true, answer: '', unrelated: { bad: true }
+  }))), { sources: [{ url: 'https://x', title: '', snippet: '', publishedAt: '' }], truncated: true, answer: '' });
+  assert.deepEqual(plain(must(projectedWeb('web_fetch', { ...fetchMeta, unrelated: 'drop' }))), fetchMeta);
+  const webExtra = { toJSON() { assert.fail('禁止序列化整个网页 meta'); } };
+  const noisyWeb = { ...searchMeta, extra: webExtra,
+    sources: searchMeta.sources.map((source, i) => i === 0 ? { ...source, extra: webExtra } : source) };
+  const cleanWeb = projectedWeb('web_search', noisyWeb);
+  noisyWeb.sources[0].title = 'changed';
+  assert.deepEqual(plain(must(cleanWeb)), searchMeta);
+  const repeat = (value, n) => Array.from({ length: n }, () => value);
+  const sourceOf = url => ({ url });
+  const longUrl = n => 'h'.repeat(n);
+  assert.equal(plain(must(projectedWeb('web_search', { sources: repeat({ url: 'h' }, 32), truncated: false }))).sources.length, 32);
+  assert.equal(projectedWeb('web_search', { sources: repeat({ url: 'h' }, 33), truncated: false }), undefined);
+  assert.equal(plain(must(projectedWeb('web_search', { sources: [sourceOf(longUrl(4096))], truncated: false }))).sources[0].url.length, 4096);
+  assert.equal(projectedWeb('web_search', { sources: [sourceOf(longUrl(4097))], truncated: false }), undefined);
+  assert.equal(must(projectedWeb('web_fetch', { ...fetchMeta, url: longUrl(4096) })).url.length, 4096);
+  assert.equal(projectedWeb('web_fetch', { ...fetchMeta, url: longUrl(4097) }), undefined);
+  assert.equal(plain(must(projectedWeb('web_search', { ...searchMeta, answer: longUrl(16384) }))).answer.length, 16384);
+  assert.equal(projectedWeb('web_search', { ...searchMeta, answer: longUrl(16385) }), undefined);
+  const bigSearch = count => ({ sources: Array.from({ length: count }, () => sourceOf(longUrl(4096))), truncated: false });
+  assert.equal(plain(must(projectedWeb('web_search', bigSearch(16)))).sources.length, 16);
+  assert.equal(projectedWeb('web_search', bigSearch(17)), undefined);
+  assert.equal(projectedWeb('web_search', { ...bigSearch(16), answer: 'x' }), undefined);
+  const exactBudget = { sources: Array.from({ length: 15 }, () => sourceOf(longUrl(4096)))
+    .concat([{ url: longUrl(1), title: longUrl(4095) }]), truncated: false };
+  assert.equal(must(projectedWeb('web_search', exactBudget)).sources.length, 16);
+  assert.equal(projectedWeb('web_search', { ...exactBudget,
+    sources: exactBudget.sources.slice(0, 15).concat([{ url: longUrl(1), title: longUrl(4096) }]) }), undefined);
+  const answerBudget = { sources: Array.from({ length: 12 }, () => sourceOf(longUrl(4096))),
+    truncated: false, answer: longUrl(16384) };
+  assert.equal(must(projectedWeb('web_search', answerBudget)).sources.length, 12);
+  assert.equal(projectedWeb('web_search', { ...answerBudget,
+    sources: Array.from({ length: 13 }, () => sourceOf(longUrl(4096))) }), undefined);
+  assert.equal(merge(project(call('web_search')), project(result(grep))).webResultMeta, undefined);
+  assert.equal(merge(project(call('grep')), project(result(fetchMeta))).fileResultMeta, undefined);
+  assert.equal(merge(project(call('web_search')), project(result(fetchMeta))).webResultMeta, undefined);
+  assert.equal(merge(project(call('web_fetch')), project(result(searchMeta))).webResultMeta, undefined);
+  assert.equal(must(merge(project(call('web_fetch')), project(result(fetchMeta))).webResultMeta).statusCode, 200);
+  const updated = merge(merge(project(call('web_fetch')), project(result(fetchMeta))),
+    project(result({ ...fetchMeta, truncated: false })));
+  assert.equal(must(updated.webResultMeta).truncated, false);
+  assert.equal(merge(merge(project(call('web_fetch')), project(result(fetchMeta))),
+    project(result({ ...fetchMeta, statusCode: 200.5 }))).webResultMeta, undefined);
   for (const name of ['terminal_open','terminal_list','terminal_signal','terminal_close']) {
     const request=call(name,{arguments:'{}'});
     const response=result({cwd:'/qa'});
@@ -230,7 +372,19 @@ if (process.argv.includes('--self-test')) {
     [model, "name === 'grep' && shape === 'matches'", "name === 'grep'"],
     [model, "name === 'glob' && shape === 'paths'", "name === 'glob'"],
     [model, "name === 'terminal_read'))", 'false))'],
-    [model, 'merged.toolOutput = receipt.toolOutput;', '']
+    [model, 'merged.toolOutput = receipt.toolOutput;', ''],
+    [hub, 'rawSources.length <= 32', 'true'],
+    [hub, 'url.length > 4096 ||', ''],
+    [hub, '(titleField !== undefined && title === undefined) ||', ''],
+    [hub, '(answerField === undefined || answer !== undefined) &&', ''],
+    [hub, 'answer.length <= 16384', 'true'],
+    [hub, 'cost > 65536 - total', 'false'],
+    [hub, 'Number.isInteger(statusCode)', 'true'],
+    [hub, 'if (textOnly && resultMeta !== undefined) {', 'if (false) {'],
+    [model, 'if (single && webMeta !== undefined)', 'if (webMeta !== undefined)'],
+    [model, "name === 'web_search' && searchOk", 'searchOk'],
+    [model, "name === 'web_fetch' && fetchOk", 'fetchOk'],
+    [model, 'merged.webResultMeta = webMeta;', '']
   ];
   for (const [source, before, after] of mutations) {
     const changed = source.replace(before, after);

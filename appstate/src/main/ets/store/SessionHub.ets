@@ -10281,6 +10281,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           item.toolCallTurn = callTurn;
           const name = item.toolName;
           if ((name === 'grep' || name === 'glob' || name === 'read' ||
+            name === 'web_search' || name === 'web_fetch' ||
             name === 'terminal_open' || name === 'terminal_list' || name === 'terminal_close' || name === 'terminal_signal' ||
             name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read') &&
             item.toolDiffStatus !== 'nested' && getString(data, 'callId') === item.callId &&
@@ -10335,9 +10336,74 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           const cwd = getString(resultMeta, 'cwd');
           const file = textOnly && resultMeta && (getField(resultMeta, 'shape') !== undefined ||
             getField(resultMeta, 'lines') !== undefined) ? fileCardMeta(resultMeta) : undefined;
-          if (singleText || file) {
+          let web: Object | undefined = undefined;
+          let webTool: string | undefined = undefined;
+          if (textOnly && resultMeta !== undefined) {
+            if (getField(resultMeta, 'sources') !== undefined) {
+              const webTruncated = getBoolean(resultMeta, 'truncated');
+              const rawSources = getArray(resultMeta, 'sources');
+              const answerField = getField(resultMeta, 'answer');
+              const answer = getString(resultMeta, 'answer');
+              if (webTruncated !== undefined && rawSources !== undefined && rawSources.length <= 32 &&
+                (answerField === undefined || answer !== undefined) &&
+                (answer === undefined || answer.length <= 16384)) {
+                let total = answer === undefined ? 0 : answer.length;
+                if (total <= 65536) {
+                  const rows: Record<string, Object>[] = [];
+                  let webOk = true;
+                  for (let wi = 0; wi < rawSources.length; wi++) {
+                    const entry: Object = rawSources[wi];
+                    const url = getString(entry, 'url');
+                    const titleField = getField(entry, 'title');
+                    const title = getString(entry, 'title');
+                    const snippetField = getField(entry, 'snippet');
+                    const snippet = getString(entry, 'snippet');
+                    const publishedField = getField(entry, 'publishedAt');
+                    const publishedAt = getString(entry, 'publishedAt');
+                    if (!isRecord(entry) || url === undefined || url.length > 4096 ||
+                      (titleField !== undefined && title === undefined) ||
+                      (snippetField !== undefined && snippet === undefined) ||
+                      (publishedField !== undefined && publishedAt === undefined)) {
+                      webOk = false;
+                      break;
+                    }
+                    const cost = url.length + (title === undefined ? 0 : title.length) +
+                      (snippet === undefined ? 0 : snippet.length) +
+                      (publishedAt === undefined ? 0 : publishedAt.length);
+                    if (cost > 65536 - total) {
+                      webOk = false;
+                      break;
+                    }
+                    total += cost;
+                    const row: Record<string, Object> = { 'url': url };
+                    if (title !== undefined) { row['title'] = title; }
+                    if (snippet !== undefined) { row['snippet'] = snippet; }
+                    if (publishedAt !== undefined) { row['publishedAt'] = publishedAt; }
+                    rows.push(row);
+                  }
+                  if (webOk) {
+                    const projectedWeb: Record<string, Object> = { 'sources': rows, 'truncated': webTruncated };
+                    if (answer !== undefined) { projectedWeb['answer'] = answer; }
+                    web = projectedWeb;
+                    webTool = 'web_search';
+                  }
+                }
+              }
+            } else if (getField(resultMeta, 'url') !== undefined || getField(resultMeta, 'statusCode') !== undefined) {
+              const url = getString(resultMeta, 'url');
+              const statusCode = getNumber(resultMeta, 'statusCode');
+              const truncated = getBoolean(resultMeta, 'truncated');
+              if (url !== undefined && url.length <= 4096 && statusCode !== undefined &&
+                Number.isInteger(statusCode) && truncated !== undefined) {
+                const projectedFetch: Record<string, Object> = { 'url': url, 'statusCode': statusCode, 'truncated': truncated };
+                web = projectedFetch;
+                webTool = 'web_fetch';
+              }
+            }
+          }
+          if (singleText || file || web) {
             item.cardCandidate = { singleText: singleText, file: file,
-              cwd: cwd && cardPathValid(cwd, true) ? cwd : undefined };
+              cwd: cwd && cardPathValid(cwd, true) ? cwd : undefined, web: web, webTool: webTool };
           }
         }
       }

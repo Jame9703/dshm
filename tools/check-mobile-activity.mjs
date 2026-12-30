@@ -71,6 +71,9 @@ function verify(source) {
   assert.equal(summary('grep',{pattern:'abc\u202e123'}),'搜索文件内容 · abc 123');
   assert.equal(summary('glob',{pattern:'**/*.md'}),'查找文件 · **/*.md');
   assert.equal(summary('bash',{description:'列出文件',command:'ls'}),'已运行 列出文件');
+  assert.equal(summary('web_search',{queries:['A','B']}),'搜索网页 · A、B');
+  assert.equal(summary('web_fetch',{url:'https://example.com/a?token=private'}),'读取网页 · example.com');
+  assert.equal(summary('web_fetch',{url:'https://fake.com@other.com/'}),'读取网页');
   const long = activitySummary(tool('a'.repeat(127) + '🌈' + 'b'.repeat(1000)));
   assert.ok(long.length <= 134 && long.endsWith('…') && long.isWellFormed());
   for (const [state, command, call, status] of [
