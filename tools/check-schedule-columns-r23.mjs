@@ -7,6 +7,12 @@
 //   · 新建任务：当前项目下显式输入的预设随该目标提交，切换项目后旧项目预设不带过去。
 //   · 会话目标不写 create/agentPreset；只改标题等不换项目时 targetChanged() 为 false，不重写原目标。
 //
+// R813 追加：自动化任务一次性时间的本地时区（对齐 WebUI editor-timing.ts defaultTiming / timingFromRecord）。
+//   · 新建「仅一次」默认使用本机 IANA 时区与本地当前时间 +1 小时（秒归零），取不到本机时区时安全回退 UTC。
+//   · 编辑已有 at/after 记录按本机时区显示 scheduledAt；本地墙钟无法精确回代到同一秒（如 DST 重叠的
+//     较晚一次）时退回 UTC，与 WebUI resolveLocalInstant(disambiguation: 'earlier') 一致。
+//   · 保存 payload 的 time_zone 与编辑显示时区一致（本地优先 / UTC 回退），不再写死 UTC。
+//
 // WebUI 真源：
 //   1) TaskManagerPage.module.css:505-511 `.detailPane{flex:0 0 47%}` / `.listPane{flex:1}`，
 //      :1403-1416 `@media (max-width:760px){ .hasDetails .listPane{display:none} .detailPane{flex-basis:100%} }`：
@@ -279,6 +285,37 @@ export function judge(t) {
     schedule.includes('.onChange((value: string): void => { this.preset = value; })'),
     '✗ R812 预设继承：desktopSchedulePresetInput 文本输入必须回显并写回同一个 preset 字段');
 
+  // H. R813 一次性时间本地时区（对齐 WebUI editor-timing.ts defaultTiming / timingFromRecord）
+  const chooseEditor = slice(schedule, 'private chooseEditor(row?: Object): void {', ['/** R23-15：详情根节点的 Escape 关闭']) ?? '';
+  const deviceZoneFn = slice(schedule, 'function deviceTimeZone(): string {', ['/**\n * 把 UTC 瞬时投影']) ?? '';
+  const resolveFn = slice(schedule, 'function resolveZoneInstant(', ['/**\n * 新建「仅一次」默认值']) ?? '';
+  const oneShotFn = slice(schedule, 'function oneShotDefault(): ScheduleOneShotDefault {', ['/** 恰好周一到周五']) ?? '';
+  const oneShotDateFn = slice(schedule, 'private oneShotDate(): string {', ['/**\n   * 切档。']) ?? '';
+  const timingFn = slice(schedule, 'private timing(): Record<string, Object> | undefined {', ['private rulePreset(']) ?? '';
+  need(deviceZoneFn.includes("const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;") &&
+    deviceZoneFn.includes("return typeof zone === 'string' && zone.length > 0 ? zone : 'UTC';") &&
+    deviceZoneFn.includes("} catch (_) {\n    return 'UTC';\n  }"),
+    '✗ R813 时区：deviceTimeZone 应读取本机时区并在 Intl 失败时安全回退 UTC');
+  need(resolveFn.includes('for (const probe of [wall - 86400000, wall, wall + 86400000])') &&
+    resolveFn.includes('candidate < resolved') && resolveFn.includes('wallEpoch(parts.date, parts.time) - probe'),
+    '✗ R813 时区：本地墙钟往返解析应覆盖 DST 偏移并取较早瞬时（WebUI resolveLocalInstant）');
+  need(oneShotFn.includes('const zone = deviceTimeZone();') &&
+    oneShotFn.includes('const at = Date.now() + 3600000;') &&
+    oneShotFn.includes("return { date: wall.date, time: wall.time.slice(0, 5) + ':00', zone: zone };") &&
+    oneShotFn.includes("zone: 'UTC'"),
+    '✗ R813 时区：默认一次性时刻应为「本机时区 + 本地当前时间一小时后」，失败回退 UTC');
+  need(oneShotDateFn.includes('const wall = zoneWallTime(zone, Date.now() + 3600000);') &&
+    oneShotDateFn.includes('return wall !== undefined ? wall.date : oneShotDefault().date;'),
+    '✗ R813 时区：切回「仅一次」默认日期应按当前时区取一小时后');
+  need(chooseEditor.includes("const fallback = oneShotDefault();\n        this.rule = fallback.date;\n        this.time = fallback.time;\n        this.zone = fallback.zone;"),
+    '✗ R813 时区：新建「仅一次」应使用本机时区与本地一小时后（oneShotDefault），不得写死 UTC');
+  need(chooseEditor.includes("const at = Date.parse(instant);\n        const zone = deviceTimeZone();\n        const local = Number.isNaN(at) ? undefined : zoneWallTime(zone, at);\n        if (local !== undefined && resolveZoneInstant(zone, local.date, local.time) === Math.floor(at / 1000) * 1000) {\n          this.rule = local.date;\n          this.time = local.time;\n          this.zone = zone;\n        } else {\n          const utc = Number.isNaN(at) ? undefined : zoneWallTime('UTC', at);\n          this.rule = utc !== undefined ? utc.date : instant.slice(0, 10);\n          this.time = utc !== undefined ? utc.time : instant.slice(11, 19);\n          this.zone = 'UTC';\n        }"),
+    '✗ R813 时区：编辑 at/after 应优先按本机时区显示并做本地墙钟往返校验，无法往返退回 UTC');
+  need(timingFn.includes('const zone = this.zone.trim();') &&
+    timingFn.includes("const local: Record<string, Object> = { 'time': time, 'time_zone': zone };") &&
+    !timingFn.includes("'time_zone': 'UTC'"),
+    '✗ R813 时区：保存 at 的 time_zone 应取当前编辑时区（本地优先/UTC 回退），不得写死 UTC');
+
   return problems;
 }
 
@@ -452,6 +489,112 @@ function verifyPresetInheritance(sources) {
     '会话目标不写 create/agentPreset');
 }
 
+// R813：直接执行新建/编辑与 timing()，核对默认本机时区、本地一小时后、编辑本地显示、无法往返回退 UTC 与失败兜底。
+function verifyOneShotTimezone(sources) {
+  const { schedule } = sources;
+  const program = slice(schedule, 'function padClock(', ['function clampNumber(']) +
+    slice(schedule, '/** 本机 IANA 时区', ['/** 恰好周一到周五']) +
+    '\nclass TestPane {\n' +
+    slice(schedule, 'private chooseEditor(row?: Object): void {', ['/** R23-15：详情根节点的 Escape 关闭']) +
+    slice(schedule, 'private timing(): Record<string, Object> | undefined {', ['private rulePreset(']) +
+    `  hasDetail(): boolean { return false; }
+  detailId(): string { return ''; }
+  takePendingLocation(): void {}
+  recordListOffset(): void {}
+  focusAfterRender(ids: string[]): void {}
+  normalizeClock(value: string): string { return value.length === 5 ? value + ':00' : value; }
+}
+TestPane;`;
+  const code = stripTypeScriptTypes(program);
+  const RealIntl = Intl;
+  const create = (zone, broken) => {
+    const sandboxIntl = broken
+      ? { DateTimeFormat: class { constructor() { throw new Error('Intl unavailable'); } } }
+      : { DateTimeFormat: class extends RealIntl.DateTimeFormat {
+          resolvedOptions() { return { ...super.resolvedOptions(), timeZone: zone }; }
+        } };
+    const get = (record, key) => (record == null ? undefined : record[key]);
+    const getRecord = (record, key) => (record != null && typeof record[key] === 'object' && record[key] !== null ? record[key] : undefined);
+    return runInNewContext(code, {
+      Intl: sandboxIntl, getString: get, getArray: get, getNumber: get, getRecord: getRecord,
+      SCHEDULE_DETAIL_CLOSE_ID: 'desktopScheduleCloseDetail',
+    });
+  };
+  const localWall = (zone, epoch) => {
+    const parts = new RealIntl.DateTimeFormat('en-US', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(epoch));
+    const field = type => parts.find(part => part.type === type).value;
+    return [`${field('year')}-${field('month')}-${field('day')}`, `${field('hour')}:${field('minute')}:00`];
+  };
+  const utcWall = epoch => {
+    const date = new Date(epoch);
+    const pad = value => String(value).padStart(2, '0');
+    return [`${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`,
+      `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:00`];
+  };
+  const same = (actual, expected, message) => assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected, message);
+
+  const shanghai = create('Asia/Shanghai', false);
+  const fresh = new shanghai();
+  const before = Date.now();
+  fresh.chooseEditor();
+  const after = Date.now();
+  assert.equal(fresh.kind, 'at', '新建「仅一次」档为 at');
+  assert.equal(fresh.zone, 'Asia/Shanghai', '新建「仅一次」默认使用本机时区');
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(fresh.rule) && /^\d{2}:\d{2}:00$/.test(fresh.time),
+    '新建「仅一次」默认日期/时钟应为秒归零格式：' + fresh.rule + ' ' + fresh.time);
+  const [beforeDate, beforeTime] = localWall('Asia/Shanghai', before + 3600000);
+  const [afterDate, afterTime] = localWall('Asia/Shanghai', after + 3600000);
+  assert((fresh.rule === beforeDate && fresh.time === beforeTime) ||
+    (fresh.rule === afterDate && fresh.time === afterTime),
+    `新建默认应为本地一小时后：实际 ${fresh.rule} ${fresh.time}，期望 ${beforeDate} ${beforeTime}`);
+  same(fresh.timing(), { kind: 'at', at: { time: fresh.time, time_zone: 'Asia/Shanghai', date: fresh.rule } },
+    '新建保存 payload 的 time_zone 应为本机时区');
+
+  for (const kind of ['at', 'after']) {
+    const edit = new shanghai();
+    edit.chooseEditor({ id: 't1', kind, scheduledAt: '2026-06-12T04:00:00.000Z',
+      target: { kind: 'new_once', create: { cwd: '/w' } } });
+    assert.equal(edit.kind, 'at', kind + ' 记录编辑档为 at');
+    assert.equal(edit.rule, '2026-06-12', kind + ' 记录应按本机时区显示日期');
+    assert.equal(edit.time, '12:00:00', kind + ' 记录应按本机时区显示时钟');
+    assert.equal(edit.zone, 'Asia/Shanghai', kind + ' 记录编辑显示时区应为本机时区');
+    same(edit.timing(), { kind: 'at', at: { date: '2026-06-12', time: '12:00:00', time_zone: 'Asia/Shanghai' } },
+      kind + ' 记录保存时按本地时区写入 payload');
+  }
+
+  const newYork = create('America/New_York', false);
+  const earlier = new newYork();
+  earlier.chooseEditor({ id: 't2', kind: 'at', scheduledAt: '2026-11-01T05:30:00.000Z' });
+  assert.equal(earlier.zone, 'America/New_York', '夏令时重叠的较早一次应保持本地显示');
+  assert.equal(earlier.rule + ' ' + earlier.time, '2026-11-01 01:30:00');
+  same(earlier.timing(), { kind: 'at', at: { date: '2026-11-01', time: '01:30:00', time_zone: 'America/New_York' } });
+  const later = new newYork();
+  later.chooseEditor({ id: 't3', kind: 'at', scheduledAt: '2026-11-01T06:30:00.000Z' });
+  assert.equal(later.zone, 'UTC', '夏令时重叠的较晚一次无法按较早瞬时往返，应退回 UTC');
+  assert.equal(later.rule + ' ' + later.time, '2026-11-01 06:30:00');
+  same(later.timing(), { kind: 'at', at: { date: '2026-11-01', time: '06:30:00', time_zone: 'UTC' } },
+    '无法往返时保存时区也退回 UTC');
+
+  const broken = create('Asia/Shanghai', true);
+  const crashed = new broken();
+  const brokenBefore = Date.now();
+  crashed.chooseEditor();
+  const brokenAfter = Date.now();
+  assert.equal(crashed.zone, 'UTC', '取不到本机时区时新建默认安全回退 UTC');
+  const [brokenDate1, brokenTime1] = utcWall(brokenBefore + 3600000);
+  const [brokenDate2, brokenTime2] = utcWall(brokenAfter + 3600000);
+  assert((crashed.rule === brokenDate1 && crashed.time === brokenTime1) ||
+    (crashed.rule === brokenDate2 && crashed.time === brokenTime2),
+    'Intl 不可用时新建默认回退 UTC 一小时后：' + crashed.rule + ' ' + crashed.time);
+  const brokenEdit = new broken();
+  brokenEdit.chooseEditor({ id: 't4', kind: 'after', scheduledAt: '2026-06-12T04:00:00.000Z' });
+  assert.equal(brokenEdit.zone, 'UTC', 'Intl 不可用时编辑记录回退 UTC');
+  assert.equal(brokenEdit.rule + ' ' + brokenEdit.time, '2026-06-12 04:00:00');
+}
+
 function load() {
   const out = {};
   for (const [key, rel] of Object.entries(FILES)) {
@@ -464,6 +607,7 @@ const sources = load();
 const problems = judge(sources);
 verifySummaries(sources);
 verifyPresetInheritance(sources);
+verifyOneShotTimezone(sources);
 if (problems.length) {
   for (const p of problems) console.error(p);
   console.error(`判红 ${problems.length} 条。`);
@@ -472,6 +616,7 @@ if (problems.length) {
 console.log('PASS schedule-columns-r23（两栏 twoPane/showList 条件修正 + 行/详情 id + 详情开/关焦点归还 + 列表滚动恢复）');
 console.log('PASS R794 列表页静态视觉（两行布局、频率/状态/下次时间/相对时间、搜索与无障碍保留、搜索框、空态、新建禁用态）');
 console.log('PASS R812 预设继承（切项目不携带原项目 agentPreset、切回原目录恢复、同目录保持、新建任务预设归属当前项目）');
+console.log('PASS R813 一次性时间本地时区（新建本机时区+本地一小时后、编辑 at/after 本机显示与往返校验、无法往返/失败回退 UTC、保存时区一致）');
 
 if (process.argv.includes('--self-test')) {
   const S = 'schedule';
@@ -587,6 +732,25 @@ if (process.argv.includes('--self-test')) {
     ['R812 预设输入解除 preset 绑定', S, (t) => t.replace(
       "TextInput({ text: this.preset, placeholder: $r('app.string.desktop_schedule_field_preset') })",
       "TextInput({ text: '', placeholder: $r('app.string.desktop_schedule_field_preset') })"), /R812 预设继承/],
+    ['R813 新建默认时区写死 UTC', S, (t) => t.replace("this.zone = fallback.zone;", "this.zone = 'UTC';"), /R813 时区/],
+    ['R813 新建默认丢一小时后', S, (t) => t.replace('const at = Date.now() + 3600000;', 'const at = Date.now();'), /R813 时区/],
+    ['R813 编辑禁用本机时区显示（全退 UTC）', S, (t) => t.replace(
+      'const local = Number.isNaN(at) ? undefined : zoneWallTime(zone, at);', 'const local = undefined;'), /R813 时区/],
+    ['R813 编辑丢本地墙钟往返校验', S, (t) => t.replace(
+      'resolveZoneInstant(zone, local.date, local.time) === Math.floor(at / 1000) * 1000', 'true'), /R813 时区/],
+    ['R813 编辑回退旧 UTC 切片显示', S, (t) => t.replace(
+      'this.rule = local.date;\n          this.time = local.time;\n          this.zone = zone;',
+      "this.rule = instant.slice(0, 10);\n          this.time = instant.slice(11, 19);\n          this.zone = 'UTC';"), /R813 时区/],
+    ['R813 编辑丢无法往返的 UTC 回退', S, (t) => t.replace(
+      "const utc = Number.isNaN(at) ? undefined : zoneWallTime('UTC', at);", 'const utc = undefined;'), /R813 时区/],
+    ['R813 保存 payload 时区写死 UTC', S, (t) => t.replace(
+      "const local: Record<string, Object> = { 'time': time, 'time_zone': zone };",
+      "const local: Record<string, Object> = { 'time': time, 'time_zone': 'UTC' };"), /R813 时区/],
+    ['R813 本机时区读取写死 UTC', S, (t) => t.replace(
+      'const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;', "const zone = 'UTC';"), /R813 时区/],
+    ['R813 切回仅一次默认日期按 UTC 取', S, (t) => t.replace(
+      'const wall = zoneWallTime(zone, Date.now() + 3600000);',
+      "const wall = zoneWallTime('UTC', Date.now() + 3600000);"), /R813 时区/],
   ];
   let missed = 0;
   for (const [name, key, mutate, expect] of mutations) {

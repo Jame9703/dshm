@@ -114,6 +114,19 @@ interface ScheduleZone {
   aliases: string[];
 }
 
+/** 指定时区下的本地日期与时钟（秒精度）。 */
+interface ScheduleWallTime {
+  date: string;
+  time: string;
+}
+
+/** 新建「仅一次」的默认日期/时钟/时区。 */
+interface ScheduleOneShotDefault {
+  date: string;
+  time: string;
+  zone: string;
+}
+
 // 8 档预设 = WebUI frequencyItems 的八项（TaskEditorFields.tsx:153-158：weekly/weekdays/daily/
 // hourly/minutely/monthly/once/advanced）。顺序按「一次性 → 短间隔 → 每天 → 工作周 → 每周 →
 // 每月 → 自定义」重排：新建草稿和库里的 after/at 都会被 chooseEditor 归一成「仅一次」（档位
@@ -223,6 +236,104 @@ function clockFields(text: string): number[] {
     return [-1, -1, -1];
   }
   return [hour, minute, second];
+}
+
+/** 本机 IANA 时区；Intl 不可用或返回空值时安全回退 UTC（WebUI resolvedOptions().timeZone）。 */
+function deviceTimeZone(): string {
+  try {
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === 'string' && zone.length > 0 ? zone : 'UTC';
+  } catch (_) {
+    return 'UTC';
+  }
+}
+
+/**
+ * 把 UTC 瞬时投影为指定时区的本地日期与时钟（WebUI editor-timing.ts:38-48 startInZone）。
+ * 时区不受支持或 Intl 不可用时返回 undefined，由调用方回退 UTC。
+ */
+function zoneWallTime(zone: string, at: number): ScheduleWallTime | undefined {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).formatToParts(new Date(at));
+    const field = (type: string): string =>
+      parts.find((part: Intl.DateTimeFormatPart): boolean => part.type === type)?.value ?? '';
+    const date = field('year').padStart(4, '0') + '-' + field('month') + '-' + field('day');
+    const time = field('hour') + ':' + field('minute') + ':' + field('second');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}:\d{2}$/.test(time)) { return undefined; }
+    return { date: date, time: time };
+  } catch (_) {
+    return undefined;
+  }
+}
+
+/** 本地日期与时钟字段 → UTC 毫秒（用 setUTCFullYear 避免 0-99 年被当 19xx）；非法日历返回 NaN。 */
+function wallEpoch(date: string, time: string): number {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const timeMatch = /^(\d{2}):(\d{2}):(\d{2})$/.exec(time);
+  if (dateMatch === null || timeMatch === null) { return NaN; }
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+  const second = Number(timeMatch[3]);
+  const value = new Date(0);
+  value.setUTCFullYear(year, month - 1, day);
+  value.setUTCHours(hour, minute, second, 0);
+  const check = new Date(value.getTime());
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour || check.getUTCMinutes() !== minute || check.getUTCSeconds() !== second) {
+    return NaN;
+  }
+  return value.getTime();
+}
+
+/**
+ * 解析本地墙钟到瞬时：夏令时重叠取较早、缺口不存在，与 WebUI
+ * dsh-util-time instant.ts:297-317 resolveLocalInstant（disambiguation: 'earlier'）一致；失败返回 NaN。
+ */
+function resolveZoneInstant(zone: string, date: string, time: string): number {
+  const wall = wallEpoch(date, time);
+  if (Number.isNaN(wall)) { return NaN; }
+  const offsets: number[] = [];
+  for (const probe of [wall - 86400000, wall, wall + 86400000]) {
+    const parts = zoneWallTime(zone, probe);
+    if (parts === undefined) { return NaN; }
+    const offset = wallEpoch(parts.date, parts.time) - probe;
+    if (offsets.indexOf(offset) < 0) { offsets.push(offset); }
+  }
+  let resolved = NaN;
+  for (const offset of offsets) {
+    const candidate = wall - offset;
+    const parts = zoneWallTime(zone, candidate);
+    if (parts !== undefined && parts.date === date && parts.time === time &&
+      (Number.isNaN(resolved) || candidate < resolved)) {
+      resolved = candidate;
+    }
+  }
+  return resolved;
+}
+
+/**
+ * 新建「仅一次」默认值：WebUI defaultTiming（editor-timing.ts:50-61）用本机时区与本地
+ * 「一小时后」（秒归零）。取不到本机时区或 Intl 不可用时退回原规则（UTC 与 UTC 一小时后）。
+ */
+function oneShotDefault(): ScheduleOneShotDefault {
+  const zone = deviceTimeZone();
+  const at = Date.now() + 3600000;
+  const wall = zoneWallTime(zone, at);
+  if (wall !== undefined) {
+    return { date: wall.date, time: wall.time.slice(0, 5) + ':00', zone: zone };
+  }
+  const date = new Date(at);
+  return {
+    date: '' + date.getUTCFullYear() + '-' + padClock(date.getUTCMonth() + 1) + '-' + padClock(date.getUTCDate()),
+    time: padClock(date.getUTCHours()) + ':' + padClock(date.getUTCMinutes()) + ':00',
+    zone: 'UTC'
+  };
 }
 
 /** 恰好周一到周五（WebUI 判定 weekdays 档的条件，TaskEditorFields.tsx:152）。 */
@@ -1051,22 +1162,32 @@ export struct DesktopSchedulePane {
         this.weekday.push(day);
       }
     }
-    // 「仅一次」档同时吃 at 与 after：两者在 WebUI 都是 frequency once（editor-timing.ts:142-144），
-    // 库里只存 UTC 瞬时，所以日期/时间从 scheduledAt 还原、时区按 UTC 显示（:130-137 只有在
-    // 本地时间无法精确回代时才退到 UTC，这里没有 Intl 可算，直接取 UTC 保证可往返）。
+    // 「仅一次」档同时吃 at 与 after：两者在 WebUI 都是 frequency once（editor-timing.ts:142-144）。
+    // R813：对齐 WebUI editor-timing.ts:130-137 —— at/after 记录不存时区，按本机时区显示 scheduledAt
+    // 瞬时，只有本地墙钟无法精确回代到同一秒（如夏令时重叠的较晚一次）才退回 UTC；
+    // 新建草稿用本机时区与本地「一小时后」（defaultTiming，:50-61）。
     if (this.kind === 'at' || this.kind === 'after') {
       const instant = row === undefined ? '' : (getString(row, 'scheduledAt') ?? '');
       this.kind = 'at';
       if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(instant)) {
-        this.rule = instant.slice(0, 10);
-        this.time = instant.slice(11, 19);
-        this.zone = 'UTC';
+        const at = Date.parse(instant);
+        const zone = deviceTimeZone();
+        const local = Number.isNaN(at) ? undefined : zoneWallTime(zone, at);
+        if (local !== undefined && resolveZoneInstant(zone, local.date, local.time) === Math.floor(at / 1000) * 1000) {
+          this.rule = local.date;
+          this.time = local.time;
+          this.zone = zone;
+        } else {
+          const utc = Number.isNaN(at) ? undefined : zoneWallTime('UTC', at);
+          this.rule = utc !== undefined ? utc.date : instant.slice(0, 10);
+          this.time = utc !== undefined ? utc.time : instant.slice(11, 19);
+          this.zone = 'UTC';
+        }
       } else {
-        // 新建草稿：WebUI 的默认一次性时刻是「一小时后」（editor-timing.ts:50-61 defaultTiming）。
-        // at 档只存 UTC 瞬时、界面也按 UTC 显示，所以默认值直接按 UTC 取，保证日期+时间能精确往返。
-        this.rule = this.oneShotDate();
-        this.time = this.oneShotClock();
-        this.zone = 'UTC';
+        const fallback = oneShotDefault();
+        this.rule = fallback.date;
+        this.time = fallback.time;
+        this.zone = fallback.zone;
       }
     } else if (this.kind === 'every') {
       this.rule = String((getNumber(row, 'everySeconds') ?? 3600) / 60);
@@ -1272,15 +1393,11 @@ export struct DesktopSchedulePane {
     return choice === undefined ? $r('app.string.desktop_schedule_rule_fallback') : choice.title;
   }
 
-  /** 新建草稿的默认一次性时刻：UTC 的一小时后（WebUI defaultTiming，editor-timing.ts:50-61）。 */
+  /** 切回「仅一次」时的默认日期：当前时区一小时后（新建草稿已是本机时区；WebUI defaultTiming）。 */
   private oneShotDate(): string {
-    const at = new Date(Date.now() + 3600000);
-    return '' + at.getUTCFullYear() + '-' + padClock(at.getUTCMonth() + 1) + '-' + padClock(at.getUTCDate());
-  }
-
-  private oneShotClock(): string {
-    const at = new Date(Date.now() + 3600000);
-    return padClock(at.getUTCHours()) + ':' + padClock(at.getUTCMinutes()) + ':00';
+    const zone = this.zone.trim().length > 0 ? this.zone.trim() : deviceTimeZone();
+    const wall = zoneWallTime(zone, Date.now() + 3600000);
+    return wall !== undefined ? wall.date : oneShotDefault().date;
   }
 
   /**
