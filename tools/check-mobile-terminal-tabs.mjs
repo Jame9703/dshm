@@ -110,6 +110,7 @@ function makeSandbox(instances) {
       this.hostId = hostId;
       this.changed = changed;
       this.status = 'starting';
+      this.exitCode = undefined;
       this.directory = '';
       this.writable = false;
       this.pending = false;
@@ -118,6 +119,8 @@ function makeSandbox(instances) {
       this.stopCalls = 0;
       this.stopResults = [];
       this.sendCalls = [];
+      this.sendKeyCalls = [];
+      this.reconnectCalls = 0;
       this.renameCalls = [];
       this.text = '';
       this.historyCountValue = 0;
@@ -127,6 +130,8 @@ function makeSandbox(instances) {
       this.renameHandler = undefined;
       instances.push(this);
     }
+    get phase() { return this.status; }
+    set phase(value) { this.status = value; }
     transcriptRuns() { return []; }
     transcript() { return this.text; }
     historyCount() { return this.historyCountValue; }
@@ -135,6 +140,8 @@ function makeSandbox(instances) {
     async open(path) { this.shellPath = path; this.openCalls++; }
     async stop(result = 'closed') { this.stopCalls++; this.stopResults.push(result); }
     async send(line) { this.sendCalls.push(line); }
+    async sendKey(key) { this.sendKeyCalls.push(key); }
+    reconnect() { this.reconnectCalls++; }
     clearScreen() { this.text = ''; this.emit(); }
     historyUp() { return this.historyUpValue; }
     historyDown() { return this.historyDownValue; }
@@ -149,6 +156,13 @@ function makeSandbox(instances) {
       this.writable = true;
       this.pending = false;
       this.text = text;
+      this.emit();
+    }
+    emitExited(code) {
+      this.status = 'exited';
+      this.exitCode = code;
+      this.writable = false;
+      this.pending = false;
       this.emit();
     }
   }
@@ -182,6 +196,7 @@ function makePanel(Harness) {
   h.renameError = '';
   h.renaming = false;
   h.phase = 'idle';
+  h.exitCode = undefined;
   h.transcript = '';
   h.directory = '';
   h.line = '';
@@ -1067,6 +1082,155 @@ async function runLogic(source) {
     h.openOptions();
     assert.equal(h.optionsOpen(), true);
     h.release();
+  }
+
+  // 自然退出保留终态输出及退出码，禁止再输入或重连；用户可新建与关闭标签。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.handleAction();
+    await settle();
+    const exitedTab = h.tabs[0];
+    const exited = exitedTab.client;
+    exited.emitReady('$ echo bye\nbye\n$ ');
+    const finalOutput = exited.text;
+    exited.emitExited(7);
+    assert.equal(h.tabs.length, 1, 'natural exit keeps the tab');
+    assert.equal(h.activeId, exitedTab.id);
+    assert.equal(h.phase, 'exited', 'panel adopts exited client phase');
+    assert.equal(exitedTab.phase, 'exited');
+    assert.equal(h.transcript, finalOutput, 'final output is retained');
+    assert.equal(h.canWrite, false, 'exited terminal is not writable');
+    assert.equal(exited.exitCode, 7, 'exit code stays available');
+
+    h.setDraft(exitedTab.id, 'after exit');
+    const sendsBefore = exited.sendCalls.length;
+    const keysBefore = exited.sendKeyCalls.length;
+    h.submit();
+    h.remoteKeysFor = exitedTab.id;
+    h.terminalKey(exitedTab.id, 'Enter');
+    assert.equal(exited.sendCalls.length, sendsBefore, 'exited terminal sends no input');
+    assert.equal(exited.sendKeyCalls.length, keysBefore, 'exited terminal sends no keys');
+    const reconnect = h.reconnectAction(exitedTab);
+    reconnect();
+    assert.equal(exited.reconnectCalls, 0, 'exited terminal does not reconnect');
+
+    h.startTerminal();
+    await settle();
+    assert.equal(h.tabs.length, 2, 'can create a new tab after exit');
+    const liveTab = h.tabs[1];
+    const live = liveTab.client;
+    live.emitReady('live output');
+    h.selectTab(exitedTab.id);
+    assert.equal(h.phase, 'exited');
+    assert.equal(h.transcript, finalOutput, 'retained output survives tab switch');
+    assert.equal(h.canWrite, false);
+    h.submit();
+    assert.equal(exited.sendCalls.length, sendsBefore, 'no input after returning to exited tab');
+    reconnect();
+    assert.equal(exited.reconnectCalls, 0, 'no reconnect after returning to exited tab');
+
+    h.closeActive();
+    assert.equal(exited.stopCalls, 1, 'explicit close stops exited client');
+    exited.status = 'closed';
+    exited.emit();
+    assert.equal(h.tabs.length, 1);
+    assert.equal(h.activeId, liveTab.id);
+    assert.equal(h.transcript, 'live output');
+    assert.equal(h.phase, 'ready');
+    h.aboutToDisappear();
+    assert.equal(h.tabs.length, 0, 'release still removes remaining tabs');
+    assert.equal(live.stopCalls, 1);
+  }
+
+  // 退出码 0/缺省均保留；断连与失败不当作自然退出；显式释放移除已退出标签。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.startTerminal();
+    await settle();
+    const zeroTab = h.tabs[0];
+    const zero = zeroTab.client;
+    zero.emitReady('zero output');
+    zero.emitExited(0);
+    assert.equal(zero.exitCode, 0, 'zero exit code is kept');
+    assert.equal(h.phase, 'exited');
+    assert.equal(h.transcript, 'zero output');
+    assert.equal(zero.stopCalls, 0, 'natural exit does not stop the client');
+
+    h.startTerminal();
+    await settle();
+    const unknownTab = h.tabs[1];
+    const unknown = unknownTab.client;
+    unknown.emitReady('unknown output');
+    unknown.emitExited(undefined);
+    assert.equal(unknown.exitCode, undefined, 'missing exit code stays undefined');
+    assert.equal(h.phase, 'exited');
+    assert.equal(h.transcript, 'unknown output');
+
+    h.selectTab(zeroTab.id);
+    assert.equal(h.phase, 'exited');
+    assert.equal(h.transcript, 'zero output', 'inactive exited tab keeps its own output');
+
+    h.startTerminal();
+    await settle();
+    const brokenTab = h.tabs[2];
+    const broken = brokenTab.client;
+    broken.emitReady('before drop');
+    broken.status = 'disconnected';
+    broken.writable = false;
+    broken.emit();
+    assert.equal(h.phase, 'disconnected', 'disconnect stays distinct from exit');
+    assert.notEqual(h.phase, 'exited');
+    assert.equal(broken.exitCode, undefined);
+    assert.equal(h.transcript, 'before drop');
+    h.reconnectAction(brokenTab)();
+    assert.equal(broken.reconnectCalls, 1, 'disconnected tab still reconnects');
+    broken.status = 'failed';
+    broken.emit();
+    assert.equal(h.phase, 'failed', 'failure stays distinct from exit');
+    assert.notEqual(h.phase, 'exited');
+    assert.equal(broken.reconnectCalls, 1);
+
+    h.aboutToDisappear();
+    assert.equal(h.tabs.length, 0, 'explicit release removes exited tabs');
+    assert.equal(zero.stopCalls, 1);
+    assert.equal(unknown.stopCalls, 1);
+    assert.equal(broken.stopCalls, 1);
+    assert.equal(h.phase, 'idle');
+    assert.equal(h.transcript, '');
+  }
+
+  // 切换会话显式释放已退出标签，不把旧退出状态带入新会话。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.startTerminal();
+    await settle();
+    const exited = h.tabs[0].client;
+    exited.emitReady('final line');
+    exited.emitExited(5);
+    assert.equal(h.tabs.length, 1);
+    h.sessionId = 'S2';
+    h.hostId = 'host-2';
+    h.onTargetChanged();
+    assert.equal(h.tabs.length, 0, 'session switch releases exited tab');
+    assert.equal(exited.stopCalls, 1, 'session switch stops exited client');
+    assert.equal(h.phase, 'idle');
+    assert.equal(h.transcript, '', 'switch does not keep old terminal output');
+    assert.equal(h.activeTab(), undefined);
+
+    h.startTerminal();
+    await settle();
+    const freshTab = h.tabs[0];
+    const freshClient = freshTab.client;
+    assert.notEqual(freshClient, exited);
+    assert.equal(freshTab.phase, 'starting');
+    freshClient.emitReady('new session');
+    assert.equal(h.phase, 'ready');
+    assert.equal(h.transcript, 'new session');
+    h.release();
+    assert.equal(freshClient.stopCalls, 1);
   }
 }
 

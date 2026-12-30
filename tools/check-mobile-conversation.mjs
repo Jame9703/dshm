@@ -859,6 +859,12 @@ function verifySessionImageAttachments(shell, helperSource) {
   assert.deepEqual(apply(plainClone), [], '文本附件重投影复用行');
   assert.equal(rows.getData(0), userRow);
   assert.equal(rows.getData(1), toolRow);
+  const held = toolRow.entry.parts[0].item;
+  assert.equal(state.reusedToolItems?.get(held) ?? held, plainClone[1],
+    '工具行复用时，旧点击闭包必须能取得本轮快照的实际对象');
+  const third = { ...plainClone[1] };
+  assert.deepEqual(apply([user, third]), []);
+  assert.equal(state.reusedToolItems?.get(held), third, '连续重投影不能停在中间一版');
 
   // 可预览用户图片换新对象（同名同尺寸）必须重建行，避免 loadSessionImage 持有过期引用。
   const imgB = { ...imgA };
@@ -890,6 +896,7 @@ function verifySessionImageAttachments(shell, helperSource) {
   assert.equal(rows.getData(0).entry.item.userAttachments[0], imgB);
   assert.deepEqual(apply([plainUser, { ...tool, toolImages: [plainToolImg] }]), ['reload'], '用户与工具反向切换均重建行');
   assert.equal(rows.getData(1).entry.parts[0].item.toolImages[0], plainToolImg);
+  assert.equal(state.reusedToolItems?.get(held), undefined, '换图重建行不能继续重定向旧点击');
   assert.deepEqual(apply([plainUser, { ...tool, toolImages: [toolImgB] }]), ['change:1'], '工具旧无预览新有预览必须重建行');
   assert.equal(rows.getData(1).entry.parts[0].item.toolImages[0], toolImgB);
   const finalToolRow = rows.getData(1);

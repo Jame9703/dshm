@@ -315,6 +315,21 @@ function verifyState(source) {
   const fresh = makeState(Shell);
   assert.equal(fresh.toolDetailRaw, false, '原始数据默认关闭');
   assert.equal(fresh.toolDetailBodyHeight, 0);
+  {
+    const s = makeState(Shell);
+    const current = { ...itemA };
+    s.reusedToolItems = new WeakMap([[itemA, current]]);
+    s.snap.trajectory = [current];
+    s.openToolDetail(itemA);
+    assert.equal(s.sheet, '', '快照与 Hub 不同步不得打开');
+    s.hubState.trajectory = [current];
+    s.openToolDetail({ ...itemA });
+    assert.equal(s.sheet, '', '同 ID 的非复用对象不能冒用本轮映射');
+    s.openToolDetail(itemA);
+    assert.equal(s.toolDetailItem, current, '复用行的点击应绑定当前快照对象');
+    assert.equal(s.toolDetailOpen(current), true);
+    assert.equal(s.toolDetailOpen(itemA), false);
+  }
   assert.equal(fresh.toolDetailTicket, 0);
   assert.equal(fresh.toolDetailItem, undefined);
   assert.equal(fresh.toolDetailOwner, '');

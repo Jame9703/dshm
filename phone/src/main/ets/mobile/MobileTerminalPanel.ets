@@ -32,6 +32,7 @@ class MobileTerminalTab {
   agentId: string = '';
   shellPath: string = '';
   phase: string = 'starting';
+  exitCode: number | undefined = undefined;
   directory: string = '';
   transcript: string = '';
   runs: CommandRun[] = [];
@@ -474,6 +475,7 @@ export struct MobileTerminalPanel {
 
   private resetTab(tab: MobileTerminalTab): void {
     tab.phase = 'starting';
+    tab.exitCode = undefined;
     tab.directory = '';
     tab.transcript = '';
     tab.runs = [];
@@ -506,6 +508,7 @@ export struct MobileTerminalPanel {
     const current: MobileTerminalClient | undefined = tab.client;
     if (current === undefined) return;
     tab.phase = current.status;
+    tab.exitCode = current.exitCode;
     tab.directory = current.directory;
     // Hold a bounded snapshot while reading. The client's live tail can wrap independently.
     const latest = current.transcript();
@@ -635,7 +638,7 @@ export struct MobileTerminalPanel {
   private reconnectAction(tab: MobileTerminalTab | undefined): () => void {
     const client = tab?.client;
     return (): void => {
-      if (!tab || !client || tab !== this.activeTab() || tab.client !== client ||
+      if (!tab || !client || tab.phase === 'exited' || tab !== this.activeTab() || tab.client !== client ||
         this.renaming || this.editingId || this.waiting || this.confirmReturn) { return; }
       client.reconnect();
     };
@@ -959,6 +962,10 @@ export struct MobileTerminalPanel {
     if (this.phase === 'idle') return $r('app.string.mobile_terminal_idle');
     if (this.phase === 'starting') return $r('app.string.mobile_terminal_starting');
     if (this.phase === 'stopping') return $r('app.string.mobile_terminal_stopping');
+    if (this.phase === 'exited') {
+      const exitCode: number | undefined = this.activeTab()?.exitCode;
+      return $r('app.string.mobile_terminal_exited', exitCode === undefined ? '—' : exitCode.toString());
+    }
     if (this.phase === 'closed') return $r('app.string.mobile_terminal_closed');
     if (this.phase === 'disconnected') return $r('app.string.mobile_terminal_disconnected');
     if (this.phase === 'unconfirmed') return $r('app.string.mobile_terminal_uncertain');

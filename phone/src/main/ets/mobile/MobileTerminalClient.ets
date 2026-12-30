@@ -197,6 +197,7 @@ class MobileTerminalOutput {
 
 export class MobileTerminalClient {
   status: string = 'starting';
+  exitCode: number | undefined = undefined;
   directory: string = '';
   writable: boolean = false;
   pending: boolean = false;
@@ -393,8 +394,36 @@ export class MobileTerminalClient {
     }, 15000);
   }
 
+  // Natural process exit is final: keep output and exit code, release transport, never close the host record here.
+  private finishExited(exitCode: number | undefined): void {
+    this.linkEpoch++;
+    this.holdEpoch++;
+    this.retained = false;
+    this.clearDeadline();
+    if (this.publishTimer >= 0) {
+      clearTimeout(this.publishTimer);
+      this.publishTimer = -1;
+    }
+    this.writable = false;
+    this.pending = false;
+    this.inflight = '';
+    this.writeSequence = 0;
+    this.resizePending = false;
+    this.resizeSequence = 0;
+    const old = this.stream;
+    this.stream = undefined;
+    old?.close();
+    this.hold?.();
+    this.hold = undefined;
+    this.returning = false;
+    this.exitCode = exitCode;
+    this.status = 'exited';
+    this.changed();
+  }
+
   // A display stream is disposable. Keep the independent process hold until explicit close.
   private interrupted(): void {
+    if (this.status === 'exited') { return; }
     if (!this.established || !this.current()) { this.fail(); return; }
     this.unconfirmed = this.unconfirmed || this.pending;
     this.linkEpoch++;
@@ -442,7 +471,7 @@ export class MobileTerminalClient {
   }
 
   private fail(): void {
-    if (this.alive) {
+    if (this.alive && this.status !== 'exited') {
       this.stop(this.pending ? 'uncertain' : 'failed').catch((_err: Object): void => {});
     }
   }
@@ -607,7 +636,13 @@ export class MobileTerminalClient {
         this.output = new MobileTerminalOutput();
         this.output.append(getString(value, 'screen') ?? '');
       }
-      if (getString(info, 'state') !== 'running') {
+      const state: string = getString(info, 'state') ?? '';
+      if (state === 'exited') {
+        const exitCode: number | undefined = getNumber(info, 'exitCode');
+        this.finishExited(exitCode !== undefined && Number.isSafeInteger(exitCode) ? exitCode : undefined);
+        return;
+      }
+      if (state !== 'running') {
         this.stop('closed').catch((_err: Object): void => {});
         return;
       }
@@ -772,6 +807,8 @@ export class MobileTerminalClient {
     this.renamePending = false;
     this.writable = false;
     this.pending = false;
+    this.returning = false;
+    this.exitCode = undefined;
     this.inflight = '';
     this.writeSequence = 0;
     this.resizePending = false;

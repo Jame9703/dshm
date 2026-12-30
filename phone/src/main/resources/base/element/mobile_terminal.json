@@ -70,6 +70,10 @@
       "value": "终端已关闭"
     },
     {
+      "name": "mobile_terminal_exited",
+      "value": "已退出 · 退出码 %s"
+    },
+    {
       "name": "mobile_terminal_uncertain",
       "value": "未收到确认，命令可能已执行，请先核对结果，避免重复执行。"
     },

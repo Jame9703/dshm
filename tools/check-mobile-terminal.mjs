@@ -144,6 +144,7 @@ function mock(code, firstId = 'new-terminal') {
 
 async function verify(clientSource, muxSource) {
   const code = source(clientSource, muxSource);
+  const phaseOf = client => client.phase ?? client.status;
   {
     const { terminal, carrier, messages, inputs, closes, open, baseline, timers } = mock(code);
     const sink = await open();
@@ -233,6 +234,8 @@ async function verify(clientSource, muxSource) {
     if (fault === 'readonly') await terminal.stop();
     await settle();
     assert.equal(inputs().length, ['readonly', 'ownership'].includes(fault) ? 0 : 1, 'no unsafe write or replay');
+    assert.notEqual(phaseOf(terminal), 'exited', 'fault is not a natural exit: ' + fault);
+    assert.equal(terminal.exitCode, undefined, 'fault carries no exit code: ' + fault);
     if (['sequence','deadline','disconnect'].includes(fault)) {
       assert.equal(terminal.status,'unconfirmed','pending input remains uncertain');
       assert.equal(closes().length,0,'stream loss must not kill the PTY');
@@ -1032,6 +1035,136 @@ async function verify(clientSource, muxSource) {
     assert.equal(h.terminal.transcript(), 'z'.repeat(24576));
     expectRuns(h.terminal, [], 'reset before the retained plain suffix clears the style');
     await h.terminal.stop();
+  }
+  // 自然退出保留终态输出与退出码，不再输入、调整尺寸或重连；显式释放仍关闭终端。
+  {
+    const { terminal, open, baseline, messages, inputs, closes, carrier, timers } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    await terminal.send('echo bye');
+    sink.onItem({ type: 'ack', sequence: 1 });
+    sink.onItem({ type: 'output', sequence: 41, data: 'bye\r\n' });
+    const finalOutput = terminal.transcript();
+    assert.equal(finalOutput, '$ bye\n');
+    sink.onItem({ type: 'state', info: { ...baseline.info, state: 'exited', exitCode: 7 }, writable: false });
+    await settle();
+    assert.equal(phaseOf(terminal), 'exited', 'natural exit sets client phase');
+    assert.equal(terminal.exitCode, 7, 'natural exit keeps numeric exit code');
+    assert.equal(terminal.writable, false, 'exited terminal is not writable');
+    assert.equal(terminal.transcript(), finalOutput, 'natural exit keeps final output');
+    assert.equal(closes().length, 0, 'natural exit does not close the shell');
+
+    const inputsBefore = inputs().length;
+    await terminal.send('after-exit');
+    await terminal.sendKey('Enter');
+    terminal.fitViewport(30, 10);
+    assert.equal(inputs().length, inputsBefore, 'exited terminal accepts no input or resize');
+    const wireBefore = messages.length;
+    terminal.reconnect();
+    terminal.reconnect();
+    assert.equal(messages.length, wireBefore, 'exited terminal never reconnects');
+    assert.equal(phaseOf(terminal), 'exited');
+    assert.equal(terminal.exitCode, 7);
+    assert.equal(terminal.transcript(), finalOutput);
+
+    sink.onError('carrier/closed', 'ignored');
+    sink.onEnd();
+    await settle();
+    assert.equal(phaseOf(terminal), 'exited', 'stream end after exit is not a disconnect');
+    assert.equal(terminal.exitCode, 7, 'stream end after exit keeps exit code');
+    assert.equal(terminal.transcript(), finalOutput, 'stream end after exit keeps output');
+    assert.equal(closes().length, 0, 'stream end after exit does not close the shell');
+
+    await terminal.stop();
+    assert.equal(closes().length, 1, 'explicit release closes an exited terminal');
+    assert.equal(closes()[0].args.id, baseline.info.id);
+    assert.equal(terminal.status, 'closed');
+    await terminal.stop();
+    assert.equal(closes().length, 1, 'explicit release closes an exited terminal once');
+    assert.equal(carrier.streams.size + timers.size, 0, 'explicit release clears exited streams and timers');
+  }
+  {
+    const { terminal, openTerminal, info, baseline, messages, inputs, closes, carrier, timers } = mock(code);
+    const { sink } = await openTerminal(terminal, info);
+    sink.onItem({ ...baseline, screen: '$ echo done\r\ndone\r\n', writable: false,
+      info: { ...info, state: 'exited', exitCode: 0 } });
+    await settle();
+    assert.equal(phaseOf(terminal), 'exited', 'exited snapshot sets client phase');
+    assert.equal(terminal.exitCode, 0, 'zero exit code is preserved');
+    assert.equal(terminal.writable, false);
+    assert.equal(terminal.transcript(), '$ echo done\ndone\n', 'exited snapshot keeps final screen');
+    assert.equal(closes().length, 0, 'exited snapshot does not close the shell');
+    await terminal.send('x');
+    terminal.fitViewport(30, 10);
+    assert.equal(inputs().length, 0, 'exited snapshot accepts no input');
+    const wireBefore = messages.length;
+    terminal.reconnect();
+    assert.equal(messages.length, wireBefore, 'exited snapshot never reconnects');
+    await terminal.stop();
+    assert.equal(closes().length, 1);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  {
+    const { terminal, open, baseline, closes } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    sink.onItem({ type: 'state', info: { ...baseline.info, state: 'exited' }, writable: false });
+    await settle();
+    assert.equal(phaseOf(terminal), 'exited', 'exit without code still enters exited');
+    assert.equal(terminal.exitCode, undefined, 'missing exit code stays undefined');
+    assert.equal(terminal.writable, false);
+    assert.equal(terminal.transcript(), '$ ');
+    await terminal.stop();
+    assert.equal(closes().length, 1);
+  }
+  {
+    const AGENT = 'agent-exit';
+    const { observe, openTerminal, infoFor, baseline, messages, inputs, closes, creates, carrier, timers } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user' });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ ...baseline, screen: '$ ', writable: true, info: agentInfo });
+    opened.sink.onItem({ type: 'output', sequence: 41, data: 'agent done\r\n' });
+    opened.sink.onItem({ type: 'state', info: { ...agentInfo, state: 'exited', exitCode: 3 }, writable: false });
+    await settle();
+    assert.equal(phaseOf(agent), 'exited', 'agent terminal exits naturally');
+    assert.equal(agent.exitCode, 3);
+    assert.equal(agent.writable, false);
+    assert.equal(agent.transcript(), '$ agent done\n');
+    assert.equal(await agent.handBack(true), 'unavailable', 'exited agent terminal cannot hand back');
+    const wireBefore = messages.length;
+    agent.reconnect();
+    assert.equal(messages.length, wireBefore, 'exited agent terminal never reconnects');
+    await agent.send('after-exit');
+    await agent.sendKey('Enter');
+    assert.equal(inputs().length, 0, 'exited agent terminal rejects input');
+    await agent.stop();
+    assert.equal(closes().length, 0, 'agent terminal never closes');
+    assert.equal(creates().length, 0);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  // 断连、失败和切换会话都不是自然退出。
+  {
+    const { terminal, state, open, baseline, closes } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.session = 'other';
+    sink.onItem({ type: 'state', info: { ...baseline.info, state: 'exited', exitCode: 9 }, writable: false });
+    await settle();
+    assert.notEqual(phaseOf(terminal), 'exited', 'stale session exit is not applied');
+    assert.equal(terminal.exitCode, undefined, 'stale session exit code is ignored');
+    assert.equal(closes().length, 1, 'session switch releases owned terminal');
+  }
+  {
+    const { terminal, open, baseline, closes } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    sink.onItem({ type: 'state', info: { ...baseline.info, state: 'failed' }, writable: false });
+    await settle();
+    assert.notEqual(phaseOf(terminal), 'exited', 'host failure is not a natural exit');
+    assert.equal(terminal.exitCode, undefined, 'host failure carries no exit code');
+    await terminal.stop();
+    assert.ok(closes().length >= 1);
   }
 }
 

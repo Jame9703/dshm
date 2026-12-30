@@ -1513,6 +1513,8 @@ export struct MobileShell {
   private snapshotDirty: boolean = false;
   /** 对话条目/待处理项派生缓存：每次快照刷新只计算一次。 */
   private cachedEntries: ConversationEntry[] = [];
+  // 列表复用的是最初绑定的对象。只在本次投影确实复用该行时记录新的点击目标。
+  private reusedToolItems: WeakMap<TrajectoryItem, TrajectoryItem> | undefined = undefined;
   /** 实例内单调递增。切换会话时不重置，避免不同会话中同 ID 的节点复用旧内容。 */
   private conversationRevision: number = 0;
   private rowStyle: string = '';
@@ -3732,6 +3734,7 @@ export struct MobileShell {
         this.closeSheet();
       }
       this.cachedEntries = [];
+      this.reusedToolItems = undefined;
       this.cachedPending = [];
     }
     if (historyChanged) {
@@ -14045,6 +14048,7 @@ export struct MobileShell {
       }
     }
     // 同位置和追加直接比较；前插、移除或重排时才索引剩余历史，保证未变条目的键稳定。
+    let reused: WeakMap<TrajectoryItem, TrajectoryItem> | undefined = undefined;
     let shifted: Map<string, ConversationEntry> | undefined = undefined;
     for (let i = 0; i < out.length; i++) {
       const next: ConversationEntry = out[i];
@@ -14060,6 +14064,18 @@ export struct MobileShell {
         prior = shifted.get(next.id);
       }
       if (prior !== undefined && sameConversationEntry(prior, next) && this.sameQuestionParts(prior, next)) {
+        // sameConversationEntry 已逐项核对片段顺序和内容。禁止单凭 id 重绑旧会话的动作。
+        if (prior.item !== next.item && prior.role === 'item') {
+          if (!reused) { reused = new WeakMap<TrajectoryItem, TrajectoryItem>(); }
+          reused.set(prior.item, next.item);
+        }
+        for (let j = 0; j < prior.parts.length; j++) {
+          const part: ConversationPart = prior.parts[j];
+          if ((part.kind === 'tool' || part.kind === 'question') && part.item !== next.parts[j].item) {
+            if (!reused) { reused = new WeakMap<TrajectoryItem, TrajectoryItem>(); }
+            reused.set(part.item, next.parts[j].item);
+          }
+        }
         out[i] = prior;
       } else {
         // 助手卡收到新工具结果或正文时 ID 不变，必须换键；无需再拼接和哈希整段内容。
@@ -14067,6 +14083,7 @@ export struct MobileShell {
         next.key = `${next.id}#${this.conversationRevision}`;
       }
     }
+    this.reusedToolItems = reused;
     this.cachedEntries = out;
     this.entriesReady = true;
     return out;
@@ -17087,7 +17104,8 @@ export struct MobileShell {
   }
 
   /** 点击工作步骤行打开只读工具详情浮窗；复用现有沉浸光感 bindSheet。 */
-  private openToolDetail(item: TrajectoryItem): void {
+  private openToolDetail(source: TrajectoryItem): void {
+    const item: TrajectoryItem = this.reusedToolItems?.get(source) ?? source;
     if (this.sheet.length > 0 || this.connectBusy || this.pendingSheetVisible ||
       !this.messageSessionCurrent(this.composerKey, this.connectGeneration) ||
       !this.snap.trajectory.includes(item) || !this.hub.snapshot().trajectory.includes(item)) {
