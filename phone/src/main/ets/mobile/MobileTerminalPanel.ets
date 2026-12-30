@@ -1,3 +1,5 @@
+import { runColor } from './MobileAnsi';
+import type { CommandRun } from './MobileAnsi';
 import { MobileSheetActions } from './MobileSheetActions';
 import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
@@ -29,6 +31,7 @@ class MobileTerminalTab {
   phase: string = 'starting';
   directory: string = '';
   transcript: string = '';
+  runs: CommandRun[] = [];
   line: string = '';
   submitted: string = '';
   canWrite: boolean = false;
@@ -111,6 +114,7 @@ export struct MobileTerminalPanel {
   @State private renaming: boolean = false;
   @State private phase: string = 'idle';
   @State private transcript: string = '';
+  @State private runs: CommandRun[] = [];
   @State private directory: string = '';
   @State private line: string = '';
   @State private shellOptions: MobileTerminalShell[] = [];
@@ -281,6 +285,7 @@ export struct MobileTerminalPanel {
     this.newer = false;
     this.phase = 'idle';
     this.transcript = '';
+    this.runs = [];
     this.directory = '';
     this.line = '';
     this.canWrite = false;
@@ -296,6 +301,7 @@ export struct MobileTerminalPanel {
     this.line = '';
     this.directory = '';
     this.transcript = '';
+    this.runs = [];
     this.phase = 'idle';
     this.canWrite = false;
     this.waiting = false;
@@ -408,6 +414,7 @@ export struct MobileTerminalPanel {
     tab.phase = 'starting';
     tab.directory = '';
     tab.transcript = '';
+    tab.runs = [];
     tab.line = '';
     tab.submitted = '';
     tab.canWrite = false;
@@ -440,7 +447,10 @@ export struct MobileTerminalPanel {
     tab.directory = current.directory;
     // Hold a bounded snapshot while reading. The client's live tail can wrap independently.
     const latest = current.transcript();
-    if (tab.followEnd) { tab.transcript = latest; }
+    if (tab.followEnd) {
+      tab.transcript = latest;
+      tab.runs = current.transcriptRuns();
+    }
     tab.newer = !tab.followEnd && latest !== tab.transcript;
     tab.canWrite = current.writable;
     tab.waiting = current.pending || !!current.returning;
@@ -461,6 +471,7 @@ export struct MobileTerminalPanel {
     this.phase = tab.phase;
     this.directory = tab.directory;
     this.transcript = tab.transcript;
+    this.runs = tab.runs;
     this.line = tab.line;
     this.canWrite = tab.canWrite;
     this.waiting = tab.waiting;
@@ -1261,7 +1272,16 @@ export struct MobileTerminalPanel {
                 .fontColor(Light.TEXT_SECONDARY)
             }
             if (this.transcript.length > 0) {
-              Text(this.transcript)
+              Text() {
+                if (this.runs.length > 0) {
+                  ForEach(this.runs, (run: CommandRun) => {
+                    Span(run.text).fontColor(runColor(run.color))
+                      .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+                  })
+                } else {
+                  Span(this.transcript)
+                }
+              }
                 .width('100%')
                 .fontFamily(this.terminalTextFamily())
                 .fontSize(this.terminalTextSize())

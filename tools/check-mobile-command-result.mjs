@@ -12,7 +12,7 @@ const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const mask = mobile('MobileSecretDisplay');
 
 function compile(raw) {
-  const code = [json,mask,raw,'({mobileCommandResult,maskedDisplay})'].join('\n')
+  const code = [json,mask,mobile('MobileAnsi'),raw,'({mobileCommandResult,maskedDisplay})'].join('\n')
     .replace(/^import .*;$/gm,'').replaceAll('export ','');
   return runInNewContext(stripTypeScriptTypes(code),{
     ToolState:{SUCCESS:'success'},TrajectoryKind:{TOOL:'tool'}
@@ -142,11 +142,28 @@ function verify(raw) {
   assert.equal(colored.output,'Ruby Jade Stone\n');
   assert.deepEqual(Array.from(colored.runs ?? [], r => [r.text,r.color,r.bold]),
     [['Ruby',31,true],[' ',0,false],['Jade',32,false],[' Stone\n',0,false]]);
+  const rgb = result(make('bash',shell,'\x1b[38;5;208mMango\x1b[38;2;30;190;215mSky\x1b[39mIce'));
+  assert.deepEqual(Array.from(rgb.runs, r => [r.text,r.color]), [
+    ['Mango',0x1ff8700],['Sky',0x11ebed7],['Ice',0]
+  ]);
+  const background = result(make('bash',shell,'\x1b[31;48;2;0;1;32mred\x1b[0m'));
+  assert.deepEqual(Array.from(background.runs, r => [r.color,r.bold]), [[31,false]]);
+  for (const invalid of ['38;5;256','38;2;1;2','38;5;','38;1;31','38;2;0;0;999']) {
+    const bad = result(make('bash',shell,'\x1b[1;'+invalid+'mDanger'));
+    assert.equal(bad.output,'Danger');
+    assert.equal(bad.runs,undefined);
+  }
   const many = result(make('bash',shell,'\x1b[31ma\x1b[32mb'.repeat(1000)));
   assert.equal(many.output,'ab'.repeat(1000));
   assert.ok(!many.runs?.length);
 }
 
+for (const dark of [false,true]) {
+  const ansi = mobile('MobileAnsi').replace(/^import .*;$/gm,'').replaceAll('export ','');
+  const color = runInNewContext(stripTypeScriptTypes(ansi+'\nrunColor'),{isNativeDark:()=>dark});
+  assert.equal(color(dark?0x1ffffff:0x1000000),dark?'#ffffff':'#000000');
+  assert.equal(color(dark?0x1000000:0x1ffffff),dark?'#8c8c8c':'#6e6e6e');
+}
 const view = mobile('MobileCommandCard');
 const sliceCode = view.slice(view.indexOf('function runWindow('), view.indexOf('/** 不把'));
 const windowOf = runInNewContext(stripTypeScriptTypes(sliceCode + '\nrunWindow'));

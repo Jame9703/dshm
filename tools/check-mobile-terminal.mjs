@@ -11,6 +11,7 @@ const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8'
 const mobile = 'phone/src/main/ets/mobile/';
 const connection = 'connection/src/main/ets/protocol/';
 const client = read(mobile + 'MobileTerminalClient.ets');
+const ansi = read(mobile + 'MobileAnsi.ets');
 const panel = read(mobile + 'MobileTerminalPanel.ets');
 const resources = JSON.parse(read('phone/src/main/resources/base/element/mobile_terminal.json')).string;
 const table = read('dshcompat/src/main/ets/Endpoints.ets');
@@ -25,9 +26,11 @@ const method = (text, name) => {
 function source(clientSource, muxSource) {
   const methods = ['open', 'sendItem', 'cancel'].map(n => method(muxSource, n));
   const stream = ['openStream', 'openDuplexStream'].map(n => method(transport, n));
+  const ansiSource = ansi.replace(/^[ \t]*import\b.*$/gm, '').replace(/^[ \t]*export\s+/gm, '');
   const code = [
     'class Mux {', ...methods, '}',
     'class Link {', ...stream, '}',
+    ansiSource,
     clientSource.slice(clientSource.indexOf('const OUTPUT_LIMIT:')).replace('export class ', 'class '),
     '({ Mux, Link, MobileTerminalClient })'
   ].join('\n');
@@ -688,6 +691,177 @@ async function verify(clientSource, muxSource) {
     assert.equal(await terminal.handBack(true), 'unavailable', 'user terminal cannot hand back agent control');
     assert.equal(handBacks().length, 0);
     await terminal.stop();
+  }
+
+  const terminalAt = async (screen = '$ ') => {
+    const { terminal, open, baseline } = mock(code);
+    const sink = await open();
+    sink.onItem({ ...baseline, screen });
+    let sequence = baseline.sequence;
+    return { terminal, write: data => sink.onItem({ type: 'output', sequence: ++sequence, data }) };
+  };
+  const expectRuns = (terminal, expected, message) => {
+    const runs = terminal.transcriptRuns();
+    assert.ok(Array.isArray(runs), message + ': runs array');
+    for (const run of runs) {
+      assert.equal(typeof run.text, 'string', message + ': run text');
+      assert.ok(Number.isInteger(run.color) && run.color >= 0, message + ': run color');
+      assert.equal(typeof run.bold, 'boolean', message + ': run bold');
+    }
+    if (expected.length === 0) {
+      assert.equal(runs.length, 0, message + ': unstyled returns empty');
+      return;
+    }
+    assert.equal(runs.map(run => run.text).join(''), terminal.transcript(),
+      message + ': runs concatenate to transcript');
+    const actual = [];
+    for (const run of runs) {
+      if (!run.text) continue;
+      const last = actual[actual.length - 1];
+      if (last && last[1] === run.color && last[2] === run.bold) last[0] += run.text;
+      else actual.push([run.text, run.color, run.bold]);
+    }
+    const wanted = [];
+    for (const [text, color, bold] of expected) {
+      if (!text) continue;
+      const last = wanted[wanted.length - 1];
+      if (last && last[1] === color && last[2] === bold) last[0] += text;
+      else wanted.push([text, color, bold]);
+    }
+    assert.deepEqual(actual, wanted, message + ': runs');
+  };
+  {
+    const h = await terminalAt();
+    expectRuns(h.terminal, [], 'plain snapshot');
+    h.write('plain\r\nsecond');
+    assert.equal(h.terminal.transcript(), '$ plain\nsecond');
+    expectRuns(h.terminal, [], 'plain output');
+    h.write('\x1b[0mstill\x1b[39m plain');
+    assert.equal(h.terminal.transcript(), '$ plain\nsecondstill plain');
+    expectRuns(h.terminal, [], 'reset-only output');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt();
+    h.write('\x1b[3');
+    h.write('1mRed');
+    h.write('\x1b[1mBold');
+    h.write('\x1b[22mNormal');
+    h.write('\x1b[39mDefault ');
+    h.write('\x1b');
+    h.write('[1;32mGreen\x1b[0m Done\n');
+    h.write('\x1b[91mBright\x1b[0m');
+    assert.equal(h.terminal.transcript(), '$ RedBoldNormalDefault Green Done\nBright');
+    expectRuns(h.terminal, [
+      ['$ ', 0, false],
+      ['Red', 31, false],
+      ['Bold', 31, true],
+      ['Normal', 31, false],
+      ['Default ', 0, false],
+      ['Green', 32, true],
+      [' Done\n', 0, false],
+      ['Bright', 91, false]
+    ], 'basic SGR across chunks and resets');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt();
+    h.write('\x1b[38;5;1mA\x1b[38;5;8mB\x1b[38;5;196mC\x1b[38;5;244mD\x1b[38;2;18;');
+    h.write('52;86mE\x1b[48;5;196;1;34mF\x1b[0mG\x1b[38;2;0;0;0mH\x1b[38;5;250mI');
+    assert.equal(h.terminal.transcript(), '$ ABCDEFGHI');
+    expectRuns(h.terminal, [
+      ['$ ', 0, false],
+      ['A', 31, false],
+      ['B', 90, false],
+      ['C', 0x1ff0000, false],
+      ['D', 0x1808080, false],
+      ['E', 0x1123456, false],
+      ['F', 34, true],
+      ['G', 0, false],
+      ['H', 0x1000000, false],
+      ['I', 0x1bcbcbc, false]
+    ], '256 color and truecolor');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt();
+    h.write('\x1b[31mold');
+    h.write('\r\x1b[32mnewer');
+    assert.equal(h.terminal.transcript(), 'newer');
+    expectRuns(h.terminal, [['newer', 32, false]], 'carriage return overwrite');
+    h.write('\x1b[0m\n');
+    h.write('\x1b[1;33mfirst');
+    expectRuns(h.terminal, [['newer', 32, false], ['\n', 0, false], ['first', 33, true]],
+      'before carriage return overwrite');
+    h.write('\rsecond');
+    assert.equal(h.terminal.transcript(), 'newer\nsecond');
+    expectRuns(h.terminal, [['newer', 32, false], ['\n', 0, false], ['second', 33, true]],
+      'carriage return keeps style and earlier lines');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt();
+    h.write('\x1b[31mabc\b\x1b[32mX');
+    assert.equal(h.terminal.transcript(), '$ abX');
+    expectRuns(h.terminal, [['$ ', 0, false], ['ab', 31, false], ['X', 32, false]], 'backspace removes styled char');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt();
+    h.write('\x1b[31mred');
+    expectRuns(h.terminal, [['$ ', 0, false], ['red', 31, false]], 'before clear');
+    h.terminal.clearScreen();
+    assert.equal(h.terminal.transcript(), '');
+    expectRuns(h.terminal, [], 'clear removes runs');
+    h.write('\x1b[0mplain');
+    assert.equal(h.terminal.transcript(), 'plain');
+    expectRuns(h.terminal, [], 'plain after clear');
+    h.write('\x1b[1;34mblue');
+    assert.equal(h.terminal.transcript(), 'plainblue');
+    expectRuns(h.terminal, [['plain', 0, false], ['blue', 34, true]], 'styling after clear');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt();
+    h.write('\x1b[32mG\x1b]0;ti');
+    h.write('\x1b[31mtle\x07T');
+    h.write('\x1b]8;;https://x\x1b\\Link\x1b]8;;\x1b\\!');
+    assert.equal(h.terminal.transcript(), '$ GTLink!');
+    expectRuns(h.terminal, [['$ ', 0, false], ['GTLink!', 32, false]], 'OSC ignored across chunks');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt('');
+    const limit = 24576;
+    const red = 'a'.repeat(limit);
+    h.write('\x1b[31m' + red);
+    assert.equal(h.terminal.transcript(), red);
+    expectRuns(h.terminal, [[red, 31, false]], 'styled text at output limit');
+    h.write('\x1b[0mb');
+    assert.equal(h.terminal.transcript(), 'a'.repeat(limit - 1) + 'b');
+    expectRuns(h.terminal, [['a'.repeat(limit - 1), 31, false], ['b', 0, false]], 'truncation trims front of run');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt('');
+    const limit = 24576;
+    h.write('p'.repeat(limit));
+    assert.equal(h.terminal.transcript().length, limit);
+    expectRuns(h.terminal, [], 'plain text at output limit');
+    h.write('\x1b[32mZ');
+    assert.equal(h.terminal.transcript(), 'p'.repeat(limit - 1) + 'Z');
+    expectRuns(h.terminal, [['p'.repeat(limit - 1), 0, false], ['Z', 32, false]], 'styled tail at output limit');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt('');
+    h.write('\x1b[31mX' + 'q'.repeat(24576));
+    assert.equal(h.terminal.transcript(), 'q'.repeat(24576));
+    expectRuns(h.terminal, [['q'.repeat(24576), 31, false]], 'SGR persists until reset even if prefix leaves scrollback');
+    h.write('\x1b[0m' + 'z'.repeat(24576));
+    assert.equal(h.terminal.transcript(), 'z'.repeat(24576));
+    expectRuns(h.terminal, [], 'reset before the retained plain suffix clears the style');
+    await h.terminal.stop();
   }
 }
 

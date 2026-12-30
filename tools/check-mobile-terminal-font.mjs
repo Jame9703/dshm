@@ -89,12 +89,19 @@ function balancedEnd(text, openIndex) {
   return -1;
 }
 
+const transcriptToken = 'Text() {\n                if (this.runs.length > 0)';
+
 function extractChain(source, start) {
   const open = source.indexOf('(', start);
   if (open < 0) return null;
   const close = balancedEnd(source, open);
   if (close < 0) return null;
   let cursor = close + 1;
+  const body = /^\s*\{/.exec(source.slice(cursor));
+  if (body) {
+    cursor = balancedEnd(source, cursor + body[0].length - 1) + 1;
+    if (!cursor) return null;
+  }
   while (cursor < source.length) {
     let i = cursor;
     while (i < source.length && /\s/.test(source[i])) i++;
@@ -427,7 +434,8 @@ function verifyPanelSource(sources) {
   must(familyDefault === '' || familyDefault.toLowerCase().includes('monospace'),
     'MobileTerminalPanel 的 terminalFamily 默认值必须为空或包含 monospace');
 
-  verifyPanelTextChain(panel, 'Text(this.transcript)', '终端输出');
+  must(panel.includes('Span(this.transcript)') && panel.includes('Span(run.text)'), '终端缺少文本或样式片段');
+  verifyPanelTextChain(panel, transcriptToken, '终端输出');
   verifyPanelTextChain(panel, 'TextInput(', '终端输入');
 }
 
@@ -573,15 +581,15 @@ const MUTANTS = [
     return out === s.panel ? null : { ...s, panel: out };
   }],
   ['终端输出字号仍硬编码', s => {
-    const out = editChainModifier(s.panel, 'Text(this.transcript)', 'fontSize', '.fontSize(13)');
+    const out = editChainModifier(s.panel, transcriptToken, 'fontSize', '.fontSize(13)');
     return out ? { ...s, panel: out } : null;
   }],
   ['终端输出字体仍硬编码', s => {
-    const out = editChainModifier(s.panel, 'Text(this.transcript)', 'fontFamily', ".fontFamily('monospace')");
+    const out = editChainModifier(s.panel, transcriptToken, 'fontFamily', ".fontFamily('monospace')");
     return out ? { ...s, panel: out } : null;
   }],
   ['终端输出字号脱离 terminalSize 属性', s => {
-    const out = editChainModifier(s.panel, 'Text(this.transcript)', 'fontSize', '.fontSize(this.terminalLineHeight())');
+    const out = editChainModifier(s.panel, transcriptToken, 'fontSize', '.fontSize(this.terminalLineHeight())');
     return out ? { ...s, panel: out } : null;
   }],
   ['终端输入未使用 terminalSize', s => {

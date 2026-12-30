@@ -1,20 +1,8 @@
-import type { CommandRun, MobileCommandResult } from './MobileCommandResult';
-import { Light, isNativeDark } from './MobileTheme';
+import type { CommandRun } from './MobileAnsi';
+import { runColor } from './MobileAnsi';
+import type { MobileCommandResult } from './MobileCommandResult';
+import { Light } from './MobileTheme';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
-
-function runColor(code: number): string {
-  if (!code) { return Light.TEXT; }
-  switch (code % 10) {
-    case 0: return Light.TEXT_SECONDARY;
-    case 1: return Light.DANGER;
-    case 2: return Light.SUCCESS;
-    case 3: return Light.WARNING;
-    case 4: return Light.ACCENT;
-    case 5: return isNativeDark() ? '#D9A3FF' : '#8939AD';
-    case 6: return isNativeDark() ? '#66D5EA' : '#006E82';
-    default: return Light.TEXT;
-  }
-}
 
 // Slice by the same UTF-16 offsets as the plain, folded output, including partial runs.
 function runWindow(runs: CommandRun[], start: number, length: number): CommandRun[] {

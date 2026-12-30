@@ -3,11 +3,8 @@ import type { SessionJob, TrajectoryItem } from 'appstate';
 import { getBoolean, getField, getNumber, getString, parseJson } from 'connection';
 import { maskedDisplay } from './MobileSecretDisplay';
 
-export interface CommandRun {
-  text: string;
-  color: number;
-  bold: boolean;
-}
+import type { CommandRun } from './MobileAnsi';
+import { AnsiStyle } from './MobileAnsi';
 
 export interface MobileCommandResult {
   runs?: CommandRun[];
@@ -38,8 +35,7 @@ function commandRuns(raw: string, clean: string): CommandRun[] | undefined {
   const runs: CommandRun[] = [];
   let start = 0;
   let offset = 0;
-  let color = 0;
-  let bold = false;
+  const style = new AnsiStyle();
   let styled = false;
   let changes = 0;
   while (start < value.length) {
@@ -48,22 +44,14 @@ function commandRuns(raw: string, clean: string): CommandRun[] | undefined {
     if (end > start) {
       const text = value.slice(start, end);
       if (!clean.startsWith(text, offset) || runs.length >= 192) { return undefined; }
-      runs.push({ text: text, color: color, bold: bold });
+      runs.push({ text: text, color: style.color, bold: style.bold });
       offset += text.length;
-      if (color || bold) { styled = true; }
+      if (style.color || style.bold) { styled = true; }
     }
     if (!match) { break; }
     if (++changes > 512) { return undefined; }
     start = sgr.lastIndex;
-    for (const part of match[1].split(';')) {
-      const code = Number(part);
-      if (code === 0) { color = 0; bold = false; }
-      else if (code === 1) { bold = true; }
-      else if (code === 22) { bold = false; }
-      else if (code === 39) { color = 0; }
-      else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) { color = code; }
-      else if (code === 38 || code === 48 || code === 58) { return undefined; }
-    }
+    if (!style.apply(match[1])) { return undefined; }
   }
   return styled && offset === clean.length ? runs : undefined;
 }

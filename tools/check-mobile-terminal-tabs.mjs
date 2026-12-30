@@ -127,6 +127,7 @@ function makeSandbox(instances) {
       this.renameHandler = undefined;
       instances.push(this);
     }
+    transcriptRuns() { return []; }
     transcript() { return this.text; }
     historyCount() { return this.historyCountValue; }
     browsingHistory() { return this.browsingValue; }
@@ -929,7 +930,7 @@ async function main() {
   verifyStatic(panel, resources);
   await runLogic(panel);
   if (process.argv.includes('--self-test')) {
-    await assert.rejects(runLogic(panel.replace('if (tab.followEnd) { tab.transcript = latest; }', 'tab.transcript = latest;')),
+    await assert.rejects(runLogic(panel.replace(/if \(tab\.followEnd\) \{\s+tab\.transcript = latest;/, 'if (true) { tab.transcript = latest;')),
       /reading snapshot must not change/);
     await assert.rejects(runLogic(panel.replace('yOffset: tab.readingY', 'yOffset: 0')), /tab resumes at original offset/);
     const stale = panel.replace('this.revision === revision', 'true');

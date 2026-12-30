@@ -11,7 +11,7 @@ const code=mobile('CommandResult');
 const shell=mobile('Shell');
 function test(model, page) {
   const method=name=>page.match(new RegExp('^  private '+name+'\\([\\s\\S]*?^  \\}', 'm'))?.[0];
-  const source=[read('connection/src/main/ets/protocol/JsonValue.ets'),mobile('SecretDisplay'),model,
+  const source=[read('connection/src/main/ets/protocol/JsonValue.ets'),mobile('SecretDisplay'),mobile('Ansi'),model,
     'class Shell {',method('inlineToolResultCurrent'),method('launchTarget'),method('inspectLaunchedJob'),
     '}','({launchJob,jobNoticeResult,Shell})'].join('\n').replace(/^import .*;$/gm,'').replaceAll('export ','');
   const {launchJob,jobNoticeResult,Shell}=runInNewContext(stripTypeScriptTypes(source),{

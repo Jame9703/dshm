@@ -2,6 +2,8 @@
  * One session-scoped terminal. Only a manually allocated shell is ours to close. Retain and attach belong to a
  * single physical connection. Never replay a write after a lost response.
  */
+import type { CommandRun } from './MobileAnsi';
+import { AnsiStyle } from './MobileAnsi';
 import { util } from '@kit.ArkTS';
 import { SessionHub } from 'appstate';
 import { Connection, getBoolean, getNumber, getRecord, getString, randomUuid } from 'connection';
@@ -84,21 +86,69 @@ const OUTPUT_LIMIT: number = 24576;
 const INPUT_LIMIT: number = 4096;
 const HISTORY_LIMIT: number = 20;
 
-/** Command output only: ignore terminal control strings, including split OSC sequences. */
+interface TerminalInk {
+  start: number;
+  color: number;
+  bold: boolean;
+}
+
+/** Keep only style boundaries; split OSC/control strings never enter text or the clipboard. */
 class MobileTerminalOutput {
   text: string = '';
   private escape: number = 0;
   private carriage: boolean = false;
+  private style: AnsiStyle = new AnsiStyle();
+  private params: string = '';
+  private ink: TerminalInk[] = [];
+  private dirty: boolean = false;
+  private cached: CommandRun[] | undefined = undefined;
+
+  private mark(at: number): void {
+    this.dirty = false;
+    while (this.ink.length && this.ink[this.ink.length - 1].start >= at) { this.ink.pop(); }
+    const last = this.ink[this.ink.length - 1];
+    if ((last?.color ?? 0) === this.style.color && (last?.bold ?? false) === this.style.bold) { return; }
+    // Bound both retained metadata and the number of ArkUI spans on very colorful logs.
+    if (this.ink.length >= 192) { this.ink.splice(0, 64); }
+    this.ink.push({ start: at, color: this.style.color, bold: this.style.bold });
+  }
+
+  runs(): CommandRun[] {
+    if (this.cached !== undefined) { return this.cached; }
+    const runs: CommandRun[] = [];
+    let start = 0;
+    let color = 0;
+    let bold = false;
+    for (const boundary of this.ink) {
+      if (boundary.start >= this.text.length) { break; }
+      if (boundary.start > start) {
+        runs.push({ text: this.text.slice(start, boundary.start), color: color, bold: bold });
+      }
+      start = boundary.start;
+      color = boundary.color;
+      bold = boundary.bold;
+    }
+    if (start < this.text.length && (start || color || bold)) {
+      runs.push({ text: this.text.slice(start), color: color, bold: bold });
+    }
+    this.cached = runs;
+    return runs;
+  }
 
   append(chunk: string): void {
+    this.cached = undefined;
     let text: string = this.text;
     for (let i = 0; i < chunk.length; i++) {
       const ch: string = chunk.charAt(i);
       const code: number = chunk.charCodeAt(i);
       if (this.escape === 1) {
+        this.params = '';
         this.escape = ch === '[' ? 2 : (ch === ']' || ch === 'P' || ch === '_' || ch === '^' ? 3 : 0);
       } else if (this.escape === 2) {
-        if (code >= 64 && code <= 126) this.escape = 0;
+        if (code >= 64 && code <= 126) {
+          if (ch === 'm' && this.style.apply(this.params)) { this.dirty = true; }
+          this.escape = 0;
+        } else if (this.params.length <= 48) { this.params += ch; }
       } else if (this.escape === 3 || this.escape === 4) {
         this.escape = code === 7 || (this.escape === 4 && ch === '\\') ? 0 : (code === 27 ? 4 : 3);
       } else if (code === 27) {
@@ -106,20 +156,36 @@ class MobileTerminalOutput {
       } else if (ch === '\r') {
         this.carriage = true;
       } else if (ch === '\n') {
+        if (this.dirty) { this.mark(text.length); }
         text += '\n';
         this.carriage = false;
       } else if (ch === '\b') {
-        if (text.length > 0 && !text.endsWith('\n')) text = text.slice(0, -1);
+        if (text.length > 0 && !text.endsWith('\n')) {
+          text = text.slice(0, -1);
+          this.dirty = true;
+        }
       } else if (ch === '\t' || (code >= 32 && code !== 127)) {
-        if (this.carriage) text = text.slice(0, text.lastIndexOf('\n') + 1);
+        if (this.carriage) { text = text.slice(0, text.lastIndexOf('\n') + 1); }
+        if (this.dirty || this.carriage) { this.mark(text.length); }
         this.carriage = false;
         text += ch;
       }
     }
-    this.text = text.length > OUTPUT_LIMIT ? text.slice(-OUTPUT_LIMIT) : text;
+    if (text.length > OUTPUT_LIMIT) {
+      const shift = text.length - OUTPUT_LIMIT;
+      while (this.ink.length > 1 && this.ink[1].start <= shift) { this.ink.shift(); }
+      for (const boundary of this.ink) { boundary.start = Math.max(0, boundary.start - shift); }
+      text = text.slice(shift);
+    }
+    this.text = text;
   }
 
   clear(): void {
+    this.cached = undefined;
+    this.ink = [];
+    this.style = new AnsiStyle();
+    this.carriage = false;
+    this.dirty = false;
     this.text = '';
   }
 }
@@ -166,6 +232,10 @@ export class MobileTerminalClient {
     this.sessionId = sessionId;
     this.hostId = hostId;
     this.changed = changed;
+  }
+
+  transcriptRuns(): CommandRun[] {
+    return this.output.runs();
   }
 
   transcript(): string {
