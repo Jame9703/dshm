@@ -419,6 +419,9 @@ const SHEET_GUARD_RADIUS_VP: number = 48;
 const SHEET_GUARD_WINDOW_MS: number = 320;
 const SHEET_GUARD_PRESS_MAX_MS: number = 600;
 
+/** 计划预览按内容高度收敛的上限（vp）：短计划贴合正文，超出的长计划改用 LARGE 满高滚动。 */
+const PLAN_PREVIEW_FIT_MAX_VP: number = 620;
+
 /** 输入区控件的焦点恢复：只给原本展开键盘的输入框留下一次性凭据，不轮询、不强制弹起已收起的键盘。 */
 const COMPOSER_INPUT_ID_HOME: string = 'mobileHomeComposerInput';
 const COMPOSER_INPUT_ID_CONVERSATION: string = 'mobileConversationComposerInput';
@@ -1525,6 +1528,12 @@ export struct MobileShell {
   private planPreviewHostRevision: number = -1;
   private planPreviewSession: string = '';
   private planPreviewTicket: number = 0;
+  /** 计划预览正文实测自然高度与搜索态：历史预览、审核查看全文各自独立，票据不符的迟到回调直接丢弃。 */
+  @State private planPreviewBodyHeight: number = 0;
+  @State private planPreviewFinding: boolean = false;
+  @State private planReviewBodyHeight: number = 0;
+  @State private planReviewFinding: boolean = false;
+  private planReviewTicket: number = 0;
   /** 本轮改动审阅：只读，绑定会话/主机/连接代际与票据，关闭即清理。 */
   @State private changeReviewSummary: TurnChangeSummary | undefined = undefined;
   @State private changeReviewIndex: number = 0;
@@ -8165,6 +8174,10 @@ export struct MobileShell {
         this.releaseHistoryImage();
       }
       if (this.sheet === 'toolDetail' && name !== 'toolDetail') { this.clearToolDetail(); }
+      if (this.sheet === 'planPreview' && name !== 'planPreview') {
+        this.planPreviewBodyHeight = 0;
+        this.planPreviewFinding = false;
+      }
       if (name !== 'model') {
         this.stopEffortStarTimer();
       }
@@ -8279,6 +8292,8 @@ export struct MobileShell {
     this.planPreviewSession = '';
     this.planPreviewTitle = '';
     this.planPreviewMarkdown = '';
+    this.planPreviewBodyHeight = 0;
+    this.planPreviewFinding = false;
     // 改动审阅只清理自身票据与上下文，不触碰其它浮层状态。
     this.changeReviewTicket++;
     this.changeReviewSummary = undefined;
@@ -15774,6 +15789,9 @@ export struct MobileShell {
         }
         if (this.pendingReviewKey.length > 0 && this.pendingReviewKey !== key) {
           this.pendingReviewKey = '';
+          this.planReviewTicket++;
+          this.planReviewBodyHeight = 0;
+          this.planReviewFinding = false;
         }
         return;
       }
@@ -15792,6 +15810,9 @@ export struct MobileShell {
   private hidePendingSheet(): void {
     this.reviewEditorKey = '';
     this.pendingReviewKey = '';
+    this.planReviewTicket++;
+    this.planReviewBodyHeight = 0;
+    this.planReviewFinding = false;
     if (this.pendingSheetVisible) {
       this.pendingSheetTicket = this.pendingSheetShowTicket;
       this.pendingSheetVisible = false;
@@ -15813,6 +15834,9 @@ export struct MobileShell {
       this.pendingSheetTicket = 0;
       return;
     }
+    this.planReviewTicket++;
+    this.planReviewBodyHeight = 0;
+    this.planReviewFinding = false;
     if (this.pendingSheetVisible) {
       // 系统已收回浮窗时归一本地状态，避免 visible 残留导致假显示死锁。
       this.pendingSheetVisible = false;
@@ -15826,6 +15850,7 @@ export struct MobileShell {
   private pendingSheetHeight(): number | SheetSize {
     if (!this.pendingSheetVisible) { return 466; }
     if (this.keyboardOpen) { return SheetSize.LARGE; }
+    if (this.reviewingPlan()) { return this.pendingPlanPreviewHeight(); }
     const item = this.pendingSheetItems()[0];
     if (!item || item.kind === PendingKind.APPROVAL) { return 526; }
     if (!item.questions || !item.questions.length) { return SheetSize.LARGE; }
@@ -15853,6 +15878,86 @@ export struct MobileShell {
       return '';
     }
     return item.questions[0].detail;
+  }
+
+  /** 计划预览正文之外的固定高度：Scroll 上下内边距 12、间距 10、底部按钮栏 44/56、下边距 12。 */
+  private planPreviewChrome(): number {
+    return 34 + (this.materialSupported ? 56 : 44);
+  }
+
+  /** 未收到实测前的首帧估算：按正文字号与可用行宽折算行数，避免短计划先以 LARGE 展开再骤缩。 */
+  private planPreviewEstimate(markdown: string, gutters: number): number {
+    if (markdown.length === 0) { return 0; }
+    const lines: number = this.sheetLines(markdown, this.chatBodyFontSize, gutters, 80);
+    return lines * Math.round(this.chatBodyFontSize * 1.55) + 8;
+  }
+
+  /** 审核页查看全文：量测/估算正文 + 页头与层内边距 68；长计划、搜索中或键盘展开保持 LARGE。 */
+  private pendingPlanPreviewHeight(): number | SheetSize {
+    if (this.keyboardOpen || this.planReviewFinding) { return SheetSize.LARGE; }
+    const body: number = this.planReviewBodyHeight > 0 ? this.planReviewBodyHeight
+      : this.planPreviewEstimate(this.pendingReviewText(), 72);
+    const total: number = Math.ceil(body) + this.planPreviewChrome() + 68;
+    return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;
+  }
+
+  /** 历史计划预览：量测/估算正文 + 浮层页头（含底部安全区）+ 正文壳；过长、搜索中或键盘展开保持 LARGE。 */
+  private planPreviewSheetHeight(notice: number): number | SheetSize {
+    if (this.keyboardOpen || this.planPreviewFinding) { return SheetSize.LARGE; }
+    const body: number = this.planPreviewBodyHeight > 0 ? this.planPreviewBodyHeight
+      : this.planPreviewEstimate(this.planPreviewMarkdown, 40);
+    const total: number = Math.ceil(body) + this.sheetFrameHeight(false) + this.planPreviewChrome() + notice
+      + (notice > 0 ? 10 : 0);
+    return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;
+  }
+
+  /** 历史预览回调绑定打开票据：关闭、切换或重开后迟到的量测与搜索态一律丢弃。 */
+  private planPreviewHeightHandler(ticket: number): (height: number) => void {
+    return (height: number): void => {
+      const measured: number = Math.ceil(height);
+      if (this.sheetDismissing || !Number.isFinite(measured) || measured <= 0 || !this.planPreviewCurrent(ticket)) {
+        return;
+      }
+      if (this.planPreviewBodyHeight !== measured) {
+        this.planPreviewBodyHeight = measured;
+      }
+    };
+  }
+
+  private planPreviewFindingHandler(ticket: number): (finding: boolean) => void {
+    return (finding: boolean): void => {
+      if (this.sheetDismissing || this.planPreviewFinding === finding || !this.planPreviewCurrent(ticket)) {
+        return;
+      }
+      this.planPreviewFinding = finding;
+    };
+  }
+
+  /** 审核页预览归属：待答浮窗仍可见、审核键未变且票据一致时才接受回调，防止串到另一份计划。 */
+  private planReviewCurrent(key: string, ticket: number): boolean {
+    return ticket > 0 && ticket === this.planReviewTicket && key.length > 0 && key === this.pendingReviewKey
+      && key === this.pendingSheetKey && this.pendingSheetVisible && this.pendingReviewText().length > 0;
+  }
+
+  private planReviewHeightHandler(key: string, ticket: number): (height: number) => void {
+    return (height: number): void => {
+      const measured: number = Math.ceil(height);
+      if (!Number.isFinite(measured) || measured <= 0 || !this.planReviewCurrent(key, ticket)) {
+        return;
+      }
+      if (this.planReviewBodyHeight !== measured) {
+        this.planReviewBodyHeight = measured;
+      }
+    };
+  }
+
+  private planReviewFindingHandler(key: string, ticket: number): (finding: boolean) => void {
+    return (finding: boolean): void => {
+      if (this.planReviewFinding === finding || !this.planReviewCurrent(key, ticket)) {
+        return;
+      }
+      this.planReviewFinding = finding;
+    };
   }
 
   // Dismiss only an actual foreground plan decision. A timed wait or a continued delivery
@@ -15937,8 +16042,14 @@ export struct MobileShell {
     this.getUIContext().getFocusController().clearFocus();
     if (action === 'read') {
       this.pendingReviewKey = key;
+      this.planReviewTicket++;
+      this.planReviewBodyHeight = 0;
+      this.planReviewFinding = false;
     } else if (action === 'back') {
       this.pendingReviewKey = '';
+      this.planReviewTicket++;
+      this.planReviewBodyHeight = 0;
+      this.planReviewFinding = false;
     } else if (action === 'options' && !this.reviewingPlan()) {
       this.pendingReviewScroller.scrollEdge(Edge.Bottom);
     }
@@ -16013,7 +16124,9 @@ export struct MobileShell {
             bodyFamily: this.chatTextFamily,
             codeFamily: this.chatCodeFamily,
             bodySize: this.chatBodyFontSize,
-            codeSize: this.chatCodeFontSize
+            codeSize: this.chatCodeFontSize,
+            onBodyHeight: this.planReviewHeightHandler(this.pendingSheetKey, this.planReviewTicket),
+            onFinding: this.planReviewFindingHandler(this.pendingSheetKey, this.planReviewTicket)
           })
             .width('100%')
             .height('100%')
@@ -16358,6 +16471,8 @@ export struct MobileShell {
     this.planPreviewSession = this.snap.selectedSessionId;
     this.planPreviewTitle = title;
     this.planPreviewMarkdown = markdown;
+    this.planPreviewBodyHeight = 0;
+    this.planPreviewFinding = false;
     this.notice = '';
     this.cancelComposerFocusRestore();
     this.getUIContext().getFocusController().clearFocus();
@@ -29991,7 +30106,8 @@ export struct MobileShell {
       return 620;
     }
     const notice = this.notice ? 30 + 18 * this.sheetLines(this.notice, 12, 80, 3) : 0;
-    return (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage' || this.sheet === 'planPreview') ? SheetSize.LARGE
+    return (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE
+      : this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)
       : this.sheet === 'sentDocument' ? SheetSize.LARGE
       : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
       : this.sheet === 'changeReview' ? SheetSize.LARGE
@@ -30295,7 +30411,9 @@ export struct MobileShell {
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
           bodySize: this.chatBodyFontSize,
-          codeSize: this.chatCodeFontSize
+          codeSize: this.chatCodeFontSize,
+          onBodyHeight: this.planPreviewHeightHandler(this.planPreviewTicket),
+          onFinding: this.planPreviewFindingHandler(this.planPreviewTicket)
         })
           .width('100%')
           .layoutWeight(1)

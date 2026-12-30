@@ -201,8 +201,255 @@ async function checkPause(page) {
   await assert.rejects(ctl.pauseForDiscussion(plan,key),/offline/);
   assert.equal(ctl.goalActionPendingKeys.length,0);
 }
+function memberOf(text, name) {
+  const lines = text.split('\n');
+  const head = new RegExp('^  (?:private )?(?:async )?' + name + '\\(');
+  const start = lines.findIndex(line => head.test(line));
+  assert.ok(start >= 0, name);
+  if (lines[start].includes('{') && lines[start].trimEnd().endsWith('}')) return lines[start];
+  let end = start + 1;
+  while (end < lines.length && lines[end] !== '  }') end++;
+  assert.ok(end < lines.length, name);
+  return lines.slice(start, end + 1).join('\n');
+}
+function replaceAt(text, before, after, last = false) {
+  const at = last ? text.lastIndexOf(before) : text.indexOf(before);
+  assert.ok(at >= 0, before);
+  return text.slice(0, at) + after + text.slice(at + before.length);
+}
+function checkPlanSheet(text) {
+  const names = ['planPreviewChrome','planPreviewEstimate','pendingPlanPreviewHeight','planPreviewSheetHeight',
+    'planPreviewHeightHandler','planPreviewFindingHandler','planPreviewCurrent','planReviewCurrent',
+    'planReviewHeightHandler','planReviewFindingHandler','sheetFrameHeight','sheetLines','messageSessionCurrent',
+    'pendingReviewText','reviewingPlan','pendingSheetHeight','reviewAction'];
+  const fitMax = Number(text.match(/const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/)?.[1]);
+  assert.equal(fitMax, 620);
+  const Shell = runInNewContext(stripTypeScriptTypes('class Shell {\n' + names.map(name => memberOf(text, name)).join('\n')
+    + '\n}\nShell'), {PendingKind: {QUESTION: 'q', APPROVAL: 'approval'}, SheetSize: {LARGE: 1000}, PLAN_PREVIEW_FIT_MAX_VP: fitMax});
+  const plan = {id: 'p', kind: 'q', sessionId: 'S', questions: [{id: 'plan-review', planReview: true, detail: '# 计划\n- a', choices: []}]};
+  const live = {connected: true, selectedSessionId: 'S', sessionActionHost: 3};
+  const shortPlan = '# 短计划\n- 步骤一';
+  const longPlan = '# 长计划\n' + '步骤说明内容\n'.repeat(120);
+  let focused = 0;
+  const shell = Object.assign(new Shell(), {
+    sheet: 'planPreview', sheetDismissing: false, materialSupported: true, bottomInset: 0,
+    keyboardOpen: false, shellWidth: 390, chatBodyFontSize: 15,
+    active: true, detailOpen: true, connectBusy: false, composerKey: 'S|H|1', connectGeneration: 1,
+    activeHostId: 'H', composerHost: 'H', composerSession: 'S',
+    snap: {...live}, hub: {snapshot: () => live, terminalHostRevision: () => 3},
+    planPreviewTicket: 7, planPreviewOwner: 'S|H|1', planPreviewGeneration: 1, planPreviewSession: 'S',
+    planPreviewHost: 'H', planPreviewHostRevision: 3, planPreviewTitle: '计划', planPreviewMarkdown: shortPlan,
+    planPreviewBodyHeight: 0, planPreviewFinding: false,
+    pendingSheetVisible: true, pendingSheetKey: 'k1', pendingReviewKey: '', pendingSheetItems: () => [plan],
+    pendingSheetAllowed: () => true, planReviewTicket: 5, planReviewBodyHeight: 0, planReviewFinding: false,
+    getUIContext: () => ({getFocusController: () => ({clearFocus() { focused++; }})})
+  });
+  assert.equal(shell.sheetFrameHeight(false), 96);
+  assert.equal(shell.planPreviewChrome(), 90);
+  shell.materialSupported = false; assert.equal(shell.planPreviewChrome(), 78); shell.materialSupported = true;
+  assert.equal(shell.planPreviewCurrent(7), true);
+  assert.equal(shell.planPreviewCurrent(6), false);
+  // 历史预览：首帧估算、实测、边界、长文、搜索与键盘
+  assert.equal(shell.planPreviewEstimate(shortPlan, 40), 54);
+  assert.equal(shell.planPreviewSheetHeight(0), 240);
+  assert.equal(shell.planPreviewSheetHeight(58), 308);
+  const h7 = shell.planPreviewHeightHandler(7), f7 = shell.planPreviewFindingHandler(7);
+  h7(180.4);
+  assert.equal(shell.planPreviewBodyHeight, 181);
+  assert.equal(shell.planPreviewSheetHeight(0), 367);
+  assert.equal(shell.planPreviewSheetHeight(58), 435);
+  for (const bad of [NaN, 0, -20, Infinity, '180px']) h7(bad);
+  assert.equal(shell.planPreviewBodyHeight, 181);
+  h7(434); assert.equal(shell.planPreviewBodyHeight, 434); assert.equal(shell.planPreviewSheetHeight(0), 620);
+  h7(435); assert.equal(shell.planPreviewSheetHeight(0), 1000);
+  h7(181); assert.equal(shell.planPreviewSheetHeight(0), 367);
+  f7(true); assert.equal(shell.planPreviewFinding, true); assert.equal(shell.planPreviewSheetHeight(0), 1000);
+  f7(false); assert.equal(shell.planPreviewSheetHeight(0), 367);
+  shell.keyboardOpen = true; assert.equal(shell.planPreviewSheetHeight(0), 1000); shell.keyboardOpen = false;
+  assert.equal(shell.planPreviewSheetHeight(0), 367);
+  shell.planPreviewBodyHeight = 0; shell.planPreviewMarkdown = longPlan;
+  assert.equal(shell.planPreviewEstimate(longPlan, 40), 1848);
+  assert.equal(shell.planPreviewSheetHeight(0), 1000);
+  shell.planPreviewMarkdown = shortPlan;
+  shell.planPreviewBodyHeight = 181;
+  // 收起中、旧票据与切换会话/浮层的迟到回调一律失效
+  shell.sheetDismissing = true;
+  h7(300); f7(true);
+  assert.equal(shell.planPreviewBodyHeight, 181); assert.equal(shell.planPreviewFinding, false);
+  shell.sheetDismissing = false;
+  shell.planPreviewTicket = 8; shell.planPreviewBodyHeight = 0; shell.planPreviewFinding = false;
+  h7(300); f7(true);
+  assert.equal(shell.planPreviewBodyHeight, 0); assert.equal(shell.planPreviewFinding, false);
+  const h8 = shell.planPreviewHeightHandler(8), f8 = shell.planPreviewFindingHandler(8);
+  h8(300); assert.equal(shell.planPreviewBodyHeight, 300);
+  f8(true); assert.equal(shell.planPreviewFinding, true);
+  f8(true); assert.equal(shell.planPreviewFinding, true);
+  f8(false); assert.equal(shell.planPreviewFinding, false);
+  shell.snap.selectedSessionId = 'T'; live.selectedSessionId = 'T';
+  h8(420); f8(true);
+  assert.equal(shell.planPreviewBodyHeight, 300); assert.equal(shell.planPreviewFinding, false);
+  shell.snap.selectedSessionId = 'S'; live.selectedSessionId = 'S';
+  live.connected = false; h8(420); assert.equal(shell.planPreviewBodyHeight, 300); live.connected = true;
+  shell.sheet = ''; h8(420); assert.equal(shell.planPreviewBodyHeight, 300); shell.sheet = 'planPreview';
+  // 审批页全文：估算、实测、搜索、键盘、长文及边界
+  shell.pendingReviewKey = 'k1'; shell.planReviewTicket = 5; shell.planReviewBodyHeight = 0; shell.planReviewFinding = false;
+  assert.equal(shell.reviewingPlan(), true);
+  assert.equal(shell.pendingPlanPreviewHeight(), 212);
+  assert.equal(shell.pendingSheetHeight(), 212);
+  const rh5 = shell.planReviewHeightHandler('k1', 5), rf5 = shell.planReviewFindingHandler('k1', 5);
+  rh5(200.6); assert.equal(shell.planReviewBodyHeight, 201);
+  assert.equal(shell.pendingPlanPreviewHeight(), 359);
+  assert.equal(shell.pendingSheetHeight(), 359);
+  rf5(true); assert.equal(shell.planReviewFinding, true);
+  assert.equal(shell.pendingPlanPreviewHeight(), 1000); assert.equal(shell.pendingSheetHeight(), 1000);
+  rf5(false); assert.equal(shell.pendingSheetHeight(), 359);
+  shell.keyboardOpen = true;
+  assert.equal(shell.pendingPlanPreviewHeight(), 1000); assert.equal(shell.pendingSheetHeight(), 1000);
+  shell.keyboardOpen = false;
+  rh5(462); assert.equal(shell.pendingPlanPreviewHeight(), 620);
+  rh5(463); assert.equal(shell.pendingPlanPreviewHeight(), 1000);
+  for (const bad of [NaN, 0, -3, Infinity]) rh5(bad);
+  assert.equal(shell.planReviewBodyHeight, 463);
+  rh5(201);
+  const longReview = '# 长计划\n' + '审批说明内容\n'.repeat(120);
+  plan.questions[0].detail = longReview; shell.planReviewBodyHeight = 0;
+  assert.equal(shell.planPreviewEstimate(longReview, 72), 1848);
+  assert.equal(shell.pendingPlanPreviewHeight(), 1000);
+  plan.questions[0].detail = '# 计划\n- a';
+  // 审批页迟到回调：旧票据、换题、隐藏、空题、清键与 0 票据均失效
+  shell.planReviewTicket = 6; shell.planReviewBodyHeight = 0; shell.planReviewFinding = false;
+  rh5(400); rf5(true);
+  assert.equal(shell.planReviewBodyHeight, 0); assert.equal(shell.planReviewFinding, false);
+  const rh6 = shell.planReviewHeightHandler('k1', 6), rf6 = shell.planReviewFindingHandler('k1', 6);
+  rh6(240.2); rf6(true);
+  assert.equal(shell.planReviewBodyHeight, 241); assert.equal(shell.planReviewFinding, true);
+  assert.equal(shell.pendingSheetHeight(), 1000);
+  rf6(false); assert.equal(shell.pendingSheetHeight(), 399);
+  shell.pendingSheetKey = 'k2';
+  rh6(500); rf6(true);
+  assert.equal(shell.planReviewBodyHeight, 241); assert.equal(shell.planReviewFinding, false);
+  shell.pendingSheetKey = 'k1';
+  shell.pendingSheetVisible = false; rh6(500); rf6(true);
+  assert.equal(shell.planReviewBodyHeight, 241); assert.equal(shell.planReviewFinding, false);
+  shell.pendingSheetVisible = true;
+  shell.pendingSheetItems = () => []; rh6(500); rf6(true);
+  assert.equal(shell.planReviewBodyHeight, 241); assert.equal(shell.planReviewFinding, false);
+  shell.pendingSheetItems = () => [plan];
+  shell.pendingReviewKey = ''; rh6(500); rf6(true);
+  assert.equal(shell.planReviewBodyHeight, 241); assert.equal(shell.planReviewFinding, false);
+  shell.pendingReviewKey = 'k1'; shell.planReviewTicket = 0;
+  const rh0 = shell.planReviewHeightHandler('k1', 0), rf0 = shell.planReviewFindingHandler('k1', 0);
+  rh0(100); rf0(true);
+  assert.equal(shell.planReviewBodyHeight, 241); assert.equal(shell.planReviewFinding, false);
+  shell.planReviewTicket = 6;
+  // 进入/退出全文即换票据并清空实测与搜索态
+  shell.planReviewBodyHeight = 313; shell.planReviewFinding = true;
+  shell.reviewAction('k1', 'read');
+  assert.equal(shell.pendingReviewKey, 'k1');
+  assert.equal(shell.planReviewTicket, 7);
+  assert.equal(shell.planReviewBodyHeight, 0);
+  assert.equal(shell.planReviewFinding, false);
+  assert.ok(focused > 0);
+  rh6(321); rf6(true);
+  assert.equal(shell.planReviewBodyHeight, 0); assert.equal(shell.planReviewFinding, false);
+  const rh7 = shell.planReviewHeightHandler('k1', 7);
+  rh7(222); assert.equal(shell.planReviewBodyHeight, 222);
+  shell.reviewAction('k1', 'back');
+  assert.equal(shell.pendingReviewKey, '');
+  assert.equal(shell.planReviewTicket, 8);
+  assert.equal(shell.planReviewBodyHeight, 0);
+  assert.equal(shell.planReviewFinding, false);
+  rh7(333); assert.equal(shell.planReviewBodyHeight, 0);
+  // 清理点与组件接线
+  const reset = memberOf(text, 'resetSheetState');
+  assert.ok(reset.includes('this.planPreviewTicket++;'));
+  assert.ok(reset.includes('this.planPreviewBodyHeight = 0;'));
+  assert.ok(reset.includes('this.planPreviewFinding = false;'));
+  const open = memberOf(text, 'openPlanPreview');
+  assert.ok(open.includes('const ticket: number = ++this.planPreviewTicket;'));
+  assert.match(open, /this\.planPreviewBodyHeight = 0;\s+this\.planPreviewFinding = false;[\s\S]*this\.showSheet\('planPreview'\)/);
+  assert.match(text, /if \(this\.sheet === 'planPreview' && name !== 'planPreview'\) \{\s+this\.planPreviewBodyHeight = 0;\s+this\.planPreviewFinding = false;\s+\}/);
+  const sync = memberOf(text, 'syncPendingSheet');
+  assert.match(sync, /this\.pendingReviewKey !== key\) \{\s+this\.pendingReviewKey = '';\s+this\.planReviewTicket\+\+;\s+this\.planReviewBodyHeight = 0;\s+this\.planReviewFinding = false;/);
+  const hide = memberOf(text, 'hidePendingSheet');
+  assert.match(hide, /this\.reviewEditorKey = '';\s+this\.pendingReviewKey = '';\s+this\.planReviewTicket\+\+;\s+this\.planReviewBodyHeight = 0;\s+this\.planReviewFinding = false;/);
+  const gone = memberOf(text, 'onPendingSheetDisappear');
+  assert.match(text, /private onPendingSheetDisappear\(\): void \{\s+if \(this\.pendingSheetVisible[\s\S]*?return;\s+\}\s+this\.planReviewTicket\+\+;\s+this\.planReviewBodyHeight = 0;\s+this\.planReviewFinding = false;/);
+  assert.match(text, /if \(this\.sheet === 'planPreview' && !this\.planPreviewCurrent\(this\.planPreviewTicket\)\) \{\s+this\.closeSheet\(\);\s+\}/);
+  assert.ok(text.includes("if (this.reviewingPlan()) { return this.pendingPlanPreviewHeight(); }"));
+  assert.ok(text.includes(": this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)"));
+  assert.ok(text.includes("this.sheet === 'planPreview' && this.planPreviewCurrent(this.planPreviewTicket)"));
+  assert.ok(text.includes('onBodyHeight: this.planPreviewHeightHandler(this.planPreviewTicket),'));
+  assert.ok(text.includes('onFinding: this.planPreviewFindingHandler(this.planPreviewTicket)'));
+  assert.ok(text.includes('onBodyHeight: this.planReviewHeightHandler(this.pendingSheetKey, this.planReviewTicket),'));
+  assert.ok(text.includes('onFinding: this.planReviewFindingHandler(this.pendingSheetKey, this.planReviewTicket)'));
+}
+function checkPlanWidget(ui) {
+  const names = ['aboutToAppear','aboutToDisappear','currentBodyHeight','emitHeight','reportHeight','updateFinding','closeSearch'];
+  const Widget = runInNewContext(stripTypeScriptTypes('class Widget {\n' + names.map(name => memberOf(ui, name)).join('\n')
+    + '\n}\nWidget'), {});
+  const emitted = [], found = [];
+  let focused = 0;
+  const w = Object.assign(new Widget(), {
+    mounted: false, raw: false, finding: false, rawHeight: 0, formattedHeight: 0, reportedHeight: 0, reportedFinding: false,
+    onBodyHeight: height => emitted.push(height), onFinding: finding => found.push(finding),
+    getUIContext: () => ({getFocusController: () => ({clearFocus() { focused++; }})})
+  });
+  w.reportHeight(100, false);
+  w.updateFinding(true);
+  assert.deepEqual(emitted, []); assert.deepEqual(found, []);
+  w.finding = false;
+  w.aboutToAppear();
+  w.reportHeight(120.3, false);
+  assert.deepEqual(emitted, [121]);
+  w.reportHeight(121, false);
+  assert.deepEqual(emitted, [121]);
+  w.reportHeight(150, true);
+  assert.equal(w.rawHeight, 0); assert.deepEqual(emitted, [121]);
+  w.raw = true;
+  w.reportHeight(80.1, true);
+  assert.deepEqual(emitted, [121, 81]);
+  w.reportHeight(200, false);
+  assert.equal(w.formattedHeight, 121); assert.deepEqual(emitted, [121, 81]);
+  w.raw = false;
+  w.reportHeight(120.9, false);
+  assert.deepEqual(emitted, [121, 81, 121]);
+  w.updateFinding(true);
+  assert.deepEqual(found, [true]); assert.equal(w.finding, true);
+  w.raw = true;
+  w.reportHeight(95, true);
+  assert.equal(w.rawHeight, 95); assert.deepEqual(emitted, [121, 81, 121]);
+  w.closeSearch();
+  assert.equal(focused, 1); assert.equal(w.finding, false); assert.deepEqual(found, [true, false]);
+  assert.deepEqual(emitted, [121, 81, 121, 95]);
+  w.updateFinding(false);
+  assert.deepEqual(found, [true, false]);
+  w.updateFinding(true);
+  assert.deepEqual(found, [true, false, true]);
+  w.closeSearch();
+  assert.equal(focused, 2); assert.deepEqual(found, [true, false, true, false]);
+  assert.deepEqual(emitted, [121, 81, 121, 95, 95]);
+  for (const bad of [NaN, 0, -5, Infinity, '12px']) w.reportHeight(bad, true);
+  assert.equal(w.rawHeight, 95); assert.deepEqual(emitted, [121, 81, 121, 95, 95]);
+  w.raw = false;
+  w.reportHeight(120.2, false);
+  assert.deepEqual(emitted, [121, 81, 121, 95, 95, 121]);
+  w.aboutToDisappear();
+  w.reportHeight(300, false);
+  w.updateFinding(true);
+  w.closeSearch();
+  assert.equal(focused, 3);
+  assert.equal(w.formattedHeight, 121);
+  assert.deepEqual(found, [true, false, true, false]);
+  assert.deepEqual(emitted, [121, 81, 121, 95, 95, 121]);
+  assert.equal((ui.match(/this\.reportHeight\(Number\(area\.height\), false\)/g) ?? []).length, 1);
+  assert.equal((ui.match(/this\.reportHeight\(Number\(area\.height\), true\)/g) ?? []).length, 1);
+  assert.ok(ui.includes('if (this.finding) this.closeSearch();\n            else this.updateFinding(true);'));
+}
 verify(source);
 await checkPause(source);
+checkPlanSheet(source);
+checkPlanWidget(preview);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkSearch(preview.replace('readOnly: true','readOnly: false'),reader),assert.AssertionError);
   assert.throws(()=>checkSearch(preview,reader.replaceAll('!this.searchOnly && ','')),assert.AssertionError);
@@ -232,6 +479,51 @@ if (process.argv.includes('--self-test')) {
   ]) {
     assert.ok(source.includes(before));
     assert.throws(()=>verify(source.replace(before,after)),assert.AssertionError,before);
+  }
+  for (const [before, after] of [
+    ["if (this.reviewingPlan()) { return this.pendingPlanPreviewHeight(); }", ''],
+    [": this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)", ": this.sheet === 'planPreview' ? SheetSize.LARGE"],
+    ['this.keyboardOpen || this.planPreviewFinding) { return SheetSize.LARGE; }', 'this.planPreviewFinding) { return SheetSize.LARGE; }'],
+    ['this.keyboardOpen || this.planReviewFinding) { return SheetSize.LARGE; }', 'this.planReviewFinding) { return SheetSize.LARGE; }'],
+    ['this.sheetDismissing || !Number.isFinite(measured) || measured <= 0 || !this.planPreviewCurrent(ticket)', '!Number.isFinite(measured) || measured <= 0'],
+    ['if (this.sheetDismissing || this.planPreviewFinding === finding || !this.planPreviewCurrent(ticket)) {', 'if (this.planPreviewFinding === finding) {'],
+    ['ticket > 0 && ticket === this.planReviewTicket && key.length > 0', 'ticket > 0 && key.length > 0'],
+    ['&& key === this.pendingReviewKey\n', ''],
+    ['this.planReviewBodyHeight > 0 ? this.planReviewBodyHeight', 'false ? 0'],
+    ['this.planPreviewBodyHeight > 0 ? this.planPreviewBodyHeight', 'false ? 0'],
+    ['this.planPreviewTicket++;\n    this.planPreviewOwner', 'this.planPreviewOwner'],
+    ['const ticket: number = ++this.planPreviewTicket;', 'const ticket: number = this.planPreviewTicket;'],
+    ["this.pendingReviewKey = '';\n          this.planReviewTicket++;", "this.pendingReviewKey = '';"],
+    ["this.reviewEditorKey = '';\n    this.pendingReviewKey = '';\n    this.planReviewTicket++;", "this.reviewEditorKey = '';\n    this.pendingReviewKey = '';"],
+    ["if (this.sheet === 'planPreview' && name !== 'planPreview') {\n        this.planPreviewBodyHeight = 0;\n        this.planPreviewFinding = false;\n      }", ''],
+    ['onBodyHeight: this.planPreviewHeightHandler(this.planPreviewTicket),', ''],
+    ['onFinding: this.planPreviewFindingHandler(this.planPreviewTicket)', ''],
+    ['onBodyHeight: this.planReviewHeightHandler(this.pendingSheetKey, this.planReviewTicket),', ''],
+    ['onFinding: this.planReviewFindingHandler(this.pendingSheetKey, this.planReviewTicket)', ''],
+    ["this.sheet === 'planPreview' && this.planPreviewCurrent(this.planPreviewTicket)", 'true'],
+    ["if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {", 'if (false) {']
+  ]) {
+    assert.ok(source.includes(before), before);
+    assert.throws(() => checkPlanSheet(source.replace(before, after)), assert.AssertionError, before);
+  }
+  const fit = 'return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;';
+  assert.ok(source.split(fit).length === 3);
+  assert.throws(() => checkPlanSheet(replaceAt(source, fit, 'return total;')), assert.AssertionError, 'fit review');
+  assert.throws(() => checkPlanSheet(replaceAt(source, fit, 'return total;', true)), assert.AssertionError, 'fit preview');
+  for (const [before, after] of [
+    ['if (!this.mounted || this.finding) { return; }', 'if (this.finding) { return; }'],
+    ['if (!this.mounted || raw !== this.raw) { return; }', 'if (raw !== this.raw) { return; }'],
+    ['if (height <= 0 || height === this.reportedHeight) { return; }', 'if (height <= 0) { return; }'],
+    ['if (!this.mounted || this.reportedFinding === finding) { return; }', 'if (!this.mounted) { return; }'],
+    ['this.reportedHeight = 0;\n    this.emitHeight();', 'this.reportedHeight = 0;'],
+    ['    this.updateFinding(false);\n    // 退出搜索后强制重报', '    // 退出搜索后强制重报'],
+    ['if (!Number.isFinite(measured) || measured <= 0) { return; }', 'if (measured <= 0) { return; }'],
+    ['this.reportHeight(Number(area.height), true);', 'this.reportHeight(Number(area.height), false);'],
+    ['this.reportHeight(Number(area.height), false);', ''],
+    ['else this.updateFinding(true);', 'else this.finding = true;']
+  ]) {
+    assert.ok(preview.includes(before), before);
+    assert.throws(() => checkPlanWidget(preview.replace(before, after)), assert.AssertionError, before);
   }
 }
 console.log('PASS 待审计划全文、返回、定位审核、换题及会话隔离');

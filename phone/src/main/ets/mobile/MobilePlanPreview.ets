@@ -60,8 +60,46 @@ export struct MobilePlanPreview {
   @Prop codeFamily: string = 'monospace';
   @Prop bodySize: number = 15;
   @Prop codeSize: number = 13;
+  onBodyHeight: (height: number) => void = (_height: number): void => {};
+  onFinding: (finding: boolean) => void = (_finding: boolean): void => {};
   @State private raw: boolean = false;
   @State private finding: boolean = false;
+  private mounted: boolean = false;
+  private rawHeight: number = 0;
+  private formattedHeight: number = 0;
+  private reportedHeight: number = 0;
+  private reportedFinding: boolean = false;
+
+  aboutToAppear(): void { this.mounted = true; }
+
+  aboutToDisappear(): void { this.mounted = false; }
+
+  private currentBodyHeight(): number {
+    return this.raw ? this.rawHeight : this.formattedHeight;
+  }
+
+  private emitHeight(): void {
+    if (!this.mounted || this.finding) { return; }
+    const height: number = this.currentBodyHeight();
+    if (height <= 0 || height === this.reportedHeight) { return; }
+    this.reportedHeight = height;
+    this.onBodyHeight(height);
+  }
+
+  private reportHeight(height: number, raw: boolean): void {
+    if (!this.mounted || raw !== this.raw) { return; }
+    const measured: number = Math.ceil(Number(height));
+    if (!Number.isFinite(measured) || measured <= 0) { return; }
+    if (raw) { this.rawHeight = measured; } else { this.formattedHeight = measured; }
+    this.emitHeight();
+  }
+
+  private updateFinding(finding: boolean): void {
+    this.finding = finding;
+    if (!this.mounted || this.reportedFinding === finding) { return; }
+    this.reportedFinding = finding;
+    this.onFinding(finding);
+  }
 
   private searchPage(): FilePreview {
     return {
@@ -72,7 +110,10 @@ export struct MobilePlanPreview {
 
   private closeSearch(): void {
     this.getUIContext().getFocusController().clearFocus();
-    this.finding = false;
+    this.updateFinding(false);
+    // 退出搜索后强制重报当前视图的自然高度，便于宿主从 LARGE 恢复为内容高度。
+    this.reportedHeight = 0;
+    this.emitHeight();
   }
 
   @Builder
@@ -91,6 +132,9 @@ export struct MobilePlanPreview {
           bodySize: this.bodySize,
           codeSize: this.codeSize
         })
+          .onAreaChange((_old: Area, area: Area): void => {
+            this.reportHeight(Number(area.height), false);
+          })
       }
       .width('100%')
       .layoutWeight(1)
@@ -119,6 +163,9 @@ export struct MobilePlanPreview {
           .textAlign(TextAlign.Start)
           .wordBreak(WordBreak.BREAK_ALL)
           .copyOption(CopyOptions.LocalDevice)
+          .onAreaChange((_old: Area, area: Area): void => {
+            this.reportHeight(Number(area.height), true);
+          })
       }
       .width('100%')
       .layoutWeight(1)
@@ -168,7 +215,7 @@ export struct MobilePlanPreview {
           .focusOnTouch(false)
           .onClick((): void => {
             if (this.finding) this.closeSearch();
-            else this.finding = true;
+            else this.updateFinding(true);
           })
           Button() {
             Text(this.raw ? $r('app.string.mobile_plan_preview_formatted') : $r('app.string.mobile_plan_preview_raw'))

@@ -27,15 +27,18 @@ function replay(shell) {
     /height: this\.hostPickerHeight\(\),/);
   const names = ['sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
-    'compactFeatureHeight', 'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
+    'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
+    'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
     'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'openHarmonyPage'];
   const methods = names.map(name => {
     const found = shell.match(new RegExp('^  private ' + name + '\\([\\s\\S]*?^  \\}', 'm'));
     assert.ok(found, '缺少浮窗高度方法 ' + name);
     return found[0];
   }).join('\n');
+  const fitMaxMatch = shell.match(/^const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/m);
+  assert.ok(fitMaxMatch, '缺少短计划收敛上限 PLAN_PREVIEW_FIT_MAX_VP');
   const ui = runInNewContext(stripTypeScriptTypes('class Sheet {\n' + methods + '\n}\nnew Sheet()'),
-    { SheetSize, SettingKind, generalItemHint: item => item.hint });
+    { SheetSize, SettingKind, PLAN_PREVIEW_FIT_MAX_VP: Number(fitMaxMatch[1]), generalItemHint: item => item.hint });
   const list = n => Array.from({ length: n }, () => ({}));
   const item = { hostWritable: true, readOnly: false, kind: SettingKind.CHOICE, hint: '选择繁忙时的发送行为',
     choices: list(2), options: [] };
@@ -47,6 +50,7 @@ function replay(shell) {
     newSessionPage: '', pairingPage: '', devicePage: '', harmonyPage: '', pairingNote: '', deviceNote: '',
     floatingNote: '', ossCode: '', devEcoReading: '', account: { signedIn: false, loginAuthorizeUrl: '' },
     accountNote: '', accountWebUrl: '', chatBodyFontSize: 16, quoteBody: '一行', chatCompactUsage: true,
+    planPreviewMarkdown: '', planPreviewBodyHeight: 0, planPreviewFinding: false,
     snap: { connected: true, models: list(1), piAiProviders: [], providerCatalog: [], credentials: [], presets: list(2),
       unknownEventTypes: [], trace: [], lastError: '', permissionDefaultPresent: true, permissionDefaultWritable: true,
       selectedSessionId: 'a', permissionError: '', todos: list(1), queued: list(1), agentPreset: '', statsTurns: 2 },
@@ -173,8 +177,21 @@ function replay(shell) {
   assert.equal(height('sessionFeedback', { keyboardOpen: true }), 620);
   for (const key of ['goal', 'sessionGoal', 'turnQueue', 'officeReveal']) assert.equal(height(key), SheetSize.LARGE);
   ui.keyboardOpen = false;
-  for (const key of ['messageSearch', 'turnOutline', 'historyImage', 'planPreview', 'sentDocument',
+  for (const key of ['messageSearch', 'turnOutline', 'historyImage', 'sentDocument',
     'sessionSchedule', 'changeReview', 'compactPreview']) assert.equal(height(key), SheetSize.LARGE);
+  const planPreview = (changes = {}) => height('planPreview', { planPreviewMarkdown: '短计划正文',
+    planPreviewBodyHeight: 0, planPreviewFinding: false, keyboardOpen: false, notice: '', shellWidth: 390,
+    materialSupported: true, ...changes });
+  assert.equal(planPreview(), 239, '短计划按估算正文收敛，不再固定大浮窗');
+  assert.equal(planPreview({ materialSupported: false }), 227, '不支持沉浸材质时按钮栏回落 44vp');
+  assert.equal(planPreview({ planPreviewBodyHeight: 24 }), 230, '实测正文高度优先于首帧估算');
+  assert.equal(planPreview({ planPreviewBodyHeight: 400 }), 606);
+  assert.equal(planPreview({ planPreviewBodyHeight: 400, notice: '提示' }), SheetSize.LARGE, '提示把短计划推过上限时回落大浮窗');
+  assert.equal(planPreview({ planPreviewMarkdown: '长'.repeat(400) }), SheetSize.LARGE, '超长估算保持大浮窗滚动');
+  assert.equal(planPreview({ planPreviewBodyHeight: 600 }), SheetSize.LARGE, '超长实测保持大浮窗滚动');
+  assert.equal(planPreview({ planPreviewFinding: true }), SheetSize.LARGE, '计划内搜索中保持大浮窗');
+  assert.equal(planPreview({ keyboardOpen: true }), SheetSize.LARGE, '键盘展开时保持大浮窗');
+  ui.keyboardOpen = false;
   assert.equal(height('officeReveal', { officeHeight: 351 }), 351);
   assert.equal(height('sessionExport'), 364);
   assert.equal(height('files'), 620);
@@ -200,7 +217,12 @@ if (process.argv.includes('--self-test')) {
     ['this.shellWidth < 374 ? 45 : 0', '0'],
     ['this.keyboardOpen && ((this.sheet', 'false && ((this.sheet'],
     ['30 + 18 * this.sheetLines(this.notice, 12, 80, 3)', '0'],
-    ['this.sheet === \'changeReview\' ? SheetSize.LARGE', 'this.sheet === \'changeReview\' ? 620']
+    ['this.sheet === \'changeReview\' ? SheetSize.LARGE', 'this.sheet === \'changeReview\' ? 620'],
+    ['this.sheet === \'planPreview\' ? this.planPreviewSheetHeight(notice)', 'this.sheet === \'planPreview\' ? SheetSize.LARGE'],
+    ['if (this.keyboardOpen || this.planPreviewFinding) { return SheetSize.LARGE; }', 'if (this.keyboardOpen) { return SheetSize.LARGE; }', 'planPreviewSheetHeight'],
+    ['this.planPreviewBodyHeight > 0 ? this.planPreviewBodyHeight', 'false ? this.planPreviewBodyHeight', 'planPreviewSheetHeight'],
+    ['return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;', 'return total;', 'planPreviewSheetHeight'],
+    ['return 34 + (this.materialSupported ? 56 : 44);', 'return 56;', 'planPreviewChrome']
   ];
   for (const [from, to, method] of mutations) {
     const start = method ? source.indexOf('  private ' + method + '(') : 0;

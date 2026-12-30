@@ -1384,8 +1384,13 @@ async function verifyTurnChanges(shell, helperSource) {
     '改动审阅浮窗不得包含写入或文件打开调用');
   const sheetBinding = block(shell, '.bindSheet(this.featureSheetVisible, this.FeatureSheetLayer(), {', '\n        })');
   assert.match(sheetBinding, /height: this\.featureSheetHeight\(\),/, '系统功能浮窗使用活动页面的高度');
-  assert.match(privateBlock(shell, 'featureSheetHeight'), /this\.sheet === 'planPreview'\) \? SheetSize\.LARGE\s*: this\.sheet === 'sentDocument' \? SheetSize\.LARGE\s*: this\.sheet === 'sessionSchedule' \? SheetSize\.LARGE\s*: this\.sheet === 'changeReview' \? SheetSize\.LARGE/,
-    '改动审阅使用大浮窗尺寸');
+  assert.match(privateBlock(shell, 'featureSheetHeight'), /this\.sheet === 'planPreview' \? this\.planPreviewSheetHeight\(notice\)\s*: this\.sheet === 'sentDocument' \? SheetSize\.LARGE\s*: this\.sheet === 'sessionSchedule' \? SheetSize\.LARGE\s*: this\.sheet === 'changeReview' \? SheetSize\.LARGE/,
+    '计划预览按内容收敛高度，已发送文档、会话定时与改动审阅仍使用大浮窗尺寸');
+  const planPreviewHeight = privateBlock(shell, 'planPreviewSheetHeight');
+  assert.match(planPreviewHeight, /if \(this\.keyboardOpen \|\| this\.planPreviewFinding\) \{ return SheetSize\.LARGE; \}/,
+    '计划预览搜索中或键盘展开保持大浮窗');
+  assert.match(planPreviewHeight, /return total > PLAN_PREVIEW_FIT_MAX_VP \? SheetSize\.LARGE : total;/,
+    '短计划按内容高度收敛，超长计划回落大浮窗');
   const title = block(shell, '  private sheetTitle(): string {', '\n  }');
   const subtitle = block(shell, '  private sheetSubtitle(): string {', '\n  }');
   assert.match(title, /this\.sheet === 'changeReview'\) \{\s*return this\.changeReviewSummary !== undefined && this\.changeReviewSummary\.toolOnly === true\s*\? '工具改动记录' : '本轮改动';/,
@@ -4139,6 +4144,8 @@ if (process.argv.includes('--self-test')) {
     ['if (summary.toolOnly !== undefined && summary.toolOnly !== true && summary.toolOnly !== false) {', 'if (false) {'],
     ['const scope: string = summary.toolOnly === true ? \'工具记录\' : \'全量净变更\';', 'const scope: string = \'全量净变更\';'],
     ['this.changeReviewSummary !== undefined && this.changeReviewSummary.toolOnly === true\n        ? \'工具改动记录\' : \'本轮改动\';', '\'本轮改动\';'],
+    ['if (this.keyboardOpen || this.planPreviewFinding) { return SheetSize.LARGE; }', 'if (false) { return SheetSize.LARGE; }'],
+    ['      + (notice > 0 ? 10 : 0);\n    return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;', '      + (notice > 0 ? 10 : 0);\n    return total;'],
     ['      if (changeRecord && !changeItem) {\n        continue;\n      }\n', ''],
     ['if (summary === undefined || !this.changeContextCurrent(key, generation, host, hostRevision, session)) {', 'if (summary === undefined) {'],
     ['if (diff === undefined || !this.changeReviewCurrent(ticket) || diff.path !== path) {', 'if (diff === undefined || !this.changeReviewCurrent(ticket)) {'],

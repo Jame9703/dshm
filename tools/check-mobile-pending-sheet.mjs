@@ -533,8 +533,14 @@ function verifyReentry(Shell) {
     const key2 = state.pendingSheetKey;
     const focus2 = state.focusClears;
     trace.reset();
+    state.planReviewTicket = 27;
+    state.planReviewBodyHeight = 115;
+    state.planReviewFinding = true;
     state.onPendingSheetDisappear();
     state.onPendingSheetDisappear();
+    assert.equal(state.planReviewTicket, 27, '迟到回调不能作废新计划的尺寸回调');
+    assert.equal(state.planReviewBodyHeight, 115);
+    assert.equal(state.planReviewFinding, true);
     assert.equal(state.pendingSheetVisible, true, '后台旧浮窗迟到回调不得清掉前台新问题');
     assert.equal(state.pendingSheetKey, key2);
     assert.deepEqual(plain(state.pendingSheetItems()), [q2]);
