@@ -344,6 +344,8 @@ export struct MarkdownView {
   @Prop codeFamily: string = 'monospace';
   @Prop workspace: string = '';
   @Prop pictureId: string = '';
+  @Prop fileMentions: Map<string, string> | undefined = undefined;
+  onMentionFile?: (value: string, path: string) => void;
   loadPicture?: PictureLoad;
   private pictureScope: string = '';
   private pictures?: Map<number, MarkdownPicture>;
@@ -1021,6 +1023,16 @@ export struct MarkdownView {
             .onClick(() => {
               this.openLink(sp.href);
             })
+        } else if (this.mentionPath(sp.code, sp.href, sp.text)) {
+          Span(sp.text)
+            .fontSize(this.inlineCodeSize(size))
+            .fontWeight(sp.bold ? FontWeight.Bold : weight)
+            .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(this.accentColor)
+            .decoration({ type: sp.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
+              color: this.accentColor })
+            .fontFamily(this.codeFamily)
+            .onClick((): void => { this.openMention(sp.text); })
         } else {
           Span(sp.text)
             .fontSize(sp.code ? this.inlineCodeSize(size) : size)
@@ -1085,6 +1097,17 @@ export struct MarkdownView {
             .lineHeight(this.mergedSpanLineHeight(span))
             .fontFamily(span.code ? this.codeFamily : this.bodyFamily)
             .onClick((): void => { this.openLink(span.href); })
+        } else if (this.mentionPath(span.code, span.href, span.text)) {
+          Span(span.text)
+            .fontSize(this.mergedSpanSize(span))
+            .fontWeight((span.bold || span.headingLevel > 0) ? FontWeight.Bold : FontWeight.Normal)
+            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(this.accentColor)
+            .decoration({ type: span.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline,
+              color: this.accentColor })
+            .lineHeight(this.mergedSpanLineHeight(span))
+            .fontFamily(this.codeFamily)
+            .onClick((): void => { this.openMention(span.text); })
         } else {
           Span(span.text)
             .fontSize(this.mergedSpanSize(span))
@@ -1438,6 +1461,17 @@ export struct MarkdownView {
     .alignItems(HorizontalAlign.Start)
     .padding({ left: 10, top: 2, bottom: 2 })
     .border({ width: { left: 3 }, color: this.accentColor })
+  }
+
+  private mentionPath(code: boolean, href: string, text: string): string {
+    if (!code || href || this.streaming || !this.onMentionFile || !this.fileMentions ||
+      text.length > 4096 || /^https?:/i.test(text)) { return ''; }
+    return this.fileMentions.get(text.replace(/\r?\n/g, ' ')) ?? '';
+  }
+
+  private openMention(text: string): void {
+    const path = this.mentionPath(true, '', text);
+    if (path && this.onMentionFile) { this.onMentionFile(text.replace(/\r?\n/g, ' '), path); }
   }
 
   private linkAvailable(href: string): boolean {

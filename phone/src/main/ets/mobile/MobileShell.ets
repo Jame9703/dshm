@@ -270,6 +270,7 @@ import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
 import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
+import { replyFileIndex } from './MobileReplyFiles';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
 import type { ChangeReading } from './MobileChangeReview';
@@ -3737,6 +3738,9 @@ export struct MobileShell {
         this.closeSheet();
       }
       this.cachedEntries = [];
+      this.replyFileHistory = undefined;
+      this.replyFileEnds = undefined;
+      this.replyFiles = new Map<string, Map<string, string>>();
       this.reusedToolItems = undefined;
       this.cachedPending = [];
     }
@@ -11404,6 +11408,56 @@ export struct MobileShell {
     }
   }
 
+  // One index per loaded history window. No filesystem or Host calls during rendering.
+  private replyFileHistory?: TrajectoryItem[];
+  private replyFileEnds?: Map<string, number>;
+  private replyFileCount: number = 0;
+  private replyFileRoot: string = '';
+  private replyFiles: Map<string, Map<string, string>> = new Map<string, Map<string, string>>();
+
+  private replyMentions(id: string, body: string, streaming: boolean): Map<string, string> | undefined {
+    const ends = this.snap.completedReplySeq;
+    if (!id || streaming || !this.messageWorkspace || !ends?.has(id) || !body.includes('\x60')) { return undefined; }
+    const history = this.snap.trajectory;
+    if (this.replyFileHistory !== history || this.replyFileEnds !== ends || this.replyFileCount !== ends.size ||
+      this.replyFileRoot !== this.messageWorkspace) {
+      this.replyFileHistory = history;
+      this.replyFileEnds = ends;
+      this.replyFileCount = ends.size;
+      this.replyFileRoot = this.messageWorkspace;
+      this.replyFiles = replyFileIndex(history, ends, this.messageWorkspace);
+    }
+    return this.replyFiles.get(id);
+  }
+
+  private replyMentionAction(id: string, body: string): (value: string, path: string) => void {
+    const key = this.composerKey;
+    const generation = this.connectGeneration;
+    const root = this.messageWorkspace;
+    const host = this.hub.terminalHostRevision();
+    return (value: string, path: string): void => {
+      const current = (): boolean => {
+        if (!this.deliverableSessionCurrent(key, generation, root) || this.hub.terminalHostRevision() !== host) {
+          return false;
+        }
+        const live = this.hub.snapshot();
+        if (!live.connected || !live.sessions.some((session: SessionListItem): boolean =>
+          session.id === live.selectedSessionId && session.cwd === root)) { return false; }
+        if (!live.completedReplySeq?.has(id) || !live.trajectory.some((row: TrajectoryItem): boolean =>
+          row.id === id && row.body === body && !row.streaming && !row.internal)) { return false; }
+        const end = live.completedReplySeq.get(id);
+        if (end === undefined) { return false; }
+        const selected = new Map<string, number>();
+        selected.set(id, end);
+        return replyFileIndex(live.trajectory, selected, root).get(id)?.get(value) === path;
+      };
+      if (this.sheet || this.featureSheetVisible || this.pendingSheetVisible || !this.appForegroundActive ||
+        !value || !path || !current()) { return; }
+      const target = workspaceFile(path, root, 0);
+      if (target && target.path === path) { this.openFilesSheet(target, current); }
+    };
+  }
+
   private fileLinkAction(): (target: MobileFileLink) => void {
     const key: string = this.composerKey;
     const generation: number = this.connectGeneration;
@@ -18283,6 +18337,8 @@ export struct MobileShell {
       workspace: this.messageWorkspace,
       streaming: streaming,
       onFileLink: this.fileLinkAction(),
+      fileMentions: this.replyMentions(messageId, body, streaming),
+      onMentionFile: this.replyMentionAction(messageId, body),
       pictureId: !streaming && !this.activeHostId && !this.snap.subagentParentId && /^ev-[0-9]+$/.test(messageId) &&
         body.includes('![') ? this.composerKey + ':' + this.connectGeneration + ':' + messageId : '',
       loadPicture: this.answerPictureLoader(messageId),
