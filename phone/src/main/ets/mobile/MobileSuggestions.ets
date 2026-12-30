@@ -13,10 +13,20 @@ export interface MobileSuggestion {
   title: string;
   detail: string;
   insert: string;
+  ticket?: number;
+}
+
+interface BrowseSegment {
+  label: string;
+  destination: string;
 }
 
 const SUGGESTION_ROW_HEIGHT: number = 40;
 const SUGGESTION_LIST_MAX_HEIGHT: number = 154;
+const BROWSE_HEADER_HEIGHT: number = 36;
+const BROWSE_CRUMB_HEIGHT: number = 32;
+const BROWSE_CRUMB_MAX_WIDTH: number = 132;
+const BROWSE_BUTTON_SIZE: number = 40;
 // 技能与命令名较短时仍可露出精简副文；较长时优先保证全名完整显示。
 const SUGGESTION_SHORT_TITLE_MAX: number = 9;
 const PANEL_TINT_DARK: string = '#EB16171C';
@@ -27,6 +37,8 @@ export struct MobileSuggestions {
   @Prop items: MobileSuggestion[] = [];
   onPick: (item: MobileSuggestion) => void = (_item: MobileSuggestion): void => {};
   onClose: () => void = (): void => {};
+  onBrowse: (item: MobileSuggestion, destination: string) => void =
+    (_item: MobileSuggestion, _destination: string): void => {};
   @State private materialSupported: boolean = false;
 
   aboutToAppear(): void {
@@ -34,7 +46,54 @@ export struct MobileSuggestions {
   }
 
   private hasDetail(item: MobileSuggestion): boolean {
-    return item.detail.length > 0;
+    return item.kind !== 'file' && !this.isDirectory(item) && item.detail.length > 0;
+  }
+
+  private isDirectory(item: MobileSuggestion): boolean {
+    return item.kind === 'folder' || item.kind === 'directory';
+  }
+
+  private hasParent(): boolean {
+    return this.items.length > 0 && this.items[0].kind === 'parent';
+  }
+
+  private candidateItems(): MobileSuggestion[] {
+    return this.hasParent() ? this.items.slice(1) : this.items;
+  }
+
+  private hasPanelContent(): boolean {
+    return this.items.length > 0;
+  }
+
+  private browseSegments(title: string): BrowseSegment[] {
+    const normalized: string = title;
+    const result: BrowseSegment[] = [];
+    if (normalized.length === 0) {
+      return result;
+    }
+    const parts: string[] = normalized.split('/');
+    let prefix: string = '';
+    for (let i: number = 0; i < parts.length; i++) {
+      const part: string = parts[i];
+      if (part.length === 0) {
+        continue;
+      }
+      prefix = prefix.length === 0 ? part : prefix + '/' + part;
+      result.push({ label: part, destination: prefix });
+    }
+    return result;
+  }
+
+  private browseParentDestination(title: string): string {
+    const segments: BrowseSegment[] = this.browseSegments(title);
+    if (segments.length <= 1) {
+      return '';
+    }
+    return segments[segments.length - 2].destination;
+  }
+
+  private isCurrentBrowse(title: string, destination: string): boolean {
+    return title === destination;
   }
 
   private preferFullTitle(item: MobileSuggestion): boolean {
@@ -42,7 +101,7 @@ export struct MobileSuggestions {
   }
 
   private showsDetail(item: MobileSuggestion): boolean {
-    if (item.detail.length === 0) {
+    if (!this.hasDetail(item)) {
       return false;
     }
     if (this.preferFullTitle(item)) {
@@ -75,7 +134,7 @@ export struct MobileSuggestions {
   }
 
   @Builder
-  SuggestionRow(item: MobileSuggestion) {
+  SuggestionMain(item: MobileSuggestion) {
     Row({ space: 9 }) {
       Stack({ alignContent: Alignment.Center }) {
         this.KindIcon(item.kind, item.title)
@@ -104,7 +163,7 @@ export struct MobileSuggestions {
           .constraintSize({ maxWidth: this.detailMaxWidth(item) })
       }
     }
-    .width('100%')
+    .layoutWeight(1)
     .height(SUGGESTION_ROW_HEIGHT)
     .padding({ left: 6, right: 8 })
     .borderRadius(12)
@@ -117,6 +176,143 @@ export struct MobileSuggestions {
     .onClick((): void => {
       this.onPick(item);
     })
+  }
+
+  @Builder
+  BrowseButton(item: MobileSuggestion) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor([Light.TEXT_TERTIARY])
+    }
+    .width(BROWSE_BUTTON_SIZE)
+    .height(BROWSE_BUTTON_SIZE)
+    .borderRadius(10)
+    .backgroundColor(Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .accessibilityText($r('app.string.mobile_reference_browse_enter'))
+    .focusable(false)
+    .focusOnTouch(false)
+    .onClick((): void => {
+      this.onBrowse(item, '');
+    })
+  }
+
+  @Builder
+  SuggestionRow(item: MobileSuggestion) {
+    Row() {
+      this.SuggestionMain(item)
+      if (this.isDirectory(item)) {
+        this.BrowseButton(item)
+      }
+    }
+    .width('100%')
+    .height(SUGGESTION_ROW_HEIGHT)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  BrowseUp(header: MobileSuggestion) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.chevron_left'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor([Light.TEXT_SECONDARY])
+    }
+    .width(36)
+    .height(32)
+    .borderRadius(9)
+    .backgroundColor(Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .accessibilityText(header.title ? $r('app.string.mobile_reference_browse_up') : $r('app.string.mobile_reference_browse_results'))
+    .focusable(false)
+    .focusOnTouch(false)
+    .onClick((): void => {
+      this.onBrowse(header, this.browseParentDestination(header.title));
+    })
+  }
+
+  @Builder
+  BrowseCrumb(header: MobileSuggestion, label: ResourceStr, destination: string) {
+    Row() {
+      Text(label)
+        .fontSize(12)
+        .fontWeight(this.isCurrentBrowse(header.title, destination) ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.isCurrentBrowse(header.title, destination) ? Light.TEXT : Light.TEXT_SECONDARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: BROWSE_CRUMB_MAX_WIDTH - 12 })
+    }
+    .height(BROWSE_CRUMB_HEIGHT)
+    .padding({ left: 6, right: 6 })
+    .borderRadius(8)
+    .backgroundColor(this.isCurrentBrowse(header.title, destination) ? Light.TILE_BG : Color.Transparent)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .accessibilityGroup(true)
+    .focusable(false)
+    .focusOnTouch(false)
+    .onClick((): void => {
+      this.onBrowse(header, destination);
+    })
+  }
+
+  @Builder
+  BrowseHeader(header: MobileSuggestion) {
+    Column() {
+      Row() {
+        this.BrowseUp(header)
+        Scroll() {
+          Row({ space: 1 }) {
+            this.BrowseCrumb(header, $r('app.string.mobile_reference_browse_root'), '')
+            ForEach(this.browseSegments(header.title), (segment: BrowseSegment) => {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(9)
+                .fontColor([Light.TEXT_TERTIARY])
+              this.BrowseCrumb(header, segment.label, segment.destination)
+            }, (segment: BrowseSegment) => JSON.stringify([segment.destination, segment.label]))
+          }
+          .height(BROWSE_HEADER_HEIGHT)
+          .alignItems(VerticalAlign.Center)
+        }
+        .layoutWeight(1)
+        .height(BROWSE_HEADER_HEIGHT)
+        .align(Alignment.Start)
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .accessibilityText($r('app.string.mobile_reference_browse_trail'))
+        .focusable(false)
+        .focusOnTouch(false)
+      }
+      .width('100%')
+      .height(BROWSE_HEADER_HEIGHT)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 2 })
+      Divider()
+        .strokeWidth(0.5)
+        .color(Light.DIVIDER)
+    }
+    .width('100%')
+  }
+
+  @Builder
+  BrowseStatus(label: Resource) {
+    Row() {
+      Text(label)
+        .fontSize(12)
+        .fontColor(Light.TEXT_TERTIARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(32)
+    .padding({ left: 9, right: 9 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityGroup(true)
+    .accessibilityText(label)
+    .focusable(false)
+    .focusOnTouch(false)
   }
 
   @Builder
@@ -147,22 +343,38 @@ export struct MobileSuggestions {
 
   build() {
     Row() {
-      if (this.items.length > 0) {
-        List({ space: 2 }) {
-          ForEach(this.items, (item: MobileSuggestion) => {
-            ListItem() {
-              this.SuggestionRow(item)
+      if (this.hasPanelContent()) {
+        Column() {
+          if (this.hasParent()) {
+            ForEach([this.items[0]], (header: MobileSuggestion) => {
+              this.BrowseHeader(header)
+            }, (header: MobileSuggestion): string => String(header.ticket) + '/' + header.title)
+          }
+          if (this.candidateItems().length > 0) {
+            List({ space: 2 }) {
+              ForEach(this.candidateItems(), (item: MobileSuggestion, index: number) => {
+                ListItem() {
+                  this.SuggestionRow(item)
+                }
+              }, (item: MobileSuggestion, index: number) =>
+                JSON.stringify([index, item.ticket, item.kind, item.title, item.detail, item.insert]))
             }
-          }, (item: MobileSuggestion, index: number) => JSON.stringify([index, item.kind, item.title, item.detail, item.insert]))
+            .width('100%')
+            .constraintSize({ maxHeight: SUGGESTION_LIST_MAX_HEIGHT })
+            .padding({ top: 4, bottom: 4, left: 2, right: 2 })
+            .scrollBar(BarState.Auto)
+            .edgeEffect(EdgeEffect.None)
+            .accessibilityText($r('app.string.mobile_suggestions_list'))
+            .focusable(false)
+            .focusOnTouch(false)
+          } else if (this.hasParent() && this.items[0].detail === 'loading') {
+            this.BrowseStatus($r('app.string.mobile_reference_browse_loading'))
+          } else if (this.hasParent() && this.items[0].detail === 'empty') {
+            this.BrowseStatus($r('app.string.mobile_reference_browse_empty'))
+          }
         }
         .layoutWeight(1)
-        .constraintSize({ maxHeight: SUGGESTION_LIST_MAX_HEIGHT })
-        .padding({ top: 4, bottom: 4, left: 2, right: 2 })
-        .scrollBar(BarState.Auto)
-        .edgeEffect(EdgeEffect.None)
-        .accessibilityText($r('app.string.mobile_suggestions_list'))
-        .focusable(false)
-        .focusOnTouch(false)
+        .alignItems(HorizontalAlign.Start)
 
         this.CloseButton()
       }
@@ -177,6 +389,6 @@ export struct MobileSuggestions {
       : { radius: 16, color: Light.SHADOW_CARD, offsetX: 0, offsetY: 6 })
     .systemMaterial(tintedMaterial('thick', false, isNativeDark() ? PANEL_TINT_DARK : PANEL_TINT_LIGHT, true,
       topControlLightColor(isNativeDark())))
-    .visibility(this.items.length > 0 ? Visibility.Visible : Visibility.None)
+    .visibility(this.hasPanelContent() ? Visibility.Visible : Visibility.None)
   }
 }

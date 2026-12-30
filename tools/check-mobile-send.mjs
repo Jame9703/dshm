@@ -44,7 +44,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     'availableSkills', 'suggestionTargetAvailable', 'suggestionIdentityAt', 'invalidateSuggestionTimer', 'clearSuggestions',
     'onSuggestionClose', 'showSuggestionItems', 'slashSuggestionItems', 'referenceSuggestionItems',
     'suggestionContextCurrent', 'slashSuggestionContextCurrent', 'requestSlashSuggestions',
-    'requestReferenceSuggestions', 'refreshSuggestionsOnDraft',
+    'browseReference', 'requestReferenceSuggestions', 'refreshSuggestionsOnDraft',
     'findSuggestionCommand', 'pickSuggestion', 'isAvailableSkillToken',
     'safeWorkspaceDocument', 'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
     'stillSendingHome', 'quickSend', 'submitHome', 'submitHomeGoal', 'clearHomeGoal', 'releaseHistoryImage', 'dismissHistoryImage'];
@@ -243,6 +243,85 @@ async function verify(shellSource, hubSource) {
     'goal prefix must resolve the Chinese string resource');
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
+  const dir = path => ({kind:'directory',label:path,insert:'@'+(/\s/.test(path)?'"':'')+path+'/',detail:'工作区文件'});
+  const fileHit = path => ({kind:'file',label:path,insert:'@"'+path+'"',detail:'工作区文件'});
+  const browseFixture = async () => {
+    const f = make();
+    const {ui,api}=f;
+    ui.detailOpen = true;
+    const queries=[];
+    api.mobileReferences=async q=>{
+      queries.push(q);
+      if(q==='Bir')return [dir('Birch')];
+      if(!q)return [dir('Birch'),dir('Other'),fileHit('Birch/not-root.md')];
+      if(q==='Birch/')return [dir('Birch/Notes Folder'), dir('Birch/Empty'),
+        fileHit('Birch/Notes Folder/map.md'),fileHit('Other/secret.md'),{kind:'session',label:'Birch/misleading',insert:'@other'}];
+      if(q==='Birch/Notes Folder/')return [fileHit('Birch/Notes Folder/map.md')];
+      return [];
+    };
+    ui.editSessionInput('read @Bir');
+    assert.equal(ui.suggestionTrigger,'@');
+    clearTimeout(ui.suggestionTimer);
+    ui.suggestionTimer=-1;
+    await ui.requestReferenceSuggestions(ui.suggestionTicket,'Bir',ui.sessionInput,ui.sessionInput.version,
+      ui.suggestionStart,ui.suggestionEnd,ui.composerKey,ui.composerHost,ui.connectGeneration);
+    return {...f,queries};
+  };
+  {
+    const {ui,queries,events}=await browseFixture();
+    const draft=ui.sessionInput;
+    const first=ui.suggestionItems[0];
+    assert.equal(first.kind,'directory');
+    await ui.browseReference(first,'');
+    assert.deepEqual(Array.from(ui.suggestionItems,x=>x.title),['Birch','Notes Folder','Empty']);
+    assert.equal(ui.suggestionItems[0].kind,'parent');
+    assert.equal(ui.sessionInput.text,'read @Bir');
+    const prev=ui.suggestionItems[1];
+    await ui.browseReference(ui.suggestionItems[2],'');
+    assert.equal(ui.suggestionItems[0].detail,'empty');
+    ui.pickSuggestion(prev);
+    assert.equal(draft.text,'read @Bir','上一级的旧行不能写入');
+    await ui.browseReference(ui.suggestionItems[0],'Other');
+    assert.equal(queries.length,3);
+    await ui.browseReference(ui.suggestionItems[0],'Birch');
+    await ui.browseReference(ui.suggestionItems[1],'');
+    assert.equal(ui.suggestionItems[1].title,'map.md');
+    ui.pickSuggestion(ui.suggestionItems[1]);
+    assert.equal(draft.text,'read @"Birch/Notes Folder/map.md" ');
+    assert.equal(draft.caret,draft.text.length);
+    assert.equal(events('prompt').length,0);
+    assert.equal(ui.suggestionBridge.shown.length,0);
+  }
+  {
+    const {ui}=await browseFixture();
+    await ui.browseReference(ui.suggestionItems[0],'');
+    ui.pickSuggestion(ui.suggestionItems[1]);
+    assert.equal(ui.sessionInput.text,'read @"Birch/Notes Folder/" ','引用目录要闭合引号');
+  }
+  for (const boundary of ['edit','host','session','close','focus','generation','back']) {
+    const {ui,api,select,changeHost}=await browseFixture();
+    const reply=Promise.withResolvers();
+    const normal=api.mobileReferences;
+    api.mobileReferences=q=>q==='Birch/'?reply.promise:normal(q);
+    const pending=ui.browseReference(ui.suggestionItems[0],'');
+    assert.equal(ui.suggestionItems[0].detail,'loading');
+    if(boundary==='edit')ui.editSessionInput('replacement');
+    if(boundary==='host'){changeHost('remote');select('A');}
+    if(boundary==='session')select('B');
+    if(boundary==='close')ui.onSuggestionClose();
+    if(boundary==='focus')ui.conversationComposerFocused=false;
+    if(boundary==='generation')ui.connectGeneration++;
+    if(boundary==='back')await ui.browseReference(ui.suggestionItems[0],'');
+    reply.resolve([fileHit('Birch/late.md')]);
+    await pending;
+    assert.ok(!ui.suggestionItems.some(x=>x.title==='late.md'),boundary);
+    if(boundary==='back'){
+      assert.deepEqual(Array.from(ui.suggestionItems,x=>x.title),['','Birch','Other']);
+      await ui.browseReference(ui.suggestionItems[0],'');
+      assert.equal(ui.suggestionItems[0].kind,'directory');
+      assert.equal(ui.sessionInput.text,'read @Bir');
+    }
+  }
 
   for (const scenario of ['sent','failed','gesture','session','editing','scroll','bottom','closed','reconnect']) {
     const { ui, api, select } = make();

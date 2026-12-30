@@ -1,0 +1,11 @@
+{
+  "string": [
+    { "name": "mobile_reference_browse_results", "value": "返回搜索结果" },
+    { "name": "mobile_reference_browse_root", "value": "根目录" },
+    { "name": "mobile_reference_browse_up", "value": "上一级" },
+    { "name": "mobile_reference_browse_enter", "value": "进入目录" },
+    { "name": "mobile_reference_browse_trail", "value": "当前目录路径" },
+    { "name": "mobile_reference_browse_loading", "value": "正在加载…" },
+    { "name": "mobile_reference_browse_empty", "value": "暂无可引用的文件" }
+  ]
+}

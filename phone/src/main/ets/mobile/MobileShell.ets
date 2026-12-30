@@ -801,6 +801,8 @@ struct ConversationSuggestionOverlay {
   @Prop lift: number = 0;
   onPick: (item: MobileSuggestion) => void = (_item: MobileSuggestion): void => {};
   onClose: () => void = (): void => {};
+  onBrowse: (item: MobileSuggestion, destination: string) => void =
+    (_item: MobileSuggestion, _destination: string): void => {};
   @State private suggestions: MobileSuggestion[] = [];
 
   aboutToAppear(): void {
@@ -814,6 +816,7 @@ struct ConversationSuggestionOverlay {
       if (this.suggestions.length > 0) {
         MobileSuggestions({
           items: this.suggestions,
+          onBrowse: (item: MobileSuggestion, path: string): void => { this.onBrowse(item, path); },
           onPick: (item: MobileSuggestion): void => { this.onPick(item); },
           onClose: (): void => { this.onClose(); }
         })
@@ -7235,9 +7238,10 @@ export struct MobileShell {
   }
 
   private showSuggestionItems(items: MobileSuggestion[]): void {
-    let signature: string = '';
+    let signature: string = this.suggestionTrigger === '@' && items.length ? String(this.suggestionTicket) : '';
     for (let i: number = 0; i < items.length; i++) {
       const item: MobileSuggestion = items[i];
+      if (this.suggestionTrigger === '@') { item.ticket = this.suggestionTicket; }
       signature = signature + item.kind + MOBILE_SUGGESTION_SEPARATOR + item.title + MOBILE_SUGGESTION_SEPARATOR
         + item.detail + MOBILE_SUGGESTION_SEPARATOR + item.insert + '\n';
     }
@@ -7393,7 +7397,7 @@ export struct MobileShell {
 
   private suggestionContextCurrent(ticket: number, draft: MobileTextDraft, version: number, start: number, end: number,
     query: string, ownerKey: string, ownerHost: string, generation: number): boolean {
-    if (ticket !== this.suggestionTicket) {
+    if (!this.conversationComposerFocused || ticket !== this.suggestionTicket) {
       return false;
     }
     if (!this.suggestionTargetAvailable()) {
@@ -7464,10 +7468,53 @@ export struct MobileShell {
     this.showSuggestionItems(this.slashSuggestionItems(query, skills));
   }
 
-  /**
-   * 手机 @ 引用按需调用 hub.mobileReferences(query)（带防抖与票号），
-   * 不重复 WebUI 的 refreshReferences(query) 全量通知，也不读取 snapshot.references 旧查询快照。
-   */
+  // 浏览不改动原始 @ 查询、光标或任何附件。只有点击候选正文才写入完整引用。
+  private async browseReference(item: MobileSuggestion, destination: string): Promise<void> {
+    const draft = this.sessionInput;
+    const version = draft.version;
+    const key = this.composerKey;
+    const host = this.composerHost;
+    const generation = this.connectGeneration;
+    const start = this.suggestionStart;
+    const end = this.suggestionEnd;
+    const query = this.suggestionQuery;
+    if (item.ticket !== this.suggestionTicket ||
+      !this.suggestionContextCurrent(item.ticket, draft, version, start, end, query, key, host, generation) ||
+      !this.suggestionItems.some((row: MobileSuggestion): boolean => row.ticket === item.ticket &&
+        row.kind === item.kind && row.title === item.title && row.insert === item.insert)) { return; }
+
+    let path = '';
+    if (item.kind === 'parent') {
+      if (destination && !item.title.startsWith(destination + '/')) { return; }
+      path = destination;
+    } else if (item.kind === 'directory' && item.insert.startsWith('@') && item.insert.endsWith('/')) {
+      path = item.insert.slice(item.insert.startsWith('@"') ? 2 : 1, -1);
+      if (!path) { return; }
+    } else { return; }
+    if (path && (path.length >= 1024 || /[\\":\x00-\x1f\x7f]/.test(path) ||
+      path.split('/').some((part: string): boolean => !part || part === '.' || part === '..'))) { return; }
+
+    const ticket = this.invalidateSuggestionTimer();
+    if (!path && item.kind === 'parent' && !item.title) {
+      this.showSuggestionItems([]);
+      await this.requestReferenceSuggestions(ticket, query, draft, version, start, end, key, host, generation);
+      return;
+    }
+    this.showSuggestionItems([{ kind: 'parent', title: path, detail: 'loading', insert: '' }]);
+    const prefix = path ? path + '/' : '';
+    let files: ReferenceCandidate[] = [];
+    try {
+      files = await this.hub.mobileReferences(prefix);
+    } catch (_err) { /* Keep the parent reachable even if the directory is unavailable. */ }
+    if (!this.suggestionContextCurrent(ticket, draft, version, start, end, query, key, host, generation)) { return; }
+    const children = this.referenceSuggestionItems(files.filter((file: ReferenceCandidate): boolean =>
+      (file.kind === 'file' || file.kind === 'directory') && file.label.startsWith(prefix) &&
+      file.label.length > prefix.length && file.label.indexOf('/', prefix.length) < 0));
+    for (const child of children) { child.title = child.title.substring(prefix.length); }
+    children.unshift({ kind: 'parent', title: path, detail: children.length ? 'ready' : 'empty', insert: '' });
+    this.showSuggestionItems(children);
+  }
+
   private async requestReferenceSuggestions(ticket: number, query: string, draft: MobileTextDraft, version: number,
     start: number, end: number, ownerKey: string, ownerHost: string, generation: number): Promise<void> {
     try {
@@ -7570,7 +7617,7 @@ export struct MobileShell {
       this.clearSuggestions();
       return;
     }
-    if (!this.suggestionTargetAvailable()) {
+    if (!this.conversationComposerFocused || !this.suggestionTargetAvailable()) {
       if (hasSuggestionState) {
         this.clearSuggestions();
       }
@@ -7644,6 +7691,7 @@ export struct MobileShell {
 
   /** 选中技能或命令写回草稿，不自动发送；本地命令和技能不会被误当成待执行主机命令。 */
   private pickSuggestion(item: MobileSuggestion): void {
+    if (item.kind === 'parent' || (item.ticket !== undefined && item.ticket !== this.suggestionTicket)) { return; }
     if (!this.suggestionTargetAvailable() || this.suggestionTrigger.length === 0) {
       this.clearSuggestions();
       return;
@@ -7668,6 +7716,9 @@ export struct MobileShell {
     }
     const trigger: string = this.suggestionTrigger;
     let insert: string = mobileSuggestionSafeInsert(item.insert);
+    if (trigger === '@' && item.kind === 'directory' && insert.startsWith('@"') && insert.endsWith('/')) {
+      insert += '"';
+    }
     if (insert.length === 0) {
       return;
     }
@@ -22071,6 +22122,7 @@ export struct MobileShell {
         .enterKeyType(EnterKeyType.NEW_LINE)
         .onFocus((): void => {
           this.conversationComposerFocused = true;
+          this.refreshSuggestionsOnDraft();
         })
         .onBlur((): void => {
           this.conversationComposerFocused = false;
@@ -22435,6 +22487,9 @@ export struct MobileShell {
         bridge: this.suggestionBridge,
         lift: this.conversationSuggestionLift(),
         onPick: (item: MobileSuggestion): void => { this.pickSuggestion(item); },
+        onBrowse: (item: MobileSuggestion, path: string): void => {
+          this.browseReference(item, path).catch((_err: Object): void => {});
+        },
         onClose: (): void => { this.onSuggestionClose(); }
       })
 
