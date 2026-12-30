@@ -56,6 +56,7 @@ export struct MobilePlanTile {
 @Component
 export struct MobilePlanPreview {
   @Prop markdown: string = '';
+  @Prop headerTitle: string = '';
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
   @Prop bodySize: number = 15;
@@ -116,12 +117,21 @@ export struct MobilePlanPreview {
     this.emitHeight();
   }
 
+  // 只有历史计划的浮窗标题会重复正文 H1。审核、原文、复制和查找都使用完整 Markdown。
+  private formattedBody(): string {
+    if (!this.headerTitle || !this.markdown.startsWith('# ')) { return this.markdown; }
+    const end = this.markdown.indexOf('\n');
+    if (end < 0 || this.markdown.slice(2, end).trim() !== this.headerTitle.trim()) { return this.markdown; }
+    const body = this.markdown.slice(end + 1).replace(/^(?:[ \t]*\r?\n)+/, '');
+    return body.trim().length > 0 ? body : this.markdown;
+  }
+
   @Builder
   MarkdownBody() {
     if (this.markdown.length > 0) {
       Scroll() {
         MarkdownView({
-          text: this.markdown,
+          text: this.formattedBody(),
           textColor: Light.TEXT,
           secondaryColor: Light.TEXT_SECONDARY,
           accentColor: Light.ACCENT,

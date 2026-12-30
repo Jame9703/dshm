@@ -272,6 +272,7 @@ export struct MobileFileReader {
   onSaveFile: () => void = (): void => {};
   @State private imageFailed: boolean = false;
   @State private pdfControlsPath: string = '';
+  @State private officeFindPath: string = '';
   @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
@@ -373,6 +374,7 @@ export struct MobileFileReader {
 
   private onPage(): void {
     if (this.pdfControlsPath !== this.page.path || !this.pdf()) { this.pdfControlsPath = ''; }
+    if (this.officeFindPath !== this.page.path || !this.office()) { this.officeFindPath = ''; }
     if (this.rawMarkdownPath !== this.page.path) { this.rawMarkdownPath = ''; }
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
     this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
@@ -855,7 +857,9 @@ export struct MobileFileReader {
   ReaderPage() {
     Column({ space: 9 }) {
       if (this.fileToolsEnabled()) {
-        this.MinimalHeader()
+        if (this.officeFindPath !== this.page.path) {
+          this.MinimalHeader()
+        }
       } else {
         Row({ space: 3 }) {
         Button({ type: ButtonType.Circle }) {
@@ -940,6 +944,9 @@ export struct MobileFileReader {
       } else if (this.office()) {
         ForEach([this.page.path], (path: string) => {
           MobileOfficePreview({
+            onFinding: (finding: boolean): void => {
+              if (this.live && this.page.path === path) { this.officeFindPath = finding ? path : ''; }
+            },
             byteSize: this.page.size, slides: /\.pptx?$/i.test(this.page.name),
             legacy: /\.(doc|ppt)$/i.test(this.page.name),
             insert: this.draftWriter(path),
@@ -1039,7 +1046,8 @@ export struct MobileFileReader {
         }
       }
       // The PDF editor owns the action row while choosing pages or extracting.
-      if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path) {
+      if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path &&
+        this.officeFindPath !== this.page.path) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
             if (!this.fileToolsEnabled()) {

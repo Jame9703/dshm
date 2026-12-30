@@ -353,6 +353,7 @@ export struct MobileOfficeReveal {
       if (item.value.length) {
         Text(this.editCount && this.phase === 'ready' && this.draft ? this.draft.value(item) : maskedDisplay(item.value))
           .fontSize(16).lineHeight(24).fontColor(Light.TEXT)
+          .copyOption(this.phase === 'ready' && this.selected === index ? CopyOptions.LocalDevice : CopyOptions.None)
           .wordBreak(WordBreak.BREAK_WORD)
       }
     }

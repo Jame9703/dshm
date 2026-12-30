@@ -2,12 +2,43 @@ import { legacyWordBlocks } from './MobileLegacyWord';
 import { legacySlideBlocks } from './MobileLegacySlides';
 import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
+import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { officeBlocks, blockText, selectedOfficeText } from './MobileOfficeText';
 import type { OfficeBlock } from './MobileOfficeText';
 import { RowListDataSource } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
-import { Light, accentTint, neutralTint } from './MobileTheme';
+import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
+import { findFileMatches } from './MobileTextSearch';
+import type { FileMatch } from './MobileTextSearch';
+import { copyMobileText } from './MarkdownView';
+import { WebUiIcon, WebUiGlyph } from './WebUiIcon';
+
+interface OfficeSearchLine {
+  block: number;
+  field: number;
+  text: string;
+}
+
+interface OfficeMatch {
+  block: number;
+  field: number;
+  start: number;
+  end: number;
+}
+
+class OfficeFrameCallback extends FrameCallback {
+  private action: () => void;
+
+  constructor(action: () => void) {
+    super();
+    this.action = action;
+  }
+
+  onFrame(_frameTimeInNano: number): void {
+    this.action();
+  }
+}
 
 @Concurrent
 async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean): Promise<OfficeBlock[] | string> {
@@ -22,20 +53,96 @@ async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean): 
   return await officeBlocks(bytes, slides);
 }
 
+@Concurrent
+function officeSearchLines(blocks: OfficeBlock[]): OfficeSearchLine[] {
+  const lines: OfficeSearchLine[] = [];
+  for (let i: number = 0; i < blocks.length; i++) {
+    if (taskpool.Task.isCanceled()) { return lines; }
+    const block: OfficeBlock = blocks[i];
+    if (block.title.length > 0) {
+      lines.push({ block: i, field: 0, text: maskedDisplay(block.title) });
+    }
+    if (block.columns !== undefined) {
+      const columns: string[] = block.columns;
+      for (let c: number = 0; c < columns.length; c++) {
+        lines.push({ block: i, field: 2 + c, text: maskedDisplay(columns[c]) });
+      }
+    } else if (block.text.length > 0) {
+      lines.push({ block: i, field: 1, text: maskedDisplay(block.text) });
+    }
+  }
+  return lines;
+}
+
+@Concurrent
+function searchOfficeTexts(texts: string[], term: string, matchCase: boolean, whole: boolean): string {
+  if (taskpool.Task.isCanceled()) { return ''; }
+  const found: FileMatch[] = findFileMatches(texts, term, matchCase, whole);
+  if (taskpool.Task.isCanceled()) { return ''; }
+  return JSON.stringify(found);
+}
+
+function blockDisplayText(block: OfficeBlock): string {
+  const title: string = block.title.length > 0 ? maskedDisplay(block.title) : '';
+  let body: string = '';
+  if (block.columns !== undefined) {
+    const columns: string[] = [];
+    for (let i: number = 0; i < block.columns.length; i++) {
+      columns.push(maskedDisplay(block.columns[i]));
+    }
+    body = columns.join('\t');
+  } else if (block.text.length > 0) {
+    body = maskedDisplay(block.text);
+  }
+  return title && body ? title + '\n' + body : title || body;
+}
+
+function selectedOfficeDisplayText(blocks: OfficeBlock[], selected: number[]): string {
+  let output = '';
+  let previous = '';
+  for (const id of selected.slice().sort((a: number, b: number): number => a - b)) {
+    const block = blocks[id];
+    if (!block) { return ''; }
+    const text: string = blockDisplayText(block);
+    if (!text) { return ''; }
+    if (output) { output += previous === 'row' && block.kind === 'row' ? '\n' : '\n\n'; }
+    output += text;
+    if (output.length > 32000) { return ''; }
+    previous = block.kind;
+  }
+  return output;
+}
+
 @Component
 export struct MobileOfficePreview {
   @Prop slides: boolean = false;
+  onFinding: (finding: boolean) => void = (_finding: boolean): void => {};
   @Prop legacy: boolean = false;
   @Prop byteSize: number = 0;
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
   insert: (text: string) => boolean = (_text: string): boolean => false;
   @State private phase: string = 'loading';
   @State private selected: number[] = [];
+  @State private finding: boolean = false;
+  @State private findTerm: string = '';
+  @State private matches: OfficeMatch[] = [];
+  @State private matchIndex: number = -1;
+  @State private searching: boolean = false;
   private blocks: OfficeBlock[] = [];
   private hasText: boolean = false;
   private source: RowListDataSource<OfficeBlock> = new RowListDataSource<OfficeBlock>();
+  private scroller: Scroller = new Scroller();
   private alive: boolean = false;
   private task?: taskpool.Task;
+  private lineTask?: taskpool.Task;
+  private searchTask?: taskpool.Task;
+  private lineEpoch: number = 0;
+  private searchTexts: string[] = [];
+  private searchBlocks: number[] = [];
+  private searchFields: number[] = [];
+  private searchLinesReady: boolean = false;
+  private findEpoch: number = 0;
+  private findTimer: number = -1;
 
   aboutToAppear(): void {
     this.alive = true;
@@ -44,6 +151,8 @@ export struct MobileOfficePreview {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.cancelSearch();
+    this.clearSearchIndex();
     if (this.task) {
       try { taskpool.cancel(this.task); } catch (_err) { /* Already complete. */ }
       this.task = undefined;
@@ -52,6 +161,10 @@ export struct MobileOfficePreview {
 
   private async load(): Promise<void> {
     this.phase = 'loading';
+    this.cancelSearch();
+    this.clearSearchIndex();
+    this.matches = [];
+    this.matchIndex = -1;
     try {
       const data = await this.read();
       if (!this.alive) { return; }
@@ -70,7 +183,56 @@ export struct MobileOfficePreview {
     } finally { this.task = undefined; }
   }
 
+  private clearSearchIndex(): void {
+    this.lineEpoch++;
+    if (this.lineTask) {
+      try { taskpool.cancel(this.lineTask); } catch (_err) { /* Already complete. */ }
+      this.lineTask = undefined;
+    }
+    this.searchLinesReady = false;
+    this.searchTexts = [];
+    this.searchBlocks = [];
+    this.searchFields = [];
+  }
+
+  private async prepareSearchIndex(): Promise<void> {
+    const blocks: OfficeBlock[] = this.blocks;
+    const epoch: number = ++this.lineEpoch;
+    const task = new taskpool.Task(officeSearchLines, blocks);
+    this.lineTask = task;
+    try {
+      const result = await taskpool.execute(task);
+      if (this.lineTask === task) { this.lineTask = undefined; }
+      if (!this.alive || epoch !== this.lineEpoch) { return; }
+      if (!Array.isArray(result)) { throw new Error('index'); }
+      const lines: OfficeSearchLine[] = result;
+      const texts: string[] = [];
+      const blocksById: number[] = [];
+      const fields: number[] = [];
+      for (let i: number = 0; i < lines.length; i++) {
+        const line: OfficeSearchLine = lines[i];
+        texts.push(line.text);
+        blocksById.push(line.block);
+        fields.push(line.field);
+      }
+      this.searchTexts = texts;
+      this.searchBlocks = blocksById;
+      this.searchFields = fields;
+      this.searchLinesReady = true;
+      if (this.alive && this.finding && this.findTerm) { this.searchPage(false); }
+    } catch (_err) {
+      if (this.lineTask === task) { this.lineTask = undefined; }
+      if (this.alive && this.finding && epoch === this.lineEpoch) { this.reportSearchFailure(); }
+    }
+  }
+
+  private reportSearchFailure(): void {
+    this.closeFind();
+    this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_office_find_failed') });
+  }
+
   private toggle(index: number): void {
+    if (this.finding) { this.dismissKeyboard(); }
     if (!this.alive || !this.blocks[index] || !blockText(this.blocks[index])) { return; }
     if (this.selected.includes(index)) {
       this.selected = this.selected.filter((id: number): boolean => id !== index);
@@ -91,6 +253,280 @@ export struct MobileOfficePreview {
     }
   }
 
+  private copySelected(): void {
+    if (!this.alive || this.phase !== 'ready' || !this.selected.length) { return; }
+    const text: string = selectedOfficeDisplayText(this.blocks, this.selected);
+    if (!text) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_office_large') });
+      return;
+    }
+    copyMobileText(this.getUIContext(), text);
+  }
+
+  private dismissKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_err) {
+      // A closing sheet can reject focus changes.
+    }
+  }
+
+  private focusFind(): void {
+    if (!this.alive || !this.finding) { return; }
+    try {
+      this.getUIContext().getFocusController().requestFocus('mobile-office-find');
+    } catch (_err) {
+      // Leave the field available for a manual tap.
+    }
+  }
+
+  private openFind(): void {
+    if (!this.alive || this.phase !== 'ready' || !this.hasText) { return; }
+    this.finding = true;
+    this.onFinding(true);
+    if (!this.searchLinesReady && !this.lineTask) { this.prepareSearchIndex(); }
+    this.findTerm = '';
+    this.matches = [];
+    this.matchIndex = -1;
+  }
+
+  private closeFind(): void {
+    const block = this.currentMatch()?.block;
+    this.dismissKeyboard();
+    this.finding = false;
+    this.onFinding(false);
+    this.cancelSearch();
+    this.findTerm = '';
+    this.matches = [];
+    this.matchIndex = -1;
+    // 恢复底栏会压缩正文视口，尤其要保住文末的命中段落。
+    if (block !== undefined) {
+      const epoch = this.findEpoch;
+      this.getUIContext().postFrameCallback(new OfficeFrameCallback((): void => {
+        if (this.alive && !this.finding && epoch === this.findEpoch) {
+          this.scroller.scrollToIndex(block, false, ScrollAlign.CENTER);
+        }
+      }));
+    }
+  }
+
+  private clearFindTimer(): void {
+    if (this.findTimer >= 0) {
+      clearTimeout(this.findTimer);
+      this.findTimer = -1;
+    }
+  }
+
+  private cancelSearch(): void {
+    this.clearFindTimer();
+    this.findEpoch++;
+    if (this.searchTask) {
+      try { taskpool.cancel(this.searchTask); } catch (_err) { /* Already complete. */ }
+      this.searchTask = undefined;
+    }
+    this.searching = false;
+  }
+
+  private searchPage(delay: boolean = false): void {
+    this.cancelSearch();
+    this.matches = [];
+    this.matchIndex = -1;
+    if (!this.alive || !this.finding || !this.findTerm || !this.searchLinesReady) { return; }
+    if (this.searchTexts.length < 1) { return; }
+    const epoch: number = this.findEpoch;
+    const run = (): void => {
+      if (!this.alive || !this.finding || epoch !== this.findEpoch) { return; }
+      this.findTimer = -1;
+      this.runSearch(epoch, this.findTerm);
+    };
+    if (delay) {
+      this.findTimer = setTimeout(run, 180);
+    } else {
+      run();
+    }
+  }
+
+  private async runSearch(epoch: number, term: string): Promise<void> {
+    this.searching = true;
+    const texts: string[] = this.searchTexts;
+    const task = new taskpool.Task(searchOfficeTexts, texts, term, false, false);
+    this.searchTask = task;
+    try {
+      const result = await taskpool.execute(task);
+      if (this.searchTask === task) { this.searchTask = undefined; }
+      if (!this.alive || !this.finding || epoch !== this.findEpoch) { return; }
+      this.searching = false;
+      if (typeof result !== 'string' || !result) {
+        this.applyHits([]);
+        return;
+      }
+      const found: FileMatch[] = JSON.parse(result);
+      if (!Array.isArray(found)) {
+        this.applyHits([]);
+        return;
+      }
+      this.applyHits(found);
+    } catch (_err) {
+      if (this.searchTask === task) { this.searchTask = undefined; }
+      if (!this.alive || !this.finding || epoch !== this.findEpoch) { return; }
+      this.reportSearchFailure();
+    }
+  }
+
+  private applyHits(found: FileMatch[]): void {
+    const out: OfficeMatch[] = [];
+    for (let i: number = 0; i < found.length; i++) {
+      const hit: FileMatch = found[i];
+      if (hit.row < 0 || hit.row >= this.searchBlocks.length || hit.row >= this.searchFields.length) { continue; }
+      out.push({
+        block: this.searchBlocks[hit.row],
+        field: this.searchFields[hit.row],
+        start: hit.start,
+        end: hit.end
+      });
+    }
+    this.matches = out;
+    this.matchIndex = out.length > 0 ? 0 : -1;
+    if (this.matchIndex >= 0) { this.scrollToMatch(); }
+  }
+
+  private stepMatch(delta: number): void {
+    const count: number = this.matches.length;
+    if (!this.finding || count === 0) { return; }
+    this.dismissKeyboard();
+    this.matchIndex = (this.matchIndex + delta + count) % count;
+    this.scrollToMatch();
+  }
+
+  private matchLabel(): string {
+    const total: number = this.matches.length;
+    const current: number = total > 0 && this.matchIndex >= 0 ? this.matchIndex + 1 : 0;
+    return `${current}/${total}${total >= 2000 ? '+' : ''}`;
+  }
+
+  private currentMatch(): OfficeMatch | undefined {
+    if (!this.finding || this.matchIndex < 0 || this.matchIndex >= this.matches.length) { return undefined; }
+    return this.matches[this.matchIndex];
+  }
+
+  private hitStart(text: string, block: number, field: number): number {
+    const hit: OfficeMatch | undefined = this.currentMatch();
+    if (!hit || hit.block !== block || hit.field !== field) { return -1; }
+    if (hit.start < 0 || hit.end <= hit.start || hit.end > text.length) { return -1; }
+    return hit.start;
+  }
+
+  private hitEnd(text: string, block: number, field: number): number {
+    const hit: OfficeMatch | undefined = this.currentMatch();
+    if (!hit || hit.block !== block || hit.field !== field) { return -1; }
+    if (hit.start < 0 || hit.end <= hit.start || hit.end > text.length) { return -1; }
+    return hit.end;
+  }
+
+  private scrollToMatch(): void {
+    const hit: OfficeMatch | undefined = this.currentMatch();
+    if (!hit) { return; }
+    const epoch: number = this.findEpoch;
+    const block: number = hit.block;
+    this.getUIContext().postFrameCallback(new OfficeFrameCallback((): void => {
+      if (!this.alive || !this.finding || epoch !== this.findEpoch) { return; }
+      const current: OfficeMatch | undefined = this.currentMatch();
+      if (!current || current.block !== block) { return; }
+      this.scroller.scrollToIndex(block, false, ScrollAlign.CENTER);
+    }));
+  }
+
+  private findButtonEnabled(kind: string): boolean {
+    return kind === 'close' || this.matches.length > 0;
+  }
+
+  @Builder
+  TitleText(text: string, block: number, field: number) {
+    if (this.hitStart(text, block, field) >= 0) {
+      Text() {
+        Span(text.substring(0, this.hitStart(text, block, field)))
+        Span(text.substring(this.hitStart(text, block, field), this.hitEnd(text, block, field)))
+          .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
+          .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
+        Span(text.substring(this.hitEnd(text, block, field)))
+      }
+      .fontSize(18).fontWeight(600).lineHeight(25).fontColor(Light.TEXT)
+    } else {
+      Text(text).fontSize(18).fontWeight(600).lineHeight(25).fontColor(Light.TEXT)
+    }
+  }
+
+  @Builder
+  ColumnText(text: string, block: number, field: number) {
+    if (this.hitStart(text, block, field) >= 0) {
+      Text() {
+        Span(text.substring(0, this.hitStart(text, block, field)))
+        Span(text.substring(this.hitStart(text, block, field), this.hitEnd(text, block, field)))
+          .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
+          .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
+        Span(text.substring(this.hitEnd(text, block, field)))
+      }
+      .layoutWeight(1).fontSize(14).lineHeight(21)
+      .fontColor(Light.TEXT).wordBreak(WordBreak.BREAK_ALL)
+    } else {
+      Text(text).layoutWeight(1).fontSize(14).lineHeight(21)
+        .fontColor(Light.TEXT).wordBreak(WordBreak.BREAK_ALL)
+    }
+  }
+
+  @Builder
+  BodyText(text: string, block: number, field: number, small: boolean) {
+    if (this.hitStart(text, block, field) >= 0) {
+      Text() {
+        Span(text.substring(0, this.hitStart(text, block, field)))
+        Span(text.substring(this.hitStart(text, block, field), this.hitEnd(text, block, field)))
+          .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
+          .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
+        Span(text.substring(this.hitEnd(text, block, field)))
+      }
+      .fontSize(small ? 14 : 15).fontColor(Light.TEXT).lineHeight(22).wordBreak(WordBreak.BREAK_WORD)
+    } else {
+      Text(text).fontSize(small ? 14 : 15).fontColor(Light.TEXT).lineHeight(22).wordBreak(WordBreak.BREAK_WORD)
+    }
+  }
+
+  @Builder
+  FindButton(icon: Resource, label: Resource, kind: string, action: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(icon).fontSize(17).fontColor([this.findButtonEnabled(kind) ? Light.TEXT : Light.TEXT_TERTIARY])
+    }.height(36).width(36).backgroundColor(Color.Transparent)
+    .accessibilityText(label).focusOnTouch(false).enabled(this.findButtonEnabled(kind)).onClick(action)
+  }
+
+  @Builder
+  FindBar() {
+    Row({ space: 2 }) {
+      TextInput({ text: this.findTerm, placeholder: $r('app.string.mobile_find_file') })
+        .id('mobile-office-find').layoutWeight(1).height(38).fontSize(14)
+        .fontColor(Light.TEXT).backgroundColor(Light.SURFACE_ALT)
+        .maxLength(256).enterKeyType(EnterKeyType.Search)
+        .onAppear((): void => { this.focusFind(); })
+        .onChange((value: string): void => { this.findTerm = value; this.searchPage(true); })
+        .onSubmit((): void => {
+          this.dismissKeyboard();
+          if (this.findTimer >= 0) { this.searchPage(false); }
+          else { this.stepMatch(1); }
+        })
+      if (this.searching || !this.searchLinesReady) {
+        LoadingProgress().width(20).height(20).color(Light.ACCENT).margin({ left: 4 })
+      } else {
+        Text(this.matchLabel()).fontSize(12).fontColor(Light.TEXT_SECONDARY).margin({ left: 4 })
+      }
+      this.FindButton($r('sys.symbol.chevron_up'), $r('app.string.mobile_find_prev'), 'prev',
+        (): void => { this.stepMatch(-1); })
+      this.FindButton($r('sys.symbol.chevron_down'), $r('app.string.mobile_find_next'), 'next',
+        (): void => { this.stepMatch(1); })
+      this.FindButton($r('sys.symbol.xmark'), $r('app.string.mobile_find_close'), 'close', (): void => {
+        this.closeFind();
+      })
+    }.width('100%')
+  }
+
   @Builder
   Block(block: OfficeBlock, index: number) {
     Row({ space: 8 }) {
@@ -99,18 +535,16 @@ export struct MobileOfficePreview {
           Text($r('app.string.mobile_office_slide', block.number)).fontSize(12).fontColor(Light.ACCENT)
         }
         if (block.title.length > 0) {
-          Text(maskedDisplay(block.title)).fontSize(18).fontWeight(600).lineHeight(25).fontColor(Light.TEXT)
+          this.TitleText(maskedDisplay(block.title), index, 0)
         }
         if (block.columns !== undefined) {
           Row({ space: 8 }) {
-            ForEach(block.columns, (value: string) => {
-              Text(maskedDisplay(value)).layoutWeight(1).fontSize(14).lineHeight(21)
-                .fontColor(Light.TEXT).wordBreak(WordBreak.BREAK_ALL)
+            ForEach(block.columns, (value: string, col: number) => {
+              this.ColumnText(maskedDisplay(value), index, 2 + col)
             }, (_value: string, i: number): string => String(i))
           }.width('100%')
         } else if (block.text.length > 0) {
-          Text(maskedDisplay(block.text)).fontSize(block.kind === 'row' ? 14 : 15)
-            .fontColor(Light.TEXT).lineHeight(22).wordBreak(WordBreak.BREAK_WORD)
+          this.BodyText(maskedDisplay(block.text), index, 1, block.kind === 'row')
         } else if (!block.title) {
           Text($r('app.string.mobile_office_no_text')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
         }
@@ -142,11 +576,15 @@ export struct MobileOfficePreview {
             .backgroundColor(Light.PRESS_BG).onClick((): void => { this.load(); })
         }
       } else {
-        List({ space: 4 }) {
+        if (this.finding) { this.FindBar() }
+        List({ space: 4, scroller: this.scroller }) {
           LazyForEach(this.source, (block: OfficeBlock, index: number) => {
             ListItem() { this.Block(block, index) }
           }, (_block: OfficeBlock, index: number): string => String(index))
         }.width('100%').layoutWeight(1).cachedCount(3).scrollBar(BarState.Auto)
+        .onAreaChange((before: Area, after: Area): void => {
+          if (this.finding && before.height !== after.height) { this.scrollToMatch(); }
+        })
         MobileSheetActions({ actionHeight: 40 }) {
           Row({ space: 6 }) {
             if (this.selected.length > 0) {
@@ -158,6 +596,29 @@ export struct MobileOfficePreview {
                 .onClick((): void => { this.selected = []; })
             } else {
               Text($r('app.string.mobile_office_hint')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+            }
+            if (!this.finding) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(17).fontColor([neutralText()])
+              }
+              .width(36).height(36)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .accessibilityText($r('app.string.mobile_office_search'))
+              .enabled(this.hasText)
+              .focusOnTouch(false)
+              .onClick((): void => { this.openFind(); })
+            }
+            if (this.selected.length > 0) {
+              Button({ type: ButtonType.Circle }) {
+                WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: neutralText() })
+              }
+              .width(36).height(36)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .accessibilityText($r('app.string.mobile_office_copy'))
+              .focusOnTouch(false)
+              .onClick((): void => { this.copySelected(); })
             }
             Button(this.selected.length ? $r('app.string.mobile_table_add') : $r('app.string.mobile_office_all'))
               .height(36).fontSize(13).fontColor(Color.White)

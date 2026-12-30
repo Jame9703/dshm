@@ -8806,7 +8806,7 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_usage_title'));
     }
     if (this.sheet === 'planPreview') {
-      return localized(getContext(this), $r('app.string.mobile_plan_entry_title'));
+      return maskedDisplay(this.planPreviewTitle.trim()) || localized(getContext(this), $r('app.string.mobile_plan_entry_title'));
     }
     if (this.sheet === 'changeReview') {
       return this.changeReviewSummary !== undefined && this.changeReviewSummary.toolOnly === true
@@ -30999,6 +30999,9 @@ export struct MobileShell {
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
       return Math.min(620, Math.max(242, this.terminalOptionsHeight + 136));
     }
+    if (this.sheet === 'files' && this.snap.filePreview && /\.(docx?|pptx?)$/i.test(this.snap.filePreview.name)) {
+      return SheetSize.LARGE;
+    }
     if (this.sheet === 'files' && this.retryFileName && this.snap.fileError && !this.snap.fileLoading) {
       return 242 + this.sheetLines(this.snap.fileError, 14, 64, 4) * 20 +
         (this.sheetLines(this.retryFileName, 16, 64, 2) - 1) * 22;
@@ -31327,6 +31330,7 @@ export struct MobileShell {
       } else if (this.sheet === 'planPreview' && this.planPreviewCurrent(this.planPreviewTicket)) {
         MobilePlanPreview({
           markdown: this.planPreviewMarkdown,
+          headerTitle: this.planPreviewTitle,
           bodyFamily: this.chatTextFamily,
           codeFamily: this.chatCodeFamily,
           bodySize: this.chatBodyFontSize,

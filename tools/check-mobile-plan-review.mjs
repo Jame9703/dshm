@@ -10,6 +10,14 @@ const source = read('ets/mobile/MobileShell.ets');
 const labels = JSON.parse(read('resources/base/element/mobile_plan_review.json')).string;
 const card = read('ets/mobile/MobileQuestionCard.ets');
 function verify(text, question = card) {
+  const planTitle = text.match(/if \(this\.sheet === 'planPreview'\) \{\s*return ([^;]*mobile_plan_entry_title[^;]*);/);
+  assert.ok(planTitle, '计划浮窗应显示对应计划的标题');
+  const header = runInNewContext('(function(){return '+planTitle[1]+'})', {
+    maskedDisplay: s => s.replace('sensitive','***'), localized: () => '计划预览', getContext: () => ({}), $r: s => s
+  });
+  assert.equal(header.call({ planPreviewTitle:'  方案一  ' }), '方案一');
+  assert.equal(header.call({ planPreviewTitle:'方案二 sensitive' }), '方案二 ***');
+  assert.equal(header.call({ planPreviewTitle:' ' }), '计划预览');
   function method(name) {
     const found = text.match(new RegExp('^  (?:private )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
     assert.ok(found, name);
@@ -153,12 +161,21 @@ function checkSearch(preview, reader) {
   assert.doesNotMatch(preview, /submit\(|answerQuestion|decidePending|setRemember|onAttachFile|onSaveFile/);
   assert.match(reader, /if \(this.searchOnly\) this.openFind\(\)/);
   assert.match(reader, /if \(this.searchOnly\) this.onCloseSearch\(\)/);
-  assert.match(reader, /if \(!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path\) \{\s+MobileSheetActions/);
+  assert.match(reader, /if \(!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path &&\s+this.officeFindPath !== this.page.path\) \{\s+MobileSheetActions/);
   assert.match(reader, /if \(!this\.searchOnly && !this\.pdf\(\) && !this\.office\(\) && !this\.table &&\s+\(this\.page\.previousLine !== undefined \|\| this\.page\.nextLine !== undefined\)\)/);
 }
 const preview = read('ets/mobile/MobilePlanPreview.ets');
 const reader = read('ets/mobile/MobileWorkspace.ets');
 checkSearch(preview,reader);
+const formatted = preview.match(/^  private formattedBody\(\)[\s\S]*?^  }/m)[0];
+const Format = runInNewContext(stripTypeScriptTypes('class Format {\n'+formatted+'\n}\nFormat'));
+const body = (markdown,headerTitle) => Object.assign(new Format(),{markdown,headerTitle}).formattedBody();
+assert.equal(body('# Pine\r\n\r\n    code','Pine'),'    code');
+assert.equal(body('# Pine\n\nText','Cove'),'# Pine\n\nText');
+assert.equal(body('# Pine\n\nText',''),'# Pine\n\nText');
+assert.equal(body('# Pine\n','Pine'),'# Pine\n');
+assert.ok(source.includes('headerTitle: this.planPreviewTitle'));
+assert.ok(preview.includes('text: this.formattedBody()'));
 async function checkPause(page) {
   const functions = ['pauseForDiscussion','discussionGoalKey','goalActionKeyFor','goalTogglePending','goalCanPause']
     .map(name=>page.match(new RegExp('^  private (?:async )?'+name+'\\([\\s\\S]*?^  \\}', 'm'))[0]);
@@ -453,7 +470,7 @@ checkPlanWidget(preview);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkSearch(preview.replace('readOnly: true','readOnly: false'),reader),assert.AssertionError);
   assert.throws(()=>checkSearch(preview,reader.replaceAll('!this.searchOnly && ','')),assert.AssertionError);
-  assert.throws(()=>checkSearch(preview,reader.replace('if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path) {','if (!this.searchOnly && !this.page.note) {')),assert.AssertionError);
+  assert.throws(()=>checkSearch(preview,reader.replace('this.pdfControlsPath !== this.page.path &&','true &&')),assert.AssertionError);
   for(const before of ['live.goalRevision !== this.snap.goalRevision','live.goalId !== this.snap.goalId',
     'key !== this.discussionGoalKey(item)',"note.code !== 'goal.paused'"]) {
     assert.ok(source.includes(before));

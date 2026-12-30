@@ -12,7 +12,7 @@ function verify(ui, panel) {
   assert.ok(ui.includes('this.page.kind === PreviewKind.BINARY'));
   assert.ok(ui.includes("this.page.name.toLowerCase().endsWith('.pdf') && canShowPdf()"));
   assert.ok(ui.includes('MobilePdfPreview({'));
-  assert.match(ui,/this\.pdfControlsPath !== this\.page\.path\) \{\s+MobileSheetActions\(\{ actionHeight: 44/);
+  assert.match(ui,/this\.pdfControlsPath !== this\.page\.path &&\s+this\.officeFindPath !== this\.page\.path\) \{\s+MobileSheetActions\(\{ actionHeight: 44/);
   assert.ok(ui.slice(ui.indexOf('MobilePdfPreview({')).includes('this.readDocument(path)'));
   assert.ok(panel.includes('pageFit: pdfService.PageFit.FIT_WIDTH'));
   assert.ok(panel.includes('this.controller.registerPageChangedListener'));

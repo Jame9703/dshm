@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_office_find_failed", "value": "查找失败，请重试" },
     { "name": "mobile_office_matches", "value": "查看匹配" },
     { "name": "mobile_office_outline", "value": "查看大纲" },
     { "name": "mobile_office_searched", "value": "已搜索文档" },
@@ -487,6 +488,10 @@
     {
       "name": "mobile_office_large",
       "value": "内容为空或超过 32000 字符，请分段选择。"
+    },
+    {
+      "name": "mobile_office_copy",
+      "value": "复制所选内容"
     },
     {
       "name": "mobile_sent_doc_title",
