@@ -142,9 +142,17 @@ function verify(text) {
   onlyPic('![a](a.png#frag)', { path: 'a.png', alt: 'a' });
   untouched('![a](p' + '('.repeat(9) + '1' + ')'.repeat(9) + '.png)', '过深括号');
   untouched('![a](img(1.png)', '未闭合括号');
-  untouched('![a](a.png "title")', '标题不支持');
-  untouched('![a](<a.png> "title")', '角度目标标题不支持');
-  untouched('![a](< a.png >)', '角度目标内空白');
+  onlyPic('![a](a.png "title")', { path: 'a.png', alt: 'a' });
+  onlyPic('![a](<a.png> "title")', { path: 'a.png', alt: 'a' });
+  onlyPic('![a](<my pic.png> "标题")', { path: 'my pic.png', alt: 'a' });
+  onlyPic('![a](a.png \'标题\')', { path: 'a.png', alt: 'a' });
+  onlyPic('![a](a.png (标题))', { path: 'a.png', alt: 'a' });
+  onlyPic('![a](a.png "标(题)"  )', { path: 'a.png', alt: 'a' });
+  onlyPic('![a](a.png "标\\"题")', { path: 'a.png', alt: 'a' });
+  untouched('![a](a.png "未闭合)');
+  untouched('![a](a.png "标题" 多余)');
+  untouched('![a](<a.png> "未闭合)');
+  untouched('![a](< a.png >)');
 
   // 转义与嵌套：转义的 ! 不拆；链接包裹的图片不拆；嵌套 alt 不拆
   untouched('\\![a](a.png)', '转义感叹号');
@@ -251,6 +259,86 @@ function verify(text) {
   assert.equal(plain.blocks, plain.source);
   assert.equal(plain.pictures.size, 0);
   count++;
+
+  // 引用式图片：完整、折叠、快捷；定义可在后续段落，首项生效，只移除已渲染图片对应的定义行
+  const fullRef = run('看图 ![图][id] 完\n\n[id]: img/a.png');
+  eq(fullRef.blocks.map(b => b.text), ['看图 ', '', ' 完']);
+  eq(pic(fullRef, 1), { path: 'img/a.png', alt: '图' });
+  assert.equal(fullRef.blocks.length, 3);
+  count++;
+  const collapsedRef = onlyPic('![图][]\n\n[图]: a.png', { path: 'a.png', alt: '图' });
+  eq(collapsedRef.blocks.length, 1);
+  const shortcutRef = onlyPic('![图]\n\n[图]: ./a.png "标题"', { path: 'a.png', alt: '图' });
+  eq(shortcutRef.blocks.length, 1);
+  const caseRef = onlyPic('![x][My   ID]\n\n[ my id ]: <a b.png> \'标题\'', { path: 'a b.png', alt: 'x' });
+  eq(caseRef.pictures.get(0), { path: 'a b.png', alt: 'x' });
+  const escapedDef = onlyPic('![x][id]\n\n[id]: my\\ image.png', { path: 'my image.png', alt: 'x' });
+  eq(escapedDef.pictures.get(0), { path: 'my image.png', alt: 'x' });
+  const indentedDef = onlyPic('![x][id]\n\n   [id]: a.png', { path: 'a.png', alt: 'x' });
+  eq(indentedDef.blocks.length, 1);
+  untouched('![x][id]\n\n    [id]: a.png', '四空格缩进非定义');
+  untouched('![x][id]\n\n[id] : a.png', '定义冒号前空白');
+  untouched('![x][id]\n\n> [id]: a.png', '引用块内定义');
+  untouched('![x][id]\n\n\x60\x60\x60\n[id]: a.png\n\x60\x60\x60', '围栏内定义');
+
+  const firstWins = run('![x][id]\n\n[id]: a.png\n\n[id]: https://e.test/b.png');
+  eq(firstWins.blocks.map(b => b.text), ['', '[id]: https://e.test/b.png']);
+  eq(pic(firstWins, 0), { path: 'a.png', alt: 'x' });
+  const firstBad = untouched('![x][id]\n\n[id]: https://e.test/a.png\n\n[id]: a.png', '首项网络定义不被后续覆盖');
+  assert.equal(firstBad.blocks.length, 3);
+  const mixedRef = run('前 ![x][id]\n[id]: a.png\n后');
+  eq(mixedRef.blocks.map(b => b.text), ['前 ', '', '\n后']);
+  eq(pic(mixedRef, 1), { path: 'a.png', alt: 'x' });
+  assert.equal(mixedRef.blocks.length, 3);
+  count++;
+
+  const otherLink = run('[文档][doc] 和 ![图][pic]\n\n[doc]: doc.md\n[pic]: a.png');
+  eq(otherLink.blocks.map(b => b.text), ['[文档][doc] 和 ', '', '[doc]: doc.md']);
+  eq(pic(otherLink, 1), { path: 'a.png', alt: '图' });
+  assert.equal(otherLink.blocks.length, 3);
+  const sharedLink = run('[文档][pic]\n![图][pic]\n\n[pic]: a.png');
+  eq(sharedLink.blocks.map(b => b.text), ['[文档][pic]\n', '', '[pic]: a.png']);
+  eq(pic(sharedLink, 1), { path: 'a.png', alt: '图' });
+  const shortcutLink = run('见 [pic]\n\n![图][pic]\n\n[pic]: a.png');
+  eq(shortcutLink.blocks.map(b => b.text), ['见 [pic]', '', '[pic]: a.png']);
+  eq(pic(shortcutLink, 1), { path: 'a.png', alt: '图' });
+  count++;
+
+  for (const label of ['missing', 'bad', 'HTTP']) {
+    const defs = {
+      bad: 'a.svg', HTTP: 'https://e.test/a.png'
+    };
+    if (label === 'missing') {
+      untouched(`![图][${label}]\n\n中的文字`, label);
+    } else {
+      untouched(`![图][${label}]\n\n[${label}]: ${defs[label]}`, label);
+    }
+  }
+  for (const url of ['../a.png', 'C:/tmp/a.png', '\\\\host\\share\\a.png', 'a//b.png', '/data/别的/a.png']) {
+    untouched(`![图][pic]\n\n[pic]: ${url}`, url);
+  }
+  untouched('\\![图][pic]\n\n[pic]: a.png', '转义引用图片');
+  untouched('![a [b]][pic]\n\n[pic]: a.png', '嵌套 alt 引用');
+  untouched('![x][bad [nested]]\n\n[bad [nested]]: a.png', '嵌套引用标签');
+  untouched('[![图][pic]][other]\n\n[pic]: a.png\n\n[other]: b.md', '链接嵌套引用图片');
+  untouched('\x60![图][pic]\x60\n\n[pic]: a.png', '行内代码引用图片');
+  untouched('\x60\x60\x60md\n![图][pic]\n\x60\x60\x60\n\n[pic]: a.png', '围栏引用图片');
+  const tableRef = untouched('| 项 | 图 |\n| --- | --- |\n| a | ![图][pic] |\n\n[pic]: a.png', '表格引用图片');
+  assert.equal(tableRef.blocks.length, 2);
+  untouched('说明 ![图][pic]\nA | B\n--- | ---\n![x][pic] | 1\n\n[pic]: a.png', '同段夹带表格引用');
+  untouched('![图][pic]\n\n[pic]: a.png "未闭合', '定义标题未闭合');
+  untouched('![图][pic]\n\n[pic]: ', '空定义目标');
+  count++;
+
+  const manyRefs = Array.from({ length: 17 }, (_, i) => `![p${i}][d${i}]`).join('\n\n') + '\n\n' +
+    Array.from({ length: 17 }, (_, i) => `[d${i}]: p${i}.png`).join('\n');
+  const cappedRefs = run(manyRefs);
+  assert.equal(cappedRefs.pictures.size, 16);
+  const cappedTexts = cappedRefs.blocks.map(b => b.text);
+  assert.ok(!cappedTexts.join('\n').includes('[d0]:'), '已渲染图片的定义应移除');
+  assert.ok(cappedTexts.includes('![p16][d16]'), '超限引用原样保留');
+  assert.ok(cappedTexts.includes('[d16]: p16.png'), '超限引用的定义保留');
+  count++;
   return count;
 }
 
@@ -261,7 +349,7 @@ if (process.argv.includes('--self-test')) {
   const mutations = [
     ["const end: number = findCodeEnd(text, i, run, budget);\n      if (end === -2) {\n        return undefined;\n      }\n      i = end < 0 ? i + run : end;",
       "const end: number = findCodeEnd(text, i, run, budget);\n      if (end === -2) {\n        return undefined;\n      }\n      i = i + 1;"],
-    ['const linkEnd: number = skipLinkAt(text, i, budget);', 'const linkEnd: number = 0;'],
+    ['const linkEnd: number = skipLinkAt(text, i, budget, definitions, protectedKeys);', 'const linkEnd: number = 0;'],
     ["if (text.includes('|') && isTableParagraph(text)) {", 'if (false) {'],
     ['/\\.(?:png|jpe?g|webp|gif)$/i', '/\\.(?:png|jpe?g|webp|gif|svg)$/i'],
     ['if (link === undefined || link.line !== 0) {', 'if (link === undefined) {'],
@@ -270,12 +358,20 @@ if (process.argv.includes('--self-test')) {
     ['const MAX_PICTURES: number = 16;', 'const MAX_PICTURES: number = 17;'],
     ['const MAX_PARAGRAPH_CHARS: number = 32768;', 'const MAX_PARAGRAPH_CHARS: number = 65536;'],
     ['if (depth > MAX_PAREN_DEPTH) {', 'if (depth > 100) {'],
-    ['if (pictures.size >= MAX_PICTURES || block.kind !== MdBlockKind.PARAGRAPH) {',
-      'if (pictures.size >= MAX_PICTURES) {'],
+    ['if (block.kind !== MdBlockKind.PARAGRAPH || !isPlainImageParagraph(text)) {',
+      'if (block.kind !== MdBlockKind.PARAGRAPH) {'],
     ["text: '', spans: [] };", "text: 'x', spans: [] };"],
     ['i += i + 1 < text.length ? 2 : 1;', 'i += 1;'],
     ['if (ch === \'[\') {\n      ok = false;\n      i++;\n      continue;\n    }',
-      'if (ch === \'[\') {\n      i++;\n      continue;\n    }']
+      'if (ch === \'[\') {\n      i++;\n      continue;\n    }'],
+    ['if (def !== undefined && !definitions.has(def.key)) {', 'if (def !== undefined) {'],
+    ['if (def !== undefined && removedKeys.has(def.key)) {', 'if (def !== undefined) {'],
+    ['if (!protectedKeys.has(renderedKeys[r])) {', 'if (true) {'],
+    ["const key: string = markdownLabelKey(explicit.length > 0 ? explicit : altRaw);",
+      "const key: string = markdownLabelKey(explicit);"],
+    ['if (parsed.ref.length > 0) {', 'if (false) {'],
+    ['raw = text.substring(destStart, destEnd);\n            end = t + 1;',
+      'raw = text.substring(destStart, destEnd);\n            end = -1;']
   ];
   for (const [from, to] of mutations) {
     assert.equal(imageSource.split(from).length, 2, '变异锚点必须唯一: ' + from);

@@ -1267,6 +1267,8 @@ export class SessionHub {
   private sessionImagePending: Map<string, SessionImagePendingEntry> =
     new Map<string, SessionImagePendingEntry>();
   /** Markdown 正文图片只读的短时在途合并；仅保存 data URI，不写轨迹、日志、草稿或磁盘。 */
+  private markdownPictureActive: number = 0;
+  private markdownPictureQueue: Array<() => void> = [];
   private markdownPicturePending: Map<string, MarkdownPicturePendingEntry> =
     new Map<string, MarkdownPicturePendingEntry>();
 
@@ -5020,6 +5022,26 @@ export class SessionHub {
   }
 
   /** 每次只读使用独立临时浏览实例，不替换、不置空也不操作现有 fileBrowser、草稿或订阅。 */
+  /** 等待者按进入顺序接手空出的槽位。失效请求不启动新的工作区读取。 */
+  private async scheduleMarkdownPicture(conn: Connection, session: string, root: string, path: string,
+    current: () => boolean): Promise<string> {
+    if (this.markdownPictureActive >= MARKDOWN_PICTURE_MAX_PENDING) {
+      if (this.markdownPictureQueue.length >= 16) { return ''; }
+      await new Promise<void>((resolve): void => {
+        this.markdownPictureQueue.push((): void => { resolve(); });
+      });
+    } else {
+      this.markdownPictureActive++;
+    }
+    try {
+      if (!current()) { return ''; }
+      return await this.fetchMarkdownPicture(conn, session, root, path, current);
+    } finally {
+      const next = this.markdownPictureQueue.shift();
+      if (next) { next(); } else { this.markdownPictureActive--; }
+    }
+  }
+
   private async fetchMarkdownPicture(conn: Connection, session: string, root: string, path: string,
     current: () => boolean): Promise<string> {
     const browser: WorkspaceFileBrowser = new WorkspaceFileBrowser(conn, session, root, current,
@@ -5057,24 +5079,15 @@ export class SessionHub {
         const shared: string = await pending.promise;
         return current() ? shared : '';
       }
-      if (this.markdownPicturePending.size >= MARKDOWN_PICTURE_MAX_PENDING) { return ''; }
-      const task: Promise<string> = this.fetchMarkdownPicture(conn, session, root, path, current);
+      const task = this.scheduleMarkdownPicture(conn, session, root, path, current);
       const entry: MarkdownPicturePendingEntry = { promise: task };
       this.markdownPicturePending.set(key, entry);
-      task.then((): void => {
-        if (this.markdownPicturePending.get(key) === entry) {
-          this.markdownPicturePending.delete(key);
-        }
-      }, (): void => {
-        if (this.markdownPicturePending.get(key) === entry) {
-          this.markdownPicturePending.delete(key);
-        }
-      });
-      const loaded: string = await task;
-      if (this.markdownPicturePending.get(key) === entry) {
-        this.markdownPicturePending.delete(key);
+      try {
+        const loaded = await task;
+        return current() ? loaded : '';
+      } finally {
+        if (this.markdownPicturePending.get(key) === entry) { this.markdownPicturePending.delete(key); }
       }
-      return current() ? loaded : '';
     } catch (err) {
       return '';
     }

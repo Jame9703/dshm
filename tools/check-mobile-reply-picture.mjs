@@ -72,8 +72,43 @@ async function check(code) {
   assert.equal(ui.historyImageUri,image);assert.equal(ui.historyImageFile,undefined);
   ui.releaseHistoryImage();assert.equal(ui.historyPictureName,'');
 }
+const md = readFileSync(new URL('../appstate/src/main/ets/model/Markdown.ets',import.meta.url),'utf8');
+const kinds=Object.fromEntries([...md.match(/export enum MdBlockKind \{([^}]+)\}/)[1].matchAll(/(\w+) = '([^']+)'/g)].map(m=>[m[1],m[2]]));
+const codeFor=key=>read(key).replace(/^import .*;$/gm,'').replaceAll('export ','');
+const mdView=read('MarkdownView');
+const parseReader = [md.slice(md.indexOf('function span(')).replaceAll('export ',''),codeFor('MobileFileLink'),
+  codeFor('MobileMarkdownTable'),codeFor('MobileMarkdownImage'),'class Reader {',
+  ...['separateTables','blocksFor','blockKey','sameBlock'].map(name=>method(mdView,name)),'}\nReader'].join('\n');
+function verifyReader(raw){
+  const Reader=runInNewContext(stripTypeScriptTypes(raw),{MdBlockKind:kinds});
+  const view=Object.assign(new Reader(),{blocks:[],blockVersions:[],parsedText:'',textVersion:0,pictureId:'A',
+    workspace:'/project',loadPicture:async()=>undefined,streaming:true});
+  const source='![Ridge][mtn]\n\n![Sea](QAR1202.png "Blue")\n\n[mtn]: QAR1201.png';
+  view.blocksFor(source);
+  assert.equal(view.pictures,undefined);
+  view.streaming=false;
+  assert.equal(view.blocksFor(source).length,2,'两张图片，隐藏已解析的定义行');
+  assert.equal(view.pictures.get(0)?.path,'QAR1201.png');
+  assert.equal(view.pictures.get(1)?.path,'QAR1202.png');
+  const previous=[view.blockKey(0),view.blockKey(1)];
+  const renamed=source.replace('Ridge','Peak');
+  view.blocksFor(renamed);
+  assert.notEqual(view.blockKey(0),previous[0]);
+  assert.equal(view.blockKey(1),previous[1]);
+  view.pictureId='session-B';
+  view.blocksFor(renamed);
+  assert.notEqual(view.blockKey(1),previous[1]);
+  view.pictureId='';
+  view.blocksFor(renamed);
+  assert.equal(view.pictures,undefined);
+}
+verifyReader(parseReader);
 await check(source);
 if(process.argv.includes('--self-test')){
+  for (const key of ['oldPictures?.get(i)?.alt !== this.pictures?.get(i)?.alt ||','scopeChanged && !!this.pictures?.has(i)']) {
+    assert.ok(parseReader.includes(key));
+    assert.throws(()=>verifyReader(parseReader.replace(key,key.endsWith('||')?'':'false')),assert.AssertionError);
+  }
   for (const key of ['this.messageWorkspace === root &&','this.composerSession === session &&','this.appForegroundActive &&',
     'this.pendingSheetVisible ||','this.sheet ||','!this.mounted || this.version !== key ||','!item.streaming']){
     const mutant=source.replace(key,key==='!item.streaming'?'true':'');

@@ -68,9 +68,9 @@ function compile(hubImpl, impl) {
     '    this.conn = conn; this.mobileAttachmentScoped = true; this.mobileHostId = ""; this.unaryReady = true;',
     '    this.hostRevision = 7; this.selectedSessionId = "s"; this.selectedSubagentParentId = "";',
     '    this.activity = { id: "owner" }; this.sessions = []; this.trajectoryList = [];',
-    '    this.markdownPicturePending = new Map();',
+    '    this.markdownPicturePending = new Map(); this.markdownPictureActive=0; this.markdownPictureQueue=[];',
     '  }',
-    ...['fileRootFor', 'markdownPictureMessage', 'markdownPictureCurrent', 'fetchMarkdownPicture',
+    ...['fileRootFor', 'markdownPictureMessage', 'markdownPictureCurrent', 'scheduleMarkdownPicture', 'fetchMarkdownPicture',
       'readMarkdownPicture'].map(name => take(hubImpl, name, true)),
     '}',
     '({ Hub })'
@@ -430,13 +430,30 @@ async function verify(hubImpl = hub, impl = browser) {
     await tick();
     eq(f.calls.stat, 4, '在途上限前 4 项进入读取');
     eq(f.calls.bytes, 4, '在途上限阻止第 5 项读取');
-    eq(await fifth, '', '超过并发上限返回空串');
+    const sameFifth = f.hub.readMarkdownPicture('s', 7, 'ev-60', 'shots/p5.png');
+    eq(f.hub.markdownPictureQueue.length,1,'同图排队合并');
     for (let i = 0; i < gates.length; i++) { gates[i].resolve(PNG); }
+    eq(await fifth,pngUri(PNG),'第 5 项获得槽位后自动加载');
+    eq(await sameFifth,pngUri(PNG),'复用排队结果');
+    eq(f.calls.bytes,5,'只发起五次读取');
     const results = await Promise.all(pending);
     for (let i = 0; i < results.length; i++) { eq(results[i], pngUri(PNG), '上限内第 ' + (i + 1) + ' 项成功'); }
     eq(f.hub.markdownPicturePending.size, 0, '上限内全部完成后清理');
   }
 
+  {
+    const f=fixture(Hub);
+    const gates=Array.from({length:4},()=>deferred());
+    gates.forEach(g=>f.hooks.bytes.push(()=>g.promise));
+    const requests=Array.from({length:5},(_,i)=>f.hub.readMarkdownPicture('s',7,'ev-60','shots/p'+(i+1)+'.png'));
+    await tick();
+    f.hub.selectedSessionId='other';
+    gates.forEach(g=>g.resolve(PNG));
+    same(await Promise.all(requests),Array(5).fill(''),'失效排队项不应启动');
+    eq(f.calls.bytes,4,'切会话后未继续读取');
+    eq(f.hub.markdownPictureActive,0,'归还所有槽位');
+    eq(f.hub.markdownPictureQueue.length,0,'等待队列释放');
+  }
   // 切会话、换主机、失活、消息失效后不可继续交付结果。
   {
     const changes = [
@@ -491,7 +508,7 @@ if (process.argv.includes('--self-test')) {
     [hub, browser, 'MARKDOWN_PICTURE_MAX_BYTES: number = 6 * 1024 * 1024;', 'MARKDOWN_PICTURE_MAX_BYTES: number = 7 * 1024 * 1024;', '6MiB 上限'],
     [hub, browser, 'const pending: MarkdownPicturePendingEntry | undefined = this.markdownPicturePending.get(key);\n      if (pending !== undefined) {',
       'const pending: MarkdownPicturePendingEntry | undefined = this.markdownPicturePending.get(key);\n      if (false) {', '并发合并未复用'],
-    [hub, browser, 'if (this.markdownPicturePending.size >= MARKDOWN_PICTURE_MAX_PENDING) { return \'\'; }', 'if (false) { return \'\'; }', '并发上限缺失'],
+    [hub, browser, 'this.markdownPictureActive >= MARKDOWN_PICTURE_MAX_PENDING', 'false', '并发上限缺失'],
     [hub, browser, 'expected.bytes > maxBytes) { return \'\'; }', 'false) { return \'\'; }', '读取前大小上限缺失'],
     [hub, browser, 'data.byteLength !== expected.bytes) { return \'\'; }', 'false) { return \'\'; }', '字节长度未核对'],
     [hub, browser, 'if (!this.valid() || !finalStat.version || finalStat.version !== expected.version ||', 'if (!this.valid() || !finalStat.version || false ||', '读后版本未复核'],

@@ -450,6 +450,7 @@ export struct MarkdownView {
         const formulaChanged = previousFormulas?.get(i)?.source !== this.formulas?.get(i)?.source ||
           (settled && settling && !before && (next[i].text.includes('$') || next[i].text.includes('\\(')));
         const pictureChanged = oldPictures?.get(i)?.path !== this.pictures?.get(i)?.path ||
+          oldPictures?.get(i)?.alt !== this.pictures?.get(i)?.alt ||
           (scopeChanged && !!this.pictures?.has(i));
         versions.push(unchanged && !formulaChanged && !pictureChanged ? (this.blockVersions[i] ?? 0) : this.textVersion);
       }

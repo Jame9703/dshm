@@ -21,6 +21,7 @@ const MAX_ALT_CHARS: number = 200;
 const MAX_PAREN_DEPTH: number = 8;
 const MAX_LINK_LABEL_CHARS: number = 4096;
 const MAX_LINK_DEPTH: number = 16;
+const MAX_DEFINITIONS: number = 256;
 
 interface ParsedImage {
   /** 已消费到的源码下标；无效构造也整体跳过，避免误拆内部标记。 */
@@ -28,6 +29,8 @@ interface ParsedImage {
   raw: string;
   alt: string;
   ok: boolean;
+  /** 非空表示引用式图片的规范化定义键。 */
+  ref: string;
 }
 
 interface PictureHit {
@@ -35,6 +38,19 @@ interface PictureHit {
   end: number;
   path: string;
   alt: string;
+  defKey: string;
+}
+
+interface DefinitionInfo {
+  key: string;
+  dest: string;
+  block: number;
+  line: number;
+}
+
+interface DefinitionLine {
+  key: string;
+  dest: string;
 }
 
 function isAsciiPunctuation(code: number): boolean {
@@ -140,7 +156,151 @@ function findImageClose(text: string, from: number): number {
   return text.length;
 }
 
-/** 解析从 start 开始的 ![alt](url)；无效或超限构造也返回结束位置以便整体跳过。 */
+function parseTitleEnd(text: string, start: number): number {
+  const opener: string = text.charAt(start);
+  let closer: string = '';
+  if (opener === '"') { closer = '"'; } else if (opener === '\'') { closer = '\''; } else if (opener === '(') { closer = ')'; } else { return -1; }
+  let i: number = start + 1;
+  while (i < text.length) {
+    const ch: string = text.charAt(i);
+    if (ch === '\\') {
+      if (i + 1 >= text.length) {
+        return -1;
+      }
+      const next: string = text.charAt(i + 1);
+      if (next === '\n' || next === '\r') {
+        return -1;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || (closer === ')' && ch === '(')) {
+      return -1;
+    }
+    i++;
+    if (ch === closer) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function markdownLabelKey(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function markdownUnescape(raw: string): string {
+  let out: string = '';
+  let i: number = 0;
+  while (i < raw.length) {
+    if (raw.charAt(i) === '\\' && i + 1 < raw.length && isAsciiPunctuation(raw.charCodeAt(i + 1))) {
+      out += raw.charAt(i + 1);
+      i += 2;
+      continue;
+    }
+    out += raw.charAt(i);
+    i++;
+  }
+  return out;
+}
+
+/** 单行引用定义；首项生效，含可选的 <> 目标与标题。 */
+function parseDefinition(line: string): DefinitionLine | undefined {
+  let i: number = 0;
+  while (i < line.length && i < 3 && line.charAt(i) === ' ') {
+    i++;
+  }
+  if (i >= line.length || line.charAt(i) !== '[') {
+    return undefined;
+  }
+  let j: number = i + 1;
+  let found: number = -1;
+  while (j < line.length && j - i <= MAX_LINK_LABEL_CHARS) {
+    const ch: string = line.charAt(j);
+    if (ch === '\\') {
+      j += 2;
+      continue;
+    }
+    if (ch === '[') {
+      return undefined;
+    }
+    if (ch === ']') {
+      found = j;
+      break;
+    }
+    j++;
+  }
+  if (found < 0 || line.charAt(found + 1) !== ':') {
+    return undefined;
+  }
+  const key: string = markdownLabelKey(line.substring(i + 1, found));
+  if (key.length === 0 || key.length > MAX_LINK_LABEL_CHARS) {
+    return undefined;
+  }
+  let k: number = found + 2;
+  while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) {
+    k++;
+  }
+  if (k >= line.length) {
+    return undefined;
+  }
+  let dest: string = '';
+  if (line.charAt(k) === '<') {
+    let end: number = k + 1;
+    while (end < line.length && line.charAt(end) !== '>' && end - k <= MAX_LINK_LABEL_CHARS) {
+      if (line.charAt(end) === '\\' && end + 1 < line.length) {
+        end += 2;
+        continue;
+      }
+      if (line.charAt(end) === '<') {
+        return undefined;
+      }
+      end++;
+    }
+    if (end >= line.length || line.charAt(end) !== '>') {
+      return undefined;
+    }
+    dest = line.substring(k + 1, end);
+    k = end + 1;
+  } else {
+    let end: number = k;
+    while (end < line.length && end - k <= MAX_LINK_LABEL_CHARS) {
+      const ch: string = line.charAt(end);
+      if (ch === '\\' && end + 1 < line.length) {
+        end += 2;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t') {
+        break;
+      }
+      end++;
+    }
+    dest = line.substring(k, end);
+    k = end;
+  }
+  if (dest.length === 0 || dest.length > MAX_LINK_LABEL_CHARS) {
+    return undefined;
+  }
+  while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) {
+    k++;
+  }
+  if (k < line.length) {
+    const titleEnd: number = parseTitleEnd(line, k);
+    if (titleEnd < 0 || titleEnd - k > MAX_LINK_LABEL_CHARS) {
+      return undefined;
+    }
+    k = titleEnd;
+    while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) {
+      k++;
+    }
+    if (k !== line.length) {
+      return undefined;
+    }
+  }
+  return { key: key, dest: markdownUnescape(dest) };
+}
+
+/** 解析从 start 开始的图片构造；无效或超限构造也返回结束位置以便整体跳过。 */
 function parseImageAt(text: string, start: number): ParsedImage | undefined {
   if (text.charAt(start) !== '!' || text.charAt(start + 1) !== '[') {
     return undefined;
@@ -153,7 +313,7 @@ function parseImageAt(text: string, start: number): ParsedImage | undefined {
     const ch: string = text.charAt(i);
     if (ch === '\\') {
       if (i + 1 >= length) {
-        return { end: length, raw: '', alt: '', ok: false };
+        return { end: length, raw: '', alt: '', ok: false, ref: '' };
       }
       const next: string = text.charAt(i + 1);
       if (next === '\n' || next === '\r') {
@@ -179,19 +339,70 @@ function parseImageAt(text: string, start: number): ParsedImage | undefined {
     i++;
   }
   if (altEnd < 0) {
-    return { end: length, raw: '', alt: '', ok: false };
+    return { end: length, raw: '', alt: '', ok: false, ref: '' };
   }
   const altRaw: string = text.substring(start + 2, altEnd);
+  const alt: string = cleanAlt(altRaw);
   const after: number = altEnd + 1;
+  if (after < length && text.charAt(after) === '[') {
+    let r: number = after + 1;
+    let labelEnd: number = -1;
+    while (r < length) {
+      const ch: string = text.charAt(r);
+      if (ch === '\\') {
+        if (r + 1 >= length) {
+          return { end: length, raw: '', alt: alt, ok: false, ref: '' };
+        }
+        const next: string = text.charAt(r + 1);
+        if (next === '\n' || next === '\r') {
+          ok = false;
+        }
+        r += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') {
+        let stop: number = r;
+        while (stop < length && text.charAt(stop) !== '\n' && text.charAt(stop) !== '\r') {
+          stop++;
+        }
+        return { end: stop, raw: '', alt: alt, ok: false, ref: '' };
+      }
+      if (ch === '[' || r - after > MAX_LINK_LABEL_CHARS) {
+        let stop: number = r;
+        while (stop < length && text.charAt(stop) !== '\n' && text.charAt(stop) !== '\r') {
+          stop++;
+        }
+        return { end: stop, raw: '', alt: alt, ok: false, ref: '' };
+      }
+      if (ch === ']') {
+        labelEnd = r;
+        break;
+      }
+      r++;
+    }
+    if (labelEnd < 0) {
+      return { end: length, raw: '', alt: alt, ok: false, ref: '' };
+    }
+    const explicit: string = text.substring(after + 1, labelEnd);
+    const key: string = markdownLabelKey(explicit.length > 0 ? explicit : altRaw);
+    if (key.length === 0 || key.length > MAX_LINK_LABEL_CHARS) {
+      return { end: labelEnd + 1, raw: '', alt: alt, ok: false, ref: '' };
+    }
+    return { end: labelEnd + 1, raw: '', alt: alt, ok: ok, ref: key };
+  }
   if (after >= length || text.charAt(after) !== '(') {
-    return { end: after, raw: '', alt: '', ok: false };
+    const key: string = markdownLabelKey(altRaw);
+    if (key.length === 0 || key.length > MAX_LINK_LABEL_CHARS) {
+      return { end: after, raw: '', alt: alt, ok: false, ref: '' };
+    }
+    return { end: after, raw: '', alt: alt, ok: ok, ref: key };
   }
   let j: number = after + 1;
   while (j < length && (text.charAt(j) === ' ' || text.charAt(j) === '\t')) {
     j++;
   }
   if (j >= length) {
-    return { end: length, raw: '', alt: '', ok: false };
+    return { end: length, raw: '', alt: alt, ok: false, ref: '' };
   }
   let raw: string = '';
   let end: number = -1;
@@ -226,7 +437,7 @@ function parseImageAt(text: string, start: number): ParsedImage | undefined {
       j++;
     }
     if (close < 0) {
-      return { end: length, raw: '', alt: '', ok: false };
+      return { end: length, raw: '', alt: alt, ok: false, ref: '' };
     }
     raw = text.substring(destStart, close);
     let k: number = close;
@@ -236,54 +447,132 @@ function parseImageAt(text: string, start: number): ParsedImage | undefined {
     if (k < length && text.charAt(k) === ')') {
       end = k + 1;
     } else {
-      end = findImageClose(text, k);
-      ok = false;
+      const titleEnd: number = parseTitleEnd(text, k);
+      if (titleEnd > 0) {
+        let t: number = titleEnd;
+        while (t < length && (text.charAt(t) === ' ' || text.charAt(t) === '\t')) {
+          t++;
+        }
+        if (t < length && text.charAt(t) === ')') {
+          end = t + 1;
+        }
+      }
+      if (end < 0) {
+        end = findImageClose(text, k);
+        ok = false;
+      }
     }
   } else {
     const destStart: number = j;
-    let depth: number = 0;
-    while (j < length) {
-      const ch: string = text.charAt(j);
+    let p: number = j;
+    let stdDepth: number = 0;
+    let destEnd: number = -1;
+    let stdOk: boolean = true;
+    while (p < length) {
+      const ch: string = text.charAt(p);
       if (ch === '\\') {
-        if (j + 1 >= length) {
+        if (p + 1 >= length || text.charAt(p + 1) === '\n' || text.charAt(p + 1) === '\r') {
+          stdOk = false;
           break;
         }
-        const next: string = text.charAt(j + 1);
-        if (next === '\n' || next === '\r') {
-          ok = false;
-        }
-        j += 2;
+        p += 2;
         continue;
       }
-      if (ch === '\n' || ch === '\r') {
-        ok = false;
+      if (ch === '\n' || ch === '\r' || ch === '<' || ch === '>') {
+        stdOk = false;
         break;
       }
       if (ch === '(') {
-        depth++;
-        if (depth > MAX_PAREN_DEPTH) {
-          ok = false;
+        stdDepth++;
+        if (stdDepth > MAX_PAREN_DEPTH) {
+          stdOk = false;
+          break;
         }
-        j++;
+        p++;
         continue;
       }
       if (ch === ')') {
-        if (depth === 0) {
-          end = j + 1;
+        if (stdDepth === 0) {
+          destEnd = p;
           break;
         }
-        depth--;
-        j++;
+        stdDepth--;
+        p++;
         continue;
       }
-      j++;
+      if ((ch === ' ' || ch === '\t') && stdDepth === 0) {
+        destEnd = p;
+        break;
+      }
+      p++;
+    }
+    if (stdOk && destEnd >= 0) {
+      let k: number = destEnd;
+      while (k < length && (text.charAt(k) === ' ' || text.charAt(k) === '\t')) {
+        k++;
+      }
+      if (k < length && text.charAt(k) === ')') {
+        raw = text.substring(destStart, destEnd);
+        end = k + 1;
+      } else if (k < length) {
+        const titleEnd: number = parseTitleEnd(text, k);
+        if (titleEnd > 0) {
+          let t: number = titleEnd;
+          while (t < length && (text.charAt(t) === ' ' || text.charAt(t) === '\t')) {
+            t++;
+          }
+          if (t < length && text.charAt(t) === ')') {
+            raw = text.substring(destStart, destEnd);
+            end = t + 1;
+          }
+        }
+      }
     }
     if (end < 0) {
-      return { end: length, raw: '', alt: '', ok: false };
+      let depth: number = 0;
+      while (j < length) {
+        const ch: string = text.charAt(j);
+        if (ch === '\\') {
+          if (j + 1 >= length) {
+            break;
+          }
+          const next: string = text.charAt(j + 1);
+          if (next === '\n' || next === '\r') {
+            ok = false;
+          }
+          j += 2;
+          continue;
+        }
+        if (ch === '\n' || ch === '\r') {
+          ok = false;
+          break;
+        }
+        if (ch === '(') {
+          depth++;
+          if (depth > MAX_PAREN_DEPTH) {
+            ok = false;
+          }
+          j++;
+          continue;
+        }
+        if (ch === ')') {
+          if (depth === 0) {
+            end = j + 1;
+            break;
+          }
+          depth--;
+          j++;
+          continue;
+        }
+        j++;
+      }
+      if (end < 0) {
+        return { end: length, raw: '', alt: alt, ok: false, ref: '' };
+      }
+      raw = text.substring(destStart, end - 1);
     }
-    raw = text.substring(destStart, end - 1);
   }
-  return { end: end, raw: raw, alt: cleanAlt(altRaw), ok: ok };
+  return { end: end, raw: raw, alt: alt, ok: ok, ref: '' };
 }
 
 /** 返回配对的反引号代码段结束位置；-1 未闭合，-2 预算耗尽。 */
@@ -311,7 +600,8 @@ function findCodeEnd(text: string, openStart: number, run: number, budget: numbe
 }
 
 /** 跳过真实链接（含包裹图片的标签）；0 不是链接，-2 超限放弃整块。 */
-function skipLinkAt(text: string, start: number, budget: number[]): number {
+function skipLinkAt(text: string, start: number, budget: number[],
+  definitions: Map<string, DefinitionInfo>, linked: Map<string, boolean>): number {
   if (text.charAt(start) !== '[') {
     return 0;
   }
@@ -360,10 +650,18 @@ function skipLinkAt(text: string, start: number, budget: number[]): number {
     }
     i++;
   }
-  if (close < 0 || close + 1 >= length) {
+  if (close < 0) {
     return 0;
   }
   const next: number = close + 1;
+  const labelKey: string = markdownLabelKey(text.substring(start + 1, close));
+  if (next >= length) {
+    if (labelKey.length > 0 && definitions.has(labelKey)) {
+      linked.set(labelKey, true);
+      return next;
+    }
+    return 0;
+  }
   const marker: string = text.charAt(next);
   if (marker === '(') {
     let j: number = next + 1;
@@ -428,6 +726,11 @@ function skipLinkAt(text: string, start: number, budget: number[]): number {
         continue;
       }
       if (ch === ']') {
+        const explicit: string = text.substring(next + 1, j);
+        const key: string = markdownLabelKey(explicit.length > 0 ? explicit : text.substring(start + 1, close));
+        if (key.length > 0 && definitions.has(key)) {
+          linked.set(key, true);
+        }
         return j + 1;
       }
       if (ch === '[') {
@@ -437,22 +740,159 @@ function skipLinkAt(text: string, start: number, budget: number[]): number {
     }
     return -2;
   }
+  if (labelKey.length > 0 && definitions.has(labelKey)) {
+    linked.set(labelKey, true);
+    return next;
+  }
   return 0;
 }
 
+function protectAllDefinitions(definitions: Map<string, DefinitionInfo>, protectedKeys: Map<string, boolean>): void {
+  definitions.forEach((info: DefinitionInfo, key: string): void => { protectedKeys.set(key, true); });
+}
+
+/** 保守保护无法安全拆分的块中可能引用到的定义键，宁可保留定义行。 */
+function protectReferences(text: string, definitions: Map<string, DefinitionInfo>,
+  protectedKeys: Map<string, boolean>): void {
+  if (definitions.size === 0 || !text.includes('[')) {
+    return;
+  }
+  if (text.length > MAX_PARAGRAPH_CHARS) {
+    protectAllDefinitions(definitions, protectedKeys);
+    return;
+  }
+  let budget: number = text.length * 4 + 512;
+  for (let i: number = 0; i < text.length; i++) {
+    if (i === 0 || text.charAt(i - 1) === '\n') {
+      let lineEnd: number = i;
+      while (lineEnd < text.length && text.charAt(lineEnd) !== '\n') {
+        lineEnd++;
+      }
+      const rawLine: string = text.substring(i, lineEnd);
+      const line: string = rawLine.endsWith('\r') ? rawLine.substring(0, rawLine.length - 1) : rawLine;
+      if (parseDefinition(line) !== undefined) {
+        i = lineEnd;
+        continue;
+      }
+    }
+    if (text.charAt(i) !== '[') {
+      continue;
+    }
+    let j: number = i + 1;
+    let close: number = -1;
+    while (j < text.length && text.charAt(j) !== '\n' && text.charAt(j) !== '\r') {
+      budget--;
+      if (budget <= 0) {
+        protectAllDefinitions(definitions, protectedKeys);
+        return;
+      }
+      const ch: string = text.charAt(j);
+      if (ch === '\\') {
+        j += 2;
+        continue;
+      }
+      if (ch === '[') {
+        break;
+      }
+      if (ch === ']') {
+        close = j;
+        break;
+      }
+      j++;
+    }
+    if (close < 0) {
+      continue;
+    }
+    const first: string = markdownLabelKey(text.substring(i + 1, close));
+    if (first.length > 0 && definitions.has(first)) {
+      protectedKeys.set(first, true);
+    }
+    if (close + 1 < text.length && text.charAt(close + 1) === '[') {
+      let k: number = close + 2;
+      let secondEnd: number = -1;
+      while (k < text.length && text.charAt(k) !== '\n' && text.charAt(k) !== '\r') {
+        budget--;
+        if (budget <= 0) {
+          protectAllDefinitions(definitions, protectedKeys);
+          return;
+        }
+        const ch: string = text.charAt(k);
+        if (ch === '\\') {
+          k += 2;
+          continue;
+        }
+        if (ch === '[') {
+          break;
+        }
+        if (ch === ']') {
+          secondEnd = k;
+          break;
+        }
+        k++;
+      }
+      if (secondEnd > 0) {
+        const explicit: string = markdownLabelKey(text.substring(close + 2, secondEnd));
+        const key: string = explicit.length > 0 ? explicit : first;
+        if (key.length > 0 && definitions.has(key)) {
+          protectedKeys.set(key, true);
+        }
+      }
+    }
+  }
+}
+
+function collectDefinitions(blocks: MdBlock[], definitions: Map<string, DefinitionInfo>): void {
+  for (let i: number = 0; i < blocks.length; i++) {
+    const block: MdBlock = blocks[i];
+    if (block.kind !== MdBlockKind.PARAGRAPH) {
+      continue;
+    }
+    const text: string = block.text;
+    if (!isPlainImageParagraph(text) || !text.includes('[') || !text.includes(':')) {
+      continue;
+    }
+    const lines: string[] = text.split('\n');
+    for (let l: number = 0; l < lines.length; l++) {
+      if (definitions.size >= MAX_DEFINITIONS) {
+        return;
+      }
+      const rawLine: string = lines[l];
+      const line: string = rawLine.endsWith('\r') ? rawLine.substring(0, rawLine.length - 1) : rawLine;
+      const def: DefinitionLine | undefined = parseDefinition(line);
+      if (def !== undefined && !definitions.has(def.key)) {
+        definitions.set(def.key, { key: def.key, dest: def.dest, block: i, line: l });
+      }
+    }
+  }
+}
+
 /** 扫描普通段落，返回至多 limit 个可解析本地图片；预算耗尽返回 undefined 放弃整块。 */
-function scanParagraph(text: string, workspace: string, limit: number): PictureHit[] | undefined {
+function scanParagraph(text: string, workspace: string, limit: number, definitions: Map<string, DefinitionInfo>,
+  protectedKeys: Map<string, boolean>): PictureHit[] | undefined {
   const hits: PictureHit[] = [];
   const budget: number[] = [text.length * 4 + 512];
   let i: number = 0;
   while (i < text.length) {
     if (hits.length >= limit) {
+      protectReferences(text.substring(i), definitions, protectedKeys);
       break;
     }
     if (budget[0] <= 0) {
       return undefined;
     }
     budget[0]--;
+    if (i === 0 || text.charAt(i - 1) === '\n') {
+      let lineEnd: number = i;
+      while (lineEnd < text.length && text.charAt(lineEnd) !== '\n') {
+        lineEnd++;
+      }
+      const rawLine: string = text.substring(i, lineEnd);
+      const line: string = rawLine.endsWith('\r') ? rawLine.substring(0, rawLine.length - 1) : rawLine;
+      if (parseDefinition(line) !== undefined) {
+        i = lineEnd < text.length ? lineEnd + 1 : text.length;
+        continue;
+      }
+    }
     const ch: string = text.charAt(i);
     if (ch === '\\') {
       i += i + 1 < text.length ? 2 : 1;
@@ -477,16 +917,28 @@ function scanParagraph(text: string, workspace: string, limit: number): PictureH
         continue;
       }
       if (parsed.ok) {
-        const path: string = resolvePicture(parsed.raw, workspace);
+        let path: string = '';
+        let defKey: string = '';
+        if (parsed.ref.length > 0) {
+          const definition: DefinitionInfo | undefined = definitions.get(parsed.ref);
+          if (definition !== undefined) {
+            path = resolvePicture(definition.dest, workspace);
+            if (path.length > 0) {
+              defKey = parsed.ref;
+            }
+          }
+        } else {
+          path = resolvePicture(parsed.raw, workspace);
+        }
         if (path.length > 0) {
-          hits.push({ start: i, end: parsed.end, path: path, alt: parsed.alt });
+          hits.push({ start: i, end: parsed.end, path: path, alt: parsed.alt, defKey: defKey });
         }
       }
       i = parsed.end;
       continue;
     }
     if (ch === '[') {
-      const linkEnd: number = skipLinkAt(text, i, budget);
+      const linkEnd: number = skipLinkAt(text, i, budget, definitions, protectedKeys);
       if (linkEnd === -2) {
         return undefined;
       }
@@ -510,6 +962,16 @@ function isTableParagraph(text: string): boolean {
   return parseMarkdownTable(text) !== undefined || splitTableParagraph(text).length > 0;
 }
 
+function isPlainImageParagraph(text: string): boolean {
+  if (text.length > MAX_PARAGRAPH_CHARS) {
+    return false;
+  }
+  if (text.includes('|') && isTableParagraph(text)) {
+    return false;
+  }
+  return true;
+}
+
 function pictureBlock(): MdBlock {
   return { kind: MdBlockKind.PARAGRAPH, marker: '', lang: '', ordered: false, level: 0, closed: true,
     text: '', spans: [] };
@@ -520,31 +982,102 @@ function pictureBlock(): MdBlock {
  * 前后文字按原文切片保留 block.text；未拆分时返回原数组与原块对象。
  */
 export function splitMarkdownPictures(blocks: MdBlock[], workspace: string, pictures: Map<number, MarkdownPicture>): MdBlock[] {
-  let result: MdBlock[] | undefined = undefined;
+  const definitions: Map<string, DefinitionInfo> = new Map<string, DefinitionInfo>();
+  collectDefinitions(blocks, definitions);
+  const hitsByBlock: Map<number, PictureHit[]> = new Map<number, PictureHit[]>();
+  const renderedKeys: string[] = [];
+  const protectedKeys: Map<string, boolean> = new Map<string, boolean>();
+  let planned: number = pictures.size;
   for (let i: number = 0; i < blocks.length; i++) {
     const block: MdBlock = blocks[i];
-    if (pictures.size >= MAX_PICTURES || block.kind !== MdBlockKind.PARAGRAPH) {
-      if (result !== undefined) {
-        result.push(block);
-      }
+    if (block.kind === MdBlockKind.CODE || block.kind === MdBlockKind.RULE) {
       continue;
     }
     const text: string = block.text;
-    if (text.length > MAX_PARAGRAPH_CHARS || !text.includes('![')) {
-      if (result !== undefined) {
-        result.push(block);
-      }
+    if (block.kind !== MdBlockKind.PARAGRAPH || !isPlainImageParagraph(text)) {
+      protectReferences(text, definitions, protectedKeys);
       continue;
     }
-    if (text.includes('|') && isTableParagraph(text)) {
-      if (result !== undefined) {
-        result.push(block);
-      }
+    if (!text.includes('![') && (definitions.size === 0 || !text.includes('['))) {
       continue;
     }
-    const remaining: number = MAX_PICTURES - pictures.size;
-    const hits: PictureHit[] | undefined = scanParagraph(text, workspace, remaining);
-    if (hits === undefined || hits.length === 0) {
+    if (planned >= MAX_PICTURES) {
+      protectReferences(text, definitions, protectedKeys);
+      continue;
+    }
+    const hits: PictureHit[] | undefined = scanParagraph(text, workspace, MAX_PICTURES - planned, definitions, protectedKeys);
+    if (hits === undefined) {
+      protectReferences(text, definitions, protectedKeys);
+      continue;
+    }
+    if (hits.length === 0) {
+      continue;
+    }
+    hitsByBlock.set(i, hits);
+    planned += hits.length;
+    for (let h: number = 0; h < hits.length; h++) {
+      if (hits[h].defKey.length > 0) {
+        renderedKeys.push(hits[h].defKey);
+      }
+    }
+  }
+  const removedKeys: Map<string, boolean> = new Map<string, boolean>();
+  for (let r: number = 0; r < renderedKeys.length; r++) {
+    if (!protectedKeys.has(renderedKeys[r])) {
+      removedKeys.set(renderedKeys[r], true);
+    }
+  }
+  let result: MdBlock[] | undefined = undefined;
+  for (let i: number = 0; i < blocks.length; i++) {
+    const block: MdBlock = blocks[i];
+    const hits: PictureHit[] | undefined = hitsByBlock.get(i);
+    let cleanedText: string = block.text;
+    let removedLines: boolean = false;
+    if (removedKeys.size > 0 && block.kind === MdBlockKind.PARAGRAPH &&
+      block.text.includes('[') && block.text.includes(':')) {
+      const lines: string[] = block.text.split('\n');
+      const kept: string[] = [];
+      let removedAny: boolean = false;
+      for (let l: number = 0; l < lines.length; l++) {
+        const def: DefinitionLine | undefined = parseDefinition(lines[l]);
+        if (def !== undefined && removedKeys.has(def.key)) {
+          const info: DefinitionInfo | undefined = definitions.get(def.key);
+          if (info !== undefined && info.block === i && info.line === l) {
+            removedAny = true;
+            continue;
+          }
+        }
+        kept.push(lines[l]);
+      }
+      if (removedAny) {
+        cleanedText = kept.join('\n');
+        removedLines = true;
+      }
+    }
+    let workText: string = block.text;
+    let workHits: PictureHit[] | undefined = hits;
+    if (removedLines) {
+      if (hits === undefined) {
+        if (cleanedText.length === 0) {
+          if (result === undefined) {
+            result = blocks.slice(0, i);
+          }
+          continue;
+        }
+        if (result === undefined) {
+          result = blocks.slice(0, i);
+        }
+        result.push(paragraphBlock(cleanedText));
+        continue;
+      }
+      const again: PictureHit[] | undefined = scanParagraph(cleanedText, workspace, hits.length,
+        definitions, new Map<string, boolean>());
+      if (again !== undefined && again.length === hits.length) {
+        workText = cleanedText;
+        workHits = again;
+      }
+    }
+    if (workHits === undefined || workHits.length === 0) {
       if (result !== undefined) {
         result.push(block);
       }
@@ -554,18 +1087,18 @@ export function splitMarkdownPictures(blocks: MdBlock[], workspace: string, pict
       result = blocks.slice(0, i);
     }
     let cursor: number = 0;
-    for (let h: number = 0; h < hits.length; h++) {
-      const hit: PictureHit = hits[h];
+    for (let h: number = 0; h < workHits.length; h++) {
+      const hit: PictureHit = workHits[h];
       if (hit.start > cursor) {
-        result.push(paragraphBlock(text.substring(cursor, hit.start)));
+        result.push(paragraphBlock(workText.substring(cursor, hit.start)));
       }
       const picture: MarkdownPicture = { path: hit.path, alt: hit.alt };
       pictures.set(result.length, picture);
       result.push(pictureBlock());
       cursor = hit.end;
     }
-    if (cursor < text.length) {
-      result.push(paragraphBlock(text.substring(cursor)));
+    if (cursor < workText.length) {
+      result.push(paragraphBlock(workText.substring(cursor)));
     }
   }
   return result === undefined ? blocks : result;
