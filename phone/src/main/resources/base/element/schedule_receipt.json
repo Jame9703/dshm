@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "schedule_receipt_missing",
+      "value": "当时未找到该任务"
+    },
+    {
+      "name": "schedule_receipt_conflict",
+      "value": "任务已变更，本次修改未生效"
+    },
+    {
+      "name": "schedule_receipt_empty",
+      "value": "本次结果中没有当前会话的任务"
+    },
+    {
+      "name": "schedule_receipt_error",
+      "value": "操作未成功，可展开技术详情查看原因"
+    },
+    {
+      "name": "schedule_receipt_snapshot",
+      "value": "操作时的任务状态"
+    },
+    {
+      "name": "schedule_receipt_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "schedule_receipt_ended",
+      "value": "已结束"
+    },
+    {
+      "name": "schedule_receipt_active",
+      "value": "等待投递"
+    },
+    {
+      "name": "schedule_receipt_manage",
+      "value": "管理任务"
+    }
+  ]
+}

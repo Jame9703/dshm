@@ -171,6 +171,74 @@
     {
       "name": "mobile_schedule_deleted",
       "value": "已删除定时任务"
+    },
+    {
+      "name": "mobile_schedule_edit",
+      "value": "编辑"
+    },
+    {
+      "name": "mobile_schedule_unit",
+      "value": "分钟"
+    },
+    {
+      "name": "mobile_schedule_gone",
+      "value": "原任务已移除，以下是本会话的其他任务"
+    },
+    {
+      "name": "mobile_schedule_keep",
+      "value": "保持原计划"
+    },
+    {
+      "name": "mobile_schedule_every",
+      "value": "每 %d 分钟重复"
+    },
+    {
+      "name": "mobile_schedule_every_label",
+      "value": "重复间隔"
+    },
+    {
+      "name": "mobile_schedule_save_repeat",
+      "value": "创建重复任务"
+    },
+    {
+      "name": "mobile_schedule_save_edit",
+      "value": "保存修改"
+    },
+    {
+      "name": "mobile_schedule_secret_placeholder",
+      "value": "已隐藏敏感或过长内容，留空保持原值"
+    },
+    {
+      "name": "mobile_schedule_secret_hint",
+      "value": "含敏感或过长内容未回填；留空保存将保持原值，输入则替换。"
+    },
+    {
+      "name": "mobile_schedule_repeat_warn",
+      "value": "每次投递都可能消耗模型额度。"
+    },
+    {
+      "name": "mobile_schedule_repeat_confirm_title",
+      "value": "确认创建重复任务？"
+    },
+    {
+      "name": "mobile_schedule_repeat_confirm_text",
+      "value": "重复任务会多次向本会话投递指令，每次都可能消耗模型额度。"
+    },
+    {
+      "name": "mobile_schedule_edit_confirm_title",
+      "value": "确认保存修改？"
+    },
+    {
+      "name": "mobile_schedule_edit_confirm",
+      "value": "确认保存"
+    },
+    {
+      "name": "mobile_schedule_edit_hint",
+      "value": "将按所选计划更新任务内容，任务原有状态将保留。"
+    },
+    {
+      "name": "mobile_schedule_edit_repeat_hint",
+      "value": "任务将重复投递，每次都可能消耗模型额度。已暂停的任务不会自动恢复。"
     }
   ]
 }

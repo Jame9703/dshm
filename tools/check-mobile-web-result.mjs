@@ -112,7 +112,8 @@ if(process.argv.includes('--self-test')) {
   }
   assert.throws(()=>verify(model,page.replace('this.commandEntry(item)?.web !== result','false')),assert.AssertionError);
   for (const [from,to] of [
-    ['!this.toolDetailOpen(item) || ', ''],
+    ['!this.toolDetailOpen(item) || !this.inlineToolResultCurrent(item, key, generation, host, root) ||',
+      '!this.inlineToolResultCurrent(item, key, generation, host, root) ||'],
     ['this.toolDetailItem === item && this.toolDetailCurrent(this.toolDetailTicket)', 'this.toolDetailItem === item'],
     ['&& this.toolDetailSession === this.hub.snapshot().selectedSessionId', ''],
     ['&& this.toolDetailHostRevision === this.hub.terminalHostRevision()', '']

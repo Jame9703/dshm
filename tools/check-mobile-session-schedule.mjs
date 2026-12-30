@@ -20,7 +20,7 @@ function verify(ui, body) {
     "this.sheet === 'sessionSchedule' ? SheetSize.LARGE", 'this.hub.terminalHostRevision() === host',
     'this.messageSessionCurrent(key, generation)']) assert.ok(ui.includes(part), part);
   for (const part of ["this.confirm('create')", "this.confirm('delete', task)", "this.confirm('resume', task)",
-    'if (this.current(token))', 'maskedDisplay(task.prompt)', 'maskedDisplay(task.title)',
+    'this.current(token)', 'maskedDisplay(task.prompt)', 'maskedDisplay(task.title)',
     ".width('100%').layoutWeight(1).padding(", '.systemMaterial(actionButtonMaterial(accentTint()))']) {
     assert.ok(body.includes(part), part);
   }
@@ -35,16 +35,74 @@ const store = read('appstate/src/main/ets/store/SessionHub.ets');
 assert.match(store, /eventType === 'user\/message' && attribution === 'schedule' && !split.userAttachments\) \{\s*item.relayKind = 'schedule'/);
 assert.ok(shell.includes("entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body))"));
 const decode = runInNewContext(stripTypeScriptTypes(ts) + '\nscheduleNotice');
+const noticeId = runInNewContext(stripTypeScriptTypes(ts) + '\nscheduleNoticeId');
 const example = '[SCHEDULE REMINDER]\nframing\nschedule_id_json: "id"\noccurrence_at: time\nreminder_prompt_json: "hello\\nthere"';
 assert.equal(decode(example), 'hello\nthere');
 assert.equal(decode('[SCHEDULE CHANGE]\nnotice\npolicy\nchange: created\nschedule_id_json: "id"\nschedule_title_json: "title"'), 'title');
 assert.equal(decode('[SCHEDULE REMINDER BATCH]\nframing\nreminders_json: [{"reminder_prompt":"first"},{"reminder_prompt":"second"}]'), 'first\n\nsecond');
+assert.equal(noticeId(example),'id');
+const change = '[SCHEDULE CHANGE]\nnotice\npolicy\nchange: updated\nschedule_id_json: "task"\nschedule_title_json: "new title"';
+assert.equal(noticeId(change),'task');
+assert.equal(noticeId(change.replace('updated','deleted')),'');
+assert.equal(noticeId(change.replace('task','two tasks')),'');
+assert.equal(noticeId(change+'\nextra'),'');
 for (const invalid of [example.slice(0, -1), example + '\nextra', 'ordinary prompt', 'reminder_prompt_json: "hello"']) {
   assert.equal(decode(invalid), invalid);
 }
 const now = '2026-01-01T12:00:00.000Z';
-const task = { id: 'T', title: 'test', kind: 'after', prompt: 'hello', status: 'active',
-  scheduledAt: now, updatedAt: now, target: { kind: 'session', sessionId: 'S' } };
+const later = '2026-01-01T12:05:00.000Z';
+const task = { id: 'T', title: 'test', kind: 'every', prompt: 'hello', status: 'active',
+  everySeconds: 300, scheduledAt: now, updatedAt: now, target: { kind: 'session', sessionId: 'S' } };
+const single = { ...task, id: 'U', kind: 'rrule',
+  rrule: 'DTSTART:20260101T120000Z\nRRULE:FREQ=MINUTELY;COUNT=1', scheduledAt: later };
+function testReceipts(source) {
+  const body = source.split('@Component')[0].replace(/^import .*$/gm, '').replaceAll('export ', '');
+  const receipt = runInNewContext(stripTypeScriptTypes(ts + '\n' + body + '\nscheduleReceipt'), {
+    TrajectoryKind: {TOOL:'tool'}, ToolState:{SUCCESS:'success'}
+  });
+  const parse = (name, value, args = {}, patch = {}) => receipt({
+    toolName: 'schedule_'+name, toolState:'success', kind:'tool', id:'ev-call-x', callId:'x',
+    cardCall:true,toolSingleText:true,toolCallTurn:2,toolSuccessTurn:2,
+    toolArgs:JSON.stringify(args), toolOutput:JSON.stringify(value), ...patch
+  },'S');
+  assert.equal(parse('create',single).tasks[0].once,true);
+  assert.equal(parse('view',task,{id:'T'}).tasks[0].everyMinutes,5);
+  assert.equal(parse('view',{...task,everySeconds:95},{id:'T'}).tasks[0].everyMinutes,0);
+  assert.equal(parse('edit',{...task,status:'paused'},{id:'T',action:'update'}).tasks[0].status,'paused');
+  assert.equal(parse('edit',{id:'T',deleted:true},{id:'T',action:'delete'}).outcome,'deleted');
+  assert.equal(parse('view',{id:'T',code:'schedule_not_found'},{id:'T'}).outcome,'missing');
+  assert.equal(parse('edit',{id:'T',code:'schedule_conflict'},{id:'T'}).outcome,'conflict');
+  assert.equal(parse('view',task,{id:'other'}),undefined);
+  const foreign = {...task,id:'secret',target:{kind:'session',sessionId:'elsewhere'}};
+  assert.equal(parse('create',foreign),undefined);
+  const list = parse('list',{items:[foreign,task]});
+  assert.equal(list.tasks.length,1);
+  assert.equal(list.tasks[0].id,'T');
+  for(const patch of [{toolSuccessTurn:1},{toolSingleText:false},{cardCall:false},{streaming:true},
+    {toolState:'failed'},{id:'other'},{toolDiffStatus:'nested'},{toolOutput:'incomplete'}]) {
+    assert.equal(parse('create',task,{},patch),undefined);
+  }
+  assert.match(source,/maskedDisplay\(task\.prompt\)/);
+  assert.match(source,/maskedDisplay\(task\.title\)/);
+}
+const receipts=mobile('ScheduleReceipt');
+testReceipts(receipts);
+if(process.argv.includes('--self-test')) {
+  for(const check of ['item.toolCallTurn !== item.toolSuccessTurn', 'item.toolSingleText !== true', 'item.streaming']) {
+    assert.throws(()=>testReceipts(receipts.replace(check,'false')),assert.AssertionError);
+  }
+}
+function assertTiming(timing, repeat, minutes) {
+  if (repeat) {
+    assert.deepEqual(Object.keys(timing).sort(), ['every_seconds', 'kind']);
+    assert.equal(timing.kind, 'every');
+    assert.equal(timing.every_seconds, minutes * 60);
+  } else {
+    assert.deepEqual(Object.keys(timing).sort(), ['after_seconds', 'kind']);
+    assert.equal(timing.kind, 'after');
+    assert.equal(timing.after_seconds, minutes * 60);
+  }
+}
 async function test(source) {
   const snap = { connected: true, selectedSessionId: 'S', archivedSessionIds: [] };
   let host = 1, valid = true, next;
@@ -59,22 +117,61 @@ async function test(source) {
     SessionHub: { shared: () => hub }, argsFor: (_, args) => args
   });
   const api = new Client('S', 1, () => valid);
+  const load = async (value = task) => {
+    next = [value];
+    const rows = await api.list();
+    assert.equal(rows === undefined ? -1 : rows.length, 1);
+    return rows[0];
+  };
   next = [null, {}, { ...task, id: 'foreign', target: { kind: 'session', sessionId: 'B' } },
-    { ...task, id: 'new', target: { kind: 'new', sessionId: 'S' } }, task, task];
+    { ...task, id: 'new', target: { kind: 'new', sessionId: 'S' } }, task, single];
   const rows = await api.list();
-  assert.equal(rows.length, 1);
+  assert.equal(rows.length, 2);
   assert.equal(rows[0].id, 'T');
+  assert.equal(rows[0].once, false);
+  assert.equal(rows[0].everyMinutes, 5);
+  assert.equal(rows[1].id, 'U');
+  assert.equal(rows[1].once, true);
+  assert.equal(rows[1].everyMinutes, 0);
   assert.deepEqual(requests.pop(), ['schedule/catalog', {}]);
   assert.equal(await api.change({ ...rows[0] }, 'delete'), false);
   assert.equal(await api.change(rows[0], 'resume'), false);
-  assert.equal(await api.create('a', 'b', 0), false);
+  for (const [title, prompt, minutes] of [['', 'b', 2], ['a', ' ', 2], ['a', 'b', 0], ['a', 'b', -1],
+    ['a', 'b', 1.5], ['a', 'b', NaN], ['a', 'b', 525601], ['a', 'b', '2']]) {
+    assert.equal(await api.create(title, prompt, minutes), false);
+  }
   assert.equal(requests.length, 0);
-  next = task;
+  let before = Date.now();
+  next = { ...task, id: 'new', kind:'after', afterSeconds:120 };
   const creation = api.create(' test ', ' hello ', 2);
   assert.equal(await api.create('test', 'hello', 2), false);
   assert.equal(await creation, true);
-  assert.deepEqual(requests.pop(), ['schedule/create', { title: 'test', prompt: 'hello',
-    timing: { kind: 'after', after_seconds: 120 }, target: task.target }]);
+  const created = requests.pop();
+  assert.equal(created[0], 'schedule/create');
+  assert.deepEqual(Object.keys(created[1]).sort(), ['prompt', 'target', 'timing', 'title']);
+  assert.equal(created[1].title, 'test');
+  assert.equal(created[1].prompt, 'hello');
+  assert.deepEqual(created[1].target, { kind: 'session', sessionId: 'S' });
+  assertTiming(created[1].timing, false, 2);
+  before = Date.now();
+  next = { ...task, id: 'repeat', title:'repeat', prompt:'again', everySeconds:420 };
+  assert.equal(await api.create('repeat', 'again', 7, true), true);
+  assert.equal(api.createdId,'repeat');
+  const repeated = requests.pop();
+  assert.equal(repeated[0], 'schedule/create');
+  assert.equal(repeated[1].title, 'repeat');
+  assert.equal(repeated[1].prompt, 'again');
+  assertTiming(repeated[1].timing, true, 7);
+  for (const [repeat, minutes] of [[false, 1], [true, 525600]]) {
+    before = Date.now();
+    next = { ...task, id: 'bound', title:'bounds', prompt:'edge', kind:repeat?'every':'after', everySeconds:minutes*60 };
+    assert.equal(await api.create('bounds', 'edge', minutes, repeat), true);
+    const bounded = requests.pop();
+    assertTiming(bounded[1].timing, repeat, minutes);
+  }
+  next = { ...task, target: { kind: 'session', sessionId: 'B' } };
+  assert.equal(await api.create('foreign', 'result', 2), false);
+  requests.pop();
   next = { id: 'T', records: ['S', 'B'].map(targetSessionId => ({ targetSessionId, scheduledAt: now, deliveredAt: now })) };
   assert.equal((await api.history(rows[0])).length, 1);
   assert.deepEqual(requests.pop(), ['schedule/history', { id: 'T', limit: 20 }]);
@@ -106,12 +203,185 @@ async function test(source) {
   host++;
   assert.equal(await late, undefined);
   host--;
+
+  // Edit keeps text-only changes timing-free and never restarts or retargets the task.
+  let row = await load();
+  next = { ...task, title: 'edited', prompt: 'changed', updatedAt: later };
+  assert.equal(await api.edit(row, ' edited ', ' changed ', 5, 'keep'), true);
+  let edited = requests.pop();
+  assert.equal(edited[0], 'schedule/edit');
+  assert.deepEqual(Object.keys(edited[1]).sort(), ['action', 'expectedUpdatedAt', 'id', 'patch']);
+  assert.equal(edited[1].id, 'T');
+  assert.equal(edited[1].action, 'update');
+  assert.equal(edited[1].expectedUpdatedAt, now);
+  assert.deepEqual(Object.keys(edited[1].patch).sort(), ['prompt', 'title']);
+  assert.equal(edited[1].patch.title, 'edited');
+  assert.equal(edited[1].patch.prompt, 'changed');
+  assert.equal('timing' in edited[1].patch, false);
+  assert.equal('active' in edited[1].patch, false);
+  assert.equal('target' in edited[1].patch, false);
+  assert.equal('active' in edited[1], false);
+  assert.equal('target' in edited[1], false);
+  const beforeReject = requests.length;
+  assert.equal(await api.edit(row, 'again', 'again', 5, 'keep'), false);
+  assert.equal(requests.length, beforeReject);
+
+  row = await load(paused);
+  next = { ...paused, title: 'still', prompt: 'paused', updatedAt: later };
+  assert.equal(await api.edit(row, 'still', 'paused', 5, 'keep'), true);
+  edited = requests.pop();
+  assert.deepEqual(Object.keys(edited[1].patch).sort(), ['prompt', 'title']);
+  assert.equal('active' in edited[1].patch, false);
+  assert.equal('target' in edited[1].patch, false);
+  assert.equal('active' in edited[1], false);
+  assert.equal('target' in edited[1], false);
+
+  before = Date.now();
+  row = await load();
+  next = { ...task, title: 'once', prompt: 'after', kind:'after', updatedAt: later };
+  assert.equal(await api.edit(row, ' once ', ' after ', 3, 'after'), true);
+  edited = requests.pop();
+  assert.equal(edited[0], 'schedule/edit');
+  assert.equal(edited[1].expectedUpdatedAt, now);
+  assert.equal(edited[1].action, 'update');
+  assert.deepEqual(Object.keys(edited[1].patch).sort(), ['prompt', 'timing', 'title']);
+  assert.equal(edited[1].patch.title, 'once');
+  assert.equal(edited[1].patch.prompt, 'after');
+  assertTiming(edited[1].patch.timing, false, 3);
+  assert.equal('active' in edited[1].patch, false);
+  assert.equal('target' in edited[1].patch, false);
+  assert.equal('active' in edited[1], false);
+  assert.equal('target' in edited[1], false);
+
+  before = Date.now();
+  row = await load();
+  next = { ...task, title: 'every', prompt: 'again', everySeconds:540, updatedAt: later };
+  assert.equal(await api.edit(row, 'every', 'again', 9, 'every'), true);
+  edited = requests.pop();
+  assert.deepEqual(Object.keys(edited[1].patch).sort(), ['prompt', 'timing', 'title']);
+  assertTiming(edited[1].patch.timing, true, 9);
+  assert.equal('active' in edited[1].patch, false);
+  assert.equal('target' in edited[1].patch, false);
+
+  row = await load(paused);
+  next = { ...paused, title: 'paused', prompt: 'repeat', everySeconds: 480, updatedAt: later };
+  before = Date.now();
+  assert.equal(await api.edit(row, 'paused', 'repeat', 8, 'every'), true);
+  edited = requests.pop();
+  assert.deepEqual(Object.keys(edited[1].patch).sort(), ['prompt', 'timing', 'title']);
+  assertTiming(edited[1].patch.timing, true, 8);
+  assert.equal('active' in edited[1].patch, false);
+  assert.equal('target' in edited[1].patch, false);
+  assert.equal('active' in edited[1], false);
+  assert.equal('target' in edited[1], false);
+
+  row = await load(paused);
+  next = {...paused, status:'active', title:'wrong', prompt:'state'};
+  assert.equal(await api.edit(row,'wrong','state',1,'keep'), false);
+  row = await load();
+  next = {...task,title:'wrong',prompt:'interval'};
+  assert.equal(await api.edit(row,'wrong','interval',10,'every'), false);
+  for (const [mode, minutes, repeat] of [['after', 1, false], ['every', 525600, true]]) {
+    before = Date.now();
+    row = await load();
+    next = { ...task, title: 'edge', prompt: 'limit', kind:mode, everySeconds:minutes*60, updatedAt: later };
+    assert.equal(await api.edit(row, 'edge', 'limit', minutes, mode), true);
+    edited = requests.pop();
+    assertTiming(edited[1].patch.timing, repeat, minutes);
+  }
+
+  row = await load();
+  const editCount = requests.length;
+  for (const [title, prompt, minutes, mode] of [['', 'p', 5, 'keep'], ['t', ' ', 5, 'keep'],
+    ['t', 'p', 5, 'bad'], ['t', 'p', 5, ''], ['t', 'p', 0, 'after'], ['t', 'p', -1, 'after'],
+    ['t', 'p', 1.5, 'after'], ['t', 'p', NaN, 'after'], ['t', 'p', 525601, 'after'],
+    ['t', 'p', '5', 'after'], ['t', 'p', 0, 'every'], ['t', 'p', 525601, 'every']]) {
+    assert.equal(await api.edit(row, title, prompt, minutes, mode), false);
+  }
+  assert.equal(await api.edit({ ...row }, 't', 'p', 5, 'keep'), false);
+  assert.equal(requests.length, editCount);
+  row = await load({ ...task, executionActive: true });
+  let beforeEdit = requests.length;
+  assert.equal(await api.edit(row, 't', 'p', 5, 'keep'), false);
+  assert.equal(requests.length, beforeEdit);
+
+  row = await load();
+  beforeEdit = requests.length;
+  next = { error: 'conflict' };
+  assert.equal(await api.edit(row, 't', 'p', 5, 'keep'), false);
+  assert.equal(requests.length, beforeEdit + 1);
+  row = await load();
+  beforeEdit = requests.length;
+  next = { ...task, id: 'OTHER', title: 't', prompt: 'p', updatedAt: later };
+  assert.equal(await api.edit(row, 't', 'p', 5, 'keep'), false);
+  assert.equal(requests.length, beforeEdit + 1);
+  row = await load();
+  beforeEdit = requests.length;
+  next = { ...task, title: 't', prompt: 'p', updatedAt: later, target: { kind: 'session', sessionId: 'B' } };
+  assert.equal(await api.edit(row, 't', 'p', 5, 'keep'), false);
+  assert.equal(requests.length, beforeEdit + 1);
+  row = await load();
+  beforeEdit = requests.length;
+  next = { ...task, title: 't', prompt: 'p', updatedAt: later, target: { kind: 'new', sessionId: 'S' } };
+  assert.equal(await api.edit(row, 't', 'p', 5, 'keep'), false);
+  assert.equal(requests.length, beforeEdit + 1);
+
+  // Concurrent writes stay single-flight and stale reads/writes lose their version.
+  row = await load();
+  let release;
+  next = new Promise(resolve => { release = resolve; });
+  const pendingEdit = api.edit(row, 'busy', 'edit', 4, 'keep');
+  const busyCount = requests.length;
+  assert.equal(await api.edit(row, 'other', 'edit', 4, 'after'), false);
+  assert.equal(await api.change(row, 'delete'), false);
+  assert.equal(await api.create('busy', 'create', 4), false);
+  assert.equal(await api.list(), undefined);
+  assert.equal(await api.history(row), undefined);
+  assert.equal(requests.length, busyCount);
+  release({ ...task, title: 'busy', prompt: 'edit', updatedAt: later });
+  assert.equal(await pendingEdit, true);
+  requests.pop();
+  row = await load();
+  assert.equal(row.id, 'T');
+
+  next = new Promise(resolve => { release = resolve; });
+  const pendingCreate = api.create('slow', 'create', 6, true);
+  const createBusy = requests.length;
+  assert.equal(await api.edit(row, 'x', 'y', 4, 'keep'), false);
+  assert.equal(await api.list(), undefined);
+  assert.equal(await api.history(row), undefined);
+  assert.equal(requests.length, createBusy);
+  host++;
+  release(task);
+  assert.equal(await pendingCreate, false);
+  host--;
+  requests.pop();
+
+  row = await load();
+  next = new Promise(resolve => { release = resolve; });
+  const pendingConflict = api.edit(row, 'late', 'version', 4, 'keep');
+  host++;
+  release({ ...task, title: 'late', prompt: 'version', updatedAt: later });
+  assert.equal(await pendingConflict, false);
+  host--;
+  requests.pop();
+
+  let releaseList;
+  next = new Promise(resolve => { releaseList = resolve; });
+  const listing = api.list();
+  const concurrentCreate = api.create('after', 'list', 2);
+  releaseList({...task,kind:'after',title:'after',prompt:'list',afterSeconds:120});
+  assert.equal(await concurrentCreate, true);
+  assert.equal(await listing, undefined);
+  requests.pop();
+  requests.pop();
+
   for (const patch of [{ connected: false }, { archivedSessionIds: ['S'] }, { subagentReadOnly: true },
     { subagentParentId: 'P' }, { selectedSessionId: 'B' }]) {
-    const before = { ...snap };
+    const beforeSnap = { ...snap };
     Object.assign(snap, patch);
     assert.equal(await api.list(), undefined);
-    Object.assign(snap, before);
+    Object.assign(snap, beforeSnap);
     delete snap.subagentReadOnly;
     delete snap.subagentParentId;
   }
@@ -122,10 +392,28 @@ await test(ts);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verify(shell.replace('MobileSchedulePanel({', ''), panel));
   assert.throws(() => verify(shell, panel.replace("this.confirm('delete', task)", '')));
-  for (const [part, replacement] of [["getString(target, 'sessionId') !== session", 'false'],
-    ['minutes * 60', 'minutes'], ["'expectedUpdatedAt': task.updatedAt", "'expectedUpdatedAt': ''"],
-    ['this.hub.terminalHostRevision() !== this.host', 'false']]) {
-    await assert.rejects(() => test(ts.replace(part, replacement)), assert.AssertionError);
+  function mutated(source, pattern, replacement) {
+    const found = typeof pattern === 'string' ? source.includes(pattern) : new RegExp(pattern.source, pattern.flags.replace('g', '')).test(source);
+    assert.ok(found, 'missing mutation anchor: ' + String(pattern));
+    const flags = typeof pattern === 'string' ? '' : pattern.flags;
+    const changed = typeof pattern === 'string' ? source.split(pattern).join(replacement) : source.replace(new RegExp(pattern.source, flags), replacement);
+    assert.notEqual(changed, source);
+    return changed;
+  }
+  for (const changed of [
+    mutated(ts, /getString\(target,\s*['"]sessionId['"]\)\s*!==\s*session/, 'false'),
+    mutated(ts, '525600', '600000'),
+    mutated(ts, "'keep'", "'never'"),
+    mutated(ts, /Number\(count\)\s*===\s*1/, 'Number(count) === 2'),
+    mutated(ts, /expectedUpdatedAt(['"]?\s*\]?\s*[:=]\s*)task\.updatedAt/g, "expectedUpdatedAt$1''"),
+    mutated(ts, 'this.hub.terminalHostRevision() !== this.host', 'false'),
+  ]) {
+    await assert.rejects(() => test(changed), assert.AssertionError);
+  }
+  await assert.rejects(() => test(mutated(ts, /if \(mode === 'after'\)/, "if (mode === 'after' || mode === 'keep')")), assert.AssertionError);
+  const patchAnchor = /body\['patch'\]\s*=\s*patch;/;
+  if (patchAnchor.test(ts)) {
+    await assert.rejects(() => test(mutated(ts, patchAnchor, "body['patch'] = { ...patch, active: true };")), assert.AssertionError);
   }
 }
 console.log('Mobile session schedule OK');

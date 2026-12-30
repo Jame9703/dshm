@@ -10352,6 +10352,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
             name === 'terminal_open' || name === 'terminal_list' || name === 'terminal_close' || name === 'terminal_signal' ||
             name === 'list_agents' || name === 'list_subagent_models' || name === 'wait_agent' ||
             name === 'interrupt_agent' || name === 'send_message' ||
+            name === 'schedule_create' || name === 'schedule_view' || name === 'schedule_list' || name === 'schedule_edit' ||
             name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read') &&
             item.toolDiffStatus !== 'nested' && getString(data, 'callId') === item.callId &&
             getString(data, 'arguments') === item.toolArgs && item.toolArgs.length <= 65536 &&

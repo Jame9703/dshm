@@ -1,5 +1,5 @@
 import { SessionHub } from 'appstate';
-import { getString, getRecord, getBoolean, getArray, isRecord } from 'connection';
+import { getString, getNumber, getRecord, getBoolean, getArray, isRecord } from 'connection';
 import { argsFor, SCHEDULE_CATALOG, SCHEDULE_CREATE, SCHEDULE_EDIT, SCHEDULE_HISTORY } from 'dshcompat';
 
 export interface MobileSchedule {
@@ -11,6 +11,8 @@ export interface MobileSchedule {
   scheduledAt: string;
   updatedAt: string;
   running: boolean;
+  once: boolean;
+  everyMinutes: number;
 }
 
 export interface MobileDelivery {
@@ -18,7 +20,23 @@ export interface MobileDelivery {
   deliveredAt: string;
 }
 
-function taskForSession(value: Object | undefined, session: string): MobileSchedule | undefined {
+function rruleIsOnce(rrule: string): boolean {
+  const lines: string[] = rrule.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line.slice(0, 6).toUpperCase() !== 'RRULE:') { continue; }
+    const parts: string[] = line.slice(6).split(';');
+    for (let j = 0; j < parts.length; j++) {
+      const part = parts[j].trim();
+      if (part.slice(0, 6).toUpperCase() !== 'COUNT=') { continue; }
+      const count = part.slice(6).trim();
+      if (/^[0-9]+$/.test(count) && Number(count) === 1) { return true; }
+    }
+  }
+  return false;
+}
+
+export function taskForSession(value: Object | undefined, session: string): MobileSchedule | undefined {
   if (!isRecord(value) || !session) { return undefined; }
   const target = getRecord(value, 'target');
   if (getString(target, 'kind') !== 'session' || getString(target, 'sessionId') !== session) { return undefined; }
@@ -31,13 +49,36 @@ function taskForSession(value: Object | undefined, session: string): MobileSched
   const scheduledAt = getString(value, 'scheduledAt') ?? '';
   if (!id || id.length > 512 || !title || !prompt || !Number.isFinite(Date.parse(scheduledAt)) ||
     (status !== 'active' && status !== 'paused' && status !== 'ended')) { return undefined; }
+  const rrule = getString(value, 'rrule') ?? '';
+  const everySeconds = getNumber(value, 'everySeconds');
+  const once = kind === 'after' || kind === 'at' || (kind === 'rrule' && rruleIsOnce(rrule));
+  let everyMinutes = 0;
+  if (kind === 'every' && everySeconds !== undefined && Number.isSafeInteger(everySeconds) && everySeconds > 0 && everySeconds % 60 === 0) {
+    everyMinutes = everySeconds / 60;
+  }
   return {
     id: id, title: title, prompt: prompt, status: status, kind: kind, updatedAt: updatedAt,
-    scheduledAt: scheduledAt, running: getBoolean(value, 'executionActive') === true
+    scheduledAt: scheduledAt, running: getBoolean(value, 'executionActive') === true,
+    once: once, everyMinutes: everyMinutes
   };
 }
 
 // Decode only attributed host messages. Unknown formats keep their full original text.
+export function scheduleNoticeId(body: string): string {
+  const lines = body.split('\n');
+  const change = lines[0] === '[SCHEDULE CHANGE]' && lines.length === 6 &&
+    (lines[3] === 'change: created' || lines[3] === 'change: updated');
+  const reminder = lines[0] === '[SCHEDULE REMINDER]' && lines.length === 5;
+  if (!change && !reminder) { return ''; }
+  const prefix = 'schedule_id_json: ';
+  const field = lines[change ? 4 : 2];
+  if (!field.startsWith(prefix) || scheduleNotice(body) === body) { return ''; }
+  try {
+    const id: Object = JSON.parse(field.slice(prefix.length));
+    return typeof id === 'string' && id.length <= 512 && !/\s/.test(id) ? id : '';
+  } catch (_err) { return ''; }
+}
+
 export function scheduleNotice(body: string): string {
   const lines = body.split('\n');
   try {
@@ -67,6 +108,7 @@ export function scheduleNotice(body: string): string {
 
 /** One panel, one connection. Never repeat a write after an ambiguous response. */
 export class MobileScheduleClient {
+  createdId: string = '';
   private readonly hub: SessionHub = SessionHub.shared();
   private readonly conn = this.hub.terminalConnection();
   private readonly session: string;
@@ -118,10 +160,11 @@ export class MobileScheduleClient {
     return scoped;
   }
 
-  async create(title: string, prompt: string, minutes: number): Promise<boolean> {
+  async create(title: string, prompt: string, minutes: number, repeat: boolean = false): Promise<boolean> {
     if (this.writing || !this.current() || !title.trim() || !prompt.trim() ||
       !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) { return false; }
-    const timing: Record<string, Object> = { 'kind': 'after', 'after_seconds': minutes * 60 };
+    let timing: Record<string, Object> = { 'kind': 'after', 'after_seconds': minutes * 60 };
+    if (repeat) { timing = { 'kind': 'every', 'every_seconds': minutes * 60 }; }
     const target: Record<string, Object> = { 'kind': 'session', 'sessionId': this.session };
     this.writing = true;
     this.revision++;
@@ -129,7 +172,11 @@ export class MobileScheduleClient {
       const result = await this.call(SCHEDULE_CREATE, {
         'title': title.trim(), 'prompt': prompt.trim(), 'timing': timing, 'target': target
       });
-      return taskForSession(result, this.session) !== undefined;
+      const created = taskForSession(result, this.session);
+      if (!created || created.title !== title.trim() || created.prompt !== prompt.trim() ||
+        (repeat ? created.everyMinutes !== minutes : !created.once)) { return false; }
+      this.createdId = created.id;
+      return true;
     } finally { this.writing = false; }
   }
 
@@ -153,6 +200,42 @@ export class MobileScheduleClient {
       if (action === 'delete') { return getBoolean(result, 'deleted') === true; }
       const revised = taskForSession(result, this.session);
       return revised !== undefined && revised.status === (action === 'pause' ? 'paused' : 'active');
+    } finally {
+      this.writing = false;
+      this.known.delete(task.id);
+    }
+  }
+
+  async edit(task: MobileSchedule, title: string, prompt: string, minutes: number, mode: string): Promise<boolean> {
+    const nextTitle = title.trim();
+    const nextPrompt = prompt.trim();
+    if (this.writing || !this.current() || this.known.get(task.id) !== task ||
+      !Number.isFinite(Date.parse(task.updatedAt)) || task.running || !nextTitle || !nextPrompt ||
+      !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) { return false; }
+    const patch: Record<string, Object> = { 'title': nextTitle, 'prompt': nextPrompt };
+    if (mode === 'after') {
+      const timing: Record<string, Object> = { 'kind': 'after', 'after_seconds': minutes * 60 };
+      patch['timing'] = timing;
+    } else if (mode === 'every') {
+      const timing: Record<string, Object> = { 'kind': 'every', 'every_seconds': minutes * 60 };
+      patch['timing'] = timing;
+    } else if (mode !== 'keep') {
+      return false;
+    }
+    const body: Record<string, Object> = {
+      'id': task.id, 'action': 'update', 'patch': patch, 'expectedUpdatedAt': task.updatedAt
+    };
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_EDIT, body);
+      if (!result || getString(result, 'id') !== task.id) { return false; }
+      const revised = taskForSession(result, this.session);
+      if (!revised || revised.title !== nextTitle || revised.prompt !== nextPrompt ||
+        (task.status === 'paused' && revised.status !== 'paused')) { return false; }
+      if (mode === 'every') { return revised.everyMinutes === minutes; }
+      if (mode === 'after') { return revised.once; }
+      return revised.kind === task.kind;
     } finally {
       this.writing = false;
       this.known.delete(task.id);

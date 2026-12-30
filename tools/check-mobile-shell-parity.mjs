@@ -135,6 +135,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileUploadRetry.ets',
   'mobile/MobileScheduleClient.ets',
   'mobile/MobileSchedulePanel.ets',
+  'mobile/MobileScheduleReceipt.ets',
   'mobile/MobileToolDiff.ets',
   'mobile/MobileSessionExport.ets',
   'mobile/MobileSessionIndicator.ets',

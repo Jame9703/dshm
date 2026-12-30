@@ -219,8 +219,10 @@ import type { MobileFileLink } from './MobileFileLink';
 import { MobileDraftStore } from './MobileDraftStore';
 import type { SavedMobileDraft } from './MobileDraftStore';
 import { MobileMessageSearch } from './MobileMessageSearch';
-import { scheduleNotice } from './MobileScheduleClient';
+import { scheduleNotice, scheduleNoticeId } from './MobileScheduleClient';
 import { MobileSchedulePanel } from './MobileSchedulePanel';
+import { MobileScheduleReceipt, scheduleReceipt } from './MobileScheduleReceipt';
+import type { ScheduleReceipt } from './MobileScheduleReceipt';
 import { MobileTurnOutline } from './MobileTurnOutline';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
@@ -1195,6 +1197,8 @@ export struct MobileShell {
   private exportDraft: MobileTextDraft | undefined = undefined;
   private exportDraftVersion: number = -1;
   private turnPanelOwner: string = '';
+  private scheduleFocusId: string = '';
+  @State private scheduleBodyHeight: number = 0;
   private turnPanelGeneration: number = -1;
   private turnNavigationTicket: number = 0;
   @State private locatedEntryId: string = '';
@@ -8523,6 +8527,7 @@ export struct MobileShell {
     this.feedbackDraftVersion = -1;
     this.turnNavigationTicket++;
     this.turnPanelOwner = '';
+    this.scheduleFocusId = '';
     this.turnPanelGeneration = -1;
     if (this.sheet === 'files' || (this.sheet === 'officeReveal' && this.officeSource)) {
       this.officeSource = undefined;
@@ -13158,13 +13163,15 @@ export struct MobileShell {
       !this.snap.subagentReadOnly && !this.snap.archivedSessionIds.includes(session);
   }
 
-  private openTurnPanel(name: string): void {
+  private openTurnPanel(name: string, scheduleId: string = ''): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
     this.turnNavigationTicket++;
     this.turnPanelOwner = this.composerKey;
     this.turnPanelGeneration = this.connectGeneration;
+    this.scheduleBodyHeight = 0;
+    this.scheduleFocusId = name === 'sessionSchedule' ? scheduleId : '';
     this.notice = '';
     this.showSheet(name);
   }
@@ -16860,7 +16867,8 @@ export struct MobileShell {
 
   /** 工具详情可直接打开的子浮层：只有这些入口建立一次性返回来源。 */
   private toolDetailChildSheet(name: string): boolean {
-    return name === 'files' || name === 'officeReveal' || name === 'terminal' || name === 'backgroundJobs';
+    return name === 'files' || name === 'officeReveal' || name === 'terminal' || name === 'backgroundJobs' ||
+      name === 'sessionSchedule';
   }
 
   private clearToolDetailReturn(): void {
@@ -16923,7 +16931,7 @@ export struct MobileShell {
     if (this.sheet === 'officeReveal') {
       return this.officeSource === undefined && !this.officeDirty && !this.officeSaving && this.officeView !== undefined;
     }
-    return this.sheet === 'terminal';
+    return this.sheet === 'terminal' || this.sheet === 'sessionSchedule';
   }
 
   /** 子浮层有来源时逐级退：先退自身层次，最外层再恢复原工具详情。 */
@@ -17439,6 +17447,27 @@ export struct MobileShell {
   }
 
   @Builder
+  ScheduleReceiptBody(item: TrajectoryItem, receipt: ScheduleReceipt | undefined) {
+    if (receipt !== undefined) {
+      MobileScheduleReceipt({
+        value: receipt,
+        manageable: this.snap.connected && !this.snap.subagentParentId && !this.snap.subagentReadOnly &&
+          !this.snap.archivedSessionIds.includes(this.composerSession),
+        onManage: (id: string): void => {
+          if (!this.featureSheetVisible || !this.toolDetailOpen(item) || this.sheetDismissing ||
+            !this.appForegroundActive || this.pendingSheetVisible || !this.snap.connected ||
+            this.snap.subagentParentId || this.snap.subagentReadOnly ||
+            this.snap.archivedSessionIds.includes(this.composerSession)) { return; }
+          const latest = scheduleReceipt(item, this.composerSession);
+          if (latest?.tasks.some(task => task.id === id)) { this.openTurnPanel('sessionSchedule', id); }
+        }
+      })
+    } else {
+      Text(this.toolOutcome(item)).width('100%').fontSize(15).fontColor(this.activityColor(item))
+    }
+  }
+
+  @Builder
   AgentReceiptBody(value: AgentReceipt | undefined) {
     if (value !== undefined) {
       MobileAgentReceiptCard({ value: value })
@@ -17795,6 +17824,8 @@ export struct MobileShell {
           this.WebResultBody(item, this.commandEntry(item)?.web)
         } else if (this.commandEntry(item)?.receipt !== undefined) {
           MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [] })
+        } else if (item.toolName.startsWith('schedule_')) {
+          this.ScheduleReceiptBody(item, scheduleReceipt(item, this.composerSession))
         } else if (this.commandEntry(item)?.agent !== undefined) {
           this.AgentReceiptBody(this.commandEntry(item)?.agent)
         } else if (!this.launchTarget(item) && !this.manualOfficeTarget(item) &&
@@ -19670,6 +19701,19 @@ export struct MobileShell {
     return $r('app.string.mobile_schedule_title');
   }
 
+  private scheduleNoticeAction(entry: ConversationEntry): () => void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    return (): void => {
+      const id = scheduleNoticeId(entry.body);
+      if (entry.item.relayKind !== 'schedule' || !id || this.sheet || !this.appForegroundActive ||
+        this.pendingSheetVisible || !this.messageSessionCurrent(owner, generation) || !this.snap.connected ||
+        this.snap.subagentParentId || this.snap.subagentReadOnly || this.snap.archivedSessionIds.includes(this.composerSession) ||
+        !this.hub.snapshot().trajectory.includes(entry.item)) { return; }
+      this.openTurnPanel('sessionSchedule', id);
+    };
+  }
+
   @Builder
   AgentRelay(entry: ConversationEntry) {
     Column({ space: 7 }) {
@@ -19684,10 +19728,17 @@ export struct MobileShell {
           .fontWeight(FontWeight.Medium)
           .fontColor(Light.TEXT_SECONDARY)
         Blank()
-        SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(12)
-          .fontColor([Light.TEXT_SECONDARY])
-          .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
+        if (entry.item.relayKind === 'schedule' && scheduleNoticeId(entry.body) && this.snap.connected &&
+          !this.snap.subagentParentId && !this.snap.subagentReadOnly && !this.snap.archivedSessionIds.includes(this.composerSession)) {
+          Button($r('app.string.schedule_receipt_manage')).height(30).fontSize(13).fontColor(Light.ACCENT)
+            .backgroundColor(Color.Transparent).padding({ left: 6, right: 6 })
+            .onClick(this.scheduleNoticeAction(entry))
+        } else {
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(12)
+            .fontColor([Light.TEXT_SECONDARY])
+            .rotate({ angle: this.isToolExpanded(entry.id) ? 180 : 0 })
+        }
       }
       .width('100%')
       if (entry.item.relayKind !== 'tool-jobs') {
@@ -30772,6 +30823,9 @@ export struct MobileShell {
   }
 
   private featureSheetHeight(): number | SheetSize {
+    if (this.sheet === 'sessionSchedule' && !this.keyboardOpen && this.scheduleBodyHeight < 470) {
+      return Math.max(322, this.scheduleBodyHeight + 214);
+    }
     if (this.sheet === 'files' && this.retryFileName && this.snap.fileError && !this.snap.fileLoading) {
       return 242 + this.sheetLines(this.snap.fileError, 14, 64, 4) * 20 +
         (this.sheetLines(this.retryFileName, 16, 64, 2) - 1) * 22;
@@ -31001,7 +31055,12 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'sessionSchedule') {
         MobileSchedulePanel({
-          session: this.composerSession, host: this.hub.terminalHostRevision(), valid: this.scheduleGuard()
+          session: this.composerSession, host: this.hub.terminalHostRevision(), valid: this.scheduleGuard(),
+          focusId: this.scheduleFocusId,
+          onHeight: (height: number): void => {
+            if (this.sheet === 'sessionSchedule' && !this.sheetDismissing && height > 0 &&
+              Math.abs(this.scheduleBodyHeight - height) >= 1) { this.scheduleBodyHeight = Math.ceil(height); }
+          }
         })
       } else if (this.sheet === 'turnOutline') {
         MobileTurnOutline({
