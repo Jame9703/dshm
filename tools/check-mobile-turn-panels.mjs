@@ -351,12 +351,34 @@ async function verify(body,view,model) {
   ctl.locateMessage({id:'session'},'part2');
   frames.shift().run();frames.shift().run();
   assert.deepEqual(moves,[1,53]);
-  ctl.visibleBodyY=id=>id==='search-part2'?312:165;
+  ctl.visibleBodyY=id=>id==='search-part2'?312:id==='line-part2'?undefined:165;
   ctl.locateMessage({id:'session'},'part2',145);
   assert.equal(ctl.locatedOffset,145);
   assert.equal(ctl.locatedMessageId,'part2');
   frames.shift().run(); frames.shift().run();
+  for(let i=0;i<3;i++) frames.shift().run();
   assert.deepEqual(moves.splice(2),[1,200],'优先对齐实际命中段落');
+  let painted=false;
+  ctl.visibleBodyY=id=>id==='line-part2'?(painted ? 514 : undefined):312;
+  ctl.locateMessage({id:'session'},'part2',177);
+  frames.shift().run(); frames.shift().run();
+  assert.deepEqual(moves.slice(2),[1]);
+  painted=true;
+  frames.shift().run();
+  assert.deepEqual(moves.splice(2),[1,402],'原生文本行优先于代码块顶部');
+  for (const interrupt of ['historyGesture','historyTouch','locateEpoch','historyMotion']) {
+    painted=false;
+    ctl.locateMessage({id:'session'},'part2',177);
+    frames.shift().run();frames.shift().run();
+    painted=true;
+    const saved=ctl[interrupt];
+    if (typeof saved==='number') ctl[interrupt]++;
+    else ctl[interrupt]=true;
+    frames.shift().run();
+    assert.deepEqual(moves.splice(2),[1],'等待布局期间应取消定位 '+interrupt);
+    assert.equal(frames.length,0);
+    ctl[interrupt]=saved;
+  }
   ctl.clearLocatedMessage();
   assert.equal(ctl.locatedOffset,-1);
   assert.equal(ctl.locatedMessageId,'');

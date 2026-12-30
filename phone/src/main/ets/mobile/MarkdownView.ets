@@ -349,6 +349,7 @@ export struct MarkdownView {
   private locatedBlocks?: MdBlock[];
   private locatedAt: number = -1;
   private locatedIndex: number = -1;
+  private locatedLocal: number = -1;
   @Prop fileMentions: Map<string, string> | undefined = undefined;
   onMentionFile?: (value: string, path: string) => void;
   loadPicture?: PictureLoad;
@@ -931,11 +932,33 @@ export struct MarkdownView {
     this.locatedBlocks = this.blocks;
     this.locatedAt = this.locateOffset;
     this.locatedIndex = -1;
+    this.locatedLocal = -1;
     const source = this.text.replace(/\r\n/g, '\n');
     const offset = this.text.substring(0, this.locateOffset).replace(/\r\n/g, '\n').length;
     let cursor = 0;
     for (let i = 0; i < this.blocks.length; i++) {
       const block = this.blocks[i];
+      if (block.kind === MdBlockKind.CODE) {
+        // Consume both fences. The first line may repeat the language hint or an earlier code block.
+        const marker = /^[ \t]*(?:\x60{3,}|~{3,})[^\n]*(?:\n|$)/gm;
+        marker.lastIndex = cursor;
+        const open = marker.exec(source);
+        if (!open) { return -1; }
+        const start = marker.lastIndex;
+        if (!source.startsWith(block.text, start)) { return -1; }
+        const end = start + block.text.length;
+        cursor = end;
+        if (block.closed) {
+          const close = source.indexOf('\n', end + (source[end] === '\n' ? 1 : 0));
+          cursor = close < 0 ? source.length : close + 1;
+        }
+        if (offset >= open.index && offset < cursor) {
+          this.locatedIndex = i;
+          if (offset >= start && offset < end) { this.locatedLocal = offset - start; }
+          break;
+        }
+        continue;
+      }
       if (!block.text) { continue; }
       const start = source.indexOf(block.text, cursor);
       if (start < 0) { return -1; }
@@ -943,11 +966,22 @@ export struct MarkdownView {
       if (offset < cursor) {
         if (offset >= start) {
           this.locatedIndex = this.mergedFollower(i) ? this.groupOwner[i] : i;
+          if (this.locatedIndex === i && block.kind === MdBlockKind.PARAGRAPH &&
+            this.isPlainText(block) && block.spans[0].text === block.text &&
+            !(block.text.includes('|') && block.text.includes('\n') && parseMarkdownTable(block.text))) {
+            this.locatedLocal = offset - start;
+          }
         }
         break;
       }
     }
     return this.locatedIndex;
+  }
+
+  private lineOffset(block: MdBlock): number {
+    if (this.locateOffset < 0 || this.streaming || this.locatedLocal < 0 ||
+      this.blocks[this.locatedIndex] !== block) { return -1; }
+    return this.locatedLocal;
   }
 
   @Builder
@@ -961,7 +995,7 @@ export struct MarkdownView {
           .id('reply-content-search-' + this.locateId)
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .backgroundColor('#435E97FF')
+          .backgroundColor(this.lineOffset(block) >= 0 ? Color.Transparent : '#435E97FF')
           .borderRadius(8)
         } else {
           this.blockView(block, index)
@@ -1000,6 +1034,13 @@ export struct MarkdownView {
         this.PictureView(this.pictures?.get(index))
       } else if (!this.streaming && this.formulas?.has(index)) {
         this.FormulaView(this.formulas?.get(index))
+      } else if (block.kind === MdBlockKind.PARAGRAPH && this.lineOffset(block) >= 0) {
+        MobileLongCodeText({
+          source: block.text, info: '', horizontal: false,
+          codeSize: this.bodySize, line: this.bodySize * 1.55, family: this.bodyFamily,
+          foreground: this.bodyColor(), dark: isNativeDark(), menu: this.blockMenu(block),
+          matchId: this.locateId, matchOffset: this.lineOffset(block)
+        })
       } else if (block.kind === MdBlockKind.HEADING) {
         this.inlineText(block, this.headingSize(block.level), FontWeight.Bold, this.bodyColor())
       } else if (block.kind === MdBlockKind.CODE) {
@@ -1367,9 +1408,10 @@ export struct MarkdownView {
 
   @Builder
   codeText(block: MdBlock, horizontal: boolean) {
-    if (this.useLongCode(block)) {
+    if (this.useLongCode(block) || this.lineOffset(block) >= 0) {
       MobileLongCodeText({
         source: block.text, info: block.lang, horizontal: horizontal,
+        matchId: this.locateId, matchOffset: this.lineOffset(block),
         codeSize: this.codeSize, line: this.codeLineHeight(), family: this.codeFamily,
         foreground: this.bodyColor(), dark: isNativeDark(), menu: this.blockMenu(block)
       })

@@ -21,8 +21,9 @@ async function verify(src) {
   };
   const code = src.slice(0,src.indexOf('  build() {')).replace(/^import .*$/gm,'')
     .replaceAll('export ','').replace('struct MobileLongCodeText','class MobileLongCodeText')
-    .replace(/@(Component|Concurrent|Prop|Watch\('[^']+'\))/g,'');
+    .replace(/@(Component|Concurrent|Prop|State|Watch\('[^']+'\))/g,'');
   const Reader = runInNewContext(stripTypeScriptTypes(code+'\n}\nMobileLongCodeText'),{
+    graphicsText:{RectWidthStyle:{TIGHT:0},RectHeightStyle:{TIGHT:0}},px2vp:x=>x/2,
     ...syntax,taskpool,StyledStringKey:{FONT:0,LINE_HEIGHT:1},LengthMetrics:{fp:n=>n,vp:n=>n},
     TextController:class{setStyledString(value){applied.push(value)}},
     TextStyle:class{constructor(style){Object.assign(this,style)}},
@@ -40,6 +41,22 @@ async function verify(src) {
   view.streaming=false;
   assert.equal(view.useLongCode({...block,closed:false}),true);
   const make=()=>Object.assign(new Reader(),{source:sample,info:'python',family:'monospace',foreground:'#12151B'});
+  const marked=make();
+  marked.getUIContext=()=>({px2vp:n=>n/2});
+  marked.source='A\n🌲中文';marked.matchOffset=2;marked.matchId='ev-12';
+  let range;
+  marked.controller.getLayoutManager=()=>({getRectsForRange:r=>{
+    range=[r.start,r.end];return [{rect:{top:84,bottom:116}}];
+  }});
+  marked.measureHit();
+  assert.deepEqual(range,[2,4]);
+  assert.equal(marked.hitTop,40,'真实布局像素转为 vp，并对齐行中心');
+  for(const offset of [-1,marked.source.length,999]){
+    range=undefined; marked.matchOffset=offset; marked.measureHit();
+    assert.equal(range,undefined);
+  }
+  assert.ok(src.includes("reply-content-line-"));
+  assert.ok(src.includes('.hitTestBehavior(HitTestMode.None)'));
   const r=make();
   await r.highlight();
   assert.equal(queue.length,0);

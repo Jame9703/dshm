@@ -1,3 +1,4 @@
+import { text as graphicsText } from '@kit.ArkGraphics2D';
 import { LengthMetrics } from '@kit.ArkUI';
 import { taskpool } from '@kit.ArkTS';
 import { longCodeRuns } from './MobileCodeSyntax';
@@ -31,6 +32,9 @@ export struct MobileLongCodeText {
   @Prop source: string = '';
   @Prop info: string = '';
   @Prop horizontal: boolean = false;
+  @Prop matchId: string = '';
+  @Prop matchOffset: number = -1;
+  @State private hitTop: number = -1;
   @Prop codeSize: number = 13;
   @Prop line: number = 20;
   @Prop @Watch('invalidateStyle') family: string = 'monospace';
@@ -108,7 +112,43 @@ export struct MobileLongCodeText {
     } catch (_err) { /* Leave the plain text in place. */ }
   }
 
+  private measureHit(): void {
+    const start = this.matchOffset;
+    if (!this.matchId || start < 0 || start >= this.source.length) { return; }
+    try {
+      const end = start + ((this.source.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
+      const boxes = this.controller.getLayoutManager().getRectsForRange({ start: start, end: end },
+        graphicsText.RectWidthStyle.TIGHT, graphicsText.RectHeightStyle.TIGHT);
+      if (!boxes.length) { return; }
+      const box = boxes[0].rect;
+      const y = this.getUIContext().px2vp((box.top + box.bottom) / 2) - this.line / 2;
+      if (Number.isFinite(y)) { this.hitTop = Math.max(0, y); }
+    } catch (_err) { /* A detached layout falls back to the parent block. */ }
+  }
+
   build() {
+    if (this.matchOffset >= 0 && this.matchId) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.SourceText()
+        if (this.hitTop >= 0) {
+          Row()
+            .id('reply-content-line-' + this.matchId)
+            .width('100%').height(this.line)
+            .position({ x: 0, y: this.hitTop })
+            .borderRadius(5)
+            .backgroundColor('#435E97FF')
+            .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width(this.horizontal ? undefined : '100%')
+      .onAreaChange((): void => { if (this.hitTop < 0) { this.measureHit(); } })
+    } else {
+      this.SourceText()
+    }
+  }
+
+  @Builder
+  SourceText() {
     Text(this.source, { controller: this.controller })
       .fontSize(this.codeSize)
       .fontFamily(this.family)
@@ -120,7 +160,7 @@ export struct MobileLongCodeText {
       .editMenuOptions(this.menu)
       .onVisibleAreaChange([0], (visible: boolean): void => {
         this.visible = visible;
-        if (visible) {
+        if (visible && this.info) {
           if (this.runs.length) { this.paint(); }
           else { this.highlight(); }
         }

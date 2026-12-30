@@ -13052,17 +13052,24 @@ export struct MobileShell {
         this.detailScroller.scrollToIndex(index, false, ScrollAlign.START);
       } catch (err) { return; }
       if (entry.role === 'assistant') {
-        // 助手同一轮可能有多段正文，定位到实际命中的那一段。
-        this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
-          if (epoch !== this.locateEpoch || motion !== this.historyMotion || !this.messageSessionCurrent(key, generation)) {
+        // Text 布局完成后才有命中行坐标。只校正一次，切换会话或用户接管滚动则放弃。
+        let remaining = 3;
+        const align = (): void => {
+          if (epoch !== this.locateEpoch || motion !== this.historyMotion || !this.messageSessionCurrent(key, generation) ||
+            this.historyTouch || this.historyGesture) { return; }
+          const line = offset >= 0 ? this.visibleBodyY('line-' + messageId) : undefined;
+          if (offset >= 0 && line === undefined && remaining > 0) {
+            remaining--;
+            this.getUIContext().postFrameCallback(new ConversationFrame(align));
             return;
           }
-          const hit = offset >= 0 ? this.visibleBodyY('search-' + messageId) : undefined;
+          const hit = line ?? (offset >= 0 ? this.visibleBodyY('search-' + messageId) : undefined);
           const y = hit ?? this.visibleBodyY(messageId);
           if (y !== undefined && (y > 112 || (hit !== undefined && y < 92))) {
             try { this.detailScroller.scrollBy(0, y - 112); } catch (_) { /* 页面已切换 */ }
           }
-        }));
+        };
+        this.getUIContext().postFrameCallback(new ConversationFrame(align));
       }
     }));
     this.locateTimer = setTimeout((): void => {
