@@ -570,6 +570,8 @@ export interface HubSnapshot {
   goalBlockedReason: string;
   goalRoundsStarted: number;
   goalMaxRounds: number;
+  /** 当前会话真实自动目标唤醒：user/message 的 wire seq → source.round；无唤醒时不分配。 */
+  goalTriggers?: Map<number, number>;
   todos: TurnTodo[];
   /** 计划模式（E201：`plan` 投影的 active/pending） */
   planActive: boolean;
@@ -1724,6 +1726,7 @@ export class SessionHub {
       goalBlockedReason: this.activity.goalBlockedReason,
       goalRoundsStarted: this.activity.goalRoundsStarted,
       goalMaxRounds: this.activity.goalMaxRounds,
+      goalTriggers: this.activity.goalTriggers,
       todos: this.activity.todos,
       planActive: this.activity.planActive,
       planPending: this.activity.planPending,
@@ -3065,6 +3068,7 @@ export class SessionHub {
     this.workflowAbandonAt = -1;
     this.visibleCompletedTurn = 0;
     this.activity.resetInherited();
+    this.activity.resetGoalTriggers();
     this.clearWaterfalls();
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;

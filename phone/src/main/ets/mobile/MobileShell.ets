@@ -3572,8 +3572,9 @@ export struct MobileShell {
       this.clearStopRequest();
     }
     this.previousSnapshot = snapshot;
+    const goalTriggersChanged: boolean = previous?.goalTriggers !== snapshot.goalTriggers;
     const historyChanged: boolean = selectionChanged || !previous || previous.trajectory !== snapshot.trajectory ||
-      previous.inheritedSeq !== snapshot.inheritedSeq || previous.activeRetrySeq !== snapshot.activeRetrySeq || (!!snapshot.activeRetrySeq &&
+      previous.inheritedSeq !== snapshot.inheritedSeq || previous.activeRetrySeq !== snapshot.activeRetrySeq || goalTriggersChanged || (!!snapshot.activeRetrySeq &&
         (previous.running !== snapshot.running || previous.connected !== snapshot.connected));
     const pendingChanged: boolean = selectionChanged || !previous || previous.pending !== snapshot.pending;
     const settingsChanged: boolean = !previous || previous.settings !== snapshot.settings;
@@ -4101,13 +4102,13 @@ export struct MobileShell {
     }
     // Only an unanswered user tail can own the placeholder. Tools and retries have their own status.
     const tail: ConversationEntry | undefined = this.cachedEntries[this.cachedEntries.length - 1];
-    return tail?.role === 'user' && this.pendingForSelected().length === 0;
+    return (tail?.role === 'user' || tail?.role === 'goalTrigger') && this.pendingForSelected().length === 0;
   }
 
   private liveDurableTailBody(): string {
     const entries: ConversationEntry[] = this.cachedEntries;
     for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i].role === 'user') { return ''; }
+      if (entries[i].role === 'user' || entries[i].role === 'goalTrigger') { return ''; }
       if (entries[i].role === 'assistant') { return entries[i].body; }
     }
     return '';
@@ -4116,7 +4117,7 @@ export struct MobileShell {
   private liveDurableTailReasoning(): string {
     const entries: ConversationEntry[] = this.cachedEntries;
     for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i].role === 'user') { return ''; }
+      if (entries[i].role === 'user' || entries[i].role === 'goalTrigger') { return ''; }
       if (entries[i].role === 'assistant') { return entries[i].reasoning; }
     }
     return '';
@@ -13197,6 +13198,7 @@ export struct MobileShell {
     const planCards: TrajectoryItem[] = [];
     let retries: Map<string, ConversationEntry> | undefined = undefined;
     const trajectory: TrajectoryItem[] = this.snap.trajectory;
+    const goalTriggers: Map<number, number> | undefined = this.snap.goalTriggers;
     // 标记属于前一条可见消息，不给搜索、跳转和引用增加虚拟序号。
     const inherited = this.snap.inheritedSeq ?? -1;
     let beforeCut = inherited >= 0;
@@ -13308,6 +13310,31 @@ export struct MobileShell {
         continue;
       }
       const hasReceipt: boolean = this.hasQuestionReceipt(item);
+      // 目标自动续跑消息独立成轻量行：仅按宿主已领取的 wireSeq -> round 映射展示，绝不回显原始指令。
+      const goalWire: number | undefined = item.internal && !item.humanPrompt && item.kind === TrajectoryKind.MESSAGE &&
+        item.speaker === Speaker.USER && goalTriggers !== undefined ? item.wireSeq : undefined;
+      if (goalWire !== undefined && goalTriggers !== undefined) {
+        const goalRound: number | undefined = goalTriggers.get(goalWire);
+        if (goalRound !== undefined) {
+          if (current !== undefined) {
+            if (conversationEntryHasContent(current)) {
+              out.push(current);
+            }
+            current = undefined;
+          }
+          if (pendingReceipts.length > 0) {
+            const carrier: ConversationEntry | undefined = this.questionReceiptCarrier(pendingReceipts, seenReceipts);
+            pendingReceipts.length = 0;
+            if (carrier !== undefined) {
+              out.push(carrier);
+            }
+          }
+          const trigger: ConversationEntry = newConversationEntry(`goalTrigger:${goalWire}`, 'goalTrigger', item.at, item);
+          trigger.body = String(goalRound);
+          out.push(trigger);
+          continue;
+        }
+      }
       if (item.internal) {
         if (hasReceipt && item.kind === TrajectoryKind.MESSAGE) {
           if (current !== undefined) {
@@ -13577,7 +13604,7 @@ export struct MobileShell {
     // 只追踪最后一轮，避免新消息使全部历史行失效。
     let latest: string = '';
     for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i].role === 'user') { break; }
+      if (entries[i].role === 'user' || entries[i].role === 'goalTrigger') { break; }
       if (entries[i].role === 'assistant') {
         latest = entries[i].id;
         break;
@@ -17070,6 +17097,15 @@ export struct MobileShell {
     this.showSheet('replyUsage');
   }
 
+  /** 与 WebUI token-format.ts 一致。这里只缩写按钮，浮窗仍显示精确值。 */
+  private replyUsageLabel(tokens: number): string {
+    if (tokens < 1000) { return String(tokens); }
+    const millions = tokens >= 1000000;
+    const value = tokens / (millions ? 1000000 : 1000);
+    const short = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+    return String(short) + (millions ? 'M' : 'K');
+  }
+
   private replyUsage(entry: ConversationEntry): number {
     const part = entry.parts[entry.parts.length - 1];
     return part !== undefined && part.kind === 'text' ? (this.snap.replyTokens.get(part.item.id) ?? 0) : 0;
@@ -17246,34 +17282,37 @@ export struct MobileShell {
             .accessibilityText($r('app.string.mobile_feedback_title'))
             .onClick((): void => { this.openMessageFeedback(entry).catch((_err: Object) => {}); })
           }
-          Row() {
-            if (this.replyUsage(entry) > 0) {
-              Button({ type: ButtonType.Circle }) {
+          if (this.replyUsage(entry) > 0) {
+            Button() {
+              Row({ space: 4 }) {
                 WebUiIcon({ glyph: WebUiGlyph.USAGE, iconSize: 17, color: Light.TEXT_SECONDARY })
+                Text(this.replyUsageLabel(this.replyUsage(entry)))
+                  .fontSize(12).fontWeight(500).fontColor(Light.TEXT_SECONDARY)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 58 })
               }
-              .width(this.shellWidth < 360 ? 31 : 36)
-              .height(36)
-              .focusOnTouch(false)
-              .backgroundColor(Color.Transparent)
-              .id('mobile-reply-usage')
-              .accessibilityText($r('app.string.mobile_usage_action'))
-              .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-              .onClick((): void => { this.openReplyUsage(entry); })
             }
-            if (entry.at > 0) {
-              Text(messageTime(entry.at))
-                .fontSize(11)
-                .minFontSize(9)
-                .maxFontSize(11)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor(Light.TEXT_TERTIARY)
-                .maxLines(1)
-            }
+            .height(36)
+            .padding({ left: 6, right: 6 })
+            .focusOnTouch(false)
+            .backgroundColor(Color.Transparent)
+            .id('mobile-reply-usage')
+            .accessibilityText($r('app.string.mobile_usage_action'))
+            .accessibilityDescription(String(this.replyUsage(entry)))
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .onClick((): void => { this.openReplyUsage(entry); })
           }
-          .height(36)
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.End)
-          .alignItems(VerticalAlign.Center)
+          if (entry.at > 0) {
+            Text(messageTime(entry.at))
+              .fontSize(11)
+              .minFontSize(9)
+              .maxFontSize(11)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor(Light.TEXT_TERTIARY)
+              .maxLines(1)
+              .layoutWeight(1)
+              .textAlign(TextAlign.End)
+          }
         }
         .width('100%')
       }
@@ -18704,6 +18743,8 @@ export struct MobileShell {
       this.GenerationFailure(entry)
     } else if (entry.role === 'retry') {
       this.ModelRetryRow(entry)
+    } else if (entry.role === 'goalTrigger') {
+      this.ConversationGoalTriggerRow(entry)
     } else if (entry.item.relayKind) {
       this.AgentRelay(entry)
     } else if (entry.role === 'user') {
@@ -18784,6 +18825,16 @@ export struct MobileShell {
     } else {
       this.AssistantTurnCard(entry)
     }
+  }
+
+  @Builder
+  ConversationGoalTriggerRow(entry: ConversationEntry) {
+    Row({ space: 6 }) {
+      WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 14, color: Light.TEXT_SECONDARY, strokeWidth: 1.15 })
+      Text($r('app.string.mobile_goal_trigger', entry.body))
+        .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+    }.width('100%').accessibilityGroup(true)
   }
 
   @Builder

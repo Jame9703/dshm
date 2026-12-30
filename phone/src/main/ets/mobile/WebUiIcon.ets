@@ -253,6 +253,17 @@ const FEEDBACK_LIKE_OUTLINE: string =
 const COPY_FRONT: string = 'M3.52075 4.07373H9.91395A2 2 0 0 1 11.91395 6.07373V12.46693A2 2 0 0 1 9.91395 14.46693H3.52075A2 2 0 0 1 1.52075 12.46693V6.07373A2 2 0 0 1 3.52075 4.07373Z';
 const COPY_BACK: string = 'M11.9792 1.53296C13.36 1.53296 14.4792 2.65225 14.4792 4.03296V9.42847C14.4792 10.3756 13.9521 11.1987 13.1755 11.6228V10.3298C13.3652 10.0787 13.4792 9.7674 13.4792 9.42847V4.03296C13.4792 3.20453 12.8077 2.53296 11.9792 2.53296H6.58374C6.27966 2.53301 5.99684 2.6235 5.7605 2.77905H4.42358C4.85652 2.03463 5.66056 1.53304 6.58374 1.53296H11.9792Z';
 
+// artwork.ts > branch-outline（viewBox 0 0 16 16，两段路径 + 两个 r=1.56962 圆，全描边无填充）
+// dsh-client-ui-chat MessageIconActions.tsx 的 IconBranchOutlineRegular 即此图，枚举仍为 FORK。
+const FORK_BRANCH_UPPER: string =
+  'M1.01503 8.0001L5.6964 8.0001C6.41913 8.0001 6.78049 8.0001 7.12115 7.91951C7.4232 7.84804 7.71233 7.73014 7.97821 7.57C8.27809 7.38939 8.5364 7.13669 9.05303 6.63129L11.3281 4.40564';
+const FORK_BRANCH_LOWER: string =
+  'M1.01221 7.9999L5.6964 7.9999C6.41913 7.9999 6.78049 7.9999 7.12115 8.08049C7.4232 8.15196 7.71233 8.26986 7.97821 8.43C8.27809 8.61061 8.5364 8.86331 9.05303 9.36871L11.3281 11.5944';
+const FORK_NODE_UPPER: string =
+  'M10.88058 3.3079a1.56962 1.56962 0 1 0 3.13924 0a1.56962 1.56962 0 1 0 -3.13924 0Z';
+const FORK_NODE_LOWER: string =
+  'M10.88058 12.6921a1.56962 1.56962 0 1 0 3.13924 0a1.56962 1.56962 0 1 0 -3.13924 0Z';
+
 @Component
 export struct WebUiIcon {
   @Prop glyph: WebUiGlyph = WebUiGlyph.SHIELD;
@@ -311,8 +322,10 @@ export struct WebUiIcon {
         } else if (this.glyph === WebUiGlyph.SHEET) {
           Path().commands(SCAN_TABLE).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.FORK) {
-          Path().commands('M4 2V10.5 M4 9C4 6 12 10 12 5.5 M4 10.5a2 2 0 1 0 0 4a2 2 0 1 0 0 -4 M12 1.5a2 2 0 1 0 0 4a2 2 0 1 0 0 -4')
-            .fillOpacity(0).stroke(this.color)
+          Path().commands(FORK_BRANCH_UPPER).fillOpacity(0).stroke(this.color)
+          Path().commands(FORK_BRANCH_LOWER).fillOpacity(0).stroke(this.color)
+          Path().commands(FORK_NODE_UPPER).fillOpacity(0).stroke(this.color)
+          Path().commands(FORK_NODE_LOWER).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.TERMINAL) {
           Path().commands(ME_TERMINAL_STROKE).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.SETTINGS) {

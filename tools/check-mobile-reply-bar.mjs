@@ -21,6 +21,15 @@ function check(source) {
   }
   assert.ok(!source.includes('mobile_realtime_short'));
   assert.match(source,/canRealtime: this\.mossCanRealtime\(\)[\s\S]*?onRealtime:[\s\S]*?this\.startRealtime\(\)/);
+  assert.ok(bar.includes('Text(this.replyUsageLabel(this.replyUsage(entry)))'));
+  const usageRow=bar.slice(bar.indexOf("if (this.replyUsage(entry) > 0)"),bar.indexOf("Text(messageTime(entry.at))"));
+  assert.ok(usageRow.includes('WebUiGlyph.USAGE') && !usageRow.includes('.layoutWeight('));
+  const formatter=source.match(/^  private replyUsageLabel\([\s\S]*?^  \}/m)?.[0];
+  const labels=runInNewContext(stripTypeScriptTypes('new class {\n'+formatter+'\n}'));
+  for(const [value,shown] of [[0,'0'],[517,'517'],[1000,'1K'],[12179,'12.2K'],[99999,'100K'],
+    [104512,'105K'],[1000000,'1M'],[2100000,'2.1M'],[115740000,'116M']]){
+    assert.equal(labels.replyUsageLabel(value),shown);
+  }
   const code=source.match(/^  private openReplyUsage\([\s\S]*?^  \}/m)?.[0];
   assert.ok(code);
   const Shell=runInNewContext(stripTypeScriptTypes('class Test {\n'+code+'\n}\nTest'),{
@@ -53,6 +62,7 @@ check(shell);
 if(process.argv.includes('--self-test')){
   for(const [from,to] of [
     ['if (this.replyUsage(entry) > 0)', 'if (!this.chatCompactUsage && this.replyUsage(entry) > 0)'],
+    ['this.replyUsageLabel(this.replyUsage(entry))','String(this.replyUsage(entry))'],
     ['WebUiGlyph.USAGE','WebUiGlyph.MODEL'],['this.shareAssistantText(entry);',''],
     ['!this.cachedEntries.includes(entry) ||',''],['row.id === part.item.id','row === part.item'],
     ['!row.internal)) {','true)) {']

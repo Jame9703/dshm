@@ -824,6 +824,7 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
     || !sameChangeAnchors(a.changes, b.changes)) {
     return false;
   }
+  if (a.role === 'goalTrigger') { return a.body === b.body; }
   if (a.role === 'user') {
     if (a.body !== b.body || a.item.relayKind !== b.item.relayKind || a.item.relaySender !== b.item.relaySender ||
       a.item.relayReason !== b.item.relayReason || !sameSessionLabels(a.sessionLabels, b.sessionLabels) ||

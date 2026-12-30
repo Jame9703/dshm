@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_goal_trigger", "value": "继续执行目标 · 第 %s 轮" },
     { "name": "mobile_goal_resumed", "value": "目标已继续" },
     { "name": "mobile_goal_required", "value": "必填" },
     { "name": "mobile_goal_edit_title", "value": "会话目标" },

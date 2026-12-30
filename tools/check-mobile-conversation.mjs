@@ -646,6 +646,16 @@ async function run(shell, data) {
   assert.deepEqual(renderFork(history.slice(2),20), ['user','assistant']);
   assert.deepEqual(renderFork(history,20), ['user','assistant*','user','assistant']);
   assert.deepEqual(renderFork([history[0],history[1],history[3]],20), ['user','assistant*','assistant']);
+  const trigger = { ...message(6), wireSeq: 26, internal: true, body: '<goal_round>private instructions' };
+  const goalRows = [message(0),message(1),trigger,message(7)];
+  function triggerRows(goalTriggers) {
+    forkEnv.applySnapshot({...forkEnv.snap,trajectory:goalRows,goalTriggers,inheritedSeq:undefined});
+    return Array.from(forkEnv.conversationEntries(),e=>e.role==='goalTrigger'?e.role+e.body:e.role);
+  }
+  assert.deepEqual(triggerRows(undefined),['user','assistant']);
+  assert.deepEqual(triggerRows(new Map([[26,1]])),['user','assistant','goalTrigger1','assistant']);
+  assert.deepEqual(triggerRows(new Map([[26,2]])),['user','assistant','goalTrigger2','assistant']);
+  assert.deepEqual(triggerRows(new Map([[27,2]])),['user','assistant']);
   const turn = replayPlan(goalOrder);
   assert.deepEqual(Array.from(turn.parts,p=>p.item.toolName || p.kind),
     ['get_goal','exit_plan_mode','update_goal','text']);
@@ -2769,6 +2779,14 @@ function verifyLiveTail(shell, data) {
     tick();
     assert.equal(state.waitingForFirstResponse(), expected, JSON.stringify(extra));
   };
+  checkWait({
+    goalTriggers: new Map([[35,2]]),
+    trajectory: [message(0),{...message(1),reasoning:'前一轮思考'},
+      {...message(2),internal:true,wireSeq:35,body:'<goal_round>private'}]
+  }, true);
+  assert.equal(state.liveDurableTailBody(), '');
+  assert.equal(state.liveDurableTailReasoning(), '');
+  assert.equal(state.latestAssistantId, '');
   checkWait({}, true);
   state.stopPending = true;
   assert.equal(state.waitingForFirstResponse(), false);
@@ -4297,7 +4315,7 @@ if (process.argv.includes('--self-test')) {
     'if (this.detailAtBottom && this.detailHasNew)']) {
     assert.throws(() => verifyLiveTail(page.replace(guard, 'if (false)'), models), assert.AssertionError);
   }
-  assert.throws(() => verifyLiveTail(page.replace("tail?.role === 'user' && this.pendingForSelected().length === 0",
+  assert.throws(() => verifyLiveTail(page.replace("(tail?.role === 'user' || tail?.role === 'goalTrigger') && this.pendingForSelected().length === 0",
     "tail?.role === 'user'"), models), assert.AssertionError);
   assert.throws(() => verifyLiveTail(page.replace(
     'if (!this.detailOpen || !this.active || !this.appForegroundActive) {',

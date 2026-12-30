@@ -301,6 +301,170 @@ class TurnMeter {
   }
 }
 
+/** 目标唤醒判定只保留消息身份、来源类别与坐标，不保留正文或原始消息批次。 */
+class GoalInboxIdentity {
+  id: string;
+  human: boolean;
+
+  constructor(id: string, human: boolean) {
+    this.id = id;
+    this.human = human;
+  }
+}
+
+/** 对应 inbox.ts 的单个队列状态；pending 中的空 id 表示历史缺口处的未知占位。 */
+class GoalInboxLane {
+  pending: GoalInboxIdentity[] = [];
+  claimed: Set<string> = new Set<string>();
+  claimSeq: number = -1;
+  firstHumanDefined: boolean = false;
+}
+
+/** 与目标唤醒有关的轻量事件：inbox splice、turn/step 边界、带坐标事件、合法 goal 消息。 */
+class GoalTrackEvent {
+  seq: number = -1;
+  boundary: number = 0;
+  explicitSession: boolean = false;
+  explicitTurn: number = -1;
+  explicitStep: number = -1;
+  spliceTarget: number = 0;
+  spliceStart: number = 0;
+  spliceRemoved: number = 0;
+  spliceCanceled: boolean = false;
+  spliceInserted: GoalInboxIdentity[] | undefined = undefined;
+  messageId: string = '';
+  goalRound: number = 0;
+}
+
+class GoalPrefix {
+  first: number = -1;
+  events: GoalTrackEvent[] = [];
+}
+
+/** 按 WebUI conversation-nodes/{inbox,message}.ts 的批次 claim 与 waking 规则折叠事件。 */
+class GoalFoldState {
+  private currentTurn: number = -1;
+  private currentStep: number = -1;
+  private currentTurnStart: number = -1;
+  private locationStep: number = -1;
+  private locationTurnStart: number = -1;
+  private nextTurn: GoalInboxLane = new GoalInboxLane();
+  private nextStep: GoalInboxLane = new GoalInboxLane();
+
+  /** 返回 source.round 表示真实自动唤醒，否则返回 0。 */
+  apply(event: GoalTrackEvent): number {
+    this.updateLocation(event);
+    if (event.spliceTarget === 1) {
+      this.applySplice(this.nextTurn, event);
+    } else if (event.spliceTarget === 2) {
+      this.applySplice(this.nextStep, event);
+    }
+    if (event.goalRound > 0 && this.isWaking(event.messageId)) { return event.goalRound; }
+    return 0;
+  }
+
+  private updateLocation(event: GoalTrackEvent): void {
+    // boundary: 1 turn/start, 2 turn/end, 3 step/start, 4 step/end
+    if (event.boundary === 1) {
+      if (event.explicitTurn >= 0) {
+        this.currentTurn = event.explicitTurn;
+        this.currentTurnStart = event.seq;
+      }
+      this.currentStep = -1;
+    } else if (event.boundary === 3) {
+      if (event.explicitTurn >= 0) {
+        if (this.currentTurn !== event.explicitTurn) { this.currentTurnStart = -1; }
+        this.currentTurn = event.explicitTurn;
+      }
+      if (event.explicitStep >= 0) { this.currentStep = event.explicitStep; }
+    }
+    if (!event.explicitSession && event.explicitTurn >= 0) {
+      if (this.currentTurn !== event.explicitTurn) { this.currentStep = -1; this.currentTurnStart = -1; }
+      this.currentTurn = event.explicitTurn;
+      if (event.explicitStep >= 0) { this.currentStep = event.explicitStep; }
+    }
+    const locTurn: number = event.explicitSession ? -1
+      : (event.explicitTurn >= 0 ? event.explicitTurn : this.currentTurn);
+    let locStep: number = -1;
+    if (!event.explicitSession && event.boundary !== 1 && event.boundary !== 2) {
+      if (event.explicitStep >= 0) {
+        locStep = event.explicitStep;
+      } else if (locTurn === this.currentTurn) {
+        locStep = this.currentStep;
+      }
+    }
+    this.locationStep = locStep;
+    this.locationTurnStart = locTurn >= 0 && locTurn === this.currentTurn ? this.currentTurnStart : -1;
+    if (event.boundary === 4 && this.currentTurn === event.explicitTurn &&
+      this.currentStep === event.explicitStep) {
+      this.currentStep = -1;
+    }
+    if (event.boundary === 2 && this.currentTurn === event.explicitTurn) {
+      this.currentTurn = -1;
+      this.currentStep = -1;
+    }
+  }
+
+  private isWaking(messageId: string): boolean {
+    if (messageId.length === 0) { return false; }
+    if (this.nextTurn.claimed.has(messageId)) { return true; }
+    const turnStart: number = this.locationTurnStart;
+    if (this.locationStep !== 1 || turnStart < 0) { return false; }
+    if (!(this.nextStep.claimSeq > turnStart)) { return false; }
+    if (!(this.nextTurn.claimSeq < turnStart)) { return false; }
+    if (this.nextStep.firstHumanDefined) { return false; }
+    return this.nextStep.claimed.has(messageId);
+  }
+
+  private pad(lane: GoalInboxLane, length: number): void {
+    while (lane.pending.length < length) {
+      lane.pending.push(new GoalInboxIdentity('', false));
+    }
+  }
+
+  private applySplice(lane: GoalInboxLane, event: GoalTrackEvent): void {
+    const start: number = event.spliceStart;
+    const removedCount: number = event.spliceRemoved;
+    const inserted: GoalInboxIdentity[] = event.spliceInserted === undefined ? [] : event.spliceInserted;
+    // 序号来自宿主。畸形或过大的队列不能按其坐标分配占位，也不能继续沿用旧的领取记录。
+    if (start + removedCount > 4096 || Math.max(start, lane.pending.length - removedCount) + inserted.length > 4096) {
+      lane.pending = [];
+      lane.claimed.clear();
+      lane.claimSeq = -1;
+      lane.firstHumanDefined = true;
+      return;
+    }
+    this.pad(lane, start + removedCount);
+    const pending: GoalInboxIdentity[] = lane.pending;
+    const removed: GoalInboxIdentity[] = pending.slice(start, start + removedCount);
+    const next: GoalInboxIdentity[] = [];
+    for (let i: number = 0; i < start && i < pending.length; i++) { next.push(pending[i]); }
+    for (let i: number = 0; i < inserted.length; i++) { next.push(inserted[i]); }
+    for (let i: number = start + removedCount; i < pending.length; i++) { next.push(pending[i]); }
+    lane.pending = next;
+    if (removedCount > 0 && !event.spliceCanceled) {
+      const claimed: Set<string> = new Set<string>();
+      let firstHumanDefined: boolean = false;
+      for (const entry of removed) {
+        if (entry.id.length === 0) {
+          // 历史缺口处的未知身份可能属于真人，不能据此放行 idleSteer。
+          firstHumanDefined = true;
+        } else {
+          claimed.add(entry.id);
+          if (!firstHumanDefined && entry.human) { firstHumanDefined = true; }
+        }
+      }
+      lane.claimed = claimed;
+      lane.claimSeq = event.seq;
+      lane.firstHumanDefined = firstHumanDefined;
+      return;
+    }
+    for (const entry of inserted) {
+      if (entry.id.length > 0) { lane.claimed.delete(entry.id); }
+    }
+  }
+}
+
 /** 会话投影和选择回执共用同一份模型结构，缺省强度由适配器决定。 */
 export function sessionModelSelection(value: Object | undefined): ModelSelection | undefined {
   const provider: string = getString(value, 'provider') ?? '';
@@ -334,6 +498,303 @@ export class SessionActivity {
   private retryBoundary: number = 0;
   /** 当前历史窗口内最后一条有效继承历史标记（session/end-seed data.inherited===true）的真实序号，-1 表示没有。 */
   inheritedSeq: number = -1;
+
+  /** 真实自动目标唤醒：user/message 的 wire seq → source.round；仅在内容变化时替换引用。 */
+  goalTriggers: Map<number, number> | undefined = undefined;
+  private goalLog: GoalTrackEvent[] | undefined = undefined;
+  private goalState: GoalFoldState | undefined = undefined;
+  private goalFirst: number = -1;
+  private goalLast: number = -1;
+
+  /** 清空本地历史缓存时一并丢弃目标唤醒索引；切会话由新的 SessionActivity 天然隔离。 */
+  resetGoalTriggers(): void {
+    this.goalTriggers = undefined;
+    this.goalLog = undefined;
+    this.goalState = undefined;
+    this.goalFirst = -1;
+    this.goalLast = -1;
+  }
+
+  private parseGoalTrackEvent(event: Object | undefined, seq: number): GoalTrackEvent | undefined {
+    if (event === undefined) { return undefined; }
+    const type: string = getString(event, 'type') ?? '';
+    const data: Object | undefined = getRecord(event, 'data');
+    let boundary: number = 0;
+    if (type === 'turn/start') {
+      boundary = 1;
+    } else if (type === 'turn/end') {
+      boundary = 2;
+    } else if (type === 'step/start') {
+      boundary = 3;
+    } else if (type === 'step/end') {
+      boundary = 4;
+    }
+    const turnValue: Object | null | undefined = getField(data, 'turn');
+    const explicitSession: boolean = turnValue === null;
+    let explicitTurn: number = -1;
+    let explicitStep: number = -1;
+    if (!explicitSession) {
+      const rawTurn: number | undefined = getNumber(data, 'turn');
+      if (rawTurn !== undefined && Number.isSafeInteger(rawTurn) && rawTurn >= 0) { explicitTurn = rawTurn; }
+      const rawStep: number | undefined = getNumber(data, 'step');
+      if (rawStep !== undefined && Number.isSafeInteger(rawStep) && rawStep >= 0) { explicitStep = rawStep; }
+    }
+    const hasCoordinates: boolean = explicitSession || explicitTurn >= 0 || explicitStep >= 0;
+    let spliceTarget: number = 0;
+    let spliceStart: number = 0;
+    let spliceRemoved: number = 0;
+    let spliceCanceled: boolean = false;
+    let spliceInserted: GoalInboxIdentity[] | undefined = undefined;
+    if (type === 'agent/inbox/spliced' && data !== undefined) {
+      const target: string = getString(data, 'target') ?? '';
+      if (target === 'next-turn' || target === 'next-step') {
+        const rawStart: number | undefined = getNumber(data, 'start');
+        const removedValue: Object | null | undefined = getField(data, 'removedCount');
+        const removedCount: number | undefined = removedValue === undefined || removedValue === null
+          ? 0 : getNumber(data, 'removedCount');
+        if (rawStart !== undefined && Number.isSafeInteger(rawStart) && rawStart >= 0 &&
+          removedCount !== undefined && Number.isSafeInteger(removedCount) && removedCount >= 0) {
+          spliceTarget = target === 'next-turn' ? 1 : 2;
+          spliceStart = rawStart;
+          spliceRemoved = removedCount;
+          spliceCanceled = getString(data, 'outcome') === 'canceled';
+          const rawInserted: Object[] | undefined = getArray(data, 'inserted');
+          const inserted: GoalInboxIdentity[] = [];
+          if (rawInserted && rawInserted.length > 4096) {
+            spliceStart = 4097;
+          } else if (rawInserted !== undefined) {
+            for (const message of rawInserted) {
+              const id: string = getString(message, 'id') ?? '';
+              if (id.length > 0 && id.length <= 512) {
+                const source: Object | undefined = getRecord(message, 'source');
+                inserted.push(new GoalInboxIdentity(id, getString(source, 'kind') === 'user'));
+              } else {
+                inserted.push(new GoalInboxIdentity('', false));
+              }
+            }
+          }
+          spliceInserted = inserted;
+        }
+      }
+    }
+    let goalRound: number = 0;
+    let messageId: string = '';
+    if (type === 'user/message' && data !== undefined) {
+      const surface: Object | undefined = getField(event, 'surfaceOp');
+      const surfaceKind: string | undefined = getString(event, 'surfaceOp');
+      const appendSurface: boolean = surface === undefined || surfaceKind === 'append';
+      if (appendSurface) {
+        const source: Object | undefined = getRecord(data, 'source');
+        if (getString(source, 'kind') === 'goal') {
+          const goalId: string = getString(source, 'goalId') ?? '';
+          const id: string = getString(data, 'id') ?? '';
+          const round: number | undefined = getNumber(source, 'round');
+          if (goalId.length > 0 && id.length > 0 && round !== undefined &&
+            Number.isSafeInteger(round) && round > 0) {
+            goalRound = round;
+            messageId = id;
+          }
+        }
+      }
+    }
+    const isSplice: boolean = spliceTarget !== 0;
+    const isBoundary: boolean = boundary !== 0;
+    const isGoal: boolean = goalRound > 0;
+    if (!isSplice && !isBoundary && !hasCoordinates && !isGoal) { return undefined; }
+    const tracked: GoalTrackEvent = new GoalTrackEvent();
+    tracked.seq = seq;
+    tracked.boundary = boundary;
+    tracked.explicitSession = explicitSession;
+    tracked.explicitTurn = explicitTurn;
+    tracked.explicitStep = explicitStep;
+    if (isSplice) {
+      tracked.spliceTarget = spliceTarget;
+      tracked.spliceStart = spliceStart;
+      tracked.spliceRemoved = spliceRemoved;
+      tracked.spliceCanceled = spliceCanceled;
+      tracked.spliceInserted = spliceInserted;
+    }
+    if (isGoal) {
+      tracked.messageId = messageId;
+      tracked.goalRound = goalRound;
+    }
+    return tracked;
+  }
+
+  private startGoalSegment(seq: number): void {
+    this.goalFirst = seq;
+    this.goalLast = seq - 1;
+    this.goalLog = undefined;
+    this.goalState = undefined;
+  }
+
+  private addGoalTrigger(seq: number, round: number): void {
+    const current: Map<number, number> | undefined = this.goalTriggers;
+    if (current !== undefined && current.get(seq) === round) { return; }
+    const next: Map<number, number> = new Map<number, number>();
+    if (current !== undefined) {
+      current.forEach((value: number, key: number): void => { next.set(key, value); });
+    }
+    next.set(seq, round);
+    this.goalTriggers = next;
+  }
+
+  private mergeGoalTriggers(found: Map<number, number>): void {
+    const current: Map<number, number> | undefined = this.goalTriggers;
+    let changed: boolean = current === undefined;
+    if (current !== undefined) {
+      found.forEach((round: number, seq: number): void => {
+        if (current.get(seq) !== round) { changed = true; }
+      });
+    }
+    if (!changed) { return; }
+    const next: Map<number, number> = new Map<number, number>();
+    if (current !== undefined) {
+      current.forEach((value: number, key: number): void => { next.set(key, value); });
+    }
+    found.forEach((round: number, seq: number): void => { next.set(seq, round); });
+    this.goalTriggers = next;
+  }
+
+  private replayGoalLog(events: GoalTrackEvent[]): void {
+    const state: GoalFoldState = new GoalFoldState();
+    let found: Map<number, number> | undefined = undefined;
+    for (const event of events) {
+      const round: number = state.apply(event);
+      if (round > 0) {
+        if (found === undefined) { found = new Map<number, number>(); }
+        found.set(event.seq, round);
+      }
+    }
+    this.goalState = state;
+    if (found !== undefined) { this.mergeGoalTriggers(found); }
+  }
+
+  private prependGoalEvents(newFirst: number, added: GoalTrackEvent[]): void {
+    if (added.length === 0) {
+      this.goalFirst = newFirst;
+      if (newFirst === 0) { this.goalLog = undefined; }
+      return;
+    }
+    const oldLog: GoalTrackEvent[] | undefined = this.goalLog;
+    const combined: GoalTrackEvent[] = [];
+    for (const event of added) { combined.push(event); }
+    if (oldLog !== undefined) {
+      for (const event of oldLog) { combined.push(event); }
+    }
+    this.goalFirst = newFirst;
+    this.replayGoalLog(combined);
+    // 已覆盖到序号 0 后不可能再有更早补页，无需保留重算日志。
+    this.goalLog = newFirst === 0 ? undefined : combined;
+  }
+
+  private applyGoalTracked(event: Object, seq: number): void {
+    const tracked: GoalTrackEvent | undefined = this.parseGoalTrackEvent(event, seq);
+    if (tracked === undefined) {
+      this.goalLast = seq;
+      return;
+    }
+    if (this.goalState === undefined) { this.goalState = new GoalFoldState(); }
+    if (this.goalFirst > 0) {
+      if (this.goalLog === undefined) { this.goalLog = []; }
+      this.goalLog.push(tracked);
+    }
+    const round: number = this.goalState.apply(tracked);
+    if (round > 0) { this.addGoalTrigger(seq, round); }
+    this.goalLast = seq;
+  }
+
+  private appendGoalRecord(record: Object): void {
+    const event: Object | undefined = getRecord(record, 'event');
+    const seq: number = getNumber(event, 'seq') ?? -1;
+    if (event === undefined || !Number.isSafeInteger(seq) || seq < 0) { return; }
+    if (seq <= this.goalLast) { return; }
+    if (this.goalLast < 0 || seq !== this.goalLast + 1) { this.startGoalSegment(seq); }
+    this.applyGoalTracked(event, seq);
+  }
+
+  private collectGoalPrefix(records: Object[], upperExclusive: number): GoalPrefix | undefined {
+    let result: GoalPrefix | undefined = undefined;
+    let lastSeen: number = -1;
+    for (const record of records) {
+      const event: Object | undefined = getRecord(record, 'event');
+      const seq: number = getNumber(event, 'seq') ?? -1;
+      if (event === undefined || !Number.isSafeInteger(seq) || seq < 0) { continue; }
+      if (seq >= upperExclusive || seq <= lastSeen) { continue; }
+      if (lastSeen >= 0 && seq !== lastSeen + 1) { result = undefined; }
+      if (result === undefined) {
+        result = new GoalPrefix();
+        result.first = seq;
+      }
+      const tracked: GoalTrackEvent | undefined = this.parseGoalTrackEvent(event, seq);
+      if (tracked !== undefined) { result.events.push(tracked); }
+      lastSeen = seq;
+    }
+    if (result === undefined || lastSeen !== upperExclusive - 1) { return undefined; }
+    return result;
+  }
+
+  private ingestGoalHistory(records: Object[]): void {
+    let first: number = -1;
+    let last: number = -1;
+    for (const record of records) {
+      const event: Object | undefined = getRecord(record, 'event');
+      const seq: number = getNumber(event, 'seq') ?? -1;
+      if (event === undefined || !Number.isSafeInteger(seq) || seq < 0) { continue; }
+      if (first < 0) { first = seq; }
+      last = seq;
+    }
+    if (first < 0) { return; }
+    if (this.goalLast < 0) {
+      this.startGoalSegment(first);
+      for (const record of records) { this.appendGoalRecord(record); }
+      return;
+    }
+    if (last < this.goalFirst) {
+      if (last !== this.goalFirst - 1) { return; }
+      const prefix: GoalPrefix | undefined = this.collectGoalPrefix(records, this.goalFirst);
+      if (prefix !== undefined) { this.prependGoalEvents(prefix.first, prefix.events); }
+      return;
+    }
+    if (first > this.goalLast) {
+      if (first !== this.goalLast + 1) { this.startGoalSegment(first); }
+      for (const record of records) { this.appendGoalRecord(record); }
+      return;
+    }
+    if (first < this.goalFirst) {
+      const prefix: GoalPrefix | undefined = this.collectGoalPrefix(records, this.goalFirst);
+      if (prefix !== undefined) { this.prependGoalEvents(prefix.first, prefix.events); }
+    }
+    if (last > this.goalLast) {
+      for (const record of records) { this.appendGoalRecord(record); }
+    }
+  }
+
+  private ingestGoalLive(event: Object): void {
+    const seq: number = getNumber(event, 'seq') ?? -1;
+    if (!Number.isSafeInteger(seq) || seq < 0) { return; }
+    if (this.goalLast < 0) {
+      this.startGoalSegment(seq);
+      this.applyGoalTracked(event, seq);
+      return;
+    }
+    if (seq === this.goalLast + 1) {
+      this.applyGoalTracked(event, seq);
+      return;
+    }
+    if (seq <= this.goalLast && seq >= this.goalFirst) { return; }
+    if (seq === this.goalFirst - 1) {
+      const tracked: GoalTrackEvent | undefined = this.parseGoalTrackEvent(event, seq);
+      const added: GoalTrackEvent[] = [];
+      if (tracked !== undefined) { added.push(tracked); }
+      this.prependGoalEvents(seq, added);
+      return;
+    }
+    if (seq > this.goalLast + 1) {
+      this.startGoalSegment(seq);
+      this.applyGoalTracked(event, seq);
+    }
+  }
 
   private noteInherited(event: Object): void {
     if (getString(event, 'type') !== 'session/end-seed') { return; }
@@ -401,6 +862,7 @@ export class SessionActivity {
 
   history(records: Object[] | undefined, follow: boolean): void {
     if (records === undefined || records.length === 0) { return; }
+    this.ingestGoalHistory(records);
     const first = getNumber(getRecord(records[0], 'event'), 'seq') ?? -1;
     const meter = follow && this.live.coversHead(first) ? this.live : new TurnMeter();
     if (follow) { this.live = meter; }
@@ -436,6 +898,7 @@ export class SessionActivity {
   }
 
   event(value: Object): void {
+    this.ingestGoalLive(value);
     this.acceptRetryEvent(value);
     this.acceptTodoEvent(value);
     this.noteInherited(value);
