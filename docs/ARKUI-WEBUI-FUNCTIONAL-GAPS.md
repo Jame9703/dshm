@@ -1,8 +1,8 @@
 # ArkUI 工作台与 WebUI 功能差异清单
 
-2026-12-30 · 原生工作台 `entry` · 已推送基线 `codex/arkts-ui@9d81a4b0` · 随包 WebUI `0.3.0-rc.4+dshm.51`
+2026-12-30 · 原生工作台 `entry` · 已推送基线 `codex/arkts-ui@04a4ee88` · 随包 WebUI `0.3.0-rc.4+dshm.51`
 
-本文只比较内置功能。以用户能否完成操作、结果写到哪里、切换页面后能恢复什么为准。排除第三方插件、纯视觉、材质、动画与性能差异。R811 已随上述基线交付；其余各项按状态单独标注。
+本文只比较内置功能。以用户能否完成操作、结果写到哪里、切换页面后能恢复什么为准。排除第三方插件、纯视觉、材质、动画与性能差异。R811、R812 已随上述基线交付；其余各项按状态单独标注。
 
 ## 结论与顺序
 
@@ -10,12 +10,12 @@
 
 | 顺序 | 操作 | 当前结论 | 对用户的影响 |
 | --- | --- | --- | --- |
-| 1 | 自动化任务从项目 A 改到 B | 已确认写入规则不同 | 旧预设可能随新目录提交 |
-| 2 | 带引用、附件或待发送内容切换界面 | 已交接文字与可识别引用；附件、待发送跨页暂存 | 可识别引用保持可点击，附件/待发送回原生恢复，无法识别的引用降级为文字 |
-| 3 | 从应用外拖文件到会话正文 | 已确认接收区域不同 | 看到整窗提示，也应在输入卡或编辑器内松手 |
-| 4 | 浏览宿主上的目录并返回发起页 | 依赖宿主能力，原生未完整接管 | 系统选目录、选择已有工作区和浏览远端文件树是三种不同操作 |
+| 1 | 自动化任务从项目 A 改到 B | R812 已修正（行为门禁通过，真机待验） | 切到新项目不再携带旧预设，切回原项目恢复 |
+| 2 | 带引用、附件或待发送内容切换界面 | R812 已交付（纯函数门禁与源码检查通过，真机待验） | 可识别引用保持可点击，附件/待发送回原生恢复，无法识别的引用降级为文字 |
+| 3 | 从应用外拖文件到会话正文 | R812 已修正（拖放门禁通过，真机待验） | 正文、输入卡和编辑器都可松手投放；模态期与模态框内不投放 |
+| 4 | 浏览宿主上的目录并返回发起页 | 受宿主能力与槽位契约阻塞 | 系统选目录、选择已有工作区和浏览远端文件树是三种不同操作 |
 | 5 | 观看投屏并在画面上操作 | 原版承接，端侧依赖未齐 | 原生工作台缺少视频与叠加操作层 |
-| 6 | 切换界面后仍停在远程连接设置 | 已确认目标页交接例外 | 原生可管理连接，切换后不能保证直达同一分区 |
+| 6 | 切换界面后仍停在远程连接设置 | 已闭环：WebUI 桌面载体不注册该分区 | 原生可管理连接，切换入口不会误切到不存在的分区 |
 | 7 | 选择模型时直接输入搜索、在两栏之间返回 | R811 已交付并真机验证 | 鼠标、触屏与键盘进入后的第一步已按各自方式区分 |
 
 ## 一、会改变操作结果的差异
@@ -26,9 +26,9 @@
 | --- | --- | --- |
 | 目标为已有会话 | 编辑器提供沿用当前会话的选项，受当前会话是否存在约束 | 可从工作台提供的候选会话中选取，能指定其他会话 |
 | 目标为创建会话 | 编辑器提供项目选择，已有预设随原项目保留 | 另提供预设字段。当前调用方未传预设名单，实际显示文本输入 |
-| 修改已有任务的项目 | `draftTarget` 仅在原目录与新目录相同时携带原 `agentPreset` | `chooseTargetWorkspace` 只修改目录，`target()` 会把非空预设一并提交 |
+| 修改已有任务的项目 | `draftTarget` 仅在原目录与新目录相同时携带原 `agentPreset` | R812 后 `chooseTargetWorkspace` 切到新目录清空预设，切回原目录恢复原预设，同目录重选不覆盖当前输入；`target()` 仅在当前预设非空时提交 |
 
-**复现与验收**　准备一个项目 A、预设 P 的任务，改到项目 B，保持其他字段不变。对比保存请求中的 `target.create` 及重新打开后的值。再验证不换项目只改标题时原预设仍保留。已核实请求构造，未在真实项目执行任务。保留可选其他会话的入口与修正预设继承可以分别决定。
+**复现与验收**　准备一个项目 A、预设 P 的任务，改到项目 B，保持其他字段不变。对比保存请求中的 `target.create` 及重新打开后的值。再验证不换项目只改标题时原预设仍保留。行为门禁 `check-schedule-columns-r23.mjs` 已覆盖切换/切回/同目录/新建规则；尚未在真机真实项目上执行任务保存对比。保留可选其他会话的入口与修正预设继承可以分别决定。
 
 依据为 [工作台传入的候选项](../entry/src/main/ets/pages/DesktopWorkspace.ets)、[原生任务编辑器](../entry/src/main/ets/desktop/DesktopSchedulePane.ets) 的 `desktopScheduleSessionPicker`、`desktopSchedulePresetInput`、`chooseTargetWorkspace`、`target`，以及随包 `dsh-client-ui-schedule/src/client/TaskEditorFields.tsx` 的 `draftTarget`。
 
@@ -42,13 +42,13 @@
 
 **复现与验收**　分别准备纯文字、只有引用、文字加图片和待发送草稿。双向切换并分别执行取消、确认，检查目标会话、引用是否仍可点击、附件是否重复和是否误发；带技能引用与引用块时检查返回原生后引用是否保留；待发送仅在返回同一会话且草稿未改时恢复。长会话追加记录后，核对返回时最上方的消息。
 
-依据为 [交接协议](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `buildDesktopHandoffWebDraft`、`readDesktopHandoffDraftTransfer`、`buildDesktopConversationDraftScript`、`encodeDesktopHandoffPark`、`readDesktopHandoffPark`、`scrollRatio` 和 [工作台](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `parkHandoffState`、`restoreHandoffPark`、`webSwitchConfirming`。本轮仅完成纯函数门禁与源码检查，未做 DevEco 构建与真机切换验收。
+依据为 [交接协议](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `buildDesktopHandoffWebDraft`、`readDesktopHandoffDraftTransfer`、`buildDesktopConversationDraftScript`、`encodeDesktopHandoffPark`、`readDesktopHandoffPark`、`scrollRatio` 和 [工作台](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `parkHandoffState`、`restoreHandoffPark`、`webSwitchConfirming`。本轮已完成纯函数门禁、源码检查与平板 DevEco 构建；真机双向切换验收尚未完成。
 
 ### 3. 拖入外部文件
 
-WebUI 在文档级监听外部文件拖放，允许接收且没有模态框拦截时会调用添加文件。应用内文件拖动另有输入卡范围限制。ArkUI 将外部拖入提示铺到整窗，实际添加文件的回调绑定在输入卡与编辑器上。
+WebUI 在文档级监听外部文件拖放，允许接收且没有模态框拦截时会调用添加文件。应用内文件拖动另有输入卡范围限制。ArkUI 原先将外部拖入提示铺到整窗，但实际添加文件的回调只绑定在输入卡与编辑器上；R812 会在会话正文根容器补一个仅接收外部文件拖动的投放目标，与输入卡/编辑器共享同一份 `DesktopAttachmentDrag`（按 `body`/`card`/`editor` 面区分离开清理，`take()` 仍单次消费）；应用内拖动在正文一律拒绝，模态期、页面不可见、许可不可用沿用现有门槛，主栏与右坞按各自面板归属。
 
-**复现与验收**　同一个外部文件分别放在会话正文、输入卡、编辑器和模态框上。检查正确会话只收到一份附件，取消拖动后提示消失。主栏与右坞并排时需验证归属，不能用放宽文件权限来扩大投放区。
+**复现与验收**　同一个外部文件分别放在会话正文、输入卡、编辑器和模态框上。检查正确会话只收到一份附件，取消拖动后提示消失。主栏与右坞并排时需验证归属，不能用放宽文件权限来扩大投放区。拖放门禁 `check-composer-attachments.mjs` 已覆盖投放面、模态、拒投递、离开隔离、右坞归属与重复投放；真机拖拽验收尚未完成。
 
 依据为 [原生会话输入区](../entry/src/main/ets/desktop/DesktopConversationPane.ets) 的 `dropAttachments`、[整窗提示](../entry/src/main/ets/pages/DesktopWorkspace.ets) 的 `DesktopDropOverlay` 和随包 `dsh-client-ui-attachment/src/client/drop-events.ts` 的 `installDocumentDropEvents`。
 
@@ -68,11 +68,11 @@ WebUI 的 `app-cast.overlay` 依附实际投屏画面，处于视频上方和控
 - **前置条件**　真实帧源、转发服务、接收器、绑定正确宿主和会话的视频层，以及与画面对应的坐标与输入处理。
 - **验收**　核对首帧、缩放后的命中位置、控制栏与覆盖层的事件归属、断流重连和退出清理。切换会话后旧画面与控制事件不能串入新会话。
 
-以上两项见 [能力登记](../tools/lib/webui-slot-contract.json) 与 [回退检查](../tools/check-fallback-slots.mjs)。本轮运行该检查的 18 项契约和合成检查通过，仍有 6 条真机前置或验收要求。
+以上两项见 [能力登记](../tools/lib/webui-slot-contract.json) 与 [回退检查](../tools/check-fallback-slots.mjs)。本次复查确认：#4 的 `directory.browser.web` 在契约中固定为 `webui-fallback`，端侧未注入 `__DSH_DIRECTORY_PICKER_BACKEND__` 也没有宿主 `browse` 广告，且门禁禁止借用 native 权限或挂载点，当前范围阻塞；原生侧已有系统选择器与 `DesktopRemoteWorkspacePicker` 的发起方/取消/迟到拒绝能力，可作为后续原生入口补全基础。
 
 ### 6. 远程连接设置的跨界面定位
 
-ArkUI 已有地址、邀请链接、二维码和配对请求管理。桌面环境下原版可能省略远程连接分区，所以交接逻辑特意排除了 `remote-connection` 的直接定位。需要核实的是切换后如何继续原操作，不能把整项远程连接列为缺失。
+ArkUI 已有地址、邀请链接、二维码和配对请求管理。桌面环境下原版可能省略远程连接分区，所以交接逻辑特意排除了 `remote-connection` 的直接定位。本次复查确认：随包 WebUI 在桌面载体（存在 `dshDesktop`）时直接不注册该分区，本应用作为 WebUI 壳时始终注入该全局；原生交接映射对 native→web 丢弃该分区，web→native 方向仍接受；切换入口在兼容分区为空时不显示入口且不会误切，原生分区自身可用。因此该项已闭环，无需映射到 WebUI。
 
 依据为 [远程连接面板](../entry/src/main/ets/desktop/DesktopRemoteConnection.ets) 与 [设置交接映射](../entry/src/main/ets/desktop/DesktopWorkspaceHandoff.ets) 的 `desktopCompatibilitySettingsSection`。
 
@@ -103,4 +103,4 @@ ArkUI 已有地址、邀请链接、二维码和配对请求管理。桌面环�
 
 - 本文是功能基线审计。未进行全功能真机遍历，未对手机壳层作同等覆盖。没有依据给出全局完成百分比。
 - 原版源码位置均相对本地随包目录 `dist/core/work/dsh-core-0.3.0-rc.4+dshm.51/node_modules/@deepseek-ai/`。原生可追溯到本仓库 `entry/src/main/ets/`。
-- 本地对照材料包括 `dist/acceptance/r809-match/summary.md`、`r810-device/focus-proof.json`、`r811-picker/measurements.json`、`r811-focus-device/`（设备布局、截图与构建校验）和 `r811-restore/`（普通包恢复校验），除首项外同在 `dist/acceptance/` 下。材料不随仓库发布。
+- 本地对照材料包括 `dist/acceptance/r809-match/summary.md`、`r810-device/focus-proof.json`、`r811-picker/measurements.json`、`r811-focus-device/`（设备布局、截图与构建校验）、`r811-restore/`（普通包恢复校验）和 `r812-merge/`（R812 平板构建日志与产物校验），除首项外同在 `dist/acceptance/` 下。材料不随仓库发布。
