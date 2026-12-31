@@ -218,10 +218,10 @@ export function judge(texts) {
   req(/Row\(\{ space: 6 \}\) \{ this\.Caption\(\{ disabled: false \}\) \}\s*\.key\('desktopAgentPresetLabel'\)\.accessibilityGroup\(true\)/.test(src),
     '需保留只读标签分支（desktopAgentPresetLabel）');
 
-  req(/interface DesktopAgentPresetChoice \{\s*id: string;\s*name\?: string;\s*description\?: string;\s*broken\?: string;\s*\}/.test(src),
-    '候选需按原协议携带可选 broken?: string');
-  req(/rows\.push\(\{ id: id, name: getString\(item, 'name'\), description: getString\(item, 'description'\),\s*broken: getString\(item, 'broken'\) \}\);/.test(src),
-    'roster 需正常读取 host 的 broken 字段');
+  req(/interface DesktopAgentPresetChoice \{\s*id: string;\s*name\?: string;\s*description\?: string;\s*broken\?: string;\s*isDefault\?: boolean;\s*\}/.test(src),
+    '候选需按原协议携带可选 broken?: string 与 isDefault?: boolean（默认预设兜底）');
+  req(/rows\.push\(\{ id: id, name: getString\(item, 'name'\), description: getString\(item, 'description'\),\s*broken: getString\(item, 'broken'\), isDefault: getBoolean\(item, 'isDefault'\) \}\);/.test(src),
+    'roster 需正常读取 host 的 broken 与 isDefault 字段');
   req(/return roster\?\.some\(\(preset: DesktopAgentPresetChoice\): boolean =>\s*preset\.id === 'cordis' && preset\.broken === undefined\);/.test(src),
     'Creator 可用性仅对 id=cordis 且 broken 未定义返回 true');
   // ── 令牌纪律 ────────────────────────────────────────────────
@@ -295,6 +295,7 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, '.fontSize(Fs.COMPACT)', '.fontSize(13)'), /字号应使用 Fs\.COMPACT/],
     [PICKER, rep(PICKER, "preset.id === 'cordis' && preset.broken === undefined", "preset.id === 'cordis'"), /Creator 可用性仅对/],
     [PICKER, rep(PICKER, "broken: getString(item, 'broken')", ''), /roster 需正常读取/],
+    [PICKER, rep(PICKER, ", isDefault: getBoolean(item, 'isDefault')", ''), /roster 需正常读取/],
   ];
 
   let missed = 0;

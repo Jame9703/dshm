@@ -432,7 +432,7 @@ export function DesktopComposerSkinLace($$: DesktopComposerSkinLaceProps) {
 @Component
 export struct DesktopConversationPane {
   private readonly stopSequence = new DesktopStopSequence();
-  host?: DesktopHostActions;
+  @Prop host: DesktopHostActions | undefined = undefined;
   cordis?: DesktopCordisRuntime;
   replyMedia?: DesktopReplyMedia;
   @Prop @Watch('onSnapshotChanged') snapshot: DesktopConversationSnapshot | undefined = undefined;
@@ -1522,12 +1522,16 @@ export struct DesktopConversationPane {
     const snapshot = this.snapshot;
     return !this.embedded && snapshot !== undefined && snapshot.subagent === undefined && !snapshot.loading &&
       !snapshot.running && snapshot.submissionEchoes.length === 0 && snapshot.queue.length === 0 &&
-      this.agentPresetSummary()?.blank === true;
+      this.blankSessionTranscript();
   }
 
   private showAgentPreset(): boolean {
-    return this.agentPresetId().length > 0 &&
-      (this.canSelectAgentPreset() || this.agentPresetSummary()?.blank === false);
+    // 空白会话（无任何轮次）用 snapshot 判定的 blankSessionTranscript，而不是会话摘要——
+    // 冷启动/新建的空白会话在 sessionSummaries 里常常还取不到行（projections 也没 agentPreset），
+    // 用摘要判定会把入口整块吞掉。与 WebUI AgentPresetSeat 对齐：会话起始屏无条件给出 chip。
+    if (this.blankSessionTranscript()) { return true; }
+    // 已有轮次：只在会话记录了预设时显示只读标签（保持原行为）。
+    return this.agentPresetId().length > 0;
   }
 
   aboutToAppear(): void {

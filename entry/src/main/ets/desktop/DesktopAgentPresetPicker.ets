@@ -1,4 +1,4 @@
-import { getArray, getString } from 'connection';
+import { getArray, getBoolean, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
@@ -13,6 +13,7 @@ interface DesktopAgentPresetChoice {
   name?: string;
   description?: string;
   broken?: string;
+  isDefault?: boolean;
 }
 
 interface DesktopPresetCaptionArgs {
@@ -32,7 +33,7 @@ class DesktopAgentPresetRosterRead {
         const id = getString(item, 'id');
         if (id) {
           rows.push({ id: id, name: getString(item, 'name'), description: getString(item, 'description'),
-            broken: getString(item, 'broken') });
+            broken: getString(item, 'broken'), isDefault: getBoolean(item, 'isDefault') });
         }
       }
       return rows;
@@ -88,7 +89,7 @@ function displayDescription(choice: DesktopAgentPresetChoice): ResourceStr {
 
 @Component
 export struct DesktopAgentPresetPicker {
-  host?: DesktopHostActions;
+  @Prop @Watch('hostChanged') host: DesktopHostActions | undefined = undefined;
   @Prop @Watch('sessionChanged') sessionId: string = '';
   @Prop @Watch('projectionChanged') presetId: string = '';
   @Prop @Watch('closeMenu') editable: boolean = false;
@@ -104,7 +105,13 @@ export struct DesktopAgentPresetPicker {
   aboutToAppear(): void {
     this.active = true;
     this.load();
+    // host 可能晚于首帧注入：短暂重试一次，避免首帧 host 为空导致 roster 永不加载。
+    if (this.host === undefined) {
+      setTimeout((): void => { this.load(); }, 1200);
+    }
   }
+
+  private hostChanged(): void { this.load(); }
 
   aboutToDisappear(): void {
     this.active = false;
@@ -129,7 +136,18 @@ export struct DesktopAgentPresetPicker {
     if (this.active && this.host === host && choices !== undefined) { this.choices = choices; }
   }
 
-  private currentId(): string { return this.accepted || this.presetId; }
+  private currentId(): string { return this.accepted || this.presetId || this.fallbackId(); }
+
+  /**
+   * 当前值缺失时的显示兜底：部署默认预设（isDefault），其次 roster 首项。
+   * 与 WebUI seat-store 的 fallback 一致——新会话 header 还没有 agentPreset（投影为 null）时，
+   * chip 仍显示部署默认预设名，而不是隐藏或显示空串。
+   */
+  private fallbackId(): string {
+    const preferred = this.choices.find((row: DesktopAgentPresetChoice): boolean => row.isDefault === true);
+    if (preferred !== undefined) { return preferred.id; }
+    return this.choices.length > 0 ? this.choices[0].id : '';
+  }
 
   private currentName(): ResourceStr {
     const id = this.currentId();
