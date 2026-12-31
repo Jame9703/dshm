@@ -509,10 +509,9 @@ export function judge(src) {
     !permRow.includes('this.onPermission(') && !permItems.includes('this.onPermission('),
     '权限菜单选择绕过 chooseFooterPermission(owner, version, row.value)（直接 onPermission 会跳过 canChoosePermission/consent）');
   const permRowLabel = methodBody(text, 'private permissionMenuRowLabel(');
-  need('PERM', permRowLabel.includes('(this.permissionLabel(row.value, row.title) || row.title) +') &&
-    permRowLabel.includes("(desktopWorkspaceWriteUnavailable(row.value) ? this.permissionUnavailableSuffix() : '')") &&
+  need('PERM', permRowLabel.includes('return this.permissionLabel(row.value, row.title) || row.title;') &&
     !permRow.includes('✓') && !permItems.includes('✓'),
-    '权限菜单行文案回退（无沙箱能力时只应追加不可用后缀，勾选不再用 ✓ 前缀）');
+    '权限菜单行文案回退（保留档位名称，限制由独立说明展示，勾选不再用 ✓ 前缀）');
   const consent = methodBody(text, 'private requiresPermissionConsent(');
   need('PERM', consent.includes("preset === 'danger-full-access' || preset === 'auto'"),
     '两风险档 consent 判据回退（danger-full-access / auto 必须都需确认）');
@@ -555,6 +554,7 @@ function main() {
   if (!process.argv.includes('--self-test')) { return; }
 
   const mutations = [
+    { name: '权限档位退回内部 ID', mutate: s => s.replace('return this.permissionLabel(row.value, row.title) || row.title;', 'return row.value;'), expect: /权限菜单行文案回退/ },
     {
       name: '正文 Stack 恒禁焦使新会话模型按钮无法还焦',
       mutate: s => s.replace('.focusable(!this.showTrajectory)', '.focusable(false)'),

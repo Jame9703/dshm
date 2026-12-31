@@ -139,7 +139,7 @@ export function evaluate(overrides = new Map()) {
   need(perm, /this\.problem \|\| !this\.currentModeUnavailable\(\)/, 'PERM_LIMIT', '不可用模式也必须保留保存失败提示');
   need(perm, /if \(this\.currentModeUnavailable\(\)\) \{\s*this\.WorkspaceLimit\(\)/, 'PERM_LIMIT', '缺少命令受限提示');
   need(perm, /desktop_default_permission_limit_show[\s\S]*?this\.limitExpanded = !this\.limitExpanded[\s\S]*?if \(this\.limitExpanded\)[\s\S]*?desktop_sandbox_workspace_unavailable_desc/, 'PERM_LIMIT', '权限说明必须可展开查看完整限制');
-  need(perm, /label: this\.optionText\(option\) \+ \(unavailable \? this\.unavailableSuffix\(\) : ''\)/, 'PERM_LIMIT', '菜单必须在选择前标注限制');
+  need(perm, /label: this\.optionText\(option\),/, 'PERM_LIMIT', '菜单应保留简短档名，限制另行说明');
   need(perm, /this\.selectorHovered && this\.canChooseDefault\(\) \? \$r\('app\.color\.desktop_surface_hover'\)/, 'PERM_HOVER', '默认权限悬停不得作用到禁用按钮');
   try { checkGroupStates(sg, theme); } catch (error) { bad('SG_STATE', error.message); }
 
@@ -222,6 +222,7 @@ function selfTest() {
   expectRed('general-duplicate', 'SG_DUPLICATE', SG, s => s + '\nDesktopLanguagePreference({})');
   expectRed('permission-only', 'SG_STATE', SG, s => s.replace('return (this.desktopShortcuts && this.permissionServed) || ', 'return '));
   expectRed('theme-trailing-divider', 'SG_STATE', THEME, s => s.replace('if (!this.expanded) { return false; }', 'if (!this.expanded) { return true; }'));
+  expectRed('risk-label', 'PERM_LIMIT', PERM, s => s.replace('label: this.optionText(option),', 'label: option.id,'));
   expectRed('risk-hidden', 'PERM_LIMIT', PERM, s => s.replace('this.WorkspaceLimit()', ''));
   expectRed('risk-no-details', 'PERM_LIMIT', PERM, s => s.replace('desktop_sandbox_workspace_unavailable_desc', 'desktop_default_permission_description'));
   expectRed('narrow-gutter', 'SG_WIDTH', SG, s => s.replace('result.matches ? 16 : 48', '48'));

@@ -382,19 +382,19 @@ export function judge(src) {
 
   // J. AgentPresetPicker。
   const agent = src.agentPicker || '';
-  const agentTrigger = slice(agent, "}.key('desktopAgentPresetPicker')", ['.bindMenu(']);
+  const agentTrigger = slice(agent, "}.key('desktopAgentPresetPicker')", ['.bindPopup(']);
   requireBoth(problems, 'J: 预设触发器', agentTrigger);
   if (!/\.enabled\(!this\.pickerDisabled\(\)\)/.test(agentTrigger) ||
     !/\.accessibilitySelected\(this\.open\)/.test(agentTrigger) ||
     !/\.hoverEffect\(HoverEffect\.None\)/.test(agentTrigger)) {
     problems.push('J: 预设触发器 disabled/展开态/hover 策略回退');
   }
-  const agentMenu = slice(agent, "MenuItem({ content: desktopAgentPresetName(choice.id, choice.name), labelInfo: displayDescription(choice) })", ['.onChange(']);
+  const agentMenu = slice(agent, 'private PresetPanel()', ['private Caption(']);
   requireBoth(problems, 'J: 预设菜单行', agentMenu);
   if (/HoverEffect\.Auto/.test(agent)) {
     problems.push('J: 预设触发器不得回退 HoverEffect.Auto');
   }
-  if (!/\.bindMenu\(this\.open, this\.PresetMenu, this\.menuOptions\(\)\)/.test(agent) ||
+  if (!/\.bindPopup\(this\.open, this\.menuOptions\(\)\)/.test(agent) ||
     !/host\.call\('agentPresets\/select'/.test(agent)) {
     problems.push('J: 预设菜单绑定或 agentPresets/select 写回回退');
   }
@@ -535,8 +535,8 @@ if (process.argv.includes('--self-test')) {
       ".padding({ left: 8, right: 8 }).borderRadius(Radius.S).focusOnTouch(false).focusBox(desktopFocusBox())",
       ".padding({ left: 8, right: 8 }).borderRadius(Radius.S).focusOnTouch(false)"), /触发器.*focusBox/],
     ['预设菜单行去掉 focusBox', () => mutate(texts, 'agentPicker',
-      ".focusBox(desktopFocusBox()).focusOnTouch(false)\n          .onChange((): void => { this.select(choice); })",
-      ".focusOnTouch(false)\n          .onChange((): void => { this.select(choice); })"), /预设菜单行.*focusBox/],
+      ".focusBox(desktopFocusBox()).focusOnTouch(false)\n          .key('desktopAgentPreset-' + choice.id)",
+      ".focusOnTouch(false)\n          .key('desktopAgentPreset-' + choice.id)"), /预设菜单行.*focusBox/],
     ['预设触发器回退 HoverEffect.Auto', () => mutate(texts, 'agentPicker',
       ".hoverEffect(HoverEffect.None)", ".hoverEffect(HoverEffect.Auto)"), /HoverEffect\.Auto/]
   ];

@@ -107,21 +107,24 @@ export struct DesktopAgentPresetPicker {
   private readonly panelMaterial = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
   private active: boolean = false;
   private version: number = 0;
+  private rosterVersion: number = 0;
 
   aboutToAppear(): void {
     this.active = true;
     this.load();
-    // host 可能晚于首帧注入：短暂重试一次，避免首帧 host 为空导致 roster 永不加载。
-    if (this.host === undefined) {
-      setTimeout((): void => { this.load(); }, 1200);
-    }
   }
 
-  private hostChanged(): void { this.load(); }
+  // host 晚于首帧时由 @Watch 加载，不重复安排延迟读取。
+  private hostChanged(): void {
+    this.sessionChanged();
+    this.choices = [];
+    this.load();
+  }
 
   aboutToDisappear(): void {
     this.active = false;
-    this.version++;
+    this.rosterVersion++;
+    this.sessionChanged();
   }
 
   private sessionChanged(): void {
@@ -133,13 +136,21 @@ export struct DesktopAgentPresetPicker {
 
   private projectionChanged(): void { this.accepted = ''; }
 
-  private closeMenu(): void { this.open = false; }
+  private closeMenu(): void {
+    this.open = false;
+    this.presetHoverId = '';
+  }
 
   private async load(): Promise<void> {
     const host = this.host;
-    if (host === undefined) { return; }
+    const request = ++this.rosterVersion;
+    if (!this.active || host === undefined) { return; }
     const choices = await readPresetRoster(host);
-    if (this.active && this.host === host && choices !== undefined) { this.choices = choices; }
+    if (!this.active || request !== this.rosterVersion || this.host !== host ||
+      choices === undefined || choices === this.choices) { return; }
+    const count = this.open ? this.available().length : 0;
+    this.choices = choices;
+    if (this.open && this.available().length !== count) { this.closeMenu(); }
   }
 
   private currentId(): string { return this.accepted || this.presetId || this.fallbackId(); }
@@ -158,8 +169,6 @@ export struct DesktopAgentPresetPicker {
   private currentName(): ResourceStr {
     const id = this.currentId();
     const choice = this.choices.find((row: DesktopAgentPresetChoice): boolean => row.id === id);
-    // 只读投影（非 editable）不会加载候选表，choices 为空时这里曾直接回 id，
-    // 于是内置预设显示成裸 "standard"；内置 id 应当同样走本地化表。
     return desktopAgentPresetName(id, choice?.name);
   }
 
@@ -202,11 +211,12 @@ export struct DesktopAgentPresetPicker {
   }
 
   private async select(choice: DesktopAgentPresetChoice): Promise<void> {
+    if (!this.open) { return; }
     this.closeMenu();
     const host = this.host;
     const owner = this.sessionId;
     if (!owner || !this.active || !this.editable || this.busy || host === undefined || this.currentId() === choice.id ||
-        !desktopPresetVisible(choice.id, choice.name, this.developerTools)) { return; }
+        !this.available().some((item: DesktopAgentPresetChoice): boolean => item.id === choice.id)) { return; }
     this.busy = true;
     this.hovered = false;
     const version = ++this.version;
@@ -228,38 +238,42 @@ export struct DesktopAgentPresetPicker {
   // 「按下色」直接复用 Button 的系统按压效果，从而与其完全一致；悬停仍用 desktop_surface_hover。
   @Builder
   private PresetPanel() {
-    Column({ space: 4 }) {
-      ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
-        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          Row({ space: 8 }) {
-            Column({ space: 2 }) {
-              Text(desktopAgentPresetName(choice.id, choice.name))
-                .fontSize(Fs.SECONDARY).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontWeight(FontWeight.Regular)
-                .fontColor($r('app.color.desktop_surface_label_primary'))
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-              Text(displayDescription(choice))
-                .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_BADGE_LINE)
-                .fontColor($r('app.color.desktop_surface_label_caption'))
-                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            if (this.currentId() === choice.id) {
-              Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
-                .colorFilter($r('app.color.desktop_surface_label_primary')).draggable(false).flexShrink(0)
-            }
-          }.width('100%').alignItems(VerticalAlign.Center)
-        }
-        .width('100%').constraintSize({ minHeight: 48 })
-        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-        .borderRadius(Radius.M)
-        .hoverEffect(HoverEffect.None)
-        .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
-        .onHover((hovering: boolean): void => { this.presetHoverId = hovering ? choice.id : ''; })
-        .onClick((): void => { this.select(choice); })
-        .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
-        .key('desktopAgentPreset-' + choice.id)
-      }, (choice: DesktopAgentPresetChoice): string => choice.id)
-    }
-    .width(360).padding(8)
+    Scroll() {
+      Column({ space: 4 }) {
+        ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(desktopAgentPresetName(choice.id, choice.name))
+                  .fontSize(Fs.SECONDARY).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontWeight(FontWeight.Regular)
+                  .fontColor($r('app.color.desktop_surface_label_primary'))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                Text(displayDescription(choice))
+                  .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_BADGE_LINE)
+                  .fontColor($r('app.color.desktop_surface_label_caption'))
+                  .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              if (this.currentId() === choice.id) {
+                Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
+                  .colorFilter($r('app.color.desktop_surface_label_primary')).draggable(false).flexShrink(0)
+              }
+            }.width('100%').alignItems(VerticalAlign.Center)
+          }
+          .width('100%').constraintSize({ minHeight: 48 })
+          .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+          .borderRadius(Radius.M)
+          .hoverEffect(HoverEffect.None)
+          .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+          .onHover((hovering: boolean): void => {
+            if (hovering && this.open) { this.presetHoverId = choice.id; }
+            else if (this.presetHoverId === choice.id) { this.presetHoverId = ''; }
+          })
+          .onClick((): void => { this.select(choice); })
+          .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
+          .key('desktopAgentPreset-' + choice.id)
+        }, (choice: DesktopAgentPresetChoice): string => JSON.stringify([choice.id, choice.name, choice.description]))
+      }.width('100%')
+    }.width(360).padding(8).scrollBar(BarState.Auto)
     // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致）。
   }
 
@@ -299,7 +313,7 @@ export struct DesktopAgentPresetPicker {
           .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
           .enabled(!this.pickerDisabled()).onClick((): void => {
             this.open = !this.open;
-            if (this.open) { this.load(); }
+            if (this.open) { this.load(); } else { this.closeMenu(); }
           })
           .bindPopup(this.open, this.menuOptions())
         }

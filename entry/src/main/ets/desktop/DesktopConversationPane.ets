@@ -3479,13 +3479,7 @@ export struct DesktopConversationPane {
     return localized.length > 0 ? localized : hostDescription;
   }
 
-  /** 本地化后缀：这一档在本机等于「命令与终端都跑不起来」（见 DesktopSandboxCapacity）。 */
-  private permissionUnavailableSuffix(): string {
-    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(
-      $r('app.string.desktop_sandbox_menu_workspace_unavailable').id) ?? '';
-  }
-
-  /** 输入卡上的权限药丸文案；当前档不可用时同样带上原因。 */
+  /** 输入卡上的权限药丸文案。受限原因由说明区提供。 */
   private permissionPillLabel(): string {
     const current = this.snapshot?.permission;
     const title = this.snapshot?.permissions.find((row: DesktopPermissionOption): boolean =>

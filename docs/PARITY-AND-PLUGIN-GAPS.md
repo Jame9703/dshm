@@ -1050,3 +1050,11 @@ R194 已有平板添加菜单开合和返回的冒烟记录。R196–R201 已补
 - R814：`table` 从 `HARD_TAGS` 移出并受控投影（`section` + 拍平 thead/tbody/tfoot + `tr`→`list-item` + caption/td/th 文本与子控件），上限 32 行/16 列/128 单元格/2048 扫描；嵌套表格、超限、contenteditable、`role=grid` 等仍整页回退。门禁 r51 23 变异、r57 90 变异通过。
 - R815：可见或 label 关联的 `input[type=file]` 投影为 `button`（aria/label/相邻文本命名，保留禁用态，click 调用真实 `input.click()`，不伪造选择）；危险属性（capture/webkitdirectory 等）仍回退；兼容镜像覆盖时 `canOpenFileSelector` 放行既有系统选择器路径且仍仅允许 FileOpen/FileOpenMultiple。门禁 r51 27 变异、r57 95 变异、r54 108 变异、native-plugin-surface 新增选择器约束变异均通过。
 - 核心重打并放置 sha256 `96806e7a77289776e7a4a15376a63a44ddb8b460a32b5ba23e9d600710abf2aa`（21,977 条目）；`check-resfile-core-zip`、`assert-resfile-sync`（58 件）、`check-core-openharmony-patches`（279 通过）通过。平板覆盖安装后核心重新解包，设备 stamp 与 sha256 一致，Host 启动 `ok=true`（`dist/acceptance/r814-compat/`）；未安装带表格/文件输入的未修改第三方探针，真机镜像正例与文件选择器弹出/取消/选中写回仍待验。
+
+
+**R816 新会话预设菜单与权限说明**
+
+- 预设长列表支持滚动，继续使用工作区弹层的系统材质、圆角和按压反馈。关闭菜单会清除行悬停状态，前一行迟到的移出事件不能抹掉下一行的高亮。同一标识的名称或说明变化时刷新行内容。
+- 切换宿主时立即清空旧名单、选择结果和忙碌状态。通过宿主变更回调加载名单，移除首帧延时重试。当前请求以外的迟到名单和已移除选项不再生效。
+- 清理两处权限菜单不用的后缀方法，保留当前档位受限说明和风险确认。定向检查覆盖预设选择器、键盘焦点、菜单度量、权限说明与无用代码。三个 ArkTS 文件检查无错误，tablet 和 default 调试包构建与设备类型核对通过。证据见 `dist/acceptance/r816-picker`。
+- [ ] 待真机验证超长名单末项可达、鼠标连续划过和跨宿主切换。本次未覆盖设备上现有的 2in1 QA 包，未重跑全量门禁。

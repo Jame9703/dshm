@@ -67,12 +67,6 @@ export struct DesktopPermissionDefault {
     return this.writable && !this.loading && !this.saving && !this.confirming && this.view !== undefined && this.view.options.length > 0;
   }
 
-  /** 选择前在菜单标注命令限制，选中后在该行提供完整说明。 */
-  private unavailableSuffix(): string {
-    return this.getUIContext().getHostContext()?.resourceManager.getStringSync(
-      $r('app.string.desktop_sandbox_menu_workspace_unavailable').id) ?? '';
-  }
-
   private optionText(option: DesktopPermissionDefaultOption): string {
     const label = optionLabel(option);
     if (typeof label === 'string') { return label; }

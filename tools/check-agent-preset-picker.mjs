@@ -24,6 +24,9 @@
  *
  * 退出码：0 通过；1 判红；3 自检变异体没判红或变异锚点未命中。
  */
+import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -131,6 +134,8 @@ export function judge(texts) {
   const chain = triggerChain(src);
   const caption = captionSection(src);
   const menu = presetMenuSection(src);
+  req(menu.includes('Scroll() {') && menu.includes('.scrollBar(BarState.Auto)'), '长名单必须可滚动');
+  req(src.includes('request !== this.rosterVersion ||') && src.includes('this.rosterVersion++;'), '名单迟到回调必须失效');
   const select = selectSection(src);
   const colorFn = blockOf(src, 'private captionColor(');
   const disabledFn = blockOf(src, 'private pickerDisabled(');
@@ -228,7 +233,8 @@ export function judge(texts) {
     '预设项需用 Button(type Normal, TEXTUAL) 包裹（与工作区下拉同款，按下色一致）');
   req(/\.backgroundColor\(this\.presetHoverId === choice\.id \? \$r\('app\.color\.desktop_surface_hover'\) : Color\.Transparent\)/.test(menu),
     '悬停项需浅灰圆角底（desktop_surface_hover，与工作区下拉一致）');
-  req(/\.onHover\(\(hovering: boolean\): void => \{ this\.presetHoverId = hovering \? choice\.id : ''; \}\)/.test(menu),
+  req(menu.includes('if (hovering && this.open) { this.presetHoverId = choice.id; }') &&
+    menu.includes("else if (this.presetHoverId === choice.id) { this.presetHoverId = ''; }"),
     '需用 presetHoverId 记录悬停项');
 
 
@@ -272,7 +278,76 @@ function load() {
   return out;
 }
 
+// Exercise the real component methods with deferred Host replies, without starting a session.
+async function replayPicker(src) {
+  const from = src.indexOf('  aboutToAppear(): void');
+  const until = src.indexOf('  private currentName()', from);
+  const select = src.slice(src.indexOf('  private async select('), src.indexOf('  @Builder\n  private PresetPanel()'));
+  const hover = src.match(/\.onHover\(\(hovering: boolean\): void => \{([\s\S]*?)\n\s*\}\)/);
+  assert.ok(from > 0 && until > from && select && hover);
+  const code = stripTypeScriptTypes('class Picker {\n' + src.slice(from, until) +
+    src.slice(src.indexOf('  private available()'), src.indexOf('  private pickerDisabled()')) +
+    select + '\nhover(choice, hovering) {' + hover[1] + '}\n}\nPicker');
+  const reads = [];
+  const Picker = runInNewContext(code, {
+    readPresetRoster: () => new Promise(resolve => reads.push(resolve)),
+    desktopPresetVisible: () => true,
+  });
+  let resolveSelect;
+  const a = { call: () => new Promise(resolve => { resolveSelect = resolve; }) };
+  const p = Object.assign(new Picker(), { version: 0, rosterVersion: 0, sessionId: 'one',
+    choices: [], editable: true, presetId: 'one', host: a });
+  const first = { id: 'one' }, second = { id: 'two' };
+  p.aboutToAppear();
+  reads.shift()([first, second]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.choices.length, 2);
+  p.open = true;
+  p.hover(first, true);
+  p.hover(second, true);
+  p.hover(first, false);
+  assert.equal(p.presetHoverId, 'two');
+  const pending = p.select(second);
+  assert.equal(p.presetHoverId, '');
+  assert.equal(p.busy, true);
+  p.host = {};
+  p.hostChanged();
+  assert.equal(p.busy, false);
+  assert.equal(p.choices.length, 0);
+  p.host = a;
+  p.hostChanged();
+  const stale = reads.shift();
+  reads.shift()([first]);
+  stale([second]);
+  resolveSelect({ ok: true, value: 'two' });
+  await pending;
+  assert.equal(p.accepted, '');
+  assert.equal(p.choices[0].id, 'one');
+  // 同一宿主的旧请求不能覆盖刚收到的新名单。
+  const early = p.load(), late = p.load();
+  const oldReply = reads.shift();
+  reads.shift()([second]);
+  await late;
+  oldReply([first]);
+  await early;
+  assert.equal(p.choices[0].id, 'two');
+  p.open = true;
+  const refresh = p.load();
+  reads.shift()([]);
+  await refresh;
+  assert.equal(p.open, false);
+  p.open = true;
+  await p.select(second);
+  assert.equal(p.busy, false, 'removed choices cannot be submitted');
+  const last = p.load();
+  p.aboutToDisappear();
+  reads.shift()([second]);
+  await last;
+  assert.equal(p.choices.length, 0);
+}
+
 const texts = load();
+await replayPicker(texts[PICKER]);
 const problems = judge(texts);
 if (problems.length) {
   for (const p of problems) console.error(p);
@@ -283,6 +358,9 @@ console.log('PASS agent-preset-picker（度量 13/20/500/28/8/radius-sm/gap4/54.
 if (process.argv.includes('--self-test')) {
   const rep = (file, from, to) => (all) => ({ ...all, [file]: all[file].replace(from, to) });
   const mutations = [
+    [PICKER, rep(PICKER, "else if (this.presetHoverId === choice.id)", "else"), /记录悬停项/],
+    [PICKER, rep(PICKER, "Scroll() {", "Stack() {"), /长名单/],
+    [PICKER, rep(PICKER, "request !== this.rosterVersion ||", ""), /名单迟到/],
     [PICKER, rep(PICKER, '.height(28).constraintSize', '.height(30).constraintSize'), /高度应为 28/],
     [PICKER, rep(PICKER, 'constraintSize({ minWidth: 54, maxWidth: 240 })', "constraintSize({ minWidth: 54, maxWidth: '100%' })"), /54 下限 \/ 240 上限/],
     [PICKER, rep(PICKER, '.padding({ left: 8, right: 8 })', '.padding({ left: 6, right: 6 })'), /左右内边距应为 8/],
@@ -310,14 +388,14 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, '.focusOnTouch(false).focusBox(desktopFocusBox())', '.focusBox(desktopFocusBox())'), /focusOnTouch\(false\)/],
     [PICKER, rep(PICKER, '.focusOnTouch(false).focusBox(desktopFocusBox())', '.focusOnTouch(false)'), /focusBox\(desktopFocusBox\(\)\)/],
     [PICKER, rep(PICKER, "import { desktopFocusBox } from './DesktopFocus';\n", ''), /未导入共享 desktopFocusBox/],
-    [PICKER, rep(PICKER, '.focusBox(desktopFocusBox()).focusOnTouch(false)\n        .key(', '.focusOnTouch(false)\n        .key('), /键盘焦点环或 key/],
+    [PICKER, rep(PICKER, '.focusBox(desktopFocusBox()).focusOnTouch(false)\n          .key(', '.focusOnTouch(false)\n          .key('), /键盘焦点环或 key/],
     [PICKER, rep(PICKER, '.accessibilityGroup(true).accessibilitySelected(this.open)', '.accessibilitySelected(this.open)'), /accessibilityGroup\(true\)/],
     [PICKER, rep(PICKER, '.accessibilitySelected(this.open)', '.accessibilitySelected(false)'), /accessibilitySelected\(this\.open\)/],
     [PICKER, rep(PICKER, 'desktop_a11y_agent_preset_picker', 'desktop_agent_preset_standard'), /desktop_a11y_agent_preset_picker/],
     [PICKER, rep(PICKER, 'this.open = !this.open;\n            if (this.open) { this.load(); }', 'this.open = true;'), /onClick 需切换/],
     [PICKER, rep(PICKER, '.bindPopup(this.open, this.menuOptions())', ''), /bindPopup\(this\.open/],
     [PICKER, rep(PICKER, "this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent", 'Color.Transparent'), /悬停项需浅灰/],
-    [PICKER, rep(PICKER, 'buttonStyle: ButtonStyleMode.TEXTUAL }) {\n          Row({ space: 8 })', 'buttonStyle: ButtonStyleMode.EMPHASIZED }) {\n          Row({ space: 8 })'), /Button\(type Normal, TEXTUAL\)/],
+    [PICKER, rep(PICKER, 'buttonStyle: ButtonStyleMode.TEXTUAL }) {\n            Row({ space: 8 })', 'buttonStyle: ButtonStyleMode.EMPHASIZED }) {\n            Row({ space: 8 })'), /Button\(type Normal, TEXTUAL\)/],
     [PICKER, rep(PICKER, "Image($r('app.media.dsh_dock_check')).width(14).height(14)", "Image($r('app.media.dsh_dock_check')).width(12).height(12)"), /尾部勾/],
     [PICKER, rep(PICKER, "import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_TYPE_BADGE_LINE/],
     [PICKER, rep(PICKER, '.padding({ left: 16, right: 16, top: 12, bottom: 12 })', '.padding({ left: 12, right: 12, top: 12, bottom: 12 })'), /项内边距应为 16\/12/],
