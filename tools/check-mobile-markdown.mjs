@@ -43,6 +43,10 @@ function verifyInlineOffset(map) {
     assert.equal(map(raw,spans,offset),-1,String(offset));
   }
   assert.equal(map(raw,parseInline(raw+'changed'),raw.indexOf('末尾')),-1);
+  const cmd=String.raw`printf '%s\n' C:\Users\测试\a.txt 空\ 格`;
+  assert.equal(parseInline(cmd).map(s=>s.text).join(''),cmd);
+  assert.equal(map(cmd,parseInline(cmd),cmd.indexOf('a.txt')),cmd.indexOf('a.txt'));
+  assert.equal(parseInline('\\*demo\\*').map(s=>s.text).join(''),'*demo*');
   const escaped='prefix \\* sample';
   assert.equal(map(escaped,parseInline(escaped),escaped.indexOf('sample')),7+2);
   assert.equal(map('**x** **x**',parseInline('**x** **x**'),8),2);

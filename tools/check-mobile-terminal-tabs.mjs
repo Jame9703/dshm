@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'MoreEntry', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'TerminalOptions', 'build']);
+const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'MoreEntry', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'TerminalOptions', 'TerminalFind', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -92,7 +92,7 @@ function buildHarness(source, sandbox) {
   const methods = extractMethods(source);
   for (const name of [
     'release', 'startTerminal', 'selectTab', 'closeActive', 'confirmRename', 'onClientChanged', 'removeTab', 'syncTab',
-    'revealTab', 'showHistoryToolbar', 'optionsOpen', 'openOptions', 'leaveOptions', 'onPageChanged'
+    'revealTab', 'showHistoryToolbar', 'optionsOpen', 'findOpen', 'closeFind', 'openOptions', 'leaveOptions', 'onPageChanged'
   ]) {
     assert.ok(methods.some(m => new RegExp('\\b' + name + '\\(').test(m)), 'panel missing ' + name);
   }
@@ -1265,7 +1265,7 @@ function verifyStatic(source, table) {
   assert.match(source, /private optionsOpen\(\): boolean \{\s*return this\.page === 'terminalOptions';\s*\}/, 'more page predicate');
   assert.match(source, /private openOptions\(\): void \{\s*if \(this\.renaming\) return;\s*this\.page = 'terminalOptions';\s*\}/, 'more entry guard');
   assert.match(source, /private leaveOptions\(\): void \{\s*if \(!this\.optionsOpen\(\)\) return;\s*if \(this\.editingId\.length > 0\) \{ this\.cancelRename\(\); \}\s*this\.page = '';\s*\}/, 'more back restores main view');
-  assert.match(source, /private onPageChanged\(\): void \{\s*if \(this\.optionsOpen\(\)\) return;\s*if \(this\.editingId\.length > 0\) \{ this\.cancelRename\(\); \}\s*this\.hideShells\(\);\s*\}/, 'external page change closes editors and shells');
+  assert.match(source, /private onPageChanged\(\): void \{[\s\S]*?this\.findPage = undefined;[\s\S]*?if \(this\.optionsOpen\(\)\) return;\s*if \(this\.editingId\.length > 0\) \{ this\.cancelRename\(\); \}\s*this\.hideShells\(\);\s*\}/, 'external page change closes editors and shells');
   const more = sliceBlock(source, 'MoreEntry() {');
   assert.match(more, /\.enabled\(!this\.renaming\)/, 'more entry disabled while renaming');
   assert.match(more, /accessibilityText\(\$r\('app\.string\.mobile_terminal_more_accessibility'\)\)/, 'more entry accessibility');
@@ -1289,7 +1289,7 @@ function verifyStatic(source, table) {
   assert.match(buildBlock, /this\.MoreEntry\(\)/, 'more entry reachable with and without tabs');
   assert.match(buildBlock, /this\.TerminalOptions\(\)/, 'more view mounted in panel');
   assert.match(buildBlock, /\.opacity\(this\.optionsOpen\(\) \? 0 : 1\)/, 'main view fades behind more page');
-  assert.match(buildBlock, /\.hitTestBehavior\(this\.optionsOpen\(\) \? HitTestMode\.BLOCK_DESCENDANTS : HitTestMode\.Default\)/, 'main view blocks input behind more page');
+  assert.match(buildBlock, /\.hitTestBehavior\(this\.optionsOpen\(\) \|\| this\.findOpen\(\) \? HitTestMode\.BLOCK_DESCENDANTS : HitTestMode\.Default\)/, 'main view blocks input behind more page');
   assert.match(buildBlock, /\.clip\(true\)/, 'sliding views stay clipped');
   assert.match(options, /\.opacity\(this\.optionsOpen\(\) \? 1 : 0\)/, 'more page hidden until opened');
   assert.match(options, /\.hitTestBehavior\(this\.optionsOpen\(\) \? HitTestMode\.Default : HitTestMode\.BLOCK_DESCENDANTS\)/, 'hidden more page blocks input');

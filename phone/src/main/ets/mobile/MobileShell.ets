@@ -8854,6 +8854,9 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_add_scan'));
     }
     if (this.sheet === 'terminal') {
+      if (this.panelPage === 'terminalFind') {
+        return localized(getContext(this), $r('app.string.mobile_terminal_find'));
+      }
       if (this.panelPage === 'terminalOptions') {
         return localized(getContext(this), $r('app.string.mobile_sheet_page_terminal_options'));
       }
@@ -9308,6 +9311,11 @@ export struct MobileShell {
         return true;
       }
       return false;
+    }
+    if (this.sheet === 'terminal' && this.panelPage === 'terminalFind') {
+      this.getUIContext().getFocusController().clearFocus();
+      this.panelPage = '';
+      return true;
     }
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
       this.panelPage = '';
@@ -31504,6 +31512,7 @@ export struct MobileShell {
     if (this.sheet === 'files' && this.panelPage === 'fileTools') {
       return Math.min(590, Math.max(210, this.fileToolsHeight + 126));
     }
+    if (this.sheet === 'terminal' && this.panelPage === 'terminalFind') { return SheetSize.LARGE; }
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
       return Math.min(620, Math.max(242, this.terminalOptionsHeight + 136));
     }
@@ -32400,7 +32409,7 @@ export struct MobileShell {
           // 模型与权限选择占满原键盘区域，文字编辑面板仍需避让输入法。
           keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission' || this.sheet === 'modelHelp'
             ? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' || this.sheet === 'planPreview' ||
-              this.sheet === 'sentDocument' || this.sheet === 'files'
+              this.sheet === 'sentDocument' || this.sheet === 'files' || (this.sheet === 'terminal' && this.panelPage === 'terminalFind')
               ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'goal' || this.sheet === 'sessionGoal' || this.sheet === 'officeReveal' || this.sheet === 'turnQueue' ? SheetKeyboardAvoidMode.RESIZE_ONLY
             : this.sheet === 'terminal' || this.sheet === 'historyImage'

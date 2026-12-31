@@ -259,6 +259,7 @@ export struct MobileFileReader {
   @Prop sent: boolean = false;
   @Prop pdfOwner: string = '';
   @Prop searchOnly: boolean = false;
+  @Prop terminalSearch: boolean = false;
   @Prop @Watch('onToolsPage') toolsOpen: boolean = false;
   onToolsHeight?: (height: number) => void;
   onTools: (open: boolean) => void = (_open: boolean): void => {};
@@ -556,7 +557,8 @@ export struct MobileFileReader {
   FindBar() {
     Column({ space: 4 }) {
       Row({ space: 2 }) {
-        TextInput({ text: this.findTerm, placeholder: this.searchOnly ? $r('app.string.mobile_plan_find_hint') : $r('app.string.mobile_find_file') })
+        TextInput({ text: this.findTerm, placeholder: this.terminalSearch ? $r('app.string.mobile_terminal_find_hint') :
+          this.searchOnly ? $r('app.string.mobile_plan_find_hint') : $r('app.string.mobile_find_file') })
           .id('mobile-file-find').layoutWeight(1).height(38).fontSize(14)
           .fontColor(Light.TEXT).backgroundColor(Light.SURFACE_ALT)
           .maxLength(256).enterKeyType(EnterKeyType.Search)
@@ -1003,6 +1005,11 @@ export struct MobileFileReader {
         .width('100%')
         .layoutWeight(1)
         .cachedCount(4)
+        .onAreaChange((before: Area, after: Area): void => {
+          if (this.terminalSearch && this.finding && this.matchRow >= 0 && before.height !== after.height) {
+            this.scrollMatch();
+          }
+        })
         .scrollBar(BarState.Auto)
         .borderRadius(13)
         .backgroundColor(Light.PRESS_BG)

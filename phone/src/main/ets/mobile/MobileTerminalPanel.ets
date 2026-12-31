@@ -1,6 +1,9 @@
 import { runColor } from './MobileAnsi';
 import type { CommandRun } from './MobileAnsi';
 import { MobileSheetActions } from './MobileSheetActions';
+import { PreviewKind } from 'appstate';
+import type { FilePreview } from 'appstate';
+import { MobileFileReader } from './MobileWorkspace';
 import { FrameCallback, curves } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
@@ -124,6 +127,7 @@ export struct MobileTerminalPanel {
   @State private phase: string = 'idle';
   @State private screenSize: string = '';
   @State private transcript: string = '';
+  @State private findPage: FilePreview | undefined = undefined;
   @State private runs: CommandRun[] = [];
   @State private directory: string = '';
   @State private line: string = '';
@@ -239,7 +243,7 @@ export struct MobileTerminalPanel {
 
   private async returnToAgent(confirmed: boolean): Promise<void> {
     const tab = this.activeTab();
-    if (!tab?.agentId || !tab.client || !this.canMinimize() || this.waiting ||
+    if (this.findOpen() || !tab?.agentId || !tab.client || !this.canMinimize() || this.waiting ||
       !this.returnable || (confirmed && this.confirmReturn !== tab.id)) { return; }
     const client = tab.client;
     this.confirmReturn = '';
@@ -270,7 +274,46 @@ export struct MobileTerminalPanel {
     this.page = '';
   }
 
+  private findOpen(): boolean {
+    return this.page === 'terminalFind' && this.findPage !== undefined;
+  }
+
+  private openFind(): void {
+    if (this.renaming || this.editingId.length > 0 || this.transcript.length === 0) return;
+    const text: string = this.transcript;
+    this.cancelFit();
+    if (this.alive) { this.getUIContext().getFocusController().clearFocus(); }
+    const page: FilePreview = {
+      path: 'terminal.txt', name: 'terminal.txt', kind: PreviewKind.TEXT, text: text,
+      language: '', size: text.length, truncated: false, note: ''
+    };
+    this.findPage = page;
+    this.page = 'terminalFind';
+  }
+
+  private closeFind(): void {
+    if (this.page === 'terminalFind') this.page = '';
+    if (this.findPage === undefined) return;
+    if (this.alive) { this.getUIContext().getFocusController().clearFocus(); }
+    this.findPage = undefined;
+    if (this.alive) { this.scheduleFit(); }
+  }
+
+  private findSource(): FilePreview {
+    const page: FilePreview | undefined = this.findPage;
+    return page === undefined ? {
+      path: 'terminal.txt', name: 'terminal.txt', kind: PreviewKind.TEXT, text: '', language: '',
+      size: 0, truncated: false, note: ''
+    } : page;
+  }
+
   private onPageChanged(): void {
+    if (this.page === 'terminalFind') return;
+    if (this.findPage !== undefined) {
+      if (this.alive) { this.getUIContext().getFocusController().clearFocus(); }
+      this.findPage = undefined;
+      if (this.alive) { this.scheduleFit(); }
+    }
     if (this.optionsOpen()) return;
     if (this.editingId.length > 0) { this.cancelRename(); }
     this.hideShells();
@@ -281,6 +324,7 @@ export struct MobileTerminalPanel {
     if (this.editingId) { this.cancelRename(); return false; }
     if (this.confirmReturn) { this.confirmReturn = ''; return false; }
     if (this.shellMode) { this.hideShells(); return false; }
+    if (this.findPage !== undefined || this.page === 'terminalFind') { this.closeFind(); return false; }
     if (!this.tabs.length) { return true; }
     return this.park();
   }
@@ -288,7 +332,7 @@ export struct MobileTerminalPanel {
   private park(): boolean {
     const shelf = this.shelf;
     if (!shelf || shelf.tabs.length || !this.tabs.length || this.renaming ||
-      this.editingId.length || !this.canMinimize()) { return false; }
+      this.editingId.length || this.findPage !== undefined || !this.canMinimize()) { return false; }
     this.cancelFit();
     this.tabScrollToken++;
     for (const tab of this.tabs) { tab.notify = undefined; }
@@ -340,6 +384,7 @@ export struct MobileTerminalPanel {
   }
 
   private resetView(): void {
+    if (this.findPage !== undefined || this.page === 'terminalFind') { this.closeFind(); }
     this.confirmReturn = '';
     this.returnable = false;
     this.agentControl = '';
@@ -561,6 +606,7 @@ export struct MobileTerminalPanel {
   private removeTab(id: string): void {
     const index: number = this.indexOfTab(id);
     if (index < 0) return;
+    if (this.findPage !== undefined || this.page === 'terminalFind') { this.closeFind(); }
     const remaining: MobileTerminalTab[] = [];
     for (let i: number = 0; i < this.tabs.length; i++) {
       if (this.tabs[i].id !== id) remaining.push(this.tabs[i]);
@@ -662,6 +708,7 @@ export struct MobileTerminalPanel {
     if (this.renaming || id === this.activeId) return;
     const target: MobileTerminalTab | undefined = this.tabById(id);
     if (target === undefined) return;
+    if (this.findPage !== undefined || this.page === 'terminalFind') { this.closeFind(); }
     if (this.editingId.length > 0) this.clearRenameState();
     this.activeId = id;
     this.syncTab(target);
@@ -711,7 +758,7 @@ export struct MobileTerminalPanel {
   }
 
   private scheduleFit(): void {
-    if (!this.alive) return;
+    if (!this.alive || this.findOpen()) return;
     this.cancelFit();
     const token: number = this.fitToken;
     this.fitTimer = setTimeout((): void => {
@@ -730,7 +777,7 @@ export struct MobileTerminalPanel {
   }
 
   private applyMeasuredToTab(tab: MobileTerminalTab | undefined): void {
-    if (!this.alive || !tab?.client || tab.agentId || tab !== this.activeTab() ||
+    if (!this.alive || this.findOpen() || !tab?.client || tab.agentId || tab !== this.activeTab() ||
       !(this.outputWidthPx > 0 && this.outputHeightPx > 0)) { return; }
     const context = this.getUIContext();
     const glyphWidth = context.getMeasureUtils().measureText({
@@ -767,6 +814,7 @@ export struct MobileTerminalPanel {
 
   private setDraft(tabId: string, value: string): void {
     if (tabId !== this.activeId) return;
+    if (this.findOpen()) return;
     const tab: MobileTerminalTab | undefined = this.tabById(tabId);
     if (tab === undefined) return;
     this.line = value;
@@ -808,7 +856,7 @@ export struct MobileTerminalPanel {
   }
 
   private moveDraft(tabId: string, key: string): void {
-    if (this.activeId !== tabId || !this.canWrite || this.waiting || this.editingId || !this.line) return;
+    if (this.findOpen() || this.activeId !== tabId || !this.canWrite || this.waiting || this.editingId || !this.line) return;
     if (key === 'clear') {
       this.setDraft(tabId, '');
       return;
@@ -832,7 +880,7 @@ export struct MobileTerminalPanel {
   private terminalKey(tabId: string, key: string): void {
     const tab = this.activeTab();
     const current = tab?.client;
-    if (!tab || !current || tab.id !== tabId || !this.hostId || this.remoteKeysFor !== tabId ||
+    if (this.findOpen() || !tab || !current || tab.id !== tabId || !this.hostId || this.remoteKeysFor !== tabId ||
       this.editingId || !current.writable || current.pending) return;
     // ACK for a key must not consume a line from a rejected command or a later edit.
     tab.submitted = '';
@@ -843,7 +891,7 @@ export struct MobileTerminalPanel {
   }
 
   private submit(): void {
-    if (!this.canWrite || this.waiting || !this.line.trim()) return;
+    if (this.findOpen() || !this.canWrite || this.waiting || !this.line.trim()) return;
     const tab: MobileTerminalTab | undefined = this.activeTab();
     if (tab === undefined) return;
     const current: MobileTerminalClient | undefined = tab.client;
@@ -1497,6 +1545,33 @@ export struct MobileTerminalPanel {
     .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
     .hitTestBehavior(this.optionsOpen() ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
   }
+
+  @Builder
+  TerminalFind() {
+    Column() {
+      if (this.findPage !== undefined) {
+        MobileFileReader({
+          page: this.findSource(), searchOnly: true, readOnly: true, terminalSearch: true,
+          codeFamily: this.terminalTextFamily(),
+          onCloseSearch: (): void => { this.closeFind(); }
+        })
+          .width('100%')
+          .height('100%')
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, bottom: 14 })
+    .translate({ x: this.findOpen() ? '0%' : '28%' })
+    .scale({
+      x: this.findOpen() ? 1 : 0.96,
+      y: this.findOpen() ? 1 : 0.96
+    })
+    .opacity(this.findOpen() ? 1 : 0)
+    .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+    .hitTestBehavior(this.findOpen() ? HitTestMode.Default : HitTestMode.None)
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column({ space: 8 }) {
@@ -1519,6 +1594,19 @@ export struct MobileTerminalPanel {
             Text(this.statusLabel()).layoutWeight(1)
               .fontSize(14).fontWeight(FontWeight.Medium)
               .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+            if (this.transcript.length > 0) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                  .fontSize(16).fontColor([Light.TEXT_SECONDARY])
+              }
+              .width(32).height(32).padding(0)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .focusOnTouch(false)
+              .enabled(!this.renaming && !this.editingId.length)
+              .accessibilityText($r('app.string.mobile_terminal_find'))
+              .onClick((): void => { this.openFind(); })
+            }
             if (!this.followEnd && this.showHistoryToolbar()) {
               Button(this.newer ? $r('app.string.mobile_terminal_latest') : $r('app.string.mobile_terminal_bottom'))
                 .height(28).padding({ left: 10, right: 10 })
@@ -1663,6 +1751,8 @@ export struct MobileTerminalPanel {
       .width('100%')
       .height('100%')
       .padding({ left: 16, right: 16, bottom: 14 })
+      .visibility(this.findOpen() ? Visibility.Hidden : Visibility.Visible)
+      .enabled(!this.findOpen())
       .translate({ x: this.optionsOpen() ? '-28%' : '0%' })
       .scale({
         x: this.optionsOpen() ? 0.96 : 1,
@@ -1670,9 +1760,10 @@ export struct MobileTerminalPanel {
       })
       .opacity(this.optionsOpen() ? 0 : 1)
       .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
-      .hitTestBehavior(this.optionsOpen() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+      .hitTestBehavior(this.optionsOpen() || this.findOpen() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
 
       this.TerminalOptions()
+      this.TerminalFind()
     }
     .width('100%')
     .height('100%')

@@ -274,6 +274,10 @@ function replay(shell) {
   assert.equal(ui.panelPage, '');
   assert.equal(back('sessionSchedule', ''), false);
   assert.equal(ui.panelPage, '');
+  assert.equal(height('terminal',{panelPage:'terminalFind',keyboardOpen:true}),SheetSize.LARGE);
+  ui.getUIContext=()=>({getFocusController:()=>({clearFocus(){}})});
+  assert.equal(back('terminal','terminalFind'),true);
+  assert.equal(ui.panelPage,'');
   assert.equal(back('terminal', 'terminalOptions'), true);
   assert.equal(ui.panelPage, '');
   assert.equal(back('terminal', ''), false);

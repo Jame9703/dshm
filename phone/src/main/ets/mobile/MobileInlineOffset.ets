@@ -74,7 +74,8 @@ export function inlineVisibleOffset(raw: string, spans: MdSpan[], offset: number
   const n: number = raw.length;
   while (i < n) {
     const c: string = raw.charAt(i);
-    if (c === '\\' && i + 1 < n) {
+    // 仅 ASCII 标点可被反斜杠转义，保留命令参数和路径中的字面反斜杠。
+    if (c === '\\' && i + 1 < n && /[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(raw.charAt(i + 1))) {
       if (offset === i + 1) {
         plainTarget = plain.length;
       }

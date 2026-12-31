@@ -1194,6 +1194,148 @@ assert.match(panel, /private clearDisplay\(\): void \{[\s\S]*?clearScreen\(\)[\s
 assert.match(panel, /systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \? accentTint\(\) : dangerTint\(\)\)\)/,
   'bottom immersive button retained');
 assert.match(panel, /systemMaterial\(actionButtonMaterial\(accentTint\(\)\)\)/, 'run button retained');
+
+// Terminal find renders a read-only MobileFileReader over an open-time transcript snapshot.
+// It is optional on older baselines so the original terminal replay stays intact.
+function panelMethod(text, name) {
+  const found = text.match(new RegExp('^  (?:private\\s+)?(?:async\\s+)?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
+  return found ? found[0] : '';
+}
+
+function verifyTerminalFind(panelSource, resourceRows) {
+  const readerSource = read(mobile + 'MobileWorkspace.ets');
+  assert.match(panelSource, /import\s*\{[^}]*\bMobileFileReader\b[^}]*\}\s*from\s*'\.\/MobileWorkspace'/,
+    'terminal find reuses MobileFileReader');
+  assert.match(panelSource,
+    /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:private\s+)?findPage\??:\s*(?:FilePreview(?:\s*\|\s*undefined)?|undefined\s*\|\s*FilePreview)\b/m,
+    'terminal find keeps a FilePreview snapshot');
+  const openBody = panelMethod(panelSource, 'openFind');
+  const closeBody = panelMethod(panelSource, 'closeFind');
+  assert.match(openBody, /^\s*(?:private\s+)?openFind\(\): void \{/, 'terminal find needs openFind(): void');
+  assert.match(closeBody, /^\s*(?:private\s+)?closeFind\(\): void \{/, 'terminal find needs closeFind(): void');
+  assert.match(openBody, /this\.page\s*=\s*'terminalFind'/, 'openFind enters terminalFind');
+  assert.match(closeBody, /this\.page\s*=\s*''/, 'closeFind returns to the terminal');
+
+  const start = panelSource.indexOf('MobileFileReader({');
+  assert.ok(start >= 0, 'terminal find must render MobileFileReader');
+  let depth = 0, quote = '', escaped = false, end = -1;
+  for (let i = panelSource.indexOf('{', start); i < panelSource.length; i++) {
+    const ch = panelSource[i];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) { end = i + 1; break; }
+  }
+  assert.ok(end > start, 'unterminated MobileFileReader call');
+  const readerCall = panelSource.slice(start, end);
+  assert.match(readerCall, /\bpage\s*:\s*(?:this\.findPage\b|this\.[A-Za-z_$][A-Za-z0-9_$]*\s*\(\s*\))/,
+    'reader receives the snapshot page');
+  assert.match(readerCall, /\bsearchOnly\s*:\s*true\b/, 'terminal find is searchOnly');
+  assert.match(readerCall, /\bterminalSearch\s*:\s*true\b/, 'terminal find enables terminalSearch');
+  assert.match(readerCall, /\breadOnly\s*:\s*true\b/, 'terminal find is readOnly');
+  assert.match(readerCall, /onCloseSearch\s*:\s*[\s\S]{0,140}?\bcloseFind\s*\(/,
+    'reader close returns to the terminal');
+  const findBodies = [openBody, closeBody, readerCall].join('\n');
+  assert.doesNotMatch(findBodies,
+    /\.send\s*\(|\.sendItem\s*\(|\.sendKey\s*\(|\.write\s*\(|\.stop\s*\(|\.reconnect\s*\(|\.clearScreen\s*\(|\.fitViewport\s*\(|terminal\//,
+    'terminal find never writes to the terminal');
+
+  const withoutOpen = panelSource.replace(openBody, '');
+  assert.match(withoutOpen, /this\.openFind\(\)/, 'terminal find needs a UI entry');
+  const outsideFind = withoutOpen.replace(closeBody, '');
+  assert.match(outsideFind, /this\.page\s*===\s*'terminalFind'|'terminalFind'\s*===\s*this\.page/,
+    'terminal find gates on terminalFind page');
+  assert.ok(resourceRows.some(row => row.name === 'mobile_terminal_find' && row.value),
+    'mobile_terminal_find label');
+  assert.ok(resourceRows.some(row => row.name === 'mobile_terminal_find_hint' && row.value),
+    'mobile_terminal_find_hint placeholder');
+  assert.match(readerSource, /@Prop\s+terminalSearch\s*:\s*boolean\s*=\s*false;/, 'reader supports terminalSearch');
+  assert.match(readerSource, /this\.terminalSearch\s*\?\s*\$r\('app\.string\.mobile_terminal_find_hint'\)/,
+    'terminal search uses its own hint');
+  assert.match(readerSource, /if \(this\.searchOnly\) this\.openFind\(\);/, 'searchOnly opens reader find');
+  assert.match(readerSource, /if \(this\.searchOnly\) this\.onCloseSearch\(\);/, 'searchOnly closes via host');
+
+  const pending = ['openFind', 'closeFind'];
+  const seen = new Set();
+  const methods = [];
+  while (pending.length) {
+    const name = pending.pop();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const body = panelMethod(panelSource, name);
+    if (!body) {
+      if (name === 'openFind' || name === 'closeFind') assert.fail('missing terminal find method ' + name);
+      continue;
+    }
+    methods.push(body);
+    for (const match of body.matchAll(/this\.([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+      if (!seen.has(match[1])) pending.push(match[1]);
+    }
+  }
+  let Panel;
+  try {
+    ({ Panel } = runInNewContext(stripTypeScriptTypes('class Panel {\n' + methods.join('\n') + '\n}\n({ Panel })'), {
+      PreviewKind: { TEXT: 'text', MARKDOWN: 'markdown', CODE: 'code', IMAGE: 'image', BINARY: 'binary', TOO_LARGE: 'too_large' },
+      $r: key => key, getContext: () => ({}), localized: (_ctx, value) => String(value),
+      localizedOr: (_ctx, value) => String(value), formatBytes: value => String(value),
+      setTimeout: () => 0, clearTimeout: () => {}
+    }));
+  } catch (err) {
+    assert.fail('terminal find replay compile failed: ' + (err && err.message ? err.message : err));
+  }
+  const events = [];
+  const blocked = name => (..._args) => { events.push(name); throw new Error('terminal find must not ' + name); };
+  const tab = { id: 'terminal-1', title: '构建', transcript: '', phase: 'ready',
+    client: { send: blocked('send'), sendKey: blocked('sendKey'), stop: blocked('stop'),
+      reconnect: blocked('reconnect'), clearScreen: blocked('clearScreen'), fitViewport: blocked('fitViewport') } };
+  const host = Object.assign(new Panel(), {
+    tabs: [], activeId: '', transcript: '', page: '', phase: 'ready', findPage: undefined,
+    renaming: false, editingId: '', alive: false, fitTimer: -1, fitToken: 0,
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }),
+      getPromptAction: () => ({ showToast() {} }) })
+  });
+  host.openFind();
+  assert.notEqual(host.page, 'terminalFind', 'terminal find requires an active tab');
+  assert.equal(host.findPage, undefined);
+  host.tabs = [tab];
+  host.activeId = tab.id;
+  host.openFind();
+  assert.notEqual(host.page, 'terminalFind', 'terminal find requires current output');
+  assert.equal(host.findPage, undefined);
+  tab.transcript = '$ ls\r\nfile\r\n';
+  host.transcript = tab.transcript;
+  host.openFind();
+  assert.equal(host.page, 'terminalFind', 'openFind opens terminalFind');
+  const snapshot = host.findPage;
+  assert.ok(snapshot && typeof snapshot === 'object', 'openFind saves a FilePreview snapshot');
+  assert.equal(snapshot.text, tab.transcript, 'terminal snapshot contains current output');
+  assert.equal(snapshot.kind, 'text', 'terminal snapshot is a plain text page');
+  assert.ok(typeof snapshot.path === 'string' && snapshot.path.length > 0, 'terminal snapshot path');
+  assert.ok(typeof snapshot.name === 'string' && snapshot.name.length > 0, 'terminal snapshot name');
+  assert.equal(snapshot.truncated, false, 'terminal snapshot is complete');
+  assert.equal(typeof snapshot.size, 'number', 'terminal snapshot size');
+  tab.transcript = 'later output';
+  assert.equal(host.findPage.text, '$ ls\r\nfile\r\n', 'find searches the open-time snapshot');
+  host.closeFind();
+  assert.equal(host.page, '', 'closeFind returns to the terminal');
+  host.transcript = tab.transcript;
+  host.openFind();
+  assert.equal(host.page, 'terminalFind', 'reopening enters terminalFind');
+  assert.equal(host.findPage.text, 'later output', 'reopening snapshots current output');
+  host.closeFind();
+  assert.equal(host.page, '', 'closeFind returns again');
+  assert.equal(events.length, 0, 'terminal find never writes to the shell');
+}
+
+const findFootprint = /private\s+openFind\s*\(|private\s+closeFind\s*\(|terminalFind|findPage\b/.test(panel);
+if (findFootprint) verifyTerminalFind(panel, resources);
+else console.log('SKIP mobile terminal find: not present in MobileTerminalPanel on this baseline');
+
 // Feed actual wire envelopes through RemoteMux so a dropped array cannot look like an idle roster.
 function verifyRoster(muxSource) {
   const code = [
