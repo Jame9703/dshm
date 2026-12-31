@@ -252,9 +252,10 @@ async function verify(body,view,model) {
     functions(view,'todoSummary'),functions(view,'sameQueuedVersion'),
     ...['queueBody','queueAttachmentKey','queuePreviewable'].map(n=>functions(view,n)),
     'class Panel{',...['current','thumbnail','toggleThumbnail','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
-    'class Shell{',member(body,'todoSubtitle'),...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
+    'class Shell{',member(body,'todoSubtitle'),...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','agentPanelRoot','agentPanelRows','openRosterChild','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
     '({Panel,Shell,todoSummary,queueBody,queueAttachmentKey})'
   ].join('\n')),{Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
+    buildSubagentRoster: parents => ({rows:parents[0].subagentCatalog}),
     TAB_TASKS:'tasks',COMPOSER_INPUT_ID_CONVERSATION:'qa',getContext:()=>null,$r:key=>key,localized:(_,key)=>key.split('_').at(-1),ScrollAlign:{START:'s'},
     ConversationFrame:class { constructor(run){this.run=run;} },setTimeout:()=>1,clearTimeout(){} });
   const item=(content,status)=>({content,status});
@@ -349,6 +350,22 @@ async function verify(body,view,model) {
   assert.equal(calls.length,1);
   ctl.openChild({parentId:'session',id:'child',mode:'continuable',title:'C'});
   assert.deepEqual(calls.pop(),['session','child','continuable']);
+  const sibling={id:'other',parentId:'root',mode:'continuable',createdAt:12,title:'Other'};
+  snapshot.connected=true;
+  snapshot.subagentParentId='root';
+  snapshot.sessions=[{id:'session',subagentCatalog:[]},
+    {id:'root',subagentCatalog:[sibling,{id:'unrelated',parentId:'else'}]}];
+  assert.equal(ctl.agentPanelRoot(snapshot).id,'root');
+  assert.deepEqual(Array.from(ctl.agentPanelRows(snapshot)),[sibling]);
+  assert.equal(ctl.agentPanelRows({...snapshot,sessions:[]}).length,0);
+  const beforeSibling=calls.length;
+  for(const patch of [{id:'session'},{mode:'external'},{parentId:'other'},{createdAt:1}]){
+    ctl.openRosterChild({...sibling,...patch});
+  }
+  assert.equal(calls.length,beforeSibling);
+  ctl.openRosterChild(sibling);
+  assert.deepEqual(calls.pop(),['root','other','continuable']);
+  snapshot.subagentParentId='';
   const frames=[],moves=[];
   Object.assign(ctl, {
     sheet:'messageSearch', locateEpoch:0, historyMotion:0, locateTimer:-1, visibleBodyY(){return 165;},
@@ -357,13 +374,13 @@ async function verify(body,view,model) {
     getUIContext:()=>({getFocusController:()=>({clearFocus(){}}),postFrameCallback:frame=>frames.push(frame)}),
     cancelComposerFocusRestore(){},detailScroller:{scrollToIndex(i){moves.push(i);},scrollBy(_,d){moves.push(d);}}
   });
-  ctl.locateMessage({id:'another'},'old');
+  ctl.locateMessage('another','old');
   assert.equal(frames.length,0);
-  ctl.locateMessage({id:'session'},'part2');
+  ctl.locateMessage('session','part2');
   frames.shift().run();frames.shift().run();
   assert.deepEqual(moves,[1,53]);
   ctl.visibleBodyY=id=>id==='search-part2'?312:id==='line-part2'?undefined:165;
-  ctl.locateMessage({id:'session'},'part2',145);
+  ctl.locateMessage('session','part2',145);
   assert.equal(ctl.locatedOffset,145);
   assert.equal(ctl.locatedMessageId,'part2');
   frames.shift().run(); frames.shift().run();
@@ -371,7 +388,7 @@ async function verify(body,view,model) {
   assert.deepEqual(moves.splice(2),[1,200],'优先对齐实际命中段落');
   let painted=false;
   ctl.visibleBodyY=id=>id==='line-part2'?(painted ? 514 : undefined):312;
-  ctl.locateMessage({id:'session'},'part2',177);
+  ctl.locateMessage('session','part2',177);
   frames.shift().run(); frames.shift().run();
   assert.deepEqual(moves.slice(2),[1]);
   painted=true;
@@ -379,7 +396,7 @@ async function verify(body,view,model) {
   assert.deepEqual(moves.splice(2),[1,402],'原生文本行优先于代码块顶部');
   for (const interrupt of ['historyGesture','historyTouch','locateEpoch','historyMotion']) {
     painted=false;
-    ctl.locateMessage({id:'session'},'part2',177);
+    ctl.locateMessage('session','part2',177);
     frames.shift().run();frames.shift().run();
     painted=true;
     const saved=ctl[interrupt];
@@ -393,7 +410,7 @@ async function verify(body,view,model) {
   ctl.clearLocatedMessage();
   assert.equal(ctl.locatedOffset,-1);
   assert.equal(ctl.locatedMessageId,'');
-  ctl.locateMessage({id:'session'},'old');
+  ctl.locateMessage('session','old');
   ctl.connectGeneration++;
   frames.shift().run();
   assert.deepEqual(moves,[1,53],'切换主机后不执行过期定位');

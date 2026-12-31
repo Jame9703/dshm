@@ -74,9 +74,9 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
   assert.match(source, /onSubmit\([^\n]+this\.change\(text, true\)/);
   assert.match(source, /onClick\([^\n]+this\.choose\(hit\)/);
   assert.match(source, /interface MessageHit\s*\{[\s\S]*?\boffset\s*\?\s*:\s*number\b/);
-  assert.match(source, /onLocate:\s*\(item:\s*SessionListItem,\s*messageId:\s*string,\s*offset:\s*number\)\s*=>\s*void/);
+  assert.match(source, /onLocate:\s*\(\s*sessionId\s*:\s*string\s*,\s*messageId\s*:\s*string\s*,\s*offset\s*:\s*number\s*\)\s*=>\s*void/);
   assert.match(source, /private\s+(?:async\s+)?turnPage\s*\(\s*delta\s*:\s*number\s*\)/);
-  assert.match(source, /this\.onLocate\(item,\s*hit\.messageId,\s*[^\n]+\)/);
+  assert.match(source, /this\.onLocate\(\s*[^,\n]+,\s*(?:hit\.messageId|messageId)\s*,\s*[^\n]+\)/);
   assert.match(source, /hit\.snippet/);
   assert.match(source, /Span\(|RichText|highlight/i);
   const listAt = source.search(/ForEach\(\s*this\.hits/);
@@ -115,11 +115,14 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
     clearTimeout(id) { tasks.delete(id); }
   });
   Object.assign(api, {
-    hostRevision: 1, activity: {}, selectedSessionId: root.id, unaryReady: true,
+    hostRevision: 1, activity: {}, selectedSessionId: root.id, selectedTitle: root.title,
+    subagentParentId: '', subagentMode: '', unaryReady: true,
     sessions: [root, rewind, hidden, side, child],
     trajectory: [], workspaceRows: [], archivedSessionIds: [],
-    snapshot() { return { connected: this.unaryReady, selectedSessionId: this.selectedSessionId, sessions: this.sessions,
-      trajectory: this.trajectory, workspaceRows: this.workspaceRows, archivedSessionIds: this.archivedSessionIds }; },
+    snapshot() { return { connected: this.unaryReady, selectedSessionId: this.selectedSessionId,
+      selectedTitle: this.selectedTitle, subagentParentId: this.subagentParentId, subagentMode: this.subagentMode,
+      sessions: this.sessions, trajectory: this.trajectory, workspaceRows: this.workspaceRows,
+      archivedSessionIds: this.archivedSessionIds }; },
     terminalHostRevision() { return this.hostRevision; },
     conn: { call(endpoint, args, options) {
       const pending = Promise.withResolvers();
@@ -128,7 +131,7 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
     } }
   });
   Object.assign(ui, { active: true, owner: 'owner', currentConversation, seedQuery,
-    onOpen: item => opened.push(item), onLocate: (item, id, offset) => located.push([item, id, offset]) });
+    onOpen: item => opened.push(item), onLocate: (sessionId, id, offset) => located.push([sessionId, id, offset]) });
   ui.aboutToAppear();
   return { ui, api, tasks, calls, opened, located, tick() {
     assert.equal(tasks.size, 1);
@@ -141,10 +144,10 @@ async function verify(source, service) {
   // Match WebUI search scope even when the host content index is available.
   {
     const f = start();
-    f.api.sessions = [root,rewind,{...root,id:'blank',blank:true},{...root,id:'saved'}];
+    f.api.sessions = [root,rewind,{...root,id:'blank',blank:true},{...root,id:'saved'},child,side];
     f.api.archivedSessionIds=['saved'];
     f.ui.change('测试会话',true);
-    f.calls[0].resolve(ok([hit('saved'),hit('rewind'),hit('blank'),hit('root','补充正文'),hit('root','重复')]));
+    f.calls[0].resolve(ok([hit('saved'),hit('rewind'),hit('blank'),hit('child'),hit('side'),hit('root','补充正文'),hit('root','重复')]));
     await flush();
     assert.deepEqual(clone(f.ui.hits.map(row=>row.id)),['root','rewind']);
     assert.equal(f.ui.hits[0].snippet,'补充正文');
@@ -289,6 +292,16 @@ const message = (id, fields = {}) => ({ id, kind: 'message', speaker: 'user', in
 
 async function verifyLocal(source, endpoint = aliases) {
   const local = () => fixture(source, hub, true);
+  const openSubagent = (mode, sessions) => {
+    const f = local();
+    f.api.selectedSessionId = child.id;
+    f.api.selectedTitle = '子代理';
+    f.api.subagentParentId = root.id;
+    f.api.subagentMode = mode;
+    f.api.sessions = sessions;
+    f.ui.reset();
+    return f;
+  };
   const f = local();
   const { ui, api, located, calls } = f;
   api.trajectory = [
@@ -310,7 +323,7 @@ async function verifyLocal(source, endpoint = aliases) {
   const target = ui.hits[1];
   ui.choose(target);
   ui.choose(target);
-  assert.deepEqual(located, [[root, 'later', 3]]);
+  assert.deepEqual(located, [[root.id, 'later', 3]]);
   assert.equal(f.opened.length, 0);
   api.trajectory = [message('masked', { body: 'https://guest:FICTIONAL421@example.invalid/test' })];
   ui.change('guest', true);
@@ -398,14 +411,14 @@ async function verifyLocal(source, endpoint = aliases) {
     assert.notEqual(firstHit.snippet, secondHit.snippet);
     assert.ok(f.ui.hits.every(row => row.snippet.isWellFormed() && row.snippet.includes('foo')));
     f.ui.choose(secondHit);
-    assert.deepEqual(f.located, [[root, 'multi', second]]);
+    assert.deepEqual(f.located, [[root.id, 'multi', second]]);
 
     const firstChoice = local();
     firstChoice.api.trajectory = [message('multi', { body })];
     firstChoice.ui.change('foo', true);
     assert.equal(firstChoice.ui.hits[0].offset, first);
     firstChoice.ui.choose(firstChoice.ui.hits[0]);
-    assert.deepEqual(firstChoice.located, [[root, 'multi', first]]);
+    assert.deepEqual(firstChoice.located, [[root.id, 'multi', first]]);
   }
   {
     const f = local();
@@ -414,7 +427,7 @@ async function verifyLocal(source, endpoint = aliases) {
     assert.deepEqual(clone(f.ui.hits.map(row => row.offset)), [2, 7]);
     assert.ok(f.ui.hits.every(row => row.snippet.isWellFormed() && row.snippet.includes('foo')));
     f.ui.choose(f.ui.hits[1]);
-    assert.deepEqual(f.located, [[root, 'emoji', 7]]);
+    assert.deepEqual(f.located, [[root.id, 'emoji', 7]]);
   }
   {
     const f = local();
@@ -478,7 +491,7 @@ async function verifyLocal(source, endpoint = aliases) {
     assert.equal(hit.messageId, 'q0');
     assert.equal(hit.offset, 0);
     f.ui.choose(hit);
-    assert.deepEqual(f.located, [[root, 'q0', 0]]);
+    assert.deepEqual(f.located, [[root.id, 'q0', 0]]);
   }
   {
     const f = local();
@@ -588,6 +601,82 @@ async function verifyLocal(source, endpoint = aliases) {
     assert.equal(f.ui.phase, 'idle');
     await f.ui.turnPage(1);
     assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+  for (const mode of ['one-shot', 'continuable', 'unknown']) {
+    for (const sessions of [[root, rewind, hidden, side], []]) {
+      const f = openSubagent(mode, sessions);
+      f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('sub' + i, { body: '正文 ' + i }));
+      f.ui.change('正文', true);
+      assert.equal(f.calls.length, 0, '已打开子代理本机查找不向全局发请求');
+      assert.equal(f.ui.phase, 'ready');
+      assert.equal(f.ui.hits.length, 20);
+      assert.equal(f.ui.more, true);
+      assert.deepEqual(clone(f.ui.hits.map(row => row.messageId)),
+        Array.from({ length: 20 }, (_, i) => 'sub' + (20 - i)));
+      assert.ok(f.ui.hits.every(row => row.id === child.id && row.offset === 0));
+      await f.ui.turnPage(1);
+      assert.equal(f.calls.length, 0, '子代理上下翻页不请求主机');
+      assert.equal(f.ui.hits.length, 1);
+      assert.equal(f.ui.more, false);
+      assert.equal(f.ui.hits[0].messageId, 'sub0');
+      await f.ui.turnPage(-1);
+      assert.equal(f.calls.length, 0);
+      assert.equal(f.ui.hits.length, 20);
+      assert.equal(f.ui.more, true);
+      assert.equal(f.ui.hits[0].messageId, 'sub20');
+      const picked = f.ui.hits[0];
+      f.ui.choose(picked);
+      assert.deepEqual(f.located, [[child.id, 'sub20', 0]]);
+      assert.equal(f.opened.length, 0);
+      assert.equal(f.calls.length, 0, '子代理定位不向全局发请求');
+    }
+  }
+  {
+    const f = openSubagent('one-shot', [root]);
+    f.ui.change('正文', true);
+    assert.equal(f.ui.phase, 'empty', '已打开子代理只查已加载正文');
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+  for (const sessions of [[root, rewind, hidden, side], []]) {
+    const f = openSubagent('', sessions);
+    f.api.trajectory = [message('closed-child', { body: '子代理正文' })];
+    f.ui.change('正文', true);
+    assert.equal(f.ui.phase, 'unlisted', '缺少真实 subagentMode 时不能按已打开子代理查找');
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.calls.length, 0);
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+  {
+    const f = openSubagent('one-shot', [root]);
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('subpage' + i, { body: '子代理正文 ' + i }));
+    f.ui.change('正文', true);
+    const oldPage = f.ui.hits[0];
+    await f.ui.turnPage(1);
+    assert.equal(f.ui.hits.length, 1);
+    f.ui.choose(oldPage);
+    assert.equal(f.located.length, 0, '子代理旧页结果不能定位');
+    assert.equal(f.opened.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+  for (const change of [
+    api => { api.hostRevision++; },
+    api => { api.selectedSessionId = rewind.id; api.selectedTitle = rewind.title; api.subagentParentId = ''; api.subagentMode = ''; },
+    api => { api.selectedSessionId = 'other-child'; api.subagentParentId = root.id; }
+  ]) {
+    const f = openSubagent('continuable', [root, rewind]);
+    f.api.trajectory = Array.from({ length: 21 }, (_, i) => message('loc' + i, { body: '子代理正文 ' + i }));
+    f.ui.change('正文', true);
+    const stale = f.ui.hits[0];
+    change(f.api);
+    f.ui.choose(stale);
+    assert.equal(f.located.length, 0, '跨主机或换会话后的子代理旧点击不能定位');
+    assert.equal(f.opened.length, 0);
+    assert.equal(f.calls.length, 0, '阻断旧点击时不能向全局发请求');
+    await f.ui.turnPage(1);
     assert.equal(f.calls.length, 0);
   }
 
@@ -748,7 +837,8 @@ if (process.argv.includes('--self-test')) {
     panel.replace('|| item.internal', ''), panel.replace('|| item.relayKind', ''),
     panel.replace('item.userText ?? item.body', 'item.body'),
     panel.replace("local ? this.query : ''", 'this.query'),
-    panel.replace('this.localOnly = this.currentConversation', 'this.localOnly = false')
+    panel.replace('this.localOnly = this.currentConversation', 'this.localOnly = false'),
+    panel.replace('this.onLocate(', 'this.onLocate(0 && ')
   ]) {
     assert.notEqual(source, panel);
     await assert.rejects(verifyLocal(source), assert.AssertionError);
@@ -766,6 +856,6 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(source, hub);
     await assert.rejects(verifyRegistry(source), assert.AssertionError);
   }
-  console.log('PASS 消息搜索自测检出 22 项回归');
+  console.log('PASS 消息搜索自测检出 23 项回归');
 }
 console.log('PASS 消息搜索协议、查询防抖、响应乱序、上下文隔离、降级及日志脱敏');

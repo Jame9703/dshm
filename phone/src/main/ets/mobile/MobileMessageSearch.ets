@@ -21,6 +21,7 @@ interface MessageHit {
   offset?: number;
   highlightStart?: number;
   highlightLength?: number;
+  identity?: string;
 }
 
 interface SearchCursor {
@@ -50,6 +51,11 @@ interface PageScan {
 
 function searchableSession(item: SessionListItem): boolean {
   return !!item.id && !!item.cwd && item.origin !== 'subagent' && item.origin !== 'side';
+}
+
+/** 快照实际可承载的子代理追流模式：external 在 selectSubagent 被拒绝，其余未知模式归一为 unknown。 */
+function openableSubagentMode(mode: string): boolean {
+  return mode === 'continuable' || mode === 'one-shot' || mode === 'unknown';
 }
 
 /** 只查会话气泡正文，不读取附件、思考、内部提醒或委派内容。 */
@@ -146,8 +152,8 @@ export struct MobileMessageSearch {
   @Prop @Watch('reset') owner: string = '';
   @Prop @Watch('reset') active: boolean = false;
   onOpen: (item: SessionListItem) => void = (_item: SessionListItem): void => {};
-  onLocate: (item: SessionListItem, messageId: string, offset: number) => void =
-    (_item: SessionListItem, _messageId: string, _offset: number): void => {};
+  onLocate: (sessionId: string, messageId: string, offset: number) => void =
+    (_sessionId: string, _messageId: string, _offset: number): void => {};
 
   @State private query: string = '';
   @State private hits: MessageHit[] = [];
@@ -204,6 +210,36 @@ export struct MobileMessageSearch {
     this.cacheId = '';
     this.cacheSource = '';
     this.cacheMasked = '';
+  }
+
+  private localIdentity(snapshot: HubSnapshot): string {
+    const selected: string = snapshot.selectedSessionId ?? '';
+    const parent: string = snapshot.subagentParentId ?? '';
+    const mode: string = snapshot.subagentMode ?? '';
+    return selected + '\u0000' + parent + '\u0000' + mode;
+  }
+
+  /** 仅已打开且模式合法的子代理会话可以脱离会话列表进行本地查找。 */
+  private localChild(snapshot: HubSnapshot): boolean {
+    if (!this.currentConversation || !this.mounted || !this.active) { return false; }
+    const selected: string = snapshot.selectedSessionId ?? '';
+    if (!selected || selected !== this.selected) { return false; }
+    const parent: string = snapshot.subagentParentId ?? '';
+    if (!parent || parent === selected) { return false; }
+    return openableSubagentMode(snapshot.subagentMode ?? '');
+  }
+
+  /** 普通会话仍须在可搜索列表中；已打开子会话无列表记录时使用快照中的标题字符串。 */
+  private localTitle(snapshot: HubSnapshot): string | undefined {
+    if (!this.currentConversation) { return undefined; }
+    const selected: string = snapshot.selectedSessionId ?? '';
+    if (!selected || selected !== this.selected) { return undefined; }
+    if (snapshot.subagentParentId) {
+      return this.localChild(snapshot) ? (snapshot.selectedTitle ?? '') : undefined;
+    }
+    const session = snapshot.sessions.find((item: SessionListItem): boolean =>
+      item.id === selected && searchableSession(item));
+    return session ? sessionTitle(session) : undefined;
   }
 
   private reset(): void {
@@ -282,8 +318,12 @@ export struct MobileMessageSearch {
   private async search(query: string, generation: number): Promise<void> {
     const before: HubSnapshot | undefined = this.current(generation);
     if (!before) { return; }
-    if (!before.connected || !before.sessions.some(searchableSession)) {
-      this.phase = before.connected ? 'unlisted' : 'offline';
+    if (!before.connected) {
+      this.phase = 'offline';
+      return;
+    }
+    if (!this.localOnly && !before.sessions.some(searchableSession)) {
+      this.phase = 'unlisted';
       return;
     }
     try {
@@ -327,11 +367,12 @@ export struct MobileMessageSearch {
   }
 
   /** 只扫描到当前页 20 条加一条前瞻，不保留全部命中，也不从最新消息重扫整份历史。 */
-  private scanPage(snapshot: HubSnapshot, session: SessionListItem, query: string,
+  private scanPage(snapshot: HubSnapshot, sessionId: string, sessionLabel: string, query: string,
     cursorIndex: number, cursorOffset: number, generation: number): PageScan {
     const hits: MessageHit[] = [];
     const pattern: RegExp = literalQuery(query);
-    const title: string = maskedDisplay(sessionTitle(session));
+    const title: string = maskedDisplay(sessionLabel);
+    const identity: string = this.localIdentity(snapshot) + '\u0000' + sessionLabel;
     const top: number = Math.min(cursorIndex, snapshot.trajectory.length - 1);
     let startIndex: number = -1;
     let startOffset: number = 0;
@@ -356,9 +397,10 @@ export struct MobileMessageSearch {
         }
         const part: SnippetResult = hitSnippet(text, range.start, range.end);
         hits.push({
-          id: session.id, title: title, snippet: part.snippet, generation: generation,
+          id: sessionId, title: title, snippet: part.snippet, generation: generation,
           messageId: item.id, speaker: item.speaker, offset: range.start,
-          highlightStart: part.highlightStart, highlightLength: part.highlightLength
+          highlightStart: part.highlightStart, highlightLength: part.highlightLength,
+          identity: identity
         });
         from = range.end > range.start ? range.end : range.start + 1;
       }
@@ -370,13 +412,14 @@ export struct MobileMessageSearch {
   }
 
   private findLoaded(snapshot: HubSnapshot, query: string, generation: number): void {
-    const session: SessionListItem | undefined = snapshot.sessions.find((item: SessionListItem): boolean =>
-      item.id === this.selected && searchableSession(item));
-    if (!this.currentConversation || !session) {
+    const sessionId: string = snapshot.selectedSessionId ?? '';
+    const title: string | undefined = this.localTitle(snapshot);
+    if (!this.currentConversation || !sessionId || sessionId !== this.selected || title === undefined) {
       this.phase = 'unlisted';
       return;
     }
-    const scan: PageScan = this.scanPage(snapshot, session, query, snapshot.trajectory.length - 1, 0, generation);
+    const scan: PageScan = this.scanPage(snapshot, sessionId, title, query,
+      snapshot.trajectory.length - 1, 0, generation);
     this.hits = scan.hits;
     this.more = scan.more;
     this.pageStartIndex = scan.startIndex;
@@ -394,14 +437,15 @@ export struct MobileMessageSearch {
     if (!snapshot || !snapshot.connected) { return; }
     const query: string = this.query.trim();
     if (!query) { return; }
-    const session: SessionListItem | undefined = snapshot.sessions.find((item: SessionListItem): boolean =>
-      item.id === this.selected && searchableSession(item));
-    if (!session) { return; }
+    const sessionId: string = snapshot.selectedSessionId ?? '';
+    const title: string | undefined = this.localTitle(snapshot);
+    if (!sessionId || sessionId !== this.selected || title === undefined) { return; }
     if (delta > 0) {
       if (!this.more || this.nextIndex < 0) { return; }
       this.pageStack.push({ index: this.pageStartIndex, offset: this.pageStartOffset });
       const nextGeneration: number = this.generation + 1;
-      const scan: PageScan = this.scanPage(snapshot, session, query, this.nextIndex, this.nextOffset, nextGeneration);
+      const scan: PageScan = this.scanPage(snapshot, sessionId, title, query,
+        this.nextIndex, this.nextOffset, nextGeneration);
       if (scan.hits.length === 0) {
         this.pageStack.pop();
         return;
@@ -419,7 +463,8 @@ export struct MobileMessageSearch {
     const previous: SearchCursor | undefined = this.pageStack.pop();
     if (!previous) { return; }
     const prevGeneration: number = this.generation + 1;
-    const scan: PageScan = this.scanPage(snapshot, session, query, previous.index, previous.offset, prevGeneration);
+    const scan: PageScan = this.scanPage(snapshot, sessionId, title, query,
+      previous.index, previous.offset, prevGeneration);
     if (scan.hits.length === 0) {
       this.pageStack.push(previous);
       return;
@@ -514,20 +559,47 @@ export struct MobileMessageSearch {
   private choose(hit: MessageHit): void {
     const latest: HubSnapshot | undefined = this.current(hit.generation);
     if (!latest || this.phase !== 'ready') { return; }
-    const item: SessionListItem | undefined = latest.sessions.find((entry: SessionListItem): boolean =>
-      entry.id === hit.id && searchableSession(entry));
-    if (latest.connected && item && hit.messageId !== undefined) {
+    if (this.localOnly) {
+      if (!latest.connected) {
+        this.invalidate();
+        this.clearPages();
+        this.hits = [];
+        this.more = false;
+        this.phase = 'offline';
+        return;
+      }
+      const sessionId: string = latest.selectedSessionId ?? '';
+      const title: string | undefined = this.localTitle(latest);
+      if (!sessionId || this.selected !== hit.id || sessionId !== hit.id || title === undefined
+        || hit.identity === undefined
+        || hit.identity !== this.localIdentity(latest) + '\u0000' + title
+        || hit.messageId === undefined) {
+        if (title === undefined) {
+          this.invalidate();
+          this.clearPages();
+          this.hits = [];
+          this.more = false;
+          this.phase = 'unlisted';
+        } else {
+          this.change(this.query, true);
+        }
+        return;
+      }
+      const messageId: string = hit.messageId;
       const message: TrajectoryItem | undefined = latest.trajectory.find((entry: TrajectoryItem): boolean =>
-        entry.id === hit.messageId);
-      if (!this.localOnly || !this.currentConversation || this.selected !== hit.id || !message
-        || hit.offset === undefined || !this.hitStillValid(message, hit)) {
+        entry.id === messageId);
+      if (!this.currentConversation || !message || hit.offset === undefined || !this.hitStillValid(message, hit)) {
         this.change(this.query, true);
         return;
       }
       const offset: number = hit.offset;
       this.reset();
-      this.onLocate(item, hit.messageId, offset);
-    } else if (latest.connected && item && !item.blank &&
+      this.onLocate(sessionId, messageId, offset);
+      return;
+    }
+    const item: SessionListItem | undefined = latest.sessions.find((entry: SessionListItem): boolean =>
+      entry.id === hit.id && searchableSession(entry));
+    if (hit.messageId === undefined && latest.connected && item && !item.blank &&
       latest.archivedSessionIds.includes(item.id) === this.archivedOnly) {
       this.reset();
       this.onOpen(item);

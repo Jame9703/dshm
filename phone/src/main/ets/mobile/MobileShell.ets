@@ -9113,7 +9113,8 @@ export struct MobileShell {
       return this.todoSubtitle();
     }
     if (this.sheet === 'agentRoster') {
-      return this.snap.selectedTitle;
+      const parent = this.agentPanelRoot(this.snap);
+      return parent ? maskedDisplay(sessionTitle(parent)) : '';
     }
     if (this.sheet === 'sessionFeedback') {
       return localized(getContext(this), $r('app.string.mobile_session_feedback_desc'));
@@ -13056,11 +13057,11 @@ export struct MobileShell {
     this.locatedOffset = -1;
   }
 
-  private locateMessage(item: SessionListItem, messageId: string, offset: number = -1): void {
+  private locateMessage(sessionId: string, messageId: string, offset: number = -1): void {
     const generation: number = this.connectGeneration;
     const key: string = this.composerKey;
     if (!messageId || this.sheet !== 'messageSearch' || !this.messageSessionCurrent(key, generation) ||
-      this.composerSession !== item.id) {
+      this.composerSession !== sessionId) {
       return;
     }
     const entries: ConversationEntry[] = this.conversationEntries();
@@ -13627,12 +13628,34 @@ export struct MobileShell {
     return roster.rows.filter((row: SubagentRosterRow): boolean => row.parentId === parent.id);
   }
 
+  /** 同级导航只使用所属主会话的直接子项，不改变消息内的委派关系。 */
+  private agentPanelRoot(snapshot: HubSnapshot): SessionListItem | undefined {
+    const id: string = snapshot.subagentParentId || snapshot.selectedSessionId;
+    return snapshot.sessions.find((item: SessionListItem): boolean => item.id === id);
+  }
+
+  private agentPanelRows(snapshot: HubSnapshot): SubagentRosterRow[] {
+    const root = this.agentPanelRoot(snapshot);
+    if (!root) { return []; }
+    return buildSubagentRoster([root], snapshot.sessions, Date.now()).rows
+      .filter((row: SubagentRosterRow): boolean => row.parentId === root.id);
+  }
+
+  private openRosterChild(item: SubagentRosterRow): void {
+    const live = this.hub.snapshot();
+    if (!live.connected || live.subagentParentId !== this.snap.subagentParentId ||
+      live.selectedSessionId !== this.composerSession || item.id === live.selectedSessionId) { return; }
+    const current = this.agentPanelRows(live).find((row: SubagentRosterRow): boolean =>
+      row.id === item.id && row.parentId === item.parentId && row.mode === item.mode && row.createdAt === item.createdAt);
+    if (current) { this.openChild(current); }
+  }
+
   private openChild(row: SubagentRosterRow, fromWorkflow: boolean = false): void {
     const current: boolean = fromWorkflow
       ? this.messageSessionCurrent(this.composerKey, this.connectGeneration)
       : this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration);
     const sheetReady: boolean = fromWorkflow ? this.sheet.length === 0 : this.sheet === 'agentRoster';
-    if (!sheetReady || !current || row.parentId !== this.composerSession || row.mode === 'external' || !row.id
+    if (!sheetReady || !current || row.parentId !== (this.snap.subagentParentId || this.composerSession) || row.mode === 'external' || !row.id
       || this.attachBusy || this.sending) {
       return;
     }
@@ -20902,15 +20925,15 @@ export struct MobileShell {
           }
         });
       }
-      if ((this.selectedSession()?.subagentCatalog.length ?? 0) > 0) {
-        items.push({
-          content: {
-            icon: new SymbolGlyphModifier($r('sys.symbol.person')).fontColor([Light.ICON]),
-            label: $r('app.string.mobile_agent_title'),
-            action: (): void => { this.openTurnPanel('agentRoster'); }
-          }
-        });
-      }
+    }
+    if ((this.agentPanelRoot(this.snap)?.subagentCatalog.length ?? 0) > (this.snap.subagentParentId ? 1 : 0)) {
+      items.push({
+        content: {
+          icon: new SymbolGlyphModifier($r('sys.symbol.person')).fontColor([Light.ICON]),
+          label: $r('app.string.mobile_agent_title'),
+          action: (): void => { this.openTurnPanel('agentRoster'); }
+        }
+      });
     }
     items.push({
       content: {
@@ -25968,14 +25991,14 @@ export struct MobileShell {
           .fontColor(Light.TEXT_SECONDARY)
           .padding({ left: 5, right: 5 })
       }
-      ForEach(this.currentChildren(), (item: SubagentRosterRow) => {
+      ForEach(this.agentPanelRows(this.snap), (item: SubagentRosterRow) => {
         ListItem() {
           Row({ space: 11 }) {
             SymbolGlyph($r('sys.symbol.person'))
               .fontSize(19)
               .fontColor([item.state === SubagentRowState.RUNNING ? Light.SUCCESS : Light.ACCENT])
             Column({ space: 4 }) {
-              Text(item.title || item.name || $r('app.string.mobile_agent_title'))
+              Text(maskedDisplay(item.title || item.name || '') || $r('app.string.mobile_agent_title'))
                 .fontSize(15)
                 .fontColor(Light.TEXT)
                 .fontWeight(FontWeight.Medium)
@@ -25989,7 +26012,9 @@ export struct MobileShell {
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
-            if (item.mode !== 'external') {
+            if (item.id === this.snap.selectedSessionId) {
+              Text($r('app.string.mobile_agent_receipt_agent_current')).fontSize(12).fontColor(Light.ACCENT)
+            } else if (item.mode !== 'external') {
               SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Light.TEXT_TERTIARY])
             }
           }
@@ -25999,10 +26024,10 @@ export struct MobileShell {
           .backgroundColor(Light.PRESS_BG)
           .stateStyles({ pressed: { .opacity(0.75) } })
           .accessibilityGroup(true)
-          .enabled(item.mode !== 'external')
-          .onClick((): void => { this.openChild(item); })
+          .enabled(item.mode !== 'external' && item.id !== this.snap.selectedSessionId)
+          .onClick((): void => { this.openRosterChild(item); })
         }
-      }, (item: SubagentRosterRow) => JSON.stringify([item.parentId, item.id, item.mode, item.title, item.state,
+      }, (item: SubagentRosterRow) => JSON.stringify([item.parentId, item.id, item.mode, item.title, item.name, item.createdAt, item.state,
         item.durationMs, item.tokensTotal]))
     }
     .layoutWeight(1)
@@ -31253,7 +31278,7 @@ export struct MobileShell {
       : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
       : this.sheet === 'compactPreview' ? SheetSize.LARGE
       : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
-      : this.sheet === 'agentRoster' ? Math.min(622, 208 + this.currentChildren().length * 94)
+      : this.sheet === 'agentRoster' ? Math.min(620, this.sheetFrameHeight(false) + 58 + this.agentPanelRows(this.snap).length * 76)
       : this.sheet === 'turnTodos' ? this.todoSheetHeight()
       : this.sheet === 'attachmentName' ? Math.min(460, 264 + Math.floor(this.displayedName.length / 24) * 22)
       : this.sheet === 'attachmentReport' ? Math.min(550, 229 + this.attachmentIssues.length * 65)
@@ -31459,8 +31484,8 @@ export struct MobileShell {
           seedQuery: this.detailOpen ? '' : this.sessionQuery,
           currentConversation: this.detailOpen,
           archivedOnly: this.showArchived,
-          onLocate: (item: SessionListItem, messageId: string, offset: number): void => {
-            this.locateMessage(item, messageId, offset);
+          onLocate: (sessionId: string, messageId: string, offset: number): void => {
+            this.locateMessage(sessionId, messageId, offset);
           },
           onOpen: (item: SessionListItem): void => {
             if (this.sheet === 'messageSearch' && !this.connectBusy && this.activeHostId === this.composerHost) {
