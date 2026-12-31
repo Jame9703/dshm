@@ -3,8 +3,7 @@ import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopPresetVisible } from './DesktopCodingTools';
-import { desktopMenuOptions } from './DesktopMenuOptions';
-import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_CAPTION_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
+import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
 import { Fs, Radius } from 'appstate';
 import { desktopFocusBox } from './DesktopFocus';
 
@@ -99,6 +98,7 @@ export struct DesktopAgentPresetPicker {
   @State private open: boolean = false;
   @State private busy: boolean = false;
   @State private hovered: boolean = false;
+  @State private presetHoverId: string = '';
   private active: boolean = false;
   private version: number = 0;
 
@@ -173,9 +173,24 @@ export struct DesktopAgentPresetPicker {
     return disabled ? $r('app.color.desktop_surface_label_tertiary') : $r('app.color.desktop_surface_label_primary');
   }
 
-  private menuOptions(): MenuOptions {
-    const options = desktopMenuOptions(Placement.BottomLeft, DESKTOP_RADIUS_LG);
-    options.onDisappear = (): void => { this.closeMenu(); };
+  private menuOptions(): CustomPopupOptions {
+    // Windows 版 DSH 预设菜单：自绘浮层（每项圆角卡片，悬停/选中浅灰圆角底），不走 Menu/MenuItem。
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.PresetPanel(); },
+      placement: Placement.BottomLeft,
+      targetSpace: 4,
+      enableArrow: false,
+      mask: false,
+      autoCancel: true,
+      focusable: true,
+      offset: { x: 0, y: 0 },
+      popupColor: Color.Transparent,
+      backgroundBlurStyle: BlurStyle.NONE,
+      shadow: { radius: 1, color: Color.Transparent },
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (!event.isVisible) { this.closeMenu(); }
+      }
+    };
     return options;
   }
 
@@ -201,30 +216,43 @@ export struct DesktopAgentPresetPicker {
   }
 
 
-  // WebUI `PresetPicker.tsx:113-118` + `PresetPicker.module.css:1-18`：菜单行两行纵向文字，
-  // 名称在上、描述在下（`MenuItem` 的 content 内换行，项目 WebPickerPanel 同法）。
-  // 旧实现 `MenuItem({ content, labelInfo })` 把描述塞到右侧、名称被挤成竖排，是「太丑」的根因；
-  // ArkUI Menu 只接纳 MenuItem（自定义行会被拒），MenuItem 的 builder 在真机又塌成 1×1，
-  // 故用 content 多行 + selectIcon 尾部勾，字号统一取 13（WebUI 为 13/12，差一档）。
+  // 参考 Windows 版 DSH 预设菜单：两行（标题白 / 描述灰）+ 行尾勾，每项是独立圆角卡片，
+  // 悬停/选中时浅灰圆角底（`desktop_surface_hover`），内边距 16/12、项间 4、面板 padding 8 圆角 16。
+  // Menu / MenuItem 无法做「每项圆角卡片」，故用 bindPopup 自绘浮层。
   @Builder
-  private PresetMenu() {
-    Menu() {
+  private PresetPanel() {
+    Column({ space: 4 }) {
       ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
-        MenuItem({ content: this.resourceText(desktopAgentPresetName(choice.id, choice.name)) + '\n' +
-          this.resourceText(displayDescription(choice)) })
-          .key('desktopAgentPreset-' + choice.id).contentFont({ size: Fs.COMPACT })
-          .selectIcon(true).selected(this.currentId() === choice.id)
-          // WebUI `Menu.module.css:235` 行 `:focus-visible` + `focus.css:2-13` 2px business 内缩环。
-          .focusBox(desktopFocusBox()).focusOnTouch(false)
-          .onChange((): void => { this.select(choice); })
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text(desktopAgentPresetName(choice.id, choice.name))
+              .fontSize(Fs.SECONDARY).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontWeight(FontWeight.Regular)
+              .fontColor($r('app.color.desktop_surface_label_primary'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            Text(displayDescription(choice))
+              .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_BADGE_LINE)
+              .fontColor($r('app.color.desktop_surface_label_caption'))
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          if (this.currentId() === choice.id) {
+            Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
+              .colorFilter($r('app.color.desktop_surface_label_primary')).draggable(false).flexShrink(0)
+          }
+        }
+        .width('100%').alignItems(VerticalAlign.Center)
+        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        .borderRadius(Radius.M)
+        .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+        .onHover((hovering: boolean): void => { this.presetHoverId = hovering ? choice.id : ''; })
+        .onClick((): void => { this.select(choice); })
+        .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
+        .key('desktopAgentPreset-' + choice.id)
       }, (choice: DesktopAgentPresetChoice): string => choice.id)
     }
-  }
-
-  /** 把 ResourceStr 落成字符串，供 MenuItem 的 content 内换行拼接。 */
-  private resourceText(value: ResourceStr): string {
-    if (typeof value === 'string') { return value; }
-    try { return getContext(this).resourceManager.getStringSync(value.id); } catch (_) { return ''; }
+    .width(360).padding(8)
+    .borderRadius(DESKTOP_RADIUS_LG)
+    .backgroundColor($r('app.color.desktop_surface_layer2'))
+    .shadow({ radius: 16, color: $r('app.color.desktop_surface_shadow_prominent'), offsetY: 4 })
   }
 
 
@@ -265,7 +293,7 @@ export struct DesktopAgentPresetPicker {
             this.open = !this.open;
             if (this.open) { this.load(); }
           })
-          .bindMenu(this.open, this.PresetMenu, this.menuOptions())
+          .bindPopup(this.open, this.menuOptions())
         }
       } else {
         Row({ space: 6 }) { this.Caption({ disabled: false }) }
