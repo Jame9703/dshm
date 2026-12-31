@@ -240,6 +240,8 @@ import {
 } from './MobileSuggestionQuery';
 import { attachmentNameSafe, MobileAttachmentName } from './MobileAttachmentName';
 import { MobileUploadRetry } from './MobileUploadRetry';
+import type { SessionActionCard } from 'appstate';
+import { MobileActionCard } from './MobileActionCard';
 import { MobileTeamBoard } from './MobileTeamBoard';
 import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
 import { MobileSessionActions } from './MobileSessionActions';
@@ -18697,10 +18699,41 @@ export struct MobileShell {
     };
   }
 
+  private replyCards(entry: ConversationEntry): SessionActionCard[] {
+    const cards = this.snap.actionCards;
+    if (!cards || !cards.size || this.snap.subagentParentId || this.activeWork(entry)) { return []; }
+    for (const part of entry.parts) {
+      if (part.kind !== 'text' || part.item.streaming || !part.item.feedbackMessageId) { continue; }
+      const card = cards.get(part.item.feedbackMessageId);
+      if (card && card.turn === part.item.artifactTurn) { return [card]; }
+    }
+    return [];
+  }
+
+  private cardBody(body: string, messageId: string, streaming: boolean): string {
+    if (streaming || !messageId || !this.snap.actionCards?.size || this.snap.subagentParentId ||
+      !/action-card/i.test(body)) { return body; }
+    const row = this.snap.trajectory.find((item: TrajectoryItem): boolean => item.id === messageId);
+    if (!row || !row.feedbackMessageId || row.artifactTurn === undefined ||
+      this.snap.actionCards.get(row.feedbackMessageId)?.turn !== row.artifactTurn) { return body; }
+    return body.replace(/^ {0,3}(\x60{3,}|~{3,})action-card[ \t]*\r?\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gim, '').trimEnd();
+  }
+
+  private cardAction(): (card: SessionActionCard, verb: string, slot: string, location: string) => Promise<boolean> {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const session = this.composerSession;
+    return async (card: SessionActionCard, verb: string, slot: string, location: string): Promise<boolean> => {
+      if (!this.messageSessionCurrent(owner, generation) || this.snap.running || this.archiveSendBlocked() ||
+        this.snap.subagentParentId || this.connectBusy || this.sending || this.snap.subagentReadOnly) { return false; }
+      return this.hub.actOnCard(session, card, verb, slot, location);
+    };
+  }
+
   @Builder
   AnswerText(body: string, streaming: boolean = false, messageId: string = '') {
     MarkdownView({
-      text: body,
+      text: this.cardBody(body, messageId, streaming),
       workspace: this.messageWorkspace,
       streaming: streaming,
       onFileLink: this.fileLinkAction(),
@@ -19070,6 +19103,16 @@ export struct MobileShell {
         }
         .width('100%')
       }
+      ForEach(this.replyCards(entry), (card: SessionActionCard) => {
+        MobileActionCard({
+          card: card,
+          writable: this.snap.connected && !this.snap.running && !this.snap.subagentReadOnly &&
+            !this.snap.subagentParentId && this.archiveBlockStateFor(this.snap) === 0,
+          onCheck: (item: SessionActionCard): Promise<string> =>
+            this.hub.describeCardPlugin(this.composerSession, item),
+          onAct: this.cardAction()
+        })
+      }, (card: SessionActionCard): string => JSON.stringify([card.cardId, card.phase, card.application, card.pendingBuilds]))
       if (!entry.streaming && entry.body.length > 0) {
         Row({ space: this.shellWidth < 360 ? 1 : 4 }) {
           Button({ type: ButtonType.Circle }) {

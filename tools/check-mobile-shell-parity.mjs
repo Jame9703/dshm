@@ -130,6 +130,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobilePlanPreview.ets',
   'mobile/MobilePlanHistory.ets',
   'mobile/MobileTeamBoard.ets',
+  'mobile/MobileActionCard.ets',
   'mobile/MobilePresetPicker.ets',
   'mobile/MobileQuestionCard.ets',
   'mobile/MobileQuestionReply.ets',

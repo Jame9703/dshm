@@ -505,7 +505,31 @@ export interface TurnTodo {
   status: string;
 }
 
+/** actionCards 投影扁平化后的单张动作卡；未决 phase 为空串，种类专属字段使用空默认值。 */
+export interface SessionActionCard {
+  cardId: string;
+  turn: number;
+  action: string;
+  title: string;
+  brief: string;
+  slot: string;
+  initialContent: string;
+  name: string;
+  phase: string;
+  application: string;
+  pendingBuilds: string[];
+  customLocation: string;
+}
+
 const AGENT_TEAM_PROJECTION: string = 'agentTeam';
+const ACTION_CARDS_PROJECTION: string = 'actionCards';
+const ACTION_CARD_PAGE: string = 'create_personalized_page';
+const ACTION_CARD_PLUGIN: string = 'enable_official_plugin';
+const ACTION_CARD_VIEW_KEYS: string[] = ['proposals', 'decisions'];
+const ACTION_CARD_PROPOSAL_KEYS: string[] = ['cardId', 'turn', 'action', 'title', 'brief', 'details'];
+const ACTION_CARD_DECISION_KEYS: string[] = ['cardId', 'action', 'phase', 'data'];
+const ACTION_CARD_SLOTS: string[] = ['sidebar-right', 'page', 'sidebar-left'];
+const ACTION_CARD_APPLICATIONS: string[] = ['applied', 'restart-required', 'overridden', 'failed', 'cancelled'];
 const TEAM_TASK_ID_PATTERN: RegExp = /^task-(\d+)$/;
 const TEAM_TASK_KEYS: string[] = [
   'id', 'revision', 'subject', 'description', 'status', 'blockedBy', 'writeScopes', 'ownerId', 'ownerName',
@@ -597,6 +621,144 @@ function parseTeamBoard(value: Object | null | undefined): TeamBoard | undefined
     if (task.status !== 'deleted') { tasks.push(task); }
   }
   return { enabled: enabled, tasks: tasks, failure: failure };
+}
+
+interface ParsedActionCardDecision {
+  action: string;
+  phase: string;
+  data: Object | undefined;
+}
+
+function parseActionCardProposal(key: string, value: Object | undefined): SessionActionCard | undefined {
+  if (value === undefined || !isRecord(value) || !hasOnlyTeamKeys(value, ACTION_CARD_PROPOSAL_KEYS)) { return undefined; }
+  const cardId: string | undefined = getString(value, 'cardId');
+  const turn: number | undefined = getNumber(value, 'turn');
+  const action: string | undefined = getString(value, 'action');
+  const title: string | undefined = getString(value, 'title');
+  const brief: string | undefined = getString(value, 'brief');
+  const details: Object | undefined = getRecord(value, 'details');
+  if (cardId === undefined || cardId.length === 0 || cardId !== key ||
+    turn === undefined || !Number.isSafeInteger(turn) || turn < 0 ||
+    action === undefined || action.trim().length === 0 ||
+    title === undefined || title.trim().length === 0 ||
+    brief === undefined || brief.trim().length === 0 ||
+    details === undefined) {
+    return undefined;
+  }
+  const card: SessionActionCard = {
+    cardId: cardId, turn: turn, action: action, title: title, brief: brief,
+    slot: '', initialContent: '', name: '', phase: '', application: '', pendingBuilds: [], customLocation: ''
+  };
+  if (action === ACTION_CARD_PAGE) {
+    const slot: string | undefined = getString(details, 'slot');
+    if (slot !== undefined && ACTION_CARD_SLOTS.indexOf(slot) >= 0) { card.slot = slot; }
+    const content: Object | undefined = getField(details, 'initialContent');
+    if (content !== undefined && typeof content === 'string') { card.initialContent = content as string; }
+  } else if (action === ACTION_CARD_PLUGIN) {
+    const name: Object | undefined = getField(details, 'name');
+    if (name !== undefined && typeof name === 'string') { card.name = name as string; }
+  }
+  return card;
+}
+
+function parseActionCardDecision(key: string, value: Object | undefined): ParsedActionCardDecision | undefined {
+  if (value === undefined || !isRecord(value) || !hasOnlyTeamKeys(value, ACTION_CARD_DECISION_KEYS)) { return undefined; }
+  const cardId: string | undefined = getString(value, 'cardId');
+  const action: string | undefined = getString(value, 'action');
+  const phase: string | undefined = getString(value, 'phase');
+  if (cardId === undefined || cardId.length === 0 || cardId !== key ||
+    action === undefined || action.trim().length === 0 ||
+    phase === undefined || phase.trim().length === 0) {
+    return undefined;
+  }
+  let data: Object | undefined = undefined;
+  if (getField(value, 'data') !== undefined) {
+    data = getRecord(value, 'data');
+    if (data === undefined) { return undefined; }
+  }
+  return { action: action, phase: phase, data: data };
+}
+
+function applyActionCardDecision(card: SessionActionCard, decision: ParsedActionCardDecision): void {
+  card.phase = decision.phase;
+  const data: Object | undefined = decision.data;
+  if (data === undefined) { return; }
+  if (card.action === ACTION_CARD_PAGE) {
+    const slot: string | undefined = getString(data, 'slot');
+    if (slot !== undefined && ACTION_CARD_SLOTS.indexOf(slot) >= 0) { card.slot = slot; }
+    const customLocation: Object | undefined = getField(data, 'customLocation');
+    if (customLocation !== undefined && typeof customLocation === 'string') {
+      card.customLocation = customLocation as string;
+    }
+    const application: string | undefined = getString(data, 'application');
+    if (application !== undefined && ACTION_CARD_APPLICATIONS.indexOf(application) >= 0) {
+      card.application = application;
+    }
+  } else if (card.action === ACTION_CARD_PLUGIN) {
+    const application: string | undefined = getString(data, 'application');
+    if (application === 'restart-required') { card.application = application; }
+    const rawBuilds: Object[] | undefined = getArray(data, 'pendingBuilds');
+    if (rawBuilds !== undefined) {
+      const builds: string[] = [];
+      let valid: boolean = true;
+      for (let i: number = 0; i < rawBuilds.length; i++) {
+        const item: Object = rawBuilds[i];
+        if (typeof item !== 'string') { valid = false; break; }
+        builds.push(item as string);
+      }
+      if (valid) { card.pendingBuilds = builds; }
+    }
+  }
+}
+
+/** 只信任 actionCards 投影里的 proposal/decision；身份、同轮去重与误配均由结构判定，不读正文构造。 */
+function parseActionCards(value: Object | null | undefined): Map<string, SessionActionCard> | undefined {
+  if (value === undefined || value === null || !isRecord(value) || !hasOnlyTeamKeys(value, ACTION_CARD_VIEW_KEYS)) {
+    return undefined;
+  }
+  const proposalMap: Object | undefined = getRecord(value, 'proposals');
+  const decisionMap: Object | undefined = getRecord(value, 'decisions');
+  if (proposalMap === undefined || decisionMap === undefined) { return undefined; }
+  const proposalKeys: string[] = Object.keys(proposalMap);
+  const proposals: SessionActionCard[] = [];
+  const proposalActions: Map<string, string> = new Map<string, string>();
+  for (let i: number = 0; i < proposalKeys.length; i++) {
+    const key: string = proposalKeys[i];
+    const card: SessionActionCard | undefined = parseActionCardProposal(key, getField(proposalMap, key));
+    if (card === undefined) { return undefined; }
+    proposals.push(card);
+    proposalActions.set(card.cardId, card.action);
+  }
+  const decisionKeys: string[] = Object.keys(decisionMap);
+  const decisions: Map<string, ParsedActionCardDecision> = new Map<string, ParsedActionCardDecision>();
+  const mismatched: Set<string> = new Set<string>();
+  for (let i: number = 0; i < decisionKeys.length; i++) {
+    const key: string = decisionKeys[i];
+    const decision: ParsedActionCardDecision | undefined = parseActionCardDecision(key, getField(decisionMap, key));
+    if (decision === undefined) { return undefined; }
+    const proposalAction: string | undefined = proposalActions.get(key);
+    if (proposalAction === undefined) { continue; }
+    if (proposalAction !== decision.action) {
+      mismatched.add(key);
+      continue;
+    }
+    decisions.set(key, decision);
+  }
+  const winners: Map<number, string> = new Map<number, string>();
+  for (let i: number = 0; i < proposals.length; i++) {
+    const card: SessionActionCard = proposals[i];
+    const current: string | undefined = winners.get(card.turn);
+    if (current === undefined || card.cardId < current) { winners.set(card.turn, card.cardId); }
+  }
+  const cards: Map<string, SessionActionCard> = new Map<string, SessionActionCard>();
+  for (let i: number = 0; i < proposals.length; i++) {
+    const card: SessionActionCard = proposals[i];
+    if (winners.get(card.turn) !== card.cardId || mismatched.has(card.cardId)) { continue; }
+    const decision: ParsedActionCardDecision | undefined = decisions.get(card.cardId);
+    if (decision !== undefined) { applyActionCardDecision(card, decision); }
+    cards.set(card.cardId, card);
+  }
+  return cards;
 }
 
 export class SessionActivity {
@@ -1071,6 +1233,7 @@ export class SessionActivity {
   tokensCacheWrite: number = 0;
   agentPreset: string = '';
   teamBoard: TeamBoard | undefined = undefined;
+  actionCards: Map<string, SessionActionCard> = new Map<string, SessionActionCard>();
   sessionSelection: ModelSelection | undefined = undefined;
   modelWriteId: number = 0;
   private static nextQueueOwner: number = 0;
@@ -1200,6 +1363,7 @@ export class SessionActivity {
 
   private apply(key: string, value: Object | undefined, seq: number): boolean {
     if (value === undefined || seq <= (this.revisions.get(key) ?? -1)) { return false; }
+    let rejected: boolean = false;
     if (key === PROJECTION_SESSION_STATS && isRecord(value)) {
       this.statsTurns = getNumber(value, 'turns') ?? 0;
       this.statsSteps = getNumber(value, 'steps') ?? 0;
@@ -1271,11 +1435,20 @@ export class SessionActivity {
       const board: TeamBoard | undefined = parseTeamBoard(value);
       if (board === undefined) { return false; }
       this.teamBoard = board;
+    } else if (key === ACTION_CARDS_PROJECTION) {
+      const cards: Map<string, SessionActionCard> | undefined = parseActionCards(value);
+      if (cards === undefined) {
+        // 解析失败立即失效旧卡片，并推进版本门禁，避免旧快照或旧组件继续操作。
+        this.actionCards = new Map<string, SessionActionCard>();
+        rejected = true;
+      } else {
+        this.actionCards = cards;
+      }
     } else {
       return false;
     }
     this.revisions.set(key, seq);
-    return true;
+    return !rejected;
   }
 
   snapshot(block: Object | undefined): void {
@@ -1284,7 +1457,7 @@ export class SessionActivity {
     const seq = getNumber(block, 'asOfSeq') ?? 0;
     for (const key of [PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_AGENT_PRESET, PROJECTION_INBOX,
       PROJECTION_GOAL, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_MODEL_SELECTION, PROJECTION_CONVERSATION_CONTINUATION,
-      PROJECTION_USER_QUESTIONS, AGENT_TEAM_PROJECTION]) {
+      PROJECTION_USER_QUESTIONS, AGENT_TEAM_PROJECTION, ACTION_CARDS_PROJECTION]) {
       this.apply(key, getField(values, key), seq);
     }
   }

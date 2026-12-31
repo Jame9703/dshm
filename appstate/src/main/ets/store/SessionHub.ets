@@ -50,7 +50,7 @@ import { SessionActivity, sessionModelSelection } from '../model/SessionActivity
 import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
 import type { AnsweredQuestion } from '../model/QuestionReply';
 import type { OfficeChange, SessionDownload } from 'connection';
-import type { ReplyUsage, TurnTodo, TeamBoard } from '../model/SessionActivity';
+import type { ReplyUsage, TurnTodo, TeamBoard, SessionActionCard } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, isStringArray, parseJson, readPath, toStringArray } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
@@ -575,6 +575,7 @@ export interface HubSnapshot {
   goalTriggers?: Map<number, number>;
   todos: TurnTodo[];
   teamBoard?: TeamBoard;
+  actionCards?: Map<string, SessionActionCard>;
   /** 计划模式（E201：`plan` 投影的 active/pending） */
   planActive: boolean;
   planPending: boolean;
@@ -2108,6 +2109,7 @@ export class SessionHub {
       goalTriggers: this.activity.goalTriggers,
       todos: this.activity.todos,
       teamBoard: this.activity.teamBoard,
+      actionCards: this.activity.actionCards,
       planActive: this.activity.planActive,
       planPending: this.activity.planPending,
       references: this.references,
@@ -8490,6 +8492,77 @@ export class SessionHub {
     const current = (): boolean => this.unaryReady && this.hostRevision === host && this.activity === owner
       && !!session && !this.selectedSubagentParentId && this.selectedSessionId === session && visible();
     return current() ? this.conn.exportSession(session, format, current) : undefined;
+  }
+
+  /** 只允许当前根会话已登记的提案。正文、工具输出和旧组件都不具有操作权限。 */
+  private pendingCardActions: Set<string> = new Set<string>();
+
+  async describeCardPlugin(session: string, card: SessionActionCard): Promise<string> {
+    const owner = this.activity;
+    const epoch = this.followEpoch;
+    const allowed = (): boolean => this.unaryReady && !this.selectedSubagentParentId &&
+      session === this.selectedSessionId && owner === this.activity && epoch === this.followEpoch &&
+      owner.actionCards.get(card.cardId)?.name === card.name && card.action === 'enable_official_plugin';
+    if (!allowed() || !card.name || !/^@[a-z0-9._-]+\/[a-z0-9._-]+$/.test(card.name)) { return ''; }
+    const endpoint = 'pluginRecommendations/describe';
+    const body: Record<string, Object> = { 'agentId': session, 'cardId': card.cardId };
+    const args = argsFor(endpoint, body);
+    if (!args) { return ''; }
+    try {
+      const reply = await this.conn.call(endpoint, args);
+      if (!reply.ok || !allowed()) { return ''; }
+      const status = getString(reply.value, 'status');
+      if (status === 'installable') { return 'installable'; }
+      if (status !== 'available') { return ''; }
+      return getBoolean(reply.value, 'enabled') === true ? 'enabled' : 'available';
+    } catch { return ''; }
+  }
+
+  async actOnCard(session: string, card: SessionActionCard, verb: string, slot: string,
+    location: string): Promise<boolean> {
+    const host = this.hostRevision;
+    const epoch = this.followEpoch;
+    const owner = this.activity;
+    const current = (): boolean => !!session && this.unaryReady && !this.running && !this.selectedSubagentParentId &&
+      this.selectedSessionId === session && owner === this.activity && this.hostRevision === host &&
+      this.followEpoch === epoch && !this.archivedIds.includes(session);
+    const valid = (): boolean => {
+      const latest = owner.actionCards.get(card.cardId);
+      return current() && !!latest && latest.turn === card.turn && latest.action === card.action &&
+        latest.phase === card.phase && latest.name === card.name && latest.title === card.title &&
+        latest.brief === card.brief && latest.slot === card.slot && latest.initialContent === card.initialContent &&
+        latest.customLocation === card.customLocation;
+    };
+    const page = card.action === 'create_personalized_page';
+    const plugin = card.action === 'enable_official_plugin';
+    const key = JSON.stringify([host, session, card.cardId]);
+    if (!valid() || this.pendingCardActions.has(key) || card.phase === 'dismissed') { return false; }
+    const fields: Record<string, Object> = {};
+    if (page && (verb === 'create' || verb === 'dismiss')) {
+      if (verb === 'create' && (!['page', 'sidebar-left', 'sidebar-right'].includes(slot) ||
+        location.trim().length > 1000)) { return false; }
+      if (slot) { fields['slot'] = slot; }
+      if (location.trim()) { fields['customLocation'] = location.trim(); }
+    }
+    if (verb !== 'dismiss' && !(page && ['create', 'cancel', 'undo', 'restore'].includes(verb)) &&
+      !(plugin && verb === 'enable' && card.name && !card.pendingBuilds.length)) { return false; }
+    this.pendingCardActions.add(key);
+    try {
+      if (plugin && verb === 'enable') {
+        const mode = await this.describeCardPlugin(session, card);
+        if (!valid() || (mode !== 'available' && mode !== 'installable')) { return false; }
+      }
+      const endpoint = 'actionCards/act';
+      const body: Record<string, Object> = {
+        'agentId': session, 'cardId': card.cardId, 'verb': verb, 'payload': fields
+      };
+      const args = argsFor(endpoint, body);
+      if (!args || !valid()) { return false; }
+      const reply = await this.conn.call(endpoint, args, { allowAuthRetry: false });
+      const status = getString(reply.value, 'status');
+      return current() && reply.ok && (status === 'accepted' || status === 'settled');
+    } catch { return false; }
+    finally { this.pendingCardActions.delete(key); }
   }
 
   async setTeamEnabled(sessionId: string, enabled: boolean): Promise<boolean> {

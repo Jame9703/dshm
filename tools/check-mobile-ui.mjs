@@ -360,7 +360,7 @@ function conversationChecks(page) {
       && answer.includes('if(this.turnPlans(entry).length>0){')
       && answer.includes('ForEach(this.turnPlans(entry),(plan:TrajectoryItem)=>{MobilePlanTile({')
       && answer.includes('onOpen:():void=>{this.openPlanPreview(plan);}')
-      && get('AnswerText').includes('MarkdownView({text:body,') && !get('AnswerText').includes('.maxLines('),
+      && get('AnswerText').includes('MarkdownView({text:this.cardBody(body,messageId,streaming),') && !get('AnswerText').includes('.maxLines('),
     '同轮正文、工具和错误按片段次序绘制，保留 Markdown、完整错误提示与已提交计划卡片'],
     [row.includes("if(entry.role==='item'){if(entry.deliverables.length>0){this.ConversationDeliverables(entry)}else{this.InlineToolRow(entry.item)}}")
       && activity.includes('if(this.isSubmittedPlan(item)){MobilePlanTile({')
