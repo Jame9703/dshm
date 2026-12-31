@@ -1,7 +1,5 @@
-import { uiMaterial } from '@kit.ArkUI';
-import { deviceInfo } from '@kit.BasicServicesKit';
-import { immersiveMaterialOf } from 'platform';
 import { getArray, getBoolean, getString } from 'connection';
+import { desktopMenuOptions } from './DesktopMenuOptions';
 import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
@@ -56,19 +54,6 @@ function readPresetRoster(host: DesktopHostActions): Promise<DesktopAgentPresetC
   return read.result;
 }
 
-/**
- * 预设面板材质：API≥26 用沉浸光感 THICK 且 interactive=true——交互光感会随悬停/按压变化，
- * 同时兼顾鼠标悬停与触控点按的手感；不支持时返回 undefined，由面板 backgroundColor 兜底。
- */
-function presetPanelMaterial(): uiMaterial.ImmersiveMaterial | undefined {
-  if (deviceInfo.sdkApiVersion < 26) { return undefined; }
-  try {
-    if (uiMaterial.isImmersiveMaterialSupported()) {
-      return immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, false);
-    }
-  } catch (_) { }
-  return undefined;
-}
 
 export async function desktopCreatorAvailability(host: DesktopHostActions): Promise<boolean | undefined> {
   const roster = await readPresetRoster(host);
@@ -116,10 +101,9 @@ export struct DesktopAgentPresetPicker {
   @State private busy: boolean = false;
   @State private hovered: boolean = false;
   @State private presetHoverId: string = '';
-  /** 按下项：鼠标/触摸按下时给更深底色反馈（与工作区下拉一致的按压手感）。 */
-  @State private presetPressedId: string = '';
-  /** 沉浸光感材质（API≥26），不支持时为 undefined，面板 backgroundColor 兜底。 */
-  private readonly panelMaterial: uiMaterial.ImmersiveMaterial | undefined = presetPanelMaterial();
+
+  /** 复用工作区下拉的 popup 材质（desktopMenuOptions().systemMaterial），确保观感与其完全一致。 */
+  private readonly panelMaterial = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
   private active: boolean = false;
   private version: number = 0;
 
@@ -266,13 +250,8 @@ export struct DesktopAgentPresetPicker {
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
         .borderRadius(Radius.M)
         .hoverEffect(HoverEffect.None)
-        .backgroundColor(this.presetPressedId === choice.id ? $r('app.color.desktop_surface_hover_solid') :
-          (this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent))
+        .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
         .onHover((hovering: boolean): void => { this.presetHoverId = hovering ? choice.id : ''; })
-        .onTouch((event: TouchEvent): void => {
-          if (event.type === TouchType.Down) { this.presetPressedId = choice.id; }
-          else if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.presetPressedId = ''; }
-        })
         .onClick((): void => { this.select(choice); })
         .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
         .key('desktopAgentPreset-' + choice.id)

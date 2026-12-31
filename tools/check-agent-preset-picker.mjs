@@ -224,19 +224,15 @@ export function judge(texts) {
     '选中项需有 14×14 尾部勾');
   req(/\.padding\(\{ left: 16, right: 16, top: 12, bottom: 12 \}\)/.test(menu), '项内边距应为 16/12');
   req(/\.borderRadius\(Radius\.M\)/.test(menu), '每项应为圆角卡片（Radius.M）');
-  req(/\.backgroundColor\(this\.presetPressedId === choice\.id \? \$r\('app\.color\.desktop_surface_hover_solid'\) :[\s\S]*?this\.presetHoverId === choice\.id \? \$r\('app\.color\.desktop_surface_hover'\)/.test(menu),
-    '项需按下更深色（hover_solid）与悬停色（hover）两级反馈');
+  req(/\.backgroundColor\(this\.presetHoverId === choice\.id \? \$r\('app\.color\.desktop_surface_hover'\) : Color\.Transparent\)/.test(menu),
+    '悬停项需浅灰圆角底（desktop_surface_hover，与工作区下拉一致）');
   req(/\.onHover\(\(hovering: boolean\): void => \{ this\.presetHoverId = hovering \? choice\.id : ''; \}\)/.test(menu),
     '需用 presetHoverId 记录悬停项');
-  req(/@State private presetPressedId: string = '';/.test(src) &&
-    /this\.presetPressedId = choice\.id;/.test(menu) && /this\.presetPressedId = '';/.test(menu),
-    '需用 presetPressedId 记录按下态（鼠标/触摸按下颜色变化）');
-  req(/\.onTouch\(\(event: TouchEvent\): void => \{[\s\S]*?TouchType\.Down[\s\S]*?TouchType\.Up[\s\S]*?\)/.test(menu),
-    '需用 onTouch 处理按下/抬起反馈');
-  req(/import \{ uiMaterial \} from '@kit\.ArkUI';/.test(src) && /import \{ immersiveMaterialOf \} from 'platform';/.test(src),
-    '未引入沉浸光感材质依赖（@kit.ArkUI uiMaterial / platform immersiveMaterialOf）');
-  req(/immersiveMaterialOf\(uiMaterial\.ImmersiveStyle\.THICK, false\)/.test(src),
-    '面板材质应为 THICK 且 interactive=false（关闭交互材质，改由按下态做颜色反馈）');
+
+  req(/import \{ desktopMenuOptions \} from '\.\/DesktopMenuOptions';/.test(src),
+    '未引入工作区下拉同款材质来源 desktopMenuOptions');
+  req(/private readonly panelMaterial = desktopMenuOptions\(Placement\.BottomLeft\)\.systemMaterial;/.test(src),
+    '面板材质应复用 desktopMenuOptions(Placement.BottomLeft).systemMaterial（与工作区下拉完全一致）');
   req(/systemMaterial: this\.panelMaterial,/.test(src), 'popup 需容器级 systemMaterial: this.panelMaterial（与工作区下拉一致，子窗内生效）');
   req(/popupColor: this\.panelMaterial === undefined \? \$r\('app\.color\.desktop_surface_menu_fill'\) : Color\.Transparent/.test(src), 'popupColor 需按材质有无用 menu_fill 兜底');
   req(/radius: Radius\.L/.test(src), 'popup 圆角应为 Radius.L（与工作区下拉一致）');
@@ -317,7 +313,7 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, 'desktop_a11y_agent_preset_picker', 'desktop_agent_preset_standard'), /desktop_a11y_agent_preset_picker/],
     [PICKER, rep(PICKER, 'this.open = !this.open;\n            if (this.open) { this.load(); }', 'this.open = true;'), /onClick 需切换/],
     [PICKER, rep(PICKER, '.bindPopup(this.open, this.menuOptions())', ''), /bindPopup\(this\.open/],
-    [PICKER, rep(PICKER, "this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent", 'Color.Transparent'), /两级反馈/],
+    [PICKER, rep(PICKER, "this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent", 'Color.Transparent'), /悬停项需浅灰/],
     [PICKER, rep(PICKER, "Image($r('app.media.dsh_dock_check')).width(14).height(14)", "Image($r('app.media.dsh_dock_check')).width(12).height(12)"), /尾部勾/],
     [PICKER, rep(PICKER, "import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_TYPE_BADGE_LINE/],
     [PICKER, rep(PICKER, '.padding({ left: 16, right: 16, top: 12, bottom: 12 })', '.padding({ left: 12, right: 12, top: 12, bottom: 12 })'), /项内边距应为 16\/12/],
@@ -325,8 +321,8 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, "popupColor: this.panelMaterial === undefined ? $r('app.color.desktop_surface_menu_fill') : Color.Transparent", 'popupColor: Color.Transparent'), /popupColor 需按材质/],
     [PICKER, rep(PICKER, 'radius: Radius.L', 'radius: Radius.S'), /popup 圆角应为 Radius.L/],
     [PICKER, rep(PICKER, '.constraintSize({ minHeight: 48 })', '.constraintSize({ minHeight: 32 })'), /触控目标/],
-    [PICKER, rep(PICKER, 'immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, false)', 'immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, true)'), /interactive=false/],
-    [PICKER, rep(PICKER, 'this.presetPressedId = choice.id;', ''), /按下态/],
+    [PICKER, rep(PICKER, 'desktopMenuOptions(Placement.BottomLeft).systemMaterial', 'undefined'), /复用 desktopMenuOptions/],
+
 
     [TOKENS, rep(TOKENS, 'export const DESKTOP_TYPE_BADGE_LINE: number = 18;', 'export const DESKTOP_TYPE_BADGE_LINE: number = 16;'), /DESKTOP_TYPE_BADGE_LINE = 18/],
     [PICKER, rep(PICKER, "host.call('agentPresets/select', { 'agentId': owner, 'agentPreset': choice.id })", "host.call('agentPresets/set', { 'agentId': owner, 'agentPreset': choice.id })"), /agentPresets\/select/],
