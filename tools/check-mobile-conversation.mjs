@@ -2273,11 +2273,30 @@ async function verifyWorkflow(shell, helperSource) {
   const context = block(shell, '  private workflowContextCurrent(', '\n  }');
   assert.match(context, /this\.activeHostId === this\.composerHost[\s\S]*?this\.messageSessionCurrent\(this\.composerKey, this\.connectGeneration\)/,
     '导航上下文校验主机与会话归属');
+  assert.match(context, /origin === 'subagent'[\s\S]*?parentSessionId === this\.snap\.subagentParentId/,
+    '嵌套上下文要求当前选中行是父链一致的子会话');
+  assert.match(context, /subagentParentId\.length === 0/,
+    '根会话上下文保持可用');
+  const childrenMethod = block(shell, '  private currentChildren(', '\n  }');
+  assert.match(childrenMethod, /parent\.id !== this\.snap\.selectedSessionId \|\| parent\.id !== this\.composerSession/,
+    '子名单仅来自当前真实选中会话');
+  assert.match(childrenMethod, /parent\.origin !== 'subagent'[\s\S]*?parent\.parentSessionId !== this\.snap\.subagentParentId/,
+    '嵌套子名单校验真实父链');
+  assert.match(childrenMethod, /row\.id === this\.snap\.subagentParentId/,
+    '子名单排除父级回跳');
   const openChild = block(shell, '  private openChild(', '\n  }');
   assert.match(openChild, /const sheetReady: boolean = fromWorkflow \? this\.sheet\.length === 0 : this\.sheet === 'agentRoster';/,
     '仅时间线无浮层或原子代理浮层允许进入子会话');
-  assert.match(openChild, /fromWorkflow && \(this\.activeHostId !== this\.composerHost \|\| this\.snap\.subagentParentId\.length > 0\s*\|\| this\.hub\.snapshot\(\)\.selectedSessionId !== row\.parentId\)/,
-    '工作流导航校验主机、根会话与 hub 当前子会话');
+  assert.doesNotMatch(openChild, /row\.parentId !== \(this\.snap\.subagentParentId \|\| this\.composerSession\)/,
+    '嵌套导航不得沿用父级回退目标');
+  assert.match(openChild, /row\.parentId !== this\.composerSession/,
+    '导航目标必须归属当前会话，防止嵌套上跳');
+  assert.match(openChild, /row\.id === this\.snap\.subagentParentId/,
+    '导航目标不得回跳到父级');
+  assert.match(openChild, /fromWorkflow && \(this\.activeHostId !== this\.composerHost \|\| !this\.workflowContextCurrent\(\)/,
+    '工作流导航校验主机与真实嵌套上下文');
+  assert.match(openChild, /child\.parentSessionId !== row\.parentId/,
+    '目标子会话须匹配真实父链');
   assert.match(openChild, /this\.readingEnteredSessionId = '';/);
 
   const guards = runInNewContext(stripTypeScriptTypes([
@@ -2449,9 +2468,11 @@ async function verifyWorkflow(shell, helperSource) {
   assert.deepEqual(calls, [], '主机归属不一致点击无效');
   nav.activeHostId = 'H';
   nav.snap.subagentParentId = 'P';
-  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '子会话页面不得再进入下级');
+  assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '模拟父级 P 未匹配真实父链不得进入下级');
+  assert.deepEqual(Array.from(nav.currentChildren()), [], '模拟父级 P 子名单为空');
   nav.openWorkflowChild(navItem, 'C1');
-  assert.deepEqual(calls, []);
+  nav.openChild(rosterRows[0], true);
+  assert.deepEqual(calls, [], '模拟父级 P 拒绝工作流与直接打开');
   nav.snap.subagentParentId = '';
   nav.composerSession = 'B';
   assert.deepEqual(Array.from(nav.workflowChildIds(navWorkflow)), [], '父会话不一致不得导航');
@@ -2500,6 +2521,101 @@ async function verifyWorkflow(shell, helperSource) {
   nav.activeHostId = 'H2';
   nav.openChild(rosterRows[0], true);
   assert.deepEqual(calls, [], '工作流入口直接调用 openChild 也校验主机归属');
+
+  calls.length = 0; shown.length = 0;
+  nav.sheet = '';
+  nav.activeHostId = 'H';
+  nav.active = true; nav.detailOpen = true; nav.connectBusy = false; nav.attachBusy = false; nav.sending = false;
+  nav.composerHost = 'H'; nav.composerKey = 'H:C1'; nav.composerSession = 'C1';
+  nav.turnPanelOwner = 'H:C1'; nav.turnPanelGeneration = 3;
+  nav.snap.selectedSessionId = 'C1';
+  nav.snap.subagentParentId = 'A';
+  nav.snap.sessions = [
+    { id: 'A', title: 'A', origin: '', parentSessionId: '', running: false },
+    { id: 'C1', title: 'C1', origin: 'subagent', parentSessionId: 'A', running: true },
+    { id: 'C2', title: 'C2', origin: 'subagent', parentSessionId: 'A', running: true },
+    { id: 'G1', title: 'G1', origin: 'subagent', parentSessionId: 'C1', running: true },
+    { id: 'G2', title: 'G2', origin: 'subagent', parentSessionId: 'C1', running: false }
+  ];
+  rosterRows = [
+    child('G1', 'C1', 'continuable', 'running', '孙一'),
+    child('G2', 'C1', 'continuable', 'done', '孙二'),
+    child('GE', 'C1', 'external', 'running', '外部孙'),
+    child('UP', 'A', 'continuable', 'running', '父级'),
+    child('SB', 'A', 'continuable', 'running', '兄弟'),
+    child('C1', 'C1', 'continuable', 'running', '自身'),
+    child('A', 'C1', 'continuable', 'running', '祖级')
+  ];
+  const nestedWorkflow = { id: 'wf-nested', name: '嵌套流程', status: 'running', members: [
+    { seq: 0, label: '孙一', phase: '构建', childId: 'G1', status: 'running' },
+    { seq: 1, label: '孙二', childId: 'G2', status: 'running' },
+    { seq: 2, label: '外部', childId: 'GE', status: 'running' },
+    { seq: 3, label: '父级', childId: 'UP', status: 'running' },
+    { seq: 4, label: '兄弟', childId: 'SB', status: 'running' },
+    { seq: 5, label: '自身', childId: 'C1', status: 'running' },
+    { seq: 6, label: '祖级', childId: 'A', status: 'running' }
+  ]};
+  const nestedItem = { ...navItem, id: 'ev-nested', workflow: nestedWorkflow };
+  nav.snap.trajectory = [nestedItem];
+  assert.deepEqual(Array.from(nav.currentChildren()).map(row => row.id), ['G1', 'G2'],
+    '嵌套子名单仅保留当前会话直接子会话');
+  assert.deepEqual(Array.from(nav.workflowChildIds(nestedWorkflow)), ['G1'],
+    '嵌套工作流仅可打开运行中的直接子会话');
+  nav.openWorkflowChild(nestedItem, 'G1');
+  assert.deepEqual(Array.from(calls), [['C1', 'G1', 'continuable']], '真实嵌套工作流可打开下一级');
+  assert.deepEqual(Array.from(shown), [['G1', false]]);
+  assert.equal(nav.inlineParent, 'C1');
+  assert.equal(nav.inlineHost, 'H');
+  assert.equal(nav.activeChildTitle, '孙一');
+  assert.equal(nav.readingEnteredSessionId, '');
+
+  calls.length = 0; shown.length = 0;
+  for (const badChild of ['G2', 'GE', 'UP', 'SB', 'C1', 'A']) {
+    nav.openWorkflowChild(nestedItem, badChild);
+  }
+  assert.deepEqual(calls, [], '嵌套工作流拒绝非运行中、外部、父级、兄弟与自身成员');
+  nav.openChild(rosterRows[3], true);
+  nav.openChild(rosterRows[4], true);
+  nav.openChild(rosterRows[5], true);
+  nav.openChild(rosterRows[6], true);
+  assert.deepEqual(calls, [], '嵌套工作流入口拒绝上跳父级、兄弟或自身');
+  nav.sheet = 'agentRoster';
+  nav.openChild(rosterRows[3]);
+  nav.openChild(rosterRows[6]);
+  assert.deepEqual(calls, [], '代理浮层入口同样拒绝嵌套上跳');
+  assert.equal(nav.sheet, 'agentRoster', '拒绝上跳时不关闭浮层');
+  nav.sheet = '';
+  nav.openChild(rosterRows[0], true);
+  assert.deepEqual(Array.from(calls), [['C1', 'G1', 'continuable']], '嵌套 openChild 可打开直接子会话');
+
+  calls.length = 0; shown.length = 0;
+  nav.snap.subagentParentId = 'P';
+  assert.deepEqual(Array.from(nav.currentChildren()), [], '模拟父级 P 未匹配真实父链时嵌套子名单为空');
+  assert.deepEqual(Array.from(nav.workflowChildIds(nestedWorkflow)), [], '模拟父级 P 不可打开嵌套工作流');
+  nav.openWorkflowChild(nestedItem, 'G1');
+  nav.openChild(rosterRows[0], true);
+  assert.deepEqual(calls, [], '模拟父级 P 拒绝嵌套工作流与直接打开');
+  for (const [patch, label] of [
+    [{ origin: '', parentSessionId: 'A' }, '根会话 origin'],
+    [{ origin: 'side', parentSessionId: 'A' }, '分支会话 origin'],
+    [{ origin: 'subagent', parentSessionId: 'B' }, '父级不一致'],
+    [{ origin: 'subagent', parentSessionId: '' }, '缺失父级']
+  ]) {
+    nav.snap.selectedSessionId = 'C1';
+    nav.composerSession = 'C1';
+    nav.composerKey = 'H:C1';
+    nav.snap.subagentParentId = 'A';
+    nav.snap.sessions = [
+      { id: 'A', title: 'A', origin: '', parentSessionId: '', running: false },
+      { id: 'C1', title: 'C1', origin: 'subagent', parentSessionId: 'A', running: true, ...patch }
+    ];
+    assert.deepEqual(Array.from(nav.currentChildren()), [], label + '不得产生嵌套子名单');
+    assert.deepEqual(Array.from(nav.workflowChildIds(nestedWorkflow)), [], label + '不得打开嵌套工作流');
+    calls.length = 0;
+    nav.openWorkflowChild(nestedItem, 'G1');
+    nav.openChild(rosterRows[0], true);
+    assert.deepEqual(calls, [], label + '不得打开嵌套子会话');
+  }
 }
 
 function verifySessionReferences(shell, helperSource) {
@@ -2847,6 +2963,48 @@ function verifyAgentLink(shell, helperSource) {
   assert.deepEqual(calls, [], '卡片归属失效时不得导航');
   assert.equal(nav.openSubagentChild(itemC1), true, '恢复当前轨迹后可导航');
   assert.deepEqual(Array.from(calls), [['A', 'C1', 'continuable']]);
+
+  calls.length = 0; shown.length = 0;
+  nav.sheet = '';
+  nav.activeHostId = 'H';
+  nav.composerHost = 'H'; nav.composerKey = 'H:C1'; nav.composerSession = 'C1';
+  nav.turnPanelOwner = 'H:C1'; nav.turnPanelGeneration = 3;
+  nav.snap.selectedSessionId = 'C1';
+  nav.snap.subagentParentId = 'A';
+  rosterRows = [
+    child('G1', 'C1', 'continuable', 'running', '孙一'),
+    child('G2', 'C1', 'continuable', 'done', '孙二'),
+    child('UP', 'A', 'continuable', 'running', '父级'),
+    child('A', 'C1', 'continuable', 'running', '祖级'),
+    child('C1', 'C1', 'continuable', 'running', '自身')
+  ];
+  const nestedLink = agent('ev-nested-link', 'G1', { title: '嵌套链接', subagentName: '嵌套链接' });
+  const upLink = agent('ev-up-link', 'UP');
+  const ancestorLink = agent('ev-ancestor-link', 'A');
+  const selfLink = agent('ev-self-link', 'C1');
+  nav.snap.sessions = [
+    { id: 'A', title: 'A', origin: '', parentSessionId: '', running: false },
+    { id: 'C1', title: 'C1', origin: 'subagent', parentSessionId: 'A', running: true },
+    { id: 'G1', title: 'G1', origin: 'subagent', parentSessionId: 'C1', running: true },
+    { id: 'G2', title: 'G2', origin: 'subagent', parentSessionId: 'C1', running: false }
+  ];
+  nav.snap.trajectory = [nestedLink, upLink, ancestorLink, selfLink];
+  assert.equal(nav.openSubagentChild(nestedLink), true, '真实嵌套会话可打开下一级消息子智能体');
+  assert.deepEqual(Array.from(calls), [['C1', 'G1', 'continuable']]);
+  assert.deepEqual(Array.from(shown), [['G1', false]]);
+  assert.equal(nav.inlineParent, 'C1');
+  assert.equal(nav.inlineHost, 'H');
+  assert.equal(nav.activeChildTitle, '孙一');
+  calls.length = 0; shown.length = 0;
+  for (const [item, label] of [[upLink, '父级归属'], [ancestorLink, '父级 id'], [selfLink, '自身 id']]) {
+    assert.equal(nav.openSubagentChild(item), false, '嵌套消息子智能体拒绝上跳：' + label);
+  }
+  assert.deepEqual(calls, [], '上跳消息子智能体不得选择会话');
+  assert.deepEqual(shown, []);
+  nav.snap.subagentParentId = 'P';
+  assert.equal(nav.subagentLinkRow(nestedLink), undefined, '模拟父级 P 未匹配真实父链不返回嵌套链接');
+  assert.equal(nav.openSubagentChild(nestedLink), false, '模拟父级 P 未匹配真实父链仍拒绝消息子智能体');
+  assert.deepEqual(calls, [], '模拟父级 P 不得打开嵌套消息子智能体');
 
   const { state, rows, events, tick } = fixture(shell, models, helperSource);
   state.hub = { snapshot: () => state.snap };
@@ -4474,8 +4632,18 @@ if (process.argv.includes('--self-test')) {
     ['|| !this.workflowMarkerAllowed(info)', ''],
     ['const sheetReady: boolean = fromWorkflow ? this.sheet.length === 0 : this.sheet === \'agentRoster\';',
       'const sheetReady: boolean = true;'],
-    ['if (fromWorkflow && (this.activeHostId !== this.composerHost || this.snap.subagentParentId.length > 0',
-      'if (fromWorkflow && (false || this.snap.subagentParentId.length > 0']
+    ['if (fromWorkflow && (this.activeHostId !== this.composerHost',
+      'if (fromWorkflow && (false'],
+    ['return selected !== undefined && selected.id === this.composerSession && selected.origin === \'subagent\'\n      && selected.parentSessionId === this.snap.subagentParentId;',
+      'return true;'],
+    ["selected.id === this.composerSession && selected.origin === 'subagent'",
+      "selected.id === this.composerSession && selected.origin === 'side'"],
+    ['&& selected.parentSessionId === this.snap.subagentParentId;',
+      '&& selected.parentSessionId !== this.snap.subagentParentId;'],
+    ["if (this.snap.subagentParentId.length > 0 && (parent.origin !== 'subagent'",
+      "if (false && (parent.origin !== 'subagent'"],
+    ['|| (!fromRoster && (row.parentId !== this.composerSession || row.id === this.composerSession',
+      '|| (!fromRoster && (row.parentId !== (this.snap.subagentParentId || this.composerSession) || row.id === this.composerSession']
   ]) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, '工作流卡片变异未生效 ' + from);

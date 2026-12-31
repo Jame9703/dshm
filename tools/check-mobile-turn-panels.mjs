@@ -321,7 +321,7 @@ async function verify(body,view,model) {
   await panel.run('edit',q);
   assert.equal(panel.draft,'');
   assert.equal(panel.editItem,undefined);
-  const snapshot={selectedSessionId:'session',running:true,subagentParentId:'',subagentReadOnly:false,
+  const snapshot={selectedSessionId:'session',sessions:[],running:true,subagentParentId:'',subagentReadOnly:false,
     trajectory:[{id:'part',speaker:'assistant',kind:'message',streaming:false}]};
   const ctl=Object.assign(new real.Shell(),{snap:snapshot,active:true,detailOpen:true,sessionInput:{text:'draft'},
     composerKey:'A',activeHostId:'h',composerHost:'h',composerSession:'session',connectGeneration:42,

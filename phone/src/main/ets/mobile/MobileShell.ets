@@ -13611,8 +13611,17 @@ export struct MobileShell {
 
   /** 工作流成员导航与聊天时间线共用同一上下文校验：会话、主机、连接代际与当前快照一致。 */
   private workflowContextCurrent(): boolean {
-    return this.activeHostId === this.composerHost && this.snap.subagentParentId.length === 0
-      && this.sheet.length === 0 && this.messageSessionCurrent(this.composerKey, this.connectGeneration);
+    const current: boolean = this.activeHostId === this.composerHost && this.sheet.length === 0
+      && this.messageSessionCurrent(this.composerKey, this.connectGeneration);
+    if (!current) {
+      return false;
+    }
+    if (this.snap.subagentParentId.length === 0) {
+      return true;
+    }
+    const selected: SessionListItem | undefined = this.selectedSession();
+    return selected !== undefined && selected.id === this.composerSession && selected.origin === 'subagent'
+      && selected.parentSessionId === this.snap.subagentParentId;
   }
 
   /** 仅运行中且在当前父会话子名单内的非外部子会话可导航，顺序按成员表去重。 */
@@ -13765,11 +13774,25 @@ export struct MobileShell {
 
   private currentChildren(): SubagentRosterRow[] {
     const parent: SessionListItem | undefined = this.selectedSession();
-    if (!parent || this.snap.subagentParentId) {
+    if (!parent || parent.id !== this.snap.selectedSessionId || parent.id !== this.composerSession) {
+      return [];
+    }
+    if (this.snap.subagentParentId.length > 0 && (parent.origin !== 'subagent'
+      || parent.parentSessionId !== this.snap.subagentParentId)) {
       return [];
     }
     const roster: SubagentRosterResult = buildSubagentRoster([parent], this.snap.sessions, Date.now());
-    return roster.rows.filter((row: SubagentRosterRow): boolean => row.parentId === parent.id);
+    return roster.rows.filter((row: SubagentRosterRow): boolean => {
+      if (!row.id || row.parentId !== parent.id || row.parentId !== this.composerSession
+        || row.id === this.composerSession || row.id === this.snap.subagentParentId
+        || row.mode === 'external') {
+        return false;
+      }
+      const child: SessionListItem | undefined = this.snap.sessions.find((item: SessionListItem): boolean =>
+        item.id === row.id);
+      return child === undefined || (child.parentSessionId === this.composerSession
+        && child.origin === 'subagent');
+    });
   }
 
   /** 目录沿真实父链回溯。分支会话的 parentSessionId 不是委派关系。 */
@@ -13837,12 +13860,22 @@ export struct MobileShell {
       ? this.messageSessionCurrent(this.composerKey, this.connectGeneration)
       : this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration);
     const sheetReady: boolean = fromWorkflow ? this.sheet.length === 0 : this.sheet === 'agentRoster';
-    if (!sheetReady || !current || (!fromRoster && row.parentId !== (this.snap.subagentParentId || this.composerSession))
+    if (!sheetReady || !current
+      || (!fromRoster && (row.parentId !== this.composerSession || row.id === this.composerSession
+        || row.id === this.snap.subagentParentId))
       || row.mode === 'external' || !row.id || row.id === row.parentId
       || this.attachBusy || this.sending) {
       return;
     }
-    if (fromWorkflow && (this.activeHostId !== this.composerHost || this.snap.subagentParentId.length > 0
+    if (!fromRoster) {
+      const child: SessionListItem | undefined = this.snap.sessions.find((item: SessionListItem): boolean =>
+        item.id === row.id);
+      if (child !== undefined && (child.parentSessionId !== row.parentId
+        || child.origin !== 'subagent')) {
+        return;
+      }
+    }
+    if (fromWorkflow && (this.activeHostId !== this.composerHost || !this.workflowContextCurrent()
       || this.hub.snapshot().selectedSessionId !== row.parentId)) {
       return;
     }
@@ -18194,6 +18227,7 @@ export struct MobileShell {
   }
 
   private toolOutcome(item: TrajectoryItem): Resource {
+    if (item.kind === TrajectoryKind.SUBAGENT) { return $r('app.string.mobile_agent_record'); }
     if (item.toolState === ToolState.REJECTED) { return $r('app.string.mobile_tool_denied'); }
     if (item.toolState === ToolState.FAILED) { return $r('app.string.mobile_tool_unsuccessful'); }
     if (item.toolState === ToolState.PENDING || item.toolState === ToolState.RUNNING) {

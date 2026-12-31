@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_agent_record", "value": "这是子智能体的历史记录，当前无法打开对应会话。" },
     { "name": "mobile_agent_depth_invalid", "value": "请输入 0 或正整数" },
     { "name": "mobile_agent_limit_invalid", "value": "并发数必须是正整数" },
     { "name": "mobile_queue_files", "value": "附件" },
