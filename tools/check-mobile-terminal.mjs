@@ -1211,10 +1211,26 @@ function verifyTerminalFind(panelSource, resourceRows) {
     'terminal find keeps a FilePreview snapshot');
   const openBody = panelMethod(panelSource, 'openFind');
   const closeBody = panelMethod(panelSource, 'closeFind');
+  const refreshBody = panelMethod(panelSource, 'refreshFind');
   assert.match(openBody, /^\s*(?:private\s+)?openFind\(\): void \{/, 'terminal find needs openFind(): void');
   assert.match(closeBody, /^\s*(?:private\s+)?closeFind\(\): void \{/, 'terminal find needs closeFind(): void');
   assert.match(openBody, /this\.page\s*=\s*'terminalFind'/, 'openFind enters terminalFind');
   assert.match(closeBody, /this\.page\s*=\s*''/, 'closeFind returns to the terminal');
+  assert.match(panelSource, /^\s*@State\s+(?:private\s+)?findNewer\s*:\s*boolean\b[^;\n]*;/m,
+    'terminal find tracks findNewer state');
+  assert.match(panelSource, /^\s*private\s+findTab\s*:\s*string\b[^;\n]*;/m,
+    'terminal find records the searched tab');
+  assert.match(refreshBody, /^\s*private\s+refreshFind\(\): void \{/, 'terminal find needs private refreshFind(): void');
+  assert.match(openBody, /this\.findTab\s*=\s*this\.activeId\s*;/, 'openFind records activeId');
+  assert.match(refreshBody, /this\.alive\b/, 'refreshFind checks alive');
+  assert.match(refreshBody, /this\.findOpen\s*\(\s*\)/, 'refreshFind checks findOpen');
+  assert.match(refreshBody, /this\.findTab\b[\s\S]*this\.activeId\b|this\.activeId\b[\s\S]*this\.findTab\b/,
+    'refreshFind checks the searched tab is still active');
+  assert.match(refreshBody, /this\.activeTab\s*\(\s*\)/, 'refreshFind resolves activeTab');
+  assert.match(refreshBody, /\.client\b/, 'refreshFind checks activeTab().client');
+  assert.match(refreshBody, /\.transcript\s*\(\s*\)/, 'refreshFind reads client transcript');
+  assert.match(refreshBody, /this\.findPage\s*=/, 'refreshFind replaces findPage');
+  assert.match(refreshBody, /this\.findNewer\s*=\s*false\s*;/, 'refreshFind clears findNewer');
 
   const start = panelSource.indexOf('MobileFileReader({');
   assert.ok(start >= 0, 'terminal find must render MobileFileReader');
@@ -1240,10 +1256,13 @@ function verifyTerminalFind(panelSource, resourceRows) {
   assert.match(readerCall, /\breadOnly\s*:\s*true\b/, 'terminal find is readOnly');
   assert.match(readerCall, /onCloseSearch\s*:\s*[\s\S]{0,140}?\bcloseFind\s*\(/,
     'reader close returns to the terminal');
-  const findBodies = [openBody, closeBody, readerCall].join('\n');
+  const findBodies = [openBody, closeBody, refreshBody, readerCall].join('\n');
   assert.doesNotMatch(findBodies,
     /\.send\s*\(|\.sendItem\s*\(|\.sendKey\s*\(|\.write\s*\(|\.stop\s*\(|\.reconnect\s*\(|\.clearScreen\s*\(|\.fitViewport\s*\(|terminal\//,
     'terminal find never writes to the terminal');
+  assert.doesNotMatch(refreshBody,
+    /\b(?:selectTab|viewAgent|startTerminal|restartActive|removeTab|closeActive|switchTab|changeTab|activateTab|resumeOutput|revealTab|positionTranscript)\s*\(|this\.tabs\s*=|this\.activeId\s*=|this\.transcriptScroller\b|this\.tabScroller\b|\.scroll(?:Edge|To|ToIndex|By)?\s*\(|Scroller\b/,
+    'terminal find refresh never switches tabs or scrolls');
 
   const withoutOpen = panelSource.replace(openBody, '');
   assert.match(withoutOpen, /this\.openFind\(\)/, 'terminal find needs a UI entry');
@@ -1260,7 +1279,7 @@ function verifyTerminalFind(panelSource, resourceRows) {
   assert.match(readerSource, /if \(this\.searchOnly\) this\.openFind\(\);/, 'searchOnly opens reader find');
   assert.match(readerSource, /if \(this\.searchOnly\) this\.onCloseSearch\(\);/, 'searchOnly closes via host');
 
-  const pending = ['openFind', 'closeFind'];
+  const pending = ['openFind', 'closeFind', 'refreshFind'];
   const seen = new Set();
   const methods = [];
   while (pending.length) {
@@ -1269,7 +1288,9 @@ function verifyTerminalFind(panelSource, resourceRows) {
     seen.add(name);
     const body = panelMethod(panelSource, name);
     if (!body) {
-      if (name === 'openFind' || name === 'closeFind') assert.fail('missing terminal find method ' + name);
+      if (name === 'openFind' || name === 'closeFind' || name === 'refreshFind') {
+        assert.fail('missing terminal find method ' + name);
+      }
       continue;
     }
     methods.push(body);
@@ -1281,6 +1302,7 @@ function verifyTerminalFind(panelSource, resourceRows) {
   try {
     ({ Panel } = runInNewContext(stripTypeScriptTypes('class Panel {\n' + methods.join('\n') + '\n}\n({ Panel })'), {
       PreviewKind: { TEXT: 'text', MARKDOWN: 'markdown', CODE: 'code', IMAGE: 'image', BINARY: 'binary', TOO_LARGE: 'too_large' },
+      TERMINAL_FIT_DEBOUNCE_MS: 160,
       $r: key => key, getContext: () => ({}), localized: (_ctx, value) => String(value),
       localizedOr: (_ctx, value) => String(value), formatBytes: value => String(value),
       setTimeout: () => 0, clearTimeout: () => {}
@@ -1330,6 +1352,124 @@ function verifyTerminalFind(panelSource, resourceRows) {
   host.closeFind();
   assert.equal(host.page, '', 'closeFind returns again');
   assert.equal(events.length, 0, 'terminal find never writes to the shell');
+
+  // Refresh replaces only the find snapshot with the active client's newest transcript.
+  const refreshEvents = [];
+  let transcriptReads = 0;
+  let liveTranscript = '$ ls\r\nold output\r\n';
+  const refuse = name => (..._args) => {
+    refreshEvents.push(name);
+    throw new Error('terminal find refresh must not ' + name);
+  };
+  const refreshClient = () => ({
+    send: refuse('send'), sendKey: refuse('sendKey'), stop: refuse('stop'),
+    reconnect: refuse('reconnect'), clearScreen: refuse('clearScreen'), fitViewport: refuse('fitViewport'),
+    transcript: () => { transcriptReads++; return liveTranscript; }
+  });
+  const first = { id: 'terminal-1', title: '构建', transcript: '$ ls\r\nold output\r\n', phase: 'ready',
+    client: refreshClient() };
+  const second = { id: 'terminal-2', title: '日志', transcript: '$ other\r\n', phase: 'ready',
+    client: refreshClient() };
+  const scroller = {
+    scrollEdge: refuse('scrollEdge'), scrollTo: refuse('scrollTo'), scrollBy: refuse('scrollBy'),
+    scrollToIndex: refuse('scrollToIndex')
+  };
+  const refreshHost = Object.assign(new Panel(), {
+    tabs: [first, second], activeId: first.id, transcript: first.transcript, page: '', phase: 'ready',
+    findPage: undefined, findTab: '', findNewer: false, newer: false,
+    renaming: false, editingId: '', alive: true, fitTimer: -1, fitToken: 0,
+    transcriptScroller: scroller, tabScroller: scroller,
+    selectTab: refuse('selectTab'), switchTab: refuse('switchTab'), startTerminal: refuse('startTerminal'),
+    resumeOutput: refuse('resumeOutput'), revealTab: refuse('revealTab'),
+    positionTranscript: refuse('positionTranscript'),
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }),
+      getPromptAction: () => ({ showToast() {} }),
+      postFrameCallback: refuse('postFrameCallback') })
+  });
+  refreshHost.openFind();
+  assert.equal(refreshHost.page, 'terminalFind', 'refresh fixture opens terminalFind');
+  assert.equal(refreshHost.findTab, first.id, 'openFind records activeId for refresh');
+  const initialSnapshot = refreshHost.findPage;
+  assert.equal(initialSnapshot.text, liveTranscript);
+  transcriptReads = 0;
+  liveTranscript = '$ ls\r\nold output\r\nnew line\r\n';
+  refreshHost.findNewer = true;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.page, 'terminalFind', 'refresh stays on terminalFind');
+  assert.equal(refreshHost.findNewer, false, 'refresh clears findNewer');
+  assert.notEqual(refreshHost.findPage, initialSnapshot, 'refresh replaces the old snapshot');
+  assert.equal(initialSnapshot.text, '$ ls\r\nold output\r\n', 'refresh does not mutate the old snapshot');
+  assert.equal(refreshHost.findPage.text, liveTranscript, 'refresh reads newest client transcript');
+  assert.equal(refreshHost.findPage.kind, 'text');
+  assert.ok(typeof refreshHost.findPage.path === 'string' && refreshHost.findPage.path.length > 0);
+  assert.ok(typeof refreshHost.findPage.name === 'string' && refreshHost.findPage.name.length > 0);
+  assert.equal(refreshHost.findPage.truncated, false);
+  assert.equal(typeof refreshHost.findPage.size, 'number');
+  assert.equal(transcriptReads, 1, 'refresh reads client transcript once');
+  refreshHost.findNewer = true;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.findNewer, false, 'refresh clears findNewer for unchanged output');
+  assert.equal(refreshHost.findPage.text, liveTranscript, 'unchanged output keeps current snapshot');
+
+  refreshHost.findNewer = true;
+  refreshHost.alive = false;
+  let readsBefore = transcriptReads;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.findPage.text, liveTranscript, 'refresh is ignored when panel is not alive');
+  assert.equal(refreshHost.findNewer, true, 'ignored refresh leaves findNewer');
+  assert.equal(transcriptReads, readsBefore, 'not alive never reads transcript');
+  refreshHost.alive = true;
+
+  refreshHost.findNewer = true;
+  refreshHost.page = '';
+  readsBefore = transcriptReads;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.page, '', 'refresh never reopens terminalFind');
+  assert.equal(refreshHost.findPage.text, liveTranscript, 'refresh outside find leaves snapshot');
+  assert.equal(refreshHost.findNewer, true, 'refresh outside find leaves findNewer');
+  assert.equal(transcriptReads, readsBefore, 'refresh outside find never reads transcript');
+  refreshHost.page = 'terminalFind';
+
+  refreshHost.findNewer = true;
+  const beforeSwitch = refreshHost.findPage.text;
+  refreshHost.activeId = second.id;
+  readsBefore = transcriptReads;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.findPage.text, beforeSwitch, 'old tab cannot refresh find snapshot');
+  assert.equal(refreshHost.findNewer, true, 'old tab leaves findNewer');
+  assert.equal(transcriptReads, readsBefore, 'old tab refresh never reads newer tab transcript');
+  refreshHost.activeId = first.id;
+
+  refreshHost.findNewer = true;
+  const savedClient = first.client;
+  const savedTabs = refreshHost.tabs;
+  first.client = undefined;
+  readsBefore = transcriptReads;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.findPage.text, beforeSwitch, 'missing client cannot refresh');
+  assert.equal(refreshHost.findNewer, true, 'missing client leaves findNewer');
+  assert.equal(transcriptReads, readsBefore, 'missing client never reads transcript');
+  first.client = savedClient;
+
+  refreshHost.tabs = [second];
+  refreshHost.findNewer = true;
+  readsBefore = transcriptReads;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.findPage.text, beforeSwitch, 'missing active tab cannot refresh');
+  assert.equal(refreshHost.findNewer, true, 'missing active tab leaves findNewer');
+  assert.equal(transcriptReads, readsBefore, 'missing active tab never reads transcript');
+  refreshHost.tabs = savedTabs;
+
+  refreshHost.closeFind();
+  assert.equal(refreshHost.page, '', 'closeFind leaves terminalFind before refresh check');
+  assert.equal(refreshHost.findPage, undefined, 'closeFind clears find snapshot');
+  refreshHost.findNewer = true;
+  refreshHost.refreshFind();
+  assert.equal(refreshHost.page, '', 'closed find cannot refresh');
+  assert.equal(refreshHost.findPage, undefined, 'closed find stays dismissed after refresh');
+  assert.equal(refreshHost.findNewer, true, 'closed find guard happens before clearing findNewer');
+  assert.equal(transcriptReads, readsBefore, 'closed find never reads transcript');
+  assert.equal(refreshEvents.length, 0, 'terminal find refresh never sends, switches or scrolls');
 }
 
 const findFootprint = /private\s+openFind\s*\(|private\s+closeFind\s*\(|terminalFind|findPage\b/.test(panel);

@@ -128,6 +128,8 @@ export struct MobileTerminalPanel {
   @State private screenSize: string = '';
   @State private transcript: string = '';
   @State private findPage: FilePreview | undefined = undefined;
+  @State private findNewer: boolean = false;
+  private findTab: string = '';
   @State private runs: CommandRun[] = [];
   @State private directory: string = '';
   @State private line: string = '';
@@ -287,14 +289,32 @@ export struct MobileTerminalPanel {
       path: 'terminal.txt', name: 'terminal.txt', kind: PreviewKind.TEXT, text: text,
       language: '', size: text.length, truncated: false, note: ''
     };
+    this.findTab = this.activeId;
+    this.findNewer = this.newer;
     this.findPage = page;
     this.page = 'terminalFind';
+  }
+
+  // 只在读者明确要求时替换查找页，保持正在阅读的终端缓冲与命令草稿不变。
+  private refreshFind(): void {
+    if (!this.alive || !this.findOpen() || !this.findTab || this.activeId !== this.findTab) { return; }
+    const tab = this.activeTab();
+    if (!tab || tab.id !== this.findTab || !tab.client) { return; }
+    const text = tab.client.transcript();
+    this.findNewer = false;
+    if (this.findPage?.text === text) { return; }
+    this.findPage = {
+      path: 'terminal.txt', name: 'terminal.txt', kind: PreviewKind.TEXT, text: text,
+      language: '', size: text.length, truncated: false, note: ''
+    };
   }
 
   private closeFind(): void {
     if (this.page === 'terminalFind') this.page = '';
     if (this.findPage === undefined) return;
     if (this.alive) { this.getUIContext().getFocusController().clearFocus(); }
+    this.findTab = '';
+    this.findNewer = false;
     this.findPage = undefined;
     if (this.alive) { this.scheduleFit(); }
   }
@@ -311,6 +331,8 @@ export struct MobileTerminalPanel {
     if (this.page === 'terminalFind') return;
     if (this.findPage !== undefined) {
       if (this.alive) { this.getUIContext().getFocusController().clearFocus(); }
+      this.findTab = '';
+      this.findNewer = false;
       this.findPage = undefined;
       if (this.alive) { this.scheduleFit(); }
     }
@@ -557,6 +579,9 @@ export struct MobileTerminalPanel {
     tab.directory = current.directory;
     // Hold a bounded snapshot while reading. The client's live tail can wrap independently.
     const latest = current.transcript();
+    if (this.findPage && this.findTab === tab.id && tab.id === this.activeId) {
+      this.findNewer = latest !== this.findPage.text;
+    }
     if (tab.followEnd) {
       tab.transcript = latest;
       tab.runs = current.transcriptRuns();
@@ -1552,6 +1577,8 @@ export struct MobileTerminalPanel {
       if (this.findPage !== undefined) {
         MobileFileReader({
           page: this.findSource(), searchOnly: true, readOnly: true, terminalSearch: true,
+          terminalNewer: this.findNewer,
+          onRefreshTerminal: (): void => { this.refreshFind(); },
           codeFamily: this.terminalTextFamily(),
           onCloseSearch: (): void => { this.closeFind(); }
         })

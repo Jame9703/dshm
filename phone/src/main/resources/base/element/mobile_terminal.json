@@ -1,7 +1,8 @@
 {
   "string": [
+    { "name": "mobile_terminal_update_output", "value": "更新输出" },
     { "name": "mobile_terminal_find", "value": "查找终端输出" },
-    { "name": "mobile_terminal_find_hint", "value": "查找打开时的输出" },
+    { "name": "mobile_terminal_find_hint", "value": "查找终端输出" },
     { "name": "mobile_terminal_reconnect", "value": "重新连接" },
     { "name": "mobile_terminal_disconnected", "value": "终端连接中断" },
     { "name": "mobile_terminal_claim", "value": "接管输入" },

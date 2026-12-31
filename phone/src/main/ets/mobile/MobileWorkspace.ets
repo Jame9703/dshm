@@ -260,10 +260,12 @@ export struct MobileFileReader {
   @Prop pdfOwner: string = '';
   @Prop searchOnly: boolean = false;
   @Prop terminalSearch: boolean = false;
+  @Prop terminalNewer: boolean = false;
   @Prop @Watch('onToolsPage') toolsOpen: boolean = false;
   onToolsHeight?: (height: number) => void;
   onTools: (open: boolean) => void = (_open: boolean): void => {};
   onCloseSearch: () => void = (): void => {};
+  onRefreshTerminal: () => void = (): void => {};
   @Prop readOnly: boolean = false;
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
@@ -305,6 +307,7 @@ export struct MobileFileReader {
   private findTimer: number = -1;
   private findEpoch: number = 0;
   private findPath: string = '';
+  private findText: string = '';
   private findWasMarkdown: boolean = false;
   private rows: RowListDataSource<string> = new RowListDataSource<string>();
   private controller: Scroller = new Scroller();
@@ -380,8 +383,14 @@ export struct MobileFileReader {
     if (this.rawMarkdownPath !== this.page.path) { this.rawMarkdownPath = ''; }
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
     this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
+    const oldText = this.findText;
+    const keepMatch: FileMatch | undefined = this.terminalSearch && this.finding &&
+      this.findPath === this.page.path && oldText.length > 0 && this.page.text.startsWith(oldText) &&
+      this.matches.length > 0 && this.matchIndex >= 0 && this.matchIndex < this.matches.length ?
+      this.matches[this.matchIndex] : undefined;
+    if (this.terminalSearch) { this.findText = this.page.text; }
     const lines: string[] = fileLines(this.page.text);
-    if (this.findPath !== this.page.path || !lines.length || this.table) this.closeFind();
+    if (this.findPath !== this.page.path || (!lines.length && !this.terminalSearch) || this.table) this.closeFind();
     this.findPath = this.page.path;
     this.lines = lines;
     this.rows.setData(lines);
@@ -391,7 +400,7 @@ export struct MobileFileReader {
         this.syncMatchPage();
         return;
       }
-      this.searchPage();
+      this.searchPage(false, keepMatch);
       // Without a match a new page must not inherit the old page's scroll offset.
       if (!this.matches.length) {
         const epoch: number = this.findEpoch;
@@ -461,7 +470,7 @@ export struct MobileFileReader {
     }
   }
 
-  private searchPage(delay: boolean = false): void {
+  private searchPage(delay: boolean = false, keepMatch: FileMatch | undefined = undefined): void {
     this.cancelFind();
     this.matchRow = -1;
     this.matchIndex = -1;
@@ -479,6 +488,22 @@ export struct MobileFileReader {
         return;
       }
       this.matches = findFileMatches(this.lines, this.findTerm, this.matchCase, this.wholeWord);
+      let kept: number = -1;
+      if (keepMatch !== undefined) {
+        for (let i: number = 0; i < this.matches.length; i++) {
+          const hit: FileMatch = this.matches[i];
+          if (hit.row === keepMatch.row && hit.start === keepMatch.start && hit.end === keepMatch.end) {
+            kept = i;
+            break;
+          }
+        }
+      }
+      if (kept >= 0) {
+        this.matchIndex = kept;
+        this.matchRow = this.matches[kept].row;
+        this.scrollMatch();
+        return;
+      }
       this.stepMatch(1);
     };
     if (delay) {
@@ -594,6 +619,15 @@ export struct MobileFileReader {
           .backgroundColor(this.wholeWord ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
           .focusOnTouch(false).accessibilityChecked(this.wholeWord)
           .onClick((): void => { this.wholeWord = !this.wholeWord; this.searchPage(); })
+        if (this.terminalSearch && this.terminalNewer) {
+          Button($r('app.string.mobile_terminal_update_output'))
+            .height(30).fontSize(12).padding({ left: 10, right: 10 })
+            .fontColor(Light.ACCENT)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .focusable(false).focusOnTouch(false)
+            .onClick((): void => { this.onRefreshTerminal(); })
+        }
         if (this.fullSearchAvailable) {
           Button(this.fullSearch ? $r('app.string.mobile_find_full') : $r('app.string.mobile_find_local'))
             .height(30).fontSize(12).padding({ left: 10, right: 10 })
