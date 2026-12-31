@@ -24,6 +24,28 @@ function inboxRows(value: Object, owner: number, projectAttachment?: QueuedAttac
   return projectQueuedItems(rows, owner, projectAttachment);
 }
 
+/** Agent Teams 任务板上的单条任务视图（`agentTeam` 投影的 wire view）。 */
+export interface TeamTask {
+  id: string;
+  revision: number;
+  subject: string;
+  description: string;
+  status: string;
+  blockedBy: string[];
+  ownerName: string;
+  ownerId: string;
+  ready: boolean;
+  writeScopes: string[];
+  writeScopeWarnings: string[];
+}
+
+/** `agentTeam` 投影：已保存的开关状态、非 deleted 任务，以及可选的投影失败原因。 */
+export interface TeamBoard {
+  enabled: boolean;
+  tasks: TeamTask[];
+  failure: string;
+}
+
 /** inputTokens 仅含未命中缓存的部分。推理已计入输出，不能再次加进总量。 */
 export interface ReplyCounts {
   uncachedInputTokens: number;
@@ -481,6 +503,100 @@ export function sessionModelSelection(value: Object | undefined): ModelSelection
 export interface TurnTodo {
   content: string;
   status: string;
+}
+
+const AGENT_TEAM_PROJECTION: string = 'agentTeam';
+const TEAM_TASK_ID_PATTERN: RegExp = /^task-(\d+)$/;
+const TEAM_TASK_KEYS: string[] = [
+  'id', 'revision', 'subject', 'description', 'status', 'blockedBy', 'writeScopes', 'ownerId', 'ownerName',
+  'ready', 'writeScopeWarnings'
+];
+const TEAM_BOARD_KEYS: string[] = ['enabled', 'tasks', 'failure'];
+const TEAM_TASK_STATUSES: string[] = ['pending', 'in_progress', 'completed', 'deleted'];
+
+function hasOnlyTeamKeys(value: Object, allowed: string[]): boolean {
+  const keys: string[] = Object.keys(value);
+  for (let i: number = 0; i < keys.length; i++) {
+    if (allowed.indexOf(keys[i]) < 0) { return false; }
+  }
+  return true;
+}
+
+function validTeamTaskId(value: string | undefined): string | undefined {
+  if (value === undefined || value.length === 0) { return undefined; }
+  const match: RegExpExecArray | null = TEAM_TASK_ID_PATTERN.exec(value);
+  if (match !== null && !Number.isSafeInteger(Number(match[1]))) { return undefined; }
+  return value;
+}
+
+function readTeamStringArray(row: Object, key: string, ids: boolean): string[] | undefined {
+  const raw: Object[] | undefined = getArray(row, key);
+  if (raw === undefined) { return undefined; }
+  const out: string[] = [];
+  for (let i: number = 0; i < raw.length; i++) {
+    const item: Object = raw[i];
+    if (typeof item !== 'string') { return undefined; }
+    const text: string = item;
+    if (ids && validTeamTaskId(text) === undefined) { return undefined; }
+    out.push(text);
+  }
+  return out;
+}
+
+/** 缺省可选字段返回空串；存在但类型/取值非法返回 undefined。 */
+function readOptionalTeamString(row: Object, key: string, nonEmpty: boolean): string | undefined {
+  const raw: Object | undefined = getField(row, key);
+  if (raw === undefined) { return ''; }
+  if (typeof raw !== 'string') { return undefined; }
+  const text: string = raw;
+  if (nonEmpty && text.length === 0) { return undefined; }
+  return text;
+}
+
+function parseTeamTask(row: Object, seen: Set<string>): TeamTask | undefined {
+  if (!isRecord(row) || !hasOnlyTeamKeys(row, TEAM_TASK_KEYS)) { return undefined; }
+  const id: string | undefined = validTeamTaskId(getString(row, 'id'));
+  if (id === undefined || seen.has(id)) { return undefined; }
+  seen.add(id);
+  const revision: number | undefined = getNumber(row, 'revision');
+  const subject: string | undefined = getString(row, 'subject');
+  const description: string | undefined = getString(row, 'description');
+  const status: string | undefined = getString(row, 'status');
+  const blockedBy: string[] | undefined = readTeamStringArray(row, 'blockedBy', true);
+  const writeScopes: string[] | undefined = readTeamStringArray(row, 'writeScopes', false);
+  const writeScopeWarnings: string[] | undefined = readTeamStringArray(row, 'writeScopeWarnings', false);
+  const ready: boolean | undefined = getBoolean(row, 'ready');
+  const ownerName: string | undefined = readOptionalTeamString(row, 'ownerName', true);
+  const ownerId: string | undefined = readOptionalTeamString(row, 'ownerId', true);
+  if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1 ||
+    subject === undefined || description === undefined || status === undefined ||
+    TEAM_TASK_STATUSES.indexOf(status) < 0 || blockedBy === undefined ||
+    writeScopes === undefined || writeScopeWarnings === undefined || ready === undefined ||
+    ownerName === undefined || ownerId === undefined) {
+    return undefined;
+  }
+  return {
+    id: id, revision: revision, subject: subject, description: description, status: status,
+    blockedBy: blockedBy, ownerName: ownerName, ownerId: ownerId, ready: ready,
+    writeScopes: writeScopes, writeScopeWarnings: writeScopeWarnings
+  };
+}
+
+function parseTeamBoard(value: Object | null | undefined): TeamBoard | undefined {
+  if (!value || !isRecord(value) || !hasOnlyTeamKeys(value, TEAM_BOARD_KEYS)) { return undefined; }
+  const board: Object = value;
+  const enabled: boolean | undefined = getBoolean(board, 'enabled');
+  const rawTasks: Object[] | undefined = getArray(board, 'tasks');
+  const failure: string | undefined = readOptionalTeamString(board, 'failure', false);
+  if (enabled === undefined || rawTasks === undefined || failure === undefined) { return undefined; }
+  const seen: Set<string> = new Set<string>();
+  const tasks: TeamTask[] = [];
+  for (let i: number = 0; i < rawTasks.length; i++) {
+    const task: TeamTask | undefined = parseTeamTask(rawTasks[i], seen);
+    if (task === undefined) { return undefined; }
+    if (task.status !== 'deleted') { tasks.push(task); }
+  }
+  return { enabled: enabled, tasks: tasks, failure: failure };
 }
 
 export class SessionActivity {
@@ -954,6 +1070,7 @@ export class SessionActivity {
   tokensCacheRead: number = 0;
   tokensCacheWrite: number = 0;
   agentPreset: string = '';
+  teamBoard: TeamBoard | undefined = undefined;
   sessionSelection: ModelSelection | undefined = undefined;
   modelWriteId: number = 0;
   private static nextQueueOwner: number = 0;
@@ -1150,6 +1267,10 @@ export class SessionActivity {
       if (active === undefined || pending === undefined) { return false; }
       this.planActive = active;
       this.planPending = pending;
+    } else if (key === AGENT_TEAM_PROJECTION) {
+      const board: TeamBoard | undefined = parseTeamBoard(value);
+      if (board === undefined) { return false; }
+      this.teamBoard = board;
     } else {
       return false;
     }
@@ -1163,7 +1284,7 @@ export class SessionActivity {
     const seq = getNumber(block, 'asOfSeq') ?? 0;
     for (const key of [PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_AGENT_PRESET, PROJECTION_INBOX,
       PROJECTION_GOAL, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_MODEL_SELECTION, PROJECTION_CONVERSATION_CONTINUATION,
-      PROJECTION_USER_QUESTIONS]) {
+      PROJECTION_USER_QUESTIONS, AGENT_TEAM_PROJECTION]) {
       this.apply(key, getField(values, key), seq);
     }
   }

@@ -240,6 +240,7 @@ import {
 } from './MobileSuggestionQuery';
 import { attachmentNameSafe, MobileAttachmentName } from './MobileAttachmentName';
 import { MobileUploadRetry } from './MobileUploadRetry';
+import { MobileTeamBoard } from './MobileTeamBoard';
 import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPanels';
 import { MobileSessionActions } from './MobileSessionActions';
 import { MobileSessionIndicator } from './MobileSessionIndicator';
@@ -1208,6 +1209,9 @@ export struct MobileShell {
   private scheduleFocusId: string = '';
   @State private scheduleBodyHeight: number = 0;
   /** 浮窗内子页：空串为主页面；scheduleDetail/scheduleEdit/scheduleNew/scheduleHistory/terminalOptions/fileTools 复用统一返回与标题动画。 */
+  @State private teamBusy: boolean = false;
+  @State private teamError: boolean = false;
+  @State private teamTaskTitle: string = '';
   @State private panelPage: string = '';
   @State private searchPlanTitle: string = '';
   @State private searchPlanHeight: number = 0;
@@ -3776,7 +3780,7 @@ export struct MobileShell {
       if (this.sheet === 'attachmentName' || this.sheet === 'attachmentReport' || this.sheet === 'quotePreview' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
         || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
         || this.sheet === 'compactPreview' || this.sheet === 'toolDetail'
-        || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'turnTodos') {
+        || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'teamBoard' || this.sheet === 'turnTodos') {
         this.closeSheet();
       }
       this.cachedEntries = [];
@@ -3864,6 +3868,7 @@ export struct MobileShell {
       snapshot.subagentReadOnly || snapshot.subagentParentId || snapshot.archivedSessionIds.includes(snapshot.selectedSessionId))) {
       this.closeSheet();
     }
+    if (this.sheet === 'teamBoard' && (!snapshot.teamBoard || snapshot.subagentParentId)) { this.closeSheet(); }
     if (this.sheet === 'turnTodos' && snapshot.todos.length === 0) {
       this.closeSheet();
     }
@@ -8787,6 +8792,11 @@ export struct MobileShell {
   }
 
   private sheetTitle(): string {
+    if (this.sheet === 'teamBoard') {
+      if (this.panelPage === 'teamDisable') { return localized(getContext(this), $r('app.string.mobile_team_disable_title')); }
+      return this.panelPage === 'teamTask' ? maskedDisplay(this.teamTaskTitle) :
+        localized(getContext(this), $r('app.string.mobile_team_title'));
+    }
     if (this.sheet === 'wallpaper') { return localized(getContext(this), $r('app.string.mobile_wall_title')); }
     if (this.sheet === 'moss') { return localized(getContext(this), $r('app.string.mobile_moss_title')); }
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_title')); }
@@ -8983,6 +8993,7 @@ export struct MobileShell {
   }
 
   private sheetSubtitle(): string {
+    if (this.sheet === 'teamBoard') { return ''; }
     if (this.sheet === 'wallpaper') { return localized(getContext(this), $r('app.string.mobile_wall_subtitle')); }
     if (this.sheet === 'moss') { return localized(getContext(this), $r('app.string.mobile_moss_subtitle')); }
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_subtitle')); }
@@ -9297,6 +9308,11 @@ export struct MobileShell {
 
   /** 面板子页逐级返回：编辑/记录回详情，详情/新建/更多回主页面；无子页时交回原有流程。 */
   private panelBackStep(): boolean {
+    if (this.sheet === 'teamBoard' && (this.panelPage === 'teamTask' || this.panelPage === 'teamDisable')) {
+      this.panelPage = '';
+      this.teamTaskTitle = '';
+      return true;
+    }
     if (this.sheet === 'messageSearch' && this.panelPage === 'planDocument') {
       this.panelPage = '';
       this.searchPlanTitle = '';
@@ -13553,6 +13569,28 @@ export struct MobileShell {
       !this.snap.subagentReadOnly && !this.snap.archivedSessionIds.includes(session);
   }
 
+  private teamAvailable(): boolean {
+    return !!this.snap.teamBoard && !this.snap.subagentParentId && !this.snap.subagentReadOnly &&
+      this.snap.selectedSessionId === this.composerSession && !!this.composerSession;
+  }
+
+  private teamWritable(): boolean {
+    return this.teamAvailable() && this.snap.connected && !this.snap.running && !this.sending &&
+      !this.connectBusy && this.archiveBlockStateFor(this.snap) === 0;
+  }
+
+  private async changeTeam(enabled: boolean): Promise<void> {
+    if (this.sheet !== 'teamBoard' || this.teamBusy || !this.teamWritable() ||
+      !this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration)) { return; }
+    const ticket = this.turnNavigationTicket;
+    this.teamBusy = true;
+    this.teamError = false;
+    const ok = await this.hub.setTeamEnabled(this.composerSession, enabled);
+    if (ticket !== this.turnNavigationTicket || this.sheet !== 'teamBoard') { return; }
+    this.teamBusy = false;
+    this.teamError = !ok;
+  }
+
   private openTurnPanel(name: string, scheduleId: string = ''): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
@@ -13561,6 +13599,9 @@ export struct MobileShell {
     this.turnPanelOwner = this.composerKey;
     this.turnPanelGeneration = this.connectGeneration;
     this.scheduleBodyHeight = 0;
+    this.teamBusy = false;
+    this.teamError = false;
+    this.teamTaskTitle = '';
     this.scheduleFocusId = name === 'sessionSchedule' ? scheduleId : '';
     this.notice = '';
     this.showSheet(name);
@@ -22670,6 +22711,8 @@ export struct MobileShell {
       SymbolGlyph(icon).fontSize(15).fontColor([tint])
       Text(name === 'backgroundJobs' ? jobCountLabel(this.snap.jobs) : name === 'turnTodos'
         ? localized(getContext(this), $r('app.string.mobile_task_title')) + '  ' + todoSummary(this.snap.todos)
+        : name === 'teamBoard' ? localized(getContext(this), $r('app.string.mobile_team_tasks')) +
+          '  ' + (this.snap.teamBoard?.tasks.length ?? 0)
         : localized(getContext(this), $r('app.string.mobile_queue_title')) + '  ' + this.snap.queued.length
           + '  ' + (this.snap.queued[0]?.text ?? ''))
         .fontSize(13)
@@ -22902,15 +22945,18 @@ export struct MobileShell {
         if (this.sessionMissingAttachments && !this.snap.subagentReadOnly && this.archiveBlockStateFor(this.snap) === 0) {
           this.MissingDraftAttachments(this.sessionInput, false)
         }
-        if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0 || liveJobCount(this.snap.jobs) > 0) {
+        if (this.notice.length > 0 || this.snap.queued.length > 0 || this.snap.todos.length > 0 || liveJobCount(this.snap.jobs) > 0 || this.snap.teamBoard?.enabled) {
           Column({ space: 8 }) {
             if (this.notice.length > 0) {
               this.StatusHint()
             }
-            if (this.snap.todos.length > 0 || this.snap.queued.length > 0 || liveJobCount(this.snap.jobs) > 0) {
+            if (this.snap.todos.length > 0 || this.snap.queued.length > 0 || liveJobCount(this.snap.jobs) > 0 || this.snap.teamBoard?.enabled) {
               Row({ space: 8 }) {
                 if (liveJobCount(this.snap.jobs) > 0) {
                   this.TurnChip($r('sys.symbol.clock'), Light.SUCCESS, 'backgroundJobs')
+                }
+                if (this.snap.teamBoard?.enabled && this.teamAvailable()) {
+                  this.TurnChip($r('sys.symbol.person'), Light.ACCENT, 'teamBoard')
                 }
                 if (this.snap.todos.length > 0) {
                   this.TurnChip($r('sys.symbol.list_bullet'), Light.ACCENT, 'turnTodos')
@@ -24859,6 +24905,10 @@ export struct MobileShell {
         this.AddToolItem(WebUiGlyph.PLAN,
           this.planEnabled() ? $r('app.string.mobile_plan_off') : $r('app.string.mobile_add_plan'),
           this.canSwitchPlan(), this.planAction(!this.planEnabled()))
+        if (this.teamAvailable()) {
+          this.AddToolItem(WebUiGlyph.AGENT_PRESET, $r('app.string.mobile_team_title'),
+            true, (): void => { this.openTurnPanel('teamBoard'); })
+        }
         this.AddToolDivider()
         this.AddToolItem(WebUiGlyph.TERMINAL, this.terminalShelf.tabs.length > 0
           ? $r('app.string.mobile_terminal_resume') : $r('app.string.mobile_add_terminal'),
@@ -31550,6 +31600,9 @@ export struct MobileShell {
       : this.sheet === 'compactPreview' ? SheetSize.LARGE
       : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
       : this.sheet === 'agentRoster' ? Math.min(620, this.sheetFrameHeight(false) + 58 + this.agentPanelRows(this.snap).length * 76)
+      : this.sheet === 'teamBoard' ? (this.panelPage === 'teamDisable' ? this.sheetFrameHeight(true) + 96 :
+        this.panelPage === 'teamTask' ? 390 :
+        Math.min(620, this.sheetFrameHeight(false) + 108 + (this.snap.teamBoard?.enabled ? this.snap.teamBoard.tasks.length : 0) * 72 + (this.teamError ? 52 : 0) + (this.snap.teamBoard?.failure ? 125 : 0)))
       : this.sheet === 'turnTodos' ? this.todoSheetHeight()
       : this.sheet === 'attachmentName' ? Math.min(460, 264 + Math.floor(this.displayedName.length / 24) * 22)
       : this.sheet === 'attachmentReport' ? Math.min(550, 229 + this.attachmentIssues.length * 65)
@@ -31836,6 +31889,12 @@ export struct MobileShell {
           loadThumbnail: (item: QueuedItem, index: number): Promise<string> => this.queuedThumbnail(item, index),
           returnEdit: (item: QueuedItem, draft: string): boolean => this.returnQueuedEdit(item, draft),
           perform: (operation: string, item: QueuedItem, text: string): Promise<boolean> => this.changeQueued(operation, item, text)
+        })
+      } else if (this.sheet === 'teamBoard' && this.snap.teamBoard) {
+        MobileTeamBoard({
+          board: this.snap.teamBoard, page: $panelPage, taskTitle: $teamTaskTitle,
+          writable: this.teamWritable(), busy: this.teamBusy, error: this.teamError,
+          onChange: (enabled: boolean): void => { this.changeTeam(enabled); }
         })
       } else if (this.sheet === 'turnTodos') {
         MobileTodoPanel({ todos: this.snap.todos })

@@ -1,0 +1,113 @@
+{
+  "string": [
+    { "name": "mobile_team_lead", "value": "主智能体" },
+    {
+      "name": "mobile_team_title",
+      "value": "团队协作"
+    },
+    {
+      "name": "mobile_team_tasks",
+      "value": "共享任务"
+    },
+    {
+      "name": "mobile_team_usage",
+      "value": "开启后可与成员共享任务，会增加模型用量。"
+    },
+    {
+      "name": "mobile_team_switch",
+      "value": "共享任务板"
+    },
+    {
+      "name": "mobile_team_error",
+      "value": "协作设置未能保存，请检查连接后重试"
+    },
+    {
+      "name": "mobile_team_failure",
+      "value": "团队状态异常"
+    },
+    {
+      "name": "mobile_team_status_pending",
+      "value": "待处理"
+    },
+    {
+      "name": "mobile_team_status_in_progress",
+      "value": "进行中"
+    },
+    {
+      "name": "mobile_team_status_completed",
+      "value": "已完成"
+    },
+    {
+      "name": "mobile_team_status_deleted",
+      "value": "已删除"
+    },
+    {
+      "name": "mobile_team_unassigned",
+      "value": "未认领"
+    },
+    {
+      "name": "mobile_team_blocked",
+      "value": "受阻"
+    },
+    {
+      "name": "mobile_team_blocked_count",
+      "value": "受阻 %d"
+    },
+    {
+      "name": "mobile_team_owner",
+      "value": "负责人"
+    },
+    {
+      "name": "mobile_team_status_label",
+      "value": "状态"
+    },
+    {
+      "name": "mobile_team_ready_label",
+      "value": "就绪"
+    },
+    {
+      "name": "mobile_team_ready",
+      "value": "可开始"
+    },
+    {
+      "name": "mobile_team_waiting",
+      "value": "等待依赖"
+    },
+    {
+      "name": "mobile_team_dependencies",
+      "value": "依赖"
+    },
+    {
+      "name": "mobile_team_dependency_missing",
+      "value": "未在当前任务板中"
+    },
+    {
+      "name": "mobile_team_write_scopes",
+      "value": "写入范围"
+    },
+    {
+      "name": "mobile_team_warnings",
+      "value": "写入范围提醒"
+    },
+    {
+      "name": "mobile_team_detail_gone",
+      "value": "该任务已从共享任务中移除"
+    },
+    {
+      "name": "mobile_team_disable_title",
+      "value": "关闭团队协作？"
+    },
+    {
+      "name": "mobile_team_disable_message",
+      "value": "关闭后将停止团队协调，正在进行的共享任务可能中断。"
+    },
+    {
+      "name": "mobile_team_disable_confirm",
+      "value": "关闭协作"
+    },
+    {
+      "name": "mobile_team_cancel",
+      "value": "取消"
+    }
+  ]
+}

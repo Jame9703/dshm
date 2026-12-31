@@ -50,7 +50,7 @@ import { SessionActivity, sessionModelSelection } from '../model/SessionActivity
 import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
 import type { AnsweredQuestion } from '../model/QuestionReply';
 import type { OfficeChange, SessionDownload } from 'connection';
-import type { ReplyUsage, TurnTodo } from '../model/SessionActivity';
+import type { ReplyUsage, TurnTodo, TeamBoard } from '../model/SessionActivity';
 import { EVENTS_RESULT_ENDPOINT, getArray, getBoolean, getField, getNumber, getRecord, getString, isRecord, isStringArray, parseJson, readPath, toStringArray } from 'connection';
 import {
   ACCOUNT_GET_STATE_ENDPOINT,
@@ -574,6 +574,7 @@ export interface HubSnapshot {
   /** 当前会话真实自动目标唤醒：user/message 的 wire seq → source.round；无唤醒时不分配。 */
   goalTriggers?: Map<number, number>;
   todos: TurnTodo[];
+  teamBoard?: TeamBoard;
   /** 计划模式（E201：`plan` 投影的 active/pending） */
   planActive: boolean;
   planPending: boolean;
@@ -2106,6 +2107,7 @@ export class SessionHub {
       goalMaxRounds: this.activity.goalMaxRounds,
       goalTriggers: this.activity.goalTriggers,
       todos: this.activity.todos,
+      teamBoard: this.activity.teamBoard,
       planActive: this.activity.planActive,
       planPending: this.activity.planPending,
       references: this.references,
@@ -8488,6 +8490,27 @@ export class SessionHub {
     const current = (): boolean => this.unaryReady && this.hostRevision === host && this.activity === owner
       && !!session && !this.selectedSubagentParentId && this.selectedSessionId === session && visible();
     return current() ? this.conn.exportSession(session, format, current) : undefined;
+  }
+
+  async setTeamEnabled(sessionId: string, enabled: boolean): Promise<boolean> {
+    const owner = this.activity;
+    const host = this.hostRevision;
+    const epoch = this.followEpoch;
+    if (!sessionId || this.selectedSessionId !== sessionId || !this.unaryReady ||
+      this.selectedSubagentParentId || !owner.teamBoard || this.running ||
+      this.sessions.some((row: SessionListItem): boolean => row.id === sessionId && row.origin === 'subagent')) {
+      return false;
+    }
+    if (owner.teamBoard.enabled === enabled) { return true; }
+    const endpoint = 'agentTeams/setEnabled';
+    const body: Record<string, Object> = { 'agentId': sessionId, 'enabled': enabled };
+    const args = argsFor(endpoint, body);
+    if (!args) { return false; }
+    try {
+      const result = await this.conn.call(endpoint, args, { allowAuthRetry: false });
+      return result.ok && host === this.hostRevision && owner === this.activity &&
+        epoch === this.followEpoch && this.selectedSessionId === sessionId;
+    } catch { return false; }
   }
 
   watchBackgroundJobs(sessionId: string, force: boolean = false): void {
