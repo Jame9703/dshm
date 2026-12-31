@@ -8,7 +8,8 @@
  */
 import { fileArtwork } from './MobileFileArtwork';
 import type { PresentedDocument } from 'appstate';
-import { localizedOr } from 'platform';
+import { adaptiveMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { Light } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
 
@@ -131,6 +132,9 @@ export struct MobileDeliverables {
   onLocate: (path: string) => void = (_path: string): void => {};
   onPreview: (path: string) => void = (_path: string): void => {};
   onToggle: (expanding: boolean) => void = (_expanding: boolean): void => {};
+  @Prop writable: boolean = false;
+  onAction: (path: string, action: string) => void = (_path: string, _action: string): void => {};
+  @State private menuPath: string = '';
   @State private expanded: boolean = false;
   private copiedAt: number = 0;
 
@@ -214,6 +218,80 @@ export struct MobileDeliverables {
     });
   }
 
+  private fileMenu(item: PresentedDocument): CustomPopupOptions {
+    const options: CustomPopupOptions = {
+      builder: (): void => this.Actions(item),
+      placement: Placement.TopRight,
+      enableArrow: false,
+      focusable: false,
+      autoCancel: true,
+      radius: 20,
+      targetSpace: 5,
+      systemMaterial: this.menuPath === item.path ? adaptiveMaterial(false, Light.GLASS_SHADE) : undefined,
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (!event.isVisible && this.menuPath === item.path) { this.menuPath = ''; }
+      }
+    };
+    if (!immersiveMaterialSupported()) { options.popupColor = Light.CARD_STRONG; }
+    return options;
+  }
+
+  @Builder
+  Action(item: PresentedDocument, key: string, icon: WebUiGlyph, label: Resource) {
+    Row({ space: 12 }) {
+      if (icon === WebUiGlyph.NONE) {
+        SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([Light.TEXT])
+      } else {
+        WebUiIcon({ glyph: icon, iconSize: 17, color: Light.TEXT })
+      }
+      Text(label).fontSize(15).fontColor(Light.TEXT).maxLines(1)
+    }
+    .width('100%').height(44)
+    .padding({ left: 12, right: 8 })
+    .borderRadius(14)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .accessibilityGroup(true)
+    .focusOnTouch(false)
+    .onClick((): void => {
+      if (this.menuPath !== item.path) { return; }
+      this.menuPath = '';
+      this.onAction(item.path, key);
+    })
+  }
+
+  @Builder
+  Actions(item: PresentedDocument) {
+    Column() {
+      if (this.writable) {
+        this.Action(item, 'mention', WebUiGlyph.LINK, $r('app.string.mobile_deliverables_mention'))
+        if (this.files.length > 1) {
+          this.Action(item, 'all', WebUiGlyph.LAYERS,
+            $r('app.string.mobile_deliverables_mention_all', this.files.length))
+        }
+      }
+      this.Action(item, 'copy', WebUiGlyph.COPY, $r('app.string.mobile_files_copy_path'))
+      this.Action(item, 'save', WebUiGlyph.NONE, $r('app.string.mobile_files_save_original'))
+    }
+    .width(202).padding(6)
+  }
+
+  @Builder
+  MoreButton(item: PresentedDocument) {
+    Button({ type: ButtonType.Circle }) {
+      Row({ space: 3 }) {
+        Circle().width(3).height(3).fill(Light.TEXT_SECONDARY)
+        Circle().width(3).height(3).fill(Light.TEXT_SECONDARY)
+        Circle().width(3).height(3).fill(Light.TEXT_SECONDARY)
+      }
+    }
+    .width(36).height(40)
+    .backgroundColor(Color.Transparent)
+    .focusOnTouch(false)
+    .accessibilityText($r('app.string.mobile_deliverables_more', this.displayName(item.path)))
+    .onClick((): void => { this.menuPath = this.menuPath === item.path ? '' : item.path; })
+    .bindPopup(this.menuPath === item.path, this.fileMenu(item))
+  }
+
   @Builder
   PreviewButton(item: PresentedDocument) {
     Text($r('app.string.mobile_deliverables_preview'))
@@ -291,6 +369,7 @@ export struct MobileDeliverables {
 
       if (this.canLocate(item.path)) {
         this.PreviewButton(item)
+        this.MoreButton(item)
       }
     }
     .width('100%')

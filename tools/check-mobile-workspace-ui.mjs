@@ -176,7 +176,7 @@ async function check(source) {
   const retryPanel = source.slice(source.indexOf('  FilesSheetContent() {'), source.indexOf('  WorkspaceBrowserBody() {'));
   assert.match(retryPanel,/this\.retryFileOpen\?\.\(\);[\s\S]*?\.layoutWeight\(1\)/,'retry must fit under sheet header');
   const frames = [];
-  const methods = ['deliverableSessionCurrent','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
+  const methods = ['deliverableSessionCurrent','deliverableFileAction','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
     'requestOlder','preserveOlderAnchor','retryInputClear','retryFailure','openReplyUsage'];
   const code = [
     page.slice(page.indexOf('function flattenVisible'), page.indexOf('@Component')),
@@ -187,7 +187,7 @@ async function check(source) {
   ].join('\n');
   const { Actions, visibleFiles, flattenVisible, fileLines, tokenLabel, cacheRate } = runInNewContext(
     stripTypeScriptTypes(code), {
-      NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
+      copyMobileText:(ctx,name)=>ctx.copy(name), NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
       ScrollAlign: { START: 'start' }, LengthMetrics:{vp:v=>v}, $r:v=>v
     });
   // Direct preview starts only on an explicit action and rechecks the live file owner.
@@ -210,6 +210,55 @@ async function check(source) {
     return {state,opened,resolvers,click:state.deliverableLocateAction(entry,true)};
   }
   const path=entry.deliverables[0].path;
+  {
+    const {state,resolvers}=delivery();
+    const files=[path,'/ws/A b.txt','/ws/notes.md','/ws/other.csv'].map(path=>({path}));
+    const message={id:'doc',deliverables:files};
+    const copies=[], errors=[];
+    Object.assign(state,{cachedEntries:[message],sessionInput:{text:'existing'},conversationEntries:()=>[message],
+      userTextWritable:()=>true,editSessionInput(value){this.sessionInput.text=value;},syncEditor(){},
+      getUIContext:()=>({copy:name=>copies.push(name),getPromptAction:()=>({showToast:e=>errors.push(e)})})});
+    const act=state.deliverableFileAction(message);
+    act(path,'copy');
+    assert.deepEqual(copies,['dir/a#3.txt']);
+    act('/ws/A b.txt','mention');
+    assert.equal(state.sessionInput.text,'existing @"A b.txt" ');
+    act(path,'all'); act(path,'all');
+    const expected='existing @"A b.txt" @dir/a#3.txt @notes.md @other.csv ';
+    assert.equal(state.sessionInput.text,expected);
+    assert.equal(state.sessionInput.caret,expected.length);
+    files.push({path:'/ws/../bad.txt'});
+    act(path,'all');
+    assert.equal(errors.length,1);
+    assert.equal(state.sessionInput.text,expected);
+    state.userTextWritable=()=>false;
+    act(path,'mention');
+    assert.equal(state.sessionInput.text,expected);
+    assert.equal(resolvers.length,0);
+    state.cachedEntries=[];
+    act(path,'copy'); act(path,'save');
+    assert.equal(copies.length,1);
+    assert.equal(resolvers.length,0);
+  }
+  for (const race of ['ok','session','removed','closed','path','ticket']) {
+    const {state,resolvers}=delivery();
+    const saved=[];
+    Object.assign(state,{cachedEntries:[entry],flushSnapshotNow(){},saveWorkspaceOriginal:async()=>saved.push(1)});
+    state.hub.openFile=async(p,name)=>{
+      state.snap.filePreview={path:p,name};
+      if(race==='session')state.composerKey='wrong';
+      if(race==='removed')state.cachedEntries=[];
+      if(race==='closed')state.sheet='';
+      if(race==='ticket')state.fileOpenTicket++;
+      if(race==='path')state.snap.filePreview.path='mismatch';
+    };
+    const action=state.deliverableFileAction(entry);
+    action(path,'save');
+    assert.equal(resolvers.length,1,'save must validate the workspace file before opening');
+    resolvers[0](true);
+    await new Promise(setImmediate);
+    assert.equal(saved.length,race==='ok'?1:0,race);
+  }
   {
     const {state,click,resolvers,opened} = delivery();
     for(const outside of ['/ws/other.txt','/ws/../a','https://example.org','file:///tmp/a']) click(outside);
@@ -392,6 +441,7 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);
   }
   for (const [from,to] of [
+    ['if (!mentioned.has(file.path))', 'if (true)'],
     ['ticket !== this.fileOpenTicket', 'false'],
     ['!previewCurrent || !located', '!previewCurrent'],
     ['live.fileFocusPath !== link.path', 'false'],

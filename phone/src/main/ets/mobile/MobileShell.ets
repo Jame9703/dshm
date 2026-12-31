@@ -11657,7 +11657,7 @@ export struct MobileShell {
       && this.snap.selectedSessionId === this.composerSession && this.hub.snapshot().selectedSessionId === this.composerSession;
   }
 
-  private openFilesSheet(link?: MobileFileLink, previewCurrent?: () => boolean): void {
+  private openFilesSheet(link?: MobileFileLink, previewCurrent?: () => boolean, save: boolean = false): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
@@ -11692,6 +11692,14 @@ export struct MobileShell {
           if (ticket === this.fileOpenTicket && !this.hub.snapshot().fileError) {
             this.retryFileOpen = undefined;
             this.retryFileName = '';
+            if (save && this.sheet === 'files' && this.featureSheetVisible && !this.sheetDismissing &&
+              this.appForegroundActive && !this.pendingSheetVisible && previewCurrent && previewCurrent()) {
+              this.flushSnapshotNow();
+              const page = this.snap.filePreview;
+              if (page && page.path === link.path && page.name === name && !page.note) {
+                this.saveWorkspaceOriginal(previewCurrent).catch((_err: Object): void => {});
+              }
+            }
           }
         }).catch((_err: Object): void => {});
       }).catch((_err: Object) => {});
@@ -11923,6 +11931,59 @@ export struct MobileShell {
   }
 
   /** 仅当前会话最新回合贴底且未手动阅读时，展开交付物后按帧跟随底部，避免收起按钮被输入区遮挡。 */
+  private deliverableFileAction(entry: ConversationEntry): (path: string, action: string) => void {
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const root = this.messageWorkspace;
+    const draft = this.sessionInput;
+    return (path: string, action: string): void => {
+      const current = (): boolean => this.deliverableSessionCurrent(owner, generation, root) &&
+        this.cachedEntries.includes(entry) && this.deliverablePathAllowed(entry.id, path);
+      if (this.sheet || this.pendingSheetVisible || this.featureSheetVisible || !this.appForegroundActive || !current()) { return; }
+      const link = workspaceFile(path, root, 0);
+      if (!link) { return; }
+      if (action === 'copy') {
+        copyMobileText(this.getUIContext(), link.path);
+        return;
+      }
+      if (action === 'save') {
+        this.openFilesSheet(link, current, true);
+        return;
+      }
+      if ((action !== 'mention' && action !== 'all') || !this.userTextWritable() ||
+        this.sessionInput !== draft || this.attachBusy || this.snap.subagentParentId) { return; }
+      const paths = action === 'all' ? entry.deliverables.map((file: PresentedDocument): string => file.path) : [path];
+      // Compare complete references, not filename substrings. Paths with
+      // whitespace share the quoted @ syntax used by the suggestion menu.
+      const mentioned = new Set<string>();
+      const refs = /(?:^|\s)@(?:"([^"\r\n]+)"|([^\s"]+))(?=\s|$)/g;
+      let match: RegExpExecArray | null = refs.exec(draft.text);
+      while (match) {
+        mentioned.add(match[1] ?? match[2]);
+        match = refs.exec(draft.text);
+      }
+      const tokens: string[] = [];
+      for (const raw of paths) {
+        const file = workspaceFile(raw, root, 0);
+        if (!file || file.path.includes('"')) {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_deliverables_reference_failed') });
+          return;
+        }
+        const token = /\s/.test(file.path) ? '@"' + file.path + '"' : '@' + file.path;
+        if (!mentioned.has(file.path)) {
+          mentioned.add(file.path);
+          tokens.push(token);
+        }
+      }
+      if (!tokens.length) { return; }
+      const suffix = tokens.join(' ') + ' ';
+      const prefix = draft.text && !/\s$/.test(draft.text) ? ' ' : '';
+      this.editSessionInput(draft.text + prefix + suffix);
+      draft.caret = draft.text.length;
+      this.syncEditor();
+    };
+  }
+
   private deliverableFollowAllowed(key: string, generation: number, entryId: string): boolean {
     if (!this.messageSessionCurrent(key, generation)) {
       return false;
@@ -11993,12 +12054,12 @@ export struct MobileShell {
     return current() ? bytes : undefined;
   }
 
-  private async saveWorkspaceOriginal(): Promise<void> {
+  private async saveWorkspaceOriginal(sourceCurrent?: () => boolean): Promise<void> {
     const page = this.snap.filePreview;
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
     const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
-      this.hub.snapshot().filePreview === page;
+      this.hub.snapshot().filePreview === page && (!sourceCurrent || sourceCurrent());
     if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
     await this.saveDocumentBytes(page.name, page.size, current,
       (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page));
@@ -19085,7 +19146,9 @@ export struct MobileShell {
       canLocate: this.deliverableCanLocateAction(),
       onPreview: this.deliverableLocateAction(entry, true),
       onLocate: this.deliverableLocateAction(entry),
-      onToggle: this.deliverableToggleAction(entry)
+      onToggle: this.deliverableToggleAction(entry),
+      writable: !this.snap.subagentReadOnly && !this.snap.subagentParentId && this.archiveBlockStateFor(this.snap) === 0,
+      onAction: this.deliverableFileAction(entry)
     })
   }
 

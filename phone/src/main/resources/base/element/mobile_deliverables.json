@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "mobile_deliverables_more", "value": "%s 的更多操作" },
+    { "name": "mobile_deliverables_mention", "value": "引用此文件" },
+    { "name": "mobile_deliverables_mention_all", "value": "引用全部 %d 个文件" },
+    { "name": "mobile_deliverables_reference_failed", "value": "存在无法引用的文件，请单独选择" },
     {
       "name": "mobile_deliverables_file",
       "value": "文件"
