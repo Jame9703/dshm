@@ -43,7 +43,7 @@ function verify(links, component) {
   assert(clickAt > 0, '缺少 linkAvailable 方法');
   const click = component.slice(clickAt, component.lastIndexOf('\n}'));
   const code = [json, web, model.slice(model.indexOf('function span(')), links, math, 'class View {', methods, click, '}',
-    '({ View, resolveMobileFileLink, resolveToolFileLink })'].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
+    '({ View, resolveMobileFileLink, resolveToolFileLink, repairMobileLinkTargets })'].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
   const external = [], opened = [];
   const api = runInNewContext(stripTypeScriptTypes(code), {
     parseTex, inlineTexText,
@@ -139,11 +139,111 @@ function verify(links, component) {
   const inline = renderer.blocksFor('\x60' + codeSample + '\x60')[0].spans[0];
   assert.equal(inline.href, '');
   assert.equal(inline.text, codeSample);
+  const repairLink = api.repairMobileLinkTargets;
+  assert.equal(typeof repairLink, 'function', '缺少 repairMobileLinkTargets');
+  const replyTargets = [];
+  const replyExternalBefore = external.length;
+  const replyView = Object.assign(new api.View(), {
+    workspace, streaming: false, onFileLink: target => replyTargets.push(target)
+  });
+  const realReply = '【QAFind1945.pdf](QAFind1945.pdf)';
+  assert.equal(repairLink(realReply), '[QAFind1945.pdf](QAFind1945.pdf)', '真实回复应容错为标准 Markdown 链接');
+  const realLinks = replyView.blocksFor(realReply).flatMap(block => block.spans).filter(s => s.href);
+  assert.equal(realLinks.length, 1, '真实回复应渲染一个链接');
+  assert.equal(realLinks[0].text, 'QAFind1945.pdf');
+  assert.equal(realLinks[0].href, 'QAFind1945.pdf');
+  assert.equal(replyView.linkAvailable(realLinks[0].href), true, '真实回复链接应可点击');
+  replyView.openLink(realLinks[0].href);
+  assert.equal(replyTargets.length, 1, '点击应打开真实回复文件');
+  assertTarget(replyTargets[0], 'QAFind1945.pdf');
+  assert.equal(external.length, replyExternalBefore, '本地文件点击不能走外部链接');
+  for (const [broken, fixed, href, path] of [
+    ['【QAFind1945.pdf](./QAFind1945.pdf)', '[QAFind1945.pdf](./QAFind1945.pdf)', './QAFind1945.pdf', 'QAFind1945.pdf'],
+    ['【QAFind1945.pdf](docs/QAFind1945.pdf)', '[QAFind1945.pdf](docs/QAFind1945.pdf)', 'docs/QAFind1945.pdf', 'docs/QAFind1945.pdf'],
+    ['【报告 2026.pdf](docs/%E6%8A%A5%E5%91%8A%202026.pdf)',
+      '[报告 2026.pdf](docs/%E6%8A%A5%E5%91%8A%202026.pdf)', 'docs/%E6%8A%A5%E5%91%8A%202026.pdf', 'docs/报告 2026.pdf'],
+    ['请查收【QAFind1945.pdf](QAFind1945.pdf) 附件',
+      '请查收[QAFind1945.pdf](QAFind1945.pdf) 附件', 'QAFind1945.pdf', 'QAFind1945.pdf']
+  ]) {
+    assert.equal(repairLink(broken), fixed, '应修复为标准链接 ' + broken);
+    const before = replyTargets.length;
+    const links = replyView.blocksFor(broken).flatMap(block => block.spans).filter(s => s.href);
+    assert.equal(links.length, 1, '修复后应渲染一个链接 ' + broken);
+    assert.equal(links[0].text, broken.slice(broken.indexOf('【') + 1, broken.indexOf('](')));
+    assert.equal(links[0].href, href);
+    assert.equal(replyView.linkAvailable(href), true, '修复后链接应可点击 ' + broken);
+    replyView.openLink(href);
+    assert.equal(replyTargets.length, before + 1, '点击应打开文件 ' + broken);
+    assertTarget(replyTargets[replyTargets.length - 1], path);
+  }
+  const rejectedReplies = [
+    '【report.pdf](a%2Freport.pdf)',
+    '【report.pdf](a%5creport.pdf)',
+    '【report.pdf](%E2%80%AE/report.pdf)',
+    '【report.pdf](%252e%252e/report.pdf)',
+    '【report.pdf](~/report.pdf)',
+    '【report.pdf](a%00/report.pdf)',
+    '【QAFind1945.pdf](https://example.test/QAFind1945.pdf)',
+    '【QAFind1945.pdf](http://example.test/QAFind1945.pdf)',
+    '【QAFind1945.pdf](mailto:someone@example.test)',
+    '【QAFind1945.pdf](file:///data/QAFind1945.pdf)',
+    '【QAFind1945.pdf](javascript:alert(1))',
+    '【QAFind1945.pdf](../QAFind1945.pdf)',
+    '【QAFind1945.pdf](docs/../../QAFind1945.pdf)',
+    '【QAFind1945.pdf](%2e%2e/QAFind1945.pdf)',
+    '【QAFind1945.pdf](/data/QAFind1945.pdf)',
+    '【QAFind1945.pdf](/data/别的/QAFind1945.pdf)',
+    '【QAFind1945.pdf](other.pdf)',
+    '【QAFind1945.pdf](docs/other.pdf)',
+    '【QAFind1945.pdf】](QAFind1945.pdf)',
+    '【QAFind1945.pdf](QAFind1945.pdf?download=1)',
+    '【README](README)',
+    '【QAFind1945.pdf]()',
+    '【QAFind1945.pdf](QAFind1945.pdf',
+    '【QAFind1945.pdf]（QAFind1945.pdf）',
+    '【QAFind1945.pdf](QAFind1945.pdf）',
+    '\\【QAFind1945.pdf](QAFind1945.pdf)',
+    '【QAFind1945.pdf\\](QAFind1945.pdf)',
+    '【QAFind1945.pdf]\n(QAFind1945.pdf)',
+    '【QAFind1945.pdf\n](QAFind1945.pdf)'
+  ];
+  for (const broken of rejectedReplies) {
+    assert.equal(repairLink(broken), broken, '不应转换 ' + broken);
+    const links = replyView.blocksFor(broken).flatMap(block => block.spans).filter(s => s.href);
+    assert.equal(links.length, 0, '不应渲染链接 ' + broken);
+  }
+  for (const image of ['!【QAFind1945.pdf](QAFind1945.pdf)', '!【预览 1.png](docs/%E9%A2%84%E8%A7%88%201.png)']) {
+    assert.equal(repairLink(image), image, '图片不转换 ' + image);
+    const links = replyView.blocksFor(image).flatMap(block => block.spans).filter(s => s.href);
+    assert.equal(links.length, 0, '图片不渲染成链接 ' + image);
+  }
+  const mdImage = '![QAFind1945.pdf](QAFind1945.pdf)';
+  assert.equal(repairLink(mdImage), mdImage, '标准图片不转换');
+  const decoy = '【注意】[QAFind1945.pdf](QAFind1945.pdf)';
+  assert.equal(repairLink(decoy), decoy, '伪装标签不转换');
+  const decoyLinks = replyView.blocksFor(decoy).flatMap(block => block.spans).filter(s => s.href);
+  assert.equal(decoyLinks.length, 1);
+  assert.equal(decoyLinks[0].text, 'QAFind1945.pdf');
+  assert.equal(decoyLinks[0].href, 'QAFind1945.pdf');
+  const inlineCode = '\x60' + realReply + '\x60';
+  assert.equal(repairLink(inlineCode), inlineCode, '行内代码不转换');
+  const codeSpans = replyView.blocksFor(inlineCode)[0].spans;
+  assert.equal(codeSpans.length, 1);
+  assert.equal(codeSpans[0].code, true);
+  assert.equal(codeSpans[0].href, '');
+  assert.equal(codeSpans[0].text, realReply);
+  const fenced = replyView.blocksFor('~~~\n' + realReply + '\n~~~')[0];
+  assert.equal(fenced.kind, MdBlockKind.CODE);
+  assert.equal(fenced.text, realReply);
+  assert.equal(fenced.spans.length, 0);
 }
 
 verify(source, view);
 if (process.argv.includes('--self-test')) {
   for (const [part, before, after] of [
+    [source, "c === '【'", "c === '】'"],
+    [source, "path.slice(path.lastIndexOf('/') + 1) !== label", "false"],
+    [source, "if (/%(?!20|[89A-F][0-9A-F])/i.test(target))", "if (false)"],
     [source, "segment === '..'", 'false'],
     [source, "target.startsWith(root + '/')", 'target.startsWith(root)'],
     [source, 'decodeURIComponent(destination)', 'destination'],

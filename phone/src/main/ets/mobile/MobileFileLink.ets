@@ -112,8 +112,56 @@ export function resolveToolFileLink(toolName: string, args: string, workspace: s
   return workspaceFile(path, workspace, line);
 }
 
+/** 模型偶尔将文件链接左括号写成【。只接受带扩展名且与相对路径末段相同的文件名。 */
+function fullwidthLinkEnd(text: string, open: number): number {
+  if (open > 0 && /[!！\[【]/.test(text.charAt(open - 1))) { return -1; }
+  // 限定扫描范围，不在长回复中为每个中文括号复制整段余文。
+  const candidate = text.slice(open + 1, open + 1 + 512 + 2 + 4096 + 1);
+  const match = /^([^\[\]【】()]{1,512})\]\(([^()\[\]【】]{1,4096})\)/.exec(candidate);
+  if (!match) { return -1; }
+  const label = match[1];
+  const target = match[2];
+  if (label.lastIndexOf('.') <= 0 || !/\.[A-Za-z0-9]{1,8}$/.test(label) ||
+    /[%!{}]/.test(label) || /[\\#<>?:*"|\x60]/.test(match[0])) { return -1; }
+  // 允许空格、中文等编码，不能用转义引入分隔符或更改路径结构。
+  if (/%(?!20|[89A-F][0-9A-F])/i.test(target)) { return -1; }
+  try {
+    const path = decodeURIComponent(target).replace(/^\.\//, '');
+    if (!safeSegments(path) || path.startsWith('~/') ||
+      /[\u200b-\u200f\u2060-\u206f\ufeff]/.test(path) ||
+      path.slice(path.lastIndexOf('/') + 1) !== label) { return -1; }
+    return open + match[0].length;
+  } catch {
+    return -1;
+  }
+}
+
+function inlineCodeEnd(text: string, start: number): number {
+  let run: number = 1;
+  while (start + run < text.length && text.charAt(start + run) === '\x60') {
+    run++;
+  }
+  let pos: number = start + run;
+  while (pos < text.length) {
+    const next: number = text.indexOf('\x60', pos);
+    if (next < 0) {
+      break;
+    }
+    let close: number = next + 1;
+    while (close < text.length && text.charAt(close) === '\x60') {
+      close++;
+    }
+    if (close - next === run) {
+      return close - 1;
+    }
+    pos = close;
+  }
+  return start + run - 1;
+}
+
 /**
  * 共享行内解析器取首个右括号为链接结束。只保护目标内部成对或转义的括号，
+ * 并保守修复模型常见的 【同名文件](同名文件) 畸形链接。
  * 其它格式仍交给原解析器。调用方跳过围栏，本函数跳过行内代码和转义标签。
  */
 export function repairMobileLinkTargets(text: string): string {
@@ -128,32 +176,44 @@ export function repairMobileLinkTargets(text: string): string {
     if (c === '\\') {
       i++;
     } else if (c === '\x60') {
-      const end: number = text.indexOf('\x60', i + 1);
-      if (end >= 0) { i = end; }
-    } else if (c === '[') {
-      label = true;
-    } else if (label && c === ']' && text.charAt(i + 1) === '(') {
-      label = false;
-      let depth: number = 0;
-      let pos: number = i + 2;
-      for (; pos < text.length; pos++) {
-        const ch: string = text.charAt(pos);
-        if (ch === '\\') {
-          pos++;
-        } else if (ch === '(') {
-          depth++;
-        } else if (ch === ')') {
-          if (depth === 0) { break; }
-          depth--;
+      i = inlineCodeEnd(text, i);
+    } else if (c === '【') {
+      if (!label) {
+        const end: number = fullwidthLinkEnd(text, i);
+        if (end >= 0) {
+          result += text.substring(copied, i) + '[';
+          copied = i + 1;
+          i = end;
         }
       }
-      if (pos >= text.length) { break; }
-      const href: string = text.substring(i + 2, pos);
-      if (href.includes(')') || href.includes('(')) {
-        result += text.substring(copied, i + 2) + href.replace(/\\?\(/g, '%28').replace(/\\?\)/g, '%29');
-        copied = pos;
+    } else if (c === '[') {
+      label = true;
+    } else if (c === ']') {
+      if (label && text.charAt(i + 1) === '(') {
+        label = false;
+        let depth: number = 0;
+        let pos: number = i + 2;
+        for (; pos < text.length; pos++) {
+          const ch: string = text.charAt(pos);
+          if (ch === '\\') {
+            pos++;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')') {
+            if (depth === 0) { break; }
+            depth--;
+          }
+        }
+        if (pos >= text.length) { break; }
+        const href: string = text.substring(i + 2, pos);
+        if (href.includes(')') || href.includes('(')) {
+          result += text.substring(copied, i + 2) + href.replace(/\\?\(/g, '%28').replace(/\\?\)/g, '%29');
+          copied = pos;
+        }
+        i = pos;
+      } else {
+        label = false;
       }
-      i = pos;
     }
   }
   return copied === 0 ? text : result + text.substring(copied);
