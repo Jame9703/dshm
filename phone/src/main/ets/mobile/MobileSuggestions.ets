@@ -100,6 +100,26 @@ export struct MobileSuggestions {
     return item.kind === 'skill' || item.kind === 'command';
   }
 
+  private shortcutLabel(item: MobileSuggestion): Resource | undefined {
+    if (item.kind === 'command') {
+      switch (item.title) {
+        case '/file': return $r('app.string.mobile_suggest_file');
+        case '/model': return $r('app.string.mobile_suggest_model');
+        case '/permission': return $r('app.string.mobile_suggest_permission');
+        case '/feedback': return $r('app.string.mobile_session_feedback_title');
+        case '/export': return $r('app.string.mobile_suggest_export');
+      }
+    }
+    if (item.kind === 'skill') {
+      switch (item.title) {
+        case '/office': return $r('app.string.mobile_suggest_office');
+        case '/dsh-doc': return $r('app.string.mobile_suggest_docs');
+        case '/dsh-upgrade-plugin': return $r('app.string.mobile_suggest_upgrade');
+      }
+    }
+    return undefined;
+  }
+
   private showsDetail(item: MobileSuggestion): boolean {
     if (!this.hasDetail(item)) {
       return false;
@@ -145,7 +165,7 @@ export struct MobileSuggestions {
       .backgroundColor(Light.TILE_BG)
       .border({ width: 0.5, color: Light.TILE_BORDER })
 
-      Text(item.title)
+      Text(this.shortcutLabel(item) ?? item.title)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor(Light.TEXT)
@@ -153,7 +173,14 @@ export struct MobileSuggestions {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
 
-      if (this.showsDetail(item)) {
+      if (this.shortcutLabel(item)) {
+        Text(item.title)
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: '58%' })
+      } else if (this.showsDetail(item)) {
         Text(item.detail)
           .fontSize(12)
           .fontColor(Light.TEXT_TERTIARY)

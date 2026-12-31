@@ -88,7 +88,7 @@ function testPure(api) {
   hit = detectMobileSuggestion('前文 @"a b 后文', 11);
   assert.ok(hit && hit.quoted && hit.query === 'a b 后文');
 
-  // / 仅在草稿开头第一个非空白位置触发，排除正文中路径与参数。
+  // 命令和技能可在行内触发，排除代码、网址和路径。
   hit = detectMobileSuggestion('/', 1);
   assert.equal(hit.trigger, '/');
   assert.equal(hit.start, 0);
@@ -99,7 +99,18 @@ function testPure(api) {
   assert.ok(hit && hit.trigger === '/' && hit.start === 0 && hit.query === 'pl' && hit.end === 3);
   hit = detectMobileSuggestion('  /model', 8);
   assert.ok(hit && hit.trigger === '/' && hit.start === 2 && hit.query === 'model');
-  assert.equal(detectMobileSuggestion('abc /mo', 7), undefined);
+  for (const text of ['abc /mo','看看：/mo','请用，/mo','第一行\n/mo']) {
+    const inline = detectMobileSuggestion(text,text.length);
+    assert.equal(inline?.trigger,'/');
+    assert.equal(inline.start,text.length-3);
+    assert.equal(inline.query,'mo');
+  }
+  for (const text of ['https:/','https://','https://docs.example/a','https://host?/mo','//','a/b',
+    'C:/docs','[doc](/model','a@example.com','\x60see /mod','\x60\x60\x60ts\n/mod','@abc@def']) {
+    assert.equal(detectMobileSuggestion(text,text.length),undefined,text);
+  }
+  assert.equal(detectMobileSuggestion('see @folder/file',16)?.trigger,'@');
+  assert.equal(detectMobileSuggestion('@"a b /mo',9)?.trigger,'@');
   assert.equal(detectMobileSuggestion('/model arg', 8), undefined);
   assert.equal(detectMobileSuggestion('/usr/bin', 8), undefined);
   assert.equal(detectMobileSuggestion('/model', 0), undefined);

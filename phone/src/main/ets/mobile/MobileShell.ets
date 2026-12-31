@@ -7347,8 +7347,10 @@ export struct MobileShell {
   private slashSuggestionItems(query: string, skills: SkillRow[] = []): MobileSuggestion[] {
     const options: MobileSuggestionOption[] = [];
     const commands: CommandCandidate[] = this.localCommandItems();
+    const inline = this.suggestionStart > 0 && this.sessionInput.text.substring(0, this.suggestionStart).trim().length > 0;
     for (let i: number = 0; i < commands.length; i++) {
       const cmd: CommandCandidate = commands[i];
+      if (inline && !this.localCommand(cmd.name, cmd)) { continue; }
       options.push({
         kind: 'command',
         title: cmd.name,
@@ -7658,6 +7660,10 @@ export struct MobileShell {
       let hitBoundary: boolean = false;
       while (tokenStart > scanStart) {
         const prev: string = text.charAt(tokenStart - 1);
+        if (prev === '/') {
+          candidate = true;
+          break;
+        }
         if (prev === ' ' || prev === '\n' || prev === '\r' || prev === '\t' || prev === '\u00A0' || prev === '\u3000') {
           hitBoundary = true;
           break;
@@ -7712,6 +7718,13 @@ export struct MobileShell {
         this.clearSuggestions();
       }
       return;
+    }
+    if (trigger.trigger === '/' && trigger.start > lead && text.charAt(lead) === '/') {
+      const leading = this.findSuggestionCommand(this.commandToken(text.substring(lead)));
+      if (leading && (leading.acceptsInput || this.localCommand(leading.name, leading))) {
+        if (hasSuggestionState) { this.clearSuggestions(); }
+        return;
+      }
     }
     const raw: string = text.substring(trigger.start, trigger.end);
     const identity: string = trigger.trigger + MOBILE_SUGGESTION_SEPARATOR + trigger.start
@@ -7825,7 +7838,28 @@ export struct MobileShell {
         this.clearSuggestions();
         return;
       }
-      if (!this.localCommand(command.name, command)) {
+      const local = this.localCommand(command.name, command);
+      if (text.substring(0, this.suggestionStart).trim()) {
+        // Consume just this span. Never dispatch host commands from the middle of a message.
+        if (!local || (local === 'model' && this.snap.sessionModelSelectable === false)) {
+          this.clearSuggestions();
+          return;
+        }
+        const start = this.suggestionStart;
+        const end = this.suggestionEnd;
+        const rest = text.slice(0, start) + text.slice(end);
+        const updated = editor.edit(rest, start, end);
+        const next = this.editorForRaw(updated);
+        if (next.display !== rest) { this.clearSuggestions(); return; }
+        draft.edit(updated);
+        draft.caret = next.toWire(start);
+        if (this.mobileDraftStore !== undefined) { this.persistMobileDraft(draft); }
+        this.clearSuggestions();
+        this.syncEditor();
+        this.openLocalCommand(local);
+        return;
+      }
+      if (!local) {
         const trailing: string = text.substring(this.suggestionEnd);
         if (!command.acceptsInput && trailing.trim().length > 0) {
           this.notice = localized(getContext(this), $r('app.string.mobile_command_no_args'));
@@ -7892,6 +7926,7 @@ export struct MobileShell {
     } else if (trigger === '/' && item.kind === 'skill') {
       this.chosenCommands.delete(draft);
     }
+    if (this.mobileDraftStore !== undefined) { this.persistMobileDraft(draft); }
     this.suggestionDismissed = this.suggestionIdentityAt(nextEditor.display, nextCaretDisplay, draft.version);
     this.clearSuggestions();
     this.syncEditor();

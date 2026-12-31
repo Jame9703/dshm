@@ -102,16 +102,21 @@ function detectSlashTrigger(text: string, caret: number): MobileSuggestionTrigge
   if (caret <= 0) {
     return undefined;
   }
-  let lead: number = 0;
-  while (lead < text.length && isSuggestionSpace(text.charAt(lead))) {
-    lead++;
+  let lead = caret - 1;
+  while (lead >= 0 && text.charAt(lead) !== '/') {
+    if (isSuggestionSpace(text.charAt(lead))) { return undefined; }
+    lead--;
   }
-  if (lead >= text.length || text.charAt(lead) !== '/' || caret <= lead) {
-    return undefined;
+  if (lead < 0) { return undefined; }
+  // Inline shortcuts are local UI actions or skills. Avoid schemes, path
+  // segments, Markdown links and URL query strings while typing.
+  if (!isSuggestionBoundary(text, lead)) {
+    const prev = text.charAt(lead - 1);
+    if (!isSuggestionPunctuation(prev) && !'（【《「『(“'.includes(prev)) { return undefined; }
+    const prefix = text.substring(lineStartOf(text, lead), lead);
+    if (/(?:\w+:\/\/|\/\/|www\.)\S*$/i.test(prefix) || prefix.endsWith('](')) { return undefined; }
   }
-  if (mobileSuggestionInCode(text, lead) || mobileSuggestionInCode(text, caret - 1)) {
-    return undefined;
-  }
+  if (mobileSuggestionInCode(text, lead)) { return undefined; }
   let tokenEnd: number = lead + 1;
   while (tokenEnd < text.length) {
     const ch: string = text.charAt(tokenEnd);
@@ -179,19 +184,15 @@ function detectAtTrigger(text: string, caret: number): MobileSuggestionTrigger |
 }
 
 /**
- * 检测光标前的 @ 引用或开头 / 命令技能触发。
+ * 检测光标前的 @ 引用或 / 命令技能触发。
  * @ 必须位于行首或空白之后，排除邮箱、行内/围栏代码和普通正文；
- * / 仅允许位于草稿第一个非空白字符处，排除路径和参数段。
+ * / 允许在空白和常用标点之后触发，优先保留文件引用中的斜杠。
  */
 export function detectMobileSuggestion(text: string, caretInput: number): MobileSuggestionTrigger | undefined {
   if (caretInput < 0 || caretInput > text.length) {
     return undefined;
   }
-  const slash: MobileSuggestionTrigger | undefined = detectSlashTrigger(text, caretInput);
-  if (slash !== undefined) {
-    return slash;
-  }
-  return detectAtTrigger(text, caretInput);
+  return detectAtTrigger(text, caretInput) ?? detectSlashTrigger(text, caretInput);
 }
 
 function normalizeSuggestionName(value: string): string {

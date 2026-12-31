@@ -389,6 +389,49 @@ async function verify(shellSource, hubSource) {
   }
 
   assert.match(shellSource, /CommandSheetContent\(\)\s*\{\s*Scroll\(\)\s*\{\s*Column\(.*\)\s*\{\s*ForEach\(this\.localCommandItems\(\),/);
+  {
+    const {ui,api,events}=make();
+    ui.detailOpen=true;
+    ui.snap.commandsFor='A';
+    ui.snap.commands=[{name:'/hostcmd',args:'[arg]',acceptsInput:true}];
+    api.mobileSkillRows=[{name:'orchard',description:'tree',whenToUse:'',provider:'p'}];
+    ui.editSessionInput('正文：/');
+    await nextTurn();
+    const list=ui.suggestionBridge.shown;
+    assert.ok(!list.some(x=>x.title==='/hostcmd'));
+    assert.ok(list.some(x=>x.title==='/orchard'));
+    const model=list.find(x=>x.title==='/model');
+    assert.ok(model);
+    ui.pickSuggestion(model);
+    assert.equal(ui.sessionInput.text,'正文：');
+    assert.equal(events('modelSheet').length,1);
+    assert.equal(events('prompt').length+events('command').length,0);
+    ui.sheet='';
+    ui.editSessionInput('正文 /orc');
+    await nextTurn();
+    ui.pickSuggestion(ui.suggestionBridge.shown.find(x=>x.title==='/orchard'));
+    assert.equal(ui.sessionInput.text,'正文 /orchard ');
+    ui.editSessionInput('/hostcmd /m');
+    await nextTurn();
+    assert.equal(ui.suggestionBridge.shown.length,0);
+  }
+  {
+    const {ui,events}=make();
+    ui.detailOpen=true;
+    ui.editSessionInput('https://example.org/path?/model');
+    assert.equal(events('skills').length,0);
+    ui.sessionInput.edit('正文 /per 后文');
+    ui.sessionInput.caret=7;
+    ui.refreshSuggestionsOnDraft();
+    await nextTurn();
+    const permission=ui.suggestionBridge.shown.find(x=>x.title==='/permission');
+    assert.ok(permission);
+    ui.pickSuggestion(permission);
+    assert.equal(ui.sessionInput.text,'正文  后文');
+    assert.equal(ui.sessionInput.caret,3);
+    assert.equal(events('permissionSheet').length,1);
+    assert.equal(events('prompt').length+events('command').length,0);
+  }
   const localNames = ['/file', '/model', '/permission', '/feedback', '/export'];
   const rpcFree = ({ log }) => assert.deepEqual(log.filter(call => ![
     'catalog', 'modelSheet', 'permissionSheet', 'filePicker'

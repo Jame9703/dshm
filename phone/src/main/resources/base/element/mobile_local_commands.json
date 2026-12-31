@@ -1,5 +1,12 @@
 {
   "string": [
+    { "name": "mobile_suggest_model", "value": "选择模型" },
+    { "name": "mobile_suggest_file", "value": "添加文件" },
+    { "name": "mobile_suggest_permission", "value": "会话权限" },
+    { "name": "mobile_suggest_export", "value": "导出会话" },
+    { "name": "mobile_suggest_office", "value": "处理文档" },
+    { "name": "mobile_suggest_docs", "value": "使用指南" },
+    { "name": "mobile_suggest_upgrade", "value": "升级插件" },
     { "name": "mobile_local_command_model", "value": "选择当前会话的模型" },
     { "name": "mobile_local_command_file", "value": "从本机选择文件作为附件" },
     { "name": "mobile_local_command_permission", "value": "查看或选择当前会话的权限预设" },
