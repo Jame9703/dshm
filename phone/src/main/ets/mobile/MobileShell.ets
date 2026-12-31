@@ -17,6 +17,7 @@ import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import { draftOfficeText } from './MobileOfficePreview';
 import { MobileSentDocument } from './MobileSentDocument';
 import type { SentDocument } from './MobileSentDocument';
 import { webview } from '@kit.ArkWeb';
@@ -677,6 +678,22 @@ struct MobileAttachmentPreview {
   /** 供父级在按下前记录编辑态，避免控件触摸把焦点/软键盘带走。 */
   onRemoveTouch: (event: TouchEvent) => void = (_event: TouchEvent): void => {};
   @State private previewFailed: boolean = false;
+  @State private extracting: boolean = false;
+  onExtract: () => Promise<void> = async (): Promise<void> => {};
+
+  private officeTextAvailable(): boolean {
+    return this.canPreview && !this.isImage && /\.(docx?|pptx?)$/i.test(this.attachmentName);
+  }
+
+  private async extract(): Promise<void> {
+    if (this.extracting) { return; }
+    this.extracting = true;
+    try {
+      await this.onExtract();
+    } finally {
+      this.extracting = false;
+    }
+  }
 
   private showImage(): boolean {
     return this.isImage && !this.previewFailed && this.source.length > 0;
@@ -715,18 +732,19 @@ struct MobileAttachmentPreview {
             .lineHeight(13)
             .fontWeight(500)
             .fontColor(Light.TEXT)
-            .maxLines(2)
+            .maxLines(this.officeTextAvailable() ? 1 : 2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
             .textAlign(TextAlign.Start)
           if (this.attachmentMeta.length > 0) {
             Text(this.attachmentMeta)
+              .margin({ top: this.officeTextAvailable() ? 12 : 0 })
               .fontSize(10)
               .lineHeight(12)
               .fontColor(Light.TEXT_TERTIARY)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
+              .width(this.officeTextAvailable() ? 65 : '100%')
               .textAlign(TextAlign.Start)
           }
         }
@@ -742,6 +760,22 @@ struct MobileAttachmentPreview {
         .accessibilityDescription(this.canPreview ? localized(getContext(this), $r('app.string.mobile_draft_doc_open')) : '')
         .onClick((): void => { if (this.canPreview) { this.onPreview(); } })
         .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => { this.onName(); }))
+      }
+      if (this.officeTextAvailable()) {
+        Button({ type: ButtonType.Capsule }) {
+          if (this.extracting) {
+            LoadingProgress().width(16).height(16).color(Light.ACCENT)
+          } else {
+            Text($r('app.string.mobile_office_extract')).fontSize(12).fontWeight(500).fontColor(Light.ACCENT)
+          }
+        }
+        .width(72).height(30)
+        .margin({ top: 56, right: 3 })
+        .backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.mobile_office_extract'))
+        .focusOnTouch(false)
+        .onTouch((event: TouchEvent): void => { this.onRemoveTouch(event); })
+        .onClick((): void => { this.extract(); })
       }
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.xmark'))
@@ -15215,6 +15249,7 @@ export struct MobileShell {
             isImage: isImageStaged(file),
             canPreview: this.homeDocumentSupported(file),
             onPreview: (): void => { this.openHomeDocument(file); },
+            onExtract: (): Promise<void> => this.openHomeDocument(file, true),
             onName: (): void => { this.openAttachmentName(file.name, true, (): boolean => this.homeInput.files.includes(file)); },
             onRemove: (): void => {
               const position = this.homeInput.files.indexOf(file);
@@ -19748,7 +19783,39 @@ export struct MobileShell {
     };
   }
 
-  private openHomeDocument(file: PickedFile): void {
+  private async extractOfficeDraft(name: string, size: number, home: boolean, owner: () => boolean,
+    read: () => Promise<Uint8Array | undefined>): Promise<void> {
+    const draft: MobileTextDraft = home ? this.homeInput : this.sessionInput;
+    const version = draft.version;
+    const ticket = this.sentDocumentTicket;
+    const current = (): boolean => owner() && draft.version === version && this.sentDocumentTicket === ticket &&
+      (home || (!this.snap.subagentParentId && !this.snap.subagentReadOnly)) && !this.sheet && !this.sending &&
+      !this.attachBusy && !this.homeAttachBusy && !this.connectBusy && !this.dictationActive();
+    if (!current() || !/\.(docx?|pptx?)$/i.test(name) || size <= 0 || size > 16777216) { return; }
+    let body: string = '';
+    try {
+      const bytes = await read();
+      if (!current()) { return; }
+      if (bytes && bytes.length === size) { body = await draftOfficeText(bytes, name); }
+    } catch (_err) { /* Keep the original available for preview. */ }
+    if (!current()) { return; }
+    if (!body.trim()) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_office_extract_failed') });
+      return;
+    }
+    const block = '【' + name.replace(/[\x00-\x1f\x7f]/g, ' ') + '】\n' + body;
+    if (draft.text.includes(block)) { return; }
+    const next = draft.text + (draft.text && !draft.text.endsWith('\n') ? '\n' : '') + block;
+    if (home) {
+      this.editHomeInput(next);
+    } else {
+      this.editSessionInput(next);
+      draft.caret = next.length;
+      this.syncEditor();
+    }
+  }
+
+  private async openHomeDocument(file: PickedFile, extract: boolean = false): Promise<void> {
     if (!this.homeDocumentSupported(file)) { return; }
     const draft = this.homeInput;
     const host = this.composerHost;
@@ -19756,15 +19823,16 @@ export struct MobileShell {
     const current = (): boolean => this.active && this.tab === TAB_HOME && !this.detailOpen &&
       this.homeInput === draft && draft.files.includes(file) && host === this.composerHost &&
       host === this.activeHostId && generation === this.connectGeneration;
-    this.presentDraftDocument(file.name, file.bytes, true, current,
-      async (): Promise<Uint8Array | undefined> => {
-        if (file.snapshot) { return file.snapshot.read(); }
-        const bytes = await new util.Base64Helper().decode(file.base64);
-        return current() && bytes.length === file.bytes ? bytes : undefined;
-      }, file.mediaType);
+    const read = async (): Promise<Uint8Array | undefined> => {
+      if (file.snapshot) { return file.snapshot.read(); }
+      const bytes = await new util.Base64Helper().decode(file.base64);
+      return current() && bytes.length === file.bytes ? bytes : undefined;
+    };
+    if (extract) { return this.extractOfficeDraft(file.name, file.bytes, true, current, read); }
+    this.presentDraftDocument(file.name, file.bytes, true, current, read, file.mediaType);
   }
 
-  private openPendingDocument(file: PendingAttachment): void {
+  private async openPendingDocument(file: PendingAttachment, extract: boolean = false): Promise<void> {
     const owner = this.composerKey;
     const generation = this.connectGeneration;
     const draft = this.sessionInput;
@@ -19773,8 +19841,9 @@ export struct MobileShell {
     if (!current()) { return; }
     const dir = this.getUIContext().getHostContext()?.filesDir ?? '';
     if (dir) {
-      this.presentDraftDocument(file.name, file.bytes, false, current,
-        (): Promise<Uint8Array | undefined> => this.hub.loadPendingDocument(file, dir), file.mediaType);
+      const read = (): Promise<Uint8Array | undefined> => this.hub.loadPendingDocument(file, dir);
+      if (extract) { return this.extractOfficeDraft(file.name, file.bytes, false, current, read); }
+      this.presentDraftDocument(file.name, file.bytes, false, current, read, file.mediaType);
     }
   }
 
@@ -22192,6 +22261,7 @@ export struct MobileShell {
             isImage: att.mediaType.indexOf('image/') === 0,
             canPreview: this.hub.hasPendingDocument(att),
             onPreview: (): void => { this.openPendingDocument(att); },
+            onExtract: (): Promise<void> => this.openPendingDocument(att, true),
             onName: (): void => {
               this.openAttachmentName(att.name, false, (): boolean =>
                 this.snap.attachments.includes(att) && this.hub.snapshot().attachments.some((live: PendingAttachment): boolean =>

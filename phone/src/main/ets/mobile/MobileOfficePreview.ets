@@ -53,6 +53,31 @@ async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean): 
   return await officeBlocks(bytes, slides);
 }
 
+function allOfficeText(blocks: OfficeBlock[]): string {
+  const ids: number[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (blockText(blocks[i])) { ids.push(i); }
+  }
+  return selectedOfficeText(blocks, ids);
+}
+
+export async function draftOfficeText(data: Uint8Array, name: string): Promise<string> {
+  try {
+    if (!data || !(data instanceof Uint8Array) || data.length < 1 || data.length > 16777216) { return ''; }
+    if (typeof name !== 'string' || !/\.(docx?|pptx?)$/i.test(name)) { return ''; }
+    const slides: boolean = /\.pptx?$/i.test(name);
+    const legacy: boolean = /\.(doc|ppt)$/i.test(name);
+    // taskpool 会转移 ArrayBuffer，先复制一份，避免原文件字节失效。
+    const copy: Uint8Array = new Uint8Array(data);
+    const task = new taskpool.Task(loadOffice, copy, slides, legacy);
+    const result = await taskpool.execute(task);
+    if (typeof result === 'string' || !Array.isArray(result) || !result.length) { return ''; }
+    return allOfficeText(result);
+  } catch (_err) {
+    return '';
+  }
+}
+
 @Concurrent
 function officeSearchLines(blocks: OfficeBlock[]): OfficeSearchLine[] {
   const lines: OfficeSearchLine[] = [];
@@ -243,9 +268,7 @@ export struct MobileOfficePreview {
 
   private add(): void {
     if (!this.alive || this.phase !== 'ready') { return; }
-    const ids = this.selected.length ? this.selected : this.blocks.map((_b: OfficeBlock, i: number): number => i)
-      .filter((id: number): boolean => blockText(this.blocks[id]).length > 0);
-    const text = selectedOfficeText(this.blocks, ids);
+    const text = this.selected.length ? selectedOfficeText(this.blocks, this.selected) : allOfficeText(this.blocks);
     if (!text) {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_office_large') });
     } else if (!this.insert(text)) {

@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_office_extract", "value": "提取正文" },
+    { "name": "mobile_office_extract_failed", "value": "无法提取全部正文，请在预览中选取段落" },
     { "name": "mobile_office_find_failed", "value": "查找失败，请重试" },
     { "name": "mobile_office_matches", "value": "查看匹配" },
     { "name": "mobile_office_outline", "value": "查看大纲" },

@@ -14,7 +14,7 @@ async function verify(source, page) {
   const code = [previewTypes,
     source.match(/^function attachmentLeaf\([\s\S]*?^\}/m)[0],
     'class Hub {', ...['removeAttachment','clearAttachments','consumeSubmittedFiles','attachLocalFile','hasPendingDocument','loadPendingDocument','sessionImageContextCurrent'].map(n=>method(source,n)), '}',
-    'class Page {', ...['stagedKey','homeDocumentSupported','openHomeDocument','openPendingDocument','presentDraftDocument'].map(n=>method(page,n)), '}',
+    'class Page {', ...['stagedKey','extractOfficeDraft','homeDocumentSupported','openHomeDocument','openPendingDocument','presentDraftDocument'].map(n=>method(page,n)), '}',
     '({Hub,Page})'
   ].join('\n');
   const data = Uint8Array.of(1,2,3);
@@ -30,6 +30,7 @@ async function verify(source, page) {
       reads++;
       return current() ? data : undefined;
     },
+    draftOfficeText:async (bytes,name)=>name.endsWith('.doc') ? 'One' : 'Two',
     TAB_HOME:1,PickOutcome:{PICKED:'picked'},isImageStaged:file=>file.mediaType==='image/png',
     util:{Base64Helper:class {async decode(value){return new Uint8Array(Buffer.from(value,'base64'));}}}
   });
@@ -51,6 +52,49 @@ async function verify(source, page) {
     editHomeInput(text){this.homeInput.text=text;},editSessionInput(text){this.sessionInput.text=text;},
     syncEditor(){},getUIContext:()=>({getHostContext:()=>({filesDir:'/test'})})
   });
+  const firstDoc={...picked,name:'A.doc'};
+  const secondDoc={...picked,name:'B.ppt'};
+  ui.homeInput.files.push(firstDoc,secondDoc);
+  ui.homeInput.version=1;
+  await ui.openHomeDocument(firstDoc,true);
+  await ui.openHomeDocument(firstDoc,true);
+  await ui.openHomeDocument(secondDoc,true);
+  assert.equal(ui.homeInput.text,'first\n【A.doc】\nOne\n【B.ppt】\nTwo');
+  assert.equal(ui.homeInput.files.length,4);
+  assert.equal(ui.sheet,undefined);
+  assert.equal(calls,0);
+  ui.homeInput.text='first';
+  const obsolete=ui.openHomeDocument(firstDoc,true);
+  ui.homeInput.files.splice(2);
+  await obsolete;
+  assert.equal(ui.homeInput.text,'first');
+  ui.homeInput.files.push(firstDoc);
+  const edited=ui.openHomeDocument(firstDoc,true);
+  ui.homeInput.version++;
+  await edited;
+  assert.equal(ui.homeInput.text,'first');
+  ui.homeInput.files.pop();
+  ui.snap={};
+  let synced=0;
+  ui.syncEditor=()=>synced++;
+  const owner=()=>ui.detailOpen;
+  ui.detailOpen=true;
+  const delayed=ui.extractOfficeDraft('A.doc',3,false,owner,async()=>data);
+  await Promise.resolve();
+  ui.detailOpen=false;
+  await delayed;
+  assert.equal(synced,0);
+  ui.detailOpen=true;
+  ui.snap.subagentReadOnly=true;
+  await ui.extractOfficeDraft('A.doc',3,false,owner,async()=>data);
+  assert.equal(synced,0);
+  ui.snap.subagentReadOnly=false;
+  await ui.extractOfficeDraft('A.doc',3,false,owner,async()=>data);
+  assert.equal(synced,1);
+  assert.equal(ui.sessionInput.text,'next\n【A.doc】\nOne');
+  assert.equal(ui.sessionInput.caret,ui.sessionInput.text.length);
+  ui.sessionInput={text:'next'};
+  ui.detailOpen=false;
   for (const name of ['demo.ets','main.py','Package.swift','config.YAML','Dockerfile','.gitignore']) {
     assert.equal(ui.homeDocumentSupported({...picked,name}),true,name);
   }
@@ -180,6 +224,7 @@ assert.ok(shell.includes('this.openHomeDocument(file);'));
 assert.ok(viewer.includes('this.document.draft === true'));
 await verify(hub,shell);
 if(process.argv.includes('--self-test')) {
+  await assert.rejects(verify(hub,shell.replace('draft.version === version && this.sentDocumentTicket', 'true && this.sentDocumentTicket')),assert.AssertionError);
   await assert.rejects(verify(hub.replace('ref.host === this.mobileHostId', 'true'),shell),assert.AssertionError);
   await assert.rejects(verify(hub.replace('ref.session === this.selectedSessionId', 'true'),shell),assert.AssertionError);
   await assert.rejects(verify(hub,shell.replace('draft.files.includes(file)','true')),assert.AssertionError);

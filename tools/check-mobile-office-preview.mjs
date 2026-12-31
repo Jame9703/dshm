@@ -62,6 +62,36 @@ async function verify(code) {
     assert.equal(await officeBlocks(null,true),'failed');
   }
 }
+async function verifyExtraction(view) {
+  const text = logic.slice(logic.indexOf('export function blockText('));
+  const body = view.slice(view.indexOf('function allOfficeText('), view.indexOf('@Concurrent\nfunction officeSearchLines'));
+  const ts = (text + '\n' + body).replaceAll('export ', '');
+  let blocks = [{title:'',text:'A'}, {title:'',text:''}, {title:'B',text:'C'}];
+  const calls = [];
+  const extract = runInNewContext(stripTypeScriptTypes(ts)+'\ndraftOfficeText', {
+    Uint8Array, loadOffice: () => {}, taskpool: {
+      Task: class {
+        constructor(_fn, bytes, slides, legacy) {
+          calls.push([slides,legacy]);
+          structuredClone(bytes, {transfer:[bytes.buffer]});
+        }
+      },
+      execute: async () => blocks
+    }
+  });
+  const original = Uint8Array.of(1,2,3);
+  for (const ext of ['doc','PPT','DoCx','pptx']) {
+    assert.equal(await extract(original,'sample.'+ext),'A\n\nB\nC');
+    assert.equal(original.length,3);
+  }
+  assert.deepEqual(calls,[[false,true],[true,true],[false,false],[true,false]]);
+  assert.equal(await extract(original,'sample.doc.exe'),'');
+  assert.equal(await extract(new Uint8Array(16777217),'large.doc'),'');
+  assert.equal(calls.length,4);
+  for (blocks of [[], 'failed', 'limit', [{text:'x'.repeat(32001)}]]) {
+    assert.equal(await extract(original,'a.doc'),'');
+  }
+}
 function wiring(view) {
   const part = workspace.split('MobileOfficePreview({')[1].split('MobilePdfPreview({')[0];
   assert.ok(part.includes('this.draftWriter(path)') && part.includes('this.readDocument(path)'));
@@ -74,8 +104,10 @@ function wiring(view) {
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
 }
 wiring(panel);
+await verifyExtraction(panel);
 await verify(logic);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verifyExtraction(panel.replace('new Uint8Array(data)', 'data')),assert.AssertionError);
   assert.throws(()=>wiring(panel.replace('this.insert(text)','')));
   for (const [a,b] of [["attribute(rel, 'TargetMode') === 'External'",'false'], ['a - b','b - a'],
     ["['0','false'].includes(attribute(source, 'show'))",'false']]) {
