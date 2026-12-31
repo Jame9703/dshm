@@ -33,6 +33,7 @@ function source(clientSource, muxSource) {
   const code = [
     'class Mux {', ...methods, '}',
     'class Link {', ...stream, '}',
+    read(mobile+'MobileSecretDisplay.ets').replaceAll('export ', ''),
     ansiSource,
     helperSource,
     clientSource.slice(clientSource.indexOf('const OUTPUT_LIMIT:')).replace('export class ', 'class '),
@@ -1159,6 +1160,18 @@ async function verify(clientSource, muxSource) {
     h.write('\x1b[0m' + 'z'.repeat(24576));
     assert.equal(h.terminal.transcript(), 'z'.repeat(24576));
     expectRuns(h.terminal, [], 'reset before the retained plain suffix clears the style');
+    await h.terminal.stop();
+  }
+  {
+    const h = await terminalAt('');
+    const job = 'task-20270101-0123456789abcdef';
+    h.write(job + ' sk-dum');
+    h.write('\x1b[31mmy1234567890NOTAREALKEY\x1b[0m');
+    const expected = job + ' sk-dummy' + '*'.repeat('1234567890NOTAREALKEY'.length);
+    assert.equal(h.terminal.transcript(),expected);
+    assert.equal(h.terminal.transcriptRuns().map(r=>r.text).join(''),expected);
+    h.write('\rnew line');
+    assert.equal(h.terminal.transcript(),'new line');
     await h.terminal.stop();
   }
   // 环境 scrollback 控制回放缓冲：0 与正整数按 scrollback + 屏幕行数限量，未提供沿用 24576 字符。

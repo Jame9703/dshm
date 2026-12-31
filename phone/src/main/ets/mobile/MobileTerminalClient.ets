@@ -3,6 +3,7 @@
  * single physical connection. Never replay a write after a lost response.
  */
 import type { CommandRun } from './MobileAnsi';
+import { maskedDisplay } from './MobileSecretDisplay';
 import { AnsiStyle } from './MobileAnsi';
 import { util } from '@kit.ArkTS';
 import { SessionHub } from 'appstate';
@@ -117,6 +118,7 @@ class MobileTerminalOutput {
   private ink: TerminalInk[] = [];
   private dirty: boolean = false;
   private cached: CommandRun[] | undefined = undefined;
+  private visibleText: string | undefined = undefined;
   private charLimit: number = OUTPUT_LIMIT;
   private scrollback: number = -1;
   private screenRows: number = 0;
@@ -167,6 +169,7 @@ class MobileTerminalOutput {
     }
     while (this.ink.length > 1 && this.ink[1].start <= shift) { this.ink.shift(); }
     for (const boundary of this.ink) { boundary.start = Math.max(0, boundary.start - shift); }
+    this.visibleText = undefined;
     this.text = text.slice(shift);
   }
 
@@ -180,23 +183,31 @@ class MobileTerminalOutput {
     this.ink.push({ start: at, color: this.style.color, bold: this.style.bold });
   }
 
+  // Scan the combined text before splitting at ANSI style boundaries. Search,
+  // selection and styled rendering all share the same offsets and masked text.
+  display(): string {
+    if (this.visibleText === undefined) { this.visibleText = maskedDisplay(this.text); }
+    return this.visibleText;
+  }
+
   runs(): CommandRun[] {
     if (this.cached !== undefined) { return this.cached; }
+    const text = this.display();
     const runs: CommandRun[] = [];
     let start = 0;
     let color = 0;
     let bold = false;
     for (const boundary of this.ink) {
-      if (boundary.start >= this.text.length) { break; }
+      if (boundary.start >= text.length) { break; }
       if (boundary.start > start) {
-        runs.push({ text: this.text.slice(start, boundary.start), color: color, bold: bold });
+        runs.push({ text: text.slice(start, boundary.start), color: color, bold: bold });
       }
       start = boundary.start;
       color = boundary.color;
       bold = boundary.bold;
     }
-    if (start < this.text.length && (start || color || bold)) {
-      runs.push({ text: this.text.slice(start), color: color, bold: bold });
+    if (start < text.length && (start || color || bold)) {
+      runs.push({ text: text.slice(start), color: color, bold: bold });
     }
     this.cached = runs;
     return runs;
@@ -239,6 +250,7 @@ class MobileTerminalOutput {
         text += ch;
       }
     }
+    this.visibleText = undefined;
     this.text = text;
     this.trim();
   }
@@ -249,6 +261,7 @@ class MobileTerminalOutput {
     this.style = new AnsiStyle();
     this.carriage = false;
     this.dirty = false;
+    this.visibleText = undefined;
     this.text = '';
     this.breaks = [];
     this.breakHead = 0;
@@ -375,7 +388,7 @@ export class MobileTerminalClient {
   }
 
   transcript(): string {
-    return this.output.text;
+    return this.output.display();
   }
 
   historyCount(): number {

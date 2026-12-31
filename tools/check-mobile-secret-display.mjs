@@ -37,6 +37,20 @@ function verify(src, widget, page) {
   const dummy = 'sk-' + 'dummy'.repeat(6) + '4';
   assert.equal(api.maskedDisplay(dummy), dummy.slice(0,8) + '*'.repeat(dummy.length-8));
   assert.equal(api.maskedDisplay('sk-'+'word'.repeat(10)), 'sk-'+'word'.repeat(10));
+  for (const prefix of ['ta','di','A','_', '1']) {
+    const label=prefix+dummy;
+    assert.equal(api.needsMask(label),false);
+    assert.equal(api.maskedDisplay(label),label);
+  }
+  const token = 'ghp_' + 'Demo'.repeat(9);
+  assert.equal(api.maskedDisplay('ok'+token), 'ok'+token.slice(0,8)+'*'.repeat(token.length-8));
+  const tagged='任务：'+dummy;
+  assert.equal(api.maskedDisplay(tagged),'任务：'+dummy.slice(0,8)+'*'.repeat(dummy.length-8));
+  const embedded='https://'+dummy+':DEMO@example.invalid';
+  assert.equal(api.maskedDisplay(embedded),'https://'+'*'.repeat(dummy.length+5)+'@example.invalid');
+  const mixed='ta'+dummy+' '+dummy;
+  assert.equal(api.displayPieces(mixed).filter(p=>p.hidden).length,1);
+  assert.equal(api.displayPieces(mixed).find(p=>p.hidden).start, dummy.length+3);
   const block = '-----BEGIN PRIVATE KEY-----\nDEMO\n-----END PRIVATE KEY-----';
   assert.equal(api.maskedDisplay(block).split('\n')[1], '****');
   assert.equal(api.maskedDisplay(block).length, block.length);
@@ -72,6 +86,7 @@ function verify(src, widget, page) {
 verify(display, component, shell);
 if (process.argv.includes('--self-test')) {
   for(const [which,find,replace] of [
+    [0,'\\bsk-', 'sk-'],
     [0,"keep = 0;",'keep = 3;'],[0,'if (!needsMask(text))', 'if (true)'],
     [1,'10000','50000'],[1,'if (!this.foreground)','if (false)'],
     [1,'this.shown = -1;', 'this.shown = 0;'],

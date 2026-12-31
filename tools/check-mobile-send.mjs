@@ -76,10 +76,12 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
   const composerConsts = [...shellSource.matchAll(/^const COMPOSER_EDITOR_[A-Z_]+: (?:number|string) = .+;$/gm)].map(m => m[0]);
   assert.equal(composerConsts.length, 5, 'missing composer editor constants');
   const referenceEditorSource = editorSource.replace(/^export /gm, '');
-  const source = [suggestionConsts.join('\n'), composerConsts.join('\n'), referenceEditorSource, suggestionQuery, text, home, actionError, ...commandWire, documentPath,
+  const masking = read('phone/src/main/ets/mobile/MobileSecretDisplay.ets').replaceAll('export ', '');
+  const source = [masking, suggestionConsts.join('\n'), composerConsts.join('\n'), referenceEditorSource, suggestionQuery, text, home, actionError, ...commandWire, documentPath,
     'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
+    copyMobileText:(ctx,text)=>ctx.recordCopy(text),
     util:{Base64Helper:class { async encodeToString(data){return Buffer.from(data).toString('base64');} }},
     setTimeout, clearTimeout, COMPOSER_INPUT_ID_CONVERSATION: 'conversation',
     ConversationFrame: class { constructor(callback) { this.callback = callback; } }, Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
@@ -868,7 +870,8 @@ async function verify(shellSource, hubSource) {
     let respond;
     const frames = [];
     let menu;
-    ui.getUIContext = () => ({ postFrameCallback: frame => frames.push(frame),
+    const copied=[];
+    ui.getUIContext = () => ({ recordCopy:value=>copied.push(value), postFrameCallback: frame => frames.push(frame),
       getFocusController: () => ({requestFocus() {}}), getPromptAction: () => ({
         showActionMenu: options => new Promise(resolve => { respond = resolve; menu = options.buttons; })
     }) });
@@ -876,6 +879,24 @@ async function verify(shellSource, hubSource) {
     const multi = {body:'red\r\nblue'};
     ui.entriesReady=true;
     ui.cachedEntries=[message,multi];
+    const demo = {body:'https://name:FAKE@example.invalid'};
+    ui.cachedEntries.push(demo);
+    const safeCopy=ui.userMessageActions(demo);
+    assert.equal(menu.length,4);
+    respond({index:0});
+    await safeCopy;
+    const originalCopy=ui.userMessageActions(demo);
+    respond({index:3});
+    await originalCopy;
+    assert.deepEqual(copied,['https://name:****@example.invalid',demo.body]);
+    api.subagentReadOnly=true;
+    const readOnlyCopy=ui.userMessageActions(demo);
+    assert.equal(menu.length,2);
+    respond({index:1});
+    await readOnlyCopy;
+    api.subagentReadOnly=false;
+    assert.equal(copied.at(-1),demo.body);
+    assert.equal(ui.sessionInput.text,'draft');
     const reuse = ui.userMessageActions(message);
     respond({ index: 1 });
     await reuse;

@@ -20451,17 +20451,27 @@ export struct MobileShell {
     const revision = this.editorRevision;
     const version = draft.version;
     if (!entry.body || !this.messageSessionCurrent(owner, generation) || this.sheet) { return; }
+    const sensitive = needsMask(entry.body);
     const menu: promptAction.ActionMenuOptions = {
-      buttons: [{ text: $r('app.string.mobile_user_copy'), color: Light.TEXT }]
+      buttons: [{ text: sensitive ? $r('app.string.mobile_secret_copy_masked') : $r('app.string.mobile_user_copy'),
+        color: Light.TEXT }]
     };
     if (this.userTextWritable()) {
       menu.buttons.push({ text: $r('app.string.mobile_user_reuse'), color: Light.TEXT });
       menu.buttons.push({ text: $r('app.string.mobile_user_quote'), color: Light.TEXT });
     }
+    const originalIndex = menu.buttons.length;
+    if (sensitive) {
+      menu.buttons.push({ text: $r('app.string.mobile_secret_copy_original'), color: Light.WARNING });
+    }
     const choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
     if (this.sessionInput !== draft || !this.messageSessionCurrent(owner, generation) ||
       !this.entriesReady || !this.cachedEntries.includes(entry)) { return; }
     if (choice.index === 0) {
+      copyMobileText(this.getUIContext(), maskedDisplay(entry.body));
+      return;
+    }
+    if (sensitive && choice.index === originalIndex) {
       copyMobileText(this.getUIContext(), entry.body);
       return;
     }
