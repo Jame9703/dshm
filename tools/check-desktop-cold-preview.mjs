@@ -112,6 +112,14 @@ function checkBlankSelection(workspace) {
     'reattached blank session must respect the resume session limit');
   assert.match(workspace, /this\.draftStore\(\)\.read\(origin, session\)/,
     'pre-host seed composer must hydrate the persisted draft under the local preview origin');
+  assert.match(workspace, /const coldTransition: boolean = !this\.composerWriterSessionCleared && session === this\.workbenchSessionId\(\)/,
+    'edits during the cold-to-live host transition must keep their session');
+  assert.match(workspace, /this\.coldDraftPromotionLease === writerLease \|\| this\.coldDraftPromotionPending/,
+    'cold transition edits need the active promotion ticket');
+  assert.match(workspace, /const activeSession: boolean = this\.sessionId\.length > 0 \? session === this\.sessionId : coldTransition;/,
+    'transition edits must not be rejected before the live sessionId is set');
+  assert.match(workspace, /if \(this\.seedDrafts\.has\(session\)\) \{[\s\S]*?synced\.set\(session, value\);/,
+    'live writes during transition must keep the pending seed draft in sync');
 }
 
 function checkWorkspace(workspace) {
@@ -173,6 +181,11 @@ if (process.argv.includes('--self-test')) {
       'snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId && !row.blank)'],
     ['prehost-draft-not-hydrated', 'workspace',
       'this.draftStore().read(origin, session)', 'EMPTY_DESKTOP_DRAFT'],
+    ['cold-transition-rejected', 'workspace',
+      'const activeSession: boolean = this.sessionId.length > 0 ? session === this.sessionId : coldTransition;',
+      'const activeSession: boolean = this.sessionId.length > 0 && session === this.sessionId;'],
+    ['transition-seed-stale', 'workspace',
+      'if (this.seedDrafts.has(session)) {', 'if (false) {'],
   ];
   let passed = 0;
   for (const [name, key, find, replacement] of mutations) {

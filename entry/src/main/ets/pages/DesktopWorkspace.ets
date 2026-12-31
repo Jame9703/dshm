@@ -5345,8 +5345,13 @@ struct DesktopWorkspace {
     writerLease: number, writerData: DesktopWorkspaceData | undefined, coldOwner: string): boolean {
     if (!this.pageActive || !session || writerEpoch !== this.draftFenceEpoch ||
       writerLease !== this.composerWriterLeaseEpoch) { return false; }
-    const activeSession: boolean = this.sessionId.length > 0 ? session === this.sessionId :
-      (!this.composerWriterSessionCleared && coldOwner.length > 0 && session === this.workbenchSessionId());
+    // While the first host is taking over, the selected seed session has no live
+    // sessionId yet; keep accepting edits so the take-over read cannot restore an
+    // older stored draft over text the user already typed.
+    const coldTransition: boolean = !this.composerWriterSessionCleared && session === this.workbenchSessionId() &&
+      (coldOwner.length > 0 || (this.composerDraftHost.length > 0 &&
+        (this.coldDraftPromotionLease === writerLease || this.coldDraftPromotionPending)));
+    const activeSession: boolean = this.sessionId.length > 0 ? session === this.sessionId : coldTransition;
     if (!activeSession) { return false; }
     const currentHost: string = this.composerDraftHost;
     if (writerHost === currentHost) {
@@ -5395,6 +5400,11 @@ struct DesktopWorkspace {
       if (this.data !== undefined && this.sessionId === session) { this.draft = value; }
       if (currentHost && this.composerDraftHost === currentHost) {
         this.draftStore().write(currentHost, session, value);
+        if (this.seedDrafts.has(session)) {
+          const synced = new Map<string, DesktopComposerDraft>(this.seedDrafts);
+          synced.set(session, value);
+          this.seedDrafts = synced;
+        }
       } else {
         // No host owns this draft yet: keep it only in the pre-takeover buffer so
         // `carrySeedDrafts()` publishes it once when the host lists the session.
