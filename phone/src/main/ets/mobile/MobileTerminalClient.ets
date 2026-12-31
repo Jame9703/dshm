@@ -22,6 +22,11 @@ export interface AgentShell {
   id: string;
   title: string;
   control: string;
+  sandboxMode?: string;
+}
+
+function validSandboxMode(value: string | undefined): string {
+  return value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access' ? value : '';
 }
 
 /** Passive roster only. Attaching to a terminal may displace another window's input stream. */
@@ -45,7 +50,10 @@ export class AgentTerminalSource {
             getString(row, 'state') !== 'running' || (control !== 'agent' && control !== 'user') ||
             list.some((item: AgentShell): boolean => item.id === id)) { continue; }
           const title = (getString(row, 'title') ?? '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim();
-          list.push({ id: id, title: title.slice(0, 120), control: control });
+          const shell: AgentShell = { id: id, title: title.slice(0, 120), control: control };
+          const sandboxMode: string = validSandboxMode(getString(row, 'sandboxMode'));
+          if (sandboxMode) { shell.sandboxMode = sandboxMode; }
+          list.push(shell);
         }
         update(list);
       },
@@ -205,6 +213,7 @@ export class MobileTerminalClient {
   private readonly id: string;
   private readonly observing: boolean;
   control: string = '';
+  sandboxMode: string = '';
   canReturn: boolean = false;
   returning: boolean = false;
   private readonly hub: SessionHub = SessionHub.shared();
@@ -635,6 +644,9 @@ export class MobileTerminalClient {
         this.outputSequence = sequence;
         this.output = new MobileTerminalOutput();
         this.output.append(getString(value, 'screen') ?? '');
+        if (this.observing) {
+          this.sandboxMode = validSandboxMode(getString(info, 'sandboxMode'));
+        }
       }
       const state: string = getString(info, 'state') ?? '';
       if (state === 'exited') {

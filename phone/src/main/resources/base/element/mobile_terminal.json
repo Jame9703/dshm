@@ -109,6 +109,18 @@
       "value": "已连接 · %s"
     },
     {
+      "name": "mobile_terminal_sandbox_read_only",
+      "value": "只读沙箱"
+    },
+    {
+      "name": "mobile_terminal_sandbox_workspace_write",
+      "value": "工作区可写"
+    },
+    {
+      "name": "mobile_terminal_sandbox_full_access",
+      "value": "完全访问"
+    },
+    {
       "name": "mobile_terminal_local",
       "value": "仅运行可信命令。目录和变量仅当前行有效，关闭后命令可能仍在运行。"
     },

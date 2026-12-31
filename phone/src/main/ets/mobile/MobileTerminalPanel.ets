@@ -34,6 +34,7 @@ class MobileTerminalTab {
   title: string;
   agentId: string = '';
   shellPath: string = '';
+  sandboxMode: string = '';
   phase: string = 'starting';
   exitCode: number | undefined = undefined;
   directory: string = '';
@@ -104,6 +105,7 @@ export struct MobileTerminalPanel {
   source?: AgentTerminalSource;
   onOptionsHeight?: (height: number) => void;
   onExpanded?: (expanded: boolean) => void;
+  onAgentsVisible?: (visible: boolean) => void;
   private watchToken: number = 0;
   private cancelWatch?: () => void;
   private parkHandler?: () => boolean = undefined;
@@ -112,6 +114,7 @@ export struct MobileTerminalPanel {
   @State private bundleStatus: string = '';
   @State private confirmReturn: string = '';
   @State private agentControl: string = '';
+  @State private sandboxMode: string = '';
   @State private returnable: boolean = false;
   revision: number = -1;
   canMinimize: () => boolean = (): boolean => false;
@@ -195,7 +198,11 @@ export struct MobileTerminalPanel {
     if (!source || !this.canMinimize()) { return; }
     const token = ++this.watchToken;
     this.cancelWatch = source.watch(this.sessionId, (items: AgentShell[]): void => {
-      if (this.watchToken === token && this.canMinimize()) { this.agents = items; }
+      if (this.watchToken === token && this.canMinimize()) {
+        this.agents = items;
+        // 无本地标签时，候选模型终端会额外占一排 40 vp 和 8 vp 间距。
+        this.onAgentsVisible?.(items.length > 0);
+      }
     });
     if (!this.hostId) {
       source.bundle().then((state: string): void => {
@@ -410,6 +417,7 @@ export struct MobileTerminalPanel {
     this.confirmReturn = '';
     this.returnable = false;
     this.agentControl = '';
+    this.sandboxMode = '';
     this.movingTab = '';
     this.readingToken++;
     this.newer = false;
@@ -434,6 +442,7 @@ export struct MobileTerminalPanel {
     this.runs = [];
     this.phase = 'idle';
     this.canWrite = false;
+    this.sandboxMode = '';
     this.waiting = false;
     this.historyCount = 0;
     this.browsing = false;
@@ -549,6 +558,7 @@ export struct MobileTerminalPanel {
     tab.line = '';
     tab.submitted = '';
     tab.canWrite = false;
+    tab.sandboxMode = '';
     tab.waiting = false;
     tab.historyCount = 0;
     tab.browsing = false;
@@ -588,6 +598,7 @@ export struct MobileTerminalPanel {
     }
     tab.newer = !tab.followEnd && latest !== tab.transcript;
     tab.canWrite = current.writable;
+    tab.sandboxMode = current.sandboxMode;
     tab.waiting = current.pending || !!current.returning;
     tab.historyCount = current.historyCount();
     tab.browsing = current.browsingHistory();
@@ -600,6 +611,7 @@ export struct MobileTerminalPanel {
 
   private applyActive(tab: MobileTerminalTab): void {
     this.agentControl = tab.client?.control ?? '';
+    this.sandboxMode = tab.sandboxMode;
     this.returnable = !!tab.agentId && tab.canWrite && tab.client?.canReturn === true;
     if (this.confirmReturn !== tab.id || !this.returnable) { this.confirmReturn = ''; }
     if (this.remoteKeysFor !== tab.id) { this.remoteKeysFor = ''; }
@@ -1051,6 +1063,16 @@ export struct MobileTerminalPanel {
     return this.waiting ? $r('app.string.mobile_terminal_waiting') : $r('app.string.mobile_terminal_ready');
   }
 
+  private sandboxKnown(mode: string): boolean {
+    return mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access';
+  }
+
+  private sandboxLabel(mode: string): Resource {
+    if (mode === 'read-only') return $r('app.string.mobile_terminal_sandbox_read_only');
+    if (mode === 'workspace-write') return $r('app.string.mobile_terminal_sandbox_workspace_write');
+    return $r('app.string.mobile_terminal_sandbox_full_access');
+  }
+
   @Builder
   TerminalKeys(tabId: string) {
     Row({ space: 4 }) {
@@ -1336,12 +1358,17 @@ export struct MobileTerminalPanel {
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 168 })
                   Text(item.control === 'agent' ? $r('app.string.mobile_terminal_agent') : $r('app.string.mobile_terminal_user_active'))
                     .fontSize(12).fontColor(Light.ACCENT)
+                  if (this.sandboxKnown(item.sandboxMode ?? '')) {
+                    Text(this.sandboxLabel(item.sandboxMode ?? ''))
+                      .fontSize(11).fontColor(Light.TEXT_SECONDARY).maxLines(1)
+                  }
                 }
               }.height(38).padding({ left: 12, right: 12 }).backgroundColor(Light.ACCENT_SOFT)
               .enabled(!this.renaming && this.tabs.length < MAX_TERMINALS)
               .onClick((): void => { this.viewAgent(item); })
             }
-          }, (item: AgentShell): string => item.id + ':' + item.title + ':' + item.control)
+          }, (item: AgentShell): string => item.id + ':' + item.title + ':' + item.control + ':' +
+            (item.sandboxMode ?? ''))
         }
       }.height(40).width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
     }
@@ -1621,6 +1648,11 @@ export struct MobileTerminalPanel {
             Text(this.statusLabel()).layoutWeight(1)
               .fontSize(14).fontWeight(FontWeight.Medium)
               .fontColor(this.phase === 'ready' ? Light.SUCCESS : Light.TEXT)
+            if (this.sandboxKnown(this.sandboxMode)) {
+              Text(this.sandboxLabel(this.sandboxMode))
+                .fontSize(12).fontColor(Light.TEXT_SECONDARY)
+                .constraintSize({ maxWidth: 84 })
+            }
             if (this.transcript.length > 0) {
               Button({ type: ButtonType.Circle }) {
                 SymbolGlyph($r('sys.symbol.magnifyingglass'))

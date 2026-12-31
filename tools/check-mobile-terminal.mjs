@@ -27,10 +27,14 @@ function source(clientSource, muxSource) {
   const methods = ['open', 'sendItem', 'cancel'].map(n => method(muxSource, n));
   const stream = ['openStream', 'openDuplexStream'].map(n => method(transport, n));
   const ansiSource = ansi.replace(/^[ \t]*import\b.*$/gm, '').replace(/^[ \t]*export\s+/gm, '');
+  const helper = clientSource.indexOf('function validSandboxMode');
+  const helperEnd = clientSource.indexOf('export class AgentTerminalSource', helper);
+  const helperSource = helper >= 0 && helperEnd > helper ? clientSource.slice(helper, helperEnd) : '';
   const code = [
     'class Mux {', ...methods, '}',
     'class Link {', ...stream, '}',
     ansiSource,
+    helperSource,
     clientSource.slice(clientSource.indexOf('const OUTPUT_LIMIT:')).replace('export class ', 'class '),
     '({ Mux, Link, MobileTerminalClient })'
   ].join('\n');
@@ -767,6 +771,126 @@ async function verify(clientSource, muxSource) {
     assert.equal(await terminal.handBack(true), 'unavailable', 'user terminal cannot hand back agent control');
     assert.equal(handBacks().length, 0);
     await terminal.stop();
+  }
+  for (const mode of ['read-only', 'workspace-write', 'danger-full-access']) {
+    const AGENT = 'agent-sandbox-' + mode;
+    const { observe, infoFor, openTerminal, closes, creates, carrier, timers } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user', sandboxMode: mode });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info: agentInfo });
+    assert.equal(agent.sandboxMode, mode, 'agent snapshot exposes sandbox mode ' + mode);
+    assert.equal(agent.control, 'user', 'sandbox mode does not change control ' + mode);
+    assert.equal(agent.canReturn, true, 'sandbox mode keeps handBack available ' + mode);
+    assert.equal(agent.writable, true);
+    assert.equal(agent.status, 'ready');
+    await agent.stop();
+    assert.equal(closes().length, 0);
+    assert.equal(creates().length, 0);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  for (const [label, extra] of [
+    ['missing', {}],
+    ['empty', { sandboxMode: '' }],
+    ['unknown', { sandboxMode: 'system-user' }],
+    ['case', { sandboxMode: 'READ-ONLY' }],
+    ['padded', { sandboxMode: ' workspace-write ' }],
+    ['number', { sandboxMode: 1 }],
+    ['null', { sandboxMode: null }]
+  ]) {
+    const AGENT = 'agent-sandbox-invalid-' + label;
+    const { observe, infoFor, openTerminal, closes, creates, handBacks, carrier, timers, state } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user', ...extra });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info: agentInfo });
+    assert.equal(agent.sandboxMode, '', 'agent sandbox mode empty for ' + label);
+    assert.equal(agent.status, 'ready', 'invalid sandbox mode is not fatal: ' + label);
+    assert.equal(agent.control, 'user', 'invalid sandbox keeps control: ' + label);
+    assert.equal(agent.canReturn, true, 'invalid sandbox keeps handBack: ' + label);
+    state.handBackResult = { ok: true, value: 'needs-confirmation' };
+    assert.equal(await agent.handBack(false), 'needs-confirmation',
+      'handBack works with invalid sandbox: ' + label);
+    assert.equal(handBacks().length, 1);
+    assert.equal(agent.sandboxMode, '', 'handBack keeps sandbox empty for ' + label);
+    await agent.stop();
+    assert.equal(closes().length, 0);
+    assert.equal(creates().length, 0);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  for (const [label, infoExtra] of [
+    ['missing', {}],
+    ['valid', { sandboxMode: 'read-only' }],
+    ['invalid', { sandboxMode: 'root' }]
+  ]) {
+    const { terminal, open, baseline, closes, carrier, timers } = mock(code);
+    assert.equal(terminal.sandboxMode, '', 'manual terminal starts without sandbox mode');
+    const sink = await open();
+    sink.onItem({ ...baseline, info: { ...baseline.info, ...infoExtra } });
+    assert.equal(terminal.sandboxMode, '', 'manual terminal snapshot sandbox empty for ' + label);
+    sink.onItem({ type: 'state', info: { ...baseline.info, sandboxMode: 'read-only' }, writable: true });
+    assert.equal(terminal.sandboxMode, '', 'manual terminal ignores sandbox mode for ' + label);
+    assert.equal(terminal.writable, true);
+    assert.equal(terminal.control, '');
+    await terminal.stop();
+    assert.equal(closes().length, 1);
+    assert.equal(carrier.streams.size + timers.size, 0);
+  }
+  {
+    const AGENT = 'agent-sandbox-lifecycle';
+    const { observe, infoFor, openTerminal, messages, carrier, closes, creates, timers, state,
+      handBacks, inputs } = mock(code);
+    const agent = observe(AGENT);
+    const agentInfo = infoFor(AGENT, { origin: 'agent', control: 'user', sandboxMode: 'read-only' });
+    const opened = await openTerminal(agent, agentInfo);
+    opened.sink.onItem({ type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info: agentInfo });
+    assert.equal(agent.sandboxMode, 'read-only');
+    assert.equal(agent.control, 'user');
+    assert.equal(agent.canReturn, true);
+    state.handBackResult = { ok: true, value: 'returned' };
+    assert.equal(await agent.handBack(true), 'returned', 'handBack still works with sandbox mode');
+    assert.equal(handBacks().length, 1);
+    assert.equal(agent.sandboxMode, 'read-only', 'handBack keeps sandbox mode');
+    assert.equal(agent.control, 'user', 'handBack result does not rewrite control');
+    assert.equal(agent.canReturn, true);
+    opened.sink.onItem({ type: 'state', info: { ...agentInfo, control: 'agent' }, writable: false });
+    assert.equal(agent.sandboxMode, 'read-only', 'state update keeps sandbox mode');
+    assert.equal(agent.control, 'agent', 'control still comes from info');
+    assert.equal(agent.canReturn, false, 'control ownership is independent of sandbox mode');
+    assert.equal(await agent.handBack(true), 'unavailable', 'sandbox mode does not grant handBack');
+    assert.equal(handBacks().length, 1);
+    agent.reconnect();
+    const reconnect = messages.at(-1);
+    assert.equal(reconnect.endpoint, 'terminal/attach');
+    const fresh = carrier.streams.get(reconnect.streamId).sink;
+    fresh.onItem({ type: 'snapshot', sequence: 0, screen: 'restored', writable: true,
+      info: { ...agentInfo, control: 'agent', sandboxMode: 'danger-full-access' } });
+    assert.equal(agent.sandboxMode, 'danger-full-access', 'reconnect snapshot updates sandbox mode');
+    assert.equal(agent.control, 'agent', 'sandbox mode does not change control on reconnect');
+    assert.equal(agent.canReturn, false, 'reconnect keeps control ownership rules');
+    agent.reconnect();
+    const missing = messages.at(-1);
+    assert.equal(missing.endpoint, 'terminal/attach');
+    const reset = carrier.streams.get(missing.streamId).sink;
+    const bareInfo = infoFor(AGENT, { origin: 'agent', control: 'agent' });
+    reset.onItem({ type: 'snapshot', sequence: 0, screen: 'again', writable: true, info: bareInfo });
+    assert.equal(agent.sandboxMode, '', 'reconnect missing sandbox clears mode');
+    assert.equal(agent.control, 'agent');
+    assert.equal(agent.canReturn, false);
+    agent.reconnect();
+    const invalid = messages.at(-1);
+    assert.equal(invalid.endpoint, 'terminal/attach');
+    const invalidSink = carrier.streams.get(invalid.streamId).sink;
+    invalidSink.onItem({ type: 'snapshot', sequence: 0, screen: 'invalid', writable: true,
+      info: { ...bareInfo, sandboxMode: 'root' } });
+    assert.equal(agent.sandboxMode, '', 'reconnect invalid sandbox clears mode');
+    const before = inputs().length;
+    await agent.send('sandbox-free');
+    assert.equal(inputs().length, before + 1, 'control with cleared sandbox still types');
+    await agent.stop();
+    assert.equal(closes().length, 0);
+    assert.equal(creates().length, 0);
+    assert.equal(carrier.streams.size + timers.size, 0);
   }
 
   {
@@ -1508,6 +1632,34 @@ function verifyRoster(muxSource) {
   const second=transport.open('session/follow','{}',{onItem:v=>result.push(v)});
   emit([row],second); assert.equal(result.length,2);
   emit({kind:'update'},second); assert.equal(result[2].kind,'update');
+  emit([
+    {...row,id:'sandbox-readonly',sandboxMode:'read-only'},
+    {...row,id:'sandbox-workspace',sandboxMode:'workspace-write'},
+    {...row,id:'sandbox-full',sandboxMode:'danger-full-access'}
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.at(-1))), [
+    {id:'sandbox-readonly',title:'agent shell',control:'agent',sandboxMode:'read-only'},
+    {id:'sandbox-workspace',title:'agent shell',control:'agent',sandboxMode:'workspace-write'},
+    {id:'sandbox-full',title:'agent shell',control:'agent',sandboxMode:'danger-full-access'}
+  ], 'watch carries valid sandbox modes');
+  emit([
+    {...row,id:'sandbox-missing'},
+    {...row,id:'sandbox-empty',sandboxMode:''},
+    {...row,id:'sandbox-unknown',sandboxMode:'root'},
+    {...row,id:'sandbox-case',sandboxMode:'DANGER-FULL-ACCESS'},
+    {...row,id:'sandbox-padded',sandboxMode:' read-only '},
+    {...row,id:'sandbox-number',sandboxMode:1},
+    {...row,id:'sandbox-null',sandboxMode:null}
+  ]);
+  const sanitized=result.at(-1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sanitized)).map(item=>item.id),
+    ['sandbox-missing','sandbox-empty','sandbox-unknown','sandbox-case','sandbox-padded','sandbox-number','sandbox-null'],
+    'rows with invalid sandbox modes keep valid identities');
+  for (const item of sanitized) {
+    assert.equal(Object.prototype.hasOwnProperty.call(item,'sandboxMode'),false,'invalid sandbox mode omitted: '+item.id);
+    assert.equal(item.title,'agent shell');
+    assert.equal(item.control,'agent');
+  }
   cancel();const total=result.length;emit([row]);assert.equal(result.length,total);assert.equal(result.at(-1).length,0);
 }
 verifyRoster(mux);

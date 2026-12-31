@@ -901,6 +901,7 @@ export struct MobileShell {
   @State private chatCodeFamily: string = 'monospace';
   @State private sessionActionBodyHeight: number = 0;
   @State private terminalExpanded: boolean = false;
+  @State private terminalAgentsVisible: boolean = false;
   private terminalShelf: MobileTerminalShelf = new MobileTerminalShelf();
   @State private chatTerminalFamily: string = 'monospace';
   @State private expandedTurns: string[] = [];
@@ -11996,6 +11997,7 @@ export struct MobileShell {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration) || !this.snap.connected ||
       this.snap.subagentReadOnly || this.archiveSendBlocked()) { return; }
     this.notice = '';
+    this.terminalAgentsVisible = false;
     this.terminalExpanded = this.terminalShelf.tabs.length > 0;
     this.showSheet('terminal');
   }
@@ -31541,7 +31543,7 @@ export struct MobileShell {
       : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
       : this.sheet === 'changeReview' ? SheetSize.LARGE
       : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
-      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : 292)
+      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : (this.terminalAgentsVisible ? 340 : 292))
       : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
       : this.sheet === 'compactPreview' ? SheetSize.LARGE
       : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
@@ -31730,6 +31732,9 @@ export struct MobileShell {
         MobileTerminalPanel({
           page: $panelPage,
           onExpanded: (expanded: boolean): void => { this.terminalExpanded = expanded; },
+          onAgentsVisible: (visible: boolean): void => {
+            if (this.sheet === 'terminal') { this.terminalAgentsVisible = visible; }
+          },
           onOptionsHeight: (height: number): void => {
             if (this.sheet === 'terminal' && height > 0) { this.terminalOptionsHeight = Math.ceil(height); }
           },
