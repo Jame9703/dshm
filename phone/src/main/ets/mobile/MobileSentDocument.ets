@@ -32,6 +32,7 @@ function decodePlainText(data: Uint8Array): string | undefined {
 }
 
 export interface SentDocument {
+  pdfOwner?: string;
   draft?: boolean;
   image?: boolean;
   imageResult?: (result: string) => void;
@@ -273,6 +274,7 @@ export struct MobileSentDocument {
             .fontSize(13).fontColor(Light.TEXT_SECONDARY).width('100%').padding({ left: 14, right: 14 })
         }
         MobileFileReader({
+          pdfOwner: this.document.pdfOwner ?? '',
           onPageRequest: (line: number): void => { this.turnPage(line); },
           fullSearchAvailable: this.ranges.length > 0,
           findAll: (term: string, matchCase: boolean, whole: boolean): Promise<FileMatch[] | undefined> =>

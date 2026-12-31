@@ -257,6 +257,7 @@ class FileFocusCallback extends FrameCallback {
 export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
   @Prop sent: boolean = false;
+  @Prop pdfOwner: string = '';
   @Prop searchOnly: boolean = false;
   @Prop @Watch('onToolsPage') toolsOpen: boolean = false;
   onToolsHeight?: (height: number) => void;
@@ -956,6 +957,7 @@ export struct MobileFileReader {
       } else if (this.pdf()) {
         ForEach([this.page.path], (path: string) => {
           MobilePdfPreview({
+            readingKey: this.pdfOwner ? JSON.stringify([this.pdfOwner, path]) : '',
             byteSize: this.page.size,
             onControlsChange: (busy: boolean): void => {
               if (this.live && this.page.path === path) { this.pdfControlsPath = busy ? path : ''; }

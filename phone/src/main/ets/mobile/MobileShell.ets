@@ -19689,6 +19689,7 @@ export struct MobileShell {
     const current = (): boolean => this.sheet === 'sentDocument' && this.sentDocumentTicket === ticket && owner();
     this.sentDocument = {
       name: name, size: size, draft: true, home: home, current: current,
+      pdfOwner: JSON.stringify(['draft', this.activeHostId, home ? 'home' : this.composerKey]),
       image: /^image\/(png|jpeg|gif|webp)$/.test(mediaType),
       imageResult: (result: string): void => {
         if (current()) { this.applyHistoryImageActionResult(result); }
@@ -19879,6 +19880,7 @@ export struct MobileShell {
       !this.snap.subagentParentId && !this.snap.subagentReadOnly && !this.archiveSendBlocked() && !this.dictationActive();
     this.sentDocument = {
       name: file.name, size: file.bytes, current: current,
+      pdfOwner: JSON.stringify(['sent', owner]),
       read: async (): Promise<Uint8Array | undefined> => {
         if (!current()) { return undefined; }
         const data = await this.hub.loadLocalDocument(file, filesDir);
@@ -26348,6 +26350,7 @@ export struct MobileShell {
           }
           MobileFileReader({
             page: this.snap.filePreview,
+            pdfOwner: JSON.stringify(['workspace', this.composerKey, this.messageWorkspace]),
             toolsOpen: this.panelPage === 'fileTools',
             onToolsHeight: (height: number): void => {
               if (this.sheet === 'files' && height > 0) { this.fileToolsHeight = Math.ceil(height); }

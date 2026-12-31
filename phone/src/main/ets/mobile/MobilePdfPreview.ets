@@ -1,5 +1,6 @@
 import { MobileSheetActions } from './MobileSheetActions';
 import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { readPdfPages } from './MobilePdfText';
@@ -50,11 +51,11 @@ class PdfSource {
   private bytes?: ArrayBuffer;
 
   async open(controller: pdfViewManager.PdfController, data: ArrayBuffer, cache: string,
-    current: () => boolean): Promise<pdfService.ParseResult | undefined> {
+    current: () => boolean, initPage: number = 0): Promise<pdfService.ParseResult | undefined> {
     if (!current()) { return undefined; }
     if (deviceInfo.sdkApiVersion >= 26) {
       this.bytes = data;
-      return controller.loadDocumentFromMemory(data);
+      return controller.loadDocumentFromMemory(data, '', initPage);
     }
     if (!cache.startsWith('/') || cache === '/') { return undefined; }
     const name = cache + '/dshm-preview-' + util.generateRandomUUID() + '.pdf';
@@ -67,7 +68,7 @@ class PdfSource {
       await fs.close(fd);
     }
     if (!current()) { return undefined; }
-    return controller.loadDocument(name);
+    return controller.loadDocument(name, '', initPage);
   }
 
   release(controller: pdfViewManager.PdfController): void {
@@ -79,9 +80,46 @@ class PdfSource {
   }
 }
 
+const READING_MEMORY_LIMIT: number = 12;
+const HEX_DIGITS: string = '0123456789abcdef';
+
+// Hash the exact bytes before PDFKit consumes them. Failures just skip memory.
+async function digestPdfBytes(data: ArrayBuffer): Promise<string> {
+  try {
+    const md = cryptoFramework.createMd('SHA256');
+    const blob: cryptoFramework.DataBlob = { data: new Uint8Array(data) };
+    await md.update(blob);
+    const digest = await md.digest();
+    const bytes = digest.data;
+    if (!bytes || bytes.length === 0) { return ''; }
+    let hex: string = '';
+    for (let i = 0; i < bytes.length; i++) {
+      const value: number = bytes[i];
+      hex += HEX_DIGITS.charAt((value >> 4) & 15) + HEX_DIGITS.charAt(value & 15);
+    }
+    return hex;
+  } catch (_err) {
+    return '';
+  }
+}
+
+// 只保留定位数据。每次打开占用独立记录，旧视图的迟到回调不能覆盖新视图。
+class PdfPosition {
+  digest: string;
+  page: number = 0;
+  zoom: number = 0;
+  offsetX: number = -1;
+  offsetY: number = -1;
+
+  constructor(digest: string) { this.digest = digest; }
+}
+
+const readingMemory: Map<string, PdfPosition> = new Map<string, PdfPosition>();
+
 @Component
 export struct MobilePdfPreview {
   @Prop byteSize: number = 0;
+  @Prop readingKey: string = '';
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
   insert: (text: string) => boolean = (_text: string): boolean => false;
   onControlsChange?: (busy: boolean) => void;
@@ -110,6 +148,8 @@ export struct MobilePdfPreview {
   private opening: boolean = false;
   private listening: boolean = false;
   private generation: number = 0;
+  private pdfPosition?: PdfPosition;
+  private readingMoved: boolean = false;
 
   aboutToAppear(): void {
     this.alive = true;
@@ -121,6 +161,7 @@ export struct MobilePdfPreview {
     this.generation++;
     this.findTicket++;
     this.findPending = false;
+    this.pdfPosition = undefined;
     try { this.controller.clearSearch(); } catch (_err) { /* View already detached. */ }
     if (this.task) {
       try { taskpool.cancel(this.task); } catch (_err) { /* Already finished. */ }
@@ -197,6 +238,7 @@ export struct MobilePdfPreview {
     if (!this.alive || this.phase !== 'ready' || this.pageMode !== 'find' || this.findTotal <= 0) { return; }
     let target: number = (this.findIndex + delta) % this.findTotal;
     if (target < 0) { target += this.findTotal; }
+    this.readingMoved = true;
     this.findIndex = target;
     try { this.controller.setSearchIndex(target); } catch (_err) { /* View already detached. */ }
   }
@@ -247,24 +289,48 @@ export struct MobilePdfPreview {
       const data = documentBuffer(await this.read(), this.byteSize);
       if (generation !== this.generation || !this.alive) { return; }
       if (!data) { this.phase = 'failed'; return; }
+      const readingKey: string = this.readingKey ? this.readingKey.trim() : '';
+      let digest: string = '';
+      if (readingKey) {
+        digest = await digestPdfBytes(data);
+        if (generation !== this.generation || !this.alive) { return; }
+      }
+      const last = digest ? readingMemory.get(readingKey) : undefined;
+      const remembered = last && last.digest === digest ? last : undefined;
+      const initPage = remembered?.page ?? 0;
       const cacheDir = this.getUIContext().getHostContext()?.cacheDir ?? '';
       if (!this.listening) {
-        this.controller.registerPageChangedListener((page: number): void => {
-          if (this.alive && page >= 0 && page < this.count) { this.index = page; }
-        });
+        this.controller.registerPageChangedListener((page: number): void => { this.pageChanged(page); });
         this.listening = true;
       }
       const result = await this.source.open(this.controller, data, cacheDir,
-        (): boolean => generation === this.generation && this.alive);
+        (): boolean => generation === this.generation && this.alive, initPage);
       if (generation !== this.generation || !this.alive) { return; }
       if (result !== pdfService.ParseResult.PARSE_SUCCESS) {
         this.phase = result === pdfService.ParseResult.PARSE_ERROR_PASSWORD ? 'locked' : 'failed';
         return;
       }
       this.count = this.controller.getPageCount();
-      this.phase = this.count > 0 ? 'ready' : 'failed';
+      if (this.count <= 0) { this.phase = 'failed'; return; }
+      this.index = initPage < this.count ? initPage : 0;
+      if (digest && readingKey === this.readingKey) {
+        const position = new PdfPosition(digest);
+        position.page = this.index;
+        readingMemory.delete(readingKey);
+        readingMemory.set(readingKey, position);
+        if (readingMemory.size > READING_MEMORY_LIMIT) {
+          const keys = Array.from(readingMemory.keys());
+          readingMemory.delete(keys[0]);
+        }
+        this.pdfPosition = position;
+        this.restorePosition(remembered);
+      }
+      this.phase = 'ready';
     } catch (_err) {
-      if (generation === this.generation && this.alive) { this.phase = 'failed'; }
+      if (generation === this.generation && this.alive) {
+        this.pdfPosition = undefined;
+        this.phase = 'failed';
+      }
     } finally {
       this.opening = false;
       if (generation !== this.generation || !this.alive) {
@@ -272,6 +338,45 @@ export struct MobilePdfPreview {
         if (this.alive && this.phase === 'loading') { this.open(); }
       }
     }
+  }
+
+  private pageChanged(page: number): void {
+    if (!this.alive || this.phase !== 'ready' || this.opening) { return; }
+    if (!Number.isInteger(page) || page < 0 || page >= this.count) { return; }
+    this.index = page;
+    if (this.pdfPosition && this.readingMoved) { this.pdfPosition.page = page; }
+  }
+
+  private restorePosition(saved: PdfPosition | undefined): void {
+    const position = this.pdfPosition;
+    if (!position) { return; }
+    // 恢复期间的布局回调不是用户滚动，不得反复累积偏移。
+    this.readingMoved = !saved;
+    if (saved && saved.page === position.page) {
+      try {
+        if (saved.zoom > 0) {
+          this.controller.setPageFit(pdfService.PageFit.FIT_NONE);
+          this.controller.setPageZoom(saved.zoom);
+          position.zoom = saved.zoom;
+        }
+        if (saved.offsetX >= 0 && saved.offsetY >= 0) {
+          this.controller.setViewOffset(saved.offsetX, saved.offsetY, true);
+          position.offsetX = saved.offsetX;
+          position.offsetY = saved.offsetY;
+        }
+      } catch (_err) { /* 缩放不可用时仍保留初始页。 */ }
+    }
+    try {
+      this.controller.registerScaleChangedListener((scale: number): void => {
+        if (this.readingMoved && this.pdfPosition === position && scale >= 0.1 && scale <= 10) { position.zoom = scale; }
+      });
+      this.controller.registerScrollListener((scroll: pdfViewManager.ScrollParam): void => {
+        if (!this.readingMoved || this.pdfPosition !== position || !(scroll.offsetX >= 0 && scroll.offsetX <= 1 &&
+          scroll.offsetY >= 0 && scroll.offsetY <= 1)) { return; }
+        position.offsetX = scroll.offsetX;
+        position.offsetY = scroll.offsetY;
+      });
+    } catch (_err) { /* 页码记忆仍然可用。 */ }
   }
 
   private retry(): void {
@@ -392,6 +497,7 @@ export struct MobilePdfPreview {
   private turn(delta: number): void {
     const target = this.index + delta;
     if (!this.alive || this.phase !== 'ready' || target < 0 || target >= this.count) { return; }
+    this.readingMoved = true;
     try { this.controller.goToPage(target); } catch (_err) { /* View already detached. */ }
   }
 
@@ -585,6 +691,9 @@ export struct MobilePdfPreview {
           .width('100%').height('100%')
           .opacity(this.phase === 'ready' ? 1 : 0)
           .enabled(this.phase === 'ready')
+          .onTouch((event: TouchEvent): void => {
+            if (event.type === TouchType.Move && this.phase === 'ready') { this.readingMoved = true; }
+          })
           .onAppear((): void => { this.open(); })
         if (this.phase === 'loading') {
           LoadingProgress().width(32).height(32).color(Light.ACCENT)
@@ -625,6 +734,8 @@ export struct MobilePdfPreview {
         this.PageEditor()
       } else if (this.phase === 'ready') {
         this.PageToolbar()
+      } else if (this.phase === 'loading') {
+        Blank().height(this.narrow ? 80 : 40)
       }
     }.width('100%').height('100%')
     .onAreaChange((_previous: Area, area: Area): void => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -53,7 +54,11 @@ async function test(implementation, owner) {
       assert.equal(mode, 0o600);
       return 3;
     } },
-    pdfService: { ParseResult: { PARSE_SUCCESS: 0, PARSE_ERROR_PASSWORD: 3 } }
+    cryptoFramework: { createMd() {
+      const hash = createHash('sha256');
+      return { async update(blob) { hash.update(blob.data); }, async digest() { return {data:hash.digest()}; } };
+    } },
+    pdfService: { PageFit:{FIT_NONE:0}, ParseResult: { PARSE_SUCCESS: 0, PARSE_ERROR_PASSWORD: 3 } }
   });
   const bytes = Buffer.from('x%PDF-1.7y').subarray(1, 9);
   assert.equal(documentBuffer(bytes, 8).byteLength, 8);
@@ -94,6 +99,51 @@ async function test(implementation, owner) {
   for (const value of ['','0','+2','-1','2-1','2,','1.2','1e2','25','x3','1--2']) {
     assert.equal(pick(value,24),'invalid',value);
   }
+  const resume = async (key, contents=bytes) => {
+    const doc=make();
+    doc.readingKey=key;
+    doc.read=async()=>contents;
+    Object.assign(doc.controller,{
+      registerScaleChangedListener(fn){ this.scale=fn; },
+      registerScrollListener(fn){ this.scroll=fn; },
+      setViewOffset(x,y){ this.offset=[x,y]; },
+      setPageZoom(value){ this.zoom=value; },
+      setPageFit(){},
+      releaseDocument(){},
+      async loadDocumentFromMemory(data,password,index){this.start=index;return 0;}
+    });
+    await doc.open();
+    assert.equal(doc.phase,'ready');
+    return doc;
+  };
+  const firstDoc=await resume('host-A/session-A/file');
+  firstDoc.controller.listener(1);
+  firstDoc.controller.scale(2.5);
+  firstDoc.controller.scroll({offsetX:0.3,offsetY:0.7});
+  firstDoc.controller.scroll({offsetX:NaN,offsetY:-1});
+  firstDoc.aboutToDisappear();
+  firstDoc.controller.listener(0);
+  firstDoc.controller.scale(1);
+  firstDoc.controller.scroll({offsetX:0,offsetY:0});
+  const same=await resume('host-A/session-A/file');
+  assert.equal(same.controller.start,1);
+  assert.equal(same.index,1);
+  assert.equal(same.controller.zoom,2.5);
+  assert.deepEqual(same.controller.offset,[0.3,0.7]);
+  same.controller.scroll({offsetX:0.25,offsetY:0.68});
+  same.controller.scale(2.4);
+  const restored=await resume('host-A/session-A/file');
+  assert.deepEqual(restored.controller.offset,[0.3,0.7]);
+  assert.equal(restored.controller.zoom,2.5);
+  for(const key of ['host-A/session-B/file','host-B/session-A/file','host-A/session-A/other']){
+    assert.equal((await resume(key)).controller.start,0);
+  }
+  const replacement=await resume('host-A/session-A/file',Buffer.from('%PDF-1.5'));
+  assert.equal(replacement.controller.start,0);
+  assert.equal(replacement.controller.zoom,undefined);
+  assert.equal(replacement.controller.offset,undefined);
+  for(let n=0;n<12;n++) (await resume('other'+n)).controller.listener(1);
+  assert.equal((await resume('host-A/session-A/file')).controller.start,0);
   const draft=[],alerts=[],busy=[];
   const scan=make();
   scan.phase='ready';
