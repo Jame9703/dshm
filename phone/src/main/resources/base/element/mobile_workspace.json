@@ -330,6 +330,18 @@
       "value": "提取文字"
     },
     {
+      "name": "mobile_pdf_find",
+      "value": "查找文字"
+    },
+    {
+      "name": "mobile_pdf_find_hint",
+      "value": "输入文字查找"
+    },
+    {
+      "name": "mobile_pdf_find_empty",
+      "value": "无结果"
+    },
+    {
       "name": "mobile_pdf_one",
       "value": "第 %d 页"
     },

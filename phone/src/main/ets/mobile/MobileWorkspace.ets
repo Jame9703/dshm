@@ -857,7 +857,7 @@ export struct MobileFileReader {
   ReaderPage() {
     Column({ space: 9 }) {
       if (this.fileToolsEnabled()) {
-        if (this.officeFindPath !== this.page.path) {
+        if (this.officeFindPath !== this.page.path && this.pdfControlsPath !== this.page.path) {
           this.MinimalHeader()
         }
       } else {

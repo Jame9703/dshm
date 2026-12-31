@@ -36,7 +36,11 @@ async function test(implementation, owner) {
     async unlink(path) { calls.push('unlink ' + path); }
   };
   let finish, activeTask;
+  const timers = new Map();
+  let nextTimer = 0;
   const { documentBuffer, PdfSource, Panel } = runInNewContext(code, {
+    setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
     readPdfPages:()=>{}, $r:id=>({id}),
     taskpool:{Task:class {constructor(fn,cache,bytes,pages,fullPage){this.pages=pages;this.fullPage=fullPage;} onReceiveData(cb){this.notify=cb;}}, cancel(t){t.cancelled=true;},
       execute(t){activeTask=t;return new Promise(resolve=>{finish=resolve;});}},
@@ -56,16 +60,28 @@ async function test(implementation, owner) {
   assert.equal(documentBuffer(Buffer.alloc(8), 8), undefined);
   assert.equal(documentBuffer(bytes, 9), undefined);
   const make = () => {
+    const findLog = { searches: [], indices: [], clears: 0, index: 0 };
     const p = Object.assign(new Panel(), { byteSize: 8, read: async () => bytes,
       source: new PdfSource(), phase: 'loading', index: 0, count: 0, generation: 0, listening: false,
-      getUIContext: () => ({ getHostContext: () => ({ cacheDir: '/cache' }) }),
+      findTotal: 0, findIndex: 0, findTicket: 0, findText: '', findLog,
+      getUIContext: () => ({ getHostContext: () => ({ cacheDir: '/cache' }),
+        getFocusController: () => ({ clearFocus() {}, requestFocus() {} }),
+        getPromptAction: () => ({ showToast() {} }) }),
       controller: {
         registerPageChangedListener(fn) { this.listener = fn; },
         goToPage(n) { calls.push(n); this.listener(n); },
         getPageCount: () => 2,
         loadDocumentFromMemory: async data => { calls.push(data.byteLength); return 0; },
         loadDocument: async path => { calls.push('load ' + path); return 0; },
-        releaseDocument: () => calls.push('release')
+        releaseDocument: () => calls.push('release'),
+        searchKey(text, listener) {
+          findLog.searches.push({ text, listener });
+          findLog.index = 0;
+          if (!text) findLog.clears++;
+        },
+        clearSearch() { findLog.clears++; findLog.index = 0; },
+        getSearchIndex() { return findLog.index; },
+        setSearchIndex(index) { findLog.indices.push(index); findLog.index = index; }
       } });
     p.aboutToAppear();
     return p;
@@ -195,6 +211,146 @@ async function test(implementation, owner) {
   assert.equal(await stale, undefined);
   p.messageSessionCurrent = () => false;
   assert.equal(await p.readPreviewDocument(page.path), undefined);
+  assert.match(methods, /^\s*(?:private\s+)?startFind\(\)\s*:\s*void\s*\{/m);
+  assert.match(methods, /^\s*(?:private\s+)?searchPdf\(text\s*:\s*string\)\s*:\s*void\s*\{/m);
+  assert.match(methods, /^\s*(?:private\s+)?moveMatch\(delta\s*:\s*number\)\s*:\s*void\s*\{/m);
+  assert.match(methods, /^\s*(?:private\s+)?closeFind\(\)\s*:\s*void\s*\{/m);
+  for (const [name, type] of [['findTotal', 'number'], ['findIndex', 'number'], ['findTicket', 'number'], ['findText', 'string']]) {
+    assert.match(implementation, new RegExp('(?:^|\\n)\\s*(?:@State\\s+)?(?:private\\s+)?' + name + '\\s*:\\s*' + type + '\\b'));
+  }
+  const readyPanel = () => {
+    const panel = make();
+    panel.phase = 'ready';
+    panel.count = 2;
+    panel.startFind();
+    assert.equal(panel.findText, '');
+    assert.equal(panel.findTotal, 0);
+    assert.ok(panel.findIndex === 0 || panel.findIndex === -1);
+    return panel;
+  };
+  const typed = readyPanel();
+  typed.scheduleFind('In');
+  typed.scheduleFind('Inventory');
+  assert.equal(timers.size, 1);
+  assert.equal(typed.findLog.searches.length, 0);
+  const fire = timers.get(nextTimer);
+  timers.clear();
+  fire();
+  assert.equal(typed.findLog.searches.at(-1).text, 'Inventory');
+  typed.scheduleFind('Inventory A');
+  typed.closeFind();
+  assert.equal(timers.size, 0);
+  const find = readyPanel();
+  const findLog = find.findLog;
+  find.searchPdf('alpha');
+  assert.equal(findLog.searches.at(-1).text, 'alpha');
+  assert.equal(typeof findLog.searches.at(-1).listener, 'function');
+  const alphaListener = findLog.searches.at(-1).listener;
+  assert.equal(find.findText, 'alpha');
+  assert.equal(find.findTotal, 0);
+  alphaListener(4);
+  assert.equal(find.findTotal, 4);
+  assert.equal(find.findIndex, 0);
+  findLog.indices.length = 0;
+  find.moveMatch(1);
+  assert.equal(find.findIndex, 1);
+  assert.deepEqual(findLog.indices, [1]);
+  find.moveMatch(1);
+  assert.equal(find.findIndex, 2);
+  assert.deepEqual(findLog.indices, [1, 2]);
+  find.moveMatch(1);
+  assert.equal(find.findIndex, 3);
+  assert.deepEqual(findLog.indices, [1, 2, 3]);
+  find.moveMatch(1);
+  assert.equal(find.findIndex, 0);
+  assert.deepEqual(findLog.indices, [1, 2, 3, 0]);
+  find.moveMatch(-1);
+  assert.equal(find.findIndex, 3);
+  assert.deepEqual(findLog.indices, [1, 2, 3, 0, 3]);
+  const clearsBeforeEmpty = findLog.clears;
+  find.searchPdf('');
+  assert.equal(find.findText, '');
+  assert.equal(find.findTotal, 0);
+  assert.ok(find.findIndex === 0 || find.findIndex === -1);
+  assert.ok(findLog.clears > clearsBeforeEmpty, 'empty keyword must clear native highlight');
+  alphaListener(9);
+  assert.equal(find.findTotal, 0);
+  assert.ok(find.findIndex === 0 || find.findIndex === -1);
+  findLog.indices.length = 0;
+  find.moveMatch(1);
+  assert.deepEqual(findLog.indices, []);
+  find.searchPdf('beta');
+  const betaListener = findLog.searches.at(-1).listener;
+  find.searchPdf('gamma');
+  const gammaListener = findLog.searches.at(-1).listener;
+  assert.equal(find.findText, 'gamma');
+  assert.equal(find.findTotal, 0);
+  gammaListener(5);
+  assert.equal(find.findTotal, 5);
+  assert.equal(find.findIndex, 0);
+  const staleBefore = findLog.indices.length;
+  betaListener(9);
+  assert.equal(find.findTotal, 5);
+  assert.equal(find.findIndex, 0);
+  assert.equal(find.findText, 'gamma');
+  assert.equal(findLog.indices.length, staleBefore);
+  findLog.indices.length = 0;
+  find.moveMatch(-1);
+  assert.equal(find.findIndex, 4);
+  assert.deepEqual(findLog.indices, [4]);
+  find.searchPdf('delta');
+  const deltaListener = findLog.searches.at(-1).listener;
+  const clearsBeforeClose = findLog.clears;
+  find.closeFind();
+  assert.equal(find.findText, '');
+  assert.equal(find.findTotal, 0);
+  assert.ok(find.findIndex === 0 || find.findIndex === -1);
+  assert.ok(findLog.clears > clearsBeforeClose, 'closing find must clear native highlight');
+  const closedIndices = findLog.indices.length;
+  deltaListener(7);
+  assert.equal(find.findTotal, 0);
+  assert.equal(find.findText, '');
+  assert.equal(findLog.indices.length, closedIndices);
+  findLog.indices.length = 0;
+  find.moveMatch(1);
+  find.moveMatch(-1);
+  assert.deepEqual(findLog.indices, []);
+  const zero = readyPanel();
+  const zeroLog = zero.findLog;
+  zero.searchPdf('absent');
+  const missListener = zeroLog.searches.at(-1).listener;
+  missListener(0);
+  assert.equal(zero.findTotal, 0);
+  assert.ok(zero.findIndex === 0 || zero.findIndex === -1);
+  assert.ok(!Number.isNaN(zero.findIndex));
+  zeroLog.indices.length = 0;
+  zero.moveMatch(1);
+  zero.moveMatch(-1);
+  assert.deepEqual(zeroLog.indices, []);
+  assert.equal(zero.findTotal, 0);
+  zero.searchPdf('present');
+  zeroLog.searches.at(-1).listener(3);
+  assert.equal(zero.findTotal, 3);
+  assert.equal(zero.findIndex, 0);
+  zeroLog.indices.length = 0;
+  zero.moveMatch(-1);
+  assert.equal(zero.findIndex, 2);
+  assert.deepEqual(zeroLog.indices, [2]);
+  const dead = readyPanel();
+  const deadLog = dead.findLog;
+  dead.searchPdf('term');
+  const deadListener = deadLog.searches.at(-1).listener;
+  const deadIndices = deadLog.indices.length;
+  dead.aboutToDisappear();
+  deadListener(6);
+  assert.equal(dead.findTotal, 0);
+  assert.ok(dead.findIndex === 0 || dead.findIndex === -1);
+  assert.equal(deadLog.indices.length, deadIndices);
+  const deadSearches = deadLog.searches.length;
+  dead.searchPdf('after');
+  assert.equal(deadLog.searches.length, deadSearches);
+  dead.moveMatch(1);
+  assert.equal(deadLog.indices.length, deadIndices);
 }
 async function checkText(source) {
   const audit = [],progress=[];
@@ -349,7 +505,9 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(checkText(ignoreFullPage), assert.AssertionError);
   assert.throws(() => verify(workspace.replaceAll('this.readDocument(path)', ''), preview));
   await assert.rejects(test(preview, shell.replace('return current() ? bytes : undefined;', 'return bytes;')), assert.AssertionError);
+  await assert.rejects(test(preview.replace('ticket !== this.findTicket ||', 'false ||'), shell), assert.AssertionError);
+  await assert.rejects(test(preview.replace('this.controller.setSearchIndex(target)', 'this.controller.setSearchIndex(0)'), shell), assert.AssertionError);
   await assert.rejects(test(preview.replace('target >= this.count', 'false'), shell), assert.AssertionError);
   await assert.rejects(test(preview.replace('if (path) { fs.unlink', 'if (false) { fs.unlink'), shell), assert.AssertionError);
 }
-console.log('PASS PDF preview: ownership, paging, password, detachment, private cache cleanup');
+console.log('PASS PDF preview: search, stale matches, wraparound, ownership, paging, password, detachment, private cache cleanup');

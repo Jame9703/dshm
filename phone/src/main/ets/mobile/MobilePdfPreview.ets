@@ -96,6 +96,14 @@ export struct MobilePdfPreview {
   @State private phase: string = 'loading';
   @State private index: number = 0;
   @State private count: number = 0;
+  @State private findText: string = '';
+  @State private findTotal: number = 0;
+  @State private findIndex: number = 0;
+  @State private narrow: boolean = false;
+  private findTicket: number = 0;
+  private findQuery: string = '';
+  @State private findPending: boolean = false;
+  private findTimer: number = -1;
   private controller: pdfViewManager.PdfController = new pdfViewManager.PdfController();
   private source: PdfSource = new PdfSource();
   private alive: boolean = false;
@@ -109,12 +117,126 @@ export struct MobilePdfPreview {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.cancelFindTimer();
     this.generation++;
+    this.findTicket++;
+    this.findPending = false;
+    try { this.controller.clearSearch(); } catch (_err) { /* View already detached. */ }
     if (this.task) {
       try { taskpool.cancel(this.task); } catch (_err) { /* Already finished. */ }
       this.task = undefined;
     }
     if (!this.opening && !this.extracting) { this.source.release(this.controller); }
+  }
+
+  private startFind(): void {
+    if (!this.alive || this.phase !== 'ready' || this.extracting || this.pageMode === 'find') { return; }
+    this.pageMode = 'find';
+    this.onControlsChange?.(true);
+    this.findTicket++;
+    this.findText = '';
+    this.findQuery = '';
+    this.findPending = false;
+    this.findTotal = 0;
+    this.findIndex = 0;
+    try { this.controller.clearSearch(); } catch (_err) { /* View already detached. */ }
+  }
+
+  private cancelFindTimer(): void {
+    if (this.findTimer >= 0) { clearTimeout(this.findTimer); this.findTimer = -1; }
+  }
+
+  private scheduleFind(text: string): void {
+    if (!this.alive || this.pageMode !== 'find') { return; }
+    this.cancelFindTimer();
+    this.findText = text;
+    if (!text.trim()) { this.searchPdf(''); return; }
+    const ticket = ++this.findTicket;
+    this.findPending = true;
+    this.findTimer = setTimeout((): void => {
+      if (ticket !== this.findTicket) { return; }
+      this.findTimer = -1;
+      this.searchPdf(text);
+    }, 180);
+  }
+
+  private searchPdf(text: string): void {
+    if (!this.alive || this.phase !== 'ready' || this.pageMode !== 'find') { return; }
+    const query: string = text.trim();
+    if (this.findText !== text) { this.findText = text; }
+    this.findQuery = query;
+    this.findTotal = 0;
+    this.findIndex = 0;
+    const ticket: number = ++this.findTicket;
+    if (!query) {
+      this.findPending = false;
+      try { this.controller.clearSearch(); } catch (_err) { /* View already detached. */ }
+      return;
+    }
+    this.findPending = true;
+    try {
+      this.controller.searchKey(query, (total: number): void => {
+        if (!this.alive || ticket !== this.findTicket || this.phase !== 'ready' || this.pageMode !== 'find') {
+          return;
+        }
+        this.findPending = false;
+        this.findTotal = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+        this.findIndex = 0;
+        if (this.findTotal > 0) { this.moveMatch(0); }
+      });
+    } catch (_err) {
+      if (ticket === this.findTicket) {
+        this.findPending = false;
+        this.findTotal = 0;
+        this.findIndex = 0;
+      }
+    }
+  }
+
+  private moveMatch(delta: number): void {
+    if (!this.alive || this.phase !== 'ready' || this.pageMode !== 'find' || this.findTotal <= 0) { return; }
+    let target: number = (this.findIndex + delta) % this.findTotal;
+    if (target < 0) { target += this.findTotal; }
+    this.findIndex = target;
+    try { this.controller.setSearchIndex(target); } catch (_err) { /* View already detached. */ }
+  }
+
+  private closeFind(): void {
+    if (!this.alive || this.pageMode !== 'find') { return; }
+    this.findTicket++;
+    this.cancelFindTimer();
+    this.pageMode = '';
+    this.onControlsChange?.(false);
+    this.findText = '';
+    this.findQuery = '';
+    this.findPending = false;
+    this.findTotal = 0;
+    this.findIndex = 0;
+    try { this.controller.clearSearch(); } catch (_err) { /* View already detached. */ }
+    this.dismissFindFocus();
+  }
+
+  private stepFind(delta: number): void {
+    if (!this.alive || this.phase !== 'ready' || this.pageMode !== 'find' || this.findPending) { return; }
+    this.dismissFindFocus();
+    this.moveMatch(delta);
+  }
+
+  private findSearched(): boolean {
+    return !this.findPending && this.findQuery.length > 0 && this.findText.trim() === this.findQuery;
+  }
+
+  private findButtonEnabled(kind: string): boolean {
+    return kind === 'close' || (!this.findPending && this.findTotal > 0);
+  }
+
+  private dismissFindFocus(): void {
+    try { this.getUIContext().getFocusController().clearFocus(); } catch (_err) { /* Focus already moved. */ }
+  }
+
+  private focusFind(): void {
+    if (!this.alive || this.pageMode !== 'find') { return; }
+    try { this.getUIContext().getFocusController().requestFocus('mobile-pdf-find'); } catch (_err) { /* Manual tap remains. */ }
   }
 
   private async open(): Promise<void> {
@@ -333,6 +455,126 @@ export struct MobilePdfPreview {
     }
   }
 
+  @Builder
+  FindButton(icon: Resource, label: Resource, kind: string) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(icon)
+        .fontSize(16).fontColor([this.findButtonEnabled(kind) ? Light.TEXT : Light.TEXT_TERTIARY])
+    }
+      .height(this.narrow ? 32 : 36).width(this.narrow ? 32 : 36)
+      .accessibilityText(label)
+      .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+      .systemMaterial(actionButtonMaterial(neutralTint()))
+      .enabled(this.findButtonEnabled(kind))
+      .focusOnTouch(false)
+      .onClick((): void => {
+        if (kind === 'prev') { this.stepFind(-1); }
+        else if (kind === 'next') { this.stepFind(1); }
+        else { this.closeFind(); }
+      })
+  }
+
+  @Builder
+  FindBar() {
+    MobileSheetActions({ actionHeight: 40 }) {
+      Row({ space: this.narrow ? 0 : 2 }) {
+        TextInput({ text: this.findText, placeholder: $r('app.string.mobile_pdf_find_hint') })
+          .id('mobile-pdf-find').layoutWeight(1).height(38).fontSize(14)
+          .fontColor(Light.TEXT).placeholderColor(Light.TEXT_SECONDARY)
+          .backgroundColor(Light.PRESS_BG).maxLength(160).enterKeyType(EnterKeyType.Search)
+          .onAppear((): void => { this.focusFind(); })
+          .onChange((value: string): void => { this.scheduleFind(value); })
+          .onSubmit((): void => { this.dismissFindFocus(); })
+        if (this.findSearched()) {
+          if (this.findTotal > 0) {
+            Text(String(this.findIndex + 1) + '/' + String(this.findTotal))
+              .fontSize(12).fontColor(Light.TEXT_SECONDARY).maxLines(1).margin({ left: 4, right: 4 })
+          } else {
+            Text($r('app.string.mobile_pdf_find_empty'))
+              .fontSize(12).fontColor(Light.TEXT_SECONDARY).maxLines(1).margin({ left: 4, right: 4 })
+          }
+        }
+        this.FindButton($r('sys.symbol.chevron_up'), $r('app.string.mobile_find_prev'), 'prev')
+        this.FindButton($r('sys.symbol.chevron_down'), $r('app.string.mobile_find_next'), 'next')
+        this.FindButton($r('sys.symbol.xmark'), $r('app.string.mobile_find_close'), 'close')
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  SearchButton() {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(16).fontColor([Light.TEXT])
+    }
+      .height(36).width(36)
+      .accessibilityText($r('app.string.mobile_pdf_find'))
+      .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+      .systemMaterial(actionButtonMaterial(neutralTint()))
+      .focusOnTouch(false)
+      .onClick((): void => { this.startFind(); })
+  }
+
+  @Builder
+  ScanButton() {
+    if (canIUse('SystemCapability.AI.OCR.TextRecognition')) {
+      Button($r('app.string.mobile_pdf_scan'))
+        .height(36).fontSize(13).fontColor(Light.TEXT).padding({ left: 10, right: 10 })
+        .accessibilityDescription($r('app.string.mobile_pdf_scan_desc'))
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+        .systemMaterial(actionButtonMaterial(neutralTint()))
+        .onClick((): void => { this.choosePages('scan'); })
+    }
+  }
+
+  @Builder
+  ExtractButton() {
+    Button($r('app.string.mobile_pdf_extract'))
+      .height(36).fontSize(13).fontColor(Color.White).padding({ left: 10, right: 10 })
+      .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+      .systemMaterial(actionButtonMaterial(accentTint()))
+      .enabled(!this.extracting)
+      .onClick((): void => { this.choosePages('range'); })
+  }
+
+  @Builder
+  PageLabel() {
+    Text(String(this.index + 1) + ' / ' + this.count)
+      .layoutWeight(1).textAlign(TextAlign.Center).fontSize(13).fontColor(Light.ACCENT).height(40).maxLines(1)
+      .accessibilityDescription($r('app.string.mobile_pdf_go'))
+      .onClick((): void => { this.choosePages('jump'); })
+  }
+
+  @Builder
+  PageToolbar() {
+    if (this.narrow) {
+      MobileSheetActions({ actionHeight: 80 }) {
+        Column({ space: 4 }) {
+          Row({ space: 5 }) {
+            this.TurnButton(-1)
+            this.PageLabel()
+            this.TurnButton(1)
+            this.SearchButton()
+          }.width('100%').height(40)
+          Row({ space: 8 }) {
+            this.ScanButton()
+            this.ExtractButton()
+          }.width('100%').height(36).justifyContent(FlexAlign.Center)
+        }.width('100%')
+      }
+    } else {
+      MobileSheetActions({ actionHeight: 40 }) {
+        Row({ space: 5 }) {
+          this.TurnButton(-1)
+          this.PageLabel()
+          this.TurnButton(1)
+          this.SearchButton()
+          this.ScanButton()
+          this.ExtractButton()
+        }.width('100%').height(40)
+      }
+    }
+  }
+
   build() {
     Column({ space: 4 }) {
       Stack() {
@@ -377,34 +619,20 @@ export struct MobilePdfPreview {
               .enabled(!this.cancelling).onClick((): void => { this.cancelExtraction(); })
           }.width('100%')
         }
+      } else if (this.phase === 'ready' && this.pageMode === 'find') {
+        this.FindBar()
       } else if (this.phase === 'ready' && this.pageMode) {
         this.PageEditor()
       } else if (this.phase === 'ready') {
-        MobileSheetActions({ actionHeight: 40 }) {
-          Row({ space: 5 }) {
-            this.TurnButton(-1)
-            Text(String(this.index + 1) + ' / ' + this.count)
-              .layoutWeight(1).textAlign(TextAlign.Center).fontSize(13).fontColor(Light.ACCENT).height(40).maxLines(1)
-              .accessibilityDescription($r('app.string.mobile_pdf_go'))
-              .onClick((): void => { this.choosePages('jump'); })
-            this.TurnButton(1)
-            if (canIUse('SystemCapability.AI.OCR.TextRecognition')) {
-              Button($r('app.string.mobile_pdf_scan'))
-                .height(36).fontSize(13).fontColor(Light.TEXT).padding({ left: 10, right: 10 })
-                .accessibilityDescription($r('app.string.mobile_pdf_scan_desc'))
-                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
-                .systemMaterial(actionButtonMaterial(neutralTint()))
-                .onClick((): void => { this.choosePages('scan'); })
-            }
-            Button($r('app.string.mobile_pdf_extract'))
-              .height(36).fontSize(13).fontColor(Color.White).padding({ left: 10, right: 10 })
-              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
-              .systemMaterial(actionButtonMaterial(accentTint()))
-              .enabled(!this.extracting)
-              .onClick((): void => { this.choosePages('range'); })
-          }.width('100%').height(40)
-        }
+        this.PageToolbar()
       }
     }.width('100%').height('100%')
+    .onAreaChange((_previous: Area, area: Area): void => {
+      const width: number = Number(area.width);
+      if (Number.isFinite(width) && width > 0) {
+        const narrow: boolean = width < 360;
+        if (narrow !== this.narrow) { this.narrow = narrow; }
+      }
+    })
   }
 }
