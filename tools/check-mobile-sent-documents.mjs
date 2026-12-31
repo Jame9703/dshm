@@ -57,6 +57,19 @@ async function verify(source, adapter) {
   assert.ok(!JSON.stringify(file).includes(digest));
   assert.equal(api.hasLocalDocument(file),true);
   assert.deepEqual(Buffer.from(await load()),bytes);
+  const replay = messageAttachment('file',{attachment:ref});
+  const other = messageAttachment('file',{attachment:{...ref,attachmentId:'sha256:'+'1'.repeat(64)}});
+  user.userAttachments = [replay];
+  assert.equal(await load(), undefined);
+  assert.deepEqual(Buffer.from(await api.loadLocalDocument(replay,'/files')), bytes);
+  api.selectedSessionId = 'other';
+  api.trajectoryList = [{ humanPrompt:true, userAttachments:[other] }];
+  assert.equal(api.ownsLocalDocument(other), true);
+  assert.equal(api.ownsLocalDocument(replay), false);
+  assert.equal(await load(), undefined);
+  api.selectedSessionId = 'owned';
+  user.userAttachments = [file];
+  api.trajectoryList = [user];
   assert.equal(await api.loadLocalDocument({...file},'/files'), undefined);
   for (const name of ['main.ets', 'Dockerfile', 'deploy.YAML', 'config.toml', 'notes.markdown', '.gitignore']) {
     assert.equal(api.hasLocalDocument(messageAttachment('file',{attachment:{...ref,name}})),true, name);
@@ -74,12 +87,12 @@ async function verify(source, adapter) {
     Object.assign(api,saved);
   }
   assert.equal(await readStoredDocument('/files',digest,'../sample.pdf',bytes.length,()=>true),undefined);
-  assert.equal(opened,1);
+  assert.equal(opened,2);
   badLink = '/files/dsh/home/attachments';
   assert.ok((await load()) === undefined);
   badLink = path;
   assert.ok((await load()) === undefined);
-  assert.equal(opened,1);
+  assert.equal(opened,2);
   badLink = '';
   stale = true;
   assert.ok((await load()) === undefined);

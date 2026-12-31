@@ -854,6 +854,8 @@ function verifySessionImageAttachments(shell, helperSource) {
     return events.splice(0);
   };
   const imgA = { kind: 'image', name: 'a.png', bytes: 12, mediaType: 'image/png', previewable: true };
+  const localDocs = new WeakSet();
+  state.hub = { hasLocalDocument: file => localDocs.has(file) };
   const txtA = { kind: 'file', name: 'a.txt', bytes: 5, mediaType: 'text/plain' };
   const toolImgA = { kind: 'image', name: 'b.png', bytes: 8, mediaType: 'image/png', previewable: true };
   const user = { ...message(0), body: '', userText: '', userAttachments: [imgA, txtA] };
@@ -922,6 +924,19 @@ function verifySessionImageAttachments(shell, helperSource) {
   assert.deepEqual(apply([plainRenamed, { ...tool, toolImages: [toolImgB] }]), ['change:0'], '不可预览附件字段变化仍更新行');
   assert.notEqual(rows.getData(0).key, plainRow.key);
   assert.equal(rows.getData(1), finalToolRow);
+
+  // Host replay after stop replaces attachment objects, even when all visible fields match.
+  const docA = { ...txtA };
+  const docB = { ...txtA };
+  localDocs.add(docA);
+  localDocs.add(docB);
+  const withDoc = file => [{ ...plainRenamed, userAttachments: [plainImg, file] }, finalToolRow.entry.parts[0].item];
+  apply(withDoc(txtA));
+  assert.deepEqual(apply(withDoc(docA)), ['change:0'], 'newly previewable document must rebind');
+  assert.deepEqual(apply(withDoc(docA)), [], 'same document still reuses the row');
+  assert.deepEqual(apply(withDoc(docB)), ['change:0'], 'document replay must refresh the tap target');
+  assert.equal(rows.getData(0).entry.item.userAttachments[1], docB);
+  assert.deepEqual(apply(withDoc(txtA)), ['change:0'], 'removed preview must lose its tap target');
 
   // 纯图助手回复：正文为空时仍须保留成卡，并按 assistantImages 引用身份复用/重建行。
   const assistantImgA = { kind: 'image', name: 'reply-a.png', bytes: 20, mediaType: 'image/png', previewable: true };
@@ -4485,6 +4500,7 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => verifyComplexRows(page, mutant), assert.AssertionError, '未检出错误比较 ' + from);
   }
   for (const [from, to] of [
+    ['hub.hasLocalDocument(l) || hub.hasLocalDocument(r)', 'false'],
     ['if (l.previewable === true || r.previewable === true) {', 'if (false) {'],
     ['if (l !== r) {', 'if (false) {'],
     ['&& sameAttachmentList(a.toolImages, b.toolImages)', ''],

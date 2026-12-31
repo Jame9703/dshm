@@ -14542,7 +14542,7 @@ export struct MobileShell {
       if (shifted !== undefined) {
         prior = shifted.get(next.id);
       }
-      if (prior !== undefined && sameConversationEntry(prior, next) && this.sameQuestionParts(prior, next)) {
+      if (prior !== undefined && sameConversationEntry(prior, next, this.hub) && this.sameQuestionParts(prior, next)) {
         // sameConversationEntry 已逐项核对片段顺序和内容。禁止单凭 id 重绑旧会话的动作。
         if (prior.item !== next.item && prior.role === 'item') {
           if (!reused) { reused = new WeakMap<TrajectoryItem, TrajectoryItem>(); }
@@ -19481,10 +19481,13 @@ export struct MobileShell {
     return 'thumb-' + id;
   }
 
-  /** 可预览图片按对象标识生成 ForEach 键，对象更换时重建子树并重绑加载闭包；普通附件沿用旧键。 */
+  /** 可预览图片和本地文档按对象标识生成 ForEach 键，对象更换时重建子树并重绑加载闭包；普通附件沿用旧键。 */
   private imageForEachKey(file: MessageAttachment, index: number): string {
     if (this.previewableImage(file)) {
       return index + ':thumb:' + this.thumbnailIdentityOf(file);
+    }
+    if (file.kind === 'file' && this.hub.hasLocalDocument(file)) {
+      return index + ':doc:' + this.thumbnailIdentityOf(file);
     }
     return index + ':' + file.name + ':' + file.bytes + ':' + file.mediaType;
   }

@@ -340,6 +340,7 @@ function fixture(Shell) {
   const calls = { images: [], thumbnailFlags: [], peeks: [], snapshots: 0 };
   const hub = {
     selectedSessionId: 'sess-a',
+    hasLocalDocument: file => file.localDoc === true,
     snapshot() {
       calls.snapshots++;
       return { selectedSessionId: this.selectedSessionId };
@@ -422,6 +423,10 @@ async function verifyBehavior(source) {
     assert.equal(plainKey, '0:same.png:12:image/png');
     assert.equal(ui.imageForEachKey(plainText, 1), '1:same.png:12:text/plain');
 
+    const doc = { ...plainText, name: 'same.doc', localDoc: true };
+    const docKey = ui.imageForEachKey(doc, 1);
+    assert.equal(ui.imageForEachKey(doc, 1), docKey);
+    assert.notEqual(ui.imageForEachKey({ ...doc }, 1), docKey, 'document replay must replace the nested click closure');
     const keyA = ui.imageForEachKey(fileA, 0);
     assert.equal(ui.imageForEachKey(fileA, 0), keyA);
     const keyB = ui.imageForEachKey(fileB, 0);

@@ -17,6 +17,7 @@ import type {
   MessageAttachment,
   PermissionOption,
   PresentedDocument,
+  SessionHub,
   SessionListItem,
   SessionRecallStat,
   SettingChoice,
@@ -746,11 +747,11 @@ export function sameWorkflowInfo(a: WorkflowInfo | undefined, b: WorkflowInfo | 
 }
 
 /**
- * 附件列表复用判定：SessionHub 只按对象身份校验可预览图片引用，
- * 因此 previewable=true 的引用一旦更换（含旧无新有、反向及同名同尺寸重建）必须重建行；
- * 其余纯文本与不可预览项仍按字段比较以保留复用性能。
+ * 可预览图片和本地文档按对象校验归属。重放替换引用时必须重绑点击事件；
+ * 纯展示附件仍按字段比较，避免刷新无关历史行。
  */
-function sameAttachmentList(left: MessageAttachment[] | undefined, right: MessageAttachment[] | undefined): boolean {
+function sameAttachmentList(left: MessageAttachment[] | undefined, right: MessageAttachment[] | undefined,
+  hub?: SessionHub): boolean {
   if (left === right) {
     return true;
   }
@@ -765,6 +766,9 @@ function sameAttachmentList(left: MessageAttachment[] | undefined, right: Messag
         return false;
       }
       continue;
+    }
+    if (l !== r && hub && (hub.hasLocalDocument(l) || hub.hasLocalDocument(r))) {
+      return false;
     }
     if (l.name !== r.name || l.kind !== r.kind || l.mediaType !== r.mediaType || l.bytes !== r.bytes) {
       return false;
@@ -817,7 +821,7 @@ function sameChangeAnchors(a: TurnChangeAnchor[], b: TurnChangeAnchor[]): boolea
   return true;
 }
 
-export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry): boolean {
+export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry, hub: SessionHub): boolean {
   if (a.id !== b.id || a.role !== b.role || a.inheritedEnd !== b.inheritedEnd || a.at !== b.at || a.model !== b.model
     || a.streaming !== b.streaming || a.parts.length !== b.parts.length || a.reasoning !== b.reasoning
     || a.presentedTurn !== b.presentedTurn || !samePresentedDocuments(a.deliverables, b.deliverables)
@@ -834,7 +838,7 @@ export function sameConversationEntry(a: ConversationEntry, b: ConversationEntry
       !sameSessionRecallStats(a.item.sessionRecallStats, b.item.sessionRecallStats)) {
       return false;
     }
-    return sameAttachmentList(a.item.userAttachments, b.item.userAttachments);
+    return sameAttachmentList(a.item.userAttachments, b.item.userAttachments, hub);
   }
   if (a.plans !== b.plans) {
     if (!a.plans || !b.plans || a.plans.length !== b.plans.length) { return false; }
