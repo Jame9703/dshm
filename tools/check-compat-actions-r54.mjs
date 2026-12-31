@@ -2396,6 +2396,38 @@ async function validateDynamic(src, problems) {
   // ── 3b) applyRows 交互槽替换 + slotByKey 恒定鉴别（旧回执/跨槽动作不得命中新槽） ──
   try {
     const MirrorHarness = loadMirrorHarness(src.mirror, src.view, protocol);
+    for (const kind of ['button', 'link', 'radio']) {
+      const nested = new MirrorHarness();
+      const applyControl = (parentId, state, selected) => {
+        const node = { id: 'nested', kind, parentId, label: 'Item', state };
+        if (kind === 'button') { node.visual = { tabSelected: selected }; }
+        if (kind === 'radio') { node.radioGroup = 'rg-one'; node.value = selected; }
+        nested.applyRows([makeMirrorRow(protocol, node)]);
+        return nested.slots[0];
+      };
+      const first = applyControl('tr1', [], false);
+      first.hoveredControl = kind;
+      first.linkPressed = true;
+      if (first !== applyControl('tr1', [], true)) { push('[MIRROR]', kind + ' selection update lost focus slot'); }
+      const moved = applyControl('tr2', [], true);
+      const activate = slot => nested.emitNodeAction('nested', kind === 'radio' ? 'change' : 'click',
+        kind === 'radio' ? true : undefined, undefined, slot);
+      activate(first);
+      if (moved.key === first.key || moved.hoveredControl || moved.linkPressed || nested.actions.length) {
+        push('[MIRROR]', kind + ' reparented control retained press or accepted stale activation');
+      }
+      for (const state of ['disabled', 'readOnly', 'loading']) {
+        const before = applyControl('tr2', [], false);
+        applyControl('tr2', [state], false);
+        const after = applyControl('tr2', [], false);
+        const count = nested.actions.length;
+        activate(before);
+        if (nested.actions.length !== count) { push('[MIRROR]', kind + ' accepted stale activation after ' + state); }
+        const currentCount = nested.actions.length;
+        activate(after);
+        if (nested.actions.length !== currentCount + 1) { push('[MIRROR]', kind + ' current activation count after ' + state); }
+      }
+    }
     const mh2 = new MirrorHarness();
     mh2.tree = { status: 'ready', surfaceId: SURFACE_ID };
     mh2.boundSurfaceId = SURFACE_ID;
@@ -3292,6 +3324,9 @@ const SELF_TEST_ARMS = [
   }],
   ['mirror-slot-key-suffix-dropped', '[MIRROR]', (s) => {
     s.mirror = s.mirror.replace('slot.key = `${slot.key}#${this.slotSerial}`;', '');
+  }],
+  ['mirror-slot-button-link-reuse', '[MIRROR]', (s) => {
+    s.mirror = s.mirror.replace(" && row.node.kind !== 'button' && row.node.kind !== 'link'", '');
   }],
   ['mirror-slot-parent-reuse', '[MIRROR]', (s) => {
     s.mirror = s.mirror.replace('if (slot.parentId !== row.node.parentId) { return true; }',

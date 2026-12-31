@@ -305,12 +305,12 @@ export struct CompatMirrorSurface {
   }
 
   /**
-   * 有本地编辑状态/本地值的控件在身份或可编辑性变化时不能原地复用：
+   * 字段、按钮与链接在身份或可编辑性变化时换槽，避免旧按压状态或迟到的激活回调沿用到新行：
    * parentId 改变、secret 切换、可编辑转 disabled/readOnly/loading 都换新槽。
    * 普通值、仅 invalid、纯排序与未变化行仍复用原槽位与焦点。
    */
   private needsFreshSlot(slot: CompatNodeSlot, row: CompatRenderRow): boolean {
-    if (!compatControlIsField(row.control)) { return false; }
+    if (!compatControlIsField(row.control) && row.node.kind !== 'button' && row.node.kind !== 'link') { return false; }
     if (slot.parentId !== row.node.parentId) { return true; }
     const nextSecret: boolean = row.node.secret === true;
     if (slot.secret !== nextSecret) { return true; }

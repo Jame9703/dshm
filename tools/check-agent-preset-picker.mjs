@@ -134,7 +134,7 @@ export function judge(texts) {
   const chain = triggerChain(src);
   const caption = captionSection(src);
   const menu = presetMenuSection(src);
-  req(menu.includes('Scroll() {') && menu.includes('.scrollBar(BarState.Auto)'), '长名单必须可滚动');
+  req(menu.includes('Scroll(this.menuScroller) {') && menu.includes('.scrollBar(BarState.Auto)'), '长名单必须可滚动');
   req(src.includes('request !== this.rosterVersion ||') && src.includes('this.rosterVersion++;'), '名单迟到回调必须失效');
   const select = selectSection(src);
   const colorFn = blockOf(src, 'private captionColor(');
@@ -217,11 +217,11 @@ export function judge(texts) {
     '需保留 bindPopup(this.open, this.menuOptions())');
   req(/builder: \(\): void => \{ this\.PresetPanel\(\); \}/.test(src),
     '浮层 builder 需渲染 PresetPanel');
-  req(menu.includes(".id('desktopAgentPreset-' + choice.id)") &&
+  req(menu.includes('.id(this.presetFocusId(choice.id))') &&
     menu.includes('.accessibilitySelected(this.currentId() === choice.id)') &&
     menu.includes('.onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event, choice.id))') &&
-    menu.includes('.onKeyEvent((event: KeyEvent): boolean => this.menuKey(event))') &&
-    chain.includes(".id('desktopAgentPresetPicker')") &&
+    menu.includes('.onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))') &&
+    chain.includes('.id(this.presetFocusId())') &&
     chain.includes('.onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))'),
     '预设行选中态与键盘导航入口缺失');
   req(blockOf(src, 'onStateChange:').includes('this.closeMenu();'),
@@ -302,7 +302,7 @@ async function replayPicker(src) {
   const KeyCode = Object.fromEntries(['TAB', 'ESCAPE', 'DPAD_DOWN', 'DPAD_UP', 'MOVE_HOME', 'MOVE_END']
     .map(key => ['KEYCODE_' + key, key]));
   const Picker = runInNewContext(code, {
-    KeyCode, KeyType: { Down: 'down' }, Placement: {}, Radius: {}, Color: {}, $r: id => id,
+    Edge: { Top: 'top', Bottom: 'bottom' }, KeyCode, KeyType: { Down: 'down' }, Placement: {}, Radius: {}, Color: {}, $r: id => id,
     readPresetRoster: () => new Promise(resolve => reads.push(resolve)),
     desktopPresetVisible: id => id !== 'hidden',
   });
@@ -311,6 +311,8 @@ async function replayPicker(src) {
   const p = Object.assign(new Picker(), { version: 0, rosterVersion: 0, sessionId: 'one',
     choices: [], editable: true, presetId: 'one', host: a });
   const first = { id: 'one' }, second = { id: 'two' };
+  const edges = [];
+  p.menuScroller = { scrollEdge: edge => edges.push(edge) };
   p.aboutToAppear();
   reads.shift()([first, second]);
   await new Promise(resolve => setImmediate(resolve));
@@ -322,6 +324,7 @@ async function replayPicker(src) {
   assert.equal(p.presetHoverId, 'two');
   // Menu.tsx (.51): Tab enters from the trigger and settles a focused row.
   const focus = [];
+  p.getUniqueId = () => 31;
   p.menuSerial = 0;
   p.getUIContext = () => ({ getFocusController: () => ({ requestFocus: id => focus.push(id) }) });
   const key = (keyCode, row, modifier, type = 'down') => {
@@ -331,7 +334,30 @@ async function replayPicker(src) {
     assert.equal(stopped, handled);
     return handled;
   };
+  // A hidden header and a visible hero can belong to the same session and Host.
+  const sibling = Object.assign(new Picker(), p, { getUniqueId: () => 47 });
+  assert.notEqual(sibling.presetFocusId(), p.presetFocusId());
+  assert.notEqual(sibling.presetFocusId(first.id), p.presetFocusId(first.id));
+  assert.notEqual(sibling.presetFocusId(first.id), sibling.presetFocusId());
+  sibling.choices = Array.from({ length: 256 }, (_, i) => ({ id: 'long-' + i }));
+  sibling.choices[0] = first;
+  sibling.menuKey({ keyCode: 'MOVE_END', type: 'down', stopPropagation() {} }, first.id);
+  assert.equal(focus.pop(), sibling.presetFocusId('long-255'));
+  sibling.menuKey({ keyCode: 'DPAD_DOWN', type: 'down', stopPropagation() {} }, 'long-255');
+  assert.equal(focus.pop(), sibling.presetFocusId(first.id));
+  assert.deepEqual(edges, ['bottom', 'top']);
   const hide = options => options.onStateChange({ isVisible: false });
+  const siblingPopup = sibling.menuOptions();
+  sibling.host = { call: async (method, args) => {
+    assert.equal(method, 'agentPresets/select');
+    return { ok: true, value: args.agentPreset };
+  } };
+  await sibling.select(sibling.choices[255]);
+  assert.equal(sibling.accepted, 'long-255');
+  assert.equal(sibling.busy, false);
+  hide(siblingPopup);
+  assert.equal(focus.pop(), sibling.presetFocusId());
+  assert.equal(p.open, true);
   const reopen = () => {
     p.toggle();
     reads.shift()(undefined);
@@ -347,7 +373,7 @@ async function replayPicker(src) {
     ['DPAD_UP', 'one', 'two'], ['DPAD_DOWN', 'two', 'one'], ['DPAD_DOWN', 'one', 'two'],
     ['MOVE_HOME', 'two', 'one'], ['MOVE_END', 'one', 'two']]) {
     assert.equal(key(code, row), true);
-    assert.equal(focus.pop(), 'desktopAgentPreset-' + target);
+    assert.equal(focus.pop(), p.presetFocusId(target));
     assert.equal(p.presetHoverId, '');
   }
   const staleMenu = p.menuOptions();
@@ -359,7 +385,7 @@ async function replayPicker(src) {
   assert.deepEqual(focus, []);
   assert.equal(key('TAB', 'two', 'Shift'), true);
   hide(currentMenu);
-  assert.equal(focus.pop(), 'desktopAgentPresetPicker');
+  assert.equal(focus.pop(), p.presetFocusId());
   assert.equal(key('TAB'), false);
   hide(reopen()); // outside click
   assert.deepEqual(focus, []);
@@ -371,7 +397,7 @@ async function replayPicker(src) {
   const unchanged = reopen();
   key('TAB', 'one');
   hide(unchanged);
-  assert.equal(focus.pop(), 'desktopAgentPresetPicker');
+  assert.equal(focus.pop(), p.presetFocusId());
   assert.equal(resolveSelect, undefined);
   const changing = reopen();
   let pending;
@@ -430,23 +456,31 @@ console.log('PASS agent-preset-picker（度量 13/20/500/28/8/radius-sm/gap4/54.
 
 if (process.argv.includes('--self-test')) {
   const rep = (file, from, to) => (all) => ({ ...all, [file]: all[file].replace(from, to) });
-  for (const [before, after] of [
+  const behaviorMutations = [
+    ['this.getUniqueId().toString()', 'this.sessionId'],
+    ['this.menuScroller.scrollEdge(next === 0 ? Edge.Top : Edge.Bottom);', ''],
+    ['this.focusPreset(this.presetFocusId());', "this.focusPreset('desktopAgentPresetPicker');"],
+    ['this.focusPreset(this.presetFocusId(rows[next].id));', "this.focusPreset('desktopAgentPreset-' + rows[next].id);"],
     ['serial !== this.menuSerial', 'false'],
     ['tab && index >= 0', 'false'],
     ['index <= 0 ? rows.length - 1', 'index <= 0 ? 0'],
     ['restore && this.active', 'this.active'],
     ['this.editable && !this.pickerDisabled()', 'this.editable'],
-  ]) {
+  ];
+  for (const [before, after] of behaviorMutations) {
     const mutant = texts[PICKER].replace(before, after);
     assert.notEqual(mutant, texts[PICKER]);
     await assert.rejects(replayPicker(mutant), { code: 'ERR_ASSERTION' }, before);
   }
-  console.log('真实方法回放通过，5 个键盘和回焦变异体全部判红。');
+  console.log('真实方法回放通过，' + behaviorMutations.length + ' 个键盘和回焦变异体全部判红。');
   const mutations = [
+    [PICKER, rep(PICKER, '.onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))', '.onKeyEvent((event: KeyEvent): boolean => this.menuKey(event))'), /预设行选中态/],
+    [PICKER, rep(PICKER, '.id(this.presetFocusId())', ".id('desktopAgentPresetPicker')"), /预设行选中态/],
+    [PICKER, rep(PICKER, '.id(this.presetFocusId(choice.id))', ".id('desktopAgentPreset-' + choice.id)"), /预设行选中态/],
     [PICKER, rep(PICKER, '.accessibilitySelected(this.currentId() === choice.id)', ''), /预设行选中态/],
     [PICKER, rep(PICKER, 'this.menuKey(event, choice.id)', 'this.menuKey(event)'), /预设行选中态/],
     [PICKER, rep(PICKER, "else if (this.presetHoverId === choice.id)", "else"), /记录悬停项/],
-    [PICKER, rep(PICKER, "Scroll() {", "Stack() {"), /长名单/],
+    [PICKER, rep(PICKER, "Scroll(this.menuScroller) {", "Stack() {"), /长名单/],
     [PICKER, rep(PICKER, "request !== this.rosterVersion ||", ""), /名单迟到/],
     [PICKER, rep(PICKER, '.height(28).constraintSize', '.height(30).constraintSize'), /高度应为 28/],
     [PICKER, rep(PICKER, 'constraintSize({ minWidth: 54, maxWidth: 240 })', "constraintSize({ minWidth: 54, maxWidth: '100%' })"), /54 下限 \/ 240 上限/],

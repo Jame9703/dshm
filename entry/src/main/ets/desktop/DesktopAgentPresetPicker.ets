@@ -108,6 +108,7 @@ export struct DesktopAgentPresetPicker {
   private readonly panelMaterial = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
   private active: boolean = false;
   private version: number = 0;
+  private readonly menuScroller: Scroller = new Scroller();
   private menuSerial: number = 0;
   private restoreAnchor: boolean = false;
   private rosterVersion: number = 0;
@@ -150,6 +151,12 @@ export struct DesktopAgentPresetPicker {
     this.restoreAnchor = true;
   }
 
+  // Hero, header and dock can all mount a picker, even for the same session.
+  private presetFocusId(rowId: string = ''): string {
+    const owner = 'desktopAgentPresetPicker-' + this.getUniqueId().toString();
+    return rowId === '' ? owner : owner + '-row-' + rowId;
+  }
+
   private focusPreset(id: string): void {
     try {
       this.getUIContext().getFocusController().requestFocus(id);
@@ -187,7 +194,11 @@ export struct DesktopAgentPresetPicker {
     else if (!tab && key !== KeyCode.KEYCODE_MOVE_HOME) { return false; }
     event.stopPropagation();
     this.presetHoverId = '';
-    this.focusPreset('desktopAgentPreset-' + rows[next].id);
+    // 系统未显示键盘焦点环时，聚焦屏外按钮不会自动滚动。显式带入首尾行。
+    if (next === 0 || next === rows.length - 1) {
+      this.menuScroller.scrollEdge(next === 0 ? Edge.Top : Edge.Bottom);
+    }
+    this.focusPreset(this.presetFocusId(rows[next].id));
     return true;
   }
 
@@ -259,7 +270,7 @@ export struct DesktopAgentPresetPicker {
         const restore = this.restoreAnchor;
         this.closeMenu();
         if (restore && this.active && this.editable && !this.pickerDisabled()) {
-          this.focusPreset('desktopAgentPresetPicker');
+          this.focusPreset(this.presetFocusId());
         }
       }
     };
@@ -294,7 +305,7 @@ export struct DesktopAgentPresetPicker {
   // 「按下色」直接复用 Button 的系统按压效果，从而与其完全一致；悬停仍用 desktop_surface_hover。
   @Builder
   private PresetPanel() {
-    Scroll() {
+    Scroll(this.menuScroller) {
       Column({ space: 4 }) {
         ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
           Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
@@ -326,14 +337,14 @@ export struct DesktopAgentPresetPicker {
           })
           .onClick((): void => { this.select(choice); })
           .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
-          .key('desktopAgentPreset-' + choice.id).id('desktopAgentPreset-' + choice.id)
+          .key('desktopAgentPreset-' + choice.id).id(this.presetFocusId(choice.id))
           .accessibilityGroup(true).accessibilitySelected(this.currentId() === choice.id)
           .onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event, choice.id))
         }, (choice: DesktopAgentPresetChoice): string => JSON.stringify([choice.id, choice.name, choice.description]))
       }.width('100%')
     }.width(360).padding(8).scrollBar(BarState.Auto)
     .focusable(true).defaultFocus(true)
-    .onKeyEvent((event: KeyEvent): boolean => this.menuKey(event))
+    .onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))
     // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致）。
   }
 
@@ -371,7 +382,7 @@ export struct DesktopAgentPresetPicker {
           .onHover((hovered: boolean): void => { this.hovered = hovered && !this.pickerDisabled(); })
           .accessibilityGroup(true).accessibilitySelected(this.open)
           .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
-          .id('desktopAgentPresetPicker')
+          .id(this.presetFocusId())
           .onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))
           .enabled(!this.pickerDisabled()).onClick((): void => {
             this.menuSerial++;
