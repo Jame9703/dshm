@@ -1,6 +1,4 @@
-import { curves } from '@kit.ArkUI';
 import { getArray, getBoolean, getString } from 'connection';
-
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
@@ -103,9 +101,6 @@ export struct DesktopAgentPresetPicker {
   @State private busy: boolean = false;
   @State private hovered: boolean = false;
   @State private presetHoverId: string = '';
-  /** 果冻弹出：缩放 + 透明度的弹簧动画（模拟系统菜单弹出，克制）。 */
-  @State private jellyScale: number = 1;
-  @State private jellyAlpha: number = 1;
 
 
   /** 复用工作区下拉的 popup 材质（desktopMenuOptions().systemMaterial），确保观感与其完全一致。 */
@@ -182,16 +177,6 @@ export struct DesktopAgentPresetPicker {
   // desktop_surface_label_tertiary。
   private captionColor(disabled: boolean): ResourceColor {
     return disabled ? $r('app.color.desktop_surface_label_tertiary') : $r('app.color.desktop_surface_label_primary');
-  }
-
-  /** 果冻弹出：先置 scale 0.92/透明，再用 springMotion 弹到 1（轻微过冲，克制）。 */
-  private playJelly(): void {
-    this.jellyScale = 0.92;
-    this.jellyAlpha = 0;
-    this.getUIContext().animateTo({ curve: curves.springMotion(0.42, 0.86) }, (): void => {
-      this.jellyScale = 1;
-      this.jellyAlpha = 1;
-    });
   }
 
   private menuOptions(): CustomPopupOptions {
@@ -275,10 +260,6 @@ export struct DesktopAgentPresetPicker {
       }, (choice: DesktopAgentPresetChoice): string => choice.id)
     }
     .width(360).padding(8)
-    // 果冻弹出：onAppear 时用 springMotion 从 0.92 弹到 1（模拟系统菜单弹出，轻微过冲）。
-    .scale({ x: this.jellyScale, y: this.jellyScale })
-    .opacity(this.jellyAlpha)
-    .onAppear((): void => { this.playJelly(); })
     // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致）。
   }
 

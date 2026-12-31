@@ -239,10 +239,6 @@ export function judge(texts) {
   req(/systemMaterial: this\.panelMaterial,/.test(src), 'popup 需容器级 systemMaterial: this.panelMaterial（与工作区下拉一致，子窗内生效）');
   req(/popupColor: this\.panelMaterial === undefined \? \$r\('app\.color\.desktop_surface_menu_fill'\) : Color\.Transparent/.test(src), 'popupColor 需按材质有无用 menu_fill 兜底');
   req(/radius: Radius\.L/.test(src), 'popup 圆角应为 Radius.L（与工作区下拉一致）');
-  req(/\.scale\(\{ x: this\.jellyScale, y: this\.jellyScale \}\)[\s\S]*?\.onAppear\(\(\): void => \{ this\.playJelly\(\); \}\)/.test(menu),
-    '预设面板需果冻弹出（scale/opacity + onAppear 触发）');
-  req(/animateTo\(\{ curve: curves\.springMotion\(0\.42, 0\.86\) \}/.test(src),
-    '果冻弹出需用 springMotion 弹簧曲线（模拟系统菜单）');
   req(/\.constraintSize\(\{ minHeight: 48 \}\)/.test(menu), '每项触控目标应 ≥48（constraintSize minHeight 48）');
   req(/\.hoverEffect\(HoverEffect\.None\)/.test(menu), '需关闭系统默认按压/悬停遮罩以保圆角（hoverEffect None）');
   req(/\.onClick\(\(\): void => \{ this\.select\(choice\); \}\)/.test(menu), '菜单项需保留 select 回调');
@@ -325,7 +321,6 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, "Image($r('app.media.dsh_dock_check')).width(14).height(14)", "Image($r('app.media.dsh_dock_check')).width(12).height(12)"), /尾部勾/],
     [PICKER, rep(PICKER, "import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_TYPE_BADGE_LINE/],
     [PICKER, rep(PICKER, '.padding({ left: 16, right: 16, top: 12, bottom: 12 })', '.padding({ left: 12, right: 12, top: 12, bottom: 12 })'), /项内边距应为 16\/12/],
-    [PICKER, rep(PICKER, 'scale({ x: this.jellyScale, y: this.jellyScale })', 'scale({ x: 1, y: 1 })'), /果冻弹出/],
     [PICKER, rep(PICKER, 'systemMaterial: this.panelMaterial,', ''), /容器级 systemMaterial/],
     [PICKER, rep(PICKER, "popupColor: this.panelMaterial === undefined ? $r('app.color.desktop_surface_menu_fill') : Color.Transparent", 'popupColor: Color.Transparent'), /popupColor 需按材质/],
     [PICKER, rep(PICKER, 'radius: Radius.L', 'radius: Radius.S'), /popup 圆角应为 Radius.L/],
