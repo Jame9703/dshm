@@ -220,6 +220,9 @@ function replay(shell) {
   ui.keyboardOpen = false;
   for (const key of ['messageSearch', 'turnOutline', 'historyImage', 'sentDocument',
     'changeReview', 'compactPreview']) assert.equal(height(key), SheetSize.LARGE);
+  assert.equal(height('messageSearch', {searchPlanHeight: 210}),326);
+  assert.equal(height('messageSearch', {searchPlanHeight: 610}),SheetSize.LARGE);
+  assert.equal(height('messageSearch', {searchPlanHeight: 0}),SheetSize.LARGE);
   assert.equal(height('sessionSchedule', { panelPage: '', scheduleBodyHeight: 0 }), 248);
   assert.equal(height('sessionSchedule', { panelPage: '', scheduleBodyHeight: 200 }), 390);
   assert.equal(height('sessionSchedule', { panelPage: 'scheduleDetail', scheduleBodyHeight: 0 }), 400);

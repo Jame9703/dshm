@@ -143,6 +143,8 @@ export { isDocumentAttachment, isTextAttachment } from './model/AttachmentPrevie
 export type { FileNode, FilePreview, WorkspaceItem } from './model/Workspace';
 /** E132：工作区注册表行（带 workspaceId；声明在 SessionHub，这里对外转出） */
 export type { WorkspaceRow } from './store/SessionHub';
+/** 只读历史计划分页契约（声明在 SessionHub，这里对外转出） */
+export type { SessionPlanEntry, SessionPlanPage } from './store/SessionHub';
 /** E160：Agent 预设名单行与其"随附只读"判定 */
 export type { AgentPresetRow } from './store/SessionHub';
 /** E253：消息反馈行（供界面按 messageId 取用） */

@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "mobile_plan_history_tab",
+      "value": "计划"
+    },
+    {
+      "name": "mobile_plan_history_empty",
+      "value": "暂无历史计划"
+    },
+    {
+      "name": "mobile_plan_history_failed",
+      "value": "历史计划读取失败"
+    },
+    {
+      "name": "mobile_plan_history_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_plan_history_load_more",
+      "value": "加载更多"
+    },
+    {
+      "name": "mobile_plan_history_row_aria",
+      "value": "打开计划：%s，%s"
+    },
+    {
+      "name": "mobile_plan_history_older",
+      "value": "这几页没有计划，可继续查看更早的记录"
+    }
+  ]
+}

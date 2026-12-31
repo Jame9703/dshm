@@ -229,11 +229,6 @@ function memberOf(text, name) {
   assert.ok(end < lines.length, name);
   return lines.slice(start, end + 1).join('\n');
 }
-function replaceAt(text, before, after, last = false) {
-  const at = last ? text.lastIndexOf(before) : text.indexOf(before);
-  assert.ok(at >= 0, before);
-  return text.slice(0, at) + after + text.slice(at + before.length);
-}
 function checkPlanSheet(text) {
   const names = ['planPreviewChrome','planPreviewEstimate','pendingPlanPreviewHeight','planPreviewSheetHeight',
     'planPreviewHeightHandler','planPreviewFindingHandler','planPreviewCurrent','planReviewCurrent',
@@ -525,9 +520,12 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => checkPlanSheet(source.replace(before, after)), assert.AssertionError, before);
   }
   const fit = 'return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;';
-  assert.ok(source.split(fit).length === 3);
-  assert.throws(() => checkPlanSheet(replaceAt(source, fit, 'return total;')), assert.AssertionError, 'fit review');
-  assert.throws(() => checkPlanSheet(replaceAt(source, fit, 'return total;', true)), assert.AssertionError, 'fit preview');
+  for (const name of ['pendingPlanPreviewHeight', 'planPreviewSheetHeight']) {
+    const body = memberOf(source, name);
+    assert.equal(body.split(fit).length, 2, name);
+    const broken = source.replace(body, () => body.replace(fit, 'return total;'));
+    assert.throws(() => checkPlanSheet(broken), assert.AssertionError, name);
+  }
   for (const [before, after] of [
     ['if (!this.mounted || this.finding) { return; }', 'if (this.finding) { return; }'],
     ['if (!this.mounted || raw !== this.raw) { return; }', 'if (raw !== this.raw) { return; }'],

@@ -16,7 +16,8 @@ const connection = read(protocol + 'Connection.ets');
 const aliases = read(compat + 'Aliases.ets');
 const descriptor = read(compat + 'Endpoints.ets');
 const names = read(compat + 'Index.ets');
-const resources = JSON.parse(read('phone/src/main/resources/base/element/mobile_message_search.json')).string;
+const resources = ['mobile_message_search', 'mobile_plan_history'].flatMap(name =>
+  JSON.parse(read('phone/src/main/resources/base/element/' + name + '.json')).string);
 const noLogs = /\b(?:console|hilog)\s*\.|this\.(?:record|notify)\(|this\.lastError\s*=/;
 const clone = value => JSON.parse(JSON.stringify(value));
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -98,7 +99,7 @@ function fixture(source, service, currentConversation = false, seedQuery = '', p
     'const hub = new class {', method, '}; const SessionHub = {shared() {return hub;}};',
     source.slice(source.indexOf('interface MessageHit'), source.indexOf('  build()'))
       .replace('@Component', '').replace('export struct', 'class').replaceAll('@State ', '')
-      .replaceAll("@Prop @Watch('reset') ", '').replaceAll('@Prop ', ''),
+      .replaceAll("@Prop @Watch('reset') ", '').replaceAll('@Prop ', '').replaceAll('@Link ', ''),
     '} ({ui: new MobileMessageSearch(), hub: hub})'
   ].join('\n').replaceAll('export ', '');
   const tasks = new Map(), calls = [], opened = [], located = [];
@@ -338,7 +339,17 @@ async function verifyLocal(source, endpoint = aliases) {
   ui.choose(stale);
   assert.equal(ui.phase, 'empty');
   assert.equal(located.length, 1);
+  ui.getUIContext = () => ({ getFocusController: () => ({ clearFocus() {} }) });
+  ui.change('只在本机查找', false);
+  ui.showPlans();
+  assert.equal(ui.plans, true);
+  assert.ok(ui.scopeSelected('plan') && !ui.scopeSelected('current') && !ui.scopeSelected('all'));
+  assert.equal(f.tasks.size, 0);
+  ui.change('切页后迟到输入', true);
+  assert.equal(ui.query, '只在本机查找');
   ui.setScope(false);
+  assert.equal(ui.plans, false);
+  assert.ok(!ui.scopeSelected('plan') && ui.scopeSelected('all'));
   assert.equal(ui.query, '', '切到主机搜索不能自动外传本机搜索词');
   assert.equal(calls.length, 0);
   assert.equal(f.tasks.size, 0);

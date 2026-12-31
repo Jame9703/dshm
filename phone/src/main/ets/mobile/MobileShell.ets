@@ -1206,6 +1206,8 @@ export struct MobileShell {
   @State private scheduleBodyHeight: number = 0;
   /** 浮窗内子页：空串为主页面；scheduleDetail/scheduleEdit/scheduleNew/scheduleHistory/terminalOptions/fileTools 复用统一返回与标题动画。 */
   @State private panelPage: string = '';
+  @State private searchPlanTitle: string = '';
+  @State private searchPlanHeight: number = 0;
   @State private fileToolsHeight: number = 0;
   @State private terminalOptionsHeight: number = 0;
   private turnPanelGeneration: number = -1;
@@ -8592,6 +8594,8 @@ export struct MobileShell {
     this.planPreviewHostRevision = -1;
     this.planPreviewSession = '';
     this.planPreviewTitle = '';
+    this.searchPlanTitle = '';
+    this.searchPlanHeight = 0;
     this.planPreviewMarkdown = '';
     this.planPreviewBodyHeight = 0;
     this.planPreviewFinding = false;
@@ -8844,6 +8848,7 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_add_terminal'));
     }
     if (this.sheet === 'messageSearch') {
+      if (this.panelPage === 'planDocument') { return maskedDisplay(this.searchPlanTitle); }
       return localized(getContext(this), $r('app.string.mobile_message_search_title'));
     }
     if (this.sheet === 'sessionSchedule') {
@@ -9071,6 +9076,7 @@ export struct MobileShell {
       return '';
     }
     if (this.sheet === 'messageSearch') {
+      if (this.panelPage === 'planDocument') { return ''; }
       return this.activeHostLabel();
     }
     if (this.sheet === 'sessionSchedule') {
@@ -9274,6 +9280,11 @@ export struct MobileShell {
 
   /** 面板子页逐级返回：编辑/记录回详情，详情/新建/更多回主页面；无子页时交回原有流程。 */
   private panelBackStep(): boolean {
+    if (this.sheet === 'messageSearch' && this.panelPage === 'planDocument') {
+      this.panelPage = '';
+      this.searchPlanTitle = '';
+      return true;
+    }
     if (this.sheet === 'sessionSchedule') {
       if (this.panelPage === 'scheduleEdit' || this.panelPage === 'scheduleHistory') {
         this.panelPage = 'scheduleDetail';
@@ -31228,6 +31239,10 @@ export struct MobileShell {
       return 620;
     }
     const notice = this.notice ? 30 + 18 * this.sheetLines(this.notice, 12, 80, 3) : 0;
+    if (this.sheet === 'messageSearch' && this.searchPlanHeight > 0 && !this.keyboardOpen) {
+      const total = this.sheetFrameHeight(false) + this.searchPlanHeight + notice;
+      return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;
+    }
     return (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE
       : this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)
       : this.sheet === 'sentDocument' ? SheetSize.LARGE
@@ -31435,8 +31450,12 @@ export struct MobileShell {
           .layoutWeight(1)
       } else if (this.sheet === 'messageSearch') {
         MobileMessageSearch({
+          page: $panelPage, planTitle: $searchPlanTitle, planHeight: $searchPlanHeight,
+          bodyFamily: this.chatTextFamily, codeFamily: this.chatCodeFamily,
+          bodySize: this.chatBodyFontSize, codeSize: this.chatCodeFontSize,
           active: this.sheet === 'messageSearch',
-          owner: JSON.stringify([this.activeHostId, this.connectGeneration, this.snap.selectedSessionId]),
+          owner: JSON.stringify([this.activeHostId, this.connectGeneration, this.snap.selectedSessionId,
+            this.snap.sessionActionHost, this.snap.subagentParentId, this.snap.subagentMode]),
           seedQuery: this.detailOpen ? '' : this.sessionQuery,
           currentConversation: this.detailOpen,
           archivedOnly: this.showArchived,

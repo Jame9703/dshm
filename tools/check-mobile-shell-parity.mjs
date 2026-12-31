@@ -128,6 +128,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileMossPanel.ets',
   'mobile/MobileMossVoice.ets',
   'mobile/MobilePlanPreview.ets',
+  'mobile/MobilePlanHistory.ets',
   'mobile/MobilePresetPicker.ets',
   'mobile/MobileQuestionCard.ets',
   'mobile/MobileQuestionReply.ets',

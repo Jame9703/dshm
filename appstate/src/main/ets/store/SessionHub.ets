@@ -8631,6 +8631,149 @@ export class SessionHub {
     }
   }
 
+  /**
+   * 只读分页读取当前会话历史中的已提交计划（exit_plan_mode）。
+   * 首次以两个 -1 通过 session/events 取当前游标，后续固定 throughSeq 与上页最小 seq
+   * 走 session/page；保留当前子代理地址。严格拒绝畸形回包、游标漂移或非递减分页，
+   * 主机版本/活动/连接/会话或子代理地址在 await 后变化时返回 undefined；
+   * 不修改轨迹、不通知、不记录日志。
+   */
+  async readPlanPage(sessionId: string, host: number, throughSeq: number = -1,
+    beforeSeq: number = -1): Promise<SessionPlanPage | undefined> {
+    try {
+      if (sessionId.length === 0 || sessionId.length > 512 ||
+        /[\s\u0000-\u001f\u007f-\u009f]/.test(sessionId)) {
+        return undefined;
+      }
+      const fresh: boolean = throughSeq === -1 && beforeSeq === -1;
+      if (!fresh) {
+        if (!Number.isSafeInteger(throughSeq) || throughSeq < 0) {
+          return undefined;
+        }
+        if (beforeSeq !== -1 && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 0 ||
+          beforeSeq > throughSeq)) {
+          return undefined;
+        }
+      }
+      if (this.unaryReady !== true || this.hostRevision !== host ||
+        this.selectedSessionId !== sessionId) {
+        return undefined;
+      }
+      const parentId: string = this.selectedSubagentParentId;
+      const mode: string = this.selectedSubagentMode;
+      const hostId: string = this.mobileHostId;
+      const owner: SessionActivity = this.activity;
+      const conn: Connection = this.conn;
+      const epoch: number = this.followEpoch;
+      const address: Object = parentId.length > 0
+        ? followSubagentAddress(parentId, sessionId, mode) : followSessionAddress(sessionId);
+      const endpoint: string = fresh
+        ? compactionSummaryEndpoint(sessionPageEndpoint()) : sessionPageEndpoint();
+      if (endpoint.length === 0) {
+        return undefined;
+      }
+      const request: Record<string, Object> = {
+        'address': address,
+        'maxMessages': 30
+      };
+      if (!fresh) {
+        request['throughSeq'] = throughSeq;
+        if (beforeSeq >= 0) {
+          request['beforeSeq'] = beforeSeq;
+        }
+      }
+      const args: Object | undefined = argsFor(endpoint, request);
+      if (args === undefined) {
+        return undefined;
+      }
+      const result: RpcResult = await conn.call(endpoint, args);
+      if (this.selectedSessionId !== sessionId || this.hostRevision !== host ||
+        this.mobileHostId !== hostId || this.activity !== owner || this.conn !== conn ||
+        this.selectedSubagentParentId !== parentId || this.selectedSubagentMode !== mode ||
+        this.followEpoch !== epoch || this.unaryReady !== true) {
+        return undefined;
+      }
+      if (result === undefined || result === null || result.ok !== true || result.value === undefined) {
+        return undefined;
+      }
+      const value: Object = result.value;
+      const records: Object[] | undefined = getArray(value, 'records');
+      const cursor: number | undefined = getNumber(value, 'cursor');
+      const hasMoreValue: boolean | undefined = getBoolean(value, 'hasMore');
+      if (records === undefined || cursor === undefined || !Number.isSafeInteger(cursor) ||
+        cursor < 0 || hasMoreValue === undefined) {
+        return undefined;
+      }
+      if (!fresh && cursor !== throughSeq) {
+        return undefined;
+      }
+      const cut: number = fresh ? cursor : throughSeq;
+      const hasMore: boolean = hasMoreValue;
+      const collected: SessionPlanEntry[] = [];
+      let oldestSeq: number = -1;
+      let previousSeq: number = -1;
+      for (let i = 0; i < records.length; i++) {
+        const record: Object = records[i];
+        if (getString(record, 'type') !== 'event') {
+          return undefined;
+        }
+        const event: Object | undefined = getRecord(record, 'event');
+        if (event === undefined) {
+          return undefined;
+        }
+        const eventType: string | undefined = getString(event, 'type');
+        const seq: number | undefined = getNumber(event, 'seq');
+        const time: number | undefined = getNumber(event, 'time');
+        if (eventType === undefined || seq === undefined || time === undefined ||
+          !Number.isSafeInteger(seq) || seq < 0 || seq > cut ||
+          !Number.isFinite(time) || time < 0) {
+          return undefined;
+        }
+        if (i > 0 && seq <= previousSeq) {
+          return undefined;
+        }
+        if (!fresh && beforeSeq >= 0 && seq >= beforeSeq) {
+          return undefined;
+        }
+        if (oldestSeq < 0) {
+          oldestSeq = seq;
+        }
+        previousSeq = seq;
+        const view: SubmittedPlanView | undefined = submittedPlanOf(eventType, getRecord(event, 'data'));
+        if (view !== undefined) {
+          collected.push({
+            callId: view.callId, title: view.title, markdown: view.markdown,
+            seq: seq, time: time
+          });
+        }
+      }
+      if (hasMore && oldestSeq <= 0) {
+        return undefined;
+      }
+      if (beforeSeq >= 0 && oldestSeq >= beforeSeq) {
+        return undefined;
+      }
+      const plans: SessionPlanEntry[] = [];
+      const seen: Set<string> = new Set<string>();
+      for (let i = collected.length - 1; i >= 0; i--) {
+        const entry: SessionPlanEntry = collected[i];
+        if (seen.has(entry.callId)) {
+          continue;
+        }
+        seen.add(entry.callId);
+        plans.push(entry);
+      }
+      return {
+        plans: plans,
+        throughSeq: cut,
+        beforeSeq: oldestSeq,
+        hasMore: hasMore
+      };
+    } catch (_error) {
+      return undefined;
+    }
+  }
+
 
   /** 清理缩略图内存缓存与在途合并，不触碰轨迹、草稿或磁盘。 */
   private invalidateSessionImageCache(): void {
@@ -9705,6 +9848,23 @@ function feedbackFromReply(value: Object | undefined): FeedbackRow[] | undefined
     rows.push(row);
   }
   return rows;
+}
+
+/** 只读历史计划分页：单条已提交计划的元数据与完整 Markdown。 */
+export interface SessionPlanEntry {
+  callId: string;
+  title: string;
+  markdown: string;
+  seq: number;
+  time: number;
+}
+
+/** 只读历史计划分页：当前页计划（从新到旧）与下一页游标。 */
+export interface SessionPlanPage {
+  plans: SessionPlanEntry[];
+  throughSeq: number;
+  beforeSeq: number;
+  hasMore: boolean;
 }
 
 /** .52 `submittedPlan()` 的已校验投影，仅在拿到事件时解析一次。 */

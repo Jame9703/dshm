@@ -4,6 +4,7 @@ import type { HubSnapshot, SessionListItem, TrajectoryItem } from 'appstate';
 import { getArray, getBoolean, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { MobilePlanHistory } from './MobilePlanHistory';
 import { MobileSheetActions } from './MobileSheetActions';
 import { sessionSearchUnavailable } from 'dshcompat';
 import { sessionCwdLabel, sessionTitle } from './MobileHelpers';
@@ -131,6 +132,14 @@ function hitSnippet(text: string, start: number, end: number): SnippetResult {
 
 @Component
 export struct MobileMessageSearch {
+  @Link page: string;
+  @Link planTitle: string;
+  @Link planHeight: number;
+  @Prop bodyFamily: string = '';
+  @Prop codeFamily: string = 'monospace';
+  @Prop bodySize: number = 15;
+  @Prop codeSize: number = 13;
+  @State private plans: boolean = false;
   @Prop seedQuery: string = '';
   @Prop @Watch('reset') currentConversation: boolean = false;
   @Prop @Watch('reset') archivedOnly: boolean = false;
@@ -202,6 +211,10 @@ export struct MobileMessageSearch {
     this.clearPages();
     this.host = this.hub.terminalHostRevision();
     this.selected = this.hub.snapshot().selectedSessionId;
+    if (this.page === 'planDocument') { this.page = ''; }
+    this.planTitle = '';
+    this.planHeight = 0;
+    this.plans = false;
     this.localOnly = this.currentConversation;
     this.noIndex = false;
     this.query = '';
@@ -210,8 +223,20 @@ export struct MobileMessageSearch {
     this.phase = 'idle';
   }
 
+  private showPlans(): void {
+    if (!this.currentConversation || this.plans || !this.current(this.generation)) { return; }
+    this.invalidate();
+    this.clearPages();
+    this.hits = [];
+    this.phase = 'idle';
+    this.plans = true;
+    this.getUIContext().getFocusController().clearFocus();
+  }
+
   private setScope(local: boolean): void {
-    if (!this.currentConversation || this.localOnly === local || !this.current(this.generation)) { return; }
+    if (!this.currentConversation || (!this.plans && this.localOnly === local) || !this.current(this.generation)) { return; }
+    this.plans = false;
+    this.planHeight = 0;
     this.localOnly = local;
     // 不把只供本机查找的文字带入全局请求。
     this.change(local ? this.query : '', false);
@@ -226,7 +251,7 @@ export struct MobileMessageSearch {
   }
 
   private change(text: string, immediate: boolean): void {
-    if (!this.mounted || !this.active || this.host !== this.hub.terminalHostRevision()) { return; }
+    if (this.plans || !this.mounted || !this.active || this.host !== this.hub.terminalHostRevision()) { return; }
     const query: string = text.trim();
     if (immediate && this.phase === 'loading' && this.timer < 0 && this.query.trim() === query) { return; }
     this.invalidate();
@@ -530,23 +555,45 @@ export struct MobileMessageSearch {
     }
   }
 
+  private scopeSelected(scope: string): boolean {
+    return this.plans ? scope === 'plan' : scope === (this.localOnly ? 'current' : 'all');
+  }
+
   build() {
     Column({ space: 10 }) {
-      if (this.currentConversation) {
+      if (this.currentConversation && this.page !== 'planDocument') {
         Row({ space: 5 }) {
-          Button($r('app.string.mobile_message_search_current'))
-            .layoutWeight(1).height(36).fontSize(14)
-            .fontColor(this.localOnly ? Light.ACCENT : Light.TEXT_SECONDARY)
-            .backgroundColor(this.localOnly ? Light.ACCENT_SOFT : Color.Transparent)
-            .onClick((): void => { this.setScope(true); })
-          Button($r('app.string.mobile_message_search_all'))
-            .layoutWeight(1).height(36).fontSize(14)
-            .fontColor(this.localOnly ? Light.TEXT_SECONDARY : Light.ACCENT)
-            .backgroundColor(this.localOnly ? Color.Transparent : Light.ACCENT_SOFT)
-            .onClick((): void => { this.setScope(false); })
-        }
-        .width('100%')
+          this.ScopeTab($r('app.string.mobile_message_search_current'), 'current', (): void => { this.setScope(true); })
+          this.ScopeTab($r('app.string.mobile_plan_history_tab'), 'plan', (): void => { this.showPlans(); })
+          this.ScopeTab($r('app.string.mobile_message_search_all'), 'all', (): void => { this.setScope(false); })
+        }.width('100%')
       }
+      if (this.plans && this.currentConversation) {
+        MobilePlanHistory({
+          owner: this.owner, active: this.active, page: $page, planTitle: $planTitle, planHeight: $planHeight,
+          bodyFamily: this.bodyFamily, codeFamily: this.codeFamily, bodySize: this.bodySize, codeSize: this.codeSize
+        })
+      } else {
+        this.SearchResults()
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding(this.page === 'planDocument' ? 0 : { left: 14, right: 14, top: 6, bottom: 16 })
+  }
+
+  @Builder
+  ScopeTab(label: Resource, scope: string, action: () => void) {
+    Button(label)
+      .layoutWeight(1).height(36).fontSize(14)
+      .fontColor(this.scopeSelected(scope) ? Light.ACCENT : Light.TEXT_SECONDARY)
+      .backgroundColor(this.scopeSelected(scope) ? Light.ACCENT_SOFT : Color.Transparent)
+      .onClick(action)
+  }
+
+  @Builder
+  SearchResults() {
+    Column({ space: 10 }) {
       Search({ value: this.query, placeholder: !this.localOnly && this.noIndex
         ? $r('app.string.mobile_message_search_metadata') : $r('app.string.mobile_message_search_placeholder') })
         .id('messageSearchInput')
@@ -642,7 +689,6 @@ export struct MobileMessageSearch {
     }
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: 14, right: 14, top: 6, bottom: 16 })
   }
 
   @Builder
