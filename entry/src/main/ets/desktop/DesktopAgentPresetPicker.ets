@@ -6,7 +6,7 @@ import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopPresetVisible } from './DesktopCodingTools';
-import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
+import { DESKTOP_HAIRLINE_BORDER, DESKTOP_MENU_BLUR, DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
 import { Fs, Radius } from 'appstate';
 import { desktopFocusBox } from './DesktopFocus';
 
@@ -271,9 +271,12 @@ export struct DesktopAgentPresetPicker {
       }, (choice: DesktopAgentPresetChoice): string => choice.id)
     }
     .width(360).padding(8)
+    // 毛玻璃底：半透明 menu_fill + backdropBlur 保证「沉浸光感」可见（与项目菜单卡 SidebarRootMenuCard 同法），
+    // systemMaterial 在 API26 上再做一层增强；不再使用全透明背景，避免只剩文字浮在底层上。
+    .backgroundColor($r('app.color.desktop_surface_menu_fill'))
+    .backdropBlur(DESKTOP_MENU_BLUR)
+    .border({ width: DESKTOP_HAIRLINE_BORDER, color: $r('app.color.desktop_hairline_l1') })
     .borderRadius(DESKTOP_RADIUS_LG)
-    // 有沉浸光感材质时背景透明（让毛玻璃透出背后内容）；API<26 无材质时用 layer2 实色兜底。
-    .backgroundColor(this.panelMaterial === undefined ? $r('app.color.desktop_surface_layer2') : Color.Transparent)
     .systemMaterial(this.panelMaterial)
     .shadow({ radius: 16, color: $r('app.color.desktop_surface_shadow_prominent'), offsetY: 4 })
   }

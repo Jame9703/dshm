@@ -140,7 +140,7 @@ export function judge(texts) {
     'DesktopSurfaceTokens：缺少 DESKTOP_TYPE_SMALL_LINE = 20（标题 14/20 行高档）');
   req(typeof tokensSrc === 'string' && /export const DESKTOP_TYPE_BADGE_LINE: number = 18;/.test(tokensSrc),
     'DesktopSurfaceTokens：缺少 DESKTOP_TYPE_BADGE_LINE = 18（描述 13/18 行高档）');
-  req(/import \{ DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE \} from '\.\/DesktopSurfaceTokens';/.test(src),
+  req(/import \{[^}]*DESKTOP_RADIUS_LG[^}]*DESKTOP_TYPE_BADGE_LINE[^}]*DESKTOP_TYPE_SMALL_LINE[^}]*\} from '\.\/DesktopSurfaceTokens';/.test(src),
     '未从 ./DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG / DESKTOP_TYPE_BADGE_LINE / DESKTOP_TYPE_SMALL_LINE');
   req(/\.fontSize\(Fs\.COMPACT\)/.test(caption), '主文字字号应使用 Fs.COMPACT（13）');
   req(/\.lineHeight\(DESKTOP_TYPE_SMALL_LINE\)/.test(caption),
@@ -233,6 +233,8 @@ export function judge(texts) {
   req(/immersiveMaterialOf\(uiMaterial\.ImmersiveStyle\.THICK, true\)/.test(src),
     '面板材质应为 THICK 且 interactive=true（交互光感兼顾触控/鼠标）');
   req(/\.systemMaterial\(this\.panelMaterial\)/.test(menu), '面板需挂 systemMaterial(this.panelMaterial)');
+  req(/\.backgroundColor\(\$r\('app\.color\.desktop_surface_menu_fill'\)\)/.test(menu), '面板应用半透明 menu_fill 背景（毛玻璃可见，不能全透明）');
+  req(/\.backdropBlur\(DESKTOP_MENU_BLUR\)/.test(menu), '面板需 backdropBlur(DESKTOP_MENU_BLUR) 毛玻璃衬底');
   req(/\.constraintSize\(\{ minHeight: 48 \}\)/.test(menu), '每项触控目标应 ≥48（constraintSize minHeight 48）');
   req(/\.hoverEffect\(HoverEffect\.None\)/.test(menu), '需关闭系统默认按压/悬停遮罩以保圆角（hoverEffect None）');
   req(/\.onClick\(\(\): void => \{ this\.select\(choice\); \}\)/.test(menu), '菜单项需保留 select 回调');
@@ -312,9 +314,11 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, '.bindPopup(this.open, this.menuOptions())', ''), /bindPopup\(this\.open/],
     [PICKER, rep(PICKER, "this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent", 'Color.Transparent'), /浅灰圆角底/],
     [PICKER, rep(PICKER, "Image($r('app.media.dsh_dock_check')).width(14).height(14)", "Image($r('app.media.dsh_dock_check')).width(12).height(12)"), /尾部勾/],
-    [PICKER, rep(PICKER, "import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG/],
+    [PICKER, rep(PICKER, "import { DESKTOP_HAIRLINE_BORDER, DESKTOP_MENU_BLUR, DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_HAIRLINE_BORDER, DESKTOP_MENU_BLUR, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG/],
     [PICKER, rep(PICKER, '.padding({ left: 16, right: 16, top: 12, bottom: 12 })', '.padding({ left: 12, right: 12, top: 12, bottom: 12 })'), /项内边距应为 16\/12/],
     [PICKER, rep(PICKER, '.systemMaterial(this.panelMaterial)', ''), /systemMaterial/],
+    [PICKER, rep(PICKER, '.backdropBlur(DESKTOP_MENU_BLUR)', ''), /backdropBlur/],
+    [PICKER, rep(PICKER, ".backgroundColor($r('app.color.desktop_surface_menu_fill'))", ".backgroundColor($r('app.color.desktop_surface_layer2'))"), /menu_fill/],
     [PICKER, rep(PICKER, '.constraintSize({ minHeight: 48 })', '.constraintSize({ minHeight: 32 })'), /触控目标/],
     [PICKER, rep(PICKER, 'immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, true)', 'immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, false)'), /interactive=true/],
 
