@@ -781,7 +781,7 @@ function sameConversationItem(a: TrajectoryItem, b: TrajectoryItem): boolean {
     && a.humanPrompt === b.humanPrompt
     && sameSessionLabels(a.sessionRecallLabels, b.sessionRecallLabels)
     && sameSessionRecallStats(a.sessionRecallStats, b.sessionRecallStats)
-    && a.toolName === b.toolName && a.toolState === b.toolState && a.subagentName === b.subagentName
+    && a.toolName === b.toolName && a.toolState === b.toolState && a.terminalErrorCode === b.terminalErrorCode && a.subagentName === b.subagentName
     && a.subagentChildId === b.subagentChildId
     && a.fileName === b.fileName && a.fileSize === b.fileSize && a.title === b.title
     && a.questionAborted === b.questionAborted
@@ -1213,6 +1213,7 @@ export function activityDetail(item: TrajectoryItem, context: common.Context, fo
   const fields: string[] = [item.title, item.subagentName, item.fileName, item.progress, item.body];
   for (let i = 0; i < fields.length; i++) {
     const field: string = fields[i];
+    if (field && item.terminalErrorCode && item.toolOutput === field + '\n[TerminalError]') { continue; }
     if (field.length > 0 && field !== item.toolOutput && lines.indexOf(field) < 0) {
       lines.push(field);
     }

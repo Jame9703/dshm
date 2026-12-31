@@ -247,6 +247,62 @@
     {
       "name": "mobile_terminal_back",
       "value": "返回"
+    },
+    {
+      "name": "mobile_terminal_failure_no_session",
+      "value": "终端不存在或已关闭，可新建终端后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_session_closing",
+      "value": "终端正在关闭，请稍后新建终端重试"
+    },
+    {
+      "name": "mobile_terminal_failure_session_exited",
+      "value": "终端已退出，请新建终端后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_no_sandbox",
+      "value": "当前环境不支持沙箱终端，请检查主机运行环境"
+    },
+    {
+      "name": "mobile_terminal_failure_startup_exited",
+      "value": "终端启动进程提前退出，请新建终端重试"
+    },
+    {
+      "name": "mobile_terminal_failure_startup_timeout",
+      "value": "终端启动超时，请稍后重试或检查主机负载"
+    },
+    {
+      "name": "mobile_terminal_failure_duplicate_name",
+      "value": "终端名称重复，请换一个名称重试"
+    },
+    {
+      "name": "mobile_terminal_failure_no_backend",
+      "value": "主机不支持这种终端，请选择其他类型"
+    },
+    {
+      "name": "mobile_terminal_failure_send_active",
+      "value": "终端正在处理上一条输入，请稍后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_foreign_session",
+      "value": "该终端不属于当前会话，请新建终端后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_owner_not_live",
+      "value": "终端所属会话已失效，请重新打开会话后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_cleanup_failed",
+      "value": "终端清理失败，请检查连接后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_service_disposing",
+      "value": "终端服务正在关闭，请稍后重试"
+    },
+    {
+      "name": "mobile_terminal_failure_init_rejected",
+      "value": "终端拒绝了启动指令，请检查终端配置"
     }
   ]
 }

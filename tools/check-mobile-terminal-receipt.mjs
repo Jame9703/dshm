@@ -12,10 +12,11 @@ const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const mask = mobile('MobileSecretDisplay');
 
 function compile(raw) {
-  const code = [json, mask, raw, '({terminalReceipt,maskedDisplay})'].join('\n')
+  const code = [json, mask, raw, '({terminalReceipt,terminalFailureHint,maskedDisplay})'].join('\n')
     .replace(/^import .*;$/gm, '').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
-    ToolState: { SUCCESS: 'success' }, TrajectoryKind: { TOOL: 'tool' }
+    ToolState: { SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
+    TrajectoryKind: { TOOL: 'tool' }, $r: key => key
   });
 }
 
@@ -29,7 +30,7 @@ const make = (toolName = 'terminal_open', args = openArgs, toolOutput = openText
 
 function verify(raw) {
   assert.doesNotMatch(raw, /@kit\.|fileIo|sendPrompt|copyMobileText|startTerminal|openExternal|console\./);
-  const { terminalReceipt: result, maskedDisplay } = compile(raw);
+  const { terminalReceipt: result, terminalFailureHint: failureHint, maskedDisplay } = compile(raw);
   const plain = row => ({ id: row.id, name: row.name, kind: row.kind, status: row.status,
     pid: row.pid, exit: row.exit, signal: row.signal, output: row.output });
   const sample = make();
@@ -170,6 +171,55 @@ function verify(raw) {
     [signalArgs, 'delivered SIGINT to foreground process group 42\n']
   ]) assert.equal(result(make('terminal_signal', args, text)), undefined, JSON.stringify(text));
 
+  const failure = (toolName, terminalErrorCode) => ({
+    ...make(toolName, openArgs, 'TerminalError: NO_SESSION\nterminal error NO_SANDBOX'),
+    toolState: 'failed', terminalErrorCode
+  });
+  const terminalTools = ['terminal_open', 'terminal_read', 'terminal_send',
+    'terminal_list', 'terminal_close', 'terminal_signal'];
+  const failureCodes = ['NO_SESSION', 'SESSION_CLOSING', 'SESSION_EXITED', 'NO_SANDBOX',
+    'STARTUP_EXITED', 'STARTUP_TIMEOUT', 'DUPLICATE_NAME', 'NO_BACKEND', 'SEND_ACTIVE',
+    'FOREIGN_SESSION', 'OWNER_NOT_LIVE', 'CLEANUP_FAILED', 'SERVICE_DISPOSING', 'INIT_REJECTED'];
+  const hintByCode = new Map();
+  for (const code of failureCodes) {
+    const hint = failureHint(failure('terminal_open', code));
+    assert.ok(hint, code);
+    assert.ok(!hintByCode.has(hint), '每个失败码使用独立提示 ' + code);
+    hintByCode.set(hint, code);
+    for (const tool of terminalTools) {
+      assert.equal(failureHint(failure(tool, code)), hint, tool + ' 识别 ' + code);
+    }
+  }
+  const failedSample = failure('terminal_open', 'NO_SESSION');
+  const failedBefore = JSON.stringify(failedSample);
+  assert.ok(failureHint(failedSample));
+  assert.equal(JSON.stringify(failedSample), failedBefore, '失败提示不修改原始轨迹项');
+  const successWithFakeBody = make('terminal_open', openArgs,
+    'TerminalError: NO_SESSION\nNO_SANDBOX SESSION_EXITED STARTUP_TIMEOUT\n{"code":"NO_SESSION"}');
+  assert.equal(failureHint(successWithFakeBody), undefined, '成功回执不按正文误报');
+  assert.equal(failureHint({ ...successWithFakeBody, terminalErrorCode: 'NO_SESSION' }), undefined,
+    '成功状态不给出失败提示');
+  assert.equal(failureHint({ ...failure('terminal_open', undefined),
+    toolOutput: 'TerminalError: NO_SESSION\nSEND_ACTIVE' }), undefined, '失败正文不参与识别');
+  for (const code of [undefined, null, '', 0, true, {}, [], 'UNKNOWN', 'no_session', 'NO_SESSION ',
+    ' NO_SESSION', 'NO_SESSION\n', 'A'.repeat(49)]) {
+    assert.equal(failureHint(failure('terminal_open', code)), undefined, '未知失败码 ' + JSON.stringify(code));
+  }
+  assert.equal(failureHint({ ...failure('terminal_open', 'NO_SESSION'), toolState: 'rejected' }), undefined,
+    '拒绝状态回退');
+  assert.equal(failureHint({ ...failure('terminal_open', 'NO_SESSION'), toolState: 'success' }), undefined);
+  assert.equal(failureHint({ ...failure('terminal_open', 'NO_SESSION'), toolState: 'running' }), undefined);
+  for (const tool of ['bash', 'read', '', 'terminal', 'terminal_unknown', 'terminal_open_x']) {
+    assert.equal(failureHint(failure(tool, 'NO_SESSION')), undefined, '非终端工具回退 ' + JSON.stringify(tool));
+  }
+  for (const patch of [
+    { id: 'ev-call-other' }, { id: undefined }, { callId: '' }, { callId: undefined }, { kind: 'message' },
+    { kind: 'reasoning' }, { toolState: 'pending' }, { streaming: true }, { toolDiffStatus: 'nested' }
+  ]) {
+    assert.equal(failureHint({ ...failure('terminal_open', 'NO_SESSION'), ...patch }), undefined,
+      '失败提示门禁 ' + JSON.stringify(patch));
+  }
+
   for (const patch of [
     { id: 'ev-call-other' }, { callId: 'missing' }, { kind: 'message' }, { toolName: 'unknown' },
     { cardCall: false }, { toolSingleText: false }, { toolSingleText: undefined }, { toolState: 'failed' },
@@ -202,11 +252,16 @@ if (process.argv.includes('--self-test')) {
     ["closed ? 'closed' : 'closing'", "'closed'"],
     ["status: match[4] === 'running' ? 'running' : 'exited'", "status: 'exited'"],
     ["const signal = rawSignal !== undefined && rawSignal !== 'null' ? rawSignal : '';", "const signal = rawSignal ?? '';"],
-    ['return maskedDisplay(value.replace', 'return (value.replace']
+    ['return maskedDisplay(value.replace', 'return (value.replace'],
+    ['item.toolState !== ToolState.FAILED', 'false'],
+    ['const code = item.terminalErrorCode;', 'const code = item.toolOutput;'],
+    ["default: return undefined;", "default: return $r('app.string.failure_fallback');"],
+    ["case 'SEND_ACTIVE': return", "case 'SEND_ACTIVE': return undefined; //"],
+    ["name !== 'terminal_send' &&", "name !== 'terminal_never' &&"]
   ]) {
     const mutant = source.replaceAll(from, to);
     assert.notEqual(mutant, source, from);
     assert.throws(() => verify(mutant), assert.AssertionError, from);
   }
 }
-console.log('PASS 手机终端回执：四类静态回执、同轮成功、截断超限、控制符、脱敏和原始回退');
+console.log('PASS 手机终端回执：四类静态回执、同轮成功、截断超限、控制符、脱敏、失败提示和原始回退');

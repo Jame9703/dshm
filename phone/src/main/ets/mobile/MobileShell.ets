@@ -255,7 +255,7 @@ import { MobileWebCard } from './MobileWebCard';
 import { mobileWebResult, webDomain } from './MobileWebResult';
 import type { MobileWebResult } from './MobileWebResult';
 import { MobileTerminalReceiptCard } from './MobileTerminalReceiptCard';
-import { terminalReceipt } from './MobileTerminalReceipt';
+import { terminalFailureHint, terminalReceipt } from './MobileTerminalReceipt';
 import type { TerminalReceiptRow } from './MobileTerminalReceipt';
 import { MobileAgentReceiptCard } from './MobileAgentReceiptCard';
 import { agentReceipt } from './MobileAgentReceipt';
@@ -18239,7 +18239,9 @@ export struct MobileShell {
   private toolOutcome(item: TrajectoryItem): Resource {
     if (item.kind === TrajectoryKind.SUBAGENT) { return $r('app.string.mobile_agent_record'); }
     if (item.toolState === ToolState.REJECTED) { return $r('app.string.mobile_tool_denied'); }
-    if (item.toolState === ToolState.FAILED) { return $r('app.string.mobile_tool_unsuccessful'); }
+    if (item.toolState === ToolState.FAILED) {
+      return terminalFailureHint(item) ?? $r('app.string.mobile_tool_unsuccessful');
+    }
     if (item.toolState === ToolState.PENDING || item.toolState === ToolState.RUNNING) {
       return $r('app.string.mobile_tool_working');
     }

@@ -76,6 +76,16 @@ function verify(service, model) {
   assert.equal(result([],{isError:true},{error:{name:'Other',code:'ASK_ABORTED'}}).questionAborted,undefined);
   const errorText = 'Error: 文档服务拒绝执行（403）：Document is outside the authorized workspace';
   const output = [{ type: 'text', text: errorText }];
+  const terminal = start('terminal_read');
+  const meta = { error:{name:'TerminalError',code:'NO_SESSION'} };
+  const missing = result(output,{isError:true},meta);
+  assert.equal(missing.terminalErrorCode, 'NO_SESSION');
+  for (const pair of [[terminal,missing],[missing,terminal]]) {
+    assert.equal(mergeTrajectoryItem(...pair).terminalErrorCode,'NO_SESSION');
+  }
+  assert.equal(result(output,{isError:false},meta).terminalErrorCode, undefined);
+  assert.equal(result(output,{isError:true},{error:{name:'Other',code:'NO_SESSION'}}).terminalErrorCode,undefined);
+  assert.equal(result([{type:'text',text:'Error: unknown PTY session pty-1'}],{isError:true}).terminalErrorCode,undefined);
   const call = start('doc_read');
   const failed = result(output, { isError: true });
   assert.equal(call.toolState, 'running');

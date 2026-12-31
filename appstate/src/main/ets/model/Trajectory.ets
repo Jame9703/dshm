@@ -207,6 +207,8 @@ export interface TrajectoryItem {
   toolState: ToolState;
   /** 工具输出（仅 TOOL；大输出由 UI 截断，D3 §3.3） */
   toolOutput: string;
+  /** 仅保留失败结果中的结构化 TerminalError 码，禁止根据输出文本推断。 */
+  terminalErrorCode?: string;
   /** 子代理名称（仅 SUBAGENT） */
   subagentName: string;
   /** .52 `subagent/catalog` 严格校验后的子代理会话 ID；仅 catalog 赋值，descriptor 不设置。 */
@@ -414,6 +416,9 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
       previous.toolState === ToolState.REJECTED);
   merged.toolState = next.toolState === ToolState.PENDING || lateCall ? previous.toolState : next.toolState;
   const result = next.toolState === ToolState.PENDING || lateCall ? previous : next;
+  if (result.terminalErrorCode && result.toolState === ToolState.FAILED) {
+    merged.terminalErrorCode = result.terminalErrorCode;
+  }
   if (result.questionAborted === true) { merged.questionAborted = true; }
   if (previous.toolDiffStatus === 'nested' || next.toolDiffStatus === 'nested') {
     merged.toolDiffStatus = 'nested';

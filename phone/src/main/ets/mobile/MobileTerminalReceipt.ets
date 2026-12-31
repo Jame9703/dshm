@@ -108,6 +108,35 @@ function signalRows(text: string, args: Object): TerminalReceiptRow[] | undefine
   }];
 }
 
+/** 只按结构化失败码给出提示，不解析错误正文，不发起任何终端或设备操作。 */
+export function terminalFailureHint(item: TrajectoryItem): Resource | undefined {
+  const name = item.toolName;
+  if ((name !== 'terminal_open' && name !== 'terminal_read' && name !== 'terminal_send' &&
+    name !== 'terminal_list' && name !== 'terminal_close' && name !== 'terminal_signal') ||
+    item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.FAILED ||
+    item.streaming || item.toolDiffStatus === 'nested' || !item.callId ||
+    item.id !== 'ev-call-' + item.callId) { return undefined; }
+  const code = item.terminalErrorCode;
+  if (typeof code !== 'string') { return undefined; }
+  switch (code) {
+    case 'NO_SESSION': return $r('app.string.mobile_terminal_failure_no_session');
+    case 'SESSION_CLOSING': return $r('app.string.mobile_terminal_failure_session_closing');
+    case 'SESSION_EXITED': return $r('app.string.mobile_terminal_failure_session_exited');
+    case 'NO_SANDBOX': return $r('app.string.mobile_terminal_failure_no_sandbox');
+    case 'STARTUP_EXITED': return $r('app.string.mobile_terminal_failure_startup_exited');
+    case 'STARTUP_TIMEOUT': return $r('app.string.mobile_terminal_failure_startup_timeout');
+    case 'DUPLICATE_NAME': return $r('app.string.mobile_terminal_failure_duplicate_name');
+    case 'NO_BACKEND': return $r('app.string.mobile_terminal_failure_no_backend');
+    case 'SEND_ACTIVE': return $r('app.string.mobile_terminal_failure_send_active');
+    case 'FOREIGN_SESSION': return $r('app.string.mobile_terminal_failure_foreign_session');
+    case 'OWNER_NOT_LIVE': return $r('app.string.mobile_terminal_failure_owner_not_live');
+    case 'CLEANUP_FAILED': return $r('app.string.mobile_terminal_failure_cleanup_failed');
+    case 'SERVICE_DISPOSING': return $r('app.string.mobile_terminal_failure_service_disposing');
+    case 'INIT_REJECTED': return $r('app.string.mobile_terminal_failure_init_rejected');
+    default: return undefined;
+  }
+}
+
 /** 只解析同轮成功的终端工具静态回执，不发起任何终端或设备操作。 */
 export function terminalReceipt(item: TrajectoryItem): TerminalReceiptRow[] | undefined {
   const name = item.toolName;
