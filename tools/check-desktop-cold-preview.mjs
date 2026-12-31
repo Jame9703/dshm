@@ -95,7 +95,25 @@ function checkHostStoreSource(hostStore) {
     'legacy Host records without localDataRoot must remain eligible');
 }
 
+function checkBlankSelection(workspace) {
+  assert.match(workspace, /\(session\.blank && session\.id !== this\.sessionId\)/,
+    'the selected blank new session must stay in the cold-start seed');
+  assert.ok(!/row\.id === paintedSeed\.sessionId && !row\.blank/.test(workspace),
+    'host listing must keep a painted blank-session seed until chat history takes over');
+  assert.ok(!/row\.id === selected && !row\.blank/.test(workspace),
+    'stored local resume for the selected blank session must not be discarded');
+  assert.match(workspace, /private localResumeWithSelectedBlank\(/,
+    'legacy snapshots must reattach the remembered blank session');
+  assert.match(workspace, /this\.localResumeWithSelectedBlank\(stored, context, origin\)/,
+    'cold-start preview must use the selected-blank snapshot');
+  assert.match(workspace, /sessions: \[\.\.\.row\.sessions, session\]/,
+    'reattached blank session must be appended to its workspace group');
+  assert.match(workspace, /group\.sessions\.length >= DESKTOP_RESUME_SESSION_LIMIT/,
+    'reattached blank session must respect the resume session limit');
+}
+
 function checkWorkspace(workspace) {
+  checkBlankSelection(workspace);
   const appearFrom = workspace.indexOf('aboutToAppear(): void');
   const appearTo = workspace.indexOf('private onDesktopLaunchRequestChanged', appearFrom);
   const appear = appearFrom >= 0 && appearTo > appearFrom ? workspace.slice(appearFrom, appearTo) : '';
@@ -144,6 +162,13 @@ if (process.argv.includes('--self-test')) {
     ['preview-after-host', 'workspace',
       'this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage);\n    // 自举兜底',
       'this.onHostChanged();\n    this.restoreLocalWorkspacePreview(this.localWorkspaceResumePage);\n    // 自举兜底'],
+    ['blank-seed-filtered', 'workspace',
+      '(session.blank && session.id !== this.sessionId)', 'session.blank'],
+    ['legacy-blank-reattach-dropped', 'workspace',
+      'this.localResumeWithSelectedBlank(stored, context, origin)', 'stored'],
+    ['host-drops-blank-seed', 'workspace',
+      'snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId)',
+      'snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId && !row.blank)'],
   ];
   let passed = 0;
   for (const [name, key, find, replacement] of mutations) {

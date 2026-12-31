@@ -4233,7 +4233,7 @@ struct DesktopWorkspace {
       this.reconcileDirectWorkspaceRead(snapshot);
       if (!this.ready) {
         const matchingSession = paintedSeed !== undefined && (!paintedSeed.sessionId ||
-          (snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId && !row.blank) &&
+          (snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId) &&
             !snapshot.archivedIds.includes(paintedSeed.sessionId)));
         this.seedRetained = matchingSession ? paintedSeed : undefined;
       }
@@ -4654,13 +4654,38 @@ struct DesktopWorkspace {
     }
   }
 
+  /**
+   * Snapshots saved before blank sessions were included carry no selected session.
+   * Reattach the remembered blank new session so the cold message page can mount an
+   * editable composer immediately; the host list still validates the selection later.
+   */
+  private localResumeWithSelectedBlank(snapshot: DesktopWorkspaceResumeSnapshot, context: common.Context,
+    origin: string): DesktopWorkspaceResumeSnapshot {
+    if (snapshot.sessionId) { return snapshot; }
+    const saved = readDesktopWorkspaceSelection(context, origin);
+    if (!saved || saved.length > 192) { return snapshot; }
+    const group = snapshot.groups.find((row: DesktopWorkspaceResumeGroup): boolean => row.id === snapshot.workspaceId) ??
+      snapshot.groups[0];
+    if (group === undefined || group.sessions.some((row: DesktopWorkspaceResumeSession): boolean => row.id === saved) ||
+      group.sessions.length >= DESKTOP_RESUME_SESSION_LIMIT) { return snapshot; }
+    const title = this.accessibilityLabel($r('app.string.desktop_sidebar_new_session_label'));
+    if (!title) { return snapshot; }
+    const session: DesktopWorkspaceResumeSession = { id: saved, title: title };
+    const groups: DesktopWorkspaceResumeGroup[] = snapshot.groups.map((row: DesktopWorkspaceResumeGroup): DesktopWorkspaceResumeGroup =>
+      row.id === group.id ? { id: row.id, title: row.title, sessions: [...row.sessions, session] } : row);
+    return { version: snapshot.version, origin: snapshot.origin, scope: snapshot.scope,
+      workspaceId: snapshot.workspaceId, sessionId: saved, groups: groups, messages: [] };
+  }
+
   private restoreLocalWorkspacePreview(lastPanel: string = 'session'): void {
     this.setLocalWorkspaceResumePage(lastPanel);
     const origin = this.validatedLocalResumeOrigin();
     const context = this.getUIContext().getHostContext();
     if (!origin || !this.startupLocalScope || context === undefined || this.hostUrl || lastPanel !== 'session' ||
       this.hostError || this.nativeHandoff) { return; }
-    const snapshot = readDesktopLocalWorkspaceResume(context, origin, this.startupLocalScope);
+    const stored = readDesktopLocalWorkspaceResume(context, origin, this.startupLocalScope);
+    const snapshot = stored === undefined ? undefined :
+      this.localResumeWithSelectedBlank(stored, context, origin);
     this.localResumeBootstrap = snapshot;
     this.localWorkspaceResume = snapshot;
     if (this.canShowLocalWorkspaceResume()) { this.readPreviewSkin(snapshot); }
@@ -7581,8 +7606,10 @@ struct DesktopWorkspace {
         [active, ...group.sessions.filter((session: SessionListItem): boolean => session.id !== active.id)];
       for (const session of candidates) {
         if (known.size >= DESKTOP_RESUME_SESSION_LIMIT) { break; }
-        if (session.blank || this.archivedIds.has(session.id) || known.has(session.id) ||
-          desktopSubagentFromSummary(session) !== undefined) { continue; }
+        // The selected blank new-session keeps its seed so cold start can show an editable
+        // composer immediately; other blank drafts stay out of the sidebar snapshot.
+        if ((session.blank && session.id !== this.sessionId) || this.archivedIds.has(session.id) ||
+          known.has(session.id) || desktopSubagentFromSummary(session) !== undefined) { continue; }
         const title = desktopWorkspaceResumeText(session.title ||
           this.accessibilityLabel($r('app.string.desktop_experiment_unnamed')), DESKTOP_RESUME_TITLE_CHARS);
         if (!title) { continue; }
@@ -7693,7 +7720,7 @@ struct DesktopWorkspace {
     if ((snapshot.workspaces.length === 0 && snapshot.sessions.length === 0) ||
       (workspace && !snapshot.workspaces.some((row: DesktopWorkspaceRow): boolean => row.id === workspace)) ||
       (selected && (this.archivedIds.has(selected) ||
-        !snapshot.sessions.some((row: SessionListItem): boolean => row.id === selected && !row.blank &&
+        !snapshot.sessions.some((row: SessionListItem): boolean => row.id === selected &&
           desktopSubagentFromSummary(row) === undefined)))) {
       this.discardStoredLocalResume();
     }
