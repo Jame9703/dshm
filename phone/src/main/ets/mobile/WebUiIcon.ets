@@ -270,6 +270,8 @@ export struct WebUiIcon {
   @Prop iconSize: number = 16;
   @Prop color: string = '#000000';
   @Prop strokeWidth: number = 1.2;
+  // WebUI uses the same paths for the outline and filled rating icons.
+  @Prop filled: boolean = false;
 
   private glyphScale(): number {
     const box: number = this.glyph === WebUiGlyph.REMOTE_CONNECTION ? 14 : (this.glyph === WebUiGlyph.SKILL ? 17 : 16);
@@ -377,9 +379,9 @@ export struct WebUiIcon {
           Path().commands(SHARE_ARROW_HEAD).fillOpacity(0).stroke(this.color)
           Path().commands(SHARE_TRAY).fillOpacity(0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.DISLIKE) {
-          Path().commands(DISLIKE_0).fillOpacity(0).stroke(this.color)
+          Path().commands(DISLIKE_0).fill(this.color).fillOpacity(this.filled ? 1 : 0).stroke(this.color)
         } else if (this.glyph === WebUiGlyph.FEEDBACK) {
-          Path().commands(FEEDBACK_LIKE_OUTLINE).fillOpacity(0).stroke(this.color)
+          Path().commands(FEEDBACK_LIKE_OUTLINE).fill(this.color).fillOpacity(this.filled ? 1 : 0).stroke(this.color)
         } else {
           Path().commands(SHIELD_OUTLINE).fillOpacity(0).stroke(this.color)
         }

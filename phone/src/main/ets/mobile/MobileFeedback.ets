@@ -1,4 +1,5 @@
 /** 会话和回复反馈均只在确认后写入，关闭/切换会话不回放请求。 */
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { MobileSheetActions } from './MobileSheetActions';
 import { LengthMetrics } from '@kit.ArkUI';
 import { FEEDBACK_CATEGORIES } from 'appstate';
@@ -10,6 +11,7 @@ import { Light, accentTint, dangerTint } from './MobileTheme';
 export struct MobileFeedback {
   @Prop sessionLevel: boolean = false;
   @Prop original: FeedbackRow;
+  @Prop choice: string = '';
   @Prop hostLabel: string = '';
   @Prop canSubmit: boolean = false;
   send: (row: FeedbackRow, withdraw: boolean) => Promise<string> =
@@ -24,7 +26,8 @@ export struct MobileFeedback {
 
   aboutToAppear(): void {
     this.mounted = true;
-    this.rating = this.original.rating;
+    this.rating = !this.sessionLevel && (this.choice === 'positive' || this.choice === 'negative')
+      ? this.choice : this.original.rating;
     this.note = this.original.note;
     this.category = this.original.category;
   }
@@ -84,9 +87,10 @@ export struct MobileFeedback {
   }
 
   @Builder
-  RatingChoice(value: string, label: Resource, icon: Resource) {
+  RatingChoice(value: string, label: Resource, icon: WebUiGlyph) {
     Row({ space: 8 }) {
-      SymbolGlyph(icon).fontSize(18).fontColor([this.rating === value ? Light.ACCENT : Light.TEXT_SECONDARY])
+      WebUiIcon({ glyph: icon, iconSize: 17, filled: this.rating === value,
+        color: this.rating === value ? Light.ACCENT : Light.TEXT_SECONDARY })
       Text(label)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
@@ -100,17 +104,17 @@ export struct MobileFeedback {
     .accessibilitySelected(this.rating === value)
     .backgroundColor(this.rating === value ? Light.ACCENT_SOFT : Light.PRESS_BG)
     .stateStyles({ pressed: { .opacity(0.7) } })
-    .onClick((): void => { this.rating = value; })
+    .onClick((): void => { this.rating = value; this.status = ''; })
   }
 
   build() {
     Column({ space: 12 }) {
       Scroll() {
-        Column({ space: 16 }) {
+        Column({ space: 12 }) {
           if (!this.sessionLevel) {
             Row({ space: 10 }) {
-              this.RatingChoice('positive', $r('app.string.mobile_feedback_good'), $r('sys.symbol.hand_thumbsup'))
-              this.RatingChoice('negative', $r('app.string.mobile_feedback_bad'), $r('sys.symbol.hand_thumbsdown'))
+              this.RatingChoice('positive', $r('app.string.mobile_feedback_good'), WebUiGlyph.FEEDBACK)
+              this.RatingChoice('negative', $r('app.string.mobile_feedback_bad'), WebUiGlyph.DISLIKE)
             }
             .width('100%')
           }
@@ -126,18 +130,18 @@ export struct MobileFeedback {
                 .padding({ left: 13, right: 13 })
                 .height(37)
                 .accessibilitySelected(this.category === item.id)
-                .onClick((): void => { this.category = this.category === item.id ? '' : item.id; })
+                .onClick((): void => { this.category = this.category === item.id ? '' : item.id; this.status = ''; })
             }, (item: FeedbackCategory) => item.id)
           }
           .width('100%')
           TextArea({ text: this.note, placeholder: $r('app.string.mobile_feedback_note') })
-            .height(98)
+            .height(86)
             .fontSize(15)
             .fontColor(Light.TEXT)
             .placeholderColor(Light.TEXT_TERTIARY)
             .backgroundColor(Light.PRESS_BG)
             .borderRadius(16)
-            .onChange((value: string): void => { this.note = value; })
+            .onChange((value: string): void => { this.note = value; this.status = ''; })
           Text(this.sessionLevel ? $r('app.string.mobile_session_feedback_notice', this.hostLabel)
             : $r('app.string.mobile_feedback_notice', this.hostLabel))
             .fontSize(12)

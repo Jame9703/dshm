@@ -1668,6 +1668,7 @@ export struct MobileShell {
   private toolDetailReturnRaw: boolean = false;
   private toolDetailReturnHeight: number = 0;
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
+  private feedbackChoice: string = '';
   private feedbackTicket: number = 0;
   private feedbackSession: string = '';
   private feedbackGeneration: number = -1;
@@ -8717,6 +8718,7 @@ export struct MobileShell {
     this.clearReasoningPreview();
     this.feedbackTicket++;
     this.selectedFeedback = undefined;
+    this.feedbackChoice = '';
     this.feedbackSession = '';
     this.feedbackDraft = undefined;
     this.feedbackDraftVersion = -1;
@@ -18955,14 +18957,14 @@ export struct MobileShell {
     return part?.kind === 'text' && !part.item.streaming ? part.item.feedbackMessageId ?? '' : '';
   }
 
-  private async openMessageFeedback(entry: ConversationEntry): Promise<void> {
+  private async openMessageFeedback(entry: ConversationEntry, rating: string): Promise<void> {
     const id: string = this.feedbackTarget(entry);
     const generation: number = this.connectGeneration;
     const owner: string = this.composerKey;
-    const ticket: number = ++this.feedbackTicket;
-    if (!id || !this.messageSessionCurrent(owner, generation) || this.sheet) {
+    if (!id || !this.cachedEntries.includes(entry) || !this.messageSessionCurrent(owner, generation) || this.sheet) {
       return;
     }
+    const ticket: number = ++this.feedbackTicket;
     if (this.hub.snapshot().feedbackRevision < 0) {
       await this.hub.refreshFeedback();
     }
@@ -18980,6 +18982,7 @@ export struct MobileShell {
     this.feedbackGeneration = generation;
     const existing: FeedbackRow | undefined = this.hub.feedbackOf(id);
     const initial: FeedbackRow = { messageId: id, rating: '', category: '', version: '', note: '' };
+    this.feedbackChoice = rating;
     this.selectedFeedback = existing ?? initial;
     this.notice = '';
     this.showSheet('replyFeedback');
@@ -19086,6 +19089,28 @@ export struct MobileShell {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private replyActionWidth(): number {
+    return this.shellWidth < 370 ? 30 : (this.shellWidth < 410 ? 33 : 36);
+  }
+
+  @Builder
+  ReplyRatingButton(entry: ConversationEntry, rating: string, glyph: WebUiGlyph, label: Resource) {
+    Button({ type: ButtonType.Circle }) {
+      WebUiIcon({
+        glyph: glyph, iconSize: 17,
+        filled: this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === rating,
+        color: this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === rating ? Light.ACCENT : this.wallSecondary()
+      })
+    }
+    .width(this.replyActionWidth())
+    .height(36)
+    .focusOnTouch(false)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(label)
+    .accessibilitySelected(this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === rating)
+    .onClick((): void => { this.openMessageFeedback(entry, rating).catch((_err: Object) => {}); })
+  }
+
   @Builder
   AssistantTurnCard(entry: ConversationEntry) {
     Column({ space: 6 }) {
@@ -19181,11 +19206,12 @@ export struct MobileShell {
         })
       }, (card: SessionActionCard): string => JSON.stringify([card.cardId, card.phase, card.application, card.pendingBuilds]))
       if (!entry.streaming && entry.body.length > 0) {
-        Row({ space: this.shellWidth < 360 ? 1 : 4 }) {
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+          space: { main: LengthMetrics.vp(this.shellWidth < 370 ? 1 : 2) } }) {
           Button({ type: ButtonType.Circle }) {
             WebUiIcon({ glyph: WebUiGlyph.COPY, iconSize: 17, color: this.wallSecondary() })
           }
-          .width(this.shellWidth < 360 ? 31 : 36)
+          .width(this.replyActionWidth())
           .height(36)
           .backgroundColor(Color.Transparent)
           .accessibilityText($r('app.string.chat_copy_reply'))
@@ -19201,7 +19227,7 @@ export struct MobileShell {
               })
             }
           }
-          .width(this.shellWidth < 360 ? 31 : 36)
+          .width(this.replyActionWidth())
           .height(36)
           .backgroundColor(Color.Transparent)
           .accessibilityText(this.readingEntryId === entry.id ? $r('app.string.chat_read_stop') : $r('app.string.chat_read'))
@@ -19209,7 +19235,7 @@ export struct MobileShell {
           Button({ type: ButtonType.Circle }) {
             WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 17, color: this.wallSecondary(), strokeWidth: 1.13 })
           }
-          .width(this.shellWidth < 360 ? 31 : 36)
+          .width(this.replyActionWidth())
           .height(36)
           .backgroundColor(Color.Transparent)
           .accessibilityText($r('app.string.chat_share'))
@@ -19218,7 +19244,7 @@ export struct MobileShell {
             Button({ type: ButtonType.Circle }) {
               WebUiIcon({ glyph: WebUiGlyph.FORK, iconSize: 17, color: this.wallSecondary() })
             }
-            .width(this.shellWidth < 360 ? 31 : 36)
+            .width(this.replyActionWidth())
             .height(36)
             .focusOnTouch(false)
             .backgroundColor(Color.Transparent)
@@ -19228,19 +19254,8 @@ export struct MobileShell {
             })
           }
           if (this.feedbackTarget(entry)) {
-            Button({ type: ButtonType.Circle }) {
-              WebUiIcon({
-                glyph: this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === 'negative' ? WebUiGlyph.DISLIKE : WebUiGlyph.FEEDBACK,
-                iconSize: 17,
-                color: this.snap.feedbackRatings.has(this.feedbackTarget(entry)) ? Light.ACCENT : this.wallSecondary()
-              })
-            }
-            .width(this.shellWidth < 360 ? 31 : 36)
-            .height(36)
-            .focusOnTouch(false)
-            .backgroundColor(Color.Transparent)
-            .accessibilityText($r('app.string.mobile_feedback_title'))
-            .onClick((): void => { this.openMessageFeedback(entry).catch((_err: Object) => {}); })
+            this.ReplyRatingButton(entry, 'positive', WebUiGlyph.FEEDBACK, $r('app.string.mobile_feedback_good'))
+            this.ReplyRatingButton(entry, 'negative', WebUiGlyph.DISLIKE, $r('app.string.mobile_feedback_bad'))
           }
           if (this.replyUsage(entry) > 0) {
             Button() {
@@ -19248,8 +19263,9 @@ export struct MobileShell {
                 WebUiIcon({ glyph: WebUiGlyph.USAGE, iconSize: 17, color: this.wallSecondary() })
                 Text(this.replyUsageLabel(this.replyUsage(entry)))
                   .fontSize(12).fontWeight(500).fontColor(this.wallSecondary())
+                  .minFontSize(10).maxFontSize(12)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 58 })
+                  .constraintSize({ maxWidth: 48 })
               }
             }
             .height(36)
@@ -19270,7 +19286,8 @@ export struct MobileShell {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .fontColor(this.hasWallpaper() ? this.wallSecondary() : Light.TEXT_TERTIARY)
               .maxLines(1)
-              .layoutWeight(1)
+              .constraintSize({ minWidth: 55 })
+              .flexGrow(1)
               .textAlign(TextAlign.End)
           }
         }
@@ -32071,6 +32088,7 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'replyFeedback' && this.selectedFeedback !== undefined) {
         MobileFeedback({
+          choice: this.feedbackChoice,
           original: this.selectedFeedback,
           hostLabel: this.activeHostLabel(),
           canSubmit: this.feedbackRevision === this.snap.feedbackRevision && this.feedbackGeneration === this.connectGeneration,

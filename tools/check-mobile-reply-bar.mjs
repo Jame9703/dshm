@@ -12,6 +12,23 @@ function check(source) {
   assert.ok(card);
   const bar = card.slice(card.indexOf("if (!entry.streaming && entry.body.length > 0)"));
   assert.ok(!bar.includes('Text(entry.model)'));
+  assert.ok(bar.includes("this.ReplyRatingButton(entry, 'positive', WebUiGlyph.FEEDBACK"));
+  assert.ok(bar.includes("this.ReplyRatingButton(entry, 'negative', WebUiGlyph.DISLIKE"));
+  assert.ok(source.includes('this.openMessageFeedback(entry, rating)'));
+  assert.ok(source.includes('choice: this.feedbackChoice,') && source.includes('this.feedbackChoice = rating;'));
+  assert.ok(source.includes('.accessibilitySelected(this.snap.feedbackRatings.get(this.feedbackTarget(entry)) === rating)'));
+  assert.ok(bar.includes('wrap: FlexWrap.Wrap') && bar.includes('.constraintSize({ minWidth: 55 })'));
+  const size=source.match(/^  private replyActionWidth\([\s\S]*?^  \}/m)[0];
+  const layout=runInNewContext(stripTypeScriptTypes('new class {\n'+size+'\n}'));
+  const usageMax=Number(bar.match(/Text\(this\.replyUsageLabel[\s\S]*?maxWidth: (\d+)/)?.[1]);
+  assert.ok(usageMax>=40);
+  for (const width of [320,360,390,430]) {
+    layout.shellWidth=width;
+    const gap=width<370 ? 1 : 2;
+    const buttons=6*layout.replyActionWidth()+6*gap+17+4+usageMax+12;
+    assert.ok(buttons<=width-40,'icons and usage fit '+width);
+    if(width>=390) assert.ok(buttons+55+gap<=width-40,'timestamp fits '+width);
+  }
   assert.match(bar, /if \(this\.replyUsage\(entry\) > 0\) \{[\s\S]*?WebUiGlyph.USAGE[\s\S]*?this.openReplyUsage\(entry\)/);
   assert.ok(bar.includes('this.shareAssistantText(entry)'));
   assert.ok(bar.includes('Text(messageTime(entry.at))'));

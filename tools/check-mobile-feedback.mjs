@@ -268,6 +268,29 @@ function verifyConfirmation(source) {
     prompt.secondaryButton.action();
     assert.deepEqual(requests, [[{ ...empty, category: 'other' }, false]]);
   }
+  for (const choice of ['positive','negative']) {
+    for (const original of [{...draft,rating:''},first,changed]) {
+      const requests=[];
+      let prompt;
+      const dialog=Object.assign(new Dialog(),{
+        original:{...original}, choice, canSubmit:true, hostLabel:'test-host',
+        getUIContext:()=>({showAlertDialog(value){prompt=value;}}),
+        async send(row,remove){requests.push([plain(row),remove]);return 'feedback.saved';}
+      });
+      dialog.aboutToAppear();
+      assert.equal(dialog.rating,choice);
+      assert.equal(dialog.changed(),choice!==original.rating);
+      assert.equal(dialog.note,original.note);
+      assert.equal(dialog.category,original.category);
+      assert.deepEqual(dialog.original,original);
+      dialog.confirmFeedback(choice===original.rating);
+      prompt.primaryButton.action();
+      assert.equal(requests.length,0,'rating pick and cancellation must never write');
+      dialog.confirmFeedback(choice===original.rating);
+      prompt.secondaryButton.action();
+      assert.deepEqual(requests,[[{...original,rating:choice},choice===original.rating]]);
+    }
+  }
   for (const withdraw of [false, true]) {
     const requests = [];
     let prompt;
@@ -304,10 +327,49 @@ function verifyConfirmation(source) {
   }
 }
 
+async function verifyReplyChoice(shell) {
+  const code=['class Page {',extract(shell,'feedbackTarget',true),extract(shell,'openMessageFeedback',true),'}','new Page()'].join('\n');
+  const view=runInNewContext(stripTypeScriptTypes(code));
+  const item={feedbackMessageId:id,streaming:false};
+  const entry={parts:[{kind:'text',item}]};
+  const pending=[], opened=[];
+  const snapshot={feedbackRevision:-1,trajectory:[item]};
+  Object.assign(view,{
+    composerKey:'host/session',composerSession:'session',connectGeneration:7,feedbackTicket:0,
+    cachedEntries:[entry],sheet:'',snap:snapshot,flushSnapshotNow(){},
+    messageSessionCurrent(key,generation){return key===this.composerKey && generation===this.connectGeneration;},
+    showSheet(name){opened.push(name);},
+    hub:{snapshot:()=>snapshot,feedbackOf:()=>first,refreshFeedback:()=>new Promise(done=>pending.push(done))}
+  });
+  await view.openMessageFeedback({...entry},'positive');
+  const old=view.openMessageFeedback(entry,'positive');
+  const latest=view.openMessageFeedback(entry,'negative');
+  snapshot.feedbackRevision=3;
+  pending[0]();
+  await old;
+  assert.deepEqual(opened,[]);
+  pending[1]();
+  await latest;
+  assert.deepEqual(opened,['replyFeedback']);
+  assert.equal(view.feedbackChoice,'negative');
+  assert.equal(view.selectedFeedback,first);
+  assert.equal(view.selectedFeedback.rating,'positive');
+  snapshot.feedbackRevision=-1;
+  const lost=view.openMessageFeedback(entry,'positive');
+  view.composerKey='other';
+  snapshot.feedbackRevision=4;
+  pending[2]();
+  await lost;
+  assert.equal(opened.length,1);
+}
+const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+await verifyReplyChoice(shell);
 const panel = read('phone/src/main/ets/mobile/MobileFeedback.ets');
 verifyConfirmation(panel);
 await verify(hub);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verifyReplyChoice(shell.replace('this.feedbackChoice = rating;', "this.feedbackChoice = '';")),assert.AssertionError);
+  assert.throws(() => verifyConfirmation(panel.replace('? this.choice : this.original.rating','? this.original.rating : this.original.rating')),assert.AssertionError);
   assert.throws(() => verifyConfirmation(panel.replaceAll('!this.mounted', 'false')), { name: 'AssertionError' });
   for (const [before, after] of [
     ["getString(event, 'surfaceOp') === 'append'", 'true'],
