@@ -42,6 +42,50 @@ async function run(model) {
       questions: [question('first'), question('second'), question('third')], ...patch };
     return create(item).attach(item, host, storage, ready);
   }
+  const review=(call='C',detail='Plan text',host='',sessionId='S',extra={})=>{
+    const q={...question('plan-review'),planReview:true,detail,approveLabel:'Red',canSkip:false};
+    const raw=JSON.stringify({questions:[{id:q.id,detail,intent:{kind:'plan-review',callId:call,approve:'Red'}}]});
+    return mount({sessionId,questions:[q],questionCallId:undefined,raw,...extra},host);
+  };
+  const old=review();
+  old.edit('  Keep my revision  ');
+  assert.equal(db.size,0,'plan text never enters persistent question cache');
+  assert.equal(review('C','Plan text','remote').custom,'');
+  assert.equal(review('C','Plan text','','other').custom,'');
+  const next=review();
+  assert.equal(next.custom,'  Keep my revision  ');
+  assert.equal(next.selected.length,0);
+  next.edit('more recent');
+  old.edit('stale');
+  const recent=review();
+  assert.equal(recent.custom,'more recent');
+  await recent.submit(async()=>false);
+  const retry=review();
+  assert.equal(retry.custom,'more recent');
+  await retry.submit(async values=>{
+    assert.deepEqual(structuredClone(values),[{id:'plan-review',selected:[],custom:'more recent'}]);
+    return true;
+  });
+  assert.equal(review().custom,'');
+  const picked=review();
+  picked.toggle('Red');
+  assert.equal(picked.selected.length,1);
+  assert.equal(review().selected.length,0,'approval is never restored');
+  review().edit('do not cross revisions');
+  assert.equal(review('D').custom,'');
+  assert.equal(review().custom,'');
+  review().edit('prior');
+  assert.equal(review('C','Updated plan').custom,'');
+  review().edit('discard');
+  assert.equal(review('C','Plan text','','S',{raw:'invalid'}).custom,'');
+  assert.equal(review().custom,'');
+  review().edit('sk-'+'1'.repeat(31));
+  assert.equal(review().custom,'');
+  const cancelled=review();
+  cancelled.edit('cancel test');
+  await cancelled.cancel(async()=>true);
+  assert.equal(review().custom,'');
+  assert.equal(db.size,0);
   // The local host is represented by an empty string in MobileShell.
   const local = mount({}, '');
   local.edit('local only');
@@ -111,7 +155,8 @@ async function run(model) {
 await run(source);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verify(shell.replace('this.composerHost, this.questionStore', 'this.questionStore')));
-  for (const [old, replacement] of [['[item.sessionId, call]', '[call]'], ['[item.sessionId, call]', '[item.sessionId]'],
+  for (const [old, replacement] of [['prior.call === call','true'],['prior.detail === detail','true'],
+    ['[host, item.sessionId]', '[item.sessionId]'], ['[item.sessionId, call]', '[call]'], ['[item.sessionId, call]', '[item.sessionId]'],
     ['!!q.approvalKind', 'false'], ["this.saveProgress?.('');", ''], ['needsMask(text) ?', 'false ?']]) {
     await assert.rejects(() => run(source.replace(old, replacement)), assert.AssertionError);
   }

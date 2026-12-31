@@ -107,6 +107,54 @@ function initialAnswer(question: PendingQuestion): SavedQuestion {
   return { selected: selected, custom: '', skipped: false, remember: false };
 }
 
+interface ReviewIntent {
+  kind?: string;
+  callId?: string;
+  approve?: string;
+}
+
+interface ReviewPrompt {
+  id?: string;
+  detail?: string;
+  intent?: ReviewIntent;
+}
+
+interface ReviewRequest {
+  questions?: ReviewPrompt[];
+}
+
+// Plan review uses intent.callId, not wait.callId. Do not change the Hub's
+// delivery identity or treat this as a resumable tool authorization.
+export function reviewCallId(item: PendingItem): string {
+  const question = item.questions?.[0];
+  if (!question?.planReview || item.questions?.length !== 1 || question.id !== 'plan-review' ||
+    question.approvalKind || question.multiSelect || !question.allowFreeText || !question.detail ||
+    !item.raw || item.raw.length > 262144) { return ''; }
+  try {
+    const request: ReviewRequest = JSON.parse(item.raw);
+    if (!Array.isArray(request?.questions) || request.questions.length !== 1) { return ''; }
+    const raw = request.questions[0];
+    const id = raw?.intent?.callId;
+    if (raw?.id !== question.id || raw.detail !== question.detail || raw.intent?.kind !== 'plan-review' ||
+      !question.approveLabel || raw.intent.approve !== question.approveLabel ||
+      typeof id !== 'string' || !id.trim() || id.length > 512 || (item.questionCallId && item.questionCallId !== id)) {
+      return '';
+    }
+    return id;
+  } catch (_err) { return ''; }
+}
+
+interface ReviewMemo {
+  owner: string;
+  call: string;
+  detail: string;
+  text: string;
+}
+
+// Memory only. The store instance scopes notes to this shell's lifetime.
+// A new delivery replaces the writer, so a late callback cannot erase newer edits.
+const reviewMemos: WeakMap<MobileDraftStore, ReviewMemo[]> = new WeakMap<MobileDraftStore, ReviewMemo[]>();
+
 @Observed
 export class MobileQuestionDraft {
   questions: PendingQuestion[] = [];
@@ -127,6 +175,12 @@ export class MobileQuestionDraft {
 
   // Host call IDs survive re-delivery. Local card IDs, question titles and event IDs do not.
   attach(item: PendingItem, host: string, store?: MobileDraftStore, opening?: Promise<void>): MobileQuestionDraft {
+    if (this.questions.length === 1 && this.questions[0].planReview) {
+      if (!this.saveProgress && !this.changed && store && item.sessionId && typeof host === 'string') {
+        this.attachReview(item, host, store);
+      }
+      return this;
+    }
     const call = item.questionCallId;
     if (this.saveProgress || this.changed || typeof host !== 'string' || !item.sessionId || !call?.trim() || !store ||
       !this.questions.length || this.questions.some((q: PendingQuestion): boolean =>
@@ -143,6 +197,27 @@ export class MobileQuestionDraft {
     if (opening) { opening.then(load).catch((_err: Object): void => {}); }
     else { load(); }
     return this;
+  }
+
+  private attachReview(item: PendingItem, host: string, store: MobileDraftStore): void {
+    const owner = JSON.stringify([host, item.sessionId]);
+    const notes: ReviewMemo[] = reviewMemos.get(store) ?? [];
+    const index = notes.findIndex((memo: ReviewMemo): boolean => memo.owner === owner);
+    const prior = index < 0 ? undefined : notes.splice(index, 1)[0];
+    const call = reviewCallId(item);
+    if (!call) { return; }
+    const detail = this.questions[0].detail;
+    const memo: ReviewMemo = {
+      owner: owner, call: call, detail: detail,
+      text: prior && prior.call === call && prior.detail === detail ? prior.text : ''
+    };
+    notes.push(memo);
+    if (notes.length > 16) { notes.shift(); }
+    reviewMemos.set(store, notes);
+    this.custom = memo.text;
+    this.saveProgress = (value: string): void => {
+      memo.text = value.length <= 65536 && !needsMask(value) ? value : '';
+    };
   }
 
   private loadProgress(text: string): void {
@@ -178,6 +253,10 @@ export class MobileQuestionDraft {
   checkpoint(): void {
     this.changed = true;
     if (!this.saveProgress || this.submitting) { return; }
+    if (this.questions.length === 1 && this.questions[0].planReview) {
+      this.saveProgress(this.custom);
+      return;
+    }
     this.store();
     const progress: QuestionProgress = {
       index: this.index, wait: this.takingTime, answers: this.saved,
@@ -381,6 +460,7 @@ export struct MobileQuestionCard {
   @Prop planHeaderProvided: boolean = false;
   reviewFocus: (focused: boolean) => void = (_focused: boolean): void => {};
   reviewGrew: () => void = (): void => {};
+  reviewMeasured: (height: number) => void = (_height: number): void => {};
   @Prop bodySize: number = 15;
   @Prop codeSize: number = 13;
   @Prop bodyFamily: string = '';
@@ -1080,6 +1160,9 @@ export struct MobileQuestionCard {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .onAreaChange((_old: Area, area: Area): void => {
+      if (this.planHeaderProvided) { this.reviewMeasured(Number(area.height)); }
+    })
   }
 
   build() {

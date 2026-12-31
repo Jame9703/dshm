@@ -273,7 +273,7 @@ import type { MobileFileResult, MobileFileResultRow } from './MobileFileResult';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
-import { MobileQuestionCard, questionDraftFor } from './MobileQuestionCard';
+import { MobileQuestionCard, questionDraftFor, reviewCallId } from './MobileQuestionCard';
 import { replyFileIndex } from './MobileReplyFiles';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
@@ -1607,6 +1607,8 @@ export struct MobileShell {
   @State private planPreviewBodyHeight: number = 0;
   @State private planPreviewFinding: boolean = false;
   @State private planReviewBodyHeight: number = 0;
+  @State private planDecisionHeight: number = 0;
+  private planDecisionKey: string = '';
   @State private planReviewFinding: boolean = false;
   private planReviewTicket: number = 0;
   /** 思考过程浮窗：只读文本快照，绑定会话/主机/连接代际与票据；不持有轨迹条目，落盘替换对象不关闭。 */
@@ -16721,7 +16723,8 @@ export struct MobileShell {
       !questions || questions.length !== 1 || !questions[0].planReview) { return; }
     const text = questions[0].detail;
     if (!text || (text.length <= 180 && text.split('\n').length <= 6)) { return; }
-    const identity = item.questionCallId ? 'call:' + item.questionCallId : 'request:' + item.id;
+    const call = item.raw ? reviewCallId(item) : item.questionCallId;
+    const identity = call ? 'call:' + call : 'request:' + item.id;
     const scope = JSON.stringify([this.activeHostId, item.sessionId, identity]);
     if (this.openedPlanReviews.includes(scope)) { return; }
     this.openedPlanReviews.push(scope);
@@ -16843,6 +16846,12 @@ export struct MobileShell {
       if (text.length <= 180 && text.split('\n').length <= 6) {
         const base = this.shellWidth >= 360 && text.length <= 120 ? 350 : 378;
         return base + Math.min(124, Math.max(Math.ceil(text.length / 20), text.split('\n').length) * 22);
+      }
+      // The review form stays mounted below the full-text page. Its natural
+      // height excludes the sheet header, padding and fixed action buttons.
+      if (this.planDecisionKey === this.pendingSheetKey && this.planDecisionHeight > 0) {
+        const total = this.planDecisionHeight + 208;
+        if (total < this.shellHeight - 36) { return total; }
       }
     }
     let height: number = 390;
@@ -17229,6 +17238,12 @@ export struct MobileShell {
             if (focused) { this.keepReviewActionsVisible(); }
           },
           reviewGrew: (): void => { this.keepReviewActionsVisible(); },
+          reviewMeasured: (height: number): void => {
+            const key = this.pendingSheetItemKey(item);
+            if (!this.pendingSheetVisible || key !== this.pendingSheetKey || !Number.isFinite(height) || height <= 0) { return; }
+            this.planDecisionKey = key;
+            this.planDecisionHeight = Math.ceil(height);
+          },
           waitVisible: this.detailOpen && this.appForegroundActive && this.pendingSheetVisible,
           watchWait: (update: (state: string, seconds: number) => void): QuestionWait | undefined =>
             this.hub.watchQuestionWait(item, update),

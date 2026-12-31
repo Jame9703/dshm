@@ -153,7 +153,9 @@ function scalarFields(source) {
 
 function compileSheet(source) {
   const names = collectMethods(source, SHEET_METHODS);
-  const code = 'class Shell {\n' + scalarFields(source).join('\n') + '\n' +
+  const callId = read('phone/src/main/ets/mobile/MobileQuestionCard.ets')
+    .match(/export function reviewCallId\([\s\S]*?^}/m)[0].replace('export ', '');
+  const code = callId + '\nclass Shell {\n' + scalarFields(source).join('\n') + '\n' +
     names.map(name => methodBlock(source, name)).join('\n') + '\n}\nShell';
   return runInNewContext(stripTypeScriptTypes(code), {
     PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
@@ -202,6 +204,21 @@ function makeState(Shell, overrides = {}) {
 }
 
 function verifySheetState(Shell) {
+  const detail = 'long plan '.repeat(25);
+  const redelivered = (id,callId)=>question(id,{
+    raw:JSON.stringify({questions:[{id:'plan-review',detail,intent:{kind:'plan-review',approve:'Approve',callId}}]}),
+    questions:[{id:'plan-review',detail,planReview:true,allowFreeText:true,approveLabel:'Approve'}]
+  });
+  const flow = makeState(Shell,{snap:{pending:[redelivered('first','call1')]}});
+  flow.syncPendingSheet();
+  assert.ok(flow.pendingReviewKey);
+  flow.pendingReviewKey='';
+  setPending(flow,[redelivered('replacement','call1')]);
+  flow.syncPendingSheet();
+  assert.equal(flow.pendingReviewKey,'','same plan call must not reopen the full text');
+  setPending(flow,[redelivered('revised','call2')]);
+  flow.syncPendingSheet();
+  assert.ok(flow.pendingReviewKey);
   const pendingPlan = question('p1', {questionCallId:'c1', questions:[{planReview:true,detail:'long plan '.repeat(25)}]});
   const plan = makeState(Shell, {snap:{pending:[pendingPlan]}});
   plan.syncPendingSheet();

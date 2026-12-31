@@ -50,6 +50,16 @@ function verify(text, question = card) {
   const originalHeight = ctl.pendingSheetHeight();
   ctl.shellWidth=390;
   assert.ok(ctl.pendingSheetHeight()<originalHeight);
+  const originalDetail=choice.detail;
+  choice.detail='plan'.repeat(50);
+  Object.assign(ctl,{planDecisionKey:'a',pendingSheetKey:'a',shellHeight:825,planDecisionHeight:465});
+  assert.equal(ctl.pendingSheetHeight(),673);
+  ctl.planDecisionKey='previous';
+  assert.equal(ctl.pendingSheetHeight(),1000);
+  ctl.planDecisionKey='a';
+  ctl.planDecisionHeight=1200;
+  assert.equal(ctl.pendingSheetHeight(),1000);
+  choice.detail=originalDetail;
   const q={title:'Pick a fruit', detail:'',choices:[{label:'Apple'},{label:'Pear'}]};
   const questions=[q,{...q}];
   ctl.pendingSheetItems=()=>[{kind:'q',questions}];
