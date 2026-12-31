@@ -224,14 +224,13 @@ export function judge(texts) {
     '选中项需有 14×14 尾部勾');
   req(/\.padding\(\{ left: 16, right: 16, top: 12, bottom: 12 \}\)/.test(menu), '项内边距应为 16/12');
   req(/\.borderRadius\(Radius\.M\)/.test(menu), '每项应为圆角卡片（Radius.M）');
-  req(/\.backgroundColor\(\(this\.presetPressedId === choice\.id \|\| this\.presetHoverId === choice\.id\) \?[\s\S]*?\$r\('app\.color\.desktop_surface_hover'\)/.test(menu),
-    '按下/悬停项需统一浅灰圆角底（desktop_surface_hover，与工作区下拉一致）');
+  req(/Button\(\{ type: ButtonType\.Normal, buttonStyle: ButtonStyleMode\.TEXTUAL \}\)/.test(menu),
+    '预设项需用 Button(type Normal, TEXTUAL) 包裹（与工作区下拉同款，按下色一致）');
+  req(/\.backgroundColor\(this\.presetHoverId === choice\.id \? \$r\('app\.color\.desktop_surface_hover'\) : Color\.Transparent\)/.test(menu),
+    '悬停项需浅灰圆角底（desktop_surface_hover，与工作区下拉一致）');
   req(/\.onHover\(\(hovering: boolean\): void => \{ this\.presetHoverId = hovering \? choice\.id : ''; \}\)/.test(menu),
     '需用 presetHoverId 记录悬停项');
-  req(/@State private presetPressedId: string = '';/.test(src) && /this\.presetPressedId = choice\.id;/.test(menu),
-    '需用 presetPressedId 记录按下态（触摸/鼠标按下变色）');
-  req(/\.onTouch\(\(event: TouchEvent\): void => \{[\s\S]*?TouchType\.Down[\s\S]*?TouchType\.Up[\s\S]*?\)/.test(menu),
-    '需用 onTouch 处理按下/抬起反馈');
+
 
   req(/import \{ desktopMenuOptions \} from '\.\/DesktopMenuOptions';/.test(src),
     '未引入工作区下拉同款材质来源 desktopMenuOptions');
@@ -317,8 +316,8 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, 'desktop_a11y_agent_preset_picker', 'desktop_agent_preset_standard'), /desktop_a11y_agent_preset_picker/],
     [PICKER, rep(PICKER, 'this.open = !this.open;\n            if (this.open) { this.load(); }', 'this.open = true;'), /onClick 需切换/],
     [PICKER, rep(PICKER, '.bindPopup(this.open, this.menuOptions())', ''), /bindPopup\(this\.open/],
-    [PICKER, rep(PICKER, "this.presetPressedId === choice.id || this.presetHoverId === choice.id", 'false'), /按下\/悬停项需统一/],
-    [PICKER, rep(PICKER, 'this.presetPressedId = choice.id;', ''), /按下态/],
+    [PICKER, rep(PICKER, "this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent", 'Color.Transparent'), /悬停项需浅灰/],
+    [PICKER, rep(PICKER, 'buttonStyle: ButtonStyleMode.TEXTUAL }) {\n          Row({ space: 8 })', 'buttonStyle: ButtonStyleMode.EMPHASIZED }) {\n          Row({ space: 8 })'), /Button\(type Normal, TEXTUAL\)/],
     [PICKER, rep(PICKER, "Image($r('app.media.dsh_dock_check')).width(14).height(14)", "Image($r('app.media.dsh_dock_check')).width(12).height(12)"), /尾部勾/],
     [PICKER, rep(PICKER, "import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_TYPE_BADGE_LINE/],
     [PICKER, rep(PICKER, '.padding({ left: 16, right: 16, top: 12, bottom: 12 })', '.padding({ left: 12, right: 12, top: 12, bottom: 12 })'), /项内边距应为 16\/12/],

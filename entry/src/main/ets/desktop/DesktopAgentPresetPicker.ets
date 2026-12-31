@@ -101,8 +101,7 @@ export struct DesktopAgentPresetPicker {
   @State private busy: boolean = false;
   @State private hovered: boolean = false;
   @State private presetHoverId: string = '';
-  /** 按下项：触摸/鼠标按下时也给 hover 色反馈（与工作区下拉按下观感一致）。 */
-  @State private presetPressedId: string = '';
+
 
   /** 复用工作区下拉的 popup 材质（desktopMenuOptions().systemMaterial），确保观感与其完全一致。 */
   private readonly panelMaterial = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
@@ -224,48 +223,44 @@ export struct DesktopAgentPresetPicker {
   }
 
 
-  // 参考 Windows 版 DSH 预设菜单：两行（标题白 / 描述灰）+ 行尾勾，每项是独立圆角卡片，
-  // 悬停/选中时浅灰圆角底（`desktop_surface_hover`），内边距 16/12、项间 4、面板 padding 8 圆角 16。
-  // Menu / MenuItem 无法做「每项圆角卡片」，故用 bindPopup 自绘浮层。
+  // Windows 版 DSH 预设菜单：两行（标题白 / 描述灰）+ 行尾勾，每项是独立圆角卡片。
+  // 每项用 Button(type Normal, TEXTUAL) 包裹——与左侧「选工作区」下拉的 WorkspaceRow 同款，
+  // 「按下色」直接复用 Button 的系统按压效果，从而与其完全一致；悬停仍用 desktop_surface_hover。
   @Builder
   private PresetPanel() {
     Column({ space: 4 }) {
       ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Text(desktopAgentPresetName(choice.id, choice.name))
-              .fontSize(Fs.SECONDARY).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontWeight(FontWeight.Regular)
-              .fontColor($r('app.color.desktop_surface_label_primary'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-            Text(displayDescription(choice))
-              .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_BADGE_LINE)
-              .fontColor($r('app.color.desktop_surface_label_caption'))
-              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          if (this.currentId() === choice.id) {
-            Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
-              .colorFilter($r('app.color.desktop_surface_label_primary')).draggable(false).flexShrink(0)
-          }
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text(desktopAgentPresetName(choice.id, choice.name))
+                .fontSize(Fs.SECONDARY).lineHeight(DESKTOP_TYPE_SMALL_LINE).fontWeight(FontWeight.Regular)
+                .fontColor($r('app.color.desktop_surface_label_primary'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Text(displayDescription(choice))
+                .fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_BADGE_LINE)
+                .fontColor($r('app.color.desktop_surface_label_caption'))
+                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            if (this.currentId() === choice.id) {
+              Image($r('app.media.dsh_dock_check')).width(14).height(14).supportSvg2(true)
+                .colorFilter($r('app.color.desktop_surface_label_primary')).draggable(false).flexShrink(0)
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
         }
-        .width('100%').alignItems(VerticalAlign.Center)
-        .constraintSize({ minHeight: 48 })
+        .width('100%').constraintSize({ minHeight: 48 })
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
         .borderRadius(Radius.M)
         .hoverEffect(HoverEffect.None)
-        .backgroundColor((this.presetPressedId === choice.id || this.presetHoverId === choice.id) ?
-          $r('app.color.desktop_surface_hover') : Color.Transparent)
+        .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
         .onHover((hovering: boolean): void => { this.presetHoverId = hovering ? choice.id : ''; })
-        .onTouch((event: TouchEvent): void => {
-          if (event.type === TouchType.Down) { this.presetPressedId = choice.id; }
-          else if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.presetPressedId = ''; }
-        })
         .onClick((): void => { this.select(choice); })
         .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
         .key('desktopAgentPreset-' + choice.id)
       }, (choice: DesktopAgentPresetChoice): string => choice.id)
     }
     .width(360).padding(8)
-    // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致），内容自身透明。
+    // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致）。
   }
 
 
