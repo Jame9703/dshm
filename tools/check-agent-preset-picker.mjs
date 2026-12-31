@@ -137,8 +137,10 @@ export function judge(texts) {
   // ── 度量 / 几何 ──────────────────────────────────────────────
   req(typeof tokensSrc === 'string' && /export const DESKTOP_TYPE_SMALL_LINE: number = 20;/.test(tokensSrc),
     'DesktopSurfaceTokens：缺少 DESKTOP_TYPE_SMALL_LINE = 20（13/20 行高档）');
-  req(/import \{ DESKTOP_RADIUS_LG, DESKTOP_TYPE_SMALL_LINE \} from '\.\/DesktopSurfaceTokens';/.test(src),
-    '未从 ./DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG 与 DESKTOP_TYPE_SMALL_LINE');
+  req(typeof tokensSrc === 'string' && /export const DESKTOP_TYPE_CAPTION_LINE: number = 16;/.test(tokensSrc),
+    'DesktopSurfaceTokens：缺少 DESKTOP_TYPE_CAPTION_LINE = 16（菜单描述 12/16 行高档）');
+  req(/import \{ DESKTOP_RADIUS_LG, DESKTOP_TYPE_CAPTION_LINE, DESKTOP_TYPE_SMALL_LINE \} from '\.\/DesktopSurfaceTokens';/.test(src),
+    '未从 ./DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG / DESKTOP_TYPE_CAPTION_LINE / DESKTOP_TYPE_SMALL_LINE');
   req(/\.fontSize\(Fs\.COMPACT\)/.test(caption), '主文字字号应使用 Fs.COMPACT（13）');
   req(/\.lineHeight\(DESKTOP_TYPE_SMALL_LINE\)/.test(caption),
     '主文字缺少行高 20（lineHeight(DESKTOP_TYPE_SMALL_LINE)）');
@@ -197,7 +199,7 @@ export function judge(texts) {
     '需保留 focusOnTouch(false) 并接入共享 focusBox(desktopFocusBox())（focus.css:2-13）');
   req(/import \{ desktopFocusBox \} from '\.\/DesktopFocus';/.test(src),
     '未导入共享 desktopFocusBox（DesktopFocus）');
-  req(/\.selectIcon\(true\)\.selected\(this\.currentId\(\) === choice\.id\)\s*\n\s*(?:\/\/[^\n]*\n\s*)?\.focusBox\(desktopFocusBox\(\)\)\.focusOnTouch\(false\)/.test(menu),
+  req(/\.key\('desktopAgentPreset-' \+ choice\.id\)[\s\S]*?\.focusBox\(desktopFocusBox\(\)\)\.focusOnTouch\(false\)/.test(menu),
     '预设菜单行缺少共享键盘焦点环（Menu.module.css:232-235 + focus.css:2-13）');
   req(/\.accessibilityGroup\(true\)/.test(chain), '需保留 accessibilityGroup(true)');
   req(/\.accessibilitySelected\(this\.open\)/.test(chain), '需保留 accessibilitySelected(this.open)');
@@ -209,8 +211,13 @@ export function judge(texts) {
     '需保留 bindMenu(this.open, this.PresetMenu, this.menuOptions())');
   req(/const options = desktopMenuOptions\(Placement\.BottomLeft, DESKTOP_RADIUS_LG\);\s*options\.onDisappear = \(\): void => \{ this\.closeMenu\(\); \};/.test(src),
     '需保留 desktopMenuOptions(Placement.BottomLeft, DESKTOP_RADIUS_LG) 外框 16 与 onDisappear closeMenu');
-  req(/ForEach\(this\.available\(\),[\s\S]*?MenuItem\(\{ content: desktopAgentPresetName\(choice\.id, choice\.name\), labelInfo: displayDescription\(choice\) \}\)[\s\S]*?\.key\('desktopAgentPreset-' \+ choice\.id\)\.selectIcon\(true\)\.selected\(this\.currentId\(\) === choice\.id\)[\s\S]*?\.onChange\(\(\): void => \{ this\.select\(choice\); \}\)/.test(menu),
-    '菜单项需保留可用预设过滤、名称/描述、选中态与 select 回调');
+  req(/MenuItem\(\{ content:[\s\S]*?this\.resourceText\(desktopAgentPresetName\(choice\.id, choice\.name\)\) \+ '\\n' \+[\s\S]*?this\.resourceText\(displayDescription\(choice\)\)/.test(menu),
+    '菜单项应为两行 content（名称 + 换行 + 描述，对齐 WebUI PresetPicker.tsx:113-118）');
+  req(/\.contentFont\(\{ size: Fs\.COMPACT \}\)/.test(menu), '菜单项字号应为 13（contentFont size Fs.COMPACT）');
+  req(/\.selectIcon\(true\)\.selected\(this\.currentId\(\) === choice\.id\)/.test(menu),
+    '菜单项需保留尾部勾与选中态（Menu.module.css .check）');
+  req(/\.key\('desktopAgentPreset-' \+ choice\.id\)[\s\S]*?\.onChange\(\(\): void => \{ this\.select\(choice\); \}\)/.test(menu),
+    '菜单项需保留 key 与 select 回调');
   req(/host\.call\('agentPresets\/select', \{ 'agentId': owner, 'agentPreset': choice\.id \}\)/.test(select),
     '需保留 agentPresets/select 写回协议');
   req(/if \(reply\.ok && typeof reply\.value === 'string' && reply\.value\) \{\s*this\.accepted = reply\.value;\s*\} else \{[\s\S]*?desktop_agent_preset_selection_failed/.test(select),
@@ -257,11 +264,11 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, '.padding({ left: 8, right: 8 })', '.padding({ left: 6, right: 6 })'), /左右内边距应为 8/],
     [PICKER, rep(PICKER, '.borderRadius(Radius.S)', '.borderRadius(Radius.M)'), /圆角应为 Radius\.S/],
     [PICKER, rep(PICKER, 'Row({ space: 4 })', 'Row({ space: 6 })'), /gap 应为 4/],
-    [PICKER, rep(PICKER, '.fontSize(Fs.COMPACT)', '.fontSize(Fs.SECONDARY)'), /字号应使用 Fs\.COMPACT/],
-    [PICKER, rep(PICKER, '.lineHeight(DESKTOP_TYPE_SMALL_LINE)', '.lineHeight(22)'), /行高 20/],
+    [PICKER, rep(PICKER, 'Text(this.currentName()).fontSize(Fs.COMPACT)', 'Text(this.currentName()).fontSize(Fs.SECONDARY)'), /字号应使用 Fs\.COMPACT/],
+    [PICKER, rep(PICKER, 'Text(this.currentName()).fontSize(Fs.COMPACT).lineHeight(DESKTOP_TYPE_SMALL_LINE)', 'Text(this.currentName()).fontSize(Fs.COMPACT).lineHeight(22)'), /行高 20/],
     [TOKENS, rep(TOKENS, 'export const DESKTOP_TYPE_SMALL_LINE: number = 20;', 'export const DESKTOP_TYPE_SMALL_LINE: number = 18;'), /DESKTOP_TYPE_SMALL_LINE = 20/],
     [PICKER, rep(PICKER, '.fontWeight(FontWeight.Medium)', '.fontWeight(FontWeight.Regular)'), /字重应为 500/],
-    [PICKER, rep(PICKER, '.maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })', '.maxLines(1)'), /截断链/],
+    [PICKER, rep(PICKER, '.maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })\n      .fontColor(this.captionColor', '.maxLines(1)\n      .fontColor(this.captionColor'), /截断链/],
     [PICKER, rep(PICKER, '.fontColor(this.captionColor($$.disabled)).flexShrink(1)', '.fontColor(this.captionColor($$.disabled))'), /截断链/],
     [PICKER, rep(PICKER, "$r('app.color.desktop_surface_label_primary')", "$r('sys.color.font_secondary')"), /主文字色应为 label-primary/],
     [PICKER, rep(PICKER, "$r('app.color.desktop_surface_label_tertiary')", "$r('sys.color.font_tertiary')"), /禁用色应为弱化档/],
@@ -287,12 +294,15 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, '.bindMenu(this.open, this.PresetMenu, this.menuOptions())', ''), /bindMenu\(this\.open/],
     [PICKER, rep(PICKER, 'desktopMenuOptions(Placement.BottomLeft, DESKTOP_RADIUS_LG)', 'desktopMenuOptions(Placement.TopLeft, DESKTOP_RADIUS_LG)'), /Placement\.BottomLeft/],
     [PICKER, rep(PICKER, 'desktopMenuOptions(Placement.BottomLeft, DESKTOP_RADIUS_LG)', 'desktopMenuOptions(Placement.BottomLeft)'), /DESKTOP_RADIUS_LG/],
-    [PICKER, rep(PICKER, "import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG/],
-    [PICKER, rep(PICKER, ".selectIcon(true).selected(this.currentId() === choice.id)", '.selected(this.currentId() === choice.id)'), /菜单项需保留/],
+    [PICKER, rep(PICKER, "import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_CAPTION_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_CAPTION_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG/],
+    [PICKER, rep(PICKER, "'\\n'", "' '"), /两行 content/],
+    [PICKER, rep(PICKER, '.contentFont({ size: Fs.COMPACT })', '.contentFont({ size: 14 })'), /菜单项字号应为 13/],
+    [PICKER, rep(PICKER, '.selectIcon(true).selected(this.currentId() === choice.id)', '.selected(this.currentId() === choice.id)'), /尾部勾/],
+    [TOKENS, rep(TOKENS, 'export const DESKTOP_TYPE_CAPTION_LINE: number = 16;', 'export const DESKTOP_TYPE_CAPTION_LINE: number = 18;'), /DESKTOP_TYPE_CAPTION_LINE = 16/],
     [PICKER, rep(PICKER, "host.call('agentPresets/select', { 'agentId': owner, 'agentPreset': choice.id })", "host.call('agentPresets/set', { 'agentId': owner, 'agentPreset': choice.id })"), /agentPresets\/select/],
     [PICKER, rep(PICKER, 'this.accepted = reply.value;', "this.accepted = '';"), /写回成功 accepted/],
     [PICKER, rep(PICKER, "desktopAgentPresetLabel", "desktopAgentPresetNone"), /desktopAgentPresetLabel/],
-    [PICKER, rep(PICKER, '.fontSize(Fs.COMPACT)', '.fontSize(13)'), /字号应使用 Fs\.COMPACT/],
+    [PICKER, rep(PICKER, '.fontSize(Fs.COMPACT)', '.fontSize(13)'), /不得出现裸字号/],
     [PICKER, rep(PICKER, "preset.id === 'cordis' && preset.broken === undefined", "preset.id === 'cordis'"), /Creator 可用性仅对/],
     [PICKER, rep(PICKER, "broken: getString(item, 'broken')", ''), /roster 需正常读取/],
     [PICKER, rep(PICKER, ", isDefault: getBoolean(item, 'isDefault')", ''), /roster 需正常读取/],

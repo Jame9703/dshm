@@ -4,7 +4,7 @@ import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopPresetVisible } from './DesktopCodingTools';
 import { desktopMenuOptions } from './DesktopMenuOptions';
-import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
+import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_CAPTION_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
 import { Fs, Radius } from 'appstate';
 import { desktopFocusBox } from './DesktopFocus';
 
@@ -200,18 +200,33 @@ export struct DesktopAgentPresetPicker {
     }
   }
 
+
+  // WebUI `PresetPicker.tsx:113-118` + `PresetPicker.module.css:1-18`：菜单行两行纵向文字，
+  // 名称在上、描述在下（`MenuItem` 的 content 内换行，项目 WebPickerPanel 同法）。
+  // 旧实现 `MenuItem({ content, labelInfo })` 把描述塞到右侧、名称被挤成竖排，是「太丑」的根因；
+  // ArkUI Menu 只接纳 MenuItem（自定义行会被拒），MenuItem 的 builder 在真机又塌成 1×1，
+  // 故用 content 多行 + selectIcon 尾部勾，字号统一取 13（WebUI 为 13/12，差一档）。
   @Builder
   private PresetMenu() {
     Menu() {
       ForEach(this.available(), (choice: DesktopAgentPresetChoice): void => {
-        MenuItem({ content: desktopAgentPresetName(choice.id, choice.name), labelInfo: displayDescription(choice) })
-          .key('desktopAgentPreset-' + choice.id).selectIcon(true).selected(this.currentId() === choice.id)
+        MenuItem({ content: this.resourceText(desktopAgentPresetName(choice.id, choice.name)) + '\n' +
+          this.resourceText(displayDescription(choice)) })
+          .key('desktopAgentPreset-' + choice.id).contentFont({ size: Fs.COMPACT })
+          .selectIcon(true).selected(this.currentId() === choice.id)
           // WebUI `Menu.module.css:235` 行 `:focus-visible` + `focus.css:2-13` 2px business 内缩环。
           .focusBox(desktopFocusBox()).focusOnTouch(false)
           .onChange((): void => { this.select(choice); })
       }, (choice: DesktopAgentPresetChoice): string => choice.id)
     }
   }
+
+  /** 把 ResourceStr 落成字符串，供 MenuItem 的 content 内换行拼接。 */
+  private resourceText(value: ResourceStr): string {
+    if (typeof value === 'string') { return value; }
+    try { return getContext(this).resourceManager.getStringSync(value.id); } catch (_) { return ''; }
+  }
+
 
   @Builder
   private Caption($$: DesktopPresetCaptionArgs) {

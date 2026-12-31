@@ -59,6 +59,11 @@ export const DESKTOP_TYPE_TABLE_LINE: number = 22;
 export const DESKTOP_TYPE_SMALL: number = 12;
 export const DESKTOP_TYPE_SMALL_LINE: number = 20;
 /**
+ * WebUI `PresetPicker.module.css` `.itemDesc`：菜单项描述 12/16 的专用行高（16）。
+ * 与 `SMALL_LINE`（20）、`BADGE_LINE`（18）是不同档，只给预设菜单的两行行文用。
+ */
+export const DESKTOP_TYPE_CAPTION_LINE: number = 16;
+/**
  * WebUI `--dsw-font-xxs-line-height`（18px）：xx 小字的行高，与 `SMALL_LINE`（20）是两档。
  * 只给预览徽章（`HeroShell.module.css:72`）这类按 12/18 排版的小胶囊用。
  */
