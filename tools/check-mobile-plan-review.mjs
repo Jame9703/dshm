@@ -47,6 +47,17 @@ function verify(text, question = card) {
     discussionGoal:()=>key,pauseForDiscussion:id=>pauses.push(id),cancelGroup:()=>requests++});
   assert.equal(ctl.currentPlanDecision(activePlan),true);
   assert.ok(ctl.pendingSheetHeight()<600);
+  const originalHeight = ctl.pendingSheetHeight();
+  ctl.shellWidth=390;
+  assert.ok(ctl.pendingSheetHeight()<originalHeight);
+  const q={title:'Pick a fruit', detail:'',choices:[{label:'Apple'},{label:'Pear'}]};
+  const questions=[q,{...q}];
+  ctl.pendingSheetItems=()=>[{kind:'q',questions}];
+  const shortHeight=ctl.pendingSheetHeight();
+  assert.ok(shortHeight>=390 && shortHeight<475);
+  questions[1].choices=[{label:'Apple',detail:'long detail'},{label:'Pear'}];
+  assert.ok(ctl.pendingSheetHeight()>shortHeight);
+  ctl.pendingSheetItems=()=>[activePlan];
   ctl.keyboardOpen=true;assert.equal(ctl.pendingSheetHeight(),1000);ctl.keyboardOpen=false;
   for(const invalid of [{kind:'approval'},{sessionId:'B'},{questionCanCancel:false},{questionCallId:'wait'},
     {questionContinued:true},{questions:[choice,choice]},{questions:[]},

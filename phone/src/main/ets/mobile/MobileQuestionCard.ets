@@ -510,6 +510,18 @@ export struct MobileQuestionCard {
     return name.length > 0 ? name.substring(0, 1) : '?';
   }
 
+  private typeInHeader(): boolean {
+    const question = this.draft.current();
+    if (question.planReview || legalApproval(question) || !question.choices.length) { return false; }
+    const header = (question.header ?? '').trim();
+    return !header || header === question.title.trim();
+  }
+
+  private questionType(): Resource {
+    return this.draft.skipped ? $r('app.string.mobile_questions_skipped')
+      : this.draft.current().multiSelect ? $r('app.string.mobile_question_multi') : $r('app.string.mobile_question_single');
+  }
+
   private questionTitle(): ResourceStr {
     const question: PendingQuestion = this.draft.current();
     if (!legalApproval(question)) { return question.title; }
@@ -1005,6 +1017,7 @@ export struct MobileQuestionCard {
           .fontColor([legalApproval(this.draft.current()) ? Light.WARNING : Light.ACCENT])
         Text(this.draft.current().planReview ? $r('app.string.mobile_plan_review')
           : legalApproval(this.draft.current()) ? $r('app.string.mobile_approval_hint')
+          : this.typeInHeader() ? this.questionType()
           : this.draft.current().header || $r('app.string.mobile_questions_title'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
@@ -1057,9 +1070,8 @@ export struct MobileQuestionCard {
           this.ApprovalWarningBlock()
         }
         if (!this.draft.current().planReview && !legalApproval(this.draft.current())
-          && this.draft.current().choices.length > 0) {
-          Text(this.draft.skipped ? $r('app.string.mobile_questions_skipped')
-            : this.draft.current().multiSelect ? $r('app.string.mobile_question_multi') : $r('app.string.mobile_question_single'))
+          && this.draft.current().choices.length > 0 && !this.typeInHeader()) {
+          Text(this.questionType())
             .fontSize(12)
             .fontColor(Light.TEXT_SECONDARY)
         }

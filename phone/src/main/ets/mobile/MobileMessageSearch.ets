@@ -141,6 +141,7 @@ export struct MobileMessageSearch {
   @Link page: string;
   @Link planTitle: string;
   @Link planHeight: number;
+  planStatus: (item: TrajectoryItem) => string = (_item: TrajectoryItem): string => '';
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
   @Prop bodySize: number = 15;
@@ -643,6 +644,7 @@ export struct MobileMessageSearch {
       if (this.plans && this.currentConversation) {
         MobilePlanHistory({
           owner: this.owner, active: this.active, page: $page, planTitle: $planTitle, planHeight: $planHeight,
+          planStatus: this.planStatus,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily, bodySize: this.bodySize, codeSize: this.codeSize
         })
       } else {

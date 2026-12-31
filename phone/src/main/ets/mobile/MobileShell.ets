@@ -16841,7 +16841,8 @@ export struct MobileShell {
     if (item.questions.length === 1 && item.questions[0].planReview && !this.reviewingPlan()) {
       const text = item.questions[0].detail;
       if (text.length <= 180 && text.split('\n').length <= 6) {
-        return 378 + Math.min(124, Math.max(Math.ceil(text.length / 20), text.split('\n').length) * 22);
+        const base = this.shellWidth >= 360 && text.length <= 120 ? 350 : 378;
+        return base + Math.min(124, Math.max(Math.ceil(text.length / 20), text.split('\n').length) * 22);
       }
     }
     let height: number = 390;
@@ -16849,7 +16850,15 @@ export struct MobileShell {
       if (question.planReview || question.approvalKind || question.detail.length > 180 ||
         question.choices.length > 5) { return SheetSize.LARGE; }
       const extra = Math.min(140, Math.ceil((question.title.length + question.detail.length) / 28) * 23);
-      height = Math.max(height, 314 + extra + (item.questions.length > 1 ? 44 : 0) + question.choices.length * 60);
+      let compact = this.shellWidth >= 360 && question.title.length <= 45 && !question.detail &&
+        !question.multiSelect && question.choices.length <= 3;
+      for (const choice of question.choices) {
+        if (choice.detail || choice.label.length > 24) { compact = false; break; }
+      }
+      const header = (question.header ?? '').trim();
+      const merged = question.choices.length > 0 && (!header || header === question.title.trim());
+      const base = compact ? (merged ? 246 : 268) : 314;
+      height = Math.max(height, base + extra + (item.questions.length > 1 ? 44 : 0) + question.choices.length * 60);
     }
     return height;
   }
@@ -31979,6 +31988,7 @@ export struct MobileShell {
       } else if (this.sheet === 'messageSearch') {
         MobileMessageSearch({
           page: $panelPage, planTitle: $searchPlanTitle, planHeight: $searchPlanHeight,
+          planStatus: (item: TrajectoryItem): string => this.activityLabel(item, false),
           bodyFamily: this.chatTextFamily, codeFamily: this.chatCodeFamily,
           bodySize: this.chatBodyFontSize, codeSize: this.chatCodeFontSize,
           active: this.sheet === 'messageSearch',

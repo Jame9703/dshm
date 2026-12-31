@@ -1,7 +1,7 @@
 /** 历史计划只在选中该标签时读取，返回列表保留位置。 */
 import { curves } from '@kit.ArkUI';
 import { SessionHub, formatDate, formatClock } from 'appstate';
-import type { SessionPlanEntry, SessionPlanPage } from 'appstate';
+import type { SessionPlanEntry, SessionPlanPage, TrajectoryItem } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint } from './MobileTheme';
 import { MobilePlanPreview } from './MobilePlanPreview';
@@ -50,6 +50,8 @@ export struct MobilePlanHistory {
   private throughSeq: number = -1;
   private beforeSeq: number = -1;
   private seen: Set<string> = new Set<string>();
+  planStatus: (item: TrajectoryItem) => string = (_item: TrajectoryItem): string => '';
+  private outcomes: Map<string, string> = new Map<string, string>();
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -65,6 +67,7 @@ export struct MobilePlanHistory {
     this.ticket++;
     this.plans = [];
     this.seen.clear();
+    this.outcomes.clear();
     this.selected = undefined;
     this.failed = false;
     this.loading = false;
@@ -105,6 +108,7 @@ export struct MobilePlanHistory {
           }
         }
         if (added.length > 0) {
+          this.matchOutcomes(added);
           this.plans = this.plans.concat(added);
           return;
         }
@@ -127,8 +131,24 @@ export struct MobilePlanHistory {
     this.page = 'planDocument';
   }
 
+  // The history endpoint lists submissions only. Use confirmed outcomes from
+  // the same conversation, never infer approval from titles or list position.
+  private matchOutcomes(plans: SessionPlanEntry[]): void {
+    const byCall = new Map<string, SessionPlanEntry>();
+    for (const plan of plans) { byCall.set(plan.callId, plan); }
+    for (const item of this.hub.snapshot().trajectory) {
+      if (item.toolName !== 'exit_plan_mode' || !item.callId || item.internal) { continue; }
+      const plan = byCall.get(item.callId);
+      if (plan && plan.title === item.submittedPlanTitle && plan.markdown === item.submittedPlanMarkdown) {
+        this.outcomes.set(plan.callId, this.planStatus(item));
+      }
+    }
+  }
+
   private dateLabel(plan: SessionPlanEntry): string {
-    return formatDate(plan.time) + '  ' + formatClock(plan.time);
+    const status = this.outcomes.get(plan.callId);
+    const date = formatDate(plan.time) + '  ' + formatClock(plan.time);
+    return status ? status + '  ·  ' + date : date;
   }
 
   @Builder

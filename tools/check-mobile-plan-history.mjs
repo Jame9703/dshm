@@ -420,16 +420,22 @@ async function verifyPlanList() {
   const calls = [];
   const responses = [];
   const client = {
-    snapshot: () => ({ selectedSessionId: SESSION }),
+    snapshot: () => ({ selectedSessionId: SESSION, trajectory: [
+      {callId:'b',toolName:'exit_plan_mode',submittedPlanTitle:'同名',submittedPlanMarkdown:'正文92',status:'已批准'},
+      {callId:'a',toolName:'exit_plan_mode',submittedPlanTitle:'同名',submittedPlanMarkdown:'正文55',status:'已修改'},
+      {callId:'a',toolName:'exit_plan_mode',submittedPlanTitle:'同名',submittedPlanMarkdown:'正文92',status:'错配'},
+      {callId:'a',toolName:'exit_plan_mode',internal:true,submittedPlanTitle:'同名',submittedPlanMarkdown:'正文55',status:'内部'}
+    ] }),
     terminalHostRevision: () => HOST,
     readPlanPage(...args) { calls.push(args); return responses.shift(); }
   };
   const ui = runInNewContext(stripTypeScriptTypes(body+'} new MobilePlanHistory()'), {
-    SessionHub: { shared: () => client }
+    SessionHub: { shared: () => client }, formatDate:()=> 'date', formatClock:()=> 'time'
   });
   const plan = (callId,seq) => ({callId, title:'同名', markdown:'正文'+seq, seq,time:seq});
   const page = (beforeSeq,plans=[],hasMore=true) => ({throughSeq:100,beforeSeq,plans,hasMore});
   Object.assign(ui,{active:true,mounted:true,host:HOST,sessionId:SESSION,page:''});
+  ui.planStatus = item=>item.status;
   responses.push(page(90,[plan('b',92)]),page(80),page(70),page(60),undefined,
     page(50,[plan('b',59),plan('a',55)]),page(41,[],false));
   await ui.loadMore();
@@ -445,6 +451,9 @@ async function verifyPlanList() {
   assert.deepEqual(plain(ui.plans).map(x=>x.markdown),['正文92','正文55']);
   await ui.loadMore();
   assert.equal(ui.hasMore,false);
+  assert.equal(ui.dateLabel(ui.plans[0]),'已批准  ·  date  time');
+  assert.equal(ui.dateLabel(ui.plans[1]),'已修改  ·  date  time');
+  assert.equal(ui.dateLabel(plan('unknown',12)),'date  time');
   ui.openPlan(ui.plans[1]);
   assert.equal(ui.page,'planDocument');
   assert.equal(ui.selected.markdown,'正文55');

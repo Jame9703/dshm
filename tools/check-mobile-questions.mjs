@@ -15,6 +15,24 @@ function stripComments(code) {
 }
 
 function checkView(page, component) {
+  const placement = component.match(/^  private typeInHeader\(\)[\s\S]*?^  }/m)?.[0];
+  const question = { title:'Pick fruit', choices:[{}] };
+  const test = runInNewContext(stripTypeScriptTypes('new class {\n'+placement+'\n}'),{legalApproval:q=>!!q.approvalKind});
+  test.draft={current:()=>question};
+  for(const [header,expected] of [['',true],[' Pick fruit ',true],['Fruit',false]]) {
+    question.header=header;
+    assert.equal(test.typeInHeader(),expected);
+  }
+  question.header=question.title;
+  for(const key of ['planReview','approvalKind']) {
+    question[key]=true;
+    assert.equal(test.typeInHeader(),false);
+    delete question[key];
+  }
+  question.choices=[];
+  assert.equal(test.typeInHeader(),false);
+  assert.ok(component.includes('&& !this.typeInHeader()'));
+
   const pending = page.match(/^  PendingCard\(item: PendingItem\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   const sheet = page.match(/^  PendingSheetLayer\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   const mount = page.match(/\.bindSheet\(\$\$this\.pendingSheetVisible, this\.PendingSheetLayer\(\), \{[\s\S]*?\n        \}\)/m)?.[0] ?? '';
