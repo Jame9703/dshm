@@ -7,7 +7,7 @@
     { "name": "chat_ttft_avg", "value": "平均首字延迟" },
     { "name": "chat_decode_stats", "value": "解码量与用时" },
     { "name": "agent_default_ok", "value": "已设为新会话默认预设" },
-    { "name": "agent_default_check", "value": "已写入设置，请重新打开预设列表确认是否生效。" },
+    { "name": "agent_default_check", "value": "未能确认默认预设已生效，请刷新列表重试。" },
     { "name": "agent_mode_standard", "value": "标准模式" },
     { "name": "agent_mode_chat", "value": "聊天模式" },
     { "name": "agent_mode_minimal", "value": "极简模式" },

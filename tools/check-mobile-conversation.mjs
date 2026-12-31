@@ -234,7 +234,7 @@ async function verifyPresetWrite(shell) {
   await state.setDefaultAgent(preset);
   assert.deepEqual(writes, [['agent-preset-registry.selectedDefault', 'minimal'], 'refresh']);
   assert.equal(state.settingBusy, false);
-  assert.equal(state.settingsNote, 'app.string.agent_default_ok');
+  assert.equal(state.settingsNote, '', '默认预设成功后保持静默');
   state.hub.snapshot = () => ({presets: []});
   await state.setDefaultAgent(preset);
   assert.equal(state.settingsNote, 'app.string.agent_default_check');

@@ -412,7 +412,7 @@ function conversationChecks(page) {
       answer.includes('copyMobileText(this.getUIContext(),this.finalReply(entry))') &&
       ['chat_read', 'chat_read_stop', 'chat_share', 'chat_copy_reply'].every(id => answer.includes('app.string.' + id)),
     '精简消息卡保留朗读、停止和分享及读屏标签'],
-    [title.includes('mainTitle:this.snap.subagentParentId&&this.activeChildTitle?this.activeChildTitle:this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
+    [title.includes('mainTitle:this.snap.subagentParentId&&this.activeChildTitle?maskedDisplay(this.activeChildTitle):this.snap.selectedTitle') && title.includes('subTitle:this.composerHint()')
       && title.includes('menu:{value:items') && title.includes('if(this.snap.running&&!this.snap.subagentReadOnly){items.push(')
       && title.includes("this.openTurnPanel('agentRoster')") && title.includes('this.returnToParent()')
       && title.includes('action:this.stopHandler()') && title.includes('this.archiveCurrentSession()')
@@ -851,6 +851,7 @@ if (process.argv.includes('--self-test')) {
     ["this.onComposerChip('camera')", ''],
     ['app.string.chat_read_stop', 'app.string.chat_read'],
     ['HdsNavDestinationTitleMode.MINI', 'HdsNavDestinationTitleMode.FULL'],
+    ['maskedDisplay(this.activeChildTitle)', 'this.activeChildTitle'],
     ["this.openTurnPanel('agentRoster')", 'this.returnToParent()'],
     ['subTitle: this.composerHint()', "subTitle: ''"],
     ['menu: { value: items', 'menu: { value: []'],

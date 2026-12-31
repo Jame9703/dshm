@@ -8,6 +8,9 @@ import {compileActivity,activitySource} from './lib/mobile-session-activity.mjs'
 
 const read=n=>readFileSync(new URL('../phone/src/main/ets/mobile/'+n+'.ets',import.meta.url),'utf8');
 const shell=read('MobileShell'), panels=read('MobileTurnPanels');
+const rosterSource = readFileSync(new URL('../appstate/src/main/ets/model/SubagentRoster.ets', import.meta.url),'utf8');
+const buildSubagentRoster = runInNewContext(stripTypeScriptTypes(rosterSource.replaceAll('export ','')+
+  '\nbuildSubagentRoster',{mode:'transform'}));
 const hubSource=readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets',import.meta.url),'utf8');
 
 function member(text,name) {
@@ -252,10 +255,10 @@ async function verify(body,view,model) {
     functions(view,'todoSummary'),functions(view,'sameQueuedVersion'),
     ...['queueBody','queueAttachmentKey','queuePreviewable'].map(n=>functions(view,n)),
     'class Panel{',...['current','thumbnail','toggleThumbnail','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
-    'class Shell{',member(body,'todoSubtitle'),...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','agentPanelRoot','agentPanelRows','openRosterChild','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
+    'class Shell{',member(body,'todoSubtitle'),...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','agentPanelRoot','agentPanelRows','agentHasChildren','toggleAgentBranch','openRosterChild','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
     '({Panel,Shell,todoSummary,queueBody,queueAttachmentKey})'
   ].join('\n')),{Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
-    buildSubagentRoster: parents => ({rows:parents[0].subagentCatalog}),
+    buildSubagentRoster,
     TAB_TASKS:'tasks',COMPOSER_INPUT_ID_CONVERSATION:'qa',getContext:()=>null,$r:key=>key,localized:(_,key)=>key.split('_').at(-1),ScrollAlign:{START:'s'},
     ConversationFrame:class { constructor(run){this.run=run;} },setTimeout:()=>1,clearTimeout(){} });
   const item=(content,status)=>({content,status});
@@ -350,14 +353,42 @@ async function verify(body,view,model) {
   assert.equal(calls.length,1);
   ctl.openChild({parentId:'session',id:'child',mode:'continuable',title:'C'});
   assert.deepEqual(calls.pop(),['session','child','continuable']);
-  const sibling={id:'other',parentId:'root',mode:'continuable',createdAt:12,title:'Other'};
+  const sibling={id:'other',parentId:'root',mode:'continuable',createdAt:12,label:'Other',name:'sibling'};
+  const nested={...sibling,id:'leaf',parentId:'other',createdAt:13,label:'Leaf'};
+  const branch={id:'other',origin:'subagent',title:'Other',parentSessionId:'root',running:false,
+    subagentTiming:{lastTurnCompleted:true,settledMs:120},subagentCatalog:[nested]};
+  const root={id:'root',title:'Root',subagentCatalog:[sibling]};
   snapshot.connected=true;
   snapshot.subagentParentId='root';
-  snapshot.sessions=[{id:'session',subagentCatalog:[]},
-    {id:'root',subagentCatalog:[sibling,{id:'unrelated',parentId:'else'}]}];
+  snapshot.sessions=[root,branch,{...branch,id:'unrelated',parentSessionId:'else',running:true}];
+  ctl.foldedAgents=[];
+  const ids=()=>Array.from(ctl.agentPanelRows(snapshot),r=>r.id);
   assert.equal(ctl.agentPanelRoot(snapshot).id,'root');
-  assert.deepEqual(Array.from(ctl.agentPanelRows(snapshot)),[sibling]);
+  assert.deepEqual(ids(),['other','leaf']);
+  assert.ok(ctl.agentHasChildren(sibling));
+  ctl.toggleAgentBranch('other');
+  assert.deepEqual(ids(),['other']);
+  const count=calls.length;
+  ctl.openRosterChild(nested);
+  assert.equal(calls.length,count);
+  ctl.toggleAgentBranch('other');
+  ctl.openRosterChild(nested);
+  assert.deepEqual(calls.pop(),['other','leaf','continuable']);
   assert.equal(ctl.agentPanelRows({...snapshot,sessions:[]}).length,0);
+  snapshot.subagentParentId='other';
+  let opened='';
+  ctl.openSession=target=>{opened=target.id};
+  ctl.returnToParent();
+  assert.equal(opened,'other');
+  assert.equal(ctl.inlineParent,'root');
+  assert.equal(ctl.activeChildTitle,'Other');
+  branch.parentSessionId='other';
+  assert.equal(ctl.agentPanelRoot(snapshot),undefined);
+  branch.parentSessionId='root';
+  snapshot.subagentParentId='root';
+  ctl.returnToParent();
+  assert.equal(opened,'root');
+  assert.equal(ctl.inlineParent,'');
   const beforeSibling=calls.length;
   for(const patch of [{id:'session'},{mode:'external'},{parentId:'other'},{createdAt:1}]){
     ctl.openRosterChild({...sibling,...patch});
@@ -419,6 +450,71 @@ async function verify(body,view,model) {
   assert.match(body,/Text\(name === 'backgroundJobs' \? jobCountLabel\(this\.snap\.jobs\) : name === 'turnTodos'[\s\S]*?this\.snap\.queued\[0\]\?\.text/,'浮层标签实时订阅队列');
   assert.match(body,/if \(this\.snap\.subagentReadOnly\) \{[\s\S]*?mobile_agent_back[\s\S]*?else \{\s+this\.ConversationComposer/);
 }
+async function verifyAgentLimits(source) {
+  const copy=read('MobileSettingsCopy');
+  const settings=readFileSync(new URL('../appstate/src/main/ets/model/Settings.ets',import.meta.url),'utf8');
+  const writes=[];
+  const ui=runInNewContext(stripTypeScriptTypes([
+    copy,functions(settings,'parseSettingInput'),functions(settings,'projectGeneralGroups'),
+    'class Shell {',...['phoneGeneralGroups','saveGeneralItem','restoreGeneralItemDefault','generalItemWriteCurrent','generalItemWritable','rollbackGeneralItem','commitGeneralItemValue','selectGeneralChoice','toggleGeneralItem'].map(n=>member(source,n)),
+    '} new Shell()'
+  ].join('\n').replaceAll('export ','')),{
+    isGeneralNamespace:name=>name==='ui-chat', SettingKind:{TEXT:'text',CHOICE:'choice',TOGGLE:'toggle'},SettingValueType:{NUMBER:'number'},
+    getContext:()=>null,$r:key=>key,localized:()=> 'invalid',SettingsWriteOutcome:{OK:'ok'}
+  });
+  const depth={key:'subagent.maxDepth',kind:'text',valueType:'number',userSet:true};
+  const capacity={...depth,key:'subagent.maxActiveSubagents',userSet:false};
+  const groups=ui.phoneGeneralGroups([{title:'subagent',items:[depth,capacity]}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(groups)),[{title:'subagent',items:[depth,capacity]}]);
+  ui.hub={writeSetting:async(k,v)=>{writes.push([k,v]);return {outcome:'ok'};},
+    unsetSetting:async k=>{writes.push([k]);return {outcome:'ok'};}};
+  for(const field of [depth,capacity]){
+    ui.generalItemWriteTicket=0;
+    ui.generalActiveItem=()=>field;
+    for(const bad of ['-1','-0','1.25','0x10','2e2','','9007199254740992',...(field===capacity?['0']:[])]){
+      ui.generalItemDraft=bad;
+      await ui.saveGeneralItem();
+      assert.equal(writes.length,0,bad);
+      assert.equal(ui.settingsNote,'invalid');
+    }
+    for(const value of field===depth?[0,1,2]:[1,8]){
+      ui.generalItemKey=field.key;
+      ui.generalItemDraft=String(value);
+      await ui.saveGeneralItem();
+      assert.deepEqual(writes.pop(),[field.key,value]);
+    }
+    ui.generalItemKey=field.key;
+    await ui.restoreGeneralItemDefault();
+    assert.deepEqual(writes.pop(),[field.key]);
+    assert.equal(ui.settingsNote,'');
+  }
+  for (const kind of ['choice','toggle']) {
+    const item={kind,key:'item',hostWritable:true,readOnly:false};
+    Object.assign(ui,{generalItemKey:'item',generalItemDraft:'a',generalItemSwitch:false,generalActiveItem:()=>item});
+    const choose=()=>kind==='choice'?ui.selectGeneralChoice(item,'b'):ui.toggleGeneralItem(item,true);
+    let attempts=0;
+    ui.hub.writeSetting=async()=>{attempts++;return {outcome:'failed',message:'error'}};
+    choose(); choose(); await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(attempts,1);
+    assert.equal(ui.settingsNote,'error');
+    assert.equal(ui.generalItemDraft,'a');
+    assert.equal(ui.generalItemSwitch,false);
+    ui.hub.writeSetting=async()=>({outcome:'ok',message:'success'});
+    choose(); await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ui.settingsNote,'');
+    assert.equal(kind==='choice'?ui.generalItemDraft:ui.generalItemSwitch,kind==='choice'?'b':true);
+    const pending=Promise.withResolvers();
+    ui.hub.writeSetting=()=>pending.promise;
+    if(kind==='choice') ui.selectGeneralChoice(item,'c'); else ui.toggleGeneralItem(item,false);
+    ui.generalItemKey='new';
+    ui.settingsNote='new-context';
+    pending.resolve({outcome:'failed',message:'old'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ui.settingsNote,'new-context');
+    assert.equal(ui.settingBusy,false);
+  }
+}
+await verifyAgentLimits(shell);
 await verify(shell,panels,activitySource);
 verifyComposerReturn(shell,hubSource);
 if(process.argv.includes('--self-test')){

@@ -39,6 +39,9 @@ export function generalGroupIconKind(title: string): string {
   if (title === 'ui-conversation') {
     return 'general:ui-conversation';
   }
+  if (title === 'subagent') {
+    return 'general:subagent';
+  }
   return 'general';
 }
 
@@ -52,6 +55,9 @@ export function generalGroupLabel(title: string): string {
   if (title === 'ui-chat') {
     return '对话显示';
   }
+  if (title === 'subagent') {
+    return '子智能体';
+  }
   return title;
 }
 
@@ -64,6 +70,9 @@ export function generalGroupSummary(title: string): string {
   }
   if (title === 'ui-chat') {
     return '工作步骤、回复与用量';
+  }
+  if (title === 'subagent') {
+    return '委派层数与并发数量';
   }
   if (title === '其他已修改项') {
     return '用户改过的其它 Host 设置';
@@ -108,6 +117,12 @@ export function generalItemLabel(key: string, fallback: string): string {
   if (key === 'ui-conversation.busyEnter') {
     return '繁忙时的发送行为';
   }
+  if (key === 'subagent.maxDepth') {
+    return '最大委派深度';
+  }
+  if (key === 'subagent.maxActiveSubagents') {
+    return '最大并发数';
+  }
   return fallback;
 }
 
@@ -147,6 +162,12 @@ export function generalItemHint(key: string, rawHint: string): string {
   }
   if (key === 'ui-conversation.busyEnter') {
     return '智能体运行时发送新消息的处理方式';
+  }
+  if (key === 'subagent.maxDepth') {
+    return '设为 0 可关闭委派。设为 1 时仅主会话可委派，设为 2 时子智能体也可委派。';
+  }
+  if (key === 'subagent.maxActiveSubagents') {
+    return '允许同时运行的子智能体数量上限。';
   }
   let hint: string = rawHint.replace(`Host 设置项 ${key}`, '').trim();
   while (hint.length > 0) {

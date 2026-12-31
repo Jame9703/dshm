@@ -41,7 +41,7 @@ function replay(shell) {
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
     'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
     'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
-    'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'openHarmonyPage', 'panelBackStep'];
+    'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'generalItemSaveVisible', 'generalItemRestoreVisible', 'generalItemActionVisible', 'openHarmonyPage', 'panelBackStep'];
   const methods = names.map(name => {
     const found = shell.match(new RegExp('^  private ' + name + '\\([\\s\\S]*?^  \\}', 'm'));
     assert.ok(found, '缺少浮窗高度方法 ' + name);
@@ -122,7 +122,10 @@ function replay(shell) {
   assert.ok(settings('style') < theme);
   const group = fit('单项设置分组', settings('general'), 280, 302);
   assert.equal(settings('general', { generalRows: 3 }), group + 124);
-  const choices = fit('二选一', settings('general', { generalItemKey: 'qa' }), 395, 424);
+  const direct = fit('二选一立即生效', settings('general', { generalItemKey: 'qa' }), 313, 342);
+  item.userSet = true;
+  const choices = height();
+  assert.equal(choices, direct + 82, '有用户覆盖才留恢复默认操作栏');
   item.choices.push({});
   assert.equal(height(), choices + 57);
   item.hostWritable = false;
@@ -296,7 +299,7 @@ if (process.argv.includes('--self-test')) {
     ['if (this.permissionConfirmOpen) {', 'if (false) {', 'permissionSheetHeight'],
     ['count * 62 : 196', 'count * 82 : 196'],
     ['Math.max(1, rows) * 57', '56'],
-    ['this.sheetFrameHeight(writable)', 'this.sheetFrameHeight(true)'],
+    ['this.sheetFrameHeight(this.generalItemActionVisible())', 'this.sheetFrameHeight(true)'],
     ['this.openNativeCloudSync();', '', 'openHarmonyPage'],
     ['jobOutputCopy(output, false).trimEnd()', 'output.text'],
     ['frame + 216 + (command - 1) * 21', 'frame + 216 + (command - 1) * 21 + (output.duplicateChannel ? 40 : 0)'],

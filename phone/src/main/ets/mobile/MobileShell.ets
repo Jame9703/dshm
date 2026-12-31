@@ -1040,6 +1040,7 @@ export struct MobileShell {
   /** 我的页通用设置分组是否有行：显式 @State 才能在派生缓存命中时仍被 ArkUI 订阅重绘 */
   @State private meDisplayVisible: boolean = false;
   @State private meChatVisible: boolean = false;
+  @State private meSubagentVisible: boolean = false;
   @State private meConversationVisible: boolean = false;
   @State private meGeneralVisible: boolean = false;
   private settingRowSource: RowListDataSource<SettingRow> = new RowListDataSource<SettingRow>();
@@ -1191,6 +1192,7 @@ export struct MobileShell {
   private inlineParent: string = '';
   private inlineHost: string = '';
   @State private activeChildTitle: string = '';
+  @State private foldedAgents: string[] = [];
   private jobDetailMounted: boolean = false;
   private jobOutputHoldKey: string = '';
   @State private actionItem: SessionListItem | undefined = undefined;
@@ -1347,6 +1349,8 @@ export struct MobileShell {
   /** 通用设置 / 预设 / 诊断交互态 */
   @State private settingsNote: string = '';
   @State private settingBusy: boolean = false;
+  /** 通用设置写入票据：切换项、主机或连接后使旧响应过期，避免回写当前界面。 */
+  private generalItemWriteTicket: number = 0;
   @State private presetFromId: string = '';
   @State private presetCopyId: string = '';
   @State private presetCopyName: string = '';
@@ -2781,6 +2785,7 @@ export struct MobileShell {
     }
     this.settingsTab = tab;
     this.generalPage = '';
+    this.generalItemWriteTicket++;
     this.generalItemKey = '';
     this.generalItemDraft = '';
     this.generalItemSwitch = false;
@@ -2847,6 +2852,7 @@ export struct MobileShell {
   private openGeneralGroupSheet(groupTitle: string): void {
     this.settingsNote = '';
     this.notice = '';
+    this.generalItemWriteTicket++;
     this.generalItemKey = '';
     this.generalItemDraft = '';
     this.generalItemSwitch = false;
@@ -2860,6 +2866,7 @@ export struct MobileShell {
   /** 打开单个通用设置项子页，并带入当前值作为草稿。 */
   private openGeneralItemSheet(item: SettingItem): void {
     this.settingsNote = '';
+    this.generalItemWriteTicket++;
     this.generalItemKey = item.key;
     this.generalItemDraft = item.key === 'ui-chat.transcriptView' ? transcriptMode(item.textValue) : item.textValue;
     this.generalItemSwitch = item.boolValue;
@@ -2868,6 +2875,7 @@ export struct MobileShell {
   /** 从单个设置项子页返回到所属分组列表。 */
   private backGeneralItem(): void {
     this.settingsNote = '';
+    this.generalItemWriteTicket++;
     this.generalItemKey = '';
     this.generalItemDraft = '';
     this.generalItemSwitch = false;
@@ -2980,12 +2988,11 @@ export struct MobileShell {
           return;
         }
       }
-      this.settingsNote = `已添加模型提供方「${route}」${storesKey ? '，密钥已写入' : ''}。`;
-      this.notice = this.settingsNote;
+      this.settingsNote = '';
+      this.notice = '';
       this.hub.refreshSettings().catch((_err: Object) => {});
       this.hub.loadStaticFacts().catch((_err: Object) => {});
       this.openModelsSheet();
-      this.settingsNote = this.notice;
     } catch (e) {
       this.addModelNote = `保存失败：${(e as Error).message}`;
     } finally {
@@ -3710,6 +3717,7 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    this.generalItemWriteTicket++;
     if (this.sheet === 'moss') { this.closeSheet(); }
     if (this.sheet === 'toolDetail') { this.closeSheet(); }
     if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
@@ -5041,11 +5049,12 @@ export struct MobileShell {
   /** 同步我的页通用设置分组的懒加载行。 */
   private rebuildMeRows(): void {
     const all: SettingGroup[] = this.generalGroups();
+    this.meSubagentVisible = all.some((group: SettingGroup) => group.title === 'subagent');
     this.meDisplayVisible = all.some((group: SettingGroup) => group.title === 'ui-theme');
     this.meChatVisible = all.some((group: SettingGroup) => group.title === 'ui-chat');
     this.meConversationVisible = all.some((group: SettingGroup) => group.title === 'ui-conversation');
     const groups: SettingGroup[] = all.filter((group: SettingGroup) =>
-      group.title !== 'ui-theme' && group.title !== 'ui-conversation' && group.title !== 'ui-chat');
+      group.title !== 'ui-theme' && group.title !== 'ui-conversation' && group.title !== 'ui-chat' && group.title !== 'subagent');
     const rows: MeRow[] = [];
     let sig: string = '';
     for (let i = 0; i < groups.length; i++) {
@@ -5621,6 +5630,8 @@ export struct MobileShell {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_agent_external') });
       return;
     }
+    this.inlineParent = parentId;
+    this.inlineHost = this.activeHostId;
     this.activeChildTitle = row.title;
     this.readingEnteredSessionId = '';
     this.readingAckAttempt = '';
@@ -6516,7 +6527,7 @@ export struct MobileShell {
     this.credentialBusy = true;
     const result: CredentialWriteResult = await this.hub.setCredential(ref, value);
     this.credentialBusy = false;
-    this.credentialNote = result.message;
+    this.credentialNote = result.ok ? '' : result.message;
     if (result.ok) {
       this.credentialDraft = '';
       this.credentialEditing = '';
@@ -6530,7 +6541,7 @@ export struct MobileShell {
     this.credentialBusy = true;
     const result: CredentialWriteResult = await this.hub.unsetCredential(ref);
     this.credentialBusy = false;
-    this.credentialNote = result.message;
+    this.credentialNote = result.ok ? '' : result.message;
   }
 
   private async deletePreset(id: string): Promise<void> {
@@ -8681,6 +8692,7 @@ export struct MobileShell {
     this.modelsPage = '';
     this.modelFromSettings = false;
     this.generalPage = '';
+    this.generalItemWriteTicket++;
     this.generalItemKey = '';
     this.generalItemDraft = '';
     this.generalItemSwitch = false;
@@ -11007,9 +11019,13 @@ export struct MobileShell {
   /** 手机端通用设置过滤：已在「主题/模型设置/权限」提供的项，以及内部 onboarding 状态不再重复展示。 */
   private phoneGeneralGroups(groups: SettingGroup[]): SettingGroup[] {
     const projected: SettingGroup[] = projectGeneralGroups(groups);
+    const limits: SettingItem[] = [];
     const display: SettingItem[] = [];
     for (const group of groups) {
       for (const item of group.items) {
+        if (item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents') {
+          limits.push(item);
+        }
         if (item.key === 'ui-settings.enabled' || (item.key.startsWith('ui-chat.') && generalSettingVisible(item.key))) {
           display.push(item);
         }
@@ -11021,6 +11037,7 @@ export struct MobileShell {
       const items: SettingItem[] = [];
       for (let j = 0; j < group.items.length; j++) {
         const item: SettingItem = group.items[j];
+        if (item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents') { continue; }
         if (item.key !== 'ui-settings.enabled' && !item.key.startsWith('ui-chat.') && generalSettingVisible(item.key)) {
           items.push(item);
         }
@@ -11030,6 +11047,7 @@ export struct MobileShell {
         out.push(filteredGroup);
       }
     }
+    if (limits.length > 0) { out.push({ title: 'subagent', items: limits }); }
     if (display.length > 0) {
       out.push({ title: 'ui-chat', items: display });
     }
@@ -11063,18 +11081,24 @@ export struct MobileShell {
     return [];
   }
 
-  /** 去掉 hint 里的「Host 设置项 key」，只保留对用户有意义的说明。 */
+  /** 刷新通用设置；成功保持静默，只在失败时提示。 */
   private async refreshGeneralSettings(): Promise<void> {
     if (this.generalRefreshing) {
       return;
     }
     this.generalRefreshing = true;
-    this.settingsNote = '正在刷新通用设置…';
+    this.settingsNote = '';
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
     try {
       await this.hub.refreshSettings();
-      this.settingsNote = '通用设置已刷新';
+      if (host === this.activeHostId && generation === this.connectGeneration) {
+        this.settingsNote = '';
+      }
     } catch (e) {
-      this.settingsNote = `刷新设置失败：${(e as Error).message}`;
+      if (host === this.activeHostId && generation === this.connectGeneration) {
+        this.settingsNote = `刷新设置失败：${(e as Error).message}`;
+      }
     } finally {
       this.generalRefreshing = false;
     }
@@ -11097,12 +11121,100 @@ export struct MobileShell {
     return item !== undefined && item.userSet;
   }
 
+  private generalItemRestoreVisible(): boolean {
+    const item: SettingItem | undefined = this.generalActiveItem();
+    return item !== undefined && this.generalItemWritable() && item.userSet;
+  }
+
+  private generalItemSaveVisible(): boolean {
+    const item: SettingItem | undefined = this.generalActiveItem();
+    return item !== undefined && this.generalItemWritable() && item.kind === SettingKind.TEXT;
+  }
+
+  private generalItemActionVisible(): boolean {
+    return this.generalItemSaveVisible() || this.generalItemRestoreVisible();
+  }
+
   private generalActiveItemList(): SettingItem[] {
     const item: SettingItem | undefined = this.generalActiveItem();
     if (item === undefined) {
       return [];
     }
     return [item];
+  }
+
+  /** 旧写入响应是否仍属于当前设置项、当前主机与当前连接。 */
+  private generalItemWriteCurrent(ticket: number, key: string, host: string, generation: number): boolean {
+    return ticket === this.generalItemWriteTicket && this.generalItemKey === key &&
+      this.activeHostId === host && this.connectGeneration === generation;
+  }
+
+  /** 写入失败时把自动提交的控件值回滚到提交前。 */
+  private rollbackGeneralItem(kind: SettingKind, draft: string, on: boolean): void {
+    if (kind === SettingKind.CHOICE) {
+      this.generalItemDraft = draft;
+    } else if (kind === SettingKind.TOGGLE) {
+      this.generalItemSwitch = on;
+    }
+  }
+
+  /** 自动提交单个通用设置值；成功静默，失败沿用原提示并回滚控件。 */
+  private async commitGeneralItemValue(item: SettingItem, value: Object, previousDraft: string,
+    previousSwitch: boolean): Promise<void> {
+    if (item.key !== this.generalItemKey || !this.generalItemWritable() || this.settingBusy) {
+      return;
+    }
+    const ticket: number = ++this.generalItemWriteTicket;
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
+    this.settingBusy = true;
+    this.settingsNote = '';
+    try {
+      const result = await this.hub.writeSetting(item.key, value);
+      if (!this.generalItemWriteCurrent(ticket, item.key, host, generation)) {
+        return;
+      }
+      if (result.outcome === SettingsWriteOutcome.OK) {
+        this.settingsNote = '';
+        return;
+      }
+      this.settingsNote = result.message;
+      this.rollbackGeneralItem(item.kind, previousDraft, previousSwitch);
+    } catch (e) {
+      if (!this.generalItemWriteCurrent(ticket, item.key, host, generation)) {
+        return;
+      }
+      this.settingsNote = `写入设置失败：${(e as Error).message}`;
+      this.rollbackGeneralItem(item.kind, previousDraft, previousSwitch);
+    } finally {
+      this.settingBusy = false;
+    }
+  }
+
+  /** CHOICE 点选立即提交；保存中或值未变化时忽略重复点击。 */
+  private selectGeneralChoice(item: SettingItem, value: string): void {
+    if (this.settingBusy || item.key !== this.generalItemKey || !item.hostWritable || item.readOnly ||
+      !this.generalItemWritable() || this.generalItemDraft === value) {
+      return;
+    }
+    const previous: string = this.generalItemDraft;
+    this.generalItemDraft = value;
+    this.commitGeneralItemValue(item, value, previous, this.generalItemSwitch)
+      .catch((_err: Object) => {});
+  }
+
+  /** TOGGLE 切换立即提交；保存中忽略重复切换，失败后回滚到切换前状态。 */
+  private toggleGeneralItem(item: SettingItem, isOn: boolean): void {
+    if (item.key !== this.generalItemKey || isOn === this.generalItemSwitch) {
+      return;
+    }
+    if (this.settingBusy || !item.hostWritable || item.readOnly || !this.generalItemWritable()) {
+      return;
+    }
+    const previous: boolean = this.generalItemSwitch;
+    this.generalItemSwitch = isOn;
+    this.commitGeneralItemValue(item, isOn, this.generalItemDraft, previous)
+      .catch((_err: Object) => {});
   }
 
   private async saveGeneralItem(): Promise<void> {
@@ -11112,9 +11224,21 @@ export struct MobileShell {
     }
     this.settingBusy = true;
     this.settingsNote = '';
+    const ticket: number = ++this.generalItemWriteTicket;
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
     try {
       let value: Object = this.generalItemDraft;
       if (item.kind === SettingKind.TEXT) {
+        if (item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents') {
+          const raw = this.generalItemDraft.trim();
+          const minimum = item.key === 'subagent.maxDepth' ? 0 : 1;
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < minimum) {
+            this.settingsNote = localized(getContext(this), minimum === 0 ?
+              $r('app.string.mobile_agent_depth_invalid') : $r('app.string.mobile_agent_limit_invalid'));
+            return;
+          }
+        }
         const parsed: SettingInputResult = parseSettingInput(item, this.generalItemDraft);
         if (!parsed.ok) {
           this.settingsNote = parsed.message;
@@ -11128,14 +11252,21 @@ export struct MobileShell {
         return;
       }
       const result = await this.hub.writeSetting(item.key, value);
-      this.settingsNote = result.message;
+      if (!this.generalItemWriteCurrent(ticket, item.key, host, generation)) {
+        return;
+      }
       if (result.outcome === SettingsWriteOutcome.OK) {
+        this.settingsNote = '';
         this.generalItemKey = '';
         this.generalItemDraft = '';
         this.generalItemSwitch = false;
+      } else {
+        this.settingsNote = result.message;
       }
     } catch (e) {
-      this.settingsNote = `写入设置失败：${(e as Error).message}`;
+      if (this.generalItemWriteCurrent(ticket, item.key, host, generation)) {
+        this.settingsNote = `写入设置失败：${(e as Error).message}`;
+      }
     } finally {
       this.settingBusy = false;
     }
@@ -11148,16 +11279,30 @@ export struct MobileShell {
     }
     this.settingBusy = true;
     this.settingsNote = '';
+    const ticket: number = ++this.generalItemWriteTicket;
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
+    const previousDraft: string = this.generalItemDraft;
+    const previousSwitch: boolean = this.generalItemSwitch;
     try {
       const result = await this.hub.unsetSetting(item.key);
-      this.settingsNote = result.message;
+      if (!this.generalItemWriteCurrent(ticket, item.key, host, generation)) {
+        return;
+      }
       if (result.outcome === SettingsWriteOutcome.OK) {
+        this.settingsNote = '';
         this.generalItemKey = '';
         this.generalItemDraft = '';
         this.generalItemSwitch = false;
+      } else {
+        this.settingsNote = result.message;
+        this.rollbackGeneralItem(item.kind, previousDraft, previousSwitch);
       }
     } catch (e) {
-      this.settingsNote = `恢复默认失败：${(e as Error).message}`;
+      if (this.generalItemWriteCurrent(ticket, item.key, host, generation)) {
+        this.settingsNote = `恢复默认失败：${(e as Error).message}`;
+        this.rollbackGeneralItem(item.kind, previousDraft, previousSwitch);
+      }
     } finally {
       this.settingBusy = false;
     }
@@ -11195,8 +11340,7 @@ export struct MobileShell {
         const applied: boolean = this.hub.snapshot().presets.some((row: AgentPresetRow) =>
           row.id === preset.id && row.isDefault);
         this.settingsNote = result.outcome === SettingsWriteOutcome.OK
-          ? localized(getContext(this), applied ? $r('app.string.agent_default_ok') : $r('app.string.agent_default_check'))
-          : result.message;
+          ? (applied ? '' : localized(getContext(this), $r('app.string.agent_default_check'))) : result.message;
       }
     } catch (err) {
       if (host === this.activeHostId && this.settingsTab === 'presets') {
@@ -11220,7 +11364,7 @@ export struct MobileShell {
     const name: string = this.presetCopyName.trim();
     const note: ActionNotice = await this.hub.copyAgentPreset(this.presetFromId, id, name);
     if (note.code === 'preset.copied') {
-      this.settingsNote = `已复制预设：${name}`;
+      this.settingsNote = '';
       this.presetFromId = '';
     } else {
       const reason: string = note.params['reason'] ?? note.code;
@@ -13628,17 +13772,55 @@ export struct MobileShell {
     return roster.rows.filter((row: SubagentRosterRow): boolean => row.parentId === parent.id);
   }
 
-  /** 同级导航只使用所属主会话的直接子项，不改变消息内的委派关系。 */
+  /** 目录沿真实父链回溯。分支会话的 parentSessionId 不是委派关系。 */
   private agentPanelRoot(snapshot: HubSnapshot): SessionListItem | undefined {
-    const id: string = snapshot.subagentParentId || snapshot.selectedSessionId;
-    return snapshot.sessions.find((item: SessionListItem): boolean => item.id === id);
+    let id: string = snapshot.subagentParentId || snapshot.selectedSessionId;
+    const path: Set<string> = new Set<string>();
+    while (id && !path.has(id)) {
+      path.add(id);
+      const row = snapshot.sessions.find((item: SessionListItem): boolean => item.id === id);
+      if (!row || row.origin !== 'subagent') { return row; }
+      id = row.parentSessionId;
+    }
+    return undefined;
   }
 
   private agentPanelRows(snapshot: HubSnapshot): SubagentRosterRow[] {
     const root = this.agentPanelRoot(snapshot);
     if (!root) { return []; }
-    return buildSubagentRoster([root], snapshot.sessions, Date.now()).rows
-      .filter((row: SubagentRosterRow): boolean => row.parentId === root.id);
+    // 名册的全局顺序按运行状态和时间排列，按父级分桶后只在同级内保留这个顺序。
+    const children: Map<string, SubagentRosterRow[]> = new Map<string, SubagentRosterRow[]>();
+    for (const row of buildSubagentRoster([root], snapshot.sessions, Date.now()).rows) {
+      const group = children.get(row.parentId);
+      if (group) { group.push(row); } else { children.set(row.parentId, [row]); }
+    }
+    const rows: SubagentRosterRow[] = [];
+    const visited: Set<string> = new Set<string>();
+    visited.add(root.id);
+    const stack: SubagentRosterRow[] = (children.get(root.id) ?? []).slice().reverse();
+    while (stack.length > 0) {
+      const row = stack.pop();
+      if (!row || !row.id || visited.has(row.id)) { continue; }
+      visited.add(row.id);
+      rows.push(row);
+      if (row.mode === 'external' || this.foldedAgents.includes(row.id)) { continue; }
+      const next = children.get(row.id);
+      if (next) {
+        for (let i = next.length - 1; i >= 0; i--) { stack.push(next[i]); }
+      }
+    }
+    return rows;
+  }
+
+  private agentHasChildren(row: SubagentRosterRow): boolean {
+    return row.mode !== 'external' && this.snap.sessions.some((child: SessionListItem): boolean =>
+      child.id === row.id && child.origin === 'subagent' && child.parentSessionId === row.parentId &&
+      child.subagentCatalog.length > 0);
+  }
+
+  private toggleAgentBranch(id: string): void {
+    this.foldedAgents = this.foldedAgents.includes(id)
+      ? this.foldedAgents.filter((key: string): boolean => key !== id) : this.foldedAgents.concat([id]);
   }
 
   private openRosterChild(item: SubagentRosterRow): void {
@@ -13647,15 +13829,16 @@ export struct MobileShell {
       live.selectedSessionId !== this.composerSession || item.id === live.selectedSessionId) { return; }
     const current = this.agentPanelRows(live).find((row: SubagentRosterRow): boolean =>
       row.id === item.id && row.parentId === item.parentId && row.mode === item.mode && row.createdAt === item.createdAt);
-    if (current) { this.openChild(current); }
+    if (current) { this.openChild(current, false, true); }
   }
 
-  private openChild(row: SubagentRosterRow, fromWorkflow: boolean = false): void {
+  private openChild(row: SubagentRosterRow, fromWorkflow: boolean = false, fromRoster: boolean = false): void {
     const current: boolean = fromWorkflow
       ? this.messageSessionCurrent(this.composerKey, this.connectGeneration)
       : this.messageSessionCurrent(this.turnPanelOwner, this.turnPanelGeneration);
     const sheetReady: boolean = fromWorkflow ? this.sheet.length === 0 : this.sheet === 'agentRoster';
-    if (!sheetReady || !current || row.parentId !== (this.snap.subagentParentId || this.composerSession) || row.mode === 'external' || !row.id
+    if (!sheetReady || !current || (!fromRoster && row.parentId !== (this.snap.subagentParentId || this.composerSession))
+      || row.mode === 'external' || !row.id || row.id === row.parentId
       || this.attachBusy || this.sending) {
       return;
     }
@@ -13683,6 +13866,19 @@ export struct MobileShell {
     }
     const target: SessionListItem | undefined = this.snap.sessions.find((item: SessionListItem): boolean => item.id === parent);
     if (target !== undefined) {
+      if (target.origin === 'subagent') {
+        const ancestor = this.snap.sessions.find((item: SessionListItem): boolean => item.id === target.parentSessionId);
+        const linked = ancestor?.subagentCatalog.find((item) => item.id === target.id);
+        if (!ancestor || !linked || linked.mode === 'external' || !this.agentPanelRoot(this.snap)) {
+          this.closeDetail();
+          return;
+        }
+        this.inlineParent = ancestor.id;
+        this.inlineHost = this.activeHostId;
+        this.activeChildTitle = linked.label || linked.name || target.title;
+      } else {
+        this.activeChildTitle = '';
+      }
       this.openSession(target, this.tab === TAB_TASKS);
     } else {
       this.closeDetail();
@@ -20926,12 +21122,16 @@ export struct MobileShell {
         });
       }
     }
-    if ((this.agentPanelRoot(this.snap)?.subagentCatalog.length ?? 0) > (this.snap.subagentParentId ? 1 : 0)) {
+    const agentRoot = this.agentPanelRoot(this.snap);
+    if (agentRoot && ((agentRoot.subagentCatalog.length > (this.snap.subagentParentId ? 1 : 0)) ||
+      (!!this.snap.subagentParentId && (agentRoot.id !== this.snap.subagentParentId ||
+        this.snap.sessions.some((row: SessionListItem): boolean =>
+          row.id === this.snap.selectedSessionId && row.subagentCatalog.length > 0))))) {
       items.push({
         content: {
           icon: new SymbolGlyphModifier($r('sys.symbol.person')).fontColor([Light.ICON]),
           label: $r('app.string.mobile_agent_title'),
-          action: (): void => { this.openTurnPanel('agentRoster'); }
+          action: (): void => { this.foldedAgents = []; this.openTurnPanel('agentRoster'); }
         }
       });
     }
@@ -21023,7 +21223,7 @@ export struct MobileShell {
     });
     return {
       title: {
-        mainTitle: this.snap.subagentParentId && this.activeChildTitle ? this.activeChildTitle
+        mainTitle: this.snap.subagentParentId && this.activeChildTitle ? maskedDisplay(this.activeChildTitle)
           : this.snap.selectedTitle.length > 0 ? maskedDisplay(this.snap.selectedTitle) : $r('app.string.mobile_conversation'),
         subTitle: this.composerHint()
       },
@@ -23467,6 +23667,8 @@ export struct MobileShell {
         this.MeWebIcon(WebUiGlyph.SKILL)
       } else if (iconKind === 'usage') {
         this.MeWebIcon(WebUiGlyph.GAUGE)
+      } else if (iconKind === 'general:subagent') {
+        this.MeWebIcon(WebUiGlyph.FORK)
       } else if (iconKind === 'general:ui-theme') {
         SymbolGlyph($r('sys.symbol.textformat'))
           .fontSize(18)
@@ -24341,6 +24543,10 @@ export struct MobileShell {
               this.MeFeatureRow('model', '模型设置', 'models')
               this.MeCardDivider(56)
               this.MeFeatureRow('presets', 'Agent 预设', 'presets')
+              if (this.meSubagentVisible) {
+                this.MeCardDivider(56)
+                this.MeFeatureRow('general:subagent', generalGroupLabel('subagent'), 'general:subagent')
+              }
               this.MeCardDivider(56)
               this.MeFeatureRow('session', '默认会话权限', 'permissions')
               if (this.meConversationVisible) {
@@ -25993,39 +26199,55 @@ export struct MobileShell {
       }
       ForEach(this.agentPanelRows(this.snap), (item: SubagentRosterRow) => {
         ListItem() {
-          Row({ space: 11 }) {
-            SymbolGlyph($r('sys.symbol.person'))
-              .fontSize(19)
-              .fontColor([item.state === SubagentRowState.RUNNING ? Light.SUCCESS : Light.ACCENT])
-            Column({ space: 4 }) {
-              Text(maskedDisplay(item.title || item.name || '') || $r('app.string.mobile_agent_title'))
-                .fontSize(15)
-                .fontColor(Light.TEXT)
-                .fontWeight(FontWeight.Medium)
-                .maxLines(3)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(item.mode === 'external' ? $r('app.string.mobile_agent_external') :
-                subagentModeLabel(item.mode) + '  ' + subagentMetaLabel(item.durationMs, item.tokensTotal))
-                .fontSize(12)
-                .fontColor(Light.TEXT_SECONDARY)
-                .maxLines(2)
+          Row({ space: 4 }) {
+            if (this.agentHasChildren(item)) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(14).fontColor([Light.TEXT_SECONDARY])
+                  .rotate({ angle: this.foldedAgents.includes(item.id) ? 0 : 90 })
+                  .animation({ duration: 210, curve: Curve.EaseOut })
+              }
+              .width(34).height(38).backgroundColor(Color.Transparent)
+              .accessibilityText(this.foldedAgents.includes(item.id) ?
+                $r('app.string.chat_expand') : $r('app.string.chat_collapse'))
+              .onClick((): void => { this.toggleAgentBranch(item.id); })
             }
+            Row({ space: 11 }) {
+              SymbolGlyph($r('sys.symbol.person'))
+                .fontSize(19)
+                .fontColor([item.state === SubagentRowState.RUNNING ? Light.SUCCESS : Light.ACCENT])
+              Column({ space: 4 }) {
+                Text(maskedDisplay(item.title || item.name || '') || $r('app.string.mobile_agent_title'))
+                  .fontSize(15)
+                  .fontColor(Light.TEXT)
+                  .fontWeight(FontWeight.Medium)
+                  .maxLines(3)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(item.mode === 'external' ? $r('app.string.mobile_agent_external') :
+                  subagentModeLabel(item.mode) + '  ' + subagentMetaLabel(item.durationMs, item.tokensTotal))
+                  .fontSize(12)
+                  .fontColor(Light.TEXT_SECONDARY)
+                  .maxLines(2)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              if (item.id === this.snap.selectedSessionId) {
+                Text($r('app.string.mobile_agent_receipt_agent_current')).fontSize(12).fontColor(Light.ACCENT)
+              } else if (item.mode !== 'external') {
+                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Light.TEXT_TERTIARY])
+              }
+            }
+            .padding(14)
             .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-            if (item.id === this.snap.selectedSessionId) {
-              Text($r('app.string.mobile_agent_receipt_agent_current')).fontSize(12).fontColor(Light.ACCENT)
-            } else if (item.mode !== 'external') {
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Light.TEXT_TERTIARY])
-            }
+            .borderRadius(16)
+            .backgroundColor(Light.PRESS_BG)
+            .stateStyles({ pressed: { .opacity(0.75) } })
+            .accessibilityGroup(true)
+            .enabled(item.mode !== 'external' && item.id !== this.snap.selectedSessionId)
+            .onClick((): void => { this.openRosterChild(item); })
           }
-          .padding(14)
+          .padding({ left: Math.min(3, item.depth) * 22 + (item.depth > 0 && !this.agentHasChildren(item) ? 38 : 0) })
           .width('100%')
-          .borderRadius(16)
-          .backgroundColor(Light.PRESS_BG)
-          .stateStyles({ pressed: { .opacity(0.75) } })
-          .accessibilityGroup(true)
-          .enabled(item.mode !== 'external' && item.id !== this.snap.selectedSessionId)
-          .onClick((): void => { this.openRosterChild(item); })
         }
       }, (item: SubagentRosterRow) => JSON.stringify([item.parentId, item.id, item.mode, item.title, item.name, item.createdAt, item.state,
         item.durationMs, item.tokensTotal]))
@@ -27210,7 +27432,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT_SECONDARY)
               .width('100%')
           }
-          if (item.kind !== SettingKind.TEXT && item.kind !== SettingKind.CHOICE) {
+          if (item.kind === SettingKind.INFO) {
             Row() {
               Blank()
               Text(`当前值 ${generalItemSummary(item)}`)
@@ -27229,6 +27451,7 @@ export struct MobileShell {
               text: this.generalItemDraft,
               placeholder: item.textValue.length > 0 ? item.textValue : '请输入'
             })
+              .type(item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents' ? InputType.Number : InputType.Normal)
               .fontSize(17)
               .fontColor(Light.TEXT)
               .backgroundColor(Light.SURFACE_ALT)
@@ -27245,8 +27468,8 @@ export struct MobileShell {
                 .fontColor(Light.TEXT)
                 .layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: this.generalItemSwitch })
-                .enabled(item.hostWritable && !item.readOnly)
-                .onChange((isOn: boolean) => { this.generalItemSwitch = isOn; })
+                .enabled(item.hostWritable && !item.readOnly && !this.settingBusy)
+                .onChange((isOn: boolean) => { this.toggleGeneralItem(item, isOn); })
                 .systemMaterial(toggleSystemMaterial())
             }
             .width('100%')
@@ -27282,13 +27505,11 @@ export struct MobileShell {
                 .padding({ top: 8, bottom: 8 })
                 .alignItems(VerticalAlign.Center)
                 .opacity(item.hostWritable && !item.readOnly ? 1 : 0.6)
-                .enabled(item.hostWritable && !item.readOnly)
+                .enabled(item.hostWritable && !item.readOnly && !this.settingBusy)
                 .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => {
-                  if (item.hostWritable && !item.readOnly) {
-                    this.generalItemDraft = choice.value;
-                  }
+                  this.selectGeneralChoice(item, choice.value);
                 })
                 if (index < this.visibleSettingChoices(item).length - 1) {
                   Divider().strokeWidth(0.8).color(Light.DIVIDER)
@@ -27321,13 +27542,11 @@ export struct MobileShell {
                 .padding({ top: 8, bottom: 8 })
                 .alignItems(VerticalAlign.Center)
                 .opacity(item.hostWritable && !item.readOnly ? 1 : 0.6)
-                .enabled(item.hostWritable && !item.readOnly)
+                .enabled(item.hostWritable && !item.readOnly && !this.settingBusy)
                 .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => {
-                  if (item.hostWritable && !item.readOnly) {
-                    this.generalItemDraft = opt;
-                  }
+                  this.selectGeneralChoice(item, opt);
                 })
                 if (index < item.options.length - 1) {
                   Divider().strokeWidth(0.8).color(Light.DIVIDER)
@@ -27431,7 +27650,7 @@ export struct MobileShell {
   GeneralItemActionTabBar() {
     Column() {
       Row({ space: 10 }) {
-        if (this.generalActiveItemUserSet()) {
+        if (this.generalItemRestoreVisible()) {
           Button() {
             Text('恢复默认')
               .fontSize(15)
@@ -27448,21 +27667,23 @@ export struct MobileShell {
             this.restoreGeneralItemDefault().catch((_err: Object) => {});
           })
         }
-        Button() {
-          Text(this.settingBusy ? '保存中…' : '保存')
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(Color.White)
+        if (this.generalItemSaveVisible()) {
+          Button() {
+            Text(this.settingBusy ? '保存中…' : '保存')
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(Color.White)
+          }
+          .height(50)
+          .layoutWeight(1)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .enabled(!this.settingBusy)
+          .onClick(() => {
+            this.saveGeneralItem().catch((_err: Object) => {});
+          })
         }
-        .height(50)
-        .layoutWeight(1)
-        .padding(0)
-        .backgroundColor(Color.Transparent)
-        .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
-        .enabled(!this.settingBusy)
-        .onClick(() => {
-          this.saveGeneralItem().catch((_err: Object) => {});
-        })
       }
       .width('100%')
       .height('100%')
@@ -27475,7 +27696,7 @@ export struct MobileShell {
 
   @Builder
   GeneralItemActionButton() {
-    if (this.generalItemWritable()) {
+    if (this.generalItemActionVisible()) {
       HdsTabs() {
         TabContent() {
         }
@@ -31110,10 +31331,10 @@ export struct MobileShell {
     const hint = generalItemHint(item);
     const rows = item.kind === SettingKind.CHOICE ?
       (item.choices.length ? this.visibleSettingChoices(item).length : item.options.length) : 1;
-    // 内外边距 32+26，单选行 56；开关和只读项另有当前值。
-    return this.sheetFrameHeight(writable) + 62 + note + Math.max(1, rows) * 57 +
+    // 内外边距 32+26，单选行 56；只有信息项另列当前值。
+    return this.sheetFrameHeight(this.generalItemActionVisible()) + 62 + note + Math.max(1, rows) * 57 +
       (hint ? 12 + 19 * this.sheetLines(hint, 13, 68, 5) : 0) +
-      (item.kind === SettingKind.TOGGLE ? 28 : 0) + (!writable && item.kind !== SettingKind.INFO ? 32 : 0);
+      (item.kind === SettingKind.INFO ? 28 : 0) + (!writable && item.kind !== SettingKind.INFO ? 32 : 0);
   }
 
   private settingsSheetHeight(): number {
