@@ -408,6 +408,7 @@ export struct SettingsPane {
    * 错开设置首帧 / 正文 / 自举面同帧冷启整页；武装后在本面板生命周期内一直为真。
    */
   @State private domainRegistryArmed: boolean = false;
+  @StorageProp('dshSettingsCatalogWait') private catalogWaitOwner: string = '';
   @State private pluginNavigationWaiting: boolean = false;
   /** 预检面延后武装定时器（-1 = 空闲）；面板销毁（onDisAppear）时清掉。 */
   private domainRegistryArmTimer: number = -1;
@@ -494,7 +495,7 @@ export struct SettingsPane {
           Row({ space: 8 }) {
             if (desktopDomainSlotHas(this.domainRegistrations, 'settings.header')) {
               DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-                active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+                active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
                 domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.header'),
                 domainSlot: 'settings.header', slotHeight: 32, interactive: false,
                 onSlotVisible: (visible: boolean): void => { this.noteChromeSlot('settings.header', visible); } })
@@ -502,21 +503,21 @@ export struct SettingsPane {
             Blank()
             if (desktopDomainSlotHas(this.domainRegistrations, 'settings.trigger')) {
               DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-                active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+                active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
                 domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.trigger'),
                 domainSlot: 'settings.trigger', slotHeight: 32,
                 onSlotVisible: (visible: boolean): void => { this.noteChromeSlot('settings.trigger', visible); } })
             }
             if (desktopDomainSlotHas(this.domainRegistrations, 'settings.action')) {
               DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-                active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+                active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
                 domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.action'),
                 domainSlot: 'settings.action', slotHeight: 32,
                 onSlotVisible: (visible: boolean): void => { this.noteChromeSlot('settings.action', visible); } })
             }
             if (desktopDomainSlotHas(this.domainRegistrations, 'settings.close')) {
               DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-                active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+                active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
                 domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.close'),
                 domainSlot: 'settings.close', slotHeight: 32,
                 onSlotVisible: (visible: boolean): void => { this.noteChromeSlot('settings.close', visible); } })
@@ -525,7 +526,7 @@ export struct SettingsPane {
         }
         if (desktopDomainSlotHas(this.domainRegistrations, 'settings.notice')) {
           DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-            active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+            active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
             domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.notice'),
             domainSlot: 'settings.notice',
             onSlotVisible: (visible: boolean): void => { this.noteChromeSlot('settings.notice', visible); } })
@@ -533,7 +534,7 @@ export struct SettingsPane {
         }
         if (desktopDomainSlotHas(this.domainRegistrations, 'settings.onboarding')) {
           DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-            active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+            active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
             domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.onboarding'),
             domainSlot: 'settings.onboarding',
             onSlotVisible: (visible: boolean): void => { this.noteChromeSlot('settings.onboarding', visible); } })
@@ -713,6 +714,7 @@ export struct SettingsPane {
    * 组件销毁时必须清掉定时器。
    */
   private requestDomainRefresh(): void {
+    this.retireInactiveSettingsDocument();
     // R29-1：域镜像到达（或面板重建后首次请求）先复用已校验缓存，覆盖 B 不挂隐藏探针。
     this.applySurfaceDomainMirror();
     // R25-2：分区切换（@Watch('onSectionChanged') → 这里）、可见性恢复、首屏 onAppear 都会走到这里；
@@ -771,6 +773,24 @@ export struct SettingsPane {
   }
 
   /** 切换设置分区：注册表内容未必变化，经闸门判定；仅脏 / 失败 / 过期时才再探测一次。 */
+  // 已确认全部分区来源撤销后，旧文档不再有可恢复的编辑目标。
+  // 等导航离开后再释放；普通切页、接口 Web 分支和暂时空目录仍复用原实例。
+  private retireInactiveSettingsDocument(): void {
+    if (!this.pluginSurfaceMounted || this.pluginPrewarmSuspended || this.pluginOriginalSurfaceActive() ||
+      !this.pluginSectionsJson.startsWith(PLUGIN_SECTIONS_RETIRED) ||
+      !desktopPluginSectionsOwnedBy(this.desktopPluginSurfaceUrl) || this.domainPanelDormantNow()) { return; }
+    this.cancelPluginSurfacePrewarm();
+    this.pluginPrewarmSuspended = true;
+    this.syncSharedSettingsProbePresence();
+  }
+
+  // 仅为本窗口的目录复查让出未就绪的加载资源，已可交互的域槽继续保留。
+  private domainNavigationWait(): boolean {
+    if (this.pluginOriginalSurfaceActive()) { return this.pluginNavigationWaiting; }
+    return this.catalogWaitOwner.length > 0 && this.catalogWaitOwner === this.settingsPoolOwner() &&
+      this.pluginSectionsJson.startsWith(PLUGIN_SECTIONS_RETIRED) && !this.domainPanelDormantNow();
+  }
+
   private onSectionChanged(): void {
     this.requestDomainRefresh();
   }
@@ -1138,6 +1158,7 @@ export struct SettingsPane {
     // R27-1：零第三方硬门禁：不预热任何共享设置整页面。
     if (!this.pluginCompatible) { return; }
     if (this.pluginSurfaceVisited) { return; }
+    if (this.pluginPrewarmSuspended && this.pluginSectionsJson.startsWith(PLUGIN_SECTIONS_RETIRED)) { return; }
     // R39-2：预热隐藏 C 必须真实清单确认有第三方；legacy fail-open 只放行功能 UI。
     if (!this.pluginCompatibleConfirmed) { return; }
     // R36：插件接口 WebUI 支激活即复用同一常驻 C（同用户进入插件分区，立即挂载 / 清撤销 / 不新建第二份）。
@@ -2193,13 +2214,13 @@ export struct SettingsPane {
         if (this.desktopPluginSurfaceUrl.length > 0) {
           if (desktopDomainSlotHas(this.domainRegistrations, 'settings.launcher')) {
             DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-              active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+              active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
               domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations, 'settings.launcher'),
               domainSlot: 'settings.launcher' })
           }
           if (desktopDomainSlotHas(this.domainRegistrations, 'settings.launcher.notifications')) {
             DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-              active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+              active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
               domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations,
                 'settings.launcher.notifications'),
               domainSlot: 'settings.launcher.notifications' })
@@ -2285,7 +2306,7 @@ export struct SettingsPane {
               .accessibilityLevel('no')
               .visibility(this.domainIconReady(id) ? Visibility.None : Visibility.Visible)
             DesktopSettingsDomainSlot({ launchUrl: this.desktopPluginSurfaceUrl, registered: true,
-              active: this.domainPanelVisible, navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive(),
+              active: this.domainPanelVisible, navigationWait: this.domainNavigationWait(),
               domainRegistrationSignature: desktopDomainSlotSignature(this.domainRegistrations,
                 'settings.section.icon', desktopDomainSectionId(id)),
               domainSlot: 'settings.section.icon', domainSection: desktopDomainSectionId(id),

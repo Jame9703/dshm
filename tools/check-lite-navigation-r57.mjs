@@ -572,8 +572,21 @@ function waitReplay(src) {
   const require = (ok, message) => { if (!ok) throw Error(message); };
   require(src.surface.includes('this.watchSettingsNavigation(revision, this.documentEpoch);') &&
     src.pane.includes('this.pluginNavigationWaiting = waiting;') &&
-    (src.pane.match(/navigationWait: this.pluginNavigationWaiting && this.pluginOriginalSurfaceActive\(\)/g) ?? []).length === 9,
-    'navigation wait must be limited to the visible plugin page');
+    (src.pane.match(/navigationWait: this\.domainNavigationWait\(\)/g) ?? []).length === 9,
+    'all nine slots must use the scoped navigation wait');
+  const Pane = vm.runInNewContext(stripTypeScriptTypes('(class Pane {' +
+    methods(src.pane,['domainNavigationWait']) + '})'), { PLUGIN_SECTIONS_RETIRED: 'retired|' });
+  const panel = Object.assign(new Pane(), { pluginOriginalSurfaceActive: () => false, catalogWaitOwner: 'one',
+    settingsPoolOwner: () => 'one', pluginSectionsJson: 'retired|v2|A=', domainPanelDormantNow: () => false });
+  require(panel.domainNavigationWait(), 'visible owner should let the recovery document load');
+  for (const override of [{ catalogWaitOwner: 'other' }, { catalogWaitOwner: '' }, { pluginSectionsJson: 'v2|a=' },
+    { domainPanelDormantNow: () => true }, { pluginOriginalSurfaceActive: () => true, pluginNavigationWaiting: false }]) {
+    require(!Object.assign(new Pane(),panel,override).domainNavigationWait(), 'unrelated slot paused');
+  }
+  panel.pluginOriginalSurfaceActive = () => true;
+  panel.pluginNavigationWaiting = true;
+  require(panel.domainNavigationWait(), 'visible document lost original wait');
+
   const page = Object.assign(new Page(), { alive: true, liteSettingsAttempt: true, revision: 1, documentEpoch: 2,
     hostVisible: true, settingsWaitTimer: -1, liteSettingsTimer: -1, onSettingsNavigationWait: value => changes.push(value) });
   const fire = () => {

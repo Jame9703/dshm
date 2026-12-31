@@ -18854,6 +18854,16 @@ if (process.argv.includes('--self-test')) {
       'if (true)'],
     ['page', workspacePage, 'this.confirmEmptyPluginSections(!manifest.hasThirdPartyClient, manifest);', ''],
     ['page', workspacePage, 'this.pluginSectionsRequestEpoch !== epoch', 'false'],
+    ['page', workspacePage, 'this.scheduleSectionRecovery(previousSectionsManifest, manifest);', ''],
+    ['page', workspacePage, 'this.sectionRecoveryActive = true;', ''],
+    ['page', workspacePage, 'hiddenPollActive: this.sectionRecoveryActive && this.settingsOpen && !this.settingsClosing,', ''],
+    ['pane', settingsPane, 'this.pluginPrewarmSuspended = true;\n    this.syncSharedSettingsProbePresence();\n  }\n\n  // 仅为本窗口', 'this.syncSharedSettingsProbePresence();\n  }\n\n  // 仅为本窗口'],
+    ['pane', settingsPane, 'this.retireInactiveSettingsDocument();', ''],
+    ['page', workspacePage, 'this.sectionRecoveryRound = round;', ''],
+    ['page', workspacePage, 'ForEach([this.sectionRecoveryRound]', 'ForEach([0]'],
+    ['page', workspacePage, 'round <= 0 || round !== this.surfaceRoundId', 'false'],
+    ['page', workspacePage, 'this.sectionRecoveryActive && this.pluginSectionsJson.startsWith(PLUGIN_SECTIONS_RETIRED)',
+      'this.sectionRecoveryActive'],
     ['page', workspacePage, 'this.pluginSectionsSourceEpoch !== desktopPluginSectionsEpoch()', 'false'],
     ['page', workspacePage, 'if (sameOwner && current.length > 0)', 'if (sameOwner && current.length > 0 && current !== PLUGIN_SECTIONS_EMPTY)'],
     ['handoff', handoffModule, 'PLUGIN_SECTION_ID_PREFIX + webSection', 'webSection'],
@@ -19865,7 +19875,15 @@ function checkConversationBodyOverlay(paneSource = conversationPane) {
 // A ready document, a matching cache and the quick onSections callback may all report [] on mount.
 function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = handoffModule,
   page = workspacePage, pane = settingsPane } = {}) {
+  assert.ok(pane.includes('private requestDomainRefresh(): void {\n    this.retireInactiveSettingsDocument();'), 'release the old settings page before applying new domain data');
+  const bootstrap = page.slice(page.indexOf('private PluginCatalogBootstrap() {'), page.indexOf('private PluginCatalogBootstrap() {') + 2900);
+  assert.ok(bootstrap.includes('hiddenPollActive: this.sectionRecoveryActive && this.settingsOpen && !this.settingsClosing,'),
+    'only allow background reads during active settings recovery');
+  assert.match(bootstrap, /ForEach\(\[this\.sectionRecoveryRound\][\s\S]*?DesktopNativePluginSurface\([\s\S]*?round\.toString\(\)/,
+    'a mounted stale settings probe must be replaced for the new catalog');
   const storage = new Map(), disk = new Map();
+  const timers = new Map();
+  let timerId = 0;
   const field = (o, key) => o?.[key];
   const store = { getSync: (key, fallback) => disk.get(key) ?? fallback,
     putSync: (key, value) => disk.set(key, value), deleteSync: key => disk.delete(key), flush: async () => {} };
@@ -19875,9 +19893,10 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
     'class Workspace {', projectionMethods(page, ['pluginSectionsHostKey', 'restorePluginSettingsSections',
       'onPluginSectionsMirrored', 'acceptBootstrapPluginSections', 'confirmEmptyPluginSections', 'openSettingsWebSection',
       'refreshCompatibleClientPlugins', 'acceptSurfaceManifest', 'acceptSurfaceProbeSnapshot',
+      'scheduleSectionRecovery', 'settingsSharedCatalogCovered', 'cancelSurfaceRoundTimers',
       'applySurfaceCacheRecord', 'refreshLatePanelRows', 'samePanelRows', 'sameSurfaceSections', 'applySurfaceSettingsReport']), '}',
     'class Settings {', projectionMethods(pane, ['pluginSectionRows', 'decodePluginSectionPart', 'pluginSectionIdOf',
-      'onCatalogChanged', 'retireEmptyPluginSection', 'notePluginSectionSelected']), '}',
+      'onCatalogChanged', 'retireInactiveSettingsDocument', 'syncPluginSurfacePrewarmForSection', 'onSectionChanged', 'retireEmptyPluginSection', 'notePluginSectionSelected']), '}',
     ';({ Workspace, Settings, readDesktopWebDestination, readDesktopNativeDestination, readDesktopWebContext,',
     'desktopCompatibilitySettingsSection, buildDesktopSettingsViewScript })'
   ].join('\n');
@@ -19885,7 +19904,9 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
     AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
     desktopWorkspaceSelectionHost: url => url && new URL(url).origin,
     DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS: 'settings', SURFACE_MANIFEST_ENDPOINT: 'manifest',
-    setTimeout: () => 1, clearTimeout() {}, readDesktopSurfaceCache: () => undefined,
+    SETTINGS_SHARED_PROBE_FALLBACK_MS: 2000,
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); }, readDesktopSurfaceCache: () => undefined,
     preferences: { getPreferencesSync: () => store }, parseJson: JSON.parse, getString: field, getRecord: field,
     getField: field, getArray: field, getNumber: field, getBoolean: field, clearDesktopSurfaceCache() {},
     surfaceCacheRecordMatches: (c, key, rev, release) => c.host === key && c.rev === rev && c.release === release
@@ -20123,6 +20144,35 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
   assert.equal(nav.retireEmptyPluginSection('plugin-section:other'), false, 'never evict a different pending target');
   const retired = storage.get(key);
   assert.ok(retired.startsWith('retired|'));
+  let released = 0;
+  const previous = Object.assign(new api.Settings(), {
+    pluginSurfaceMounted: true, pluginSurfaceVisited: true, pluginSectionsJson: retired,
+    desktopPluginSurfaceUrl: host, pluginOriginalSurfaceActive: () => true,
+    domainPanelDormantNow: () => false, cancelPluginSurfacePrewarm() {},
+    requestDomainRefresh() { this.retireInactiveSettingsDocument(); this.syncPluginSurfacePrewarmForSection(); },
+    syncCompatShadowRuntime() {}, syncSharedProbeHostInstance() {}, pluginInterfaceWebSurfaceActive: () => false,
+    schedulePluginSurfacePrewarm() {}, syncSharedSettingsProbePresence() { released++; }
+  });
+  previous.onSectionChanged();
+  assert.equal(released, 0, 'keep visible settings document');
+  previous.pluginOriginalSurfaceActive = () => false;
+  previous.desktopPluginSurfaceUrl = other;
+  previous.onSectionChanged();
+  assert.equal(released, 0, 'foreign retirement cannot dispose this document');
+  previous.desktopPluginSurfaceUrl = host;
+  previous.pluginSectionsJson = '';
+  previous.onSectionChanged();
+  assert.equal(released, 0, 'empty read does not retire');
+  previous.pluginSectionsJson = retired;
+  previous.domainPanelDormantNow = () => true;
+  previous.onSectionChanged();
+  assert.equal(released, 0, 'do not evict dormant document');
+  previous.domainPanelDormantNow = () => false;
+  previous.onSectionChanged();
+  previous.onSectionChanged();
+  assert.equal(previous.pluginSurfaceVisited, true);
+  assert.equal(previous.pluginPrewarmSuspended, true);
+  assert.equal(released, 1, 'release orphaned settings document once after leaving it');
   delayedOld(clients, 'm1');
   live(peer, old);
   live(ws, old);
@@ -20136,6 +20186,54 @@ function checkPluginSettingsHandoff({ module = pluginSectionsModule, handoff = h
   request(ws)(clients, 'm3');
   live(ws, [owned('restored', clients[0], 'm3')]);
   assert.equal(web('plugin-section:restored'), 'restored', 'reinstallation can register a new section');
+
+  // The resident settings document can stay ready but empty across disable/enable.
+  request(ws)(false, 'empty-before-recovery');
+  request(ws)(clients, 'm3');
+  live(ws, [owned('restored', clients[0], 'm3')]);
+  mirror();
+  Object.assign(ws, { settingsOpen: true, ready: true, settingsSharedProbePresent: true,
+    settingsSharedProbeFallback: false, settingsPoolOwner: () => 'testWindow', sectionRecoveryTimer: -1, surfaceRoundId: 0,
+    resetSurfaceSettle() {}, noteSurfaceRoundProgress() {},
+    startSurfaceRound() { this.cancelSurfaceRoundTimers(); this.surfaceRoundId++; } });
+  request(ws)(remaining, 'm4');
+  mirror();
+  assert.ok(ws.pluginSectionsJson.startsWith('retired|'));
+  assert.equal(ws.sectionRecoveryTimer, -1, 'removal alone must not start an extra document');
+  request(ws)(remaining, 'm5');
+  assert.equal(ws.sectionRecoveryTimer, -1, 'no new client, no extra probe');
+  request(ws)(clients, 'm6');
+  const pending = timers.get(ws.sectionRecoveryTimer);
+  assert.equal(pending?.delay, 2000, 'allow C a grace period before recovering a retired catalog');
+  assert.equal(ws.settingsSharedCatalogCovered(), true);
+  live(ws, []);
+  const oldHost = ws.hostUrl;
+  ws.hostUrl = other;
+  pending.callback();
+  assert.equal(ws.settingsSharedCatalogCovered(), true, 'foreign host must not arm recovery');
+  ws.hostUrl = oldHost;
+  ws.surfaceRoundId++;
+  pending.callback();
+  assert.equal(ws.settingsSharedCatalogCovered(), true, 'late recovery timer must not arm the next round');
+  request(ws)(remaining, 'm7');
+  request(ws)(clients, 'm8');
+  timers.get(ws.sectionRecoveryTimer).callback();
+  assert.equal(storage.get('dshSettingsCatalogWait'), 'testWindow');
+  assert.equal(ws.sectionRecoveryRound, ws.surfaceRoundId, 'one new document per recovery round');
+  assert.equal(ws.settingsSharedCatalogCovered(), false, 'empty C must yield to A within the refresh round');
+  const restored = [owned('restored', clients[0], 'm8')];
+  live(ws, restored, { fullSettings: false });
+  live(ws, [owned('restored', clients[0], 'm6')]);
+  mirror();
+  assert.equal(ws.settingsSharedCatalogCovered(), false, 'lite and stale documents cannot complete recovery');
+  live(ws, restored);
+  mirror();
+  assert.equal(ws.settingsSharedCatalogCovered(), true, 'verified catalog unmounts A without closing settings');
+  assert.equal(web('plugin-section:restored'), 'restored');
+  ws.cancelSurfaceRoundTimers();
+  assert.equal(storage.get('dshSettingsCatalogWait'), '');
+  assert.equal(ws.sectionRecoveryActive, false, 'timeout and cancellation retire the fallback');
+
 
   assert.match(projectionMethods(page, ['acceptSurfaceManifest']),
     /generation !== this\.compatibleClientPluginsGeneration \|\| this\.hostUrl !== host\) \{ return; \}[\s\S]+this\.confirmEmptyPluginSections\(!manifest\.hasThirdPartyClient, manifest\);/);
