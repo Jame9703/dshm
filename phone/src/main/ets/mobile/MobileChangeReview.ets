@@ -18,7 +18,15 @@ const MAX_LABEL_CHARS: number = 200;
 const UNSAFE_CHARS: RegExp =
   /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
+interface FilePosition {
+  unified: number;
+  horizontal: number;
+  widest: number;
+  preferNew: boolean;
+}
+
 export interface ChangeReading {
+  positions?: Map<string, FilePosition>;
   split: boolean;
   wrap: boolean;
   first: number;
@@ -562,12 +570,15 @@ export struct MobileChangeReview {
   private active: boolean = false;
   private token: number = 0;
   private lastTargetKey: string = '';
+  private loadedKey: string = '';
+  private positions: Map<string, FilePosition> = new Map<string, FilePosition>();
 
   aboutToAppear(): void {
     this.active = true;
     this.split = this.reading?.split ?? false;
     this.wrap = this.reading?.wrap ?? true;
     this.currentIndex = this.clampIndex(this.index);
+    this.positions = this.reading?.positions ?? new Map<string, FilePosition>();
     this.firstRow = this.reading?.first ?? 0;
     this.preferNew = this.reading?.preferNew ?? false;
     this.horizontal = this.reading?.horizontal ?? 0;
@@ -590,15 +601,10 @@ export struct MobileChangeReview {
   }
 
   private targetKey(value: number): string {
-    const files: TurnChangeFile[] = this.summary.files;
-    let tail: string = '';
-    if (value >= 0 && value < files.length) {
-      const file: TurnChangeFile = files[value];
-      tail = file.path + '|' + file.display;
-    }
-    return this.summary.turn + '|' + this.summary.total + '|' + this.summary.added + '|' +
-      this.summary.deleted + '|' + files.length + '|' + value + '|' + tail +
-      (this.summary.toolOnly === true ? '|t' : '');
+    const file = this.summary.files[value];
+    return JSON.stringify([this.summary.cwd, this.summary.turn, this.summary.toolOnly === true,
+      this.summary.total, this.summary.added, this.summary.deleted, this.summary.files.length,
+      value, file?.path, file?.display, file?.added, file?.deleted]);
   }
 
   private syncTarget(): void {
@@ -644,17 +650,34 @@ export struct MobileChangeReview {
     return localizedOr(getContext(this), $r('app.string.mobile_changes_file'), '');
   }
 
+  // Save only a source row offset and geometry, never the diff contents.
+  // Reloaded rows have fresh render keys. Map through the unified order so a
+  // layout change made in another file cannot shift this file's reading point.
+  private rememberFile(): void {
+    if (!this.loadedKey || this.view.status !== 'ready' || !this.view.rows.length) { return; }
+    const anchor = this.rows.getData(this.firstRow);
+    if (!anchor) { return; }
+    const preferNew = anchor.kind === 'pair' ? this.preferNew : anchor.kind === 'add';
+    const unified = anchor.kind === 'pair' ? reviewAnchorIndex(anchor, this.view.rows, preferNew) : this.firstRow;
+    this.positions.set(this.loadedKey, {
+      unified: unified, horizontal: this.horizontal, widest: this.widest, preferNew: preferNew
+    });
+  }
+
   private openFile(index: number): void {
+    this.rememberFile();
     this.token++;
     this.showList = false;
     const total: number = this.summary.files.length;
     const next: number = this.clampIndex(index);
-    if (this.currentIndex !== next) {
+    const nextKey = this.targetKey(next);
+    if (this.currentIndex !== next || (this.loadedKey && this.loadedKey !== nextKey)) {
       this.firstRow = 0;
       this.preferNew = false;
       this.horizontal = 0;
       this.widest = 0;
     }
+    this.loadedKey = nextKey;
     this.layoutVersion++;
     this.currentIndex = next;
     const view = new ReviewView();
@@ -696,7 +719,17 @@ export struct MobileChangeReview {
       this.showFailed(index, file);
       return;
     }
-    this.rows.setData(this.split ? sideBySide(built.rows) : built.rows);
+    const paired = this.split && built.note !== 'created' && built.note !== 'deleted';
+    const target = paired ? sideBySide(built.rows) : built.rows;
+    const saved = this.positions.get(this.loadedKey);
+    if (saved && built.rows.length > 0) {
+      const indexInFile = Math.min(saved.unified, built.rows.length - 1);
+      this.firstRow = paired ? reviewAnchorIndex(built.rows[indexInFile], target, saved.preferNew) : indexInFile;
+      this.preferNew = saved.preferNew;
+      this.horizontal = saved.horizontal;
+      this.widest = saved.widest;
+    }
+    this.rows.setData(target);
     this.view = built;
   }
 
@@ -748,7 +781,9 @@ export struct MobileChangeReview {
     if (file === undefined) {
       return;
     }
+    this.rememberFile();
     this.onPreview(this.view.index, file.path, this.view.previewLine, {
+      positions: this.positions,
       split: this.split, wrap: this.wrap, first: this.firstRow,
       horizontal: this.horizontal, preferNew: this.preferNew
     });
@@ -1037,7 +1072,7 @@ export struct MobileChangeReview {
         .backgroundColor(Light.ACCENT_SOFT)
         .padding({ left: 10, right: 8, top: 5, bottom: 5 })
         .wordBreak(WordBreak.BREAK_ALL)
-    } else if (this.split) {
+    } else if (this.split && this.view.note !== 'created' && this.view.note !== 'deleted') {
       Row({ space: 1 }) {
         this.DiffCell(row.oldNo, row.beforeText ?? row.text, row.beforeText !== undefined, false)
         this.DiffCell(row.newNo, row.afterText ?? row.text, row.afterText !== undefined, true)
@@ -1067,9 +1102,11 @@ export struct MobileChangeReview {
       this.StatusText(this.noteLabel())
     } else {
       Row({ space: 6 }) {
-        Button(this.split ? $r('app.string.mobile_changes_unified') : $r('app.string.mobile_changes_split'))
-          .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
-          .onClick((): void => { this.changeLayout(!this.split, this.wrap); })
+        if (this.view.note !== 'created' && this.view.note !== 'deleted') {
+          Button(this.split ? $r('app.string.mobile_changes_unified') : $r('app.string.mobile_changes_split'))
+            .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
+            .onClick((): void => { this.changeLayout(!this.split, this.wrap); })
+        }
         Button(this.wrap ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
           .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
           .onClick((): void => { this.changeLayout(this.split, !this.wrap); })

@@ -77,8 +77,65 @@ function verifyRendering(source) {
   assert.equal(view.rows.length,8);
   assert.equal(new Set(two.map(row=>row.key)).size,two.length);
 }
+async function verifyPositions(source) {
+  const code = source.slice(source.indexOf('const COLLAPSED_LIMIT'), source.indexOf('@Component'));
+  const widget = source.slice(source.indexOf('export struct MobileChangeReview'));
+  const methods = ['aboutToAppear','targetKey','clampIndex','rememberFile','openFile','fetchDiff','showFailed',
+    'changeLayout','currentFile','canPreviewNow','previewCurrent'].map(n=>extractMethod(widget,n));
+  const View=runInNewContext(stripTypeScriptTypes(code+'\nclass View {\n'+methods.join('\n')+'\n}\nView'));
+  const files=['a.txt','b.txt','c.txt'].map(path=>({path,display:path,added:55,deleted:55}));
+  const summary={files,total:3,cwd:'/demo',turn:1,added:165,deleted:165};
+  const loadDiff=async i=>({...files[i],before:i!==2,after:true,kind:'text',coarse:false,hunks:[
+    {oldStart:1,newStart:1,oldLines:55,newLines:55,lines:(i===2?['+']:['-','+']).flatMap(s=>
+      Array.from({length:55},(_,n)=>s+files[i].path+' '+n))}
+  ]});
+  let saved;
+  function mount(index,reading) {
+    const rows={setData(items){this.items=items;},getData(index){return this.items[index];}};
+    const ui=Object.assign(new View(),{summary,rows,index,reading,loadDiff,loadedKey:'',layoutVersion:0,token:0,
+      canPreview:()=>true,onPreview:(i,p,line,position)=>saved=position});
+    ui.aboutToAppear();
+    return ui;
+  }
+  const settle=()=>new Promise(setImmediate);
+  const a=mount(0);
+  await settle();
+  a.firstRow=75;
+  a.horizontal=42;
+  a.widest=820;
+  a.openFile(1);
+  await settle();
+  assert.equal(a.firstRow,0);
+  a.changeLayout(true,false);
+  a.firstRow=7;
+  a.previewCurrent();
+  const b=mount(1,saved);
+  await settle();
+  assert.equal(b.firstRow,7);
+  b.openFile(0);
+  await settle();
+  assert.equal(b.firstRow,20);
+  assert.equal(b.horizontal,42);
+  assert.equal(b.widest,820);
+  b.changeLayout(false,true);
+  assert.equal(b.firstRow,75,'restore the added side of a pair');
+  b.openFile(1);
+  await settle();
+  assert.equal(b.firstRow,7);
+  b.changeLayout(true,false);
+  b.openFile(2);
+  await settle();
+  assert.equal(b.rows.getData(1).kind,'add','one-sided diff does not render an empty column');
+  b.summary={...summary,turn:2};
+  b.openFile(0);
+  await settle();
+  assert.equal(b.firstRow,0,'different turn must not inherit positions');
+}
+await verifyPositions(review);
 verifyRendering(review);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verifyPositions(review.replace('positions: this.positions,','')),assert.AssertionError);
+  await assert.rejects(verifyPositions(review.replace("built.note !== 'created'",'true')),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace("beforeKey: left?.key", "beforeKey: undefined")),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace("return safe;", "return safe.slice(0,400);")),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replaceAll("prefix + 'l'", "'l'")),assert.AssertionError);
