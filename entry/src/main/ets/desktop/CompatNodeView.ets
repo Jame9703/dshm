@@ -456,6 +456,10 @@ export struct CompatNodeView {
   }
 
   private buttonFontColor(): ResourceColor {
+    if (this.slot.visual?.tabSelected !== undefined) {
+      return this.slot.visual.tabSelected ? $r('app.color.desktop_surface_label_primary') :
+        $r('app.color.desktop_surface_label_secondary');
+    }
     if (this.slot.visual?.tone === 'toolbar' || this.slot.visual?.tone === 'outline') {
       return $r('app.color.desktop_surface_label_primary');
     }
@@ -496,6 +500,12 @@ export struct CompatNodeView {
     const enabled: boolean = this.slot.isEditable();
     const hover: boolean = enabled && this.slot.hoveredControl === control;
     const tone: string | undefined = this.slot.visual?.tone;
+    if (control === 'button' && this.slot.visual?.tabSelected !== undefined) {
+      if (this.slot.visual.tabSelected) {
+        return hover ? $r('app.color.desktop_surface_hover_solid') : $r('app.color.desktop_surface_active');
+      }
+      return hover ? $r('app.color.desktop_surface_hover') : Color.Transparent;
+    }
     if ((control === 'button' || control === 'link') && tone !== undefined) {
       if (tone === 'toolbar' && control === 'button') {
         return hover ? $r('app.color.desktop_plugin_toolbar_hover') : $r('app.color.desktop_plugin_toolbar_fill');
@@ -1122,6 +1132,7 @@ export struct CompatNodeView {
     .accessibilityText(this.slot.a11yLabelOr(this.slot.visual?.disclosureOpen !== undefined ? this.disclosureLabel() :
       (this.slot.label.length > 0 ? this.slot.label : this.slot.description)))
     .accessibilityDescription(this.slot.description)
+    .accessibilitySelected(this.slot.visual?.tabSelected === true)
     .accessibilityStateDescription(this.slot.visual?.disclosureOpen !== undefined ?
       (this.slot.visual?.disclosureOpen === true ? $r('app.string.desktop_a11y_section_expanded') :
         $r('app.string.desktop_a11y_section_collapsed')) : undefined)

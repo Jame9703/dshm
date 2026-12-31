@@ -1902,6 +1902,15 @@ const __DSHM_COMPAT_UI_MODULE__ = (function createCompatUiModule() {
 						label = '';
 					}
 				}
+				// Tab selection comes from the page, independently of focus and click acknowledgements.
+				if (iconEnabled && kind === 'button' && !kindInfo.fileInput && tag !== 'summary' &&
+					(attrOf(el, 'role') || '').trim().toLowerCase().split(/\s+/)[0] === 'tab') {
+					const selected = (attrOf(el, 'aria-selected') || '').trim().toLowerCase();
+					if (selected === 'true' || selected === 'false') {
+						const visual = node.visual || (node.visual = {});
+						visual.tabSelected = selected === 'true';
+					}
+				}
 				if (tag === 'summary') {
 					const details = el.parentElement;
 					const disclosureOpen = detailsOpen(details);

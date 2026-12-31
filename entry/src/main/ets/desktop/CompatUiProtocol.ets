@@ -211,6 +211,8 @@ export interface CompatVisual {
   icon?: string;
   /** 仅真 HTML summary button 可携带：展开态（旧消费者仍依赖 label 的 ▸/▾ 前缀）。 */
   disclosureOpen?: boolean;
+  /** 仅页签按钮携带，false 表示未选中，缺省为普通按钮。 */
+  tabSelected?: boolean;
   /** 仅同一按钮有 disclosureOpen 且无纯图标 icon 时携带：折叠图标为受控内联 SVG。 */
   disclosureChevron?: boolean;
 }
@@ -294,6 +296,10 @@ export function compatSanitizeVisual(source: Object, allowIcon: boolean, allowFi
     if (icon !== undefined && COMPAT_VISUAL_ICONS.indexOf(icon) >= 0) { visual.icon = icon; accepted = true; }
     const disclosureOpen: boolean | undefined = getBoolean(source, 'disclosureOpen');
     if (disclosureOpen !== undefined) { visual.disclosureOpen = disclosureOpen; accepted = true; }
+    if (getField(source, 'disclosureOpen') === undefined) {
+      const tabSelected: boolean | undefined = getBoolean(source, 'tabSelected');
+      if (tabSelected !== undefined) { visual.tabSelected = tabSelected; accepted = true; }
+    }
     // 折叠图标只跟随带展开态的 summary 按钮；纯图标按钮保持 icon 语义，不混入。
     if (visual.disclosureOpen !== undefined && visual.icon === undefined) {
       const disclosureChevron: boolean | undefined = getBoolean(source, 'disclosureChevron');
@@ -328,6 +334,7 @@ export function compatSameVisual(left: CompatVisual | undefined, right: CompatVi
     left.titleOnly === right.titleOnly && left.lightInk === right.lightInk && left.placeholderOnly === right.placeholderOnly &&
     left.stack === right.stack && left.tone === right.tone && left.outlineBorder === right.outlineBorder &&
     left.icon === right.icon &&
+    left.tabSelected === right.tabSelected &&
     left.disclosureOpen === right.disclosureOpen && left.disclosureChevron === right.disclosureChevron &&
     left.neutralTint === right.neutralTint && left.disabledOpacity === right.disabledOpacity;
 }

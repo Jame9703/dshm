@@ -2,7 +2,7 @@
 /**
  * 门禁：Composer 预设选择器对齐随包 WebUI AgentPresetSeat（2026-12-16 第 4 轮，a11y 审计 #7）。
  *
- * 真源：`dist/core/work/dsh-core-0.3.0-rc.2+dshm.40/node_modules/@deepseek-ai/`
+ * 真源：`dist/core/work/dsh-core-0.3.0-rc.4+dshm.51/node_modules/@deepseek-ai/`
  * `dsh-client-ui-agent-preset/src/client/AgentPresetSeat.module.css`
  *   - `.menuAnchor:13-16`：min-width 54；`.seat:18-35`：gap 4、max-width min(100%,240px)、
  *     min-height 28、padding 0 8、border-radius radius-sm(8)、color label-primary、13/20、weight 500；
@@ -14,7 +14,7 @@
  *   - 图标尺寸：`PresetPicker.tsx:139-141` 两个图标不传 size，取 `dsh-client-ui-primitives/src/client/icons/artwork.ts`
  *     默认 `agent-preset-outline` 16、`chevron-down-outline` 14（原生 Caption 图标 16×16、chevron 14×14）。
  * 交互/无障碍/协议不回退：focusOnTouch(false)、accessibilityGroup/Selected/Text、
- * bindMenu + desktopMenuOptions(Placement.BottomLeft, DESKTOP_RADIUS_LG) 沉浸材质入口
+ * bindPopup + desktopMenuOptions(Placement.BottomLeft) 沉浸材质入口
  * （PresetPicker.tsx:104 <Menu> 不传 compact → MenuSurface 默认 --dsw-radius-lg 16 外框）、
  * agentPresets/select 写回。
  *
@@ -217,7 +217,14 @@ export function judge(texts) {
     '需保留 bindPopup(this.open, this.menuOptions())');
   req(/builder: \(\): void => \{ this\.PresetPanel\(\); \}/.test(src),
     '浮层 builder 需渲染 PresetPanel');
-  req(/onStateChange:[\s\S]*?if \(!event\.isVisible\) \{ this\.closeMenu\(\); \}/.test(src),
+  req(menu.includes(".id('desktopAgentPreset-' + choice.id)") &&
+    menu.includes('.accessibilitySelected(this.currentId() === choice.id)') &&
+    menu.includes('.onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event, choice.id))') &&
+    menu.includes('.onKeyEvent((event: KeyEvent): boolean => this.menuKey(event))') &&
+    chain.includes(".id('desktopAgentPresetPicker')") &&
+    chain.includes('.onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))'),
+    '预设行选中态与键盘导航入口缺失');
+  req(blockOf(src, 'onStateChange:').includes('this.closeMenu();'),
     '浮层关闭时需 closeMenu（onStateChange）');
   req(/Column\(\{ space: 4 \}\)[\s\S]*?ForEach\(this\.available\(\)/.test(menu),
     '预设面板应为纵向卡片列表（Column space 4 + ForEach）');
@@ -285,13 +292,19 @@ async function replayPicker(src) {
   const select = src.slice(src.indexOf('  private async select('), src.indexOf('  @Builder\n  private PresetPanel()'));
   const hover = src.match(/\.onHover\(\(hovering: boolean\): void => \{([\s\S]*?)\n\s*\}\)/);
   assert.ok(from > 0 && until > from && select && hover);
+  const toggle = blockOf(triggerChain(src), '.onClick(');
   const code = stripTypeScriptTypes('class Picker {\n' + src.slice(from, until) +
-    src.slice(src.indexOf('  private available()'), src.indexOf('  private pickerDisabled()')) +
+    src.slice(src.indexOf('  private available()'), src.indexOf('  private captionColor(')) +
+    src.slice(src.indexOf('  private menuOptions()'), src.indexOf('  private async select(')) +
+    '\ntoggle() {' + toggle + '}\n' +
     select + '\nhover(choice, hovering) {' + hover[1] + '}\n}\nPicker');
   const reads = [];
+  const KeyCode = Object.fromEntries(['TAB', 'ESCAPE', 'DPAD_DOWN', 'DPAD_UP', 'MOVE_HOME', 'MOVE_END']
+    .map(key => ['KEYCODE_' + key, key]));
   const Picker = runInNewContext(code, {
+    KeyCode, KeyType: { Down: 'down' }, Placement: {}, Radius: {}, Color: {}, $r: id => id,
     readPresetRoster: () => new Promise(resolve => reads.push(resolve)),
-    desktopPresetVisible: () => true,
+    desktopPresetVisible: id => id !== 'hidden',
   });
   let resolveSelect;
   const a = { call: () => new Promise(resolve => { resolveSelect = resolve; }) };
@@ -307,7 +320,67 @@ async function replayPicker(src) {
   p.hover(second, true);
   p.hover(first, false);
   assert.equal(p.presetHoverId, 'two');
-  const pending = p.select(second);
+  // Menu.tsx (.51): Tab enters from the trigger and settles a focused row.
+  const focus = [];
+  p.menuSerial = 0;
+  p.getUIContext = () => ({ getFocusController: () => ({ requestFocus: id => focus.push(id) }) });
+  const key = (keyCode, row, modifier, type = 'down') => {
+    let stopped = false;
+    const handled = p.menuKey({ keyCode, type, metaKey: modifier === 'Meta' ? 1 : 0,
+      getModifierKeyState: ([name]) => name === modifier, stopPropagation: () => { stopped = true; } }, row);
+    assert.equal(stopped, handled);
+    return handled;
+  };
+  const hide = options => options.onStateChange({ isVisible: false });
+  const reopen = () => {
+    p.toggle();
+    reads.shift()(undefined);
+    return p.menuOptions();
+  };
+  p.choices = [first, { id: 'hidden' }, second];
+  for (const modifier of ['Ctrl', 'Alt', 'Meta']) assert.equal(key('TAB', 'two', modifier), false);
+  assert.equal(key('TAB', 'two', undefined, 'up'), false);
+  assert.equal(key('TAB', 'hidden'), false);
+  assert.equal(key('ESCAPE', 'one', 'Shift'), false);
+  assert.deepEqual(focus, []);
+  for (const [code, row, target] of [['TAB', '', 'one'], ['DPAD_UP', '', 'two'],
+    ['DPAD_UP', 'one', 'two'], ['DPAD_DOWN', 'two', 'one'], ['DPAD_DOWN', 'one', 'two'],
+    ['MOVE_HOME', 'two', 'one'], ['MOVE_END', 'one', 'two']]) {
+    assert.equal(key(code, row), true);
+    assert.equal(focus.pop(), 'desktopAgentPreset-' + target);
+    assert.equal(p.presetHoverId, '');
+  }
+  const staleMenu = p.menuOptions();
+  assert.equal(key('ESCAPE', 'two'), true);
+  assert.equal(p.open, false);
+  const currentMenu = reopen();
+  hide(staleMenu);
+  assert.equal(p.open, true);
+  assert.deepEqual(focus, []);
+  assert.equal(key('TAB', 'two', 'Shift'), true);
+  hide(currentMenu);
+  assert.equal(focus.pop(), 'desktopAgentPresetPicker');
+  assert.equal(key('TAB'), false);
+  hide(reopen()); // outside click
+  assert.deepEqual(focus, []);
+  const cancelled = reopen();
+  key('ESCAPE');
+  p.sessionChanged();
+  hide(cancelled);
+  assert.deepEqual(focus, []);
+  const unchanged = reopen();
+  key('TAB', 'one');
+  hide(unchanged);
+  assert.equal(focus.pop(), 'desktopAgentPresetPicker');
+  assert.equal(resolveSelect, undefined);
+  const changing = reopen();
+  let pending;
+  const invokeSelect = p.select.bind(p);
+  p.select = row => (pending = invokeSelect(row));
+  p.hover(second, true);
+  assert.equal(key('TAB', 'two'), true);
+  hide(changing);
+  assert.deepEqual(focus, []);
   assert.equal(p.presetHoverId, '');
   assert.equal(p.busy, true);
   p.host = {};
@@ -357,7 +430,21 @@ console.log('PASS agent-preset-picker（度量 13/20/500/28/8/radius-sm/gap4/54.
 
 if (process.argv.includes('--self-test')) {
   const rep = (file, from, to) => (all) => ({ ...all, [file]: all[file].replace(from, to) });
+  for (const [before, after] of [
+    ['serial !== this.menuSerial', 'false'],
+    ['tab && index >= 0', 'false'],
+    ['index <= 0 ? rows.length - 1', 'index <= 0 ? 0'],
+    ['restore && this.active', 'this.active'],
+    ['this.editable && !this.pickerDisabled()', 'this.editable'],
+  ]) {
+    const mutant = texts[PICKER].replace(before, after);
+    assert.notEqual(mutant, texts[PICKER]);
+    await assert.rejects(replayPicker(mutant), { code: 'ERR_ASSERTION' }, before);
+  }
+  console.log('真实方法回放通过，5 个键盘和回焦变异体全部判红。');
   const mutations = [
+    [PICKER, rep(PICKER, '.accessibilitySelected(this.currentId() === choice.id)', ''), /预设行选中态/],
+    [PICKER, rep(PICKER, 'this.menuKey(event, choice.id)', 'this.menuKey(event)'), /预设行选中态/],
     [PICKER, rep(PICKER, "else if (this.presetHoverId === choice.id)", "else"), /记录悬停项/],
     [PICKER, rep(PICKER, "Scroll() {", "Stack() {"), /长名单/],
     [PICKER, rep(PICKER, "request !== this.rosterVersion ||", ""), /名单迟到/],

@@ -158,6 +158,7 @@ function judgeStatic(compat, client) {
 
 	// 8.5) R813 ARIA 页签/单选组角色显式映射到既有容器/按钮；未知角色兜底保持。
 	for (const anchor of [
+		"visual.tabSelected = selected === 'true';",
 		"'tablist', 'tab', 'tabpanel', 'radiogroup'",
 		"roleRaw === 'tablist'",
 		"roleRaw === 'tabpanel' || roleRaw === 'radiogroup') return { kind: 'section' };",
@@ -1178,6 +1179,34 @@ function testLimitsAndUnsupported(api) {
 }
 
 function testAriaRoles(api) {
+	for (const nativeLayout of [false, true]) {
+		const env = createFakeEnv();
+		const a = env.el('button', { role: 'tab', 'aria-selected': 'true' }, ['Alpha']);
+		const b = env.el('a', { role: 'tab', 'aria-selected': 'false', href: '#b' }, ['Beta']);
+		const plain = env.el('button', { 'aria-selected': 'true' }, ['Plain']);
+		const malformed = env.el('div', { role: 'tab', 'aria-selected': 'mixed' }, ['Mixed']);
+		const root = env.el('div', {}, [a, b, plain, malformed]);
+		env.setRoot(root);
+		const ui = env.makeUi(api, { checkboxAsSwitch: true });
+		ui.subscribe({ surfaceId: 'settings:selection', generation: 1, nativeLayout });
+		const initial = env.pushed[0].nodes;
+		const lookup = (nodes, label) => nodes.find(n => n.label === label);
+		assert.equal(lookup(initial, 'Alpha').visual?.tabSelected, nativeLayout ? true : undefined);
+		assert.equal(lookup(initial, 'Beta').visual?.tabSelected, nativeLayout ? false : undefined);
+		for (const name of ['Plain', 'Mixed']) assert.equal(lookup(initial, name).visual?.tabSelected, undefined);
+		if (nativeLayout) {
+			a.setAttribute('aria-selected', 'false');
+			b.setAttribute('aria-selected', 'true');
+			env.triggerMutations(root);
+			env.runRaf();
+			const last = env.pushed.at(-1);
+			const update = last.upserts ?? last.nodes;
+			for (const name of ['Alpha', 'Beta']) {
+				assert.equal(lookup(update, name).id, lookup(initial, name).id);
+				assert.equal(lookup(update, name).visual.tabSelected, name === 'Beta');
+			}
+		}
+	}
 	// R813 正例：tablist/tabpanel/radiogroup → section，tab → button；不产生 unknown-role。
 	{
 		const env = createFakeEnv();
@@ -2138,6 +2167,10 @@ function testSelfTestMutations(baseProblems) {
 		['compatAction 丢失票据转发', (compat, client) => [compat, client.replace('return compatUi.dispatch(action, editTicket);', 'return compatUi.dispatch(action);')]],
 		['移除 ARIA tab 映射', (compat, client) => {
 			const next = compat.replace("roleRaw === 'button' || roleRaw === 'tab') return { kind: 'button' };", "roleRaw === 'button') return { kind: 'button' };");
+			return [next, client.replace(compat.trim(), next.trim())];
+		}],
+		['丢失页签选中状态', (compat, client) => {
+			const next = compat.replace("visual.tabSelected = selected === 'true';", "visual.tabSelected = true;");
 			return [next, client.replace(compat.trim(), next.trim())];
 		}],
 		['移除未知角色兜底', (compat, client) => {

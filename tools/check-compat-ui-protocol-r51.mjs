@@ -271,14 +271,14 @@ export function judge(data) {
     if (!nodeDto.includes(field)) fails.push(`[DTO] CompatNode 缺字段：${field}`);
   }
   const visualDto = sliceBetween(protocol, 'export interface CompatVisual {', '\n}');
-  for (const field of ['icon?: string;', 'disclosureOpen?: boolean;', 'disclosureChevron?: boolean;', 'fieldWidth?: number;']) {
+  for (const field of ['icon?: string;', 'tabSelected?: boolean;', 'disclosureOpen?: boolean;', 'disclosureChevron?: boolean;', 'fieldWidth?: number;']) {
     if (!visualDto.includes(field)) {
       fails.push(`[DTO] CompatVisual 缺字段：${field}`);
     }
   }
   const sanitizeSlice = sliceBetween(protocol, 'export function compatSanitizeVisual(', '\n}');
   const allowAt = sanitizeSlice.indexOf('if (allowIcon) {');
-  for (const field of ['disclosureOpen', 'disclosureChevron']) {
+  for (const field of ['tabSelected', 'disclosureOpen', 'disclosureChevron']) {
     const at = sanitizeSlice.indexOf(`getBoolean(source, '${field}')`);
     if (at < 0 || allowAt < 0 || at < allowAt) {
       fails.push(`[DTO] ${field} 必须仅在按钮 allowIcon 分支解析`);
@@ -657,6 +657,9 @@ function selfTest() {
     ['protocol', 'left.icon === right.icon &&', 'true &&', /changed visual/],
     ['coordinator', "compatSanitizeVisual(rawVisual, node.kind === 'button', node.kind === 'text-input')",
       "compatSanitizeVisual(rawVisual, true, node.kind === 'text-input')", /must reject (?:icon|toolbar)/],
+    ['protocol', 'left.tabSelected === right.tabSelected &&', 'true &&', /changed visual/],
+    ['protocol', 'if (tabSelected !== undefined)', 'if (tabSelected)', /wire visual/],
+    ['protocol', "if (getField(source, 'disclosureOpen') === undefined)", 'if (true)', /wire visual/],
     ['protocol', "if (disclosureOpen !== undefined) { visual.disclosureOpen = disclosureOpen; accepted = true; }",
       'if (disclosureOpen !== undefined) { accepted = true; }', /wire visual/],
     ['protocol', 'if (visual.disclosureOpen !== undefined && visual.icon === undefined) {',
@@ -1358,6 +1361,16 @@ function checkVisual(runtime) {
       assert.equal(patch.patch.upserts[0].visual?.gap, 6, kind + ' patch keeps other visual hints');
     }
   }
+  for (const tabSelected of [true, false]) {
+    check({ tabSelected }, { tabSelected });
+    check({ tabSelected, disclosureOpen: false }, { disclosureOpen: false });
+    assert.equal(runtime.compatSameVisual({ tabSelected }, {}), false, 'changed visual');
+    assert.equal(runtime.compatSameVisual({ tabSelected }, { tabSelected: !tabSelected }), false, 'changed visual');
+  }
+  for (const bad of ['true', 1, null, {}, []]) {
+    check({ tabSelected: bad, gap: 6 }, { gap: 6 });
+    check({ tabSelected: true, disclosureOpen: bad, gap: 6 }, { gap: 6 });
+  }
   // Disclosure hints: boolean summary state and controlled chevron; wire/tree/patch round-trip.
   for (const open of [true, false]) {
     for (const chevron of [true, false]) {
@@ -1379,18 +1392,21 @@ function checkVisual(runtime) {
   assert.equal(runtime.compatSameVisual({ disclosureOpen: true }, {}), false, 'changed visual');
   assert.equal(runtime.compatSameVisual({ disclosureOpen: false }, { disclosureOpen: false }), true, 'equal visual');
   for (const kind of ['link', 'switch', 'text-input']) {
-    const raw = { kind, id: 'other', label: 'Label', visual: { disclosureOpen: true, disclosureChevron: true, gap: 6 } };
+    const raw = { kind, id: 'other', label: 'Label', visual: { tabSelected: true, disclosureOpen: true, disclosureChevron: true, gap: 6 } };
     const wire = runtime.compatWireNode(raw, false);
+    assert.equal(wire.visual?.tabSelected, undefined, kind + " must reject tabSelected");
     assert.equal(wire.visual?.disclosureOpen, undefined, kind + ' wire must reject disclosureOpen');
     assert.equal(wire.visual?.disclosureChevron, undefined, kind + ' wire must reject disclosureChevron');
     assert.equal(wire.visual?.gap, 6);
     const tree = runtime.compatParseTree(JSON.stringify({ ...iconBase, nodes: [raw] }));
     assert.equal(tree.ok, true, tree.code);
+    assert.equal(tree.tree.nodes[0].visual?.tabSelected, undefined, kind + " must reject tabSelected");
     assert.equal(tree.tree.nodes[0].visual?.disclosureOpen, undefined, kind + ' tree must reject disclosureOpen');
     assert.equal(tree.tree.nodes[0].visual?.disclosureChevron, undefined, kind + ' tree must reject disclosureChevron');
     assert.equal(tree.tree.nodes[0].visual?.gap, 6);
     const patch = runtime.compatParsePatch(JSON.stringify({ ...iconBase, seq: 2, upserts: [raw], removedIds: [] }));
     assert.equal(patch.ok, true, patch.code);
+    assert.equal(patch.patch.upserts[0].visual?.tabSelected, undefined, kind + " must reject tabSelected");
     assert.equal(patch.patch.upserts[0].visual?.disclosureOpen, undefined, kind + ' patch must reject disclosureOpen');
     assert.equal(patch.patch.upserts[0].visual?.disclosureChevron, undefined, kind + ' patch must reject disclosureChevron');
     assert.equal(patch.patch.upserts[0].visual?.gap, 6);

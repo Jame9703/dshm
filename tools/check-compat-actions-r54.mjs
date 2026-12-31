@@ -2067,6 +2067,30 @@ function testVisualHints(source, protocol, focusSource) {
   assert.equal(images.length, 0, 'link must not render button icon');
   assert.equal(buttonCall.content, 'item', 'link keeps text label');
 
+  applyButtonNode('Tab', undefined, { tone: 'ghost', tabSelected: true });
+  view.hoverControl('button', false);
+  view.ButtonContent();
+  assert.equal(attrs.accessibilitySelected, true, 'selected tab announced');
+  assert.equal(attrs.backgroundColor, 'app.color.desktop_surface_active');
+  assert.equal(attrs.fontColor, 'app.color.desktop_surface_label_primary');
+  view.hoverControl('button', true);
+  view.ButtonContent();
+  assert.equal(attrs.backgroundColor, 'app.color.desktop_surface_hover_solid');
+  update('button', { tabSelected: true }, ['disabled']);
+  view.ButtonContent();
+  assert.equal(attrs.enabled, false);
+  assert.equal(attrs.accessibilitySelected, true);
+  assert.equal(attrs.backgroundColor, 'app.color.desktop_surface_active');
+  applyButtonNode('Tab', undefined, { tone: 'primary', tabSelected: false });
+  view.hoverControl('button', false);
+  view.ButtonContent();
+  assert.equal(attrs.accessibilitySelected, false);
+  assert.equal(attrs.backgroundColor, 'clear');
+  assert.equal(attrs.fontColor, 'app.color.desktop_surface_label_secondary');
+  view.hoverControl('button', true);
+  view.ButtonContent();
+  assert.equal(attrs.backgroundColor, 'app.color.desktop_surface_hover');
+
   // R187 disclosure summary button: controlled chevron resource, state announcement separate from visible label.
   const chrome = () => ({ height: attrs.height, fontSize: attrs.fontSize, fontWeight: attrs.fontWeight,
     padding: attrs.padding, borderRadius: attrs.borderRadius, backgroundColor: attrs.backgroundColor,
@@ -2075,6 +2099,7 @@ function testVisualHints(source, protocol, focusSource) {
   applyButtonNode('Advanced', undefined, styled);
   view.hoverControl('button', false);
   view.ButtonContent();
+  assert.equal(attrs.accessibilitySelected, false, 'ordinary button clears tab state');
   const plainChrome = chrome();
   applyButtonNode('▸ Advanced', undefined, { ...styled, disclosureOpen: false, disclosureChevron: true });
   images.length = 0;
@@ -3060,6 +3085,12 @@ const SELF_TEST_ARMS = [
     s.view = s.view.replace("if (control === 'select' && this.slot.visual?.neutralTint === true) {",
       'if (false) {');
   }],
+  ['tab-selection-lost', '[VISUAL]', s => {
+    s.view = s.view.replace('.accessibilitySelected(this.slot.visual?.tabSelected === true)', '.accessibilitySelected(false)');
+  }],
+  ['tab-fill-lost', '[VISUAL]', s => {
+    s.view = s.view.replace("if (control === 'button' && this.slot.visual?.tabSelected !== undefined)", 'if (false)');
+  }],
   ['disclosure-chevron-lost', '[VISUAL]', s => {
     s.view = s.view.replace('return visual.disclosureChevron === true && visual.disclosureOpen !== undefined;',
       'return false;');
@@ -3076,7 +3107,7 @@ const SELF_TEST_ARMS = [
     s.view = s.view.replace("tone === 'badge' || tone === 'toolbar'", "tone === 'badge'");
   }],
   ['outline-hover-fill-lost', '[VISUAL]', s => {
-    s.view = s.view.replace("return hover ? $r('app.color.desktop_surface_hover') : Color.Transparent;",
+    s.view = s.view.replace(/return hover \? \$r\('app.color.desktop_surface_hover'\) : Color\.Transparent;(?=\s*}\s*if \(tone === 'ghost')/,
       'return Color.Transparent;');
   }],
   ['outline-ink-lost', '[VISUAL]', s => {

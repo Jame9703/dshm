@@ -1,3 +1,4 @@
+import { KeyCode } from '@kit.InputKit';
 import { getArray, getBoolean, getString } from 'connection';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import type { RpcResult } from 'connection';
@@ -107,6 +108,8 @@ export struct DesktopAgentPresetPicker {
   private readonly panelMaterial = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
   private active: boolean = false;
   private version: number = 0;
+  private menuSerial: number = 0;
+  private restoreAnchor: boolean = false;
   private rosterVersion: number = 0;
 
   aboutToAppear(): void {
@@ -137,8 +140,55 @@ export struct DesktopAgentPresetPicker {
   private projectionChanged(): void { this.accepted = ''; }
 
   private closeMenu(): void {
+    this.restoreAnchor = false;
     this.open = false;
     this.presetHoverId = '';
+  }
+
+  private dismissToAnchor(): void {
+    this.closeMenu();
+    this.restoreAnchor = true;
+  }
+
+  private focusPreset(id: string): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+    } catch (_) {
+      // The target may have detached. Never retry over a newer focus owner.
+    }
+  }
+
+  private menuKey(event: KeyEvent, rowId: string = ''): boolean {
+    if (!this.open || !this.active || !this.editable || event.type !== KeyType.Down ||
+      event.metaKey === 1 || event.getModifierKeyState?.(['Ctrl']) === true ||
+      event.getModifierKeyState?.(['Alt']) === true) { return false; }
+    const key = event.keyCode;
+    const tab = key === KeyCode.KEYCODE_TAB;
+    const shift = event.getModifierKeyState?.(['Shift']) === true;
+    if ((tab && shift) || (key === KeyCode.KEYCODE_ESCAPE && !shift)) {
+      event.stopPropagation();
+      this.dismissToAnchor();
+      return true;
+    }
+    const rows = this.available();
+    if (rows.length === 0) { return false; }
+    const index = rows.findIndex((row: DesktopAgentPresetChoice): boolean => row.id === rowId);
+    if (rowId && index < 0) { return false; }
+    if (tab && index >= 0) {
+      event.stopPropagation();
+      this.select(rows[index]);
+      return true;
+    }
+    // Enter and Space use the native Button click. Tab enters the list at its first row.
+    let next = 0;
+    if (key === KeyCode.KEYCODE_MOVE_END) { next = rows.length - 1; }
+    else if (key === KeyCode.KEYCODE_DPAD_UP) { next = index <= 0 ? rows.length - 1 : index - 1; }
+    else if (key === KeyCode.KEYCODE_DPAD_DOWN) { next = (index + 1) % rows.length; }
+    else if (!tab && key !== KeyCode.KEYCODE_MOVE_HOME) { return false; }
+    event.stopPropagation();
+    this.presetHoverId = '';
+    this.focusPreset('desktopAgentPreset-' + rows[next].id);
+    return true;
   }
 
   private async load(): Promise<void> {
@@ -191,6 +241,7 @@ export struct DesktopAgentPresetPicker {
   private menuOptions(): CustomPopupOptions {
     // 与左侧「选工作区」下拉一致：材质 / 圆角 / 阴影一律由 popup 容器的 systemMaterial 承担
     //（子窗内才生效），面板内容自身不叠背景——否则会叠加灰色、与工作区菜单不一致。
+    const serial = this.menuSerial;
     const options: CustomPopupOptions = {
       builder: (): void => { this.PresetPanel(); },
       placement: Placement.BottomLeft,
@@ -204,7 +255,12 @@ export struct DesktopAgentPresetPicker {
       systemMaterial: this.panelMaterial,
       popupColor: this.panelMaterial === undefined ? $r('app.color.desktop_surface_menu_fill') : Color.Transparent,
       onStateChange: (event: PopupStateChangeParam): void => {
-        if (!event.isVisible) { this.closeMenu(); }
+        if (event.isVisible || serial !== this.menuSerial) { return; }
+        const restore = this.restoreAnchor;
+        this.closeMenu();
+        if (restore && this.active && this.editable && !this.pickerDisabled()) {
+          this.focusPreset('desktopAgentPresetPicker');
+        }
       }
     };
     return options;
@@ -212,7 +268,7 @@ export struct DesktopAgentPresetPicker {
 
   private async select(choice: DesktopAgentPresetChoice): Promise<void> {
     if (!this.open) { return; }
-    this.closeMenu();
+    this.dismissToAnchor();
     const host = this.host;
     const owner = this.sessionId;
     if (!owner || !this.active || !this.editable || this.busy || host === undefined || this.currentId() === choice.id ||
@@ -270,10 +326,14 @@ export struct DesktopAgentPresetPicker {
           })
           .onClick((): void => { this.select(choice); })
           .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
-          .key('desktopAgentPreset-' + choice.id)
+          .key('desktopAgentPreset-' + choice.id).id('desktopAgentPreset-' + choice.id)
+          .accessibilityGroup(true).accessibilitySelected(this.currentId() === choice.id)
+          .onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event, choice.id))
         }, (choice: DesktopAgentPresetChoice): string => JSON.stringify([choice.id, choice.name, choice.description]))
       }.width('100%')
     }.width(360).padding(8).scrollBar(BarState.Auto)
+    .focusable(true).defaultFocus(true)
+    .onKeyEvent((event: KeyEvent): boolean => this.menuKey(event))
     // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致）。
   }
 
@@ -311,7 +371,11 @@ export struct DesktopAgentPresetPicker {
           .onHover((hovered: boolean): void => { this.hovered = hovered && !this.pickerDisabled(); })
           .accessibilityGroup(true).accessibilitySelected(this.open)
           .accessibilityText($r('app.string.desktop_a11y_agent_preset_picker'))
+          .id('desktopAgentPresetPicker')
+          .onKeyPreIme((event: KeyEvent): boolean => this.menuKey(event))
           .enabled(!this.pickerDisabled()).onClick((): void => {
+            this.menuSerial++;
+            this.restoreAnchor = false;
             this.open = !this.open;
             if (this.open) { this.load(); } else { this.closeMenu(); }
           })
