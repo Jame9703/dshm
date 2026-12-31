@@ -82,7 +82,8 @@ function mock(code, firstId = 'new-terminal') {
       assert.equal(args.agentId, 'S');
       if (endpoint === 'terminal/shells') return { ok: true, value: state.shells };
       if (endpoint === 'terminal/environment') return { ok: true, value: { cwd: '/example',
-        maxInputBytes: 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20 } };
+        maxInputBytes: 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20,
+        ...(state.scrollback === undefined ? {} : { scrollback: state.scrollback }) } };
       if (endpoint === 'terminal/create') {
         assert.ok(uuids.has(args.request.id), 'create must use a client-generated terminal id');
         assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: args.request.id, cols: 70, rows: 20, ...state.grid, ...(state.path ? {shellPath: state.path} : {}) });
@@ -1160,6 +1161,94 @@ async function verify(clientSource, muxSource) {
     expectRuns(h.terminal, [], 'reset before the retained plain suffix clears the style');
     await h.terminal.stop();
   }
+  // 环境 scrollback 控制回放缓冲：0 与正整数按 scrollback + 屏幕行数限量，未提供沿用 24576 字符。
+  const scrollbackLine = (prefix, index, width = 60) =>
+    (prefix + String(index).padStart(4, '0') + ':').padEnd(width, 'x');
+  const scrollbackClient = async (scrollback, screen = '') => {
+    const { terminal, state, open, baseline } = mock(code);
+    if (scrollback !== undefined) state.scrollback = scrollback;
+    terminal.fitViewport(70, 20);
+    const sink = await open();
+    sink.onItem({ ...baseline, screen, info: { ...baseline.info, cols: 70, rows: 20 } });
+    return { terminal, sink };
+  };
+  {
+    const lines = Array.from({ length: 600 }, (_, i) => scrollbackLine('P', i));
+    const body = lines.join('\r\n');
+    assert.ok(body.length > 24576, 'scrollback fixture exceeds legacy character limit');
+    const { terminal, sink } = await scrollbackClient(600);
+    sink.onItem({ type: 'output', sequence: 41, data: body });
+    assert.equal(terminal.transcript(), lines.join('\n'),
+      'positive scrollback retains all 600 lines within scrollback plus screen rows');
+    assert.ok(terminal.transcript().length > 24576,
+      'positive scrollback keeps more than the legacy 24576 characters');
+    expectRuns(terminal, [], 'plain scrollback output stays unstyled');
+    await terminal.stop();
+  }
+  for (const [label, scrollback, retained] of [['zero', 0, 20], ['positive', 100, 120]]) {
+    const lines = Array.from({ length: 150 }, (_, i) => scrollbackLine('B', i));
+    const { terminal, sink } = await scrollbackClient(scrollback);
+    sink.onItem({ type: 'output', sequence: 41, data: lines.join('\r\n') });
+    const expected = lines.slice(-retained).join('\n');
+    assert.equal(terminal.transcript(), expected,
+      'scrollback ' + label + ' retains only scrollback plus screen rows');
+    assert.equal(terminal.transcript().split('\n').length, retained,
+      'scrollback ' + label + ' line count is bounded');
+    assert.ok(!terminal.transcript().includes(lines[150 - retained - 1]),
+      'scrollback ' + label + ' drops lines before the retained window');
+    await terminal.stop();
+  }
+  {
+    const body = 'abcdefghij'.repeat(3000);
+    assert.equal(body.length, 30000);
+    const { terminal, sink } = await scrollbackClient(undefined);
+    sink.onItem({ type: 'output', sequence: 41, data: body });
+    assert.equal(terminal.transcript().length, 24576,
+      'missing environment scrollback keeps the legacy 24576 character limit');
+    assert.equal(terminal.transcript(), body.slice(-24576),
+      'missing environment scrollback keeps the newest characters');
+    await terminal.stop();
+  }
+  {
+    const lines = Array.from({ length: 130 }, (_, i) => scrollbackLine('C', i));
+    const color = index => index % 2 === 0 ? 31 : 32;
+    let stream = '';
+    for (let i = 0; i < lines.length; i++) {
+      stream += '\x1b[' + color(i) + 'm' + lines[i] + (i + 1 < lines.length ? '\r\n' : '');
+    }
+    const { terminal, sink } = await scrollbackClient(100);
+    sink.onItem({ type: 'output', sequence: 41, data: stream });
+    const kept = lines.slice(-120);
+    assert.equal(terminal.transcript(), kept.join('\n'),
+      'styled scrollback trims to scrollback plus screen rows');
+    expectRuns(terminal, kept.map((text, i) => [
+      text + (i + 1 < kept.length ? '\n' : ''), color(i + 10), false
+    ]), 'first retained line keeps its own color after line trimming');
+    await terminal.stop();
+  }
+  {
+    const lines = Array.from({ length: 130 }, (_, i) => scrollbackLine('S', i));
+    const { terminal, sink } = await scrollbackClient(100);
+    sink.onItem({ type: 'output', sequence: 41, data: '\x1b[35m' + lines.join('\r\n') });
+    const expected = lines.slice(-120).join('\n');
+    assert.equal(terminal.transcript(), expected,
+      'persistent SGR output trims only by whole lines');
+    expectRuns(terminal, [[expected, 35, false]],
+      'first retained line keeps coloring that began before trimmed scrollback');
+    await terminal.stop();
+  }
+  {
+    const { terminal, sink } = await scrollbackClient(0);
+    const rows = Array.from({ length: 20 }, (_, i) => String(i));
+    sink.onItem({ type: 'output', sequence: 41, data: rows.join('\n') });
+    terminal.fitViewport(60, 12);
+    assert.equal(terminal.transcript(), rows.join('\n'), 'pending resize preserves output');
+    sink.onItem({ type: 'ack', sequence: 1 });
+    assert.equal(terminal.transcript(), rows.slice(-12).join('\n'), 'accepted resize applies new screen height');
+    sink.onItem({ type: 'output', sequence: 42, data: '\rnext\r\n' });
+    assert.equal(terminal.transcript(), rows.slice(-11, -1).concat('next', '').join('\n'));
+    await terminal.stop();
+  }
   // 自然退出保留终态输出与退出码，不再输入、调整尺寸或重连；显式释放仍关闭终端。
   {
     const { terminal, open, baseline, messages, inputs, closes, carrier, timers } = mock(code);
@@ -1666,6 +1755,7 @@ verifyRoster(mux);
 assert.throws(()=>verifyRoster(mux.replace("terminalRoster: endpoint === 'terminal/watch'",'terminalRoster: false')),assert.AssertionError);
 await verify(client, mux);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verify(client.replace('this.output.setRows(this.gridRows);', ''), mux), /accepted resize/);
   await assert.rejects(verify(client.replace('this.acknowledged++;','this.acknowledged = sequence;'), mux),
     /ack changes across sequence restart/);
   await assert.rejects(verify(client.replace('if (token === this.linkEpoch) { this.interrupted(); }','this.interrupted();'), mux));

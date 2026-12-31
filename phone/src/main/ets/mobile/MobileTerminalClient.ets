@@ -91,6 +91,8 @@ export class AgentTerminalSource {
 }
 
 const OUTPUT_LIMIT: number = 24576;
+const SCROLLBACK_CHAR_LIMIT: number = 131072;
+const SCROLLBACK_LINE_LIMIT: number = 3000;
 const INPUT_LIMIT: number = 4096;
 const HISTORY_LIMIT: number = 20;
 
@@ -115,6 +117,58 @@ class MobileTerminalOutput {
   private ink: TerminalInk[] = [];
   private dirty: boolean = false;
   private cached: CommandRun[] | undefined = undefined;
+  private charLimit: number = OUTPUT_LIMIT;
+  private scrollback: number = -1;
+  private screenRows: number = 0;
+  // Absolute newline offsets avoid rescanning the transcript for each output frame.
+  private breaks: number[] = [];
+  private breakHead: number = 0;
+  private base: number = 0;
+
+  constructor(scrollback: number = -1, rows: number = 0) {
+    if (Number.isSafeInteger(scrollback) && scrollback >= 0) {
+      this.scrollback = scrollback;
+      this.charLimit = SCROLLBACK_CHAR_LIMIT;
+    }
+    if (Number.isSafeInteger(rows) && rows >= 1) { this.screenRows = rows; }
+  }
+
+  setRows(rows: number): void {
+    if (!Number.isSafeInteger(rows) || rows < 1 || rows === this.screenRows) { return; }
+    this.screenRows = rows;
+    if (this.scrollback >= 0) {
+      this.cached = undefined;
+      this.trim();
+    }
+  }
+
+  private trim(): void {
+    const text: string = this.text;
+    let shift: number = Math.max(0, text.length - this.charLimit);
+    if (this.scrollback >= 0) {
+      // The final (possibly empty) cursor line also occupies a screen row.
+      const limit: number = Math.min(SCROLLBACK_LINE_LIMIT, this.scrollback + Math.max(1, this.screenRows));
+      const lastDropped: number = this.breaks.length - limit;
+      if (lastDropped >= this.breakHead) {
+        shift = Math.max(shift, this.breaks[lastDropped] + 1 - this.base);
+      }
+    }
+    if (shift <= 0) { return; }
+    const head: number = text.charCodeAt(shift);
+    if (head >= 0xdc00 && head <= 0xdfff) { shift++; }
+    this.cached = undefined;
+    this.base += shift;
+    while (this.breakHead < this.breaks.length && this.breaks[this.breakHead] < this.base) {
+      this.breakHead++;
+    }
+    if (this.breakHead > 1024) {
+      this.breaks.splice(0, this.breakHead);
+      this.breakHead = 0;
+    }
+    while (this.ink.length > 1 && this.ink[1].start <= shift) { this.ink.shift(); }
+    for (const boundary of this.ink) { boundary.start = Math.max(0, boundary.start - shift); }
+    this.text = text.slice(shift);
+  }
 
   private mark(at: number): void {
     this.dirty = false;
@@ -170,6 +224,7 @@ class MobileTerminalOutput {
         this.carriage = true;
       } else if (ch === '\n') {
         if (this.dirty) { this.mark(text.length); }
+        if (this.scrollback >= 0) { this.breaks.push(this.base + text.length); }
         text += '\n';
         this.carriage = false;
       } else if (ch === '\b') {
@@ -184,13 +239,8 @@ class MobileTerminalOutput {
         text += ch;
       }
     }
-    if (text.length > OUTPUT_LIMIT) {
-      const shift = text.length - OUTPUT_LIMIT;
-      while (this.ink.length > 1 && this.ink[1].start <= shift) { this.ink.shift(); }
-      for (const boundary of this.ink) { boundary.start = Math.max(0, boundary.start - shift); }
-      text = text.slice(shift);
-    }
     this.text = text;
+    this.trim();
   }
 
   clear(): void {
@@ -200,6 +250,9 @@ class MobileTerminalOutput {
     this.carriage = false;
     this.dirty = false;
     this.text = '';
+    this.breaks = [];
+    this.breakHead = 0;
+    this.base = 0;
   }
 }
 
@@ -223,6 +276,7 @@ export class MobileTerminalClient {
   private readonly hostId: string;
   private readonly changed: () => void;
   private output: MobileTerminalOutput = new MobileTerminalOutput();
+  private scrollback: number = -1;
   private hold: (() => void) | undefined = undefined;
   private stream: DuplexStream | undefined = undefined;
   private alive: boolean = true;
@@ -530,6 +584,8 @@ export class MobileTerminalClient {
     const maxRows: number | undefined = getNumber(env.value, 'maxRows');
     if (maxCols !== undefined && Number.isSafeInteger(maxCols) && maxCols >= 2) { this.maxCols = maxCols; }
     if (maxRows !== undefined && Number.isSafeInteger(maxRows) && maxRows >= 1) { this.maxRows = maxRows; }
+    const scrollback: number | undefined = getNumber(env.value, 'scrollback');
+    this.scrollback = scrollback !== undefined && Number.isSafeInteger(scrollback) && scrollback >= 0 ? scrollback : -1;
     this.inputBytes = Math.min(INPUT_LIMIT, getNumber(env.value, 'maxInputBytes') ?? 0);
     this.frameBytes = Math.min(this.frameBytes, getNumber(env.value, 'maxBufferedBytes') ?? 0);
     if (this.observing) {
@@ -611,6 +667,12 @@ export class MobileTerminalClient {
     if (this.stream === undefined) lost();
   }
 
+  private snapshotRows(info: Object | undefined): number {
+    const rows: number | undefined = getNumber(info, 'rows');
+    if (rows !== undefined && Number.isSafeInteger(rows) && rows >= 1) { return rows; }
+    return Math.min(24, this.maxRows);
+  }
+
   private receive(value: Object): void {
     if (!this.current()) {
       this.fail();
@@ -642,7 +704,7 @@ export class MobileTerminalClient {
             - (getNumber(windowInfo, 'frameOverheadBytes') ?? 0));
         }
         this.outputSequence = sequence;
-        this.output = new MobileTerminalOutput();
+        this.output = new MobileTerminalOutput(this.scrollback, this.snapshotRows(info));
         this.output.append(getString(value, 'screen') ?? '');
         if (this.observing) {
           this.sandboxMode = validSandboxMode(getString(info, 'sandboxMode'));
@@ -666,6 +728,7 @@ export class MobileTerminalClient {
       }
       const cols = getNumber(info, 'cols') ?? 0;
       const rows = getNumber(info, 'rows') ?? 0;
+      if (Number.isSafeInteger(rows) && rows >= 1) { this.output.setRows(rows); }
       if (!this.observing && Number.isSafeInteger(cols) && Number.isSafeInteger(rows) && cols >= 2 && rows >= 1) {
         this.gridCols = cols;
         this.gridRows = rows;
@@ -701,6 +764,8 @@ export class MobileTerminalClient {
           this.status = 'readonly';
           this.gridCols = 0;
           this.gridRows = 0;
+        } else {
+          this.output.setRows(this.gridRows);
         }
       } else if (!this.resizePending && this.pending && sequence === this.writeSequence) {
         this.clearDeadline();
