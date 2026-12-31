@@ -4664,8 +4664,7 @@ struct DesktopWorkspace {
     if (snapshot.sessionId) { return snapshot; }
     const saved = readDesktopWorkspaceSelection(context, origin);
     if (!saved || saved.length > 192) { return snapshot; }
-    const group = snapshot.groups.find((row: DesktopWorkspaceResumeGroup): boolean => row.id === snapshot.workspaceId) ??
-      snapshot.groups[0];
+    const group = snapshot.groups.find((row: DesktopWorkspaceResumeGroup): boolean => row.id === snapshot.workspaceId);
     if (group === undefined || group.sessions.some((row: DesktopWorkspaceResumeSession): boolean => row.id === saved) ||
       group.sessions.length >= DESKTOP_RESUME_SESSION_LIMIT) { return snapshot; }
     const title = this.accessibilityLabel($r('app.string.desktop_sidebar_new_session_label'));
@@ -5323,7 +5322,12 @@ struct DesktopWorkspace {
     const kept = this.seedDrafts.get(session);
     if (kept !== undefined && this.seedDraftOrigin &&
       (!this.composerDraftHost || this.seedDraftOrigin === this.composerDraftHost)) { return kept; }
-    return this.readDraft(session);
+    if (this.composerDraftHost) { return this.readDraft(session); }
+    // Before Host readiness the seed composer still hydrates the persisted draft under
+    // the local preview origin, so editing early appends instead of replacing it.
+    const seed = this.workbenchSeedModel();
+    const origin = seed !== undefined && seed.origin ? seed.origin : this.validatedLocalResumeOrigin();
+    return session && origin ? this.draftStore().read(origin, session) : EMPTY_DESKTOP_DRAFT;
   }
 
   private clearColdDraftPromotion(): void {

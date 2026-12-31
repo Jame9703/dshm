@@ -110,6 +110,8 @@ function checkBlankSelection(workspace) {
     'reattached blank session must be appended to its workspace group');
   assert.match(workspace, /group\.sessions\.length >= DESKTOP_RESUME_SESSION_LIMIT/,
     'reattached blank session must respect the resume session limit');
+  assert.match(workspace, /this\.draftStore\(\)\.read\(origin, session\)/,
+    'pre-host seed composer must hydrate the persisted draft under the local preview origin');
 }
 
 function checkWorkspace(workspace) {
@@ -169,6 +171,8 @@ if (process.argv.includes('--self-test')) {
     ['host-drops-blank-seed', 'workspace',
       'snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId)',
       'snapshot.sessions.some((row: SessionListItem): boolean => row.id === paintedSeed.sessionId && !row.blank)'],
+    ['prehost-draft-not-hydrated', 'workspace',
+      'this.draftStore().read(origin, session)', 'EMPTY_DESKTOP_DRAFT'],
   ];
   let passed = 0;
   for (const [name, key, find, replacement] of mutations) {
