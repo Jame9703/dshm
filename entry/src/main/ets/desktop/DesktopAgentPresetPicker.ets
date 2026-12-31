@@ -1,3 +1,6 @@
+import { uiMaterial } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { immersiveMaterialOf } from 'platform';
 import { getArray, getBoolean, getString } from 'connection';
 import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
@@ -53,6 +56,20 @@ function readPresetRoster(host: DesktopHostActions): Promise<DesktopAgentPresetC
   return read.result;
 }
 
+/**
+ * 预设面板材质：API≥26 用沉浸光感 THICK 且 interactive=true——交互光感会随悬停/按压变化，
+ * 同时兼顾鼠标悬停与触控点按的手感；不支持时返回 undefined，由面板 backgroundColor 兜底。
+ */
+function presetPanelMaterial(): uiMaterial.ImmersiveMaterial | undefined {
+  if (deviceInfo.sdkApiVersion < 26) { return undefined; }
+  try {
+    if (uiMaterial.isImmersiveMaterialSupported()) {
+      return immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, true);
+    }
+  } catch (_) { }
+  return undefined;
+}
+
 export async function desktopCreatorAvailability(host: DesktopHostActions): Promise<boolean | undefined> {
   const roster = await readPresetRoster(host);
   return roster?.some((preset: DesktopAgentPresetChoice): boolean =>
@@ -99,6 +116,8 @@ export struct DesktopAgentPresetPicker {
   @State private busy: boolean = false;
   @State private hovered: boolean = false;
   @State private presetHoverId: string = '';
+  /** 沉浸光感材质（API≥26），不支持时为 undefined，面板 backgroundColor 兜底。 */
+  private readonly panelMaterial: uiMaterial.ImmersiveMaterial | undefined = presetPanelMaterial();
   private active: boolean = false;
   private version: number = 0;
 
@@ -240,8 +259,10 @@ export struct DesktopAgentPresetPicker {
           }
         }
         .width('100%').alignItems(VerticalAlign.Center)
+        .constraintSize({ minHeight: 48 })
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
         .borderRadius(Radius.M)
+        .hoverEffect(HoverEffect.None)
         .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
         .onHover((hovering: boolean): void => { this.presetHoverId = hovering ? choice.id : ''; })
         .onClick((): void => { this.select(choice); })
@@ -251,7 +272,9 @@ export struct DesktopAgentPresetPicker {
     }
     .width(360).padding(8)
     .borderRadius(DESKTOP_RADIUS_LG)
-    .backgroundColor($r('app.color.desktop_surface_layer2'))
+    // 有沉浸光感材质时背景透明（让毛玻璃透出背后内容）；API<26 无材质时用 layer2 实色兜底。
+    .backgroundColor(this.panelMaterial === undefined ? $r('app.color.desktop_surface_layer2') : Color.Transparent)
+    .systemMaterial(this.panelMaterial)
     .shadow({ radius: 16, color: $r('app.color.desktop_surface_shadow_prominent'), offsetY: 4 })
   }
 

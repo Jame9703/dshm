@@ -228,6 +228,13 @@ export function judge(texts) {
     '悬停/选中项需浅灰圆角底（desktop_surface_hover）');
   req(/\.onHover\(\(hovering: boolean\): void => \{ this\.presetHoverId = hovering \? choice\.id : ''; \}\)/.test(menu),
     '需用 presetHoverId 记录悬停项');
+  req(/import \{ uiMaterial \} from '@kit\.ArkUI';/.test(src) && /import \{ immersiveMaterialOf \} from 'platform';/.test(src),
+    '未引入沉浸光感材质依赖（@kit.ArkUI uiMaterial / platform immersiveMaterialOf）');
+  req(/immersiveMaterialOf\(uiMaterial\.ImmersiveStyle\.THICK, true\)/.test(src),
+    '面板材质应为 THICK 且 interactive=true（交互光感兼顾触控/鼠标）');
+  req(/\.systemMaterial\(this\.panelMaterial\)/.test(menu), '面板需挂 systemMaterial(this.panelMaterial)');
+  req(/\.constraintSize\(\{ minHeight: 48 \}\)/.test(menu), '每项触控目标应 ≥48（constraintSize minHeight 48）');
+  req(/\.hoverEffect\(HoverEffect\.None\)/.test(menu), '需关闭系统默认按压/悬停遮罩以保圆角（hoverEffect None）');
   req(/\.onClick\(\(\): void => \{ this\.select\(choice\); \}\)/.test(menu), '菜单项需保留 select 回调');
   req(/host\.call\('agentPresets\/select', \{ 'agentId': owner, 'agentPreset': choice\.id \}\)/.test(select),
     '需保留 agentPresets/select 写回协议');
@@ -290,7 +297,7 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, '@State private hovered: boolean = false;\n', ''), /hovered 状态/],
     [PICKER, rep(PICKER, 'this.hovered = hovered && !this.pickerDisabled();', 'this.hovered = hovered;'), /onHover 受控状态/],
     [PICKER, rep(PICKER, "this.open || (this.hovered && !this.pickerDisabled()) ?\n            $r('app.color.desktop_surface_hover')", "this.open || (this.hovered && !this.pickerDisabled()) ?\n            Color.Transparent"), /hover\/open 背景 desktop_surface_hover/],
-    [PICKER, rep(PICKER, '.hoverEffect(HoverEffect.None)', '.hoverEffect(HoverEffect.Auto)'), /关闭系统 hover 叠加/],
+    [PICKER, rep(PICKER, '.hoverEffect(HoverEffect.None)', '.hoverEffect(HoverEffect.Auto)'), /HoverEffect\.Auto/],
     [PICKER, rep(PICKER, 'return this.busy || this.available().length === 0;', 'return this.busy;'), /禁用态判定应为 pickerDisabled/],
     [PICKER, rep(PICKER, '.enabled(!this.pickerDisabled())', '.enabled(!this.busy && this.available().length > 0)'), /enabled 应绑定/],
     [PICKER, rep(PICKER, 'this.busy = true;\n    this.hovered = false;', 'this.busy = true;'), /清 hover 状态/],
@@ -307,6 +314,9 @@ if (process.argv.includes('--self-test')) {
     [PICKER, rep(PICKER, "Image($r('app.media.dsh_dock_check')).width(14).height(14)", "Image($r('app.media.dsh_dock_check')).width(12).height(12)"), /尾部勾/],
     [PICKER, rep(PICKER, "import { DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';", "import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';"), /未从 \.\/DesktopSurfaceTokens 引入 DESKTOP_RADIUS_LG/],
     [PICKER, rep(PICKER, '.padding({ left: 16, right: 16, top: 12, bottom: 12 })', '.padding({ left: 12, right: 12, top: 12, bottom: 12 })'), /项内边距应为 16\/12/],
+    [PICKER, rep(PICKER, '.systemMaterial(this.panelMaterial)', ''), /systemMaterial/],
+    [PICKER, rep(PICKER, '.constraintSize({ minHeight: 48 })', '.constraintSize({ minHeight: 32 })'), /触控目标/],
+    [PICKER, rep(PICKER, 'immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, true)', 'immersiveMaterialOf(uiMaterial.ImmersiveStyle.THICK, false)'), /interactive=true/],
 
     [TOKENS, rep(TOKENS, 'export const DESKTOP_TYPE_BADGE_LINE: number = 18;', 'export const DESKTOP_TYPE_BADGE_LINE: number = 16;'), /DESKTOP_TYPE_BADGE_LINE = 18/],
     [PICKER, rep(PICKER, "host.call('agentPresets/select', { 'agentId': owner, 'agentPreset': choice.id })", "host.call('agentPresets/set', { 'agentId': owner, 'agentPreset': choice.id })"), /agentPresets\/select/],
