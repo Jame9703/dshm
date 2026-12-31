@@ -3493,7 +3493,7 @@ export struct DesktopConversationPane {
     const label = this.permissionLabel(current ?? '', title) ||
       (current === undefined ? this.conversationCopy.accessMode :
         this.permissionLabel(current, undefined) || this.conversationCopy.accessMode);
-    return desktopWorkspaceWriteUnavailable(current ?? '') ? label + this.permissionUnavailableSuffix() : label;
+    return label;
   }
 
   /** 权限药丸的无障碍补充说明：当前档的平台说明（WebUI 触发器 title=optionDescription）。 */
@@ -7616,8 +7616,7 @@ export struct DesktopConversationPane {
 
   /** `workspace-write` 在 HarmonyOS 上没有沙箱后端（Landlock/bubblewrap 都没有），保留本机不可用后缀说明原因。 */
   private permissionMenuRowLabel(row: DesktopPermissionOption): string {
-    return (this.permissionLabel(row.value, row.title) || row.title) +
-      (desktopWorkspaceWriteUnavailable(row.value) ? this.permissionUnavailableSuffix() : '');
+    return this.permissionLabel(row.value, row.title) || row.title;
   }
 
   private permissionMenuBadge(value: string): ResourceStr | undefined {
