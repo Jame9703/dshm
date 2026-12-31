@@ -31,12 +31,12 @@ function compile(service, model) {
     ...['commandsExecutePayload', 'commandsExecuteEndpoint', 'filePart'].map(n => body(wire, n)),
     ...['notice', 'noticeWith', 'firstStringOf', 'goalTextFromReply'].map(n => body(service, n)),
     'class Hub {',
-    ...['confirmGoalActivation', 'refreshGoal', 'writeGoal', 'createGoal', 'editGoal', 'pauseGoal', 'resumeGoal', 'clearGoal',
+    ...['handleConnectionState', 'confirmGoalActivation', 'refreshGoal', 'writeGoal', 'createGoal', 'editGoal', 'pauseGoal', 'resumeGoal', 'clearGoal',
       'watchScheduleChanges', 'handleForwardedEvent', 'executeCommand', 'consumeSubmittedFiles'].map(n => body(service, n, true)),
     '}', '({SessionActivity, Hub})'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(text), {
-    isSessionListEvent: () => false, RemoteEventFrameType: { EMIT: 'emit' },
+    ConnectionState:{CONNECTED:'connected'}, isSessionListEvent: () => false, RemoteEventFrameType: { EMIT: 'emit' },
     friendlyFailure: (code, message) => message || code,
     argsFor: (endpoint, input) => {
       const pos = registry.indexOf('#' + endpoint + "'");
@@ -95,6 +95,26 @@ function verifyAutomaticSources(service) {
 async function verify(service, model) {
   verifyAutomaticSources(service);
   const classes = compile(service, model);
+  // Reconnect to a restarted host with identical durable state but a new local activation.
+  for (const [before,after] of [['armed','disarmed'],['disarmed','armed']]) {
+    const {api,calls,replies}=fixture(classes);
+    const owner=api.activity;
+    owner.setGoal(goal(7,'active',before));
+    let reopened=0;
+    Object.assign(api,{clearGrace(){},refreshSessions(){},reopenSelectedFollow(){reopened++;},
+      notify(){api.confirmGoalActivation();}});
+    replies.push(ok(goal(7,'active',after)));
+    api.handleConnectionState('connected','');
+    assert.equal(owner.goalActivation,'');
+    assert.equal(reopened,1);
+    await new Promise(setImmediate);
+    assert.equal(owner.goalActivation,after);
+    assert.equal(calls.length,1);
+    owner.setGoal(goal(8,'paused','disarmed'));
+    api.handleConnectionState('connected','');
+    await new Promise(setImmediate);
+    assert.equal(calls.length,1);
+  }
   // Reopening can project an older revision than the current goals/get reply.
   for (const phase of ['paused','blocked','complete','active']) {
     const { api, calls, replies } = fixture(classes);
@@ -406,6 +426,7 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(verifyPlanSwitch(mutant),assert.AssertionError,guard);
   }
   for (const [from, to] of [
+    ['this.activity.goalActivationNeeded = true;', 'this.activity.goalActivationNeeded = false;'],
     ["origin === 'tool-goal'", "origin === 'user'"],
     ["origin === 'goal' && getString(source, 'goalId')", "origin === 'goal'"],
     ['owner.goalRevision !== revision', 'false'],

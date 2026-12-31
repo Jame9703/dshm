@@ -21,7 +21,7 @@ const method = (source, name) => {
 const compact = text => text.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').replace(/\s+/g, '');
 
 const methodNames = [
-  'goalToggleVisible', 'goalHasRoundLimit', 'goalProgressText', 'goalExhausted', 'canResumeGoal',
+  'archiveBlockStateFor', 'goalEditorLocked', 'goalToggleVisible', 'goalHasRoundLimit', 'goalProgressText', 'goalExhausted', 'canResumeGoal',
   'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'goalToggleLabel',
   'goalToggleHint', 'goalWriteBlockedLocal', 'goalWriteBlocked', 'goalWriteBlockedIn', 'goalActionKeyFor',
   'goalTogglePending', 'goalToggleEnabled', 'goalContextCurrent', 'goalContextCurrentIn', 'goalRevisionNear',
@@ -223,7 +223,8 @@ async function verify(source, resourceText) {
   assert.ok(!toggleEnabled.includes('hub.snapshot') && !toggleEnabled.includes('goalWriteBlocked()')
     && !toggleEnabled.includes('goalTargetCurrent') && !toggleEnabled.includes('goalContextCurrent'),
     '渲染禁用逻辑只能读取响应式 this.snap');
-  assert.ok(sheet.includes('goalWriteBlockedLocal()') && !sheet.includes('goalWriteBlocked()'),
+  assert.equal((sheet.match(/!this\.goalEditorLocked\(\)/g) || []).length,4);
+  assert.ok(method(source,'goalEditorLocked').includes('goalWriteBlockedLocal()') && !sheet.includes('goalWriteBlocked()'),
     '编辑器渲染不得读取 hub 快照');
   assert.ok(toggle.includes('this.hub.snapshot()') && toggle.includes('goalWriteBlockedIn(hubSnap)')
     && toggle.includes('goalTargetCurrentIn(hubSnap'), '快捷动作需以新鲜 hub 快照校验归属');
@@ -304,6 +305,10 @@ async function verify(source, resourceText) {
   // 自身快照拦截立即禁用；仅新鲜 hub 快照已归档/只读/会话/目标失配时渲染依局部快照，但动作必须拒绝。
   {
     for (const [label, options, renderEnabled] of [
+      ['断开', {snap:{connected:false}}, false],
+      ['当前已断开', {hubSnap:{connected:false}},true],
+      ['子会话祖先归档', {snap:{archivedSessionIds:['P'],sessions:[{id:'A',origin:'subagent',parentSessionId:'P'}]}},false],
+      ['新快照祖先归档', {hubSnap:{archivedSessionIds:['P'],sessions:[{id:'A',origin:'subagent',parentSessionId:'P'}]}},true],
       ['已归档', { snap: { archivedSessionIds: ['A'] } }, false],
       ['只读子代理', { snap: { subagentReadOnly: true } }, false],
       ['子代理会话', { snap: { subagentParentId: 'P' } }, false],
@@ -313,6 +318,12 @@ async function verify(source, resourceText) {
       ['目标标识失配', { hubSnap: { goalId: 'g-other' } }, true],
       ['会话失配', { hubSnap: { selectedSessionId: 'B' } }, true]
     ]) {
+      const editor=fixture(Shell,options);
+      openEditor(editor.ui);
+      assert.equal(editor.ui.goalEditorLocked(),!renderEnabled,label+' editor');
+      assert.equal(editor.snapshotCalls(),0);
+      editor.ui.sheet='goal';
+      assert.equal(editor.ui.goalEditorLocked(),false,'首页独立目标草稿不继承历史会话限制');
       const fx = fixture(Shell, options);
       assert.equal(fx.ui.goalToggleEnabled(), renderEnabled, label + ' 渲染仅依 this.snap');
       await fx.ui.toggleGoalFromBar();
@@ -644,8 +655,8 @@ if (process.argv.includes('--self-test')) {
     ['glyph: this.canResumeGoal() ? WebUiGlyph.PLAY : WebUiGlyph.PAUSE,', 'glyph: WebUiGlyph.PLAY,',
       '快捷按钮缺少暂停/恢复图标'],
     ['if (resume && this.goalExhausted()) {', 'if (resume && false) {', '达上限恢复提示缺失'],
-    ['      || archived.includes(selected) || hubArchived.includes(hubSelected) || hubArchived.includes(selected);',
-      '      || false;', '归档拦截失效'],
+    ['this.archiveBlockStateFor(hubSnap) !== 0', 'false', '归档拦截失效'],
+    ['archived.length > 0 && this.archiveBlockStateFor(this.snap) !== 0', 'false', '本地归档拦截失效'],
     ['|| this.sessionGoalBusy || this.goalTogglePending()) {', '|| this.sessionGoalBusy) {',
       '快捷动作重复请求防抖缺失'],
     ['      if (!this.goalActionStillOwned(session, host, generation, id, revision)) {\n        return;\n      }',

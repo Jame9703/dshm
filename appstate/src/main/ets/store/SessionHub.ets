@@ -1844,6 +1844,15 @@ export class SessionHub {
        */
       this.refreshSessions();
       if (this.selectedSessionId.length > 0) {
+        // Activation belongs to the Host process. A new connection may point
+        // at a restarted Host with the same durable goal ID and revision.
+        if (this.unaryReady && this.activity.goalPhase === 'active' && this.activity.goalId) {
+          this.activity.goalReadId++;
+          this.activity.goalActivation = '';
+          this.activity.goalActivationNeeded = true;
+          // notify coalesces the read and defers it while a goal write is in flight.
+          this.notify();
+        }
         // `selectSession` 的守卫已放宽为「同会话但流已断 ⇒ 重开」，因此这里可以安全复用
         this.reopenSelectedFollow();
       }

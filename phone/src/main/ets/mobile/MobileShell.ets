@@ -12656,7 +12656,8 @@ export struct MobileShell {
     }
     const selected: string = this.snap.selectedSessionId ?? '';
     const archived: string[] = this.snap.archivedSessionIds ?? [];
-    return selected.length === 0 || archived.includes(selected);
+    return this.connectBusy || this.snap.connected === false || selected.length === 0 ||
+      (archived.length > 0 && this.archiveBlockStateFor(this.snap) !== 0);
   }
 
   private goalWriteBlocked(): boolean {
@@ -12664,18 +12665,9 @@ export struct MobileShell {
   }
 
   private goalWriteBlockedIn(hubSnap: HubSnapshot): boolean {
-    if (this.snap.subagentReadOnly || hubSnap.subagentReadOnly) {
-      return true;
-    }
-    if ((this.snap.subagentParentId ?? '').length > 0 || (hubSnap.subagentParentId ?? '').length > 0) {
-      return true;
-    }
-    const selected: string = this.snap.selectedSessionId ?? '';
-    const hubSelected: string = hubSnap.selectedSessionId ?? '';
-    const archived: string[] = this.snap.archivedSessionIds ?? [];
-    const hubArchived: string[] = hubSnap.archivedSessionIds ?? [];
-    return selected.length === 0 || hubSelected.length === 0
-      || archived.includes(selected) || hubArchived.includes(hubSelected) || hubArchived.includes(selected);
+    return this.goalWriteBlockedLocal() || hubSnap.connected === false || hubSnap.subagentReadOnly ||
+      !!hubSnap.subagentParentId || hubSnap.selectedSessionId !== this.snap.selectedSessionId ||
+      ((hubSnap.archivedSessionIds ?? []).length > 0 && this.archiveBlockStateFor(hubSnap) !== 0);
   }
 
   private goalActionKeyFor(session: string, host: string, generation: number, id: string,
@@ -12773,6 +12765,12 @@ export struct MobileShell {
   private goalDraftChanged(): boolean {
     return !!this.editingGoalId && (this.homeGoalDraft.trim() !== this.snap.goalText.trim() ||
       Number(this.goalRoundsDraft) !== this.snap.goalMaxRounds);
+  }
+
+  private goalEditorLocked(): boolean {
+    return this.sheet === 'sessionGoal' && (this.goalWriteBlockedLocal() || !this.detailOpen ||
+      this.goalSession !== this.snap.selectedSessionId || this.goalGeneration !== this.connectGeneration ||
+      this.goalHost !== this.activeHostId || this.composerHost !== this.activeHostId);
   }
 
   private goalEditorBusy(): boolean {
@@ -18433,13 +18431,7 @@ export struct MobileShell {
               .width('100%')
               .copyOption(CopyOptions.LocalDevice)
           }
-          if (item.goalReason === 'round-limit') {
-            Text($r('app.string.mobile_goal_exhausted'))
-              .fontSize(13)
-              .lineHeight(19)
-              .fontColor(Light.TEXT_SECONDARY)
-              .width('100%')
-          } else if ((item.goalReason ?? '').trim().length > 0) {
+          if (item.goalReason !== 'round-limit' && (item.goalReason ?? '').trim().length > 0) {
             Text(maskedDisplay(item.goalReason ?? ''))
               .fontSize(13)
               .lineHeight(19)
@@ -26307,7 +26299,7 @@ export struct MobileShell {
   HomeGoalSheetContent() {
     Column({ space: 10 }) {
       TextArea({ text: $$this.homeGoalDraft, placeholder: $r('app.string.mobile_goal_objective') })
-        .enabled(!this.goalEditorBusy() && !this.goalEditorStale())
+        .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked())
         .fontSize(15)
         .lineHeight(22)
         .fontColor(Light.TEXT)
@@ -26334,11 +26326,14 @@ export struct MobileShell {
           .width(154)
           .height(40)
           .backgroundColor(Light.SURFACE_ALT)
-          .enabled(!this.goalEditorBusy() && !this.goalEditorStale())
+          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked())
           .onChange((value: string): void => { this.goalRoundsDraft = value; })
       }
       .width('100%')
-      if (this.goalEditorStale()) {
+      if (this.goalEditorLocked()) {
+        Text(this.connectBusy || this.snap.connected === false ? $r('app.string.mobile_goal_offline') :
+          $r('app.string.mobile_goal_readonly')).fontSize(13).fontColor(Light.TEXT_SECONDARY).width('100%')
+      } else if (this.goalEditorStale()) {
         Text($r('app.string.mobile_goal_stale')).fontSize(13).fontColor(Light.TEXT_SECONDARY).width('100%')
       } else if (!this.goalRoundsValid()) {
         Text($r('app.string.mobile_goal_invalid'))
@@ -26379,7 +26374,7 @@ export struct MobileShell {
               .layoutWeight(1)
               .onClick((): void => { this.confirmClearGoal(); })
           }
-          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalWriteBlockedLocal())
+          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked())
           .width('100%')
         }
       } else {
@@ -26402,7 +26397,7 @@ export struct MobileShell {
           .padding(0)
           .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
-          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
+          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
           .onClick(() => {
             if (this.sheet === 'sessionGoal') {
               this.submitSessionGoal().catch((_err: Object) => {});

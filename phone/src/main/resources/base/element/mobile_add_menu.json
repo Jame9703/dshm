@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_goal_offline", "value": "连接恢复后可修改目标" },
+    { "name": "mobile_goal_readonly", "value": "当前会话只读，无法修改目标" },
     { "name": "mobile_batch_expired", "value": "附件已变化，请重新选择" },
     { "name": "mobile_batch_retry", "value": "重试" },
     { "name": "mobile_batch_temporary", "value": "上传未完成" },
