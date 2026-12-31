@@ -1,4 +1,4 @@
-import { window } from '@kit.ArkUI';
+import { curves, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { desktopMenuOptions } from './DesktopMenuOptions';
 import { desktopWorkspacePickerEntries, desktopWorkspacePickerSearchKeys } from './DesktopWorkspacePickerModel';
@@ -43,6 +43,9 @@ export struct DesktopWorkspacePicker {
   onAdd: () => void = (): void => {};
 
   @State private opened: boolean = false;
+  /** 果冻弹出：缩放 + 透明度弹簧动画（模拟系统菜单弹出，克制）。 */
+  @State private jellyScale: number = 1;
+  @State private jellyAlpha: number = 1;
   @State private hovered: boolean = false;
   @State private hoveredRow: string = '';
   @State private query: string = '';
@@ -137,6 +140,16 @@ export struct DesktopWorkspacePicker {
 
   private openRequested(): void {
     if (!this.importField && this.openRequest.version > 0 && !this.opened) { this.requestOpen(this.openRequest.focusSearch); }
+  }
+
+  /** 果冻弹出：先置 scale 0.92/透明，再用 springMotion 弹到 1（轻微过冲，克制）。 */
+  private playJelly(): void {
+    this.jellyScale = 0.92;
+    this.jellyAlpha = 0;
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.42, 0.86) }, (): void => {
+      this.jellyScale = 1;
+      this.jellyAlpha = 1;
+    });
   }
 
   private requestOpen(keyboard: boolean): void {
@@ -507,7 +520,10 @@ export struct DesktopWorkspacePicker {
           .hoverEffect(HoverEffect.None).borderRadius(Radius.M)
       }
     }.key('desktopWorkspacePickerPopup').width(this.workspaceMenuWidth()).padding(4).alignItems(HorizontalAlign.Start)
+      .scale({ x: this.jellyScale, y: this.jellyScale })
+      .opacity(this.jellyAlpha)
       .onAppear((): void => {
+        this.playJelly();
         if (!this.ownsMenu(menu) || !this.keyboard) { return; }
         if (!this.snapshot.ready) { this.focus(this.snapshot.loading ? 'desktopWorkspacePickerAdd' : 'desktopWorkspacePickerLoading'); }
         else if (this.showSearch()) { this.focus('desktopWorkspacePickerSearch'); }
