@@ -15162,20 +15162,20 @@ export struct MobileShell {
         if (kind === 'host') {
           SymbolGlyph($r('sys.symbol.link'))
             .fontSize(13)
-            .fontColor([Light.ACCENT])
+            .fontColor([this.wallSecondary()])
         } else if (kind === 'workspace') {
           SymbolGlyph($r('sys.symbol.folder'))
             .fontSize(13)
-            .fontColor([Light.WARNING])
+            .fontColor([this.wallSecondary()])
         } else {
-          WebUiIcon({ glyph: this.homeNewPermissionGlyph(), iconSize: 14, color: Light.SUCCESS, strokeWidth: 1.15 })
+          WebUiIcon({ glyph: this.homeNewPermissionGlyph(), iconSize: 14, color: this.wallSecondary(), strokeWidth: 1.15 })
         }
 
         Text(kind === 'permission' ? this.homeNewPermissionLabel() : label)
           .fontSize(12.5)
-          .fontWeight(500)
+          .fontWeight(400)
           .letterSpacing(0.1)
-          .fontColor(Light.TEXT)
+          .fontColor(this.wallSecondary())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: '82%' })
@@ -15187,8 +15187,7 @@ export struct MobileShell {
       .borderRadius(20)
       .backgroundColor(this.hasWallpaper() ? (this.materialSupported ? Color.Transparent : wallpaperFill(this.nativeDark)) : Light.TILE_BG)
       .backdropBlur(this.materialSupported ? 0 : this.glassRadius())
-      .border({ width: 0.5, color: this.nativeDark ? '#1FFFFFFF' : '#DCE3EE' })
-      .shadow({ radius: 8, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 2 })
+      .border({ width: 0.5, color: this.nativeDark ? '#14FFFFFF' : '#10000000' })
       .systemMaterial(tintedMaterial('thin', true, this.nativeDark ? '#66181A21' : '#99FFFFFF', true,
         topControlLightColor(this.nativeDark)))
       .alignItems(VerticalAlign.Center)
@@ -15748,21 +15747,19 @@ export struct MobileShell {
     Scroll(this.homeScroller) {
       Column({ space: 20 }) {
         if (!this.compactHome()) {
-          // 无品牌标识的简洁首页：留白、分时问候与清晰的输入卡构成主视觉
-          Column({ space: 8 }) {
-            Text(`${greetingForHour(new Date().getHours())}，想完成什么？`)
-              .fontSize(27)
-              .fontWeight(600)
-              .letterSpacing(0.4)
-              .fontColor(Light.TEXT)
-            Text('对话、文件与任务，一个入口完成')
-              .fontSize(14)
-              .letterSpacing(0.3)
+          Column({ space: 6 }) {
+            Text(greetingForHour(new Date().getHours()))
+              .fontSize(15)
+              .fontWeight(500)
               .fontColor(this.wallSecondary())
+            Text($r('app.string.mobile_home_prompt'))
+              .fontSize(29)
+              .fontWeight(600)
+              .fontColor(Light.TEXT)
           }
           .width('100%')
-          .alignItems(HorizontalAlign.Center)
-          .padding({ top: 100, bottom: 4 })
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 10, top: 96, bottom: 4 })
         }
 
         // 输入区由横向页签底栏承载层渲染，保持原高度占位

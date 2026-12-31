@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_home_prompt", "value": "想完成什么？" },
     { "name": "chat_preset_scope", "value": "更改默认预设只影响之后新建的会话。" },
     { "name": "chat_usage", "value": "用量统计" },
     { "name": "chat_session_preset", "value": "当前会话预设" },

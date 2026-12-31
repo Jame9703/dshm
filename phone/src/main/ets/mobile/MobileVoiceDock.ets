@@ -175,10 +175,17 @@ export struct MobileVoiceDock {
     .height('100%')
     .onAreaChange((_before: Area, area: Area): void => {
       const height: number = Number(area.height);
-      this.availableHeight = Number.isFinite(height) ? Math.max(0, height) : 0;
+      // Tabs may report zero while detaching a page. Keep the last measured
+      // viewport so a restored drag height is never clamped to the bottom.
+      if (Number.isFinite(height) && height > 0) {
+        this.availableHeight = height;
+      }
     })
     .padding({ bottom: this.bottomGap })
-    .visibility(this.visible ? Visibility.Visible : Visibility.None)
-    .hitTestBehavior(HitTestMode.Transparent)
+    // The tab owns the slide. Keep its dock laid out during a swipe, but
+    // enable input and the grip sensor only after Home is selected.
+    .visibility(this.availableHeight > 0 ? Visibility.Visible : Visibility.Hidden)
+    .accessibilityLevel(this.visible ? 'auto' : 'no-hide-descendants')
+    .hitTestBehavior(this.visible ? HitTestMode.Transparent : HitTestMode.None)
   }
 }

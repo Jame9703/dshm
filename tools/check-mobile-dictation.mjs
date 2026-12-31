@@ -1126,6 +1126,22 @@ function checkGrip(source) {
       }
     }
   }
+  // Regression: temporary 0 height during page transitions must keep layout and disable inactive hit testing.
+  assert.match(source, /\.visibility\(this\.availableHeight > 0 \? Visibility\.Visible : Visibility\.Hidden\)/,
+    '根 Stack 必须按可用高度保持布局并隐藏，而非移除布局');
+  assert.match(source, /\.hitTestBehavior\(this\.visible \? HitTestMode\.Transparent : HitTestMode\.None\)/,
+    '非活动页必须禁用命中测试');
+  assert.ok(!source.includes('Visibility.None'), '不得移除布局导致语音按钮跳动');
+  const areaBody = source.match(/\.onAreaChange\([^)]*\): void => \{([\s\S]*?)\n    \}\)/);
+  assert.ok(areaBody, '缺少根 Stack onAreaChange 高度监听');
+  const applyArea = vm.runInNewContext(stripTypeScriptTypes(`(function (area) {${areaBody[1]}\n})`));
+  ui.availableHeight = 480;
+  for (const height of [0, -1, NaN, Infinity, undefined]) {
+    applyArea.call(ui, { height });
+    assert.equal(ui.availableHeight, 480, '临时 0/非法高度不得清空布局高度');
+  }
+  applyArea.call(ui, { height: 640 });
+  assert.equal(ui.availableHeight, 640, '接受正数有限高度');
 }
 
 async function main() {
