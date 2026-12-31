@@ -260,6 +260,12 @@ function replay(shell) {
   ui.keyboardOpen = false; ui.terminalExpanded = false; ui.panelPage = '';
   assert.equal(height('files', { panelPage: 'fileTools', fileToolsHeight: 208 }), 334);
   assert.equal(height('files', { panelPage: '' }), 620);
+  ui.snap.filePreview = {name:'Report.HTM'};
+  assert.equal(height('files'), SheetSize.LARGE);
+  ui.snap.filePreview = {name:'report.txt'};
+  assert.equal(height('files', { keyboardOpen:true }), SheetSize.LARGE);
+  assert.equal(height('files', { keyboardOpen:false }), 620);
+  delete ui.snap.filePreview;
 
   const back = (sheet, page) => {
     ui.sheet = sheet;

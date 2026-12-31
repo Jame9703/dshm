@@ -19,7 +19,7 @@ const block = (s, fn) => {
 function checkFind(reader) {
   const frames = [], jumps = [], timers = new Map();
   let serial = 0;
-  const methods = ['searchAcrossPages','syncMatchPage','acceptSearch','scrollMatch','lineNumber','findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
+  const methods = ['canRender','searchAcrossPages','syncMatchPage','acceptSearch','scrollMatch','lineNumber','findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
   const code = [
     read('MobileTextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
@@ -27,6 +27,8 @@ function checkFind(reader) {
     '({ Reader, findFileMatches })'
   ].join('\n');
   const { Reader, findFileMatches: find } = runInNewContext(stripTypeScriptTypes(code), {
+    PreviewKind: { TEXT:'text', CODE:'code', MARKDOWN:'markdown' },
+    staticHtmlDocument: runInNewContext(stripTypeScriptTypes(read('MobileStaticHtml').replaceAll('export ','') + '\nstaticHtmlDocument')),
     FileFocusCallback: class { constructor(fn) { frames.push(fn); } }, ScrollAlign: { CENTER: 'center' },
     setTimeout: fn => { timers.set(++serial, fn); return serial; },
     clearTimeout: id => timers.delete(id)
@@ -47,6 +49,30 @@ function checkFind(reader) {
     controller: { scrollToIndex: i => jumps.push(i) },
     rows: { setData() {} }, findPath: '/a', spreadsheet: () => false, canRender: () => false, locateLine() {}
   });
+  const report = { path:'/report.html', name:'REPORT.HTML', kind:'code', text:'<b>report</b>' };
+  const preview = Object.assign(new Reader(), { ...ui, htmlRevision:0, finding:false, live:true,
+    page:report, canRender: Reader.prototype.canRender });
+  preview.onPage();
+  assert.equal(preview.markdown, true);
+  assert.ok(preview.htmlBody.includes('<b>report</b>'));
+  preview.openFind();
+  assert.equal(preview.markdown,false);
+  preview.closeFind();
+  assert.equal(preview.markdown,true);
+  preview.page = { ...report, text:'<h1>new</h1>', kind:'text' };
+  preview.onPage();
+  assert.equal(preview.htmlRevision,2);
+  assert.ok(preview.htmlBody.includes('<h1>new</h1>'));
+  for (const patch of [{ truncated:true }, { startLine:2 }, { text:'<script>nothing()</script>' },
+    { kind:'binary' }, { name:'file.txt' }, { note:'unavailable' }]) {
+    preview.page = { ...report, ...patch };
+    preview.onPage();
+    assert.equal(preview.markdown,false);
+    assert.equal(preview.htmlBody,'');
+  }
+  preview.page = { ...report, focusLine:5 };
+  preview.onPage();
+  assert.equal(preview.markdown,false);
   const focus = Object.assign(new Reader(), { live: true, getUIContext: () => ({
     getFocusController: () => ({ requestFocus() { throw Error('150003'); } })
   }) });
@@ -329,9 +355,38 @@ async function check(source) {
   assert.match(page,/LazyForEach\(this\.rows,/);
 }
 
+function checkStaticHtml(reader, source) {
+  assert.doesNotMatch(reader,/this\.ReaderAction\(this\.markdown \?/);
+  assert.ok(reader.includes("this.ReaderAction($r('app.string.mobile_files_markdown')"));
+  const doc = runInNewContext(stripTypeScriptTypes(source.replaceAll('export ', '') + '\nstaticHtmlDocument'));
+  const body = doc('<!doctype html><title>PrivateTitle</title><style>.card{color:#123}</style>' +
+    '<div class="card" style="padding:12px" onclick="bad()">A &amp; B</div>' +
+    '<table><tr><td colspan="2">合计</td></tr></table><script>bad()</script>' +
+    '<a href="https://example.invalid">text</a><form><input value="hidden"></form>' +
+    '<iframe src="file:///sample">frame</iframe><svg>graphic</svg>' +
+    '<img src="https://example.invalid/image"><meta http-equiv="refresh" content="0;url=outside">' +
+    '<style>@import "outside";</style><b style="background:url(outside)">ok</b>');
+  assert.ok(body.includes('default-src \'none\'') && body.indexOf('Content-Security-Policy') < body.indexOf('<style>'));
+  assert.ok(body.includes('.card{color:#123}') && body.includes('<div class="card" style="padding:12px">A &amp; B</div>'));
+  assert.ok(body.includes('<td colspan="2">合计</td>'));
+  assert.doesNotMatch(body,/PrivateTitle|bad\(\)|outside|hidden|example\.invalid|file:|<(?:script|form|iframe|svg|img|input)|href=|refresh/i);
+  assert.equal(doc('<script>blank()</script>'), '');
+  assert.equal(doc('x'.repeat(48001)), '');
+  assert.equal(doc('<p>hi</p><script>incomplete'), '');
+  for (const guard of ['incognitoMode: true','.javaScriptAccess(false)', '.blockNetwork(true)',
+    '.fileAccess(false)', '.domStorageAccess(false)', '.imageAccess(false)', "return !request.getRequestUrl().startsWith('data:text/html')",
+    'this.controller.loadData(encodeURIComponent(this.documentText),', '!this.page.truncated', 'staticHtmlDocument(this.page.text)',
+    'this.markdown && this.htmlBody', 'this.htmlRevision++']) {
+    assert.ok(reader.includes(guard), guard);
+  }
+}
+const html = read('MobileStaticHtml');
+checkStaticHtml(page,html);
 checkFind(page);
 await check(shell);
 if (process.argv.includes('--self-test')) {
+  assert.throws(()=>checkStaticHtml(page.replace('.blockNetwork(true)', ''),html),assert.AssertionError);
+  assert.throws(()=>checkStaticHtml(page,html.replace('source.length > 48000', 'false')),assert.AssertionError);
   for (const guard of ['this.findPath !== this.page.path || ', 'epoch !== this.findEpoch || ', 'this.cancelFind();']) {
     assert.ok(page.includes(guard));
     assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);

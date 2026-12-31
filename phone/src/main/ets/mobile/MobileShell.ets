@@ -31683,7 +31683,8 @@ export struct MobileShell {
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
       return Math.min(620, Math.max(242, this.terminalOptionsHeight + 136));
     }
-    if (this.sheet === 'files' && this.snap.filePreview && /\.(docx?|pptx?|pdf)$/i.test(this.snap.filePreview.name)) {
+    if (this.sheet === 'files' && this.snap.filePreview &&
+      (this.keyboardOpen || /\.(docx?|pptx?|pdf|html?)$/i.test(this.snap.filePreview.name))) {
       return SheetSize.LARGE;
     }
     if (this.sheet === 'files' && this.retryFileName && this.snap.fileError && !this.snap.fileLoading) {

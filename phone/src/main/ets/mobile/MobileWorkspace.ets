@@ -1,4 +1,6 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { webview } from '@kit.ArkWeb';
+import { staticHtmlDocument } from './MobileStaticHtml';
 import { findFileMatches } from './MobileTextSearch';
 import type { FileMatch } from './MobileTextSearch';
 import { MobileSheetActions } from './MobileSheetActions';
@@ -252,7 +254,7 @@ class FileFocusCallback extends FrameCallback {
   }
 }
 
-/** 文档和代码共用有界分页，只有完整 Markdown 页才允许切换为排版视图。 */
+/** 文档和代码共用有界分页，只有完整 Markdown 或静态 HTML 页才允许切换为排版视图。 */
 @Component
 export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
@@ -286,6 +288,8 @@ export struct MobileFileReader {
   @State private table: boolean = false;
   private rawTablePath: string = '';
   private rawMarkdownPath: string = '';
+  @State private htmlBody: string = '';
+  private htmlRevision: number = 0;
   @State private markdown: boolean = false;
   @State private lineCount: number = 0;
   private lines: string[] = [];
@@ -361,6 +365,7 @@ export struct MobileFileReader {
   }
 
   private canRender(): boolean {
+    if (this.htmlBody) { return true; }
     return this.page.kind === PreviewKind.MARKDOWN && !this.page.truncated && (this.page.startLine ?? 1) === 1
       && this.page.text.length > 0 && this.page.text.length <= 48000;
   }
@@ -380,6 +385,14 @@ export struct MobileFileReader {
   private onPage(): void {
     if (this.pdfControlsPath !== this.page.path || !this.pdf()) { this.pdfControlsPath = ''; }
     if (this.officeFindPath !== this.page.path || !this.office()) { this.officeFindPath = ''; }
+    const formatted = !this.searchOnly && !this.terminalSearch && !this.page.note && !this.page.truncated &&
+      (this.page.startLine ?? 1) === 1 && /\.html?$/i.test(this.page.name) &&
+      (this.page.kind === PreviewKind.CODE || this.page.kind === PreviewKind.TEXT)
+      ? staticHtmlDocument(this.page.text) : '';
+    if (formatted !== this.htmlBody) {
+      this.htmlRevision++;
+      this.htmlBody = formatted;
+    }
     if (this.rawMarkdownPath !== this.page.path) { this.rawMarkdownPath = ''; }
     if (this.rawTablePath !== this.page.path) { this.rawTablePath = ''; }
     this.table = !this.rawTablePath && this.spreadsheet() && !this.page.focusLine && (this.page.startLine ?? 1) === 1;
@@ -920,10 +933,18 @@ export struct MobileFileReader {
           this.OfficeEditAction(this.page.path)
         }
         if (this.canRender()) {
-          this.ReaderAction(this.markdown ? $r('app.string.mobile_files_raw') : $r('app.string.mobile_files_markdown'), (): void => {
-            this.markdown = !this.markdown;
-            this.locateLine();
-          })
+          if (this.markdown) {
+            this.ReaderAction($r('app.string.mobile_files_raw'), (): void => {
+              this.rawMarkdownPath = this.page.path;
+              this.markdown = false;
+              this.locateLine();
+            })
+          } else {
+            this.ReaderAction($r('app.string.mobile_files_markdown'), (): void => {
+              this.rawMarkdownPath = '';
+              this.markdown = true;
+            })
+          }
         }
         if (this.spreadsheet() && this.page.kind !== PreviewKind.BINARY) {
           if (this.table) {
@@ -1008,6 +1029,15 @@ export struct MobileFileReader {
           Text(this.page.name).maxLines(2).fontColor(Light.TEXT).textAlign(TextAlign.Center)
           Text(formatBytes(this.page.size)).fontSize(13).fontColor(Light.TEXT_SECONDARY)
         }.layoutWeight(1).justifyContent(FlexAlign.Center)
+      } else if (this.markdown && this.htmlBody) {
+        ForEach([this.htmlRevision], (revision: number) => {
+          StaticFileView({
+            documentText: this.htmlBody,
+            onFailure: (): void => {
+              if (this.live && this.htmlRevision === revision) { this.markdown = false; }
+            }
+          }).layoutWeight(1).width('100%').borderRadius(14).clip(true)
+        }, (revision: number): string => revision.toString())
       } else if (this.markdown) {
         Scroll() {
           MarkdownView({
@@ -1168,5 +1198,41 @@ export struct MobileFileReader {
     .width('100%')
     .height('100%')
     .clip(true)
+  }
+}
+
+// No session cookies, JS bridge, network or filesystem access for file previews.
+// Only the rebuilt document enters the controller. Source view stays native.
+@Component
+struct StaticFileView {
+  @Prop documentText: string = '';
+  onFailure: () => void = (): void => {};
+  private controller: webview.WebviewController = new webview.WebviewController();
+
+  build() {
+    Web({ src: '', controller: this.controller, incognitoMode: true })
+      .width('100%').height('100%')
+      .javaScriptAccess(false)
+      .fileAccess(false)
+      .domStorageAccess(false)
+      .databaseAccess(false)
+      .geolocationAccess(false)
+      .multiWindowAccess(false)
+      .imageAccess(false)
+      .onlineImageAccess(false)
+      .blockNetwork(true)
+      .mixedMode(MixedMode.None)
+      .darkMode(WebDarkMode.Auto)
+      .onShowFileSelector((): boolean => true)
+      .onOverrideUrlLoading((request: WebResourceRequest): boolean => {
+        return !request.getRequestUrl().startsWith('data:text/html');
+      })
+      .onControllerAttached((): void => {
+        try {
+          this.controller.loadData(encodeURIComponent(this.documentText), 'text/html', 'UTF-8');
+        } catch (_err) {
+          this.onFailure();
+        }
+      })
   }
 }
