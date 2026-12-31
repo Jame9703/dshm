@@ -6879,7 +6879,8 @@ export struct DesktopNativePluginSurface {
   private refreshInputOverlayRecoveryScope(): void {
     const origin: string = desktopNativePluginOrigin(this.launchUrl);
     const scope: string = this.inputOverlayMode() && origin.length > 0 && this.sessionId.length > 0 ?
-      JSON.stringify([origin, this.sessionId]) : '';
+      // 新的插件清单会重建文档；同一清单内的重启仍共享一次恢复预算。
+      JSON.stringify([origin, this.sessionId, this.pluginEpoch]) : '';
     if (scope === this.inputOverlayRecoveryScope) { return; }
     this.cancelInputOverlayRecovery(true);
     this.inputOverlayRecoveryScope = scope;

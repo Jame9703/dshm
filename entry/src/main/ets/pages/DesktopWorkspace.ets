@@ -1052,6 +1052,7 @@ struct DesktopMainConversationHost {
   @Prop pluginEpoch: number = 0;
   @Prop pluginCompatible: boolean = false;
   @Prop pageVisible: boolean = true;
+  @Prop composerPluginCovered: boolean = false;
   @Prop settledLinkFocusOwner: string = '';
   @Prop sessionDirectory: string = '';
   @Prop workspaceDirectory: string = '';
@@ -1190,6 +1191,7 @@ struct DesktopMainConversationHost {
       pluginEpoch: this.pluginEpoch,
       pluginCompatible: this.pluginCompatible,
       pageVisible: this.pageVisible,
+      composerPluginCovered: this.composerPluginCovered,
       host: this.paneHost(), replyMedia: this.paneReplyMedia(),
       cordis: this.paneCordis(),
       scheduleCatalog: this.paneScheduleCatalog(),
@@ -3907,7 +3909,7 @@ struct DesktopWorkspace {
       }
       return;
     }
-    if (report.mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_SLOTS && this.surfaceRoundId > 0) {
+    if (report.mode === DESKTOP_NATIVE_PLUGIN_MODE_SHELL_SLOTS && this.surfaceRoundId > 0 && !this.settingsOpen) {
       this.resetSurfaceSettle(this.surfaceRoundShell, report);
       this.surfaceRoundShell = report;
       this.noteSurfaceRoundProgress();
@@ -3920,6 +3922,23 @@ struct DesktopWorkspace {
     if (round <= 0 || this.surfaceRoundSettleTimer !== -1) { return; }
     const settings: DesktopSurfaceProbeReport | undefined = this.surfaceRoundSettings;
     const shell: DesktopSurfaceProbeReport | undefined = this.surfaceRoundShell;
+    // 设置打开期间 P 不挂载。可信设置快照已到时停止等待，关闭后重新采集两份，绝不跨轮拼接。
+    // 空目录不能结束正在等待归属证据的恢复，旧页面与轻页也不能提前撤销复查。
+    if (this.settingsOpen && shell === undefined && settings !== undefined && settings.fullSettings &&
+      settings.domainRegistry !== null && this.pageActive && this.surfaceManifestKnown &&
+      this.pluginSectionsSourceEpoch === desktopPluginSectionsEpoch() && desktopPluginSectionsOwnedBy(this.hostUrl)) {
+      const empty: boolean = settings.sections.length === 0;
+      const confirmed: boolean = empty ? !this.sectionRecoveryActive && this.sectionRecoveryTimer === -1 :
+        desktopPluginSectionEvidenceRev() === this.surfaceManifestRev &&
+        settings.sections.every((row: DesktopNativePluginSection): boolean => row.catalogRev === this.surfaceManifestRev) &&
+        encodeDesktopPluginSections(settings.sections) === AppStorage.get<string>('dshPluginSettingsSections');
+      if (confirmed) {
+        this.cancelSurfaceRound();
+        this.applySurfaceSettingsReport(settings);
+        this.logSurfaceState('round-deferred-shell');
+        return;
+      }
+    }
     if (settings === undefined || shell === undefined || settings.domainRegistry === null) { return; }
     const timer: number = setTimeout((): void => {
       if (round !== this.surfaceRoundId || timer !== this.surfaceRoundSettleTimer) { return; }
@@ -18240,6 +18259,8 @@ struct DesktopWorkspace {
             // R25-7：零第三方硬门禁 + 页面可见性（供整域探针停轮询与门控原版宿主挂载）。
             pluginCompatible: this.compatibleClientPlugins,
             pageVisible: this.pageActive && this.pageVisible,
+            composerPluginCovered: this.panel !== 'session' || this.settingsOpen ||
+              this.accountOnboarding.visible || this.quotaDialogToken >= 0,
             snapshot: this.mainPaneSnapshot(),
             live: this.chatLive,
             sessionTitleActions: this.mainPaneSessionTitleActions(),

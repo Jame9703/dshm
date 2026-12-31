@@ -457,6 +457,7 @@ export struct DesktopConversationPane {
   @Prop @Watch('pluginCompatibleChanged') pluginCompatible: boolean = false;
   /** R25-7：页面真实可见性（工作台 pageActive && pageVisible）；整域探针不可见时停轮询。 */
   @Prop @Watch('composerPluginVisibilityChanged') pageVisible: boolean = true;
+  @Prop @Watch('composerPluginVisibilityChanged') composerPluginCovered: boolean = false;
   onTimelineReceipt: (session: string, tree: string, task: string) => void = (): void => {};
   onSubagent: (entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[]) => void = (): void => {};
   onSubagentAside: (entry: DesktopSubagentEntry, parents: DesktopSubagentEntry[]) => void = (): void => {};
@@ -900,11 +901,11 @@ export struct DesktopConversationPane {
     if (!this.composerDockAllowed()) { this.clearComposerDockState(); }
   }
 
-  /** 嵌入输入浮层随页面可见性撤销：隐藏时清旧插入令牌，挂载/清理交给既有探测复位。 */
+  /** 主栏被设置等面板遮挡或右坞隐藏时，撤回输入浮层及两种一次性令牌。 */
   private composerPluginVisibilityChanged(): void {
     if (!this.pageVisible) { this.cancelAttachmentDrag(); }
-    if (!this.pageVisible) { this.inputRightCaptureJson = ''; }
-    if (this.embedded && !this.pageVisible && this.inputOverlayCaptureJson.length > 0) {
+    if (!this.pageVisible || this.composerPluginCovered) {
+      this.inputRightCaptureJson = '';
       this.inputOverlayCaptureJson = '';
     }
     this.updateInputOverlaySurfaceMount();
@@ -4248,7 +4249,7 @@ export struct DesktopConversationPane {
       this.resetInputRightPlaceholder();
     }
     if (snapshotSession.length === 0 || snapshotSession !== this.sessionId || this.pluginLaunchUrl.length === 0 ||
-      (this.embedded && !this.pageVisible)) {
+      this.composerPluginCovered || (this.embedded && !this.pageVisible)) {
       // 空会话/无宿主时输入浮层一律不挂：状态已全部复位就直接返回，不再每个快照 tick 重写 @State [] / ''。
       if (this.inputOverlaySurfaceMounted || this.composerSeatSurfaceMounted || this.composerSeatProbe ||
         this.heroFrameProbe || this.composerSeatReadyIds.length > 0 || this.composerSeatBox.size > 0 ||
@@ -4320,6 +4321,7 @@ export struct DesktopConversationPane {
 
   /** 覆盖层不在时撤销侧槽预留位：没有页面内容就不该在原生输入区留一块点不到的空白。 */
   private resetInputRightPlaceholder(): void {
+    this.inputOverlayCaptureJson = '';
     this.inputRightCaptureJson = '';
     this.inputRightCaptureSession = '';
     this.inputRightCaptureHost = undefined;
@@ -4415,7 +4417,8 @@ export struct DesktopConversationPane {
   /** One-shot native CAS token for the original conversation.input.overlay slot. */
   inputOverlayCapture(): string {
     this.inputOverlayCaptureJson = '';
-    if (this.embedded && !this.pageVisible) { return ''; }
+    if (!this.pageVisible || this.composerPluginCovered || this.pluginToolsOpen ||
+      !this.pluginCompatible || !this.inputOverlaySurfaceMounted) { return ''; }
     const snapshot = this.snapshot;
     if (!this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
       !this.inputOverlayStateSessionReady || this.composerHydratingSession === this.sessionId ||
@@ -4466,7 +4469,8 @@ export struct DesktopConversationPane {
   inputOverlayInsert(snapshot: string, text: string): boolean {
     const captured: string = this.inputOverlayCaptureJson;
     this.inputOverlayCaptureJson = '';
-    if (this.embedded && !this.pageVisible) { return false; }
+    if (!this.pageVisible || this.composerPluginCovered || this.pluginToolsOpen ||
+      !this.pluginCompatible || !this.inputOverlaySurfaceMounted) { return false; }
     if (captured.length === 0 || snapshot !== captured || text.length > 4096 ||
       !this.composerReady || this.composerSession !== this.sessionId || this.draftSessionId !== this.sessionId ||
       !this.inputOverlayStateSessionReady || this.composerHydratingSession === this.sessionId ||
@@ -4519,7 +4523,7 @@ export struct DesktopConversationPane {
    * 右坞按整包载荷暂存并在成功后清场）。
    */
   private inputRightRefusal(): string {
-    if (!this.pageVisible || this.pluginToolsOpen) { return 'hidden'; }
+    if (!this.pageVisible || this.composerPluginCovered || this.pluginToolsOpen) { return 'hidden'; }
     if (!this.inputOverlaySurfaceMounted || !this.pluginCompatible || !this.pluginLaunchUrl) { return 'surface'; }
     if (this.sessionId.length === 0) { return 'session'; }
     if (!this.composerControlsVisible()) { return 'controls'; }
@@ -10095,6 +10099,7 @@ export struct DesktopConversationPane {
           onInputOverlayInsert: (snapshot: string, text: string): boolean => this.inputOverlayInsert(snapshot, text),
           // 右槽内容宽度（注入容器自身 padding 已为 0）→ 原生预留位宽度；间距计入工具行预算，0 即收回。
           onInputOverlayRightSize: (width: number): void => {
+            if (width > 0 && (!this.inputOverlaySurfaceMounted || this.composerPluginCovered)) { return; }
             const next: number = this.inputSideReservation(width);
             if (next !== this.inputRightWidth) {
               this.inputRightWidth = next;
@@ -10103,6 +10108,7 @@ export struct DesktopConversationPane {
           },
           // 左槽同口径：内容宽度即预留宽度（左槽与前置控件的 12/8 间距由 leading 预算承担），0 即收回。
           onInputOverlayLeftSize: (width: number): void => {
+            if (width > 0 && (!this.inputOverlaySurfaceMounted || this.composerPluginCovered)) { return; }
             const next: number = this.inputSideReservation(width);
             if (next !== this.inputLeftWidth) {
               this.inputLeftWidth = next;

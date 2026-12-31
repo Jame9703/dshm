@@ -11356,6 +11356,10 @@ function checkInputOverlaySideAnchors(source) {
 }
 
 function checkConversationInputOverlay(source, draftSource = draftReferences) {
+  assert.match(workspacePage, /composerPluginCovered: this\.panel !== 'session' \|\| this\.settingsOpen \|\|\s*this\.accountOnboarding\.visible \|\| this\.quotaDialogToken >= 0,/);
+  assert.ok(workspacePage.includes('composerPluginCovered: this.composerPluginCovered,'));
+  assert.ok(source.includes("@Prop @Watch('composerPluginVisibilityChanged') composerPluginCovered: boolean = false;"));
+  assert.match(source, /mode: DESKTOP_NATIVE_PLUGIN_MODE_INPUT_OVERLAY, sessionId: this\.sessionId,[^{}]*pluginEpoch: this\.pluginEpoch,/);
   const fragment = (text, startMarker, endMarker, label) => {
     const start = text.indexOf(startMarker);
     const end = text.indexOf(endMarker, start);
@@ -11363,6 +11367,12 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     return text.slice(start, end);
   };
   const paneCode = [
+    ...['Left', 'Right'].map(side => {
+      const body = methodBodyOf(source, 'onInputOverlay' + side + 'Size: (width: number): void => {');
+      assert.ok(body.length > 0, 'extract input side size callback');
+      return 'report' + side + '(width: number) {' + body + '}';
+    }),
+    fragment(source, '  private pluginEpochChanged(): void {', '\n  /** R25-7：门禁翻假', 'composer epoch withdrawal'),
     fragment(source, '  private composerInsertion(): DesktopVoiceInsertion | undefined {',
       '\n  private updateInputOverlayAnchor(): void {', 'composer insertion range'),
     fragment(source, '  private composerInsertionAtSelection(selectionStart: number, selectionEnd: number): DesktopVoiceInsertion | undefined {',
@@ -11430,6 +11440,9 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     pane.inputOverlayNativeRevision = 12;
     pane.pluginLaunchUrl = 'https://client.example/plugins';
     pane.pageVisible = true;
+    pane.composerPluginCovered = false;
+    pane.resetNodeLaneSlots = pane.resetUserNodeSlots = () => {};
+    pane.cancelAttachmentDrag = () => {};
     pane.pluginCompatible = true;
     pane.pluginToolsOpen = false;
     pane.inputOverlaySurfaceMounted = false;
@@ -11543,6 +11556,11 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     return current;
   };
   const denied = [
+    ['main pane hidden', () => { pane.pageVisible = false; }],
+    ['main pane covered', () => { pane.composerPluginCovered = true; }],
+    ['overlay withdrawn', () => { pane.inputOverlaySurfaceMounted = false; }],
+    ['plugin compatibility lost', () => { pane.pluginCompatible = false; }],
+    ['epoch changed', () => { pane.pluginEpochChanged(); }],
     ['input preedit', () => { pane.composerArgumentPreedit = true; }],
     ['IME preview', () => { controller.getPreviewText = () => ({ value: 'composition' }); }],
     ['draft revision changed', () => { pane.inputOverlayNativeRevision++; }],
@@ -11626,6 +11644,37 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
   assert.equal(pane.inputRightSubmit(rightCapture, '继续'), false, 'a right-slot token is one-shot');
   assert.equal(rightSubmits.length, rightBefore + 1, 'a replayed token must not submit twice');
 
+  // Settings cover the main composer without changing the selected session or hiding the window.
+  reset();
+  const staleInsert = pane.inputOverlayCapture();
+  const staleSubmit = pane.inputRightCapture();
+  assert.ok(staleInsert && staleSubmit);
+  pane.reportRight(96);
+  pane.reportLeft(36);
+  pane.composerSeatProbe = true;
+  pane.updateInputOverlaySurfaceMount();
+  assert.equal(pane.composerSeatSurfaceMounted, true);
+  pane.composerPluginCovered = true;
+  pane.composerPluginVisibilityChanged();
+  assert.equal(pane.inputOverlaySurfaceMounted, false, 'settings must unmount the main overlay');
+  assert.equal(pane.composerSeatSurfaceMounted, false);
+  assert.equal(pane.inputOverlayCaptureJson, '');
+  assert.equal(pane.inputRightCaptureJson, '');
+  assert.equal(pane.inputOverlayCapture(), '');
+  assert.equal(pane.inputRightCapture(), '');
+  pane.pluginEpochChanged();
+  pane.reportRight(96);
+  pane.reportLeft(36);
+  assert.equal(pane.inputRightWidth + pane.inputLeftWidth, 0, 'covered pane must reject delayed widths');
+  pane.composerPluginCovered = false;
+  pane.composerPluginVisibilityChanged();
+  assert.equal(pane.inputOverlaySurfaceMounted, true);
+  assert.equal(pane.composerSeatSurfaceMounted, false, 'old contributions cannot remount seats');
+  assert.equal(pane.inputOverlayInsert(staleInsert, 'stale'), false);
+  assert.equal(pane.inputRightSubmit(staleSubmit, 'stale'), false);
+  pane.reportRight(96);
+  assert.equal(pane.inputRightWidth, 96, 'a fresh same-width registration must be accepted');
+
   const rightCaptureFor = (mutate) => {
     reset();
     const current = pane.inputRightCapture();
@@ -11634,6 +11683,7 @@ function checkConversationInputOverlay(source, draftSource = draftReferences) {
     return current;
   };
   const rightDenied = [
+    ['main pane covered', () => { pane.composerPluginCovered = true; }],
     ['main page hidden', () => { pane.pageVisible = false; }],
     ['covered by plugin tools', () => { pane.pluginToolsOpen = true; }],
     ['plugin removed', () => { pane.pluginCompatible = false; }],
@@ -12578,6 +12628,7 @@ function checkInputOverlayTimeoutRecovery(source) {
     surface.origin = 'https://qa.example';
     surface.sessionId = 'session-A';
     surface.inputOverlayState = JSON.stringify({ sessionId: 'session-A' });
+    surface.pluginEpoch = 0;
     surface.inputOverlayRecoveryScope = '';
     surface.inputOverlayRecoveryUsed = false;
     surface.inputOverlayReadyOnce = false;
@@ -12632,7 +12683,7 @@ function checkInputOverlayTimeoutRecovery(source) {
   assert.equal(surface.inputOverlayStateSending, false);
   assert.equal(surface.inputOverlayRecoveryPending, true);
   assert.equal(surface.inputOverlayRecoveryUsed, false);
-  assert.equal(surface.inputOverlayRecoveryScope, JSON.stringify(['https://qa.example', 'session-A']));
+  assert.equal(surface.inputOverlayRecoveryScope, JSON.stringify(['https://qa.example', 'session-A', 0]));
   assert.equal(recovery.activeTimers().length, 1);
   assert.equal(recovery.activeTimers()[0].delay, 350, 'recovery must be bounded and delayed');
   assert.equal(surface.recoverInputOverlayTimeout(), false, 'a pending first retry cannot schedule another');
@@ -12674,11 +12725,29 @@ function checkInputOverlayTimeoutRecovery(source) {
   }
 
   const alreadyReady = makeSurface();
-  alreadyReady.surface.inputOverlayRecoveryScope = JSON.stringify(['https://qa.example', 'session-A']);
+  alreadyReady.surface.inputOverlayRecoveryScope = JSON.stringify(['https://qa.example', 'session-A', 0]);
   alreadyReady.surface.inputOverlayReadyOnce = true;
   assert.equal(alreadyReady.surface.recoverInputOverlayTimeout(), false,
     'post-ready timeouts must use the normal failure path, not recover');
   assert.equal(alreadyReady.loads.length, 0);
+
+  const changedGraph = makeSurface();
+  changedGraph.surface.pluginEpoch = 1;
+  changedGraph.surface.refreshInputOverlayRecoveryScope();
+  changedGraph.surface.inputOverlayReadyOnce = true;
+  changedGraph.surface.inputOverlayRecoveryUsed = true;
+  changedGraph.surface.pluginEpoch = 2;
+  assert.equal(changedGraph.surface.recoverInputOverlayTimeout(), true,
+    'a freshly enabled plugin graph must get its own bounded startup retry');
+  changedGraph.runTimer();
+  assert.equal(changedGraph.restarts(), 1);
+  assert.equal(changedGraph.surface.recoverInputOverlayTimeout(), false, 'do not loop within a graph');
+  const staleGraph = makeSurface();
+  staleGraph.surface.pluginEpoch = 3;
+  staleGraph.surface.recoverInputOverlayTimeout();
+  staleGraph.surface.pluginEpoch++;
+  staleGraph.runTimer();
+  assert.equal(staleGraph.restarts(), 0, 'do not apply a queued retry to the next graph');
 
   const changedScope = makeSurface();
   changedScope.surface.recoverInputOverlayTimeout();
@@ -12757,7 +12826,8 @@ function checkHiddenInputOverlayLoadTimeout(source) {
     surface.documentEpoch = 2;
     surface.bridgeDeadline = 5000;
     surface.inputOverlayTimeoutWhileHidden = false;
-    surface.inputOverlayRecoveryScope = JSON.stringify(['https://qa.example', 'session-A']);
+    surface.pluginEpoch = 0;
+    surface.inputOverlayRecoveryScope = JSON.stringify(['https://qa.example', 'session-A', 0]);
     surface.inputOverlayRecoveryUsed = false;
     surface.inputOverlayReadyOnce = false;
     surface.inputOverlayRecoveryPending = false;
@@ -18284,6 +18354,18 @@ if (process.argv.includes('--self-test')) {
   assert.ok(surfaceInputRightStaleRevision !== nativeSurface,
     'expected right-slot proxy revision guard mutation anchor was not found');
   assert.throws(() => checkInputOverlayProxyMethods(surfaceInputRightStaleRevision));
+  for (const [before, after, expected] of [
+    ['this.composerPluginCovered || (this.embedded && !this.pageVisible)', '(this.embedded && !this.pageVisible)',
+      /settings must unmount/],
+    ['if (width > 0 && (!this.inputOverlaySurfaceMounted || this.composerPluginCovered)) { return; }', '',
+      /reject delayed widths/],
+    ["private resetInputRightPlaceholder(): void {\n    this.inputOverlayCaptureJson = '';",
+      'private resetInputRightPlaceholder(): void {', /epoch changed must reject/],
+  ]) {
+    const mutant = conversationPane.replace(before, after);
+    assert.notEqual(mutant, conversationPane);
+    assert.throws(() => checkConversationInputOverlay(mutant), expected);
+  }
   const inputOverlayMountShowsStaleSession = conversationPane.replace(
     'if (snapshotSession.length === 0 || snapshotSession !== this.sessionId || this.pluginLaunchUrl.length === 0 ||',
     'if (snapshotSession.length === 0 || this.pluginLaunchUrl.length === 0 ||');
@@ -18301,6 +18383,10 @@ if (process.argv.includes('--self-test')) {
   assert.ok(inputOverlayMountBeforeHydration !== conversationPane,
     'expected input-overlay hydration readiness gate mutation anchor was not found');
   assert.throws(() => checkInputOverlaySurfaceMount(inputOverlayMountBeforeHydration));
+  const sharedRecovery = nativeSurface.replace('JSON.stringify([origin, this.sessionId, this.pluginEpoch])',
+    'JSON.stringify([origin, this.sessionId, 0])');
+  assert.notEqual(sharedRecovery, nativeSurface);
+  assert.throws(() => checkInputOverlayTimeoutRecovery(sharedRecovery), /freshly enabled plugin graph/);
   const inputOverlayRecoveryAfterReady = nativeSurface.replace(
     '!this.inputOverlayReadyOnce && !this.inputOverlayRecoveryUsed && !this.inputOverlayRecoveryPending &&',
     'true && !this.inputOverlayRecoveryUsed && !this.inputOverlayRecoveryPending &&');
@@ -27912,8 +27998,9 @@ function checkInputSideSlotLifecycle(source = conversationPane) {
   rebound.pluginToolsChanged();
   assertWithdrawn(rebound, 'plugin host change');
   assert.equal(rebound.inputOverlayCaptureJson, '', 'URL change must withdraw old insertion token');
-  const background = make({ pageVisible: false, embedded: false });
+  const background = make({ pageVisible: false, embedded: false, inputOverlayCaptureJson: 'old' });
   background.composerPluginVisibilityChanged();
+  assert.equal(background.inputOverlayCaptureJson, '', 'background main pane must drop the insertion token');
   assert.equal(background.inputRightCaptureJson, '', 'background main pane must drop the right token');
   const tools = make({ pluginToolsOpen: true });
   tools.composerDockModeChanged();

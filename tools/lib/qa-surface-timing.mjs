@@ -11,12 +11,17 @@ function extract(text,key) {
 function replay(workspace) {
   const methods=['cancelSurfaceRoundTimers','cancelSurfaceRound','startSurfaceRound','acceptSurfaceProbeSnapshot',
     'noteSurfaceRoundProgress','samePanelRows','sameSurfaceSections','refreshLatePanelRows','resetSurfaceSettle',
-    'resetShellProbeSettle'];
+    'resetShellProbeSettle','resumeSurfaceRefreshIfNeeded'];
   let n=0,now=0;
   const pending=new Map(),events=[],writes=[];
+  const storage=new Map([['dshPluginSettingsSections','current']]);
+  let evidence='r';
   const page=runInNewContext(stripTypeScriptTypes('new (class {\n'+methods.map(k=>extract(workspace,k)).join('\n')+'\n})()'),{
     DESKTOP_NATIVE_PLUGIN_MODE_SETTINGS:'settings', DESKTOP_NATIVE_PLUGIN_MODE_SHELL_SLOTS:'shell',
     SURFACE_REFRESH_TIMEOUT_MS:12000,SURFACE_ROUND_SETTLE_MS:800,
+    desktopPluginSectionsOwnedBy:host=>host==='host',desktopPluginSectionsEpoch:()=>3,
+    desktopPluginSectionEvidenceRev:()=>evidence,encodeDesktopPluginSections:rows=>rows.map(row=>row.id).join(','),
+    AppStorage:{get:key=>storage.get(key),setOrCreate:(key,value)=>storage.set(key,value)},
     clearTimeout:id=>pending.delete(id),
     setTimeout:(cb,ms)=>{pending.set(++n,{at:now+ms,cb});return n;},
     surfaceCacheRecordMatches:(record,host,rev,release)=>record.host===host&&record.rev===rev&&record.release===release,
@@ -104,6 +109,59 @@ function replay(workspace) {
   const partialLateKept=page.surfaceCacheRecord===recordA&&writes.length===0;
   page.surfaceCacheRecord=recordA;accept(settings([],{domainRegistry:null},sectionsB));
   const noDomainLateKept=page.surfaceCacheRecord===recordA&&writes.length===0;
+  // R821: a full, current settings report can end the settings-only work, never the cache transaction.
+  const states=[],applied=[];
+  Object.assign(page,{settingsOpen:true,sectionRecoveryTimer:-1,pluginSectionsSourceEpoch:3,
+    settingsPoolOwner:()=>'window',surfaceCacheRecord:undefined,
+    logSurfaceState:state=>states.push(state),applySurfaceSettingsReport:r=>applied.push(r)});
+  page.cancelSurfaceRound();pending.clear();events.length=0;
+  const currentReport=settings([],{},[{id:'current',catalogRev:'r'}]);
+  page.startSurfaceRound();
+  const initialRound=page.surfaceRoundId;
+  const staleDeadline=pending.get(page.surfaceRoundDeadlineTimer).cb;
+  accept(shell);
+  assert.equal(page.surfaceRoundShell,undefined,'late hidden shell cannot be used during settings');
+  page.sectionRecoveryTimer=999;
+  accept(settings([]));
+  assert.equal(page.surfaceRoundId,initialRound,'empty C cannot preempt scheduled recovery');
+  page.sectionRecoveryTimer=-1;
+  page.sectionRecoveryActive=true;
+  storage.set('dshSettingsCatalogWait','window');
+  accept(settings([]));
+  accept({...currentReport,domainRegistry:null});
+  accept({...currentReport,fullSettings:false});
+  accept(settings([],{},[{id:'current',catalogRev:'old'}]));
+  accept(settings([],{},[{id:'foreign',catalogRev:'r'}]));
+  evidence='old';accept(currentReport);evidence='r';
+  page.hostUrl='foreign';accept(currentReport);page.hostUrl='host';
+  page.pluginSectionsSourceEpoch=2;accept(currentReport);page.pluginSectionsSourceEpoch=3;
+  assert.equal(page.surfaceRoundId,initialRound,'incomplete or unverified reports cannot stop the round');
+  assert.equal(applied.length,0);
+  accept(currentReport);
+  assert.deepEqual(states,['round-start','round-deferred-shell']);
+  assert.deepEqual(applied,[currentReport]);
+  assert.equal(storage.get('dshSettingsCatalogWait'),'');
+  assert.equal(page.surfaceRoundId,0);
+  assert.equal(page.surfaceCacheValidated,false);
+  assert.equal(page.sectionRecoveryActive,false);
+  assert.equal(pending.size,0,'no hidden deadline or settle timer left');
+  tick(now+13000);
+  assert.deepEqual(events,[]);
+  assert.deepEqual(writes,[]);
+  page.settingsOpen=false;
+  page.resumeSurfaceRefreshIfNeeded();
+  assert.ok(page.surfaceRoundId>initialRound,'closing must request a fresh pair');
+  staleDeadline();
+  accept(shell);tick(now+900);
+  assert.deepEqual(events,[],'never combine deferred settings with the next shell');
+  accept(currentReport);tick(now+800);
+  assert.deepEqual(events,[[now,false]]);
+  page.settingsOpen=true;
+  page.startSurfaceRound();accept({...currentReport,domainRegistry:null});tick(now+12000);
+  assert.deepEqual(events.at(-1),[now,true],'missing domain must still hit the deadline');
+  page.startSurfaceRound();accept(settings([]));
+  assert.equal(page.surfaceRoundId,0,'a ready empty catalog without recovery still defers the shell');
+  assert.equal(page.surfaceCacheValidated,false);
   return {stale,superseded,settled,timeout,partial,writes:baseWrites,live:baseLive,
     duplicateAt,earlyAtOld,beforeOnlyAt,sameLateKept,beforeLateInvalidated,partialLateKept,noDomainLateKept};
 }
@@ -140,6 +198,12 @@ export function checkSurfaceTiming({workspace,surface},selfTest) {
   if (!selfTest) return;
   for(const [before,after] of [
     ['++this.surfaceRoundSerial','++this.surfaceRoundId'],
+    ['this.surfaceRoundId > 0 && !this.settingsOpen','this.surfaceRoundId > 0'],
+    ['this.settingsOpen && shell === undefined','false && shell === undefined'],
+    ['!this.sectionRecoveryActive && this.sectionRecoveryTimer === -1','true'],
+    ['desktopPluginSectionEvidenceRev() === this.surfaceManifestRev','true'],
+    ['row.catalogRev === this.surfaceManifestRev','true'],
+    ["this.logSurfaceState('round-deferred-shell');","this.surfaceCacheValidated = true; this.logSurfaceState('round-deferred-shell');"],
     ['this.resetSurfaceSettle(this.surfaceRoundSettings, report);',''],
     ['timer !== this.surfaceRoundSettleTimer','false'],
     ['!report.fullSettings ||',''],
