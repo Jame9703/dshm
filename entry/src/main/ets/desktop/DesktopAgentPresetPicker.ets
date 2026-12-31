@@ -101,6 +101,8 @@ export struct DesktopAgentPresetPicker {
   @State private busy: boolean = false;
   @State private hovered: boolean = false;
   @State private presetHoverId: string = '';
+  /** 按下项：触摸/鼠标按下时也给 hover 色反馈（与工作区下拉按下观感一致）。 */
+  @State private presetPressedId: string = '';
 
   /** 复用工作区下拉的 popup 材质（desktopMenuOptions().systemMaterial），确保观感与其完全一致。 */
   private readonly panelMaterial = desktopMenuOptions(Placement.BottomLeft).systemMaterial;
@@ -250,8 +252,13 @@ export struct DesktopAgentPresetPicker {
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
         .borderRadius(Radius.M)
         .hoverEffect(HoverEffect.None)
-        .backgroundColor(this.presetHoverId === choice.id ? $r('app.color.desktop_surface_hover') : Color.Transparent)
+        .backgroundColor((this.presetPressedId === choice.id || this.presetHoverId === choice.id) ?
+          $r('app.color.desktop_surface_hover') : Color.Transparent)
         .onHover((hovering: boolean): void => { this.presetHoverId = hovering ? choice.id : ''; })
+        .onTouch((event: TouchEvent): void => {
+          if (event.type === TouchType.Down) { this.presetPressedId = choice.id; }
+          else if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.presetPressedId = ''; }
+        })
         .onClick((): void => { this.select(choice); })
         .focusable(true).focusBox(desktopFocusBox()).focusOnTouch(false)
         .key('desktopAgentPreset-' + choice.id)
