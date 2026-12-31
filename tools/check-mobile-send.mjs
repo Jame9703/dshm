@@ -1255,6 +1255,43 @@ async function verify(shellSource, hubSource) {
   }
 
   {
+    const {ui,frames,controller,select} = make();
+    ui.detailOpen=true;
+    ui.keyboardOpen=false;
+    ui.snap.attachments=[];
+    ui.editSessionInput('first');
+    runFrames(frames);
+    assert.equal(frames.length,0,'ordinary typing needs no extra frame');
+    ui.editSessionInput('first @one @two @three @four');
+    ui.syncEditor();
+    controller.lines=1;
+    runFrames(frames);
+    controller.lines=3;
+    runFrames(frames);
+    assert.equal(ui.conversationEditorExtra,44,'programmatic insertion reflows after native layout');
+    assert.equal(ui.sessionInput.editorExtra,44);
+    assert.equal(frames.length,0,'no measurement loop');
+    ui.syncEditor();
+    runFrames(frames);
+    const late=frames.splice(0);
+    select('B');
+    controller.lines=7;
+    runFrames(late);
+    assert.equal(ui.conversationEditorExtra,0,'old reflow must not resize the next conversation');
+    ui.editSessionInput('second');
+    runFrames(frames);
+    ui.syncEditor();
+    runFrames(frames);
+    const obsolete=frames.splice(0);
+    ui.editSessionInput('changed before callback');
+    controller.lines=1;
+    runFrames(obsolete);
+    assert.equal(ui.sessionInput.editorExtra,132,'an older frame cannot overwrite a new edit');
+    runFrames(frames);
+    assert.equal(ui.sessionInput.editorExtra,0);
+  }
+
+  {
     // The previous command catalog remains cached until B's commands/list resolves.
     const { api, select, pause, events } = make();
     await api.refreshCommands();

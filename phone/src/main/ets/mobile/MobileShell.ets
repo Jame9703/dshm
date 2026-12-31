@@ -4335,6 +4335,8 @@ export struct MobileShell {
       return;
     }
     const draft: MobileTextDraft = this.sessionInput;
+    const version = draft.version;
+    const confirmLayout = draft.caretPending;
     const frame: ConversationFrame = new ConversationFrame((): void => {
       if (!this.detailOpen || !this.active || revision !== this.editorRevision) {
         return;
@@ -4345,6 +4347,16 @@ export struct MobileShell {
           draft.caretPending = false;
         }
       } catch (err) { /* 文本域尚未挂载时保留草稿状态 */ }
+      // The first frame can still report the previous text's line count when
+      // the width is unchanged. Confirm once after layout, never on each key.
+      if (confirmLayout && draft === this.sessionInput && draft.version === version) {
+        this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+          if (this.active && this.detailOpen && draft === this.sessionInput && draft.version === version &&
+            revision === this.editorRevision && !this.conversationEditorMeasurePending) {
+            this.measureConversationEditorHeight();
+          }
+        }));
+      }
     });
     this.getUIContext().postFrameCallback(frame);
   }
