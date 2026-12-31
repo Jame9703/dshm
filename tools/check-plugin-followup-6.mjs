@@ -2,6 +2,7 @@
 // 第 11 轮插件深水区 follow-up（R10-4 G-01..G-15 + R10-2 插件视觉 #8-14 + R10-5 插件深色 D10-05/07/08）门禁。
 // 用法：node tools/check-plugin-followup-6.mjs [--self-test]
 // 只读；不运行构建/设备。自检注入反例确认每条断言可判红。
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
@@ -384,6 +385,78 @@ export async function verifyInstallReopen(source) {
   }
 }
 
+// Use the actual write, catalog queue, inventory read and switch methods. Stub only Host I/O,
+// presentation and catalog projection. No device or personal catalog is needed.
+async function verifyBundleToggle(source) {
+  const methods = ['refresh', 'readCatalogQueue', 'loadCatalog', 'canManageCatalog', 'toggleBundle',
+    'mutate', 'bundleSwitchEnabled', 'bundleSwitchValue'].map(name => {
+    const start = source.search(new RegExp('^  private (?:async )?' + name + '\\(', 'm'));
+    const end = source.indexOf('\n  }', start);
+    assert.ok(start >= 0 && end > start, name);
+    return source.slice(start, end + 4);
+  });
+  const field = (value, key) => value?.[key];
+  const Pane = vm.runInNewContext(stripTypeScriptTypes('class Pane {\n' + methods.join('\n') + '\n}\nPane'), {
+    getRecord: field, getString: field, getBoolean: field, $r: id => id, desktopPluginTextEmpty: text => !text,
+    desktopPluginCompatibility: () => undefined, PLUGIN_INVENTORY_ENDPOINT: 'inventory',
+    DESKTOP_CUA_BUNDLE: 'cua', DESKTOP_VOICE_BUNDLE: 'voice'
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const row = enabled => ({ id: 'fixture', enabled, toggle: true });
+  const reads = [], writes = [];
+  const host = reopenHost();
+  host.on('inventory', () => ({ ok: true, value: { managementAvailable: true } }));
+  host.on('pluginManager/listBundles', () => new Promise(resolve => reads.push(resolve)));
+  host.on('pluginManager/setBundleEnabled', args => new Promise((resolve, reject) => writes.push({ args, resolve, reject })));
+  const p = Object.assign(new Pane(), {
+    active: true, catalogHost: host, host, catalogManageable: true, catalogLoaded: true, highlightName: '',
+    applyingBundle: '', busy: false, bundleToggleFocusGeneration: 0, bundleToggleFocusId: '', bundles: [row(false)],
+    installer: { busy: () => false }, maintenance: { phase: 'idle' }, clearBundleConfigRows() {},
+    loadMarketSources() {}, loadBasicScopes() {}, updateActivation() {}, errorPlatforms: () => [],
+    hostProblem: () => '', problemText: () => '', problemOr: () => 'read failed', failedStatus: () => 'write failed',
+    acceptCatalog(result) { this.bundles = result.value; }
+  });
+  const value = () => p.bundleSwitchValue(p.bundles[0]);
+  const enabled = () => p.bundleSwitchEnabled(p.bundles[0]);
+  const event = p.refresh();
+  await tick();
+  const change = p.toggleBundle('fixture', true);
+  assert.equal(value(), true);
+  assert.equal(p.bundles[0].enabled, false, 'preview must not edit catalog');
+  assert.equal(writes[0].args.name, 'fixture');
+  assert.equal(writes[0].args.enabled, true);
+  writes.shift().resolve({ ok: true, value: { application: 'applied' } });
+  await tick();
+  assert.equal(p.busy, false, 'catalog must not lock the whole pane');
+  assert.equal(enabled(), false, 'wait for the queued read');
+  reads.shift()({ ok: true, value: [row(false)] });
+  await tick();
+  assert.equal(value(), true, 'old inventory must not revert pending switch');
+  assert.equal(enabled(), false);
+  assert.equal(reads.length, 1);
+  reads.shift()({ ok: true, value: [row(true)] });
+  await Promise.all([event, change]);
+  assert.equal(enabled(), true);
+  assert.equal(value(), true);
+  const refused = p.toggleBundle('fixture', false);
+  assert.equal(value(), false);
+  writes.shift().resolve({ ok: false });
+  await tick();
+  reads.shift()({ ok: false });
+  await refused;
+  assert.equal(value(), true, 'restore confirmed value when both calls fail');
+  assert.equal(p.status, 'write failed');
+  assert.equal(p.catalogRefreshFailed, true);
+  assert.equal(enabled(), true);
+  const rejected = p.toggleBundle('fixture', false);
+  writes.shift().reject(new Error('transport'));
+  await assert.rejects(rejected, /transport/);
+  assert.equal(enabled(), true);
+  assert.equal(value(), true);
+  p.catalogManageable = false;
+  assert.equal(enabled(), false);
+}
+
 export function verifyAll(s) {
   const failed = [];
   const need = (id, source, needles) => {
@@ -540,7 +613,9 @@ export function verifyAll(s) {
     "@State private applyingBundle: string = '';",
     'this.applyingBundle = row.id;',
     'if (this.applyingBundle === row.id) { this.applyingBundle = \'\'; }',
-    "this.applyingBundle !== row.id;",
+    "this.applyingBundle === '' && this.canManageCatalog();",
+    "this.bundleSwitchValue(current) ? ':on' : ':off'",
+    "ToggleType.Switch, isOn: this.bundleSwitchValue(row)",
     "key('desktopPluginApplyingDot-' + row.id)",
     'desktop_plugin_applying_change',
     'desktop_plugin_loading_plugins'
@@ -784,6 +859,17 @@ export function verifyAll(s) {
 async function selfTest() {
   const problems = [];
   const base = loadSources();
+  await verifyBundleToggle(base.pane);
+  for (const [from, to] of [
+    ['await this.refresh(true);', 'await this.refresh();'],
+    ['this.applyingEnabled = enabled;', 'row.enabled = enabled; this.applyingEnabled = enabled;'],
+    ['this.applyingBundle === row.id ? this.applyingEnabled : row.enabled', 'row.enabled'],
+    ["if (this.applyingBundle === row.id) { this.applyingBundle = ''; }", ''],
+  ]) {
+    const mutant = base.pane.replace(from, to);
+    assert.notEqual(mutant, base.pane);
+    await assert.rejects(verifyBundleToggle(mutant), { code: 'ERR_ASSERTION' }, from);
+  }
   if (verifyAll(base).length) problems.push('真实工作树不通过：' + verifyAll(base).join(',') + '');
   try { await verifyInstallReopen(base.install); } catch (error) { problems.push('R769 行为自检不通过：' + error.message); }
   const reopenMutations = [
@@ -887,6 +973,7 @@ async function main() {
   }
   const sources = loadSources();
   const failures = verifyAll(sources);
+  await verifyBundleToggle(sources.pane);
   try { await verifyInstallReopen(sources.install); } catch (error) { failures.push('R769-reopen-behavior: ' + error.message); }
   if (failures.length) {
     console.error(`❌ 插件 follow-up 6 门禁失败（${failures.length} 项）：\n` + failures.map((f) => '  ✗ ' + f).join('\n'));

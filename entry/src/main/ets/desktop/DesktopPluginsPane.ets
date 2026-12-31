@@ -604,6 +604,7 @@ export struct DesktopPluginsPane {
   @State private busy: boolean = false;
   /** WebUI `EnableSwitch`：正在应用某一插件开关更改的包名（进行中圆点 + status 播报）。 */
   @State private applyingBundle: string = '';
+  @State private applyingEnabled: boolean = false;
   @State private primaryHover: string = '';
   /** 受控二级弹层：bindPopup(isShow) 由 onClick 打开，onStateChange / Esc / 选择显式收口。 */
   @State private pluginMenuOpen: boolean = false;
@@ -659,6 +660,7 @@ export struct DesktopPluginsPane {
   private marketSourcesVersion: number = 0;
   private active: boolean = false;
   private refreshAgain: boolean = false;
+  private catalogRead?: Promise<boolean>;
   private basicRead: number = 0;
   private stopCatalog?: () => void;
   private stopAccounts?: () => void;
@@ -1206,17 +1208,28 @@ export struct DesktopPluginsPane {
     this.bundleDetails.open(row.id, row.version, language, row.availability === 'missing');
   }
 
-  private async refresh(): Promise<boolean> {
+  private async refresh(waitForCatalog: boolean = false): Promise<boolean> {
     const host = this.host;
     if (!this.active) { return false; }
     if (host === undefined) { this.withdrawCatalog(); return false; }
-    if (this.catalogBusy) { this.refreshAgain = true; return false; }
+    if (this.catalogBusy) {
+      this.refreshAgain = true;
+      // Event listeners only enqueue. A post-write read must include the queued pass.
+      if (waitForCatalog && this.catalogRead !== undefined) { return this.catalogRead; }
+      return false;
+    }
     if (this.catalogHost !== undefined && this.catalogHost !== host) {
       this.runtimeFilter = '';
       this.withdrawCatalog();
       this.catalogUnavailable = false;
     }
     this.catalogBusy = true;
+    const read = this.readCatalogQueue(host);
+    this.catalogRead = read;
+    return read;
+  }
+
+  private async readCatalogQueue(host: DesktopHostActions): Promise<boolean> {
     let loaded = false;
     try {
       do {
@@ -1224,6 +1237,7 @@ export struct DesktopPluginsPane {
         loaded = await this.loadCatalog(host);
       } while (this.active && this.host === host && this.refreshAgain);
     } finally {
+      this.catalogRead = undefined;
       this.catalogBusy = false;
     }
     if (loaded && this.active && this.highlightName.length > 0) {
@@ -1883,8 +1897,7 @@ export struct DesktopPluginsPane {
     this.ensureDetailVersions();
     this.restoreRequestedComponent();
     this.updateActivation();
-    // mutate's refresh() can return false while a plugin-manager event holds catalogBusy,
-    // so the final catalog may land here instead. Flush the toggle focus intent after render.
+    // A later catalog event can remount a switch while focus restoration is pending.
     const pendingToggle = this.pendingBundleToggleFocus;
     if (pendingToggle !== undefined) {
       pendingToggle.attempts = 0;
@@ -2989,11 +3002,14 @@ export struct DesktopPluginsPane {
     this.status = $r('app.string.desktop_plugin_maintenance_waiting');
     this.statusDetail = '';
     this.operationCompatibility = undefined;
-    const result = await this.host.call(endpoint, payload, 180000);
-    if (!this.active) {
-      return;
+    const host = this.host;
+    let result: RpcResult;
+    try {
+      result = await host.call(endpoint, payload, 180000);
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
+    if (!this.active || this.host !== host) { return; }
     const value = getRecord(result.value, 'result') ?? result.value;
     const outcome: RpcResult = { ok: result.ok, value: value, error: result.error };
     const problem = this.hostProblem(outcome);
@@ -3005,8 +3021,8 @@ export struct DesktopPluginsPane {
     const diagnostic = (getString(errorRecord, 'diagnostic') ?? '').trim();
     const platforms = this.errorPlatforms(errorRecord);
     const payloadName = getString(payload, 'name') || getString(payload, 'id') || '';
-    await this.refresh();
-    if (!this.active) { return; }
+    await this.refresh(true);
+    if (!this.active || this.host !== host) { return; }
     this.operationCompatibility = desktopPluginCompatibility(outcome, false);
     const cancelled = result.ok && application === 'cancelled';
     const overridden = result.ok && application === 'overridden';
@@ -3930,20 +3946,17 @@ export struct DesktopPluginsPane {
     const tab = this.tab;
     const moreOpen = this.moreOpen;
     const detailName = this.detailName;
-    // 开关立刻动：先本地把这一行的值换掉，宿主目录刷新回来后再以宿主为准覆盖。
-    // （此前只在 mutate 的整轮刷新之后才变，肉眼就是「点了要等一会」。）
-    row.enabled = enabled;
-    this.bundles = this.bundles.slice();
+    // Keep the last confirmed catalog intact. Only the switch previews the pending value.
     this.clearBundleConfigRows();
+    this.applyingEnabled = enabled;
     this.applyingBundle = row.id;
-    await this.mutate('pluginManager/setBundleEnabled', { 'name': row.id, 'enabled': enabled }, enabled ? row.id : '',
-      enabled ? 'enable' : 'disable');
-    // mutate 的门禁可能在 busy 时提前返回：不论结果都清掉应用态。
-    if (this.applyingBundle === row.id) { this.applyingBundle = ''; }
+    try {
+      await this.mutate('pluginManager/setBundleEnabled', { 'name': row.id, 'enabled': enabled }, enabled ? row.id : '',
+        enabled ? 'enable' : 'disable');
+    } finally {
+      if (this.applyingBundle === row.id) { this.applyingBundle = ''; }
+    }
     if (!this.active || generation !== this.bundleToggleFocusGeneration || focusedToggle.length === 0) { return; }
-    // Do not restore here unconditionally: mutate awaits refresh(), which returns false immediately
-    // when a concurrent plugin-manager event holds catalogBusy. Hold the intent and flush it once the
-    // final catalog is accepted and rendered (acceptCatalog), or immediately when no refresh was skipped.
     this.pendingBundleToggleFocus = { id: focusedToggle, host: host, tab: tab, moreOpen: moreOpen,
       detailName: detailName, name: name, enabled: enabled, generation: generation, attempts: 0 };
     this.restorePendingBundleToggleFocus(generation);
@@ -4231,7 +4244,11 @@ export struct DesktopPluginsPane {
 
   private bundleSwitchEnabled(row: DesktopPluginRow): boolean {
     return row.toggle && !this.busy && !this.installer.busy() && this.maintenance.phase !== 'running' &&
-      this.applyingBundle !== row.id;
+      this.applyingBundle === '' && this.canManageCatalog();
+  }
+
+  private bundleSwitchValue(row: DesktopPluginRow): boolean {
+    return this.applyingBundle === row.id ? this.applyingEnabled : row.enabled;
   }
 
   private bundleReadOnlyLabel(reason: string): Resource {
@@ -4263,7 +4280,7 @@ export struct DesktopPluginsPane {
     ForEach(this.latestBundleRows(row.id),
       (current: DesktopPluginRow): void => {
         this.BundleEnableToggle(current, detail)
-      }, (current: DesktopPluginRow): string => current.id + (current.enabled ? ':on' : ':off'))
+      }, (current: DesktopPluginRow): string => current.id + (this.bundleSwitchValue(current) ? ':on' : ':off'))
   }
 
   @Builder
@@ -4279,7 +4296,7 @@ export struct DesktopPluginsPane {
         }
       }.width(14).height(14).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
         .accessibilityLevel('no')
-      Toggle({ type: ToggleType.Switch, isOn: row.enabled }).systemMaterial(controlMaterial()).width(36).height(20)
+      Toggle({ type: ToggleType.Switch, isOn: this.bundleSwitchValue(row) }).systemMaterial(controlMaterial()).width(36).height(20)
         .borderRadius(DESKTOP_GENERAL_SWITCH_RADIUS).hoverEffect(HoverEffect.None)
         .key(this.bundleToggleId(row.id, detail))
         .id(this.bundleToggleId(row.id, detail))
