@@ -6,7 +6,7 @@ import type { RpcResult } from 'connection';
 import { desktopHostProblem } from './DesktopHostActions';
 import type { DesktopHostActions } from './DesktopHostActions';
 import { desktopPresetVisible } from './DesktopCodingTools';
-import { DESKTOP_HAIRLINE_BORDER, DESKTOP_MENU_BLUR, DESKTOP_RADIUS_LG, DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
+import { DESKTOP_TYPE_BADGE_LINE, DESKTOP_TYPE_SMALL_LINE } from './DesktopSurfaceTokens';
 import { Fs, Radius } from 'appstate';
 import { desktopFocusBox } from './DesktopFocus';
 
@@ -193,7 +193,8 @@ export struct DesktopAgentPresetPicker {
   }
 
   private menuOptions(): CustomPopupOptions {
-    // Windows 版 DSH 预设菜单：自绘浮层（每项圆角卡片，悬停/选中浅灰圆角底），不走 Menu/MenuItem。
+    // 与左侧「选工作区」下拉一致：材质 / 圆角 / 阴影一律由 popup 容器的 systemMaterial 承担
+    //（子窗内才生效），面板内容自身不叠背景——否则会叠加灰色、与工作区菜单不一致。
     const options: CustomPopupOptions = {
       builder: (): void => { this.PresetPanel(); },
       placement: Placement.BottomLeft,
@@ -203,9 +204,9 @@ export struct DesktopAgentPresetPicker {
       autoCancel: true,
       focusable: true,
       offset: { x: 0, y: 0 },
-      popupColor: Color.Transparent,
-      backgroundBlurStyle: BlurStyle.NONE,
-      shadow: { radius: 1, color: Color.Transparent },
+      radius: Radius.L,
+      systemMaterial: this.panelMaterial,
+      popupColor: this.panelMaterial === undefined ? $r('app.color.desktop_surface_menu_fill') : Color.Transparent,
       onStateChange: (event: PopupStateChangeParam): void => {
         if (!event.isVisible) { this.closeMenu(); }
       }
@@ -271,14 +272,7 @@ export struct DesktopAgentPresetPicker {
       }, (choice: DesktopAgentPresetChoice): string => choice.id)
     }
     .width(360).padding(8)
-    // 毛玻璃底：半透明 menu_fill + backdropBlur 保证「沉浸光感」可见（与项目菜单卡 SidebarRootMenuCard 同法），
-    // systemMaterial 在 API26 上再做一层增强；不再使用全透明背景，避免只剩文字浮在底层上。
-    .backgroundColor($r('app.color.desktop_surface_menu_fill'))
-    .backdropBlur(DESKTOP_MENU_BLUR)
-    .border({ width: DESKTOP_HAIRLINE_BORDER, color: $r('app.color.desktop_hairline_l1') })
-    .borderRadius(DESKTOP_RADIUS_LG)
-    .systemMaterial(this.panelMaterial)
-    .shadow({ radius: 16, color: $r('app.color.desktop_surface_shadow_prominent'), offsetY: 4 })
+    // 材质 / 圆角 / 阴影由 popup 容器的 systemMaterial 提供（与左侧工作区下拉一致），内容自身透明。
   }
 
 
