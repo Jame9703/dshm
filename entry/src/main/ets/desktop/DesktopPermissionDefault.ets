@@ -95,10 +95,9 @@ export struct DesktopPermissionDefault {
   private choices(): DesktopSettingsChoiceItem[] {
     const view = this.view;
     return (view?.options ?? []).map((option: DesktopPermissionDefaultOption): DesktopSettingsChoiceItem => {
-      const unavailable = desktopWorkspaceWriteUnavailable(option.id);
       return {
         key: 'desktopDefaultPermission-' + option.id,
-        label: this.optionText(option) + (unavailable ? this.unavailableSuffix() : ''),
+        label: this.optionText(option),
         selected: option.id === view?.current,
         action: (): void => {
           this.menuOpen = false;
