@@ -810,6 +810,33 @@ export class MobileTerminalClient {
     await this.writeInput(command + '\r', line);
   }
 
+  async sendScript(script: string): Promise<void> {
+    const normalized: string = script.split('\r\n').join('\n');
+    if (this.hostId.length > 0 || this.observing || normalized.indexOf('\n') < 0 ||
+      normalized.length > INPUT_LIMIT || /[\x00-\x09\x0b-\x1f\x7f]/.test(normalized)) {
+      this.status = 'invalid';
+      this.changed();
+      return;
+    }
+    if (!normalized.trim()) return;
+    let escaped: string = '';
+    for (let i = 0; i < normalized.length; i++) {
+      const ch: string = normalized.charAt(i);
+      if (ch === '\\') {
+        escaped += '\\\\';
+      } else if (ch === "'") {
+        escaped += "\\'";
+      } else if (ch === '\n') {
+        escaped += '\\n';
+      } else {
+        escaped += ch;
+      }
+    }
+    const shell: string = this.localSh ? '/bin/sh' : '/bin/bash';
+    // UML's outer Bash decodes ANSI-C quoting once and passes the whole script to the selected shell as one argument.
+    await this.writeInput(shell + ' -c $' + "'" + escaped + "'\r", normalized, true);
+  }
+
   // Only explicit keys can send a control byte. Never pass arbitrary input through this path.
   async sendKey(key: string): Promise<void> {
     if (!this.hostId) return;
@@ -829,14 +856,15 @@ export class MobileTerminalClient {
     await this.writeInput(data, '');
   }
 
-  private async writeInput(data: string, line: string): Promise<void> {
+  private async writeInput(data: string, line: string, script: boolean = false): Promise<void> {
     const stream: DuplexStream | undefined = this.stream;
     if (stream === undefined || !this.writable || this.pending || this.returning || !this.current()) return;
     const command: Record<string, Object> = {
       'type': 'write', 'sequence': this.inputSequence + 1, 'typed': true, 'data': data
     };
     const encoder: util.TextEncoder = new util.TextEncoder();
-    if (/[\x00-\x1f\x7f]/.test(line) || encoder.encodeInto(data).length > this.inputBytes ||
+    const singleLine: RegExp = /[\x00-\x1f\x7f]/;
+    if ((!script && singleLine.test(line)) || encoder.encodeInto(data).length > this.inputBytes ||
       encoder.encodeInto(JSON.stringify(command)).length > this.frameBytes) {
       this.status = 'invalid';
       this.changed();

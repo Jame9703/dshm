@@ -142,6 +142,7 @@ export struct MobileTerminalPanel {
   private shellToken: number = 0;
   @State private remoteKeysFor: string = '';
   private editor: TextInputController = new TextInputController();
+  private multiEditor: TextAreaController = new TextAreaController();
   @State private canWrite: boolean = false;
   @State private waiting: boolean = false;
   @State private historyCount: number = 0;
@@ -973,7 +974,9 @@ export struct MobileTerminalPanel {
       return;
     }
     const length = this.line.length;
-    const caret = Math.max(0, Math.min(length, this.editor.getCaretOffset().index));
+    const local = this.localManual(tabId);
+    const offset: number = local ? this.multiEditor.getCaretOffset().index : this.editor.getCaretOffset().index;
+    const caret = Math.max(0, Math.min(length, offset));
     let next = caret;
     if (key === 'Home') next = 0;
     if (key === 'End') next = length;
@@ -985,7 +988,38 @@ export struct MobileTerminalPanel {
       this.line.charCodeAt(next - 1) <= 0xdbff) {
       next += key === '←' ? -1 : 1;
     }
-    this.editor.caretPosition(next);
+    if (local) this.multiEditor.caretPosition(next);
+    else this.editor.caretPosition(next);
+  }
+
+  private localManual(tabId: string): boolean {
+    if (this.hostId.length > 0) return false;
+    const tab: MobileTerminalTab | undefined = this.activeTab();
+    return tab !== undefined && tab.id === tabId && !tab.agentId;
+  }
+
+  private draftMultiline(): boolean {
+    return this.line.indexOf('\n') >= 0 || this.line.indexOf('\r') >= 0;
+  }
+
+  private lineCount(): number {
+    const text: string = this.line.split('\r\n').join('\n').split('\r').join('\n');
+    return text.split('\n').length;
+  }
+
+  private insertNewline(tabId: string): void {
+    if (this.findOpen() || this.activeId !== tabId || !this.canWrite || this.waiting || this.editingId) return;
+    if (!this.localManual(tabId)) return;
+    const length: number = this.line.length;
+    let caret: number = Math.max(0, Math.min(length, this.multiEditor.getCaretOffset().index));
+    // ArkUI indexes UTF-16 units. Do not split a surrogate pair when inserting a manual newline.
+    if (caret > 0 && caret < length && this.line.charCodeAt(caret) >= 0xdc00 &&
+      this.line.charCodeAt(caret) <= 0xdfff && this.line.charCodeAt(caret - 1) >= 0xd800 &&
+      this.line.charCodeAt(caret - 1) <= 0xdbff) {
+      caret += 1;
+    }
+    this.setDraft(tabId, this.line.slice(0, caret) + '\n' + this.line.slice(caret));
+    this.multiEditor.caretPosition(caret + 1);
   }
 
   private terminalKey(tabId: string, key: string): void {
@@ -1001,17 +1035,37 @@ export struct MobileTerminalPanel {
     });
   }
 
-  private submit(): void {
+  private deliver(tabId: string, script: boolean): void {
     if (this.findOpen() || !this.canWrite || this.waiting || !this.line.trim()) return;
+    if (this.activeId !== tabId) return;
     const tab: MobileTerminalTab | undefined = this.activeTab();
-    if (tab === undefined) return;
+    if (tab === undefined || tab.id !== tabId) return;
     const current: MobileTerminalClient | undefined = tab.client;
     if (current === undefined) return;
     tab.submitted = this.line;
     if (!tab.followEnd) { this.resumeOutput(); }
-    current.send(this.line).catch((_err: Object): void => {
+    const failed = (_err: Object): void => {
       current.stop('uncertain').catch((_stopError: Object): void => {});
-    });
+    };
+    if (script) { current.sendScript(this.line).catch(failed); }
+    else { current.send(this.line).catch(failed); }
+  }
+
+  private submit(tabId: string): void {
+    // Multi-line local drafts never submit from Enter; only the run button uses sendScript.
+    if (this.localManual(tabId) && this.draftMultiline()) return;
+    this.deliver(tabId, false);
+  }
+
+  private runAction(tabId: string): void {
+    this.deliver(tabId, this.localManual(tabId) && this.draftMultiline());
+  }
+
+  private runLabel(tabId: string): Resource {
+    if (this.localManual(tabId) && this.draftMultiline()) {
+      return $r('app.string.mobile_terminal_run_lines', this.lineCount().toString());
+    }
+    return $r('app.string.mobile_terminal_run');
   }
 
   private startRename(): void {
@@ -1180,6 +1234,14 @@ export struct MobileTerminalPanel {
             .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
             .onClick((): void => { this.moveDraft(tabId, key); })
         }, (key: string): string => key)
+        if (this.localManual(tabId)) {
+          Button($r('app.string.mobile_terminal_newline'))
+            .height(32).layoutWeight(1).padding(0).fontSize(13)
+            .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+            .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
+            .accessibilityText($r('app.string.mobile_terminal_newline_accessibility'))
+            .onClick((): void => { this.insertNewline(tabId); })
+        }
       }
     }.width('100%').height(32)
   }
@@ -1190,24 +1252,44 @@ export struct MobileTerminalPanel {
       this.TerminalKeys(tabId)
     }
     Row({ space: 8 }) {
-      TextInput({ text: this.line, controller: this.editor, placeholder: $r('app.string.mobile_terminal_placeholder') })
-        .constraintSize({ minHeight: 44 })
-        .layoutWeight(1)
-        .borderRadius(RADIUS_TILE)
-        .fontFamily(this.terminalTextFamily())
-        .fontSize(this.terminalTextSize())
-        .fontColor(Light.TEXT)
-        .backgroundColor(Light.SURFACE_ALT)
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .enabled(this.canWrite && !this.waiting)
-        .enterKeyType(EnterKeyType.Send)
-        .onChange((value: string): void => { this.setDraft(tabId, value); })
-        .onSubmit((): void => { this.submit(); })
+      if (this.localManual(tabId)) {
+        TextArea({
+          text: this.line, controller: this.multiEditor,
+          placeholder: $r('app.string.mobile_terminal_multiline_placeholder')
+        })
+          .constraintSize({ minHeight: 44 })
+          .maxLines(4)
+          .layoutWeight(1)
+          .borderRadius(RADIUS_TILE)
+          .fontFamily(this.terminalTextFamily())
+          .fontSize(this.terminalTextSize())
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE_ALT)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .enabled(this.canWrite && !this.waiting)
+          .enterKeyType(this.draftMultiline() ? EnterKeyType.NEW_LINE : EnterKeyType.Send)
+          .onChange((value: string): void => { this.setDraft(tabId, value); })
+          .onSubmit((): void => { this.submit(tabId); })
+      } else {
+        TextInput({ text: this.line, controller: this.editor, placeholder: $r('app.string.mobile_terminal_placeholder') })
+          .constraintSize({ minHeight: 44 })
+          .layoutWeight(1)
+          .borderRadius(RADIUS_TILE)
+          .fontFamily(this.terminalTextFamily())
+          .fontSize(this.terminalTextSize())
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE_ALT)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .enabled(this.canWrite && !this.waiting)
+          .enterKeyType(EnterKeyType.Send)
+          .onChange((value: string): void => { this.setDraft(tabId, value); })
+          .onSubmit((): void => { this.submit(tabId); })
+      }
       Row() {
         MobileSheetActions({ actionHeight: 44 }) {
           Button() {
-            Text($r('app.string.mobile_terminal_run'))
-              .fontSize(15)
+            Text(this.runLabel(tabId))
+              .fontSize(15).maxLines(1).minFontSize(11).maxFontSize(15)
               .fontWeight(600)
               .fontColor(Color.White)
           }
@@ -1217,7 +1299,7 @@ export struct MobileTerminalPanel {
           .systemMaterial(actionButtonMaterial(accentTint()))
           .focusOnTouch(false)
           .enabled(this.canWrite && !this.waiting && this.line.trim().length > 0)
-          .onClick((): void => { this.submit(); })
+          .onClick((): void => { this.runAction(tabId); })
         }
       }.width(84)
     }

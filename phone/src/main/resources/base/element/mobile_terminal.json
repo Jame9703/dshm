@@ -90,7 +90,7 @@
     },
     {
       "name": "mobile_terminal_invalid",
-      "value": "只支持单行命令，不含控制字符，长度需在主机限制内。"
+      "value": "命令过长或含不支持的控制字符。"
     },
     {
       "name": "mobile_terminal_readonly",
@@ -122,7 +122,7 @@
     },
     {
       "name": "mobile_terminal_local",
-      "value": "仅运行可信命令。目录和变量仅当前行有效，关闭后命令可能仍在运行。"
+      "value": "仅运行可信命令。目录和变量只在本次执行中有效，关闭终端后命令可能仍在运行。"
     },
     {
       "name": "mobile_terminal_remote",
@@ -141,8 +141,16 @@
       "value": "执行"
     },
     {
+      "name": "mobile_terminal_run_lines",
+      "value": "执行 %s 行"
+    },
+    {
       "name": "mobile_terminal_placeholder",
       "value": "输入单行命令"
+    },
+    {
+      "name": "mobile_terminal_multiline_placeholder",
+      "value": "输入或粘贴多行命令"
     },
     {
       "name": "mobile_terminal_prev",
@@ -235,6 +243,14 @@
     {
       "name": "mobile_terminal_clear_input",
       "value": "清空输入"
+    },
+    {
+      "name": "mobile_terminal_newline",
+      "value": "换行"
+    },
+    {
+      "name": "mobile_terminal_newline_accessibility",
+      "value": "在光标处插入换行"
     },
     {
       "name": "mobile_terminal_more",

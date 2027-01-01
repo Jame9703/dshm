@@ -123,7 +123,7 @@ function mock(code, firstId = 'new-terminal') {
       assert.equal(args.agentId, 'S');
       if (endpoint === 'terminal/shells') return { ok: true, value: state.shells };
       if (endpoint === 'terminal/environment') return { ok: true, value: { cwd: '/example',
-        maxInputBytes: 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20,
+        maxInputBytes: state.maxInputBytes ?? 48, maxBufferedBytes: 4096, maxCols: 70, maxRows: 20,
         ...(state.scrollback === undefined ? {} : { scrollback: state.scrollback }) } };
       if (endpoint === 'terminal/create') {
         assert.ok(uuids.has(args.request.id), 'create must use a client-generated terminal id');
@@ -156,7 +156,7 @@ function mock(code, firstId = 'new-terminal') {
     return new MobileTerminalClient(sessionId, 'host', () => {});
   };
   const terminal = createClient(firstId);
-  const observe = (agentId, sessionId = 'S') => new MobileTerminalClient(sessionId, 'host', () => {}, agentId);
+  const observe = (agentId, sessionId = 'S', hostId = 'host') => new MobileTerminalClient(sessionId, hostId, () => {}, agentId);
   const spawn = (id, sessionId = 'S') => createClient(id, sessionId);
   const inputs = () => messages.filter(m => m.type === 'item');
   const closes = () => calls.filter(c => c.endpoint === 'terminal/close');
@@ -193,6 +193,31 @@ function mock(code, firstId = 'new-terminal') {
 async function verify(clientSource, muxSource) {
   const code = source(clientSource, muxSource);
   const phaseOf = client => client.phase ?? client.status;
+  const unpackScript = (data, shell) => {
+    assert.ok(data.endsWith('\r'), 'script write ends with one CR');
+    const body = data.slice(0, -1);
+    assert.equal(/[\x00-\x1f\x7f]/.test(body), false, 'packed script is one line');
+    const prefix = '/bin/' + shell + " -c $'";
+    assert.ok(body.startsWith(prefix), 'ANSI-C shell wrapper');
+    assert.ok(body.endsWith("'"), 'script is one quoted argument');
+    const inner = body.slice(prefix.length, -1);
+    let text = '';
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner.charAt(i);
+      assert.notEqual(ch, "'", 'unescaped single quote splits the script argument');
+      if (ch !== '\\') { text += ch; continue; }
+      const next = inner.charAt(++i);
+      assert.ok(next.length > 0, 'dangling ANSI-C escape');
+      if (next === 'n') text += '\n';
+      else if (next === 'r') text += '\r';
+      else if (next === 't') text += '\t';
+      else if (next === '\\') text += '\\';
+      else if (next === "'") text += "'";
+      else if (next === '"') text += '"';
+      else assert.fail('unexpected ANSI-C escape');
+    }
+    return text;
+  };
   {
     const { terminal, carrier, messages, inputs, closes, open, baseline, timers } = mock(code);
     const sink = await open();
@@ -1546,6 +1571,103 @@ async function verify(clientSource, muxSource) {
     await terminal.stop();
     assert.ok(closes().length >= 1);
   }
+  // 多行脚本仅限本机用户终端，按 ANSI-C 单参数打包为一次尾 CR 写入。
+  {
+    const { terminal, state, open, baseline, inputs } = mock(code);
+    state.maxInputBytes = 1024;
+    state.host = terminal.hostId = '';
+    const sink = await open();
+    sink.onItem(baseline);
+    const script = ["echo 'single' \"$HOME\" \\n $x", 'echo "two"'].join('\n');
+    await terminal.sendScript(script);
+    assert.equal(inputs().length, 1, 'script is exactly one write');
+    assert.deepEqual(JSON.parse(JSON.stringify(inputs()[0].value)),
+      { type: 'write', sequence: 1, typed: true, data: inputs()[0].value.data });
+    assert.equal(unpackScript(inputs()[0].value.data, 'bash'), script, 'round-trip quotes, backslash, variables and newline');
+    await terminal.sendScript('echo blocked\necho again');
+    assert.equal(inputs().length, 1, 'no resend before ACK');
+    assert.equal(terminal.pending, true);
+    sink.onItem({ type: 'ack', sequence: 1 });
+    assert.equal(terminal.pending, false);
+    assert.equal(terminal.historyCount(), 1);
+    assert.equal(terminal.historyUp(''), script, 'history keeps raw script, not packed command');
+    assert.equal(terminal.historyDown(), '');
+    await terminal.sendScript('echo one\r\necho two\r\n');
+    assert.equal(inputs().length, 2);
+    assert.equal(unpackScript(inputs()[1].value.data, 'bash'), 'echo one\necho two\n', 'CRLF normalized to LF');
+    sink.onItem({ type: 'ack', sequence: 2 });
+    await terminal.sendScript('echo denied\necho again');
+    assert.equal(inputs().length, 3);
+    sink.onItem({ type: 'ack', sequence: 3, refusal: 'read-only' });
+    assert.equal(terminal.writable, false, 'remote refusal stops script input');
+    assert.equal(terminal.historyCount(), 2, 'refused script not recorded');
+    await terminal.sendScript('echo after-refusal\n');
+    assert.equal(inputs().length, 3, 'no script after refusal');
+    await terminal.stop();
+  }
+  {
+    const { terminal, state, open, baseline, inputs } = mock(code);
+    state.maxInputBytes = 1024;
+    state.host = terminal.hostId = '';
+    const sink = await open();
+    sink.onItem(baseline);
+    for (const bad of ['echo no newline', '', 'echo a\recho b\n', 'echo a\rb\n',
+      'echo a\tb\n', 'echo a\x1bb\n', 'echo a\x00b\n', 'echo a\x7fb\n', 'echo a\x07b\n']) {
+      await terminal.sendScript(bad);
+      assert.equal(inputs().length, 0, 'reject invalid script: ' + JSON.stringify(bad));
+      assert.equal(terminal.pending, false);
+    }
+    await terminal.stop();
+  }
+  {
+    const { terminal, state, openTerminal, inputs, baseline, info } = mock(code);
+    state.maxInputBytes = 1024;
+    state.host = terminal.hostId = '';
+    const { sink } = await openTerminal(terminal, info, '/bin/sh');
+    sink.onItem(baseline);
+    await terminal.sendScript('echo one\necho two');
+    assert.equal(inputs().length, 1);
+    assert.equal(unpackScript(inputs()[0].value.data, 'sh'), 'echo one\necho two', '/bin/sh local wrapper');
+    sink.onItem({ type: 'ack', sequence: 1 });
+    await terminal.send('echo ok');
+    assert.equal(inputs().length, 2);
+    assert.equal(inputs()[1].value.data, "/bin/sh -c 'echo ok'\r", 'single-line send unchanged');
+    sink.onItem({ type: 'ack', sequence: 2 });
+    await terminal.send('one\ntwo');
+    assert.equal(inputs().length, 2, 'single-line send still rejects multiline');
+    await terminal.stop();
+  }
+  {
+    const { terminal, open, baseline, inputs } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    await terminal.sendScript('echo remote\necho denied');
+    assert.equal(inputs().length, 0, 'remote terminal rejects scripts');
+    await terminal.stop();
+  }
+  {
+    const { observe, state, openTerminal, infoFor, inputs, baseline } = mock(code);
+    state.host = '';
+    const agent = observe('agent-local-script', 'S', '');
+    const agentInfo = infoFor('agent-local-script', { origin: 'agent', control: 'user' });
+    const { sink } = await openTerminal(agent, agentInfo);
+    sink.onItem({ ...baseline, info: agentInfo });
+    await agent.sendScript('echo agent\necho denied');
+    assert.equal(inputs().length, 0, 'agent terminal rejects scripts');
+    await agent.stop();
+  }
+  {
+    const { terminal, state, open, baseline, inputs } = mock(code);
+    state.host = terminal.hostId = '';
+    const sink = await open();
+    sink.onItem(baseline);
+    await terminal.sendScript('echo ' + 'x'.repeat(600) + '\necho end');
+    assert.equal(inputs().length, 0, 'oversize script rejected');
+    assert.equal(terminal.pending, false);
+    await terminal.sendScript('echo ok\necho end');
+    assert.equal(inputs().length, 1, 'script within input limit accepted');
+    await terminal.stop();
+  }
 }
 
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
@@ -1977,6 +2099,15 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(client.replace(
     'this.pending || this.returning || !this.hub.snapshot().connected',
     'this.pending || !this.hub.snapshot().connected'), mux), /duplicate handBack confirmation rejected/);
+  await assert.rejects(verify(client.replace(
+    'const singleLine: RegExp = /[\\x00-\\x1f\\x7f]/;', 'const singleLine: RegExp = /$^/;'), mux),
+    /reject control characters|single-line send still rejects multiline/);
+  const rawScript = client.replace(method(client, 'sendScript'),
+    '  async sendScript(script: string): Promise<void> {\n    await this.writeInput(script + \'\\r\', \'\');\n  }');
+  await assert.rejects(verify(rawScript, mux), /packed script is one line/);
+  const noScript = client.replace(method(client, 'sendScript'),
+    '  async sendScript(_script: string): Promise<void> {}');
+  await assert.rejects(verify(noScript, mux), /script is exactly one write/);
   await assert.rejects(verify(client.replace(
     '    if (this.allocated) {\n      this.status = \'stopping\';',
     '    if (this.allocated || this.observing) {\n      this.status = \'stopping\';'), mux),

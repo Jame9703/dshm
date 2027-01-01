@@ -140,6 +140,7 @@ function makeSandbox(instances) {
       this.stopResults = [];
       this.sendCalls = [];
       this.sendKeyCalls = [];
+      this.scriptCalls = [];
       this.reconnectCalls = 0;
       this.renameCalls = [];
       this.text = '';
@@ -161,6 +162,7 @@ function makeSandbox(instances) {
     async stop(result = 'closed') { this.stopCalls++; this.stopResults.push(result); }
     async send(line) { this.sendCalls.push(line); }
     async sendKey(key) { this.sendKeyCalls.push(key); }
+    async sendScript(text) { this.scriptCalls.push(text); }
     reconnect() { this.reconnectCalls++; }
     clearScreen() { this.text = ''; this.emit(); }
     historyUp() { return this.historyUpValue; }
@@ -228,6 +230,7 @@ function makePanel(Harness) {
   h.transcript = '';
   h.directory = '';
   h.line = '';
+  h.multiEditor = { getCaretOffset: () => ({ index: 0 }), caretPosition: () => {} };
   h.canWrite = false;
   h.waiting = false;
   h.historyCount = 0;
@@ -408,7 +411,7 @@ async function runLogic(source) {
     const b = instances[1];
     b.emitReady('second');
     h.setActiveLine('echo marker');
-    h.submit();
+    h.submit(h.activeId);
     h.renaming = true;
     h.minimize();
     assert.equal(shelf.tabs.length, 0);
@@ -668,7 +671,7 @@ async function runLogic(source) {
     assert.equal(h.activeId, second.id);
     c2.emitReady('second output');
     h.setDraft(second.id, 'cmd two');
-    h.submit();
+    h.submit(second.id);
     assert.equal(c2.sendCalls[0], 'cmd two');
     assert.equal(second.submitted, 'cmd two');
     c2.pending = true;
@@ -1140,7 +1143,7 @@ async function runLogic(source) {
     h.setDraft(exitedTab.id, 'after exit');
     const sendsBefore = exited.sendCalls.length;
     const keysBefore = exited.sendKeyCalls.length;
-    h.submit();
+    h.submit(exitedTab.id);
     h.remoteKeysFor = exitedTab.id;
     h.terminalKey(exitedTab.id, 'Enter');
     assert.equal(exited.sendCalls.length, sendsBefore, 'exited terminal sends no input');
@@ -1159,7 +1162,7 @@ async function runLogic(source) {
     assert.equal(h.phase, 'exited');
     assert.equal(h.transcript, finalOutput, 'retained output survives tab switch');
     assert.equal(h.canWrite, false);
-    h.submit();
+    h.submit(exitedTab.id);
     assert.equal(exited.sendCalls.length, sendsBefore, 'no input after returning to exited tab');
     reconnect();
     assert.equal(exited.reconnectCalls, 0, 'no reconnect after returning to exited tab');
@@ -1393,6 +1396,103 @@ async function runLogic(source) {
     h.aboutToDisappear();
     sandbox.terminalCleanup.reset();
   }
+
+  // 本机多行草稿：换行插入、按钮显式运行、键盘只提交单行、旧标签延迟点击、ACK 与历史、切标签。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.hostId = '';
+    h.handleAction();
+    await settle();
+    const first = h.tabs[0];
+    const c1 = first.client;
+    c1.emitReady('first ready');
+    assert.equal(h.canWrite, true);
+    let caret = 0;
+    h.multiEditor = {
+      getCaretOffset: () => ({ index: caret }),
+      caretPosition: (v) => { caret = v; }
+    };
+    h.setDraft(first.id, 'echohi');
+    caret = 4;
+    h.insertNewline(first.id);
+    assert.equal(h.line, 'echo\nhi', 'newline inserted at caret');
+    assert.equal(first.line, 'echo\nhi');
+    assert.equal(caret, 5, 'caret moves after inserted newline');
+    assert.equal(h.draftMultiline(), true);
+    assert.equal(h.lineCount(), 2);
+    h.setDraft(first.id, 'echo one\necho two');
+    assert.equal(h.runLabel(first.id), 'app.string.mobile_terminal_run_lines', 'multiline run label');
+    h.submit(first.id);
+    assert.equal(c1.sendCalls.length, 0, 'enter must not send multiline draft');
+    assert.equal(c1.scriptCalls.length, 0, 'enter must not run multiline script');
+    assert.equal(first.submitted, '', 'enter must not mark multiline submitted');
+    h.runAction(first.id);
+    assert.equal(c1.sendCalls.length, 0, 'run button sends multiline through script channel');
+    assert.deepEqual(c1.scriptCalls, ['echo one\necho two']);
+    assert.equal(first.submitted, 'echo one\necho two');
+    h.setDraft(first.id, 'old one\nold two');
+    h.startTerminal();
+    await settle();
+    const second = h.tabs[1];
+    const c2 = second.client;
+    c2.emitReady('second ready');
+    assert.equal(h.activeId, second.id);
+    h.setDraft(second.id, 'echo second');
+    assert.equal(h.runLabel(second.id), 'app.string.mobile_terminal_run', 'single line run label');
+    const c1Sends = c1.sendCalls.length;
+    const c1Scripts = c1.scriptCalls.length;
+    const c2Sends = c2.sendCalls.length;
+    const c2Scripts = c2.scriptCalls.length;
+    h.runAction(first.id);
+    h.submit(first.id);
+    h.insertNewline(first.id);
+    assert.equal(second.line, 'echo second', 'stale newline click ignored');
+    assert.equal(c1.sendCalls.length, c1Sends, 'stale click never sends on old tab');
+    assert.equal(c1.scriptCalls.length, c1Scripts, 'stale click never runs on old tab');
+    assert.equal(c2.sendCalls.length, c2Sends, 'stale click never sends on active tab');
+    assert.equal(c2.scriptCalls.length, c2Scripts, 'stale click never runs on active tab');
+    assert.equal(second.submitted, '');
+    h.submit(second.id);
+    assert.deepEqual(c2.sendCalls, ['echo second'], 'keyboard submits single line');
+    assert.equal(second.submitted, 'echo second');
+    h.setDraft(second.id, 'echo third');
+    h.runAction(second.id);
+    assert.deepEqual(c2.sendCalls, ['echo second', 'echo third'], 'run button submits single line');
+    assert.equal(c2.scriptCalls.length, 0, 'single line run does not use sendScript');
+    c2.pending = true;
+    c2.emit();
+    assert.equal(h.waiting, true);
+    c2.pending = false;
+    c2.acknowledged++;
+    c2.emit();
+    assert.equal(second.line, '', 'ack clears the matching submitted draft');
+    assert.equal(h.line, '');
+    assert.equal(h.waiting, false);
+    h.selectTab(first.id);
+    assert.equal(h.line, 'old one\nold two', 'tab switch keeps multiline draft');
+    assert.equal(first.line, 'old one\nold two');
+    c1.historyUpValue = 'echo previous';
+    h.recallPrevious();
+    assert.equal(h.line, 'echo previous', 'history recall replaces draft');
+    assert.equal(first.line, 'echo previous');
+    assert.equal(c1.sendCalls.length, c1Sends, 'history recall never sends');
+    h.setDraft(first.id, 'old one\nold two');
+    h.runAction(first.id);
+    assert.deepEqual(c1.scriptCalls, ['echo one\necho two', 'old one\nold two'], 'multiline run uses sendScript once');
+    assert.equal(c1.sendCalls.length, c1Sends, 'multiline run button never uses send');
+    assert.equal(c1.scriptCalls.length, c1Scripts + 1);
+    h.setDraft(first.id, 'old one\nold two edited');
+    c1.acknowledged++;
+    c1.emit();
+    assert.equal(first.line, 'old one\nold two edited', 'ack must not clear an edited multiline draft');
+    assert.equal(h.line, 'old one\nold two edited');
+    h.setDraft(first.id, 'echo previous');
+    h.submit(first.id);
+    assert.deepEqual(c1.sendCalls, ['echo previous'], 'keyboard submits single line after recall');
+    assert.equal(c1.scriptCalls.length, c1Scripts + 1);
+    h.release();
+  }
 }
 
 function verifyStatic(source, table) {
@@ -1489,6 +1589,29 @@ function verifyStatic(source, table) {
   assert.match(source, /ForEach\(\[this\.activeId\], \(tabId: string\) =>/, 'composer keyed by active tab');
   assert.match(source, /if \(tabId !== this\.activeId\) return;/, 'stale draft guarded by tab id');
   assert.match(source, /tab\.id \+ ':' \+ tab\.title \+ ':' \+ tab\.phase/, 'tab chip key tracks title and status');
+  const composer = sliceBlock(source, 'TerminalComposer(tabId: string) {');
+  assert.equal((composer.match(/\.onSubmit\(\(\): void => \{ this\.submit\(tabId\); \}\)/g) ?? []).length, 2,
+    'both composer inputs submit their own tab id from the keyboard');
+  assert.doesNotMatch(composer, /\.onSubmit\(\(\): void => \{ this\.submit\(\); \}\)/, 'keyboard submit must carry tab id');
+  assert.doesNotMatch(composer, /\.onSubmit\(\(\): void => \{ this\.submitScript\(tabId\); \}\)/, 'keyboard submit must not run scripts');
+  assert.match(composer, /\.enterKeyType\(EnterKeyType\.Send\)/, 'composer keeps send keyboard action');
+  assert.match(composer, /\.onClick\(\(\): void => \{ this\.runAction\(tabId\); \}\)/, 'run button uses runAction with tab id');
+  assert.doesNotMatch(composer, /\.onClick\(\(\): void => \{ this\.submit\(tabId\); \}\)/, 'run button must not bypass runAction');
+  assert.match(composer, /this\.runLabel\(tabId\)/, 'run label keyed by tab');
+  const runAction = sliceBlock(source, 'private runAction(tabId: string): void');
+  assert.match(runAction, /this\.deliver\(tabId, this\.localManual\(tabId\) && this\.draftMultiline\(\)\)/,
+    'run button routes multiline local drafts to script delivery');
+  const submitBlock = sliceBlock(source, 'private submit(tabId: string): void');
+  assert.match(submitBlock, /if \(this\.localManual\(tabId\) && this\.draftMultiline\(\)\) return;/, 'keyboard submit refuses multiline local draft');
+  assert.match(submitBlock, /this\.deliver\(tabId, false\)/, 'keyboard submit always uses send');
+  const deliverBlock = sliceBlock(source, 'private deliver(tabId: string, script: boolean): void');
+  assert.match(deliverBlock, /if \(this\.activeId !== tabId\) return;/, 'stale tab id never delivers input');
+  assert.match(deliverBlock, /if \(script\) \{ current\.sendScript\(this\.line\)\.catch\(failed\); \}/, 'script delivery uses sendScript');
+  assert.match(deliverBlock, /else \{ current\.send\(this\.line\)\.catch\(failed\); \}/, 'line delivery uses send');
+  const newlineBlock = sliceBlock(source, 'private insertNewline(tabId: string): void');
+  assert.match(newlineBlock, /this\.activeId !== tabId \|\| !this\.canWrite/, 'newline ignores stale or readonly tab');
+  assert.match(newlineBlock, /if \(!this\.localManual\(tabId\)\) return;/, 'newline only for local manual tab');
+  assert.match(newlineBlock, /'\\n'/, 'newline inserted at caret');
   assert.match(source, /import \{ FrameCallback, curves \} from '@kit\.ArkUI';/, 'frame callback and curve import');
   assert.match(source, /List\(\{ space: 6, scroller: this\.tabScroller \}\)/, 'horizontal tab List uses scroller');
   assert.match(source, /ListItem\(\) \{\s*this\.TerminalTabChip\(tab\)/, 'each tab chip is a ListItem');
@@ -1579,6 +1702,21 @@ async function main() {
     const shellLeak = panel.replace('if (this.editingId.length > 0) { this.cancelRename(); }\n    this.hideShells();', 'if (this.editingId.length > 0) { this.cancelRename(); }');
     assert.notEqual(shellLeak, panel);
     await assert.rejects(runLogic(shellLeak), /leaving options hides shell options/);
+    const keyboardMultiline = panel.replace('if (this.localManual(tabId) && this.draftMultiline()) return;', '');
+    assert.notEqual(keyboardMultiline, panel);
+    await assert.rejects(runLogic(keyboardMultiline), /enter must not send multiline draft/);
+    const runWithoutScript = panel.replace('this.deliver(tabId, this.localManual(tabId) && this.draftMultiline());', 'this.deliver(tabId, false);');
+    assert.notEqual(runWithoutScript, panel);
+    await assert.rejects(runLogic(runWithoutScript), /run button sends multiline/);
+    const newlineCaret = panel.replace('this.multiEditor.caretPosition(caret + 1);', 'this.multiEditor.caretPosition(caret);');
+    assert.notEqual(newlineCaret, panel);
+    await assert.rejects(runLogic(newlineCaret), /caret moves after inserted newline/);
+    const keyboardNoTab = panel.replace('.onSubmit((): void => { this.submit(tabId); })', '.onSubmit((): void => { this.submit(); })');
+    assert.notEqual(keyboardNoTab, panel);
+    assert.throws(() => verifyStatic(keyboardNoTab, resources), /composer inputs submit their own tab id/);
+    const buttonBypass = panel.replace('.onClick((): void => { this.runAction(tabId); })', '.onClick((): void => { this.submit(tabId); })');
+    assert.notEqual(buttonBypass, panel);
+    assert.throws(() => verifyStatic(buttonBypass, resources), /run button uses runAction/);
   }
   console.log('PASS mobile terminal tabs: manual open, up to 8 tabs, switch/ack isolation, rename states, close retry, release, tab reveal and status toolbar');
 }
