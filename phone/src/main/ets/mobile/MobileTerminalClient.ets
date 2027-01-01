@@ -114,6 +114,7 @@ class MobileTerminalOutput {
   text: string = '';
   private escape: number = 0;
   private cursor: number = -1;
+  private up: number = 0;
   private columns: number = 80;
   private pendingHigh: string = '';
   private style: AnsiStyle = new AnsiStyle();
@@ -141,15 +142,16 @@ class MobileTerminalOutput {
   setRows(rows: number): void {
     if (!Number.isSafeInteger(rows) || rows < 1 || rows === this.screenRows) { return; }
     this.screenRows = rows;
+    this.up = Math.min(this.up, this.viewportRows() - 1);
     if (this.scrollback >= 0) {
       this.cached = undefined;
       this.trim();
     }
   }
 
-  private trim(): void {
+  private trim(drop: number = 0): void {
     const text: string = this.text;
-    let shift: number = Math.max(0, text.length - this.charLimit);
+    let shift: number = Math.max(drop, text.length - this.charLimit);
     if (this.scrollback >= 0) {
       // The final (possibly empty) cursor line also occupies a screen row.
       const limit: number = Math.min(SCROLLBACK_LINE_LIMIT, this.scrollback + Math.max(1, this.screenRows));
@@ -162,10 +164,16 @@ class MobileTerminalOutput {
     const head: number = text.charCodeAt(shift);
     if (head >= 0xdc00 && head <= 0xdfff) { shift++; }
     this.cached = undefined;
+    const active = this.breaks.length - this.up;
+    const lineStart = this.rowStart(active);
+    if (this.cursor >= 0 && shift > lineStart) {
+      this.cursor = Math.max(0, this.cursor - this.endColumn(text.slice(lineStart, shift), 0, 0));
+    }
     this.base += shift;
     while (this.breakHead < this.breaks.length && this.breaks[this.breakHead] < this.base) {
       this.breakHead++;
     }
+    this.up = Math.min(this.up, this.breaks.length - this.breakHead);
     if (this.breakHead > 1024) {
       this.breaks.splice(0, this.breakHead);
       this.breakHead = 0;
@@ -173,7 +181,15 @@ class MobileTerminalOutput {
     while (this.ink.length > 1 && this.ink[1].start <= shift) { this.ink.shift(); }
     for (const boundary of this.ink) { boundary.start = Math.max(0, boundary.start - shift); }
     this.visibleText = undefined;
-    this.text = text.slice(shift);
+    if (text.charAt(shift - 1) === '\n') {
+      this.text = text.slice(shift);
+    } else {
+      // Mask a partially retained row before cutting off a possible secret prefix.
+      const start = text.lastIndexOf('\n', shift - 1) + 1;
+      const newline = text.indexOf('\n', shift);
+      const end = newline < 0 ? text.length : newline;
+      this.text = maskedDisplay(text.slice(start, end)).slice(shift - start) + text.slice(end);
+    }
   }
 
   private mark(at: number): void {
@@ -243,12 +259,89 @@ class MobileTerminalOutput {
     return column;
   }
 
+  // Only the visible logical rows are addressable. Older scrollback must
+  // survive a redraw, including when a long line has been clipped at the head.
+  private viewportRows(): number {
+    return this.screenRows > 0 ? Math.min(SCROLLBACK_LINE_LIMIT, this.screenRows) : 24;
+  }
+
+  private firstRow(): number {
+    return Math.max(this.breakHead, this.breaks.length + 1 - this.viewportRows());
+  }
+
+  private rowStart(index: number): number {
+    return index <= this.breakHead ? 0 : this.breaks[index - 1] + 1 - this.base;
+  }
+
+  private rowEnd(index: number, length: number): number {
+    return index < this.breaks.length ? this.breaks[index] - this.base : length;
+  }
+
+  private columnAtCursor(text: string): number {
+    if (this.cursor >= 0) return this.cursor;
+    const index = this.breaks.length - this.up;
+    return this.endColumn(text.slice(this.rowStart(index), this.rowEnd(index, text.length)), 0, 0);
+  }
+
+  private position(text: string, command: string, amount: number, column: number): string {
+    const top = this.firstRow();
+    const row = this.breaks.length - this.up;
+    let next = top + amount - 1;
+    let x = column - 1;
+    if (command === 'A' || command === 'F') next = row - amount;
+    if (command === 'B' || command === 'E') next = row + amount;
+    if (command === 'A' || command === 'B' || command === 'd') x = this.columnAtCursor(text);
+    this.cursor = Math.min(this.columns - 1, x);
+    next = Math.max(top, Math.min(top + this.viewportRows() - 1, next));
+    const missing = next - this.breaks.length;
+    if (missing > 0) {
+      if (this.dirty) this.mark(text.length);
+      for (let i = 0; i < missing; i++) this.breaks.push(this.base + text.length + i);
+      text += '\n'.repeat(missing);
+    }
+    this.up = this.breaks.length - next;
+    return text;
+  }
+
+  // Blank a range of complete rows without moving the rows below the cursor.
+  private blankRows(text: string, first: number, last: number): string {
+    if (last < first) return text;
+    const start = this.rowStart(first);
+    const end = this.rowEnd(last, text.length);
+    const size = last - first;
+    if (end - start === size) return text;
+    this.spliceInk(start, end, size, end < text.length);
+    for (let i = first; i < last; i++) this.breaks[i] = this.base + start + i - first;
+    this.shiftBreaks(last, size - (end - start));
+    return text.slice(0, start) + '\n'.repeat(size) + text.slice(end);
+  }
+
+  private eraseDisplay(text: string, mode: number): string {
+    const top = this.firstRow();
+    if (mode === 3) {
+      this.text = text;
+      this.trim(this.rowStart(top));
+      return this.text;
+    }
+    const row = this.breaks.length - this.up;
+    this.cursor = this.columnAtCursor(text);
+    if (mode === 2) return this.blankRows(text, top, this.breaks.length);
+    text = this.overwrite(text, '', mode);
+    return mode === 1 ? this.blankRows(text, top, row - 1) :
+      this.blankRows(text, row + 1, this.breaks.length);
+  }
+
+  private shiftBreaks(from: number, delta: number): void {
+    if (delta === 0) return;
+    for (let i = from; i < this.breaks.length; i++) this.breaks[i] += delta;
+  }
+
   private move(text: string, command: string, count: number): void {
     if (command === 'G') {
       this.cursor = Math.min(count, this.columns) - 1;
       return;
     }
-    if (this.cursor < 0) this.cursor = this.endColumn(text, text.lastIndexOf('\n') + 1, 0);
+    if (this.cursor < 0) this.cursor = this.columnAtCursor(text);
     this.cursor = command === 'D' ? Math.max(0, this.cursor - count) :
       Math.min(this.columns - 1, this.cursor + count);
   }
@@ -280,9 +373,11 @@ class MobileTerminalOutput {
 
   // Only cursor edits enter this path. Normal appends and CRLF do not scan the line.
   private overwrite(text: string, value: string, erase: number = -1): string {
-    const base = text.lastIndexOf('\n') + 1;
+    const index = this.breaks.length - this.up;
+    const base = this.rowStart(index);
+    const limit = this.rowEnd(index, text.length);
     // Redact before overwriting: removing a token prefix must never expose its suffix.
-    const row = maskedDisplay(text.slice(base));
+    const row = maskedDisplay(text.slice(base, limit));
     if (this.cursor < 0) {
       if (erase === 0) return text;
       this.cursor = this.endColumn(row, 0, 0);
@@ -317,12 +412,13 @@ class MobileTerminalOutput {
     let replacement = '';
     if (erase < 0) {
       replacement = ' '.repeat(prefix) + value + ' '.repeat(Math.max(0, col - right));
-      this.cursor = suffix || col > right ? right : -1;
+      this.cursor = suffix || col > right || this.up > 0 ? right : -1;
     } else if (erase === 1 && suffix) {
       replacement = ' '.repeat(col);
     }
-    this.spliceInk(base + start, base + end, replacement.length, suffix);
-    return text.slice(0, base) + row.slice(0, start) + replacement + row.slice(end);
+    this.spliceInk(base + start, base + end, replacement.length, suffix || this.up > 0);
+    this.shiftBreaks(index, replacement.length - (end - start));
+    return text.slice(0, base) + row.slice(0, start) + replacement + row.slice(end) + text.slice(limit);
   }
 
   append(chunk: string): void {
@@ -345,6 +441,13 @@ class MobileTerminalOutput {
         if (code >= 64 && code <= 126) {
           if (ch === 'm' && this.style.apply(this.params)) {
             this.dirty = true;
+          } else if ('ABEFd'.includes(ch) && /^\d{0,9}$/.test(this.params)) {
+            text = this.position(text, ch, Math.max(1, Number(this.params)), 1);
+          } else if ((ch === 'H' || ch === 'f') && /^\d{0,9}(;\d{0,9})?$/.test(this.params)) {
+            const coords = this.params.split(';');
+            text = this.position(text, ch, Math.max(1, Number(coords[0])), Math.max(1, Number(coords[1] ?? '')));
+          } else if (ch === 'J' && /^\??[0123]?$/.test(this.params)) {
+            text = this.eraseDisplay(text, Number(this.params.replace('?', '')));
           } else if (ch === 'K' && /^[012]?$/.test(this.params)) {
             text = this.overwrite(text, '', Number(this.params));
           } else if ((ch === 'G' || ch === 'C' || ch === 'D') && /^\d{0,9}$/.test(this.params)) {
@@ -359,8 +462,13 @@ class MobileTerminalOutput {
       } else if (ch === '\r') {
         this.cursor = 0;
       } else if (ch === '\n') {
+        if (this.up > 0) {
+          this.up--;
+          this.cursor = 0;
+          continue;
+        }
         if (this.dirty) { this.mark(text.length); }
-        if (this.scrollback >= 0) { this.breaks.push(this.base + text.length); }
+        this.breaks.push(this.base + text.length);
         text += '\n';
         this.cursor = -1;
       } else if (ch === '\b') {
@@ -391,6 +499,7 @@ class MobileTerminalOutput {
     this.ink = [];
     this.style = new AnsiStyle();
     this.cursor = -1;
+    this.up = 0;
     this.pendingHigh = '';
     this.dirty = false;
     this.visibleText = undefined;

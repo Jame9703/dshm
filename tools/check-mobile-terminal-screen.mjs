@@ -189,6 +189,60 @@ const tests = [
     out.append('A'+ESC+'[999999C'+'B');
     assert.equal(out.display(),'A    B');
   }],
+  ['relative movement, repeated frame updates and masking-safe line boundaries', ({Output}) => {
+    const start = 'A0000\r\nB0000\r\n';
+    const redraw = ESC+'[2A\rA5612'+ESC+'[1B\rB0735\n';
+    assert.equal(screen(Output,start+redraw),'A5612\nB0735\n');
+    const o = feed(Output,[start,redraw,redraw]);
+    assert.equal(o.display(),'A5612\nB0735\n');
+    assert.equal(screen(Output,'abcdef\r\nxy'+ESC+'[A!'),'ab!def\nxy');
+    assert.equal(screen(Output,'abc\r\nxy'+ESC+'[FZ'+ESC+'[EQ'),'Zbc\nQy');
+    assert.equal(screen(Output,'a\r\nb\r\nc'+ESC+'[2F'+ESC+'[K12\r\n34\r\n56'),'12\n34\n56');
+    assert.equal(screen(Output,'abc\r\nbcd'+ESC+'[F'+ESC+'[2K'+ESC+'[BZ'),'\nZcd');
+  }],
+  ['cursor addressing, scrollback and erase display', ({Output}) => {
+    const rows='A\nB\nC\nD\nE';
+    assert.equal(screen(Output,rows+ESC+'[99FZ',3,3),'A\nB\nZ\nD\nE');
+    assert.equal(screen(Output,rows+ESC+'[H#'+ESC+'[99B!',3,3),'A\nB\n#\nD\nE!');
+    assert.equal(screen(Output,rows+ESC+'[2;2f?'+ESC+'[1d!',3,3),'A\nB\nC !\nD?\nE');
+    assert.equal(screen(Output,'x'+ESC+'[999;2H!',0,3),'x\n\n !');
+    assert.equal(screen(Output,rows+ESC+'[2;1H'+ESC+'[J',3,3),'A\nB\nC\n\n');
+    assert.equal(screen(Output,rows+ESC+'[2;1H'+ESC+'[1J',3,3),'A\nB\n\n\nE');
+    assert.equal(screen(Output,rows+ESC+'[2J'+ESC+'[Hreset',3,3),'A\nB\nreset\n\n');
+    assert.equal(screen(Output,rows+ESC+'[3J'+ESC+'[H#',3,3),'#\nD\nE');
+    const o=feed(Output,[rows+ESC+'[H'],10,3);
+    o.clear();o.append('first');
+    assert.equal(o.display(),'first');
+  }],
+  ['keyboard viewport distinguishes screen erase from scrollback erase', ({Output})=>{
+    const command = ESC+'[2J'+ESC+'[HOLD\r\nOLD\r\n'+ESC+'[2F'+ESC+'[JREADY73\r\n$ ';
+    const o = feed(Output,['previous\n$ printf\n',command],100,2);
+    assert.equal(o.display(),'previous\nOLD\nREADY73\n$ ');
+    o.setRows(3);
+    o.append(ESC+'[2J'+ESC+'[H'+ESC+'[3JREADY84\r\n$ ');
+    assert.equal(o.display(),'READY84\n$ \n');
+    o.setRows(9);
+    o.append(command);
+    assert.equal(o.display(),'READY73\n$ \n');
+    const edge = new Output(100,4);
+    edge.setColumns(20);
+    edge.append(ESC+'[999;999H!');
+    assert.equal(edge.display(),'\n\n\n'+' '.repeat(19)+'!');
+  }],
+  ['cross-row SGR, Unicode, splitting and resize', ({Output})=>{
+    const stream=ESC+'[31m中文原稿\r\n'+ESC+'[32msecond\r\n'+ESC+'[34mthird'+ESC+'[2F'+
+      ESC+'[35m'+EMOJI+'ABC'+ESC+'[E'+ESC+'[2K'+ESC+'[33m短';
+    const o=feed(Output,[stream],5,3);
+    assert.equal(o.display(),EMOJI+'ABC原稿\n短\nthird');
+    const split=feed(Output,stream.split(''),5,3);
+    assert.deepEqual(split.runs(),o.runs());
+    assert.equal(runsText(o),o.display());
+    for(const [word,color] of [[EMOJI,35],['原稿',31],['短',33],['third',34]]) {
+      assert.equal(styleAt(o,o.display().indexOf(word)).color,color);
+    }
+    o.append(ESC+'[H');o.setRows(2);o.append('Z');
+    assert.ok(o.display().startsWith(EMOJI+'ABC原稿\nZ'));
+  }],
   ['maskedDisplay mock is identity', ({ Output, masked }) => {
     const out = feed(Output, ['secret-token-42' + CR + 'X']);
     const before = masked.calls;
@@ -215,6 +269,9 @@ function runSuite(ctx) {
 function selfTest() {
   const source = read(MOBILE + 'MobileTerminalClient.ets');
   for (const [before, after] of [
+    ['this.up = this.breaks.length - next;', 'this.up = 0;'],
+    ['this.shiftBreaks(index, replacement.length - (end - start));', ''],
+    ['this.trim(this.rowStart(top));',''],
     ['this.cursor = 0;', 'this.cursor = -1;'],
     ["this.move(text, 'D', 1);", ''],
     ['this.overwrite(text, \'\', Number(this.params))', 'text'],
@@ -230,7 +287,7 @@ function selfTest() {
     const ctx = extract(broken);
     assert.throws(() => runSuite(ctx), assert.AssertionError, before);
   }
-  console.log('ok terminal screen self-test - 9 mutations');
+  console.log('ok terminal screen self-test - 12 mutations');
 }
 
 const ctx = extract();
