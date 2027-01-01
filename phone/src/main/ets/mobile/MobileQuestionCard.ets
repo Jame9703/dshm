@@ -662,6 +662,7 @@ export struct MobileQuestionCard {
   @Prop planHeaderProvided: boolean = false;
   reviewFocus: (focused: boolean) => void = (_focused: boolean): void => {};
   reviewGrew: () => void = (): void => {};
+  reviewViewport: (height: number) => void = (_height: number): void => {};
   reviewMeasured: (height: number) => void = (_height: number): void => {};
   @Prop bodySize: number = 15;
   @Prop codeSize: number = 13;
@@ -1378,6 +1379,7 @@ export struct MobileQuestionCard {
       .scrollBar(BarState.Auto)
       .edgeEffect(EdgeEffect.Spring)
       .onAreaChange((previous: Area, current: Area): void => {
+        if (this.planHeaderProvided) { this.reviewViewport(Number(current.height)); }
         if (Number(current.height) < Number(previous.height)) { this.reviewGrew(); }
       })
       if (!this.draft.minimized) {

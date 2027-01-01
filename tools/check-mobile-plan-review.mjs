@@ -53,7 +53,7 @@ function verify(text, question = card) {
   const originalDetail=choice.detail;
   choice.detail='plan'.repeat(50);
   Object.assign(ctl,{planDecisionKey:'a',pendingSheetKey:'a',shellHeight:825,planDecisionHeight:465});
-  assert.equal(ctl.pendingSheetHeight(),673);
+  assert.equal(ctl.pendingSheetHeight(),627);
   ctl.planDecisionKey='previous';
   assert.equal(ctl.pendingSheetHeight(),1000);
   ctl.planDecisionKey='a';
@@ -336,7 +336,7 @@ function memberOf(text, name) {
 function checkPlanSheet(text) {
   const names = ['planPreviewChrome','planPreviewEstimate','pendingPlanPreviewHeight','planPreviewSheetHeight',
     'planPreviewHeightHandler','planPreviewFindingHandler','planPreviewCurrent','planReviewCurrent',
-    'planReviewHeightHandler','planReviewFindingHandler','sheetFrameHeight','sheetLines','messageSessionCurrent',
+    'planReviewHeightHandler','planReviewFindingHandler','planReviewOverflows','sheetFrameHeight','sheetLines','messageSessionCurrent',
     'pendingReviewText','reviewingPlan','pendingSheetHeight','reviewAction'];
   const fitMax = Number(text.match(/const PLAN_PREVIEW_FIT_MAX_VP: number = (\d+);/)?.[1]);
   assert.equal(fitMax, 620);
@@ -349,7 +349,7 @@ function checkPlanSheet(text) {
   let focused = 0;
   const shell = Object.assign(new Shell(), {
     sheet: 'planPreview', sheetDismissing: false, materialSupported: true, bottomInset: 0,
-    keyboardOpen: false, shellWidth: 390, chatBodyFontSize: 15,
+    keyboardOpen: false, shellWidth: 390, shellHeight: 825, chatBodyFontSize: 15,
     active: true, detailOpen: true, connectBusy: false, composerKey: 'S|H|1', connectGeneration: 1,
     activeHostId: 'H', composerHost: 'H', composerSession: 'S',
     snap: {...live}, hub: {snapshot: () => live, terminalHostRevision: () => 3},
@@ -476,6 +476,39 @@ function checkPlanSheet(text) {
   assert.equal(shell.planReviewBodyHeight, 0);
   assert.equal(shell.planReviewFinding, false);
   rh7(333); assert.equal(shell.planReviewBodyHeight, 0);
+  // 单计划已测量高度一律优先（含短计划与空行），固定加 162，触及窗口上限取大窗
+  plan.questions[0].detail = '# 短计划\n\n- 步骤一';
+  shell.planDecisionKey = 'k1'; shell.planDecisionHeight = 200;
+  assert.equal(shell.pendingSheetHeight(), 362);
+  assert.match(text, /@State private shellHeight: number = 0;/);
+  shell.shellHeight = 390;
+  assert.equal(shell.pendingSheetHeight(), 1000);
+  shell.shellHeight = 825;
+  assert.equal(shell.pendingSheetHeight(), 362, '收起键盘后恢复紧凑审核');
+  shell.planDecisionHeight = 626; assert.equal(shell.pendingSheetHeight(), 788);
+  shell.planDecisionHeight = 627; assert.equal(shell.pendingSheetHeight(), 1000);
+  shell.planDecisionKey = 'stale'; shell.planDecisionHeight = 200;
+  assert.equal(shell.pendingSheetHeight(), 416, '过期键回退现有预估');
+  plan.questions[0].detail = '# 计划\n- a';
+  // 前往审核仅在双键一致、视口已测且内容超出 2vp 阈值时溢出
+  Object.assign(shell, {planDecisionKey: 'k1', planViewportKey: 'k1', planDecisionHeight: 503, planViewportHeight: 500});
+  assert.equal(shell.planReviewOverflows(), true);
+  const overflowCases = [
+    [{planDecisionHeight: 502}, '阈值内不溢出'], [{planDecisionKey: ''}, '空决策键'],
+    [{planDecisionKey: 'stale'}, '过期决策键'], [{planViewportKey: ''}, '空视口键'],
+    [{planViewportKey: 'stale'}, '过期视口键'], [{planViewportHeight: 0}, '未测视口'],
+    [{pendingSheetKey: ''}, '待答键为空'], [{pendingSheetKey: 'k2'}, '待答键切换']
+  ];
+  for (const [changes, reason] of overflowCases) {
+    const saved = {planDecisionHeight: shell.planDecisionHeight, planViewportHeight: shell.planViewportHeight,
+      planDecisionKey: shell.planDecisionKey, planViewportKey: shell.planViewportKey,
+      pendingSheetKey: shell.pendingSheetKey};
+    Object.assign(shell, changes);
+    assert.equal(shell.planReviewOverflows(), false, reason);
+    Object.assign(shell, saved);
+    assert.equal(shell.planReviewOverflows(), true);
+  }
+  assert.match(memberOf(text, 'PendingSheetLayer'), /if \(this\.planReviewOverflows\(\)\) \{\s+this\.ReviewControl\(this\.pendingSheetKey, 'options',/);
   // 清理点与组件接线
   const reset = memberOf(text, 'resetSheetState');
   assert.ok(reset.includes('this.planPreviewTicket++;'));
@@ -624,7 +657,10 @@ if (process.argv.includes('--self-test')) {
     ['onBodyHeight: this.planReviewHeightHandler(this.pendingSheetKey, this.planReviewTicket),', ''],
     ['onFinding: this.planReviewFindingHandler(this.pendingSheetKey, this.planReviewTicket)', ''],
     ["this.sheet === 'planPreview' && this.planPreviewCurrent(this.planPreviewTicket)", 'true'],
-    ["if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {", 'if (false) {']
+    ["if (this.sheet === 'planPreview' && !this.planPreviewCurrent(this.planPreviewTicket)) {", 'if (false) {'],
+    ['if (this.planReviewOverflows()) {', "if (this.pendingReviewText().length > 180 || this.pendingReviewText().split('\\n').length > 6) {"],
+    ['this.planDecisionHeight + 162', 'this.planDecisionHeight + 208'],
+    ['this.planDecisionHeight > this.planViewportHeight + 2', 'this.planDecisionHeight > this.planViewportHeight']
   ]) {
     assert.ok(source.includes(before), before);
     assert.throws(() => checkPlanSheet(source.replace(before, after)), assert.AssertionError, before);

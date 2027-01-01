@@ -1055,7 +1055,8 @@ export struct MobileShell {
   @State private rootKeyboardOpen: boolean = false;
   @State private shellWidth: number = 440;
   /** 根容器实际高度（vp）：由根 onAreaChange 更新，键盘展开时用于记录可编辑视口高度。 */
-  private shellHeight: number = 0;
+  // Keyboard dismissal can restore the window after the review page becomes visible.
+  @State private shellHeight: number = 0;
   @State private imeUnderlayHeight: number = 0;
   private imeUnderlayTimer: number = -1;
   /** 展开/收起的思考与工具行（按条目/工具 id 记录）。 */
@@ -1767,7 +1768,9 @@ export struct MobileShell {
   @State private planPreviewFinding: boolean = false;
   @State private planReviewBodyHeight: number = 0;
   @State private planDecisionHeight: number = 0;
-  private planDecisionKey: string = '';
+  @State private planDecisionKey: string = '';
+  @State private planViewportKey: string = '';
+  @State private planViewportHeight: number = 0;
   @State private planReviewFinding: boolean = false;
   private planReviewTicket: number = 0;
   /** 思考过程浮窗：只读文本快照，绑定会话/主机/连接代际与票据；不持有轨迹条目，落盘替换对象不关闭。 */
@@ -17878,6 +17881,12 @@ export struct MobileShell {
     if (this.questionStore) { this.retryPendingWithdrawnAnswers(); }
   }
 
+  private planReviewOverflows(): boolean {
+    return this.pendingSheetKey.length > 0 && this.planDecisionKey === this.pendingSheetKey &&
+      this.planViewportKey === this.pendingSheetKey && this.planViewportHeight > 0 &&
+      this.planDecisionHeight > this.planViewportHeight + 2;
+  }
+
   // 同组按最长题预留空间，翻页时不反复调整高度。长方案与复杂审批保留大窗口。
   private pendingSheetHeight(): number | SheetSize {
     if (!this.pendingSheetVisible) { return 466; }
@@ -17887,16 +17896,15 @@ export struct MobileShell {
     if (!item || item.kind === PendingKind.APPROVAL) { return 526; }
     if (!item.questions || !item.questions.length) { return SheetSize.LARGE; }
     if (item.questions.length === 1 && item.questions[0].planReview && !this.reviewingPlan()) {
+      // Use the measured form plus the title, action row, insets and a small rounding margin.
+      if (this.planDecisionKey === this.pendingSheetKey && this.planDecisionHeight > 0) {
+        const total = this.planDecisionHeight + 162;
+        return total < this.shellHeight - 36 ? total : SheetSize.LARGE;
+      }
       const text = item.questions[0].detail;
       if (text.length <= 180 && text.split('\n').length <= 6) {
         const base = this.shellWidth >= 360 && text.length <= 120 ? 350 : 378;
         return base + Math.min(124, Math.max(Math.ceil(text.length / 20), text.split('\n').length) * 22);
-      }
-      // The review form stays mounted below the full-text page. Its natural
-      // height excludes the sheet header, padding and fixed action buttons.
-      if (this.planDecisionKey === this.pendingSheetKey && this.planDecisionHeight > 0) {
-        const total = this.planDecisionHeight + 208;
-        if (total < this.shellHeight - 36) { return total; }
       }
     }
     let height: number = 390;
@@ -18140,7 +18148,7 @@ export struct MobileShell {
             this.ReviewControl(this.pendingSheetKey, 'back', $r('app.string.mobile_plan_back_review'))
           } else {
             this.ReviewControl(this.pendingSheetKey, 'read', $r('app.string.mobile_plan_read_full'))
-            if (this.pendingReviewText().length > 180 || this.pendingReviewText().split('\n').length > 6) {
+            if (this.planReviewOverflows()) {
               this.ReviewControl(this.pendingSheetKey, 'options', $r('app.string.mobile_plan_to_options'))
             }
           }
@@ -18294,6 +18302,12 @@ export struct MobileShell {
             if (focused) { this.keepReviewActionsVisible(); }
           },
           reviewGrew: (): void => { this.keepReviewActionsVisible(); },
+          reviewViewport: (height: number): void => {
+            const key = this.pendingSheetItemKey(item);
+            if (!this.pendingSheetVisible || key !== this.pendingSheetKey || !Number.isFinite(height) || height <= 0) { return; }
+            this.planViewportKey = key;
+            this.planViewportHeight = Math.floor(height);
+          },
           reviewMeasured: (height: number): void => {
             const key = this.pendingSheetItemKey(item);
             if (!this.pendingSheetVisible || key !== this.pendingSheetKey || !Number.isFinite(height) || height <= 0) { return; }
