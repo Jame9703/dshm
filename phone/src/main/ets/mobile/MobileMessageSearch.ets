@@ -90,11 +90,47 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xDC00 && code <= 0xDFFF;
 }
 
+/** 只整理短摘要。匹配与定位始终使用脱敏原文中的偏移，输出只取自脱敏片段。 */
+function cleanAssistantSnippet(part: SnippetResult, source: string, origin: number): SnippetResult {
+  const text = part.snippet;
+  if ((!text.includes('`') && !text.includes('**')) || /\\[`*]|``/.test(text)) { return part; }
+  // 整段消费行内代码，避免把代码中的 ** 当作加粗。嵌套、断行及不完整的标记保留。
+  const pairs = /`[^`\r\n]+`|\*\*[^*`\r\n]+\*\*/g;
+  const start = part.highlightStart;
+  const end = start + part.highlightLength;
+  let cursor = 0;
+  let shift = 0;
+  let result = '';
+  let hit: RegExpExecArray | null = pairs.exec(text);
+  while (hit !== null) {
+    const left = hit.index;
+    const right = left + hit[0].length;
+    const width = text[left] === '`' ? 1 : 2;
+    const inner = text.substring(left + width, right - width);
+    const touchesMarker = (start < left + width && end > left) || (start < right && end > right - width);
+    // 星号可能来自口令遮蔽，也可能是更长标记的一部分。
+    const bold = width === 2;
+    const ambiguous = bold && (text[left - 1] === '*' || text[right] === '*' ||
+      source.slice(origin + left, origin + left + width) !== '**' ||
+      source.slice(origin + right - width, origin + right) !== '**');
+    if (!touchesMarker && !ambiguous && inner.trim() === inner) {
+      result += text.substring(cursor, left) + inner;
+      cursor = right;
+      if (left < start) { shift += width; }
+      if (right <= start) { shift += width; }
+    }
+    hit = pairs.exec(text);
+  }
+  if (cursor === 0) { return part; }
+  return { snippet: result + text.substring(cursor), highlightStart: start - shift,
+    highlightLength: part.highlightLength };
+}
+
 /**
  * 为单处命中生成紧凑片段：优先显示命中所在行，超长行按窗口截取；
  * 完整覆盖查询词，不拆分代理对，并记录高亮在片段中的位置。
  */
-function hitSnippet(text: string, start: number, end: number): SnippetResult {
+function hitSnippet(text: string, start: number, end: number, source: string, assistant: boolean): SnippetResult {
   const MAX_SPAN: number = 232;
   const CONTEXT_BEFORE: number = 56;
   let lineStart: number = start;
@@ -129,11 +165,13 @@ function hitSnippet(text: string, start: number, end: number): SnippetResult {
   const prefix: string = from > 0 && text[from - 1] !== '\n' ? '…' : '';
   const suffix: string = to < text.length && text[to] !== '\n' ? '…' : '';
   const snippet: string = prefix + text.substring(from, to) + suffix;
-  return {
+  const part: SnippetResult = {
     snippet: snippet,
     highlightStart: prefix.length + start - from,
     highlightLength: end - start
   };
+  if (!assistant) { return part; }
+  return cleanAssistantSnippet(part, source, from - prefix.length);
 }
 
 @Component
@@ -402,7 +440,8 @@ export struct MobileMessageSearch {
           startIndex = index;
           startOffset = range.start;
         }
-        const part: SnippetResult = hitSnippet(text, range.start, range.end);
+        const part: SnippetResult = hitSnippet(text, range.start, range.end, source,
+          item.speaker === Speaker.ASSISTANT);
         hits.push({
           id: sessionId, title: title, snippet: part.snippet, generation: generation,
           messageId: item.id, speaker: item.speaker, offset: range.start,
@@ -553,12 +592,14 @@ export struct MobileMessageSearch {
     if (message.speaker !== hit.speaker || hit.offset === undefined) { return false; }
     const query: string = this.query.trim();
     if (!query) { return false; }
-    const text: string = maskedDisplay(visibleMessage(message));
+    const source: string = visibleMessage(message);
+    const text: string = maskedDisplay(source);
     const offset: number = hit.offset;
     if (!Number.isInteger(offset) || offset < 0 || offset >= text.length) { return false; }
     const range: HitRange | undefined = nextMatch(text, literalQuery(query), offset);
     if (!range || range.start !== offset) { return false; }
-    const part: SnippetResult = hitSnippet(text, range.start, range.end);
+    const part: SnippetResult = hitSnippet(text, range.start, range.end, source,
+      message.speaker === Speaker.ASSISTANT);
     return part.snippet === hit.snippet && part.highlightStart === hit.highlightStart
       && part.highlightLength === hit.highlightLength;
   }

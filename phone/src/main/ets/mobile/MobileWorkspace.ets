@@ -540,6 +540,8 @@ export struct MobileFileReader {
   onTools: (open: boolean) => void = (_open: boolean): void => {};
   onCloseSearch: () => void = (): void => {};
   onRefreshTerminal: () => void = (): void => {};
+  @Prop markdownStartY: number = 0;
+  bindMarkdownOffset?: (read: () => number) => void;
   @Prop readOnly: boolean = false;
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
@@ -587,10 +589,16 @@ export struct MobileFileReader {
   private findWasMarkdown: boolean = false;
   private rows: RowListDataSource<string> = new RowListDataSource<string>();
   private controller: Scroller = new Scroller();
+  private markdownScroller: Scroller = new Scroller();
+  private markdownScrollLive: boolean = false;
+  private markdownStartConsumed: boolean = false;
   private live: boolean = false;
 
   aboutToAppear(): void {
     this.live = true;
+    if (this.bindMarkdownOffset) {
+      this.bindMarkdownOffset((): number => this.readMarkdownOffset());
+    }
     this.materialSupported = immersiveMaterialSupported();
     this.onPage();
     if (this.searchOnly) this.openFind();
@@ -598,7 +606,26 @@ export struct MobileFileReader {
 
   aboutToDisappear(): void {
     this.live = false;
+    this.markdownScrollLive = false;
     this.cancelFind();
+  }
+
+  private readMarkdownOffset(): number {
+    if (!this.live || !this.markdownScrollLive) return 0;
+    try {
+      const offset: OffsetResult | undefined = this.markdownScroller.currentOffset();
+      if (!offset) return 0;
+      const y: number = offset.yOffset;
+      return Number.isFinite(y) && y >= 0 ? y : 0;
+    } catch (_err) {
+      return 0;
+    }
+  }
+
+  private markdownInitialY(): number {
+    if (this.markdownStartConsumed) return 0;
+    const y: number = this.markdownStartY;
+    return Number.isFinite(y) && y > 0 ? y : 0;
   }
 
   private spreadsheet(): boolean {
@@ -1311,7 +1338,7 @@ export struct MobileFileReader {
           }).layoutWeight(1).width('100%').borderRadius(14).clip(true)
         }, (revision: number): string => revision.toString())
       } else if (this.markdown) {
-        Scroll() {
+        Scroll(this.markdownScroller) {
           MarkdownView({
             text: this.page.text,
             workspace: this.workspace,
@@ -1333,6 +1360,14 @@ export struct MobileFileReader {
         .width('100%')
         .layoutWeight(1)
         .align(Alignment.TopStart)
+        .initialOffset({ yOffset: this.markdownInitialY() })
+        .onAppear((): void => {
+          this.markdownStartConsumed = true;
+          this.markdownScrollLive = true;
+        })
+        .onDisAppear((): void => {
+          this.markdownScrollLive = false;
+        })
         .scrollBar(BarState.Auto)
         .padding({ left: 8, right: 8, top: 4 })
       } else if (this.lineCount > 0) {

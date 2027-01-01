@@ -50,6 +50,31 @@ const block = (s, fn) => {
   return m[0];
 };
 
+function checkMarkdownPosition(reader) {
+  const methods = ['readMarkdownOffset','markdownInitialY'].map(name => block(reader, name));
+  const View = runInNewContext(stripTypeScriptTypes(['class View {', ...methods, '}', 'View'].join('\n')));
+  const view = new View();
+  view.live = true;
+  view.markdownStartY = 207.5;
+  let calls = 0;
+  view.markdownScroller = { currentOffset() { calls++; return { yOffset: 389.25 }; } };
+  assert.equal(view.readMarkdownOffset(), 0);
+  assert.equal(calls, 0, 'do not query a detached Scroll');
+  assert.equal(view.markdownInitialY(), 207.5);
+  view.markdownScrollLive = true;
+  view.markdownStartConsumed = true;
+  assert.equal(view.readMarkdownOffset(), 389.25);
+  assert.equal(view.markdownInitialY(), 0, 'raw to formatted must not replay an old return');
+  for (const value of [-1,NaN,Infinity]) {
+    view.markdownScroller.currentOffset = () => ({ yOffset: value });
+    assert.equal(view.readMarkdownOffset(), 0);
+  }
+  view.markdownScroller.currentOffset = () => { throw Error('detached'); };
+  assert.equal(view.readMarkdownOffset(), 0);
+  assert.match(reader, /Scroll\(this\.markdownScroller\)[\s\S]*?\.initialOffset\(\{ yOffset: this\.markdownInitialY\(\) \}\)/);
+}
+checkMarkdownPosition(page);
+
 function checkFind(reader) {
   const frames = [], jumps = [], timers = new Map();
   let serial = 0;
@@ -651,7 +676,9 @@ async function check(source) {
   assert.match(retryPanel,/this\.retryFileOpen\?\.\(\);[\s\S]*?\.layoutWeight\(1\)/,'retry must fit under sheet header');
   const frames = [];
   const methods = ['deliverableSessionCurrent','deliverableFileAction','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
-    'documentActive','documentPictureLoader','documentLinkHandler','followDocumentLink','openDocumentTarget','backToDocument','panelBackStep','sheetDismissHandled',
+    'documentActive','documentPictureLoader','documentLinkHandler','clearDocumentNavigation','followDocumentLink','openDocumentTarget','backToDocument','panelBackStep','sheetDismissHandled',
+    'documentOffsetValue','documentRecordCurrent','markdownDocumentMatches','documentMarkdownStartY',
+    'documentMarkdownBinder','documentMarkdownOffset','chooseWorkspaceMatch',
     'requestOlder','preserveOlderAnchor','retryInputClear','retryFailure','openReplyUsage'];
   const code = [
     page.slice(page.indexOf('function flattenVisible'), page.indexOf('@Component')),
@@ -720,6 +747,257 @@ async function check(source) {
     assert.equal(await load('a.png'),undefined);
     click({path:'next.txt',line:3});
     assert.equal(navigated.length,3);
+  }
+  // 文档链路返回与 Markdown 滚动位置恢复：跳转/返回/重试恢复、身份隔离与边界容错。
+  {
+    const flush = () => new Promise(setImmediate);
+    const pageOf = (path, text, extra = {}) => ({
+      path, name: path.slice(path.indexOf('/') + 1), kind: 'markdown', text, size: text.length + 16,
+      note: '', truncated: false, ...extra
+    });
+    const A = pageOf('docs/a.md', '# A\n' + 'alpha line\n'.repeat(80));
+    const B = pageOf('docs/b.md', '# B\n' + 'beta line\n'.repeat(80));
+    const C = pageOf('docs/c.md', '# C\n' + 'gamma line\n'.repeat(80));
+    function harness(page) {
+      const ops = { closed: 0, located: [], opened: [], opens: [] };
+      const state = Object.assign(new Actions(), {
+        active: true, appForegroundActive: true, detailOpen: true, composerKey: 'A:1',
+        connectGeneration: 9, activeHostId: '', composerHost: '', composerSession: '1',
+        messageWorkspace: '/ws', filesOwner: 'A:1', filesGeneration: 9,
+        sheet: 'files', featureSheetVisible: true, sheetDismissing: false,
+        pendingSheetVisible: false, panelPage: '', attachBusy: false, fileOpenTicket: 1,
+        documentTrail: [],
+        showSheet(name) { this.sheet = name; this.featureSheetVisible = true; },
+        snap: { selectedSessionId: '1', filePreview: page, fileLoading: false, fileError: '', fileFocusPath: '' }
+      });
+      state.hub = {
+        snapshot: () => state.snap,
+        closeFilePreview() {
+          ops.closed++;
+          state.snap = { ...state.snap, filePreview: undefined, fileLoading: false, fileError: '' };
+        },
+        locateWorkspaceFile: (path, sid) => {
+          ops.located.push([path, sid]);
+          return Promise.resolve(true).then((ok) => {
+            state.snap = { ...state.snap, fileFocusPath: path };
+            return ok;
+          });
+        },
+        openFile: (path, name, line, paging) => {
+          ops.opened.push([path, name, line, paging]);
+          return new Promise((resolve) => ops.opens.push(resolve));
+        },
+        readPreviewPicture: async (_page, path) => path === 'docs/pic.png' ? 'uri' : ''
+      };
+      const finish = async (nextPage, options = {}) => {
+        assert.ok(ops.opens.length > 0, 'openFile must have been requested');
+        const resolve = ops.opens.shift();
+        state.snap = { ...state.snap, filePreview: nextPage, fileLoading: false,
+          fileError: options.error ?? '', fileFocusPath: nextPage && nextPage.path ? nextPage.path : state.snap.fileFocusPath };
+        resolve();
+        await flush();
+      };
+      return { state, ops, finish };
+    }
+    function bind(state, page, y) {
+      let value = y, reads = 0;
+      const binder = state.documentMarkdownBinder(state.fileOpenTicket, page);
+      binder(() => { reads++; return value; });
+      return { binder, set(next) { value = next; }, get reads() { return reads; } };
+    }
+
+    // 两级跳转返回：每次点击只读一次偏移，返回按层恢复且只消费一次；普通打开不继承。
+    {
+      const { state, ops, finish } = harness(A);
+      const scrollA = bind(state, A, 512);
+      assert.equal(state.documentMarkdownOffset(A), 512);
+      assert.equal(scrollA.reads, 1);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, A), 0);
+      assert.equal(scrollA.reads, 1, 'building markdownStartY must not read scroll offset');
+      state.followDocumentLink(A, { path: 'docs/b.md', line: 1 });
+      assert.equal(scrollA.reads, 2, 'link click reads the offset exactly once');
+      await flush();
+      assert.deepEqual(ops.located.at(-1), ['docs/b.md', '1']);
+      assert.equal(state.documentMarkdownOffset(A), 0, 'old binder is cleared when opening next page');
+      scrollA.binder(() => 999);
+      assert.equal(state.documentMarkdownOffset(A), 0, 'stale reader cannot bind the new ticket');
+      await finish(B);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, B), 0, 'forward target must not inherit scroll');
+      const scrollB = bind(state, B, 300);
+      state.followDocumentLink(B, { path: 'docs/c.md', line: 1 });
+      assert.equal(scrollB.reads, 1);
+      await flush();
+      await finish(C);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, C), 0);
+      assert.equal(state.backToDocument(), true);
+      await flush();
+      assert.deepEqual(ops.opened.at(-1), ['docs/b.md', 'b.md', 1, undefined]);
+      await finish(B);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, B), 300);
+      const restoredB = bind(state, B, 300);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, B), 0, 'restore position is consumed once');
+      assert.equal(restoredB.reads, 0);
+      assert.equal(state.backToDocument(), true);
+      await flush();
+      await finish(A);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, A), 512);
+      const again = bind(state, A, 512);
+      state.openFilesSheet({ path: 'docs/a.md', line: 1 });
+      await flush();
+      assert.equal(state.documentMarkdownOffset(A), 0);
+      assert.equal(again.reads, 0);
+      assert.equal(state.backToDocument(), false, 'ordinary open clears trail');
+    }
+
+    // 原文变化时不恢复偏移。
+    {
+      const { state, ops, finish } = harness(A);
+      bind(state, A, 480);
+      state.followDocumentLink(A, { path: 'docs/b.md', line: 1 });
+      await flush();
+      await finish(B);
+      assert.equal(state.backToDocument(), true);
+      await flush();
+      const changed = pageOf('docs/a.md', '# A changed\n' + 'alpha line\n'.repeat(80));
+      await finish(changed);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, changed), 0);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, A), 0, 'stale page object cannot restore');
+      bind(state, changed, 500);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, changed), 0);
+      assert.equal(ops.opened.at(-1)[0], 'docs/a.md');
+    }
+
+    // 重读失败保留返回上下文，显式重试成功后恢复偏移且只消费一次。
+    {
+      const { state, ops, finish } = harness(A);
+      bind(state, A, 640);
+      state.followDocumentLink(A, { path: 'docs/b.md', line: 1 });
+      await flush();
+      await finish(B);
+      assert.equal(state.backToDocument(), true);
+      await flush();
+      const failed = pageOf('docs/a.md', '', { note: '读取失败' });
+      await finish(failed, { error: '读取失败' });
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, failed), 0);
+      assert.equal(typeof state.retryFileOpen, 'function');
+      state.retryFileOpen();
+      await flush();
+      assert.deepEqual(ops.located.at(-1), ['docs/a.md', '1']);
+      await finish(A);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, A), 640);
+      const restored = bind(state, A, 640);
+      assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, A), 0);
+      assert.equal(restored.reads, 0);
+    }
+
+    // 越界路径链接与损坏的读回调均安全拒绝，坏绑定不覆盖有效绑定。
+    {
+      const { state, ops } = harness(A);
+      const scrollA = bind(state, A, 123);
+      for (const bad of ['../outside.md', '/etc/passwd', '/ws/../outside.md', '', 'docs/../a.md']) {
+        state.followDocumentLink(A, { path: bad, line: 1 });
+      }
+      assert.equal(scrollA.reads, 0, 'rejected links must not read the offset');
+      assert.equal(ops.located.length, 0);
+      assert.equal(state.documentMarkdownStartY(1, undefined), 0);
+      assert.equal(state.documentMarkdownOffset(undefined), 0);
+      state.followDocumentLink(undefined, { path: 'docs/b.md', line: 1 });
+      state.followDocumentLink(A, undefined);
+      state.followDocumentLink(A, { path: 'docs/b.md', line: 'bad' });
+      assert.equal(ops.located.length, 0);
+      for (const bad of [() => NaN, () => Infinity, () => -5, () => '100', () => null, () => { throw new Error('gone'); }]) {
+        const binder = state.documentMarkdownBinder(state.fileOpenTicket, A);
+        binder(bad);
+        assert.equal(state.documentMarkdownOffset(A), 0);
+      }
+      bind(state, A, 88);
+      const nullBinder = state.documentMarkdownBinder(state.fileOpenTicket, A);
+      nullBinder(null);
+      nullBinder(undefined);
+      assert.equal(state.documentMarkdownOffset(A), 88, 'invalid bind must not clobber valid reader');
+    }
+
+    // 会话/工作区/主机/浮层状态切换后过期记录不可返回，旧页绑定失效且新绑定覆盖旧回调。
+    {
+      for (const mutate of [
+        (s) => { s.snap = { ...s.snap, selectedSessionId: '2' }; },
+        (s) => { s.messageWorkspace = '/other'; },
+        (s) => { s.filesOwner = 'A:2'; s.composerKey = 'A:2'; },
+        (s) => { s.filesGeneration = 10; s.connectGeneration = 10; },
+        (s) => { s.activeHostId = 'B'; s.composerHost = 'B'; },
+        (s) => { s.featureSheetVisible = false; },
+        (s) => { s.sheetDismissing = true; }
+      ]) {
+        const { state, ops, finish } = harness(A);
+        bind(state, A, 700);
+        state.followDocumentLink(A, { path: 'docs/b.md', line: 1 });
+        await flush();
+        await finish(B);
+        const located = ops.located.length, opened = ops.opened.length;
+        mutate(state);
+        assert.equal(state.backToDocument(), false, String(mutate));
+        assert.equal(ops.located.length, located);
+        assert.equal(ops.opened.length, opened);
+      }
+      {
+        const { state, finish } = harness(A);
+        const oldScroll = bind(state, A, 111);
+        state.openFilesSheet({ path: 'docs/b.md', line: 1 }, () => true);
+        await flush();
+        await finish(B);
+        oldScroll.binder(() => 888);
+        assert.equal(state.documentMarkdownOffset(B), 0);
+        const newScroll = bind(state, B, 77);
+        assert.equal(state.documentMarkdownOffset(B), 77);
+        state.followDocumentLink(B, { path: 'docs/c.md', line: 1 });
+        assert.equal(newScroll.reads, 2);
+        await flush();
+        await finish(C);
+        assert.equal(state.backToDocument(), true);
+        await flush();
+        await finish(B);
+        assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, B), 77);
+      }
+      {
+        const { state, finish } = harness(C);
+        const first = bind(state, C, 33);
+        const second = bind(state, C, 44);
+        assert.equal(state.documentMarkdownOffset(C), 44);
+        state.followDocumentLink(C, { path: 'docs/a.md', line: 1 });
+        assert.equal(second.reads, 2);
+        assert.equal(first.reads, 0);
+        await flush();
+        await finish(A);
+        assert.equal(state.backToDocument(), true);
+        await flush();
+        await finish(C);
+        assert.equal(state.documentMarkdownStartY(state.fileOpenTicket, C), 44);
+      }
+    }
+
+    // 返回链路最多保留 12 层。
+    {
+      const pages = [];
+      for (let i = 0; i < 15; i++) pages.push(pageOf('docs/p' + i + '.md', '# P' + i + '\n' + 'line\n'.repeat(80)));
+      const { state, ops, finish } = harness(pages[0]);
+      for (let i = 0; i < 14; i++) {
+        state.followDocumentLink(pages[i], { path: pages[i + 1].path, line: 1 });
+        await flush();
+        await finish(pages[i + 1]);
+      }
+      const opened = ops.opened.length;
+      for (let k = 0; k < 12; k++) {
+        assert.equal(state.backToDocument(), true, 'layer ' + k);
+        await flush();
+        await finish(pages[13 - k]);
+      }
+      assert.equal(state.backToDocument(), false, '12 layers maximum');
+      assert.equal(ops.opened.length, opened + 12);
+    }
+
+    assert.match(source, /MobileFileReader\(\{[\s\S]*?markdownStartY:\s*this\.documentMarkdownStartY\(this\.fileOpenTicket, this\.snap\.filePreview\)/);
+    assert.match(source, /MobileFileReader\(\{[\s\S]*?bindMarkdownOffset:\s*this\.documentMarkdownBinder\(this\.fileOpenTicket, this\.snap\.filePreview\)/);
+    assert.match(source, /resetSheetState\(\)[\s\S]*?this\.clearDocumentNavigation\(\);/);
   }
   const path=entry.deliverables[0].path;
   {
@@ -1214,7 +1492,8 @@ if (process.argv.includes('--self-test')) {
     ['!this.sessionInput.text.trim() && !this.chosenCommands','!this.chosenCommands'],
     ['seq !== this.snap.retryFailureSeq','false'],
     ['current.y - y +','0 +'],
-    ['this.openFilesSheet(link, previewCurrent, save)', 'this.openFilesSheet(link, previewCurrent)'],
+    ['this.openFilesSheet(link, previewCurrent, save, navigation)', 'this.openFilesSheet(link, previewCurrent, false, navigation)'],
+    ['this.openFilesSheet(link, previewCurrent, save, navigation)', 'this.openFilesSheet(link, previewCurrent, save)'],
     ["if (save && this.sheet === 'files'", "if (this.sheet === 'files'"],
     ["if (this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing ||", "if (this.sheet !== 'files' || this.sheetDismissing ||"],
   ]) {

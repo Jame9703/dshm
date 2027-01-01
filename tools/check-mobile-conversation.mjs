@@ -100,7 +100,7 @@ function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySo
     'deliverableCanLocateAction', 'deliverableLocateAction', 'deliverableFollowAllowed', 'deliverableToggleAction',
     'appendChangeAnchor', 'changeReviewSubtitle', 'changeSummaryValid',
     'changeContextCurrent', 'changeReviewCurrent', 'changeEntryAllows', 'changeSummaryLoader', 'changeOpenAction',
-    'changeDiffAction', 'changeFileAllowed', 'changeFileCurrent', 'changeFilePreviewAction', 'backToChangeReview',
+    'changeDiffAction', 'changeFileAllowed', 'changeFileCurrent', 'changeFilePreviewAction', 'backToChangeReview', 'clearDocumentNavigation',
     'compactContextCurrent', 'compactMarkerAllowed', 'compactPreviewCurrent', 'openCompactPreview',
     'compactPreviewLoader',
     'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',

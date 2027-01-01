@@ -499,6 +499,17 @@ interface MobileSessionLaunch {
   refreshing: boolean;
 }
 
+/** 文档内跳转返回记录：只保存纯值与原文快照，不持有 ArkUI 代理页面对象。 */
+interface MobileDocumentTrailRecord {
+  path: string;
+  text: string;
+  offsetY: number;
+  owner: string;
+  generation: number;
+  session: string;
+  workspace: string;
+}
+
 interface InlineCommandResultEntry {
   web: MobileWebResult | undefined;
   webMeta: Object | undefined;
@@ -1716,7 +1727,10 @@ export struct MobileShell {
   private filesOwner: string = '';
   private filesGeneration: number = -1;
   private fileOpenTicket: number = 0;
-  @State private documentTrail: string[] = [];
+  @State private documentTrail: MobileDocumentTrailRecord[] = [];
+  private documentRestore: MobileDocumentTrailRecord | undefined = undefined;
+  private documentRestoreTicket: number = -1;
+  private documentOffsetRead: ((page: FilePreview | undefined) => number) | undefined = undefined;
   @State private retryFileName: string = '';
   private retryFileOpen?: () => void;
   private lastGroupsSessions: SessionListItem[] | undefined = undefined;
@@ -2152,6 +2166,7 @@ export struct MobileShell {
     if (this.panelBackStep()) { return; }
     if (this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
+      this.clearDocumentNavigation();
       this.hub.closeFilePreview();
       return;
     }
@@ -9094,7 +9109,7 @@ export struct MobileShell {
       this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
-      this.documentTrail = [];
+      this.clearDocumentNavigation();
       this.fileOpenTicket++;
       this.retryFileOpen = undefined;
       this.retryFileName = '';
@@ -9847,6 +9862,7 @@ export struct MobileShell {
     }
     if (this.changeFileTicket > 0 && this.backToChangeReview()) { return; }
     if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
+      this.clearDocumentNavigation();
       this.hub.closeFilePreview();
       return;
     }
@@ -12065,12 +12081,18 @@ export struct MobileShell {
       && this.snap.selectedSessionId === this.composerSession && this.hub.snapshot().selectedSessionId === this.composerSession;
   }
 
-  private openFilesSheet(link?: MobileFileLink, previewCurrent?: () => boolean, save: boolean = false): void {
+  /** navigation 缺省为普通打开；null 保留 trail；记录用于返回恢复，重试原样传递。 */
+  private openFilesSheet(link?: MobileFileLink, previewCurrent?: () => boolean, save: boolean = false,
+    navigation?: MobileDocumentTrailRecord | null): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
     this.notice = '';
     const ticket = ++this.fileOpenTicket;
+    this.documentOffsetRead = undefined;
+    if (navigation === undefined) { this.documentTrail = []; }
+    this.documentRestore = navigation ?? undefined;
+    this.documentRestoreTicket = navigation ? ticket : -1;
     this.retryFileOpen = undefined;
     this.retryFileName = '';
     this.filesOwner = this.composerKey;
@@ -12087,7 +12109,7 @@ export struct MobileShell {
             !this.appForegroundActive || this.pendingSheetVisible || this.fileOpenTicket !== ticket ||
             !previewCurrent()) { return; }
           const live = this.hub.snapshot();
-          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent, save); }
+          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent, save, navigation); }
         };
       }
       this.hub.locateWorkspaceFile(link.path, this.composerSession).then((located: boolean): void => {
@@ -12420,6 +12442,7 @@ export struct MobileShell {
     const generation = this.filesGeneration;
     if (this.sheet !== 'files' || !this.messageSessionCurrent(owner, generation) || this.snap.fileLoading ||
       this.snap.filePreview || this.sheetDismissing || !this.appForegroundActive) { return false; }
+    if (node.kind === NodeKind.FILE) { this.clearDocumentNavigation(); }
     const ticket = ++this.fileOpenTicket;
     const current = (): boolean => this.sheet === 'files' && !this.sheetDismissing && this.appForegroundActive &&
       this.fileOpenTicket === ticket && this.messageSessionCurrent(owner, generation);
@@ -12440,6 +12463,7 @@ export struct MobileShell {
     if (node.kind === NodeKind.DIRECTORY) {
       this.hub.toggleDirectory(node.path).catch((_err: Object) => {});
     } else {
+      this.clearDocumentNavigation();
       const line: number = node.path === this.snap.fileFocusPath ? Math.max(1, this.fileLinkLine) : 1;
       this.hub.openFile(node.path, node.name, line).catch((_err: Object) => {});
     }
@@ -12489,28 +12513,88 @@ export struct MobileShell {
     return (link: MobileFileLink): void => { this.followDocumentLink(page, link); };
   }
 
+  private clearDocumentNavigation(): void {
+    this.documentTrail = []; this.documentRestore = undefined; this.documentOffsetRead = undefined;
+  }
+
   private followDocumentLink(page: FilePreview, link: MobileFileLink): void {
+    if (!page || !link || typeof link.path !== 'string' || typeof link.line !== 'number' ||
+      !Number.isFinite(link.line)) { return; }
     if (!this.documentActive(page) || this.snap.fileLoading || this.attachBusy || this.panelPage ||
       workspaceFile(link.path, this.messageWorkspace, 0)?.path !== link.path ||
       (link.path === page.path && link.line <= 1)) { return; }
-    this.documentTrail = this.documentTrail.slice(-11).concat([page.path]);
+    // 只在用户点击链接/图片的这一刻读取滚动位置，不监听逐帧滚动。
+    const offsetY: number = this.documentMarkdownOffset(page);
+    this.documentRestore = undefined;
+    this.documentTrail = this.documentTrail.slice(-11).concat([{ path: page.path, text: page.text, offsetY: offsetY,
+      owner: this.filesOwner, generation: this.filesGeneration, session: this.snap.selectedSessionId, workspace: this.messageWorkspace }]);
     this.openDocumentTarget(link);
   }
 
-  private openDocumentTarget(link: MobileFileLink): void {
+  private openDocumentTarget(link: MobileFileLink, record?: MobileDocumentTrailRecord): void {
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
     const root = this.messageWorkspace;
     const current = (): boolean => !this.activeHostId && this.messageWorkspace === root &&
       this.filesOwner === owner && this.filesGeneration === generation && this.messageSessionCurrent(owner, generation);
-    if (current()) { this.openFilesSheet(link, current); }
+    if (current()) { this.openFilesSheet(link, current, false, record ?? null); }
   }
 
   private backToDocument(): boolean {
-    const path = this.documentTrail.pop();
-    if (!path) { return false; }
-    this.openDocumentTarget({ path: path, line: 1 });
+    if (!this.documentTrail || this.documentTrail.length === 0) { return false; }
+    const record: MobileDocumentTrailRecord | undefined = this.documentTrail[this.documentTrail.length - 1];
+    this.documentTrail = this.documentTrail.slice(0, -1);
+    if (!record || !this.documentRecordCurrent(record)) { return false; }
+    this.documentRestore = undefined;
+    this.openDocumentTarget({ path: record.path, line: 1 }, record);
     return true;
+  }
+
+  private documentOffsetValue(value: number): number { return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0; }
+
+  private documentRecordCurrent(record: MobileDocumentTrailRecord | undefined): boolean {
+    const owner: string = this.filesOwner;
+    const workspace: string = this.messageWorkspace;
+    if (!record || !record.path || !record.owner || !record.session || !record.workspace ||
+      record.owner !== owner || record.generation !== this.filesGeneration ||
+      record.session !== this.snap.selectedSessionId || record.workspace !== workspace ||
+      this.activeHostId.length > 0 || !workspace || this.sheet !== 'files' || !this.featureSheetVisible ||
+      this.sheetDismissing || !this.appForegroundActive || !this.messageSessionCurrent(owner, this.filesGeneration)) {
+      return false;
+    }
+    return workspaceFile(record.path, workspace, 0)?.path === record.path;
+  }
+
+  private markdownDocumentMatches(page: FilePreview | undefined, record: MobileDocumentTrailRecord | undefined): boolean {
+    if (!page || !record || page.path !== record.path || page.text !== record.text || !record.text ||
+      record.text.length > 48000 || page.kind !== PreviewKind.MARKDOWN || page.note ||
+      page.truncated === true || (page.startLine ?? 1) !== 1 || (page.focusLine ?? 0) > 1) { return false; }
+    return true;
+  }
+
+  private documentMarkdownStartY(ticket: number, page: FilePreview | undefined): number {
+    const restore: MobileDocumentTrailRecord | undefined = this.documentRestore;
+    if (!restore || this.documentRestoreTicket !== ticket || ticket !== this.fileOpenTicket || ticket <= 0 ||
+      !page || page !== this.snap.filePreview || !this.documentRecordCurrent(restore) ||
+      !this.markdownDocumentMatches(page, restore)) { return 0; }
+    return this.documentOffsetValue(restore.offsetY);
+  }
+
+  private documentMarkdownBinder(ticket: number, page: FilePreview | undefined): (read: () => number) => void {
+    return (read: () => number): void => {
+      if (typeof read !== 'function' || ticket !== this.fileOpenTicket || ticket <= 0 ||
+        !page || !this.documentActive(page)) { return; }
+      this.documentOffsetRead = (target: FilePreview | undefined): number => {
+        if (ticket !== this.fileOpenTicket || target !== page || !this.documentActive(page)) { return 0; }
+        try { return this.documentOffsetValue(read()); } catch (_err) { return 0; }
+      };
+      if (this.documentRestoreTicket === ticket) { this.documentRestore = undefined; }
+    };
+  }
+
+  private documentMarkdownOffset(page: FilePreview | undefined): number {
+    const read: ((page: FilePreview | undefined) => number) | undefined = this.documentOffsetRead;
+    return read && page ? read(page) : 0;
   }
 
   private async readPreviewDocument(path: string): Promise<Uint8Array | undefined> {
@@ -18160,6 +18244,7 @@ export struct MobileShell {
   private toolDetailBackStep(): boolean {
     if (!this.toolDetailReturnCurrent()) { return false; }
     if (this.sheet === 'files' && (this.snap.filePreview !== undefined || this.hub.snapshot().filePreview !== undefined)) {
+      this.clearDocumentNavigation();
       this.hub.closeFilePreview();
       return true;
     }
@@ -18201,7 +18286,7 @@ export struct MobileShell {
       this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
-      this.documentTrail = [];
+      this.clearDocumentNavigation();
       this.fileOpenTicket++;
       this.retryFileOpen = undefined;
       this.retryFileName = '';
@@ -18433,7 +18518,7 @@ export struct MobileShell {
     this.retryFileName = '';
     this.filesOwner = '';
     this.filesGeneration = -1;
-    this.documentTrail = [];
+    this.clearDocumentNavigation();
     this.fileLinkLine = 0;
     this.changeReviewTicket++;
     this.hub.closeFilePreview();
@@ -27402,6 +27487,8 @@ export struct MobileShell {
             if (this.snap.filePreview !== undefined) {
               MobileFileReader({
                 page: this.snap.filePreview,
+                markdownStartY: this.documentMarkdownStartY(this.fileOpenTicket, this.snap.filePreview),
+                bindMarkdownOffset: this.documentMarkdownBinder(this.fileOpenTicket, this.snap.filePreview),
                 workspace: !this.activeHostId && !this.changeFileTicket && !this.snap.subagentParentId ? this.messageWorkspace : '',
                 loadPicture: this.documentPictureLoader(this.snap.filePreview),
                 onFileLink: this.documentLinkHandler(this.snap.filePreview),

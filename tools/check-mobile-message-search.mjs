@@ -338,6 +338,64 @@ async function verifyLocal(source, endpoint = aliases) {
   const maskedBody = api.trajectory[0].body;
   assert.deepEqual(clone(ui.hits.map(item => item.offset)), [0, maskedBody.lastIndexOf('abc')]);
   assert.ok(ui.hits.every(item => item.snippet.includes('***') && !item.snippet.includes('FICTIONAL421')));
+  {
+    const f = local();
+    const body = 'The number on line 4 of `Meter2037.txt` (linked from `Valley2037.md`) is **748**.';
+    f.api.trajectory = [message('answer', { speaker: 'assistant', body })];
+    f.ui.change('748', true);
+    const answer = f.ui.hits[0];
+    assert.equal(answer.snippet,
+      'The number on line 4 of Meter2037.txt (linked from Valley2037.md) is 748.');
+    assert.equal(answer.snippet.substring(answer.highlightStart,
+      answer.highlightStart + answer.highlightLength), '748');
+    assert.equal(answer.offset, body.indexOf('748'));
+    f.ui.choose(answer);
+    assert.deepEqual(f.located, [[root.id, 'answer', body.indexOf('748')]]);
+    f.ui.change('Meter2037.txt', true);
+    const code = f.ui.hits[0];
+    assert.equal(code.snippet, answer.snippet);
+    assert.equal(code.snippet.substring(code.highlightStart,
+      code.highlightStart + code.highlightLength), 'Meter2037.txt');
+    assert.equal(code.offset, body.indexOf('Meter2037.txt'));
+  }
+  {
+    const f = local();
+    const body = 'The number of `Meter2037.txt` is **748**.';
+    f.api.trajectory = [message('user', { body })];
+    f.ui.change('748', true);
+    assert.equal(f.ui.hits[0].snippet, body);
+    assert.equal(f.ui.hits[0].snippet.substring(f.ui.hits[0].highlightStart,
+      f.ui.hits[0].highlightStart + f.ui.hits[0].highlightLength), '748');
+  }
+  {
+    const f = local();
+    const body = 'plain `a**b` and **bold** then https://guest:ab@example.invalid/x https://guest:cd@example.invalid/y';
+    f.api.trajectory = [message('mixed', { speaker: 'assistant', body })];
+    f.ui.change('plain', true);
+    assert.equal(f.ui.hits[0].snippet,
+      'plain a**b and bold then https://guest:**@example.invalid/x https://guest:**@example.invalid/y');
+    assert.equal(f.ui.hits[0].highlightStart, 0);
+    assert.equal(f.ui.hits[0].highlightLength, 5);
+    f.ui.change('`a**b`', true);
+    const query = f.ui.hits[0];
+    assert.equal(query.snippet,
+      'plain `a**b` and bold then https://guest:**@example.invalid/x https://guest:**@example.invalid/y');
+    assert.equal(query.snippet.substring(query.highlightStart,
+      query.highlightStart + query.highlightLength), '`a**b`');
+    f.ui.change('**bold**', true);
+    const bold = f.ui.hits[0];
+    assert.equal(bold.snippet,
+      'plain a**b and **bold** then https://guest:**@example.invalid/x https://guest:**@example.invalid/y');
+    assert.equal(bold.snippet.substring(bold.highlightStart,
+      bold.highlightStart + bold.highlightLength), '**bold**');
+  }
+  {
+    const f = local();
+    const body = 'unpaired ` and **open, escaped \\`literal\\` and \\**star\\**, keep *single* raw';
+    f.api.trajectory = [message('literal', { speaker: 'assistant', body })];
+    f.ui.change('unpaired', true);
+    assert.equal(f.ui.hits[0].snippet, body);
+  }
   api.trajectory = [];
   ui.change('未匹配', true);
   assert.equal(ui.phase, 'empty');
@@ -838,7 +896,8 @@ if (process.argv.includes('--self-test')) {
     panel.replace('item.userText ?? item.body', 'item.body'),
     panel.replace("local ? this.query : ''", 'this.query'),
     panel.replace('this.localOnly = this.currentConversation', 'this.localOnly = false'),
-    panel.replace('this.onLocate(', 'this.onLocate(0 && ')
+    panel.replace('this.onLocate(', 'this.onLocate(0 && '),
+    panel.replace('if (!assistant) { return part; }', 'if (false) { return part; }')
   ]) {
     assert.notEqual(source, panel);
     await assert.rejects(verifyLocal(source), assert.AssertionError);
@@ -856,6 +915,6 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(source, hub);
     await assert.rejects(verifyRegistry(source), assert.AssertionError);
   }
-  console.log('PASS 消息搜索自测检出 23 项回归');
+  console.log('PASS 消息搜索自测检出 24 项回归');
 }
 console.log('PASS 消息搜索协议、查询防抖、响应乱序、上下文隔离、降级及日志脱敏');

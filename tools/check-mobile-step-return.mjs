@@ -30,7 +30,7 @@ const methodBlock = (source, name) => {
 
 const METHODS = ['closeBackgroundJobOutput', 'toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'toolDetailChildSheet',
   'clearToolDetailReturn', 'rememberToolDetailOrigin', 'toolDetailReturnCurrent', 'toolDetailReturnRoot',
-  'toolDetailBackStep', 'restoreToolDetailSheet', 'sheetDismissHandled', 'toolDetailReturnAvailable',
+  'toolDetailBackStep', 'restoreToolDetailSheet', 'clearDocumentNavigation', 'sheetDismissHandled', 'toolDetailReturnAvailable',
   'messageSessionCurrent', 'attachPreviewFile', 'showSheet', 'confirmOfficeClose', 'backToOfficePreview', 'sheetCanGoBack',
   'sheetGoBack', 'onShellBackTick', 'panelBackStep', 'openToolDetail', 'openToolDetailRaw', 'closeToolDetailRaw'];
 
