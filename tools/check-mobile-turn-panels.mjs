@@ -254,10 +254,10 @@ async function verify(body,view,model) {
     read('MobileSecretDisplay').replaceAll('export ', ''),
     functions(view,'todoSummary'),functions(view,'sameQueuedVersion'),
     ...['queueBody','queueAttachmentKey','queuePreviewable'].map(n=>functions(view,n)),
-    'class Panel{',...['current','thumbnail','toggleThumbnail','startEdit','closeEdit','onItemsChanged','run'].map(n=>member(view,n)),'}',
+    'class Panel{',...['current','thumbnail','toggleThumbnail','startEdit','closeEdit','onItemsChanged','run','queuedCount','steerAll','confirmRemove'].map(n=>member(view,n)),'}',
     'class Shell{',member(body,'todoSubtitle'),...['quoteAction','messageSessionCurrent','returnToParent','changeQueued','agentPanelRoot','agentPanelRows','agentHasChildren','toggleAgentBranch','openRosterChild','openChild','decidePending','locateMessage','clearLocatedMessage'].map(n=>member(body,n)),'}',
     '({Panel,Shell,todoSummary,queueBody,queueAttachmentKey})'
-  ].join('\n')),{Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
+  ].join('\n')),{Light:{DANGER:'danger'},QUEUE_BATCH_BUSY:'batch',Speaker:{ASSISTANT:'assistant'}, TrajectoryKind:{MESSAGE:'message'},PendingKind:{APPROVAL:'approval'},
     buildSubagentRoster,
     TAB_TASKS:'tasks',COMPOSER_INPUT_ID_CONVERSATION:'qa',getContext:()=>null,$r:key=>key,localized:(_,key)=>key.split('_').at(-1),ScrollAlign:{START:'s'},
     ConversationFrame:class { constructor(run){this.run=run;} },setTimeout:()=>1,clearTimeout(){} });
@@ -297,6 +297,53 @@ async function verify(body,view,model) {
 
   const calls=[];
   const q={id:'f',queueOwner:1,placement:'queued',text:'A',editableText:'A'};
+  // A batch is the FIFO snapshot at click time. Every item is checked again before dispatch.
+  assert.ok(body.includes('completedTurn: this.snap.visibleCompletedTurn'));
+  assert.ok(view.includes('this.queuedCount() >= 2') && view.includes('this.steerAll();'));
+  for(const scenario of ['ok','closed','stopped','changed','different-turn','failure','throws','removed','new-owner']){
+    const first={...q,id:'one'};
+    const second={...q,id:'two',editableText:undefined,attachmentRevision:81,attachments:[{name:'one.png'}]};
+    const third={...q,id:'three'};
+    const gate=Promise.withResolvers();
+    const requests=[];
+    const p=Object.assign(new real.Panel(),{
+      items:[first,{...q,id:'ignore',placement:'steering'},second,third],
+      active:true,running:true,completedTurn:3,busy:'',failed:false,
+      async perform(action,row,text){
+        assert.equal(action,'steer'); assert.equal(text,'');
+        requests.push(row.id);
+        if(row===first) return gate.promise;
+        if(scenario==='throws') throw Error('busy');
+        return scenario!=='failure';
+      }
+    });
+    assert.equal(p.queuedCount(),3);
+    p.editItem=first;await p.steerAll();p.editItem=undefined;
+    const batch=p.steerAll();
+    assert.ok(p.busy);
+    await p.steerAll(); await p.run('remove',third);
+    assert.deepEqual(requests,['one']);
+    p.items=[second,third,{...q,id:'new'}];
+    if(scenario==='closed')p.active=false;
+    if(scenario==='stopped')p.running=false;
+    if(scenario==='different-turn')p.completedTurn++;
+    if(scenario==='removed')p.items.shift();
+    if(scenario==='changed')p.items[0]={...second,attachmentRevision:82};
+    if(scenario==='new-owner')p.items[0]={...second,queueOwner:999};
+    gate.resolve(true);
+    await batch;
+    assert.deepEqual(requests,scenario==='ok'?['one','two','three']:
+      (scenario==='throws'||scenario==='failure'?['one','two']:['one']),scenario);
+    if(p.active)assert.equal(p.busy,'');
+    if(scenario==='failure'||scenario==='throws')assert.equal(p.failed,true);
+  }
+  let dialog;
+  const removal = Object.assign(new real.Panel(),{getUIContext:()=>({showAlertDialog:value=>{dialog=value;}})});
+  removal.confirmRemove({...q,attachmentBody:'', attachments:[{name:'one.png'},{name:'two.pdf'}]});
+  assert.equal(dialog.message,'one.png、two.pdf');
+  removal.confirmRemove({...q,attachmentBody:'note',attachments:[{name:sample+'.png'}]});
+  assert.ok(dialog.message.startsWith('note\n') && dialog.message.endsWith('.png'));
+  assert.ok(!dialog.message.includes(sample));
   await verifyQueueAttachments(real,view,q);
   await verifyQueueReturn(real.Panel,view,q);
   const panel=Object.assign(new real.Panel(),{items:[{...q}],active:true, busy:'', running:true,failed:false,
@@ -723,7 +770,12 @@ if(process.argv.includes('--self-test')){
     ['this.busy || this.returnBlocked', 'this.returnBlocked'],
     ['this.returnBlocked = true;', 'this.returnBlocked = false;'],
     ["item.id === original.id && item.placement === 'queued'", 'item.id === original.id'],
-    ['this.onItemsChanged();', '']
+    ['this.onItemsChanged();', ''],
+    ['names.push(maskedDisplay(file.name))','names.push(file.name)'],
+    ["this.queuedCount() >= 2", 'false'],
+    ['this.completedTurn !== turn || !this.current(item)', 'this.completedTurn !== turn'],
+    ["const batch: QueuedItem[] = this.items.filter((item: QueuedItem): boolean => item.placement === 'queued');",
+      'const batch: QueuedItem[] = this.items;']
   ]){
     const mutant=panels.replace(from,to);
     assert.notEqual(mutant,panels,from);

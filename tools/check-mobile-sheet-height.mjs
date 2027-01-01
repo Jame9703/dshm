@@ -36,7 +36,7 @@ function replay(shell) {
     '面板子页未接管关闭回调');
   assert.match(shell, /if \(name !== this\.sheet \|\| name === 'files' \|\| name === 'terminal' \|\| name === 'sessionSchedule'\) \{\s*this\.panelPage = '';/,
     '切换浮窗未清理 panelPage');
-  const names = ['todoSheetHeight', 'backgroundJobOutputKey', 'jobOutputHoldCurrent', 'openBackgroundJobOutput',
+  const names = ['queueSheetHeight', 'todoSheetHeight', 'backgroundJobOutputKey', 'jobOutputHoldCurrent', 'openBackgroundJobOutput',
     'closeBackgroundJobOutput', 'sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
     'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
@@ -232,6 +232,19 @@ function replay(shell) {
   assert.equal(height('sessionFeedback', { keyboardOpen: true }), 620);
   for (const key of ['goal', 'sessionGoal', 'turnQueue', 'officeReveal']) assert.equal(height(key), SheetSize.LARGE);
   ui.keyboardOpen = false;
+  const oldQueue = ui.snap.queued;
+  ui.snap.queued = [{placement:'queued', text:'First'}, {placement:'queued', text:'Second'}];
+  ui.snap.running = true;
+  const batch = height('turnQueue');
+  assert.equal(batch, ui.sheetFrameHeight(false) + 22 + 2 * 94 + 68);
+  ui.snap.queued[0].placement = 'steering';
+  assert.equal(height('turnQueue'), batch - 68);
+  ui.snap.queued[1].attachments = [{kind:'image',previewable:true}];
+  assert.equal(height('turnQueue'), batch - 68 + 61);
+  ui.snap.queued[1].text = 'long message '.repeat(200);
+  assert.equal(height('turnQueue'), 620);
+  ui.snap.queued = oldQueue;
+  ui.snap.running = false;
   for (const key of ['messageSearch', 'turnOutline', 'historyImage', 'sentDocument',
     'changeReview', 'compactPreview']) assert.equal(height(key), SheetSize.LARGE);
   assert.equal(height('messageSearch', {searchPlanHeight: 210}),326);

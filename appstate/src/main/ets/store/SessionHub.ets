@@ -1653,6 +1653,8 @@ export class SessionHub {
   /** turn/end 已到但页面投影可能还差一拍：保持补齐轮询直到最终回答落盘 */
   private turnSettling: boolean = false;
   private runWatchTicks: number = 0;
+  /** 运行态世代：轮次启动、结束或停止后递增，迟到回执不得覆盖当前轮次。 */
+  private runGeneration: number = 0;
 
   /** waterfall 待答项：eventId → 呈现项 id（应答时必须原样带回 eventId） */
   private waterfallEventIds: Map<string, string> = new Map();
@@ -3981,6 +3983,7 @@ export class SessionHub {
 
   /** 记录本轮基线：上一轮最后一条可见内容 + 当前用户提示词。 */
   private captureRunStart(anchor: string): void {
+    this.runGeneration++;
     this.turnSettling = false;
     this.runWatchTicks = 0;
     if (anchor.trim().length > 0) {
@@ -4134,6 +4137,7 @@ export class SessionHub {
     const settled: boolean = this.trajectorySettled();
     const hostQuiet: boolean = found && !selectedRunning;
     if (settled && (this.turnSettling || hostQuiet)) {
+      this.runGeneration++;
       this.running = false;
       this.turnSettling = false;
       this.runAnchor = '';
@@ -4144,6 +4148,7 @@ export class SessionHub {
       } catch (e) { /* 目标刷新失败不影响历史补齐 */ }
     } else if (this.runWatchTicks > 45 && hostQuiet) {
       /* Host 明确不在跑且长时间等不到可确认的最终回答：停止轮询，避免后台空转。 */
+      this.runGeneration++;
       this.running = false;
       this.turnSettling = false;
       this.runAnchor = '';
@@ -4179,6 +4184,7 @@ export class SessionHub {
       } catch (e) { /* 目标读取失败不影响历史刷新 */ }
     }
     if (found) {
+      this.runGeneration++;
       this.running = selectedRunning;
       if (this.running) {
         if (!this.turnSettling) {
@@ -4377,6 +4383,7 @@ export class SessionHub {
       this.fileBrowser?.dispose();
       this.fileBrowser = undefined;
     }
+    this.runGeneration++;
     this.running = false;
     this.turnSettling = false;
     this.runAnchor = '';
@@ -5946,6 +5953,7 @@ export class SessionHub {
            * **判据只认 `kind === 'error'`**：其它取值（含未知的新取值）一律按"正常完成"，
            * 因为把一次正常完成误报成失败会让用户白查一场。
            */
+          this.runGeneration++;
           this.running = false;
           this.turnSettling = true;
           this.startRunWatch();
@@ -8287,11 +8295,14 @@ export class SessionHub {
     if (args === undefined) { return false; }
     const host: number = this.hostRevision;
     const epoch: number = this.followEpoch;
+    const connection: number = this.connectionEpoch;
     const seq: number = this.followLastSeq;
+    const firstRun: boolean = !this.running;
+    const run: number = this.runGeneration;
     const result: RpcResult = await this.conn.call(SUBAGENT_PROMPT_ENDPOINT, args);
     const accepted: boolean = result.ok && subagentPromptAccepted(result.value);
     // 迟到的成功仍可确认原草稿，但不得写入当前会话的运行状态或失败信息。
-    if (host !== this.hostRevision || epoch !== this.followEpoch ||
+    if (host !== this.hostRevision || epoch !== this.followEpoch || connection !== this.connectionEpoch ||
       parent !== this.selectedSubagentParentId || childId !== this.selectedSessionId) {
       return accepted;
     }
@@ -8302,8 +8313,8 @@ export class SessionHub {
       this.notify();
       return false;
     }
-    // 若 follow 已经推进，以实际事件为准，避免快速完成后被迟到的回执重新点亮。
-    if (!this.running && this.followLastSeq === seq) {
+    // 仅未运行的首次提交可乐观启动；当前轮次已结束、被停止或下一轮已启动时以事件为准。
+    if (firstRun && !this.running && this.followLastSeq === seq && run === this.runGeneration) {
       this.captureRunStart(text);
       this.running = true;
       this.startRunWatch();
@@ -8439,6 +8450,10 @@ export class SessionHub {
     mode: PromptMode = PromptMode.QUEUE, staged?: PendingAttachment[]): Promise<boolean> {
     const revision: number = this.hostRevision;
     const scopeHost: string = this.mobileHostId;
+    const follow: number = this.followEpoch;
+    const connection: number = this.connectionEpoch;
+    const firstRun: boolean = !this.running;
+    const run: number = this.runGeneration;
     const archiveHint: string = sessionId === this.selectedSessionId && this.selectedSubagentParentId
       ? this.selectedSubagentParentId : '';
     if (this.archiveBlocksSend(sessionId, archiveHint)) {
@@ -8469,13 +8484,17 @@ export class SessionHub {
     if (accepted && scoped && files.length > 0) {
       this.consumeSubmittedFiles(scopeHost, sessionId, files);
     }
-    if (revision !== this.hostRevision || sessionId !== this.selectedSessionId) {
+    if (revision !== this.hostRevision || sessionId !== this.selectedSessionId ||
+      follow !== this.followEpoch || connection !== this.connectionEpoch) {
       return accepted;
     }
     if (accepted) {
-      this.captureRunStart(text);
-      this.running = true;
-      this.startRunWatch();
+      // 仅未运行的首次提交可乐观启动；运行中排队/插话或过期回执不得重启当前轮次。
+      if (firstRun && !this.running && run === this.runGeneration) {
+        this.captureRunStart(text);
+        this.running = true;
+        this.startRunWatch();
+      }
       // 回执「成功进入收件箱」后即被 Host 回收，因此发送成功后必须消费掉对应回执：
       // 留着它下次再发会被判为未知回执，而用户以为附件还在。
       // 手机作用域已在上面按原主机+原会话精确消费；这里仅保留非手机调用方的原行为。

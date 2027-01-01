@@ -74,7 +74,8 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
   const shellMethods = Array.from(shellMap.values());
   const hubMethods = ['bindMobileHost', 'createSession', 'refreshSessions', 'attachLocalFile',
     'refreshCommands', 'executeCommand', 'refreshGoal', 'createGoal', 'writeGoal', 'consumeSubmittedFiles', 'newPromptId',
-    'sendPrompt', 'archiveBlocksSend', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'flushOutbox']
+    'sendPrompt', 'archiveBlocksSend', 'promptWasQueuedOffline', 'sendPreparedPrompt', 'sendPromptNow', 'sendSubagentPrompt',
+    'captureRunStart', 'flushOutbox']
     .map(n => method(hubSource, n));
   const commandWire = ['projectCommands', 'readString', 'commandsExecutePayload'].map(name =>
     wire.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0]);
@@ -93,7 +94,11 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     util:{Base64Helper:class { async encodeToString(data){return Buffer.from(data).toString('base64');} }},
     setTimeout, clearTimeout, COMPOSER_INPUT_ID_CONVERSATION: 'conversation', TextMenuItemId: MenuItemId,
     ConversationFrame: class { constructor(callback) { this.callback = callback; } }, Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
+    TrajectoryKind: { MESSAGE: 'message' }, Speaker: { SYSTEM: 'system', USER: 'user' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
+    SUBAGENT_PROMPT_ENDPOINT: 'subagentPrompt',
+    subagentPromptPayload: (key, child, mode, text) => ({ key, child, mode, text }),
+    subagentPromptAccepted: value => typeof value?.messageId === 'string' && value.messageId.trim().length > 0,
     GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x?.objective,
     commandsListEndpoint: () => 'catalog', commandsListPayload: agentId => ({ agentId }),
     commandsExecuteEndpoint: () => 'command', COMMANDS_EXECUTE_ENDPOINT: 'command',
@@ -160,6 +165,7 @@ function fixture(classes) {
       case 'getGoal': value = { id: 'g', revision: 1, phase: 'active', objective: 'goal of ' + args.agentId }; break;
       case 'goal': value = { ref: { id: 'g', revision: 1 } }; break;
       case 'prompt': value = { accepted: true }; break;
+      case 'subagentPrompt': value = { messageId: 'msg-' + (events(name).length + 1) }; break;
       default: throw new Error('unexpected endpoint ' + name);
     }
     return perform(name, args, { ok: true, value });
@@ -169,6 +175,11 @@ function fixture(classes) {
       api.activity = new SessionActivity();
       api.attachmentList = [];
       api.running = false;
+      api.turnSettling = false;
+      api.followLastSeq = -1;
+      api.followEpoch = (api.followEpoch ?? 0) + 1;
+      api.runGeneration = (api.runGeneration ?? 0) + 1;
+      api.stopRunWatch();
     }
     api.selectedSessionId = ui.snap.selectedSessionId = id;
     ui.selectComposer(id);
@@ -184,8 +195,12 @@ function fixture(classes) {
     activity: new SessionActivity(),
     mobileHostId: '', hostRevision: 0, selectedSessionId: '', workspaceId: '', defaultWorkspace: '',
     unaryReady: true, controlReady: true, lastError: '', outboxList: [], attachmentList: [], parkedOutboxes: new Map(),
-    followEpoch: 0, conn: { call: rpc }, selectSession: select, snapshot: () => ({ ...api, attachments: api.attachmentList }),
-    stopRunWatch() {}, startRunWatch() {}, captureRunStart() {}, notify() {}, record() {},
+    followEpoch: 0, followLastSeq: -1, connectionEpoch: 0, runGeneration: 0, turnSettling: false,
+    runAnchor: '', runBaselineId: '', runWatchTicks: 0, runWatchTimer: -1, runWatchStarts: 0, runWatchStops: 0,
+    trajectoryList: [], conn: { call: rpc }, selectSession: select, snapshot: () => ({ ...api, attachments: api.attachmentList }),
+    stopRunWatch() { if (this.runWatchTimer !== -1) { this.runWatchTimer = -1; this.runWatchStops++; } },
+    startRunWatch() { if (this.runWatchTimer === -1) { this.runWatchTimer = 1; this.runWatchStarts++; } },
+    scheduleSessionRefresh() {}, notify() {}, record() {},
     mobileReferences: async query => { perform('references', query); return []; },
     refreshAgentPresets: async () => { perform('refreshPresets', []); },
     mobileSkillRows: [],
@@ -2239,6 +2254,212 @@ async function verify(shellSource, hubSource) {
     assert.equal(new Set(requests.map(x => x.key)).size, 2, 'retries must reuse request ids');
     assert.equal(api.outboxList.length, 0);
   }
+  {
+    const { api, events, pause } = make();
+    assert.equal(api.running, false);
+    const release = pause('prompt');
+    const pending = api.sendPrompt('normal first');
+    await nextTurn();
+    assert.equal(events('prompt').length, 1);
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, true);
+    assert.equal(api.runWatchTimer, 1);
+    assert.equal(api.runWatchStarts, 1);
+    assert.equal(api.runAnchor, 'normal first');
+    assert.equal(api.turnSettling, false);
+  }
+  for (const steer of [false, true]) {
+    const { api, events, pause } = make();
+    api.running = true;
+    api.runGeneration = 4;
+    api.runAnchor = 'current turn';
+    api.runBaselineId = 'base-id';
+    api.runWatchTicks = 7;
+    api.startRunWatch();
+    const starts = api.runWatchStarts;
+    const release = pause('prompt');
+    const pending = api.sendPrompt(steer ? 'steer later' : 'queue later', steer);
+    await nextTurn();
+    assert.equal(events('prompt').at(-1).mode, steer ? 'steer' : 'queue');
+    api.running = false;
+    api.turnSettling = true;
+    api.stopRunWatch();
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, false);
+    assert.equal(api.turnSettling, true);
+    assert.equal(api.runAnchor, 'current turn');
+    assert.equal(api.runBaselineId, 'base-id');
+    assert.equal(api.runWatchTicks, 7);
+    assert.equal(api.runWatchStarts, starts);
+    assert.equal(api.runWatchTimer, -1);
+  }
+  {
+    const { api, pause } = make();
+    api.running = true;
+    api.runAnchor = 'first turn';
+    const release = pause('prompt');
+    const pending = api.sendPrompt('queued before next');
+    await nextTurn();
+    api.running = false;
+    api.turnSettling = false;
+    api.captureRunStart('next turn');
+    api.running = true;
+    api.runAnchor = 'next turn';
+    api.runBaselineId = 'next-base';
+    api.runWatchTicks = 3;
+    api.startRunWatch();
+    const starts = api.runWatchStarts;
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, true);
+    assert.equal(api.runAnchor, 'next turn');
+    assert.equal(api.runBaselineId, 'next-base');
+    assert.equal(api.runWatchTicks, 3);
+    assert.equal(api.runWatchStarts, starts);
+  }
+  for (const stillRunning of [true, false]) {
+    const { api, pause } = make();
+    const release = pause('prompt');
+    const pending = api.sendPrompt('stale first');
+    await nextTurn();
+    api.captureRunStart('');
+    api.running = true;
+    api.runAnchor = 'event turn';
+    api.runBaselineId = 'event-base';
+    api.runWatchTicks = 2;
+    const starts = api.runWatchStarts;
+    if (!stillRunning) {
+      api.running = false;
+      api.turnSettling = true;
+      api.stopRunWatch();
+    }
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, stillRunning);
+    assert.equal(api.runAnchor, 'event turn');
+    assert.equal(api.runBaselineId, 'event-base');
+    assert.equal(api.runWatchTicks, 2);
+    assert.equal(api.runWatchStarts, starts);
+  }
+  for (const boundary of ['session', 'roundtrip', 'connection']) {
+    const { api, pause, select } = make();
+    const release = pause('prompt');
+    const pending = api.sendPrompt('old state');
+    await nextTurn();
+    if (boundary === 'session') select('B');
+    if (boundary === 'roundtrip') { select('B'); select('A'); }
+    if (boundary === 'connection') api.connectionEpoch++;
+    api.running = false;
+    api.turnSettling = true;
+    api.runAnchor = 'new state';
+    api.runBaselineId = 'new-base';
+    api.runWatchTicks = 5;
+    const starts = api.runWatchStarts;
+    const run = api.runGeneration;
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, false);
+    assert.equal(api.turnSettling, true);
+    assert.equal(api.runAnchor, 'new state');
+    assert.equal(api.runBaselineId, 'new-base');
+    assert.equal(api.runWatchTicks, 5);
+    assert.equal(api.runWatchStarts, starts);
+    assert.equal(api.runGeneration, run);
+  }
+  {
+    const { api, events, pause } = make();
+    api.mobileAttachmentScoped = true;
+    const submitted = { receiptId: 'receipt-old', name: 'a.txt', bytes: 1, mediaType: 'text/plain' };
+    const later = { receiptId: 'receipt-new', name: 'b.txt', bytes: 1, mediaType: 'text/plain' };
+    api.attachmentList = [submitted];
+    api.running = true;
+    api.runAnchor = 'running turn';
+    api.runWatchTicks = 4;
+    api.startRunWatch();
+    const starts = api.runWatchStarts;
+    const release = pause('prompt');
+    const pending = api.sendPrompt('with delayed receipt');
+    await nextTurn();
+    assert.deepEqual(events('prompt').at(-1).parts, ['with delayed receipt', 'receipt-old']);
+    api.attachmentList = [submitted, later];
+    api.running = false;
+    api.turnSettling = true;
+    api.stopRunWatch();
+    release();
+    assert.equal(await pending, true);
+    assert.deepEqual(api.attachmentList, [later], 'delayed attachment receipt consumes only submitted files');
+    assert.equal(api.running, false);
+    assert.equal(api.turnSettling, true);
+    assert.equal(api.runAnchor, 'running turn');
+    assert.equal(api.runWatchTicks, 4);
+    assert.equal(api.runWatchStarts, starts);
+  }
+  {
+    const { api, events, pause } = make();
+    api.selectedSubagentParentId = 'parent';
+    api.selectedSubagentMode = 'continuable';
+    const release = pause('subagentPrompt');
+    const pending = api.sendPrompt('child first');
+    await nextTurn();
+    assert.equal(events('subagentPrompt')[0].mode, 'queue');
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, true);
+    assert.equal(api.runWatchStarts, 1);
+    assert.equal(api.runAnchor, 'child first');
+  }
+  for (const steer of [false, true]) {
+    const { api, events, pause } = make();
+    api.selectedSubagentParentId = 'parent';
+    api.selectedSubagentMode = 'continuable';
+    api.running = true;
+    api.runAnchor = 'child current';
+    api.runBaselineId = 'child-base';
+    api.runWatchTicks = 6;
+    api.followLastSeq = 9;
+    api.startRunWatch();
+    const starts = api.runWatchStarts;
+    const release = pause('subagentPrompt');
+    const pending = api.sendPrompt(steer ? 'child steer' : 'child queue', steer);
+    await nextTurn();
+    assert.equal(events('subagentPrompt').at(-1).mode, steer ? 'steer' : 'queue');
+    api.running = false;
+    api.turnSettling = true;
+    api.stopRunWatch();
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, false);
+    assert.equal(api.turnSettling, true);
+    assert.equal(api.runAnchor, 'child current');
+    assert.equal(api.runBaselineId, 'child-base');
+    assert.equal(api.runWatchTicks, 6);
+    assert.equal(api.runWatchStarts, starts);
+  }
+  {
+    const { api, pause } = make();
+    api.selectedSubagentParentId = 'parent';
+    api.selectedSubagentMode = 'continuable';
+    const release = pause('subagentPrompt');
+    const pending = api.sendPrompt('child old');
+    await nextTurn();
+    api.connectionEpoch++;
+    api.running = false;
+    api.turnSettling = true;
+    api.runAnchor = 'child new';
+    api.runBaselineId = 'new-base';
+    api.runWatchTicks = 2;
+    const starts = api.runWatchStarts;
+    release();
+    assert.equal(await pending, true);
+    assert.equal(api.running, false);
+    assert.equal(api.turnSettling, true);
+    assert.equal(api.runAnchor, 'child new');
+    assert.equal(api.runBaselineId, 'new-base');
+    assert.equal(api.runWatchTicks, 2);
+    assert.equal(api.runWatchStarts, starts);
+  }
 
   {
     const { ui, events } = make();
@@ -2629,5 +2850,20 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutant, mobile, 'missing composer mutant ' + label);
     await assert.rejects(verify(mutant, hub), assert.AssertionError, 'undetected composer regression ' + label);
   }
+  const promptGuard = 'if (firstRun && !this.running && run === this.runGeneration) {';
+  const subagentGuard = 'if (firstRun && !this.running && this.followLastSeq === seq && run === this.runGeneration) {';
+  for (const [guard, label] of [[promptGuard, 'prompt'], [subagentGuard, 'subagent']]) {
+    assert.ok(hub.includes(guard), 'missing optimistic first-run guard for ' + label);
+    await assert.rejects(verify(mobile, hub.replace(guard, 'if (!this.running) {')),
+      assert.AssertionError, 'undetected late accepted restart for ' + label);
+  }
+  const promptIdentity = 'follow !== this.followEpoch || connection !== this.connectionEpoch';
+  assert.ok(hub.includes(promptIdentity), 'missing send identity guard');
+  await assert.rejects(verify(mobile, hub.replace(promptIdentity, 'false')),
+    assert.AssertionError, 'undetected late accepted identity overwrite');
+  const subagentConnection = 'epoch !== this.followEpoch || connection !== this.connectionEpoch ||';
+  assert.ok(hub.includes(subagentConnection), 'missing subagent connection guard');
+  await assert.rejects(verify(mobile, hub.replace(subagentConnection, 'epoch !== this.followEpoch ||')),
+    assert.AssertionError, 'undetected late subagent connection overwrite');
 }
 console.log('PASS phone drafts, command receipts, upload/plan/prompt/goal order, delayed replies and offline retries');

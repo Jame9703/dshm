@@ -95,10 +95,13 @@ function queuePreviewable(item: QueuedItem, index: number): boolean {
     file?.kind === 'image' && file.previewable === true;
 }
 
+const QUEUE_BATCH_BUSY: string = '\u0000steer-all';
+
 @Component
 export struct MobileQueuePanel {
   @Prop @Watch('onItemsChanged') items: QueuedItem[] = [];
   @Prop running: boolean = false;
+  @Prop completedTurn: number = 0;
   perform: (operation: string, item: QueuedItem, text: string) => Promise<boolean> =
     (_operation: string, _item: QueuedItem, _text: string): Promise<boolean> => Promise.resolve(false);
   returnEdit: (item: QueuedItem, draft: string) => boolean =
@@ -192,10 +195,52 @@ export struct MobileQueuePanel {
     }
   }
 
+  private queuedCount(): number {
+    return this.items.filter((item: QueuedItem): boolean => item.placement === 'queued').length;
+  }
+
+  private async steerAll(): Promise<void> {
+    const batch: QueuedItem[] = this.items.filter((item: QueuedItem): boolean => item.placement === 'queued');
+    if (!this.active || this.busy || this.editItem !== undefined || !this.running || batch.length < 2) { return; }
+    const turn: number = this.completedTurn;
+    this.busy = QUEUE_BATCH_BUSY;
+    this.failed = false;
+    try {
+      for (const item of batch) {
+        if (!this.active || !this.running || this.completedTurn !== turn || !this.current(item)) {
+          if (this.active) { this.failed = true; }
+          return;
+        }
+        const ok: boolean = await this.perform('steer', item, '');
+        if (!ok) {
+          if (this.active) { this.failed = true; }
+          return;
+        }
+        if (!this.active || !this.running || this.completedTurn !== turn) {
+          if (this.active) { this.failed = true; }
+          return;
+        }
+      }
+    } catch (e) {
+      if (this.active) { this.failed = true; }
+    } finally {
+      if (this.active) {
+        this.busy = '';
+        this.onItemsChanged();
+      }
+    }
+  }
+
   private confirmRemove(item: QueuedItem): void {
+    const names: string[] = [];
+    for (const file of item.attachments ?? []) {
+      if (file.name) { names.push(maskedDisplay(file.name)); }
+    }
+    const text = maskedDisplay(queueBody(item));
     this.getUIContext().showAlertDialog({
       title: $r('app.string.mobile_queue_remove_ask'),
-      message: item.text,
+      message: names.length ? [text, names.join('、')].filter((line: string): boolean => !!line).join('\n') :
+        maskedDisplay(item.text),
       primaryButton: { value: $r('app.string.mobile_queue_cancel'), action: (): void => {} },
       secondaryButton: {
         value: $r('app.string.mobile_queue_remove'), fontColor: Light.DANGER,
@@ -347,6 +392,25 @@ export struct MobileQueuePanel {
         .scrollBar(BarState.Auto)
       } else {
         Text($r('app.string.mobile_queue_empty')).fontColor(Light.TEXT_SECONDARY).fontSize(14).layoutWeight(1)
+      }
+      if (this.editItem === undefined && this.running && this.queuedCount() >= 2) {
+        MobileSheetActions({ actionHeight: 46 }) {
+          Button() {
+            if (this.busy === QUEUE_BATCH_BUSY) {
+              LoadingProgress().width(20).height(20).color(Color.White)
+            } else {
+              Text($r('app.string.mobile_queue_steer_all'))
+                .fontSize(15).fontWeight(600).fontColor(Color.White)
+            }
+          }
+          .width('100%')
+          .height(46)
+          .padding(0)
+          .enabled(!this.busy)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+          .systemMaterial(actionButtonMaterial(accentTint()))
+          .onClick((): void => { this.steerAll(); })
+        }
       }
     }
     .width('100%')

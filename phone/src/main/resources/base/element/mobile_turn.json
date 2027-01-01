@@ -84,6 +84,10 @@
       "value": "插话"
     },
     {
+      "name": "mobile_queue_steer_all",
+      "value": "全部插话"
+    },
+    {
       "name": "mobile_queue_edit",
       "value": "编辑"
     },

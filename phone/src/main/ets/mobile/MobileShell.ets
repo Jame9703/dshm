@@ -14601,6 +14601,23 @@ export struct MobileShell {
     this.showSheet(name);
   }
 
+  private queueSheetHeight(): number {
+    const max = 620;
+    let height = this.sheetFrameHeight(false) + 22;
+    let queued = 0;
+    for (const item of this.snap.queued) {
+      if (item.placement === 'queued') { queued++; }
+      // 消息操作行和内边距、正文、附件，最后给多条消息的操作栏留出位置。
+      height += 72 + this.sheetLines(item.attachmentBody ?? item.text, 15, 64, 20) * 22;
+      for (const file of item.attachments ?? []) {
+        height += file.kind === 'image' && file.previewable ? 61 : 51;
+      }
+      if (height >= max) { return max; }
+    }
+    if (queued > 1 && this.snap.running && !this.stopPending) { height += 68; }
+    return Math.min(max, Math.max(268, height));
+  }
+
   private queuedFileCount(): number {
     let count = 0;
     for (const item of this.snap.queued) { count += item.attachments?.length ?? 0; }
@@ -14643,6 +14660,10 @@ export struct MobileShell {
       return false;
     }
     if (action === 'steer' && this.snap.running && item.placement === 'queued') {
+      const live = this.hub.snapshot();
+      if (!this.featureSheetVisible || this.sheetDismissing || !this.appForegroundActive || this.stopPending ||
+        !live.running || !live.connected || live.visibleCompletedTurn !== this.snap.visibleCompletedTurn ||
+        live.subagentReadOnly || this.archiveSendBlocked()) { return false; }
       return this.hub.steerQueuedItem(item.id, item);
     }
     if (action === 'remove') {
@@ -33170,7 +33191,7 @@ export struct MobileShell {
       : this.sheet === 'sentDocument' ? SheetSize.LARGE
       : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
       : this.sheet === 'changeReview' ? SheetSize.LARGE
-      : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
+      : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : this.queueSheetHeight())
       : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 :
         (this.terminalAgentsVisible ? 340 : 292) + (this.terminalCleanupVisible ? 52 : 0))
       : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
@@ -33472,7 +33493,8 @@ export struct MobileShell {
         })
       } else if (this.sheet === 'turnQueue') {
         MobileQueuePanel({
-          items: this.snap.queued, running: this.snap.running,
+          items: this.snap.queued, running: this.snap.running && !this.stopPending,
+          completedTurn: this.snap.visibleCompletedTurn,
           loadThumbnail: (item: QueuedItem, index: number): Promise<string> => this.queuedThumbnail(item, index),
           returnEdit: (item: QueuedItem, draft: string): boolean => this.returnQueuedEdit(item, draft),
           perform: (operation: string, item: QueuedItem, text: string): Promise<boolean> => this.changeQueued(operation, item, text)
