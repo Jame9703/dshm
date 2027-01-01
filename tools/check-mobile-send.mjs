@@ -2681,6 +2681,90 @@ async function verify(shellSource, hubSource) {
     assert.equal(ui.homeInput.text, 'host preset draft', 'original host preset draft text must survive');
     assert.equal(ui.homeInput.agentPreset, 'ptc', 'original host preset draft selection must survive');
   }
+  {
+    const liveBusy = defaultSteer => {
+      const f = make();
+      const { ui, api } = f;
+      ui.detailOpen = true;
+      ui.busySendSteers = () => defaultSteer;
+      api.running = true;
+      api.unaryReady = true;
+      api.runAnchor = 'live busy turn';
+      api.runBaselineId = 'live-base';
+      api.runWatchTicks = 3;
+      api.mobileAttachmentScoped = true;
+      Object.assign(ui.snap, { phase: 'live', running: true, connected: true });
+      return f;
+    };
+    const receipt = id => ({ receiptId: id, name: id + '.txt', bytes: 1, mediaType: 'text/plain' });
+    const send = async (ui, text, ...args) => {
+      ui.sessionInput.edit(text);
+      await ui.sendDraft(...args);
+    };
+    for (const [label, defaultSteer, args, expected] of [
+      ['default queue', false, [], 'queue'],
+      ['default steer', true, [], 'steer'],
+      ['forced queue against default steer', true, [false], 'queue'],
+      ['forced steer against default queue', false, [true], 'steer']
+    ]) {
+      const { ui, api, events } = liveBusy(defaultSteer);
+      const attached = receipt('attach-' + expected + (args.length > 0 ? '-forced' : '-default'));
+      api.attachmentList = [attached];
+      await send(ui, 'busy ' + label, ...args);
+      assert.equal(events('prompt').length, 1, label + ' must send one prompt');
+      const request = events('prompt')[0];
+      assert.equal(request.mode, expected, label + ' must use ' + expected);
+      assert.ok(request.parts[0].includes('busy ' + label), label + ' must keep prompt text');
+      assert.ok(request.parts.includes(attached.receiptId), label + ' must carry attachment receipt');
+      assert.equal(api.running, true, label + ' must keep live running turn');
+      assert.equal(ui.sending, false, label + ' must release send lock');
+      assert.equal(ui.sessionInput.text, '', label + ' accepted send must clear draft');
+    }
+    for (const [label, defaultSteer, forced, expected] of [
+      ['forced queue then normal send', true, false, 'steer'],
+      ['forced steer then normal send', false, true, 'queue']
+    ]) {
+      const { ui, api, events } = liveBusy(defaultSteer);
+      await send(ui, 'first ' + label, forced);
+      assert.equal(events('prompt').length, 1, label + ' override must send once');
+      assert.equal(events('prompt')[0].mode, forced ? 'steer' : 'queue', label + ' override must use forced mode');
+      await send(ui, 'second ' + label);
+      assert.equal(events('prompt').length, 2, label + ' normal follow-up must send once');
+      assert.equal(events('prompt')[1].mode, expected, label + ' must return to default mode');
+      assert.ok(events('prompt')[1].parts[0].includes('second ' + label), label + ' follow-up must keep prompt text');
+      assert.equal(api.running, true, label + ' must stay running');
+      assert.equal(ui.sending, false, label + ' must release lock between sends');
+      assert.equal(ui.sessionInput.text, '', label + ' follow-up success must clear draft');
+    }
+    for (const [label, defaultSteer, forced, expected] of [
+      ['forced queue failure', true, false, 'queue'],
+      ['forced steer failure', false, true, 'steer']
+    ]) {
+      const { ui, api, events, hooks } = liveBusy(defaultSteer);
+      const attached = receipt('retain-' + expected);
+      api.attachmentList = [attached];
+      hooks.set('prompt', () => failure);
+      await send(ui, 'keep ' + label, forced);
+      assert.equal(events('prompt').length, 1, label + ' must attempt once');
+      assert.equal(events('prompt')[0].mode, expected, label + ' must keep override mode');
+      assert.deepEqual(Array.from(events('prompt')[0].parts.slice(1)), [attached.receiptId],
+        label + ' must include attachment receipt');
+      assert.equal(ui.sessionInput.text, 'keep ' + label, label + ' must preserve draft text');
+      assert.equal(api.attachmentList.length, 1, label + ' must retain attachment');
+      assert.equal(api.attachmentList[0], attached, label + ' must retain same attachment');
+      assert.equal(ui.sending, false, label + ' must release send lock');
+      assert.equal(api.running, true, label + ' must keep running turn');
+      assert.ok(ui.notice.length > 0, label + ' must report send failure');
+      hooks.clear();
+      await ui.sendDraft();
+      assert.equal(events('prompt').length, 2, label + ' retry must send once');
+      assert.equal(events('prompt')[1].mode, defaultSteer ? 'steer' : 'queue',
+        label + ' retry normal send must follow default');
+      assert.deepEqual(Array.from(events('prompt')[1].parts.slice(1)), [attached.receiptId],
+        label + ' retry must keep attachment receipt');
+      assert.equal(ui.sessionInput.text, '', label + ' retry success must clear draft');
+    }
+  }
 }
 
 await verify(mobile, hub);
@@ -2865,5 +2949,18 @@ if (process.argv.includes('--self-test')) {
   assert.ok(hub.includes(subagentConnection), 'missing subagent connection guard');
   await assert.rejects(verify(mobile, hub.replace(subagentConnection, 'epoch !== this.followEpoch ||')),
     assert.AssertionError, 'undetected late subagent connection overwrite');
+  const steerExpr = 'steerOnce ?? this.busySendSteers()';
+  assert.ok(method(mobile, 'sendDraft').includes(steerExpr), 'missing single-shot steer expression');
+  for (const [replacement, label] of [
+    ['this.busySendSteers()', 'ignored override'],
+    ['steerOnce || this.busySendSteers()', 'forced queue fell back to default'],
+    ['steerOnce ?? false', 'lost default steer'],
+    ['((steerOnce !== undefined) && (this.busySendSteers = () => !!steerOnce), steerOnce ?? this.busySendSteers())',
+      'override persisted into later sends']
+  ]) {
+    const mutant = mobile.replace(steerExpr, replacement);
+    assert.notEqual(mutant, mobile, 'missing steer mutant anchor ' + label);
+    await assert.rejects(verify(mutant, hub), assert.AssertionError, 'undetected steer regression ' + label);
+  }
 }
 console.log('PASS phone drafts, command receipts, upload/plan/prompt/goal order, delayed replies and offline retries');

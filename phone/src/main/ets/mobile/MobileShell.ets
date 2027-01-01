@@ -671,7 +671,7 @@ class MobileEffortTranslateUpdater extends AttributeUpdater<RowAttribute> {
 /** 按键只影响输入行。按钮材质与弹簧动画仅在可发送状态变化时更新。 */
 @Component
 struct ConversationSendButton {
-  @Prop running: boolean = false;
+  @Prop @Watch('dismissChoices') running: boolean = false;
   @Prop steer: boolean = false;
   @Prop pausing: boolean = false;
   @Prop ready: boolean = false;
@@ -680,6 +680,64 @@ struct ConversationSendButton {
   @Prop composerExpanded: boolean = true;
   onControlTouch: (event: TouchEvent) => void = (_event: TouchEvent): void => {};
   submit: () => void = (): void => {};
+  prepareChoice: () => ((steer: boolean) => void) | undefined = () => undefined;
+  @State private choicesVisible: boolean = false;
+  private choice?: (steer: boolean) => void;
+  private held: boolean = false;
+
+  private dismissChoices(): void {
+    this.choicesVisible = false;
+    this.choice = undefined;
+  }
+
+  private openChoices(): void {
+    this.held = true;
+    if (!this.running || !this.ready || this.pausing || this.choicesVisible) { return; }
+    this.choice = this.prepareChoice();
+    this.choicesVisible = this.choice !== undefined;
+  }
+
+  private choose(steer: boolean): void {
+    const send = this.choice;
+    this.dismissChoices();
+    if (send && this.running && this.ready && !this.pausing) { send(steer); }
+  }
+
+  @Builder
+  SendOption(steer: boolean) {
+    Row({ space: 12 }) {
+      SymbolGlyph(steer ? $r('sys.symbol.arrow_up') : $r('sys.symbol.clock'))
+        .fontSize(18).fontColor([Light.TEXT])
+      Text(steer ? $r('app.string.mobile_send_once_steer') : $r('app.string.mobile_send_once_queue'))
+        .fontSize(15).fontColor(Light.TEXT).fontWeight(500)
+    }
+    .width('100%').height(48).padding({ left: 16, right: 16 }).borderRadius(15)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .focusOnTouch(false).accessibilityGroup(true)
+    .onClick((): void => { this.choose(steer); })
+  }
+
+  @Builder
+  SendOptions() {
+    Column() {
+      this.SendOption(false)
+      this.SendOption(true)
+    }.width(168).padding(5)
+  }
+
+  private choiceOptions(): CustomPopupOptions {
+    const options: CustomPopupOptions = {
+      builder: (): void => this.SendOptions(),
+      placement: Placement.TopRight, radius: 20, targetSpace: 6,
+      enableArrow: false, autoCancel: true, focusable: false, keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
+      systemMaterial: adaptiveMaterial(false, Light.GLASS_SHADE),
+      onStateChange: (event: PopupStateChangeParam): void => {
+        if (!event.isVisible) { this.dismissChoices(); }
+      }
+    };
+    if (!options.systemMaterial) { options.popupColor = Light.CARD_STRONG; }
+    return options;
+  }
 
   build() {
     if (this.running) {
@@ -692,8 +750,17 @@ struct ConversationSendButton {
           .backgroundColor(Color.Transparent)
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
           .focusOnTouch(false)
-          .onTouch((event: TouchEvent): void => { this.onControlTouch(event); })
-          .onClick((): void => { if (this.ready && this.running && !this.pausing) { this.submit(); } })
+          .accessibilityDescription($r('app.string.mobile_send_once_hint'))
+          .onTouch((event: TouchEvent): void => {
+            if (event.type === TouchType.Down) { this.held = false; }
+            this.onControlTouch(event);
+          })
+          .priorityGesture(LongPressGesture({ duration: 460, repeat: false })
+            .onAction((): void => { this.openChoices(); }))
+          .onClick((): void => {
+            if (!this.held && !this.choicesVisible && this.ready && this.running && !this.pausing) { this.submit(); }
+          })
+          .bindPopup(this.choicesVisible, this.choiceOptions())
       }
     } else {
       Button({ type: ButtonType.Circle }) {
@@ -8446,7 +8513,31 @@ export struct MobileShell {
     }
   }
 
-  private async sendDraft(): Promise<void> {
+  /** 长按时绑定当前草稿。菜单打开后换轮、换会话、修改文字或附件均不代发。 */
+  private prepareBusySend(): ((steer: boolean) => void) | undefined {
+    const key = this.composerKey;
+    const generation = this.connectGeneration;
+    const turn = this.snap.visibleCompletedTurn;
+    const draft = this.sessionInput;
+    const version = draft.version;
+    const attachments = this.hub.mobileAttachmentDraftRevision();
+    const current = (): boolean => {
+      const live = this.hub.snapshot();
+      return this.appForegroundActive && !this.sheet && !this.pendingSheetVisible && !this.stopPending &&
+        !this.sending && !this.attachBusy && !this.planSwitchBusy && !this.sessionMissingAttachments &&
+        this.messageSessionCurrent(key, generation) && this.sessionInput === draft && draft.version === version &&
+        this.hub.mobileAttachmentDraftRevision() === attachments && !this.archiveSendBlocked() &&
+        live.connected && live.running && this.snap.running && live.visibleCompletedTurn === turn &&
+        this.snap.visibleCompletedTurn === turn && !live.subagentReadOnly &&
+        (!live.subagentParentId || live.subagentMode === 'continuable');
+    };
+    if (!current() || draft.text.trimStart().startsWith('/')) { return undefined; }
+    return (steer: boolean): void => {
+      if (current()) { this.sendDraft(steer).catch((_err: Object) => {}); }
+    };
+  }
+
+  private async sendDraft(steerOnce?: boolean): Promise<void> {
     if (this.planSwitchBusy) { return; }
     if (this.sessionInput.restoredNeedsAttachments) { return; }
     if (this.dictation !== undefined && this.dictationActive()) {
@@ -8581,7 +8672,7 @@ export struct MobileShell {
         this.archiveSendBlocked()) {
         return;
       }
-      const ok: boolean = await this.hub.sendPrompt(promptText, this.busySendSteers(), input.promptId(this.hub, attachments));
+      const ok: boolean = await this.hub.sendPrompt(promptText, steerOnce ?? this.busySendSteers(), input.promptId(this.hub, attachments));
       // Match WebUI's own-input landing. A later touch or navigation always owns the viewport.
       if (ok && this.detailOpen && !this.detailAtBottom && !this.detailScrolling && !this.historyTouch &&
         motion === this.historyMotion && input === this.sessionInput && version === input.version &&
@@ -23846,6 +23937,7 @@ export struct MobileShell {
             ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments && !this.planSwitchBusy,
             tint: this.systemAccentTint(),
             onControlTouch: (event: TouchEvent): void => { this.onComposerControlTouch(false, event); },
+            prepareChoice: () => this.prepareBusySend(),
             submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }
           })
           this.ConversationStopButton()

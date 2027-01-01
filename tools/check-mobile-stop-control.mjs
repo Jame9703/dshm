@@ -316,6 +316,46 @@ function verifyTimer() {
   assert.equal(clock.seconds,0);
   assert.equal(next,undefined);
 }
+function checkOneShot(page) {
+  const surface = page.slice(page.indexOf('struct ConversationSendButton {'),page.indexOf('struct MobileAttachmentPreview {'));
+  assert.ok(surface.includes('LongPressGesture({ duration: 460, repeat: false })'));
+  assert.ok(surface.includes('!this.held && !this.choicesVisible'));
+  assert.ok(surface.includes('focusable: false') && surface.includes('systemMaterial: adaptiveMaterial('));
+  const code = ['class Host {', method(page,'prepareBusySend'), '}', 'class Control {',
+    ...['openChoices','dismissChoices','choose'].map(name=>method(surface,name)), '} ({Host,Control})'].join('\n');
+  const {Host,Control}=runInNewContext(stripTypeScriptTypes(code));
+  const setup=()=>{
+    const calls=[];
+    const live={connected:true,running:true,visibleCompletedTurn:7};
+    const host=Object.assign(new Host(),{appForegroundActive:true,composerKey:'a',connectGeneration:1,
+      sessionInput:{version:4,text:'draft'},snap:{...live},revision:2,archiveSendBlocked:()=>false,
+      hub:{snapshot:()=>live,mobileAttachmentDraftRevision:()=>host.revision},
+      messageSessionCurrent:(key,gen)=>key===host.composerKey && gen===host.connectGeneration,
+      sendDraft:async steer=>{calls.push(steer);}});
+    const btn=Object.assign(new Control(),{ready:true,running:true,prepareChoice:()=>host.prepareBusySend()});
+    return {calls,live,host,btn};
+  };
+  for(const steer of [true,false]){
+    const {calls,btn}=setup();
+    btn.openChoices();
+    assert.equal(btn.held,true);
+    assert.equal(btn.choicesVisible,true);
+    assert.equal(calls.length,0);
+    btn.choose(steer); btn.choose(!steer);
+    assert.deepEqual(calls,[steer]);
+  }
+  for(const invalidate of [f=>f.btn.dismissChoices(),f=>f.host.revision++,f=>f.host.sessionInput.version++,
+    f=>f.host.sessionInput={...f.host.sessionInput},f=>f.live.visibleCompletedTurn++,f=>f.live.running=false,
+    f=>f.live.connected=false,f=>f.host.stopPending=true,f=>f.host.connectGeneration++,f=>f.host.composerKey='b',
+    f=>f.host.archiveSendBlocked=()=>true,f=>f.host.appForegroundActive=false,f=>f.host.pendingSheetVisible=true]){
+    const f=setup(); f.btn.openChoices(); invalidate(f); f.btn.choose(true); assert.equal(f.calls.length,0);
+  }
+  const command=setup();
+  command.host.sessionInput.text=' /plan';
+  command.btn.openChoices();
+  assert.equal(command.btn.choicesVisible,false);
+}
+checkOneShot(shell);
 verifyTimer();
 verifyHelp(shell);
 await usageTest(client);

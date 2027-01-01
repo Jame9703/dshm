@@ -1313,7 +1313,7 @@ async function main() {
       },
       {
         label: '加号浮层菜单收起不复位可见态',
-        shell: shell.replace('if (!event.isVisible) {', 'if (event.isVisible) {'),
+        shell: shell.replace('if (!event.isVisible) {\n          if (home)', 'if (event.isVisible) {\n          if (home)'),
         dictation: dictationSource,
         strings: stringsRaw,
       },

@@ -553,7 +553,9 @@ await verifyPlanSwitch(shell);
 await verify(hub, activity);
 if (process.argv.includes('--self-test')) {
   for (const guard of ['this.planSwitchAccepted && ', 'effective === wanted || ', '!this.planSwitchBusy &&']) {
-    const mutant = shell.replace(guard,'');
+    const start = guard === '!this.planSwitchBusy &&' ? shell.indexOf('  private canSwitchPlan()') : 0;
+    assert.ok(start >= 0);
+    const mutant = shell.slice(0, start) + shell.slice(start).replace(guard,'');
     assert.notEqual(mutant,shell);
     await assert.rejects(verifyPlanSwitch(mutant),assert.AssertionError,guard);
   }

@@ -229,6 +229,18 @@
     {
       "name": "mobile_interrupted_goal",
       "value": "查看当前目标"
+    },
+    {
+      "name": "mobile_send_once_queue",
+      "value": "排队发送"
+    },
+    {
+      "name": "mobile_send_once_steer",
+      "value": "插话发送"
+    },
+    {
+      "name": "mobile_send_once_hint",
+      "value": "长按选择本次发送方式"
     }
   ]
 }
