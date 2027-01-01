@@ -21,9 +21,9 @@ function take(source, name, method = false) {
   return part[0];
 }
 
-function compile(impl, hubImpl = hub) {
+function compile(impl, hubImpl = hub, aliasImpl = aliases) {
   const code = [
-    ...aliases.match(/^export const WORKSPACE_FILES_\w+_ENDPOINT:.*$/gm),
+    ...aliasImpl.match(/^export const WORKSPACE_FILES_\w+_ENDPOINT:.*$/gm),
     wire.match(/^export const WORKSPACE_ROOT_REQUEST_PATH:.*$/m)[0], json,
     ...['workspaceListPayload', 'workspaceListEndpoint', 'workspaceEntryName', 'projectWorkspaceListing',
       'workspaceReadPayload', 'workspaceReadEndpoint', 'workspaceReadAllPayload', 'workspaceReadAllEndpoint',
@@ -34,9 +34,10 @@ function compile(impl, hubImpl = hub) {
     take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
     ...['confirmFileMention', 'fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
-      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths']
+      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
+      'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
-    '}', '({ Hub, workspaceDocumentPath })'
+    '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
@@ -73,7 +74,7 @@ function pageHost(Hub, name, input, mobile = true) {
 }
 
 function fixture(Hub) {
-  const calls = [], watches = [], uploads = [], uploadArgs = [], hooks = new Map();
+  const calls = [], endpoints = [], watches = [], uploads = [], uploadArgs = [], hooks = new Map();
   const rows = Array.from({ length: 250 }, (_, i) => 'text-' + (i + 1));
   const raw = { projections: { values: { workingDirectory: '/sandbox/project' } } };
   const host = {
@@ -86,6 +87,7 @@ function fixture(Hub) {
     async call(endpoint, args) {
       const name = endpoint.split('/').pop();
       calls.push({ name, ...JSON.parse(JSON.stringify(args)) });
+      endpoints.push(endpoint);
       const override = hooks.get(name);
       if (override) return override(args);
       const { path, range } = args;
@@ -115,7 +117,7 @@ function fixture(Hub) {
     }
   };
   const api = Object.assign(new Hub(), {
-    conn: host, mobileHostId: 'local', mobileAttachmentScoped: true, hostRevision: 1,
+    conn: host, mobileHostId: 'local', mobileAttachmentScoped: true, hostRevision: 1, connectionEpoch: 1,
     selectedSessionId: 's', unaryReady: true, sessions: [{ id: 's', cwd: '/old', raw }], trajectoryList: [],
     outboxList: [], parkedOutboxes: new Map(), stopRunWatch() {}, notify() {},
     attachLocalFile(name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument) {
@@ -124,7 +126,7 @@ function fixture(Hub) {
       return { ok: true };
     }
   });
-  return { api, host, hooks, calls, raw, watches, uploads, uploadArgs };
+  return { api, host, hooks, calls, endpoints, raw, watches, uploads, uploadArgs };
 }
 
 function textHost(Hub, input, legacy = false) {
@@ -310,8 +312,779 @@ async function verifyHtmlFirstPage(Hub) {
   assert.equal(stale.calls.filter(call => call.name === 'read').length, before);
 }
 
-async function verify(impl = browser, hubImpl = hub) {
-  const { Hub, workspaceDocumentPath } = compile(impl, hubImpl);
+
+const SEARCH_EXCLUDED = ['.git', '.hg', '.next', '.pnpm-store', '.svn', '.turbo', '.yarn', 'build', 'coverage',
+  'dist', 'node_modules', '.DS_Store', '.Spotlight-V100', '.Trashes', '.fseventsd', 'Thumbs.db', 'desktop.ini',
+  '$RECYCLE.BIN', 'System Volume Information'];
+
+async function searchFixture(Hub) {
+  const f = fixture(Hub);
+  await f.api.openWorkspace('s');
+  f.calls.length = 0;
+  f.endpoints.length = 0;
+  return f;
+}
+
+function searchReply(paths, incomplete = false, truncated = false) {
+  return ok({ matches: paths.map(item => typeof item === 'string' ? { path: item, type: 'file' } : item),
+    incomplete, truncated });
+}
+
+async function verifySearch(Hub, Browser) {
+  const f = await searchFixture(Hub);
+  f.hooks.set('search', () => searchReply([
+    { path: 'src/index.ts', type: 'file' }, { path: 'src', type: 'directory' },
+    { path: 'docs/index.ts', type: 'file' }, { path: 'src/index.ts', type: 'file' },
+    { path: 'src/index.ts', type: 'directory' }, { path: '团队/2026 汇总.txt', type: 'file' }
+  ], true, false));
+  const page = await f.api.fileBrowser.search('  index  ', false, true);
+  assert.ok(page, '合法搜索应返回结果页');
+  assert.equal(f.endpoints.at(-1), 'workspaceFiles/search', '必须调用新搜索端点别名');
+  assert.deepEqual(f.calls, [{
+    name: 'search', workspaceFileScopeId: 's',
+    request: { query: 'index', excludedPaths: SEARCH_EXCLUDED, includeHidden: false, respectGitignore: true }
+  }], '搜索请求必须携带 scope、裁剪后的查询、默认排除项和两个开关');
+  assert.deepEqual(Object.keys(page).sort(), ['incomplete', 'matches', 'truncated'], 'WorkspaceSearchPage 字段必须完整');
+  assert.equal(page.incomplete, true);
+  assert.equal(page.truncated, false);
+  const nodes = Array.from(page.matches).map(n => ({
+    name: n.name, path: n.path, kind: n.kind, size: n.size, modifiedAt: n.modifiedAt,
+    loaded: n.loaded, children: Array.from(n.children).length, deliverable: n.deliverable
+  }));
+  assert.deepEqual(nodes, [
+    { name: 'index.ts', path: 'src/index.ts', kind: 'file', size: 0, modifiedAt: 0, loaded: false, children: 0, deliverable: false },
+    { name: 'src', path: 'src', kind: 'directory', size: 0, modifiedAt: 0, loaded: false, children: 0, deliverable: false },
+    { name: 'index.ts', path: 'docs/index.ts', kind: 'file', size: 0, modifiedAt: 0, loaded: false, children: 0, deliverable: false },
+    { name: '2026 汇总.txt', path: '团队/2026 汇总.txt', kind: 'file', size: 0, modifiedAt: 0, loaded: false, children: 0, deliverable: false }
+  ], '同名不同路径保留、重复路径去重、目录与文件类型正确');
+  assert.ok(!f.calls.some(c => c.name !== 'search'), '搜索不得列表、stat 或读取正文');
+
+  // 空结果与截断/不完整标志原样透传；重复查询各自发 RPC，不缓存查询内容。
+  f.hooks.set('search', () => ok({ matches: [], incomplete: false, truncated: true }));
+  const empty = await f.api.fileBrowser.search('none', false, false);
+  assert.deepEqual(Array.from(empty.matches), [], '空匹配返回空数组');
+  assert.equal(empty.incomplete, false);
+  assert.equal(empty.truncated, true);
+  assert.equal(f.calls.at(-1).request.respectGitignore, false);
+
+  // 隐藏路径：客户端在 includeHidden=false 时再过滤一次，包含多级隐藏与点前缀。
+  const hidden = await searchFixture(Hub);
+  const hiddenEntries = [
+    { path: '.env', type: 'file' }, { path: '.config/settings.json', type: 'file' },
+    { path: 'src/.secret.ts', type: 'file' }, { path: '..hidden', type: 'file' },
+    { path: 'src/visible.ts', type: 'file' }, { path: 'src/..', type: 'file' }
+  ];
+  hidden.hooks.set('search', () => ok({ matches: hiddenEntries, incomplete: false, truncated: false }));
+  const visiblePage = await hidden.api.fileBrowser.search('x', false, true);
+  assert.deepEqual(Array.from(visiblePage.matches).map(n => n.path), ['src/visible.ts'], '关闭隐藏时过滤全部点段');
+  assert.equal(hidden.calls.at(-1).request.includeHidden, false);
+  hidden.hooks.set('search', () => ok({ matches: hiddenEntries, incomplete: false, truncated: false }));
+  const allPage = await hidden.api.fileBrowser.search('x', true, false);
+  assert.deepEqual(Array.from(allPage.matches).map(n => n.path),
+    ['.env', '.config/settings.json', 'src/.secret.ts', '..hidden', 'src/visible.ts'], '开启隐藏时允许点段但不允许越界');
+  assert.equal(hidden.calls.at(-1).request.includeHidden, true);
+  assert.equal(hidden.calls.at(-1).request.respectGitignore, false);
+
+  // 路径与类型校验：根外、绝对路径、穿越、编码、控制字符、超长与未知类型全部丢弃。
+  const invalid = await searchFixture(Hub);
+  const badPaths = ['', ' ', '../escape.txt', 'a/../../escape', '/etc/hosts', 'C:/Windows/win.ini', 'a\\b.txt',
+    'a//b.txt', 'a/./b.txt', 'a/../b.txt', '~/secret', 'a\u0000b', 'a\u202eb', ' a.txt', 'a.txt ', 'a.',
+    'a/', 'a:b', 'x'.repeat(4097)];
+  const badEntries = [null, 'bad', 7, {}, { type: 'file' }, { path: 8, type: 'file' },
+    { path: 'valid/unsupported', type: 'symlink' }, { path: 'valid/other', type: 'other' },
+    ...badPaths.map(path => ({ path, type: 'file' }))];
+  invalid.hooks.set('search', () => ok({ matches: [
+    ...badEntries, { path: 'valid/ok.txt', type: 'file' }, { path: 'valid/dir', type: 'directory' }
+  ], incomplete: false, truncated: false }));
+  const filtered = await invalid.api.fileBrowser.search('x', true, true);
+  assert.deepEqual(Array.from(filtered.matches).map(n => n.kind + ':' + n.path),
+    ['file:valid/ok.txt', 'directory:valid/dir'], '跳过非法路径与未知类型而不中断');
+  assert.ok(!invalid.calls.some(c => c.name !== 'search'), '过滤非法命中不得触碰其他端点');
+
+  // scope 与实例有效性：空 scope、失效实例、已关闭实例都不得发出 RPC。
+  const scopeFixture = fixture(Hub);
+  const emptyScope = new Browser(scopeFixture.host, '', '/sandbox/project', () => true, () => {}, () => [], true);
+  assert.equal(await emptyScope.search('a', false, true), undefined, '空 scope 不得搜索');
+  const inactive = new Browser(scopeFixture.host, 's', '/sandbox/project', () => false, () => {}, () => [], true);
+  assert.equal(await inactive.search('a', false, true), undefined, '失效实例不得搜索');
+  const disposedBrowser = new Browser(scopeFixture.host, 's', '/sandbox/project', () => true, () => {}, () => [], true);
+  disposedBrowser.dispose();
+  assert.equal(await disposedBrowser.search('a', false, true), undefined, '关闭实例不得搜索');
+  assert.equal(scopeFixture.calls.length, 0, '非法 scope 或失效实例不得发出 RPC');
+
+  // 空查询、控制字符与超长查询直接拒绝。
+  const qf = await searchFixture(Hub);
+  qf.hooks.set('search', () => ok({ matches: [], incomplete: false, truncated: false }));
+  for (const query of ['', '   ', '\t\n', 'a\u0000b', 'a\nb', 'a\u007fb', 'a\u009fb', 'x'.repeat(4097)]) {
+    assert.equal(await qf.api.fileBrowser.search(query, false, true), undefined, '无效查询必须拒绝');
+  }
+  assert.equal(qf.calls.length, 0, '无效查询不得发出搜索 RPC');
+  const maxQuery = 'y'.repeat(4096);
+  assert.ok(await qf.api.fileBrowser.search(maxQuery, false, true), '4096 字符边界允许');
+  assert.equal(qf.calls.at(-1).request.query, maxQuery);
+
+  // 过期搜索：后发先至时旧结果必须丢弃；上下文变化或关闭实例也使在途搜索失效。
+  const sf = await searchFixture(Hub);
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  let searchCalls = 0;
+  sf.hooks.set('search', () => (++searchCalls === 1 ? first.promise : second.promise));
+  const older = sf.api.fileBrowser.search('old', false, true);
+  const newer = sf.api.fileBrowser.search('new', true, false);
+  assert.equal(sf.calls.filter(c => c.name === 'search').length, 2);
+  second.resolve(ok({ matches: [{ path: 'new.txt', type: 'file' }], incomplete: false, truncated: true }));
+  const newerPage = await newer;
+  assert.deepEqual(Array.from(newerPage.matches).map(n => n.path), ['new.txt']);
+  assert.equal(newerPage.truncated, true);
+  first.resolve(ok({ matches: [{ path: 'old.txt', type: 'file' }], incomplete: false, truncated: false }));
+  assert.equal(await older, undefined, '过期搜索不得覆盖新结果');
+  for (const change of ['host', 'session', 'cwd', 'dispose']) {
+    const cf = fixture(Hub);
+    await cf.api.openWorkspace('s');
+    const deferred = Promise.withResolvers();
+    cf.hooks.set('search', () => deferred.promise);
+    const task = cf.api.fileBrowser.search('x', false, true);
+    if (change === 'host') cf.api.bindMobileHost('another');
+    if (change === 'session') cf.api.selectedSessionId = 'different';
+    if (change === 'cwd') cf.raw.projections.values.workingDirectory = '/changed';
+    if (change === 'dispose') cf.api.fileBrowser.dispose();
+    deferred.resolve(ok({ matches: [{ path: 'x.txt', type: 'file' }], incomplete: false, truncated: false }));
+    assert.equal(await task, undefined, '上下文变化后旧搜索必须丢弃 ' + change);
+  }
+
+  // 失败、缺失或畸形回包统一返回 undefined。
+  const mf = await searchFixture(Hub);
+  const badResults = [
+    () => failure('workspace-file/search-failed'), () => ok(undefined), () => ok(null),
+    () => ok({ matches: 'x', incomplete: false, truncated: false }),
+    () => ok({ matches: [], incomplete: 'no', truncated: false }),
+    () => ok({ matches: [], incomplete: false, truncated: 1 }),
+    () => ok({ matches: [], incomplete: false }), () => ok({}),
+    () => { throw new Error('boom'); }
+  ];
+  for (let i = 0; i < badResults.length; i++) {
+    mf.hooks.set('search', badResults[i]);
+    assert.equal(await mf.api.fileBrowser.search('q' + i, false, true), undefined, '畸形或失败回包必须拒绝 ' + i);
+  }
+  assert.equal(mf.calls.filter(c => c.name === 'search').length, badResults.length);
+  assert.ok(!mf.calls.some(c => ['read', 'readAll', 'stat', 'list'].includes(c.name)));
+
+  // 上限：512 项匹配、4096 项扫描，超限标记不完整/截断。
+  const lf = await searchFixture(Hub);
+  const many = Array.from({ length: 513 }, (_, i) => ({
+    path: 'f' + String(i).padStart(3, '0') + '.txt', type: 'file'
+  }));
+  lf.hooks.set('search', () => ok({ matches: many, incomplete: false, truncated: false }));
+  const capped = await lf.api.fileBrowser.search('f', false, true);
+  assert.equal(capped.matches.length, 512, '最多返回 512 项');
+  assert.equal(capped.truncated, true, '超过 512 项标记截断');
+  assert.equal(capped.incomplete, false);
+  lf.hooks.set('search', () => ok({ matches: many.slice(0, 512), incomplete: true, truncated: false }));
+  const exact = await lf.api.fileBrowser.search('f', false, true);
+  assert.equal(exact.matches.length, 512);
+  assert.equal(exact.truncated, false);
+  assert.equal(exact.incomplete, true);
+  const late = Array.from({ length: 4097 }, (_, i) =>
+    i === 4096 ? { path: 'late.txt', type: 'file' } : { path: '.hidden' + i, type: 'file' });
+  lf.hooks.set('search', () => ok({ matches: late, incomplete: false, truncated: false }));
+  const scanned = await lf.api.fileBrowser.search('late', false, true);
+  assert.deepEqual(Array.from(scanned.matches), [], '超过 4096 项扫描边界后的命中不得返回');
+  assert.equal(scanned.truncated, true, '超过扫描边界标记截断');
+
+  // 搜索返回目录只给路径提示；展开目录逐层 list，不 stat 也不读取正文。
+  const df = await searchFixture(Hub);
+  df.hooks.set('search', () => searchReply([{ path: 'src/lib', type: 'directory' },
+    { path: 'src/lib/deep.ts', type: 'file' }]));
+  const dirPage = await df.api.fileBrowser.search('lib', false, true);
+  assert.equal(dirPage.matches[0].kind, 'directory');
+  assert.equal(dirPage.matches[0].loaded, false);
+  assert.equal(dirPage.matches[0].children.length, 0);
+  assert.deepEqual(df.calls.map(c => c.name), ['search'], '搜索不自动展开目录也不读正文');
+  df.calls.length = 0;
+  df.endpoints.length = 0;
+  const listings = {
+    '': [entry('src', 'directory'), entry('readme.md')],
+    src: [entry('lib', 'directory'), entry('index.ts')],
+    'src/lib': [entry('deep.ts')]
+  };
+  df.hooks.set('list', args => {
+    const path = args.path === '.' ? '' : args.path;
+    return ok({ path, entries: listings[path] ?? [], truncated: false });
+  });
+  assert.ok(await df.api.fileBrowser.locate('src/lib', true), '已返回目录可逐层定位展开');
+  assert.deepEqual(df.calls.map(c => c.name), ['list', 'list', 'list'], '目录展开只列目录');
+  assert.deepEqual(df.calls.map(c => c.path), ['.', 'src', 'src/lib']);
+  assert.ok(!df.calls.some(c => ['stat', 'read', 'readAll'].includes(c.name)), '目录展开不得读正文');
+  assert.equal(df.api.fileBrowser.focus, 'src/lib');
+  assert.equal(df.api.fileBrowser.preview, undefined);
+}
+
+async function verifyDirectoryLocate(Hub) {
+  const make = async (listings) => {
+    const f = fixture(Hub);
+    f.hooks.set('list', args => {
+      const path = args.path === '.' ? '' : args.path;
+      return ok({ path, entries: listings[path]?.entries ?? [], truncated: listings[path]?.truncated === true });
+    });
+    await f.api.openWorkspace('s');
+    f.calls.length = 0;
+    f.endpoints.length = 0;
+    return f;
+  };
+  const listings = {
+    '': { entries: [entry('src', 'directory'), entry('a.txt'), entry('other', 'directory'), entry('empty', 'directory')] },
+    src: { entries: [entry('lib', 'directory'), entry('index.ts')] },
+    'src/lib': { entries: [entry('deep.ts'), entry('nested', 'directory')] },
+    'src/lib/nested': { entries: [entry('leaf.ts')] },
+    other: { entries: [entry('b.txt')] },
+    empty: { entries: [] }
+  };
+  const sf = await make(listings);
+  const browser = sf.api.fileBrowser;
+  assert.ok(await browser.locate('/sandbox/project/src/lib', true), '根内绝对路径目录可定位');
+  assert.deepEqual(sf.calls.map(c => c.name), ['list', 'list', 'list']);
+  assert.deepEqual(sf.calls.map(c => c.path), ['.', 'src', 'src/lib']);
+  assert.equal(sf.calls[0].workspaceFileScopeId, 's');
+  assert.equal(browser.focus, 'src/lib');
+  assert.equal(browser.error, '');
+  assert.equal(browser.preview, undefined);
+  assert.ok(!sf.calls.some(c => ['stat', 'read', 'readAll'].includes(c.name)), '目录定位不 stat 也不读正文');
+  const srcNode = Array.from(browser.nodes).find(n => n.path === 'src');
+  const libNode = Array.from(srcNode.children).find(n => n.path === 'src/lib');
+  const nestedNode = Array.from(libNode.children).find(n => n.path === 'src/lib/nested');
+  assert.equal(srcNode.loaded, true);
+  assert.equal(libNode.loaded, true);
+  assert.equal(nestedNode.loaded, false);
+  assert.deepEqual(Array.from(libNode.children).map(n => n.path), ['src/lib/deep.ts', 'src/lib/nested']);
+  assert.ok(await browser.locate('src/lib/nested', true));
+  assert.equal(browser.focus, 'src/lib/nested');
+  assert.equal(Array.from(browser.nodes).find(n => n.path === 'src').children[0].children[1].loaded, true);
+  assert.ok(!sf.calls.some(c => ['stat', 'read', 'readAll'].includes(c.name)));
+  sf.calls.length = 0;
+  assert.ok(await browser.locate('empty', true), '空目录可定位');
+  assert.equal(browser.focus, 'empty');
+  assert.deepEqual(Array.from(Array.from(browser.nodes).find(n => n.path === 'empty').children), []);
+  assert.deepEqual(sf.calls.map(c => c.name), ['list', 'list']);
+  assert.deepEqual(sf.calls.map(c => c.path), ['.', 'empty']);
+
+  // 非法目录路径、根外与 scope 不匹配均不触发 RPC。
+  const bad = await make({ '': { entries: [entry('src', 'directory')] } });
+  const badBrowser = bad.api.fileBrowser;
+  const invalidPaths = ['', ' ', '../x', 'a/../b', '/outside/x', '/sandbox/project-2/x', 'file:///x',
+    'https://example.test/x', '%2e%2e/x', 'a%252fb', 'a\\b', '~/x', 'a\u0000b', 'a//b', 'a/./b', 'a.',
+    'x'.repeat(4097)];
+  for (const path of invalidPaths) {
+    assert.equal(await badBrowser.locate(path, true), false, '目录定位拒绝非法路径 ' + JSON.stringify(path));
+  }
+  assert.equal(bad.calls.length, 0, '非法目录路径不得发出 RPC');
+  assert.match(badBrowser.error, /当前会话工作区内的目录/);
+  assert.equal(await bad.api.locateWorkspaceFile('src', 'other'), false, '过期会话 scope 不得定位目录');
+  assert.equal(bad.calls.length, 0);
+
+  // 同名文件/目录分布在不同父目录：只按完整路径定位，不能串位。
+  const same = await make({
+    '': { entries: [entry('a', 'directory'), entry('b', 'directory')] },
+    a: { entries: [entry('same.txt'), entry('dup', 'directory')] },
+    b: { entries: [entry('same.txt'), entry('dup', 'directory')] },
+    'a/dup': { entries: [entry('only-a.txt')] },
+    'b/dup': { entries: [entry('only-b.txt')] }
+  });
+  same.hooks.set('stat', args => ok({ absolutePath: same.host.root + '/' + args.path, version: 'v', bytes: 16 }));
+  const sameBrowser = same.api.fileBrowser;
+  assert.ok(await sameBrowser.locate('b/same.txt'));
+  assert.equal(sameBrowser.focus, 'b/same.txt');
+  assert.deepEqual(same.calls.map(c => c.name), ['stat', 'list', 'list']);
+  assert.deepEqual(same.calls.map(c => c.path), ['b/same.txt', '.', 'b']);
+  assert.equal(sameBrowser.preview, undefined);
+  assert.deepEqual(Array.from(sameBrowser.nodes).find(n => n.path === 'a').loaded, false);
+  assert.equal(Array.from(sameBrowser.nodes).find(n => n.path === 'b').loaded, true);
+  same.calls.length = 0;
+  assert.ok(await sameBrowser.locate('b/dup', true));
+  assert.equal(sameBrowser.focus, 'b/dup');
+  assert.deepEqual(same.calls.map(c => c.name), ['list', 'list', 'list']);
+  assert.deepEqual(same.calls.map(c => c.path), ['.', 'b', 'b/dup']);
+  const sameDup = Array.from(Array.from(sameBrowser.nodes).find(n => n.path === 'b').children)
+    .find(n => n.path === 'b/dup');
+  assert.deepEqual(Array.from(sameDup.children).map(n => n.path), ['b/dup/only-b.txt']);
+
+  // 防目录伪装：文件/其他类型不能当目录，目录不能当普通文件；搜索伪目录仍须列目录复核。
+  const mf = await make({
+    '': { entries: [entry('src', 'directory'), entry('plain', 'file'), entry('link', 'symlink'),
+      entry('other', 'other')] },
+    src: { entries: [entry('index.ts')] }
+  });
+  const mb = mf.api.fileBrowser;
+  assert.equal(await mb.locate('plain', true), false, '普通文件不能作为目录定位');
+  assert.equal(await mb.locate('link', true), false, '链接不能作为目录定位');
+  assert.equal(await mb.locate('plain/child', true), false, '文件路径前缀不能展开为目录');
+  assert.ok(mf.calls.every(c => c.name === 'list' && c.path === '.'), '伪装目录不得继续列子目录或读取正文');
+  assert.ok(!mf.calls.some(c => c.path === 'plain' || c.path === 'link'));
+  mf.calls.length = 0;
+  mf.hooks.set('stat', () => ok({ absolutePath: '/sandbox/project/src', version: 'v', bytes: 0 }));
+  assert.equal(await mb.locate('src'), false, '目录不能伪装成普通文件定位');
+  assert.deepEqual(mf.calls.map(c => c.name), ['stat', 'list'], '目录伪装文件列根后即拒绝');
+  assert.deepEqual(mf.calls.map(c => c.path), ['src', '.']);
+  assert.match(mb.error, /普通文件/);
+  mf.calls.length = 0;
+  mf.hooks.delete('stat');
+  mf.hooks.set('search', () => searchReply([{ path: 'plain', type: 'directory' }]));
+  const fake = await mb.search('plain', false, true);
+  assert.equal(fake.matches[0].kind, 'directory');
+  mf.calls.length = 0;
+  assert.equal(await mb.locate(fake.matches[0].path, true), false, '搜索伪目录必须复核文件类型');
+  assert.ok(mf.calls.every(c => c.name === 'list' && c.path === '.'));
+
+  // 列表截断：目标缺失时说明截断，不设置焦点、不读取。
+  const tf = fixture(Hub);
+  tf.hooks.set('list', args => {
+    const path = args.path === '.' ? '' : args.path;
+    return ok({ path, entries: [entry('src', 'directory')], truncated: true });
+  });
+  await tf.api.openWorkspace('s');
+  tf.calls.length = 0;
+  assert.equal(await tf.api.fileBrowser.locate('missing', true), false);
+  assert.match(tf.api.fileBrowser.error, /目录列表已截断/);
+  assert.equal(tf.api.fileBrowser.focus, '');
+  assert.deepEqual(tf.calls.map(c => c.name), ['list']);
+  assert.equal(tf.api.fileBrowser.preview, undefined);
+
+  // 过期目录定位：新的定位递增序列后，旧回包不得写入目录树或焦点。
+  const df = fixture(Hub);
+  const pending = Promise.withResolvers();
+  df.hooks.set('list', args => {
+    const path = args.path === '.' ? '' : args.path;
+    if (path === '') return ok({ path: '', entries: [entry('src', 'directory'), entry('a.txt')], truncated: false });
+    if (path === 'src') return pending.promise;
+    return ok({ path, entries: [], truncated: false });
+  });
+  df.hooks.set('stat', args => ok({ absolutePath: df.host.root + '/' + args.path, version: 'v', bytes: 1 }));
+  await df.api.openWorkspace('s');
+  df.calls.length = 0;
+  df.endpoints.length = 0;
+  const staleTask = df.api.fileBrowser.locate('src', true);
+  await tick();
+  assert.deepEqual(df.calls.map(c => c.name), ['list', 'list']);
+  assert.ok(await df.api.fileBrowser.locate('a.txt'));
+  assert.equal(df.api.fileBrowser.focus, 'a.txt');
+  const settled = df.calls.length;
+  pending.resolve(ok({ path: 'src', entries: [entry('late.ts')], truncated: false }));
+  assert.equal(await staleTask, false, '过期目录定位不得生效');
+  assert.equal(df.api.fileBrowser.focus, 'a.txt');
+  assert.equal(df.api.fileBrowser.preview, undefined);
+  assert.equal(Array.from(df.api.fileBrowser.nodes).find(n => n.path === 'src').loaded, false);
+  assert.equal(df.calls.length, settled);
+  assert.ok(!df.calls.some(c => ['read', 'readAll'].includes(c.name)));
+
+  // 根列表过期：新定位已完成后旧根回包不得继续目录展开或覆盖焦点。
+  const rs = fixture(Hub);
+  rs.hooks.set('list', args => {
+    const path = args.path === '.' ? '' : args.path;
+    return ok({ path, entries: path === '' ? [entry('src', 'directory'), entry('a.txt')] : [], truncated: false });
+  });
+  rs.hooks.set('stat', args => ok({ absolutePath: rs.host.root + '/' + args.path, version: 'v', bytes: 1 }));
+  await rs.api.openWorkspace('s');
+  rs.calls.length = 0;
+  rs.endpoints.length = 0;
+  const rootDeferred = Promise.withResolvers();
+  let firstRoot = true;
+  rs.hooks.set('list', args => {
+    const path = args.path === '.' ? '' : args.path;
+    if (path === '') {
+      if (firstRoot) { firstRoot = false; return rootDeferred.promise; }
+      return ok({ path: '', entries: [entry('src', 'directory'), entry('a.txt')], truncated: false });
+    }
+    return ok({ path, entries: [], truncated: false });
+  });
+  const pendingDir = rs.api.fileBrowser.locate('src', true);
+  await tick();
+  assert.equal(rs.calls.filter(c => c.name === 'list').length, 1);
+  assert.ok(await rs.api.fileBrowser.locate('a.txt'));
+  const settledRoot = rs.calls.length;
+  rootDeferred.resolve(ok({ path: '', entries: [entry('src', 'directory'), entry('a.txt')], truncated: false }));
+  assert.equal(await pendingDir, false, '过期根列表回包不得定位目录');
+  assert.equal(rs.api.fileBrowser.focus, 'a.txt');
+  assert.equal(rs.calls.length, settledRoot, '过期目录定位不得继续列子目录');
+}
+
+async function verifyHubSearchOpen(Hub) {
+  const opened = async (extra = {}) => {
+    const f = fixture(Hub);
+    Object.assign(f.api, extra);
+    await f.api.openWorkspace('s');
+    f.calls.length = 0;
+    f.endpoints.length = 0;
+    return f;
+  };
+  const match = (path, kind = 'file') => ({
+    name: path.slice(path.lastIndexOf('/') + 1), path, kind, size: 0, modifiedAt: 0,
+    loaded: false, children: [], deliverable: false
+  });
+  const entries = () => [entry('a.txt'), entry('b.txt'), entry('src', 'directory')];
+
+  // 搜索：成功路径复用浏览器请求形状，不额外列目录或读取正文。
+  const basic = await opened();
+  basic.hooks.set('search', () => searchReply([
+    { path: 'src/index.ts', type: 'file' }, { path: 'src', type: 'directory' },
+    { path: 'a.txt', type: 'file' }, { path: 'src/index.ts', type: 'file' }
+  ], false, true));
+  const page = await basic.api.searchWorkspaceFiles('  index  ', false, true);
+  assert.ok(page, 'Hub 搜索应返回结果页');
+  assert.equal(basic.endpoints.at(-1), 'workspaceFiles/search');
+  assert.deepEqual(basic.calls, [{
+    name: 'search', workspaceFileScopeId: 's',
+    request: { query: 'index', excludedPaths: SEARCH_EXCLUDED, includeHidden: false, respectGitignore: true }
+  }], 'Hub 搜索请求必须带 scope、裁剪查询与默认排除项');
+  assert.equal(page.incomplete, false);
+  assert.equal(page.truncated, true);
+  assert.deepEqual(Array.from(page.matches).map(n => n.kind + ':' + n.path),
+    ['file:src/index.ts', 'directory:src', 'file:a.txt'], '结果保留目录与文件类型并去重');
+  assert.ok(!basic.calls.some(c => ['list', 'stat', 'read', 'readAll'].includes(c.name)),
+    'Hub 搜索不得额外列目录或读取正文');
+  basic.calls.length = 0;
+  for (const query of ['', '   ', 'a\u0000b', 'x'.repeat(4097)]) {
+    assert.equal(await basic.api.searchWorkspaceFiles(query, false, true), undefined, '无效查询不得返回结果');
+  }
+  assert.equal(basic.calls.length, 0, '无效查询不得发出搜索 RPC');
+  basic.hooks.set('search', () => ok({ matches: [], incomplete: true, truncated: false }));
+  const empty = await basic.api.searchWorkspaceFiles('none', true, false);
+  assert.deepEqual(Array.from(empty.matches), []);
+  assert.equal(empty.incomplete, true);
+  assert.equal(empty.truncated, false);
+  assert.equal(basic.calls.at(-1).request.includeHidden, true);
+  assert.equal(basic.calls.at(-1).request.respectGitignore, false);
+
+  // 搜索前置校验：未打开、非手机、会话不匹配、预览打开、实例失效、换主机都不得发 RPC。
+  const noBrowser = fixture(Hub);
+  assert.equal(await noBrowser.api.searchWorkspaceFiles('a', false, true), undefined, '未打开工作区不得搜索');
+  assert.equal(noBrowser.calls.length, 0);
+  const notMobile = await opened();
+  notMobile.api.mobileAttachmentScoped = false;
+  assert.equal(await notMobile.api.searchWorkspaceFiles('a', false, true), undefined, '非手机工作区不得搜索');
+  assert.equal(notMobile.calls.length, 0);
+  const otherSession = await opened();
+  otherSession.api.selectedSessionId = 'other';
+  assert.equal(await otherSession.api.searchWorkspaceFiles('a', false, true), undefined, '会话不匹配不得搜索');
+  assert.equal(otherSession.calls.length, 0);
+  const previewed = await opened();
+  previewed.hooks.set('search', () => searchReply([{ path: 'a.txt', type: 'file' }]));
+  await previewed.api.openFile('a.txt', 'a.txt');
+  assert.ok(previewed.api.fileBrowser.preview);
+  previewed.calls.length = 0;
+  assert.equal(await previewed.api.searchWorkspaceFiles('a.txt', false, true), undefined, '预览打开时不得搜索');
+  assert.equal(previewed.calls.length, 0);
+  previewed.api.closeFilePreview();
+  const reopened = await previewed.api.searchWorkspaceFiles('a.txt', false, true);
+  assert.ok(reopened, '关闭预览后可继续搜索');
+  assert.deepEqual(Array.from(reopened.matches).map(n => n.path), ['a.txt']);
+  const disposedBrowser = await opened();
+  disposedBrowser.api.fileBrowser.dispose();
+  assert.equal(await disposedBrowser.api.searchWorkspaceFiles('a', false, true), undefined, '关闭实例不得搜索');
+  assert.equal(disposedBrowser.calls.length, 0);
+  const movedRoot = await opened();
+  movedRoot.raw.projections.values.workingDirectory = '/changed';
+  assert.equal(await movedRoot.api.searchWorkspaceFiles('a', false, true), undefined, '工作区变化不得搜索');
+  assert.equal(movedRoot.calls.length, 0);
+  const hostSwitched = await opened();
+  hostSwitched.api.bindMobileHost('another');
+  assert.equal(await hostSwitched.api.searchWorkspaceFiles('a', false, true), undefined, '换主机不得搜索');
+  assert.equal(hostSwitched.calls.length, 0);
+
+  // 搜索在途期间：换主机、换会话、工作区变化、开预览、换连接、重开工作区或关闭实例都必须丢弃结果。
+  for (const change of ['host', 'session', 'cwd', 'preview', 'epoch', 'replace', 'dispose']) {
+    const f = await opened();
+    const deferred = Promise.withResolvers();
+    f.hooks.set('search', () => deferred.promise);
+    const task = f.api.searchWorkspaceFiles('x', false, true);
+    await tick();
+    assert.equal(f.calls.filter(c => c.name === 'search').length, 1);
+    if (change === 'host') f.api.bindMobileHost('another');
+    if (change === 'session') f.api.selectedSessionId = 'different';
+    if (change === 'cwd') f.raw.projections.values.workingDirectory = '/changed';
+    if (change === 'preview') await f.api.openFile('b.txt', 'b.txt');
+    if (change === 'epoch') f.api.connectionEpoch++;
+    if (change === 'replace') await f.api.openWorkspace('s');
+    if (change === 'dispose') f.api.fileBrowser.dispose();
+    deferred.resolve(searchReply([{ path: 'late.txt', type: 'file' }]));
+    assert.equal(await task, undefined, '搜索期间上下文变化必须丢弃结果 ' + change);
+  }
+  const inFlight = await opened();
+  const pendingSearch = Promise.withResolvers();
+  inFlight.hooks.set('search', () => pendingSearch.promise);
+  const liveTask = inFlight.api.searchWorkspaceFiles('x', false, true);
+  await tick();
+  pendingSearch.resolve(searchReply([{ path: 'x.txt', type: 'file' }], true, false));
+  const arrived = await liveTask;
+  assert.ok(arrived, '上下文未变化时在途搜索应返回结果');
+  assert.equal(arrived.incomplete, true);
+  assert.deepEqual(Array.from(arrived.matches).map(n => n.path), ['x.txt']);
+  inFlight.hooks.set('search', () => failure('workspace-file/search-failed'));
+  assert.equal(await inFlight.api.searchWorkspaceFiles('x', false, true), undefined, '失败回包不得返回结果');
+
+  // 点选文件：必须先 stat 与逐层 list 复核，再打开预览。
+  const fileCase = await opened();
+  assert.equal(await fileCase.api.openWorkspaceMatch(match('src/index.ts'), () => true), true);
+  assert.equal(fileCase.api.fileBrowser.focus, 'src/index.ts');
+  const filePreview = fileCase.api.fileBrowser.preview;
+  assert.ok(filePreview, '文件点选成功应打开预览');
+  assert.equal(filePreview.path, 'src/index.ts');
+  assert.equal(filePreview.name, 'index.ts');
+  assert.equal(filePreview.startLine, 1);
+  assert.equal(filePreview.text.split('\n')[0], 'text-1');
+  assert.deepEqual(fileCase.calls.map(c => c.name), ['stat', 'list', 'list', 'stat', 'read'],
+    '文件点选须核实身份与目录后再读取正文');
+  assert.deepEqual(fileCase.calls.map(c => c.path), ['src/index.ts', '.', 'src', 'src/index.ts', 'src/index.ts']);
+  assert.ok(fileCase.calls.every(c => c.workspaceFileScopeId === 's'));
+
+  // 点选目录：只逐层列目录，不 stat、不读正文、不打开预览。
+  const dirCase = await opened();
+  assert.equal(await dirCase.api.openWorkspaceMatch(match('src', 'directory'), () => true), true);
+  assert.equal(dirCase.api.fileBrowser.focus, 'src');
+  assert.equal(dirCase.api.fileBrowser.preview, undefined);
+  assert.deepEqual(dirCase.calls.map(c => c.name), ['list', 'list'], '目录点选只列目录');
+  assert.deepEqual(dirCase.calls.map(c => c.path), ['.', 'src']);
+  const srcNode = Array.from(dirCase.api.fileBrowser.nodes).find(n => n.path === 'src');
+  assert.equal(srcNode.loaded, true);
+  assert.deepEqual(Array.from(srcNode.children).map(n => n.path), ['src/index.ts']);
+
+  // 搜索返回的节点可直接点选：目录收起结果，文件进入预览。
+  const fromSearch = await opened();
+  fromSearch.hooks.set('search', () => searchReply([
+    { path: 'src/index.ts', type: 'file' }, { path: 'src', type: 'directory' }
+  ]));
+  const found = await fromSearch.api.searchWorkspaceFiles('src', false, true);
+  fromSearch.calls.length = 0;
+  assert.equal(await fromSearch.api.openWorkspaceMatch(found.matches[1], () => true), true);
+  assert.equal(fromSearch.api.fileBrowser.focus, 'src');
+  assert.equal(fromSearch.api.fileBrowser.preview, undefined);
+  assert.deepEqual(fromSearch.calls.map(c => c.name), ['list', 'list']);
+  fromSearch.calls.length = 0;
+  assert.equal(await fromSearch.api.openWorkspaceMatch(found.matches[0], () => true), true);
+  assert.equal(fromSearch.api.fileBrowser.preview.path, 'src/index.ts');
+  assert.equal(fromSearch.api.fileBrowser.focus, 'src/index.ts');
+
+  // 点选前置校验：未打开、非手机、活跃校验失败、已有预览、实例失效、换会话/工作区或加载中均不得发 RPC。
+  const noBrowserMatch = fixture(Hub);
+  assert.equal(await noBrowserMatch.api.openWorkspaceMatch(match('a.txt'), () => true), false, '未打开工作区不得点选');
+  assert.equal(noBrowserMatch.calls.length, 0);
+  const notMobileMatch = await opened();
+  notMobileMatch.api.mobileAttachmentScoped = false;
+  assert.equal(await notMobileMatch.api.openWorkspaceMatch(match('a.txt'), () => true), false, '非手机工作区不得点选');
+  assert.equal(notMobileMatch.calls.length, 0);
+  const guarded = await opened();
+  assert.equal(await guarded.api.openWorkspaceMatch(match('a.txt'), () => false), false, '活跃校验失败不得点选');
+  assert.equal(guarded.calls.length, 0);
+  await guarded.api.openFile('a.txt', 'a.txt');
+  guarded.calls.length = 0;
+  assert.equal(await guarded.api.openWorkspaceMatch(match('b.txt'), () => true), false, '预览打开时不得点选匹配');
+  assert.equal(guarded.calls.length, 0);
+  const staleMatch = await opened();
+  staleMatch.api.fileBrowser.dispose();
+  assert.equal(await staleMatch.api.openWorkspaceMatch(match('a.txt'), () => true), false, '关闭实例不得点选');
+  assert.equal(staleMatch.calls.length, 0);
+  const otherMatch = await opened();
+  otherMatch.api.selectedSessionId = 'other';
+  assert.equal(await otherMatch.api.openWorkspaceMatch(match('a.txt'), () => true), false, '会话不匹配不得点选');
+  assert.equal(otherMatch.calls.length, 0);
+  const movedMatch = await opened();
+  movedMatch.raw.projections.values.workingDirectory = '/changed';
+  assert.equal(await movedMatch.api.openWorkspaceMatch(match('a.txt'), () => true), false, '工作区变化不得点选');
+  assert.equal(movedMatch.calls.length, 0);
+  const busy = await opened();
+  const listingDeferred = Promise.withResolvers();
+  busy.hooks.set('list', () => listingDeferred.promise);
+  const refreshing = busy.api.refreshWorkspaceFiles();
+  await tick();
+  assert.equal(busy.api.fileBrowser.loading(), true);
+  busy.calls.length = 0;
+  const blocked = busy.api.openWorkspaceMatch(match('a.txt'), () => true);
+  await tick();
+  assert.equal(busy.calls.length, 0, '加载中不得发出额外 RPC');
+  listingDeferred.resolve(ok({ path: '', entries: entries(), truncated: false }));
+  await refreshing;
+  busy.hooks.delete('list');
+  assert.equal(await blocked, false, '加载中不得点选');
+  busy.calls.length = 0;
+  assert.equal(await busy.api.openWorkspaceMatch(match('a.txt'), () => true), true, '刷新完成后可点选');
+
+  // 伪造路径、名称与类型：无需也无法发起 RPC。
+  const forged = await opened();
+  const forgedNodes = [
+    { name: 'escape.txt', path: '../escape.txt', kind: 'file' },
+    { name: 'hosts', path: '/etc/hosts', kind: 'file' },
+    { name: 'a.txt', path: '/sandbox/project/a.txt', kind: 'file' },
+    { name: 'win.ini', path: 'C:/Windows/win.ini', kind: 'file' },
+    { name: 'a\\b.txt', path: 'a\\b.txt', kind: 'file' },
+    { name: 'b.txt', path: 'a/../b.txt', kind: 'file' },
+    { name: 'b.txt', path: 'a//b.txt', kind: 'file' },
+    { name: 'b.txt', path: 'a/./b.txt', kind: 'file' },
+    { name: 'a\u0000b', path: 'a\u0000b', kind: 'file' },
+    { name: 'a\u202eb', path: 'a\u202eb', kind: 'file' },
+    { name: 'a.txt', path: 'a.txt/', kind: 'file' },
+    { name: 'a.txt', path: ' a.txt', kind: 'file' },
+    { name: 'secret', path: '~/secret', kind: 'file' },
+    { name: 'x'.repeat(4097), path: 'x'.repeat(4097), kind: 'file' },
+    { name: 'evil.ts', path: 'src/index.ts', kind: 'file' },
+    { name: 'src/index.ts', path: 'src/index.ts', kind: 'file' },
+    { name: 'index.ts', path: 'src/index.ts', kind: 'symlink' },
+    { name: 'index.ts', path: 'src/index.ts', kind: 'other' },
+    { name: 'index.ts', path: 'src/index.ts', kind: undefined },
+    { path: 'a.txt', kind: 'file' },
+    { name: '', path: '', kind: 'file' },
+    { name: '', path: 'src/', kind: 'directory' }
+  ];
+  for (const node of forgedNodes) {
+    const before = forged.calls.length;
+    assert.equal(await forged.api.openWorkspaceMatch(node, () => true), false,
+      '拒绝伪造匹配 ' + JSON.stringify(node));
+    assert.equal(forged.calls.length, before, '伪造匹配不得发出 RPC');
+  }
+
+  // 列表复核：不存在、同名不同路径、类型伪装与根外身份均在读取前拒绝。
+  const ghost = await opened();
+  assert.equal(await ghost.api.openWorkspaceMatch({ name: 'ghost.txt', path: 'ghost.txt', kind: 'file' }, () => true),
+    false, '列表不存在的文件不得点选');
+  assert.deepEqual(ghost.calls.map(c => c.name), ['stat', 'list']);
+  assert.equal(ghost.api.fileBrowser.preview, undefined);
+  assert.match(ghost.api.fileBrowser.error, /普通文件/);
+  ghost.calls.length = 0;
+  assert.equal(await ghost.api.openWorkspaceMatch({ name: 'ghost.ts', path: 'src/ghost.ts', kind: 'file' }, () => true),
+    false, '深层不存在文件不得点选');
+  assert.deepEqual(ghost.calls.map(c => c.name), ['stat', 'list', 'list']);
+  ghost.calls.length = 0;
+  assert.equal(await ghost.api.openWorkspaceMatch({ name: 'index.ts', path: 'index.ts', kind: 'file' }, () => true),
+    false, '同名文件必须按完整路径核对');
+  assert.deepEqual(ghost.calls.map(c => c.name), ['stat', 'list']);
+  ghost.calls.length = 0;
+  const disguised = await opened();
+  assert.equal(await disguised.api.openWorkspaceMatch({ name: 'src', path: 'src', kind: 'file' }, () => true),
+    false, '目录不得伪装成文件点选');
+  assert.deepEqual(disguised.calls.map(c => c.name), ['stat', 'list']);
+  assert.deepEqual(disguised.calls.map(c => c.path), ['src', '.']);
+  assert.equal(disguised.api.fileBrowser.preview, undefined);
+  assert.match(disguised.api.fileBrowser.error, /普通文件/);
+  disguised.calls.length = 0;
+  assert.equal(await disguised.api.openWorkspaceMatch({ name: 'a.txt', path: 'a.txt', kind: 'directory' }, () => true),
+    false, '文件不得伪装成目录点选');
+  assert.deepEqual(disguised.calls.map(c => c.name), ['list']);
+  assert.deepEqual(disguised.calls.map(c => c.path), ['.']);
+  assert.equal(disguised.api.fileBrowser.preview, undefined);
+  disguised.calls.length = 0;
+  assert.equal(await disguised.api.openWorkspaceMatch({ name: 'link', path: 'link', kind: 'directory' }, () => true),
+    false, '链接不得作为目录点选');
+  assert.deepEqual(disguised.calls.map(c => c.name), ['list']);
+  disguised.calls.length = 0;
+  assert.equal(await disguised.api.openWorkspaceMatch({ name: 'link', path: 'link', kind: 'file' }, () => true),
+    false, '链接不得作为文件点选');
+  assert.deepEqual(disguised.calls.map(c => c.name), ['stat', 'list']);
+  assert.ok(!disguised.calls.some(c => c.name === 'read' || c.name === 'readAll'));
+  const outside = await opened();
+  outside.hooks.set('stat', () => ok({ absolutePath: '/outside/a.txt', version: 'v', bytes: 1 }));
+  assert.equal(await outside.api.openWorkspaceMatch(match('a.txt'), () => true), false, '根外身份必须拒绝');
+  assert.deepEqual(outside.calls.map(c => c.name), ['stat']);
+  assert.equal(outside.api.fileBrowser.preview, undefined);
+
+  // 定位成功但未设置焦点或出现预览，不得视为点选成功。
+  const focusless = await opened();
+  focusless.api.fileBrowser.locate = async () => true;
+  assert.equal(await focusless.api.openWorkspaceMatch(match('src', 'directory'), () => true), false,
+    '定位未设置焦点不得视为成功');
+  assert.equal(focusless.calls.length, 0);
+  const previewAfter = await opened();
+  const previewBrowser = previewAfter.api.fileBrowser;
+  const originalLocate = previewBrowser.locate;
+  previewBrowser.locate = async (path, directory) => {
+    const located = await originalLocate.call(previewBrowser, path, directory);
+    previewBrowser.preview = { path: 'a.txt', name: 'a.txt', kind: 'text', text: '', language: '',
+      note: '', truncated: false };
+    return located;
+  };
+  assert.equal(await previewAfter.api.openWorkspaceMatch(match('src', 'directory'), () => true), false,
+    '定位后出现预览不得视为点选成功');
+  assert.deepEqual(previewAfter.calls.map(c => c.name), ['list', 'list']);
+
+  // 文件点选在途变化：换主机、换会话、工作区变化、换连接、关闭实例、重开工作区、出预览或活跃失效都失败。
+  for (const change of ['host', 'session', 'cwd', 'epoch', 'dispose', 'replace', 'preview', 'active']) {
+    const f = await opened();
+    const pendingList = Promise.withResolvers();
+    f.hooks.set('list', args => {
+      const path = args.path === '.' ? '' : args.path;
+      if (path === '') return ok({ path: '', entries: entries(), truncated: false });
+      if (path === 'src') return pendingList.promise;
+      return ok({ path, entries: [], truncated: false });
+    });
+    let live = true;
+    const task = f.api.openWorkspaceMatch(match('src/index.ts'), () => live);
+    await tick();
+    assert.deepEqual(f.calls.map(c => c.name), ['stat', 'list', 'list']);
+    if (change === 'host') f.api.bindMobileHost('another');
+    if (change === 'session') f.api.selectedSessionId = 'different';
+    if (change === 'cwd') f.raw.projections.values.workingDirectory = '/changed';
+    if (change === 'epoch') f.api.connectionEpoch++;
+    if (change === 'dispose') f.api.fileBrowser.dispose();
+    if (change === 'replace') await f.api.openWorkspace('s');
+    if (change === 'preview') {
+      f.api.fileBrowser.preview = { path: 'a.txt', name: 'a.txt', kind: 'text', text: '', language: '',
+        note: '', truncated: false };
+    }
+    if (change === 'active') live = false;
+    pendingList.resolve(ok({ path: 'src', entries: [entry('index.ts')], truncated: false }));
+    assert.equal(await task, false, '点选期间上下文变化必须失败 ' + change);
+    assert.ok(!f.calls.some(c => c.name === 'read' || c.name === 'readAll'),
+      '失效点选不得读取正文 ' + change);
+  }
+
+  // 目录点选在途变化同样失败，且不得留下成功焦点。
+  for (const change of ['host', 'session', 'cwd', 'active']) {
+    const f = await opened();
+    const pendingList = Promise.withResolvers();
+    f.hooks.set('list', args => {
+      const path = args.path === '.' ? '' : args.path;
+      if (path === '') return ok({ path: '', entries: entries(), truncated: false });
+      return pendingList.promise;
+    });
+    let live = true;
+    const task = f.api.openWorkspaceMatch(match('src', 'directory'), () => live);
+    await tick();
+    assert.deepEqual(f.calls.map(c => c.name), ['list', 'list']);
+    if (change === 'host') f.api.bindMobileHost('another');
+    if (change === 'session') f.api.selectedSessionId = 'different';
+    if (change === 'cwd') f.raw.projections.values.workingDirectory = '/changed';
+    if (change === 'active') live = false;
+    pendingList.resolve(ok({ path: 'src', entries: [entry('index.ts')], truncated: false }));
+    assert.equal(await task, false, '目录点选期间上下文变化必须失败 ' + change);
+    assert.ok(!f.calls.some(c => ['stat', 'read', 'readAll'].includes(c.name)));
+    if (change !== 'active' && f.api.fileBrowser) {
+      assert.notEqual(f.api.fileBrowser.focus, 'src', '失效目录点选不得设置成功焦点 ' + change);
+    }
+  }
+
+  // 文件打开阶段活跃校验失效：即使已取得预览也不得报告成功。
+  const lateActive = await opened();
+  let live = true;
+  let statCalls = 0;
+  const secondStat = Promise.withResolvers();
+  const normalStat = args => ok({ absolutePath: lateActive.host.root + '/' + args.path,
+    version: lateActive.host.version, bytes: 4800 });
+  lateActive.hooks.set('stat', args => {
+    statCalls++;
+    return statCalls === 2 ? secondStat.promise : normalStat(args);
+  });
+  const opening = lateActive.api.openWorkspaceMatch(match('src/index.ts'), () => live);
+  await tick();
+  assert.equal(statCalls, 2, '定位与打开前各自核实身份');
+  live = false;
+  secondStat.resolve(normalStat({ path: 'src/index.ts' }));
+  assert.equal(await opening, false, '打开期间活跃校验失败不得视为成功');
+}
+
+async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
+  const { Hub, WorkspaceFileBrowser, workspaceDocumentPath } = compile(impl, hubImpl, aliasImpl);
+  assert.match(aliasImpl, /export const WORKSPACE_FILES_SEARCH_ENDPOINT: string = 'workspaceFiles\/search';/,
+    '新别名必须是 WORKSPACE_FILES_SEARCH_ENDPOINT=workspaceFiles/search');
+  const searchType = impl.match(/export interface WorkspaceSearchPage \{([\s\S]*?)\}/);
+  assert.ok(searchType, '缺少 WorkspaceSearchPage');
+  assert.match(searchType[1], /\bmatches\s*:\s*FileNode\[\]/, 'WorkspaceSearchPage.matches 类型');
+  assert.match(searchType[1], /\bincomplete\s*:\s*boolean\b/, 'WorkspaceSearchPage.incomplete 类型');
+  assert.match(searchType[1], /\btruncated\s*:\s*boolean\b/, 'WorkspaceSearchPage.truncated 类型');
   {
     const {api,calls,hooks,watches}=fixture(Hub);
     const body='@a.txt @src/';
@@ -511,6 +1284,9 @@ async function verify(impl = browser, hubImpl = hub) {
   assert.ok(await windows.api.locateWorkspaceFile('D:\\Test\\a.txt', 's'));
   await windows.api.openFile('a.txt', 'a.txt');
   assert.equal(windows.api.fileBrowser.preview.startLine, 1);
+  await verifySearch(Hub, WorkspaceFileBrowser);
+  await verifyHubSearchOpen(Hub);
+  await verifyDirectoryLocate(Hub);
   await verifyHtmlFirstPage(Hub);
   await verifyAttachments(Hub);
   await verifyDocumentAttachments(Hub, workspaceDocumentPath);
@@ -632,7 +1408,37 @@ if (process.argv.includes('--self-test')) {
       'expected.bytes >= 0 && expected.bytes <= HTML_PREVIEW_MAX_BYTES'],
     ['/\\.html?$/i.test(name)', 'true'],
     ['this.tablePreview && !paging && line === 1 && /\\.html?$/i.test(name)',
-      '!paging && line === 1 && /\\.html?$/i.test(name)']
+      '!paging && line === 1 && /\\.html?$/i.test(name)'],
+    ["if (!this.valid() || this.scope.length === 0) { return undefined; }",
+      'if (!this.valid()) { return undefined; }'],
+    ['needle.length === 0 || ', ''],
+    ['const needle: string = query.trim();', 'const needle: string = query;'],
+    ['serial !== this.searchRead', 'false'],
+    ['if (!this.valid() || serial !== this.searchRead)', 'if (serial !== this.searchRead)'],
+    ['if (!includeHidden && searchPathHidden(path)) { continue; }',
+      'if (false && searchPathHidden(path)) { continue; }'],
+    ['(type !== \'file\' && type !== \'directory\')', 'false'],
+    ['|| !safeRelative(path)) {\n          continue;', '|| false) {\n          continue;'],
+    ['if (seen.has(path)) { continue; }', 'if (false) { continue; }'],
+    ['if (matches.length >= SEARCH_MAX_MATCHES) { truncated = true; break; }',
+      'if (matches.length > SEARCH_MAX_MATCHES) { truncated = true; break; }'],
+    ['const scanLimit: number = rawMatches.length > SEARCH_MAX_SCAN ? SEARCH_MAX_SCAN : rawMatches.length;',
+      'const scanLimit: number = rawMatches.length;'],
+    ['if (rawMatches === undefined || hostTruncated === undefined || incomplete === undefined) {',
+      'if (rawMatches === undefined || hostTruncated === undefined) {'],
+    ['return { matches: matches, incomplete: incomplete, truncated: truncated };',
+      'return { matches: matches, incomplete: false, truncated: truncated };'],
+    ['const body: WorkspaceSearchArgs = { workspaceFileScopeId: this.scope, request: request };',
+      "const body: WorkspaceSearchArgs = { workspaceFileScopeId: '', request: request };"],
+    ['excludedPaths: DEFAULT_SEARCH_EXCLUDED_PATHS.slice(),', 'excludedPaths: [],'],
+    ['respectGitignore: respectGitignore', 'respectGitignore: true'],
+    ['const wantDirectory: boolean = !last || directory;', 'const wantDirectory: boolean = !last;'],
+    ['if (!directory) {\n        await this.stat(path);', 'if (true) {\n        await this.stat(path);'],
+    ['node.kind !== (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE)', 'false'],
+    ['this.focus = path;', "this.focus = '';"],
+    ['if (!this.valid() || serial !== this.treeRead) { return false; }', 'if (!this.valid()) { return false; }'],
+    ['node.loaded = true;\n          node.children = child.nodes;', 'node.children = child.nodes;'],
+    ['incomplete: boolean;\n  truncated: boolean;', 'incomplete: number;\n  truncated: boolean;']
   ]) {
     const changed = browser.replaceAll(source, replacement);
     assert.notEqual(changed, browser, source);
@@ -648,11 +1454,32 @@ if (process.argv.includes('--self-test')) {
     ['documentPath.length > 0 ? documentPath : undefined', 'content.absolutePath'],
     ['documentPath.length > 0 ? documentPath : undefined', 'undefined'],
     ['if (this.mobileAttachmentScoped === true && this.mobileHostId.length === 0) {\n        const preview: FilePreview',
-      'if (this.mobileAttachmentScoped === true) {\n        const preview: FilePreview']
+      'if (this.mobileAttachmentScoped === true) {\n        const preview: FilePreview'],
+    ["!browser.valid() || browser.preview) { return undefined; }", "!browser.valid()) { return undefined; }"],
+    ["return browser === this.fileBrowser && browser.valid() && !browser.preview &&", "return browser === this.fileBrowser && browser.valid() &&"],
+    ["epoch === this.connectionEpoch && browser.scope === this.selectedSessionId ? page : undefined;", "browser.scope === this.selectedSessionId ? page : undefined;"],
+    ["if (!browser || !this.mobileAttachmentScoped || browser.scope !== this.selectedSessionId ||", "if (!browser || browser.scope !== this.selectedSessionId ||"],
+    ["if (!browser || !this.mobileAttachmentScoped || browser.loading() || browser.preview ||", "if (!browser || browser.loading() || browser.preview ||"],
+    ["if (!browser || !this.mobileAttachmentScoped || browser.loading() || browser.preview ||", "if (!browser || !this.mobileAttachmentScoped || browser.preview ||"],
+    ["!workspaceRelativePath(node.path) || node.name !== node.path.slice(node.path.lastIndexOf('/') + 1) ||", "node.name !== node.path.slice(node.path.lastIndexOf('/') + 1) ||"],
+    ["!workspaceRelativePath(node.path) || node.name !== node.path.slice(node.path.lastIndexOf('/') + 1) ||", "!workspaceRelativePath(node.path) ||"],
+    ["(node.kind !== NodeKind.FILE && node.kind !== NodeKind.DIRECTORY)) { return false; }", "false) { return false; }"],
+    ["epoch === this.connectionEpoch && browser.scope === this.selectedSessionId && active();", "epoch === this.connectionEpoch && browser.scope === this.selectedSessionId;"],
+    ["epoch === this.connectionEpoch && browser.scope === this.selectedSessionId && active();", "browser.scope === this.selectedSessionId && active();"],
+    ["if (!browser || !this.mobileAttachmentScoped || browser.loading() || browser.preview ||", "if (!browser || !this.mobileAttachmentScoped || browser.loading() ||"],
+    ["browser.focus !== node.path || browser.preview) { return false; }", "browser.preview) { return false; }"],
+    ["browser.focus !== node.path || browser.preview) { return false; }", "browser.focus !== node.path) { return false; }"],
+    ["if (directory) { return true; }", "if (false) { return true; }"],
+    ["await browser.open(node.path, node.name, 1, false);", ""],
+    ["return current() && this.fileBrowser?.preview?.path === node.path;", "return true;"]
   ]) {
     const changed = hub.replace(source, replacement);
     assert.notEqual(changed, hub, source);
     await assert.rejects(verify(browser, changed), assert.AssertionError, '未检出 ' + source);
   }
+  const wrongAlias = aliases.replaceAll("export const WORKSPACE_FILES_SEARCH_ENDPOINT: string = 'workspaceFiles/search';",
+    "export const WORKSPACE_FILES_SEARCH_ENDPOINT: string = 'workspaceFiles/find';");
+  assert.notEqual(wrongAlias, aliases);
+  await assert.rejects(verify(browser, hub, wrongAlias), assert.AssertionError, '未检出搜索端点别名');
 }
 console.log('PASS 手机目录与文本预览：定位、版本、分页、订阅、乱序隔离和 UTF-8 附件原件');

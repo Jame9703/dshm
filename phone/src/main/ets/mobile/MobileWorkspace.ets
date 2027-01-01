@@ -10,7 +10,7 @@ import { MobileOfficePreview } from './MobileOfficePreview';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
 import { FrameCallback, curves } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
-import type { FileNode, FilePreview } from 'appstate';
+import type { FileNode, FilePreview, WorkspaceSearchPage } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 import { copyMobileText, MarkdownView } from './MarkdownView';
@@ -33,6 +33,8 @@ function visibleFiles(rows: FileTreeRow[], query: string): FileTreeRow[] {
   return key ? rows.filter((row: FileTreeRow): boolean => row.node.path.toLowerCase().includes(key)) : rows;
 }
 
+const SEARCH_DEBOUNCE_MS: number = 240;
+
 /** 行号来自服务器，保留空行和压入换行符以前的空格。 */
 function fileLines(text: string): string[] {
   if (!text) {
@@ -49,28 +51,48 @@ function fileLines(text: string): string[] {
 export struct MobileWorkspaceBrowser {
   @Prop @Watch('onListing') revision: number = 0;
   @Prop @Watch('onFocusPath') focusPath: string = '';
+  @Prop @Watch('onOwner') owner: string = '';
   @Prop focusLine: number = 0;
   @Prop loading: boolean = false;
   @Prop error: string = '';
   @Prop truncated: boolean = false;
   getRoots: () => FileNode[] = (): FileNode[] => [];
   onChoose: (file: FileNode) => void = (_node: FileNode): void => {};
+  onSearch: (query: string, includeHidden: boolean, respectGitignore: boolean) => Promise<WorkspaceSearchPage | undefined> =
+    async (_query: string, _includeHidden: boolean, _respectGitignore: boolean): Promise<WorkspaceSearchPage | undefined> => undefined;
+  onSearchChoose: (node: FileNode) => Promise<boolean> =
+    async (_node: FileNode): Promise<boolean> => false;
   onRefresh: () => void = (): void => {};
 
   @State private filter: string = '';
   @State private shown: number = 0;
+  @State private includeHidden: boolean = false;
+  @State private respectGitignore: boolean = true;
+  @State private searching: boolean = false;
+  @State private searchFailed: boolean = false;
+  @State private resultMode: boolean = false;
+  @State private resultTruncated: boolean = false;
+  @State private resultIncomplete: boolean = false;
+  @State private locateFailed: boolean = false;
+  @State private choosing: boolean = false;
   private controller: Scroller = new Scroller();
   private rows: RowListDataSource<FileTreeRow> = new RowListDataSource<FileTreeRow>();
   private all: FileTreeRow[] = [];
+  private results: FileNode[] = [];
   private focused: string = '';
   private queryTimer: number = -1;
+  private searchEpoch: number = 0;
+  private live: boolean = false;
+  private previewSearch: boolean = false;
 
   aboutToAppear(): void {
+    this.live = true;
     this.onListing();
   }
 
   aboutToDisappear(): void {
-    this.cancelSearch();
+    this.live = false;
+    this.clearSearch(true);
   }
 
   private cancelSearch(): void {
@@ -80,21 +102,124 @@ export struct MobileWorkspaceBrowser {
     }
   }
 
+  private clearSearch(clearQuery: boolean): void {
+    this.cancelSearch();
+    this.searchEpoch++;
+    this.searching = false;
+    this.searchFailed = false;
+    this.resultMode = false;
+    this.resultTruncated = false;
+    this.resultIncomplete = false;
+    this.locateFailed = false;
+    this.choosing = false;
+    this.results = [];
+    this.focused = '';
+    this.previewSearch = false;
+    if (clearQuery) {
+      this.filter = '';
+    }
+  }
+
+  private onOwner(): void {
+    this.includeHidden = false;
+    this.respectGitignore = true;
+    this.clearSearch(true);
+    this.reloadTree(true);
+  }
+
   private onListing(): void {
     this.all = [];
     flattenVisible(this.getRoots(), 0, this.all);
-    this.applyFilter(false);
+    if (this.resultMode && this.filter.trim().length > 0) {
+      this.applyResults(false);
+    } else {
+      this.applyTree(false);
+    }
   }
 
   private onFocusPath(): void {
-    this.filter = '';
-    this.focused = '';
-    this.applyFilter(true);
+    if (this.previewSearch && this.resultMode) {
+      return;
+    }
+    this.clearSearch(true);
+    this.reloadTree(true);
   }
 
-  private applyFilter(reset: boolean): void {
-    this.cancelSearch();
-    const items: FileTreeRow[] = visibleFiles(this.all, this.filter);
+  private reloadTree(reset: boolean): void {
+    this.all = [];
+    flattenVisible(this.getRoots(), 0, this.all);
+    this.applyTree(reset);
+  }
+
+  private onFilterChange(text: string): void {
+    if (this.choosing) { return; }
+    this.filter = text;
+    this.startSearch(SEARCH_DEBOUNCE_MS);
+  }
+
+  private startSearch(delay: number): void {
+    this.clearSearch(false);
+    const query: string = this.filter.trim();
+    if (!query) {
+      this.applyTree(false);
+      return;
+    }
+    this.searching = true;
+    this.applyTree(false);
+    const epoch: number = this.searchEpoch;
+    const owner: string = this.owner;
+    if (delay <= 0) {
+      this.requestSearch(query, epoch, owner);
+      return;
+    }
+    this.queryTimer = setTimeout((): void => {
+      this.queryTimer = -1;
+      this.requestSearch(query, epoch, owner);
+    }, delay);
+  }
+
+  private requestSearch(query: string, epoch: number, owner: string): void {
+    if (!this.live || epoch !== this.searchEpoch || owner !== this.owner) {
+      return;
+    }
+    try {
+      this.onSearch(query, this.includeHidden, this.respectGitignore).then(
+        (page: WorkspaceSearchPage | undefined): void => {
+          this.acceptWorkspaceSearch(query, epoch, owner, page);
+        }).catch((_err: Object): void => {
+          this.acceptWorkspaceSearch(query, epoch, owner, undefined);
+        });
+    } catch (_err) {
+      this.acceptWorkspaceSearch(query, epoch, owner, undefined);
+    }
+  }
+
+  private acceptWorkspaceSearch(query: string, epoch: number, owner: string,
+    page: WorkspaceSearchPage | undefined): void {
+    if (!this.live || epoch !== this.searchEpoch || owner !== this.owner ||
+      query !== this.filter.trim()) {
+      return;
+    }
+    this.searching = false;
+    if (page === undefined) {
+      this.searchFailed = true;
+      this.resultMode = false;
+      this.resultTruncated = false;
+      this.resultIncomplete = false;
+      this.results = [];
+      this.applyTree(false);
+      return;
+    }
+    this.searchFailed = false;
+    this.resultTruncated = page.truncated;
+    this.resultIncomplete = page.incomplete;
+    this.results = page.matches;
+    this.resultMode = true;
+    this.applyResults(true);
+  }
+
+  private applyTree(reset: boolean): void {
+    const items: FileTreeRow[] = this.searching ? [] : visibleFiles(this.all, this.filter);
     this.rows.setData(items);
     this.shown = items.length;
     if (items.length === 0) {
@@ -117,6 +242,90 @@ export struct MobileWorkspaceBrowser {
     }
   }
 
+  private applyResults(reset: boolean): void {
+    const items: FileTreeRow[] = [];
+    for (let i = 0; i < this.results.length; i++) {
+      items.push({ node: this.results[i], depth: 1 });
+    }
+    this.rows.setData(items);
+    this.shown = items.length;
+    if (items.length === 0 || !reset) {
+      return;
+    }
+    const first: string = items[0].node.path;
+    this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+      if (this.rows.getData(0)?.node.path === first) {
+        this.controller.scrollToIndex(0, false, ScrollAlign.START);
+      }
+    }));
+  }
+
+  private toggleHidden(): void {
+    this.includeHidden = !this.includeHidden;
+    if (this.filter.trim().length > 0) {
+      this.startSearch(0);
+    }
+  }
+
+  private toggleGitignore(): void {
+    this.respectGitignore = !this.respectGitignore;
+    if (this.filter.trim().length > 0) {
+      this.startSearch(0);
+    }
+  }
+
+  private refresh(): void {
+    this.onRefresh();
+    if (this.filter.trim().length > 0) {
+      this.startSearch(0);
+    }
+  }
+
+  private chooseRow(row: FileTreeRow): void {
+    if (this.resultMode) {
+      this.chooseResult(row.node);
+      return;
+    }
+    this.onChoose(row.node);
+  }
+
+  private chooseResult(node: FileNode): void {
+    if (this.choosing || !this.live || !this.results.includes(node)) { return; }
+    this.choosing = true;
+    this.locateFailed = false;
+    const epoch: number = this.searchEpoch;
+    const owner: string = this.owner;
+    const directory: boolean = node.kind === NodeKind.DIRECTORY;
+    if (!directory) {
+      this.previewSearch = true;
+    }
+    try {
+      this.onSearchChoose(node).then((ok: boolean): void => {
+        this.finishChoose(directory, epoch, owner, ok);
+      }).catch((_err: Object): void => {
+        this.finishChoose(directory, epoch, owner, false);
+      });
+    } catch (_err) {
+      this.finishChoose(directory, epoch, owner, false);
+    }
+  }
+
+  private finishChoose(directory: boolean, epoch: number, owner: string, ok: boolean): void {
+    if (!this.live || owner !== this.owner || epoch !== this.searchEpoch) {
+      return;
+    }
+    this.choosing = false;
+    if (!ok) {
+      this.locateFailed = true;
+      return;
+    }
+    if (!directory) {
+      return;
+    }
+    this.clearSearch(true);
+    this.reloadTree(true);
+  }
+
   @Builder
   FileRow(row: FileTreeRow) {
     Row({ space: 10 }) {
@@ -124,7 +333,7 @@ export struct MobileWorkspaceBrowser {
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(11)
           .fontColor([Light.TEXT_TERTIARY])
-          .rotate({ angle: row.node.loaded ? 90 : 0 })
+          .rotate({ angle: this.resultMode ? 0 : (row.node.loaded ? 90 : 0) })
           .animation({ duration: 160, curve: Curve.EaseOut })
       } else {
         Blank().width(11)
@@ -137,7 +346,7 @@ export struct MobileWorkspaceBrowser {
           .fontColor(this.focusPath === row.node.path ? Light.ACCENT : Light.TEXT)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.filter && row.depth > 0) {
+        if ((this.filter || this.resultMode) && row.depth > 0) {
           Text(row.node.path)
             .fontSize(11)
             .fontColor(Light.TEXT_TERTIARY)
@@ -168,13 +377,13 @@ export struct MobileWorkspaceBrowser {
     .backgroundColor(this.focusPath === row.node.path ? Light.ACCENT_SOFT : Color.Transparent)
     .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
     .accessibilityGroup(true)
-    .onClick((): void => { this.onChoose(row.node); })
+    .onClick((): void => { this.chooseRow(row); })
   }
 
   build() {
     Column({ space: 9 }) {
       Row({ space: 10 }) {
-        TextInput({ text: this.filter, placeholder: $r('app.string.mobile_files_filter') })
+        TextInput({ text: this.filter, placeholder: $r('app.string.mobile_files_search_placeholder') })
           .height(42)
           .layoutWeight(1)
           .backgroundColor(Light.PRESS_BG)
@@ -182,10 +391,9 @@ export struct MobileWorkspaceBrowser {
           .placeholderColor(Light.TEXT_TERTIARY)
           .fontSize(14)
           .maxLength(160)
+          .enabled(!this.choosing)
           .onChange((text: string): void => {
-            this.filter = text;
-            this.cancelSearch();
-            this.queryTimer = setTimeout((): void => { this.applyFilter(true); }, 100);
+            this.onFilterChange(text);
           })
         Button($r('app.string.mobile_files_refresh'))
           .height(42)
@@ -193,17 +401,76 @@ export struct MobileWorkspaceBrowser {
           .backgroundColor(Color.Transparent)
           .fontColor(Light.ACCENT)
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-          .enabled(!this.loading)
-          .onClick((): void => { this.onRefresh(); })
+          .enabled(!this.loading && !this.choosing)
+          .onClick((): void => { this.refresh(); })
       }
       .width('100%')
-      if (this.error || this.truncated) {
+      if (this.filter.trim().length > 0) {
+        Row({ space: 8 }) {
+          Button($r('app.string.mobile_files_search_hidden'))
+            .height(30)
+            .fontSize(12)
+            .padding({ left: 12, right: 12 })
+            .fontColor(this.includeHidden ? Light.ACCENT : Light.TEXT_SECONDARY)
+            .backgroundColor(this.includeHidden ? Light.ACCENT_SOFT : Light.PRESS_BG)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .focusOnTouch(false)
+            .accessibilityChecked(this.includeHidden)
+            .onClick((): void => { this.toggleHidden(); })
+          Button($r('app.string.mobile_files_search_gitignore'))
+            .height(30)
+            .fontSize(12)
+            .padding({ left: 12, right: 12 })
+            .fontColor(this.respectGitignore ? Light.ACCENT : Light.TEXT_SECONDARY)
+            .backgroundColor(this.respectGitignore ? Light.ACCENT_SOFT : Light.PRESS_BG)
+            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+            .focusOnTouch(false)
+            .accessibilityChecked(this.respectGitignore)
+            .onClick((): void => { this.toggleGitignore(); })
+          if (this.resultMode) {
+            Text($r('app.string.mobile_files_search_count', this.shown))
+              .fontSize(12)
+              .fontColor(Light.TEXT_TERTIARY)
+              .maxLines(1)
+              .layoutWeight(1)
+              .textAlign(TextAlign.End)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .enabled(!this.choosing)
+      }
+      if (this.error || (this.truncated && !this.resultMode)) {
         Text(this.error || $r('app.string.mobile_files_truncated'))
           .width('100%')
           .fontSize(13)
           .fontColor(this.error ? Light.DANGER : Light.WARNING)
       }
-      if (this.focusPath && !this.error) {
+      if (this.searchFailed) {
+        Text($r('app.string.mobile_files_search_failed'))
+          .width('100%')
+          .fontSize(13)
+          .fontColor(Light.WARNING)
+      }
+      if (this.locateFailed && !this.error) {
+        Text($r('app.string.mobile_files_search_choose_failed'))
+          .width('100%')
+          .fontSize(13)
+          .fontColor(Light.WARNING)
+      }
+      if (this.resultTruncated) {
+        Text($r('app.string.mobile_files_search_truncated'))
+          .width('100%')
+          .fontSize(13)
+          .fontColor(Light.WARNING)
+      }
+      if (this.resultIncomplete) {
+        Text($r('app.string.mobile_files_search_incomplete'))
+          .width('100%')
+          .fontSize(13)
+          .fontColor(Light.WARNING)
+      }
+      if (this.focusPath && !this.error && this.filter.trim().length === 0) {
         Text($r('app.string.mobile_files_confirm', this.focusPath))
           .fontSize(13)
           .lineHeight(19)
@@ -213,7 +480,7 @@ export struct MobileWorkspaceBrowser {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .copyOption(CopyOptions.LocalDevice)
       }
-      if (this.loading) {
+      if (this.loading || this.searching || this.choosing) {
         LoadingProgress().width(22).height(22).color(Light.ACCENT)
       }
       if (this.shown > 0) {
@@ -223,14 +490,14 @@ export struct MobileWorkspaceBrowser {
               this.FileRow(row)
             }
           }, (row: FileTreeRow): string => JSON.stringify([row.node.path, row.node.kind, row.node.loaded,
-            row.node.size, row.node.deliverable, this.filter.length > 0]))
+            row.node.size, row.node.deliverable, row.depth, this.filter.length > 0, this.resultMode]))
         }
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
         .cachedCount(3)
-      } else if (!this.loading && !this.error) {
-        Text(this.filter ? $r('app.string.mobile_files_no_match') : $r('app.string.mobile_files_empty'))
+      } else if (!this.loading && !this.searching && !this.error) {
+        Text(this.filter.trim().length > 0 ? $r('app.string.mobile_files_search_empty') : $r('app.string.mobile_files_empty'))
           .fontSize(14)
           .fontColor(Light.TEXT_SECONDARY)
           .layoutWeight(1)

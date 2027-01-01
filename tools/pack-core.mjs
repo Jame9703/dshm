@@ -6013,6 +6013,47 @@ function patchRemoteFrameSrc() {
   log('[pack-core]   remote frame patch：已允许回环 iframe 工作区');
 }
 
+/** On device, the packaged rg process may be unavailable. Keep the same RPC,
+ * workspace root, cancellation and time budget for a read-only name walk. */
+function patchWorkspaceSearch() {
+  const dir = join(STAGE, 'node_modules', '@deepseek-ai', 'dsh-api-workspace-files', 'lib');
+  const file = join(dir, 'index.js');
+  if (!existsSync(file) || !existsSync(join(STAGE, 'node_modules', 'picomatch', 'package.json'))) {
+    die('workspaceFiles/search: missing workspace API or bundled picomatch');
+  }
+  const source = readFileSync(file, 'utf8');
+  const begin = 'async function searchWorkspace(subprocess, spec, signal) {';
+  const end = '\n\t} finally {\n\t\tclearTimeout(timer);\n\t}\n}';
+  const first = source.indexOf(begin);
+  const last = source.indexOf(end, first);
+  if (first < 0 || first !== source.lastIndexOf(begin) || last < 0 ||
+      !source.slice(first, last).includes('const combined = AbortSignal.any([signal, timeout.signal]);')) {
+    die('workspaceFiles/search: unsupported upstream search shape, check cancellation and error handling');
+  }
+  const marker = '\n\t// DSHM_WORKSPACE_SEARCH_FALLBACK';
+  const previous = source.indexOf(marker, first);
+  const boundary = previous >= first && previous < last ? previous : last;
+  const patch = marker + [
+    '',
+    '\t} catch (error) {',
+    '\t\tcombined.throwIfAborted();',
+    '\t\tif (process.env.DSHM_PLATFORM !== "ohos" || error?.code !== "workspace-file/search-failed") throw error;',
+    '\t\ttry {',
+    '\t\t\tconst { searchLocalWorkspace } = await import("./dshm-workspace-search-local.mjs");',
+    '\t\t\treturn await searchLocalWorkspace(spec, combined);',
+    '\t\t} catch {',
+    '\t\t\tcombined.throwIfAborted();',
+    '\t\t\tthrow error;',
+    '\t\t}',
+  ].join('\n');
+  const updated = source.slice(0, boundary) + patch + source.slice(last);
+  if (updated !== source) writeFileSync(file, updated);
+  for (const name of ['workspace-search-local.mjs', 'workspace-ignore.mjs']) {
+    copyFileSync(join(ROOT, 'tools', 'lib', name), join(dir, 'dshm-' + name));
+  }
+  log('[pack-core] workspaceFiles/search: installed bounded offline fallback');
+}
+
 // ── 主流程 ──────────────────────────────────────────────────────────────
 log(`[pack-core] 配方 ${RECIPE_PATH}`);
 log(`[pack-core] 核心 ${recipe.coreVersion} @ ${recipe.platform.os}/${recipe.platform.cpu}`);
@@ -6074,6 +6115,7 @@ patchSidebarTabIdLeak();
 patchDefaultWorkspaceToast();
 ensureRipgrepPlatformPackage();
 patchFsSearchFallback();
+patchWorkspaceSearch();
 patchAgentInstructionsScopeWalk();
 patchUtilFileOperationsChmodBestEffort();
 patchAgentInstructionsExecHostScopeWalk();

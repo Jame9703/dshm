@@ -104,6 +104,7 @@ import type {
   FeedbackRow,
   FileNode,
   FilePreview,
+  WorkspaceSearchPage,
   HubSnapshot,
   HubSubscriber,
   ReplyUsage,
@@ -12409,6 +12410,21 @@ export struct MobileShell {
       }
       this.scrollConversationToBottom(true);
     };
+  }
+
+  private async chooseWorkspaceMatch(node: FileNode): Promise<boolean> {
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    if (this.sheet !== 'files' || !this.messageSessionCurrent(owner, generation) || this.snap.fileLoading ||
+      this.snap.filePreview || this.sheetDismissing || !this.appForegroundActive) { return false; }
+    const ticket = ++this.fileOpenTicket;
+    const current = (): boolean => this.sheet === 'files' && !this.sheetDismissing && this.appForegroundActive &&
+      this.fileOpenTicket === ticket && this.messageSessionCurrent(owner, generation);
+    this.fileLinkLine = 0;
+    this.retryFileOpen = undefined;
+    this.retryFileName = '';
+    this.getUIContext().getFocusController().clearFocus();
+    return this.hub.openWorkspaceMatch(node, current);
   }
 
   private tapFileNode(node: FileNode): void {
@@ -27291,6 +27307,14 @@ export struct MobileShell {
   WorkspaceBrowserBody() {
     Stack() {
       MobileWorkspaceBrowser({
+        owner: JSON.stringify([this.filesOwner, this.filesGeneration, this.snap.selectedSessionId,
+          this.snap.sessionActionHost, this.messageWorkspace]),
+        onSearch: async (query: string, hidden: boolean, ignore: boolean): Promise<WorkspaceSearchPage | undefined> => {
+          if (this.sheet !== 'files' || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration) ||
+            this.sheetDismissing || !this.appForegroundActive) { return undefined; }
+          return this.hub.searchWorkspaceFiles(query, hidden, ignore);
+        },
+        onSearchChoose: (node: FileNode): Promise<boolean> => this.chooseWorkspaceMatch(node),
         revision: this.fileListingRevision,
         getRoots: (): FileNode[] => this.snap.fileNodes,
         focusPath: this.snap.fileFocusPath,
@@ -32514,6 +32538,7 @@ export struct MobileShell {
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
       return Math.min(620, Math.max(242, this.terminalOptionsHeight + 136));
     }
+    if (this.sheet === 'files' && !this.snap.filePreview && this.keyboardOpen) { return SheetSize.LARGE; }
     if (this.sheet === 'files' && this.snap.filePreview &&
       (this.keyboardOpen || /\.(docx?|pptx?|pdf|html?)$/i.test(this.snap.filePreview.name))) {
       return SheetSize.LARGE;

@@ -1,7 +1,10 @@
 import { util } from '@kit.ArkTS';
 import { Connection, getArray, getBoolean, getNumber, getString, parseJson } from 'connection';
 import type { RpcResult, StreamSink } from 'connection';
-import { argsFor, WORKSPACE_FILES_CHANGES_ENDPOINT, WORKSPACE_FILES_STAT_ENDPOINT } from 'dshcompat';
+import {
+  argsFor, WORKSPACE_FILES_CHANGES_ENDPOINT, WORKSPACE_FILES_SEARCH_ENDPOINT,
+  WORKSPACE_FILES_STAT_ENDPOINT
+} from 'dshcompat';
 import { NodeKind, PreviewKind } from '../model/Workspace';
 import type { FileNode, FilePreview } from '../model/Workspace';
 import {
@@ -19,10 +22,55 @@ const FILE_CHANGED: string = '文件已变更或无法校验路径，请刷新�
 const BAD_LIST: string = '无法核对目录内容，请刷新后重试。';
 const BAD_LINK: string = '只能定位当前会话工作区内的普通文件。';
 const BAD_PAGE: string = '无法核对文件页内容，请刷新后重试。';
+const BAD_DIRECTORY: string = '只能定位当前会话工作区内的目录。';
+const BAD_DIRECTORY_LIST: string = '目录列表已截断，无法定位该目录。';
+const SEARCH_MAX_MATCHES: number = 512;
+const SEARCH_MAX_SCAN: number = 4096;
+const SEARCH_QUERY_CONTROL: RegExp = /[\u0000-\u001f\u007f-\u009f]/;
+/** 与 WebUI search-rules.ts 的默认排除规则保持一致；Host 负责实际排除。 */
+const DEFAULT_SEARCH_EXCLUDED_PATHS: string[] = [
+  '.git', '.hg', '.next', '.pnpm-store', '.svn', '.turbo', '.yarn', 'build', 'coverage', 'dist', 'node_modules',
+  '.DS_Store', '.Spotlight-V100', '.Trashes', '.fseventsd', 'Thumbs.db', 'desktop.ini', '$RECYCLE.BIN',
+  'System Volume Information'
+];
 
 interface WorkspaceTarget {
   workspaceFileScopeId: string;
   path: string;
+}
+
+interface WorkspaceSearchRequest {
+  query: string;
+  excludedPaths: string[];
+  includeHidden: boolean;
+  respectGitignore: boolean;
+}
+
+interface WorkspaceSearchArgs {
+  workspaceFileScopeId: string;
+  request: WorkspaceSearchRequest;
+}
+
+/** 工作区搜索的一页结果：matches 只含主机返回的路径元数据，不含文件内容。 */
+export interface WorkspaceSearchPage {
+  matches: FileNode[];
+  incomplete: boolean;
+  truncated: boolean;
+}
+
+function searchPathHidden(path: string): boolean {
+  const parts: string[] = path.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].startsWith('.')) { return true; }
+  }
+  return false;
+}
+
+function searchDeliverable(paths: string[], path: string): boolean {
+  for (let i = 0; i < paths.length; i++) {
+    if (paths[i] === path) { return true; }
+  }
+  return false;
 }
 
 interface WorkspaceFileIdentity {
@@ -186,6 +234,7 @@ export class WorkspaceFileBrowser {
   private previewVersion: string = '';
   private treeRead: number = 0;
   private previewRead: number = 0;
+  private searchRead: number = 0;
   private listing: boolean = false;
   private locating: boolean = false;
   private reading: boolean = false;
@@ -271,6 +320,74 @@ export class WorkspaceFileBrowser {
       throw new Error(BAD_LIST);
     }
     return projectWorkspaceListing(value, path, this.marks());
+  }
+
+  /**
+   * 只调用 workspaceFiles/search 获取路径匹配，不读文件内容、不记录查询。
+   * 旧搜索、已失效实例或畸形回包返回 undefined；结果最多 512 项并去重。
+   */
+  async search(query: string, includeHidden: boolean,
+    respectGitignore: boolean): Promise<WorkspaceSearchPage | undefined> {
+    if (!this.valid() || this.scope.length === 0) { return undefined; }
+    const serial: number = ++this.searchRead;
+    const needle: string = query.trim();
+    if (needle.length === 0 || needle.length > 4096 || SEARCH_QUERY_CONTROL.test(needle)) { return undefined; }
+    try {
+      const request: WorkspaceSearchRequest = {
+        query: needle,
+        excludedPaths: DEFAULT_SEARCH_EXCLUDED_PATHS.slice(),
+        includeHidden: includeHidden,
+        respectGitignore: respectGitignore
+      };
+      const body: WorkspaceSearchArgs = { workspaceFileScopeId: this.scope, request: request };
+      const args: Object | undefined = argsFor(WORKSPACE_FILES_SEARCH_ENDPOINT, body);
+      if (args === undefined) { return undefined; }
+      const result: RpcResult = await this.conn.call(WORKSPACE_FILES_SEARCH_ENDPOINT, args);
+      if (!this.valid() || serial !== this.searchRead) { return undefined; }
+      if (!result.ok || result.value === undefined || result.value === null) { return undefined; }
+      const value: Object = result.value;
+      const rawMatches: Object[] | undefined = getArray(value, 'matches');
+      const hostTruncated: boolean | undefined = getBoolean(value, 'truncated');
+      const incomplete: boolean | undefined = getBoolean(value, 'incomplete');
+      if (rawMatches === undefined || hostTruncated === undefined || incomplete === undefined) {
+        return undefined;
+      }
+      const matches: FileNode[] = [];
+      const seen: Set<string> = new Set<string>();
+      const deliverables: string[] = this.marks();
+      let truncated: boolean = hostTruncated;
+      const scanLimit: number = rawMatches.length > SEARCH_MAX_SCAN ? SEARCH_MAX_SCAN : rawMatches.length;
+      if (rawMatches.length > scanLimit) { truncated = true; }
+      for (let i = 0; i < scanLimit; i++) {
+        const item: Object | undefined = rawMatches[i];
+        const path: string | undefined = getString(item, 'path');
+        const type: string | undefined = getString(item, 'type');
+        if (path === undefined || (type !== 'file' && type !== 'directory') || !safeRelative(path)) {
+          continue;
+        }
+        if (!includeHidden && searchPathHidden(path)) { continue; }
+        if (seen.has(path)) { continue; }
+        if (matches.length >= SEARCH_MAX_MATCHES) { truncated = true; break; }
+        seen.add(path);
+        const slash: number = path.lastIndexOf('/');
+        const name: string = slash < 0 ? path : path.substring(slash + 1);
+        const children: FileNode[] = [];
+        matches.push({
+          name: name,
+          path: path,
+          kind: type === 'directory' ? NodeKind.DIRECTORY : NodeKind.FILE,
+          size: 0,
+          modifiedAt: 0,
+          loaded: false,
+          children: children,
+          deliverable: searchDeliverable(deliverables, path)
+        });
+      }
+      if (!this.valid() || serial !== this.searchRead) { return undefined; }
+      return { matches: matches, incomplete: incomplete, truncated: truncated };
+    } catch (_err) {
+      return undefined;
+    }
   }
 
   /** 手动及变更流刷新保留已展开的目录。新树构造完成再一次发布。 */
@@ -363,7 +480,7 @@ export class WorkspaceFileBrowser {
     }
   }
 
-  async locate(input: string): Promise<boolean> {
+  async locate(input: string, directory: boolean = false): Promise<boolean> {
     if (!this.valid()) { return false; }
     const path: string = relativeFile(input, this.root);
     const serial: number = ++this.treeRead;
@@ -377,35 +494,48 @@ export class WorkspaceFileBrowser {
     this.error = '';
     this.notify();
     try {
-      if (!path) { throw new Error(BAD_LINK); }
-      await this.stat(path);
-      if (!this.valid() || serial !== this.treeRead) { return false; }
+      if (!path) { throw new Error(directory ? BAD_DIRECTORY : BAD_LINK); }
+      // 目录定位不调用文件 stat；逐层 list 确认并展开目标目录。
+      if (!directory) {
+        await this.stat(path);
+        if (!this.valid() || serial !== this.treeRead) { return false; }
+      }
       this.openFilesStream();
       const root: WorkspaceListingProjection = await this.list('');
+      if (!this.valid() || serial !== this.treeRead) { return false; }
       let level: FileNode[] = root.nodes;
       const parts: string[] = path.split('/');
+      let expected: string = '';
       for (let i = 0; i < parts.length; i++) {
         if (!this.valid() || serial !== this.treeRead) { return false; }
-        const node: FileNode | undefined = level.find((candidate: FileNode): boolean => candidate.name === parts[i]);
+        const part: string = parts[i];
+        expected = expected.length === 0 ? part : expected + '/' + part;
+        const node: FileNode | undefined = level.find((candidate: FileNode): boolean => candidate.name === part);
         const last: boolean = i === parts.length - 1;
-        if (node === undefined || node.kind !== (last ? NodeKind.FILE : NodeKind.DIRECTORY)) {
-          throw new Error(root.truncated ? '目录列表已截断，无法定位该文件。' : BAD_LINK);
+        const wantDirectory: boolean = !last || directory;
+        if (node === undefined || node.path !== expected ||
+          node.kind !== (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE)) {
+          const truncated: string = directory ? BAD_DIRECTORY_LIST : '目录列表已截断，无法定位该文件。';
+          const invalid: string = directory ? BAD_DIRECTORY : BAD_LINK;
+          throw new Error(root.truncated ? truncated : invalid);
         }
-        if (!last) {
+        if (wantDirectory) {
           const child: WorkspaceListingProjection = await this.list(node.path);
+          if (!this.valid() || serial !== this.treeRead || node.path !== expected) { return false; }
           node.loaded = true;
           node.children = child.nodes;
           root.truncated = root.truncated || child.truncated;
           level = child.nodes;
         }
       }
+      if (!this.valid() || serial !== this.treeRead) { return false; }
       this.nodes = root.nodes;
       this.focus = path;
       this.truncated = root.truncated;
       return true;
     } catch (err) {
       if (this.valid() && serial === this.treeRead) {
-        this.error = err instanceof Error ? err.message : BAD_LINK;
+        this.error = err instanceof Error ? err.message : (directory ? BAD_DIRECTORY : BAD_LINK);
       }
       return false;
     } finally {

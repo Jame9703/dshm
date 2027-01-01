@@ -33,6 +33,7 @@ import { util } from '@kit.ArkTS';
 import { isDocumentAttachment } from '../model/AttachmentPreview';
 import { readStoredDocument } from './StoredDocument';
 import { Connection } from 'connection';
+import type { WorkspaceSearchPage } from './WorkspaceFiles';
 import { WorkspaceFileBrowser, workspaceMentionExists, workspaceRelativePath, workspaceRoot } from './WorkspaceFiles';
 import type { JobOutput, SessionJob } from '../model/Jobs';
 import { BackgroundJobs } from './BackgroundJobs';
@@ -293,6 +294,7 @@ import type {
   SessionPageValue,
   WorkspaceBytesWire
 } from '../model/Wire';
+import { NodeKind } from '../model/Workspace';
 import type { FileNode, FilePreview } from '../model/Workspace';
 
 /** 中枢运行阶段 */
@@ -5536,6 +5538,35 @@ export class SessionHub {
     } else {
       await this.openWorkspace(this.selectedSessionId);
     }
+  }
+
+  /** 按需搜索，不发布到全局快照。查询只属于这一轮连接和当前工作区。 */
+  async searchWorkspaceFiles(query: string, includeHidden: boolean,
+    respectGitignore: boolean): Promise<WorkspaceSearchPage | undefined> {
+    const browser = this.fileBrowser;
+    const epoch = this.connectionEpoch;
+    if (!browser || !this.mobileAttachmentScoped || browser.scope !== this.selectedSessionId ||
+      !browser.valid() || browser.preview) { return undefined; }
+    const page = await browser.search(query, includeHidden, respectGitignore);
+    return browser === this.fileBrowser && browser.valid() && !browser.preview &&
+      epoch === this.connectionEpoch && browser.scope === this.selectedSessionId ? page : undefined;
+  }
+
+  /** 搜索结果只是路径提示。点击后再核实每级目录和文件身份，不能直接按返回的路径读取。 */
+  async openWorkspaceMatch(node: FileNode, active: () => boolean): Promise<boolean> {
+    const browser = this.fileBrowser;
+    const epoch = this.connectionEpoch;
+    if (!browser || !this.mobileAttachmentScoped || browser.loading() || browser.preview ||
+      !workspaceRelativePath(node.path) || node.name !== node.path.slice(node.path.lastIndexOf('/') + 1) ||
+      (node.kind !== NodeKind.FILE && node.kind !== NodeKind.DIRECTORY)) { return false; }
+    const current = (): boolean => browser === this.fileBrowser && browser.valid() &&
+      epoch === this.connectionEpoch && browser.scope === this.selectedSessionId && active();
+    const directory = node.kind === NodeKind.DIRECTORY;
+    if (!current() || !await browser.locate(node.path, directory) || !current() ||
+      browser.focus !== node.path || browser.preview) { return false; }
+    if (directory) { return true; }
+    await browser.open(node.path, node.name, 1, false);
+    return current() && this.fileBrowser?.preview?.path === node.path;
   }
 
   /** 文件链接只定位目录项，用户另行点击才发起文本读取。 */

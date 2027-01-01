@@ -89,6 +89,42 @@
       "value": "筛选已展开的文件和目录"
     },
     {
+      "name": "mobile_files_search_placeholder",
+      "value": "搜索工作区文件"
+    },
+    {
+      "name": "mobile_files_search_hidden",
+      "value": "含隐藏项"
+    },
+    {
+      "name": "mobile_files_search_gitignore",
+      "value": "遵循 .gitignore"
+    },
+    {
+      "name": "mobile_files_search_count",
+      "value": "%d 个结果"
+    },
+    {
+      "name": "mobile_files_search_empty",
+      "value": "没有匹配项"
+    },
+    {
+      "name": "mobile_files_search_failed",
+      "value": "搜索失败，仅筛选已展开项，点刷新重试"
+    },
+    {
+      "name": "mobile_files_search_truncated",
+      "value": "结果较多，仅显示部分匹配"
+    },
+    {
+      "name": "mobile_files_search_incomplete",
+      "value": "部分目录未能读取，结果可能不完整"
+    },
+    {
+      "name": "mobile_files_search_choose_failed",
+      "value": "无法打开该项目，请稍后重试"
+    },
+    {
       "name": "mobile_files_retry_open",
       "value": "重新打开"
     },

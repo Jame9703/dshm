@@ -13,7 +13,7 @@ import { ArgsShape, DshCapability, DshEndpoint, UpstreamIdentity } from './Compa
 
 export const UPSTREAM_IDENTITY: UpstreamIdentity = {
   corePackage: '0.3.0-rc.5',
-  capturedAt: '2026-12-26T07:05:15.594Z',
+  capturedAt: '2027-01-01T11:35:31.663Z',
   endpointCount: 328
 };
 
@@ -3940,8 +3940,8 @@ export const DSH_ENDPOINTS: DshEndpoint[] = [
     stream: false,
     cancellable: true,
     source: 'packages/api/workspace-files/src/index.ts:395',
-    capability: '',
-    capabilities: []
+    capability: 'workspaceFiles',
+    capabilities: ['workspaceFiles']
   },
   {
     id: '@deepseek-ai/dsh-api-workspace-files#workspaceFiles/stat',
@@ -3984,7 +3984,7 @@ export const DSH_CAPABILITIES: DshCapability[] = [
     id: 'workspaceFiles',
     label: '工作区文件',
     requires: [],
-    optional: ['workspaceFiles/list', 'workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/changes'],
+    optional: ['workspaceFiles/list', 'workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/changes', 'workspaceFiles/search'],
     missingHint: '该 Host 未提供工作区文件端点，文件树与预览将不可用（不影响会话与审批）'
   },
   {

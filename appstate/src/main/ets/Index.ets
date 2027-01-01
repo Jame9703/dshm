@@ -141,6 +141,7 @@ export {
 export type { ReplyUsage, ReplyUsageRoute, ReplyCounts, TeamBoard, TeamTask, SessionActionCard, TurnTodo } from './model/SessionActivity';
 export { isDocumentAttachment, isTextAttachment } from './model/AttachmentPreview';
 export type { FileNode, FilePreview, WorkspaceItem } from './model/Workspace';
+export type { WorkspaceSearchPage } from './store/WorkspaceFiles';
 /** E132：工作区注册表行（带 workspaceId；声明在 SessionHub，这里对外转出） */
 export type { WorkspaceRow } from './store/SessionHub';
 /** 只读历史计划分页契约（声明在 SessionHub，这里对外转出） */

@@ -268,6 +268,8 @@ export const WORKSPACE_FILES_READ_ENDPOINT: string = 'workspaceFiles/read';
 export const WORKSPACE_FILES_READ_ALL_ENDPOINT: string = 'workspaceFiles/readAll';
 /** 工作区文件变更流（**流式**） */
 export const WORKSPACE_FILES_CHANGES_ENDPOINT: string = 'workspaceFiles/changes';
+/** 工作区文件名称/路径搜索（参数为 `workspaceFileScopeId` 与 `request`） */
+export const WORKSPACE_FILES_SEARCH_ENDPOINT: string = 'workspaceFiles/search';
 /** 附件上传（返回的引用随后放入 prompt/命令的附件字段） */
 export const FILE_UPLOAD_ENDPOINT: string = 'fileUploads/upload';
 /** 读取单个目标 */

@@ -206,6 +206,446 @@ function checkFind(reader) {
   assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
 }
 
+async function checkWorkspaceBrowser(source) {
+  const timers = new Map();
+  const frames = [];
+  let serial = 0;
+  const flush = () => new Promise(setImmediate);
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  const paths = rows => Array.from(rows, row => row.node.path);
+  const depths = rows => Array.from(rows, row => row.depth);
+  const privateNames = ['cancelSearch', 'clearSearch', 'onOwner', 'onListing', 'onFocusPath', 'reloadTree',
+    'onFilterChange', 'startSearch', 'requestSearch', 'acceptWorkspaceSearch', 'applyTree', 'applyResults',
+    'toggleHidden', 'toggleGitignore', 'refresh', 'chooseRow', 'chooseResult', 'finishChoose'];
+  const lifecycle = source.slice(source.indexOf('  aboutToAppear(): void {'),
+    source.indexOf('  private cancelSearch(): void {'));
+  const code = [
+    source.slice(source.indexOf('function flattenVisible'), source.indexOf('/** 行号来自服务器')),
+    'class Browser {', lifecycle, ...privateNames.map(name => block(source, name)), '}',
+    '({ Browser, SEARCH_DEBOUNCE_MS })'
+  ].join('\n');
+  const { Browser, SEARCH_DEBOUNCE_MS } = runInNewContext(stripTypeScriptTypes(code), {
+    NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
+    FileFocusCallback: class { constructor(fn) { frames.push(fn); } },
+    ScrollAlign: { CENTER: 'center', START: 'start' },
+    setTimeout: (fn, delay) => {
+      const id = ++serial;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout: id => { timers.delete(id); }
+  });
+  const fireTimer = state => {
+    const id = state.queryTimer;
+    assert.ok(id >= 0 && timers.has(id), 'expected pending query timer');
+    const timer = timers.get(id);
+    timers.delete(id);
+    timer.fn();
+  };
+  const alpha = { name: 'alpha', path: 'alpha', kind: 'directory', loaded: true, size: 0, children: [] };
+  const alphaNote = { name: 'note.md', path: 'alpha/note.md', kind: 'file', size: 10, children: [] };
+  const alphaGuide = { name: 'guide.txt', path: 'alpha/guide.txt', kind: 'file', size: 20, children: [] };
+  const beta = { name: 'beta', path: 'beta', kind: 'directory', loaded: true, size: 0, children: [] };
+  const betaNote = { name: 'note.md', path: 'beta/note.md', kind: 'file', size: 30, children: [] };
+  alpha.children = [alphaNote, alphaGuide];
+  beta.children = [betaNote];
+  const roots = [alpha, beta];
+  function makeBrowser(options = {}) {
+    const searches = [], chooses = [];
+    const state = Object.assign(new Browser(), {
+      revision: 0, focusPath: options.focusPath || '', owner: options.owner || 'A', focusLine: 0,
+      loading: false, error: '', truncated: false, filter: '', shown: 0, includeHidden: false,
+      respectGitignore: true, searching: false, searchFailed: false, resultMode: false,
+      resultTruncated: false, resultIncomplete: false, locateFailed: false, choosing: false,
+      controller: { scrolled: [], scrollToIndex(index, smooth, align) { this.scrolled.push([index, smooth, align]); } },
+      rows: { data: [], setData(items) { this.data = items; }, getData(i) { return this.data[i]; } },
+      all: [], results: [], focused: '', queryTimer: -1, searchEpoch: 0, live: false, previewSearch: false,
+      chosen: [], refreshed: 0,
+      getRoots: () => roots,
+      onChoose: node => { state.chosen.push(node); },
+      onSearch: (query, includeHidden, respectGitignore) => {
+        const pending = deferred();
+        searches.push({ query, includeHidden, respectGitignore, pending });
+        return pending.promise;
+      },
+      onSearchChoose: node => {
+        const pending = deferred();
+        chooses.push({ node, pending });
+        return pending.promise;
+      },
+      onRefresh: () => { state.refreshed++; },
+      getUIContext: () => ({ postFrameCallback() {} })
+    });
+    return { state, searches, chooses };
+  }
+
+  // Debounce, stale responses, query mismatch and trimmed query acceptance.
+  {
+    const { state, searches } = makeBrowser();
+    state.aboutToAppear();
+    assert.equal(state.live, true);
+    assert.deepEqual(paths(state.rows.data), ['alpha', 'alpha/note.md', 'alpha/guide.txt', 'beta', 'beta/note.md']);
+    assert.equal(state.shown, 5);
+    state.onFilterChange('note');
+    assert.equal(state.filter, 'note');
+    assert.equal(state.searching, true);
+    assert.equal(state.resultMode, false);
+    assert.equal(timers.size, 1);
+    assert.equal(timers.get(state.queryTimer).delay, SEARCH_DEBOUNCE_MS);
+    assert.equal(searches.length, 0, 'debounce delays the request');
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    const staleId = state.queryTimer;
+    const staleTimer = timers.get(staleId).fn;
+    state.onFilterChange('beta');
+    assert.equal(timers.size, 1, 'new input cancels the old timer');
+    assert.equal(timers.has(staleId), false);
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    fireTimer(state);
+    assert.equal(searches.length, 1);
+    assert.equal(searches[0].query, 'beta');
+    assert.equal(searches[0].includeHidden, false);
+    assert.equal(searches[0].respectGitignore, true);
+    staleTimer();
+    assert.equal(searches.length, 1, 'stale debounce callback cannot start a search');
+    state.onFilterChange('note');
+    assert.equal(timers.size, 1);
+    searches[0].pending.resolve({ matches: [alphaNote], truncated: true, incomplete: true });
+    await flush();
+    assert.equal(state.resultMode, false, 'earlier response cannot replace newer query');
+    assert.equal(state.results.length, 0);
+    assert.equal(state.searching, true);
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    fireTimer(state);
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1].query, 'note');
+    searches[1].pending.resolve({ matches: [alphaNote, betaNote], truncated: true, incomplete: true });
+    await flush();
+    assert.equal(state.searching, false);
+    assert.equal(state.searchFailed, false);
+    assert.equal(state.resultMode, true);
+    assert.equal(state.resultTruncated, true);
+    assert.equal(state.resultIncomplete, true);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    assert.deepEqual(depths(state.rows.data), [1, 1]);
+    assert.equal(state.shown, 2);
+    state.onListing();
+    assert.equal(state.resultMode, true, 'listing refresh keeps active results');
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    state.acceptWorkspaceSearch('note', state.searchEpoch - 1, state.owner,
+      { matches: [betaNote], truncated: false, incomplete: false });
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    assert.equal(state.resultTruncated, true, 'stale epoch cannot replace results');
+    state.acceptWorkspaceSearch('beta', state.searchEpoch, state.owner,
+      { matches: [betaNote], truncated: false, incomplete: false });
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    assert.equal(state.resultTruncated, true, 'mismatched query cannot replace results');
+    state.filter = ' note ';
+    state.acceptWorkspaceSearch('note', state.searchEpoch, state.owner,
+      { matches: [betaNote], truncated: false, incomplete: false });
+    assert.deepEqual(paths(state.rows.data), ['beta/note.md']);
+    assert.equal(state.resultTruncated, false);
+  }
+
+  // Search failure returns to the filtered tree; retry/refresh clear and set failure state.
+  {
+    const { state, searches } = makeBrowser();
+    state.aboutToAppear();
+    state.onFilterChange('note');
+    fireTimer(state);
+    searches[0].pending.resolve({ matches: [alphaNote, beta], truncated: true, incomplete: true });
+    await flush();
+    assert.equal(state.resultMode, true);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta']);
+    state.acceptWorkspaceSearch('note', state.searchEpoch, state.owner, undefined);
+    assert.equal(state.searching, false);
+    assert.equal(state.searchFailed, true);
+    assert.equal(state.resultMode, false);
+    assert.equal(state.resultTruncated, false);
+    assert.equal(state.resultIncomplete, false);
+    assert.equal(state.results.length, 0);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    assert.deepEqual(depths(state.rows.data), [1, 1]);
+    state.refresh();
+    assert.equal(state.refreshed, 1);
+    assert.equal(state.searchFailed, false);
+    assert.equal(state.searching, true);
+    assert.equal(state.resultMode, false);
+    assert.equal(state.resultTruncated, false);
+    assert.equal(state.resultIncomplete, false);
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1].query, 'note');
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    searches[1].pending.resolve(undefined);
+    await flush();
+    assert.equal(state.searching, false);
+    assert.equal(state.searchFailed, true);
+    assert.equal(state.resultMode, false);
+    assert.equal(state.filter, 'note', 'failure keeps the typed filter');
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    assert.ok(state.rows.data.some(row => row.depth === 1), 'loaded directories remain expanded');
+    state.toggleHidden();
+    assert.equal(state.includeHidden, true);
+    assert.equal(state.searchFailed, false);
+    assert.equal(state.searching, true);
+    assert.equal(searches.length, 3);
+    assert.equal(searches[2].query, 'note');
+    assert.equal(searches[2].includeHidden, true);
+    searches[2].pending.reject(new Error('network'));
+    await flush();
+    assert.equal(state.searching, false);
+    assert.equal(state.searchFailed, true);
+    assert.equal(state.resultMode, false);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    state.onSearch = () => { throw new Error('boom'); };
+    state.toggleGitignore();
+    assert.equal(state.respectGitignore, false);
+    assert.equal(state.searching, false);
+    assert.equal(state.searchFailed, true);
+    assert.equal(state.resultMode, false);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+  }
+
+  // Owner switch clears query/toggles/timers and rejects stale owner work.
+  {
+    const { state, searches } = makeBrowser({ owner: 'A' });
+    state.aboutToAppear();
+    state.includeHidden = true;
+    state.respectGitignore = false;
+    state.onFilterChange('note');
+    fireTimer(state);
+    assert.equal(searches.length, 1);
+    assert.equal(searches[0].includeHidden, true);
+    assert.equal(searches[0].respectGitignore, false);
+    state.owner = 'B';
+    state.onOwner();
+    assert.equal(state.filter, '', 'owner switch clears query');
+    assert.equal(state.includeHidden, false);
+    assert.equal(state.respectGitignore, true);
+    assert.equal(state.searching, false);
+    assert.equal(state.resultMode, false);
+    assert.equal(state.results.length, 0);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(paths(state.rows.data), ['alpha', 'alpha/note.md', 'alpha/guide.txt', 'beta', 'beta/note.md']);
+    searches[0].pending.resolve({ matches: [alphaNote], truncated: false, incomplete: false });
+    await flush();
+    assert.equal(state.resultMode, false, 'previous owner response ignored');
+    assert.equal(state.rows.data.length, 5);
+    state.onFilterChange('note');
+    fireTimer(state);
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1].query, 'note');
+    state.requestSearch('note', state.searchEpoch, 'A');
+    assert.equal(searches.length, 2, 'requestSearch rejects stale owner');
+    state.acceptWorkspaceSearch('note', state.searchEpoch, 'A',
+      { matches: [betaNote], truncated: false, incomplete: false });
+    assert.equal(state.resultMode, false, 'acceptWorkspaceSearch rejects stale owner');
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    state.owner = 'C';
+    state.onOwner();
+    assert.equal(timers.size, 0, 'owner switch cancels debounce');
+    searches[1].pending.resolve({ matches: [betaNote], truncated: false, incomplete: false });
+    await flush();
+    assert.equal(state.resultMode, false);
+    assert.equal(state.filter, '');
+    assert.equal(state.rows.data.length, 5);
+  }
+
+  // Destruction cancels timers and ignores pending callbacks/requests.
+  {
+    const { state, searches } = makeBrowser();
+    state.aboutToAppear();
+    state.onFilterChange('note');
+    const staleId = state.queryTimer;
+    const staleTimer = timers.get(staleId).fn;
+    assert.equal(timers.size, 1);
+    state.aboutToDisappear();
+    assert.equal(state.live, false);
+    assert.equal(state.filter, '', 'destroy clears query');
+    assert.equal(state.searching, false);
+    assert.equal(timers.size, 0, 'destroy cancels pending debounce');
+    staleTimer();
+    assert.equal(searches.length, 0, 'destroyed browser cannot request');
+    state.requestSearch('note', state.searchEpoch, state.owner);
+    assert.equal(searches.length, 0, 'requestSearch requires live');
+    state.acceptWorkspaceSearch('', state.searchEpoch, state.owner,
+      { matches: [alphaNote], truncated: false, incomplete: false });
+    assert.equal(state.resultMode, false, 'acceptWorkspaceSearch requires live');
+    assert.equal(state.results.length, 0);
+    const live = makeBrowser();
+    live.state.aboutToAppear();
+    live.state.onFilterChange('note');
+    fireTimer(live.state);
+    assert.equal(live.searches.length, 1);
+    live.state.aboutToDisappear();
+    live.searches[0].pending.resolve({ matches: [alphaNote, beta], truncated: false, incomplete: false });
+    await flush();
+    assert.equal(live.state.resultMode, false, 'in-flight response ignored after destroy');
+    assert.equal(live.state.results.length, 0);
+    assert.equal(live.state.filter, '');
+  }
+
+  // Same-name paths, file preview retention and failure/retry behavior.
+  {
+    frames.length = 0;
+    const { state, searches, chooses } = makeBrowser({ focusPath: 'beta/note.md' });
+    state.aboutToAppear();
+    assert.equal(state.focused, 'beta/note.md', 'focus matches full path for duplicate names');
+    assert.equal(frames.length, 1);
+    frames.shift()();
+    assert.deepEqual(state.controller.scrolled.splice(0), [[4, false, 'center']]);
+    state.onFilterChange('note');
+    fireTimer(state);
+    searches[0].pending.resolve({ matches: [alphaNote, betaNote], truncated: false, incomplete: false });
+    await flush();
+    assert.equal(state.resultMode, true);
+    assert.equal(state.results.length, 2);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md'], 'same names keep distinct paths');
+    state.chooseRow({ node: alphaGuide, depth: 1 });
+    assert.equal(chooses.length, 0, 'only result nodes can be chosen');
+    state.chooseRow({ node: betaNote, depth: 1 });
+    assert.equal(chooses.length, 1);
+    assert.equal(chooses[0].node, betaNote);
+    assert.equal(chooses[0].node.path, 'beta/note.md');
+    assert.equal(state.choosing, true);
+    assert.equal(state.previewSearch, true);
+    assert.equal(state.locateFailed, false);
+    state.chooseRow({ node: alphaNote, depth: 1 });
+    state.chooseRow({ node: betaNote, depth: 1 });
+    assert.equal(chooses.length, 1, 'choosing locks duplicate selection');
+    state.onFilterChange('beta');
+    assert.equal(state.filter, 'note', 'filter input frozen while locating');
+    assert.equal(timers.size, 0);
+    state.focusPath = 'beta/note.md';
+    state.onFocusPath();
+    assert.equal(state.resultMode, true, 'focus change keeps pending preview results');
+    assert.equal(state.filter, 'note');
+    assert.equal(state.results.length, 2);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    chooses[0].pending.resolve(true);
+    await flush();
+    assert.equal(state.choosing, false);
+    assert.equal(state.locateFailed, false);
+    assert.equal(state.resultMode, true, 'file preview keeps result list');
+    assert.equal(state.previewSearch, true);
+    assert.equal(state.filter, 'note');
+    assert.equal(state.results.length, 2);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    assert.equal(state.shown, 2);
+    state.chooseRow({ node: alphaNote, depth: 1 });
+    assert.equal(chooses.length, 2);
+    assert.equal(state.choosing, true);
+    chooses[1].pending.resolve(false);
+    await flush();
+    assert.equal(state.choosing, false);
+    assert.equal(state.locateFailed, true, 'failed preview sets failure marker');
+    assert.equal(state.resultMode, true);
+    assert.equal(state.results.length, 2);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    state.chooseRow({ node: alphaNote, depth: 1 });
+    assert.equal(chooses.length, 3);
+    assert.equal(state.choosing, true);
+    assert.equal(state.locateFailed, false);
+    chooses[2].pending.reject(new Error('denied'));
+    await flush();
+    assert.equal(state.choosing, false);
+    assert.equal(state.locateFailed, true);
+    assert.equal(state.resultMode, true);
+    assert.equal(state.results.length, 2);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    const epoch = state.searchEpoch, owner = state.owner;
+    state.finishChoose(true, epoch, 'otherOwner', true);
+    assert.equal(state.resultMode, true, 'stale owner cannot finish choose');
+    assert.equal(state.filter, 'note');
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    state.finishChoose(true, epoch - 1, owner, true);
+    assert.equal(state.resultMode, true, 'stale epoch cannot finish choose');
+    assert.equal(state.filter, 'note');
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md']);
+    state.live = false;
+    state.finishChoose(true, epoch, owner, true);
+    assert.equal(state.resultMode, true, 'destroyed browser cannot finish choose');
+    assert.equal(state.filter, 'note');
+    state.live = true;
+  }
+
+  // Directory locate failure keeps results; stale success ignored; success returns to tree.
+  {
+    const { state, searches, chooses } = makeBrowser();
+    state.aboutToAppear();
+    state.onFilterChange('be');
+    fireTimer(state);
+    searches[0].pending.resolve({ matches: [alphaNote, betaNote, beta], truncated: true, incomplete: true });
+    await flush();
+    assert.equal(state.resultMode, true);
+    assert.equal(state.resultTruncated, true);
+    assert.equal(state.resultIncomplete, true);
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md', 'beta']);
+    assert.deepEqual(depths(state.rows.data), [1, 1, 1]);
+    state.chooseRow({ node: beta, depth: 1 });
+    assert.equal(chooses.length, 1);
+    assert.equal(chooses[0].node, beta);
+    assert.equal(state.choosing, true);
+    assert.equal(state.previewSearch, false, 'directory locate is not a preview');
+    chooses[0].pending.resolve(false);
+    await flush();
+    assert.equal(state.choosing, false);
+    assert.equal(state.locateFailed, true);
+    assert.equal(state.resultMode, true);
+    assert.equal(state.filter, 'be');
+    assert.deepEqual(paths(state.rows.data), ['alpha/note.md', 'beta/note.md', 'beta']);
+    state.chooseRow({ node: beta, depth: 1 });
+    assert.equal(chooses.length, 2);
+    assert.equal(state.choosing, true);
+    assert.equal(state.locateFailed, false);
+    state.toggleGitignore();
+    assert.equal(state.respectGitignore, false);
+    assert.equal(state.filter, 'be');
+    assert.equal(state.searching, true);
+    assert.equal(state.resultMode, false);
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1].query, 'be');
+    assert.equal(searches[1].respectGitignore, false);
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    chooses[1].pending.resolve(true);
+    await flush();
+    assert.equal(state.filter, 'be', 'stale directory locate cannot clear newer search');
+    assert.equal(state.searching, true);
+    assert.equal(state.resultMode, false);
+    assert.equal(state.choosing, false);
+    assert.deepEqual(paths(state.rows.data), [], 'no unfiltered rows during search');
+    searches[1].pending.resolve({ matches: [betaNote, beta], truncated: true, incomplete: true });
+    await flush();
+    assert.equal(state.searching, false);
+    assert.equal(state.resultMode, true);
+    assert.deepEqual(paths(state.rows.data), ['beta/note.md', 'beta']);
+    state.controller.scrolled.length = 0;
+    state.chooseRow({ node: beta, depth: 1 });
+    assert.equal(chooses.length, 3);
+    assert.equal(state.choosing, true);
+    assert.equal(state.previewSearch, false);
+    chooses[2].pending.resolve(true);
+    await flush();
+    assert.equal(state.choosing, false);
+    assert.equal(state.filter, '', 'directory success clears search');
+    assert.equal(state.resultMode, false);
+    assert.equal(state.results.length, 0);
+    assert.equal(state.resultTruncated, false);
+    assert.equal(state.resultIncomplete, false);
+    assert.equal(state.previewSearch, false);
+    assert.equal(state.locateFailed, false);
+    assert.equal(state.shown, 5);
+    assert.deepEqual(paths(state.rows.data), ['alpha', 'alpha/note.md', 'alpha/guide.txt', 'beta', 'beta/note.md']);
+    assert.deepEqual(state.controller.scrolled[state.controller.scrolled.length - 1], [0, false, 'start']);
+    state.chooseRow({ node: alphaNote, depth: 1 });
+    assert.deepEqual(state.chosen, [alphaNote]);
+    assert.equal(chooses.length, 3, 'tree click chooses directly without locate');
+  }
+}
+
 async function check(source) {
   const retryPanel = source.slice(source.indexOf('  FilesSheetContent() {'), source.indexOf('  WorkspaceBrowserBody() {'));
   assert.match(retryPanel,/this\.retryFileOpen\?\.\(\);[\s\S]*?\.layoutWeight\(1\)/,'retry must fit under sheet header');
@@ -578,6 +1018,7 @@ const html = read('MobileStaticHtml');
 checkStaticHtml(page,html);
 checkFind(page);
 await check(shell);
+await checkWorkspaceBrowser(page);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkStaticHtml(page.replace('.blockNetwork(true)', ''),html),assert.AssertionError);
   assert.throws(()=>checkStaticHtml(page,html.replace('source.length > 48000', 'false')),assert.AssertionError);
@@ -631,6 +1072,36 @@ if (process.argv.includes('--self-test')) {
     const mutant = shell.replace(from,to);
     assert.notEqual(mutant, shell, from);
     await assert.rejects(check(mutant), assert.AssertionError, from);
+  }
+  for (const [from, to] of [
+    ['}, delay);', '}, 0);'],
+    ['clearTimeout(this.queryTimer);', ''],
+    ['if (!this.live || epoch !== this.searchEpoch || owner !== this.owner) {', 'if (false) {'],
+    ['!this.live || epoch !== this.searchEpoch || owner !== this.owner ||', 'epoch !== this.searchEpoch || owner !== this.owner ||'],
+    ['!this.live || epoch !== this.searchEpoch || owner !== this.owner ||', '!this.live || owner !== this.owner ||'],
+    ['!this.live || epoch !== this.searchEpoch || owner !== this.owner ||', '!this.live || epoch !== this.searchEpoch ||'],
+    ['query !== this.filter.trim()) {', 'false) {'],
+    ['this.searchFailed = true;', ''],
+    ['      this.results = [];\n      this.applyTree(false);\n      return;', '      this.results = [];\n      return;'],
+    ['this.resultMode = true;', ''],
+    ['this.previewSearch = true;', ''],
+    ['if (this.previewSearch && this.resultMode) {', 'if (false) {'],
+    ['if (this.choosing) { return; }', ''],
+    ['if (this.choosing || !this.live || !this.results.includes(node)) { return; }', 'if (false) { return; }'],
+    ['if (this.choosing || !this.live || !this.results.includes(node)) { return; }', 'if (this.choosing || !this.live) { return; }'],
+    ['if (!this.live || owner !== this.owner || epoch !== this.searchEpoch) {', 'if (false) {'],
+    ['this.locateFailed = true;', ''],
+    ['    if (!directory) {\n      return;\n    }\n    this.clearSearch(true);\n    this.reloadTree(true);', ''],
+    ['this.includeHidden = false;', ''],
+    ['this.respectGitignore = true;', ''],
+    ['  private onOwner(): void {\n    this.includeHidden = false;\n    this.respectGitignore = true;\n    this.clearSearch(true);\n    this.reloadTree(true);\n  }', '  private onOwner(): void {\n    this.includeHidden = false;\n    this.respectGitignore = true;\n  }'],
+    ['  aboutToDisappear(): void {\n    this.live = false;\n    this.clearSearch(true);\n  }', '  aboutToDisappear(): void {\n    this.clearSearch(true);\n  }'],
+    ['  aboutToDisappear(): void {\n    this.live = false;\n    this.clearSearch(true);\n  }', '  aboutToDisappear(): void {\n    this.live = false;\n  }'],
+    ['items.findIndex((row: FileTreeRow): boolean => row.node.path === this.focusPath)', 'items.findIndex((row: FileTreeRow): boolean => row.node.name === this.focusPath)'],
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, from);
+    await assert.rejects(checkWorkspaceBrowser(mutant), assert.AssertionError, from);
   }
 }
 console.log('PASS workspace UI, file navigation, cache display, history anchors and explicit retry');

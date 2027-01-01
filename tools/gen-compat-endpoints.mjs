@@ -111,7 +111,7 @@ const CAPABILITIES = [
     id: 'workspaceFiles', label: '工作区文件',
     requires: [],
     optional: ['workspaceFiles/list', 'workspaceFiles/stat', 'workspaceFiles/read',
-      'workspaceFiles/readBytes', 'workspaceFiles/changes'],
+      'workspaceFiles/readBytes', 'workspaceFiles/changes', 'workspaceFiles/search'],
     missingHint: '该 Host 未提供工作区文件端点，文件树与预览将不可用（不影响会话与审批）'
   },
   {
