@@ -27,6 +27,12 @@ export function findFileMatches(lines: string[], term: string, matchCase: boolea
 const MAX_FILE_BYTES: number = 16 * 1024 * 1024;
 const MAX_PAGE_BYTES: number = 128 * 1024;
 const MAX_PAGE_LINES: number = 1000;
+const MAX_MATCHES: number = 2000;
+const MAX_RESULT_CHARS: number = 256 * 1024;
+
+function stripPageBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.substring(1) : text;
+}
 
 function parseTextSpans(spansJson: string, fileSize: number): TextPageSpan[] | undefined {
   if (fileSize <= 0 || fileSize > MAX_FILE_BYTES) return undefined;
@@ -92,6 +98,7 @@ export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: strin
     } catch (_err) {
       return '';
     }
+    text = stripPageBom(text);
     if (taskpool.Task.isCanceled() || !validPageText(text)) return '';
     const lines: string[] = splitPageLines(text);
     if (lines.length > MAX_PAGE_LINES || span.line !== expectedLine) return '';
@@ -111,4 +118,113 @@ export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: strin
   }
   if (taskpool.Task.isCanceled()) return '';
   return JSON.stringify(out);
+}
+
+export function matchingLines(lines: string[], matches: FileMatch[]): string {
+  if (!Array.isArray(lines) || !Array.isArray(matches) || matches.length > MAX_MATCHES) return '';
+  const out: string[] = [];
+  const seen: Set<number> = new Set<number>();
+  let copied = 0;
+  for (let i: number = 0; i < matches.length; i++) {
+    const match: FileMatch = matches[i];
+    if (!match || typeof match.row !== 'number' || typeof match.start !== 'number' ||
+      typeof match.end !== 'number') return '';
+    if (!Number.isSafeInteger(match.row) || !Number.isSafeInteger(match.start) ||
+      !Number.isSafeInteger(match.end)) return '';
+    if (match.row < 0 || match.row >= lines.length) return '';
+    const line: string = lines[match.row];
+    if (typeof line !== 'string') return '';
+    if (match.start < 0 || match.end <= match.start || match.end > line.length) return '';
+    if (seen.has(match.row)) continue;
+    copied += line.length + (out.length ? 1 : 0);
+    if (copied > MAX_RESULT_CHARS) return '';
+    seen.add(match.row);
+    out.push(line);
+    if (out.length > MAX_MATCHES) return '';
+  }
+  const result: string = out.join('\n');
+  if (result.length > MAX_RESULT_CHARS) return '';
+  return result;
+}
+
+export function matchingPageLines(bytes: ArrayBuffer, spansJson: string, matchesJson: string): string {
+  try {
+    if (taskpool.Task.isCanceled()) return '';
+    if (!(bytes instanceof ArrayBuffer)) return '';
+    const view: Uint8Array = new Uint8Array(bytes);
+    const spans: TextPageSpan[] | undefined = parseTextSpans(spansJson, view.length);
+    if (spans === undefined) return '';
+    const matches: FileMatch[] = JSON.parse(matchesJson);
+    if (!Array.isArray(matches) || matches.length > MAX_MATCHES) return '';
+    const byRow: Map<number, FileMatch[]> = new Map<number, FileMatch[]>();
+    for (let i: number = 0; i < matches.length; i++) {
+      if (taskpool.Task.isCanceled()) return '';
+      const match: FileMatch = matches[i];
+      if (!match || typeof match.row !== 'number' || typeof match.start !== 'number' ||
+        typeof match.end !== 'number') return '';
+      if (!Number.isSafeInteger(match.row) || !Number.isSafeInteger(match.start) ||
+        !Number.isSafeInteger(match.end)) return '';
+      if (match.row < 0 || match.start < 0 || match.end <= match.start) return '';
+      const entry: FileMatch = { row: match.row, start: match.start, end: match.end };
+      const list: FileMatch[] | undefined = byRow.get(match.row);
+      if (list === undefined) {
+        byRow.set(match.row, [entry]);
+      } else {
+        list.push(entry);
+      }
+    }
+    const decoder = util.TextDecoder.create('utf-8', { fatal: true });
+    const lineByRow: Map<number, string> = new Map<number, string>();
+    let copied = 0;
+    let expectedLine: number = 1;
+    for (let i: number = 0; i < spans.length; i++) {
+      if (taskpool.Task.isCanceled()) return '';
+      const span: TextPageSpan = spans[i];
+      if (i + 1 < spans.length && view[span.end - 1] !== 10) return '';
+      let text: string = '';
+      try {
+        text = decoder.decodeToString(view.subarray(span.start, span.end));
+      } catch (_err) {
+        return '';
+      }
+      text = stripPageBom(text);
+      if (taskpool.Task.isCanceled() || !validPageText(text)) return '';
+      const lines: string[] = splitPageLines(text);
+      if (lines.length > MAX_PAGE_LINES || span.line !== expectedLine) return '';
+      expectedLine += lines.length;
+      const base: number = span.line - 1;
+      for (let j: number = 0; j < lines.length; j++) {
+        const row: number = base + j;
+        const rowMatches: FileMatch[] | undefined = byRow.get(row);
+        if (rowMatches === undefined) continue;
+        const line: string = lines[j];
+        for (let k: number = 0; k < rowMatches.length; k++) {
+          if (rowMatches[k].end > line.length) return '';
+        }
+        copied += line.length + (lineByRow.size ? 1 : 0);
+        if (copied > MAX_RESULT_CHARS) return '';
+        lineByRow.set(row, line);
+      }
+    }
+    if (taskpool.Task.isCanceled()) return '';
+    for (let i: number = 0; i < matches.length; i++) {
+      if (!lineByRow.has(matches[i].row)) return '';
+    }
+    const out: string[] = [];
+    const seen: Set<number> = new Set<number>();
+    for (let i: number = 0; i < matches.length; i++) {
+      const row: number = matches[i].row;
+      if (seen.has(row)) continue;
+      const line: string | undefined = lineByRow.get(row);
+      if (line === undefined) return '';
+      seen.add(row);
+      out.push(line);
+      if (out.length > MAX_MATCHES) return '';
+    }
+    const result: string = out.join('\n');
+    if (result.length > MAX_RESULT_CHARS) return '';
+    return result;
+  } catch (_err) {
+    return '';
+  }
 }

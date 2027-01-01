@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_copy_hits", "value": "复制匹配行" },
+    { "name": "mobile_copy_hits_failed", "value": "无法复制匹配行，请缩小查找范围后重试" },
     { "name": "mobile_workspace_rules", "value": "排除规则" },
     { "name": "mobile_workspace_rules_unsaved", "value": "未能保存搜索设置，本次仍可使用" },
     { "name": "mobile_office_extract", "value": "提取正文" },

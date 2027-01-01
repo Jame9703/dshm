@@ -78,7 +78,7 @@ checkMarkdownPosition(page);
 function checkFind(reader) {
   const frames = [], jumps = [], timers = new Map();
   let serial = 0;
-  const methods = ['canRender','searchAcrossPages','syncMatchPage','acceptSearch','scrollMatch','lineNumber','findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
+  const methods = ['matchSpans','firstMatchAt','canRender','searchAcrossPages','syncMatchPage','acceptSearch','scrollMatch','lineNumber','findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
   const code = [
     read('MobileTextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
@@ -227,7 +227,22 @@ function checkFind(reader) {
   assert.equal(ui.matchRow,199);
   ui.stepMatch(1);
   assert.deepEqual(requested.splice(0),[3]);
-  assert.match(reader, /Span\(line\.slice\(this\.matches\[this\.matchIndex\]\.start,[\s\S]*?textBackgroundStyle/);
+  assert.match(reader, /ForEach\(this\.matchSpans\(line, index\)[\s\S]*?Span\(line\.slice\(part\.start, part\.end\)\)[\s\S]*?textBackgroundStyle/);
+  const rich = Object.assign(new Reader(),{matches:find(lines,'dog',false,false),matchIndex:1});
+  const spans=rich.matchSpans(lines[0],0);
+  assert.deepEqual(Array.from(spans,s=>s.kind),[1,0,2,0,1,0]);
+  assert.equal(spans.map(s=>lines[0].slice(s.start,s.end)).join(''),lines[0]);
+  assert.equal(rich.matchSpans(lines[3],3).filter(x=>x.kind===1).length,2);
+  rich.fullSearchAvailable=rich.fullSearch=true;
+  rich.page={startLine:4};
+  assert.equal(rich.matchSpans(lines[3],0).filter(x=>x.kind===1).length,2);
+  rich.fullSearch=false;
+  rich.matches=find(['x'.repeat(3000)],'x',false,false);
+  rich.matchIndex=1301;
+  const dense=rich.matchSpans('x'.repeat(3000),0);
+  assert.equal(dense.find(x=>x.kind===2).start,1301);
+  assert.ok(dense.length<=193);
+  assert.equal(dense.reduce((n,s)=>n+s.end-s.start,0),3000);
   assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
 }
 
@@ -1472,6 +1487,47 @@ function checkStaticHtml(reader, source, image = read('MobileHtmlImage')) {
 }
 const html = read('MobileStaticHtml');
 checkStaticHtml(page,html);
+async function checkCopyHits(source) {
+  const copied=[], errors=[];
+  const code=[
+    read('MobileTextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
+    'class View {',...['copyMatchedRows','searchAcrossPages','cancelFind'].map(n=>block(source,n)),'} View'
+  ].join('\n');
+  const View=runInNewContext(stripTypeScriptTypes(code),{
+    copyMobileText:(_ctx,value)=>copied.push(value),$r:key=>key
+  });
+  const page={path:'qa.txt'};
+  const ui=Object.assign(new View(),{
+    live:true,finding:true,findTimer:-1,findEpoch:1,copyTicket:0,findTerm:'a',page,lines:['a  a','b','  A'],
+    matches:[{row:0,start:0,end:1},{row:0,start:3,end:4},{row:2,start:2,end:3}],
+    getUIContext:()=>({getPromptAction:()=>({showToast:e=>errors.push(e)})}),
+    cancelAll:()=>{},fullSearchAvailable:false,fullSearch:false
+  });
+  await ui.copyMatchedRows();
+  assert.deepEqual(copied,['a  a\n  A']);
+  ui.fullSearchAvailable=ui.fullSearch=true;
+  let attempts=0;
+  for(const change of [()=>ui.cancelFind(),()=>{ui.live=false;},()=>{ui.findTerm='b';},()=>{ui.page={path:'other'};},
+    ()=>{ui.matches=ui.matches.slice();}]){
+    Object.assign(ui,{live:true,copyingMatches:false,findTerm:'a',page});
+    const gate=Promise.withResolvers();
+    ui.readMatchLines=()=>{attempts++;return gate.promise;};
+    const before=attempts;
+    const task=ui.copyMatchedRows();
+    await ui.copyMatchedRows();
+    assert.equal(attempts,before+1);
+    change();gate.resolve('stale');await task;
+    assert.equal(copied.length,1,'stale worker result must not reach clipboard');
+  }
+  ui.readMatchLines=async()=> 'page one\npage three';
+  await ui.copyMatchedRows();
+  assert.deepEqual(copied,['a  a\n  A','page one\npage three']);
+  ui.readMatchLines=async()=> '';
+  await ui.copyMatchedRows();
+  assert.equal(errors.length,1);
+  assert.equal(copied.length,2);
+}
+await checkCopyHits(page);
 checkFind(page);
 await check(shell);
 await checkWorkspaceBrowser(page);

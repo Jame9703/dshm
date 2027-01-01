@@ -1,7 +1,7 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
 import { webview } from '@kit.ArkWeb';
 import { staticHtmlDocument } from './MobileStaticHtml';
-import { findFileMatches } from './MobileTextSearch';
+import { findFileMatches, matchingLines } from './MobileTextSearch';
 import type { FileMatch } from './MobileTextSearch';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
@@ -613,6 +613,12 @@ class FileFocusCallback extends FrameCallback {
 }
 
 /** 文档和代码共用有界分页，只有完整 Markdown 或静态 HTML 页才允许切换为排版视图。 */
+interface MatchSpan {
+  start: number;
+  end: number;
+  kind: number;
+}
+
 @Component
 export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
@@ -660,6 +666,9 @@ export struct MobileFileReader {
   @State private lineCount: number = 0;
   private lines: string[] = [];
   @Prop fullSearchAvailable: boolean = false;
+  readMatchLines: (matches: FileMatch[]) => Promise<string> = async (_matches: FileMatch[]): Promise<string> => '';
+  @State private copyingMatches: boolean = false;
+  private copyTicket: number = 0;
   findAll: (term: string, matchCase: boolean, whole: boolean) => Promise<FileMatch[] | undefined> =
     async (_term: string, _matchCase: boolean, _whole: boolean): Promise<FileMatch[] | undefined> => undefined;
   cancelAll: () => void = (): void => {};
@@ -842,7 +851,9 @@ export struct MobileFileReader {
   }
 
   private cancelFind(): void {
-    if (this.searching) this.cancelAll();
+    if (this.searching || this.copyingMatches) this.cancelAll();
+    this.copyTicket++;
+    this.copyingMatches = false;
     this.searching = false;
     this.findFailed = false;
     if (this.findTimer >= 0) clearTimeout(this.findTimer);
@@ -974,6 +985,59 @@ export struct MobileFileReader {
     }));
   }
 
+  private async copyMatchedRows(): Promise<void> {
+    if (!this.live || !this.finding || this.searching || this.copyingMatches || this.findTimer >= 0 ||
+      !this.matches.length || this.loading || this.toolsOpen) { return; }
+    const ticket = ++this.copyTicket;
+    const path = this.page.path;
+    const term = this.findTerm;
+    const matches = this.matches;
+    this.copyingMatches = true;
+    try {
+      const text = this.searchAcrossPages() ? await this.readMatchLines(matches) : matchingLines(this.lines, matches);
+      if (!this.live || ticket !== this.copyTicket || !this.finding || this.toolsOpen || this.page.path !== path ||
+        this.findTerm !== term || this.matches !== matches) { return; }
+      if (text) {
+        copyMobileText(this.getUIContext(), text);
+      } else {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_copy_hits_failed') });
+      }
+    } finally {
+      if (this.live && ticket === this.copyTicket) { this.copyingMatches = false; }
+    }
+  }
+
+  // 行号已按升序排列。仅为视口内的行构造高亮，密集行限制单次创建的 Span 数量。
+  private firstMatchAt(row: number): number {
+    let lo = 0;
+    let hi = this.matches.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.matches[mid].row < row) { lo = mid + 1; } else { hi = mid; }
+    }
+    return lo;
+  }
+
+  private matchSpans(line: string, index: number): MatchSpan[] {
+    const row = this.searchAcrossPages() ? this.lineNumber(index) - 1 : index;
+    const first = this.firstMatchAt(row);
+    const end = this.firstMatchAt(row + 1);
+    const spans: MatchSpan[] = [];
+    let start = 0;
+    const selected = this.matchIndex;
+    const left = selected >= first && selected < end
+      ? Math.max(first, Math.min(end - 96, selected - 48)) : first;
+    for (let i = left; i < Math.min(end, left + 96); i++) {
+      const hit = this.matches[i];
+      if (hit.start < start || hit.end <= hit.start || hit.end > line.length) { continue; }
+      if (hit.start > start) { spans.push({ start: start, end: hit.start, kind: 0 }); }
+      spans.push({ start: hit.start, end: hit.end, kind: i === selected ? 2 : 1 });
+      start = hit.end;
+    }
+    if (start < line.length) { spans.push({ start: start, end: line.length, kind: 0 }); }
+    return spans;
+  }
+
   private findButtonEnabled(kind: string): boolean {
     if (kind === 'open') return !this.loading;
     return kind === 'close' || this.matches.length > 0;
@@ -1017,35 +1081,44 @@ export struct MobileFileReader {
           else this.closeFind();
         })
       }.width('100%')
-      Row({ space: 6 }) {
-        Button($r('app.string.mobile_find_case')).height(30).fontSize(12).padding({ left: 10, right: 10 })
-          .fontColor(this.matchCase ? Light.ACCENT : Light.TEXT_SECONDARY)
-          .backgroundColor(this.matchCase ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
-          .focusOnTouch(false).accessibilityChecked(this.matchCase)
-          .onClick((): void => { this.matchCase = !this.matchCase; this.searchPage(); })
-        Button($r('app.string.mobile_find_whole')).height(30).fontSize(12).padding({ left: 10, right: 10 })
-          .fontColor(this.wholeWord ? Light.ACCENT : Light.TEXT_SECONDARY)
-          .backgroundColor(this.wholeWord ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
-          .focusOnTouch(false).accessibilityChecked(this.wholeWord)
-          .onClick((): void => { this.wholeWord = !this.wholeWord; this.searchPage(); })
-        if (this.terminalSearch && this.terminalNewer) {
-          Button($r('app.string.mobile_terminal_update_output'))
-            .height(30).fontSize(12).padding({ left: 10, right: 10 })
-            .fontColor(Light.ACCENT)
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
-            .systemMaterial(actionButtonMaterial(neutralTint()))
-            .focusable(false).focusOnTouch(false)
-            .onClick((): void => { this.onRefreshTerminal(); })
+      Scroll() {
+        Row({ space: 6 }) {
+          Button($r('app.string.mobile_find_case')).height(30).fontSize(12).padding({ left: 10, right: 10 })
+            .fontColor(this.matchCase ? Light.ACCENT : Light.TEXT_SECONDARY)
+            .backgroundColor(this.matchCase ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+            .focusOnTouch(false).accessibilityChecked(this.matchCase)
+            .onClick((): void => { this.matchCase = !this.matchCase; this.searchPage(); })
+          Button($r('app.string.mobile_find_whole')).height(30).fontSize(12).padding({ left: 10, right: 10 })
+            .fontColor(this.wholeWord ? Light.ACCENT : Light.TEXT_SECONDARY)
+            .backgroundColor(this.wholeWord ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+            .focusOnTouch(false).accessibilityChecked(this.wholeWord)
+            .onClick((): void => { this.wholeWord = !this.wholeWord; this.searchPage(); })
+          if (this.matches.length > 0 && !this.searching) {
+            Button($r('app.string.mobile_copy_hits'))
+              .height(30).fontSize(12).padding({ left: 9, right: 9 })
+              .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT)
+              .enabled(!this.copyingMatches && !this.loading).focusOnTouch(false)
+              .onClick((): void => { this.copyMatchedRows().catch((_err: Object) => {}); })
+          }
+          if (this.terminalSearch && this.terminalNewer) {
+            Button($r('app.string.mobile_terminal_update_output'))
+              .height(30).fontSize(12).padding({ left: 10, right: 10 })
+              .fontColor(Light.ACCENT)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .focusable(false).focusOnTouch(false)
+              .onClick((): void => { this.onRefreshTerminal(); })
+          }
+          if (this.fullSearchAvailable) {
+            Button(this.fullSearch ? $r('app.string.mobile_find_full') : $r('app.string.mobile_find_local'))
+              .height(30).fontSize(12).padding({ left: 10, right: 10 })
+              .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
+              .onClick((): void => { this.fullSearch = !this.fullSearch; this.searchPage(); })
+          } else if (this.page.truncated) {
+            Text($r('app.string.mobile_find_partial')).fontSize(11).fontColor(Light.TEXT_TERTIARY)
+          }
         }
-        if (this.fullSearchAvailable) {
-          Button(this.fullSearch ? $r('app.string.mobile_find_full') : $r('app.string.mobile_find_local'))
-            .height(30).fontSize(12).padding({ left: 10, right: 10 })
-            .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
-            .onClick((): void => { this.fullSearch = !this.fullSearch; this.searchPage(); })
-        } else if (this.page.truncated) {
-          Text($r('app.string.mobile_find_partial')).fontSize(11).fontColor(Light.TEXT_TERTIARY).layoutWeight(1)
-        }
-      }.width('100%')
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(32).align(Alignment.Start).width('100%')
       if (this.findFailed || this.matches.length >= 2000) {
         Text(this.findFailed ? $r('app.string.mobile_find_failed') : $r('app.string.mobile_find_limit'))
           .fontSize(12).fontColor(Light.WARNING).width('100%')
@@ -1064,12 +1137,17 @@ export struct MobileFileReader {
         .width(40)
         .textAlign(TextAlign.End)
       Text() {
-        if (this.matchRow === index && this.matchIndex >= 0 && this.matchIndex < this.matches.length) {
-          Span(line.slice(0, this.matches[this.matchIndex].start))
-          Span(line.slice(this.matches[this.matchIndex].start, this.matches[this.matchIndex].end))
-            .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
-            .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
-          Span(line.slice(this.matches[this.matchIndex].end))
+        if (this.finding && this.matches.length > 0 && line.length > 0) {
+          ForEach(this.matchSpans(line, index), (part: MatchSpan) => {
+            if (part.kind === 0) {
+              Span(line.slice(part.start, part.end))
+            } else {
+              Span(line.slice(part.start, part.end))
+                .fontColor(part.kind === 2 ? Light.ON_ACCENT : Light.ACCENT)
+                .fontWeight(part.kind === 2 ? FontWeight.Bold : FontWeight.Medium)
+                .textBackgroundStyle({ color: part.kind === 2 ? Light.ACCENT : Light.ACCENT_SOFT, radius: 4 })
+            }
+          }, (part: MatchSpan): string => part.start + ':' + part.end + ':' + part.kind)
         } else {
           Span(line.length > 0 ? line : ' ')
         }

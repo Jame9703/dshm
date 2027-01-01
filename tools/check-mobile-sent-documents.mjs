@@ -122,6 +122,7 @@ function wiring(ui) {
   assert.ok(ui.includes('this.hub.loadLocalDocument(file, filesDir)'));
   assert.ok(reader.includes('this.bytes?.slice()'));
   assert.ok(reader.includes('this.document.current()'));
+  assert.ok(reader.includes('readMatchLines: (matches: FileMatch[]): Promise<string> => this.readMatchLines(matches)'));
   assert.doesNotMatch(storage,/console\.|hilog|workspaceOriginal|fetch\(|writeSync|unlink/);
 }
 async function verifyActions(page) {
@@ -176,19 +177,43 @@ async function verifyActions(page) {
   assert.equal(ui.sentDocument.insert('duplicate'),false);
 }
 async function verifyTextPreview(component) {
-  const code = [previewTypes, component.slice(component.indexOf('function searchTextPages('), component.indexOf('export interface SentDocument')),
+  const matcherState = { calls: [], fail: false, throwError: false };
+  const code = [previewTypes, component.slice(component.indexOf('function searchTextPages('), component.indexOf('export interface SentDocument')).replaceAll('@Concurrent',''),
     mobile('TextPages').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
     mobile('TextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
-    'class Reader {', ...['searchDocument','cancelSearch','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action'].map(n=>method(component,n)),
+    `function matchingPageLines(bytes, spansJson, matchesJson) {
+      const view = new Uint8Array(bytes);
+      const spans = JSON.parse(spansJson);
+      const matches = JSON.parse(matchesJson);
+      matcherState.calls.push({ bytes: Array.from(view), spans, matches });
+      if (view.length) view[0] = 127;
+      if (matcherState.throwError) throw new Error('matcher');
+      if (matcherState.fail) return '';
+      return 'rows:' + matches.map((hit) => hit.row).join(',');
+    }`,
+    'class Reader {', 'matchEpoch: number = 0;', 'searchEpoch: number = 0;',
+    'matchTask: taskpool.Task | undefined = undefined;', 'searchTask: taskpool.Task | undefined = undefined;',
+    ...['searchDocument','cancelSearch','cancelMatchRead','readMatchLines','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action'].map(n=>method(component,n)),
     '}','({Reader,isDocumentAttachment})'].join('\n');
   let delay;
   let canceled = 0;
+  let taskHook;
   class Task {
     static isCanceled() { return false; }
-    constructor(fn, ...args) { this.run = () => fn(...args); }
+    constructor(fn, ...args) { this.args = args; this.run = () => fn(...args); }
   }
   const {Reader, isDocumentAttachment} = runInNewContext(stripTypeScriptTypes(code), {
-    taskpool:{Task,execute:task=>delay ? delay.promise : task.run(),cancel:()=>canceled++},
+    taskpool:{Task,execute:task=>{
+      if (taskHook) {
+        const held = taskHook(task);
+        if (held !== undefined) return held;
+      }
+      return delay ? delay.promise : task.run();
+    },cancel:task=>{
+      canceled++;
+      if (task) task.canceled = true;
+    }},
+    matcherState,
     PreviewKind:{ BINARY:'binary', MARKDOWN:'markdown', TEXT:'text' },
     util:{TextDecoder:{create:(charset,opts)=>({decodeToString:bytes=>new TextDecoder(charset,opts).decode(bytes)})}}
   });
@@ -282,6 +307,106 @@ async function verifyTextPreview(component) {
     assert.equal(binary.kind,'binary');
     assert.equal(binary.text,'');
   }
+  assert.equal(matcherState.calls.length, 0);
+  const hits = await ui.searchDocument('last', true, true);
+  assert.equal(hits.length, 1);
+  assert.equal(matcherState.calls.length, 0);
+  assert.equal(await ui.readMatchLines(hits), 'rows:6000');
+  assert.equal(matcherState.calls.length, 1);
+  const recorded = JSON.parse(JSON.stringify(matcherState.calls[0]));
+  assert.equal(recorded.bytes.length, raw.length);
+  assert.equal(recorded.bytes[0], raw[0]);
+  assert.deepEqual(recorded.spans, JSON.parse(JSON.stringify(ui.ranges)));
+  assert.deepEqual(recorded.matches, JSON.parse(JSON.stringify(hits)));
+  assert.equal(raw[0], 0xe4);
+  assert.equal(ui.bytes, raw);
+  assert.equal(ui.page.startLine, 1);
+  const beforeGuards = matcherState.calls.length;
+  assert.equal(await ui.readMatchLines([]), '');
+  assert.equal(await ui.readMatchLines([{ row: -1, start: 0, end: 1 }]), '');
+  const originalSize = doc.size;
+  doc.size = 16777217;
+  assert.equal(await ui.readMatchLines(hits), '');
+  doc.size = originalSize;
+  const originalBytes = ui.bytes;
+  ui.bytes = undefined;
+  assert.equal(await ui.readMatchLines(hits), '');
+  ui.bytes = originalBytes;
+  doc.current = () => false;
+  assert.equal(await ui.readMatchLines(hits), '');
+  doc.current = () => true;
+  const keptDoc = ui.document;
+  ui.document = Object.assign({}, doc);
+  assert.equal(await ui.readMatchLines(hits), '');
+  ui.document = keptDoc;
+  assert.equal(matcherState.calls.length, beforeGuards);
+  matcherState.fail = true;
+  assert.equal(await ui.readMatchLines(hits), '');
+  matcherState.fail = false;
+  matcherState.throwError = true;
+  assert.equal(await ui.readMatchLines(hits), '');
+  matcherState.throwError = false;
+  const gates = [];
+  taskHook = task => {
+    if (task.args.length !== 3) return undefined;
+    const gate = Promise.withResolvers();
+    gate.task = task;
+    gates.push(gate);
+    return gate.promise;
+  };
+  let cancelBase = canceled;
+  const copyCancel = ui.readMatchLines(hits);
+  const gateCancel = gates[0];
+  assert.equal(gates.length, 1);
+  ui.cancelSearch();
+  assert.equal(gateCancel.task.canceled, true);
+  assert.equal(canceled, cancelBase + 1);
+  gateCancel.resolve('rows:6000');
+  assert.equal(await copyCancel, '');
+  assert.equal(ui.matchTask, undefined);
+  const copySearch = ui.readMatchLines(hits);
+  const gateSearch = gates[1];
+  cancelBase = canceled;
+  const newer = await ui.searchDocument('last', true, true);
+  assert.equal(newer.length, 1);
+  assert.equal(gateSearch.task.canceled, true);
+  assert.equal(canceled, cancelBase + 1);
+  gateSearch.resolve('rows:6000');
+  assert.equal(await copySearch, '');
+  const oldDoc = ui.document;
+  const copyDoc = ui.readMatchLines(hits);
+  const gateDoc = gates[2];
+  ui.document = Object.assign({}, oldDoc);
+  gateDoc.resolve('rows:6000');
+  assert.equal(await copyDoc, '');
+  ui.document = oldDoc;
+  assert.equal(ui.matchTask, undefined);
+  const copyOld = ui.readMatchLines(hits);
+  const gateOld = gates[3];
+  const copyNew = ui.readMatchLines(hits);
+  const gateNew = gates[4];
+  assert.equal(gateOld.task.canceled, true);
+  gateOld.resolve('rows:6000');
+  assert.equal(await copyOld, '');
+  gateNew.resolve('rows:6000');
+  assert.equal(await copyNew, 'rows:6000');
+  assert.equal(ui.matchTask, undefined);
+  const copyGone = ui.readMatchLines(hits);
+  const gateGone = gates[5];
+  cancelBase = canceled;
+  ui.aboutToDisappear();
+  assert.equal(gateGone.task.canceled, true);
+  assert.equal(canceled, cancelBase + 1);
+  gateGone.resolve('rows:6000');
+  assert.equal(await copyGone, '');
+  assert.equal(ui.matchTask, undefined);
+  assert.equal(ui.bytes, undefined);
+  assert.equal(ui.ranges.length, 0);
+  taskHook = undefined;
+  ui.alive = true;
+  await ui.load();
+  assert.equal(ui.phase, 'ready');
+  assert.equal(await ui.readMatchLines(hits), 'rows:6000');
 }
 await verifyTextPreview(reader);
 await verifyActions(shell);

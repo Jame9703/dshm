@@ -1,5 +1,5 @@
 import { taskpool, util } from '@kit.ArkTS';
-import { findTextPages } from './MobileTextSearch';
+import { findTextPages, matchingPageLines } from './MobileTextSearch';
 import type { FileMatch } from './MobileTextSearch';
 import { indexTextPages } from './MobileTextPages';
 import type { TextPageSpan } from './MobileTextPages';
@@ -15,7 +15,14 @@ function searchTextPages(bytes: ArrayBuffer, spans: string, term: string, matchC
   return findTextPages(bytes, spans, term, matchCase, whole);
 }
 
+@Concurrent
+function matchTextPageLines(bytes: ArrayBuffer, spans: string, matches: string): string {
+  return matchingPageLines(bytes, spans, matches);
+}
+
 const TEXT_PREVIEW_LIMIT_BYTES: number = 524288;
+const FULL_MATCH_LIMIT_BYTES: number = 16777216;
+const MAX_MATCH_COUNT: number = 2000;
 const MARKDOWN_NAME: RegExp = /\.(md|markdown)$/i;
 // Reject binary control characters (C0 except tab/LF/CR, DEL and C1) hidden in text.
 const BINARY_CONTROL_CHARS: RegExp = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
@@ -70,10 +77,14 @@ export struct MobileSentDocument {
   @State private largeNotice: string = '';
   private indexTask?: taskpool.Task;
   private searchTask?: taskpool.Task;
+  private matchTask?: taskpool.Task;
+  private searchEpoch: number = 0;
+  private matchEpoch: number = 0;
   private loadEpoch: number = 0;
   private ranges: TextPageSpan[] = [];
   private pageIndex: number = 0;
   private bytes?: Uint8Array;
+  private loadedDoc?: SentDocument;
   private alive: boolean = false;
 
   aboutToAppear(): void {
@@ -92,6 +103,7 @@ export struct MobileSentDocument {
     this.ranges = [];
     this.imageSource = '';
     this.bytes = undefined;
+    this.loadedDoc = undefined;
     this.page = undefined;
   }
 
@@ -121,11 +133,72 @@ export struct MobileSentDocument {
     else if (line === page.nextLine) this.showTextPage(this.pageIndex + 1);
   }
 
+  private cancelMatchRead(): void {
+    this.matchEpoch++;
+    const task = this.matchTask;
+    this.matchTask = undefined;
+    if (task) {
+      try { taskpool.cancel(task); } catch (_err) { /* A completed task may still have a queued callback. */ }
+    }
+  }
+
   private cancelSearch(): void {
+    this.searchEpoch++;
+    this.cancelMatchRead();
     const task = this.searchTask;
     this.searchTask = undefined;
     if (task) {
       try { taskpool.cancel(task); } catch (_err) { /* A completed task may still have a queued callback. */ }
+    }
+  }
+
+  private async readMatchLines(matches: FileMatch[]): Promise<string> {
+    this.cancelMatchRead();
+    const data = this.bytes;
+    const doc = this.document;
+    const ranges = this.ranges;
+    const loadEpoch = this.loadEpoch;
+    const searchEpoch = this.searchEpoch;
+    const matchEpoch = this.matchEpoch;
+    if (!this.alive || !doc.current() || doc !== this.document || this.loadedDoc !== doc || !data ||
+      this.phase !== 'ready' || !ranges.length || data.byteLength !== doc.size || doc.size <= 0 ||
+      doc.size > FULL_MATCH_LIMIT_BYTES ||
+      !isTextAttachment(doc.name) || !Array.isArray(matches) || !matches.length || matches.length > MAX_MATCH_COUNT) {
+      return '';
+    }
+    let spansJson: string = '';
+    let matchesJson: string = '';
+    try {
+      for (let i: number = 0; i < matches.length; i++) {
+        const hit: FileMatch = matches[i];
+        if (typeof hit.row !== 'number' || typeof hit.start !== 'number' || typeof hit.end !== 'number' ||
+          !Number.isSafeInteger(hit.row) || !Number.isSafeInteger(hit.start) || !Number.isSafeInteger(hit.end) ||
+          hit.row < 0 || hit.start < 0 || hit.end <= hit.start) {
+          return '';
+        }
+      }
+      spansJson = JSON.stringify(ranges);
+      matchesJson = JSON.stringify(matches);
+    } catch (_err) {
+      return '';
+    }
+    if (!spansJson || !matchesJson) { return ''; }
+    // A separate copy is sent because taskpool transfers its input; the original file bytes stay untouched.
+    const task = new taskpool.Task(matchTextPageLines, data.slice().buffer, spansJson, matchesJson);
+    this.matchTask = task;
+    try {
+      const result = await taskpool.execute(task);
+      if (!this.alive || this.matchTask !== task || this.matchEpoch !== matchEpoch ||
+        this.searchEpoch !== searchEpoch || this.loadEpoch !== loadEpoch || this.document !== doc ||
+        !doc.current() || this.bytes !== data || this.ranges !== ranges || this.phase !== 'ready' ||
+        typeof result !== 'string' || !result) {
+        return '';
+      }
+      return result;
+    } catch (_err) {
+      return '';
+    } finally {
+      if (this.matchTask === task) { this.matchTask = undefined; }
     }
   }
 
@@ -166,6 +239,8 @@ export struct MobileSentDocument {
   private async load(): Promise<void> {
     const doc = this.document;
     const epoch = ++this.loadEpoch;
+    this.cancelMatchRead();
+    this.loadedDoc = undefined;
     this.largeNotice = '';
     this.ranges = [];
     this.phase = 'loading';
@@ -214,6 +289,7 @@ export struct MobileSentDocument {
               this.ranges = spans;
               if (this.showTextPage(0)) {
                 this.largeNotice = '';
+                this.loadedDoc = doc;
                 this.phase = 'ready';
                 return;
               }
@@ -225,6 +301,7 @@ export struct MobileSentDocument {
         if (!doc.current()) { this.phase = 'failed'; return; }
         this.ranges = [];
       }
+      this.loadedDoc = doc;
       this.page = page;
       this.phase = 'ready';
     } catch (_err) {
@@ -286,6 +363,7 @@ export struct MobileSentDocument {
             this.searchDocument(term, matchCase, whole),
           cancelAll: (): void => { this.cancelSearch(); },
           revealMatch: (row: number): boolean => this.revealMatch(row),
+          readMatchLines: (matches: FileMatch[]): Promise<string> => this.readMatchLines(matches),
           page: this.page, sent: true, readOnly: this.readOnly || this.document.draft === true, attaching: this.busy,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily,
           readDocument: (path: string): Promise<Uint8Array | undefined> => this.readCopy(path),
