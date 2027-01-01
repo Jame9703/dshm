@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_pause_generation", "value": "暂停生成" },
+    { "name": "mobile_busy_queue", "value": "排队" },
     {
       "name": "mobile_cancel_turn",
       "value": "停止当前生成"

@@ -122,6 +122,17 @@ async function verify(page, service) {
   assert.ok(method(page,'detailTitleBarContent').includes('action: this.stopHandler()'));
   assert.ok(surface.includes('this.ConversationStopButton()') && surface.includes('this.ConversationDictationButton()'));
   assert.ok(surface.includes('ConversationSendButton({') && surface.includes('this.sendDraft()'));
+  const send = page.slice(page.indexOf('struct ConversationSendButton {'),page.indexOf('struct MobileAttachmentPreview {'));
+  assert.ok(surface.indexOf('this.ConversationStopButton()') > surface.indexOf('ConversationSendButton({'));
+  assert.ok(surface.includes('running: this.snap.running,') && surface.includes('pausing: this.stopPending,'));
+  assert.ok(surface.includes('steer: this.snap.running && this.busySendSteers()'));
+  assert.match(send, /if \(this.running\) \{[\s\S]*?this.composerExpanded && this.ready && !this.pausing[\s\S]*?mobile-chat-busy-send[\s\S]*?} else \{\s*Button[\s\S]*?sys.symbol.arrow_up/);
+  assert.ok(send.includes('mobile_queue_steer') && send.includes('mobile_busy_queue'));
+  assert.ok(button.includes('.systemMaterial(actionButtonMaterial(this.systemAccentTint()))'));
+  assert.equal(button.split('.width(4).height(16).borderRadius(2)').length - 1,2);
+  assert.ok(button.includes('.width(40).height(40)') && button.includes('mobile_pause_generation'));
+  assert.ok(!button.includes('sendDraft') && !button.includes('stop_circle'));
+
   assert.ok(method(page,'ConversationComposer').includes("'calc(100% - 214vp)'"));
   const cancel = method(service,'cancelTurn');
   assert.match(cancel,/allowAuthRetry: false/);
@@ -313,7 +324,9 @@ if (process.argv.includes('--self-test')) {
   assert.throws(()=>verifyHelp(shell.replace("if (this.helpReason === 'interrupted') { return false; }",'')),assert.AssertionError);
   assert.throws(()=>verifyHelp(shell.replace('previous.trajectory.some((row: TrajectoryItem): boolean => row.id === tail.id)','false')),assert.AssertionError);
   await assert.rejects(usageTest(client.replace('!source?.isLoopback || ','')),assert.AssertionError);
-  for (const [from,to] of [['this.stopPending || !this.messageSessionCurrent','!this.messageSessionCurrent'],
+  for (const [from,to] of [['running: this.snap.running,\n            pausing: this.stopPending,','running: false,'],
+    ['if (this.composerExpanded && this.ready && !this.pausing)', 'if (true)'],
+    ['this.stopPending || !this.messageSessionCurrent','!this.messageSessionCurrent'],
     ['latest.visibleCompletedTurn !== completed','false'], ['.onClick(this.stopHandler())','']]) {
     await assert.rejects(verify(shell.replace(from,to),hub),assert.AssertionError);
   }

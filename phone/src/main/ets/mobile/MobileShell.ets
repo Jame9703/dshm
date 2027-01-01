@@ -671,6 +671,9 @@ class MobileEffortTranslateUpdater extends AttributeUpdater<RowAttribute> {
 /** 按键只影响输入行。按钮材质与弹簧动画仅在可发送状态变化时更新。 */
 @Component
 struct ConversationSendButton {
+  @Prop running: boolean = false;
+  @Prop steer: boolean = false;
+  @Prop pausing: boolean = false;
   @Prop ready: boolean = false;
   @Prop tint: string = '';
   /** 常驻节点：收起时仅隐藏并脱离命中，避免键盘弹出瞬间重建材质按钮。 */
@@ -679,30 +682,45 @@ struct ConversationSendButton {
   submit: () => void = (): void => {};
 
   build() {
-    Button({ type: ButtonType.Circle }) {
-      SymbolGlyph($r('sys.symbol.arrow_up'))
-        .fontSize(18)
-        .fontWeight(600)
-        .fontColor([Color.White])
+    if (this.running) {
+      // 生成时右侧主键固定为暂停，另有草稿才提供排队或插话入口。
+      if (this.composerExpanded && this.ready && !this.pausing) {
+        Button(this.steer ? $r('app.string.mobile_queue_steer') : $r('app.string.mobile_busy_queue'))
+          .id('mobile-chat-busy-send')
+          .width(44).height(38).padding(0)
+          .fontSize(13).fontWeight(500).fontColor(Light.ACCENT)
+          .backgroundColor(Color.Transparent)
+          .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+          .focusOnTouch(false)
+          .onTouch((event: TouchEvent): void => { this.onControlTouch(event); })
+          .onClick((): void => { if (this.ready && this.running && !this.pausing) { this.submit(); } })
+      }
+    } else {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.arrow_up'))
+          .fontSize(18)
+          .fontWeight(600)
+          .fontColor([Color.White])
+      }
+      .width(40)
+      .height(40)
+      .backgroundColor($r('sys.color.brand'))
+      .systemMaterial(tintedMaterial('thick', true, this.tint, true))
+      .accessibilityText('发送消息')
+      .focusOnTouch(false)
+      .onTouch((event: TouchEvent): void => { this.onControlTouch(event); })
+      .enabled(this.composerExpanded && this.ready)
+      .opacity(this.ready ? 1 : 0.35)
+      .scale({ x: this.ready ? 1 : 0.92, y: this.ready ? 1 : 0.92 })
+      .animation({ duration: 240, curve: curves.springMotion(0.34, 0.78) })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+      .responseRegion({ x: -3, y: -3, width: 46, height: 46 })
+      .visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)
+      .hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)
+      .onClick(() => {
+        this.submit();
+      })
     }
-    .width(40)
-    .height(40)
-    .backgroundColor($r('sys.color.brand'))
-    .systemMaterial(tintedMaterial('thick', true, this.tint, true))
-    .accessibilityText('发送消息')
-    .focusOnTouch(false)
-    .onTouch((event: TouchEvent): void => { this.onControlTouch(event); })
-    .enabled(this.composerExpanded && this.ready)
-    .opacity(this.ready ? 1 : 0.35)
-    .scale({ x: this.ready ? 1 : 0.92, y: this.ready ? 1 : 0.92 })
-    .animation({ duration: 240, curve: curves.springMotion(0.34, 0.78) })
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
-    .responseRegion({ x: -3, y: -3, width: 46, height: 46 })
-    .visibility(this.composerExpanded ? Visibility.Visible : Visibility.None)
-    .hitTestBehavior(this.composerExpanded ? HitTestMode.Default : HitTestMode.None)
-    .onClick(() => {
-      this.submit();
-    })
   }
 }
 
@@ -23634,25 +23652,23 @@ export struct MobileShell {
     if (this.snap.running && !this.snap.subagentReadOnly) {
       Button({ type: ButtonType.Circle }) {
         if (this.stopPending) {
-          LoadingProgress().width(20).height(20).color(Light.DANGER)
+          LoadingProgress().width(19).height(19).color(Color.White)
         } else {
-          SymbolGlyph($r('sys.symbol.stop_circle')).fontSize(23).fontColor([Light.DANGER])
+          Row({ space: 5 }) {
+            Column().width(4).height(16).borderRadius(2).backgroundColor(Color.White)
+            Column().width(4).height(16).borderRadius(2).backgroundColor(Color.White)
+          }
         }
       }
       .id('mobile-chat-stop-turn')
-      .width(38).height(38)
-      .backgroundColor(Color.Transparent)
-      .border({ width: 1, color: Color.Transparent })
-      .stateStyles({
-        pressed: {
-          .backgroundColor(Light.PRESS_BG)
-          .border({ width: 1, color: Light.CONTROL_BORDER })
-        }
-      })
+      .width(40).height(40).padding(0)
+      .backgroundColor(this.materialSupported ? Color.Transparent : this.systemAccentSolid())
+      .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
       .enabled(!this.stopPending && this.snap.connected)
-      .accessibilityText(this.stopPending ? $r('app.string.mobile_cancel_pending') : $r('app.string.mobile_cancel_turn'))
+      .accessibilityText(this.stopPending ? $r('app.string.mobile_cancel_pending') : $r('app.string.mobile_pause_generation'))
       .focusOnTouch(false)
-      .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+      .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+      .responseRegion({ x: -2, y: -2, width: 44, height: 44 })
       .onClick(this.stopHandler())
     }
   }
@@ -23777,7 +23793,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running ? 43 : 0))) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running && (this.sessionHasText || this.snap.attachments.length > 0) ? 49 : 0))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -23803,15 +23819,18 @@ export struct MobileShell {
           .hitTestBehavior(this.expandedComposer() ? HitTestMode.Default : HitTestMode.None)
           .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
           .onClick(() => { this.onComposerChip('model'); })
-          this.ConversationStopButton()
           this.ConversationDictationButton()
           ConversationSendButton({
+            running: this.snap.running,
+            pausing: this.stopPending,
+            steer: this.snap.running && this.busySendSteers(),
             composerExpanded: this.expandedComposer(),
             ready: (this.sessionHasText || this.snap.attachments.length > 0) && !this.dictationActive() && !this.sending && !this.attachBusy && !this.connectBusy && !this.sessionMissingAttachments && !this.planSwitchBusy,
             tint: this.systemAccentTint(),
             onControlTouch: (event: TouchEvent): void => { this.onComposerControlTouch(false, event); },
             submit: (): void => { this.sendDraft().catch((_err: Object) => {}); }
           })
+          this.ConversationStopButton()
         }
         .width('100%')
         .height(44)
@@ -23833,6 +23852,35 @@ export struct MobileShell {
     .height('100%')
     .padding({ left: 12, right: 12, top: COMPOSER_SHADOW_TOP_ROOM, bottom: 8 + this.conversationBottomInset() })
     .justifyContent(FlexAlign.End)
+  }
+
+  // 与输入栏相同，借助底部横向 HDS 页签承载系统光感。提示和错误按可用行宽预留高度。
+  private archiveNoticeHeight(forParent: boolean): number {
+    const ctx = this.getUIContext().getHostContext();
+    const hint = forParent ? $r('app.string.mobile_archive_parent_blocked') : $r('app.string.mobile_archive_readonly_hint');
+    const lines = ctx ? this.sheetLines(localized(ctx, hint), 13, forParent ? 62 : 90, 8) : 2;
+    const error = forParent ? '' : this.archiveRestoreErrorText();
+    return 108 + Math.max(1, lines) * 19 + (error ? 12 + 18 * this.sheetLines(error, 12, 62, 8) : 0);
+  }
+
+  @Builder
+  ArchiveNoticeHost(forParent: boolean) {
+    Column() {
+      MobileSheetActions({ actionHeight: this.archiveNoticeHeight(forParent) }) {
+        if (forParent) {
+          this.ArchivedSubagentNotice()
+        } else {
+          this.ArchivedComposerNotice()
+        }
+      }
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, bottom: 2 + this.conversationBottomInset() })
+  }
+
+  private archiveNoticeTint(): string {
+    if (!this.materialSupported) { return Light.CARD_STRONG; }
+    return this.nativeDark ? '#C629292D' : '#D6FFFFFF';
   }
 
   @Builder
@@ -23879,7 +23927,7 @@ export struct MobileShell {
           .layoutWeight(1)
           .height(46)
           .padding({ left: 16, right: 16 })
-          .backgroundColor(this.materialSupported ? this.systemAccentTint() : Light.ACCENT)
+          .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
           .enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)
           .focusOnTouch(false)
@@ -23890,13 +23938,11 @@ export struct MobileShell {
       .width('100%')
       .padding(14)
       .borderRadius(26)
-      .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
-      .border({ width: this.materialSupported ? 0 : 0.5, color: Light.CARD_BORDER })
-      .systemMaterial(tintedMaterial('regular', false,
-        this.nativeDark ? '#9E29292C' : '#B5FFFFFF', true, topControlLightColor(this.nativeDark)))
+      .backgroundColor(this.archiveNoticeTint())
+      .border({ width: 0.5, color: Light.CARD_BORDER })
+      .systemMaterial(tintedMaterial('thick', false, this.archiveNoticeTint(), true, topControlLightColor(this.nativeDark)))
     }
     .width('100%')
-    .padding({ left: 12, right: 12, bottom: 8 + this.conversationBottomInset() })
   }
 
   @Builder
@@ -23927,7 +23973,7 @@ export struct MobileShell {
           .layoutWeight(1)
           .height(46)
           .padding({ left: 16, right: 16 })
-          .backgroundColor(this.materialSupported ? this.systemAccentTint() : Light.ACCENT)
+          .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(this.systemAccentTint()))
           .focusOnTouch(false)
           .onClick((): void => { this.returnToParent(); })
@@ -23937,13 +23983,11 @@ export struct MobileShell {
       .width('100%')
       .padding(14)
       .borderRadius(26)
-      .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
-      .border({ width: this.materialSupported ? 0 : 0.5, color: Light.CARD_BORDER })
-      .systemMaterial(tintedMaterial('regular', false,
-        this.nativeDark ? '#9E29292C' : '#B5FFFFFF', true, topControlLightColor(this.nativeDark)))
+      .backgroundColor(this.archiveNoticeTint())
+      .border({ width: 0.5, color: Light.CARD_BORDER })
+      .systemMaterial(tintedMaterial('thick', false, this.archiveNoticeTint(), true, topControlLightColor(this.nativeDark)))
     }
     .width('100%')
-    .padding({ left: 12, right: 12, bottom: 8 + this.conversationBottomInset() })
   }
 
   @Builder
@@ -24414,9 +24458,9 @@ export struct MobileShell {
           .alignItems(VerticalAlign.Center)
           .margin({ bottom: this.conversationBottomInset() })
         } else if (this.archiveBlockStateFor(this.snap) === 2) {
-          this.ArchivedSubagentNotice()
+          this.ArchiveNoticeHost(true)
         } else if (this.archiveBlockStateFor(this.snap) === 1) {
-          this.ArchivedComposerNotice()
+          this.ArchiveNoticeHost(false)
         } else {
           this.ConversationComposer()
         }

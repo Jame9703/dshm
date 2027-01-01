@@ -108,13 +108,16 @@ async function verify(source) {
   assert.ok(title.includes("if (this.archiveBlockStateFor(this.snap) === 0) {\n        items.push({") &&
     title.includes('this.archiveCurrentSession()'), '标题栏仅在未归档时提供归档操作，避免重复归档');
 
-  assert.ok(source.includes("} else if (this.archiveBlockStateFor(this.snap) === 2) {\n          this.ArchivedSubagentNotice()") &&
-    source.includes("} else if (this.archiveBlockStateFor(this.snap) === 1) {\n          this.ArchivedComposerNotice()") &&
+  assert.ok(source.includes("} else if (this.archiveBlockStateFor(this.snap) === 2) {\n          this.ArchiveNoticeHost(true)") &&
+    source.includes("} else if (this.archiveBlockStateFor(this.snap) === 1) {\n          this.ArchiveNoticeHost(false)") &&
     /} else \{\n          this\.ConversationComposer\(\)\n        \}/.test(source),
     '会话页必须按归档状态替换输入并在恢复后原地回到正常输入');
   assert.ok(source.includes('LazyForEach(this.conversationRowSource,') && source.includes('this.ConversationView()'),
     '归档消息页仍保留只读消息列表');
 
+  const host = method(source, 'ArchiveNoticeHost');
+  assert.ok(host.includes('MobileSheetActions({ actionHeight: this.archiveNoticeHeight(forParent) })') &&
+    host.includes('this.ArchivedSubagentNotice()') && host.includes('this.ArchivedComposerNotice()'));
   const notice = method(source, 'ArchivedComposerNotice');
   assert.ok(notice.includes("$r('app.string.mobile_archive_readonly_title')") &&
     notice.includes("$r('app.string.mobile_archive_readonly_hint')") &&
@@ -123,16 +126,49 @@ async function verify(source) {
     notice.includes("$r('app.string.mobile_archive_restoring')") &&
     notice.includes('this.archiveRestoreErrorText()') && notice.includes('this.archiveRestoreBusyCurrent()'),
     '归档输入区必须有只读说明、取消归档主按钮、失败重试和加载态');
-  assert.ok(notice.includes('.backgroundColor(this.materialSupported ? this.systemAccentTint() : Light.ACCENT)') &&
+  assert.ok(notice.includes('.backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)') &&
     notice.includes('.systemMaterial(actionButtonMaterial(this.systemAccentTint()))') &&
-    notice.includes('this.restoreArchivedCurrent()') && notice.includes('.enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)'),
-    '取消归档必须是沉浸光感主按钮且请求中禁用');
+    notice.includes('this.restoreArchivedCurrent()') && notice.includes('.enabled(!this.archiveRestoreBusyCurrent() && !this.connectBusy)') &&
+    notice.includes('.onClick((): void => { this.restoreArchivedCurrent().catch((_err: Object): void => {}); })'),
+    '取消归档必须是沉浸光感主按钮、请求中禁用且保持原点击逻辑');
   assert.ok(!notice.includes('sendDraft') && !notice.includes('sendPrompt') && !notice.includes('ConversationComposer'),
     '归档占位区不得保留发送入口');
   const subagentNotice = method(source, 'ArchivedSubagentNotice');
   assert.ok(subagentNotice.includes("$r('app.string.mobile_archive_parent_blocked')") &&
-    subagentNotice.includes('this.returnToParent()') && !subagentNotice.includes('restoreArchivedCurrent'),
-    '子代理父会话归档时只能提示并返回主会话操作');
+    subagentNotice.includes('this.returnToParent()') && !subagentNotice.includes('restoreArchivedCurrent') &&
+    subagentNotice.includes('.backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)') &&
+    subagentNotice.includes('.systemMaterial(actionButtonMaterial(this.systemAccentTint()))') &&
+    subagentNotice.includes('.onClick((): void => { this.returnToParent(); })'),
+    '子代理父会话归档时只能提示并由沉浸光感主按钮返回主会话操作');
+
+  const assertArchiveNoticeCard = (builder, label) => {
+    assert.ok(/\.backgroundColor\(this\.archiveNoticeTint\(\)\)/.test(builder),
+      label + '必须直接使用 archiveNoticeTint() 半透明底');
+    assert.ok(/\.systemMaterial\(tintedMaterial\('thick',\s*false,/.test(builder),
+      label + '必须直接使用 thick 沉浸光感蒙层（非着色蒙层）');
+    assert.ok(!/\.backgroundColor\(this\.materialSupported \? Color\.Transparent : Light\.CARD_STRONG\)/.test(builder),
+      label + '不得退回材质下透明/非材质纯色的旧底色分支');
+    assert.equal((builder.match(/tintedMaterial\('thick',\s*false,/g) || []).length, 1,
+      label + '只应有一处 thick 沉浸光感蒙层');
+  };
+  assertArchiveNoticeCard(notice, '归档只读提示父卡片');
+  assertArchiveNoticeCard(subagentNotice, '子代理归档只读提示父卡片');
+
+  const noticeTint = method(source, 'archiveNoticeTint');
+  assert.ok(noticeTint.includes('materialSupported') &&
+    (noticeTint.includes('Light.CARD_STRONG') ||
+      (noticeTint.includes('#EB1A1C22') && noticeTint.includes('#F7FFFFFF'))),
+    'archiveNoticeTint 必须在非材质环境回退 Light.CARD_STRONG');
+  assert.ok(/nativeDark|isNativeDark/.test(noticeTint), 'archiveNoticeTint 必须区分深浅主题');
+  const tintHexes = [...new Set([...noticeTint.matchAll(/'#([0-9A-Fa-f]{8})'/g)]
+    .map(match => match[1].toUpperCase())
+    .filter(hex => hex !== 'EB1A1C22' && hex !== 'F7FFFFFF'))];
+  assert.ok(tintHexes.length >= 2, 'archiveNoticeTint 必须为深浅主题分别提供半透明底色');
+  for (const hex of tintHexes) {
+    const alpha = parseInt(hex.slice(0, 2), 16);
+    assert.ok(alpha < 0xFF && alpha >= 0x4D && alpha <= 0xEB,
+      'archiveNoticeTint 底色不透明度必须适当（既非全不透明也非过淡）：' + hex);
+  }
 
   const restore = method(source, 'restoreArchivedCurrent');
   assert.ok(restore.includes('this.hub.unarchiveSession(sid)'), '取消归档必须走现有 hub.unarchiveSession');
@@ -333,14 +369,35 @@ if (process.argv.includes('--self-test')) {
       '恢复后未刷新名单'],
     ['    if (this.archiveBlockStateFor(this.snap) === 0) {\n        items.push({',
       '    if (true) {\n        items.push({', '标题栏重复归档'],
-    ["        } else if (this.archiveBlockStateFor(this.snap) === 1) {\n          this.ArchivedComposerNotice()",
-      "        } else if (false) {\n          this.ArchivedComposerNotice()", '归档输入区未替换']
+    ["        } else if (this.archiveBlockStateFor(this.snap) === 1) {\n          this.ArchiveNoticeHost(false)",
+      "        } else if (false) {\n          this.ArchiveNoticeHost(false)", '归档输入区未替换']
   ];
   for (const [from, to, label] of cases) {
     const mutated = source.replace(from, to);
     assert.notEqual(mutated, source, '自测变异未生效 ' + label);
     await assert.rejects(async () => { await verify(mutated); }, assert.AssertionError, label);
   }
+  const noticeCases = [
+    ['ArchivedComposerNotice', /\.systemMaterial\(tintedMaterial\('thick',\s*false,/,
+      ".systemMaterial(tintedMaterial('regular', false,", '归档只读提示父卡片失去厚材质蒙层'],
+    ['ArchivedComposerNotice', /\.backgroundColor\(this\.archiveNoticeTint\(\)\)/,
+      '.backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)', '归档只读提示父卡片失去半透明底色'],
+    ['ArchivedSubagentNotice', /\.systemMaterial\(tintedMaterial\('thick',\s*false,/,
+      ".systemMaterial(tintedMaterial('regular', false,", '子代理归档父卡片失去厚材质蒙层'],
+    ['ArchivedSubagentNotice', /\.backgroundColor\(this\.archiveNoticeTint\(\)\)/,
+      '.backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)', '子代理归档父卡片失去半透明底色'],
+    ['archiveNoticeTint', /Light\.CARD_STRONG|'#(?:EB1A1C22|F7FFFFFF)'/i, 'Color.Transparent', '归档提示底色失去 CARD_STRONG 回退'],
+    ['archiveNoticeTint', /#([0-9A-Fa-f]{2})([0-9A-Fa-f]{6})/g, '#FF$2', '归档提示底色变为全不透明'],
+    ['archiveNoticeTint', /materialSupported/g, 'false', '归档提示底色失去非材质回退分支条件']
+  ];
+  for (const [builderName, from, to, label] of noticeCases) {
+    const builder = method(source, builderName);
+    const changed = builder.replace(from, to);
+    assert.notEqual(changed, builder, '自测变异未生效 ' + label);
+    const mutated = source.replace(builder, changed);
+    assert.notEqual(mutated, source, '自测变异未生效 ' + label);
+    await assert.rejects(async () => { await verify(mutated); }, assert.AssertionError, label);
+  }
 }
 
-console.log('PASS 归档会话只读 UI 与手动取消归档：标题去重、子代理提示、禁发绕过、草稿附件保留、失败重试与过期回包隔离');
+console.log('PASS 归档会话只读 UI 与手动取消归档：标题去重、子代理提示、父卡片沉浸光感蒙层与半透明底回退、禁发绕过、草稿附件保留、失败重试与过期回包隔离');
