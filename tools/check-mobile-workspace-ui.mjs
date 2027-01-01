@@ -417,6 +417,14 @@ function checkReaderTools(reader) {
     canRender: () => false, spreadsheet: () => false, canEditOfficeCopy: () => false
   }, patch);
   const base = state();
+  assert.equal(base.toolsHas('reload'), false);
+  const reload = {onReloadFile: () => {}};
+  assert.equal(state(reload).toolsHas('reload'), true);
+  for (const patch of [{sent:true},{loading:true},{attaching:true},{searchOnly:true},{referenceOnly:true},
+    {imageOcrOpen:true},{pdfControlsPath:'/a.txt'},{officeFindPath:'/a.txt'}]) {
+    assert.equal(state({...reload,...patch}).toolsHas('reload'), false);
+  }
+  assert.equal(state({...reload,page:{...base.page,note:'读取失败'}}).toolsHas('reload'), true);
   assert.equal(base.toolsHas('share'), false, 'share requires the optional callback');
   const shared = state({ onShareFile: () => {} });
   assert.equal(shared.toolsHas('share'), true, 'callback without note allows share');
@@ -449,7 +457,7 @@ function checkReaderTools(reader) {
   const header = reader.slice(reader.indexOf('  MinimalHeader() {'), reader.indexOf('  @Builder\n  ToolsPage()'));
   assert.ok(header.includes("Button($r('app.string.mobile_file_more'))"), 'menu button stays available');
   assert.match(header, /Button\(\$r\('app\.string\.mobile_file_more'\)\)[\s\S]*?\.height\(40\)/, 'menu button height');
-  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save']) {"),
+  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save']) {"),
     'menu height estimate counts share');
   assert.ok(header.includes('this.onToolsHeight?.(rows * 53);'), 'menu height estimate keeps row unit');
   const tools = reader.slice(reader.indexOf('  ToolsPage() {'), reader.indexOf('  @Builder\n  ReaderPage()'));
@@ -467,7 +475,7 @@ function checkReaderTools(reader) {
     reader.includes('.margin({ left: 56, right: 16 })'), 'tool row and divider metrics');
   assert.ok(tools.includes('.height(\'100%\')') && tools.includes('.onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })'),
     'tool page reports its height');
-  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];"));
+  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save'];"));
 }
 
 async function checkWorkspaceBrowser(source) {
@@ -946,7 +954,7 @@ async function check(source) {
   const retryPanel = source.slice(source.indexOf('  FilesSheetContent() {'), source.indexOf('  WorkspaceBrowserBody() {'));
   assert.match(retryPanel,/this\.retryFileOpen\?\.\(\);[\s\S]*?\.layoutWeight\(1\)/,'retry must fit under sheet header');
   const frames = [];
-  const methods = ['deliverableSessionCurrent','deliverableFileAction','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
+  const methods = ['deliverableSessionCurrent','deliverableFileAction','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile','documentReloadAction',
     'documentActive','documentPictureLoader','documentLinkHandler','clearDocumentNavigation','followDocumentLink','openDocumentTarget','backToDocument','panelBackStep','sheetDismissHandled',
     'documentOffsetValue','documentRecordCurrent','markdownDocumentMatches','documentMarkdownStartY',
     'documentMarkdownBinder','documentMarkdownOffset','chooseWorkspaceMatch',
@@ -1515,6 +1523,37 @@ async function check(source) {
   ui.tapFileNode({path:'test.txt',name:'test.txt',kind:'file'});
   assert.deepEqual(log.splice(0), [['test.txt','test.txt',25]]);
   ui.snap.filePreview={path:'test.txt',name:'test.txt',nextLine:137,previousLine:1};
+  {
+    const snap = {...ui.snap};
+    let finish;
+    const events = [];
+    const viewer = Object.assign(Object.create(Object.getPrototypeOf(ui)), ui, {
+      snap, featureSheetVisible:true, appForegroundActive:true, fileOpenTicket:81,
+      hub:{snapshot:()=>snap,openFile:(...args)=>new Promise(resolve=>{events.push(args);finish=resolve;})},
+      flushSnapshotNow:()=>events.push('render')
+    });
+    const reload = viewer.documentReloadAction(81);
+    for (const flag of ['sheetDismissing','pendingSheetVisible','sending','attachBusy']) {
+      viewer[flag]=true;reload();viewer[flag]=false;
+    }
+    snap.fileLoading=true;reload();snap.fileLoading=false;
+    viewer.activeHostId='B';reload();viewer.activeHostId='A';
+    viewer.documentReloadAction(80)();
+    assert.deepEqual(events,[]);
+    reload();
+    assert.deepEqual(events,[['test.txt','test.txt',1]]);
+    snap.filePreview={...snap.filePreview,size:48};
+    finish();await new Promise(setImmediate);
+    assert.equal(viewer.fileOpenTicket,82);
+    reload();
+    assert.deepEqual(events,[['test.txt','test.txt',1],'render']);
+    viewer.documentReloadAction(82)();
+    viewer.fileOpenTicket++;
+    snap.filePreview={...snap.filePreview,size:77};
+    finish();await new Promise(setImmediate);
+    assert.equal(viewer.fileOpenTicket,83);
+    assert.equal(events.length,3);
+  }
   ui.pageFile(12);
   ui.pageFile(137);
   assert.deepEqual(log.splice(0), [['test.txt','test.txt',137,true]]);
@@ -1823,10 +1862,10 @@ if (process.argv.includes('--self-test')) {
       "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
     ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
-    ["const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];",
-      "const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save', 'share'];"],
-    ["for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save']) {",
-      "for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save']) {"],
+    ["const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save'];",
+      "const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'save', 'share'];"],
+    ["for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save']) {",
+      "for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'save']) {"],
   ]) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, from);

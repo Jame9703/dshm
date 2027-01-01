@@ -660,6 +660,7 @@ export struct MobileFileReader {
   bindDocument: () => ((path: string, text: string) => boolean) =
     (): ((path: string, text: string) => boolean) => (_path: string, _text: string): boolean => false;
   readDocument: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
+  onReloadFile?: () => void;
   onSaveFile: () => void = (): void => {};
   onShareFile?: () => void;
   @State private imageFailed: boolean = false;
@@ -1331,6 +1332,9 @@ export struct MobileFileReader {
   }
 
   private toolsHas(kind: string): boolean {
+    if (kind === 'reload') return !!this.onReloadFile && !this.sent && !this.searchOnly && !this.referenceOnly &&
+      !this.loading && !this.attaching && !this.imageOcrOpen && this.pdfControlsPath !== this.page.path &&
+      this.officeFindPath !== this.page.path;
     if (kind === 'copyPath') return !this.sent;
     if (kind === 'copyPage') return !this.table && this.page.text.length > 0;
     if (kind === 'render') return this.canRender();
@@ -1342,7 +1346,7 @@ export struct MobileFileReader {
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1425,7 +1429,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1452,6 +1456,13 @@ export struct MobileFileReader {
             this.toolsDividerAfter('copyPage'), (): void => {
               copyMobileText(this.getUIContext(), this.page.text);
               this.onTools(false);
+            })
+        }
+        if (this.toolsHas('reload')) {
+          this.FileToolsRow($r('sys.symbol.arrow_clockwise'), $r('app.string.mobile_files_refresh'), false,
+            this.toolsDividerAfter('reload'), (): void => {
+              this.onTools(false);
+              this.onReloadFile?.();
             })
         }
         if (this.toolsHas('render')) {

@@ -13012,6 +13012,25 @@ export struct MobileShell {
     }
   }
 
+  private documentReloadAction(ticket: number): () => void {
+    return (): void => {
+      const page = this.snap.filePreview;
+      const live = this.hub.snapshot();
+      if (!page || live.filePreview !== page || ticket !== this.fileOpenTicket || this.sheet !== 'files' ||
+        !this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible || !this.appForegroundActive ||
+        this.attachBusy || this.sending || this.snap.fileLoading || live.fileLoading ||
+        !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) { return; }
+      // Re-stat from the first page. Rebuild byte readers only once the new metadata has arrived.
+      this.hub.openFile(page.path, page.name, 1).then((): void => {
+        const next = this.hub.snapshot().filePreview;
+        if (ticket !== this.fileOpenTicket || this.sheet !== 'files' || !next || next === page ||
+          next.path !== page.path || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) { return; }
+        this.fileOpenTicket++;
+        this.flushSnapshotNow();
+      }).catch((_err: Object) => {});
+    };
+  }
+
   private pageFile(line: number): void {
     const page: FilePreview | undefined = this.snap.filePreview;
     if (this.sheet !== 'files' || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)
@@ -28361,6 +28380,7 @@ export struct MobileShell {
                 canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
                 onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
                 onShareFile: (): void => { this.saveWorkspaceOriginal(undefined, true).catch((_err: Object) => {}); },
+                onReloadFile: this.documentReloadAction(this.fileOpenTicket),
                 onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
                 onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
                 attaching: this.attachBusy || this.sending,

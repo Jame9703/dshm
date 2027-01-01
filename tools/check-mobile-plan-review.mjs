@@ -602,7 +602,7 @@ checkPlanWidget(preview);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkSearch(preview.replace('readOnly: true','readOnly: false'),reader),assert.AssertionError);
   assert.throws(()=>checkSearch(preview,reader.replaceAll('!this.searchOnly && ','')),assert.AssertionError);
-  assert.throws(()=>checkSearch(preview,reader.replace('this.pdfControlsPath !== this.page.path &&','true &&')),assert.AssertionError);
+  assert.throws(()=>checkSearch(preview,reader.replace('this.pdfControlsPath !== this.page.path && this.officeFindPath !== this.page.path) {','true && this.officeFindPath !== this.page.path) {')),assert.AssertionError);
   for(const before of ['live.goalRevision !== this.snap.goalRevision','live.goalId !== this.snap.goalId',
     'key !== this.discussionGoalKey(item)',"note.code !== 'goal.paused'"]) {
     assert.ok(source.includes(before));
