@@ -48,14 +48,54 @@ function mock(code, firstId = 'new-terminal') {
   let nextUuid = firstId;
   const uuids = new Set();
   const state = { revision: 1, session: 'S', host: 'host', online: true, closeFails: false, renameFails: false };
+  const order = [];
+  const cleanupEntries = new Map(), cleanupActive = new Set(), cleanupCalls = { begin: [], finish: [], retry: [] };
+  const cleanup = {
+    open() {},
+    subscribe() { return () => {}; },
+    count(host, session) {
+      let n = 0;
+      for (const entry of cleanupEntries.values()) {
+        if (entry.host === host && entry.session === session && !cleanupActive.has(entry.key)) n++;
+      }
+      return n;
+    },
+    begin(host, session, id) {
+      const key = host + '\u0000' + session + '\u0000' + id;
+      order.push('begin');
+      cleanupCalls.begin.push({ host, session, id });
+      cleanupEntries.set(key, { key, host, session, id });
+      cleanupActive.add(key);
+    },
+    finish(host, session, id, done) {
+      const key = host + '\u0000' + session + '\u0000' + id;
+      order.push('finish');
+      cleanupCalls.finish.push({ host, session, id, done });
+      cleanupActive.delete(key);
+      if (done) cleanupEntries.delete(key);
+    },
+    async retry(host, session, send) {
+      cleanupCalls.retry.push({ host, session });
+      const ids = [...cleanupEntries.values()].filter(entry => entry.host === host && entry.session === session);
+      for (const entry of ids) {
+        if (cleanupActive.has(entry.key)) continue;
+        cleanupActive.add(entry.key);
+        let done = false;
+        try { done = await send(entry.id); } catch { done = false; }
+        cleanupActive.delete(entry.key);
+        if (done) cleanupEntries.delete(entry.key);
+      }
+    }
+  };
   const hub = {
-    terminalConnection: () => link, terminalHostRevision: () => state.revision,
+    terminalConnection: () => state.connection ?? link, terminalHostRevision: () => state.revision,
     snapshot: () => ({ connected: state.online, selectedSessionId: state.session })
   };
   const field = (obj, key) => obj?.[key];
   const { Mux, Link, MobileTerminalClient } = runInNewContext(code, {
     stringifyJson: JSON.stringify, parseJson: JSON.parse,
     getString: field, getBoolean: field, getNumber: field, getRecord: field,
+    terminalCleanup: cleanup,
     randomId: () => 'stream-' + ++serial,
     randomUuid: () => { uuids.add(nextUuid); return nextUuid; },
     SessionHub: { shared: () => hub }, MuxState: { OPEN: 'open' },
@@ -105,6 +145,8 @@ function mock(code, firstId = 'new-terminal') {
       }
       assert.equal(endpoint, 'terminal/close');
       assert.ok(uuids.has(args.id), 'close must target a created terminal');
+      order.push('close');
+      if (state.closeNotFound) return { ok: false, error: { code: 'session/not-found' } };
       if (state.closeFailIds?.has(args.id)) return { ok: false };
       return { ok: !state.closeFails };
     }
@@ -145,7 +187,7 @@ function mock(code, firstId = 'new-terminal') {
   };
   const baseline = { type: 'snapshot', sequence: 40, screen: '$ ', writable: true, info };
   return { terminal, spawn, observe, open, openTerminal, baseline, info, infoFor, state, carrier, messages, inputs, closes,
-    renames, handBacks, creates, calls, timers };
+    renames, handBacks, creates, calls, timers, order, cleanup, cleanupCalls, MobileTerminalClient };
 }
 
 async function verify(clientSource, muxSource) {
@@ -211,6 +253,118 @@ async function verify(clientSource, muxSource) {
     await terminal.stop();
     assert.equal(terminal.status, 'closed');
     assert.equal(closes().length, 2);
+  }
+  {
+    const { terminal, state, open, baseline, closes, cleanup, cleanupCalls, order, info, MobileTerminalClient } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.closeFails = true;
+    await terminal.stop();
+    assert.equal(terminal.status, 'closeFailed');
+    assert.equal(closes().length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(cleanupCalls.begin.at(-1))), { host: 'host', session: 'S', id: info.id });
+    assert.deepEqual(cleanupCalls.finish.map(c => c.done), [false], 'failed close remains pending');
+    assert.deepEqual(order, ['begin', 'close', 'finish'], 'register before close, finish after');
+    assert.equal(cleanup.count('host', 'S'), 1, 'failed close stays retryable');
+    state.closeFails = false;
+    await terminal.stop();
+    assert.equal(terminal.status, 'closed');
+    assert.equal(closes().length, 2);
+    assert.equal(cleanupCalls.finish.at(-1).done, true);
+    assert.equal(cleanup.count('host', 'S'), 0, 'confirmed close clears cleanup');
+    await MobileTerminalClient.retryClosures('host', 'S');
+    assert.equal(closes().length, 2, 'cleared cleanup sends nothing');
+    assert.equal(cleanupCalls.retry.at(-1).host, 'host');
+    assert.equal(cleanupCalls.retry.at(-1).session, 'S');
+  }
+  {
+    const { terminal, state, open, baseline, closes, cleanup, calls, info, MobileTerminalClient } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.closeFails = true;
+    await terminal.stop();
+    assert.equal(cleanup.count('host', 'S'), 1);
+    state.closeFails = false;
+    const beforeCalls = calls.length;
+    const beforeCloses = closes().length;
+    await MobileTerminalClient.retryClosures('host', 'S');
+    assert.equal(closes().length, beforeCloses + 1, 'retry resends close for pending manual terminal');
+    assert.deepEqual(JSON.parse(JSON.stringify(closes().at(-1).args)), { agentId: 'S', id: info.id });
+    assert.deepEqual(calls.slice(beforeCalls).map(c => c.endpoint), ['terminal/close'], 'retry sends only close');
+    assert.equal(cleanup.count('host', 'S'), 0, 'confirmed retry clears cleanup');
+  }
+  {
+    const { terminal, state, open, baseline, closes, cleanup, cleanupCalls, info } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.closeNotFound = true;
+    await terminal.stop();
+    assert.equal(terminal.status, 'closed', 'session/not-found confirms close');
+    assert.equal(terminal.allocated, false);
+    assert.equal(closes().length, 1);
+    assert.equal(cleanupCalls.finish.at(-1).done, true);
+    assert.equal(cleanupCalls.begin.at(-1).id, info.id);
+    assert.equal(cleanup.count('host', 'S'), 0);
+  }
+  {
+    const { terminal, state, open, baseline, closes, cleanup, info, MobileTerminalClient } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.closeFails = true;
+    await terminal.stop();
+    assert.equal(cleanup.count('host', 'S'), 1);
+    state.closeFails = false;
+    state.closeNotFound = true;
+    const before = closes().length;
+    await MobileTerminalClient.retryClosures('host', 'S');
+    assert.equal(closes().length, before + 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(closes().at(-1).args)), { agentId: 'S', id: info.id });
+    assert.equal(cleanup.count('host', 'S'), 0, 'session/not-found completes retry cleanup');
+  }
+  for (const change of ['host', 'session', 'online']) {
+    const { terminal, state, open, baseline, closes, cleanup, MobileTerminalClient } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.closeFails = true;
+    await terminal.stop();
+    const before = closes().length;
+    state.closeFails = false;
+    state[change] = change === 'online' ? false : 'other';
+    await MobileTerminalClient.retryClosures('host', 'S');
+    assert.equal(closes().length, before, 'retry guard blocks ' + change);
+    assert.equal(cleanup.count('host', 'S'), 1, 'retry guard keeps pending cleanup: ' + change);
+  }
+  for (const change of ['host', 'session', 'online', 'revision', 'connection']) {
+    const { terminal, state, open, baseline, closes, cleanup, info, MobileTerminalClient } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    state.closeFails = true;
+    await terminal.stop();
+    const before = closes().length;
+    state.closeFails = false;
+    let send;
+    cleanup.retry = async (host, session, sender) => { send = sender; };
+    await MobileTerminalClient.retryClosures('host', 'S');
+    assert.equal(typeof send, 'function', 'retryClosures supplies sender');
+    if (change === 'host') state.host = 'other';
+    if (change === 'session') state.session = 'other';
+    if (change === 'online') state.online = false;
+    if (change === 'revision') state.revision = 2;
+    if (change === 'connection') state.connection = { call() { throw new Error('stale connection'); } };
+    assert.equal(await send(info.id), false, 'live guard rejects stale retry: ' + change);
+    assert.equal(closes().length, before, 'live guard sends no close: ' + change);
+    assert.equal(cleanup.count('host', 'S'), 1, 'live guard retains cleanup: ' + change);
+  }
+  {
+    const { observe, openTerminal, infoFor, closes, cleanupCalls } = mock(code);
+    const agentId = 'agent-cleanup';
+    const agent = observe(agentId);
+    const agentInfo = infoFor(agentId, { origin: 'agent', control: 'agent' });
+    await openTerminal(agent, agentInfo);
+    await agent.stop();
+    assert.equal(closes().length, 0, 'agent terminal stop never closes');
+    assert.equal(cleanupCalls.begin.length, 0, 'agent terminal never registered');
+    assert.equal(cleanupCalls.finish.length, 0, 'agent terminal never finished cleanup');
   }
   {
     const { terminal, state, calls, closes, messages, info } = mock(code);

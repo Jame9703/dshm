@@ -156,6 +156,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileScan.ets',
   'mobile/MobileTerminalPanel.ets',
   'mobile/MobileTerminalClient.ets',
+  'mobile/MobileTerminalCleanup.ets',
   'mobile/MobileSettingsCopy.ets',
   'mobile/MobileSheetActions.ets',
   'mobile/MobileShell.ets',

@@ -12,7 +12,7 @@ const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
 const resources = JSON.parse(read(resourcesPath)).string;
-const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'MoreEntry', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'TerminalOptions', 'TerminalFind', 'build']);
+const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'MoreEntry', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'CleanupNotice', 'TerminalOptions', 'TerminalFind', 'build']);
 
 function skipQuoted(text, index) {
   const quote = text[index];
@@ -102,6 +102,26 @@ function buildHarness(source, sandbox) {
 
 function makeSandbox(instances) {
   let serial = 0;
+  let cleanupCounts = new Map();
+  let cleanupListeners = new Set();
+  const retryCalls = [];
+  const retryQueue = [];
+  const cleanup = {
+    opened: 0,
+    reset() {
+      cleanupCounts = new Map();
+      cleanupListeners = new Set();
+      retryCalls.length = 0;
+      retryQueue.length = 0;
+      cleanup.opened = 0;
+    },
+    open(_context) { cleanup.opened++; },
+    subscribe(fn) { cleanupListeners.add(fn); return () => { cleanupListeners.delete(fn); }; },
+    count(host, session) { return cleanupCounts.get(host + '\n' + session) ?? 0; },
+    setCount(host, session, value) { cleanupCounts.set(host + '\n' + session, value); },
+    notify() { for (const fn of Array.from(cleanupListeners)) fn(); },
+    listenerCount() { return cleanupListeners.size; }
+  };
   class FakeClient {
     constructor(sessionId, hostId, changed, agentId) {
       this.agentId = agentId;
@@ -150,6 +170,11 @@ function makeSandbox(instances) {
       if (this.renameHandler !== undefined) return await this.renameHandler(value);
       return true;
     }
+    static async retryClosures(host, session) {
+      retryCalls.push({ host, session });
+      const pending = retryQueue.shift();
+      if (pending !== undefined) await pending;
+    }
     emit() { this.changed(); }
     emitReady(text) {
       this.status = 'ready';
@@ -169,6 +194,9 @@ function makeSandbox(instances) {
   return {
     setTimeout, clearTimeout,
     MobileTerminalClient: FakeClient,
+    terminalCleanup: cleanup,
+    retryCalls,
+    retryQueue,
     FrameCallback: class {},
     Edge: { Bottom: 'bottom' },
     ScrollSource: { DRAG: 0, FLING: 1, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, OTHER_USER_INPUT: 3, SCROLLER: 6 },
@@ -206,6 +234,12 @@ function makePanel(Harness) {
   h.browsing = false;
   h.renameToken = 0;
   h.fitToken = 0; h.fitTimer = -1;
+  h.cleanupPending = 0;
+  h.cleanupBusy = false;
+  h.cleanupStop = undefined;
+  h.cleanupToken = 0;
+  h.cleanupHost = '';
+  h.cleanupSession = '';
   h.serial = 0;
   h.titleSerial = 0;
   h.followEnd = true;
@@ -1232,6 +1266,133 @@ async function runLogic(source) {
     h.release();
     assert.equal(freshClient.stopCalls, 1);
   }
+
+  // 关闭未确认重试：挂载加载、按主机与会话计数、换目标重订、卸载退订与显式重试。
+  {
+    sandbox.terminalCleanup.reset();
+    instances.length = 0;
+    sandbox.terminalCleanup.setCount('', 'S', 2);
+    sandbox.terminalCleanup.setCount('remote', 'S', 1);
+    sandbox.terminalCleanup.setCount('', 'other', 3);
+    const h = fresh();
+    h.hostId = '';
+    h.sessionId = 'S';
+    h.aboutToAppear();
+    assert.equal(sandbox.terminalCleanup.opened, 1, 'mount opens cleanup store');
+    assert.equal(h.cleanupPending, 2, 'count scoped to host and session');
+    assert.equal(sandbox.terminalCleanup.listenerCount(), 1, 'mount subscribes cleanup');
+    h.startTerminal();
+    await settle();
+    assert.equal(h.tabs.length, 1, 'normal tab remains usable');
+    assert.equal(h.cleanupBlocked(), true, 'starting manual tab blocks batch cleanup');
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, 0, 'starting manual tab must not batch retry');
+    h.tabs[0].agentId = 'agent-owned';
+    assert.equal(h.cleanupBlocked(), false, 'agent tab does not block manual cleanup');
+    h.tabs[0].agentId = '';
+    assert.equal(h.cleanupBlocked(), true, 'starting manual tab still blocks');
+    h.tabs[0].client.emitReady('ready');
+    assert.equal(h.cleanupBlocked(), false, 'ready manual tab allows batch cleanup');
+    const pendingRetry = Promise.withResolvers();
+    sandbox.retryQueue.push(pendingRetry.promise);
+    h.retryCleanup();
+    assert.equal(h.cleanupBusy, true);
+    assert.deepEqual(sandbox.retryCalls, [{ host: '', session: 'S' }], 'retry uses mounted target');
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, 1, 'in-flight retry is deduplicated');
+    sandbox.terminalCleanup.setCount('', 'S', 0);
+    sandbox.terminalCleanup.notify();
+    assert.equal(h.cleanupPending, 0, 'in-flight entries are excluded');
+    pendingRetry.resolve();
+    await settle();
+    assert.equal(h.cleanupBusy, false);
+    sandbox.terminalCleanup.setCount('', 'S', 1);
+    sandbox.terminalCleanup.notify();
+    assert.equal(h.cleanupPending, 1, 'failed entry stays retryable');
+    const failed = Promise.withResolvers();
+    sandbox.retryQueue.push(failed.promise);
+    h.retryCleanup();
+    failed.reject(new Error('offline'));
+    await settle();
+    assert.equal(h.cleanupBusy, false, 'failed retry unlocks');
+    assert.equal(h.cleanupPending, 1, 'failed retry keeps pending entry');
+    h.hostId = 'remote';
+    h.sessionId = 'S';
+    h.onTargetChanged();
+    assert.equal(h.cleanupPending, 1, 'target change rebinds exact host and session');
+    assert.equal(sandbox.terminalCleanup.listenerCount(), 1, 'old subscription replaced');
+    const callsBefore = sandbox.retryCalls.length;
+    h.cleanupHost = 'other';
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, callsBefore, 'host mismatch blocks retry');
+    h.cleanupHost = 'remote';
+    h.cleanupSession = 'other';
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, callsBefore, 'session mismatch blocks retry');
+    h.cleanupSession = 'S';
+    h.retryCleanup();
+    assert.deepEqual(sandbox.retryCalls.slice(callsBefore), [{ host: 'remote', session: 'S' }]);
+    await settle();
+    h.aboutToDisappear();
+    assert.equal(sandbox.terminalCleanup.listenerCount(), 0, 'unmount unsubscribes');
+    sandbox.terminalCleanup.reset();
+  }
+
+  // 手动标签关闭中/关闭失败优先标签重试；标签清空后遗留记录才可批量重试，且在途不重复触发。
+  {
+    sandbox.terminalCleanup.reset();
+    instances.length = 0;
+    sandbox.terminalCleanup.setCount('', 'S', 1);
+    const h = fresh();
+    h.hostId = '';
+    h.sessionId = 'S';
+    h.aboutToAppear();
+    h.startTerminal();
+    await settle();
+    const tab = h.tabs[0];
+    tab.client.emitReady('one');
+    assert.equal(h.cleanupBlocked(), false, 'ready manual tab leaves batch cleanup available');
+    h.closeActive();
+    assert.equal(tab.client.stopCalls, 1);
+    tab.client.status = 'stopping';
+    tab.client.emit();
+    assert.equal(h.phase, 'stopping');
+    assert.equal(h.cleanupBlocked(), true, 'stopping manual tab blocks batch cleanup');
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, 0, 'stopping manual tab must not batch retry');
+    assert.equal(h.cleanupBusy, false, 'blocked batch retry stays idle');
+    tab.client.status = 'closeFailed';
+    tab.client.emit();
+    assert.equal(h.phase, 'closeFailed');
+    assert.equal(h.cleanupBlocked(), true, 'closeFailed manual tab blocks batch cleanup');
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, 0, 'closeFailed manual tab must not batch retry');
+    assert.equal(h.cleanupPending, 1, 'failed tab keeps pending entry for tab retry first');
+    h.closeActive();
+    assert.equal(tab.client.stopCalls, 2, 'close failure still retries through the tab');
+    tab.client.status = 'closed';
+    tab.client.emit();
+    assert.equal(h.tabs.length, 0, 'confirmed close removes the failed tab');
+    assert.equal(h.cleanupBlocked(), false, 'no manual tabs left to block batch cleanup');
+    sandbox.terminalCleanup.setCount('', 'S', 1);
+    sandbox.terminalCleanup.notify();
+    assert.equal(h.cleanupPending, 1, 'orphan retry entry appears after failed tab is gone');
+    const pendingRetry = Promise.withResolvers();
+    sandbox.retryQueue.push(pendingRetry.promise);
+    h.retryCleanup();
+    assert.equal(h.cleanupBusy, true);
+    assert.deepEqual(sandbox.retryCalls, [{ host: '', session: 'S' }], 'orphan cleanup retries without failed tab');
+    sandbox.terminalCleanup.setCount('', 'S', 2);
+    sandbox.terminalCleanup.notify();
+    assert.equal(h.cleanupPending, 2, 'remaining entries stay visible while retry is in flight');
+    h.retryCleanup();
+    assert.equal(sandbox.retryCalls.length, 1, 'batch retry does not re-trigger while in flight');
+    pendingRetry.resolve();
+    await settle();
+    assert.equal(h.cleanupBusy, false, 'batch retry unlocks after completion');
+    h.aboutToDisappear();
+    sandbox.terminalCleanup.reset();
+  }
 }
 
 function verifyStatic(source, table) {
@@ -1247,16 +1408,38 @@ function verifyStatic(source, table) {
     'mobile_terminal_tab_accessibility', 'mobile_terminal_rename', 'mobile_terminal_rename_accessibility',
     'mobile_terminal_rename_placeholder', 'mobile_terminal_rename_confirm', 'mobile_terminal_rename_cancel',
     'mobile_terminal_rename_error_empty', 'mobile_terminal_rename_error_long', 'mobile_terminal_rename_error_failed',
-    'mobile_terminal_more', 'mobile_terminal_more_accessibility', 'mobile_terminal_back'
+    'mobile_terminal_more', 'mobile_terminal_more_accessibility', 'mobile_terminal_back',
+    'mobile_terminal_cleanup_hint', 'mobile_terminal_cleanup_retry'
   ]) assert.ok(names.has(name), 'missing ' + name);
   assert.match(source, /const MAX_TERMINALS: number = 8;/);
   assert.match(source, /parkForReturn\?: \(\) => boolean = undefined;/, 'shelf exposes return parking hook');
   const disappear = sliceBlock(source, 'aboutToDisappear(): void');
   assert.match(disappear, /shelf\.parkForReturn === this\.parkHandler/, 'disappear only clears its own hook');
   assert.ok(disappear.includes('this.release();'), 'disappear still releases tabs');
+  assert.match(source, /import \{ terminalCleanup \} from '\.\/MobileTerminalCleanup';/, 'cleanup singleton imported');
+  assert.match(disappear, /this\.unbindCleanup\(\);/, 'unmount unsubscribes cleanup');
+  assert.match(sliceBlock(source, 'private onTargetChanged(): void'), /this\.bindCleanup\(\);/, 'target change rebinds cleanup');
+  assert.match(source, /MobileTerminalClient\.retryClosures\(this\.hostId, this\.sessionId\)/, 'retry calls live client guard');
+  const blocked = sliceBlock(source, 'private cleanupBlocked(): boolean {');
+  assert.match(blocked, /if \(tab\.agentId\) continue;/, 'only manual tabs block batch cleanup');
+  assert.match(blocked,
+    /tab\.phase === 'starting' \|\| tab\.phase === 'stopping' \|\| tab\.phase === 'closeFailed'/,
+    'starting, stopping and closeFailed tabs block batch cleanup');
+  assert.match(sliceBlock(source, 'private retryCleanup(): void'),
+    /if \(this\.cleanupBlocked\(\)\) return;/, 'batch retry execution honors the manual tab guard');
+  const notice = sliceBlock(source, 'CleanupNotice() {');
+  assert.match(notice, /if \(\(this\.cleanupPending > 0 \|\| this\.cleanupBusy\)/, 'cleanup notice only renders with pending failures');
+  assert.match(notice, /!this\.cleanupBlocked\(\)/, 'cleanup notice hides while a manual tab owns the retry');
+  assert.match(notice, /mobile_terminal_cleanup_hint/, 'cleanup hint rendered');
+  assert.match(notice, /mobile_terminal_cleanup_retry/, 'cleanup retry button rendered');
+  assert.match(notice, /immersiveMaterialSupported\(\)/, 'retry button uses immersive material');
+  assert.match(notice, /systemMaterial\(actionButtonMaterial\(/, 'retry button material applied');
+  assert.match(notice, /this\.retryCleanup\(\)/, 'retry button triggers cleanup retry');
   assert.doesNotMatch(sliceBlock(source, 'private parkForReturn(): boolean'), /dismiss/, 'return parking never dismisses');
   assert.match(sliceBlock(source, 'private minimize(): void'), /if \(this\.park\(\)\) \{ this\.dismiss\(\); \}/, 'minimize reuses park then dismisses');
   const mount = sliceBlock(source, 'aboutToAppear(): void');
+  assert.match(mount, /terminalCleanup\.open\(getContext\(this\)\);/, 'mount opens cleanup store');
+  assert.match(mount, /this\.bindCleanup\(\);/, 'mount subscribes cleanup');
   assert.doesNotMatch(mount, /new MobileTerminalClient|startTerminal\(|openClient\(|\.send\(/, 'mount may only resume held clients');
   assert.match(mount, /shelf\.matches\(this.sessionId, this.hostId, this.revision\)/);
   assert.match(source, /mobile_terminal_minimize/);
@@ -1288,6 +1471,8 @@ function verifyStatic(source, table) {
   assert.match(buildBlock, /Stack\(\{ alignContent: Alignment\.TopStart \}\)/, 'terminal panel uses stacked main and more views');
   assert.match(buildBlock, /this\.MoreEntry\(\)/, 'more entry reachable with and without tabs');
   assert.match(buildBlock, /this\.TerminalOptions\(\)/, 'more view mounted in panel');
+  assert.ok(buildBlock.includes('this.CleanupNotice()'), 'cleanup retry available on main view');
+  assert.ok(options.includes('this.CleanupNotice()'), 'cleanup retry available in options view');
   assert.match(buildBlock, /\.opacity\(this\.optionsOpen\(\) \? 0 : 1\)/, 'main view fades behind more page');
   assert.match(buildBlock, /\.hitTestBehavior\(this\.optionsOpen\(\) \|\| this\.findOpen\(\) \? HitTestMode\.BLOCK_DESCENDANTS : HitTestMode\.Default\)/, 'main view blocks input behind more page');
   assert.match(buildBlock, /\.clip\(true\)/, 'sliding views stay clipped');

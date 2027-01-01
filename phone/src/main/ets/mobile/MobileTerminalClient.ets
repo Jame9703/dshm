@@ -11,6 +11,7 @@ import { Connection, getBoolean, getNumber, getRecord, getString, randomUuid } f
 import type { DuplexStream, RpcResult, StreamSink } from 'connection';
 import { buildArgs } from 'dshcompat';
 import { KEY_ACTIVE_HOST_ID } from 'platform';
+import { terminalCleanup } from './MobileTerminalCleanup';
 
 export interface MobileTerminalShell {
   name: string;
@@ -887,6 +888,42 @@ export class MobileTerminalClient {
     return renamed?.ok === true && this.canRename();
   }
 
+  private static closeConfirmed(result: RpcResult | undefined): boolean {
+    if (result === undefined) { return false; }
+    if (result.ok) { return true; }
+    const failure = result.error;
+    return failure !== undefined && failure.code === 'session/not-found';
+  }
+
+  static async retryClosures(host: string, session: string): Promise<void> {
+    const hub: SessionHub = SessionHub.shared();
+    const connection: Connection = hub.terminalConnection();
+    const revision: number = hub.terminalHostRevision();
+    const current = (): boolean => {
+      const snapshot = hub.snapshot();
+      return session.length > 0 &&
+        (AppStorage.get<string>(KEY_ACTIVE_HOST_ID) ?? '') === host &&
+        hub.terminalConnection() === connection &&
+        hub.terminalHostRevision() === revision &&
+        snapshot.selectedSessionId === session &&
+        snapshot.connected;
+    };
+    if (!current()) { return; }
+    await terminalCleanup.retry(host, session, async (id: string): Promise<boolean> => {
+      if (!current()) { return false; }
+      const params: Record<string, Object> = { 'agentId': session, 'id': id };
+      const args: Object | undefined = buildArgs('terminal/close', params);
+      if (args === undefined) { return false; }
+      try {
+        const closed: RpcResult = await connection.call('terminal/close', args,
+          { timeoutMs: 30000, allowAuthRetry: false });
+        return MobileTerminalClient.closeConfirmed(closed);
+      } catch (_err) {
+        return false;
+      }
+    });
+  }
+
   async stop(result: string = 'closed'): Promise<void> {
     if (!this.alive && this.status !== 'closeFailed') return;
     this.alive = false;
@@ -921,9 +958,13 @@ export class MobileTerminalClient {
     if (this.allocated) {
       this.status = 'stopping';
       this.changed();
+      const tracked: boolean = !this.observing;
+      if (tracked) { terminalCleanup.begin(this.hostId, this.sessionId, this.id); }
       const closed: RpcResult | undefined = this.sameHost() ?
         await this.call('terminal/close', { 'agentId': this.sessionId, 'id': this.id }) : undefined;
-      if (!closed?.ok) {
+      const done: boolean = MobileTerminalClient.closeConfirmed(closed);
+      if (tracked) { terminalCleanup.finish(this.hostId, this.sessionId, this.id, done); }
+      if (!done) {
         this.status = 'closeFailed';
         this.changed();
         return;

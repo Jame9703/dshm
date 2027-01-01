@@ -8,6 +8,7 @@ import { FrameCallback, curves } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
 import { AgentShell, AgentTerminalSource, MobileTerminalClient, MobileTerminalShell } from './MobileTerminalClient';
+import { terminalCleanup } from './MobileTerminalCleanup';
 import { nativeFontList } from './MobileSettingsCopy';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
@@ -160,9 +161,22 @@ export struct MobileTerminalPanel {
   private outputHeightPx: number = 0;
   private fitTimer: number = -1;
   private fitToken: number = 0;
+  private cleanupStop?: () => void = undefined;
+  private cleanupToken: number = 0;
+  private cleanupHost: string = '';
+  private cleanupSession: string = '';
+  onCleanupVisible?: (visible: boolean) => void;
+  @State @Watch('syncCleanupHeight') private cleanupPending: number = 0;
+  @State @Watch('syncCleanupHeight') private cleanupBusy: boolean = false;
+
+  private syncCleanupHeight(): void {
+    if (this.alive) { this.onCleanupVisible?.(this.cleanupPending > 0 || this.cleanupBusy); }
+  }
 
   aboutToAppear(): void {
     this.alive = true;
+    terminalCleanup.open(getContext(this));
+    this.bindCleanup();
     this.observe();
     const shelf = this.shelf;
     if (!shelf) { return; }
@@ -266,6 +280,64 @@ export struct MobileTerminalPanel {
 
   private minimize(): void {
     if (this.park()) { this.dismiss(); }
+  }
+
+  private bindCleanup(): void {
+    this.cleanupToken++;
+    this.cleanupStop?.();
+    this.cleanupStop = undefined;
+    this.cleanupBusy = false;
+    this.cleanupHost = this.hostId;
+    this.cleanupSession = this.sessionId;
+    const token: number = this.cleanupToken;
+    this.cleanupPending = terminalCleanup.count(this.cleanupHost, this.cleanupSession);
+    this.cleanupStop = terminalCleanup.subscribe((): void => {
+      if (token !== this.cleanupToken || !this.alive) return;
+      this.cleanupPending = terminalCleanup.count(this.cleanupHost, this.cleanupSession);
+    });
+  }
+
+  private unbindCleanup(): void {
+    this.cleanupToken++;
+    this.cleanupStop?.();
+    this.cleanupStop = undefined;
+    this.cleanupBusy = false;
+    this.cleanupPending = 0;
+    this.cleanupHost = '';
+    this.cleanupSession = '';
+  }
+
+  private cleanupBlocked(): boolean {
+    for (let i: number = 0; i < this.tabs.length; i++) {
+      const tab: MobileTerminalTab = this.tabs[i];
+      if (tab.agentId) continue;
+      if (tab.phase === 'starting' || tab.phase === 'stopping' || tab.phase === 'closeFailed') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private retryCleanup(): void {
+    if (!this.alive || this.cleanupBusy || this.sessionId.length === 0) return;
+    const host: string = this.cleanupHost;
+    const session: string = this.cleanupSession;
+    if (host !== this.hostId || session !== this.sessionId) return;
+    if (this.cleanupBlocked()) return;
+    if (terminalCleanup.count(host, session) === 0) return;
+    const token: number = this.cleanupToken;
+    this.cleanupBusy = true;
+    MobileTerminalClient.retryClosures(this.hostId, this.sessionId).then((): void => {
+      this.finishCleanup(token);
+    }).catch((_err: Object): void => {
+      this.finishCleanup(token);
+    });
+  }
+
+  private finishCleanup(token: number): void {
+    if (token !== this.cleanupToken || !this.alive) return;
+    this.cleanupBusy = false;
+    this.cleanupPending = terminalCleanup.count(this.cleanupHost, this.cleanupSession);
   }
 
   private optionsOpen(): boolean {
@@ -379,6 +451,7 @@ export struct MobileTerminalPanel {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.unbindCleanup();
     this.cancelFit();
     const shelf = this.shelf;
     if (shelf && this.parkHandler !== undefined && shelf.parkForReturn === this.parkHandler) {
@@ -435,6 +508,7 @@ export struct MobileTerminalPanel {
 
   private onTargetChanged(): void {
     this.release();
+    if (this.alive) { this.bindCleanup(); }
     this.titleSerial = 0;
     this.line = '';
     this.directory = '';
@@ -1383,10 +1457,44 @@ export struct MobileTerminalPanel {
   }
 
   @Builder
+  CleanupNotice() {
+    if ((this.cleanupPending > 0 || this.cleanupBusy) && this.sessionId.length > 0 &&
+      this.cleanupHost === this.hostId && this.cleanupSession === this.sessionId &&
+      !this.cleanupBlocked()) {
+      Row({ space: 10 }) {
+        Text($r('app.string.mobile_terminal_cleanup_hint'))
+          .fontSize(12).lineHeight(17).fontColor(Light.DANGER)
+          .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button() {
+          if (this.cleanupBusy) {
+            LoadingProgress().width(18).height(18).color(Color.White)
+          } else {
+            Text($r('app.string.mobile_terminal_cleanup_retry')).fontSize(13).fontColor(Color.White)
+          }
+        }
+          .height(32).fontSize(13).fontColor(Color.White).padding({ left: 12, right: 12 })
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.DANGER)
+          .systemMaterial(actionButtonMaterial(dangerTint()))
+          .focusOnTouch(false)
+          .enabled(!this.cleanupBusy)
+          .accessibilityText($r('app.string.mobile_terminal_cleanup_retry'))
+          .onClick((): void => { this.retryCleanup(); })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 40 })
+      .padding({ left: 12, right: 8, top: 4, bottom: 4 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(Light.DANGER_SOFT)
+      .borderRadius(RADIUS_TILE)
+    }
+  }
+
+  @Builder
   TerminalOptions() {
     Column() {
       Scroll() {
         Column() {
+          this.CleanupNotice()
           if (this.editingId.length > 0) {
             this.RenameEditor(this.editingId)
           } else if (this.activeTab() !== undefined && !this.activeTab()?.agentId) {
@@ -1684,6 +1792,8 @@ export struct MobileTerminalPanel {
             }
           }.width('100%').alignItems(VerticalAlign.Center)
         }
+
+        this.CleanupNotice()
 
         if (this.phase === 'idle') {
           Blank().layoutWeight(1)

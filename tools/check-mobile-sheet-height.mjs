@@ -254,6 +254,10 @@ function replay(shell) {
   assert.equal(height('terminal', { panelPage: '', terminalExpanded: true }), 620);
   assert.equal(height('terminal', { panelPage: '', terminalExpanded: false, terminalAgentsVisible: true }), 340);
   assert.equal(height('terminal', { panelPage: '', terminalExpanded: false, terminalAgentsVisible: false }), 292);
+  assert.equal(height('terminal', { terminalCleanupVisible:true }),344);
+  assert.equal(height('terminal', { terminalAgentsVisible:true }),392);
+  assert.equal(height('terminal', { terminalExpanded:true }),620);
+  ui.terminalCleanupVisible=false;
   assert.equal(height('terminal', { panelPage: 'terminalOptions', terminalExpanded: false, terminalOptionsHeight: 90 }), 242);
   assert.equal(height('terminal', { panelPage: 'terminalOptions', terminalExpanded: true, terminalOptionsHeight: 310 }), 446);
   assert.equal(height('terminal', { panelPage: 'terminalOptions', keyboardOpen: true, terminalOptionsHeight: 720 }), 620);

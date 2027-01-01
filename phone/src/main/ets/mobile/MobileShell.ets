@@ -952,6 +952,7 @@ export struct MobileShell {
   @State private sessionActionBodyHeight: number = 0;
   @State private terminalExpanded: boolean = false;
   @State private terminalAgentsVisible: boolean = false;
+  @State private terminalCleanupVisible: boolean = false;
   private terminalShelf: MobileTerminalShelf = new MobileTerminalShelf();
   @State private chatTerminalFamily: string = 'monospace';
   @State private expandedTurns: string[] = [];
@@ -12344,6 +12345,7 @@ export struct MobileShell {
       this.snap.subagentReadOnly || this.archiveSendBlocked()) { return; }
     this.notice = '';
     this.terminalAgentsVisible = false;
+    this.terminalCleanupVisible = false;
     this.terminalExpanded = this.terminalShelf.tabs.length > 0;
     this.showSheet('terminal');
   }
@@ -32050,7 +32052,8 @@ export struct MobileShell {
       : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
       : this.sheet === 'changeReview' ? SheetSize.LARGE
       : this.sheet === 'turnQueue' ? (this.keyboardOpen ? SheetSize.LARGE : Math.min(620, 352 + Math.max(0, this.snap.queued.length - 1) * 86 + this.queuedFileCount() * 56))
-      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 : (this.terminalAgentsVisible ? 340 : 292))
+      : this.sheet === 'terminal' ? (this.terminalExpanded ? 620 :
+        (this.terminalAgentsVisible ? 340 : 292) + (this.terminalCleanupVisible ? 52 : 0))
       : this.sheet === 'officeReveal' ? (this.officeHeight > 0 && !this.keyboardOpen ? this.officeHeight : SheetSize.LARGE)
       : this.sheet === 'compactPreview' ? SheetSize.LARGE
       : this.sheet === 'sessionActions' ? (this.sessionActionBodyHeight > 0 && !this.notice ? Math.min(438, 96 + this.bottomInset + this.sessionActionBodyHeight) : 438) : this.sheet === 'sessionExport' ? 364
@@ -32242,6 +32245,9 @@ export struct MobileShell {
         MobileTerminalPanel({
           page: $panelPage,
           onExpanded: (expanded: boolean): void => { this.terminalExpanded = expanded; },
+          onCleanupVisible: (visible: boolean): void => {
+            if (this.sheet === 'terminal') { this.terminalCleanupVisible = visible; }
+          },
           onAgentsVisible: (visible: boolean): void => {
             if (this.sheet === 'terminal') { this.terminalAgentsVisible = visible; }
           },

@@ -303,6 +303,14 @@
     {
       "name": "mobile_terminal_failure_init_rejected",
       "value": "终端拒绝了启动指令，请检查终端配置"
+    },
+    {
+      "name": "mobile_terminal_cleanup_hint",
+      "value": "有终端未确认关闭，请重试。"
+    },
+    {
+      "name": "mobile_terminal_cleanup_retry",
+      "value": "重试关闭"
     }
   ]
 }
