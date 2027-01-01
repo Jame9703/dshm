@@ -7,6 +7,9 @@ import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
 import { MobileTablePreview } from './MobileTablePreview';
 import { MobileOfficePreview } from './MobileOfficePreview';
+import { MobileSearchRules } from './MobileSearchRules';
+import { defaultSearchOptions, readSearchOptions, writeSearchOptions, searchMetadataPath } from './MobileSearchOptions';
+import type { SearchOptions, SearchRule } from './MobileSearchOptions';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { FrameCallback, curves } from '@kit.ArkUI';
@@ -31,9 +34,22 @@ function flattenVisible(nodes: FileNode[], depth: number, result: FileTreeRow[])
   }
 }
 
-function visibleFiles(rows: FileTreeRow[], query: string): FileTreeRow[] {
+function visibleFiles(rows: FileTreeRow[], query: string, exclusions: string[] = [], hidden: boolean = true): FileTreeRow[] {
   const key: string = query.trim().toLowerCase();
-  return key ? rows.filter((row: FileTreeRow): boolean => row.node.path.toLowerCase().includes(key)) : rows;
+  if (!key) { return rows; }
+  // 主机搜索失败时也要尊重用户排除项。仅过滤已展开的树，不扫描磁盘。
+  const ignored = new Set<string>(exclusions);
+  return rows.filter((row: FileTreeRow): boolean => {
+    const path = row.node.path;
+    if (!path.toLowerCase().includes(key)) { return false; }
+    let prefix = '';
+    for (const segment of path.split('/')) {
+      prefix = prefix ? prefix + '/' + segment : segment;
+      if ((!hidden && segment.startsWith('.')) || ignored.has(segment) || ignored.has(prefix) ||
+        searchMetadataPath(segment)) { return false; }
+    }
+    return true;
+  });
 }
 
 const SEARCH_DEBOUNCE_MS: number = 240;
@@ -55,14 +71,19 @@ export struct MobileWorkspaceBrowser {
   @Prop @Watch('onListing') revision: number = 0;
   @Prop @Watch('onFocusPath') focusPath: string = '';
   @Prop @Watch('onOwner') owner: string = '';
+  @Prop @Watch('onOwner') searchScope: string = '';
+  @Prop rulesOpen: boolean = false;
+  onRules: () => void = (): void => {};
+  @State private rules: SearchRule[] = [];
+  private saveVersion: number = 0;
   @Prop focusLine: number = 0;
   @Prop loading: boolean = false;
   @Prop error: string = '';
   @Prop truncated: boolean = false;
   getRoots: () => FileNode[] = (): FileNode[] => [];
   onChoose: (file: FileNode) => void = (_node: FileNode): void => {};
-  onSearch: (query: string, includeHidden: boolean, respectGitignore: boolean) => Promise<WorkspaceSearchPage | undefined> =
-    async (_query: string, _includeHidden: boolean, _respectGitignore: boolean): Promise<WorkspaceSearchPage | undefined> => undefined;
+  onSearch: (query: string, includeHidden: boolean, respectGitignore: boolean, paths: string[]) => Promise<WorkspaceSearchPage | undefined> =
+    async (_query: string, _includeHidden: boolean, _respectGitignore: boolean, _paths: string[]): Promise<WorkspaceSearchPage | undefined> => undefined;
   onSearchChoose: (node: FileNode) => Promise<boolean> =
     async (_node: FileNode): Promise<boolean> => false;
   onRefresh: () => void = (): void => {};
@@ -90,6 +111,7 @@ export struct MobileWorkspaceBrowser {
 
   aboutToAppear(): void {
     this.live = true;
+    this.restoreOptions();
     this.onListing();
   }
 
@@ -124,10 +146,48 @@ export struct MobileWorkspaceBrowser {
   }
 
   private onOwner(): void {
-    this.includeHidden = false;
-    this.respectGitignore = true;
+    this.restoreOptions();
     this.clearSearch(true);
     this.reloadTree(true);
+  }
+
+  private restoreOptions(): void {
+    this.saveVersion++;
+    const context = this.searchScope ? this.getUIContext().getHostContext() : undefined;
+    const options = context ? readSearchOptions(context, this.searchScope) : defaultSearchOptions();
+    this.includeHidden = options.showHidden;
+    this.respectGitignore = options.respectGitignore;
+    this.rules = options.rules;
+  }
+
+  private saveOptions(): void {
+    const context = this.searchScope ? this.getUIContext().getHostContext() : undefined;
+    if (!context || !this.live) { return; }
+    const version = ++this.saveVersion;
+    const options: SearchOptions = {
+      showHidden: this.includeHidden, respectGitignore: this.respectGitignore, rules: this.rules.slice()
+    };
+    writeSearchOptions(context, this.searchScope, options).then((ok: boolean): void => {
+      if (!ok && this.live && version === this.saveVersion) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_workspace_rules_unsaved') });
+      }
+    }).catch((_err: Object) => {});
+  }
+
+  private enabledPaths(): string[] {
+    return this.rules.filter((rule: SearchRule): boolean => rule.enabled)
+      .map((rule: SearchRule): string => rule.path);
+  }
+
+  private rulesHandler(): (rules: SearchRule[]) => void {
+    const owner = this.owner;
+    const scope = this.searchScope;
+    return (rules: SearchRule[]): void => {
+      if (!this.live || !this.rulesOpen || owner !== this.owner || scope !== this.searchScope) { return; }
+      this.rules = rules;
+      this.saveOptions();
+      if (this.filter.trim()) { this.startSearch(SEARCH_DEBOUNCE_MS); }
+    };
   }
 
   private onListing(): void {
@@ -186,7 +246,7 @@ export struct MobileWorkspaceBrowser {
       return;
     }
     try {
-      this.onSearch(query, this.includeHidden, this.respectGitignore).then(
+      this.onSearch(query, this.includeHidden, this.respectGitignore, this.enabledPaths()).then(
         (page: WorkspaceSearchPage | undefined): void => {
           this.acceptWorkspaceSearch(query, epoch, owner, page);
         }).catch((_err: Object): void => {
@@ -222,7 +282,7 @@ export struct MobileWorkspaceBrowser {
   }
 
   private applyTree(reset: boolean): void {
-    const items: FileTreeRow[] = this.searching ? [] : visibleFiles(this.all, this.filter);
+    const items: FileTreeRow[] = this.searching ? [] : visibleFiles(this.all, this.filter, this.enabledPaths(), this.includeHidden);
     this.rows.setData(items);
     this.shown = items.length;
     if (items.length === 0) {
@@ -265,6 +325,7 @@ export struct MobileWorkspaceBrowser {
 
   private toggleHidden(): void {
     this.includeHidden = !this.includeHidden;
+    this.saveOptions();
     if (this.filter.trim().length > 0) {
       this.startSearch(0);
     }
@@ -272,6 +333,7 @@ export struct MobileWorkspaceBrowser {
 
   private toggleGitignore(): void {
     this.respectGitignore = !this.respectGitignore;
+    this.saveOptions();
     if (this.filter.trim().length > 0) {
       this.startSearch(0);
     }
@@ -383,7 +445,8 @@ export struct MobileWorkspaceBrowser {
     .onClick((): void => { this.chooseRow(row); })
   }
 
-  build() {
+  @Builder
+  SearchBody() {
     Column({ space: 9 }) {
       Row({ space: 10 }) {
         TextInput({ text: this.filter, placeholder: $r('app.string.mobile_files_search_placeholder') })
@@ -398,14 +461,21 @@ export struct MobileWorkspaceBrowser {
           .onChange((text: string): void => {
             this.onFilterChange(text);
           })
-        Button($r('app.string.mobile_files_refresh'))
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(18).fontColor([Light.TEXT_SECONDARY])
+        }.width(38).height(42).backgroundColor(Color.Transparent).focusOnTouch(false)
+        .accessibilityText($r('app.string.mobile_files_refresh'))
+        .enabled(!this.loading && !this.choosing)
+        .onClick((): void => { this.refresh(); })
+        Button($r('app.string.mobile_workspace_rules'))
           .height(42)
+          .padding({ left: 6, right: 6 })
           .fontSize(14)
           .backgroundColor(Color.Transparent)
           .fontColor(Light.ACCENT)
           .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-          .enabled(!this.loading && !this.choosing)
-          .onClick((): void => { this.refresh(); })
+          .enabled(!this.choosing)
+          .onClick((): void => { this.onRules(); })
       }
       .width('100%')
       if (this.filter.trim().length > 0) {
@@ -509,6 +579,24 @@ export struct MobileWorkspaceBrowser {
     .width('100%')
     .height('100%')
     .padding({ left: 14, right: 14, bottom: 16 })
+  }
+
+  build() {
+    Stack() {
+      Column() { this.SearchBody() }
+        .width('100%').height('100%')
+        .opacity(this.rulesOpen ? 0 : 1)
+        .translate({ x: this.rulesOpen ? '-24%' : '0%' })
+        .animation({ duration: 320, curve: curves.springMotion(0.34, 0.86) })
+        .hitTestBehavior(this.rulesOpen ? HitTestMode.None : HitTestMode.Default)
+        .enabled(!this.rulesOpen)
+      if (this.rulesOpen) {
+        MobileSearchRules({ rules: this.rules, onChange: this.rulesHandler() })
+          .width('100%').height('100%')
+          .transition(TransitionEffect.translate({ x: '100%' }).combine(TransitionEffect.OPACITY)
+            .animation({ duration: 320, curve: curves.springMotion(0.34, 0.86) }))
+      }
+    }.width('100%').height('100%').clip(true)
   }
 }
 

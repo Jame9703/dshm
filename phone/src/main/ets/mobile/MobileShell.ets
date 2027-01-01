@@ -9571,6 +9571,7 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
     if (this.sheet === 'files') {
+      if (this.panelPage === 'fileRules') { return localized(getContext(this), $r('app.string.mobile_workspace_rules')); }
       if (this.panelPage === 'fileOcr') {
         return localized(getContext(this), $r('app.string.mobile_image_ocr_extract'));
       }
@@ -9975,6 +9976,11 @@ export struct MobileShell {
       return true;
     }
     if (this.sheet === 'files' && this.panelPage === 'fileOcr') {
+      this.panelPage = '';
+      return true;
+    }
+    if (this.sheet === 'files' && this.panelPage === 'fileRules') {
+      this.getUIContext().getFocusController().clearFocus();
       this.panelPage = '';
       return true;
     }
@@ -28011,10 +28017,19 @@ export struct MobileShell {
       MobileWorkspaceBrowser({
         owner: JSON.stringify([this.filesOwner, this.filesGeneration, this.snap.selectedSessionId,
           this.snap.sessionActionHost, this.messageWorkspace]),
-        onSearch: async (query: string, hidden: boolean, ignore: boolean): Promise<WorkspaceSearchPage | undefined> => {
+        searchScope: this.messageWorkspace ? JSON.stringify([this.activeHostId, this.messageWorkspace]) : '',
+        rulesOpen: this.panelPage === 'fileRules',
+        onRules: (): void => {
+          if (this.sheet !== 'files' || this.sheetDismissing || this.snap.filePreview || this.panelPage ||
+            !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) { return; }
+          this.getUIContext().getFocusController().clearFocus();
+          this.panelPage = 'fileRules';
+        },
+        onSearch: async (query: string, hidden: boolean, ignore: boolean, paths: string[]):
+          Promise<WorkspaceSearchPage | undefined> => {
           if (this.sheet !== 'files' || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration) ||
             this.sheetDismissing || !this.appForegroundActive) { return undefined; }
-          return this.hub.searchWorkspaceFiles(query, hidden, ignore);
+          return this.hub.searchWorkspaceFiles(query, hidden, ignore, paths);
         },
         onSearchChoose: (node: FileNode): Promise<boolean> => this.chooseWorkspaceMatch(node),
         revision: this.fileListingRevision,
@@ -33248,6 +33263,7 @@ export struct MobileShell {
       if (full > 620 && !editor) { return SheetSize.LARGE; }
       return Math.min(620, Math.max(history ? 204 : 248, full));
     }
+    if (this.sheet === 'files' && this.panelPage === 'fileRules') { return SheetSize.LARGE; }
     if (this.sheet === 'files' && this.panelPage === 'fileTools') {
       return Math.min(590, Math.max(210, this.fileToolsHeight + 126));
     }

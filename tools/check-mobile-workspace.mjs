@@ -9,6 +9,7 @@ import { setImmediate as tick } from 'node:timers/promises';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const browser = read('appstate/src/main/ets/store/WorkspaceFiles.ets');
+const index = read('appstate/src/main/ets/Index.ets');
 const files = read('appstate/src/main/ets/model/Workspace.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
@@ -38,7 +39,7 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
       'hasPendingDocument', 'loadPendingDocument', 'sessionImageContextCurrent', 'removeAttachment', 'clearAttachments',
       'consumeSubmittedFiles', 'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
-    '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath })'
+    '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions, normalizeWorkspaceExclusion })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
@@ -671,7 +672,7 @@ function searchReply(paths, incomplete = false, truncated = false) {
     incomplete, truncated });
 }
 
-async function verifySearch(Hub, Browser) {
+async function verifySearch(Hub, Browser, defaultWorkspaceExclusions, normalizeWorkspaceExclusion) {
   const f = await searchFixture(Hub);
   f.hooks.set('search', () => searchReply([
     { path: 'src/index.ts', type: 'file' }, { path: 'src', type: 'directory' },
@@ -699,6 +700,49 @@ async function verifySearch(Hub, Browser) {
     { name: '2026 汇总.txt', path: '团队/2026 汇总.txt', kind: 'file', size: 0, modifiedAt: 0, loaded: false, children: 0, deliverable: false }
   ], '同名不同路径保留、重复路径去重、目录与文件类型正确');
   assert.ok(!f.calls.some(c => c.name !== 'search'), '搜索不得列表、stat 或读取正文');
+
+  // 第四参排除项：缺省19条默认副本、显式空数组不排除、自定义拷贝后传递。
+  assert.deepEqual(Array.from(defaultWorkspaceExclusions()), SEARCH_EXCLUDED, '默认排除项必须保持19条既有规则');
+  const defaultCopy = defaultWorkspaceExclusions();
+  defaultCopy.push('changed');
+  assert.deepEqual(Array.from(defaultWorkspaceExclusions()), SEARCH_EXCLUDED, '默认排除项每次必须返回新副本');
+  f.calls.length = 0;
+  f.hooks.set('search', () => ok({ matches: [], incomplete: false, truncated: false }));
+  await f.api.fileBrowser.search('index', false, true);
+  assert.deepEqual(f.calls.at(-1).request.excludedPaths, SEARCH_EXCLUDED, '缺省搜索仍发送19条默认排除项');
+  await f.api.fileBrowser.search('index', false, true, []);
+  assert.deepEqual(f.calls.at(-1).request.excludedPaths, [], '显式空数组不排除任何路径');
+  const customExclusions = ['团队/报告 草稿', 'node_modules'];
+  await f.api.fileBrowser.search('index', false, true, customExclusions);
+  assert.deepEqual(f.calls.at(-1).request.excludedPaths, customExclusions, '自定义排除项必须原样传递');
+  let capturedExclusions;
+  const rawBrowser = new Browser({
+    async call(_endpoint, args) {
+      capturedExclusions = args.request.excludedPaths;
+      return ok({ matches: [], incomplete: false, truncated: false });
+    },
+    openStream() { return () => {}; }
+  }, 's', '/sandbox/project', () => true, () => {}, () => [], true);
+  const mutableExclusions = ['build'];
+  const rawTask = rawBrowser.search('index', false, true, mutableExclusions);
+  mutableExclusions.push('late');
+  assert.ok(await rawTask, '原始连接搜索应返回结果页');
+  assert.deepEqual(Array.from(capturedExclusions), ['build'], '排除项必须拷贝后传递，不受调用方后续修改影响');
+
+  // 排除项规范化：遵循 .52 search-rules.ts 规则，保留中文与空格，拒绝非法输入。
+  const validExclusions = [
+    ['  ./src//app/  ', 'src/app'], ['lib\\win\\', 'lib/win'], ['  .\\src\\app  ', 'src/app'],
+    ['团队/2026 汇总', '团队/2026 汇总'], ['我的 文件/子 文件夹/', '我的 文件/子 文件夹'],
+    ['.github/workflows', '.github/workflows'], ['a//b///c/', 'a/b/c'], ['./.hidden', '.hidden']
+  ];
+  for (const [input, expected] of validExclusions) {
+    assert.equal(normalizeWorkspaceExclusion(input), expected, '规范化排除项 ' + input);
+  }
+  for (const input of ['', '   ', '/etc/passwd', 'C:/Windows', 'c:\\temp', '~/secret', '~',
+    'foo/../bar', 'foo/./bar', './', '.', '..', 'foo//..//bar', 'a*b', 'a?b', 'a[1]', 'a{b}', 'a!b',
+    'a\u0000b', 'a\u0001b', 'a\nb', 'a\u007fb', 'a\u009fb']) {
+    assert.equal(normalizeWorkspaceExclusion(input), '', '非法排除项必须返回空串 ' + JSON.stringify(input));
+  }
 
   // 空结果与截断/不完整标志原样透传；重复查询各自发 RPC，不缓存查询内容。
   f.hooks.set('search', () => ok({ matches: [], incomplete: false, truncated: true }));
@@ -1093,6 +1137,30 @@ async function verifyHubSearchOpen(Hub) {
   assert.equal(basic.calls.at(-1).request.includeHidden, true);
   assert.equal(basic.calls.at(-1).request.respectGitignore, false);
 
+  // 第四参：缺省默认、自定义原样传递、显式空数组不排除，且拷贝后传递。
+  const excludedHub = await opened();
+  excludedHub.hooks.set('search', () => ok({ matches: [], incomplete: false, truncated: false }));
+  const hubExclusions = ['团队/报告 草稿', 'build'];
+  await excludedHub.api.searchWorkspaceFiles('x', false, true, hubExclusions);
+  assert.deepEqual(excludedHub.calls.at(-1).request.excludedPaths, hubExclusions, 'Hub 必须传递自定义排除项');
+  await excludedHub.api.searchWorkspaceFiles('x', false, true, []);
+  assert.deepEqual(excludedHub.calls.at(-1).request.excludedPaths, [], 'Hub 显式空数组不排除');
+  await excludedHub.api.searchWorkspaceFiles('x', false, true);
+  assert.deepEqual(excludedHub.calls.at(-1).request.excludedPaths, SEARCH_EXCLUDED, 'Hub 缺省仍发送19条默认排除项');
+  const copyHub = await opened();
+  let hubReceived;
+  copyHub.api.fileBrowser.search = (query, includeHidden, respectGitignore, excludedPaths) => {
+    hubReceived = excludedPaths;
+    return Promise.resolve(undefined);
+  };
+  const hubMutable = ['build'];
+  const hubCopyTask = copyHub.api.searchWorkspaceFiles('x', false, true, hubMutable);
+  hubMutable.push('late');
+  await hubCopyTask;
+  assert.deepEqual(Array.from(hubReceived), ['build'], 'Hub 必须在传递前拷贝排除项');
+  await copyHub.api.searchWorkspaceFiles('x', false, true);
+  assert.equal(hubReceived, undefined, 'Hub 缺省不得伪造排除项参数');
+
   // 搜索前置校验：未打开、非手机、会话不匹配、预览打开、实例失效、换主机都不得发 RPC。
   const noBrowser = fixture(Hub);
   assert.equal(await noBrowser.api.searchWorkspaceFiles('a', false, true), undefined, '未打开工作区不得搜索');
@@ -1418,7 +1486,11 @@ async function verifyHubSearchOpen(Hub) {
 }
 
 async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
-  const { Hub, WorkspaceFileBrowser, workspaceDocumentPath } = compile(impl, hubImpl, aliasImpl);
+  const { Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions,
+    normalizeWorkspaceExclusion } = compile(impl, hubImpl, aliasImpl);
+  assert.match(index,
+    /export \{ defaultWorkspaceExclusions, normalizeWorkspaceExclusion \} from '\.\/store\/WorkspaceFiles';/,
+    'Index.ets 必须导出排除项规范化接口');
   assert.match(aliasImpl, /export const WORKSPACE_FILES_SEARCH_ENDPOINT: string = 'workspaceFiles\/search';/,
     '新别名必须是 WORKSPACE_FILES_SEARCH_ENDPOINT=workspaceFiles/search');
   const searchType = impl.match(/export interface WorkspaceSearchPage \{([\s\S]*?)\}/);
@@ -1625,7 +1697,7 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
   assert.ok(await windows.api.locateWorkspaceFile('D:\\Test\\a.txt', 's'));
   await windows.api.openFile('a.txt', 'a.txt');
   assert.equal(windows.api.fileBrowser.preview.startLine, 1);
-  await verifySearch(Hub, WorkspaceFileBrowser);
+  await verifySearch(Hub, WorkspaceFileBrowser, defaultWorkspaceExclusions, normalizeWorkspaceExclusion);
   await verifyHubSearchOpen(Hub);
   await verifyDirectoryLocate(Hub);
   await verifyHtmlFirstPage(Hub);
@@ -1730,6 +1802,66 @@ async function verifyDocumentAttachments(Hub, workspaceDocumentPath) {
   changed.hooks.delete('stat');
 }
 
+async function checkSearchPreferences() {
+  const options = read('phone/src/main/ets/mobile/MobileSearchOptions.ets');
+  const editor = read('phone/src/main/ets/mobile/MobileSearchRules.ets');
+  const {defaultWorkspaceExclusions,normalizeWorkspaceExclusion} = compile(browser);
+  const records=new Map();
+  let fail=false;
+  const prefs={
+    getSync:(key,d)=>records.get(key)??d,putSync:(key,value)=>records.set(key,value),
+    deleteSync:key=>records.delete(key),flush:async()=>{if(fail)throw Error('storage');}
+  };
+  const code=[json,options.replace(/^import .*$/gm,''),'class Rules {',
+    ...['editableRules','addRule','removeRule','setEnabled','restoreDefaults','isDefaultRules'].map(n=>take(editor,n,true)),
+    '} ({Rules,readSearchOptions,writeSearchOptions,defaultSearchOptions})'].join('\n').replaceAll('export ','');
+  const {Rules,readSearchOptions:load,writeSearchOptions:save,defaultSearchOptions:defaults} =
+    runInNewContext(stripTypeScriptTypes(code),{preferences:{getPreferencesSync:()=>prefs},defaultWorkspaceExclusions,normalizeWorkspaceExclusion});
+  const a='local/project-a', b='remote/project-a';
+  const ui=Object.assign(new Rules(),{rules:defaults().rules,onChange:rules=>{ui.rules=rules;}});
+  assert.ok(ui.isDefaultRules());
+  assert.equal(ui.editableRules().length,16);
+  for(const path of ['../a','./.git','foo/.svn','/outside','*.csv']){
+    ui.draft=path;
+    ui.addRule();
+    assert.ok(ui.invalid && ui.isDefaultRules());
+  }
+  ui.draft='./docs//临时 文件/';
+  ui.addRule();
+  assert.equal(ui.rules[0].path,'docs/临时 文件');
+  ui.setEnabled('docs/临时 文件',false);
+  assert.equal(ui.rules[0].enabled,false);
+  ui.draft='docs/临时 文件';
+  ui.addRule();
+  assert.equal(ui.rules[0].enabled,true);
+  assert.equal(ui.rules.length,20);
+  ui.removeRule('build');
+  assert.ok(!ui.rules.some(x=>x.path==='build'));
+  const prefsA={rules:ui.rules,showHidden:true,respectGitignore:false};
+  assert.equal(await save({},a,prefsA),true);
+  assert.equal(JSON.stringify(load({},a)),JSON.stringify(prefsA));
+  assert.equal(JSON.stringify(load({},b)),JSON.stringify(defaults()));
+  assert.equal(await save({},b,{...prefsA,rules:[]}),true);
+  assert.equal(load({},b).rules.length,0);
+  const key=Array.from(records.keys())[0];
+  assert.ok(!key.includes('project-a'));
+  records.set(key,JSON.stringify({showHidden:1,respectGitignore:false,rules:[
+    {path:'a',enabled:true},{path:'./a',enabled:false},{path:'../b',enabled:true},null]}));
+  const patched=load({},a);
+  assert.equal(patched.showHidden,false);
+  assert.equal(patched.respectGitignore,false);
+  assert.equal(patched.rules.length,1);
+  assert.equal(patched.rules[0].enabled,true);
+  ui.restoreDefaults();
+  assert.ok(ui.isDefaultRules());
+  assert.equal(await save({},a,defaults()),true);
+  assert.equal(records.size,1,'reset only removes the current scope');
+  assert.equal(load({},b).rules.length,0);
+  fail=true;
+  assert.equal(await save({},a,prefsA),false);
+}
+await checkSearchPreferences();
+
 await verify(browser);
 if (process.argv.includes('--self-test')) {
   for (const [source, replacement] of [
@@ -1774,7 +1906,19 @@ if (process.argv.includes('--self-test')) {
       'return { matches: matches, incomplete: false, truncated: truncated };'],
     ['const body: WorkspaceSearchArgs = { workspaceFileScopeId: this.scope, request: request };',
       "const body: WorkspaceSearchArgs = { workspaceFileScopeId: '', request: request };"],
-    ['excludedPaths: DEFAULT_SEARCH_EXCLUDED_PATHS.slice(),', 'excludedPaths: [],'],
+    ['return DEFAULT_SEARCH_EXCLUDED_PATHS.slice();', 'return DEFAULT_SEARCH_EXCLUDED_PATHS;'],
+    ['const exclusions: string[] = excludedPaths === undefined ?\n        defaultWorkspaceExclusions() : excludedPaths.slice();',
+      'const exclusions: string[] = defaultWorkspaceExclusions();'],
+    ['const exclusions: string[] = excludedPaths === undefined ?\n        defaultWorkspaceExclusions() : excludedPaths.slice();',
+      'const exclusions: string[] = excludedPaths === undefined ?\n        defaultWorkspaceExclusions() : excludedPaths;'],
+    ["const slashed: string = input.trim().replace(/\\\\/g, '/');", "const slashed: string = input.trim();"],
+    ["const relative: string = slashed.replace(/\\/{2,}/g, '/').replace(/^(?:\\s|\\.\\/)+/, '');", "const relative: string = slashed.replace(/\\/{2,}/g, '/');"],
+    ["const relative: string = slashed.replace(/\\/{2,}/g, '/').replace(/^(?:\\s|\\.\\/)+/, '');", "const relative: string = slashed.replace(/^(?:\\s|\\.\\/)+/, '');"],
+    ["const path: string = relative.replace(/[\\s/]+$/, '');", "const path: string = relative;"],
+    ["if (slashed.length === 0 || EXCLUSION_CONTROL.test(slashed)) { return ''; }", "if (slashed.length === 0) { return ''; }"],
+    ["if (slashed.startsWith('/') || /^(\\/|~|[A-Za-z]:)/.test(relative)) { return ''; }", "if (false) { return ''; }"],
+    ["if (path.length === 0 || EXCLUSION_GLOB.test(path)) { return ''; }", "if (path.length === 0) { return ''; }"],
+    ["if (parts[i] === '.' || parts[i] === '..') { return ''; }", "if (false) { return ''; }"],
     ['respectGitignore: respectGitignore', 'respectGitignore: true'],
     ['const wantDirectory: boolean = !last || directory;', 'const wantDirectory: boolean = !last;'],
     ['if (!directory) {\n        await this.stat(path);', 'if (true) {\n        await this.stat(path);'],
@@ -1834,6 +1978,10 @@ if (process.argv.includes('--self-test')) {
     ['selection = picked;', 'selection = undefined;'],
     ['documentPath.length > 0 ? documentPath : undefined, selection);',
       'documentPath.length > 0 ? documentPath : undefined);'],
+    ['const exclusions: string[] | undefined = excludedPaths === undefined ? undefined : excludedPaths.slice();',
+      'const exclusions: string[] | undefined = excludedPaths;'],
+    ['const page = await browser.search(query, includeHidden, respectGitignore, exclusions);',
+      'const page = await browser.search(query, includeHidden, respectGitignore);'],
     ['if (bytes > MAX_ATTACHMENT_BYTES) {', 'if (false) {']
   ]) {
     const changed = hub.replace(source, replacement);

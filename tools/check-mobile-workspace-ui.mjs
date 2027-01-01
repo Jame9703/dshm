@@ -243,7 +243,7 @@ async function checkWorkspaceBrowser(source) {
   };
   const paths = rows => Array.from(rows, row => row.node.path);
   const depths = rows => Array.from(rows, row => row.depth);
-  const privateNames = ['cancelSearch', 'clearSearch', 'onOwner', 'onListing', 'onFocusPath', 'reloadTree',
+  const privateNames = ['cancelSearch', 'clearSearch', 'onOwner', 'restoreOptions','saveOptions','rulesHandler','enabledPaths', 'onListing', 'onFocusPath', 'reloadTree',
     'onFilterChange', 'startSearch', 'requestSearch', 'acceptWorkspaceSearch', 'applyTree', 'applyResults',
     'toggleHidden', 'toggleGitignore', 'refresh', 'chooseRow', 'chooseResult', 'finishChoose'];
   const lifecycle = source.slice(source.indexOf('  aboutToAppear(): void {'),
@@ -253,7 +253,12 @@ async function checkWorkspaceBrowser(source) {
     'class Browser {', lifecycle, ...privateNames.map(name => block(source, name)), '}',
     '({ Browser, SEARCH_DEBOUNCE_MS })'
   ].join('\n');
+  const stored = new Map();
+  const defaults = () => ({showHidden:false,respectGitignore:true,rules:[{path:'build',enabled:true}]});
   const { Browser, SEARCH_DEBOUNCE_MS } = runInNewContext(stripTypeScriptTypes(code), {
+    searchMetadataPath:path=>path==='.git', defaultSearchOptions: defaults,
+    readSearchOptions: (_,scope) => stored.get(scope) ?? defaults(),
+    writeSearchOptions: async (_,scope,value) => {stored.set(scope,value);return true;},
     NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
     FileFocusCallback: class { constructor(fn) { frames.push(fn); } },
     ScrollAlign: { CENTER: 'center', START: 'start' },
@@ -292,9 +297,9 @@ async function checkWorkspaceBrowser(source) {
       chosen: [], refreshed: 0,
       getRoots: () => roots,
       onChoose: node => { state.chosen.push(node); },
-      onSearch: (query, includeHidden, respectGitignore) => {
+      onSearch: (query, includeHidden, respectGitignore, excludedPaths) => {
         const pending = deferred();
-        searches.push({ query, includeHidden, respectGitignore, pending });
+        searches.push({ query, includeHidden, respectGitignore, pending, excludedPaths });
         return pending.promise;
       },
       onSearchChoose: node => {
@@ -303,11 +308,38 @@ async function checkWorkspaceBrowser(source) {
         return pending.promise;
       },
       onRefresh: () => { state.refreshed++; },
-      getUIContext: () => ({ postFrameCallback() {} })
+      searchScope:options.scope ?? '', saveVersion:0,
+      getUIContext: () => ({ postFrameCallback() {}, getHostContext:()=>({}) })
     });
     return { state, searches, chooses };
   }
 
+  {
+    const {state,searches}=makeBrowser({scope:'local/a'});
+    state.aboutToAppear();
+    state.toggleHidden();
+    state.toggleGitignore();
+    state.rulesOpen=true;
+    const change=state.rulesHandler();
+    state.onFilterChange('note');
+    change([{path:'alpha',enabled:true},{path:'beta',enabled:false}]);
+    fireTimer(state);
+    assert.deepEqual(Array.from(searches[0].excludedPaths),['alpha']);
+    state.searchScope='remote/a';
+    state.onOwner();
+    change([]);
+    assert.deepEqual(Array.from(state.enabledPaths()),['build'],'ignore old rule callbacks');
+    assert.equal(state.includeHidden,false);
+    assert.equal(state.respectGitignore,true);
+    state.aboutToDisappear();
+    const reopened=makeBrowser({scope:'local/a'}).state;
+    reopened.aboutToAppear();
+    assert.equal(reopened.includeHidden,true);
+    assert.equal(reopened.respectGitignore,false);
+    assert.equal(reopened.rules.length,2);
+    assert.equal(reopened.filter,'');
+    reopened.aboutToDisappear();
+  }
   // Debounce, stale responses, query mismatch and trimmed query acceptance.
   {
     const { state, searches } = makeBrowser();
@@ -689,7 +721,7 @@ async function check(source) {
   ].join('\n');
   const { Actions, visibleFiles, flattenVisible, fileLines, tokenLabel, cacheRate } = runInNewContext(
     stripTypeScriptTypes(code), {
-      copyMobileText:(ctx,name)=>ctx.copy(name), PreviewKind:{MARKDOWN:'markdown'}, NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
+      searchMetadataPath:path=>path==='.git', copyMobileText:(ctx,name)=>ctx.copy(name), PreviewKind:{MARKDOWN:'markdown'}, NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
       ScrollAlign: { START: 'start' }, LengthMetrics:{vp:v=>v}, $r:v=>v
     });
   // Direct preview starts only on an explicit action and rechecks the live file owner.
@@ -1520,9 +1552,9 @@ if (process.argv.includes('--self-test')) {
     ['if (!this.live || owner !== this.owner || epoch !== this.searchEpoch) {', 'if (false) {'],
     ['this.locateFailed = true;', ''],
     ['    if (!directory) {\n      return;\n    }\n    this.clearSearch(true);\n    this.reloadTree(true);', ''],
-    ['this.includeHidden = false;', ''],
-    ['this.respectGitignore = true;', ''],
-    ['  private onOwner(): void {\n    this.includeHidden = false;\n    this.respectGitignore = true;\n    this.clearSearch(true);\n    this.reloadTree(true);\n  }', '  private onOwner(): void {\n    this.includeHidden = false;\n    this.respectGitignore = true;\n  }'],
+    ['this.includeHidden = options.showHidden;', ''],
+    ['this.respectGitignore = options.respectGitignore;', ''],
+    ['  private onOwner(): void {\n    this.restoreOptions();\n    this.clearSearch(true);\n    this.reloadTree(true);\n  }', '  private onOwner(): void {\n    this.restoreOptions();\n  }'],
     ['  aboutToDisappear(): void {\n    this.live = false;\n    this.clearSearch(true);\n  }', '  aboutToDisappear(): void {\n    this.clearSearch(true);\n  }'],
     ['  aboutToDisappear(): void {\n    this.live = false;\n    this.clearSearch(true);\n  }', '  aboutToDisappear(): void {\n    this.live = false;\n  }'],
     ['items.findIndex((row: FileTreeRow): boolean => row.node.path === this.focusPath)', 'items.findIndex((row: FileTreeRow): boolean => row.node.name === this.focusPath)'],

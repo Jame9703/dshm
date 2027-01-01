@@ -33,6 +33,31 @@ const DEFAULT_SEARCH_EXCLUDED_PATHS: string[] = [
   '.DS_Store', '.Spotlight-V100', '.Trashes', '.fseventsd', 'Thumbs.db', 'desktop.ini', '$RECYCLE.BIN',
   'System Volume Information'
 ];
+const EXCLUSION_CONTROL: RegExp = /[\u0000-\u001f\u007f-\u009f]/;
+const EXCLUSION_GLOB: RegExp = /[*?[\]{}!]/;
+
+/** 返回一份新的默认排除项副本。 */
+export function defaultWorkspaceExclusions(): string[] {
+  return DEFAULT_SEARCH_EXCLUDED_PATHS.slice();
+}
+
+/**
+ * 按 WebUI search-rules.ts 规则规范化一条排除路径；非法时返回空串。
+ * 保留中文与内部空格，拒绝绝对路径、父级段、通配符及控制字符。
+ */
+export function normalizeWorkspaceExclusion(input: string): string {
+  const slashed: string = input.trim().replace(/\\/g, '/');
+  if (slashed.length === 0 || EXCLUSION_CONTROL.test(slashed)) { return ''; }
+  const relative: string = slashed.replace(/\/{2,}/g, '/').replace(/^(?:\s|\.\/)+/, '');
+  if (slashed.startsWith('/') || /^(\/|~|[A-Za-z]:)/.test(relative)) { return ''; }
+  const path: string = relative.replace(/[\s/]+$/, '');
+  if (path.length === 0 || EXCLUSION_GLOB.test(path)) { return ''; }
+  const parts: string[] = path.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '.' || parts[i] === '..') { return ''; }
+  }
+  return path;
+}
 
 interface WorkspaceTarget {
   workspaceFileScopeId: string;
@@ -327,15 +352,17 @@ export class WorkspaceFileBrowser {
    * 旧搜索、已失效实例或畸形回包返回 undefined；结果最多 512 项并去重。
    */
   async search(query: string, includeHidden: boolean,
-    respectGitignore: boolean): Promise<WorkspaceSearchPage | undefined> {
+    respectGitignore: boolean, excludedPaths?: string[]): Promise<WorkspaceSearchPage | undefined> {
     if (!this.valid() || this.scope.length === 0) { return undefined; }
     const serial: number = ++this.searchRead;
     const needle: string = query.trim();
     if (needle.length === 0 || needle.length > 4096 || SEARCH_QUERY_CONTROL.test(needle)) { return undefined; }
     try {
+      const exclusions: string[] = excludedPaths === undefined ?
+        defaultWorkspaceExclusions() : excludedPaths.slice();
       const request: WorkspaceSearchRequest = {
         query: needle,
-        excludedPaths: DEFAULT_SEARCH_EXCLUDED_PATHS.slice(),
+        excludedPaths: exclusions,
         includeHidden: includeHidden,
         respectGitignore: respectGitignore
       };

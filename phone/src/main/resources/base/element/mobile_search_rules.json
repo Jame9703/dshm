@@ -1,0 +1,13 @@
+{
+  "string": [
+    { "name": "mobile_search_rules_help", "value": "开启后从搜索结果中排除。版本控制目录始终隐藏。" },
+    { "name": "mobile_search_rules_placeholder", "value": "名称或相对路径" },
+    { "name": "mobile_search_rules_add", "value": "添加" },
+    { "name": "mobile_search_rules_invalid", "value": "请填写工作区内的名称或相对路径，不支持通配符" },
+    { "name": "mobile_search_rules_empty", "value": "暂无排除规则" },
+    { "name": "mobile_search_rules_toggle_aria", "value": "排除 %s" },
+    { "name": "mobile_search_rules_remove", "value": "移除" },
+    { "name": "mobile_search_rules_remove_aria", "value": "移除 %s" },
+    { "name": "mobile_search_rules_restore", "value": "恢复默认规则" }
+  ]
+}

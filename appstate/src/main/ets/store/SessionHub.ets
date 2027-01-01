@@ -5559,12 +5559,13 @@ export class SessionHub {
 
   /** 按需搜索，不发布到全局快照。查询只属于这一轮连接和当前工作区。 */
   async searchWorkspaceFiles(query: string, includeHidden: boolean,
-    respectGitignore: boolean): Promise<WorkspaceSearchPage | undefined> {
+    respectGitignore: boolean, excludedPaths?: string[]): Promise<WorkspaceSearchPage | undefined> {
     const browser = this.fileBrowser;
     const epoch = this.connectionEpoch;
     if (!browser || !this.mobileAttachmentScoped || browser.scope !== this.selectedSessionId ||
       !browser.valid() || browser.preview) { return undefined; }
-    const page = await browser.search(query, includeHidden, respectGitignore);
+    const exclusions: string[] | undefined = excludedPaths === undefined ? undefined : excludedPaths.slice();
+    const page = await browser.search(query, includeHidden, respectGitignore, exclusions);
     return browser === this.fileBrowser && browser.valid() && !browser.preview &&
       epoch === this.connectionEpoch && browser.scope === this.selectedSessionId ? page : undefined;
   }
