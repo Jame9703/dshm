@@ -651,6 +651,7 @@ async function check(source) {
   assert.match(retryPanel,/this\.retryFileOpen\?\.\(\);[\s\S]*?\.layoutWeight\(1\)/,'retry must fit under sheet header');
   const frames = [];
   const methods = ['deliverableSessionCurrent','deliverableFileAction','deliverableLocateAction','deliverablePathAllowed','messageSessionCurrent','openFilesSheet','fileLinkAction','tapFileNode','pageFile',
+    'documentActive','documentPictureLoader','documentLinkHandler','followDocumentLink','openDocumentTarget','backToDocument','panelBackStep','sheetDismissHandled',
     'requestOlder','preserveOlderAnchor','retryInputClear','retryFailure','openReplyUsage'];
   const code = [
     page.slice(page.indexOf('function flattenVisible'), page.indexOf('@Component')),
@@ -661,7 +662,7 @@ async function check(source) {
   ].join('\n');
   const { Actions, visibleFiles, flattenVisible, fileLines, tokenLabel, cacheRate } = runInNewContext(
     stripTypeScriptTypes(code), {
-      copyMobileText:(ctx,name)=>ctx.copy(name), NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
+      copyMobileText:(ctx,name)=>ctx.copy(name), PreviewKind:{MARKDOWN:'markdown'}, NodeKind:{DIRECTORY:'directory'}, ConversationFrame: class { constructor(run) { frames.push(run); } },
       ScrollAlign: { START: 'start' }, LengthMetrics:{vp:v=>v}, $r:v=>v
     });
   // Direct preview starts only on an explicit action and rechecks the live file owner.
@@ -682,6 +683,43 @@ async function check(source) {
       }
     });
     return {state,opened,resolvers,click:state.deliverableLocateAction(entry,true)};
+  }
+  // A fast back/forward may not render the intermediate empty preview.
+  assert.ok(source.includes("ForEach([this.fileOpenTicket.toString() + ':' + this.snap.filePreview.path]"));
+  assert.ok(page.includes('loadPicture: this.loadPicture') && page.includes('onFileLink: this.onFileLink'));
+  {
+    const {state}=delivery();
+    const doc={path:'docs/a.md',kind:'markdown'};
+    const navigated=[];
+    Object.assign(state,{activeHostId:'',composerHost:'',filesOwner:'A:1',filesGeneration:9,featureSheetVisible:true,
+      sheet:'files',documentTrail:[],openFilesSheet(link,current){assert.ok(current());navigated.push([link.path,link.line]);}});
+    state.snap.filePreview=doc;
+    state.hub.readPreviewPicture=async(page,path)=>{assert.equal(doc,page);assert.equal(path,'a.png');return 'image';};
+    const click=state.documentLinkHandler(doc),load=state.documentPictureLoader(doc);
+    assert.equal(await load('../a.png'),undefined);
+    const handle=await load('a.png');
+    const pending=load('a.png');
+    state.snap.filePreview={...doc};
+    assert.equal(await pending,undefined);
+    click({path:'next.txt',line:3});
+    handle.open();
+    assert.equal(navigated.length,0,'a new preview of the same path invalidates old callbacks');
+    state.snap.filePreview=doc;
+    click({path:'../outside',line:1});
+    assert.equal(navigated.length,0);
+    click({path:'next.txt',line:3});
+    state.panelPage='fileTools';
+    assert.equal(state.panelBackStep(),true);
+    assert.equal(state.panelPage,'');
+    assert.equal(state.sheetDismissHandled(),true);
+    assert.equal(state.panelBackStep(),true);
+    assert.equal(state.backToDocument(),false);
+    handle.open();
+    assert.deepEqual(navigated,[['next.txt',3],['docs/a.md',1],['a.png',0]]);
+    state.snap.selectedSessionId='other';
+    assert.equal(await load('a.png'),undefined);
+    click({path:'next.txt',line:3});
+    assert.equal(navigated.length,3);
   }
   const path=entry.deliverables[0].path;
   {

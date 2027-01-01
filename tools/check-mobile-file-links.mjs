@@ -112,6 +112,46 @@ function verify(links, viewSource) {
   for (const href of ['C:/workx/test', 'C:\\work\\..\\test', '\\\\server\\work\\file', 'D:/work/f']) {
     assert.equal(root(href, 'C:/work'), undefined, 'Windows 越界 ' + href);
   }
+  const docRoot = (href, document, dir = workspace) => api.resolveMobileFileLink(href, dir, document);
+  assertTarget(docRoot('README.md', 'docs/指南.md'), 'docs/README.md');
+  assertTarget(docRoot('./img/a.md', 'docs/指南.md'), 'docs/img/a.md');
+  assertTarget(docRoot('./子 目录/a%20b.md#L12-L20', 'docs/指南 2026.md'), 'docs/子 目录/a b.md', 12);
+  assertTarget(docRoot('../src/main.ts:42', 'docs/指南.md'), 'src/main.ts', 42);
+  assertTarget(docRoot('../README.md', 'docs/指南.md'), 'README.md');
+  assertTarget(docRoot('sub/../a.md#L3', 'docs/指南.md'), 'docs/a.md', 3);
+  assertTarget(docRoot('%E6%96%87%E4%BB%B6.md#L7', 'docs/指南.md'), 'docs/文件.md', 7);
+  assertTarget(docRoot('./a.md', 'README.md'), 'a.md');
+  assertTarget(docRoot('./docs/a.md', 'README.md'), 'docs/a.md');
+  assertTarget(docRoot('./a.md', './docs/指南.md'), 'docs/a.md');
+  assertTarget(docRoot('./custom:123', 'docs/指南.md'), 'docs/custom', 123);
+  assertTarget(docRoot(workspace + '/src/main.ets#L9', 'docs/指南.md'), 'src/main.ets', 9);
+  assertTarget(docRoot('../src/a.ts', 'docs/guide.md', 'D:\\work'), 'src/a.ts');
+  assertTarget(docRoot('D:\\work\\src\\a.ts', 'docs/guide.md', 'D:\\work'), 'src/a.ts');
+  assertTarget(api.resolveMobileFileLink('src/main.ts:42', workspace, ''), 'src/main.ts', 42);
+  assertTarget(api.resolveMobileFileLink('README.md', workspace, ''), 'README.md');
+  for (const [href, document] of [
+    ['../../a.md', 'docs/指南.md'], ['..', 'docs/指南.md'], ['.', 'docs/指南.md'], ['./', 'docs/指南.md'],
+    ['../a.md', 'README.md'], ['a//b.md', 'docs/指南.md'], ['a/./b.md', 'docs/指南.md'], ['a/', 'docs/指南.md'],
+    ['#L1', 'docs/指南.md'], ['#section', 'docs/指南.md'], ['~/a.md', 'docs/指南.md'],
+    ['%2e%2e/src/a.ts', 'docs/指南.md'], ['sub/%2e%2e/a.md', 'docs/指南.md'],
+    ['%2E%2E/src/a.ts', 'docs/指南.md'], ['%252e%252e/a.md', 'docs/指南.md'],
+    ['a%2fb.md', 'docs/指南.md'], ['a%5cb.md', 'docs/指南.md'], ['a%3ab.md', 'docs/指南.md'],
+    ['a%00b.md', 'docs/指南.md'], ['bad%FF', 'docs/指南.md'],
+    ['C:/work/a.md', 'docs/指南.md'], ['C:\\work\\a.md', 'docs/指南.md'],
+    ['\\\\host\\share\\a.md', 'docs/指南.md'], ['//host/share/a.md', 'docs/指南.md'],
+    ['file:///data/a.md', 'docs/指南.md'], ['https://example.test/a.md', 'docs/指南.md'],
+    ['mailto:x@y.z', 'docs/指南.md'], ['custom:123', 'docs/指南.md'],
+    ['my-scheme+1:45', 'docs/指南.md'], ['%6aavascript:1', 'docs/指南.md'],
+    ['custom://123', 'docs/指南.md'], ['want:123:4', 'docs/指南.md'],
+    ['/tmp/private/a.md', 'docs/指南.md'], [workspace + '/../别的/a.md', 'docs/指南.md']
+  ]) assert.equal(docRoot(href, document), undefined, '文档相对链接应拒绝 ' + document + ' -> ' + href);
+  for (const href of ['../../x', 'E:/work/a.md', 'D:/workx/a.md']) {
+    assert.equal(docRoot(href, 'docs/guide.md', 'D:\\work'), undefined, 'Windows 文档相对越界 ' + href);
+  }
+  for (const document of ['../x.md', '/docs/x.md', 'docs/../x.md', 'C:/docs/x.md', 'docs\\x.md',
+    '~/x.md', 'docs/', './', 'docs/%2e%2e/x.md', 'docs/a%20b.md', 'docs/ x.md']) {
+    assert.equal(docRoot('a.md', document), undefined, '无效文档路径 ' + document);
+  }
   for (const name of ['read', 'read_image', 'edit', 'write']) {
     assertTarget(tool(name, { file_path: './文 档.ts', offset: 11 }), '文 档.ts', name === 'read' ? 11 : 0);
     assert.equal(tool(name, { path: 'not-ok' }), undefined);
@@ -354,6 +394,11 @@ if (process.argv.includes('--self-test')) {
     [source, "segment === '..'", 'false'],
     [source, "target.startsWith(root + '/')", 'target.startsWith(root)'],
     [source, 'decodeURIComponent(destination)', 'destination'],
+    [source, 'if (hasDocument)', 'if (false)'],
+    [source, 'if (slash >= 0)', 'if (false)'],
+    [source, 'if (parts.length === 0)', 'if (false)'],
+    [source, "if ((plain === '.' || plain === '..') && plain !== segment)", 'if (false)'],
+    [source, 'if (suffix !== null && /^[a-z][a-z0-9+-]*$/i.test(decoded))', 'if (false)'],
     [source, 'if (toolName !==', "if (false && toolName !=="],
     [source, "getNumber(data, 'offset')", "getNumber(data, 'line')"],
     [view, 'if (!this.streaming)', 'if (true)'],

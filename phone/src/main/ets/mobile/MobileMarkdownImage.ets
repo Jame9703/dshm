@@ -108,11 +108,11 @@ function hasIllegalScheme(raw: string): boolean {
   return /^[a-z][a-z0-9+.\-]+:/i.test(probe);
 }
 
-function resolvePicture(raw: string, workspace: string): string {
+function resolvePicture(raw: string, workspace: string, documentPath: string): string {
   if (hasIllegalScheme(raw)) {
     return '';
   }
-  const link = resolveMobileFileLink(raw, workspace);
+  const link = resolveMobileFileLink(raw, workspace, documentPath);
   if (link === undefined || link.line !== 0) {
     return '';
   }
@@ -868,7 +868,7 @@ function collectDefinitions(blocks: MdBlock[], definitions: Map<string, Definiti
 
 /** 扫描普通段落，返回至多 limit 个可解析本地图片；预算耗尽返回 undefined 放弃整块。 */
 function scanParagraph(text: string, workspace: string, limit: number, definitions: Map<string, DefinitionInfo>,
-  protectedKeys: Map<string, boolean>): PictureHit[] | undefined {
+  protectedKeys: Map<string, boolean>, documentPath: string): PictureHit[] | undefined {
   const hits: PictureHit[] = [];
   const budget: number[] = [text.length * 4 + 512];
   let i: number = 0;
@@ -922,13 +922,13 @@ function scanParagraph(text: string, workspace: string, limit: number, definitio
         if (parsed.ref.length > 0) {
           const definition: DefinitionInfo | undefined = definitions.get(parsed.ref);
           if (definition !== undefined) {
-            path = resolvePicture(definition.dest, workspace);
+            path = resolvePicture(definition.dest, workspace, documentPath);
             if (path.length > 0) {
               defKey = parsed.ref;
             }
           }
         } else {
-          path = resolvePicture(parsed.raw, workspace);
+          path = resolvePicture(parsed.raw, workspace, documentPath);
         }
         if (path.length > 0) {
           hits.push({ start: i, end: parsed.end, path: path, alt: parsed.alt, defKey: defKey });
@@ -980,8 +980,10 @@ function pictureBlock(): MdBlock {
 /**
  * 把普通段落中的本地工作区图片拆成独立占位块，pictures 以输出块下标记录安全路径与替代文字。
  * 前后文字按原文切片保留 block.text；未拆分时返回原数组与原块对象。
+ * documentPath 非空时为工作区相对完整文档路径，用于按文档目录解析相对图片；空字符串保持消息路径行为。
  */
-export function splitMarkdownPictures(blocks: MdBlock[], workspace: string, pictures: Map<number, MarkdownPicture>): MdBlock[] {
+export function splitMarkdownPictures(blocks: MdBlock[], workspace: string, pictures: Map<number, MarkdownPicture>,
+  documentPath: string = ''): MdBlock[] {
   const definitions: Map<string, DefinitionInfo> = new Map<string, DefinitionInfo>();
   collectDefinitions(blocks, definitions);
   const hitsByBlock: Map<number, PictureHit[]> = new Map<number, PictureHit[]>();
@@ -1005,7 +1007,8 @@ export function splitMarkdownPictures(blocks: MdBlock[], workspace: string, pict
       protectReferences(text, definitions, protectedKeys);
       continue;
     }
-    const hits: PictureHit[] | undefined = scanParagraph(text, workspace, MAX_PICTURES - planned, definitions, protectedKeys);
+    const hits: PictureHit[] | undefined = scanParagraph(text, workspace, MAX_PICTURES - planned, definitions,
+      protectedKeys, documentPath);
     if (hits === undefined) {
       protectReferences(text, definitions, protectedKeys);
       continue;
@@ -1071,7 +1074,7 @@ export function splitMarkdownPictures(blocks: MdBlock[], workspace: string, pict
         continue;
       }
       const again: PictureHit[] | undefined = scanParagraph(cleanedText, workspace, hits.length,
-        definitions, new Map<string, boolean>());
+        definitions, new Map<string, boolean>(), documentPath);
       if (again !== undefined && again.length === hits.length) {
         workText = cleanedText;
         workHits = again;

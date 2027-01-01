@@ -418,6 +418,7 @@ export struct MarkdownView {
   @Prop codeFamily: string = 'monospace';
   @Prop workspace: string = '';
   @Prop pictureId: string = '';
+  @Prop documentPath: string = '';
   @Prop locateId: string = '';
   @Prop @Watch('locationChanged') locateOffset: number = -1;
   private locatedCell?: TableHit;
@@ -658,7 +659,7 @@ export struct MarkdownView {
     this.pictures = undefined;
     if (scope && text.includes('![')) {
       const pictures = new Map<number, MarkdownPicture>();
-      next = splitMarkdownPictures(next, this.workspace, pictures);
+      next = splitMarkdownPictures(next, this.workspace, pictures, this.documentPath);
       if (pictures.size) { this.pictures = pictures; }
     }
     const previousFormulas = this.formulas;
@@ -1736,7 +1737,7 @@ export struct MarkdownView {
   }
 
   private linkAvailable(href: string): boolean {
-    return isOpenableUrl(href) || (!this.streaming && resolveMobileFileLink(href, this.workspace) !== undefined);
+    return isOpenableUrl(href) || (!this.streaming && resolveMobileFileLink(href, this.workspace, this.documentPath) !== undefined);
   }
 
   private openWebLinkDialog(href: string): void {
@@ -1772,7 +1773,7 @@ export struct MarkdownView {
       return;
     }
     if (!this.streaming) {
-      const target: MobileFileLink | undefined = resolveMobileFileLink(href, this.workspace);
+      const target: MobileFileLink | undefined = resolveMobileFileLink(href, this.workspace, this.documentPath);
       if (target !== undefined) {
         this.onFileLink(target);
       }

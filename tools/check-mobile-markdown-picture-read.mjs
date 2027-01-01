@@ -10,6 +10,7 @@ const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8'
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const browser = read('appstate/src/main/ets/store/WorkspaceFiles.ets');
 
+
 function take(source, name, method = false) {
   const start = method ? '^  (?:private )?(?:async )?' : 'function ';
   const part = source.match(new RegExp(start + name + '\\([\\s\\S]*?^' + (method ? '  ' : '') + '\\}', 'm'));
@@ -71,7 +72,8 @@ function compile(hubImpl, impl) {
     '    this.markdownPicturePending = new Map(); this.markdownPictureActive=0; this.markdownPictureQueue=[];',
     '  }',
     ...['fileRootFor', 'markdownPictureMessage', 'markdownPictureCurrent', 'scheduleMarkdownPicture', 'fetchMarkdownPicture',
-      'readMarkdownPicture'].map(name => take(hubImpl, name, true)),
+      'readMarkdownPicture', 'readPreviewPicture']
+      .map(name => take(hubImpl, name, true)),
     '}',
     '({ Hub })'
   ].join('\n').replaceAll('export ', '');
@@ -80,6 +82,7 @@ function compile(hubImpl, impl) {
     workspaceRoot: ws.workspaceRoot,
     workspaceRelativePath: ws.workspaceRelativePath,
     TrajectoryKind: { MESSAGE: 'message', TOOL: 'tool' },
+    PreviewKind: { TEXT: 'text', MARKDOWN: 'markdown', CODE: 'code', IMAGE: 'image', BINARY: 'binary', TOO_LARGE: 'too_large' },
     Speaker: { ASSISTANT: 'assistant', USER: 'user', SYSTEM: 'system' },
     getRecord: (value, key) => value && typeof value === 'object' ? value[key] : undefined,
     getString: (value, key) => value && typeof value[key] === 'string' ? value[key] : undefined
@@ -216,6 +219,23 @@ const jpegUri = bytes => 'data:image/jpeg;base64,' + Buffer.from(bytes).toString
 const gifUri = bytes => 'data:image/gif;base64,' + Buffer.from(bytes).toString('base64');
 const webpUri = bytes => 'data:image/webp;base64,' + Buffer.from(bytes).toString('base64');
 
+function pagePreview(extra = {}) {
+  return Object.assign({
+    path: 'docs/readme.md', name: 'readme.md', kind: 'markdown', text: '![x](shots/a.png)',
+    language: '', size: 20, truncated: false, note: ''
+  }, extra);
+}
+
+function previewFixture(Hub, configure) {
+  const page = pagePreview();
+  const state = { valid: true };
+  const browser = { scope: 's', preview: page, valid() { return state.valid; } };
+  const f = fixture(Hub, h => { h.fileBrowser = browser; });
+  const out = Object.assign(f, { page, browser, browserState: state });
+  if (configure) { configure(out); }
+  return out;
+}
+
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -234,6 +254,13 @@ function staticChecks(hubSource, impl) {
   const wsSlice = take(impl, 'readPictureDataUri', true);
   assert.doesNotMatch(wsSlice, /\btoken\b|https?:\/\/|(?<![A-Za-z])fetch\s*\(|XMLHttpRequest|writeFile/i);
   assert.match(wsSlice, /this\.conn\.workspaceBytes\(this\.scope, path,/);
+  {
+    assert.match(hubSource, /async readPreviewPicture\(page: FilePreview, path: string\): Promise<string> \{/);
+    const previewSlice = take(hubSource, 'readPreviewPicture', true);
+    assert.doesNotMatch(previewSlice,
+      /\btoken\b|(?<![A-Za-z])fetch\s*\(|XMLHttpRequest|https?:\/\/|openStream|this\.notify|attachmentList|outboxList|writeFile|requestPermissions/i);
+    assert.match(previewSlice, /scheduleMarkdownPicture\(/);
+  }
 }
 
 async function verify(hubImpl = hub, impl = browser) {
@@ -485,6 +512,223 @@ async function verify(hubImpl = hub, impl = browser) {
       if (second !== undefined) { eq(await second, '', '失效后合并等待者也丢弃 ' + label); }
       await tick();
       eq(f.hub.markdownPicturePending.size, 0, '失效后无残留 ' + label);
+    }
+  }
+  {
+    // readPreviewPicture：仅当前工作区 Markdown 预览的本地只读图片。
+    {
+      const f = previewFixture(Hub);
+      f.files.set('shots/e.jpeg', { version: 'v1', bytes: JPEG });
+      f.files.set('shots/预览 (2).png', f.files.get('shots/a.png'));
+      f.hub.outboxList = [{ id: 'outbox' }];
+      f.hub.attachmentList = [{ name: 'draft' }];
+      const beforeText = JSON.stringify(f.hub.trajectoryList);
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), pngUri(PNG), '预览 PNG');
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/b.jpg'), jpegUri(JPEG), '预览 JPG');
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/e.jpeg'), jpegUri(JPEG), '预览 JPEG');
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/c.gif'), gifUri(GIF89), '预览 GIF89a');
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/g87.gif'), gifUri(GIF87), '预览 GIF87a');
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/d.webp'), webpUri(WEBP), '预览 WEBP');
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/预览 (2).png'), pngUri(PNG), '预览相对安全中文路径');
+      eq(f.calls.stat, 14, '预览每次读取前后各 stat');
+      eq(f.calls.bytes, 7, '预览每次只读一次字节');
+      eq(f.calls.streams, 0, '预览图片不打开变更流');
+      same(f.calls.other, [], '预览图片无其他 RPC');
+      same(f.calls.lastBytes, {
+        scope: 's', path: 'shots/预览 (2).png', absolutePath: '/sandbox/project/shots/预览 (2).png',
+        version: 'v1', bytes: PNG.length
+      }, '预览携带当前工作区身份');
+      eq(f.hub.fileBrowser, f.browser, '预览不替换浏览器实例');
+      eq(f.hub.fileBrowser.preview, f.page, '预览不替换预览页');
+      eq(f.browserState.valid, true, '预览不使浏览器失效');
+      eq(f.hub.outboxList.length, 1, '预览不触碰待发队列');
+      eq(f.hub.attachmentList.length, 1, '预览不触碰附件草稿');
+      eq(JSON.stringify(f.hub.trajectoryList), beforeText, '预览不写入轨迹');
+      eq(f.hub.markdownPicturePending.size, 0, '预览完成后无在途残留');
+      eq(f.hub.markdownPictureActive, 0, '预览完成后归还槽位');
+      eq(f.hub.markdownPictureQueue.length, 0, '预览完成后队列为空');
+    }
+
+    {
+      const kinds = [['文本预览', 'text'], ['代码预览', 'code'], ['图片预览', 'image'],
+        ['二进制预览', 'binary'], ['过大预览', 'too_large']];
+      for (const [label, kind] of kinds) {
+        const f = previewFixture(Hub);
+        f.page.kind = kind;
+        eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览拒绝 ' + label);
+        eq(f.calls.stat, 0, '预览拒绝不发起 RPC ' + label);
+      }
+      for (const [label, change] of [['带说明', { note: '无法预览' }], ['已截断', { truncated: true }]]) {
+        const f = previewFixture(Hub);
+        Object.assign(f.page, change);
+        eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览拒绝 ' + label);
+        eq(f.calls.stat, 0, '预览拒绝不发起 RPC ' + label);
+      }
+      const f = previewFixture(Hub);
+      eq(await f.hub.readPreviewPicture(pagePreview({ path: 'docs/other.md' }), 'shots/a.png'), '',
+        '预览拒绝非当前预览对象');
+      eq(f.calls.stat, 0, '预览非当前对象不发起 RPC');
+      const missing = fixture(Hub);
+      eq(await missing.hub.readPreviewPicture(pagePreview(), 'shots/a.png'), '', '预览拒绝无浏览器');
+      eq(missing.calls.stat, 0, '预览无浏览器不发起 RPC');
+      const invalid = previewFixture(Hub);
+      invalid.browserState.valid = false;
+      eq(await invalid.hub.readPreviewPicture(invalid.page, 'shots/a.png'), '', '预览拒绝失效浏览器');
+      eq(invalid.calls.stat, 0, '预览失效浏览器不发起 RPC');
+      const scoped = previewFixture(Hub);
+      scoped.browser.scope = 'other';
+      eq(await scoped.hub.readPreviewPicture(scoped.page, 'shots/a.png'), '', '预览拒绝作用域不一致');
+      eq(scoped.calls.stat, 0, '预览作用域不一致不发起 RPC');
+      const switched = previewFixture(Hub, f => { f.hub.selectedSessionId = 'other'; });
+      eq(await switched.hub.readPreviewPicture(switched.page, 'shots/a.png'), '', '预览拒绝选中会话不一致');
+      eq(switched.calls.stat, 0, '预览选中会话不一致不发起 RPC');
+    }
+
+    {
+      const f = previewFixture(Hub);
+      for (const path of ['', '/shots/a.png', '../outside.png', 'shots/../a.png', 'shots\\a.png',
+        'C:/workspace/shots/a.png', './shots/a.png', 'shots//a.png', 'shots/a.png?x=1', 'shots/a.png*',
+        'shots/ a.png', 'shots/a.png ', 'shots/a.', 'shots/\u0000a.png', '/sandbox/project/shots/a.png']) {
+        eq(await f.hub.readPreviewPicture(f.page, path), '', '预览拒绝越界路径 ' + JSON.stringify(path));
+      }
+      for (const path of ['shots/fake.svg', 'shots/fake.txt', 'shots/fake.bmp', 'shots/fake.avif',
+        'shots/fake', 'shots/fake.md']) {
+        f.files.set(path, { version: 'v1', bytes: PNG });
+        eq(await f.hub.readPreviewPicture(f.page, path), '', '预览拒绝扩展名 ' + path);
+      }
+      eq(f.calls.stat, 0, '预览非法路径与扩展名不发起 RPC');
+    }
+
+    {
+      const cases = [
+        ['未鉴权', f => { f.hub.unaryReady = false; }],
+        ['未手机隔离', f => { f.hub.mobileAttachmentScoped = false; }],
+        ['远端主机', f => { f.hub.mobileHostId = 'remote-1'; }],
+        ['子代理父标识', f => { f.hub.selectedSubagentParentId = 'parent'; }],
+        ['会话变子代理', f => { f.hub.sessions.find(row => row.id === 's').origin = 'subagent'; }],
+        ['工作区根非法', f => { f.hub.sessions.find(row => row.id === 's').raw.projections.values.workingDirectory = '/'; }]
+      ];
+      for (const [label, change] of cases) {
+        const f = previewFixture(Hub, change);
+        eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览拒绝上下文 ' + label);
+        eq(f.calls.stat, 0, '预览上下文拒绝不发起 RPC ' + label);
+      }
+      const sub = previewFixture(Hub, f => {
+        f.hub.selectedSessionId = 'sub';
+        f.browser.scope = 'sub';
+      });
+      eq(await sub.hub.readPreviewPicture(sub.page, 'shots/a.png'), '', '预览拒绝子代理会话');
+      eq(sub.calls.stat, 0, '预览子代理会话不发起 RPC');
+    }
+
+    {
+      const f = previewFixture(Hub);
+      f.hooks.stat.push(() => fail('workspace-file/not-found'));
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览 stat 失败');
+      eq(f.calls.bytes, 0, '预览 stat 失败不读字节');
+      f.hooks.stat.push(() => ok({ version: 'v1', absolutePath: '/outside/shots/a.png', bytes: PNG.length }));
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览绝对路径越界');
+      f.hooks.stat.push(() => ok({ version: '', absolutePath: '/sandbox/project/shots/a.png', bytes: PNG.length }));
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览缺失版本');
+      f.hooks.stat.push(() => ok({ version: 'v1', absolutePath: '/sandbox/project/shots/a.png', bytes: MAX + 1 }));
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览超过 6MiB stat');
+      eq(f.calls.bytes, 0, '预览越界或身份失败不读字节');
+      const over = previewFixture(Hub);
+      eq(await over.hub.readPreviewPicture(over.page, 'shots/over.png'), '', '预览超过 6MiB 文件');
+      eq(over.calls.bytes, 0, '预览超限不读字节');
+      eq(over.calls.stat, 1, '预览超限在读取前拒绝');
+
+      f.hooks.bytes.push(() => undefined);
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览字节读取失败');
+      f.hooks.bytes.push(() => PNG.slice(0, PNG.length - 1));
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览字节长度过短');
+      f.hooks.bytes.push(() => { throw new Error('boom'); });
+      eq(await f.hub.readPreviewPicture(f.page, 'shots/a.png'), '', '预览字节读取抛错');
+
+      for (const [label, value] of [
+        ['版本', { version: 'v2', absolutePath: '/sandbox/project/shots/a.png', bytes: PNG.length }],
+        ['长度', { version: 'v1', absolutePath: '/sandbox/project/shots/a.png', bytes: PNG.length + 1 }],
+        ['路径', { version: 'v1', absolutePath: '/sandbox/project/shots/b.jpg', bytes: PNG.length }]
+      ]) {
+        const changed = previewFixture(Hub);
+        changed.hooks.stat.push(null, () => ok(value));
+        eq(await changed.hub.readPreviewPicture(changed.page, 'shots/a.png'), '', '预览读后复核拒绝 ' + label);
+        eq(changed.calls.bytes, 1, '预览读后复核仍已读取一次 ' + label);
+      }
+    }
+
+    {
+      const changes = [
+        ['关闭预览', f => { f.browser.preview = undefined; }],
+        ['切换预览', f => { f.browser.preview = pagePreview({ path: 'docs/other.md' }); }],
+        ['浏览器失效', f => { f.browserState.valid = false; }],
+        ['更换浏览器', f => { f.hub.fileBrowser = { scope: 's', preview: f.page, valid: () => true }; }],
+        ['关闭浏览器', f => { f.hub.fileBrowser = undefined; }],
+        ['浏览器作用域变化', f => { f.browser.scope = 'other'; }],
+        ['切会话', f => { f.hub.selectedSessionId = 'other'; }],
+        ['换连接', f => { f.hub.conn = { other: true }; }],
+        ['活动对象更换', f => { f.hub.activity = { id: 'other-owner' }; }],
+        ['换主机', f => { f.hub.hostRevision++; }],
+        ['切远端主机', f => { f.hub.mobileHostId = 'remote-2'; }],
+        ['失去鉴权', f => { f.hub.unaryReady = false; }],
+        ['退出手机隔离', f => { f.hub.mobileAttachmentScoped = false; }],
+        ['子代理标识出现', f => { f.hub.selectedSubagentParentId = 'parent'; }],
+        ['工作区根变化', f => {
+          f.hub.sessions.find(row => row.id === 's').raw.projections.values.workingDirectory = '/elsewhere';
+        }],
+        ['会话变为子代理', f => { f.hub.sessions.find(row => row.id === 's').origin = 'subagent'; }]
+      ];
+      for (const [label, change] of changes) {
+        const f = previewFixture(Hub);
+        const gate = deferred();
+        f.hooks.bytes.push(() => gate.promise);
+        const first = f.hub.readPreviewPicture(f.page, 'shots/a.png');
+        await tick();
+        eq(f.calls.bytes, 1, '预览失效前已进入读取 ' + label);
+        change(f);
+        gate.resolve(PNG);
+        eq(await first, '', '预览失效后丢弃结果 ' + label);
+        await tick();
+        eq(f.hub.markdownPictureActive, 0, '预览失效后归还槽位 ' + label);
+        eq(f.hub.markdownPictureQueue.length, 0, '预览失效后队列为空 ' + label);
+      }
+    }
+
+    {
+      const f = previewFixture(Hub);
+      const gates = [deferred(), deferred(), deferred(), deferred()];
+      for (const gate of gates) { f.hooks.bytes.push(() => gate.promise); }
+      const pending = [];
+      for (let i = 1; i <= 4; i++) {
+        pending.push(f.hub.readPreviewPicture(f.page, 'shots/p' + i + '.png'));
+      }
+      const fifth = f.hub.readPreviewPicture(f.page, 'shots/p5.png');
+      await tick();
+      eq(f.calls.stat, 4, '预览并发上限前 4 项进入读取');
+      eq(f.calls.bytes, 4, '预览上限阻止第 5 项读取');
+      for (const gate of gates) { gate.resolve(PNG); }
+      eq(await fifth, pngUri(PNG), '预览第 5 项获得槽位后成功');
+      const results = await Promise.all(pending);
+      for (let i = 0; i < results.length; i++) {
+        eq(results[i], pngUri(PNG), '预览上限内第 ' + (i + 1) + ' 项成功');
+      }
+      eq(f.calls.bytes, 5, '预览只发起五次读取');
+      eq(f.hub.markdownPictureActive, 0, '预览并发完成后归还槽位');
+      eq(f.hub.markdownPictureQueue.length, 0, '预览并发完成后队列为空');
+    }
+    {
+      const f = previewFixture(Hub);
+      const gates = Array.from({ length: 4 }, () => deferred());
+      gates.forEach(gate => f.hooks.bytes.push(() => gate.promise));
+      const requests = Array.from({ length: 5 }, (_, i) =>
+        f.hub.readPreviewPicture(f.page, 'shots/p' + (i + 1) + '.png'));
+      await tick();
+      f.browser.preview = pagePreview({ path: 'docs/other.md' });
+      gates.forEach(gate => gate.resolve(PNG));
+      same(await Promise.all(requests), Array(5).fill(''), '预览失效排队项不应启动');
+      eq(f.calls.bytes, 4, '预览失效后未继续读取');
+      eq(f.hub.markdownPictureActive, 0, '预览排队失效后归还槽位');
+      eq(f.hub.markdownPictureQueue.length, 0, '预览排队失效后释放队列');
     }
   }
   return total;

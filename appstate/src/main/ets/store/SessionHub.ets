@@ -295,6 +295,7 @@ import type {
   WorkspaceBytesWire
 } from '../model/Wire';
 import { NodeKind } from '../model/Workspace';
+import { PreviewKind } from '../model/Workspace';
 import type { FileNode, FilePreview } from '../model/Workspace';
 
 /** 中枢运行阶段 */
@@ -7847,6 +7848,26 @@ export class SessionHub {
     this.notify();
     this.record(`upload ok ${uploaded.file.name} ${uploaded.file.bytes}B`);
     return { ok: true, name: uploaded.file.name, reason: '' };
+  }
+
+  /** 文档插图只随当前本机 Markdown 预览读取，共用回复插图队列，不切换文件树。 */
+  async readPreviewPicture(page: FilePreview, path: string): Promise<string> {
+    const browser = this.fileBrowser;
+    const session = this.selectedSessionId;
+    const conn = this.conn;
+    const host = this.hostRevision;
+    const owner = this.activity;
+    const root = this.fileRootFor(session);
+    if (!browser || !session || root.length <= 1 || page.kind !== PreviewKind.MARKDOWN ||
+      page.note || page.truncated || !workspaceRelativePath(path) || !/\.(png|jpe?g|gif|webp)$/i.test(path)) { return ''; }
+    const current = (): boolean => this.mobileAttachmentScoped && !this.mobileHostId && this.unaryReady &&
+      this.selectedSessionId === session && !this.selectedSubagentParentId && this.hostRevision === host &&
+      this.conn === conn && this.activity === owner && this.fileRootFor(session) === root &&
+      browser === this.fileBrowser && browser.valid() && browser.scope === session && browser.preview === page &&
+      !this.sessions.some((row: SessionListItem): boolean => row.id === session && row.origin === 'subagent');
+    if (!current()) { return ''; }
+    const uri = await this.scheduleMarkdownPicture(conn, session, root, path, current);
+    return current() ? uri : '';
   }
 
   async workspaceOfficePath(page: FilePreview): Promise<string> {

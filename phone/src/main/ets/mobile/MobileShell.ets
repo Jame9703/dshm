@@ -1716,6 +1716,7 @@ export struct MobileShell {
   private filesOwner: string = '';
   private filesGeneration: number = -1;
   private fileOpenTicket: number = 0;
+  @State private documentTrail: string[] = [];
   @State private retryFileName: string = '';
   private retryFileOpen?: () => void;
   private lastGroupsSessions: SessionListItem[] | undefined = undefined;
@@ -9093,6 +9094,7 @@ export struct MobileShell {
       this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
+      this.documentTrail = [];
       this.fileOpenTicket++;
       this.retryFileOpen = undefined;
       this.retryFileName = '';
@@ -9785,6 +9787,7 @@ export struct MobileShell {
       this.panelPage = '';
       return true;
     }
+    if (this.sheet === 'files' && this.documentTrail?.length) { return this.backToDocument(); }
     return false;
   }
 
@@ -9796,7 +9799,7 @@ export struct MobileShell {
     if (this.sheet === 'officeReveal' && this.officeSource) { return true; }
     if (this.sheet === 'modelHelp') { return !this.helpReason; }
     if (this.sheet === 'backgroundJobs' && this.snap.jobOutput !== undefined) { return true; }
-    if (this.sheet === 'files' && this.snap.filePreview !== undefined) {
+    if (this.sheet === 'files' && (this.snap.filePreview !== undefined || this.documentTrail?.length)) {
       return true;
     }
     if (this.sheet === 'addmodel' || this.accountWebVisible()) {
@@ -12460,6 +12463,54 @@ export struct MobileShell {
       this.closeSheet();
       return true;
     };
+  }
+
+  private documentActive(page: FilePreview): boolean {
+    return this.sheet === 'files' && this.featureSheetVisible && !this.sheetDismissing && !this.pendingSheetVisible &&
+      this.appForegroundActive && !this.changeFileTicket && !this.activeHostId && !this.snap.subagentParentId &&
+      this.messageSessionCurrent(this.filesOwner, this.filesGeneration) && page.kind === PreviewKind.MARKDOWN &&
+      !page.note && !page.truncated && page === this.snap.filePreview && page === this.hub.snapshot().filePreview;
+  }
+
+  private documentPictureLoader(page: FilePreview): PictureLoad {
+    return async (path: string): Promise<PictureHandle | undefined> => {
+      if (!this.documentActive(page) || workspaceFile(path, this.messageWorkspace, 0)?.path !== path) { return undefined; }
+      const uri = await this.hub.readPreviewPicture(page, path);
+      if (!uri || !this.documentActive(page)) { return undefined; }
+      const handle: PictureHandle = {
+        uri: uri,
+        open: (): void => { this.followDocumentLink(page, { path: path, line: 0 }); }
+      };
+      return handle;
+    };
+  }
+
+  private documentLinkHandler(page: FilePreview): (link: MobileFileLink) => void {
+    return (link: MobileFileLink): void => { this.followDocumentLink(page, link); };
+  }
+
+  private followDocumentLink(page: FilePreview, link: MobileFileLink): void {
+    if (!this.documentActive(page) || this.snap.fileLoading || this.attachBusy || this.panelPage ||
+      workspaceFile(link.path, this.messageWorkspace, 0)?.path !== link.path ||
+      (link.path === page.path && link.line <= 1)) { return; }
+    this.documentTrail = this.documentTrail.slice(-11).concat([page.path]);
+    this.openDocumentTarget(link);
+  }
+
+  private openDocumentTarget(link: MobileFileLink): void {
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const root = this.messageWorkspace;
+    const current = (): boolean => !this.activeHostId && this.messageWorkspace === root &&
+      this.filesOwner === owner && this.filesGeneration === generation && this.messageSessionCurrent(owner, generation);
+    if (current()) { this.openFilesSheet(link, current); }
+  }
+
+  private backToDocument(): boolean {
+    const path = this.documentTrail.pop();
+    if (!path) { return false; }
+    this.openDocumentTarget({ path: path, line: 1 });
+    return true;
   }
 
   private async readPreviewDocument(path: string): Promise<Uint8Array | undefined> {
@@ -18150,6 +18201,7 @@ export struct MobileShell {
       this.officeOpening = undefined;
       this.filesOwner = '';
       this.filesGeneration = -1;
+      this.documentTrail = [];
       this.fileOpenTicket++;
       this.retryFileOpen = undefined;
       this.retryFileName = '';
@@ -18179,6 +18231,7 @@ export struct MobileShell {
   /** 系统半模态关闭回调是否需要接管：面板子页、工具原始数据子页、未保存 Office 文档或可返回的 toolDetail 来源。 */
   private sheetDismissHandled(): boolean {
     if (this.panelPage.length > 0) { return true; }
+    if (this.sheet === 'files' && this.documentTrail?.length) { return true; }
     if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }
     if (this.sheet === 'files' && this.changeFileTicket > 0) { return true; }
     return (this.sheet === 'officeReveal' && this.officeDirty) || this.toolDetailReturnCurrent();
@@ -18380,6 +18433,7 @@ export struct MobileShell {
     this.retryFileName = '';
     this.filesOwner = '';
     this.filesGeneration = -1;
+    this.documentTrail = [];
     this.fileLinkLine = 0;
     this.changeReviewTicket++;
     this.hub.closeFilePreview();
@@ -27343,27 +27397,35 @@ export struct MobileShell {
               .width('100%')
               .padding({ left: 16, right: 16, top: 4 })
           }
-          MobileFileReader({
-            page: this.snap.filePreview,
-            pdfOwner: JSON.stringify(['workspace', this.composerKey, this.messageWorkspace]),
-            toolsOpen: this.panelPage === 'fileTools',
-            onToolsHeight: (height: number): void => {
-              if (this.sheet === 'files' && height > 0) { this.fileToolsHeight = Math.ceil(height); }
-            },
-            onTools: (open: boolean): void => { this.panelPage = open ? 'fileTools' : ''; },
-            loading: this.snap.fileLoading,
-            bodyFamily: this.chatTextFamily,
-            codeFamily: this.chatCodeFamily,
-            bindDocument: (): ((path: string, text: string) => boolean) => this.documentDraftTarget(),
-            readDocument: (path: string): Promise<Uint8Array | undefined> => this.readPreviewDocument(path),
-            canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
-            onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
-            onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
-            onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
-            attaching: this.attachBusy || this.sending,
-            onPageRequest: (line: number) => { this.pageFile(line); }
-          })
-            .layoutWeight(1)
+          // 快速往返可能合并中间的关闭通知。每次打开重建阅读器，翻页仍复用原实例。
+          ForEach([this.fileOpenTicket.toString() + ':' + this.snap.filePreview.path], (_key: string) => {
+            if (this.snap.filePreview !== undefined) {
+              MobileFileReader({
+                page: this.snap.filePreview,
+                workspace: !this.activeHostId && !this.changeFileTicket && !this.snap.subagentParentId ? this.messageWorkspace : '',
+                loadPicture: this.documentPictureLoader(this.snap.filePreview),
+                onFileLink: this.documentLinkHandler(this.snap.filePreview),
+                pdfOwner: JSON.stringify(['workspace', this.composerKey, this.messageWorkspace]),
+                toolsOpen: this.panelPage === 'fileTools',
+                onToolsHeight: (height: number): void => {
+                  if (this.sheet === 'files' && height > 0) { this.fileToolsHeight = Math.ceil(height); }
+                },
+                onTools: (open: boolean): void => { this.panelPage = open ? 'fileTools' : ''; },
+                loading: this.snap.fileLoading,
+                bodyFamily: this.chatTextFamily,
+                codeFamily: this.chatCodeFamily,
+                bindDocument: (): ((path: string, text: string) => boolean) => this.documentDraftTarget(),
+                readDocument: (path: string): Promise<Uint8Array | undefined> => this.readPreviewDocument(path),
+                canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
+                onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
+                onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
+                onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
+                attaching: this.attachBusy || this.sending,
+                onPageRequest: (line: number) => { this.pageFile(line); }
+              })
+                .layoutWeight(1)
+            }
+          }, (key: string): string => key)
         }
         .width('100%')
         .height('100%')

@@ -115,7 +115,7 @@ if(process.argv.includes('--self-test')){
     [shell,'this.toolDetailItem === item && this.toolDetailCurrent(this.toolDetailTicket)','this.toolDetailItem === item'],
     [shell,'this.sheet === \'toolDetail\' && ticket > 0 && ticket === this.toolDetailTicket','this.sheet === \'toolDetail\' && ticket === this.toolDetailTicket'],
     [code,'item.streaming || item.internal ||'],[shell,'row.startedAt !== job.startedAt'],
-    [shell,'row.jobScope !== job.jobScope'],[shell,'this.messageWorkspace === root &&']]){
+    [shell,'row.jobScope !== job.jobScope'],[shell,'return this.messageWorkspace === root && this.activeHostId === host &&','return this.activeHostId === host &&']]){
     const mutant=src.replace(key,to ?? (key.startsWith('this.hub.matchesJobCall')?'true':key.endsWith(' &&')||key.endsWith(' && ')||key.endsWith('||')?'':'false'));
     assert.notEqual(mutant,src,key);
     assert.throws(()=>test(src===code?mutant:code,src===shell?mutant:shell),assert.AssertionError,key);

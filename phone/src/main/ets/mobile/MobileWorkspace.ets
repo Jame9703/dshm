@@ -13,6 +13,8 @@ import { formatBytes, NodeKind, PreviewKind } from 'appstate';
 import type { FileNode, FilePreview, WorkspaceSearchPage } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
+import type { MobileFileLink } from './MobileFileLink';
+import type { PictureLoad } from './MobileReplyPicture';
 import { copyMobileText, MarkdownView } from './MarkdownView';
 import { RowListDataSource } from './MobileModels';
 import type { FileTreeRow } from './MobileModels';
@@ -526,6 +528,9 @@ class FileFocusCallback extends FrameCallback {
 export struct MobileFileReader {
   @Prop @Watch('onPage') page: FilePreview;
   @Prop sent: boolean = false;
+  @Prop workspace: string = '';
+  loadPicture?: PictureLoad;
+  onFileLink: (target: MobileFileLink) => void = (_target: MobileFileLink): void => {};
   @Prop pdfOwner: string = '';
   @Prop searchOnly: boolean = false;
   @Prop terminalSearch: boolean = false;
@@ -1309,6 +1314,11 @@ export struct MobileFileReader {
         Scroll() {
           MarkdownView({
             text: this.page.text,
+            workspace: this.workspace,
+            documentPath: this.workspace ? this.page.path : '',
+            pictureId: this.workspace ? this.page.path : '',
+            loadPicture: this.loadPicture,
+            onFileLink: this.onFileLink,
             textColor: Light.TEXT,
             secondaryColor: Light.TEXT_SECONDARY,
             accentColor: Light.ACCENT,

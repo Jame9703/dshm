@@ -47,8 +47,17 @@ export function workspaceFile(path: string, workspace: string, line: number): Mo
 }
 
 /** 与 WebUI 一样支持 :行、:行:列、:起-止、#L起-L止，只把起始行交给阅读器。 */
-export function resolveMobileFileLink(href: string, workspace: string): MobileFileLink | undefined {
+export function resolveMobileFileLink(href: string, workspace: string, documentPath: string = ''): MobileFileLink | undefined {
   if (!href || href.length > 4096 || /[\x00-\x1f\x7f]/.test(href)) {
+    return undefined;
+  }
+  const hasDocument: boolean = documentPath.length > 0;
+  let document: string = documentPath;
+  if (document.startsWith('./')) {
+    document = document.substring(2);
+  }
+  if (hasDocument && (document.length > 4096 || !safeSegments(document) ||
+    document === '~' || document.startsWith('~/'))) {
     return undefined;
   }
   let raw: string = href.trim();
@@ -80,6 +89,62 @@ export function resolveMobileFileLink(href: string, workspace: string): MobileFi
     // 不把 scheme:数字 当作文件名。无扩展名的文件可使用 ./README:1 或 README#L1。
     if (suffix !== null && /^[a-z][a-z0-9+-]*$/i.test(decoded)) {
       return undefined;
+    }
+    if (hasDocument) {
+      if (!decoded) {
+        return undefined;
+      }
+      if (!decoded.startsWith('/') && !/^[a-z]:[\\/]/i.test(decoded)) {
+        if (/[\\:]/.test(decoded) || decoded === '~' || decoded.startsWith('~/')) {
+          return undefined;
+        }
+        // 编码后的点段可伪装成相对路径，必须先按原始段拒绝。
+        for (const segment of destination.split('/')) {
+          if (segment.includes('%')) {
+            const plain: string = decodeURIComponent(segment);
+            if ((plain === '.' || plain === '..') && plain !== segment) {
+              return undefined;
+            }
+          }
+        }
+        const parts: string[] = [];
+        const slash: number = document.lastIndexOf('/');
+        if (slash >= 0) {
+          for (const segment of document.substring(0, slash).split('/')) {
+            parts.push(segment);
+          }
+        }
+        let firstSegment: boolean = true;
+        for (const segment of decoded.split('/')) {
+          if (!segment) {
+            return undefined;
+          }
+          if (segment === '.') {
+            if (!firstSegment) {
+              return undefined;
+            }
+            firstSegment = false;
+            continue;
+          }
+          firstSegment = false;
+          if (segment === '..') {
+            if (parts.length === 0) {
+              return undefined;
+            }
+            parts.pop();
+            continue;
+          }
+          parts.push(segment);
+        }
+        if (parts.length === 0) {
+          return undefined;
+        }
+        const relative: string = parts.join('/');
+        if (slash >= 0 && relative === document.substring(0, slash)) {
+          return undefined;
+        }
+        return workspaceFile(relative, workspace, line);
+      }
     }
     return workspaceFile(decoded, workspace, line);
   } catch (err) {

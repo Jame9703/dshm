@@ -16,16 +16,27 @@ const links = read('phone/src/main/ets/mobile/MobileFileLink.ets')
 const table = read('phone/src/main/ets/mobile/MobileMarkdownTable.ets')
   .replace(/^import .*;$/gm, '').replaceAll('export ', '');
 
-function loadImage(text) {
+function loadImage(text, hooks = {}) {
   const body = text.replace(/^import .*;$/gm, '').replaceAll('export ', '');
-  return runInNewContext(stripTypeScriptTypes([parser, links, table, body,
-    '({ splitMarkdownPictures, parseMarkdown, parseInline })'].join('\n')), { MdBlockKind });
+  const sandbox = { MdBlockKind };
+  const api = runInNewContext(stripTypeScriptTypes([parser, links, table, body,
+    '({ splitMarkdownPictures, parseMarkdown, parseInline })'].join('\n')), sandbox);
+  if (hooks.spy) {
+    const actual = sandbox.resolveMobileFileLink;
+    sandbox.resolveMobileFileLink = (href, workspace, documentPath) => {
+      hooks.spy.push([href, workspace, documentPath]);
+      return actual(href, workspace, documentPath);
+    };
+
+  }
+  return api;
 }
 
 function verify(text) {
   assert.match(text, /export interface MarkdownPicture \{[\s\S]*?path: string;[\s\S]*?alt: string;[\s\S]*?\}/);
   assert.match(text,
-    /export function splitMarkdownPictures\(blocks: MdBlock\[\], workspace: string, pictures: Map<number, MarkdownPicture>\): MdBlock\[\]/);
+    /export function splitMarkdownPictures\(blocks: MdBlock\[\], workspace: string, pictures: Map<number, MarkdownPicture>,\s*documentPath: string = ''\): MdBlock\[\]/);
+  assert.match(text, /resolveMobileFileLink\(raw, workspace, documentPath\)/, '第三参必须为 documentPath');
   const imports = Array.from(text.matchAll(/^import .*;$/gm), m => m[0]);
   assert.ok(imports.length === 4, '仅允许既定四个导入');
   for (const line of imports) {
@@ -46,6 +57,14 @@ function verify(text) {
     const snapshot = JSON.stringify(source);
     const pictures = new Map();
     const blocks = splitMarkdownPictures(source, workspace, pictures);
+    assert.equal(JSON.stringify(source), snapshot, '不得修改输入块或块内文本');
+    return { source, blocks, pictures, entries: Array.from(pictures.entries()) };
+  };
+  const runDoc = (input, documentPath, workspace = WS) => {
+    const source = Array.isArray(input) ? input : parseMarkdown(input);
+    const snapshot = JSON.stringify(source);
+    const pictures = new Map();
+    const blocks = splitMarkdownPictures(source, workspace, pictures, documentPath);
     assert.equal(JSON.stringify(source), snapshot, '不得修改输入块或块内文本');
     return { source, blocks, pictures, entries: Array.from(pictures.entries()) };
   };
@@ -339,6 +358,163 @@ function verify(text) {
   assert.ok(cappedTexts.includes('![p16][d16]'), '超限引用原样保留');
   assert.ok(cappedTexts.includes('[d16]: p16.png'), '超限引用的定义保留');
   count++;
+
+  // 第四参数 documentPath：默认空值保持消息路径；第三参全链路透传
+  const defaultPhrase = '前 ![a](./img/a.png) 后\n\n![图][id]\n\n[id]: img/b.png';
+  const omitted = run(defaultPhrase);
+  const explicitEmpty = runDoc(defaultPhrase, '');
+  eq(explicitEmpty.blocks.map(b => b.text), JSON.parse(JSON.stringify(omitted.blocks.map(b => b.text))),
+    '显式空文档路径应与默认一致');
+  eq(explicitEmpty.entries, JSON.parse(JSON.stringify(omitted.entries)), '显式空文档路径应保持消息路径解析');
+  assert.equal(splitMarkdownPictures([], WS, new Map(), '').length, 0);
+  assert.equal(splitMarkdownPictures([], WS, new Map(), 'docs/guide.md').length, 0);
+  count++;
+
+  // 解析器调用监视：第四参必须作为第三参逐次传给 resolveMobileFileLink
+  const spyCalls = [];
+  const spied = loadImage(text, { spy: spyCalls });
+  const spyRun = (input, documentPath, workspace = WS) => {
+    spyCalls.length = 0;
+    const source = spied.parseMarkdown(input);
+    const snapshot = JSON.stringify(source);
+    const pictures = new Map();
+    const blocks = spied.splitMarkdownPictures(source, workspace, pictures, documentPath);
+    assert.equal(JSON.stringify(source), snapshot, '不得修改输入块或块内文本');
+    return { blocks, pictures, calls: spyCalls.slice() };
+  };
+  const spyDefault = spyRun('![a](./img/a.png)', undefined);
+  assert.deepEqual(spyDefault.calls, [['./img/a.png', WS, '']], '缺省第四参应为空串');
+  assert.equal(spyDefault.pictures.size, 1);
+  const spyDoc = spyRun('![a](./img/a.png)', 'docs/guide.md');
+  assert.deepEqual(spyDoc.calls, [['./img/a.png', WS, 'docs/guide.md']], '内联相对图片应透传文档路径');
+  assert.equal(spyDoc.pictures.size, 1);
+  const spyRef = spyRun('![图][id]\n\n[id]: <img/a.png> "标题"', 'docs/readme.md');
+  assert.deepEqual(spyRef.calls, [['img/a.png', WS, 'docs/readme.md']], '引用式定义目标应透传文档路径');
+  assert.equal(spyRef.pictures.size, 1);
+  const spyShortcut = spyRun('![图]\n\n[图]: ./img/a.png', 'docs/readme.md');
+  assert.deepEqual(spyShortcut.calls, [['./img/a.png', WS, 'docs/readme.md']], '快捷引用定义目标应透传文档路径');
+  assert.equal(spyShortcut.pictures.size, 1);
+  const spyRescan = spyRun('前 ![图][id]\n[id]: ./img/a.png\n后', 'docs/readme.md');
+  assert.equal(spyRescan.pictures.size, 1, '同段定义移除后仍应渲染图片');
+  assert.ok(spyRescan.calls.length >= 2, '同段移除定义后应重扫');
+  for (const call of spyRescan.calls) {
+    assert.equal(call[2], 'docs/readme.md', '重扫也必须透传文档路径');
+  }
+  count++;
+  for (const url of ['https://e.test/a.png', 'http://e.test/a.png', '<https://e.test/a.png>', '//e.test/a.png',
+    'data:image/png;base64,AAAA', 'file:///etc/a.png', 'javascript:alert(1)/a.png', '\\\\host\\share\\a.png']) {
+    const r = spyRun('![x](' + url + ')', 'docs/readme.md');
+    assert.equal(r.pictures.size, 0, '文档模式仍拒绝非法目标: ' + url);
+    assert.equal(r.calls.length, 0, '非法目标不应到达解析器: ' + url);
+  }
+  count++;
+
+  // 真实文档相对路径解析：验证常见相对图片与引用式、安全限制、上限与失败回退
+  const docCalls = [];
+  const docImage = loadImage(text, { spy: docCalls });
+  const docRun = (input, documentPath, workspace = WS) => {
+    docCalls.length = 0;
+    const source = Array.isArray(input) ? input : docImage.parseMarkdown(input);
+    const snapshot = JSON.stringify(source);
+    const pictures = new Map();
+    const blocks = docImage.splitMarkdownPictures(source, workspace, pictures, documentPath);
+    assert.equal(JSON.stringify(source), snapshot, '不得修改输入块或块内文本');
+    return { source, blocks, pictures, entries: Array.from(pictures.entries()), calls: docCalls.slice() };
+  };
+  const docOnly = (input, expected, documentPath = 'docs/guide.md') => {
+    const r = docRun(input, documentPath);
+    assert.equal(r.blocks.length, 1, '应为单个图片块: ' + input);
+    eq(pic(r, 0), expected, input + ' @ ' + documentPath);
+    assert.strictEqual(r.pictures.size, 1, '应拆分一张图片: ' + input);
+    assert.ok(r.calls.length >= 1, '应调用解析器: ' + input);
+    for (const call of r.calls) {
+      assert.equal(call[2], documentPath, '每次解析都应透传文档路径');
+    }
+    return r;
+  };
+  const docUntouched = (input, documentPath, label = input) => {
+    const r = docRun(input, documentPath);
+    assert.equal(r.pictures.size, 0, '不应拆分: ' + label);
+    assert.equal(r.blocks, r.source, '原样返回原数组: ' + label);
+    return r;
+  };
+
+  // 常见相对图片：同目录、子目录、父目录、根目录文档、空格、转义与编码
+  docOnly('![a](./img/a.png)', { path: 'docs/img/a.png', alt: 'a' });
+  docOnly('![b](img/b.jpg)', { path: 'docs/img/b.jpg', alt: 'b' });
+  docOnly('![c](../assets/c.png)', { path: 'docs/assets/c.png', alt: 'c' }, 'docs/sub/guide.md');
+  docOnly('![c](../../a.png)', { path: 'a.png', alt: 'c' }, 'docs/sub/guide.md');
+  docOnly('![d](<./img/my pic.png> "标题")', { path: 'docs/img/my pic.png', alt: 'd' });
+  docOnly('![e](./img/a%20b.png)', { path: 'docs/img/a b.png', alt: 'e' });
+  docOnly('![f](./img/a\\(1\\).png)', { path: 'docs/img/a(1).png', alt: 'f' });
+  docOnly('![r](img/a.png)', { path: 'img/a.png', alt: 'r' }, 'README.md');
+  // 引用式图片：完整、折叠、快捷、尖括号加标题、标签规范化与转义
+  docOnly('![图][id]\n\n[id]: ./img/a.png', { path: 'docs/img/a.png', alt: '图' }, 'docs/readme.md');
+  docOnly('![图][]\n\n[图]: img/a.png', { path: 'docs/img/a.png', alt: '图' }, 'docs/readme.md');
+  docOnly('![图]\n\n[图]: <./img/a b.png> \'标题\'', { path: 'docs/img/a b.png', alt: '图' }, 'docs/readme.md');
+  docOnly('![图][id]\n\n[id]: ../assets/a.png', { path: 'docs/assets/a.png', alt: '图' }, 'docs/sub/readme.md');
+  docOnly('![图][id]\n\n[id]: ./img/a\\(1\\).png', { path: 'docs/img/a(1).png', alt: '图' }, 'docs/readme.md');
+  docOnly('![图][My ID]\n\n[ my id ]: ./img/a.png', { path: 'docs/img/a.png', alt: '图' }, 'docs/readme.md');
+  const docInlineDef = docRun('前 ![图][id]\n[id]: ./img/a.png\n后', 'docs/readme.md');
+  eq(docInlineDef.blocks.map(b => b.text), ['前 ', '', '\n后']);
+  eq(pic(docInlineDef, 1), { path: 'docs/img/a.png', alt: '图' });
+  assert.ok(docInlineDef.calls.length >= 2, '同段定义移除后应重扫');
+  for (const call of docInlineDef.calls) {
+    assert.equal(call[2], 'docs/readme.md', '重扫也必须透传文档路径');
+  }
+  count++;
+
+  // 显式空串与 Windows 工作区
+  const docEmpty = docRun('![a](./img/a.png)', '');
+  eq(pic(docEmpty, 0), { path: 'img/a.png', alt: 'a' });
+  assert.deepEqual(docEmpty.calls, [['./img/a.png', WS, '']], '显式空串应作为空文档路径透传');
+  const winDoc = docRun('![w](./img/a.png)', 'docs/guide.md', WIN);
+  eq(pic(winDoc, 0), { path: 'docs/img/a.png', alt: 'w' });
+  assert.deepEqual(winDoc.calls, [['./img/a.png', WIN, 'docs/guide.md']]);
+  count++;
+
+  // 文档模式保持原有安全限制、保护逻辑与失败回退
+  for (const url of ['https://e.test/a.png', 'http://e.test/a.png', '<https://e.test/a.png>', '//e.test/a.png',
+    'data:image/png;base64,AAAA', 'file:///etc/a.png', 'javascript:alert(1)/a.png', '\\\\host\\share\\a.png']) {
+    const r = docRun('![x](' + url + ')', 'docs/readme.md');
+    assert.equal(r.pictures.size, 0, '文档模式仍拒绝非法目标: ' + url);
+    assert.equal(r.blocks, r.source, '原样返回原数组: ' + url);
+    assert.equal(r.calls.length, 0, '非法目标不应到达解析器: ' + url);
+  }
+  const docFail = docUntouched('![x](../../outside.png)', 'docs/guide.md', '文档模式越界回退');
+  assert.ok(docFail.calls.length >= 1, '越界应由解析器判定');
+  docUntouched('![图][pic]\n\n[pic]: ../../outside.png', 'docs/readme.md', '引用式越界回退');
+  docUntouched('![x](img/a.png)', '../outside.md', '非法文档路径不拆分');
+  docUntouched('![x](img/a.png#L2)', 'docs/guide.md', '带行号仍拒绝');
+  docUntouched('![x](img/a.svg)', 'docs/guide.md', '扩展名白名单仍生效');
+  assert.equal(docRun('![x](img/a.svg)', 'docs/guide.md').calls.length, 1, '先解析再检查扩展名');
+  docUntouched('![y][missing]\n\n中的文字', 'docs/guide.md', '缺失引用定义');
+  docUntouched('[![a](img/a.png)](https://e.test)', 'docs/readme.md', '链接包裹图片');
+  docUntouched('\x60![a](img/a.png)\x60', 'docs/readme.md', '行内代码');
+  docUntouched('| 项 | 图 |\n| --- | --- |\n| a | ![x](img/a.png) |', 'docs/readme.md', '表格');
+  const docAlt = docOnly('![图\u202Eevil](./img/a.png)', { path: 'docs/img/a.png', alt: '图evil' });
+  assert.ok(!docAlt.pictures.get(0).alt.includes('\u202E'));
+  count++;
+
+  // 文档模式下上限与长度限制不变
+  const docHuge = 'a'.repeat(32769) + '![x](img/a.png)';
+  const docHugeRun = docRun(docHuge, 'docs/readme.md');
+  assert.equal(docHugeRun.pictures.size, 0);
+  assert.equal(docHugeRun.blocks, docHugeRun.source);
+  assert.equal(docHugeRun.calls.length, 0);
+  const docMany = docRun(Array.from({ length: 17 }, (_, i) => '![p' + i + '](img/p' + i + '.png)').join('\n\n'), 'docs/readme.md');
+  assert.equal(docMany.pictures.size, 16);
+  eq(Array.from(docMany.pictures.keys()), Array.from({ length: 16 }, (_, i) => i));
+  assert.equal(docMany.blocks.length, 17);
+  assert.equal(docMany.blocks[16], docMany.source[16], '超限段落保持原对象');
+  assert.equal(docMany.blocks[16].text, '![p16](img/p16.png)');
+  assert.equal(docMany.calls.length, 16, '文档模式仍限制解析次数');
+  const docOne = docRun(Array.from({ length: 20 }, (_, i) => '![p' + i + '](img/p' + i + '.png)').join(''), 'docs/readme.md');
+  assert.equal(docOne.pictures.size, 16);
+  assert.equal(docOne.blocks.length, 17);
+  assert.equal(docOne.blocks[16].text, Array.from({ length: 4 }, (_, i) => '![p' + (i + 16) + '](img/p' + (i + 16) + '.png)').join(''));
+  assert.equal(docOne.calls.length, 16, '单段超限只解析上限数量');
+  count++;
   return count;
 }
 
@@ -371,7 +547,17 @@ if (process.argv.includes('--self-test')) {
       "const key: string = markdownLabelKey(explicit);"],
     ['if (parsed.ref.length > 0) {', 'if (false) {'],
     ['raw = text.substring(destStart, destEnd);\n            end = t + 1;',
-      'raw = text.substring(destStart, destEnd);\n            end = -1;']
+      'raw = text.substring(destStart, destEnd);\n            end = -1;'],
+    ['const link = resolveMobileFileLink(raw, workspace, documentPath);',
+      'const link = resolveMobileFileLink(raw, workspace);'],
+    ["documentPath: string = ''", "documentPath: string = 'docs/readme.md'"],
+    ['path = resolvePicture(definition.dest, workspace, documentPath);',
+      "path = resolvePicture(definition.dest, workspace, '');"],
+    ['path = resolvePicture(parsed.raw, workspace, documentPath);',
+      "path = resolvePicture(parsed.raw, workspace, '');"],
+    ['protectedKeys, documentPath);', 'protectedKeys);'],
+    ['definitions, new Map<string, boolean>(), documentPath);',
+      'definitions, new Map<string, boolean>());']
   ];
   for (const [from, to] of mutations) {
     assert.equal(imageSource.split(from).length, 2, '变异锚点必须唯一: ' + from);
