@@ -1367,6 +1367,19 @@ async function verify(clientSource, muxSource) {
     assert.equal(h.terminal.transcriptRuns().map(r=>r.text).join(''),h.terminal.transcript());
     await h.terminal.stop();
   }
+  {
+    const {terminal,open,baseline} = mock(code);
+    const sink=await open();
+    sink.onItem({...baseline,screen:'',info:{...baseline.info,cols:10,rows:8}});
+    const tail='1234567890NOTAREALKEY';
+    sink.onItem({type:'output',sequence:41,data:'sk-dummy\x1b[31m'+tail});
+    assert.equal(terminal.transcript(),'sk-dummy'+'*'.repeat(tail.length));
+    sink.onItem({type:'output',sequence:42,data:'\x1b[2Fupdated:'});
+    const masked='updated:'+'*'.repeat(tail.length);
+    assert.equal(terminal.transcript(),masked,'mask survives soft wrap and overwrite of the secret prefix');
+    assert.equal(terminal.transcriptRuns().map(r=>r.text).join(''),masked);
+    await terminal.stop();
+  }
   // 环境 scrollback 控制回放缓冲：0 与正整数按 scrollback + 屏幕行数限量，未提供沿用 24576 字符。
   const scrollbackLine = (prefix, index, width = 60) =>
     (prefix + String(index).padStart(4, '0') + ':').padEnd(width, 'x');

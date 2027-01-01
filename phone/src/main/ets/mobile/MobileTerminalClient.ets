@@ -126,8 +126,10 @@ class MobileTerminalOutput {
   private charLimit: number = OUTPUT_LIMIT;
   private scrollback: number = -1;
   private screenRows: number = 0;
-  // Absolute newline offsets avoid rescanning the transcript for each output frame.
+  // Absolute last offsets: a hard break points at LF, a soft one at the preceding unit.
   private breaks: number[] = [];
+  private soft: boolean[] = [];
+  private tailWidth: number = 0;
   private breakHead: number = 0;
   private base: number = 0;
 
@@ -152,7 +154,7 @@ class MobileTerminalOutput {
   private trim(drop: number = 0): void {
     const text: string = this.text;
     let shift: number = Math.max(drop, text.length - this.charLimit);
-    if (this.scrollback >= 0) {
+    if (this.scrollback >= 0 && this.screenRows > 0) {
       // The final (possibly empty) cursor line also occupies a screen row.
       const limit: number = Math.min(SCROLLBACK_LINE_LIMIT, this.scrollback + Math.max(1, this.screenRows));
       const lastDropped: number = this.breaks.length - limit;
@@ -169,6 +171,7 @@ class MobileTerminalOutput {
     if (this.cursor >= 0 && shift > lineStart) {
       this.cursor = Math.max(0, this.cursor - this.endColumn(text.slice(lineStart, shift), 0, 0));
     }
+    if (shift > this.rowStart(this.breaks.length)) this.tailWidth = -1;
     this.base += shift;
     while (this.breakHead < this.breaks.length && this.breaks[this.breakHead] < this.base) {
       this.breakHead++;
@@ -176,6 +179,7 @@ class MobileTerminalOutput {
     this.up = Math.min(this.up, this.breaks.length - this.breakHead);
     if (this.breakHead > 1024) {
       this.breaks.splice(0, this.breakHead);
+      this.soft.splice(0, this.breakHead);
       this.breakHead = 0;
     }
     while (this.ink.length > 1 && this.ink[1].start <= shift) { this.ink.shift(); }
@@ -233,12 +237,126 @@ class MobileTerminalOutput {
   }
 
   setColumns(columns: number): void {
-    if (Number.isSafeInteger(columns) && columns >= 2) this.columns = Math.min(4096, columns);
+    if (!Number.isSafeInteger(columns) || columns < 2) return;
+    const width = Math.min(4096, columns);
+    if (width === this.columns) return;
+    this.columns = width;
+    if (!this.text.length) return;
+    // Preserve the cursor's cell offset within its logical line when the grid changes.
+    const active = this.breaks.length - this.up;
+    let first = active;
+    while (first > this.breakHead && this.soft[first - 1]) first--;
+    const start = this.rowStart(first);
+    let offset = this.cursor;
+    if (offset >= 0) {
+      for (let i = first; i < active; i++) {
+        offset += this.endColumn(this.text.slice(this.rowStart(i), this.rowEnd(i, this.text.length)), 0, 0);
+      }
+    }
+    if (offset >= 0) this.cursor = Math.min(offset, width);
+    this.breaks = [];
+    this.soft = [];
+    this.breakHead = 0;
+    let pos = 0;
+    let target = 0;
+    let column = 0;
+    for (let i = 0; i < this.text.length; i++) {
+      if (i === start) target = this.breaks.length;
+      const cp = this.text.codePointAt(i) ?? 0;
+      if (cp === 10) {
+        this.addBreak(i, false);
+        column = 0;
+        pos = 0;
+        continue;
+      }
+      let size = this.cellWidth(cp, column);
+      if (column + size > width) {
+        this.addBreak(i, true);
+        if (offset >= 0 && target === this.breaks.length - 1 && i > start && offset >= pos) {
+          target++;
+          this.cursor = Math.min(width, offset - pos);
+        }
+        column = 0;
+        size = this.cellWidth(cp, column);
+      }
+      column += size;
+      pos += size;
+      if (cp > 0xffff) i++;
+    }
+    if (start === this.text.length) target = this.breaks.length;
+    this.tailWidth = column;
+    this.up = offset < 0 ? 0 : Math.min(this.viewportRows() - 1, this.breaks.length - target);
+    this.trim();
+  }
+
+  // All indexes refer to the unbroken UTF-16 transcript. Soft rows occupy no
+  // separator in it, so find, copy and quote can span a wrap without extra LF.
+  private addBreak(next: number, soft: boolean): void {
+    this.breaks.push(this.base + next - (soft ? 1 : 0));
+    this.soft.push(soft);
+  }
+
+  private hardBreak(text: string, index: number): string {
+    if (index < this.breakHead || !this.soft[index]) return text;
+    const end = this.rowEnd(index, text.length);
+    const safe = maskedDisplay(text);
+    this.spliceInk(end, end, 1, true);
+    this.soft[index] = false;
+    this.shiftBreaks(index, 1);
+    return safe.slice(0, end) + '\n' + safe.slice(end);
+  }
+
+  private wrap(text: string): string {
+    if (this.up === 0) {
+      this.addBreak(text.length, true);
+      this.cursor = -1;
+      this.tailWidth = 0;
+      return text;
+    }
+    const index = this.breaks.length - this.up;
+    if (!this.soft[index]) {
+      const end = this.rowEnd(index, text.length);
+      this.spliceInk(end, end + 1, 0, true);
+      text = text.slice(0, end) + text.slice(end + 1);
+      this.soft[index] = true;
+      this.shiftBreaks(index, -1);
+    }
+    this.up--;
+    this.cursor = 0;
+    return text;
+  }
+
+  private writeRun(text: string, run: string): string {
+    let column = this.columnAtCursor(text);
+    let start = 0;
+    for (let i = 0; i < run.length; i++) {
+      const cp = run.codePointAt(i) ?? 0;
+      let size = this.cellWidth(cp, column);
+      if (column + size > this.columns) {
+        if (i > start) text = this.writePart(text, run.slice(start, i), column);
+        // A double-cell glyph cannot occupy just the last cell.
+        if (column < this.columns && this.cursor >= 0) text = this.overwrite(text, '', 0);
+        text = this.wrap(text);
+        column = 0;
+        start = i;
+        size = this.cellWidth(cp, 0);
+      }
+      column += size;
+      if (cp > 0xffff) i++;
+    }
+    return this.writePart(text, run.slice(start), column);
+  }
+
+  private writePart(text: string, run: string, end: number): string {
+    if (this.cursor >= 0) return this.overwrite(text, run);
+    if (this.dirty) this.mark(text.length);
+    this.tailWidth = end;
+    return text + run;
   }
 
   // xterm's default Unicode 6 profile treats most emoji as one cell and CJK as two.
   private cellWidth(cp: number, column: number): number {
-    if (cp === 9) return 8 - column % 8;
+    if (cp === 9) return Math.max(0, Math.min(this.columns - 1 - column, 8 - column % 8));
     if (cp < 0x0300) return 1;
     if ((cp <= 0x036f) || (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x1dc0 && cp <= 0x1dff) ||
       (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
@@ -274,13 +392,13 @@ class MobileTerminalOutput {
   }
 
   private rowEnd(index: number, length: number): number {
-    return index < this.breaks.length ? this.breaks[index] - this.base : length;
+    return index < this.breaks.length ? this.breaks[index] - this.base + (this.soft[index] ? 1 : 0) : length;
   }
 
   private columnAtCursor(text: string): number {
     if (this.cursor >= 0) return this.cursor;
-    const index = this.breaks.length - this.up;
-    return this.endColumn(text.slice(this.rowStart(index), this.rowEnd(index, text.length)), 0, 0);
+    if (this.tailWidth < 0) this.tailWidth = this.endColumn(text, this.rowStart(this.breaks.length), 0);
+    return this.tailWidth;
   }
 
   private position(text: string, command: string, amount: number, column: number): string {
@@ -296,7 +414,8 @@ class MobileTerminalOutput {
     const missing = next - this.breaks.length;
     if (missing > 0) {
       if (this.dirty) this.mark(text.length);
-      for (let i = 0; i < missing; i++) this.breaks.push(this.base + text.length + i);
+      for (let i = 0; i < missing; i++) this.addBreak(text.length + i, false);
+      this.tailWidth = 0;
       text += '\n'.repeat(missing);
     }
     this.up = this.breaks.length - next;
@@ -309,9 +428,13 @@ class MobileTerminalOutput {
     const start = this.rowStart(first);
     const end = this.rowEnd(last, text.length);
     const size = last - first;
-    if (end - start === size) return text;
+    if (end === start && !size) return text;
     this.spliceInk(start, end, size, end < text.length);
-    for (let i = first; i < last; i++) this.breaks[i] = this.base + start + i - first;
+    for (let i = first; i < last; i++) {
+      this.breaks[i] = this.base + start + i - first;
+      this.soft[i] = false;
+    }
+    if (last === this.breaks.length) this.tailWidth = 0;
     this.shiftBreaks(last, size - (end - start));
     return text.slice(0, start) + '\n'.repeat(size) + text.slice(end);
   }
@@ -342,6 +465,7 @@ class MobileTerminalOutput {
       return;
     }
     if (this.cursor < 0) this.cursor = this.columnAtCursor(text);
+    if (this.cursor >= this.columns) this.cursor = this.columns - 1;
     this.cursor = command === 'D' ? Math.max(0, this.cursor - count) :
       Math.min(this.columns - 1, this.cursor + count);
   }
@@ -374,10 +498,18 @@ class MobileTerminalOutput {
   // Only cursor edits enter this path. Normal appends and CRLF do not scan the line.
   private overwrite(text: string, value: string, erase: number = -1): string {
     const index = this.breaks.length - this.up;
+    if (erase === 2) text = this.hardBreak(text, index - 1);
     const base = this.rowStart(index);
     const limit = this.rowEnd(index, text.length);
     // Redact before overwriting: removing a token prefix must never expose its suffix.
-    const row = maskedDisplay(text.slice(base, limit));
+    const wrapped = this.soft[index] || (index > this.breakHead && this.soft[index - 1]);
+    if (wrapped) {
+      const first = base === 0 ? 0 : text.lastIndexOf('\n', base - 1) + 1;
+      const after = text.indexOf('\n', limit);
+      const last = after < 0 ? text.length : after;
+      text = text.slice(0, first) + maskedDisplay(text.slice(first, last)) + text.slice(last);
+    }
+    const row = wrapped ? text.slice(base, limit) : maskedDisplay(text.slice(base, limit));
     if (this.cursor < 0) {
       if (erase === 0) return text;
       this.cursor = this.endColumn(row, 0, 0);
@@ -418,7 +550,20 @@ class MobileTerminalOutput {
     }
     this.spliceInk(base + start, base + end, replacement.length, suffix || this.up > 0);
     this.shiftBreaks(index, replacement.length - (end - start));
-    return text.slice(0, base) + row.slice(0, start) + replacement + row.slice(end) + text.slice(limit);
+    if (this.up === 0) this.tailWidth = this.cursor < 0 ? right : -1;
+    const result = text.slice(0, base) + row.slice(0, start) + replacement + row.slice(end) + text.slice(limit);
+    // A double-cell glyph wraps with one unused cell on the preceding row.
+    // Once edited to a narrow character, ArkUI would otherwise pull it back.
+    if (start === 0 && index > this.breakHead && this.soft[index - 1] && replacement.length &&
+      this.cellWidth(replacement.codePointAt(0) ?? 0, 0) === 1) {
+      const previous = text.slice(this.rowStart(index - 1), base);
+      if (this.endColumn(previous, 0, 0) === this.columns - 1) {
+        this.spliceInk(base, base, 1, true);
+        this.shiftBreaks(index - 1, 1);
+        return result.slice(0, base) + ' ' + result.slice(base);
+      }
+    }
+    return result;
   }
 
   append(chunk: string): void {
@@ -463,12 +608,14 @@ class MobileTerminalOutput {
         this.cursor = 0;
       } else if (ch === '\n') {
         if (this.up > 0) {
+          text = this.hardBreak(text, this.breaks.length - this.up);
           this.up--;
           this.cursor = 0;
           continue;
         }
         if (this.dirty) { this.mark(text.length); }
-        this.breaks.push(this.base + text.length);
+        this.addBreak(text.length, false);
+        this.tailWidth = 0;
         text += '\n';
         this.cursor = -1;
       } else if (ch === '\b') {
@@ -480,13 +627,7 @@ class MobileTerminalOutput {
           if ((next < 32 && next !== 9) || next === 127) break;
           i++;
         }
-        const run = input.slice(start, i + 1);
-        if (this.cursor >= 0) {
-          text = this.overwrite(text, run);
-        } else {
-          if (this.dirty) this.mark(text.length);
-          text += run;
-        }
+        text = this.writeRun(text, input.slice(start, i + 1));
       }
     }
     this.visibleText = undefined;
@@ -505,6 +646,8 @@ class MobileTerminalOutput {
     this.visibleText = undefined;
     this.text = '';
     this.breaks = [];
+    this.soft = [];
+    this.tailWidth = 0;
     this.breakHead = 0;
     this.base = 0;
   }

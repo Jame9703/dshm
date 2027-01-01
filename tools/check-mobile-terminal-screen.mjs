@@ -243,6 +243,86 @@ const tests = [
     o.append(ESC+'[H');o.setRows(2);o.append('Z');
     assert.ok(o.display().startsWith(EMOJI+'ABC原稿\nZ'));
   }],
+  ['pending margin and wide glyphs preserve logical lines', ({Output}) => {
+    function layout(data) {
+      const o = new Output(30, 4);
+      o.setColumns(6);
+      o.append(data);
+      return o;
+    }
+    const examples = [
+      ['abcdef'+CR+'X','Xbcdef'],
+      ['abcdef'+BS+'X','abcdXf'],
+      ['abcdef'+ESC+'[CX','abcdeX'],
+      ['abcdef'+ESC+'[2DX','abcXef'],
+      ['abcdef'+ESC+'[KZ','abcdefZ'],
+      ['abcdef'+CR+LF+'Z','abcdef\nZ'],
+      ['abcdefg'+CR+'Z','abcdefZ'],
+      ['abcde中123'+CR+'Z','abcde Z 123'],
+      ['abcde中123','abcde中123'],
+      ['abcde中123'+CR+ESC+'[CZ','abcde  Z123'],
+      ['abcd中Q'+BS+'Z','abcd中Z'],
+      ['abcdefghi'+ESC+'[F'+CR+LF+'Z','abcdef\nZhi'],
+      ['abcdefghi'+ESC+'[2K','abcdef\n'],
+      ['abcde'+EMOJI+'X'+CR+'Q','abcde'+EMOJI+'Q'],
+      [ESC+'[6G7A2468'+CR+'B','     7B2468'],
+      ['12345678'+ESC+'[F'+ESC+'[6GZY','12345ZY8']
+    ];
+    for (const [raw, expected] of examples) {
+      const o = layout(raw);
+      assert.equal(o.display(),expected,JSON.stringify(raw));
+      const split=layout('');
+      for(const unit of raw.split('')) split.append(unit);
+      assert.equal(split.display(),expected);
+      assert.deepEqual(split.runs(),o.runs());
+    }
+    const c = layout(ESC+'[31mabcde中A'+ESC+'[F'+ESC+'[32mX');
+    assert.equal(c.display(),'Xbcde中A');
+    assert.equal(styleAt(c,0).color,32);
+    assert.equal(styleAt(c,5).color,31);
+    assert.equal(runsText(c),c.display());
+  }],
+  ['physical scrollback and resize keep logical offsets', ({Output}) => {
+    const o = new Output(0,2);
+    o.setColumns(6);
+    o.append('abcdefghijklmn');
+    assert.equal(o.display(),'ghijklmn');
+    o.setColumns(8);
+    o.append(CR+'Z');
+    assert.equal(o.display(),'Zhijklmn');
+    o.clear();
+    o.append('first\r\n'+ESC+'[4G');
+    o.setColumns(6);
+    o.append('X');
+    assert.equal(o.display(),'first\n   X');
+    const r = new Output(5,4);
+    r.setColumns(6);
+    r.append('abcdefghi'+ESC+'[2D');
+    r.setColumns(4);
+    r.append('Q');
+    assert.equal(r.display(),'abcdefgQi');
+    r.append(ESC+'[2FZ');
+    assert.equal(r.display(),'ZbcdefgQi');
+    r.clear();
+    r.append('\n\n'+ESC+'[1;4H中');
+    assert.equal(r.display(),'中\n');
+  }],
+  // The bundled xterm-headless throws on ED1 at the bottom-right margin in these cases.
+  // Check that ED1 clears only visible cells and subsequent writes retain their full text.
+  ['bottom-right ED1 preserves scrollback and accepts new data', ({Output}) => {
+    for (const prefix of ['first\r\n中文AB\r\n😀test','line1\r\nline2\r\nline3\r\nline4\r\nline5','first\r\nsecond\r\n','一二三']) {
+      for (const value of ['X','文','😀','qr\r\nTX','']) {
+        const output = new Output(20,4);
+        output.setColumns(20);
+        output.append(prefix+ESC+'[999;999H'+ESC+'[1J');
+        const history = prefix.startsWith('line1') ? 'line1\n' : '';
+        assert.equal(output.display(),history+'\n\n\n');
+        output.append(value);
+        const remaining = output.display().slice(history.length).trimStart();
+        assert.equal(remaining,value.replaceAll('\r',''));
+      }
+    }
+  }],
   ['maskedDisplay mock is identity', ({ Output, masked }) => {
     const out = feed(Output, ['secret-token-42' + CR + 'X']);
     const before = masked.calls;
@@ -272,6 +352,11 @@ function selfTest() {
     ['this.up = this.breaks.length - next;', 'this.up = 0;'],
     ['this.shiftBreaks(index, replacement.length - (end - start));', ''],
     ['this.trim(this.rowStart(top));',''],
+    ['this.soft[index - 1] && replacement.length', 'false && replacement.length'],
+    ['this.addBreak(text.length, true);','this.addBreak(text.length, false);'],
+    ['column + size > this.columns', 'column + size >= this.columns'],
+    ['if (this.cursor >= this.columns) this.cursor = this.columns - 1;', ''],
+    ['if (start === this.text.length) target = this.breaks.length;', ''],
     ['this.cursor = 0;', 'this.cursor = -1;'],
     ["this.move(text, 'D', 1);", ''],
     ['this.overwrite(text, \'\', Number(this.params))', 'text'],
@@ -287,7 +372,7 @@ function selfTest() {
     const ctx = extract(broken);
     assert.throws(() => runSuite(ctx), assert.AssertionError, before);
   }
-  console.log('ok terminal screen self-test - 12 mutations');
+  console.log('ok terminal screen self-test - 17 mutations');
 }
 
 const ctx = extract();
