@@ -593,6 +593,12 @@ class MobileTextDraft {
   }
 }
 
+/** 目标编辑器临时草稿（仅内存、有界）：按首页/会话+主机+工作区+目标 id/revision/原始值隔离。 */
+interface MobileGoalDraftRecord {
+  text: string;
+  rounds: string;
+}
+
 @Observed
 class MobileHomeDraft extends MobileTextDraft {
   files: PickedFile[] = [];
@@ -1259,6 +1265,14 @@ export struct MobileShell {
   @State private homeGoalDraft: string = '';
   @State private sessionGoalBusy: boolean = false;
   @State private goalRoundsDraft: string = '';
+  private goalDraftCache: Map<string, MobileGoalDraftRecord> = new Map<string, MobileGoalDraftRecord>();
+  private goalDraftOrder: string[] = [];
+  private goalDraftKey: string = '';
+  private goalDraftScope: string = '';
+  private goalDraftHost: string = '';
+  private goalDraftWorkspace: string = '';
+  private goalDraftSession: string = '';
+  private goalDraftGeneration: number = -1;
   @State private planSwitchBusy: boolean = false;
   private planSwitchTicket: number = 0;
   private planSwitchTarget: boolean = false;
@@ -7222,6 +7236,12 @@ export struct MobileShell {
       this.homeInput.draftSession = '';
       this.homeDrafts.delete(this.composerHost);
       this.homeGoalDraft = '';
+      this.goalDraftKey = '';
+      this.goalDraftScope = '';
+      this.goalDraftHost = '';
+      this.goalDraftWorkspace = '';
+      this.goalDraftSession = '';
+      this.goalDraftGeneration = -1;
       this.newPermissionPreset = '';
       this.newAgentPreset = '';
       this.agentPresetDraft = undefined;
@@ -9119,6 +9139,12 @@ export struct MobileShell {
     this.goalRequest++;
     this.goalSession = '';
     this.sessionGoalBusy = false;
+    this.goalDraftKey = '';
+    this.goalDraftScope = '';
+    this.goalDraftHost = '';
+    this.goalDraftWorkspace = '';
+    this.goalDraftSession = '';
+    this.goalDraftGeneration = -1;
     this.clearSheetTouchGuard();
     this.closeAccountWeb();
     this.accountWebPresent = false;
@@ -13214,8 +13240,19 @@ export struct MobileShell {
     this.goalGeneration = this.connectGeneration;
     this.editingGoalId = this.snap.goalText ? this.snap.goalId : '';
     this.editingGoalRevision = this.snap.goalRevision;
-    this.goalRoundsDraft = this.editingGoalId && this.snap.goalMaxRounds > 0 ? String(this.snap.goalMaxRounds) : '';
-    this.homeGoalDraft = this.snap.goalText;
+    const originalRounds: string = this.editingGoalId && this.snap.goalMaxRounds > 0 ? String(this.snap.goalMaxRounds) : '';
+    const workspace: string = this.selectedSession()?.cwd ?? '';
+    this.goalDraftHost = this.activeHostId;
+    this.goalDraftWorkspace = workspace;
+    this.goalDraftSession = this.snap.selectedSessionId;
+    this.goalDraftGeneration = this.connectGeneration;
+    this.goalDraftScope = this.goalDraftScopeFor('session', this.activeHostId, workspace, this.snap.selectedSessionId);
+    this.goalDraftKey = this.goalDraftKeyFor('session', this.activeHostId, workspace, this.snap.selectedSessionId,
+      this.editingGoalId, this.editingGoalRevision, this.snap.goalText, originalRounds);
+    this.pruneGoalDrafts(this.goalDraftScope, this.goalDraftKey);
+    const saved: MobileGoalDraftRecord | undefined = this.goalDraftCache.get(this.goalDraftKey);
+    this.goalRoundsDraft = saved !== undefined ? saved.rounds : originalRounds;
+    this.homeGoalDraft = saved !== undefined ? saved.text : this.snap.goalText;
     this.showSheet('sessionGoal');
     if (this.snap.goalPhase === 'active' && !this.snap.goalActivation && this.snap.connected) {
       this.hub.refreshGoal(true).catch((_err: Object): void => {});
@@ -13324,10 +13361,16 @@ export struct MobileShell {
     return $r('app.string.mobile_goal_pause');
   }
 
+  // .52 在提高轮次上限后仍保留上次阻塞原因，直到用户主动继续。
+  private roundLimitBlock(): boolean {
+    return this.snap.goalPhase === 'blocked' &&
+      /^Goal reached its configured limit of [1-9]\d* rounds\.$/.test(this.snap.goalBlockedReason);
+  }
+
   private goalBarDetail(): string {
-    if (this.snap.goalPhase !== 'blocked') { return this.snap.goalText; }
+    if (this.snap.goalPhase !== 'blocked' || this.roundLimitBlock()) { return maskedDisplay(this.snap.goalText); }
     const reason = maskedDisplay(this.snap.goalBlockedReason).replace(/\s+/g, ' ').trim();
-    return reason || this.snap.goalText;
+    return reason || maskedDisplay(this.snap.goalText);
   }
 
   private goalBarStateLabel(): Resource {
@@ -13385,6 +13428,111 @@ export struct MobileShell {
     return hubSnap.goalId.length === 0 || hubSnap.goalId === id;
   }
 
+  private goalDraftScopeFor(kind: string, host: string, workspace: string, session: string): string {
+    return `${kind.length}:${kind}|${host.length}:${host}|${workspace.length}:${workspace}|${session.length}:${session}|`;
+  }
+
+  private goalDraftKeyFor(kind: string, host: string, workspace: string, session: string, id: string,
+    revision: number, originalText: string, originalRounds: string): string {
+    return this.goalDraftScopeFor(kind, host, workspace, session)
+      + `${id.length}:${id}|${revision}|${originalText.length}:${originalText}|${originalRounds.length}:${originalRounds}`;
+  }
+
+  private goalDraftContextCurrent(): boolean {
+    if (this.sheet === 'sessionGoal') {
+      return this.goalDraftSession.length > 0 && this.goalDraftSession === this.snap.selectedSessionId &&
+        this.goalDraftHost === this.activeHostId && this.goalDraftGeneration === this.connectGeneration &&
+        this.goalDraftWorkspace === (this.selectedSession()?.cwd ?? '');
+    }
+    if (this.sheet === 'goal') {
+      return this.goalDraftHost === this.activeHostId &&
+        this.goalDraftWorkspace === (this.selectedWorkspacePath ?? '');
+    }
+    return false;
+  }
+
+  private rememberGoalDraft(key: string, text: string, rounds: string): void {
+    if (key.length === 0) { return; }
+    const record: MobileGoalDraftRecord = { text: text, rounds: rounds };
+    this.goalDraftCache.delete(key);
+    this.goalDraftCache.set(key, record);
+    const existing: number = this.goalDraftOrder.indexOf(key);
+    if (existing >= 0) { this.goalDraftOrder.splice(existing, 1); }
+    this.goalDraftOrder.push(key);
+    // 仅内存、有界：超出上限淘汰最久未更新的临时草稿。
+    while (this.goalDraftOrder.length > 24) {
+      const oldest: string = this.goalDraftOrder.shift() ?? '';
+      if (oldest.length > 0) { this.goalDraftCache.delete(oldest); }
+    }
+  }
+
+  private forgetGoalDraft(key: string): void {
+    if (key.length === 0) { return; }
+    this.goalDraftCache.delete(key);
+    const index: number = this.goalDraftOrder.indexOf(key);
+    if (index >= 0) { this.goalDraftOrder.splice(index, 1); }
+  }
+
+  private forgetGoalDraftsInScope(scope: string): void {
+    if (scope.length === 0) { return; }
+    for (let i: number = this.goalDraftOrder.length - 1; i >= 0; i--) {
+      if (this.goalDraftOrder[i].indexOf(scope) === 0) { this.forgetGoalDraft(this.goalDraftOrder[i]); }
+    }
+  }
+
+  private pruneGoalDrafts(scope: string, keepKey: string): void {
+    if (scope.length === 0) { return; }
+    for (let i: number = this.goalDraftOrder.length - 1; i >= 0; i--) {
+      const key: string = this.goalDraftOrder[i];
+      if (key.indexOf(scope) === 0 && key !== keepKey) { this.forgetGoalDraft(key); }
+    }
+  }
+
+  private goalDraftUnsaved(): boolean {
+    if (this.sheet === 'goal') {
+      const savedRounds: string = this.homeInput.goalRounds > 0 ? String(this.homeInput.goalRounds) : '';
+      return this.homeGoalDraft !== this.homeInput.goal || this.goalRoundsDraft !== savedRounds;
+    }
+    if (this.sheet !== 'sessionGoal') { return false; }
+    if (this.editingGoalId.length > 0) { return this.goalDraftChanged(); }
+    return this.homeGoalDraft !== this.snap.goalText || this.goalRoundsDraft.length > 0;
+  }
+
+  private captureGoalDraft(): void {
+    if (this.goalDraftKey.length === 0 || !this.goalDraftContextCurrent()) { return; }
+    if (!this.goalDraftUnsaved()) {
+      this.forgetGoalDraft(this.goalDraftKey);
+      return;
+    }
+    this.rememberGoalDraft(this.goalDraftKey, this.homeGoalDraft, this.goalRoundsDraft);
+  }
+
+  private updateGoalDraftText(value: string): void {
+    this.homeGoalDraft = value;
+    this.captureGoalDraft();
+  }
+
+  private updateGoalDraftRounds(value: string): void {
+    this.goalRoundsDraft = value;
+    this.captureGoalDraft();
+  }
+
+  private discardGoalDraft(): void {
+    if (!this.goalDiscardEnabled() || !this.goalDraftContextCurrent()) { return; }
+    if (this.sheet === 'goal') {
+      this.goalRoundsDraft = this.homeInput.goalRounds > 0 ? String(this.homeInput.goalRounds) : '';
+      this.homeGoalDraft = this.homeInput.goal;
+    } else {
+      this.goalRoundsDraft = this.editingGoalId && this.snap.goalMaxRounds > 0 ? String(this.snap.goalMaxRounds) : '';
+      this.homeGoalDraft = this.snap.goalText;
+    }
+    this.forgetGoalDraft(this.goalDraftKey);
+  }
+
+  private goalDiscardEnabled(): boolean {
+    return (this.sheet === 'goal' || this.sheet === 'sessionGoal') && !this.goalEditorBusy() && !this.goalEditorLocked();
+  }
+
   private goalDraftChanged(): boolean {
     return !!this.editingGoalId && (this.homeGoalDraft.trim() !== this.snap.goalText.trim() ||
       Number(this.goalRoundsDraft) !== this.snap.goalMaxRounds);
@@ -13417,6 +13565,7 @@ export struct MobileShell {
       live.goalPhase !== this.snap.goalPhase || live.goalActivation !== this.snap.goalActivation) { return; }
     // Budget edits are local until Save. Resuming always remains a separate action.
     this.goalRoundsDraft = String(live.goalRoundsStarted + 1);
+    this.captureGoalDraft();
   }
 
   private goalRoundsValid(): boolean {
@@ -13430,9 +13579,10 @@ export struct MobileShell {
 
   private async submitSessionGoal(operation: string = 'save'): Promise<void> {
     const request: number = this.goalRequest;
+    const draftScope: string = this.goalDraftScope;
     const objective: string = this.homeGoalDraft.trim();
     if (this.sessionGoalBusy || this.goalTogglePending() || this.goalWriteBlocked()
-      || this.goalEditorStale() || operation === 'resume' && this.goalExhausted()
+      || (this.goalDraftKey && !this.goalDraftContextCurrent()) || this.goalEditorStale() || operation === 'resume' && this.goalExhausted()
       || (this.editingGoalId.length > 0 && (operation === 'save') !== this.goalDraftChanged())
       || operation === 'save' && (!objective || !this.goalRoundsValid())) {
       return;
@@ -13483,6 +13633,7 @@ export struct MobileShell {
         this.getUIContext().getPromptAction().showToast({ message: error });
         return;
       }
+      this.forgetGoalDraftsInScope(draftScope);
       this.closeSheet();
       this.hub.refreshGoal().catch((_err: Object) => {});
     } catch (e) {
@@ -13554,16 +13705,29 @@ export struct MobileShell {
   private openHomeGoalEditor(): void {
     this.notice = '';
     this.editingGoalId = '';
-    this.goalRoundsDraft = this.homeInput.goalRounds > 0 ? String(this.homeInput.goalRounds) : '';
-    this.homeGoalDraft = this.homeInput.goal;
+    const workspace: string = this.selectedWorkspacePath ?? '';
+    const originalRounds: string = this.homeInput.goalRounds > 0 ? String(this.homeInput.goalRounds) : '';
+    this.goalDraftHost = this.activeHostId;
+    this.goalDraftWorkspace = workspace;
+    this.goalDraftSession = '';
+    this.goalDraftGeneration = this.connectGeneration;
+    this.goalDraftScope = this.goalDraftScopeFor('home', this.activeHostId, workspace, '');
+    this.goalDraftKey = this.goalDraftKeyFor('home', this.activeHostId, workspace, '', '', 0,
+      this.homeInput.goal, originalRounds);
+    this.pruneGoalDrafts(this.goalDraftScope, this.goalDraftKey);
+    const saved: MobileGoalDraftRecord | undefined = this.goalDraftCache.get(this.goalDraftKey);
+    this.goalRoundsDraft = saved !== undefined ? saved.rounds : originalRounds;
+    this.homeGoalDraft = saved !== undefined ? saved.text : this.homeInput.goal;
     this.showSheet('goal');
   }
 
   private submitHomeGoal(): void {
+    if (this.goalDraftKey && !this.goalDraftContextCurrent()) { return; }
     const text: string = this.homeGoalDraft.trim();
     if (text.length === 0) {
       return;
     }
+    this.forgetGoalDraftsInScope(this.goalDraftScope);
     this.homeInput.goalRounds = Number(this.goalRoundsDraft);
     this.homeInput.goal = text;
     this.homeGoalDraft = '';
@@ -13572,6 +13736,9 @@ export struct MobileShell {
   }
 
   private clearHomeGoal(): void {
+    const workspace: string = this.selectedWorkspacePath ?? '';
+    const host: string = this.activeHostId;
+    this.forgetGoalDraftsInScope(this.goalDraftScopeFor('home', host, workspace, ''));
     this.homeInput.goalRounds = 0;
     this.homeInput.goal = '';
     this.homeGoalDraft = '';
@@ -22913,6 +23080,8 @@ export struct MobileShell {
     if (this.goalEditorStale()) {
       return $r('app.string.mobile_goal_changed');
     }
+    if (this.goalExhausted()) { return $r('app.string.mobile_goal_limit_reached'); }
+    if (this.roundLimitBlock()) { return $r('app.string.mobile_goal_ready'); }
     if (this.snap.goalPhase === 'blocked') {
       return $r('app.string.mobile_goal_blocked');
     }
@@ -27174,6 +27343,7 @@ export struct MobileShell {
         .padding(14)
         .layoutWeight(1)
         .width('100%')
+        .onChange((value: string): void => { this.updateGoalDraftText(value); })
 
       Row({ space: 12 }) {
         Text($r('app.string.mobile_goal_rounds'))
@@ -27191,7 +27361,7 @@ export struct MobileShell {
           .height(40)
           .backgroundColor(Light.SURFACE_ALT)
           .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked())
-          .onChange((value: string): void => { this.goalRoundsDraft = value; })
+          .onChange((value: string): void => { this.updateGoalDraftRounds(value); })
       }
       .width('100%')
       if (this.goalEditorLocked()) {
@@ -27204,7 +27374,7 @@ export struct MobileShell {
           .fontSize(12)
           .fontColor(Light.DANGER)
           .width('100%')
-      } else if (this.editingGoalId && !this.goalDraftChanged() && (this.goalExhausted() || this.snap.goalBlockedReason)) {
+      } else if (this.editingGoalId && (this.goalExhausted() || (this.snap.goalBlockedReason && !this.roundLimitBlock()))) {
         Text(this.goalExhausted() ? $r('app.string.mobile_goal_add_hint') : maskedDisplay(this.snap.goalBlockedReason))
           .fontSize(13).lineHeight(18).fontColor(Light.TEXT_SECONDARY).maxLines(2).width('100%')
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -27243,32 +27413,47 @@ export struct MobileShell {
         }
       } else {
         MobileSheetActions({ actionHeight: 50 }) {
-          Button() {
-            Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.checkmark'))
+          Row({ space: 10 }) {
+            if (this.goalDraftUnsaved()) {
+              Button($r('app.string.mobile_goal_discard'))
+                .height(50)
                 .fontSize(15)
-                .fontColor([this.materialSupported ? Color.White : Light.ON_ACCENT])
-              Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
+                .fontWeight(500)
+                .fontColor(this.materialSupported ? Light.TEXT_SECONDARY : Light.TEXT)
+                .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+                .layoutWeight(1)
+                .enabled(this.goalDiscardEnabled())
+                .onClick((): void => { this.discardGoalDraft(); })
             }
-            .height('100%')
-            .alignItems(VerticalAlign.Center)
+            Button() {
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(15)
+                  .fontColor([this.materialSupported ? Color.White : Light.ON_ACCENT])
+                Text(this.editingGoalId ? $r('app.string.mobile_goal_update') : $r('app.string.mobile_goal_set'))
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(this.materialSupported ? Color.White : Light.ON_ACCENT)
+              }
+              .height('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+            .height(50)
+            .layoutWeight(this.goalDraftUnsaved() ? 2 : 1)
+            .padding(0)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+            .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+            .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
+            .onClick(() => {
+              if (this.sheet === 'sessionGoal') {
+                this.submitSessionGoal().catch((_err: Object) => {});
+              } else {
+                this.submitHomeGoal();
+              }
+            })
           }
-          .height(50)
           .width('100%')
-          .padding(0)
-          .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
-          .enabled(!this.goalEditorBusy() && !this.goalEditorStale() && !this.goalEditorLocked() && this.homeGoalDraft.trim().length > 0 && this.goalRoundsValid())
-          .onClick(() => {
-            if (this.sheet === 'sessionGoal') {
-              this.submitSessionGoal().catch((_err: Object) => {});
-            } else {
-              this.submitHomeGoal();
-            }
-          })
         }
       }
     }

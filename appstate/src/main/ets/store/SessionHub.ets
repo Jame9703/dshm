@@ -1614,6 +1614,8 @@ export class SessionHub {
   private readonly emptyFileTree: FileNode[] = [];
   /** 目标与计划的值由 SessionActivity 按会话及投影序号维护。 */
   private goalNote: string = '';
+  /** 每次 CONNECTED 递增；旧连接的读写回包不得覆盖新连接或新目标。 */
+  private goalConnection: number = 0;
   /** 消息级反馈（E253：`messageFeedback/list`；按 messageId 查） */
   private feedbackRows: FeedbackRow[] = [];
   private feedbackFor: string = '';
@@ -1929,6 +1931,10 @@ export class SessionHub {
       this.everLive = true;
       this.clearGrace();
       this.record('connection connected');
+      // Every CONNECTED is a new Host connection: replies from the previous
+      // connection must not overwrite this connection's activation or goal.
+      this.goalConnection = (this.goalConnection ?? 0) + 1;
+      this.activity.goalReadId++;
       if (this.backgroundJobs !== undefined && this.unaryReady) {
         this.watchBackgroundJobs(this.selectedSessionId, true);
       }
@@ -1944,8 +1950,9 @@ export class SessionHub {
       if (this.selectedSessionId.length > 0) {
         // Activation belongs to the Host process. A new connection may point
         // at a restarted Host with the same durable goal ID and revision.
-        if (this.unaryReady && this.activity.goalPhase === 'active' && this.activity.goalId) {
-          this.activity.goalReadId++;
+        // The handshake may emit CONNECTED before unaryReady is set; clear the
+        // old activation now and let notify confirm it once activation is ready.
+        if (this.activity.goalPhase === 'active' && this.activity.goalId) {
           this.activity.goalActivation = '';
           this.activity.goalActivationNeeded = true;
           // notify coalesces the read and defers it while a goal write is in flight.
@@ -7109,6 +7116,7 @@ export class SessionHub {
     const agent: string = this.selectedSessionId;
     const owner: SessionActivity = this.activity;
     const host: number = this.hostRevision;
+    const connection: number = this.goalConnection ?? 0;
     if (!this.unaryReady) {
       return noticeWith('offline', 'action', endpoint);
     }
@@ -7144,6 +7152,11 @@ export class SessionHub {
       const result: RpcResult = await this.conn.call(endpoint, args);
       if (host !== this.hostRevision || owner !== this.activity || agent !== this.selectedSessionId) {
         return notice('goal.needs-session');
+      }
+      if (connection !== (this.goalConnection ?? 0)) {
+        // A previous connection's write reply must not overwrite the new
+        // connection; its pending activation confirmation runs in finally.
+        return notice('goal.failed');
       }
       owner.goalReadId++;
       if (!result.ok) {

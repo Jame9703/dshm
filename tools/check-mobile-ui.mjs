@@ -233,8 +233,8 @@ function conversationChecks(page) {
       && banner.includes('Text(this.goalBarDetail())') && banner.includes('this.openSessionGoalEditor()')
       && get('goalBarDetail').includes("this.snap.goalPhase!=='blocked'")
       && get('goalBarDetail').includes('maskedDisplay(this.snap.goalBlockedReason)')
-      && get('goalBarDetail').includes('returnreason||this.snap.goalText;')
-      && get('openSessionGoalEditor').includes('this.homeGoalDraft=this.snap.goalText')
+      && get('goalBarDetail').includes('returnreason||maskedDisplay(this.snap.goalText);')
+      && get('openSessionGoalEditor').includes('this.homeGoalDraft=saved!==undefined?saved.text:this.snap.goalText')
       && get('planEnabled').includes('this.snap.planPending?!this.snap.planActive:this.snap.planActive')
       && get('togglePlan').includes("this.hub.executeCommand(wanted?'/plan':'/planoff')")
       && get('goalStripHeight').includes("(this.snap.goalText.length>0&&this.snap.goalPhase!=='complete')||this.planEnabled()")
@@ -768,7 +768,7 @@ if (process.argv.includes('--self-test')) {
     ['this.ConversationGoalBanner()', ''],
     ['Text(this.goalBarDetail())', 'Text("")'],
     ['const reason = maskedDisplay(this.snap.goalBlockedReason)', 'const reason = this.snap.goalBlockedReason'],
-    ['this.homeGoalDraft = this.snap.goalText;', 'this.homeGoalDraft = "";'],
+    ['this.homeGoalDraft = saved !== undefined ? saved.text : this.snap.goalText;', 'this.homeGoalDraft = saved !== undefined ? saved.text : "";'],
     ["wanted ? '/plan' : '/plan off'", "'/plan'"],
     ["this.openCaptureTools(true)", "this.openCaptureTools(false)"],
     ["this.onComposerChip('terminal')", "this.onComposerChip('files')"],

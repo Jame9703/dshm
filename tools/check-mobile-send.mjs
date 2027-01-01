@@ -55,7 +55,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     'browseReference', 'requestReferenceSuggestions', 'refreshSuggestionsOnDraft',
     'findSuggestionCommand', 'pickSuggestion', 'isAvailableSkillToken',
     'safeWorkspaceDocument', 'documentPrompt', 'userSelectionMenu', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
-    'stillSendingHome', 'quickSend', 'submitHome', 'submitHomeGoal', 'clearHomeGoal', 'releaseHistoryImage', 'dismissHistoryImage'];
+    'stillSendingHome', 'quickSend', 'submitHome', 'submitHomeGoal', 'clearHomeGoal', 'goalDraftScopeFor', 'forgetGoalDraftsInScope', 'forgetGoalDraft', 'releaseHistoryImage', 'dismissHistoryImage'];
   const shellMap = new Map();
   const fixtureSkip = new Set(['flushSnapshotNow', 'beginDetailOpen', 'closeSheet', 'showSheet', 'openModelSheet',
     'openSessionExport', 'openPermissionSheet', 'prepareWorkspaceForNewSession', 'scrollConversationToBottomNow',
@@ -206,6 +206,7 @@ function fixture(classes) {
     expandedReasons: [], expandedTools: [], sessionDrafts: new Map(), homeDrafts: new Map(), selectedWorkspacePath: 'workspace',
     cancelComposerFocusRestore() {}, dictation: undefined, dictationTargetHome: false, dictationPermissionBusy: false,
     dictationPermissionHome: false, dictationActive() { return false; }, cancelDictation() { this.dictationTargetHome = false; },
+    goalDraftScope: '', goalDraftCache: new Map(), goalDraftOrder: [],
     editorRevision: 0, sessionHasText: false, sessionInput: new classes.MobileTextDraft(), homeInput: new classes.MobileHomeDraft(),
     composerEditorCacheRaw: '', composerEditorCache: undefined, composerSelectionStart: -1, composerSelectionEnd: -1,
     keyboardOpen: false, imeUnderlayHeight: 0, detailComposerHeight: 0, conversationEditorExtra: 0,

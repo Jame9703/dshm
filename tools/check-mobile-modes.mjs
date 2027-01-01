@@ -56,6 +56,7 @@ function fixture(classes) {
   const api = Object.assign(new classes.Hub(), {
     scheduleListeners:new Set(),
     activity: new classes.SessionActivity(), controlReady: true, unaryReady: true, hostRevision: 1,
+    goalConnection: 0, goalNote: '',
     selectedSessionId: 'A', mobileHostId: 'local', attachmentList: [], attachmentRevision: 0,
     parkedAttachments: new Map(), record() {}, notify() {},
     conn: { async call(endpoint, args) {
@@ -115,6 +116,136 @@ async function verify(service, model) {
     await new Promise(setImmediate);
     assert.equal(calls.length,1);
   }
+  // Handshake CONNECTED arrives before unaryReady: clear old process activation immediately,
+  // then confirm once after activation; repeated notify must coalesce.
+  {
+    const { api, calls, replies } = fixture(classes);
+    const owner = api.activity;
+    owner.setGoal(goal(7, 'active', 'armed'));
+    let reopened = 0;
+    Object.assign(api, {
+      clearGrace() {}, refreshSessions() {}, reopenSelectedFollow() { reopened++; },
+      notify() { api.confirmGoalActivation(); }
+    });
+    api.unaryReady = false;
+    api.handleConnectionState('connected', '');
+    assert.equal(owner.goalActivation, '', '握手 CONNECTED 必须先清除旧进程激活');
+    assert.equal(owner.goalActivationNeeded, true);
+    assert.equal(reopened, 1);
+    assert.equal(calls.length, 0, '握手阶段不读取 goals/get');
+    api.notify();
+    api.notify();
+    assert.equal(calls.length, 0);
+    assert.equal(owner.goalActivationNeeded, true, '激活前不得消费待确认标记');
+    api.unaryReady = true;
+    replies.push(ok(goal(7, 'active', 'disarmed')));
+    api.notify();
+    api.notify();
+    assert.equal(calls.length, 1, '激活后合并为一次确认读取');
+    await new Promise(setImmediate);
+    assert.equal(owner.goalActivation, 'disarmed');
+    assert.equal(owner.goalActivationNeeded, false);
+    assert.equal(calls.length, 1);
+  }
+  // Confirmation failure must stop automatic retries but still allow manual refresh.
+  {
+    const { api, calls, replies } = fixture(classes);
+    const owner = api.activity;
+    owner.setGoal(goal(7, 'active', 'armed'));
+    Object.assign(api, { clearGrace() {}, refreshSessions() {}, reopenSelectedFollow() {},
+      notify() { api.confirmGoalActivation(); } });
+    api.unaryReady = false;
+    api.handleConnectionState('connected', '');
+    api.unaryReady = true;
+    replies.push({ ok: false, error: { code: 'carrier/timeout', message: '读取超时' } });
+    api.notify();
+    assert.equal(calls.length, 1);
+    await new Promise(setImmediate);
+    assert.equal(owner.goalActivation, '');
+    assert.equal(owner.goalActivationNeeded, false);
+    api.notify();
+    api.notify();
+    await Promise.resolve();
+    assert.equal(calls.length, 1, '确认失败后不得自动循环重读');
+    assert.match(api.goalNote, /目标读取失败/);
+    replies.push(ok(goal(7, 'active', 'armed')));
+    const manual = api.refreshGoal();
+    assert.equal(calls.length, 2, '手动刷新仍可重试');
+    await manual;
+    assert.equal(owner.goalActivation, 'armed');
+    assert.equal(owner.goalActivationNeeded, false);
+    assert.equal(api.goalNote, '');
+  }
+  // Replies from a previous connection must not overwrite the new connection.
+  for (const stale of [ok(goal(7, 'active', 'armed')),
+    { ok: false, error: { code: 'carrier/timeout', message: '旧连接超时' } }]) {
+    const { api, calls, replies } = fixture(classes);
+    const owner = api.activity;
+    owner.setGoal(goal(7, 'active', 'armed'));
+    Object.assign(api, { clearGrace() {}, refreshSessions() {}, reopenSelectedFollow() {},
+      notify() { api.confirmGoalActivation(); } });
+    api.unaryReady = true;
+    const oldRead = Promise.withResolvers();
+    replies.push(oldRead.promise);
+    const old = api.refreshGoal();
+    assert.equal(calls.length, 1);
+    api.unaryReady = false;
+    api.handleConnectionState('connected', '');
+    assert.equal(owner.goalActivation, '');
+    assert.equal(owner.goalActivationNeeded, true);
+    assert.equal(calls.length, 1, '握手中旧回包先到也不发起读取');
+    oldRead.resolve(stale);
+    await old;
+    assert.equal(owner.goalActivation, '', '旧连接回包不能覆盖新连接激活态');
+    assert.equal(api.goalNote, '', '旧连接失败也不能覆盖新连接提示');
+    assert.equal(owner.goalActivationNeeded, true);
+    api.unaryReady = true;
+    const fresh = Promise.withResolvers();
+    replies.push(fresh.promise);
+    api.notify();
+    assert.equal(calls.length, 2, '激活后发起新连接的确认读取');
+    fresh.resolve(ok(goal(7, 'active', 'disarmed')));
+    await new Promise(setImmediate);
+    assert.equal(owner.goalActivation, 'disarmed');
+    assert.equal(api.goalNote, '');
+    assert.equal(calls.length, 2);
+  }
+  // Write reply from the old connection must not overwrite the new connection.
+  {
+    const { api, calls, replies } = fixture(classes);
+    const owner = api.activity;
+    owner.setGoal(goal(5, 'active', 'armed'));
+    Object.assign(api, { clearGrace() {}, refreshSessions() {}, reopenSelectedFollow() {},
+      notify() { api.confirmGoalActivation(); } });
+    const edit = Promise.withResolvers();
+    replies.push(edit.promise);
+    const writing = api.editGoal('新目标', 'g', 5, 9);
+    assert.equal(calls.length, 1);
+    api.unaryReady = false;
+    api.handleConnectionState('connected', '');
+    assert.equal(owner.goalActivation, '', '重连并发写时先清除旧激活');
+    assert.equal(owner.goalActivationNeeded, true);
+    assert.equal(calls.length, 1, '写入在途时确认读取延后');
+    edit.resolve(ok(goal(6, 'active', 'armed')));
+    assert.notEqual((await writing).code, 'goal.edited', '旧连接的写入回执不得当作成功覆盖新连接');
+    assert.equal(owner.goalRevision, 5, '旧写回包不能覆盖新连接目标');
+    assert.equal(owner.goalText, '任务5');
+    assert.equal(owner.goalActivation, '');
+    assert.equal(owner.goalActivationNeeded, true);
+    assert.equal(calls.length, 1);
+    api.unaryReady = true;
+    const confirm = Promise.withResolvers();
+    replies.push(confirm.promise);
+    api.notify();
+    assert.equal(calls.length, 2, '写结束后补一次新连接确认');
+    confirm.resolve(ok(goal(6, 'active', 'disarmed')));
+    await new Promise(setImmediate);
+    assert.equal(owner.goalRevision, 6);
+    assert.equal(owner.goalText, '任务6');
+    assert.equal(owner.goalActivation, 'disarmed');
+    assert.equal(owner.goalActivationNeeded, false);
+    assert.equal(calls.length, 2);
+  }
   // Reopening can project an older revision than the current goals/get reply.
   for (const phase of ['paused','blocked','complete','active']) {
     const { api, calls, replies } = fixture(classes);
@@ -131,7 +262,8 @@ async function verify(service, model) {
     assert.equal(calls.length,1);
   }
   for (const value of [null, {...goal(9),id:'other'}, goal(6), {...goal(9),objective:''},
-    {...goal(9),activation:'invalid'}, {...goal(9),roundsStarted:10}, {...goal(9),goal:goal(12)}]) {
+    {...goal(9),activation:'invalid'}, {...goal(9),roundsStarted:10}, {...goal(9),goal:goal(12)},
+    {...goal(9),maxGoalRounds:0}, {...goal(9),maxGoalRounds:1.5}, {...goal(9),maxGoalRounds:-1}]) {
     const { api, replies } = fixture(classes);
     const a = api.activity;
     a.setGoal({goal:goal(7),roundsStarted:2});
@@ -427,6 +559,8 @@ if (process.argv.includes('--self-test')) {
   }
   for (const [from, to] of [
     ['this.activity.goalActivationNeeded = true;', 'this.activity.goalActivationNeeded = false;'],
+    ['this.activity.goalReadId++;', ''],
+    ['connection !== (this.goalConnection ?? 0)', 'false'],
     ["origin === 'tool-goal'", "origin === 'user'"],
     ["origin === 'goal' && getString(source, 'goalId')", "origin === 'goal'"],
     ['owner.goalRevision !== revision', 'false'],

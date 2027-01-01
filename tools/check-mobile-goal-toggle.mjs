@@ -22,12 +22,15 @@ const compact = text => text.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').re
 
 const methodNames = [
   'archiveBlockStateFor', 'goalEditorLocked', 'goalToggleVisible', 'goalHasRoundLimit', 'goalProgressText', 'goalExhausted', 'canResumeGoal',
-  'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'goalBarDetail', 'goalToggleLabel',
+  'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'roundLimitBlock', 'goalBarDetail', 'goalToggleLabel',
   'goalToggleHint', 'goalWriteBlockedLocal', 'goalWriteBlocked', 'goalWriteBlockedIn', 'goalActionKeyFor',
   'goalTogglePending', 'goalToggleEnabled', 'goalContextCurrent', 'goalContextCurrentIn', 'goalRevisionNear',
   'goalTargetCurrent', 'goalTargetCurrentIn', 'goalActionStillOwned',
   'goalClearedStillOwned', 'toggleGoalFromBar', 'goalDraftChanged', 'goalRoundsValid', 'currentGoalEditor', 'submitSessionGoal',
-  'canExtendGoalDraft', 'extendGoalDraft', 'goalEditorBusy'
+  'canExtendGoalDraft', 'extendGoalDraft', 'goalEditorBusy', 'goalDraftScopeFor', 'goalDraftKeyFor',
+  'goalDraftContextCurrent', 'rememberGoalDraft', 'forgetGoalDraft', 'forgetGoalDraftsInScope', 'pruneGoalDrafts',
+  'goalDraftUnsaved', 'captureGoalDraft', 'updateGoalDraftText', 'updateGoalDraftRounds', 'discardGoalDraft',
+  'goalDiscardEnabled', 'openSessionGoalEditor', 'openHomeGoalEditor', 'submitHomeGoal', 'clearHomeGoal', 'selectedSession'
 ];
 
 function compile(source) {
@@ -54,7 +57,7 @@ function makeSnapshot(overrides = {}) {
     goalRoundsStarted: 1,
     goalMaxRounds: 5,
     attachments: [{ receiptId: 'att-1', name: 'keep.txt' }],
-    sessions: [{ id: 'A', origin: '', parentSessionId: '' }],
+    sessions: [{ id: 'A', origin: '', parentSessionId: '', cwd: '/ws' }],
     planActive: false,
     planPending: false,
     ...overrides
@@ -97,6 +100,7 @@ function fixture(Shell, options = {}) {
     },
     async editGoal(objective, id, revision, rounds) {
       calls.push(['edit', objective, id, revision, rounds]);
+      if (options.onEdit) return await options.onEdit(objective, id, revision, rounds, hubSnap);
       hubSnap.goalRevision = revision + 1;
       return { code: 'goal.edited' };
     },
@@ -129,14 +133,38 @@ function fixture(Shell, options = {}) {
     editingGoalRevision: 0,
     goalRoundsDraft: '5',
     homeGoalDraft: '目标编辑草稿',
+    homeInput: { goal: '', goalRounds: 0, plan: false, text: '', files: [] },
+    selectedWorkspacePath: '/ws',
+    goalDraftCache: new Map(),
+    goalDraftOrder: [],
+    goalDraftKey: '',
+    goalDraftScope: '',
+    goalDraftHost: '',
+    goalDraftWorkspace: '',
+    goalDraftSession: '',
+    goalDraftGeneration: -1,
     sessionInput: { text: '输入草稿', files: ['f-1'] },
     getUIContext() {
       return { getPromptAction() { return { showToast(opts) { toasts.push(opts.message); } }; } };
+    },
+    showSheet(name) {
+      ui.sheet = name;
+      ui.featureSheetVisible = true;
     },
     closeSheet() {
       closeCalls++;
       ui.sheet = '';
       ui.goalRequest++;
+      ui.goalSession = '';
+      ui.goalHost = '';
+      ui.goalGeneration = -1;
+      ui.sessionGoalBusy = false;
+      ui.goalDraftKey = '';
+      ui.goalDraftScope = '';
+      ui.goalDraftHost = '';
+      ui.goalDraftWorkspace = '';
+      ui.goalDraftSession = '';
+      ui.goalDraftGeneration = -1;
     }
   });
   return {
@@ -164,7 +192,7 @@ function openEditor(ui, operation = 'pause') {
 async function verify(source, resourceText) {
   const resources = JSON.parse(resourceText).string;
   const resourceMap = new Map(resources.map(row => [row.name, row.value]));
-  for (const name of ['mobile_goal_progress_aria', 'mobile_goal_limit_reached', 'mobile_goal_pause_pending']) {
+  for (const name of ['mobile_goal_progress_aria', 'mobile_goal_limit_reached', 'mobile_goal_pause_pending', 'mobile_goal_discard']) {
     assert.equal(typeof resourceMap.get(name), 'string', '资源缺失 ' + name);
     assert.ok(resourceMap.get(name).trim().length > 0, '资源文案为空 ' + name);
   }
@@ -207,7 +235,7 @@ async function verify(source, resourceText) {
     && !extendDraft.includes('showToast') && !/this\.hub\.(pauseGoal|resumeGoal|editGoal|createGoal|clearGoal|refreshGoal)/.test(extendDraft),
     '加轮仅改草稿，绝不自动发送、关闭或提示');
   assert.ok(sheet.includes("this.snap.goalPhase!=='complete'"), 'complete 状态需隐藏操作区');
-  assert.equal((sheet.match(/systemMaterial\(actionButtonMaterial\(/g) || []).length, 3, '编辑器操作按钮需补齐系统光感');
+  assert.equal((sheet.match(/systemMaterial\(actionButtonMaterial\(/g) || []).length, 4, '编辑器操作按钮需补齐系统光感');
   assert.equal((sheet.match(/MobileSheetActions\(/g) || []).length, 2, '目标控制和保存按钮均需底栏承载');
   assert.ok(confirmClear.includes('showAlertDialog') && confirmClear.includes("this.submitSessionGoal('clear')"),
     '清除目标仍需确认');
@@ -240,6 +268,20 @@ async function verify(source, resourceText) {
     '非目标历史行默认符号保持不变');
   assert.ok(!source.includes('goalActionPendingKey:') && !source.includes('goalActionPendingKey ='),
     '待处理键仅保留 pendingKeys');
+
+  assert.ok(sheet.includes("Button($r('app.string.mobile_goal_discard'))") && sheet.includes('this.discardGoalDraft()')
+    && sheet.includes('.enabled(this.goalDiscardEnabled())') && sheet.includes('this.goalDraftUnsaved()?2:1'),
+    '未保存时需保留沉浸光感主按钮与简洁的放弃修改按钮');
+  assert.ok(sheet.includes('this.updateGoalDraftText(') && sheet.includes('this.updateGoalDraftRounds('),
+    '目标文字与轮次输入需记录临时草稿');
+  assert.ok(source.includes('private goalDraftCache: Map<string, MobileGoalDraftRecord> = new Map<string, MobileGoalDraftRecord>();')
+    && !source.includes('@State private goalDraftCache'), '临时草稿仅存内存且不参与持久化');
+  const discardMethod = compact(method(source, 'discardGoalDraft'));
+  assert.ok(!/this\.hub\.|submitSessionGoal|submitHomeGoal|closeSheet|showToast|this\.notice/.test(discardMethod),
+    '放弃修改只恢复已保存值，不提交、不关闭、不提示');
+  const captureMethod = compact(method(source, 'captureGoalDraft'));
+  assert.ok(!/this\.hub\.|submitSessionGoal|submitHomeGoal|closeSheet|showToast/.test(captureMethod),
+    '草稿记录不得自动提交或关闭');
 
   const { Shell } = compile(source);
 
@@ -297,6 +339,16 @@ async function verify(source, resourceText) {
     assert.equal(exhausted.ui.goalToggleHint(), 'mobile_goal_exhausted');
     assert.equal(exhausted.ui.goalBarStateLabel(), 'mobile_goal_limit_reached');
     assert.equal(exhausted.ui.goalProgressText(), '5/5');
+    const capped = fixture(Shell, { snap: { goalPhase: 'blocked', goalActivation: '', goalRoundsStarted: 1,
+      goalMaxRounds: 1, goalText: 'work secret', goalBlockedReason: 'Goal reached its configured limit of 1 rounds.' } });
+    assert.equal(capped.ui.goalBarDetail(), 'work ***');
+    assert.equal(capped.ui.goalStateLabel(), 'mobile_goal_limit_reached');
+    capped.snap.goalMaxRounds = 2;
+    assert.equal(capped.ui.goalBarStateLabel(), 'mobile_goal_ready');
+    assert.equal(capped.ui.goalBarDetail(), 'work ***');
+    capped.snap.goalBlockedReason = '需要确认';
+    assert.equal(capped.ui.goalBarDetail(), '需要确认');
+    assert.equal(capped.ui.goalBarStateLabel(), 'mobile_goal_blocked');
 
     const complete = fixture(Shell, { snap: { goalPhase: 'complete', goalText: '持续推进测试目标' } });
     assert.equal(complete.ui.goalToggleVisible(), false, 'complete 隐藏');
@@ -652,6 +704,240 @@ async function verify(source, resourceText) {
     assert.equal(popup.ui.homeGoalDraft, '新浮窗草稿');
     assert.equal(popup.snap.attachments.length, 1);
   }
+
+  // 临时草稿回放：关闭重开恢复文字与轮次，按会话/版本/原始值/主机/工作区隔离，保存成功、显式清除、放弃与目标替换均清除。
+  {
+    const reopen = fixture(Shell);
+    reopen.ui.openSessionGoalEditor();
+    assert.equal(reopen.ui.sheet, 'sessionGoal');
+    assert.equal(reopen.ui.homeGoalDraft, '持续推进测试目标');
+    assert.equal(reopen.ui.goalRoundsDraft, '5');
+    assert.equal(reopen.ui.goalDraftUnsaved(), false);
+    assert.equal(reopen.ui.goalDiscardEnabled(), true);
+    reopen.ui.updateGoalDraftText('手势关闭草稿');
+    reopen.ui.updateGoalDraftRounds('7');
+    assert.equal(reopen.ui.goalDraftUnsaved(), true);
+    assert.equal(reopen.ui.goalDraftCache.size, 1);
+    reopen.ui.closeSheet();
+    assert.equal(reopen.ui.goalDraftCache.size, 1, '关闭后草稿仍保留在内存');
+    reopen.ui.openSessionGoalEditor();
+    assert.equal(reopen.ui.sheet, 'sessionGoal');
+    assert.equal(reopen.ui.homeGoalDraft, '手势关闭草稿');
+    assert.equal(reopen.ui.goalRoundsDraft, '7');
+    assert.equal(reopen.calls.length, 0, '草稿恢复不触发保存或暂停');
+    assert.equal(reopen.refreshes(), 0);
+
+    reopen.ui.closeSheet();
+    reopen.snap.goalRevision = 3;
+    reopen.ui.openSessionGoalEditor();
+    assert.equal(reopen.ui.homeGoalDraft, '持续推进测试目标', '目标版本替换后不恢复旧稿');
+    assert.equal(reopen.ui.goalRoundsDraft, '5');
+    assert.equal(reopen.ui.goalDraftCache.size, 0, '目标替换需清除旧草稿');
+
+    const byId = fixture(Shell);
+    byId.ui.openSessionGoalEditor();
+    byId.ui.updateGoalDraftText('旧目标草稿');
+    byId.ui.closeSheet();
+    byId.snap.goalId = 'g2';
+    byId.ui.openSessionGoalEditor();
+    assert.equal(byId.ui.homeGoalDraft, '持续推进测试目标', '目标标识替换后不恢复旧稿');
+    assert.equal(byId.ui.goalDraftCache.size, 0);
+
+    const byOriginal = fixture(Shell);
+    byOriginal.ui.openSessionGoalEditor();
+    byOriginal.ui.updateGoalDraftText('原值草稿');
+    byOriginal.ui.closeSheet();
+    byOriginal.snap.goalText = '服务端新正式目标';
+    byOriginal.ui.openSessionGoalEditor();
+    assert.equal(byOriginal.ui.homeGoalDraft, '服务端新正式目标', '原始值替换后不恢复旧稿');
+    assert.equal(byOriginal.ui.goalDraftCache.size, 0);
+
+    const hostSwitch = fixture(Shell);
+    hostSwitch.ui.openSessionGoalEditor();
+    hostSwitch.ui.updateGoalDraftText('主机一草稿');
+    hostSwitch.ui.activeHostId = 'h2';
+    hostSwitch.ui.composerHost = 'h2';
+    hostSwitch.ui.updateGoalDraftText('主机二误写');
+    hostSwitch.ui.activeHostId = 'h1';
+    hostSwitch.ui.composerHost = 'h1';
+    hostSwitch.ui.closeSheet();
+    hostSwitch.ui.openSessionGoalEditor();
+    assert.equal(hostSwitch.ui.homeGoalDraft, '主机一草稿', '切主机时不得写入或串用旧主机草稿');
+    hostSwitch.ui.closeSheet();
+    hostSwitch.ui.activeHostId = 'h2';
+    hostSwitch.ui.composerHost = 'h2';
+    hostSwitch.ui.openSessionGoalEditor();
+    assert.equal(hostSwitch.ui.homeGoalDraft, '持续推进测试目标', '另一主机不得恢复旧主机草稿');
+  }
+
+  // 失败保留草稿，显式保存成功才清除。
+  {
+    const failed = fixture(Shell, { onEdit: async () => ({ code: 'goal.failed', message: '版本冲突' }) });
+    failed.ui.openSessionGoalEditor();
+    failed.ui.updateGoalDraftText('失败保留草稿');
+    failed.ui.updateGoalDraftRounds('6');
+    await failed.ui.submitSessionGoal();
+    assert.deepEqual(failed.calls, [['edit', '失败保留草稿', 'g1', 2, 6]]);
+    assert.deepEqual(failed.toasts, ['版本冲突']);
+    assert.equal(failed.closeCalls(), 0);
+    assert.equal(failed.ui.goalDraftCache.size, 1, '失败不得清除草稿');
+    assert.equal(failed.ui.homeGoalDraft, '失败保留草稿');
+    assert.equal(failed.ui.goalRoundsDraft, '6');
+    failed.ui.closeSheet();
+    failed.ui.openSessionGoalEditor();
+    assert.equal(failed.ui.homeGoalDraft, '失败保留草稿', '失败关闭重开仍恢复草稿');
+    assert.equal(failed.ui.goalRoundsDraft, '6');
+
+    const saved = fixture(Shell);
+    saved.ui.openSessionGoalEditor();
+    saved.ui.updateGoalDraftText('保存成功草稿');
+    saved.ui.updateGoalDraftRounds('8');
+    await saved.ui.submitSessionGoal();
+    assert.deepEqual(saved.calls, [['edit', '保存成功草稿', 'g1', 2, 8]]);
+    assert.equal(saved.closeCalls(), 1);
+    assert.equal(saved.ui.goalDraftCache.size, 0, '保存成功需清除草稿');
+    assert.deepEqual(saved.toasts, [], '普通保存成功无需额外提示');
+    saved.ui.openSessionGoalEditor();
+    assert.equal(saved.ui.homeGoalDraft, '持续推进测试目标');
+    assert.equal(saved.ui.goalRoundsDraft, '5');
+  }
+
+  // 首页草稿：关闭重开恢复、放弃、保存、显式清除与工作区隔离。
+  {
+    const home = fixture(Shell);
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.sheet, 'goal');
+    assert.equal(home.ui.goalDraftUnsaved(), false);
+    home.ui.updateGoalDraftText('首页未保存目标');
+    home.ui.updateGoalDraftRounds('4');
+    assert.equal(home.ui.goalDraftUnsaved(), true);
+    home.ui.closeSheet();
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.homeGoalDraft, '首页未保存目标');
+    assert.equal(home.ui.goalRoundsDraft, '4');
+    home.ui.discardGoalDraft();
+    assert.equal(home.ui.homeGoalDraft, '');
+    assert.equal(home.ui.goalRoundsDraft, '');
+    assert.equal(home.ui.goalDraftCache.size, 0, '放弃修改需清除草稿');
+    assert.equal(home.ui.sheet, 'goal');
+    assert.equal(home.calls.length, 0);
+    assert.equal(home.toasts.length, 0, '放弃修改无需提示');
+    assert.equal(home.closeCalls(), 1, '放弃修改不得额外关闭浮窗');
+
+    home.ui.homeInput.goal = '已保存首页目标';
+    home.ui.homeInput.goalRounds = 2;
+    home.ui.openHomeGoalEditor();
+    home.ui.updateGoalDraftText('新首页目标');
+    home.ui.updateGoalDraftRounds('6');
+    home.ui.closeSheet();
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.homeGoalDraft, '新首页目标');
+    home.ui.submitHomeGoal();
+    assert.equal(home.ui.homeInput.goal, '新首页目标');
+    assert.equal(home.ui.homeInput.goalRounds, 6);
+    assert.equal(home.ui.goalDraftCache.size, 0, '首页保存成功需清除草稿');
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.homeGoalDraft, '新首页目标');
+    assert.equal(home.ui.goalRoundsDraft, '6');
+    assert.equal(home.ui.goalDraftUnsaved(), false);
+    home.ui.updateGoalDraftText('跨工作区草稿');
+    home.ui.closeSheet();
+    home.ui.selectedWorkspacePath = '/ws2';
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.homeGoalDraft, '新首页目标', '不同工作区不得串用首页草稿');
+    home.ui.closeSheet();
+    home.ui.selectedWorkspacePath = '/ws';
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.homeGoalDraft, '跨工作区草稿');
+    home.ui.closeSheet();
+    home.ui.clearHomeGoal();
+    assert.equal(home.ui.goalDraftCache.size, 0, '显式清除首页目标需清除草稿');
+    home.ui.openHomeGoalEditor();
+    assert.equal(home.ui.homeGoalDraft, '');
+    assert.equal(home.ui.goalRoundsDraft, '');
+  }
+
+  // 旧回包不动新稿：不同会话与首页新稿、缓存、忙碌状态均不被旧成功回包清除或关闭。
+  {
+    let releaseOld;
+    const oldPending = new Promise(resolve => { releaseOld = resolve; });
+    const stale = fixture(Shell, { onEdit: async () => await oldPending });
+    stale.ui.openSessionGoalEditor();
+    stale.ui.updateGoalDraftText('旧稿');
+    const oldSubmit = stale.ui.submitSessionGoal();
+    stale.ui.closeSheet();
+    stale.ui.openSessionGoalEditor();
+    stale.ui.updateGoalDraftText('新稿');
+    stale.ui.updateGoalDraftRounds('9');
+    assert.equal(stale.ui.goalDraftCache.size, 1);
+    releaseOld({ code: 'goal.edited' });
+    await oldSubmit;
+    assert.equal(stale.ui.sheet, 'sessionGoal', '旧回包不得关闭新浮窗');
+    assert.equal(stale.ui.homeGoalDraft, '新稿');
+    assert.equal(stale.ui.goalRoundsDraft, '9');
+    assert.equal(stale.ui.goalDraftCache.size, 1, '旧回包不得清除新稿缓存');
+    assert.equal(stale.ui.goalDraftCache.get(stale.ui.goalDraftKey).text, '新稿');
+    assert.equal(stale.ui.goalDraftCache.get(stale.ui.goalDraftKey).rounds, '9');
+    assert.equal(stale.closeCalls(), 1);
+    assert.equal(stale.refreshes(), 0);
+
+    let releaseOther;
+    const otherPending = new Promise(resolve => { releaseOther = resolve; });
+    const other = fixture(Shell, { onEdit: async () => await otherPending });
+    other.ui.openSessionGoalEditor();
+    other.ui.updateGoalDraftText('会话A旧稿');
+    const sessionSubmit = other.ui.submitSessionGoal();
+    other.ui.closeSheet();
+    other.snap.selectedSessionId = 'B';
+    other.hubSnap.selectedSessionId = 'B';
+    other.ui.openSessionGoalEditor();
+    assert.equal(other.ui.homeGoalDraft, '持续推进测试目标', '换会话不得恢复旧会话草稿');
+    other.ui.closeSheet();
+    other.ui.openHomeGoalEditor();
+    other.ui.updateGoalDraftText('首页新稿');
+    releaseOther({ code: 'goal.edited' });
+    await sessionSubmit;
+    assert.equal(other.ui.sheet, 'goal', '旧会话回包不得关闭首页浮窗');
+    assert.equal(other.ui.homeGoalDraft, '首页新稿');
+    assert.equal(other.ui.goalDraftCache.get(other.ui.goalDraftKey).text, '首页新稿');
+    assert.equal(other.closeCalls(), 2);
+    assert.equal(other.refreshes(), 0);
+    assert.deepEqual(other.toasts, []);
+  }
+
+  // 放弃修改（会话）：恢复已保存值，不碰 hub、不关闭、不提示；关闭后重开仍是已保存值。
+  {
+    const discard = fixture(Shell);
+    discard.ui.openSessionGoalEditor();
+    discard.ui.updateGoalDraftText('不要保存的目标');
+    discard.ui.updateGoalDraftRounds('11');
+    assert.equal(discard.ui.goalDraftCache.size, 1);
+    discard.ui.discardGoalDraft();
+    assert.equal(discard.ui.homeGoalDraft, '持续推进测试目标');
+    assert.equal(discard.ui.goalRoundsDraft, '5');
+    assert.equal(discard.ui.sheet, 'sessionGoal');
+    assert.equal(discard.ui.goalDraftCache.size, 0);
+    assert.equal(discard.ui.goalDraftUnsaved(), false);
+    assert.equal(discard.calls.length, 0);
+    assert.equal(discard.refreshes(), 0);
+    assert.equal(discard.closeCalls(), 0);
+    assert.deepEqual(discard.toasts, []);
+    discard.ui.closeSheet();
+    discard.ui.openSessionGoalEditor();
+    assert.equal(discard.ui.homeGoalDraft, '持续推进测试目标');
+    assert.equal(discard.ui.goalRoundsDraft, '5');
+    assert.equal(discard.ui.goalDraftCache.size, 0);
+  }
+
+  // 临时草稿内存有界：仅保留最近 24 条，超出淘汰最旧项。
+  {
+    const bounded = fixture(Shell);
+    for (let i = 0; i < 30; i++) bounded.ui.rememberGoalDraft('draft-key-' + i, '文字' + i, String(i + 1));
+    assert.equal(bounded.ui.goalDraftCache.size, 24, '临时草稿缓存必须有界');
+    assert.equal(bounded.ui.goalDraftOrder.length, 24);
+    assert.equal(bounded.ui.goalDraftCache.has('draft-key-0'), false, '最旧草稿需被淘汰');
+    assert.equal(bounded.ui.goalDraftCache.has('draft-key-29'), true);
+  }
 }
 
 const source = read(shellFile);
@@ -685,13 +971,33 @@ if (process.argv.includes('--self-test')) {
     ['    if (!this.goalTargetCurrentIn(hubSnap, session, host, generation, id, revision)) {\n      return;\n    }',
       '    if (false) {\n      return;\n    }', '快捷动作未校验新鲜目标归属'],
     ['WebUiIcon({ glyph: WebUiGlyph.GOAL, iconSize: 15, color: this.activityColor(item), strokeWidth: 1.15 })',
-      'SymbolGlyph(this.activitySymbol(item))', '目标历史行未使用 WebUI 目标图标']
+      'SymbolGlyph(this.activitySymbol(item))', '目标历史行未使用 WebUI 目标图标'],
+    ['    this.goalRoundsDraft = saved !== undefined ? saved.rounds : originalRounds;\n    this.homeGoalDraft = saved !== undefined ? saved.text : this.snap.goalText;',
+      '    this.goalRoundsDraft = originalRounds;\n    this.homeGoalDraft = this.snap.goalText;', '关闭重开未恢复会话草稿'],
+    ['    this.goalRoundsDraft = saved !== undefined ? saved.rounds : originalRounds;\n    this.homeGoalDraft = saved !== undefined ? saved.text : this.homeInput.goal;',
+      '    this.goalRoundsDraft = originalRounds;\n    this.homeGoalDraft = this.homeInput.goal;', '关闭重开未恢复首页草稿'],
+    ['      this.forgetGoalDraftsInScope(draftScope);\n      this.closeSheet();',
+      '      this.closeSheet();', '保存成功未清除会话草稿'],
+    ['    this.forgetGoalDraftsInScope(this.goalDraftScope);\n    this.homeInput.goalRounds = Number(this.goalRoundsDraft);',
+      '    this.homeInput.goalRounds = Number(this.goalRoundsDraft);', '首页保存成功未清除草稿'],
+    ['      if (error.length > 0) {\n        this.getUIContext().getPromptAction().showToast({ message: error });\n        return;\n      }\n      this.forgetGoalDraftsInScope(draftScope);',
+      '      if (error.length > 0) {\n        this.getUIContext().getPromptAction().showToast({ message: error });\n      }\n      this.forgetGoalDraftsInScope(draftScope);', '失败回包误清草稿'],
+    ['      this.homeGoalDraft = this.snap.goalText;\n    }\n    this.forgetGoalDraft(this.goalDraftKey);',
+      '      this.homeGoalDraft = this.snap.goalText;\n    }\n    this.goalDraftKey = this.goalDraftKey;', '放弃修改未清除草稿'],
+    ['        this.goalDraftHost === this.activeHostId && this.goalDraftGeneration === this.connectGeneration &&',
+      '        this.goalDraftGeneration === this.connectGeneration &&', '切主机仍写入旧主机草稿'],
+    ['    while (this.goalDraftOrder.length > 24) {', '    while (false) {', '临时草稿未限制内存上限'],
+    ['    this.pruneGoalDrafts(this.goalDraftScope, this.goalDraftKey);', '    // no prune', '目标替换未清除旧草稿'],
+    ['  private updateGoalDraftRounds(value: string): void {\n    this.goalRoundsDraft = value;\n    this.captureGoalDraft();\n  }',
+      '  private updateGoalDraftRounds(value: string): void {\n    this.goalRoundsDraft = value;\n  }', '轮次修改未记录临时草稿']
   ];
   for (const [from, to, label] of cases) {
     const mutated = source.replace(from, to);
     assert.notEqual(mutated, source, '自测变异未生效 ' + label);
     await assert.rejects(async () => { await verify(mutated, resourceText); }, assert.AssertionError, label);
   }
+  const missingDiscard = resourceText.replace('"mobile_goal_discard"', '"mobile_goal_discard_removed"');
+  await assert.rejects(async () => { await verify(source, missingDiscard); }, assert.AssertionError, '缺少放弃修改资源');
 }
 
 console.log('PASS 手机目标条快捷暂停/恢复与上限加轮草稿：冷渲染不读 hub、状态禁用、轮次进度、只读归档拦截、防抖、过期回包、浮窗保护与目标历史图标');
