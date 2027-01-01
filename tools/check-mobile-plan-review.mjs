@@ -251,7 +251,7 @@ function checkSearch(preview, reader) {
   assert.doesNotMatch(preview, /submit\(|answerQuestion|decidePending|setRemember|onAttachFile|onSaveFile/);
   assert.match(reader, /if \(this.searchOnly\) this.openFind\(\)/);
   assert.match(reader, /if \(this.searchOnly\) this.onCloseSearch\(\)/);
-  assert.match(reader, /if \(!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path &&\s+this.officeFindPath !== this.page.path\) \{\s+MobileSheetActions/);
+  assert.match(reader, /if \(!this.searchOnly && !this.page.note && !this.embeddedImage\(\) && this.pdfControlsPath !== this.page.path &&\s+this.officeFindPath !== this.page.path\) \{\s+MobileSheetActions/);
   assert.match(reader, /if \(!this\.searchOnly && !this\.pdf\(\) && !this\.office\(\) && !this\.table &&\s+\(this\.page\.previousLine !== undefined \|\| this\.page\.nextLine !== undefined\)\)/);
 }
 const preview = read('ets/mobile/MobilePlanPreview.ets');

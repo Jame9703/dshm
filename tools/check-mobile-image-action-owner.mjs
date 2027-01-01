@@ -27,7 +27,7 @@ function compact(text) {
 }
 
 function verifyStatic(source) {
-  assert.ok(source.includes("import { runImageAction } from './MobileImageActions';"),
+  assert.ok(source.includes("import { runImageAction, workspaceImageThumbnail } from './MobileImageActions';"),
     'Shell 必须从本机 MobileImageActions 导入 runImageAction');
   assert.ok(source.includes('@State private historyImageActionBusy: boolean = false;'),
     '缺少由 Shell 维护的 @State actionBusy');
@@ -44,8 +44,10 @@ function verifyStatic(source) {
     '只允许显式点击通过 onImageAction 进入宿主处理');
   assert.equal((source.match(/this\.onHistoryImageAction\(/g) || []).length, 1,
     'onHistoryImageAction 只允许在预览回调接线中调用一次');
-  assert.equal((source.match(/\brunImageAction\(/g) || []).length, 1,
-    'runImageAction 只允许在点击处理器中调用一次，禁止挂载/切图/手势自动触发');
+  assert.equal((source.match(/\brunImageAction\(/g) || []).length, 2, '历史图片和工作区图片各有一处显式 IO');
+  assert.equal((source.match(/this\.copyWorkspaceImage\(/g)||[]).length,1);
+  assert.ok(method(source,'workspaceImageHandler').includes('this.copyWorkspaceImage('));
+  assert.ok(method(source,'copyWorkspaceImage').includes("await runImageAction('copy', source, name, context, current)"));
 
   const action = method(source, 'onHistoryImageAction');
   assert.ok(!/console\.|hilog|fetch\(|http:\/\/|https:\/\/|WebSocket|requestPermissions|preferences|writeFile|appendFile|setClipboard|pasteboard|sendMessage|sendPrompt|upload/.test(action),
@@ -506,3 +508,83 @@ if (process.argv.includes('--self-test')) {
 }
 
 console.log('PASS 手机历史图片复制保存宿主：显式回调/本机上下文/忙态重入/票据与图片及来源/会话主机连接代际/四类提示与取消静默/关闭换图销毁释放/过期回包无副作用');
+async function verifyWorkspacePreview(source) {
+  const workspace = read('phone/src/main/ets/mobile/MobileWorkspace.ets');
+  const names = ['workspaceImageCurrent', 'workspaceImageOcr', 'workspaceImageHandler',
+    'copyWorkspaceImage', 'documentDraftTarget', 'panelBackStep', 'archiveBlockStateFor'];
+  const calls = [], notices = [], saves = [];
+  const PreviewKind = {IMAGE:'image'};
+  const Host = runInNewContext(stripTypeScriptTypes(['class Host {',
+    ...names.map(name => method(source,name)), '} Host'].join('\n')), {
+    PreviewKind, runImageAction(...args) {
+      const gate = Promise.withResolvers();
+      calls.push({args,gate});
+      return gate.promise;
+    }
+  });
+  const Reader=runInNewContext(stripTypeScriptTypes('class Reader {\n'+method(workspace,'embeddedImage')+'\n} Reader'),{PreviewKind});
+  const page={path:'art/preview.png',name:'preview.png',kind:'image',imageSource:SOURCE_A};
+  const view = Object.assign(new Reader(),{page});
+  assert.equal(view.embeddedImage(),true);
+  for(const key of ['sent','searchOnly','terminalSearch','imageFailed']){
+    view[key]=true;
+    assert.equal(view.embeddedImage(),false,key);
+    view[key]=false;
+  }
+  for(const patch of [{note:'error'},{kind:'binary'},{imageSource:''},{imageSource:'https://example.invalid/a'}]){
+    view.page={...page,...patch};
+    assert.equal(view.embeddedImage(),false);
+  }
+  const snap={selectedSessionId:'s',filePreview:page};
+  const live={...snap};
+  const draft={text:'existing',files:['kept']};
+  const host=Object.assign(new Host(),{sheet:'files',featureSheetVisible:true,panelPage:'',appForegroundActive:true,
+    fileOpenTicket:2,filesOwner:'a',filesGeneration:3,snap,hub:{snapshot:()=>live},sessionInput:draft,
+    messageSessionCurrent:(owner,generation)=>owner===host.filesOwner && generation===host.filesGeneration,
+    getUIContext:()=>({getHostContext:()=>({})}),saveWorkspaceOriginal:async current=>saves.push(current),
+    applyHistoryImageActionResult:status=>notices.push(status),dictationActive:()=>false,syncEditor(){},
+    editSessionInput:value=>{draft.text=value;},closeSheet(){this.sheet='';}});
+  const action=host.workspaceImageHandler(page);
+  const toggle=host.workspaceImageOcr(page);
+  const insert=host.documentDraftTarget();
+  action('other');
+  assert.equal(calls.length,0);
+  action('save');
+  assert.equal(saves[0](),true);
+  action('copy'); action('copy'); action('save');
+  assert.equal(saves.length,1);
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].args.slice(0,3),['copy',SOURCE_A,page.name]);
+  live.filePreview={...page};
+  assert.equal(calls[0].args[4](),false);
+  assert.equal(saves[0](),false);
+  calls[0].gate.resolve('copied');
+  await new Promise(setImmediate);
+  assert.deepEqual(notices,[]);
+  assert.equal(host.attachBusy,false);
+  toggle(true);
+  assert.equal(host.panelPage,'');
+  live.filePreview=page;
+  toggle(true);
+  assert.equal(host.panelPage,'fileOcr');
+  assert.equal(host.panelBackStep(),true);
+  assert.equal(host.panelPage,'');
+  assert.equal(insert(page.path,'late'),false);
+  toggle(true);
+  for(const [obj,patch] of [[live,{archivedSessionIds:['s']}],[snap,{subagentReadOnly:true}],
+    [host,{sessionInput:{}}],[host,{filesGeneration:9}],[host,{pendingSheetVisible:true}],
+    [host,{attachBusy:true}],[host,{fileOpenTicket:4}],[host,{appForegroundActive:false}]]){
+    const previous=Object.fromEntries(Object.keys(patch).map(k=>[k,obj[k]]));
+    Object.assign(obj,patch);
+    assert.equal(insert(page.path,'no'),false);
+    Object.assign(obj,previous);
+  }
+  assert.equal(insert(page.path,'  '),false);
+  assert.equal(insert(page.path,'recognized'),true);
+  assert.equal(draft.text,'existing\nrecognized');
+  assert.equal(draft.caret,draft.text.length);
+  assert.deepEqual(draft.files,['kept']);
+  assert.equal(host.sheet,'');
+  assert.equal(insert(page.path,'duplicate'),false);
+}
+await verifyWorkspacePreview(read(SHELL));

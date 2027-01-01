@@ -108,6 +108,16 @@ function verifyStatic(source) {
   assert.match(source, /imageAspect\s*=\s*[^;\n]*\.width\s*\/\s*[^;\n]*\.height/, 'imageAspect 必须取原图宽除以高');
   assert.match(source, /@Prop\s+@Watch\('onSourceChanged'\)\s+source\s*:\s*string/, 'source 需监听换图并清理 OCR 状态');
   assert.match(source, /onInsertText\s*:\s*\(text\s*:\s*string\)\s*=>\s*boolean/, 'onInsertText 回调签名必须为 (text: string) => boolean');
+  assert.match(source, /@Prop\s+readOnly\s*:\s*boolean\s*=\s*false;/, '需提供默认关闭的只读属性 readOnly');
+  assert.match(source, /@Prop\s+@Watch\('onOcrOpenChanged'\)\s+ocrOpen\s*:\s*boolean\s*=\s*false;/, 'ocrOpen 需默认 false 并监听宿主关闭');
+  assert.match(source, /onOcrChange\?:\s*\(open\s*:\s*boolean\)\s*=>\s*void/, 'onOcrChange 需为可选 (open: boolean) => void 回调');
+  assert.ok(methodBlock(source, 'startOcr').includes('if (this.actionBusy) {'), 'actionBusy 时需禁止开始 OCR');
+  assert.ok(methodBlock(source, 'insertDraft').includes('if (this.readOnly) {'), '只读模式 insertDraft 需拒绝');
+  assert.ok(source.includes("if (!this.readOnly) {\n              Button() {\n                Text($r('app.string.mobile_image_ocr_insert'))"),
+    '只读模式需隐藏插入草稿按钮');
+  assert.ok(methodBlock(source, 'onOcrOpenChanged').includes('this.backToImage();'), '宿主关闭 ocrOpen 时需返回图片清理');
+  assert.ok(!methodBlock(source, 'aboutToDisappear').includes('onOcrChange'), '消失时不得回写旧宿主');
+  assert.ok(methodBlock(source, 'onSourceChanged').includes('this.resetOcrState();'), '换图清理需保留');
 
   // OCR 只在手动点击时调用端侧 recognizeDataUrl，并传入当前态校验回调。
   assert.ok(source.includes('OcrService.recognizeDataUrl(source, (): boolean => this.isOcrCurrent(ticket, source))'),
@@ -506,6 +516,149 @@ async function verifyBehavior(js) {
     assert.equal(inst.ocrPhase, P.OCR_PHASE_READY);
     assert.equal(inst.ocrText, '可插入文本');
     assert.deepEqual(mon.toasts, ['app.string.mobile_image_ocr_insert_unavailable']);
+  }
+
+  // 8. 独立模式默认值完全兼容：只读关闭、OCR 联动关闭且无回调时不报错。
+  {
+    const { api, mon, inst } = boot();
+    const P = api;
+    assert.equal(inst.readOnly, false, '默认非只读');
+    assert.equal(inst.ocrOpen, false, '默认宿主联动关闭');
+    assert.equal(inst.onOcrChange, undefined, '独立模式可不传 onOcrChange');
+    inst.startOcr();
+    mon.calls[0].resolve(OCR_TEXT);
+    await flush();
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_READY);
+    assert.equal(inst.ocrText, OCR_TEXT);
+    mon.insertResult = true;
+    inst.insertDraft();
+    assert.equal(mon.inserts.length, 1, '独立模式保留插入草稿');
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_IDLE);
+  }
+
+  // 9. 只读模式：隐藏插入草稿并拒绝 insertDraft，但复制文字仍可用。
+  {
+    const { api, mon, inst } = boot();
+    const P = api;
+    inst.readOnly = true;
+    inst.startOcr();
+    mon.calls[0].resolve(OCR_TEXT);
+    await flush();
+    inst.copyResult();
+    assert.deepEqual(mon.copies, [OCR_TEXT], '只读模式复制文字仍可用');
+    mon.insertResult = true;
+    inst.insertDraft();
+    assert.equal(mon.inserts.length, 0, '只读模式 insertDraft 必须拒绝');
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_READY, '拒绝后保留只读预览');
+    assert.equal(inst.ocrText, OCR_TEXT);
+    inst.readOnly = false;
+    inst.insertDraft();
+    assert.equal(mon.inserts.length, 1, '解除只读后恢复插入');
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_IDLE);
+  }
+
+  // 10. 宿主联动：开始识别通知 true，返回图片/插入成功通知 false，宿主关闭清理票据且不循环。
+  {
+    const { api, mon, inst } = boot();
+    const P = api;
+    const events = [];
+    inst.onOcrChange = (open) => { events.push(open); };
+    inst.startOcr();
+    assert.deepEqual(events, [true], '点击识别开始时通知 true');
+    inst.backToImage();
+    assert.deepEqual(events, [true, false], '返回图片时通知 false');
+    inst.startOcr();
+    const first = mon.calls[1];
+    assert.equal(first.current(), true);
+    inst.ocrOpen = false;
+    inst.onOcrOpenChanged();
+    assert.equal(first.current(), false, '宿主关闭后票据立即失效');
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_IDLE);
+    assert.deepEqual(events, [true, false, true], '宿主主动关闭不回声通知，避免循环');
+    first.resolve('宿主关闭后的迟到结果');
+    await flush();
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_IDLE);
+    assert.equal(inst.ocrText, '', '宿主关闭后迟到结果不得回写');
+    inst.startOcr();
+    mon.calls[2].resolve('可清理文本');
+    await flush();
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_READY);
+    inst.ocrOpen = false;
+    inst.onOcrOpenChanged();
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_IDLE, '宿主在有结果时关闭需清理结果');
+    assert.equal(inst.ocrText, '');
+    assert.equal(inst.editing, false);
+    assert.deepEqual(events, [true, false, true, true], '有结果时宿主关闭同样不回声');
+    inst.startOcr();
+    mon.calls[3].resolve('插入成功文本');
+    await flush();
+    mon.insertResult = true;
+    inst.insertDraft();
+    assert.deepEqual(events, [true, false, true, true, true, false], '插入成功返回图片通知 false');
+
+    // 宿主回声更新自身 ocrOpen 时不触发循环。
+    let hostOpen = false;
+    const loopLog = [];
+    let watches = 0;
+    const linked = boot().inst;
+    linked.onOcrChange = (open) => {
+      loopLog.push(open);
+      if (hostOpen === open) return;
+      hostOpen = open;
+      linked.ocrOpen = open;
+      watches++;
+      linked.onOcrOpenChanged();
+    };
+    linked.startOcr();
+    assert.deepEqual(loopLog, [true], '宿主同步开启一次');
+    linked.backToImage();
+    assert.deepEqual(loopLog, [true, false], '返回图片只回落一次');
+    assert.equal(linked.ocrPhase, P.OCR_PHASE_IDLE);
+    assert.equal(watches, 2);
+
+    // 识别中宿主改为 false 时直接清理且不触发回调环。
+    const closing = boot().inst;
+    let closeEvents = 0;
+    closing.onOcrChange = () => { closeEvents++; };
+    closing.startOcr();
+    const started = closeEvents;
+    closing.ocrOpen = false;
+    closing.onOcrOpenChanged();
+    assert.equal(closeEvents, started, '宿主关闭清理不回调宿主');
+    assert.equal(closing.ocrPhase, P.OCR_PHASE_IDLE);
+
+    // 识别中重试同样保持宿主开启通知。
+    const retry = boot();
+    const retryEvents = [];
+    retry.inst.onOcrChange = (open) => { retryEvents.push(open); };
+    retry.inst.startOcr();
+    retry.mon.calls[0].reject(new Error('first'));
+    await flush();
+    retry.inst.retryOcr();
+    assert.deepEqual(retryEvents, [true, true], '重试开始仍通知 true');
+    retry.inst.backToImage();
+    assert.deepEqual(retryEvents, [true, true, false]);
+  }
+
+  // 11. actionBusy 时禁止开始 OCR 且不通知宿主；可恢复。
+  {
+    const { api, mon, inst } = boot();
+    const P = api;
+    const events = [];
+    inst.onOcrChange = (open) => { events.push(open); };
+    inst.actionBusy = true;
+    inst.startOcr();
+    assert.equal(mon.calls.length, 0, 'actionBusy 时不得调用 OCR');
+    assert.equal(inst.ocrPhase, P.OCR_PHASE_IDLE);
+    assert.equal(events.length, 0, 'actionBusy 时不得通知开启');
+    inst.retryOcr();
+    assert.equal(mon.calls.length, 0);
+    inst.actionBusy = false;
+    inst.startOcr();
+    assert.equal(mon.calls.length, 1, '忙态解除后可开始识别');
+    assert.deepEqual(events, [true]);
+    inst.aboutToDisappear();
+    assert.deepEqual(events, [true], 'disappear 不得回写旧宿主');
   }
 }
 

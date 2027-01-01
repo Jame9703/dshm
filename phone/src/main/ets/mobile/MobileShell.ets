@@ -279,7 +279,7 @@ import { MobileFileResultCard } from './MobileFileResultCard';
 import { mobileFileResult } from './MobileFileResult';
 import type { MobileFileResult, MobileFileResultRow } from './MobileFileResult';
 import { MobileHistoryImage } from './MobileHistoryImage';
-import { runImageAction } from './MobileImageActions';
+import { runImageAction, workspaceImageThumbnail } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
 import { MobileQuestionCard, questionDraftFor, reviewCallId, withdrawnDraftFor, legacyQuestionCall } from './MobileQuestionCard';
 import type { MobileQuestionDraft } from './MobileQuestionCard';
@@ -750,9 +750,9 @@ struct MobileAttachmentPreview {
         Image(this.source)
           .width(90)
           .height(90)
-          .objectFit(ImageFit.Cover)
+          .objectFit(this.source.startsWith('data:image/') ? ImageFit.Contain : ImageFit.Cover)
           .borderRadius(RADIUS_TILE)
-          .sourceSize({ width: 270, height: 270 })
+          .autoResize(true)
           .accessibilityText(this.attachmentName)
           .accessibilityDescription(this.canPreview ? localized(getContext(this), $r('app.string.mobile_draft_doc_open')) : '')
           .onClick((): void => { if (this.canPreview) { this.onPreview(); } })
@@ -9455,6 +9455,9 @@ export struct MobileShell {
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
     if (this.sheet === 'files') {
+      if (this.panelPage === 'fileOcr') {
+        return localized(getContext(this), $r('app.string.mobile_image_ocr_extract'));
+      }
       if (this.panelPage === 'fileTools') {
         return localized(getContext(this), $r('app.string.mobile_sheet_page_file_tools'));
       }
@@ -9852,6 +9855,10 @@ export struct MobileShell {
       return true;
     }
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
+      this.panelPage = '';
+      return true;
+    }
+    if (this.sheet === 'files' && this.panelPage === 'fileOcr') {
       this.panelPage = '';
       return true;
     }
@@ -12526,17 +12533,65 @@ export struct MobileShell {
     }
   }
 
+  private workspaceImageCurrent(page: FilePreview, ticket: number): boolean {
+    return this.sheet === 'files' && this.featureSheetVisible && !this.sheetDismissing && !this.pendingSheetVisible &&
+      this.appForegroundActive && this.fileOpenTicket === ticket && !page.note && !!page.imageSource &&
+      page.kind === PreviewKind.IMAGE && this.snap.filePreview === page && this.hub.snapshot().filePreview === page &&
+      this.messageSessionCurrent(this.filesOwner, this.filesGeneration);
+  }
+
+  private workspaceImageOcr(page: FilePreview): (open: boolean) => void {
+    const ticket = this.fileOpenTicket;
+    return (open: boolean): void => {
+      if (!this.workspaceImageCurrent(page, ticket) || (this.panelPage && this.panelPage !== 'fileOcr')) { return; }
+      this.panelPage = open ? 'fileOcr' : '';
+    };
+  }
+
+  private workspaceImageHandler(page: FilePreview): (action: string) => void {
+    const ticket = this.fileOpenTicket;
+    const current = (): boolean => this.workspaceImageCurrent(page, ticket) && !this.panelPage;
+    return (action: string): void => {
+      if (!current() || this.attachBusy || this.sending || this.snap.fileLoading) { return; }
+      if (action === 'save') {
+        this.saveWorkspaceOriginal(current).catch((_err: Object): void => {});
+      } else if (action === 'copy' && page.imageSource) {
+        this.copyWorkspaceImage(page.imageSource, page.name, current).catch((_err: Object): void => {});
+      }
+    };
+  }
+
+  private async copyWorkspaceImage(source: string, name: string, current: () => boolean): Promise<void> {
+    const context = this.getUIContext().getHostContext();
+    if (!context) { this.applyHistoryImageActionResult('failed'); return; }
+    this.attachBusy = true;
+    let result: string = 'failed';
+    try {
+      result = await runImageAction('copy', source, name, context, current);
+    } finally {
+      this.attachBusy = false;
+      if (current() && result !== 'cancelled') { this.applyHistoryImageActionResult(result); }
+    }
+  }
+
   private documentDraftTarget(): (path: string, text: string) => boolean {
+    const ticket = this.fileOpenTicket;
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
     const page = this.snap.filePreview;
     const draft = this.sessionInput;
     return (path: string, text: string): boolean => {
-      if (!text.trim() || !page || page.path !== path || page !== this.hub.snapshot().filePreview ||
+      const live = this.hub.snapshot();
+      if (!text.trim() || !page || page.path !== path || page !== live.filePreview || page !== this.snap.filePreview ||
+        this.sheetDismissing || this.pendingSheetVisible || this.systemPickerActive || this.homeAttachBusy ||
+        this.snap.subagentReadOnly || live.subagentReadOnly || this.archiveBlockStateFor(this.snap) !== 0 ||
+        this.archiveBlockStateFor(live) !== 0 || (page.imageSource &&
+          (this.panelPage !== 'fileOcr' || !this.workspaceImageCurrent(page, ticket))) ||
         this.sheet !== 'files' || !this.messageSessionCurrent(owner, generation) || this.sessionInput !== draft ||
         this.sending || this.attachBusy || this.dictationActive() || this.connectBusy) { return false; }
       const prefix = draft.text && !draft.text.endsWith('\n') ? draft.text + '\n' : draft.text;
       this.editSessionInput(prefix + text);
+      if (draft.text !== prefix + text) { return false; }
       draft.caret = draft.text.length;
       this.syncEditor();
       // The native editor can still report the pre-insertion line count behind a sheet.
@@ -12717,7 +12772,8 @@ export struct MobileShell {
     const generation: number = this.filesGeneration;
     const owner: string = this.filesOwner;
     if (this.sheet !== 'files' || !this.messageSessionCurrent(owner, generation) || this.attachBusy ||
-      this.sending || !page || page.note || this.snap.fileLoading) {
+      this.sending || !page || page.note || this.snap.fileLoading || this.archiveSendBlocked() ||
+      this.snap.subagentReadOnly || this.hub.snapshot().subagentReadOnly) {
       return;
     }
     // An identical path opened later belongs to a different preview and must stay open.
@@ -12728,7 +12784,7 @@ export struct MobileShell {
     const draftHost: string = this.composerHost;
     const draftSession: string = this.composerSession;
     try {
-      const result: AttachOutcome = await this.hub.attachWorkspaceFile(page.path, page.name, page.size);
+      const result: AttachOutcome = await this.hub.attachWorkspaceFile(page.path, page.name, page.size, workspaceImageThumbnail);
       if (result.ok) {
         this.noteSessionDraftAttachmentAdded(targetDraft, draftHost, draftSession);
       }
@@ -27778,6 +27834,10 @@ export struct MobileShell {
                 onFileLink: this.documentLinkHandler(this.snap.filePreview),
                 pdfOwner: JSON.stringify(['workspace', this.composerKey, this.messageWorkspace]),
                 toolsOpen: this.panelPage === 'fileTools',
+                imageOcrOpen: this.panelPage === 'fileOcr',
+                onImageOcrChange: this.workspaceImageOcr(this.snap.filePreview),
+                onWorkspaceImageAction: this.workspaceImageHandler(this.snap.filePreview),
+                readOnly: this.snap.subagentReadOnly || this.archiveBlockStateFor(this.snap) !== 0,
                 onToolsHeight: (height: number): void => {
                   if (this.sheet === 'files' && height > 0) { this.fileToolsHeight = Math.ceil(height); }
                 },
@@ -32972,6 +33032,7 @@ export struct MobileShell {
     if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {
       return Math.min(620, Math.max(242, this.terminalOptionsHeight + 136));
     }
+    if (this.sheet === 'files' && this.snap.filePreview?.imageSource) { return SheetSize.LARGE; }
     if (this.sheet === 'files' && !this.snap.filePreview && this.keyboardOpen) { return SheetSize.LARGE; }
     if (this.sheet === 'files' && this.snap.filePreview &&
       (this.keyboardOpen || /\.(docx?|pptx?|pdf|html?)$/i.test(this.snap.filePreview.name))) {

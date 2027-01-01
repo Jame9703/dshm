@@ -7798,9 +7798,11 @@ export class SessionHub {
         }
       }
       // 仅存本地预览，扫描缩略图上限 24 KiB。上传与提示词只使用原文件及回执。
+      // 原图可为任意受支持图片类型；data URI 仅接受 <=24 KiB 的 JPEG 缩略图。
       if (mediaType.startsWith('image/') && previewUri !== undefined &&
-        (previewUri.startsWith('file://') || (mediaType === 'image/jpeg' && previewUri.length <= 32791
-          && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(previewUri)))) {
+        (previewUri.startsWith('file://') || (previewUri.length <= 32791
+          && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mediaType)
+          && (previewUri.length - 23) % 4 === 0 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(previewUri)))) {
         pendingInScope.previewUri = previewUri;
       }
       const sameHost: boolean = scopeHost === this.mobileHostId;
@@ -7905,19 +7907,33 @@ export class SessionHub {
   }
 
   /** 用户在当前工作区文件树上明确选择附件。浏览范围和会话不一致时不跨会话转发。 */
-  async attachWorkspaceFile(path: string, name: string, bytes: number): Promise<AttachOutcome> {
+  async attachWorkspaceFile(path: string, name: string, bytes: number,
+    thumbnail?: (data: string, mediaType: string) => Promise<string>): Promise<AttachOutcome> {
     const browser: WorkspaceFileBrowser | undefined = this.fileBrowser;
     if (browser === undefined || browser.scope !== this.selectedSessionId || !browser.valid() ||
       (this.mobileAttachmentScoped && (browser.preview?.path !== path || browser.preview.note.length > 0))) {
       return { ok: false, name: name, reason: '请先在当前会话的工作区选择文件。' };
     }
+    const page: FilePreview | undefined = browser.preview;
+    const conn: Connection = this.conn;
+    const session: string = this.selectedSessionId;
+    const host: number = this.hostRevision;
+    const hostId: string = this.mobileHostId;
+    const epoch: number = this.connectionEpoch;
+    const owner: SessionActivity = this.activity;
+    const mobileScoped: boolean = this.mobileAttachmentScoped === true;
+    const current = (): boolean => browser === this.fileBrowser && browser.valid() &&
+      browser.preview === page && browser.scope === session && session === this.selectedSessionId &&
+      this.conn === conn && this.hostRevision === host && this.mobileHostId === hostId &&
+      this.connectionEpoch === epoch && this.activity === owner &&
+      this.mobileAttachmentScoped === mobileScoped &&
+      (!mobileScoped || (page !== undefined && page.path === path && page.note.length === 0));
     if (bytes > MAX_ATTACHMENT_BYTES) {
       return { ok: false, name: name, reason: '文件超过端侧附件上限，请改用更小的文件。' };
     }
     try {
       const content: WorkspaceBytesWire | undefined = await browser.attachment(path, name, MAX_ATTACHMENT_BYTES);
-      if (browser !== this.fileBrowser || !browser.valid() || content === undefined ||
-        (this.mobileAttachmentScoped && browser.preview?.path !== path)) {
+      if (content === undefined || !current()) {
         return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };
       }
       let actualMime: string = '';
@@ -7935,8 +7951,23 @@ export class SessionHub {
           documentPath = workspaceDocumentPath(this.selectedSessionId === browser.scope ? preview.path : '');
         }
       }
+      let previewUri: string | undefined = undefined;
+      if (thumbnail !== undefined && mobileScoped && actualMime.length > 0) {
+        try {
+          const uri: string | undefined = await thumbnail(content.data, actualMime);
+          if (typeof uri === 'string' && uri.length <= 32791 &&
+            (uri.length - 23) % 4 === 0 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(uri)) {
+            previewUri = uri;
+          }
+        } catch (err) {
+          previewUri = undefined;
+        }
+        if (!current()) {
+          return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };
+        }
+      }
       return await this.attachLocalFile(name, content.data, content.bytes, actualMime,
-        undefined, undefined, undefined, documentPath.length > 0 ? documentPath : undefined);
+        undefined, previewUri, undefined, documentPath.length > 0 ? documentPath : undefined);
     } catch (err) {
       return { ok: false, name: name, reason: '主机无法读取该文件。' };
     }

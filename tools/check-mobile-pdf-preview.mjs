@@ -521,7 +521,7 @@ function draftGuard(text) {
   let active = page, closes = 0;
   const ui = Object.assign(new Panel(), {
     snap: { filePreview: page }, hub: { snapshot: () => ({filePreview: active}) },
-    sheet: 'files', sessionInput: { text: 'original' }, messageSessionCurrent: () => true, dictationActive: () => false,
+    sheet: 'files', archiveBlockStateFor:()=>0, sessionInput: { text: 'original' }, messageSessionCurrent: () => true, dictationActive: () => false,
     editSessionInput: value => { ui.sessionInput.text = value; },
     syncEditor() {}, closeSheet() { closes++; }
   });
@@ -535,6 +535,7 @@ function draftGuard(text) {
   assert.equal(ui.sessionInput.caret, ui.sessionInput.text.length);
   ui.sessionInput = { text: '' };
   assert.equal(insert('first.pdf', 'late'), false);
+  assert.equal(ui.sessionInput.text, '', 'a stale insert must not edit the replacement draft');
   assert.equal(closes, 1);
   assert.equal(ui.sheetDraftInserted, true);
 }

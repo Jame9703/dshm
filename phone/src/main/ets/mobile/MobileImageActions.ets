@@ -10,6 +10,9 @@ import { writeExport } from './MobileSessionExport';
 const MAX_SOURCE_BYTES: number = 16 * 1024 * 1024;
 const MAX_COPY_PIXELS: number = 12000000;
 const MAX_NAME_BYTES: number = 255;
+const MAX_THUMBNAIL_SIDE: number = 256;
+const MAX_THUMBNAIL_BYTES: number = 24 * 1024;
+const THUMBNAIL_JPEG_QUALITY: number = 80;
 
 interface ImagePayload {
   mediaType: string;
@@ -366,5 +369,143 @@ export async function runImageAction(action: string, source: string, name: strin
     return await copyImage(buffer, current);
   } catch (_err) {
     return stillCurrent(current) ? 'failed' : 'cancelled';
+  }
+}
+
+function thumbnailMediaAllowed(mediaType: string): boolean {
+  return mediaType === 'image/png' || mediaType === 'image/jpeg' ||
+    mediaType === 'image/gif' || mediaType === 'image/webp' ||
+    mediaType === 'png' || mediaType === 'jpeg' ||
+    mediaType === 'gif' || mediaType === 'webp';
+}
+
+function thumbnailPayloadBytes(data: string): number {
+  if (typeof data !== 'string' || data.length === 0 || data.length % 4 !== 0) {
+    return -1;
+  }
+  let padding: number = 0;
+  if (data.endsWith('==')) {
+    padding = 2;
+  } else if (data.endsWith('=')) {
+    padding = 1;
+  }
+  const byteLength: number = (data.length / 4) * 3 - padding;
+  if (byteLength <= 0 || byteLength > MAX_SOURCE_BYTES) {
+    return -1;
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+    return -1;
+  }
+  return byteLength;
+}
+
+/** 本机 ImageKit 将纯 base64 图片解码为缩略 JPEG data URL；任何超限、损坏或异常返回空串。 */
+export async function workspaceImageThumbnail(data: string, mediaType: string): Promise<string> {
+  let source: image.ImageSource | undefined = undefined;
+  let pixelMap: image.PixelMap | undefined = undefined;
+  let packer: image.ImagePacker | undefined = undefined;
+  try {
+    if (!thumbnailMediaAllowed(mediaType)) {
+      return '';
+    }
+    const declaredBytes: number = thumbnailPayloadBytes(data);
+    if (declaredBytes < 0) {
+      return '';
+    }
+    const decoded: Uint8Array = await new util.Base64Helper().decode(data);
+    if (decoded.byteLength !== declaredBytes || decoded.byteLength <= 0) {
+      return '';
+    }
+    if (decoded.byteLength > MAX_SOURCE_BYTES) {
+      return '';
+    }
+    const backing = decoded.buffer;
+    let buffer: ArrayBuffer;
+    if (backing instanceof ArrayBuffer && decoded.byteOffset === 0 && backing.byteLength === decoded.byteLength) {
+      buffer = backing;
+    } else {
+      buffer = new ArrayBuffer(decoded.byteLength);
+      new Uint8Array(buffer).set(decoded);
+    }
+    source = image.createImageSource(buffer);
+    if (source === undefined) {
+      return '';
+    }
+    const info: image.ImageInfo = await source.getImageInfo();
+    const width: number = info.size.width;
+    const height: number = info.size.height;
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
+      return '';
+    }
+    if (width * height > MAX_COPY_PIXELS) {
+      return '';
+    }
+    const longest: number = Math.max(width, height);
+    const scale: number = longest > MAX_THUMBNAIL_SIDE ? MAX_THUMBNAIL_SIDE / longest : 1;
+    const desired: image.Size = {
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale))
+    };
+    if (desired.width > MAX_THUMBNAIL_SIDE || desired.height > MAX_THUMBNAIL_SIDE) {
+      return '';
+    }
+    const decodeOptions: image.DecodingOptions = { desiredSize: desired };
+    pixelMap = await source.createPixelMap(decodeOptions);
+    if (pixelMap === undefined) {
+      return '';
+    }
+    const actual: image.ImageInfo = await pixelMap.getImageInfo();
+    const actualWidth: number = actual.size.width;
+    const actualHeight: number = actual.size.height;
+    if (!Number.isSafeInteger(actualWidth) || !Number.isSafeInteger(actualHeight) ||
+      actualWidth <= 0 || actualHeight <= 0 ||
+      actualWidth > MAX_THUMBNAIL_SIDE || actualHeight > MAX_THUMBNAIL_SIDE ||
+      actualWidth * actualHeight > MAX_COPY_PIXELS) {
+      return '';
+    }
+    packer = image.createImagePacker();
+    if (packer === undefined) {
+      return '';
+    }
+    const packOptions: image.PackingOption = {
+      format: 'image/jpeg',
+      quality: THUMBNAIL_JPEG_QUALITY,
+      bufferSize: MAX_THUMBNAIL_BYTES + 1,
+      needsPackProperties: false
+    };
+    const encoded: ArrayBuffer = await packer.packToData(pixelMap, packOptions);
+    if (!(encoded instanceof ArrayBuffer) || encoded.byteLength <= 0 ||
+      encoded.byteLength > MAX_THUMBNAIL_BYTES) {
+      return '';
+    }
+    const base64: string = await new util.Base64Helper().encodeToString(new Uint8Array(encoded));
+    if (typeof base64 !== 'string' || base64.length === 0) {
+      return '';
+    }
+    return 'data:image/jpeg;base64,' + base64;
+  } catch (_err) {
+    return '';
+  } finally {
+    if (pixelMap !== undefined) {
+      try {
+        await pixelMap.release();
+      } catch (_err) {
+        // 已释放或失效。
+      }
+    }
+    if (packer !== undefined) {
+      try {
+        await packer.release();
+      } catch (_err) {
+        // 已释放或失效。
+      }
+    }
+    if (source !== undefined) {
+      try {
+        await source.release();
+      } catch (_err) {
+        // 已释放或失效。
+      }
+    }
   }
 }

@@ -8,6 +8,7 @@ import { fileArtwork } from './MobileFileArtwork';
 import { MobileTablePreview } from './MobileTablePreview';
 import { MobileOfficePreview } from './MobileOfficePreview';
 import { MobilePdfPreview, canShowPdf } from './MobilePdfPreview';
+import { MobileHistoryImage } from './MobileHistoryImage';
 import { FrameCallback, curves } from '@kit.ArkUI';
 import { formatBytes, NodeKind, PreviewKind } from 'appstate';
 import type { FileNode, FilePreview, WorkspaceSearchPage } from 'appstate';
@@ -556,6 +557,9 @@ export struct MobileFileReader {
   @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
+  @Prop imageOcrOpen: boolean = false;
+  onImageOcrChange: (open: boolean) => void = (_open: boolean): void => {};
+  onWorkspaceImageAction: (action: string) => void = (_action: string): void => {};
   @Prop canEditOffice: boolean = false;
   onEditOffice: (path: string) => void = (_path: string): void => {};
   onPageRequest: (line: number) => void = (_line: number): void => {};
@@ -679,6 +683,11 @@ export struct MobileFileReader {
 
   private fileToolsEnabled(): boolean {
     return !this.searchOnly && !this.sent;
+  }
+
+  private embeddedImage(): boolean {
+    return !this.sent && !this.searchOnly && !this.terminalSearch && this.page.kind === PreviewKind.IMAGE &&
+      !!this.page.imageSource?.startsWith('data:image/') && !this.imageFailed && !this.page.note;
   }
 
   private onPage(): void {
@@ -1097,6 +1106,19 @@ export struct MobileFileReader {
           (): void => { this.openFind(); })
       }
       Blank()
+      if (this.embeddedImage()) {
+        Button($r('app.string.mobile_files_attach'))
+          .fontSize(13)
+          .height(40)
+          .padding({ left: 12, right: 12 })
+          .fontColor(Light.ACCENT)
+          .backgroundColor(Color.Transparent)
+          .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+          .focusOnTouch(false)
+          .enabled(!this.loading && !this.attaching && !this.readOnly)
+          .visibility(this.readOnly ? Visibility.None : Visibility.Visible)
+          .onClick((): void => { this.onAttachFile(); })
+      }
       Button($r('app.string.mobile_file_more'))
         .fontSize(13)
         .height(40)
@@ -1116,7 +1138,7 @@ export struct MobileFileReader {
         })
     }
     .width('100%')
-    .visibility(this.finding ? Visibility.Hidden : Visibility.Visible)
+    .visibility(this.imageOcrOpen ? Visibility.None : this.finding ? Visibility.Hidden : Visibility.Visible)
   }
 
   @Builder
@@ -1281,13 +1303,26 @@ export struct MobileFileReader {
           .copyOption(CopyOptions.LocalDevice)
       }
       if (this.page.imageSource && !this.imageFailed) {
-        Image(this.page.imageSource)
-          .objectFit(ImageFit.Contain)
-          .width('100%')
-          .layoutWeight(1)
-          .borderRadius(14)
-          .autoResize(true)
-          .onError((): void => { this.imageFailed = true; })
+        if (this.embeddedImage()) {
+          MobileHistoryImage({
+            source: this.page.imageSource ?? '',
+            actionBusy: this.loading || this.attaching,
+            readOnly: this.readOnly,
+            ocrOpen: this.imageOcrOpen,
+            onOcrChange: this.onImageOcrChange,
+            onImageAction: this.onWorkspaceImageAction,
+            onInsertText: this.draftWriter(this.page.path),
+            onDecodeFailed: (): void => { this.imageFailed = true; }
+          }).width('100%').layoutWeight(1)
+        } else {
+          Image(this.page.imageSource)
+            .objectFit(ImageFit.Contain)
+            .width('100%')
+            .layoutWeight(1)
+            .borderRadius(14)
+            .autoResize(true)
+            .onError((): void => { this.imageFailed = true; })
+        }
       } else if (this.table) {
         ForEach([this.page.path], (path: string) => {
           MobileTablePreview({
@@ -1431,7 +1466,7 @@ export struct MobileFileReader {
         }
       }
       // The PDF editor owns the action row while choosing pages or extracting.
-      if (!this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path &&
+      if (!this.searchOnly && !this.page.note && !this.embeddedImage() && this.pdfControlsPath !== this.page.path &&
         this.officeFindPath !== this.page.path) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {

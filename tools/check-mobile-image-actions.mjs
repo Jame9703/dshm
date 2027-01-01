@@ -26,6 +26,7 @@ const MEDIA_CASES = [
 
 // 16MiB 边界：base64 每 4 字符为 3 字节；最后一组 'ABC=' 为 2 字节，'AB==' 为 1 字节。
 const MAX_SOURCE_BYTES = 16 * 1024 * 1024;
+const THUMBNAIL_MAX_BYTES = 24 * 1024;
 const OVER_SOURCE = 'data:image/png;base64,' + 'A'.repeat(5592405 * 4) + 'ABC=';
 const EXACT_SOURCE = 'data:image/png;base64,' + 'A'.repeat(5592405 * 4) + 'AB==';
 
@@ -35,6 +36,8 @@ assert.equal((EXACT_SOURCE.length - 'data:image/png;base64,'.length) * 3 / 4 - 2
 function verifyStatic(text) {
   assert.match(text, /export async function runImageAction\(action: string, source: string, name: string,\s*context: common\.Context, current: \(\) => boolean\): Promise<string> \{/,
     'runImageAction 导出签名必须与约定一致');
+  assert.match(text, /export async function workspaceImageThumbnail\(data: string, mediaType: string\): Promise<string> \{/,
+    'workspaceImageThumbnail 导出签名必须与约定一致');
   for (const part of [
     "import { util } from '@kit.ArkTS';",
     "import { picker } from '@kit.CoreFileKit';",
@@ -67,30 +70,66 @@ function verifyStatic(text) {
     'data:image/jpeg;base64,',
     'data:image/gif;base64,',
     'data:image/webp;base64,',
-    "'saved'", "'copied'", "'cancelled'", "'failed'", "'too-large'"
+    "'saved'", "'copied'", "'cancelled'", "'failed'", "'too-large'",
+    'MAX_THUMBNAIL_SIDE: number = 256',
+    'MAX_THUMBNAIL_BYTES: number = 24 * 1024',
+    "mediaType === 'image/png'", "mediaType === 'image/jpeg'",
+    "mediaType === 'image/gif'", "mediaType === 'image/webp'",
+    "mediaType === 'png'", "mediaType === 'jpeg'",
+    "mediaType === 'gif'", "mediaType === 'webp'",
+    'Number.isSafeInteger(width)',
+    'width * height > MAX_COPY_PIXELS',
+    'desiredSize: desired',
+    'image.createImagePacker()',
+    'packer.packToData(pixelMap, packOptions)',
+    "format: 'image/jpeg'",
+    'bufferSize: MAX_THUMBNAIL_BYTES + 1',
+    'needsPackProperties: false',
+    'encoded.byteLength > MAX_THUMBNAIL_BYTES',
+    'new util.Base64Helper().encodeToString(new Uint8Array(encoded))',
+    "return 'data:image/jpeg;base64,' + base64;",
+    'await packer.release()'
   ]) {
     assert.ok(text.includes(part), '图片操作实现缺少约定：' + part);
   }
   for (const part of ['console.', 'hilog', 'fetch(', 'http://', 'https://', 'WebSocket', 'requestPermissions',
     'preferences', 'writeFile', 'appendFile', 'fileIo', 'fs.', 'decodeSync', 'encodeToStringSync', 'setDataSync',
     'photoAccessHelper', 'persistPermission', 'unlink', 'mkdir', 'sendMessage', 'sendPrompt', 'upload',
-    'desiredSize', 'createPixelMap({', 'data.localOnly', 'data.shareOption']) {
+    'createPixelMap({', 'data.localOnly', 'data.shareOption']) {
     assert.ok(!text.includes(part), '禁止日志/网络/持久化/改权限/缩放解码：' + part);
   }
   assert.ok(!/\bany\b|\bunknown\b| as [A-Za-z]/.test(text), '遵守 ArkTS 严格子集，禁止 any/unknown/as');
   assert.ok(!/\b(?:const|let)\s*[{[]/.test(text), '禁止解构赋值');
+  const thumbStart = text.indexOf('export async function workspaceImageThumbnail(');
+  assert.ok(thumbStart > 0, '缺少缩略图导出实现');
+  const actionText = text.slice(0, thumbStart);
+  assert.ok(!actionText.includes('desiredSize') && !actionText.includes('createImagePacker'),
+    '复制/保存路径不得缩放解码或转码');
   const finallyAt = text.indexOf('} finally {');
   assert.ok(finallyAt > 0, '相册复制必须使用 finally 释放资源');
-  const tail = text.slice(finallyAt);
+  const tail = text.slice(finallyAt, thumbStart);
   assert.ok(tail.includes('await pixelMap.release()') && tail.includes('await source.release()'),
     'finally 必须释放 PixelMap 与 ImageSource');
-  assert.ok(text.indexOf('await pixelMap.release()') < text.indexOf('await source.release()'),
+  assert.ok(tail.indexOf('await pixelMap.release()') < tail.indexOf('await source.release()'),
     '先释放 PixelMap 再释放 ImageSource');
+  const thumbText = text.slice(thumbStart);
+  assert.ok(!thumbText.includes('current') && !thumbText.includes('context') && !thumbText.includes('writeExport('),
+    '缩略图不得依赖上下文、会话状态或文件写入');
+  const thumbFinally = thumbText.indexOf('} finally {');
+  assert.ok(thumbFinally > 0, '缩略图必须使用 finally 释放资源');
+  const thumbTail = thumbText.slice(thumbFinally);
+  const thumbMapRelease = thumbTail.indexOf('await pixelMap.release()');
+  const thumbPackerRelease = thumbTail.indexOf('await packer.release()');
+  const thumbSourceRelease = thumbTail.indexOf('await source.release()');
+  assert.ok(thumbMapRelease >= 0 && thumbPackerRelease > thumbMapRelease &&
+    thumbSourceRelease > thumbPackerRelease, '缩略图 finally 必须依次释放 PixelMap、ImagePacker 与 ImageSource');
+  assert.ok(thumbTail.indexOf('await packer.release()') === thumbTail.lastIndexOf('await packer.release()'),
+    'ImagePacker 不得重复释放');
 }
 
 function compile(text) {
   const code = text.replace(/^import\s[^\n]*\n/gm, '').replace(/^export\s+/gm, '');
-  return stripTypeScriptTypes(code + '\n({ runImageAction });', { mode: 'transform' });
+  return stripTypeScriptTypes(code + '\n({ runImageAction, workspaceImageThumbnail });', { mode: 'transform' });
 }
 
 function fixture(js, options = {}) {
@@ -101,6 +140,8 @@ function fixture(js, options = {}) {
     decodeCalls: 0,
     decodePayloads: [],
     decodedBuffers: [],
+    encodeCalls: 0,
+    encodedBuffers: [],
     pickerContexts: [],
     picks: [],
     uris: ['content://picker/target'],
@@ -110,10 +151,16 @@ function fixture(js, options = {}) {
     createImageSourceCalls: 0,
     createPixelMapCalls: 0,
     pixelMapArgs: [],
+    decodeOptions: [],
     sources: [],
     maps: [],
+    createImagePackerCalls: 0,
+    packCalls: 0,
+    packOptions: [],
+    packers: [],
     releasedSources: 0,
     releasedMaps: 0,
+    releasedPackers: 0,
     pasteboardData: [],
     pasteboardProperties: [],
     getPropertyCalls: 0,
@@ -126,7 +173,9 @@ function fixture(js, options = {}) {
     imageWidth: options.imageWidth === undefined ? 2 : options.imageWidth,
     imageHeight: options.imageHeight === undefined ? 2 : options.imageHeight,
     pixelWidth: options.pixelWidth === undefined ? options.imageWidth ?? 2 : options.pixelWidth,
-    pixelHeight: options.pixelHeight === undefined ? options.imageHeight ?? 2 : options.pixelHeight
+    pixelHeight: options.pixelHeight === undefined ? options.imageHeight ?? 2 : options.pixelHeight,
+    decodedWidth: options.decodedWidth,
+    decodedHeight: options.decodedHeight
   };
   const context = { label: 'local-host-context' };
   const util = {
@@ -146,6 +195,14 @@ function fixture(js, options = {}) {
           return new Uint8Array(backing, 3, decoded.byteLength);
         }
         return decoded;
+      }
+      async encodeToString(bytes) {
+        state.encodeCalls++;
+        state.encodedBuffers.push(new Uint8Array(bytes));
+        if (state.fault === 'encode') throw new Error('synthetic encode failure');
+        if (state.fault === 'encode-empty') return '';
+        if (state.fault === 'encode-null') return undefined;
+        return Buffer.from(bytes).toString('base64');
       }
     }
   };
@@ -182,6 +239,9 @@ function fixture(js, options = {}) {
         async createPixelMap(...args) {
           state.createPixelMapCalls++;
           state.pixelMapArgs.push(args.length);
+          const options = args.length > 0 ? args[0] : undefined;
+          state.decodeOptions.push(options);
+          const desiredSize = options && options.desiredSize !== undefined ? options.desiredSize : undefined;
           if (state.flipAt === 'createPixelMap') state.current = false;
           if (state.fault === 'createPixelMap') throw new Error('synthetic decode failure');
           if (state.fault === 'createPixelMap-null') return undefined;
@@ -189,6 +249,13 @@ function fixture(js, options = {}) {
             async getImageInfo() {
               if (state.flipAt === 'pixelInfo') state.current = false;
               if (state.fault === 'pixelInfo') throw new Error('synthetic pixel info failure');
+              if (state.decodedWidth !== undefined || state.decodedHeight !== undefined) {
+                return { size: { width: state.decodedWidth ?? state.pixelWidth,
+                  height: state.decodedHeight ?? state.pixelHeight } };
+              }
+              if (desiredSize !== undefined) {
+                return { size: { width: desiredSize.width, height: desiredSize.height } };
+              }
               return { size: { width: state.pixelWidth, height: state.pixelHeight } };
             },
             async release() {
@@ -208,6 +275,31 @@ function fixture(js, options = {}) {
       };
       state.sources.push(sourceHandle);
       return sourceHandle;
+    },
+    createImagePacker() {
+      state.createImagePackerCalls++;
+      if (state.fault === 'createImagePacker') throw new Error('synthetic packer failure');
+      if (state.fault === 'createImagePacker-null') return undefined;
+      const packerHandle = {
+        async packToData(map, options) {
+          state.packCalls++;
+          state.packOptions.push(JSON.parse(JSON.stringify(options)));
+          if (state.fault === 'pack') throw new Error('synthetic pack failure');
+          if (state.fault === 'pack-oversize') return new ArrayBuffer(THUMBNAIL_MAX_BYTES + 1);
+          if (state.fault === 'pack-empty') return new ArrayBuffer(0);
+          if (state.fault === 'pack-null') return undefined;
+          if (state.fault === 'pack-bad-type') return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+          if (state.fault === 'pack-limit') return new ArrayBuffer(THUMBNAIL_MAX_BYTES);
+          return Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]).buffer;
+        },
+        async release() {
+          state.releasedPackers++;
+          state.order.push('release-packer');
+          if (state.fault === 'releasePacker') throw new Error('synthetic packer release failure');
+        }
+      };
+      state.packers.push(packerHandle);
+      return packerHandle;
     }
   };
   const pasteboard = {
@@ -570,6 +662,167 @@ async function verifyBehavior(js) {
       assert.equal(env.state.releasedSources, 1, stage + ' 后必须释放 ImageSource');
     }
   }
+
+  await verifyThumbnail(js);
+}
+
+async function verifyThumbnail(js) {
+  const RAW = PNG_BYTES.toString('base64');
+  const PACKED = [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9];
+  const expectedUrl = 'data:image/jpeg;base64,' + Buffer.from(PACKED).toString('base64');
+  const rawOver = 'A'.repeat(5592405 * 4) + 'ABC=';
+  const rawExact = 'A'.repeat(5592405 * 4) + 'AB==';
+
+  // 1) 四种允许 MIME 生成 JPEG data URL，逐字节使用原图，释放全部资源且不触达其它能力。
+  for (const media of ['image/png', 'image/jpeg', 'image/gif', 'image/webp']) {
+    const env = fixture(js);
+    const result = await env.api.workspaceImageThumbnail(RAW, media);
+    assert.equal(result, expectedUrl, media + ' 应返回 JPEG data URL');
+    assert.equal(env.state.decodeCalls, 1);
+    assert.equal(env.state.decodePayloads[0], RAW, '只解码纯 base64 原文');
+    assert.equal(env.state.createImageSourceCalls, 1);
+    assert.deepEqual([...env.state.sourceBuffers[0]], [...PNG_BYTES], 'ImageSource 接收原始解码字节');
+    assert.equal(env.state.createPixelMapCalls, 1);
+    assert.equal(env.state.pixelMapArgs[0], 1, '缩略图解码必须传入解码选项');
+    const decodeOptions = JSON.parse(JSON.stringify(env.state.decodeOptions[0]));
+    assert.deepEqual(decodeOptions, { desiredSize: { width: 2, height: 2 } },
+      '小图保持原尺寸且仅设置 desiredSize');
+    assert.equal(env.state.createImagePackerCalls, 1);
+    assert.deepEqual(env.state.packOptions[0], {
+      format: 'image/jpeg', quality: 80, bufferSize: THUMBNAIL_MAX_BYTES + 1, needsPackProperties: false
+    });
+    assert.equal(env.state.encodeCalls, 1);
+    assert.deepEqual([...env.state.encodedBuffers[0]], [...Buffer.from(PACKED)], '编码输入必须是 JPEG 输出字节');
+    assert.equal(env.state.pickerContexts.length, 0, '缩略图不得拉起保存框');
+    assert.equal(env.state.writes.length, 0, '缩略图不得写文件');
+    assert.equal(env.state.pasteboardSets.length, 0, '缩略图不得写剪贴板');
+    assert.equal(env.state.pasteboardData.length, 0);
+    assert.equal(env.state.releasedMaps, 1, '必须释放 PixelMap');
+    assert.equal(env.state.releasedPackers, 1, '必须释放 ImagePacker');
+    assert.equal(env.state.releasedSources, 1, '必须释放 ImageSource');
+    assert.deepEqual(env.state.order, ['release-map', 'release-packer', 'release-source']);
+  }
+
+  // 2) 非法 MIME、带 data 前缀、非法 base64 与超过 16MiB：不进入解码与 ImageKit。
+  for (const bad of ['', 'data:image/png;base64,' + RAW, RAW + '\n', '!!!!', 'AAA', 'A===',
+    'AAAA=', 'AA=A', '====', ' ' + RAW, RAW.substring(0, RAW.length - 1)]) {
+    const env = fixture(js);
+    assert.equal(await env.api.workspaceImageThumbnail(bad, 'image/png'), '',
+      '非法数据必须返回空串：' + JSON.stringify(bad));
+    assert.equal(env.state.decodeCalls, 0, '非法数据不得解码');
+    assert.equal(env.state.createImageSourceCalls, 0);
+    assert.equal(env.state.createImagePackerCalls, 0);
+  }
+  for (const media of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'png', 'jpeg', 'gif', 'webp']) {
+    const env = fixture(js);
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, media), expectedUrl, media + ' 应识别为允许格式');
+    assert.equal(env.state.releasedMaps, 1);
+    assert.equal(env.state.releasedPackers, 1);
+    assert.equal(env.state.releasedSources, 1);
+  }
+  for (const media of ['', 'image/bmp', 'image/svg+xml', 'image/jpg', 'image/PNG', 'image/png;base64',
+    'text/plain', 'bmp', 'jpg', null, undefined]) {
+    const env = fixture(js);
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, media), '',
+      '非法 MIME 必须返回空串：' + String(media));
+    assert.equal(env.state.decodeCalls, 0, '非法 MIME 不得解码');
+    assert.equal(env.state.createImageSourceCalls, 0);
+  }
+  {
+    const env = fixture(js);
+    assert.equal(await env.api.workspaceImageThumbnail(null, 'image/png'), '', '空数据必须返回空串');
+    assert.equal(env.state.decodeCalls, 0);
+    const over = fixture(js);
+    assert.equal(await over.api.workspaceImageThumbnail(rawOver, 'image/png'), '');
+    assert.equal(over.state.decodeCalls, 0, '超过 16MiB 不得解码');
+    const exact = fixture(js, { fault: 'decode-wrong' });
+    assert.equal(await exact.api.workspaceImageThumbnail(rawExact, 'image/png'), '');
+    assert.equal(exact.state.decodeCalls, 1, '恰好 16MiB 允许进入解码');
+  }
+  for (const fault of ['decode', 'decode-empty', 'decode-wrong']) {
+    const env = fixture(js, { fault });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), '', fault + ' 必须返回空串');
+    assert.equal(env.state.createImageSourceCalls, 0);
+    assert.equal(env.state.createImagePackerCalls, 0);
+  }
+  {
+    const env = fixture(js, { fault: 'decode-slice' });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), expectedUrl);
+    assert.deepEqual([...env.state.sourceBuffers[0]], [...PNG_BYTES], '偏移切片复制后字节必须一致');
+    assert.equal(env.state.releasedMaps, 1);
+    assert.equal(env.state.releasedPackers, 1);
+    assert.equal(env.state.releasedSources, 1);
+  }
+
+  // 3) 宽高比不变、最长边不超过 256、小图不放大；源尺寸与解码尺寸超限拒绝。
+  for (const [w, h, ew, eh] of [[800, 400, 256, 128], [300, 600, 128, 256], [100, 50, 100, 50],
+    [4000, 3000, 256, 192], [1, 1000, 1, 256]]) {
+    const env = fixture(js, { imageWidth: w, imageHeight: h });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), expectedUrl, w + 'x' + h + ' 应生成缩略图');
+    const options = JSON.parse(JSON.stringify(env.state.decodeOptions[0]));
+    assert.deepEqual([options.desiredSize.width, options.desiredSize.height], [ew, eh],
+      w + 'x' + h + ' 必须保持宽高比且限制最长边');
+    assert.ok(options.desiredSize.width * options.desiredSize.height <= 12 * 1024 * 1024);
+    assert.equal(env.state.releasedMaps, 1);
+    assert.equal(env.state.releasedPackers, 1);
+    assert.equal(env.state.releasedSources, 1);
+  }
+  for (const size of [[4001, 3000], [0, 2], [2, 0], [-1, 2], [NaN, 2], [2, Infinity]]) {
+    const env = fixture(js, { imageWidth: size[0], imageHeight: size[1] });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), '',
+      '源尺寸非法或超过像素上限必须返回空串');
+    assert.equal(env.state.createPixelMapCalls, 0, '超限不得创建 PixelMap');
+    assert.equal(env.state.createImagePackerCalls, 0);
+    assert.equal(env.state.releasedSources, 1, '源超限仍须释放 ImageSource');
+  }
+  for (const size of [[257, 10], [10, 257], [257, 257], [0, 10], [10, 0], [-1, 10]]) {
+    const env = fixture(js, { decodedWidth: size[0], decodedHeight: size[1] });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), '',
+      '实际解码尺寸超限或非法必须返回空串');
+    assert.equal(env.state.packCalls, 0, '解码尺寸超限不得编码');
+    assert.equal(env.state.releasedMaps, 1);
+    assert.equal(env.state.releasedPackers, 0);
+    assert.equal(env.state.releasedSources, 1);
+  }
+
+  // 4) 编码与各阶段异常：返回空串并释放所有已创建资源。
+  for (const [fault, maps, packers, sources] of [
+    ['createImageSource', 0, 0, 0], ['createImageSource-null', 0, 0, 0], ['sourceInfo', 0, 0, 1],
+    ['createPixelMap', 0, 0, 1], ['createPixelMap-null', 0, 0, 1], ['pixelInfo', 1, 0, 1],
+    ['createImagePacker', 1, 0, 1], ['createImagePacker-null', 1, 0, 1], ['pack', 1, 1, 1],
+    ['pack-oversize', 1, 1, 1], ['pack-empty', 1, 1, 1], ['pack-null', 1, 1, 1],
+    ['pack-bad-type', 1, 1, 1], ['encode', 1, 1, 1], ['encode-empty', 1, 1, 1], ['encode-null', 1, 1, 1]
+  ]) {
+    const env = fixture(js, { fault });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), '', fault + ' 必须返回空串');
+    assert.equal(env.state.releasedMaps, maps, fault + ' 的 PixelMap 释放次数不符');
+    assert.equal(env.state.releasedPackers, packers, fault + ' 的 ImagePacker 释放次数不符');
+    assert.equal(env.state.releasedSources, sources, fault + ' 的 ImageSource 释放次数不符');
+    assert.equal(env.state.writes.length, 0);
+    assert.equal(env.state.pasteboardSets.length, 0);
+  }
+  {
+    const env = fixture(js, { fault: 'pack-limit' });
+    const result = await env.api.workspaceImageThumbnail(RAW, 'image/png');
+    assert.ok(result.startsWith('data:image/jpeg;base64,'), '恰好 24KiB 应允许返回');
+    assert.equal(Buffer.from(result.slice('data:image/jpeg;base64,'.length), 'base64').length,
+      THUMBNAIL_MAX_BYTES, '恰好 24KiB 输出必须完整保留');
+  }
+  for (const fault of ['releaseMap', 'releasePacker', 'releaseSource']) {
+    const env = fixture(js, { fault });
+    assert.equal(await env.api.workspaceImageThumbnail(RAW, 'image/png'), expectedUrl,
+      '释放异常不得覆盖成功结果：' + fault);
+    assert.equal(env.state.releasedMaps, 1, fault + ' 仍需释放 PixelMap');
+    assert.equal(env.state.releasedPackers, 1, fault + ' 仍需释放 ImagePacker');
+    assert.equal(env.state.releasedSources, 1, fault + ' 仍需释放 ImageSource');
+  }
+  {
+    const env = fixture(js);
+    await env.api.workspaceImageThumbnail(RAW, 'image/png');
+    assert.deepEqual([...env.state.sourceBuffers[0]], [...PNG_BYTES], '缩略图不得改动原图字节');
+    assert.equal(await env.api.runImageAction('copy', PNG_SRC, 'photo.png', env.context, env.current),
+      'copied', '新增缩略图不得影响原复制动作');
+  }
 }
 
 verifyStatic(source);
@@ -613,7 +866,27 @@ if (process.argv.includes('--self-test')) {
     ['释放 ImageSource', 'await source.release();', 'await Promise.resolve();'],
     ['当前性校验', "  try {\n    return current() === true;\n  } catch (_err) {\n    return false;\n  }",
       '  return true;'],
-    ['禁止日志', 'const MAX_SOURCE_BYTES: number =', 'console.log(1);\nconst MAX_SOURCE_BYTES: number =']
+    ['禁止日志', 'const MAX_SOURCE_BYTES: number =', 'console.log(1);\nconst MAX_SOURCE_BYTES: number ='],
+    ['缩略图 MIME 白名单', 'if (!thumbnailMediaAllowed(mediaType)) {', 'if (false) {'],
+    ['缩略图 16MiB 限制', 'if (byteLength <= 0 || byteLength > MAX_SOURCE_BYTES) {', 'if (byteLength <= 0) {'],
+    ['缩略图解码长度核对', 'if (decoded.byteLength !== declaredBytes || decoded.byteLength <= 0) {',
+      'if (decoded.byteLength <= 0) {'],
+    ['缩略图源像素限制', 'if (width * height > MAX_COPY_PIXELS) {', 'if (false) {'],
+    ['缩略图等比缩放', 'const scale: number = longest > MAX_THUMBNAIL_SIDE ? MAX_THUMBNAIL_SIDE / longest : 1;',
+      'const scale: number = 1;'],
+    ['缩略图传入解码尺寸', 'desiredSize: desired', 'desiredSize: { width: 1, height: 1 }'],
+    ['缩略图实际解码尺寸限制',
+      'actualWidth > MAX_THUMBNAIL_SIDE || actualHeight > MAX_THUMBNAIL_SIDE ||', 'false ||'],
+    ["缩略图 JPEG 格式", "format: 'image/jpeg',", "format: 'image/png',"],
+    ['缩略图输出容量上限', 'bufferSize: MAX_THUMBNAIL_BYTES + 1,', 'bufferSize: MAX_THUMBNAIL_BYTES * 2,'],
+    ['缩略图 24KiB 限制', 'encoded.byteLength > MAX_THUMBNAIL_BYTES) {', 'false) {'],
+    ['缩略图编码原始输出', 'new Uint8Array(encoded)', 'new Uint8Array(0)'],
+    ['缩略图 JPEG data URL', "return 'data:image/jpeg;base64,' + base64;",
+      "return 'data:image/png;base64,' + base64;"],
+    ['缩略图释放 ImagePacker', 'await packer.release();', 'await Promise.resolve();'],
+    ['缩略图释放 ImageSource',
+      '    if (source !== undefined) {\n      try {\n        await source.release();\n      } catch (_err) {\n        // 已释放或失效。\n      }\n    }\n  }\n}',
+      '    if (source !== undefined) {\n      try {\n        await Promise.resolve();\n      } catch (_err) {\n        // 已释放或失效。\n      }\n    }\n  }\n}']
   ];
   let count = 0;
   for (const [label, from, to] of mutations) {

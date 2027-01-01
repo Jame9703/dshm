@@ -20,6 +20,9 @@ const OCR_PHASE_FAILED: number = 4;
 export struct MobileHistoryImage {
   @Prop @Watch('onSourceChanged') source: string = '';
   @Prop actionBusy: boolean = false;
+  @Prop readOnly: boolean = false;
+  @Prop @Watch('onOcrOpenChanged') ocrOpen: boolean = false;
+  onOcrChange?: (open: boolean) => void;
   onDecodeFailed: () => void = (): void => {};
   onInsertText: (text: string) => boolean = (_text: string): boolean => false;
   onImageAction: (action: string) => void = (_action: string): void => {};
@@ -41,6 +44,7 @@ export struct MobileHistoryImage {
   private viewHeight: number = 0;
   private mounted: boolean = false;
   private ocrTicket: number = 0;
+  private suppressOcrNotify: boolean = false;
 
   aboutToAppear(): void {
     this.materialSupported = immersiveMaterialSupported();
@@ -158,12 +162,39 @@ export struct MobileHistoryImage {
     this.clampOffset();
   }
 
+  private notifyOcrChange(open: boolean): void {
+    if (this.suppressOcrNotify || this.onOcrChange === undefined) {
+      return;
+    }
+    try {
+      this.onOcrChange(open);
+    } catch (_err) {
+      return;
+    }
+  }
+
+  private onOcrOpenChanged(): void {
+    if (this.ocrOpen || !this.mounted || this.ocrPhase === OCR_PHASE_IDLE) {
+      return;
+    }
+    this.suppressOcrNotify = true;
+    try {
+      this.backToImage();
+    } finally {
+      this.suppressOcrNotify = false;
+    }
+  }
+
   /** 清理识别文本并推进票据，使在途结果与旧请求全部失效。 */
   private resetOcrState(): void {
+    const wasOpen: boolean = this.ocrPhase !== OCR_PHASE_IDLE;
     this.ocrTicket++;
     this.ocrPhase = OCR_PHASE_IDLE;
     this.ocrText = '';
     this.editing = false;
+    if (wasOpen && this.mounted) {
+      this.notifyOcrChange(false);
+    }
   }
 
   private isOcrCurrent(ticket: number, source: string): boolean {
@@ -183,11 +214,15 @@ export struct MobileHistoryImage {
     if (!this.mounted || this.ocrPhase === OCR_PHASE_BUSY || this.source.length === 0) {
       return;
     }
+    if (this.actionBusy) {
+      return;
+    }
     const ticket: number = ++this.ocrTicket;
     const source: string = this.source;
     this.ocrText = '';
     this.editing = false;
     this.ocrPhase = OCR_PHASE_BUSY;
+    this.notifyOcrChange(true);
     OcrService.recognizeDataUrl(source, (): boolean => this.isOcrCurrent(ticket, source))
       .then((text: string): void => { this.applyOcrResult(ticket, source, text); })
       .catch((_err: Object): void => { this.applyOcrFailure(ticket, source); });
@@ -268,6 +303,9 @@ export struct MobileHistoryImage {
     if (this.ocrPhase !== OCR_PHASE_READY || this.ocrText.trim().length === 0) {
       return;
     }
+    if (this.readOnly) {
+      return;
+    }
     const text: string = this.ocrText;
     let inserted: boolean = false;
     try {
@@ -316,20 +354,22 @@ export struct MobileHistoryImage {
             .enabled(this.ocrText.trim().length > 0)
             .focusOnTouch(false)
             .onClick((): void => { this.copyResult(); })
-            Button() {
-              Text($r('app.string.mobile_image_ocr_insert'))
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(Color.White)
+            if (!this.readOnly) {
+              Button() {
+                Text($r('app.string.mobile_image_ocr_insert'))
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(Color.White)
+              }
+              .height(44)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .enabled(this.ocrText.trim().length > 0)
+              .focusOnTouch(false)
+              .onClick((): void => { this.insertDraft(); })
             }
-            .height(44)
-            .layoutWeight(1)
-            .padding(0)
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT)
-            .systemMaterial(actionButtonMaterial(accentTint()))
-            .enabled(this.ocrText.trim().length > 0)
-            .focusOnTouch(false)
-            .onClick((): void => { this.insertDraft(); })
           }
           .width('100%')
           .padding({ left: 4, right: 4, bottom: 4 })

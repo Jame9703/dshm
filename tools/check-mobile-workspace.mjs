@@ -34,7 +34,7 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
     take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
     ...['confirmFileMention', 'fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
-      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
+      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'attachLocalFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
       'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
     '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath })'
@@ -45,7 +45,10 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
       async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
     } },
     PreviewKind: { BINARY: 'binary', MARKDOWN: 'markdown', CODE: 'code', TEXT: 'text', IMAGE: 'image', TOO_LARGE: 'too_large' },
-    PREVIEW_LIMIT_BYTES: 512 * 1024, MAX_ATTACHMENT_BYTES: 1024 * 1024, SessionActivity: class {}
+    PREVIEW_LIMIT_BYTES: 512 * 1024, MAX_ATTACHMENT_BYTES: 1024 * 1024, SessionActivity: class {},
+    friendlyFailure: (code, message) => message || code, attachmentLeaf: name => name,
+    isDocumentAttachment: () => false, fileUploadPayload: () => ({}), fileUploadEndpoint: () => 'fileUpload',
+    projectFileUpload: value => value && value.receiptId && value.file ? value : undefined
   });
 }
 
@@ -194,6 +197,179 @@ async function verifyAttachments(Hub) {
     assert.equal(f.uploads.length, 0);
     if (failureKind === 'over') assert.equal(reads, 0);
     if (failureKind !== 'close') assert.equal(f.api.fileBrowser.preview, original, '失败保留原预览');
+  }
+}
+
+const THUMB_PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82
+]);
+const THUMB_JPEG = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]).toString('base64');
+
+function imageHost(Hub, name, bytes, mobile = true) {
+  const f = fixture(Hub);
+  f.api.mobileAttachmentScoped = mobile;
+  const data = Buffer.from(bytes);
+  const identity = { version: 'v1', absolutePath: f.host.root + '/' + name, bytes: data.length };
+  f.hooks.set('list', () => ok({ path: '', entries: [entry(name)], truncated: false }));
+  f.hooks.set('stat', () => ok({ ...identity }));
+  f.hooks.set('workspaceBytes', () => new Uint8Array(data));
+  return { ...f, identity, data };
+}
+
+async function verifyMobileThumbnails(Hub) {
+  const png = THUMB_PNG;
+  const base64 = png.toString('base64');
+  const thumb = THUMB_JPEG;
+  const openImage = async (name = 'photo.png', mobile = true) => {
+    const f = imageHost(Hub, name, png, mobile);
+    await f.api.openWorkspace('s');
+    await f.api.openFile(name, name);
+    assert.equal(f.api.fileBrowser.preview.kind, 'image');
+    return f;
+  };
+
+  const f = await openImage();
+  const seen = [];
+  const attached = await f.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+    async (data, mediaType) => { seen.push([data, mediaType]); return thumb; });
+  assert.equal(attached.ok, true);
+  assert.deepEqual(seen, [[base64, 'image/png']], '仅向回调传入纯 base64 与确认图片 MIME');
+  const args = f.uploadArgs.at(-1);
+  assert.equal(args.data, base64, '上传保持原件字节');
+  assert.equal(args.bytes, png.length, '上传保持原文字节数');
+  assert.equal(args.mediaType, 'image/png', '上传保持实际 MIME');
+  assert.equal(args.previewUri, thumb, '合法 JPEG 缩略图传入 previewUri');
+  assert.equal(args.staged, undefined);
+  assert.equal(args.workspaceCopy, undefined);
+  assert.equal(args.workspaceDocument, undefined, '缩略图不改变文档路径字段');
+
+  const maxThumb = 'data:image/jpeg;base64,/9j/' + 'A'.repeat(32764);
+  assert.equal(maxThumb.length, 32791);
+  assert.equal((await f.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+    async () => maxThumb)).ok, true);
+  assert.equal(f.uploadArgs.at(-1).previewUri, maxThumb, '恰好 24 KiB 缩略图可用');
+
+  for (const bad of ['', 'data:image/png;base64,' + base64.slice(0, 16),
+    'data:image/jpeg;base64,***', 'data:image/jpeg;base64,/9j/' + 'A'.repeat(32768),
+    'https://example.test/thumb.jpg', 'file:///private/thumb.png', null, 42]) {
+    const outcome = await f.api.attachWorkspaceFile('photo.png', 'photo.png', png.length, async () => bad);
+    assert.equal(outcome.ok, true, '无效缩略图不阻断上传');
+    assert.equal(f.uploadArgs.at(-1).previewUri, undefined, '无效缩略图降级为无预览');
+    assert.equal(f.uploadArgs.at(-1).mediaType, 'image/png');
+    assert.equal(f.uploadArgs.at(-1).data, base64);
+    assert.equal(f.uploadArgs.at(-1).bytes, png.length);
+  }
+  const failed = await f.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+    async () => { throw new Error('thumbnail failed'); });
+  assert.equal(failed.ok, true, '缩略图异常不阻断上传');
+  assert.equal(f.uploadArgs.at(-1).previewUri, undefined);
+  assert.equal(f.uploadArgs.at(-1).mediaType, 'image/png');
+
+  const desktop = await openImage('photo.png', false);
+  let desktopCalls = 0;
+  assert.equal((await desktop.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+    async () => { desktopCalls++; return thumb; })).ok, true);
+  assert.equal(desktopCalls, 0, '非手机作用域不调用缩略图回调');
+  assert.equal(desktop.uploadArgs.at(-1).previewUri, undefined);
+  assert.equal(desktop.uploadArgs.at(-1).mediaType, 'image/png');
+  assert.equal(desktop.uploadArgs.at(-1).data, base64);
+
+  const txt = textHost(Hub, 'hello');
+  await txt.api.openWorkspace('s');
+  await txt.api.openFile('a.txt', 'a.txt');
+  let textCalls = 0;
+  assert.equal((await txt.api.attachWorkspaceFile('a.txt', 'a.txt', txt.identity.bytes,
+    async () => { textCalls++; return thumb; })).ok, true);
+  assert.equal(textCalls, 0, '非图片不调用缩略图回调');
+  assert.equal(txt.uploadArgs.at(-1).previewUri, undefined);
+  assert.equal(txt.uploadArgs.at(-1).mediaType, '');
+
+  for (const change of ['session', 'hostId', 'hostRevision', 'connection', 'epoch', 'browser', 'page', 'scoped', 'close']) {
+    const x = await openImage();
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const task = x.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+      async () => { started.resolve(); return pending.promise; });
+    await started.promise;
+    if (change === 'session') x.api.selectedSessionId = 'different';
+    if (change === 'hostId') x.api.mobileHostId = 'another';
+    if (change === 'hostRevision') x.api.hostRevision++;
+    if (change === 'connection') x.api.conn = {};
+    if (change === 'epoch') x.api.connectionEpoch++;
+    if (change === 'browser') x.api.fileBrowser = undefined;
+    if (change === 'page') x.api.fileBrowser.preview = { ...x.api.fileBrowser.preview };
+    if (change === 'scoped') x.api.mobileAttachmentScoped = false;
+    if (change === 'close') x.api.closeFilePreview();
+    pending.resolve(thumb);
+    const outcome = await task;
+    assert.equal(outcome.ok, false, '缩略图异步期间切换 ' + change + ' 必须拒绝');
+    assert.equal(x.uploadArgs.length, 0, '切换后不得串附件 ' + change);
+  }
+
+  for (const change of ['session', 'hostId', 'conn', 'page', 'browser']) {
+    const x = await openImage();
+    const gate = Promise.withResolvers();
+    x.hooks.set('stat', () => gate.promise);
+    let thumbCalls = 0;
+    const task = x.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+      async () => { thumbCalls++; return thumb; });
+    await tick();
+    if (change === 'session') x.api.selectedSessionId = 'different';
+    if (change === 'hostId') x.api.mobileHostId = 'another';
+    if (change === 'conn') x.api.conn = {};
+    if (change === 'page') x.api.fileBrowser.preview = { ...x.api.fileBrowser.preview };
+    if (change === 'browser') x.api.fileBrowser = undefined;
+    gate.resolve(ok({ ...x.identity }));
+    const outcome = await task;
+    assert.equal(outcome.ok, false, '读取原件期间切换 ' + change + ' 必须拒绝');
+    assert.equal(x.uploadArgs.length, 0);
+    assert.equal(thumbCalls, 0, '过期读取不得调用缩略图 ' + change);
+  }
+}
+
+async function verifyLocalPreviewPolicy(Hub) {
+  const png = THUMB_PNG;
+  const base64 = png.toString('base64');
+  const thumb = THUMB_JPEG;
+  const maxThumb = 'data:image/jpeg;base64,/9j/' + 'A'.repeat(32764);
+  const cases = [
+    ['image/png', thumb, thumb],
+    ['image/svg+xml', thumb, undefined],
+    ['image/png', 'data:image/jpeg;base64,AAAA', undefined],
+    ['image/jpeg', thumb, thumb],
+    ['image/gif', thumb, thumb],
+    ['image/webp', thumb, thumb],
+    ['image/png', maxThumb, maxThumb],
+    ['image/png', 'data:image/jpeg;base64,/9j/' + 'A'.repeat(32768), undefined],
+    ['image/png', 'data:image/png;base64,' + base64.slice(0, 16), undefined],
+    ['image/png', 'https://example.test/thumb.jpg', undefined],
+    ['image/png', 'data:image/jpeg;base64,***', undefined],
+    ['image/png', '', undefined],
+    ['application/octet-stream', thumb, undefined],
+    ['image/png', 'file:///private/thumb.jpg', 'file:///private/thumb.jpg']
+  ];
+  for (const [mediaType, previewUri, expected] of cases) {
+    const f = fixture(Hub);
+    delete f.api.attachLocalFile;
+    Object.assign(f.api, {
+      selectedSubagentParentId: '', mobileAttachmentScoped: true, mobileHostId: 'host',
+      unaryReady: true, selectedSessionId: 's', hostRevision: 1, connectionEpoch: 1,
+      attachmentList: [], attachmentRevision: 0, parkedAttachments: new Map(),
+      pendingDocumentRefs: new Map(), record() {}, notify() {},
+      conn: { async call() { return ok({ receiptId: 'r-1', file: { name: 'photo.png', bytes: png.length } }); } }
+    });
+    const outcome = await f.api.attachLocalFile('photo.png', base64, png.length, mediaType,
+      undefined, previewUri, undefined, undefined);
+    assert.equal(outcome.ok, true, '本地上传应成功 ' + mediaType + ' ' + previewUri);
+    assert.equal(f.api.attachmentList.length, 1);
+    assert.equal(f.api.attachmentList[0].previewUri, expected,
+      '仅接受合法 JPEG 缩略图 ' + mediaType + ' ' + previewUri);
+    assert.equal(f.api.attachmentList[0].mediaType, mediaType, 'pending MIME 保持原图类型');
+    assert.equal(f.api.attachmentList[0].bytes, png.length, 'pending 字节保持原件');
   }
 }
 
@@ -1289,6 +1465,8 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
   await verifyDirectoryLocate(Hub);
   await verifyHtmlFirstPage(Hub);
   await verifyAttachments(Hub);
+  await verifyMobileThumbnails(Hub);
+  await verifyLocalPreviewPolicy(Hub);
   await verifyDocumentAttachments(Hub, workspaceDocumentPath);
 }
 
@@ -1471,7 +1649,17 @@ if (process.argv.includes('--self-test')) {
     ["browser.focus !== node.path || browser.preview) { return false; }", "browser.focus !== node.path) { return false; }"],
     ["if (directory) { return true; }", "if (false) { return true; }"],
     ["await browser.open(node.path, node.name, 1, false);", ""],
-    ["return current() && this.fileBrowser?.preview?.path === node.path;", "return true;"]
+    ["return current() && this.fileBrowser?.preview?.path === node.path;", "return true;"],
+    ["if (thumbnail !== undefined && mobileScoped && actualMime.length > 0) {",
+      "if (thumbnail !== undefined && actualMime.length > 0) {"],
+    ["if (typeof uri === 'string' && uri.length <= 32791 &&", "if (typeof uri === 'string' &&"],
+    ["browser.preview === page && browser.scope === session && session === this.selectedSessionId &&",
+      "browser.scope === session && session === this.selectedSessionId &&"],
+    ["if (!current()) {\n          return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };\n        }",
+      "if (false) {\n          return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };\n        }"],
+    ["if (mediaType.startsWith('image/') && previewUri !== undefined &&\n        (previewUri.startsWith('file://') || (previewUri.length <= 32791",
+      "if (mediaType === 'image/jpeg' && previewUri !== undefined &&\n        (previewUri.startsWith('file://') || (previewUri.length <= 32791"],
+    ["(previewUri.startsWith('file://') || (previewUri.length <= 32791", "(true || (previewUri.length <= 32791"]
   ]) {
     const changed = hub.replace(source, replacement);
     assert.notEqual(changed, hub, source);

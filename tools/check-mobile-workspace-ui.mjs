@@ -1297,7 +1297,7 @@ async function check(source) {
 
   assert.match(source,/if \(this\.historyGesture && this\.historyReachedStart && this\.snap\.historyHasMore\)/);
   assert.match(source,/onFileLink: this\.fileLinkAction\(\)/);
-  assert.match(source,/this\.hub\.attachWorkspaceFile\(page\.path, page\.name, page\.size\)/);
+  assert.match(source,/this\.hub\.attachWorkspaceFile\(page\.path, page\.name, page\.size, workspaceImageThumbnail\)/);
   assert.match(page, /PageAction\(label: Resource,[\s\S]*?\.focusOnTouch\(false\)\s*\.onClick\(action\)/);
   assert.match(page,/LazyForEach\(this\.rows,/);
 }

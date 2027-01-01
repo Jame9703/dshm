@@ -31,7 +31,7 @@ const methodBlock = (source, name) => {
 const METHODS = ['closeBackgroundJobOutput', 'toolDetailCurrent', 'toolDetailOpen', 'clearToolDetail', 'toolDetailChildSheet',
   'clearToolDetailReturn', 'rememberToolDetailOrigin', 'toolDetailReturnCurrent', 'toolDetailReturnRoot',
   'toolDetailBackStep', 'restoreToolDetailSheet', 'clearDocumentNavigation', 'sheetDismissHandled', 'toolDetailReturnAvailable',
-  'messageSessionCurrent', 'attachPreviewFile', 'showSheet', 'confirmOfficeClose', 'backToOfficePreview', 'sheetCanGoBack',
+  'messageSessionCurrent', 'archiveBlockStateFor', 'archiveSendBlocked', 'attachPreviewFile', 'showSheet', 'confirmOfficeClose', 'backToOfficePreview', 'sheetCanGoBack',
   'sheetGoBack', 'onShellBackTick', 'panelBackStep', 'openToolDetail', 'openToolDetailRaw', 'closeToolDetailRaw'];
 
 function featureSheetOptions(source) {
@@ -83,6 +83,7 @@ function compile(source) {
   const Shell = runInNewContext(stripTypeScriptTypes(code), {
     $r: name => ({ name }),
     getContext: () => ({ moveAbilityToBackground: () => Promise.resolve() }),
+    workspaceImageThumbnail: async () => '',
     todoHistory: realTodoHistory
   });
   return { Shell, handler: compileDismissHandler(source) };
@@ -930,7 +931,7 @@ function verifyState(Shell, handler) {
     assert.equal(s.panelBackStep(), false, '列表层交回原有返回流程');
     assert.equal(s.closeCalls, 0);
   }
-  for (const [sheet, page] of [['terminal', 'terminalOptions'], ['files', 'fileTools']]) {
+  for (const [sheet, page] of [['terminal', 'terminalOptions'], ['files', 'fileTools'], ['files', 'fileOcr']]) {
     const s = makeState(Shell);
     s.sheet = sheet;
     s.panelPage = page;

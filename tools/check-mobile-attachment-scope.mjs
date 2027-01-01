@@ -347,7 +347,9 @@ async function verify(source) {
   {
     const f = await createFixture(code);
     const tiny = 'data:image/jpeg;base64,/9j/2Q==';
-    for (const [uri, type, want] of [[tiny, 'image/jpeg', tiny], [tiny, 'image/png', undefined],
+    for (const [uri, type, want] of [[tiny, 'image/jpeg', tiny], [tiny, 'image/png', tiny],
+      [tiny, 'image/svg+xml', undefined], [tiny, 'application/pdf', undefined],
+      ['data:image/png;base64,iVBORw0KGgo=', 'image/png', undefined],
       [tiny + 'a'.repeat(32768), 'image/jpeg', undefined], ['https://example.invalid/preview', 'image/jpeg', undefined]]) {
       await f.api.attachLocalFile('scan.jpg', 'cWE=', 2, type, undefined, uri);
       assert.equal(f.api.attachmentList.at(-1).previewUri, want);
