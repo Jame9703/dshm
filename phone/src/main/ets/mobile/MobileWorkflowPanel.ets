@@ -1,7 +1,8 @@
 /**
  * 手机原生壁 · 消息页工作流运行卡片。
  * 对齐 .52 WorkflowRunPanel：按阶段分组展示成员、状态计数与已知子会话入口；
- * 展开状态按 advanceDisclosureState 对齐，运行或异常默认展开，转为完成后自动收起。
+ * 展开状态按 advanceDisclosureState 对齐，运行或异常默认展开，转为完成后非手动展开自动收起，
+ * 用户手动展开的工作流或阶段保持展开直到手动收起。
  * 单层内联卡片，复用现有 WebUiIcon 与主题色，无额外动效。
  */
 import type { WorkflowInfo, WorkflowMember } from 'appstate';
@@ -22,6 +23,7 @@ class WorkflowPhaseView {
   mode: string = 'clean';
   open: boolean = false;
   pendingCleanCollapse: boolean = false;
+  userOpen: boolean = false;
   version: number = 0;
 }
 
@@ -30,9 +32,10 @@ class WorkflowDisclosure {
   activityCount: number = 0;
   open: boolean = false;
   pendingCleanCollapse: boolean = false;
+  userOpen: boolean = false;
 }
 
-class WorkflowPanelTransition {
+export class WorkflowPanelTransition {
   id: string = '';
   run: WorkflowDisclosure = new WorkflowDisclosure();
   phases: WorkflowPhaseView[] = [];
@@ -136,6 +139,7 @@ function clonePhase(source: WorkflowPhaseView): WorkflowPhaseView {
   out.mode = source.mode;
   out.open = source.open;
   out.pendingCleanCollapse = source.pendingCleanCollapse;
+  out.userOpen = source.userOpen;
   out.version = source.version;
   return out;
 }
@@ -146,14 +150,16 @@ function initialDisclosure(mode: string, activityCount: number): WorkflowDisclos
   out.activityCount = activityCount;
   out.open = mode !== 'clean';
   out.pendingCleanCollapse = false;
+  out.userOpen = false;
   return out;
 }
 
 function advanceDisclosure(current: WorkflowDisclosure, mode: string, activityCount: number,
   focusWithin: boolean): WorkflowDisclosure {
+  const keepOpen: boolean = current.userOpen && current.open;
   const sameFacts: boolean = current.mode === mode && current.activityCount === activityCount;
   if (sameFacts) {
-    if (!current.pendingCleanCollapse || focusWithin) {
+    if (keepOpen || !current.pendingCleanCollapse || focusWithin) {
       return current;
     }
     const settled: WorkflowDisclosure = new WorkflowDisclosure();
@@ -161,23 +167,44 @@ function advanceDisclosure(current: WorkflowDisclosure, mode: string, activityCo
     settled.activityCount = current.activityCount;
     settled.open = false;
     settled.pendingCleanCollapse = false;
+    settled.userOpen = false;
     return settled;
   }
   if (mode === 'clean') {
+    if (keepOpen) {
+      const keptOpen: WorkflowDisclosure = new WorkflowDisclosure();
+      keptOpen.mode = mode;
+      keptOpen.activityCount = activityCount;
+      keptOpen.open = true;
+      keptOpen.pendingCleanCollapse = false;
+      keptOpen.userOpen = true;
+      return keptOpen;
+    }
     const deferCollapse: boolean = current.open && focusWithin;
     const closed: WorkflowDisclosure = new WorkflowDisclosure();
     closed.mode = mode;
     closed.activityCount = activityCount;
     closed.open = deferCollapse;
     closed.pendingCleanCollapse = deferCollapse;
+    closed.userOpen = false;
     return closed;
   }
-  if (current.mode === 'clean' || (mode === 'abnormal' && current.mode !== 'abnormal')) {
+  if (current.mode === 'clean') {
+    const started: WorkflowDisclosure = new WorkflowDisclosure();
+    started.mode = mode;
+    started.activityCount = activityCount;
+    started.open = true;
+    started.pendingCleanCollapse = false;
+    started.userOpen = false;
+    return started;
+  }
+  if (mode === 'abnormal' && current.mode !== 'abnormal') {
     const opened: WorkflowDisclosure = new WorkflowDisclosure();
     opened.mode = mode;
     opened.activityCount = activityCount;
     opened.open = true;
     opened.pendingCleanCollapse = false;
+    opened.userOpen = keepOpen;
     return opened;
   }
   const kept: WorkflowDisclosure = new WorkflowDisclosure();
@@ -185,7 +212,48 @@ function advanceDisclosure(current: WorkflowDisclosure, mode: string, activityCo
   kept.activityCount = activityCount;
   kept.open = current.open;
   kept.pendingCleanCollapse = false;
+  kept.userOpen = keepOpen;
   return kept;
+}
+
+function toggleDisclosure(current: WorkflowDisclosure): WorkflowDisclosure {
+  const out: WorkflowDisclosure = new WorkflowDisclosure();
+  out.mode = current.mode;
+  out.activityCount = current.activityCount;
+  out.open = !current.open;
+  out.pendingCleanCollapse = false;
+  out.userOpen = out.open;
+  return out;
+}
+
+function togglePhaseOpen(view: WorkflowPhaseView): WorkflowPhaseView {
+  const out: WorkflowPhaseView = clonePhase(view);
+  out.open = !out.open;
+  out.pendingCleanCollapse = false;
+  out.userOpen = out.open;
+  return out;
+}
+
+function hasUserOpenPhase(phases: WorkflowPhaseView[]): boolean {
+  for (let i: number = 0; i < phases.length; i++) {
+    if (phases[i].userOpen && phases[i].open) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collapsePendingDisclosure(current: WorkflowDisclosure): WorkflowDisclosure {
+  if (!current.pendingCleanCollapse) {
+    return current;
+  }
+  const out: WorkflowDisclosure = new WorkflowDisclosure();
+  out.mode = current.mode;
+  out.activityCount = current.activityCount;
+  out.open = false;
+  out.pendingCleanCollapse = false;
+  out.userOpen = current.userOpen;
+  return out;
 }
 
 function phaseDisclosure(view: WorkflowPhaseView): WorkflowDisclosure {
@@ -194,6 +262,7 @@ function phaseDisclosure(view: WorkflowPhaseView): WorkflowDisclosure {
   out.activityCount = view.members.length;
   out.open = view.open;
   out.pendingCleanCollapse = view.pendingCleanCollapse;
+  out.userOpen = view.userOpen;
   return out;
 }
 
@@ -201,6 +270,7 @@ function applyPhaseDisclosure(view: WorkflowPhaseView, disclosure: WorkflowDiscl
   view.mode = disclosure.mode;
   view.open = disclosure.open;
   view.pendingCleanCollapse = disclosure.pendingCleanCollapse;
+  view.userOpen = disclosure.userOpen;
 }
 
 function advanceWorkflowPanel(currentId: string, currentRun: WorkflowDisclosure,
@@ -221,6 +291,7 @@ function advanceWorkflowPanel(currentId: string, currentRun: WorkflowDisclosure,
   }
 
   let phaseStartedCycle: boolean = false;
+  let phaseViewer: boolean = false;
   for (let i: number = 0; i < nextPhases.length; i++) {
     const phase: WorkflowPhaseView = nextPhases[i];
     let previous: WorkflowPhaseView | undefined = undefined;
@@ -232,6 +303,9 @@ function advanceWorkflowPanel(currentId: string, currentRun: WorkflowDisclosure,
     }
     let disclosure: WorkflowDisclosure = initialDisclosure(phase.mode, phase.members.length);
     if (previous !== undefined) {
+      if (previous.userOpen && previous.open) {
+        phaseViewer = true;
+      }
       disclosure = advanceDisclosure(phaseDisclosure(previous), phase.mode, phase.members.length, false);
       if (previous.mode === 'clean' &&
         (phase.mode !== 'clean' || phase.members.length !== previous.members.length)) {
@@ -241,13 +315,14 @@ function advanceWorkflowPanel(currentId: string, currentRun: WorkflowDisclosure,
     applyPhaseDisclosure(phase, disclosure);
   }
 
-  let runDisclosure: WorkflowDisclosure = advanceDisclosure(currentRun, nextMode, nextCount, false);
+  let runDisclosure: WorkflowDisclosure = advanceDisclosure(currentRun, nextMode, nextCount, phaseViewer);
   if (phaseStartedCycle && nextMode !== 'clean' && !runDisclosure.open) {
     const reopened: WorkflowDisclosure = new WorkflowDisclosure();
     reopened.mode = runDisclosure.mode;
     reopened.activityCount = runDisclosure.activityCount;
     reopened.open = true;
     reopened.pendingCleanCollapse = false;
+    reopened.userOpen = false;
     runDisclosure = reopened;
   }
   out.run = runDisclosure;
@@ -259,18 +334,22 @@ function advanceWorkflowPanel(currentId: string, currentRun: WorkflowDisclosure,
 export struct MobileWorkflowPanel {
   @Prop @Watch('onInfoChanged') info: WorkflowInfo;
   @Prop childIds: string[] = [];
+  previous: () => WorkflowPanelTransition | undefined = (): WorkflowPanelTransition | undefined => undefined;
+  remember: (view: WorkflowPanelTransition) => void = (_view: WorkflowPanelTransition): void => {};
   onOpen: (id: string) => void = (_id: string): void => {};
   @State private runOpen: boolean = false;
   @State private phases: WorkflowPhaseView[] = [];
   private currentId: string = '';
   private runMode: string = 'clean';
   private runCount: number = 0;
+  private runUserOpen: boolean = false;
+  private runPendingCleanCollapse: boolean = false;
   private revision: number = 0;
   private active: boolean = false;
 
   aboutToAppear(): void {
     this.active = true;
-    this.sync();
+    this.sync(this.previous());
   }
 
   aboutToDisappear(): void {
@@ -283,13 +362,28 @@ export struct MobileWorkflowPanel {
     }
   }
 
-  private sync(): void {
-    const currentRun: WorkflowDisclosure = new WorkflowDisclosure();
-    currentRun.mode = this.runMode;
-    currentRun.activityCount = this.runCount;
-    currentRun.open = this.runOpen;
-    const next: WorkflowPanelTransition = advanceWorkflowPanel(
-      this.currentId, currentRun, this.phases, this.info);
+  private currentRunDisclosure(): WorkflowDisclosure {
+    const current: WorkflowDisclosure = new WorkflowDisclosure();
+    current.mode = this.runMode;
+    current.activityCount = this.runCount;
+    current.open = this.runOpen;
+    current.pendingCleanCollapse = this.runPendingCleanCollapse;
+    current.userOpen = this.runUserOpen;
+    return current;
+  }
+
+  private saveView(): void {
+    if (!this.active) { return; }
+    const state = new WorkflowPanelTransition();
+    state.id = this.currentId;
+    state.run = this.currentRunDisclosure();
+    state.phases = this.phases;
+    this.remember(state);
+  }
+
+  private sync(previous?: WorkflowPanelTransition): void {
+    const next: WorkflowPanelTransition = advanceWorkflowPanel(previous?.id ?? this.currentId,
+      previous?.run ?? this.currentRunDisclosure(), previous?.phases ?? this.phases, this.info);
     for (let i: number = 0; i < next.phases.length; i++) {
       next.phases[i].version = ++this.revision;
     }
@@ -297,25 +391,38 @@ export struct MobileWorkflowPanel {
     this.runMode = next.run.mode;
     this.runCount = next.run.activityCount;
     this.runOpen = next.run.open;
+    this.runPendingCleanCollapse = next.run.pendingCleanCollapse;
+    this.runUserOpen = next.run.userOpen;
     this.phases = next.phases;
+    this.saveView();
   }
 
   private toggleRun(): void {
-    this.runOpen = !this.runOpen;
+    const next: WorkflowDisclosure = toggleDisclosure(this.currentRunDisclosure());
+    this.runOpen = next.open;
+    this.runPendingCleanCollapse = next.pendingCleanCollapse;
+    this.runUserOpen = next.userOpen;
+    this.saveView();
   }
 
   private togglePhase(key: string): void {
     const next: WorkflowPhaseView[] = [];
     for (let i: number = 0; i < this.phases.length; i++) {
-      const copy: WorkflowPhaseView = clonePhase(this.phases[i]);
+      let copy: WorkflowPhaseView = clonePhase(this.phases[i]);
       if (copy.key === key) {
-        copy.open = !copy.open;
-        copy.pendingCleanCollapse = false;
+        copy = togglePhaseOpen(copy);
         copy.version = ++this.revision;
       }
       next.push(copy);
     }
+    if (!hasUserOpenPhase(next)) {
+      const settled: WorkflowDisclosure = collapsePendingDisclosure(this.currentRunDisclosure());
+      this.runOpen = settled.open;
+      this.runPendingCleanCollapse = settled.pendingCleanCollapse;
+      this.runUserOpen = settled.userOpen;
+    }
     this.phases = next;
+    this.saveView();
   }
 
   private fallback(id: Resource, value: string): string {

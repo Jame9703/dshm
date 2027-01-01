@@ -152,6 +152,11 @@ function verify(source) {
   assert.equal(summary('subagent',{name:'agent-1',description:'调查日志',prompt:'secret prompt'}),'交给子代理处理 · 调查日志');
   assert.equal(summary('subagent',{name:'agent-1',description:'Investigate logs',prompt:'secret prompt'}),'交给子代理处理');
   assert.equal(summary('send_message',{to:'agent-1',message:'secret'}),'给子代理发消息');
+  for (const field of ['agent', 'agent_id', 'target']) {
+    assert.equal(summary('send_message',{[field]:'lead',message:'secret'}),'给主代理发消息');
+    assert.equal(summary('interrupt_agent',{[field]:'lead'}),'停止主代理');
+  }
+  assert.equal(summary('send_message',{agent:'other',target:'lead',message:'lead'}),'给子代理发消息');
   assert.equal(summary('wait_agent',{to:'agent-1'}),'等待子代理处理');
   assert.equal(summary('interrupt_agent',{to:'agent-1'}),'停止子代理');
   assert.equal(summary('list_agents',{}),'查看子代理列表');

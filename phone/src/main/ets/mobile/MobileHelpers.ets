@@ -1078,10 +1078,18 @@ function toolActionTitle(item: TrajectoryItem, context: common.Context): string 
     return withActivitySubject(localized(context, $r('app.string.chat_step_doc_recalculate')),
       activityFileName(activityArgs(item)));
   }
-  if (key === 'send_message') { return localized(context, $r('app.string.chat_step_send_message')); }
+  if (key === 'send_message' || key === 'interrupt_agent') {
+    const args = activityArgs(item);
+    const target = getString(args, 'agent') || getString(args, 'agent_id') || getString(args, 'target');
+    if (target === 'lead') {
+      return localized(context, key === 'send_message' ? $r('app.string.chat_step_send_lead') :
+        $r('app.string.chat_step_interrupt_lead'));
+    }
+    return localized(context, key === 'send_message' ? $r('app.string.chat_step_send_message') :
+      $r('app.string.chat_step_interrupt_agent'));
+  }
   if (key === 'session_send_message') { return localized(context, $r('app.string.chat_step_session_send')); }
   if (key === 'wait_agent') { return localized(context, $r('app.string.chat_step_wait_agent')); }
-  if (key === 'interrupt_agent') { return localized(context, $r('app.string.chat_step_interrupt_agent')); }
   if (key === 'list_agents') { return localized(context, $r('app.string.chat_step_list_agents')); }
   if (key === 'list_subagent_models') {
     const args = activityArgs(item);

@@ -294,6 +294,7 @@ import { promptAction } from '@kit.ArkUI';
 import { hasMessageQuote, importSuffixStart, MobileImportedMessage, MobileQuotedMessage } from './MobileQuotedMessage';
 import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
+import type { WorkflowPanelTransition } from './MobileWorkflowPanel';
 import { MobileQuestionReply } from './MobileQuestionReply';
 import { replyCopyText } from './MobileQuestionReply';
 import { MobileTodoHistoryCard } from './MobileTodoHistoryCard';
@@ -1593,6 +1594,7 @@ export struct MobileShell {
   private snapshotDirty: boolean = false;
   /** 对话条目/待处理项派生缓存：每次快照刷新只计算一次。 */
   private cachedEntries: ConversationEntry[] = [];
+  private workflowViews: WeakMap<ConversationEntry, WorkflowPanelTransition> = new WeakMap<ConversationEntry, WorkflowPanelTransition>();
   // 列表复用的是最初绑定的对象。只在本次投影确实复用该行时记录新的点击目标。
   private reusedToolItems: WeakMap<TrajectoryItem, TrajectoryItem> | undefined = undefined;
   /** 实例内单调递增。切换会话时不重置，避免不同会话中同 ID 的节点复用旧内容。 */
@@ -5227,6 +5229,21 @@ export struct MobileShell {
     return `${item.id}|${item.updatedAt}|${item.blank}|${item.running}|${index === 0}|${index === count - 1}|${item.title}`;
   }
 
+  private agentTaskRow(entry: SubagentRosterRow): TaskRow {
+    const mode = subagentModeLabel(entry.mode);
+    const usage = subagentMetaLabel(entry.durationMs, entry.tokensTotal);
+    const hint = maskedDisplay(entry.parentTitle);
+    const title = maskedDisplay(entry.title);
+    const meta = usage ? mode + ' · ' + usage : mode;
+    return {
+      key: JSON.stringify(['task:sub', entry.parentId, entry.id, entry.mode, entry.state, entry.depth, title, hint, meta]),
+      title: title, hint: hint, meta: meta, parentId: entry.parentId,
+      running: entry.state === SubagentRowState.RUNNING, done: entry.state === SubagentRowState.DONE,
+      historyToggle: false, subagentId: entry.id, subagentMode: entry.mode, depth: entry.depth,
+      body: '', elapsedMs: 0, gapAfter: 0, first: false, last: false, session: undefined
+    };
+  }
+
   /** 同步任务页三个懒加载列表：按内容签名判断是否需要重建，避免流式快照触发整表刷新。 */
   private rebuildTaskRows(): void {
     const main: SessionListItem[] = this.mainRunningSessions();
@@ -5276,58 +5293,10 @@ export struct MobileShell {
     }
     const subRows: TaskRow[] = [];
     let subSig: string = '';
-    for (let i = 0; i < activeRows.length; i++) {
-      const entry: SubagentRosterRow = activeRows[i];
-      const activeHint: string = `上级：${entry.parentTitle}`;
-      const activeMeta: string = subagentMetaLabel(entry.durationMs, entry.tokensTotal);
-      const row: TaskRow = {
-        key: `task:sub:${entry.id}:running:${entry.depth}:${entry.title}:${activeHint}:${activeMeta}`,
-        title: entry.title,
-        hint: activeHint,
-        body: '',
-        elapsedMs: 0,
-        gapAfter: 0,
-        first: false,
-        last: false,
-        session: undefined,
-        parentId: entry.parentId,
-        running: true,
-        done: false,
-        meta: activeMeta,
-        historyToggle: false,
-        subagentId: entry.id,
-        subagentMode: entry.mode,
-        depth: entry.depth
-      };
-      subRows.push(row);
-    }
+    for (const entry of activeRows) { subRows.push(this.agentTaskRow(entry)); }
     if (historyRows.length > 0) {
       if (this.taskHistoryExpanded) {
-        for (let i = 0; i < historyRows.length; i++) {
-          const entry: SubagentRosterRow = historyRows[i];
-          const historyHint: string = `上级：${entry.parentTitle}`;
-          const historyMeta: string = subagentMetaLabel(entry.durationMs, entry.tokensTotal);
-          const row: TaskRow = {
-            key: `task:sub:${entry.id}:${entry.state}:${entry.depth}:${entry.title}:${historyHint}:${historyMeta}`,
-            title: entry.title,
-            hint: historyHint,
-            body: '',
-            elapsedMs: 0,
-            gapAfter: 0,
-            first: false,
-            last: false,
-            session: undefined,
-            parentId: entry.parentId,
-            running: false,
-            done: entry.state === SubagentRowState.DONE,
-            meta: historyMeta,
-            historyToggle: false,
-            subagentId: entry.id,
-            subagentMode: entry.mode,
-            depth: entry.depth
-          };
-          subRows.push(row);
-        }
+        for (const entry of historyRows) { subRows.push(this.agentTaskRow(entry)); }
       }
       const toggleRow: TaskRow = {
         key: `task:sub:history:${this.taskHistoryExpanded ? '1' : '0'}:${historyRows.length}`,
@@ -14323,7 +14292,7 @@ export struct MobileShell {
     return false;
   }
 
-  /** 匹配当前父会话 continuable 子名单（含已完成，排除 external），沿用工作流上下文与忙碌校验。 */
+  /** 匹配当前父会话 continuable/one-shot/unknown 子名单（含已完成，只读模式排除 external），沿用工作流上下文与忙碌校验。 */
   private subagentLinkRow(item: TrajectoryItem): SubagentRosterRow | undefined {
     const childId: string = this.subagentLinkId(item);
     if (childId.length === 0 || this.attachBusy || this.sending || !this.workflowContextCurrent()) {
@@ -14337,7 +14306,7 @@ export struct MobileShell {
     for (let i = 0; i < children.length; i++) {
       const child: SubagentRosterRow = children[i];
       if (child.id === childId && child.parentId === parent.id && child.parentId === this.composerSession
-        && child.mode === 'continuable') {
+        && (child.mode === 'continuable' || child.mode === 'one-shot' || child.mode === 'unknown')) {
         return child;
       }
     }
@@ -15098,6 +15067,12 @@ export struct MobileShell {
         out[i] = prior;
       } else {
         // 助手卡收到新工具结果或正文时 ID 不变，必须换键；无需再拼接和哈希整段内容。
+        // 工作流更新会重建懒加载行。只移交同一会话中同一次运行的快照，不复用旧回调。
+        if (next.role === 'workflow' && prior?.role === 'workflow' && prior.id === next.id &&
+          prior.item.workflow?.id === next.item.workflow?.id) {
+          const view = this.workflowViews?.get(prior);
+          if (view) { this.workflowViews.set(next, view); }
+        }
         this.conversationRevision++;
         next.key = `${next.id}#${this.conversationRevision}`;
       }
@@ -21052,6 +21027,26 @@ export struct MobileShell {
     };
   }
 
+  private agentRelayTitle(item: TrajectoryItem): Resource {
+    if (item.relaySender && item.relaySender === this.snap.subagentParentId) {
+      return $r('app.string.mobile_agent_task');
+    }
+    return this.snap.subagentParentId ? $r('app.string.mobile_agent_peer_message') :
+      $r('app.string.mobile_agent_child_message');
+  }
+
+  private agentRelayBody(entry: ConversationEntry): ResourceStr {
+    if (entry.item.relayKind === 'subagent-settled') {
+      if (entry.body === 'It sent you a message just before finishing, so its closing message is omitted.') {
+        return $r('app.string.mobile_agent_already_sent');
+      }
+      if (entry.body === 'It left no closing message.') {
+        return $r('app.string.mobile_agent_no_message');
+      }
+    }
+    return maskedDisplay(entry.body);
+  }
+
   @Builder
   AgentRelay(entry: ConversationEntry) {
     Column({ space: 7 }) {
@@ -21060,7 +21055,7 @@ export struct MobileShell {
           .fontSize(15).fontColor([Light.ACCENT])
         Text(entry.item.relayKind === 'schedule' ? this.scheduleLabel(entry.body)
           : entry.item.relayKind === 'tool-jobs' ? $r('app.string.mobile_jobs_notice')
-          : entry.item.relayKind === 'agent-message' ? $r('app.string.mobile_agent_task')
+          : entry.item.relayKind === 'agent-message' ? this.agentRelayTitle(entry.item)
           : entry.item.relayReason === 'completed' ? $r('app.string.mobile_agent_report') : $r('app.string.mobile_agent_update'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
@@ -21080,7 +21075,7 @@ export struct MobileShell {
       }
       .width('100%')
       if (entry.item.relayKind !== 'tool-jobs') {
-        Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body)) : entry.body)
+        Text(entry.item.relayKind === 'schedule' ? maskedDisplay(scheduleNotice(entry.body)) : this.agentRelayBody(entry))
           .fontSize(14)
           .lineHeight(21)
           .fontColor(Light.TEXT)
@@ -21522,6 +21517,8 @@ export struct MobileShell {
     if (entry.item.workflow !== undefined && workflowInfoValid(entry.item.workflow)) {
       MobileWorkflowPanel({
         info: entry.item.workflow,
+        previous: (): WorkflowPanelTransition | undefined => this.workflowViews.get(entry),
+        remember: (view: WorkflowPanelTransition): void => { this.workflowViews.set(entry, view); },
         childIds: this.workflowChildIds(entry.item.workflow),
         onOpen: (id: string): void => { this.openWorkflowChild(entry.item, id); }
       })
@@ -23694,16 +23691,26 @@ export struct MobileShell {
         }
         if (this.snap.subagentReadOnly) {
           Row({ space: 8 }) {
-            Button($r('app.string.mobile_agent_back'))
-              .fontSize(14)
-              .fontColor(Light.TEXT)
-              .height(50)
-              .padding({ left: 19, right: 19 })
-              .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
-              .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
-              .onClick((): void => { this.returnToParent(); })
+            Button() {
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(13).fontColor([Light.TEXT])
+                Text($r('app.string.mobile_agent_back')).fontSize(14).fontColor(Light.TEXT)
+                Text(this.snap.subagentMode === 'one-shot'
+                  ? $r('app.string.mobile_agent_readonly_oneshot') : $r('app.string.mobile_agent_readonly'))
+                  .fontSize(12).fontColor(Light.TEXT_SECONDARY).textAlign(TextAlign.End)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              }.width('100%')
+            }
+            .layoutWeight(1).height(50).padding({ left: 18, right: 18 })
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.CARD_STRONG)
+            .systemMaterial(tintedMaterial('regular', true, Light.GLASS_THICK, true, topControlLightColor(this.nativeDark)))
+            .onClick((): void => { this.returnToParent(); })
             this.ConversationTailButton()
-          }.margin({ bottom: this.conversationBottomInset() })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12 })
+          .alignItems(VerticalAlign.Center)
+          .margin({ bottom: this.conversationBottomInset() })
         } else if (this.archiveBlockStateFor(this.snap) === 2) {
           this.ArchivedSubagentNotice()
         } else if (this.archiveBlockStateFor(this.snap) === 1) {
@@ -24101,6 +24108,7 @@ export struct MobileShell {
         radius: 20,
         baseColor: '#00000000',
         weight: 0,
+        highlightOnly: true,
         onTap: () => {
           if (variant === 'run') {
             const item: SessionListItem | undefined = row.session;
@@ -24113,7 +24121,9 @@ export struct MobileShell {
             this.toggleTaskHistory();
             return;
           }
-          this.openSubagentSession(row);
+          if (row.subagentMode !== 'external') {
+            this.openSubagentSession(row);
+          }
         }
       }) {
         if (variant === 'run') {
@@ -24152,7 +24162,7 @@ export struct MobileShell {
           .alignItems(VerticalAlign.Center)
           .borderRadius(20)
         } else {
-          Row() {
+          Row({ space: 8 }) {
             Column({ space: 3 }) {
               Row({ space: 8 }) {
                 Text(row.title)
@@ -24169,6 +24179,14 @@ export struct MobileShell {
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
+              if (row.hint.length > 0) {
+                Text($r('app.string.mobile_agent_task_parent', row.hint))
+                  .fontSize(11)
+                  .fontColor(Light.TEXT_TERTIARY)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
               if (row.meta.length > 0) {
                 Text(row.meta)
                   .fontSize(11)
@@ -24180,6 +24198,12 @@ export struct MobileShell {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
+            if (row.subagentMode !== 'external') {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([Light.TEXT_TERTIARY])
+            }
           }
           .width('100%')
           .padding({ left: this.taskDepthIndent(row.depth), right: 14, top: 12, bottom: 12 })
@@ -24188,6 +24212,7 @@ export struct MobileShell {
         }
       }
     }
+    .enabled(row.subagentMode !== 'external')
     .width('100%')
     .backgroundColor(this.hasWallpaper() ? wallpaperFill(this.nativeDark) : Light.SURFACE)
     .backdropBlur(this.glassRadius())

@@ -29,7 +29,19 @@
     },
     {
       "name": "mobile_agent_back",
-      "value": "此会话只读，返回主会话"
+      "value": "返回上级"
+    },
+    {
+      "name": "mobile_agent_task_parent",
+      "value": "上级：%s"
+    },
+    {
+      "name": "mobile_agent_readonly",
+      "value": "只读查看"
+    },
+    {
+      "name": "mobile_agent_readonly_oneshot",
+      "value": "一次性任务，只读查看"
     },
     {
       "name": "mobile_task_title",
@@ -106,6 +118,22 @@
     {
       "name": "mobile_agent_task",
       "value": "主会话交办"
+    },
+    {
+      "name": "mobile_agent_child_message",
+      "value": "子智能体发来消息"
+    },
+    {
+      "name": "mobile_agent_peer_message",
+      "value": "协作消息"
+    },
+    {
+      "name": "mobile_agent_already_sent",
+      "value": "结果已单独发送。"
+    },
+    {
+      "name": "mobile_agent_no_message",
+      "value": "任务结束，未附回复。"
     },
     {
       "name": "mobile_agent_report",

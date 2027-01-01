@@ -13,9 +13,10 @@ function compilePanel(source) {
   const cut = source.indexOf('@Component');
   assert.ok(cut > 0, '缺少 @Component 组件入口');
   const pure = source.slice(0, cut).replace(/^import[^\n]*\n/gm, '');
-  const js = stripTypeScriptTypes(pure);
+  const js = stripTypeScriptTypes(pure.replace('export class WorkflowPanelTransition', 'class WorkflowPanelTransition'));
   return runInNewContext(js + '\n({ WorkflowDisclosure, WorkflowPhaseView, initialDisclosure, ' +
-    'advanceDisclosure, advanceWorkflowPanel, buildPhases, buildRunMode })', {});
+    'advanceDisclosure, advanceWorkflowPanel, buildPhases, buildRunMode, toggleDisclosure, ' +
+    'togglePhaseOpen, hasUserOpenPhase, collapsePendingDisclosure })', {});
 }
 
 function makeInfo(id, status, members) {
@@ -36,15 +37,77 @@ function step(api, previous, info, runOpen) {
   const run = new api.WorkflowDisclosure();
   run.mode = previous.run.mode;
   run.activityCount = previous.run.activityCount;
-  run.open = runOpen === undefined ? previous.run.open : runOpen;
-  run.pendingCleanCollapse = runOpen === undefined ? previous.run.pendingCleanCollapse : false;
+  run.open = previous.run.open;
+  run.pendingCleanCollapse = previous.run.pendingCleanCollapse;
+  run.userOpen = previous.run.userOpen;
+  if (runOpen !== undefined && runOpen !== previous.run.open) {
+    const toggled = api.toggleDisclosure(run);
+    run.open = toggled.open;
+    run.pendingCleanCollapse = toggled.pendingCleanCollapse;
+    run.userOpen = toggled.userOpen;
+  }
   return api.advanceWorkflowPanel(previous.id, run, previous.phases, info);
+}
+
+function withPhases(api, previous, phases) {
+  const run = new api.WorkflowDisclosure();
+  run.mode = previous.run.mode;
+  run.activityCount = previous.run.activityCount;
+  run.open = previous.run.open;
+  run.pendingCleanCollapse = previous.run.pendingCleanCollapse;
+  run.userOpen = previous.run.userOpen;
+  if (!api.hasUserOpenPhase(phases)) {
+    const settled = api.collapsePendingDisclosure(run);
+    run.open = settled.open;
+    run.pendingCleanCollapse = settled.pendingCleanCollapse;
+    run.userOpen = settled.userOpen;
+  }
+  return { id: previous.id, run, phases };
+}
+
+function togglePhaseState(api, previous, key) {
+  const phases = previous.phases.map(phase => phase.key === key ? api.togglePhaseOpen(phase) : phase);
+  return withPhases(api, previous, phases);
 }
 
 function phaseByKey(result, key) {
   const found = result.phases.find(phase => phase.key === key);
   assert.ok(found, '缺少阶段 ' + key);
   return found;
+}
+
+// A new lazy-list key constructs a fresh panel even for the same workflow.
+function verifyRemount(source) {
+  const body = source.slice(0, source.indexOf('  private fallback('))
+    .replace(/^import[^\n]*\n/gm, '').replace('export class', 'class')
+    .replace('@Component', '').replace('export struct', 'class')
+    .replace(/@(Prop|State|Watch\('[^']+'\))\s*/g, '');
+  const Panel = runInNewContext(stripTypeScriptTypes(body + '}\nMobileWorkflowPanel'));
+  let snapshot;
+  const mount = (id, status) => {
+    const panel = Object.assign(new Panel(), {
+      info: makeInfo(id, status, [member(1, status, 'stage')]),
+      previous: () => snapshot, remember: next => { snapshot = next; }
+    });
+    panel.aboutToAppear();
+    return panel;
+  };
+  const running = mount('first', 'running');
+  running.toggleRun();
+  running.toggleRun();
+  const key = running.phases[0].key;
+  running.togglePhase(key);
+  running.togglePhase(key);
+  running.aboutToDisappear();
+  const done = mount('first', 'completed');
+  assert.equal(done.runOpen, true);
+  assert.equal(done.phases[0].open, true);
+  done.toggleRun();
+  done.aboutToDisappear();
+  assert.equal(mount('first','completed').runOpen, false);
+  const other = mount('second', 'completed');
+  assert.equal(other.runOpen, false);
+  assert.equal(other.phases[0].open, false);
 }
 
 function verify(source = panel) {
@@ -57,7 +120,16 @@ function verify(source = panel) {
   assert.match(source, /this\.childIds\.indexOf\(childId\) >= 0/);
   assert.doesNotMatch(source, /\brunManual\b|\.manual\b/, '展开状态不得由 manual 标记锁死');
   assert.match(source, /function advanceDisclosure\(/, '缺少 advanceDisclosure 对齐实现');
+  assert.match(source, /private canOpenMember\(childId: string\): boolean \{\n    return childId\.length > 0 && this\.childIds\.indexOf\(childId\) >= 0;\n  \}/,
+    '保持现有子会话跳转限制');
+  assert.doesNotMatch(source, /\b(?:setTimeout|setInterval|requestAnimationFrame|setImmediate)\s*\(/,
+    '不得使用轮询定时器');
+  assert.match(source, /current\.userOpen = this\.runUserOpen;/, '同步必须保留手动展开状态');
+  assert.match(source, /this\.runPendingCleanCollapse = next\.run\.pendingCleanCollapse;/, '同步必须保留待折叠状态');
+  assert.match(source, /this\.runUserOpen = next\.run\.userOpen;/, '同步必须回写手动展开状态');
+  assert.match(source, /this\.runOpen = settled\.open;/, '阶段收起后必须结算待折叠运行');
 
+  verifyRemount(source);
   const api = compilePanel(source);
 
   // advanceDisclosure 本身：初始状态、clean 延迟收起、同事实保持、异常自动展开。
@@ -91,6 +163,50 @@ function verify(source = panel) {
     closedAbnormal.activityCount = 2;
     closedAbnormal.open = false;
     assert.equal(api.advanceDisclosure(closedAbnormal, 'running', 2, false).open, false);
+  }
+
+  // 手动展开标记：切换辅助只在用户展开时置位，手动收起清除待折叠；延迟折叠可结算。
+  {
+    const auto = api.initialDisclosure('running', 1);
+    assert.equal(auto.userOpen, false);
+    const closedByUser = api.toggleDisclosure(auto);
+    assert.equal(closedByUser.open, false);
+    assert.equal(closedByUser.userOpen, false);
+    assert.equal(closedByUser.pendingCleanCollapse, false);
+    const reopenedByUser = api.toggleDisclosure(closedByUser);
+    assert.equal(reopenedByUser.open, true);
+    assert.equal(reopenedByUser.userOpen, true);
+    assert.equal(reopenedByUser.pendingCleanCollapse, false);
+    const pending = api.advanceDisclosure(auto, 'clean', 1, true);
+    assert.equal(pending.pendingCleanCollapse, true);
+    assert.equal(pending.userOpen, false);
+    const collapsed = api.collapsePendingDisclosure(pending);
+    assert.equal(collapsed.open, false);
+    assert.equal(collapsed.pendingCleanCollapse, false);
+    assert.equal(api.collapsePendingDisclosure(auto), auto);
+    assert.equal(api.hasUserOpenPhase([]), false);
+    const phase = new api.WorkflowPhaseView();
+    phase.key = 'value:1:p';
+    phase.mode = 'clean';
+    phase.open = false;
+    const openedPhase = api.togglePhaseOpen(phase);
+    assert.equal(openedPhase.open, true);
+    assert.equal(openedPhase.userOpen, true);
+    const closedPhase = api.togglePhaseOpen(openedPhase);
+    assert.equal(closedPhase.open, false);
+    assert.equal(closedPhase.userOpen, false);
+    assert.equal(closedPhase.pendingCleanCollapse, false);
+    assert.equal(api.hasUserOpenPhase([closedPhase]), false);
+    assert.equal(api.hasUserOpenPhase([openedPhase]), true);
+    const manual = api.initialDisclosure('running', 2);
+    manual.userOpen = true;
+    const manualDone = api.advanceDisclosure(manual, 'clean', 2, false);
+    assert.equal(manualDone.open, true);
+    assert.equal(manualDone.userOpen, true);
+    assert.equal(manualDone.pendingCleanCollapse, false);
+    const manualNextCycle = api.advanceDisclosure(manualDone, 'running', 2, false);
+    assert.equal(manualNextCycle.open, true);
+    assert.equal(manualNextCycle.userOpen, false, '离开 clean 进入新周期重置手动标记');
   }
 
   // 空阶段：无成员运行的初始、收起自愈、异常展开与保持。
@@ -150,24 +266,137 @@ function verify(source = panel) {
     assert.equal(groupedDone.run.open, false);
   }
 
-  // 成功自动收起：用户手动展开过的运行与阶段，完成后都必须收起。
+  // 自动展开仍自动收起；手动收起后完成也不得自动展开。
   {
-    const runningInfo = makeInfo('collapse', 'running', [member(1, 'running', 'p')]);
+    const runningInfo = makeInfo('auto-collapse', 'running', [member(1, 'running', 'p')]);
+    const auto = start(api, runningInfo);
+    assert.equal(auto.run.open, true);
+    assert.equal(auto.run.userOpen, false);
+    assert.equal(phaseByKey(auto, 'value:1:p').open, true);
+    assert.equal(phaseByKey(auto, 'value:1:p').userOpen, false);
+    const done = step(api, auto, makeInfo('auto-collapse', 'completed', [member(1, 'completed', 'p')]));
+    assert.equal(phaseByKey(done, 'value:1:p').mode, 'clean');
+    assert.equal(phaseByKey(done, 'value:1:p').open, false, '非手动阶段转完成自动收起');
+    assert.equal(done.run.mode, 'clean');
+    assert.equal(done.run.open, false, '非手动运行转完成自动收起');
+
     let state = start(api, runningInfo);
-    assert.equal(state.run.open, true);
-    const phase = phaseByKey(state, 'value:1:p');
-    assert.equal(phase.open, true);
+    state = step(api, state, runningInfo, false);
+    assert.equal(state.run.open, false);
+    assert.equal(state.run.userOpen, false);
+    const closedDone = step(api, state, makeInfo('auto-collapse', 'completed', [member(1, 'completed', 'p')]));
+    assert.equal(closedDone.run.open, false, '手动收起后完成保持收起');
+    assert.equal(phaseByKey(closedDone, 'value:1:p').open, false);
+  }
+
+  // 手动展开保持：用户手动展开的运行与阶段，刚完成时不得自动收起；手动收起后保持收起。
+  {
+    const runningInfo = makeInfo('pin', 'running', [member(1, 'running', 'p')]);
+    let state = start(api, runningInfo);
     state = step(api, state, runningInfo, false);
     state = step(api, state, runningInfo, true);
     assert.equal(state.run.open, true);
-    phaseByKey(state, 'value:1:p').open = false;
-    phaseByKey(state, 'value:1:p').pendingCleanCollapse = false;
-    phaseByKey(state, 'value:1:p').open = true;
-    const done = step(api, state, makeInfo('collapse', 'completed', [member(1, 'completed', 'p')]), true);
+    assert.equal(state.run.userOpen, true);
+    let phaseState = togglePhaseState(api, state, 'value:1:p');
+    assert.equal(phaseByKey(phaseState, 'value:1:p').open, false);
+    assert.equal(phaseByKey(phaseState, 'value:1:p').userOpen, false);
+    phaseState = togglePhaseState(api, phaseState, 'value:1:p');
+    assert.equal(phaseByKey(phaseState, 'value:1:p').open, true);
+    assert.equal(phaseByKey(phaseState, 'value:1:p').userOpen, true);
+    const doneInfo = makeInfo('pin', 'completed', [member(1, 'completed', 'p')]);
+    const done = step(api, phaseState, doneInfo);
     assert.equal(phaseByKey(done, 'value:1:p').mode, 'clean');
-    assert.equal(phaseByKey(done, 'value:1:p').open, false, '阶段转完成自动收起');
+    assert.equal(phaseByKey(done, 'value:1:p').open, true, '手动展开阶段完成后不得自动收起');
+    assert.equal(phaseByKey(done, 'value:1:p').userOpen, true);
     assert.equal(done.run.mode, 'clean');
-    assert.equal(done.run.open, false, '运行转完成自动收起');
+    assert.equal(done.run.open, true, '手动展开运行完成后不得自动收起');
+    assert.equal(done.run.userOpen, true);
+    assert.equal(done.run.pendingCleanCollapse, false);
+    const closed = step(api, done, doneInfo, false);
+    assert.equal(closed.run.open, false);
+    assert.equal(closed.run.userOpen, false);
+    assert.equal(closed.run.pendingCleanCollapse, false);
+    const phaseClosed = togglePhaseState(api, closed, 'value:1:p');
+    assert.equal(phaseByKey(phaseClosed, 'value:1:p').open, false);
+    assert.equal(phaseByKey(phaseClosed, 'value:1:p').userOpen, false);
+    const after = step(api, phaseClosed, doneInfo);
+    assert.equal(phaseByKey(after, 'value:1:p').open, false, '手动收起阶段后同状态更新不得重新展开');
+    assert.equal(after.run.open, false);
+  }
+
+  // 仅手动展开阶段：父工作流保持可见直到阶段手动收起，随后待折叠结算。
+  {
+    const runningInfo = makeInfo('phase-pin', 'running', [
+      member(1, 'running', 'p'), member(2, 'completed', 'q')
+    ]);
+    let state = start(api, runningInfo);
+    const qKey = 'value:1:q';
+    assert.equal(phaseByKey(state, qKey).open, false);
+    state = togglePhaseState(api, state, qKey);
+    assert.equal(phaseByKey(state, qKey).open, true);
+    assert.equal(phaseByKey(state, qKey).userOpen, true);
+    const doneInfo = makeInfo('phase-pin', 'completed', [
+      member(1, 'completed', 'p'), member(2, 'completed', 'q')
+    ]);
+    const done = step(api, state, doneInfo);
+    assert.equal(phaseByKey(done, qKey).open, true);
+    assert.equal(phaseByKey(done, qKey).userOpen, true);
+    assert.equal(phaseByKey(done, 'value:1:p').open, false);
+    assert.equal(done.run.mode, 'clean');
+    assert.equal(done.run.open, true, '阶段手动展开时运行保持可见');
+    assert.equal(done.run.pendingCleanCollapse, true);
+    assert.equal(done.run.userOpen, false);
+    const still = step(api, done, doneInfo);
+    assert.equal(still.run.open, true);
+    assert.equal(still.run.pendingCleanCollapse, true);
+    const folded = togglePhaseState(api, still, qKey);
+    assert.equal(phaseByKey(folded, qKey).open, false);
+    assert.equal(folded.run.open, false, '手动收起最后手动阶段后结算延迟折叠');
+    assert.equal(folded.run.pendingCleanCollapse, false);
+    const after = step(api, folded, doneInfo);
+    assert.equal(after.run.open, false);
+  }
+
+  // 切换工作流与阶段不串状态：新工作流重置手动标记，同工作流各阶段独立。
+  {
+    const aInfo = makeInfo('wf-a', 'running', [member(1, 'running', 'p')]);
+    let a = start(api, aInfo);
+    a = step(api, a, aInfo, false);
+    a = step(api, a, aInfo, true);
+    a = togglePhaseState(api, a, 'value:1:p');
+    a = togglePhaseState(api, a, 'value:1:p');
+    assert.equal(a.run.userOpen, true);
+    assert.equal(phaseByKey(a, 'value:1:p').userOpen, true);
+    const bDone = step(api, a, makeInfo('wf-b', 'completed', [member(1, 'completed', 'p')]));
+    assert.equal(bDone.id, 'wf-b');
+    assert.equal(bDone.run.mode, 'clean');
+    assert.equal(bDone.run.open, false, '切换工作流不得继承手动展开');
+    assert.equal(bDone.run.userOpen, false);
+    assert.equal(phaseByKey(bDone, 'value:1:p').open, false);
+    assert.equal(phaseByKey(bDone, 'value:1:p').userOpen, false);
+    const bRunning = step(api, bDone, makeInfo('wf-b', 'running', [member(1, 'running', 'p')]));
+    assert.equal(bRunning.run.open, true);
+    assert.equal(bRunning.run.userOpen, false);
+    assert.equal(phaseByKey(bRunning, 'value:1:p').userOpen, false);
+    const bCompleted = step(api, bRunning, makeInfo('wf-b', 'completed', [member(1, 'completed', 'p')]));
+    assert.equal(bCompleted.run.open, false, '新工作流按非手动自动折叠');
+    assert.equal(phaseByKey(bCompleted, 'value:1:p').open, false);
+
+    const cInfo = makeInfo('wf-c', 'running', [
+      member(1, 'running', 'keep'), member(2, 'completed', 'other')
+    ]);
+    let c = start(api, cInfo);
+    c = togglePhaseState(api, c, 'value:5:other');
+    assert.equal(phaseByKey(c, 'value:5:other').userOpen, true);
+    const cDone = step(api, c, makeInfo('wf-c', 'completed', [
+      member(1, 'completed', 'keep'), member(2, 'completed', 'other')
+    ]));
+    assert.equal(phaseByKey(cDone, 'value:5:other').open, true, '手动阶段跨完成保持');
+    assert.equal(phaseByKey(cDone, 'value:5:other').userOpen, true);
+    assert.equal(phaseByKey(cDone, 'value:4:keep').open, false, '其他阶段不串手动状态');
+    assert.equal(phaseByKey(cDone, 'value:4:keep').userOpen, false);
+    assert.equal(cDone.run.open, true, '仍有手动阶段时运行保持可见');
+    assert.equal(cDone.run.pendingCleanCollapse, true);
   }
 
   // 切换周期：已收起的运行在既有 clean 阶段重新进入运行时自动展开。
@@ -269,15 +498,21 @@ await verify();
 
 if (process.argv.includes('--self-test')) {
   const mutations = [
+    ['manual open no longer preserved on clean', 'panel',
+      "  if (mode === 'clean') {\n    if (keepOpen) {",
+      "  if (mode === 'clean') {\n    if (false) {"],
+    ['new active cycle keeps stale manual open', 'panel',
+      "    started.userOpen = false;",
+      "    started.userOpen = keepOpen;"],
     ['focus defer collapse removed', 'panel',
       'const deferCollapse: boolean = current.open && focusWithin;',
       'const deferCollapse: boolean = current.open;'],
     ['pending clean collapse never settles', 'panel',
-      'if (!current.pendingCleanCollapse || focusWithin) {',
+      'if (keepOpen || !current.pendingCleanCollapse || focusWithin) {',
       'if (true) {'],
     ['abnormal transition no longer opens', 'panel',
-      "if (current.mode === 'clean' || (mode === 'abnormal' && current.mode !== 'abnormal')) {",
-      "if (current.mode === 'clean') {"],
+      "  if (mode === 'abnormal' && current.mode !== 'abnormal') {",
+      '  if (false) {'],
     ['empty or abnormal initial state stays closed', 'panel',
       "out.open = mode !== 'clean';",
       "out.open = mode === 'running';"],
@@ -290,9 +525,37 @@ if (process.argv.includes('--self-test')) {
     ['cycle force reopen disabled', 'panel',
       "if (phaseStartedCycle && nextMode !== 'clean' && !runDisclosure.open) {",
       'if (false) {'],
-    ['manual flag locks collapse', 'panel',
-      'private toggleRun(): void {\n    this.runOpen = !this.runOpen;\n  }',
-      'private toggleRun(): void {\n    this.runOpen = !this.runOpen;\n    this.runManual = true;\n  }']
+    ['run toggle does not mark userOpen', 'panel',
+      `function toggleDisclosure(current: WorkflowDisclosure): WorkflowDisclosure {
+  const out: WorkflowDisclosure = new WorkflowDisclosure();
+  out.mode = current.mode;
+  out.activityCount = current.activityCount;
+  out.open = !current.open;
+  out.pendingCleanCollapse = false;
+  out.userOpen = out.open;
+  return out;
+}`,
+      `function toggleDisclosure(current: WorkflowDisclosure): WorkflowDisclosure {
+  const out: WorkflowDisclosure = new WorkflowDisclosure();
+  out.mode = current.mode;
+  out.activityCount = current.activityCount;
+  out.open = !current.open;
+  out.pendingCleanCollapse = false;
+  out.userOpen = false;
+  return out;
+}`],
+    ['phase toggle does not mark userOpen', 'panel',
+      "  out.open = !out.open;\n  out.pendingCleanCollapse = false;\n  out.userOpen = out.open;",
+      "  out.open = !out.open;\n  out.pendingCleanCollapse = false;\n  out.userOpen = false;"],
+    ['phase viewer not propagated to run', 'panel',
+      'let runDisclosure: WorkflowDisclosure = advanceDisclosure(currentRun, nextMode, nextCount, phaseViewer);',
+      'let runDisclosure: WorkflowDisclosure = advanceDisclosure(currentRun, nextMode, nextCount, false);'],
+    ['workflow switch inherits pinned run state', 'panel',
+      '    out.run = initialDisclosure(nextMode, nextCount);',
+      '    out.run = advanceDisclosure(currentRun, nextMode, nextCount, false);'],
+    ['component sync drops manual state', 'panel',
+      '    this.runUserOpen = next.run.userOpen;',
+      '    this.runUserOpen = false;']
   ];
   for (const [name, target, from, to] of mutations) {
     assert.equal(target, 'panel');

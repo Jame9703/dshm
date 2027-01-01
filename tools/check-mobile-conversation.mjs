@@ -2422,6 +2422,21 @@ async function verifyWorkflow(shell, helperSource) {
   entries = state.conversationEntries();
   assert.equal(entries.length, 3);
   assert.equal(entries[1].role, 'workflow', '运行中工作流以独立卡片展示');
+  const activeEntry = entries[1];
+  const memory = { id: runningWorkflow.workflow.id, run: { userOpen: true } };
+  state.workflowViews = new WeakMap([[activeEntry, memory]]);
+  const complete = { ...runningWorkflow, workflow: { ...runningWorkflow.workflow, status: 'completed', members: [member(0, 'C1', 'completed')] } };
+  apply([user, complete, back]);
+  const finished = state.conversationEntries()[1];
+  assert.notEqual(finished.key, activeEntry.key);
+  assert.equal(state.workflowViews.get(finished), memory, '工作流换行键时保留手动展开状态');
+  state.workflowViews.set(activeEntry, { id: 'obsolete' });
+  assert.equal(state.workflowViews.get(finished), memory, '旧行操作不应覆盖新行状态');
+  apply([user, { ...complete, workflow: { ...complete.workflow, id: 'new-run' } }, back]);
+  assert.equal(state.workflowViews.get(state.conversationEntries()[1]), undefined, '工作流 id 不同不得复用');
+  assert.match(builder, /this\.workflowViews\.get\(entry\)/);
+  assert.match(builder, /this\.workflowViews\.set\(entry, view\)/);
+  assert.match(shell, /if \(selectionChanged\) \{[\s\S]*?this\.cachedEntries = \[\];/);
   apply([user, front, workflow, back]);
   entries = state.conversationEntries();
   const cardRow = rows.getData(2);
@@ -2828,6 +2843,33 @@ function verifyAgentLink(shell, helperSource) {
   const marker = block(shell, '  private subagentMarkerAllowed(', '\n  }');
   assert.match(marker, /const trajectory: TrajectoryItem\[\] = this\.snap\.trajectory;[\s\S]*?current\.id === item\.id && this\.subagentLinkId\(current\) === childId/,
     '卡片归属要求当前轨迹存在同 id 同 childId 条目');
+  const relayFns = ['agentRelayTitle','agentRelayBody'].map(name => block(shell, '  private ' + name + '(', '\n  }')).join('\n');
+  const relay = runInNewContext(stripTypeScriptTypes('class Relay {\n' + relayFns + '\n} new Relay()'), {
+    $r: id => id, maskedDisplay: s => s.replace('private','***')
+  });
+  relay.snap = {subagentParentId:''};
+  assert.equal(relay.agentRelayTitle({relaySender:'C'}),'app.string.mobile_agent_child_message');
+  relay.snap.subagentParentId='P';
+  assert.equal(relay.agentRelayTitle({relaySender:'P'}),'app.string.mobile_agent_task');
+  assert.equal(relay.agentRelayTitle({relaySender:'C'}),'app.string.mobile_agent_peer_message');
+  const omitted = 'It sent you a message just before finishing, so its closing message is omitted.';
+  assert.equal(relay.agentRelayBody({item:{relayKind:'agent-message'},body:omitted}),omitted);
+  assert.equal(relay.agentRelayBody({item:{relayKind:'subagent-settled'},body:omitted}),'app.string.mobile_agent_already_sent');
+  assert.equal(relay.agentRelayBody({item:{relayKind:'agent-message'},body:'private'}),'***');
+  const taskRow = block(shell, '  TaskSessionRow(row: TaskRow, variant: string) {', '\n  }');
+  assert.ok(taskRow.includes(".enabled(row.subagentMode !== 'external')"));
+  assert.ok(taskRow.includes('mobile_agent_task_parent') && taskRow.includes('Text(row.meta)'));
+  const task = block(shell, '  private agentTaskRow(', '\n  }');
+  const taskFactory = runInNewContext(stripTypeScriptTypes('class Tasks {\n'+task+'\n} new Tasks()'), {
+    maskedDisplay: s=>s.replace('private','***'), subagentModeLabel: s=>s, subagentMetaLabel: ()=>'3s',
+    SubagentRowState: {RUNNING:'running',DONE:'done'}
+  });
+  const sourceTask = {id:'id',mode:'one-shot',parentId:'A',parentTitle:'private',title:'Task',state:'running',depth:1};
+  const builtTask = taskFactory.agentTaskRow(sourceTask);
+  assert.equal(builtTask.hint,'***');
+  assert.equal(builtTask.meta,'one-shot · 3s');
+  assert.notEqual(builtTask.key,taskFactory.agentTaskRow({...sourceTask,parentId:'B'}).key);
+  assert.notEqual(builtTask.key,taskFactory.agentTaskRow({...sourceTask,mode:'external'}).key);
   const linkRow = block(shell, '  private subagentLinkRow(', '\n  }');
   assert.match(linkRow, /this\.attachBusy \|\| this\.sending \|\| !this\.workflowContextCurrent\(\)/,
     '复用工作流主机、代际与无浮层上下文校验');
@@ -2835,8 +2877,12 @@ function verifyAgentLink(shell, helperSource) {
     '校验当前父会话与输入会话一致');
   assert.match(linkRow, /const children: SubagentRosterRow\[\] = this\.currentChildren\(\);/,
     '在当前父子名单中匹配真实子会话');
-  assert.match(linkRow, /child\.id === childId && child\.parentId === parent\.id && child\.parentId === this\.composerSession\s*&& child\.mode === 'continuable'/,
-    '子会话须归属当前父会话且为 continuable，不限制非运行状态并排除 external');
+  assert.match(linkRow, /child\.id === childId/, '真实子会话 id 须与卡片 childId 一致');
+  assert.match(linkRow, /child\.parentId === parent\.id/, '子会话须归属当前父会话');
+  assert.match(linkRow, /child\.parentId === this\.composerSession/, '子会话须归属当前输入会话');
+  assert.match(linkRow, /return child;/, '匹配后返回真实子名单行');
+  assert.doesNotMatch(linkRow, /child\.mode\s*===\s*['"]continuable['"]\s*\)/,
+    '普通子智能体链接不得仅限 continuable，应允许 one-shot 与 unknown');
   assert.ok(!linkRow.includes('SubagentRowState.RUNNING') && !linkRow.includes("member.status !== 'running'"),
     '子智能体链接不复制工作流仅运行中限制');
   const openLink = block(shell, '  private openSubagentChild(', '\n  }');
@@ -2848,9 +2894,26 @@ function verifyAgentLink(shell, helperSource) {
   assert.match(block(helperSource, 'function sameConversationItem(', '\n}'),
     /a\.subagentChildId === b\.subagentChildId/, '轨迹等价比较包含 subagentChildId');
 
-  const navMethods = ['selectedSession', 'messageSessionCurrent', 'workflowContextCurrent', 'subagentLinkId',
-    'subagentMarkerAllowed', 'subagentLinkRow', 'openSubagentChild', 'currentChildren', 'openChild', 'toggleTool']
-    .map(name => privateBlock(shell, name));
+  const navNames = ['selectedSession', 'messageSessionCurrent', 'workflowContextCurrent', 'subagentLinkId',
+    'subagentMarkerAllowed', 'subagentLinkRow', 'openSubagentChild', 'currentChildren', 'openChild',
+    'toolRowDescription', 'toggleTool'];
+  const navMethods = [];
+  const navSeeds = new Set(navNames);
+  const navExpanded = new Set(['subagentLinkId', 'subagentMarkerAllowed', 'subagentLinkRow', 'openSubagentChild']);
+  for (let i = 0; i < navNames.length; i++) {
+    const name = navNames[i];
+    const body = privateBlock(shell, name);
+    navMethods.push(body);
+    if (!navSeeds.has(name) || navExpanded.has(name)) {
+      for (const match of body.matchAll(/this\.(\w+)\(/g)) {
+        const next = match[1];
+        if (navNames.includes(next)) continue;
+        if (shell.includes('  private ' + next + '(') || shell.includes('  private async ' + next + '(')) {
+          navNames.push(next);
+        }
+      }
+    }
+  }
   const child = (id, parentId, mode, childState, title = '') => ({ id, title, name: '', mode, parentId,
     parentTitle: 'A', depth: 0, state: childState, durationMs: 0, tokensTotal: 0, createdAt: 0 });
   let rosterRows = [];
@@ -2858,7 +2921,8 @@ function verifyAgentLink(shell, helperSource) {
     buildSubagentRoster: () => ({ rows: rosterRows, runningCount: 0, historyCount: 0 }),
     SubagentRowState: { RUNNING: 'running', DONE: 'done', IDLE: 'idle' },
     TrajectoryKind: { SUBAGENT: 'subagent', WORKFLOW: 'workflow', TOOL: 'tool' },
-    TAB_TASKS: 'tasks'
+    TAB_TASKS: 'tasks', $r: key => key,
+    subagentItemTitle: item => item.subagentName || item.title || ''
   });
   const agent = (id, childId, extra = {}) => {
     const item = { ...message(2), id, kind: 'subagent', internal: false, speaker: 'assistant', at: 3,
@@ -2871,6 +2935,9 @@ function verifyAgentLink(shell, helperSource) {
   const itemC3 = agent('ev-4', 'C3');
   const itemExternal = agent('ev-5', 'E1');
   const itemOneShot = agent('ev-6', 'S1');
+  const itemUnknown = agent('ev-11', 'U1');
+  const itemForgedMode = agent('ev-12', 'F1');
+  const itemEmptyMode = agent('ev-13', 'M1');
   const itemOtherParent = agent('ev-7', 'X1');
   const itemNoChild = agent('ev-8', undefined);
   const itemMissing = agent('ev-9', 'missing');
@@ -2886,7 +2953,8 @@ function verifyAgentLink(shell, helperSource) {
     inlineParent: '', inlineHost: '', activeChildTitle: '', readingEnteredSessionId: 'old', readingAckAttempt: 'old',
     turnPanelOwner: 'H:A', turnPanelGeneration: 3, closeCalls: 0,
     snap: { selectedSessionId: 'A', subagentParentId: '', sessions: [{ id: 'A', running: false }, { id: 'B', running: false }],
-      trajectory: [itemC1, itemC2, itemC3, itemExternal, itemOneShot, itemOtherParent, itemNoChild, itemMissing, itemForged, toolItem] },
+      trajectory: [itemC1, itemC2, itemC3, itemExternal, itemOneShot, itemUnknown, itemForgedMode,
+        itemEmptyMode, itemOtherParent, itemNoChild, itemMissing, itemForged, toolItem] },
     hub: { snapshot: () => ({ selectedSessionId: nav.snap.selectedSessionId }),
       selectSubagent(parentId, childId, mode) {
         calls.push([parentId, childId, mode]);
@@ -2901,6 +2969,9 @@ function verifyAgentLink(shell, helperSource) {
     child('C3', 'A', 'continuable', 'idle', '子三'),
     child('E1', 'A', 'external', 'running', '外部'),
     child('S1', 'A', 'one-shot', 'done', '一次'),
+    child('U1', 'A', 'unknown', 'running', '未知'),
+    child('F1', 'A', 'forged', 'running', '伪造'),
+    child('M1', 'A', '', 'running', '空模式'),
     child('X1', 'B', 'continuable', 'running', '他父')
   ];
   let contextCalls = 0;
@@ -2943,11 +3014,53 @@ function verifyAgentLink(shell, helperSource) {
   assert.equal(nav.openSubagentChild(itemC3), true, '空闲 continuable 子会话可导航');
   assert.deepEqual(Array.from(calls), [['A', 'C3', 'continuable']]);
 
-  for (const [item, label] of [[itemExternal, '外部'], [itemOneShot, '一次性'], [itemOtherParent, '跨父会话'], [itemMissing, '名单缺失']]) {
+  reset();
+  const oneShotLink = nav.subagentLinkRow(itemOneShot);
+  assert.ok(oneShotLink, 'one-shot 真实子会话返回链接行');
+  assert.equal(oneShotLink.mode, 'one-shot', 'one-shot 链接保留原 mode');
+  assert.equal(nav.openSubagentChild(itemOneShot), true, '真实匹配 one-shot 子会话可只读导航');
+  assert.deepEqual(Array.from(calls), [['A', 'S1', 'one-shot']], 'one-shot 使用原 mode 只读跳转');
+  assert.deepEqual(Array.from(shown), [['S1', false]]);
+  assert.equal(nav.inlineParent, 'A');
+  assert.equal(nav.inlineHost, 'H');
+  assert.equal(nav.activeChildTitle, '一次');
+  assert.equal(nav.readingEnteredSessionId, '');
+  assert.equal(nav.readingAckAttempt, '');
+  assert.equal(nav.toolRowDescription(itemOneShot), 'app.string.mobile_agent_link_open', 'one-shot 行播报打开子会话');
+
+  reset();
+  const unknownLink = nav.subagentLinkRow(itemUnknown);
+  assert.ok(unknownLink, 'unknown 真实子会话返回链接行');
+  assert.equal(unknownLink.mode, 'unknown', 'unknown 链接保留原 mode');
+  assert.equal(nav.openSubagentChild(itemUnknown), true, '真实匹配 unknown 子会话可只读导航');
+  assert.deepEqual(Array.from(calls), [['A', 'U1', 'unknown']], 'unknown 使用原 mode 只读跳转');
+  assert.deepEqual(Array.from(shown), [['U1', false]]);
+  assert.equal(nav.inlineParent, 'A');
+  assert.equal(nav.inlineHost, 'H');
+  assert.equal(nav.activeChildTitle, '未知');
+  assert.equal(nav.readingEnteredSessionId, '');
+  assert.equal(nav.readingAckAttempt, '');
+  assert.equal(nav.toolRowDescription(itemUnknown), 'app.string.mobile_agent_link_open', 'unknown 行播报打开子会话');
+
+  for (const [item, label] of [[itemExternal, '外部'], [itemForgedMode, '伪造模式'], [itemEmptyMode, '空模式'],
+    [itemOtherParent, '跨父会话'], [itemMissing, '名单缺失'], [itemForged, '非法 childId']]) {
     reset();
+    assert.equal(nav.subagentLinkRow(item), undefined, label + '描述查询不返回链接');
     assert.equal(nav.openSubagentChild(item), false, label + '子会话不得导航');
+    assert.equal(nav.toolRowDescription(item), 'app.string.chat_expand', label + '仍播报展开详情');
     assert.deepEqual(calls, [], label + '子会话不得选择');
   }
+
+  const childGuard = nav.currentChildren;
+  nav.currentChildren = () => rosterRows;
+  reset();
+  for (const [item, label] of [[itemExternal, '外部'], [itemForgedMode, '伪造模式'], [itemEmptyMode, '空模式'],
+    [itemOtherParent, '跨父会话'], [itemMissing, '名单缺失']]) {
+    assert.equal(nav.subagentLinkRow(item), undefined, '名单夹带' + label + '时仍拒绝链接');
+    assert.equal(nav.openSubagentChild(item), false, '名单夹带' + label + '时仍拒绝导航');
+  }
+  assert.deepEqual(calls, [], '名单夹带不合规行不得触发子会话选择');
+  nav.currentChildren = childGuard;
   reset();
   nav.expandedTools = [];
   assert.equal(nav.openSubagentChild(itemExternal), false);
@@ -2956,49 +3069,59 @@ function verifyAgentLink(shell, helperSource) {
   nav.toggleTool(itemExternal.id);
   assert.deepEqual(Array.from(nav.expandedTools), [], '原展开行为可再次收起');
 
-  reset();
-  nav.sheet = 'files';
-  assert.equal(nav.openSubagentChild(itemC1), false, '浮层打开时不得导航');
-  nav.sheet = '';
-  nav.attachBusy = true;
-  assert.equal(nav.openSubagentChild(itemC1), false, '附件忙碌时不得导航');
-  nav.attachBusy = false;
-  nav.sending = true;
-  assert.equal(nav.openSubagentChild(itemC1), false, '发送中不得导航');
-  nav.sending = false;
-  nav.connectBusy = true;
-  assert.equal(nav.openSubagentChild(itemC1), false, '连接中不得导航');
-  nav.connectBusy = false;
-  nav.active = false;
-  assert.equal(nav.openSubagentChild(itemC1), false, '非活跃页面不得导航');
-  nav.active = true;
-  nav.detailOpen = false;
-  assert.equal(nav.openSubagentChild(itemC1), false, '详情关闭后不得导航');
-  nav.detailOpen = true;
-  nav.activeHostId = 'H2';
-  assert.equal(nav.openSubagentChild(itemC1), false, '主机不一致不得导航');
-  nav.activeHostId = 'H';
-  nav.snap.subagentParentId = 'P';
-  assert.equal(nav.openSubagentChild(itemC1), false, '子会话页面不得再进入下级');
-  nav.snap.subagentParentId = '';
-  nav.composerSession = 'B';
-  assert.equal(nav.openSubagentChild(itemC1), false, '输入会话不一致不得导航');
-  nav.composerSession = 'A';
-  nav.hub.snapshot = () => ({ selectedSessionId: 'B' });
-  assert.equal(nav.openSubagentChild(itemC1), false, 'hub 当前会话不一致不得导航');
-  nav.hub.snapshot = () => ({ selectedSessionId: nav.snap.selectedSessionId });
-  assert.deepEqual(calls, [], '上下文不满足时不得触发子会话选择');
+  for (const [item, label] of [[itemC1, 'continuable'], [itemOneShot, 'one-shot'], [itemUnknown, 'unknown']]) {
+    reset();
+    Object.assign(nav, { sheet: '', attachBusy: false, sending: false, connectBusy: false, active: true,
+      detailOpen: true, activeHostId: 'H', composerSession: 'A' });
+    nav.snap.subagentParentId = '';
+    nav.hub.snapshot = () => ({ selectedSessionId: nav.snap.selectedSessionId });
+    nav.sheet = 'files';
+    assert.equal(nav.subagentLinkRow(item), undefined, label + '浮层打开时不得返回链接');
+    assert.equal(nav.openSubagentChild(item), false, label + '浮层打开时不得导航');
+    nav.sheet = '';
+    nav.attachBusy = true;
+    assert.equal(nav.openSubagentChild(item), false, label + '附件忙碌时不得导航');
+    nav.attachBusy = false;
+    nav.sending = true;
+    assert.equal(nav.openSubagentChild(item), false, label + '发送中不得导航');
+    nav.sending = false;
+    nav.connectBusy = true;
+    assert.equal(nav.openSubagentChild(item), false, label + '连接中不得导航');
+    nav.connectBusy = false;
+    nav.active = false;
+    assert.equal(nav.openSubagentChild(item), false, label + '非活跃页面不得导航');
+    nav.active = true;
+    nav.detailOpen = false;
+    assert.equal(nav.openSubagentChild(item), false, label + '详情关闭后不得导航');
+    nav.detailOpen = true;
+    nav.activeHostId = 'H2';
+    assert.equal(nav.openSubagentChild(item), false, label + '主机不一致不得导航');
+    nav.activeHostId = 'H';
+    nav.snap.subagentParentId = 'P';
+    assert.equal(nav.openSubagentChild(item), false, label + '子会话页面不得再进入下级');
+    nav.snap.subagentParentId = '';
+    nav.composerSession = 'B';
+    assert.equal(nav.openSubagentChild(item), false, label + '输入会话不一致不得导航');
+    nav.composerSession = 'A';
+    nav.hub.snapshot = () => ({ selectedSessionId: 'B' });
+    assert.equal(nav.openSubagentChild(item), false, label + 'hub 当前会话不一致不得导航');
+    nav.hub.snapshot = () => ({ selectedSessionId: nav.snap.selectedSessionId });
+    assert.deepEqual(calls, [], label + '上下文不满足时不得触发子会话选择');
+  }
 
-  reset();
   const keepTrajectory = nav.snap.trajectory;
-  nav.snap.trajectory = [];
-  assert.equal(nav.openSubagentChild(itemC1), false, '轨迹无等价条目时旧卡片不得导航');
-  nav.snap.trajectory = [agent('ev-2', 'C2')];
-  assert.equal(nav.openSubagentChild(itemC1), false, '同 id 但 childId 变化后旧卡片不得导航');
-  nav.snap.trajectory = [agent('ev-other', 'C1')];
-  assert.equal(nav.openSubagentChild(itemC1), false, '同 childId 但卡片 id 变化后旧回调不得导航');
+  for (const [item, label] of [[itemC1, 'continuable'], [itemOneShot, 'one-shot'], [itemUnknown, 'unknown']]) {
+    reset();
+    nav.snap.trajectory = [];
+    assert.equal(nav.openSubagentChild(item), false, label + '轨迹无等价条目时旧卡片不得导航');
+    nav.snap.trajectory = [agent(item.id, 'C2')];
+    assert.equal(nav.openSubagentChild(item), false, label + '同 id 但 childId 变化后旧卡片不得导航');
+    nav.snap.trajectory = [agent('ev-other', item.subagentChildId)];
+    assert.equal(nav.openSubagentChild(item), false, label + '同 childId 但卡片 id 变化后旧回调不得导航');
+    assert.deepEqual(calls, [], label + '卡片归属失效时不得导航');
+  }
   nav.snap.trajectory = keepTrajectory;
-  assert.deepEqual(calls, [], '卡片归属失效时不得导航');
+  reset();
   assert.equal(nav.openSubagentChild(itemC1), true, '恢复当前轨迹后可导航');
   assert.deepEqual(Array.from(calls), [['A', 'C1', 'continuable']]);
 
@@ -3012,11 +3135,15 @@ function verifyAgentLink(shell, helperSource) {
   rosterRows = [
     child('G1', 'C1', 'continuable', 'running', '孙一'),
     child('G2', 'C1', 'continuable', 'done', '孙二'),
+    child('G3', 'C1', 'unknown', 'running', '孙未知'),
+    child('G4', 'C1', 'one-shot', 'done', '孙一次'),
     child('UP', 'A', 'continuable', 'running', '父级'),
     child('A', 'C1', 'continuable', 'running', '祖级'),
     child('C1', 'C1', 'continuable', 'running', '自身')
   ];
   const nestedLink = agent('ev-nested-link', 'G1', { title: '嵌套链接', subagentName: '嵌套链接' });
+  const nestedUnknown = agent('ev-nested-unknown', 'G3', { title: '嵌套未知', subagentName: '嵌套未知' });
+  const nestedOneShot = agent('ev-nested-one-shot', 'G4', { title: '嵌套一次', subagentName: '嵌套一次' });
   const upLink = agent('ev-up-link', 'UP');
   const ancestorLink = agent('ev-ancestor-link', 'A');
   const selfLink = agent('ev-self-link', 'C1');
@@ -3024,16 +3151,24 @@ function verifyAgentLink(shell, helperSource) {
     { id: 'A', title: 'A', origin: '', parentSessionId: '', running: false },
     { id: 'C1', title: 'C1', origin: 'subagent', parentSessionId: 'A', running: true },
     { id: 'G1', title: 'G1', origin: 'subagent', parentSessionId: 'C1', running: true },
-    { id: 'G2', title: 'G2', origin: 'subagent', parentSessionId: 'C1', running: false }
+    { id: 'G2', title: 'G2', origin: 'subagent', parentSessionId: 'C1', running: false },
+    { id: 'G3', title: 'G3', origin: 'subagent', parentSessionId: 'C1', running: true },
+    { id: 'G4', title: 'G4', origin: 'subagent', parentSessionId: 'C1', running: false }
   ];
-  nav.snap.trajectory = [nestedLink, upLink, ancestorLink, selfLink];
+  nav.snap.trajectory = [nestedLink, nestedUnknown, nestedOneShot, upLink, ancestorLink, selfLink];
   assert.equal(nav.openSubagentChild(nestedLink), true, '真实嵌套会话可打开下一级消息子智能体');
   assert.deepEqual(Array.from(calls), [['C1', 'G1', 'continuable']]);
   assert.deepEqual(Array.from(shown), [['G1', false]]);
   assert.equal(nav.inlineParent, 'C1');
   assert.equal(nav.inlineHost, 'H');
   assert.equal(nav.activeChildTitle, '孙一');
-  calls.length = 0; shown.length = 0;
+  reset();
+  assert.equal(nav.openSubagentChild(nestedUnknown), true, '真实嵌套 unknown 会话可打开下一级');
+  assert.deepEqual(Array.from(calls), [['C1', 'G3', 'unknown']], '嵌套 unknown 保留原 mode');
+  reset();
+  assert.equal(nav.openSubagentChild(nestedOneShot), true, '真实嵌套 one-shot 会话可打开下一级');
+  assert.deepEqual(Array.from(calls), [['C1', 'G4', 'one-shot']], '嵌套 one-shot 保留原 mode');
+  reset();
   for (const [item, label] of [[upLink, '父级归属'], [ancestorLink, '父级 id'], [selfLink, '自身 id']]) {
     assert.equal(nav.openSubagentChild(item), false, '嵌套消息子智能体拒绝上跳：' + label);
   }
@@ -3065,6 +3200,19 @@ function verifyAgentLink(shell, helperSource) {
   const priorKey = rows.getData(2).key;
   apply([user, { ...front }, { ...catalog, subagentChildId: 'C2' }, { ...back }]);
   assert.notEqual(rows.getData(2).key, priorKey, 'subagentChildId 变化必须更新行键');
+}
+
+/** 用规范允许列表模拟普通子智能体直达实现，避免绑定同时演进中的 MobileShell 写法。 */
+function simulatedSubagentModeShell(shell) {
+  const linkRow = block(shell, '  private subagentLinkRow(', '\n  }');
+  const start = linkRow.indexOf('if (child.id === childId');
+  assert(start >= 0, '找不到普通子智能体链接归属条件');
+  const end = linkRow.indexOf(') {', start);
+  assert(end > start, '找不到普通子智能体链接归属条件结尾');
+  const condition = "if (child.id === childId && child.parentId === parent.id && child.parentId === this.composerSession\n"
+    + "        && (child.mode === 'continuable' || child.mode === 'one-shot' || child.mode === 'unknown')";
+  const row = linkRow.slice(0, start) + condition + linkRow.slice(end);
+  return shell.replace(linkRow, row);
 }
 
 function verifyLiveTail(shell, data) {
@@ -5089,28 +5237,44 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutant, helpers, '工作流模型变异未生效 ' + from);
     await assert.rejects(verifyWorkflow(page, mutant), { code: 'ERR_ASSERTION' }, '未检出工作流模型回归 ' + from);
   }
+  const simulatedAgent = simulatedSubagentModeShell(page);
+  const simulatedMode = "(child.mode === 'continuable' || child.mode === 'one-shot' || child.mode === 'unknown')";
+  assert.ok(simulatedAgent.includes(simulatedMode), '模拟壳包含普通子智能体模式允许列表');
+  verifyAgentLink(simulatedAgent, helpers);
+  for (const [from, to, label] of [
+    [simulatedMode, "child.mode === 'continuable'", '仅 continuable'],
+    [simulatedMode, "(child.mode === 'continuable' || child.mode === 'one-shot')", '拒绝 unknown'],
+    [simulatedMode, "(child.mode === 'continuable' || child.mode === 'unknown')", '拒绝 one-shot'],
+    [simulatedMode, "(child.mode === 'continuable' || child.mode === 'one-shot' || child.mode === 'unknown' || child.mode === 'external')", '允许 external'],
+    [simulatedMode, "child.mode !== 'external'", '放行伪造模式'],
+    [simulatedMode, "child.mode.length >= 0", '放行任意模式']
+  ]) {
+    const mutant = simulatedAgent.replace(from, to);
+    assert.notEqual(mutant, simulatedAgent, '子智能体模式变异未生效 ' + label);
+    assert.throws(() => verifyAgentLink(mutant, helpers), /ERR_ASSERTION|AssertionError/,
+      '未检出子智能体模式回归 ' + label);
+  }
   for (const [from, to] of [
     ['if (!this.openSubagentChild(item)) {\n          this.openToolDetail(item);\n        }',
       'this.openToolDetail(item);'],
-    ['&& child.mode === \'continuable\'', '&& child.mode === \'external\''],
-    ['&& child.mode === \'continuable\'', '&& child.mode !== \'continuable\''],
-    ['&& child.mode === \'continuable\'', '&& child.mode.length >= 0'],
     ['if (!this.subagentMarkerAllowed(item)) {\n      return false;\n    }\n', ''],
     ['this.openChild(row, true);', 'this.openChild(row, false);'],
+    ['this.hub.selectSubagent(row.parentId, row.id, row.mode);',
+      "this.hub.selectSubagent(row.parentId, row.id, 'continuable');"],
     ['if (childId.length === 0 || this.attachBusy || this.sending || !this.workflowContextCurrent()) {',
       'if (childId.length === 0 || this.attachBusy || this.sending) {'],
     ['if (item.kind !== TrajectoryKind.SUBAGENT) {\n      return \'\';\n    }\n', ''],
     ['current.id === item.id && this.subagentLinkId(current) === childId', 'this.subagentLinkId(current) === childId']
   ]) {
-    const mutant = page.replace(from, to);
-    assert.notEqual(mutant, page, '子智能体链接变异未生效 ' + from);
+    const mutant = simulatedAgent.replace(from, to);
+    assert.notEqual(mutant, simulatedAgent, '子智能体链接变异未生效 ' + from);
     assert.throws(() => verifyAgentLink(mutant, helpers), /ERR_ASSERTION|AssertionError/,
       '未检出子智能体链接回归 ' + from);
   }
   {
     const mutant = helpers.replace('&& a.subagentChildId === b.subagentChildId', '');
     assert.notEqual(mutant, helpers, '子智能体字段比较变异未生效');
-    assert.throws(() => verifyAgentLink(page, mutant), /ERR_ASSERTION|AssertionError/,
+    assert.throws(() => verifyAgentLink(simulatedAgent, mutant), /ERR_ASSERTION|AssertionError/,
       '未检出子智能体字段比较回归');
   }
   const mutations = [

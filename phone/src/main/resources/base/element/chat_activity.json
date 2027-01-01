@@ -38,6 +38,8 @@
     { "name": "chat_step_doc_recalculate", "value": "重算表格" },
     { "name": "chat_step_ask", "value": "向你提问" },
     { "name": "chat_step_subagent", "value": "交给子代理处理" },
+    { "name": "chat_step_send_lead", "value": "给主代理发消息" },
+    { "name": "chat_step_interrupt_lead", "value": "停止主代理" },
     { "name": "chat_step_send_message", "value": "给子代理发消息" },
     { "name": "chat_step_wait_agent", "value": "等待子代理处理" },
     { "name": "chat_step_interrupt_agent", "value": "停止子代理" },
