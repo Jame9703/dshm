@@ -1,0 +1,204 @@
+{
+  "string": [
+    {
+      "name": "mobile_retry_title",
+      "value": "重试策略"
+    },
+    {
+      "name": "mobile_retry_provider",
+      "value": "模型提供方"
+    },
+    {
+      "name": "mobile_retry_provider_deepseek_api",
+      "value": "DeepSeek API"
+    },
+    {
+      "name": "mobile_retry_provider_deepseek_account",
+      "value": "DeepSeek 账号"
+    },
+    {
+      "name": "mobile_retry_provider_generic",
+      "value": "模型提供方"
+    },
+    {
+      "name": "mobile_retry_empty",
+      "value": "当前没有可配置重试策略的模型提供方。"
+    },
+    {
+      "name": "mobile_retry_empty_disconnected",
+      "value": "未连接主机，暂时无法读取可配置的模型提供方。"
+    },
+    {
+      "name": "mobile_retry_offline",
+      "value": "未连接主机，暂时无法保存重试策略。"
+    },
+    {
+      "name": "mobile_retry_readonly",
+      "value": "该提供方的重试策略为只读，无法在此修改。"
+    },
+    {
+      "name": "mobile_retry_mode",
+      "value": "重试方式"
+    },
+    {
+      "name": "mobile_retry_mode_normal",
+      "value": "常规重试"
+    },
+    {
+      "name": "mobile_retry_mode_always",
+      "value": "持续重试"
+    },
+    {
+      "name": "mobile_retry_mode_normal_hint",
+      "value": "仅在选中的错误码出现时自动重试。"
+    },
+    {
+      "name": "mobile_retry_always_risk",
+      "value": "持续重试会在出现任何错误时反复重试（包括限流与配额错误），可能持续消耗额度，直到成功或本轮手动停止。"
+    },
+    {
+      "name": "mobile_retry_max_retries",
+      "value": "最大重试次数"
+    },
+    {
+      "name": "mobile_retry_max_retries_hint",
+      "value": "填写不小于 0 的整数；留空使用默认值。"
+    },
+    {
+      "name": "mobile_retry_advanced",
+      "value": "高级设置"
+    },
+    {
+      "name": "mobile_retry_advanced_hint",
+      "value": "留空使用默认值。"
+    },
+    {
+      "name": "mobile_retry_codes",
+      "value": "可重试错误码"
+    },
+    {
+      "name": "mobile_retry_codes_hint",
+      "value": "至少保留一个错误码。"
+    },
+    {
+      "name": "mobile_retry_code_custom",
+      "value": "自定义错误码"
+    },
+    {
+      "name": "mobile_retry_add",
+      "value": "添加"
+    },
+    {
+      "name": "mobile_retry_initial_delay",
+      "value": "初始延迟（毫秒）"
+    },
+    {
+      "name": "mobile_retry_max_delay",
+      "value": "最大延迟（毫秒）"
+    },
+    {
+      "name": "mobile_retry_jitter",
+      "value": "抖动比例"
+    },
+    {
+      "name": "mobile_retry_restore",
+      "value": "恢复默认"
+    },
+    {
+      "name": "mobile_retry_restoring",
+      "value": "正在恢复…"
+    },
+    {
+      "name": "mobile_retry_save",
+      "value": "保存"
+    },
+    {
+      "name": "mobile_retry_saving",
+      "value": "正在保存…"
+    },
+    {
+      "name": "mobile_retry_err_empty_code",
+      "value": "错误码不能为空或重复。"
+    },
+    {
+      "name": "mobile_retry_err_max_retries",
+      "value": "最大重试次数需为不小于 0 的整数。"
+    },
+    {
+      "name": "mobile_retry_err_number",
+      "value": "请输入有效数字。"
+    },
+    {
+      "name": "mobile_retry_err_positive",
+      "value": "延迟需为大于 0 的毫秒数。"
+    },
+    {
+      "name": "mobile_retry_err_order",
+      "value": "初始延迟不能大于最大延迟。"
+    },
+    {
+      "name": "mobile_retry_err_jitter",
+      "value": "抖动比例需在 0 到 1 之间。"
+    },
+    {
+      "name": "mobile_retry_err_codes",
+      "value": "至少保留一个错误码。"
+    },
+    {
+      "name": "mobile_retry_err_policy",
+      "value": "策略不符合当前提供方的约束，请检查输入。"
+    },
+    {
+      "name": "mobile_retry_err_stale",
+      "value": "设置已更新，请重新进入此页后再保存。"
+    },
+    {
+      "name": "mobile_retry_err_offline",
+      "value": "未连接主机，暂时无法保存重试策略。"
+    },
+    {
+      "name": "mobile_retry_err_readonly",
+      "value": "该提供方的重试策略为只读，无法在此修改。"
+    },
+    {
+      "name": "mobile_retry_err_failed",
+      "value": "保存失败，请稍后重试。"
+    },
+    {
+      "name": "mobile_retry_code_empty_response",
+      "value": "空响应"
+    },
+    {
+      "name": "mobile_retry_code_invalid_tool_arguments",
+      "value": "工具参数无效"
+    },
+    {
+      "name": "mobile_retry_code_rate_limit",
+      "value": "请求限流"
+    },
+    {
+      "name": "mobile_retry_code_server",
+      "value": "服务器错误"
+    },
+    {
+      "name": "mobile_retry_code_timeout",
+      "value": "超时"
+    },
+    {
+      "name": "mobile_retry_code_transport",
+      "value": "网络错误"
+    },
+    {
+      "name": "mobile_retry_code_stream_closed",
+      "value": "流提前结束"
+    },
+    {
+      "name": "mobile_retry_code_malformed_response",
+      "value": "响应格式错误"
+    },
+    {
+      "name": "mobile_retry_code_quota",
+      "value": "配额已用尽"
+    }
+  ]
+}

@@ -278,7 +278,7 @@ async function verifyRosterRefresh() {
     'new class {', ...methods, '}'].join('\n');
   const get = (value, key) => value[key];
   const hub = runInNewContext(stripTypeScriptTypes(source), {
-    getArray: get, getString: get, getBoolean: get, projectSettingsEntries: value => value.entries,
+    getArray: get, getString: get, getBoolean: get, projectSettingsEntries: value => value.entries, projectRetryTargets: () => [],
     projectCredentialRefs: () => [], projectPermissionSettings: () => ({}), argsFor: () => ({}),
     AGENT_PRESETS_LIST_ENDPOINT: 'presets', SETTINGS_DESCRIBE_ENDPOINT: 'settings'
   });

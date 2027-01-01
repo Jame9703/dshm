@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "mobile_retry_entry_title",
+      "value": "重试策略"
+    },
+    {
+      "name": "mobile_retry_entry_subtitle",
+      "value": "按模型提供方调整自动重试方式"
+    },
+    {
+      "name": "mobile_retry_row_offline",
+      "value": "连接主机后可调整重试策略"
+    },
+    {
+      "name": "mobile_retry_row_summary",
+      "value": "设置重试次数、间隔和适用情况"
+    },
+    {
+      "name": "mobile_retry_error_target",
+      "value": "未找到对应的模型提供方，请返回后重新进入"
+    },
+    {
+      "name": "mobile_retry_error_readonly",
+      "value": "当前模型提供方不支持修改重试策略"
+    },
+    {
+      "name": "mobile_retry_error_offline",
+      "value": "主机未连接，暂时无法保存重试策略"
+    },
+    {
+      "name": "mobile_retry_error_conflict",
+      "value": "重试策略已被其他窗口修改，请重新进入后再试"
+    },
+    {
+      "name": "mobile_retry_error_rejected",
+      "value": "主机拒绝保存该重试策略，请检查参数后重试"
+    },
+    {
+      "name": "mobile_retry_error_failed",
+      "value": "保存重试策略失败，请检查主机连接后重试"
+    }
+  ]
+}

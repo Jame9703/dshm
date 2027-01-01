@@ -115,6 +115,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobilePdfPreview.ets',
   'mobile/MobilePdfText.ets',
   'mobile/MobileReplyUsage.ets',
+  'mobile/MobileRetryPolicy.ets',
   'mobile/MobileFileArtwork.ets',
   'mobile/MobileHelpers.ets',
   'mobile/MobileHistoryImage.ets',

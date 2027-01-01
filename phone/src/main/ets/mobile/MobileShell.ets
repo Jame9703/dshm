@@ -14,6 +14,7 @@ import { MobileWallpaper, MobileWallpaperPanel, wallpaperFill, wallpaperEdge } f
 import { MobileWallpaperStore } from './MobileWallpaperStore';
 import type { WallpaperChoice } from './MobileWallpaperStore';
 import { MobileSheetActions } from './MobileSheetActions';
+import { MobileRetryPolicy } from './MobileRetryPolicy';
 import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
@@ -121,10 +122,13 @@ import type {
   PendingQuestion,
   QuestionWait,
   ReferenceCandidate,
+  RetryPolicy,
+  RetryTarget,
   SessionJob,
   SettingChoice,
   SettingGroup,
   SettingItem,
+  SettingsWriteResult,
   SessionListItem,
   SessionRecallStat,
   SessionReadingRow,
@@ -1327,8 +1331,12 @@ export struct MobileShell {
   @State private modelFromSettings: boolean = false;
   /** 设置子页标识（设置项已整合到“我的”页，不再有抽屉里的设置中心首页）。 */
   @State private settingsTab: string = '';
-  /** 模型设置子页标识：'' = 首页，models = 可用模型，add = 添加模型方式选择，providers = 第三方模型提供商，credentials = 自定义模型 API。 */
+  /** 模型设置子页标识：'' = 首页，models = 可用模型，add = 添加模型方式选择，providers = 第三方模型提供商，credentials = 自定义模型 API，retry = 重试策略。 */
   @State @Watch('onModelFlowStateChanged') private modelsPage: string = '';
+  /** 重试策略投影缓存：只在进入重试子页和设置刷新时读取，避免渲染时反复构建新列表。 */
+  @State private retryTargets: RetryTarget[] = [];
+  /** 重试策略写入票据：退页、关闭或切主机后丢弃迟到回包。 */
+  private retryWriteTicket: number = 0;
   /** 通用设置当前浮窗对应的 Host 分组标题（如 ui-theme / ui-chat），每个分组一个独立浮窗。 */
   @State @Watch('onGeneralPageChanged') private generalPage: string = '';
   /** 通用设置浮窗内部二级页：'' = 分组项列表，非空 = 单个设置项的 key。 */
@@ -2860,7 +2868,7 @@ export struct MobileShell {
     this.showSheet('plugins');
   }
 
-  /** 打开模型设置的二级页（models=可用模型，add=添加模型方式选择，providers=第三方模型提供商，credentials=自定义模型 API）。 */
+  /** 打开模型设置的二级页（models=可用模型，add=添加模型方式选择，providers=第三方模型提供商，credentials=自定义模型 API，retry=提供方重试策略）。 */
   private openModelsPage(page: string): void {
     if (page === 'providers') {
       this.hub.refreshProviderCatalog().catch((_err: Object) => {});
@@ -2869,6 +2877,15 @@ export struct MobileShell {
       this.credentialDraft = '';
       this.credentialNote = '';
       this.hub.refreshSettings().catch((_err: Object) => {});
+    } else if (page === 'retry') {
+      this.retryWriteTicket++;
+      this.refreshRetryTargets();
+      this.hub.refreshSettings().then((): void => {
+        if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
+          this.flushSnapshotNow();
+          this.refreshRetryTargets();
+        }
+      }).catch((_err: Object) => {});
     }
     this.modelsPage = page;
   }
@@ -2890,6 +2907,9 @@ export struct MobileShell {
     if (this.modelsPage === 'credentials') {
       return 4;
     }
+    if (this.modelsPage === 'retry') {
+      return 6;
+    }
     return 0;
   }
 
@@ -2907,6 +2927,103 @@ export struct MobileShell {
 
   private modelsSubActive(page: string): boolean {
     return this.sheet === 'modelsettings' && this.modelsPage === page;
+  }
+
+  /** 同步重试策略投影缓存；只能在进入重试子页、保存成功或设置变化时调用。 */
+  private refreshRetryTargets(): void {
+    if (!this.hub.snapshot().connected) {
+      this.retryTargets = [];
+      return;
+    }
+    this.retryTargets = this.hub.retryTargets();
+  }
+
+  private retrySameTarget(left: RetryTarget, right: RetryTarget): boolean {
+    if (left.ns !== right.ns || left.path.length !== right.path.length) {
+      return false;
+    }
+    for (let i: number = 0; i < left.path.length; i++) {
+      if (left.path[i] !== right.path[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private retryTargetCurrent(target: RetryTarget): boolean {
+    const targets: RetryTarget[] = this.retryTargets;
+    for (let i: number = 0; i < targets.length; i++) {
+      if (this.retrySameTarget(targets[i], target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 迟到回包必须仍属于当前主机、浮窗代际、重试子页和原目标。 */
+  private retrySaveCurrent(ticket: number, target: RetryTarget, host: string, generation: number): boolean {
+    if (ticket !== this.retryWriteTicket || this.activeHostId !== host ||
+      this.connectGeneration !== generation) {
+      return false;
+    }
+    if (this.sheet !== 'modelsettings' || this.modelsPage !== 'retry' ||
+      !this.featureSheetVisible || this.sheetDismissing) {
+      return false;
+    }
+    return this.retryTargetCurrent(target);
+  }
+
+  private retryRowSummary(): string {
+    if (!this.snap.connected) {
+      return localized(getContext(this), $r('app.string.mobile_retry_row_offline'));
+    }
+    return localized(getContext(this), $r('app.string.mobile_retry_row_summary'));
+  }
+
+  private retryWriteError(outcome: SettingsWriteOutcome): string {
+    if (outcome === SettingsWriteOutcome.CONFLICT) {
+      return localized(getContext(this), $r('app.string.mobile_retry_error_conflict'));
+    }
+    if (outcome === SettingsWriteOutcome.REJECTED) {
+      return localized(getContext(this), $r('app.string.mobile_retry_error_rejected'));
+    }
+    return localized(getContext(this), $r('app.string.mobile_retry_error_failed'));
+  }
+
+  /** 保存单个提供方重试策略；成功不提示，失败返回中文原因。 */
+  private async saveRetryPolicy(target: RetryTarget, policy?: RetryPolicy): Promise<string> {
+    if (target.ns.length === 0 || target.path.length === 0) {
+      return localized(getContext(this), $r('app.string.mobile_retry_error_target'));
+    }
+    if (!target.writable) {
+      return localized(getContext(this), $r('app.string.mobile_retry_error_readonly'));
+    }
+    if (!this.snap.connected || !this.hub.snapshot().connected) {
+      return localized(getContext(this), $r('app.string.mobile_retry_error_offline'));
+    }
+    if (!this.retryTargetCurrent(target)) {
+      return localized(getContext(this), $r('app.string.mobile_retry_error_target'));
+    }
+    const ticket: number = ++this.retryWriteTicket;
+    const host: string = this.activeHostId;
+    const generation: number = this.connectGeneration;
+    try {
+      const result: SettingsWriteResult = await this.hub.writeRetryPolicy(target, policy);
+      if (!this.retrySaveCurrent(ticket, target, host, generation)) {
+        return '';
+      }
+      if (result.outcome === SettingsWriteOutcome.OK) {
+        this.flushSnapshotNow();
+        this.refreshRetryTargets();
+        return '';
+      }
+      return this.retryWriteError(result.outcome);
+    } catch (_err) {
+      if (!this.retrySaveCurrent(ticket, target, host, generation)) {
+        return '';
+      }
+      return localized(getContext(this), $r('app.string.mobile_retry_error_failed'));
+    }
   }
 
   /** 直接打开某个 General 分组对应的独立浮窗（每个分组一个浮窗，不再经过通用设置首页）。 */
@@ -3779,6 +3896,12 @@ export struct MobileShell {
 
   private onActiveHostStorageChanged(): void {
     this.generalItemWriteTicket++;
+    this.retryWriteTicket++;
+    this.retryTargets = [];
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
+      this.modelsPage = '';
+      this.closeSheet();
+    }
     if (this.sheet === 'moss') { this.closeSheet(); }
     if (this.sheet === 'toolDetail') { this.closeSheet(); }
     if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
@@ -3860,6 +3983,9 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (settingsChanged && this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
+      this.refreshRetryTargets();
+    }
     if (snapshot.connected && snapshot.phase === HubPhase.LIVE && this.hostIssue) {
       this.cancelHostRetry();
       this.hostIssue = '';
@@ -8966,6 +9092,7 @@ export struct MobileShell {
     }
     this.settingsTab = '';
     this.modelsPage = '';
+    this.retryWriteTicket++;
     this.modelFromSettings = false;
     this.generalPage = '';
     this.generalItemWriteTicket++;
@@ -9098,6 +9225,9 @@ export struct MobileShell {
       }
       if (this.modelsPage === 'credentials') {
         return '自定义模型 API';
+      }
+      if (this.modelsPage === 'retry') {
+        return localized(getContext(this), $r('app.string.mobile_retry_entry_title'));
       }
       return '模型设置';
     }
@@ -9307,6 +9437,9 @@ export struct MobileShell {
       }
       if (this.modelsPage === 'credentials') {
         return '填写 API Key 或管理 Host 凭据引用';
+      }
+      if (this.modelsPage === 'retry') {
+        return localized(getContext(this), $r('app.string.mobile_retry_entry_subtitle'));
       }
       return '默认模型与可用模型';
     }
@@ -9689,6 +9822,11 @@ export struct MobileShell {
     }
     if (this.sheet === 'modelsettings' && (this.modelsPage === 'providers' || this.modelsPage === 'credentials')) {
       this.modelsPage = 'add';
+      return;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
+      this.retryWriteTicket++;
+      this.modelsPage = '';
       return;
     }
     if (this.sheet === 'modelsettings' && this.modelsPage.length > 0) {
@@ -27050,7 +27188,9 @@ export struct MobileShell {
           this.ModelsHomeRow('默认模型', this.defaultModelSummary(), 'default', false)
           this.ModelsHomeRow('可用模型',
             this.snap.models.length > 0 ? `${this.snap.models.length} 个模型可选` : '连接 Host 后读取模型目录',
-            'models', true)
+            'models', false)
+          this.ModelsHomeRow(localized(getContext(this), $r('app.string.mobile_retry_entry_title')),
+            this.retryRowSummary(), 'retry', true)
         }
         .width('100%')
         .borderRadius(RADIUS_CARD)
@@ -31123,6 +31263,29 @@ export struct MobileShell {
         ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
 
       Column() {
+        if (this.modelsSubActive('retry')) {
+          MobileRetryPolicy({
+            targets: this.retryTargets,
+            active: this.modelsSubActive('retry') && this.featureSheetVisible && !this.sheetDismissing,
+            connected: this.snap.connected,
+            save: (target: RetryTarget, policy?: RetryPolicy): Promise<string> =>
+              this.saveRetryPolicy(target, policy)
+          })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .translate({ x: this.modelsLayerOffset(6) })
+      .scale({
+        x: this.modelsSubActive('retry') ? 1 : 0.96,
+        y: this.modelsSubActive('retry') ? 1 : 0.96
+      })
+      .opacity(this.modelsSubActive('retry') ? 1 : 0)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.modelsSubActive('retry')
+        ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+
+      Column() {
         this.AddModelSheetContent()
       }
       .width('100%')
@@ -31837,6 +32000,9 @@ export struct MobileShell {
     if (this.sheet === 'modelsettings' && this.modelsPage === 'models') {
       return this.sheetFrameHeight(false) + this.modelListHeight(56);
     }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
+      return 620;
+    }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'add') {
       return this.sheetFrameHeight(false) + 2 * 64 + 30;
     }
@@ -31849,10 +32015,10 @@ export struct MobileShell {
       return this.sheetFrameHeight(false) + (count ? 20 + count * 74 : 222) +
         (this.credentialEditing ? 52 : 0) + this.sheetNoteHeight(this.credentialNote);
     }
-    // 默认模型和可用模型两行，帮助按钮，以及可选的用量卡片。
+    // 默认模型、可用模型与重试策略三行，帮助按钮，以及可选的用量卡片。
     const usage = this.hasDevEcoUsage() ? 82 + (this.devEcoReading ?
       6 + 19 * (this.sheetLines(this.devEcoReading, 13, 170, 5) - 1) : 0) : 0;
-    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 2 * 64 + 30 + 12 + 38 +
+    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 3 * 64 + 30 + 12 + 38 +
       (this.materialSupported ? 12 : 0) + usage + this.sheetNoteHeight(this.settingsNote);
   }
 
@@ -32038,7 +32204,8 @@ export struct MobileShell {
     // 输入法显示时不收紧表单；模型和权限沿用原来的键盘占位策略。
     if (this.keyboardOpen && ((this.sheet === 'settings' && !!this.generalItemKey) ||
       this.sheet === 'pairing' || this.sheet === 'devicecontrol' || this.sheet === 'sessionFeedback' ||
-      this.sheet === 'replyFeedback' || (this.sheet === 'modelsettings' && this.modelsPage === 'credentials'))) {
+      this.sheet === 'replyFeedback' || (this.sheet === 'modelsettings' &&
+        (this.modelsPage === 'credentials' || this.modelsPage === 'retry')))) {
       return 620;
     }
     const notice = this.notice ? 30 + 18 * this.sheetLines(this.notice, 12, 80, 3) : 0;

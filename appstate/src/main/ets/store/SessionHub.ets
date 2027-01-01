@@ -207,6 +207,8 @@ import {
   projectPiAiProviders
 } from '../model/PiAiProviders';
 import type { PiAiProviderView } from '../model/PiAiProviders';
+import { projectRetryTargets, validRetryPolicy } from '../model/ModelRetry';
+import type { RetryBackoff, RetryPolicy, RetryTarget } from '../model/ModelRetry';
 import {
   emptyPermissionCatalog,
   projectPermissionCatalog,
@@ -312,6 +314,92 @@ export interface OutboxEntry {
   sessionId: string;
   text: string;
   at: number;
+}
+
+/** 重试策略写回载荷：只包含用户显式给出的字段，未给出的字段继续继承。 */
+interface RetryBackoffPayload {
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  jitterRatio?: number;
+}
+
+interface RetryPolicyPayload {
+  mode?: string;
+  maxRetries?: number;
+  retryableCodes?: string[];
+  backoff?: RetryBackoffPayload;
+}
+
+interface RetryMutateOp {
+  op: string;
+  path: string[];
+  value?: RetryPolicyPayload;
+}
+
+interface RetryMutateArgs {
+  ns: string;
+  ops: RetryMutateOp[];
+  expectedRevision: number;
+}
+
+/** 构造 retryPolicy 用户层写入值（省略 undefined 字段，避免把继承值固化成用户覆盖）。 */
+function retryPolicyPayload(policy: RetryPolicy): RetryPolicyPayload {
+  const out: RetryPolicyPayload = {};
+  if (policy.mode !== undefined) { out.mode = policy.mode; }
+  if (policy.maxRetries !== undefined) { out.maxRetries = policy.maxRetries; }
+  if (policy.retryableCodes !== undefined) {
+    const codes: string[] = [];
+    for (let i = 0; i < policy.retryableCodes.length; i++) {
+      codes.push(policy.retryableCodes[i]);
+    }
+    out.retryableCodes = codes;
+  }
+  if (policy.backoff !== undefined) {
+    const backoff: RetryBackoffPayload = {};
+    if (policy.backoff.initialDelayMs !== undefined) { backoff.initialDelayMs = policy.backoff.initialDelayMs; }
+    if (policy.backoff.maxDelayMs !== undefined) { backoff.maxDelayMs = policy.backoff.maxDelayMs; }
+    if (policy.backoff.jitterRatio !== undefined) { backoff.jitterRatio = policy.backoff.jitterRatio; }
+    out.backoff = backoff;
+  }
+  return out;
+}
+
+/** 按字段比较重试策略（对象键顺序无关；数组按元素顺序比较）。 */
+function sameRetryPolicy(actual: RetryPolicy | undefined, expected: RetryPolicy): boolean {
+  if (actual === undefined) { return false; }
+  if (actual.mode !== expected.mode || actual.maxRetries !== expected.maxRetries) { return false; }
+  const actualCodes: string[] | undefined = actual.retryableCodes;
+  const expectedCodes: string[] | undefined = expected.retryableCodes;
+  if (actualCodes === undefined || expectedCodes === undefined) {
+    if (actualCodes !== expectedCodes) { return false; }
+  } else {
+    if (actualCodes.length !== expectedCodes.length) { return false; }
+    for (let i = 0; i < actualCodes.length; i++) {
+      if (actualCodes[i] !== expectedCodes[i]) { return false; }
+    }
+  }
+  const actualBackoff: RetryBackoff | undefined = actual.backoff;
+  const expectedBackoff: RetryBackoff | undefined = expected.backoff;
+  if (actualBackoff === undefined || expectedBackoff === undefined) {
+    return actualBackoff === expectedBackoff;
+  }
+  return actualBackoff.initialDelayMs === expectedBackoff.initialDelayMs &&
+    actualBackoff.maxDelayMs === expectedBackoff.maxDelayMs &&
+    actualBackoff.jitterRatio === expectedBackoff.jitterRatio;
+}
+
+/** 在目标投影中按命名空间与路径查找目标。 */
+function findRetryTarget(list: RetryTarget[], ns: string, path: string[]): RetryTarget | undefined {
+  for (let i = 0; i < list.length; i++) {
+    const candidate: RetryTarget = list[i];
+    if (candidate.ns !== ns || candidate.path.length !== path.length) { continue; }
+    let samePath: boolean = true;
+    for (let j = 0; j < path.length; j++) {
+      if (candidate.path[j] !== path[j]) { samePath = false; }
+    }
+    if (samePath) { return candidate; }
+  }
+  return undefined;
 }
 
 /** 仅接受工作区内规范相对路径的办公文档引用：拒绝绝对路径、穿越段与控制符。 */
@@ -1335,6 +1423,7 @@ export class SessionHub {
     this.presetHost = -1;
     this.settingsGroups = [];
     this.namespaceStates = [];
+    this.retryTargetList = [];
     if (this.outboxList.length > 0) {
       this.parkedOutboxes.set(this.mobileHostId, this.outboxList);
     }
@@ -1412,6 +1501,10 @@ export class SessionHub {
    * 存多份副本必然不同步——改完 A 字段后改 B 字段会带着过期 revision，恒被 Host 拒绝。
    */
   private namespaceStates: SettingsNamespaceState[] = [];
+  /** 模型提供方重试策略投影（来自 settings/describe）；只属于当前主机，切换主机清空。 */
+  private retryTargetList: RetryTarget[] = [];
+  /** 已应用 describe 的次数（只增不减；用于写后确认回读确实刷新） */
+  private settingsAppliedCount: number = 0;
   /** pi-ai 路由视图（来自 `settings/describe` 的 `llm-pi-ai` 命名空间） */
   private piAiViews: PiAiProviderView[] = [];
   /** pi-ai 可声明协议（同上命名空间 schema 的 `api` union） */
@@ -3203,6 +3296,196 @@ export class SessionHub {
     };
   }
 
+  /** 当前主机报告的模型提供方重试策略目标（返回数组副本；元素为只读投影对象）。 */
+  retryTargets(): RetryTarget[] {
+    return this.retryTargetList.slice();
+  }
+
+  /**
+   * 写入某个模型提供方的重试策略（原子 settings/mutate，只改 retryPolicy 子树）。
+   *
+   * policy 为 undefined 表示 unset：恢复继承基线，而不是把值设为 null。
+   * 写入前核对连接、宿主身份、当前投影中的路径、版本、可写性与字段合法性；
+   * 写入中切换宿主时丢弃迟到结果，不把旧宿主的状态套到新宿主上。
+   */
+  async writeRetryPolicy(target: RetryTarget, policy?: RetryPolicy): Promise<SettingsWriteResult> {
+    const host: number = this.hostRevision;
+    if (!this.unaryReady) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: '尚未连接 Host，重试策略没有生效。请先完成连接后重试。'
+      };
+    }
+    if (target === undefined || target.ns.length === 0 || target.path.length === 0) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: '重试策略目标路径为空，已拒绝写入（这属于本客户端的缺陷，请提交诊断报告）。'
+      };
+    }
+    let pathValid: boolean = target.path[target.path.length - 1] === 'retryPolicy';
+    for (let i = 0; i < target.path.length; i++) {
+      if (target.path[i].length === 0) { pathValid = false; }
+    }
+    if (!pathValid) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: '重试策略写入路径必须指向 retryPolicy，已拒绝写入。'
+      };
+    }
+    let actual: RetryTarget | undefined = undefined;
+    for (let i = 0; i < this.retryTargetList.length; i++) {
+      const candidate: RetryTarget = this.retryTargetList[i];
+      if (candidate.ns !== target.ns || candidate.path.length !== target.path.length) { continue; }
+      let samePath: boolean = true;
+      for (let j = 0; j < candidate.path.length; j++) {
+        if (candidate.path[j] !== target.path[j]) { samePath = false; }
+      }
+      if (samePath) { actual = candidate; }
+    }
+    if (actual === undefined) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: 'Host 没有报告这个提供方的重试策略（可能已更换宿主或尚未刷新设置），已拒绝写入。请重新读取设置。'
+      };
+    }
+    if (policy !== undefined && !validRetryPolicy(policy, actual.base)) {
+      return {
+        outcome: SettingsWriteOutcome.REJECTED, actualRevision: actual.revision,
+        message: '重试策略字段不合法：请检查模式、重试次数、错误码与退避参数。'
+      };
+    }
+    const state: SettingsNamespaceState | undefined = this.namespaceState(actual.ns);
+    if (state === undefined) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: `Host 上没有名为「${actual.ns}」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。`
+      };
+    }
+    if (!actual.writable || !state.writable) {
+      return {
+        outcome: SettingsWriteOutcome.REJECTED, actualRevision: actual.revision,
+        message: 'Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。'
+      };
+    }
+    if (target.revision !== actual.revision || state.revision !== actual.revision ||
+      target.writable !== actual.writable) {
+      return {
+        outcome: SettingsWriteOutcome.CONFLICT, actualRevision: actual.revision,
+        message: '这项设置已被其他客户端改过，你的界面是旧的。请重新读取最新值后再改一次。'
+      };
+    }
+    const revision: number = actual.revision;
+    const op: RetryMutateOp = policy === undefined
+      ? { op: 'unset', path: actual.path }
+      : { op: 'set', path: actual.path, value: retryPolicyPayload(policy) };
+    const ops: RetryMutateOp[] = [op];
+    const args: RetryMutateArgs = { ns: actual.ns, ops: ops, expectedRevision: revision };
+    const result: RpcResult = await this.conn.call(SETTINGS_MUTATE_ENDPOINT, args);
+    if (host !== this.hostRevision) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: '已切换 Host，这次重试策略写入的结果已丢弃。请重新读取当前 Host 的设置。'
+      };
+    }
+    if (result.ok) {
+      const appliedBefore: number = this.settingsAppliedCount;
+      await this.refreshSettings();
+      if (host !== this.hostRevision) {
+        return {
+          outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+          message: '已切换 Host，这次重试策略写入的结果已丢弃。请重新读取当前 Host 的设置。'
+        };
+      }
+      if (this.settingsAppliedCount <= appliedBefore) {
+        this.record(`settings/mutate ok ${actual.ns} ${actual.path.join('.')} 回读未刷新`);
+        return {
+          outcome: SettingsWriteOutcome.FAILED, actualRevision: revision,
+          message: '重试策略写入后未能重新读取 Host 设置（或回读结果是旧回包），无法确认改动已生效。请刷新设置后确认。'
+        };
+      }
+      const refreshedState: SettingsNamespaceState | undefined = this.namespaceState(actual.ns);
+      if (refreshedState === undefined) {
+        this.record(`settings/mutate ok ${actual.ns} ${actual.path.join('.')} 回读缺少命名空间`);
+        return {
+          outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+          message: '写入后 Host 不再报告该设置命名空间，无法确认重试策略已生效。请重新连接并检查设置。'
+        };
+      }
+      const refreshed: RetryTarget | undefined = findRetryTarget(this.retryTargetList, actual.ns, actual.path);
+      if (refreshed === undefined) {
+        this.record(`settings/mutate ok ${actual.ns} ${actual.path.join('.')} 回读缺少目标`);
+        return {
+          outcome: SettingsWriteOutcome.CONFLICT, actualRevision: refreshedState.revision,
+          message: '写入后回读的设置中找不到这个提供方的重试策略（可能已被其他客户端移除或配置已变化）。已拒绝视为成功，请重新读取设置后确认。'
+        };
+      }
+      if (refreshed.revision !== refreshedState.revision) {
+        this.record(`settings/mutate ok ${actual.ns} ${actual.path.join('.')} 回读版本不一致`);
+        return {
+          outcome: SettingsWriteOutcome.FAILED, actualRevision: refreshed.revision,
+          message: '写入后回读的重试策略版本与设置命名空间不一致，回包可能已过期。请重新读取设置后确认。'
+        };
+      }
+      const reflected: boolean = policy === undefined
+        ? refreshed.user === undefined
+        : sameRetryPolicy(refreshed.user, policy);
+      const unchanged: boolean = policy === undefined
+        ? actual.user === undefined
+        : actual.user !== undefined && sameRetryPolicy(actual.user, policy);
+      if (!reflected || refreshed.revision < revision || (!unchanged && refreshed.revision === revision)) {
+        this.record(`settings/mutate ok ${actual.ns} ${actual.path.join('.')} 回读不一致 expected=${revision} actual=${refreshed.revision}`);
+        return {
+          outcome: SettingsWriteOutcome.CONFLICT, actualRevision: refreshed.revision,
+          message: '写入后回读的重试策略仍与预期不一致（可能已被其他客户端修改，或回读仍是旧值）。已拒绝视为成功，请重新读取设置后确认。'
+        };
+      }
+      this.record(`settings/mutate ok ${actual.ns} ${actual.path.join('.')}`);
+      this.notify();
+      return {
+        outcome: SettingsWriteOutcome.OK, actualRevision: refreshed.revision,
+        message: policy === undefined
+          ? `已恢复 ${actual.label} 的重试策略继承。`
+          : `已写入 ${actual.label} 的重试策略。`
+      };
+    }
+    const failure: RemoteFailure | undefined = result.error;
+    const code: string = failure === undefined ? 'unknown' : failure.code;
+    if (code === SETTINGS_CONFLICT) {
+      const actualRev: number = this.conflictActualRevision(failure);
+      this.record(`settings/mutate conflict ${actual.ns} ${actual.path.join('.')} expected=${revision} actual=${actualRev}`);
+      await this.refreshSettings();
+      if (host !== this.hostRevision) {
+        return {
+          outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+          message: '已切换 Host，这次重试策略写入的结果已丢弃。请重新读取当前 Host 的设置。'
+        };
+      }
+      return {
+        outcome: SettingsWriteOutcome.CONFLICT, actualRevision: actualRev,
+        message: '这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再改一次。'
+      };
+    }
+    if (code === SETTINGS_REJECTED) {
+      this.record(`settings/mutate rejected ${actual.ns} ${actual.path.join('.')}`);
+      await this.refreshSettings();
+      if (host !== this.hostRevision) {
+        return {
+          outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+          message: '已切换 Host，这次重试策略写入的结果已丢弃。请重新读取当前 Host 的设置。'
+        };
+      }
+      return {
+        outcome: SettingsWriteOutcome.REJECTED, actualRevision: revision,
+        message: 'Host 拒绝了这个重试策略（可能不符合该设置的字段约束）。已重新读取最新值，请检查后重试。'
+      };
+    }
+    this.record(`settings/mutate fail ${actual.ns} ${actual.path.join('.')} ${code}`);
+    return {
+      outcome: SettingsWriteOutcome.FAILED, actualRevision: revision,
+      message: `写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`
+    };
+  }
+
   /**
    * 删除一份凭据（`credentials/unset`）。
    *
@@ -3309,6 +3592,9 @@ export class SessionHub {
     }
     this.settingsGroups = groups;
     this.namespaceStates = states;
+    // 重试策略目标随同一次 describe 更新，只保留当前主机的投影。
+    this.retryTargetList = projectRetryTargets(value);
+    this.settingsAppliedCount++;
     // WebUI 写入后，settings/describe 是配置，真正生效的默认项由 agentPresets/list 给出。
     // 只在读过名单且预设命名空间发生变化时更新，避免无关设置触发额外请求。
     if (this.presetRows.length > 0 && previous !== (this.namespaceState(ns)?.revision ?? -1)) {

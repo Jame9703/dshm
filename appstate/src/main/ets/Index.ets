@@ -217,6 +217,9 @@ export {
   scalarFieldValue
 } from './model/PiAiProviders';
 export type { PiAiFieldCheck, PiAiModelRow, PiAiProviderView } from './model/PiAiProviders';
+// 模型提供方重试策略（纯投影 + 校验，零依赖可单测）
+export { projectRetryTargets, validRetryPolicy } from './model/ModelRetry';
+export type { RetryBackoff, RetryPolicy, RetryTarget } from './model/ModelRetry';
 export type {
   AboutInfo,
   ConnectionBanner,

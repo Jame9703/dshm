@@ -90,7 +90,7 @@ function replay(shell) {
   ui.snap.models = list(40);
   assert.equal(height(), 620);
   assert.equal(height('model', { modelPickShowList: false }), slider, '隐藏的长列表不撑高滑块');
-  const home = fit('模型设置首页', height('modelsettings'), 409, 435);
+  const home = fit('模型设置首页', height('modelsettings'), 473, 499);
   assert.ok(height('modelsettings', { usage: true }) >= home + 80);
   fit('用量详情', height('modelsettings', { devEcoReading: 'a\nb\nc' }), home + 115, 620);
   fit('添加方式', height('modelsettings', { modelsPage: 'add' }), 270, 290);
@@ -100,6 +100,17 @@ function replay(shell) {
   assert.ok(height() < credentials);
   assert.equal(height('modelsettings', { keyboardOpen: true }), 620);
   assert.equal(height('modelsettings', { keyboardOpen: false, usage: false, modelsPage: '' }), home);
+  assert.equal(height('modelsettings', { modelsPage: 'retry' }), 620, '重试策略子页保持完整滚动视口');
+  assert.equal(height('modelsettings', { modelsPage: 'retry', keyboardOpen: true }), 620, '重试策略表单键盘展开时保持大浮窗');
+  assert.ok(home >= 96 + 20 + 82 + 3 * 64 + 30 + 12 + 38,
+    '模型设置首页为三行入口、帮助按钮与底部操作栏留足高度');
+  ui.sheet = 'modelsettings';
+  ui.modelsPage = '';
+  assert.equal(ui.modelsAddBottomActive(), true, '模型设置首页保留添加模型底栏');
+  ui.modelsPage = 'retry';
+  assert.equal(ui.modelsAddBottomActive(), false, '重试策略子页不叠加首页底栏');
+  ui.modelsPage = '';
+  ui.sheet = '';
 
   const permission = fit('当前会话权限', height('permission'), 316, 335);
   assert.equal(height('permission', { permissionTarget: 'default' }), permission + 82);
@@ -311,6 +322,9 @@ if (process.argv.includes('--self-test')) {
     ['actions ? 82 : 0', '0'],
     ['this.modelPickShowList || !this.modelPickModel', 'false'],
     ['2 * 64 + 30;', '4 * 64 + 30;'],
+    ['3 * 64 + 30', '2 * 64 + 30', 'modelsSettingsHeight'],
+    ["this.sheet === 'modelsettings' && this.modelsPage === 'retry'", 'false', 'modelsSettingsHeight'],
+    ["return this.sheet === 'modelsettings' && this.modelsPage.length === 0;", 'return false;', 'modelsAddBottomActive'],
     ['this.sheet === \'new\' || (defaults && this.snap.connected && count > 0)', 'false'],
     ['if (this.permissionConfirmOpen) {', 'if (false) {', 'permissionSheetHeight'],
     ['count * 62 : 196', 'count * 82 : 196'],
