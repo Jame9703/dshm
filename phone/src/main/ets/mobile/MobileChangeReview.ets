@@ -4,6 +4,7 @@
  * 差异在既有系统全高沉浸浮窗内部只读呈现：仅渲染纯文本，不执行、不加载任何外部内容，
  * 不展示绝对路径；文件行由 List + LazyForEach 按需构建，避免长 diff 整表重排。
  */
+import { copyMobileText } from './MarkdownView';
 import { RowListDataSource } from './MobileModels';
 import { MobileSheetActions } from './MobileSheetActions';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeHunk, TurnChangeSummary } from 'appstate';
@@ -66,6 +67,7 @@ class ReviewView {
   total: number = 0;
   rows: ReviewRow[] = [];
   loadedAfter: boolean = false;
+  canSplit: boolean = false;
   previewLine: number = 1;
 }
 
@@ -203,6 +205,8 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
   const prefix = index.toString() + ':' + revision.toString() + ':';
   let emitted: number = 0;
   let firstChange: number = 0;
+  let additions = false;
+  let deletions = false;
   for (let h: number = 0; h < diff.hunks.length; h++) {
     if (emitted >= MAX_RENDERED_LINES) {
       view.truncated = true;
@@ -234,6 +238,7 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
       let newText: string = '';
       let sign: string = ' ';
       if (head === '+') {
+        additions = true;
         kind = 'add';
         if (firstChange === 0 && newNo > 0) {
           firstChange = newNo;
@@ -242,6 +247,7 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
         newNo++;
         sign = '+';
       } else if (head === '-') {
+        deletions = true;
         kind = 'del';
         if (firstChange === 0 && newNo > 0) {
           firstChange = newNo;
@@ -270,6 +276,9 @@ function buildReview(diff: TurnChangeDiff, file: TurnChangeFile, index: number,
       break;
     }
   }
+  // The file may exist on both sides even if the entire patch only adds
+  // or only removes lines. Keep the user's split preference for other files.
+  view.canSplit = hasOld && hasNew && additions && deletions;
   view.previewLine = toolOnly || diff.coarse ? 1 : firstChange > 0 ? firstChange : 1;
   return view;
 }
@@ -756,7 +765,7 @@ export struct MobileChangeReview {
     }
     await this.colorRows(built.rows, file.path);
     if (!this.active || token !== this.token || this.currentIndex !== index) { return; }
-    const paired = this.split && built.note !== 'created' && built.note !== 'deleted';
+    const paired = this.split && built.canSplit;
     const target = paired ? sideBySide(built.rows) : built.rows;
     const saved = this.positions.get(this.loadedKey);
     if (saved && built.rows.length > 0) {
@@ -1047,7 +1056,7 @@ export struct MobileChangeReview {
 
   private changeLayout(split: boolean, wrap: boolean): void {
     const anchor = this.rows.getData(this.firstRow);
-    if (split !== this.split) {
+    if (this.view.canSplit && split !== this.split) {
       const target = split ? sideBySide(this.view.rows) : this.view.rows;
       if (anchor) {
         if (split) { this.preferNew = anchor.kind === 'add'; }
@@ -1064,6 +1073,35 @@ export struct MobileChangeReview {
     if (this.wrap || this.columnWidth <= 0) { return; }
     const limit = Math.max(0, this.widest - this.columnWidth);
     this.horizontal = Math.max(0, Math.min(limit, this.panOrigin - offset));
+  }
+
+  // Keep the native selection actions intact. The full line is the text from
+  // this side of the diff, before wrapping/clipping and without the gutter.
+  private lineMenu(value: string): EditMenuOptions {
+    const version = this.layoutVersion;
+    const token = this.token;
+    const id = TextMenuItemId.of('dshm.diff.copyLine');
+    const current = (): boolean => this.active && !this.showList && this.view.status === 'ready' &&
+      version === this.layoutVersion && token === this.token && value.length > 0;
+    const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
+      const menu = items.filter((item: TextMenuItem): boolean => !item.id.equals(id));
+      const copy = menu.findIndex((item: TextMenuItem): boolean => item.id.equals(TextMenuItemId.COPY));
+      if (copy >= 0 && current()) {
+        const action: TextMenuItem = { id: id, content: $r('app.string.mobile_changes_copy_line') };
+        menu.splice(copy + 1, 0, action);
+      }
+      return menu;
+    };
+    const options: EditMenuOptions = {
+      onCreateMenu: prepare,
+      onPrepareMenu: prepare,
+      onMenuItemClick: (item: TextMenuItem, _range: TextRange): boolean => {
+        if (!item.id.equals(id)) { return false; }
+        if (current()) { copyMobileText(this.getUIContext(), value); }
+        return true;
+      }
+    };
+    return options;
   }
 
   @Builder
@@ -1085,12 +1123,14 @@ export struct MobileChangeReview {
       }
         .fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
         .wordBreak(WordBreak.BREAK_ALL).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions(this.lineMenu(value))
     } else {
       Scroll() {
         Text() {
           this.SyntaxSpans(value, runs)
         }.fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
           .maxLines(1).copyOption(CopyOptions.LocalDevice)
+          .editMenuOptions(this.lineMenu(value))
           .onAreaChange((_old: Area, area: Area): void => {
             this.widest = Math.max(this.widest, Number(area.width));
           })
@@ -1124,7 +1164,7 @@ export struct MobileChangeReview {
         .backgroundColor(Light.ACCENT_SOFT)
         .padding({ left: 10, right: 8, top: 5, bottom: 5 })
         .wordBreak(WordBreak.BREAK_ALL)
-    } else if (this.split && this.view.note !== 'created' && this.view.note !== 'deleted') {
+    } else if (this.split && this.view.canSplit) {
       Row({ space: 1 }) {
         this.DiffCell(row.oldNo, row.beforeText ?? row.text, row.beforeText !== undefined, false, row.beforeColors)
         this.DiffCell(row.newNo, row.afterText ?? row.text, row.afterText !== undefined, true, row.afterColors)
@@ -1154,7 +1194,7 @@ export struct MobileChangeReview {
       this.StatusText(this.noteLabel())
     } else {
       Row({ space: 6 }) {
-        if (this.view.note !== 'created' && this.view.note !== 'deleted') {
+        if (this.view.canSplit) {
           Button(this.split ? $r('app.string.mobile_changes_unified') : $r('app.string.mobile_changes_split'))
             .fontSize(13).fontColor(Light.ACCENT).height(34).backgroundColor(Light.PRESS_BG)
             .onClick((): void => { this.changeLayout(!this.split, this.wrap); })

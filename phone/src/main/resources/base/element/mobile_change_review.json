@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_changes_copy_line", "value": "复制整行" },
     {
       "name": "mobile_changes_title",
       "value": "已编辑 %d 个文件"
@@ -130,7 +131,7 @@
     },
     {
       "name": "mobile_changes_review_clipped",
-      "value": "长行仅显示开头，切换横向滚动可查看全文"
+      "value": "长行仅显示开头。可切换横向滚动，或长按复制整行"
     },
     {
       "name": "mobile_changes_single_tool",

@@ -53,6 +53,15 @@ function verifyRendering(source) {
     const row=view.rows[i], paired=two[api.reviewAnchorIndex(row,two,false)];
     assert.equal(api.reviewAnchorIndex(paired,view.rows,row.kind==='add'),i);
   }
+  // Existing files can also be one-sided. Context is not an edit.
+  for (const [lines, canSplit] of [
+    [[' first','+insert',' last'],false], [[' first','-removed',' last'],false],
+    [['-old','+new'],true], [[' same'],false]
+  ]) {
+    const hunks=lines.map(line=>({...diff.hunks[0],lines:[line]}));
+    const change=api.buildReview({...diff,hunks},file,0,1,false);
+    assert.equal(change.canSplit,canSplit,lines.join('|'));
+  }
   const replacement={oldStart:1,newStart:1,oldLines:105,newLines:105,
     lines:['-','+'].flatMap(sign=>Array.from({length:105},(_,i)=>sign+String(1+i)))};
   const all=api.buildReview({...diff,hunks:[replacement,replacement]},file,0,1,true).rows;
@@ -190,13 +199,53 @@ async function verifySyntax(source) {
   assert.match(source,/beforeColors: left\?\.beforeColors, afterColors: right\?\.afterColors/);
   assert.ok(source.includes('this.SyntaxSpans(value, runs)'));
 }
+function verifyLineMenu(source) {
+  const copies=[];
+  class Id {
+    static of(key){return new Id(key);}
+    constructor(key){this.key=key;}
+    equals(other){return other.key===this.key;}
+  }
+  Id.COPY=Id.of('copy');
+  const context={TextMenuItemId:Id,$r:id=>id,copyMobileText:(_,value)=>copies.push(value)};
+  const ui=runInNewContext(stripTypeScriptTypes('new class {\n'+extractMethod(source,'lineMenu')+'\n}'),context);
+  Object.assign(ui,{token:3,layoutVersion:5,view:{status:'ready'},active:true,showList:false,getUIContext:()=>({})});
+  const copy={id:Id.COPY}, other={id:Id.of('select')};
+  const before='  '+ '甲'.repeat(2500)+'🪴 OLD  ';
+  const after='  '+ '甲'.repeat(2500)+'🪴 NEW  ';
+  for (const line of [before,after]) {
+    const options=ui.lineMenu(line);
+    const items=[copy,other];
+    const shown=options.onPrepareMenu(options.onCreateMenu(items));
+    assert.deepEqual(items,[copy,other]);
+    assert.equal(shown.length,3);
+    assert.equal(shown[1].content,'app.string.mobile_changes_copy_line');
+    assert.equal(options.onCreateMenu([other]).length,1);
+    assert.equal(options.onMenuItemClick(copy,{start:1,end:2}),false);
+    assert.equal(options.onMenuItemClick(other,{}),false);
+    assert.equal(options.onMenuItemClick(shown[1],{start:1,end:2}),true);
+    for(const patch of [{active:false},{token:4},{layoutVersion:6},{showList:true},{view:{status:'loading'}}]){
+      const previous={...ui};
+      Object.assign(ui,patch);
+      assert.equal(options.onPrepareMenu(shown).length,2);
+      assert.equal(options.onMenuItemClick(shown[1],{}),true);
+      Object.assign(ui,previous);
+    }
+  }
+  assert.deepEqual(copies,[before,after]);
+  assert.equal(ui.lineMenu('').onCreateMenu([copy]).length,1);
+  assert.equal(source.split('.editMenuOptions(this.lineMenu(value))').length,3);
+}
+verifyLineMenu(review);
 await verifySyntax(review);
 await verifyPositions(review);
 verifyRendering(review);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(verifySyntax(review.replace('before ? \'add\' : \'del\'',"'del'")),assert.AssertionError);
   await assert.rejects(verifyPositions(review.replace('positions: this.positions,','')),assert.AssertionError);
-  await assert.rejects(verifyPositions(review.replace("built.note !== 'created'",'true')),assert.AssertionError);
+  await assert.rejects(verifyPositions(review.replace('this.split && built.canSplit','this.split')),assert.AssertionError);
+  assert.throws(()=>verifyRendering(review.replace('additions && deletions','additions || deletions')),assert.AssertionError);
+  assert.throws(()=>verifyLineMenu(review.replace('if (current()) { copyMobileText','if (true) { copyMobileText')),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace("beforeKey: left?.key", "beforeKey: undefined")),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace("return safe;", "return safe.slice(0,400);")),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replaceAll("prefix + 'l'", "'l'")),assert.AssertionError);
