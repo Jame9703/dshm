@@ -15,6 +15,8 @@ import { MobileWallpaperStore } from './MobileWallpaperStore';
 import type { WallpaperChoice } from './MobileWallpaperStore';
 import { MobileSheetActions } from './MobileSheetActions';
 import { MobileRetryPolicy } from './MobileRetryPolicy';
+import { parseMobileGoalRound } from './MobileGoalRound';
+import type { MobileGoalRound } from './MobileGoalRound';
 import { fileArtwork } from './MobileFileArtwork';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
@@ -419,6 +421,12 @@ import {
   workflowInfoValid,
   workspaceTail
 } from './MobileHelpers';
+
+interface MobileReadonlySheetSpec {
+  text: string;
+  label: Resource;
+  sheet: string;
+}
 
 class ConversationFrame extends FrameCallback {
   private readonly run: () => void;
@@ -1355,6 +1363,14 @@ export struct MobileShell {
   @State private attachmentIssues: string[] = [];
   @State private attachmentAdded: number = 0;
   @State private quoteBody: string = '';
+  @State private goalRoundText: string = '';
+  private goalRoundEntry: ConversationEntry | undefined = undefined;
+  private goalRoundOwner: string = '';
+  private goalRoundGeneration: number = -1;
+  private goalRoundSession: string = '';
+  private goalRoundHostRevision: number = -1;
+  private goalRoundNumber: number = 0;
+  private goalRoundLimit: number = 0;
   @State private helpReason: string = '';
   @State private sheetReveal: boolean = false;
   private sheetRevealTimer: number = -1;
@@ -3945,7 +3961,7 @@ export struct MobileShell {
     if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
-    if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
+    if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'goalRound' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
@@ -3994,7 +4010,7 @@ export struct MobileShell {
     }
     if (selectionChanged) {
       if (this.locatedEntryId) { this.clearLocatedMessage(); }
-      if (this.sheet === 'attachmentName' || this.sheet === 'attachmentReport' || this.sheet === 'quotePreview' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
+      if (this.sheet === 'attachmentName' || this.sheet === 'attachmentReport' || this.sheet === 'quotePreview' || this.sheet === 'goalRound' || this.sheet === 'sessionGoal' || this.sheet === 'files' || this.sheet === 'replyUsage' || this.sheet === 'replyFeedback'
         || this.sheet === 'sessionFeedback' || this.sheet === 'planPreview' || this.sheet === 'changeReview'
         || this.sheet === 'compactPreview' || this.sheet === 'toolDetail'
         || this.sheet === 'agentRoster' || this.sheet === 'turnQueue' || this.sheet === 'backgroundJobs' || this.sheet === 'teamBoard' || this.sheet === 'turnTodos') {
@@ -4066,6 +4082,7 @@ export struct MobileShell {
     if (this.sheet === 'compactPreview' && !this.compactPreviewCurrent(this.compactPreviewTicket)) {
       this.closeSheet();
     }
+    if (this.sheet === 'goalRound' && !this.goalRoundCurrent()) { this.closeSheet(); }
     if (this.sheet === 'toolDetail' && !this.toolDetailCurrent(this.toolDetailTicket)) {
       this.closeSheet();
     }
@@ -9050,6 +9067,14 @@ export struct MobileShell {
   private resetSheetState(): void {
     if (this.mossLoop) { this.stopMoss(); }
     this.quoteBody = '';
+    this.goalRoundText = '';
+    this.goalRoundEntry = undefined;
+    this.goalRoundOwner = '';
+    this.goalRoundGeneration = -1;
+    this.goalRoundSession = '';
+    this.goalRoundHostRevision = -1;
+    this.goalRoundNumber = 0;
+    this.goalRoundLimit = 0;
     this.clearUploadReport();
     this.nameCurrent = undefined;
     this.displayedName = '';
@@ -9281,6 +9306,9 @@ export struct MobileShell {
     if (this.sheet === 'attachmentName') { return localized(getContext(this), $r('app.string.mobile_attachment_name_title')); }
     if (this.sheet === 'attachmentReport') { return localized(getContext(this), $r('app.string.mobile_batch_title')); }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_view')); }
+    if (this.sheet === 'goalRound') {
+      return this.goalRoundLabel($r('app.string.mobile_goal_round_title'), this.goalRoundNumber);
+    }
     if (this.sheet === 'reasoningPreview') { return localized(getContext(this), $r('app.string.mobile_reasoning_title')); }
     if (this.sheet === 'modelHelp') {
       return localized(getContext(this), this.helpReason === 'interrupted' ?
@@ -9485,6 +9513,9 @@ export struct MobileShell {
         this.attachmentAdded, this.attachmentIssues.length);
     }
     if (this.sheet === 'quotePreview') { return localized(getContext(this), $r('app.string.mobile_quote_literal')); }
+    if (this.sheet === 'goalRound') {
+      return this.goalRoundLabel($r('app.string.mobile_goal_round_limit'), this.goalRoundLimit);
+    }
     if (this.sheet === 'reasoningPreview') { return localized(getContext(this), $r('app.string.mobile_reasoning_subtitle')); }
     if (this.sheet === 'modelHelp') {
       if (this.helpReason === 'interrupted') {
@@ -21253,24 +21284,93 @@ export struct MobileShell {
     this.showSheet('quotePreview');
   }
 
+  /** 点击时核对当前条目、会话、宿主代际与最新 hub 目标触发映射；不解析未通过校验的消息。 */
+  private goalRoundLabel(label: Resource, value: number): string {
+    const ctx = this.getUIContext().getHostContext();
+    return ctx ? localized(ctx, label).replace('%s', String(value)) : '';
+  }
+
+  private goalRoundEntryLive(entry: ConversationEntry | undefined): boolean {
+    if (entry === undefined || entry.role !== 'goalTrigger' || !this.entriesReady ||
+      !this.cachedEntries.includes(entry)) { return false; }
+    const item: TrajectoryItem = entry.item;
+    const snapshot: HubSnapshot = this.hub.snapshot();
+    const wireSeq: number | undefined = item.wireSeq;
+    const round: number = Number(entry.body);
+    const triggers: Map<number, number> | undefined = snapshot.goalTriggers;
+    return item.kind === TrajectoryKind.MESSAGE && item.internal === true && !item.humanPrompt &&
+      item.speaker === Speaker.USER && wireSeq !== undefined && wireSeq > 0 &&
+      Number.isSafeInteger(round) && round > 0 && entry.body === String(round) &&
+      entry.id === `goalTrigger:${wireSeq}` && triggers !== undefined && triggers.get(wireSeq) === round &&
+      this.snap.goalTriggers !== undefined && this.snap.goalTriggers.get(wireSeq) === round &&
+      this.active && this.detailOpen && this.messageSessionCurrent(this.composerKey, this.connectGeneration) &&
+      snapshot.trajectory.includes(item) && this.snap.trajectory.includes(item) &&
+      this.snap.sessionActionHost === this.hub.terminalHostRevision() &&
+      snapshot.connected === true && this.snap.connected === true;
+  }
+
+  private openGoalRoundPreview(entry: ConversationEntry): void {
+    if (!this.appForegroundActive || this.sheet.length > 0 || this.sheetDismissing ||
+      this.featureSheetVisible || this.pendingSheetVisible || !this.goalRoundEntryLive(entry)) { return; }
+    const round: number = Number(entry.body);
+    const parsed: MobileGoalRound | undefined = parseMobileGoalRound(entry.item.body, round);
+    const objective: string = parsed !== undefined ? maskedDisplay(parsed.objective) : '';
+    if (parsed === undefined || parsed.round !== round || !Number.isSafeInteger(parsed.limit) ||
+      parsed.limit < round || objective.trim().length === 0) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_goal_round_missing') });
+      } catch (_err) { /* 窗口已关闭，不再弹出提示。 */ }
+      return;
+    }
+    this.goalRoundEntry = entry;
+    this.goalRoundOwner = this.composerKey;
+    this.goalRoundGeneration = this.connectGeneration;
+    this.goalRoundSession = this.composerSession;
+    this.goalRoundHostRevision = this.hub.terminalHostRevision();
+    this.goalRoundNumber = round;
+    this.goalRoundLimit = parsed.limit;
+    this.goalRoundText = objective;
+    this.notice = '';
+    this.cancelComposerFocusRestore();
+    this.getUIContext().getFocusController().clearFocus();
+    this.showSheet('goalRound');
+  }
+
+  private goalRoundCurrent(): boolean {
+    return this.sheet === 'goalRound' && this.goalRoundText.length > 0 && this.goalRoundNumber > 0 &&
+      this.goalRoundLimit > 0 && this.goalRoundOwner === this.composerKey &&
+      this.goalRoundGeneration === this.connectGeneration && this.goalRoundSession === this.composerSession &&
+      this.goalRoundHostRevision >= 0 && this.goalRoundHostRevision === this.snap.sessionActionHost &&
+      this.goalRoundHostRevision === this.hub.terminalHostRevision() && this.goalRoundEntryLive(this.goalRoundEntry);
+  }
+
   @Builder
-  QuotePreviewContent() {
+  ReadonlySheetContent(spec: MobileReadonlySheetSpec) {
     Column({ space: 12 }) {
       Scroll() {
-        Text(this.quoteBody).width('100%').fontSize(this.chatBodyFontSize)
+        Text(spec.text).width('100%').fontSize(this.chatBodyFontSize)
           .fontFamily(this.chatTextFamily).fontColor(Light.TEXT).lineHeight(this.chatBodyFontSize + 8)
           .copyOption(CopyOptions.LocalDevice)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
       MobileSheetActions({ actionHeight: 48 }) {
-        Button($r('app.string.mobile_quote_copy')).width('100%').height(48)
+        Button(spec.label).width('100%').height(48)
           .fontSize(15).fontWeight(600).fontColor(Color.White)
           .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
           .onClick((): void => {
-            if (this.sheet === 'quotePreview' && this.quoteBody) { copyMobileText(this.getUIContext(), this.quoteBody); }
+            if (this.sheet !== spec.sheet || !spec.text || this.sheetDismissing) { return; }
+            if (spec.sheet === 'goalRound' && (!this.goalRoundCurrent() || this.goalRoundText !== spec.text)) { return; }
+            copyMobileText(this.getUIContext(), spec.text);
           })
       }
     }.width('100%').layoutWeight(1).padding({ left: 20, right: 20, bottom: 16 })
+  }
+
+  @Builder
+  QuotePreviewContent() {
+    this.ReadonlySheetContent({
+      text: this.quoteBody, label: $r('app.string.mobile_quote_copy'), sheet: 'quotePreview'
+    });
   }
 
   private checkMentionAction(entry: ConversationEntry): (path: string, folder: boolean) => Promise<boolean> {
@@ -21969,7 +22069,12 @@ export struct MobileShell {
       Text($r('app.string.mobile_goal_trigger', entry.body))
         .fontSize(13).lineHeight(19).fontColor(Light.TEXT_SECONDARY)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-    }.width('100%').accessibilityGroup(true)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_TERTIARY])
+    }.width('100%').constraintSize({ minHeight: 34 })
+    .borderRadius(10)
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .onClick((): void => { this.openGoalRoundPreview(entry); })
+    .accessibilityGroup(true)
   }
 
   @Builder
@@ -32832,9 +32937,10 @@ export struct MobileShell {
       }
       return base + 318 + (this.accountLoginActive() && this.account.loginAuthorizeUrl ? 76 : 0) + note;
     }
-    if (this.sheet === 'quotePreview') {
+    if (this.sheet === 'quotePreview' || this.sheet === 'goalRound') {
       const size = this.chatBodyFontSize;
-      return Math.min(438, base + 88 + (size + 8) * this.sheetLines(this.quoteBody, size, 40, 16));
+      const text = this.sheet === 'goalRound' ? this.goalRoundText : this.quoteBody;
+      return Math.min(438, base + 88 + (size + 8) * this.sheetLines(text, size, 40, 16));
     }
     if (this.sheet === 'reasoningPreview') {
       // 与思考正文同一字号/行高：短文按行数自适应，长文限高后由浮窗内滚动承载。
@@ -33063,6 +33169,11 @@ export struct MobileShell {
         this.AttachmentReportContent()
       } else if (this.sheet === 'quotePreview') {
         this.QuotePreviewContent()
+      } else if (this.sheet === 'goalRound' && this.goalRoundCurrent()) {
+        this.ReadonlySheetContent({
+          text: this.goalRoundText,
+          label: $r('app.string.mobile_goal_round_copy'), sheet: 'goalRound'
+        })
       } else if (this.sheet === 'reasoningPreview' && this.reasoningPreviewCurrent(this.reasoningPreviewTicket)) {
         this.ReasoningPreviewContent()
       } else if (this.sheet === 'modelHelp') {

@@ -688,6 +688,12 @@ async function run(shell, data) {
   assert.deepEqual(triggerRows(undefined),['user','assistant']);
   assert.deepEqual(triggerRows(new Map([[26,1]])),['user','assistant','goalTrigger1','assistant']);
   assert.deepEqual(triggerRows(new Map([[26,2]])),['user','assistant','goalTrigger2','assistant']);
+  const priorRound = forkEnv.conversationEntries().find(e=>e.role==='goalTrigger');
+  goalRows[2] = {...trigger};
+  forkEnv.applySnapshot({...forkEnv.snap,trajectory:goalRows.slice(),goalTriggers:new Map([[26,2]])});
+  const rebound = forkEnv.conversationEntries().find(e=>e.role==='goalTrigger');
+  assert.notEqual(rebound, priorRound,'a refreshed trigger must not retain the previous item callback');
+  assert.equal(rebound.item,goalRows[2]);
   assert.deepEqual(triggerRows(new Map([[27,2]])),['user','assistant']);
   const turn = replayPlan(goalOrder);
   assert.deepEqual(Array.from(turn.parts,p=>p.item.toolName || p.kind),

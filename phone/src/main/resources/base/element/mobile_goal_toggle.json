@@ -23,6 +23,10 @@
     {
       "name": "mobile_goal_pause_pending",
       "value": "目标激活后可暂停"
-    }
+    },
+    { "name": "mobile_goal_round_title", "value": "第 %s 轮目标" },
+    { "name": "mobile_goal_round_limit", "value": "当时的轮次上限为 %s 轮" },
+    { "name": "mobile_goal_round_missing", "value": "这轮的目标记录不完整" },
+    { "name": "mobile_goal_round_copy", "value": "复制目标" }
   ]
 }

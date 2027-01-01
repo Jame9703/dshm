@@ -5,9 +5,12 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { SessionActivity, activitySource, compileActivity } from './lib/mobile-session-activity.mjs';
 
 const hub = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
+const goalRound = readFileSync(new URL('../phone/src/main/ets/mobile/MobileGoalRound.ets', import.meta.url), 'utf8');
 const plain = map => map === undefined ? undefined
   : JSON.parse(JSON.stringify([...map.entries()].map(([seq, round]) => [seq, round]).sort((a, b) => a[0] - b[0])));
 
@@ -316,11 +319,156 @@ function verifyBehavior(Session) {
   assert.equal(live(contextFlow, Session).goalTriggers, undefined, '非 goal 上下文唤醒不触发');
 }
 
-function verify(activitySrc = activitySource, hubSrc = hub) {
+function compileGoalRound(source = goalRound) {
+  const code = stripTypeScriptTypes(source.replaceAll('export ', '')) + '\n;({ parseMobileGoalRound })';
+  return runInNewContext(code, {});
+}
+
+const GOAL_ROUND_TAIL_TEXT = 'Continue working toward the objective in this same session. Treat the current workspace, tool results, and durable session state as authoritative; inspect them instead of assuming earlier narration is still current. Make concrete progress and verify the result. Before claiming completion, gather evidence that the whole objective is achieved, read the current goal, and mark it complete. If work remains, leave the goal active for the next round. Follow the configured goal-tool policy before reporting a blocker.';
+const goalRoundBody = (objective, round = 1, limit = 5, tail = GOAL_ROUND_TAIL_TEXT) =>
+  '<goal_round>\nObjective: ' + JSON.stringify(objective) + '\nRound: ' + String(round) + '/' + String(limit) +
+  '\n\n' + tail + '\n</goal_round>';
+
+function verifyGoalRound(source) {
+  assert.match(source, /export interface MobileGoalRound \{[\s\S]*?objective: string;[\s\S]*?round: number;[\s\S]*?limit: number;[\s\S]*?\}/,
+    '缺少 MobileGoalRound 接口');
+  assert.match(source, /export function parseMobileGoalRound\(body: string, round: number\): MobileGoalRound \| undefined \{/,
+    '缺少目标轮次解析函数签名');
+  assert.doesNotMatch(source, /^\s*import\s/m, '解析函数必须无导入');
+  assert.doesNotMatch(source, /console\.|hilog|maskedDisplay/, '解析函数不得输出日志或处理遮罩');
+  assert.doesNotMatch(source, /Continue working toward|Treat the current workspace/, '不得依赖底部英文逐字硬编码');
+  const parse = compileGoalRound(source).parseMobileGoalRound;
+  assert.equal(typeof parse, 'function');
+  const parsePlain = (body, round) => {
+    const value = parse(body, round);
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  };
+
+  const multiline = '第一行\n第二行\t"引号" \\ 路径\r\n第三行 🙂';
+  const encoded = goalRoundBody(multiline, 2, 7);
+  assert.ok(encoded.includes('\\n') && !encoded.includes('第一行\n第二行'), '目标应保持单行 JSON 字段');
+  assert.deepEqual(parsePlain(encoded, 2), { objective: multiline, round: 2, limit: 7 }, '多行/引号/反斜杠转义必须正确解码');
+  const unicodeEscaped = '<goal_round>\nObjective: "\\u4e2d\\u6587\\ud83d\\ude00"\nRound: 1/1\n\n' +
+    GOAL_ROUND_TAIL_TEXT + '\n</goal_round>';
+  assert.deepEqual(parsePlain(unicodeEscaped, 1), { objective: '中文😀', round: 1, limit: 1 }, 'JSON unicode/surrogate 转义');
+  const sample = parsePlain(goalRoundBody('完成目标 A/B/C', 1, 256), 1);
+  assert.deepEqual(sample, { objective: '完成目标 A/B/C', round: 1, limit: 256 });
+  assert.deepEqual(Object.keys(sample), ['objective', 'round', 'limit'], '不得返回模板或其他字段');
+  assert.equal(JSON.stringify(sample).includes('<goal_round>'), false, '不得泄漏模板');
+  assert.equal(parse(goalRoundBody('目标', 3, 3), 3)?.limit, 3, '上限等于轮次合法');
+  assert.equal(parse(goalRoundBody('长'.repeat(8192), 1, 5), 1)?.objective.length, 8192, '长度上限内目标合法');
+
+  assert.equal(parse(goalRoundBody('目标', 1, Number.MAX_SAFE_INTEGER), 1).limit, Number.MAX_SAFE_INTEGER);
+  const valid = goalRoundBody('目标', 1, 5);
+  const badBodies = [
+    '', 'x', ' ' + valid, 'prefix\n' + valid, valid + '\n', valid + 'x',
+    valid.replace('<goal_round>\n', '<goal_round>\r\n'),
+    valid.replace('Objective: ', 'objective: '),
+    valid.replace('\nRound: ', '\nround: '),
+    valid.replace('\n</goal_round>', ''),
+    valid.replace('\n</goal_round>', '\n</goal_rounX>'),
+    valid.replace('\n</goal_round>', '\n</goal_round> '),
+    valid.replace('\n\n' + GOAL_ROUND_TAIL_TEXT, '\n' + GOAL_ROUND_TAIL_TEXT),
+    valid.replace('\n\n' + GOAL_ROUND_TAIL_TEXT, '\n\n\n</goal_round>'),
+    valid.replace(GOAL_ROUND_TAIL_TEXT, '<goal_round>' + GOAL_ROUND_TAIL_TEXT),
+    valid.replace(GOAL_ROUND_TAIL_TEXT, GOAL_ROUND_TAIL_TEXT.slice(0, -1)),
+    valid.replace(GOAL_ROUND_TAIL_TEXT, GOAL_ROUND_TAIL_TEXT + '\nmore'),
+    valid.replace(GOAL_ROUND_TAIL_TEXT, GOAL_ROUND_TAIL_TEXT.slice(0, 40)),
+    valid.replace(GOAL_ROUND_TAIL_TEXT, 'A'.repeat(20) + '.'),
+    valid.replace(GOAL_ROUND_TAIL_TEXT, 'A'.repeat(4097) + '.'),
+    valid.replace('Objective: "目标"', 'Objective: 目标'),
+    valid.replace('Objective: "目标"', 'Objective: "目标"x'),
+    valid.replace('Objective: "目标"', 'Objective: "目标\\q"'),
+    valid.replace('Objective: "目标"', 'Objective: "目标\n换行"'),
+    valid.replace('Round: 1/5', 'Round: 1/5/6'),
+    valid.replace('Round: 1/5', 'Round: 1/5 extra'),
+    valid.replace('Round: 1/5', 'Round: 01/5'),
+    valid.replace('Round: 1/5', 'Round: 1/05'),
+    valid.replace('Round: 1/5', 'Round: 1/1.5'),
+    valid.replace('Round: 1/5', 'Round: 1/0'),
+    valid.replace('Round: 1/5', 'Round: 1/-5'),
+    valid.replace('Round: 1/5', 'Round: 0/5'),
+    valid.replace('Round: 1/5', 'Round: 1/' + '9'.repeat(20)),
+    valid.replace('Round: 1/5', 'Round: 1/' + String(Number.MAX_SAFE_INTEGER + 1)),
+    valid.replace('Round: 1/5', 'Round: 2/5')
+  ];
+  for (let i = 0; i < badBodies.length; i++) {
+    assert.equal(parse(badBodies[i], 1), undefined, '伪造/残缺格式必须拒绝 #' + i);
+  }
+  const mismatched = goalRoundBody('目标', 2, 5);
+  assert.equal(parse(mismatched, 1), undefined, 'round 必须与来源一致');
+  for (const badRound of [0, -1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, '2', null, undefined]) {
+    assert.equal(parse(mismatched, badRound), undefined, '非法 round 必须拒绝: ' + String(badRound));
+  }
+  for (const badBody of [null, undefined, 1, {}, [], 'x'.repeat(32769), goalRoundBody('目标', 1, 5).repeat(30)]) {
+    assert.equal(parse(badBody, 1), undefined, '非法正文必须拒绝');
+  }
+  assert.equal(parse(goalRoundBody('目标', 3, 2), 3), undefined, '上限不得小于轮次');
+  const badObjectives = [
+    '', '   ', ' 前导', '尾随 ', '\u0000', '\u001b', '\u007f', '\u0085', '\u000b',
+    '\u202e', '\u200b', '\ufeff', '<goal_round>', '</goal_round>', '<GOAL_ROUND>',
+    'x\nRound: 2/5', 'x\r\nObjective: evil', 'x\n  round: 2/5', 'x'.repeat(8193)
+  ];
+  for (const objective of badObjectives) {
+    assert.equal(parse(goalRoundBody(objective, 1, 5), 1), undefined,
+      '非法目标必须拒绝: ' + JSON.stringify(objective).slice(0, 40));
+  }
+}
+
+function verify(activitySrc = activitySource, hubSrc = hub, goalRoundSrc = goalRound) {
   verifySource(hubSrc, activitySrc);
   const { SessionActivity: Session } = compileActivity(activitySrc);
   verifyBehavior(Session);
+  verifyGoalRound(goalRoundSrc);
 }
+
+function verifyRoundSheet() {
+  const read = file => readFileSync(new URL('../phone/src/main/ets/mobile/' + file + '.ets', import.meta.url), 'utf8');
+  const shell = read('MobileShell');
+  const methods = ['messageSessionCurrent','goalRoundEntryLive','openGoalRoundPreview','goalRoundCurrent'].map(name =>
+    shell.match(new RegExp('^  private ' + name + '\\([\\s\\S]*?^  }','m'))[0]);
+  const parse = compileGoalRound().parseMobileGoalRound;
+  let reads = 0;
+  const View = runInNewContext(stripTypeScriptTypes([read('MobileSecretDisplay').replaceAll('export ', ''),
+    'class View {', ...methods, '} View'].join('\n')), {
+    TrajectoryKind:{ MESSAGE:'message' }, Speaker:{ USER:'user' }, $r:id=>id,
+    parseMobileGoalRound:(...args)=>{ reads++; return parse(...args); }
+  });
+  const item = { kind:'message', speaker:'user', internal:true, wireSeq:9,
+    body:goalRoundBody('Visit https://guest:example@example.invalid',2,3) };
+  const row = { id:'goalTrigger:9',role:'goalTrigger',body:'2',item };
+  const snap = { selectedSessionId:'s', trajectory:[item], sessionActionHost:3,
+    goalText:'changed since then',goalTriggers:new Map([[9,2]]),connected:true };
+  const live = {...snap};
+  const ui = Object.assign(new View(), {active:true,detailOpen:true,appForegroundActive:true,sheet:'',
+    entriesReady:true,cachedEntries:[row],composerKey:'h:s',composerHost:'h',activeHostId:'h',
+    composerSession:'s',connectGeneration:4,snap,hub:{snapshot:()=>live,terminalHostRevision:()=>3},
+    cancelComposerFocusRestore(){},getUIContext:()=>({getFocusController:()=>({clearFocus(){}})}),
+    showSheet(name){this.sheet=name;}});
+  for(const [target,patch] of [[item,{internal:false}],[item,{humanPrompt:true}],[item,{speaker:'assistant'}],
+    [row,{role:'user'}],[row,{id:'goalTrigger:8'}],[row,{body:'1'}],[live,{selectedSessionId:'t'}],
+    [live,{trajectory:[]}],[live,{goalTriggers:new Map([[9,1]])}],[ui,{cachedEntries:[]}],[ui,{pendingSheetVisible:true}],
+    [ui,{sheet:'permission'}],[snap,{sessionActionHost:6}]]){
+    const previous=Object.fromEntries(Object.keys(patch).map(k=>[k,target[k]]));
+    Object.assign(target,patch);
+    ui.openGoalRoundPreview(row);
+    assert.equal(reads,0,'unverified trigger cannot read body');
+    Object.assign(target,previous);
+  }
+  ui.openGoalRoundPreview(row);
+  assert.equal(reads,1);
+  assert.equal(ui.sheet,'goalRound');
+  assert.equal(ui.goalRoundText,'Visit https://guest:*******@example.invalid');
+  assert.equal(ui.goalRoundNumber,2);
+  assert.equal(ui.goalRoundLimit,3);
+  assert.equal(ui.goalRoundCurrent(),true);
+  live.trajectory=[];
+  assert.equal(ui.goalRoundCurrent(),false);
+  live.trajectory=[item];
+  ui.connectGeneration++;
+  assert.equal(ui.goalRoundCurrent(),false);
+}
+verifyRoundSheet();
 
 verify();
 if (process.argv.includes('--self-test')) {
@@ -335,15 +483,41 @@ if (process.argv.includes('--self-test')) {
     ['activity', 'if (goalId.length > 0 && id.length > 0 && round !== undefined &&', 'if (id.length > 0 && round !== undefined &&'],
     ['activity', "const appendSurface: boolean = surface === undefined || surfaceKind === 'append';", 'const appendSurface: boolean = true;'],
     ['hub', 'goalTriggers: this.activity.goalTriggers,', 'goalTriggers: undefined,'],
-    ['hub', 'this.activity.resetGoalTriggers();', '']
+    ['hub', 'this.activity.resetGoalTriggers();', ''],
+    ['round', 'if (!body.startsWith(GOAL_ROUND_HEAD)) { return undefined; }', 'if (false) { return undefined; }'],
+    ['round', 'if (!body.startsWith(GOAL_ROUND_ROUND, roundMarker)) { return undefined; }', 'if (false) { return undefined; }'],
+    ['round', 'if (roundDigits !== String(round)) { return undefined; }', 'if (false) { return undefined; }'],
+    ['round', 'if (!Number.isSafeInteger(limit) || limit < round) { return undefined; }',
+      'if (!Number.isSafeInteger(limit) || limit < 0) { return undefined; }'],
+    ['round', 'if (!Number.isSafeInteger(limit) || limit < round) { return undefined; }',
+      'if (limit < round) { return undefined; }'],
+    ['round', 'if (!rest.endsWith(GOAL_ROUND_TAIL)) { return undefined; }', 'if (false) { return undefined; }'],
+    ['round', 'if (instruction.length < MIN_INSTRUCTION_LENGTH || instruction.length > MAX_INSTRUCTION_LENGTH) {',
+      'if (instruction.length > MAX_INSTRUCTION_LENGTH) {'],
+    ['round', 'if (instruction.length < MIN_INSTRUCTION_LENGTH || instruction.length > MAX_INSTRUCTION_LENGTH) {',
+      'if (instruction.length < MIN_INSTRUCTION_LENGTH) {'],
+    ['round', "if (instruction.trim() !== instruction || !instruction.endsWith('.') ||\n    !PRINTABLE_INSTRUCTION.test(instruction) || instruction.indexOf('<') >= 0 || instruction.indexOf('>') >= 0) {\n    return undefined;\n  }",
+      "if (instruction.trim() !== instruction) {\n    return undefined;\n  }"],
+    ['round', 'if (objective.trim() !== objective) { return undefined; }', 'if (false) { return undefined; }'],
+    ['round', 'if (CONTROL_PATTERN.test(objective)) { return undefined; }', 'if (false) { return undefined; }'],
+    ['round', 'if (PSEUDO_TAG_PATTERN.test(objective) || PSEUDO_LINE_PATTERN.test(objective)) { return undefined; }',
+      'if (false) { return undefined; }'],
+    ['round', 'if (objective.length === 0 || objective.length > MAX_OBJECTIVE_LENGTH) { return undefined; }',
+      'if (objective.length === 0) { return undefined; }']
   ];
+  const originals = { activity: activitySource, hub, round: goalRound };
   for (const [target, before, after] of mutations) {
-    const original = target === 'hub' ? hub : activitySource;
+    const original = originals[target];
+    assert.ok(original !== undefined, '未知变异目标: ' + target);
     const mutant = original.replace(before, after);
     assert.notEqual(mutant, original, '变异未命中: ' + before);
     assert.throws(
-      () => verify(target === 'hub' ? activitySource : mutant, target === 'hub' ? mutant : hub),
+      () => {
+        if (target === 'activity') { verify(mutant, hub, goalRound); }
+        else if (target === 'hub') { verify(activitySource, mutant, goalRound); }
+        else { verify(activitySource, hub, mutant); }
+      },
       assert.AssertionError, '漏检回归: ' + before);
   }
 }
-console.log('PASS goal-trigger: 实时/重放/双向补页 claim、idleSteer、取消、漏页、手写同名、非法来源与会话隔离');
+console.log('PASS goal-trigger: 实时/重放/双向补页 claim、idleSteer、取消、漏页、手写同名、非法来源、会话隔离与目标轮次正文解析');
