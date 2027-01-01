@@ -33,8 +33,11 @@ export struct MobileTablePreview {
   private alive: boolean = false;
   private task?: taskpool.Task;
 
+  bindBusy?: (read: () => boolean) => void;
+
   aboutToAppear(): void {
     this.alive = true;
+    this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.locating || this.selected.length > 0 || this.row >= 0));
     this.load();
   }
 

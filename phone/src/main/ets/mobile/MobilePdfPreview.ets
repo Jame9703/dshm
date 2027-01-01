@@ -151,8 +151,11 @@ export struct MobilePdfPreview {
   private pdfPosition?: PdfPosition;
   private readingMoved: boolean = false;
 
+  bindBusy?: (read: () => boolean) => void;
+
   aboutToAppear(): void {
     this.alive = true;
+    this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.extracting || !!this.pageMode));
   }
 
   aboutToDisappear(): void {

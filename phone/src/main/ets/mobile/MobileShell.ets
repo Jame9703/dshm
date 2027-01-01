@@ -1401,6 +1401,7 @@ export struct MobileShell {
   @State private searchPlanTitle: string = '';
   @State private searchPlanHeight: number = 0;
   @State private searchPlansOnly: boolean = false;
+  @State private fileAutoRefresh: boolean = true;
   @State private fileToolsHeight: number = 0;
   @State private terminalOptionsHeight: number = 0;
   private turnPanelGeneration: number = -1;
@@ -13010,6 +13011,17 @@ export struct MobileShell {
     } finally {
       this.attachBusy = false;
     }
+  }
+
+  private documentWatchAction(ticket: number): (changed: () => void) => (() => void) | undefined {
+    return (changed: () => void): (() => void) | undefined => {
+      const page = this.snap.filePreview;
+      if (!page || ticket !== this.fileOpenTicket || this.sheet !== 'files' || !this.fileAutoRefresh ||
+        this.hub.snapshot().filePreview !== page || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) {
+        return undefined;
+      }
+      return this.hub.watchFilePreview(page, changed);
+    };
   }
 
   private documentReloadAction(ticket: number): () => void {
@@ -28381,6 +28393,11 @@ export struct MobileShell {
                 onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
                 onShareFile: (): void => { this.saveWorkspaceOriginal(undefined, true).catch((_err: Object) => {}); },
                 onReloadFile: this.documentReloadAction(this.fileOpenTicket),
+                watchFile: this.documentWatchAction(this.fileOpenTicket),
+                autoRefresh: this.fileAutoRefresh,
+                onAutoRefresh: (enabled: boolean): void => { this.fileAutoRefresh = enabled; },
+                monitorVisible: this.appForegroundActive && this.sheet === 'files' && this.featureSheetVisible &&
+                  !this.sheetDismissing && !this.pendingSheetVisible && !this.changeFileTicket,
                 onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
                 onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
                 attaching: this.attachBusy || this.sending,

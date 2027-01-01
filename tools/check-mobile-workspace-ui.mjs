@@ -408,8 +408,11 @@ async function checkFind(reader) {
 }
 
 function checkReaderTools(reader) {
-  const methods = ['toolsHas', 'toolsDividerAfter'].map(name => block(reader, name));
-  const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')));
+  const methods = ['toolsHas', 'toolsDividerAfter','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
+  let tick;
+  const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')), {
+    setTimeout: fn => {tick=fn;return 1;}, clearTimeout: () => {tick=undefined;}
+  });
   const state = (patch = {}) => Object.assign(new Tools(), {
     sent: false, table: false, searchOnly: false, loading: false, attaching: false,
     markdown: false, onShareFile: undefined, pdfControlsPath: '',
@@ -417,6 +420,36 @@ function checkReaderTools(reader) {
     canRender: () => false, spreadsheet: () => false, canEditOfficeCopy: () => false
   }, patch);
   const base = state();
+  let change;
+  let stopped = 0;
+  let updates = 0;
+  const viewer = state({watchEpoch:0,live:true,monitorVisible:true,autoRefresh:true,onAutoRefresh:()=>{},
+    watchFile: fn => {change=fn;return ()=>stopped++;},onReloadFile:()=>updates++});
+  assert.ok(viewer.toolsHas('auto'));
+  assert.equal(base.toolsHas('auto'),false);
+  viewer.syncFileWatch();
+  viewer.toolsOpen = true;
+  change();
+  assert.equal(updates,0);
+  viewer.toolsOpen = false;
+  viewer.readerBusy = () => true;
+  tick();
+  assert.equal(updates,0);
+  viewer.readerBusy = () => false;
+  tick();
+  assert.equal(updates,1);
+  viewer.monitorVisible=false;
+  viewer.syncFileWatch();
+  change();
+  assert.equal(stopped,1);
+  assert.equal(updates,1);
+  viewer.monitorVisible=true;
+  viewer.syncFileWatch();
+  viewer.autoRefresh=false;
+  viewer.syncFileWatch();
+  change();
+  assert.equal(stopped,2);
+  assert.equal(updates,1);
   assert.equal(base.toolsHas('reload'), false);
   const reload = {onReloadFile: () => {}};
   assert.equal(state(reload).toolsHas('reload'), true);
@@ -457,7 +490,7 @@ function checkReaderTools(reader) {
   const header = reader.slice(reader.indexOf('  MinimalHeader() {'), reader.indexOf('  @Builder\n  ToolsPage()'));
   assert.ok(header.includes("Button($r('app.string.mobile_file_more'))"), 'menu button stays available');
   assert.match(header, /Button\(\$r\('app\.string\.mobile_file_more'\)\)[\s\S]*?\.height\(40\)/, 'menu button height');
-  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save']) {"),
+  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {"),
     'menu height estimate counts share');
   assert.ok(header.includes('this.onToolsHeight?.(rows * 53);'), 'menu height estimate keeps row unit');
   const tools = reader.slice(reader.indexOf('  ToolsPage() {'), reader.indexOf('  @Builder\n  ReaderPage()'));
@@ -475,7 +508,7 @@ function checkReaderTools(reader) {
     reader.includes('.margin({ left: 56, right: 16 })'), 'tool row and divider metrics');
   assert.ok(tools.includes('.height(\'100%\')') && tools.includes('.onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })'),
     'tool page reports its height');
-  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save'];"));
+  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];"));
 }
 
 async function checkWorkspaceBrowser(source) {
@@ -1862,10 +1895,10 @@ if (process.argv.includes('--self-test')) {
       "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
     ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
-    ["const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save'];",
-      "const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'save', 'share'];"],
-    ["for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save']) {",
-      "for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'save']) {"],
+    ["const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];",
+      "const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'save', 'share'];"],
+    ["for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {",
+      "for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'save']) {"],
   ]) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, from);

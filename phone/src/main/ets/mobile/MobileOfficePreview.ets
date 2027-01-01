@@ -169,8 +169,11 @@ export struct MobileOfficePreview {
   private findEpoch: number = 0;
   private findTimer: number = -1;
 
+  bindBusy?: (read: () => boolean) => void;
+
   aboutToAppear(): void {
     this.alive = true;
+    this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.finding || this.selected.length > 0));
     this.load();
   }
 

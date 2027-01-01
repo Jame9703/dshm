@@ -144,6 +144,10 @@
       "value": "重新打开"
     },
     {
+      "name": "mobile_files_auto_refresh",
+      "value": "自动刷新"
+    },
+    {
       "name": "mobile_files_refresh",
       "value": "刷新"
     },

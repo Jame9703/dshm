@@ -268,6 +268,7 @@ export class WorkspaceFileBrowser {
   private branchSerial: number = 0;
   private changed: boolean = false;
   private disposed: boolean = false;
+  private cancelPreviewWatch?: () => void;
   private cancelWatch: (() => void) | undefined = undefined;
   private conn: Connection;
   private current: () => boolean;
@@ -296,6 +297,7 @@ export class WorkspaceFileBrowser {
 
   dispose(): void {
     this.disposed = true;
+    this.cancelPreviewWatch?.();
     this.cancelWatch?.();
     this.cancelWatch = undefined;
   }
@@ -574,7 +576,78 @@ export class WorkspaceFileBrowser {
     }
   }
 
+  // A directory change only relists nodes. A mounted reader can also follow its exact file.
+  watchPreview(page: FilePreview, changed: () => void): (() => void) | undefined {
+    if (!this.valid() || this.preview !== page || page.note || !this.previewVersion ||
+      !this.listed(page.path, page.name)) { return undefined; }
+    const target: WorkspaceTarget = { workspaceFileScopeId: this.scope, path: page.path };
+    const args = argsFor(WORKSPACE_FILES_CHANGES_ENDPOINT, target);
+    if (!args) { return undefined; }
+    this.cancelPreviewWatch?.();
+    let active = true;
+    let fallback = false;
+    let checking = false;
+    let dirty = false;
+    let timer = -1;
+    let unsubscribe: (() => void) | undefined = undefined;
+    const current = (): boolean => active && this.valid() && this.preview === page;
+    const cancel = (): void => {
+      if (!active) { return; }
+      active = false;
+      if (timer >= 0) { clearTimeout(timer); }
+      if (this.cancelPreviewWatch === cancel) { this.cancelPreviewWatch = undefined; }
+      unsubscribe?.();
+    };
+    this.cancelPreviewWatch = cancel;
+    // Always re-stat the original relative path. Never follow a path supplied by an event.
+    const check = async (): Promise<void> => {
+      timer = -1;
+      if (!current()) { cancel(); return; }
+      if (checking) { dirty = true; return; }
+      checking = true;
+      dirty = false;
+      try {
+        const identity = await this.stat(page.path);
+        if (current() && identity.bytes >= 0 &&
+          (identity.version !== this.previewVersion || identity.bytes !== page.size)) {
+          cancel();
+          changed();
+          return;
+        }
+      } catch (_err) {
+        // A rename can temporarily remove the target. Keep the readable snapshot.
+      } finally {
+        checking = false;
+        if (current() && timer < 0 && (dirty || fallback)) {
+          timer = setTimeout((): void => { check(); }, dirty ? 350 : 5000);
+        }
+      }
+    };
+    const schedule = (): void => {
+      if (!current()) { cancel(); return; }
+      if (timer >= 0) { clearTimeout(timer); }
+      timer = setTimeout((): void => { check(); }, 350);
+    };
+    const unavailable = (): void => {
+      if (!active || fallback) { return; }
+      fallback = true;
+      schedule();
+    };
+    const sink: StreamSink = {
+      onItem: (frame: Object): void => {
+        const kind = getString(frame, 'kind');
+        if (kind === 'ready' || kind === 'change') { schedule(); }
+      },
+      onError: (_code: string, _message: string): void => { unavailable(); },
+      onEnd: unavailable
+    };
+    unsubscribe = this.conn.openStream(WORKSPACE_FILES_CHANGES_ENDPOINT, args, sink);
+    if (!unsubscribe) { unavailable(); }
+    return cancel;
+  }
+
   close(): void {
+    this.cancelPreviewWatch?.();
     this.previewRead++;
     this.reading = false;
     this.preview = undefined;

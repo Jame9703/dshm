@@ -661,6 +661,14 @@ export struct MobileFileReader {
     (): ((path: string, text: string) => boolean) => (_path: string, _text: string): boolean => false;
   readDocument: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
   onReloadFile?: () => void;
+  watchFile?: (changed: () => void) => (() => void) | undefined;
+  onAutoRefresh?: (enabled: boolean) => void;
+  @Prop @Watch('syncFileWatch') autoRefresh: boolean = false;
+  @Prop @Watch('syncFileWatch') monitorVisible: boolean = false;
+  private stopFileWatch?: () => void;
+  private watchEpoch: number = 0;
+  private reloadTimer: number = -1;
+  private readerBusy?: () => boolean;
   onSaveFile: () => void = (): void => {};
   onShareFile?: () => void;
   @State private imageFailed: boolean = false;
@@ -729,6 +737,7 @@ export struct MobileFileReader {
 
   aboutToDisappear(): void {
     this.live = false;
+    this.stopMonitoring();
     this.markdownScrollLive = false;
     this.cancelFind();
   }
@@ -810,7 +819,35 @@ export struct MobileFileReader {
       !!this.page.imageSource?.startsWith('data:image/') && !this.imageFailed && !this.page.note;
   }
 
+  private stopMonitoring(): void {
+    this.watchEpoch++;
+    this.stopFileWatch?.();
+    this.stopFileWatch = undefined;
+    if (this.reloadTimer >= 0) { clearTimeout(this.reloadTimer); this.reloadTimer = -1; }
+  }
+
+  private syncFileWatch(): void {
+    this.stopMonitoring();
+    if (!this.live || !this.autoRefresh || !this.monitorVisible || !this.watchFile || this.page.note ||
+      !this.fileToolsEnabled() || this.terminalSearch) { return; }
+    const epoch = this.watchEpoch;
+    this.stopFileWatch = this.watchFile((): void => { this.applyFileChange(epoch); });
+  }
+
+  private applyFileChange(epoch: number): void {
+    if (!this.live || epoch !== this.watchEpoch || !this.monitorVisible || !this.autoRefresh) { return; }
+    if (this.toolsOpen || this.loading || this.attaching || this.finding || this.copyingMatches ||
+      this.imageOcrOpen || this.pdfControlsPath === this.page.path || this.officeFindPath === this.page.path ||
+      this.readerBusy?.()) {
+      this.reloadTimer = setTimeout((): void => { this.applyFileChange(epoch); }, 600);
+      return;
+    }
+    this.reloadTimer = -1;
+    this.onReloadFile?.();
+  }
+
   private onPage(): void {
+    if (this.watchFile) { this.syncFileWatch(); }
     if (this.pdfControlsPath !== this.page.path || !this.pdf()) { this.pdfControlsPath = ''; }
     if (this.officeFindPath !== this.page.path || !this.office()) { this.officeFindPath = ''; }
     const formatted = !this.searchOnly && !this.terminalSearch && !this.page.note && !this.page.truncated &&
@@ -1332,6 +1369,7 @@ export struct MobileFileReader {
   }
 
   private toolsHas(kind: string): boolean {
+    if (kind === 'auto') return !!this.watchFile && !!this.onAutoRefresh && !this.page.note && !this.sent && !this.referenceOnly && !this.searchOnly;
     if (kind === 'reload') return !!this.onReloadFile && !this.sent && !this.searchOnly && !this.referenceOnly &&
       !this.loading && !this.attaching && !this.imageOcrOpen && this.pdfControlsPath !== this.page.path &&
       this.officeFindPath !== this.page.path;
@@ -1346,7 +1384,7 @@ export struct MobileFileReader {
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1429,7 +1467,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'reload', 'render', 'sheet', 'edit', 'share', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1464,6 +1502,22 @@ export struct MobileFileReader {
               this.onTools(false);
               this.onReloadFile?.();
             })
+        }
+        if (this.toolsHas('auto')) {
+          Row({ space: 12 }) {
+            Stack() {
+              SymbolGlyph($r('sys.symbol.clock')).fontSize(18).fontColor([Light.ICON])
+            }.width(28).height(28)
+            Text($r('app.string.mobile_files_auto_refresh')).layoutWeight(1)
+              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+            Toggle({ type: ToggleType.Switch, isOn: this.autoRefresh })
+              .selectedColor(Light.ACCENT)
+              .accessibilityText($r('app.string.mobile_files_auto_refresh'))
+              .onChange((enabled: boolean): void => { this.onAutoRefresh?.(enabled); })
+          }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+          if (this.toolsDividerAfter('auto')) {
+            Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
+          }
         }
         if (this.toolsHas('render')) {
           if (this.markdown) {
@@ -1647,6 +1701,7 @@ export struct MobileFileReader {
       } else if (this.table) {
         ForEach([this.page.path], (path: string) => {
           MobileTablePreview({
+            bindBusy: (read: () => boolean): void => { this.readerBusy = read; },
             workbook: /\.xlsx?$/i.test(this.page.name),
             legacy: this.page.name.toLowerCase().endsWith('.xls'),
             byteSize: this.page.size, tab: this.page.name.toLowerCase().endsWith('.tsv'),
@@ -1657,6 +1712,7 @@ export struct MobileFileReader {
       } else if (this.office()) {
         ForEach([this.page.path], (path: string) => {
           MobileOfficePreview({
+            bindBusy: (read: () => boolean): void => { this.readerBusy = read; },
             onFinding: (finding: boolean): void => {
               if (this.live && this.page.path === path) { this.officeFindPath = finding ? path : ''; }
             },
@@ -1669,6 +1725,7 @@ export struct MobileFileReader {
       } else if (this.pdf()) {
         ForEach([this.page.path], (path: string) => {
           MobilePdfPreview({
+            bindBusy: (read: () => boolean): void => { this.readerBusy = read; },
             readingKey: this.pdfOwner ? JSON.stringify([this.pdfOwner, path]) : '',
             byteSize: this.page.size,
             onControlsChange: (busy: boolean): void => {

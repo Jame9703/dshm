@@ -35,14 +35,15 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
     take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
     ...['confirmFileMention', 'fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
-      'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'attachLocalFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
+      'toggleDirectory', 'closeFilePreview', 'watchFilePreview', 'openFile', 'attachWorkspaceFile', 'attachLocalFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
       'hasPendingDocument', 'loadPendingDocument', 'sessionImageContextCurrent', 'removeAttachment', 'clearAttachments',
       'consumeSubmittedFiles', 'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
     '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions, normalizeWorkspaceExclusion })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
-    Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
+    // Keep debounce ordering deterministic without waiting 350 ms in every mutant.
+    setTimeout: (fn,ms) => setTimeout(fn, ms === 350 ? 0 : ms), clearTimeout, Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
     PickOutcome: { PICKED: 'picked' },
     util: { TextEncoder, Base64Helper: class {
       async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
@@ -1583,6 +1584,43 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
     } else {
       assert.match(page.note, /UTF-8/);
     }
+  }
+  {
+    const f = fixture(Hub);
+    await f.api.openWorkspace('s');
+    await f.api.openFile('a.txt', 'a.txt');
+    const page = f.api.fileBrowser.preview;
+    let n = 0;
+    const watch = () => f.api.watchFilePreview(page, () => n++);
+    const pause = () => new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(f.api.watchFilePreview({...page}, () => n++), undefined);
+    watch();
+    assert.equal(f.watches[1].args.path, 'a.txt');
+    f.calls.length = 0;
+    f.watches[1].sink.onItem({kind:'ready'});
+    f.watches[1].sink.onItem({kind:'change',change:{absolutePath:'/other',version:'fake'}});
+    await pause();
+    assert.equal(n,0);
+    assert.deepEqual(f.calls.map(c=>[c.name,c.path]), [['stat','a.txt']]);
+    f.host.version = 'v2';
+    f.watches[1].sink.onItem({kind:'change'});
+    await pause();
+    assert.equal(n,1);
+    assert.equal(f.watches[1].stopped,true);
+    const off = watch();
+    f.watches[2].sink.onItem({kind:'ready'});
+    off();
+    f.watches[2].sink.onItem({kind:'change'});
+    watch();
+    f.watches[3].sink.onError('workspace-file/watch-unsupported','');
+    await pause();
+    assert.equal(n,2);
+    watch();
+    f.watches[4].sink.onItem({kind:'change'});
+    f.api.closeFilePreview();
+    assert.equal(f.watches[4].stopped,true);
+    await pause();
+    assert.equal(n,2);
   }
   const { api, calls, watches, host, hooks, uploads } = fixture(Hub);
   await api.openWorkspace('s');
