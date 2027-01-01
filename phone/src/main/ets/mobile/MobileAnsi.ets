@@ -63,18 +63,81 @@ export class AnsiStyle {
   }
 }
 
+const MIN_CONTRAST: number = 4.5;
+const COLOR_CACHE_LIMIT: number = 2048;
+const colorCache: Map<number, number> = new Map<number, number>();
+
+// WCAG sRGB relative luminance.
+function linearChannel(channel: number): number {
+  const value = channel / 255;
+  return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+}
+
+function luminance(red: number, green: number, blue: number): number {
+  return 0.2126 * linearChannel(red) + 0.7152 * linearChannel(green) + 0.0722 * linearChannel(blue);
+}
+
+function hexLuminance(hex: string): number {
+  const value = Number('0x' + hex.slice(1, 7));
+  return luminance((value >> 16) & 255, (value >> 8) & 255, value & 255);
+}
+
+function contrastRatio(red: number, green: number, blue: number, background: number): number {
+  const foreground = luminance(red, green, blue);
+  return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+}
+
+function blendChannel(value: number, target: number, amount: number): number {
+  return Math.round(value + (target - value) * amount);
+}
+
+// Keep legacy adjustment when it already passes; otherwise move minimally toward black/white.
+function readableRgb(red: number, green: number, blue: number, dark: boolean): number {
+  const background = hexLuminance(Light.SURFACE_ALT);
+  if (contrastRatio(red, green, blue, background) >= MIN_CONTRAST) {
+    return rgb(red, green, blue);
+  }
+  const target = dark ? 255 : 0;
+  let low = 0;
+  let high = 1;
+  for (let i = 0; i < 9; i++) {
+    const mid = (low + high) / 2;
+    const r = blendChannel(red, target, mid);
+    const g = blendChannel(green, target, mid);
+    const b = blendChannel(blue, target, mid);
+    if (contrastRatio(r, g, b, background) >= MIN_CONTRAST) {
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  // The upper endpoint always passes, including after channel rounding.
+  return rgb(blendChannel(red, target, high), blendChannel(green, target, high), blendChannel(blue, target, high));
+}
+
 function visibleRgb(code: number): string {
+  const dark = isNativeDark();
+  const cacheKey = dark ? code + 0x2000000 : code;
+  const cached = colorCache.get(cacheKey);
+  if (cached !== undefined) {
+    return '#' + cached.toString(16).slice(1);
+  }
   const red = (code >> 16) & 255;
   const green = (code >> 8) & 255;
   const blue = code & 255;
   // Move extreme colors toward the theme label without painting opaque terminal backgrounds.
   const level = (red * 299 + green * 587 + blue * 114) / 1000;
-  const dark = isNativeDark();
   const factor = dark ? Math.max(0, (140 - level) / Math.max(1, 255 - level)) :
     Math.max(0, (level - 110) / Math.max(1, level));
   const bias = dark ? 255 * factor : 0;
-  const adjusted = rgb(Math.round(red * (1 - factor) + bias), Math.round(green * (1 - factor) + bias),
-    Math.round(blue * (1 - factor) + bias));
+  const readRed = Math.round(red * (1 - factor) + bias);
+  const readGreen = Math.round(green * (1 - factor) + bias);
+  const readBlue = Math.round(blue * (1 - factor) + bias);
+  const adjusted = readableRgb(readRed, readGreen, readBlue, dark);
+  if (colorCache.size >= COLOR_CACHE_LIMIT) {
+    colorCache.clear();
+  }
+  colorCache.set(cacheKey, adjusted);
   return '#' + adjusted.toString(16).slice(1);
 }
 

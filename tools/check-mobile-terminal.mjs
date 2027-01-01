@@ -1351,6 +1351,11 @@ async function verify(clientSource, muxSource) {
     assert.equal(h.terminal.transcript(),expected);
     assert.equal(h.terminal.transcriptRuns().map(r=>r.text).join(''),expected);
     h.write('\rnew line');
+    assert.equal(h.terminal.transcript(),'new line'+expected.slice(8));
+    // Writing over the prefix of an already masked token cannot expose its tail.
+    h.write('\r'+'.'.repeat(job.length + 9));
+    assert.ok(h.terminal.transcript().endsWith('*'.repeat('1234567890NOTAREALKEY'.length)));
+    h.write('\rnew line\x1b[K');
     assert.equal(h.terminal.transcript(),'new line');
     await h.terminal.stop();
   }

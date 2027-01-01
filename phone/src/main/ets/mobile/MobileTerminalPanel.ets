@@ -2094,7 +2094,7 @@ export struct MobileTerminalPanel {
         .layoutWeight(1)
         .align(Alignment.TopStart)
         .scrollBar(BarState.Auto)
-        .backgroundColor(Light.PRESS_BG)
+        .backgroundColor(Light.SURFACE_ALT)
         .border({ width: 0.5, color: Light.TILE_BORDER })
         .borderRadius(RADIUS_TILE)
         .padding(TERMINAL_OUTPUT_PADDING)

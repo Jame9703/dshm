@@ -113,7 +113,9 @@ interface TerminalInk {
 class MobileTerminalOutput {
   text: string = '';
   private escape: number = 0;
-  private carriage: boolean = false;
+  private cursor: number = -1;
+  private columns: number = 80;
+  private pendingHigh: string = '';
   private style: AnsiStyle = new AnsiStyle();
   private params: string = '';
   private ink: TerminalInk[] = [];
@@ -214,18 +216,140 @@ class MobileTerminalOutput {
     return runs;
   }
 
+  setColumns(columns: number): void {
+    if (Number.isSafeInteger(columns) && columns >= 2) this.columns = Math.min(4096, columns);
+  }
+
+  // xterm's default Unicode 6 profile treats most emoji as one cell and CJK as two.
+  private cellWidth(cp: number, column: number): number {
+    if (cp === 9) return 8 - column % 8;
+    if (cp < 0x0300) return 1;
+    if ((cp <= 0x036f) || (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x1dc0 && cp <= 0x1dff) ||
+      (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
+      (cp >= 0x20d0 && cp <= 0x20ff) || (cp >= 0xfe20 && cp <= 0xfe2f)) return 0;
+    return (cp >= 0x1100 && cp <= 0x115f) || cp === 0x2329 || cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x20000 && cp < 0x40000) ? 2 : 1;
+  }
+
+  private endColumn(text: string, start: number, column: number): number {
+    for (let i = start; i < text.length; i++) {
+      const cp = text.codePointAt(i) ?? 0;
+      if (cp > 0xffff) i++;
+      column += this.cellWidth(cp, column);
+    }
+    return column;
+  }
+
+  private move(text: string, command: string, count: number): void {
+    if (command === 'G') {
+      this.cursor = Math.min(count, this.columns) - 1;
+      return;
+    }
+    if (this.cursor < 0) this.cursor = this.endColumn(text, text.lastIndexOf('\n') + 1, 0);
+    this.cursor = command === 'D' ? Math.max(0, this.cursor - count) :
+      Math.min(this.columns - 1, this.cursor + count);
+  }
+
+  // Style offsets are UTF-16 offsets, not terminal columns. Retain both the
+  // original style at the first untouched cell and all later boundaries.
+  private spliceInk(start: number, end: number, size: number, suffix: boolean): void {
+    const tail: TerminalInk[] = [];
+    if (suffix) {
+      let color = 0;
+      let bold = false;
+      for (const ink of this.ink) {
+        if (ink.start <= end) {
+          color = ink.color;
+          bold = ink.bold;
+        } else {
+          tail.push({ start: ink.start - end + start + size, color: ink.color, bold: ink.bold });
+        }
+      }
+      if (color !== this.style.color || bold !== this.style.bold) {
+        tail.unshift({ start: start + size, color: color, bold: bold });
+      }
+    }
+    this.mark(start);
+    for (const ink of tail) this.ink.push(ink);
+    if (this.ink.length > 192) this.ink.splice(0, 64);
+    this.dirty = suffix;
+  }
+
+  // Only cursor edits enter this path. Normal appends and CRLF do not scan the line.
+  private overwrite(text: string, value: string, erase: number = -1): string {
+    const base = text.lastIndexOf('\n') + 1;
+    // Redact before overwriting: removing a token prefix must never expose its suffix.
+    const row = maskedDisplay(text.slice(base));
+    if (this.cursor < 0) {
+      if (erase === 0) return text;
+      this.cursor = this.endColumn(row, 0, 0);
+    }
+    const left = erase > 0 ? 0 : this.cursor;
+    const right = erase < 0 ? this.endColumn(value, 0, left) :
+      erase === 1 ? this.cursor + 1 : Number.MAX_SAFE_INTEGER;
+    let start = 0;
+    let col = 0;
+    while (start < row.length) {
+      const cp = row.codePointAt(start) ?? 0;
+      const width = this.cellWidth(cp, col);
+      if (col + width > left) break;
+      start += cp > 0xffff ? 2 : 1;
+      col += width;
+    }
+    // A write into half a wide glyph clears the other half to a space.
+    const prefix = left - col;
+    let end = start;
+    if (erase === 0 || erase === 2) {
+      end = row.length;
+    } else {
+      while (end < row.length) {
+        const cp = row.codePointAt(end) ?? 0;
+        const width = this.cellWidth(cp, col);
+        if (col >= right && width > 0) break;
+        col += width;
+        end += cp > 0xffff ? 2 : 1;
+      }
+    }
+    const suffix = end < row.length;
+    let replacement = '';
+    if (erase < 0) {
+      replacement = ' '.repeat(prefix) + value + ' '.repeat(Math.max(0, col - right));
+      this.cursor = suffix || col > right ? right : -1;
+    } else if (erase === 1 && suffix) {
+      replacement = ' '.repeat(col);
+    }
+    this.spliceInk(base + start, base + end, replacement.length, suffix);
+    return text.slice(0, base) + row.slice(0, start) + replacement + row.slice(end);
+  }
+
   append(chunk: string): void {
     this.cached = undefined;
     let text: string = this.text;
-    for (let i = 0; i < chunk.length; i++) {
-      const ch: string = chunk.charAt(i);
-      const code: number = chunk.charCodeAt(i);
+    let input = this.pendingHigh + chunk;
+    this.pendingHigh = '';
+    const last = input.charCodeAt(input.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      this.pendingHigh = input.slice(-1);
+      input = input.slice(0, -1);
+    }
+    for (let i = 0; i < input.length; i++) {
+      const ch: string = input.charAt(i);
+      const code: number = input.charCodeAt(i);
       if (this.escape === 1) {
         this.params = '';
         this.escape = ch === '[' ? 2 : (ch === ']' || ch === 'P' || ch === '_' || ch === '^' ? 3 : 0);
       } else if (this.escape === 2) {
         if (code >= 64 && code <= 126) {
-          if (ch === 'm' && this.style.apply(this.params)) { this.dirty = true; }
+          if (ch === 'm' && this.style.apply(this.params)) {
+            this.dirty = true;
+          } else if (ch === 'K' && /^[012]?$/.test(this.params)) {
+            text = this.overwrite(text, '', Number(this.params));
+          } else if ((ch === 'G' || ch === 'C' || ch === 'D') && /^\d{0,9}$/.test(this.params)) {
+            this.move(text, ch, Math.max(1, Number(this.params)));
+          }
           this.escape = 0;
         } else if (this.params.length <= 48) { this.params += ch; }
       } else if (this.escape === 3 || this.escape === 4) {
@@ -233,22 +357,28 @@ class MobileTerminalOutput {
       } else if (code === 27) {
         this.escape = 1;
       } else if (ch === '\r') {
-        this.carriage = true;
+        this.cursor = 0;
       } else if (ch === '\n') {
         if (this.dirty) { this.mark(text.length); }
         if (this.scrollback >= 0) { this.breaks.push(this.base + text.length); }
         text += '\n';
-        this.carriage = false;
+        this.cursor = -1;
       } else if (ch === '\b') {
-        if (text.length > 0 && !text.endsWith('\n')) {
-          text = text.slice(0, -1);
-          this.dirty = true;
-        }
+        this.move(text, 'D', 1);
       } else if (ch === '\t' || (code >= 32 && code !== 127)) {
-        if (this.carriage) { text = text.slice(0, text.lastIndexOf('\n') + 1); }
-        if (this.dirty || this.carriage) { this.mark(text.length); }
-        this.carriage = false;
-        text += ch;
+        const start = i;
+        while (i + 1 < input.length) {
+          const next = input.charCodeAt(i + 1);
+          if ((next < 32 && next !== 9) || next === 127) break;
+          i++;
+        }
+        const run = input.slice(start, i + 1);
+        if (this.cursor >= 0) {
+          text = this.overwrite(text, run);
+        } else {
+          if (this.dirty) this.mark(text.length);
+          text += run;
+        }
       }
     }
     this.visibleText = undefined;
@@ -260,7 +390,8 @@ class MobileTerminalOutput {
     this.cached = undefined;
     this.ink = [];
     this.style = new AnsiStyle();
-    this.carriage = false;
+    this.cursor = -1;
+    this.pendingHigh = '';
     this.dirty = false;
     this.visibleText = undefined;
     this.text = '';
@@ -719,6 +850,7 @@ export class MobileTerminalClient {
         }
         this.outputSequence = sequence;
         this.output = new MobileTerminalOutput(this.scrollback, this.snapshotRows(info));
+        if (info) this.output.setColumns(getNumber(info, 'cols') ?? 0);
         this.output.append(getString(value, 'screen') ?? '');
         if (this.observing) {
           this.sandboxMode = validSandboxMode(getString(info, 'sandboxMode'));
@@ -742,6 +874,7 @@ export class MobileTerminalClient {
       }
       const cols = getNumber(info, 'cols') ?? 0;
       const rows = getNumber(info, 'rows') ?? 0;
+      this.output.setColumns(cols);
       if (Number.isSafeInteger(rows) && rows >= 1) { this.output.setRows(rows); }
       if (!this.observing && Number.isSafeInteger(cols) && Number.isSafeInteger(rows) && cols >= 2 && rows >= 1) {
         this.gridCols = cols;
@@ -779,6 +912,7 @@ export class MobileTerminalClient {
           this.gridCols = 0;
           this.gridRows = 0;
         } else {
+          this.output.setColumns(this.gridCols);
           this.output.setRows(this.gridRows);
         }
       } else if (!this.resizePending && this.pending && sequence === this.writeSequence) {

@@ -193,11 +193,61 @@ function verify(raw) {
   assert.ok(!many.runs?.length);
 }
 
+const ansi = mobile('MobileAnsi').replace(/^import .*;$/gm,'').replaceAll('export ','');
+const theme = mobile('MobileTheme');
+const lightStart = theme.indexOf('export class Light {');
+const lightEnd = theme.indexOf('\n}\n\n/** 面板动作按钮', lightStart);
+assert.ok(lightStart >= 0 && lightEnd > lightStart);
+const lightClass = theme.slice(lightStart, lightEnd + 2).replace('export ','');
+const colorOf = dark => {
+  const prefix = 'let nativeDarkValue='+dark+';\n'+lightClass+'\n';
+  return runInNewContext(stripTypeScriptTypes(prefix+ansi+'\n({runColor,colorCache})'),
+    {isNativeDark:()=>dark});
+};
+const srgb = channel => { const v=channel/255; return v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4); };
+const luminanceOf = hex => {
+  const n=parseInt(hex.slice(1),16);
+  return 0.2126*srgb(n>>16&255)+0.7152*srgb(n>>8&255)+0.0722*srgb(n&255);
+};
+const contrastOf = (fg,bg) => {
+  const a=luminanceOf(fg), b=luminanceOf(bg);
+  return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+};
+const cube = n => n===0?0:55+n*40;
+const rgbCode = (r,g,b) => 0x1000000+r*65536+g*256+b;
 for (const dark of [false,true]) {
-  const ansi = mobile('MobileAnsi').replace(/^import .*;$/gm,'').replaceAll('export ','');
-  const color = runInNewContext(stripTypeScriptTypes(ansi+'\nrunColor'),{isNativeDark:()=>dark});
-  assert.equal(color(dark?0x1ffffff:0x1000000),dark?'#ffffff':'#000000');
-  assert.equal(color(dark?0x1000000:0x1ffffff),dark?'#8c8c8c':'#6e6e6e');
+  const {runColor,colorCache} = colorOf(dark);
+  const themeOf = runInNewContext(stripTypeScriptTypes('let nativeDarkValue='+dark+';\n'+lightClass+'\nLight'));
+  const bg = themeOf.SURFACE_ALT;
+  assert.equal(bg, dark?'#1D1F26':'#F3F5F9');
+  assert.equal(runColor(dark?0x1ffffff:0x1000000),dark?'#ffffff':'#000000');
+  assert.equal(runColor(dark?0x1000000:0x1ffffff),dark?'#8c8c8c':'#6e6e6e');
+  const check = (code,label) => {
+    const ratio = contrastOf(runColor(code), bg);
+    assert.ok(ratio >= 4.5, label+' '+code.toString(16)+' '+runColor(code)+' '+ratio.toFixed(3));
+  };
+  for (const code of [0,39,...Array.from({length:8},(_,i)=>30+i),...Array.from({length:8},(_,i)=>90+i)]) {
+    check(code,'ANSI16');
+  }
+  for (let n=0;n<256;n++) {
+    const code = n<8?30+n:n<16?90+n-8:n<232?rgbCode(cube(Math.floor((n-16)/36)),cube(Math.floor((n-16)/6)%6),cube((n-16)%6)):rgbCode(8+10*(n-232),8+10*(n-232),8+10*(n-232));
+    check(code,'PALETTE'+n);
+  }
+  for (let v=0;v<256;v+=5) { check(rgbCode(v,v,v),'GRAY'); }
+  for (let r=0;r<256;r+=17) for (let g=0;g<256;g+=17) for (let b=0;b<256;b+=17) {
+    check(rgbCode(r,g,b),'TRUE');
+  }
+  let seed=0x12345678;
+  for (let i=0;i<3000;i++) {
+    seed=(seed*1664525+1013904223)>>>0;
+    const r=seed>>>16&255;
+    seed=(seed*1664525+1013904223)>>>0;
+    const g=seed>>>16&255;
+    seed=(seed*1664525+1013904223)>>>0;
+    const b=seed>>>16&255;
+    check(rgbCode(r,g,b),'RANDOM');
+  }
+  assert.ok(colorCache.size <= 2048, '有界缓存');
 }
 const view = mobile('MobileCommandCard');
 const sliceCode = view.slice(view.indexOf('function runWindow('), view.indexOf('/** 不把'));
