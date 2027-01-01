@@ -191,6 +191,7 @@ export interface TrajectoryItem {
   toolDiffStatus?: string;
   /** 仅受控终端工具成功结果携带的终端链接；每条仅 sessionId 与 id，不进入任何文本。 */
   terminalLinks?: TerminalLink[];
+  terminalSend?: TerminalSendReceipt;
   /** 成功工具结果中按 .52 ImageAttachmentRef 投影的图片摘要。 */
   toolImages?: MessageAttachment[];
   /** .52 submittedPlan 投影的计划标题（顶级 Markdown 标题）。 */
@@ -306,6 +307,52 @@ export function projectTerminalLinks(meta: Object): TerminalLink[] | undefined {
   return out;
 }
 
+export interface TerminalSendReceipt {
+  raw: string;
+  outputLength: number;
+  waitReason: string;
+  exit: string;
+  truncated: boolean;
+}
+
+/** Only a matching presentation record can distinguish the host trailer from literal terminal output. */
+export function projectTerminalSend(meta: Object, raw: string): TerminalSendReceipt | undefined {
+  if (!raw || raw.length > 262144) return undefined;
+  const viewport = getString(meta, 'viewport');
+  const wait = getString(meta, 'waitReason');
+  const clipped = getBoolean(meta, 'truncated');
+  const state = getRecord(meta, 'sessionStatus');
+  if (viewport === undefined || viewport.length > 262144 || clipped === undefined || !state ||
+    (wait !== 'stdin_read' && wait !== 'inferred_idle' && wait !== 'timeout' && wait !== 'session_exit')) return undefined;
+  const kind = getString(state, 'kind');
+  let status = 'running';
+  let exit = '';
+  if (kind === 'exited') {
+    const code = getField(state, 'exitCode');
+    const signal = getField(state, 'signal');
+    if (code !== null && code !== undefined && (typeof code !== 'number' || !Number.isSafeInteger(code))) return undefined;
+    if (signal !== null && signal !== undefined &&
+      (typeof signal !== 'string' || !/^SIG[A-Z0-9]{1,16}$/.test(signal))) return undefined;
+    const codeText = typeof code === 'number' ? code.toString() : 'null';
+    const signalText = typeof signal === 'string' ? signal : 'null';
+    status = 'exited code=' + codeText + ' signal=' + signalText;
+    exit = typeof signal === 'string' ? signal : codeText;
+  } else if (kind !== 'running' || wait === 'session_exit') {
+    return undefined;
+  }
+  const marker = '\n[output truncated]';
+  const truncated = raw.endsWith(marker);
+  if (clipped && !truncated) return undefined;
+  const footer = '\n[wait: ' + wait + ']\n[session: ' + status + ']' + (truncated ? marker : '');
+  if (!raw.endsWith(footer)) return undefined;
+  const length = raw.length - footer.length;
+  const visible = raw.slice(0, length);
+  const expected = viewport || '(no new output)';
+  // The byte limiter can retain just the tail. Never fill it from hidden metadata.
+  if (visible !== expected && (!truncated || !expected.endsWith(visible))) return undefined;
+  return { raw: raw, outputLength: viewport ? length : 0, waitReason: wait, exit: exit, truncated: truncated };
+}
+
 interface ToolCardCandidate {
   singleText: boolean;
   file?: Object;
@@ -313,6 +360,7 @@ interface ToolCardCandidate {
   web?: Object;
   webTool?: string;
   terminalLinks?: TerminalLink[];
+  terminalSend?: TerminalSendReceipt;
 }
 
 /** 构造一个带默认值的条目（ArkTS 要求显式初始化所有字段） */
@@ -574,6 +622,10 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
       }
       if (single && (name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read')) {
         merged.terminalCwd = candidate?.cwd ?? receipt.terminalCwd;
+      }
+      if (single && name === 'terminal_send') {
+        const send = candidate?.terminalSend ?? receipt.terminalSend;
+        if (send && send.raw === merged.toolOutput) merged.terminalSend = send;
       }
       if (single && (name === 'terminal_open' || name === 'terminal_send' || name === 'terminal_read' ||
         name === 'terminal_list')) {

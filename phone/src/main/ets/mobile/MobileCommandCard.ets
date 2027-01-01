@@ -59,8 +59,31 @@ export struct MobileCommandCard {
     return this.result.failed || this.result.jobState === 'failed';
   }
 
+  /** 终端发送的等待状态；只按宿主给出的标记说明，推测不作为确定结果。 */
+  private waitLabel(wait: string): ResourceStr {
+    if (wait === 'stdin_read') { return $r('app.string.mobile_terminal_wait_stdin'); }
+    if (wait === 'inferred_idle') { return $r('app.string.mobile_terminal_wait_idle'); }
+    if (wait === 'timeout') { return $r('app.string.mobile_terminal_wait_timeout'); }
+    if (wait === 'session_exit') { return $r('app.string.mobile_terminal_wait_exit'); }
+    return '';
+  }
+
+  private waitTone(): string {
+    const wait = this.result.terminalWait ?? '';
+    if (this.result.exit || wait === 'session_exit') {
+      return this.failedState() ? Light.DANGER : Light.TEXT_SECONDARY;
+    }
+    if (wait === 'timeout') { return Light.WARNING; }
+    if (wait === 'stdin_read') { return Light.ACCENT; }
+    return Light.TEXT_SECONDARY;
+  }
+
   private status(): ResourceStr {
     if (this.result.jobState) { return jobStatusLabel(this.result.jobState); }
+    if (this.result.terminalWait !== undefined) {
+      if (this.result.exit || this.result.terminalWait === 'session_exit') { return $r('app.string.mobile_terminal_wait_exit'); }
+      return this.waitLabel(this.result.terminalWait);
+    }
     if (this.result.exit) {
       return this.failedState() ? $r('app.string.mobile_command_failure') : $r('app.string.mobile_command_success');
     }
@@ -77,11 +100,12 @@ export struct MobileCommandCard {
     }
     if (!this.result.failed) { return ''; }
     const exit = this.result.exit;
-    if (exit === 'null') { return $r('app.string.mobile_run_no_exit'); }
+    if (exit === 'null' || exit === '') { return $r('app.string.mobile_run_no_exit'); }
     return /^-?\d+$/.test(exit) ? $r('app.string.mobile_run_code', exit) : $r('app.string.mobile_run_signal', exit);
   }
 
   private detail(): ResourceStr {
+    if (this.result.terminalWait !== undefined) { return this.failedState() ? this.failureDetail() : ''; }
     if (this.failedState() || this.result.exit) { return this.failureDetail(); }
     if (this.result.range) {
       const match = /^0–(\d+) \/ (\d+)$/.exec(this.result.range);
@@ -167,18 +191,42 @@ export struct MobileCommandCard {
     }
   }
 
+  /** 终端发送的状态行：左侧为终端标题或输出，右侧为状态、失败详情和截断提示。 */
+  @Builder
+  WaitStatus() {
+    Row({ space: 7 }) {
+      Circle().width(7).height(7).fill(this.waitTone())
+      Text(this.terminalTitle || $r('app.string.mobile_run_session')).fontSize(13).fontWeight(FontWeight.Medium)
+        .fontColor(Light.TEXT).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+      Text(this.status()).fontSize(13).fontWeight(FontWeight.Medium)
+        .fontColor(this.failedState() ? Light.DANGER : Light.TEXT).maxLines(1)
+      if (this.failedState()) {
+        Text(this.detail()).fontSize(12).fontColor(Light.DANGER)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '35%' })
+      }
+      if (this.result.truncated) {
+        Text($r('app.string.mobile_run_truncated')).fontSize(12).fontColor(Light.WARNING).maxLines(1)
+      }
+    }.width('100%').constraintSize({ minHeight: 24 })
+  }
+
   @Builder
   OutputBody() {
-    Row({ space: 7 }) {
-      Circle().width(7).height(7).fill(this.result.jobState ? this.jobTone(this.result.jobState) :
-        (this.failedState() ? Light.DANGER : Light.SUCCESS))
-      Text(this.status()).fontSize(13).fontWeight(FontWeight.Medium)
-        .fontColor(this.failedState() ? Light.DANGER : Light.TEXT)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.detail()).fontSize(12)
-        .fontColor(this.failedState() ? Light.DANGER : Light.TEXT_TERTIARY)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-    }.width('100%').constraintSize({ minHeight: 24 })
+    if (this.result.terminalWait !== undefined) {
+      this.WaitStatus()
+    } else {
+      Row({ space: 7 }) {
+        Circle().width(7).height(7).fill(this.result.jobState ? this.jobTone(this.result.jobState) :
+          (this.failedState() ? Light.DANGER : Light.SUCCESS))
+        Text(this.status()).fontSize(13).fontWeight(FontWeight.Medium)
+          .fontColor(this.failedState() ? Light.DANGER : Light.TEXT)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.detail()).fontSize(12)
+          .fontColor(this.failedState() ? Light.DANGER : Light.TEXT_TERTIARY)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      }.width('100%').constraintSize({ minHeight: 24 })
+    }
     if (!this.externalCopy && this.result.command.trim()) {
       Text(this.result.command.trimEnd()).fontFamily(this.codeFamily).fontSize(12)
         .lineHeight(18).fontColor(Light.TEXT_TERTIARY).maxLines(1)

@@ -537,6 +537,7 @@ interface InlineCommandResultEntry {
   streaming: boolean;
   toolDiffStatus: string;
   terminalCwd: string;
+  sendMeta?: Object;
   result: MobileCommandResult | undefined;
 }
 
@@ -13034,7 +13035,7 @@ export struct MobileShell {
   }
 
   private userTerminalTitle(item: TrajectoryItem, index: number): string {
-    const id = this.userTerminalId(item, index);
+    const id = this.userTerminalId(item, index) || this.agentTerminalId(item, index);
     if (!id) return '';
     return maskedDisplay(this.terminalShelf.terminalTitle(id, this.composerSession, this.activeHostId,
       this.hub.terminalHostRevision()));
@@ -19434,7 +19435,7 @@ export struct MobileShell {
       cached.toolCallTurn === callTurn && cached.toolSuccessTurn === successTurn &&
       cached.cardCall === cardCall && cached.toolSingleText === singleText &&
       cached.streaming === streaming && cached.toolDiffStatus === diffStatus &&
-      cached.terminalCwd === cwd && cached.webMeta === item.webResultMeta) {
+      cached.terminalCwd === cwd && cached.sendMeta === item.terminalSend && cached.webMeta === item.webResultMeta) {
       return cached;
     }
     const result: MobileCommandResult | undefined = item.relayKind === 'tool-jobs' ?
@@ -19445,7 +19446,7 @@ export struct MobileShell {
       id: item.id, callId: item.callId, toolName: item.toolName,
       toolState: item.toolState, toolArgs: item.toolArgs, toolOutput: item.toolOutput,
       toolCallTurn: callTurn, toolSuccessTurn: successTurn, cardCall: cardCall, toolSingleText: singleText,
-      streaming: streaming, toolDiffStatus: diffStatus, terminalCwd: cwd, result: result };
+      streaming: streaming, toolDiffStatus: diffStatus, terminalCwd: cwd, sendMeta: item.terminalSend, result: result };
     this.inlineCommandResults.set(item, entry);
     return entry;
   }

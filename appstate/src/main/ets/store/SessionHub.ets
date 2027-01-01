@@ -166,6 +166,7 @@ import {
   makeItem,
   mergeTrajectoryItem,
   projectTerminalLinks,
+  projectTerminalSend,
   PendingKind,
   RiskLevel,
   Speaker,
@@ -11440,7 +11441,9 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           if (singleText || file || web) {
             item.cardCandidate = { singleText: singleText, file: file,
               cwd: cwd && cardPathValid(cwd, true) ? cwd : undefined, web: web, webTool: webTool,
-              terminalLinks: terminalLinks };
+              terminalLinks: terminalLinks,
+              terminalSend: singleText && resultMeta && getField(resultMeta, 'waitReason') !== undefined ?
+                projectTerminalSend(resultMeta, getString(blocks[0], 'text') ?? '') : undefined };
           }
         }
       }

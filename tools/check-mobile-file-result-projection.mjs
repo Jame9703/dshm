@@ -28,12 +28,13 @@ function compile(service, trajectory) {
     json, replies.replace(/^import .*$/gm, ''),
     shapes.match(/export const SESSION_EVENT_SHAPES:[\s\S]*?^\];/m)[0], fn(shapes, 'slotBinding'),
     'const eventShapeOf = type => SESSION_EVENT_SHAPES.find(row => row.type === type);',
-    ...['makeItem', 'indexOfItem', 'mergeTrajectoryItem'].map(name => fn(trajectory, name)),
+    ...['makeItem', 'indexOfItem', 'mergeTrajectoryItem', 'projectTerminalLinks', 'projectTerminalSend']
+      .map(name => fn(trajectory, name)),
     ...['cardPathValid', 'fileCardMeta', 'projectWireRecord', 'projectWireRecords', 'toolItemsOfRecord',
       'firstStringOf', 'submittedPlanOf', 'resolveSlot', 'splitBlocks', 'isToolCallBlock', 'isReasoningBlock',
       'boolSlot', 'applyToolSlots', 'projectToolDiffs', 'textFromBlocks', 'asText', 'attachmentLeaf',
       'messageAttachment', 'projectHistory', 'historyWithPrefix', 'appendOrMerge'].map(name => fn(service, name)),
-    '({projectWireRecord, mergeTrajectoryItem, projectHistory, historyWithPrefix, appendOrMerge})'
+    '({projectWireRecord, mergeTrajectoryItem, projectHistory, historyWithPrefix, appendOrMerge, projectTerminalSend})'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     ContentSlot: enumeration(shapes, 'ContentSlot'), TrajectoryKind: enumeration(trajectory, 'TrajectoryKind'),
@@ -45,7 +46,7 @@ function compile(service, trajectory) {
 
 function verify(service, trajectory) {
   const { projectWireRecord: project, mergeTrajectoryItem: merge, projectHistory: history,
-    historyWithPrefix: prefix, appendOrMerge } = compile(service, trajectory);
+    historyWithPrefix: prefix, appendOrMerge, projectTerminalSend } = compile(service, trajectory);
   const callId = 'qa-3';
   const ev = (seq, type, data) => ({ type: 'event', event: { seq, type, time: seq, surfaceOp: 'append', data } });
   const call = (name, extra = {}) => ev(13, 'tool/call', {
@@ -342,6 +343,209 @@ function verify(service, trajectory) {
       empty(merge(done, terminal('/qa', content)));
     }
   }
+  const sendMetaOf = (patch = {}) => ({ viewport: 'hello', waitReason: 'inferred_idle',
+    sessionStatus: { kind: 'running' }, truncated: false, ...patch });
+  const sendStatusOf = meta => {
+    const state = meta.sessionStatus;
+    if (state && state.kind === 'running') return 'running';
+    const code = state && state.exitCode !== undefined && state.exitCode !== null ? String(state.exitCode) : 'null';
+    const signal = state && typeof state.signal === 'string' ? state.signal : 'null';
+    return 'exited code=' + code + ' signal=' + signal;
+  };
+  const sendTextOf = meta => {
+    const viewport = typeof meta.viewport === 'string' ? meta.viewport : '';
+    return (viewport || '(no new output)') + '\n[wait: ' + meta.waitReason + ']\n[session: ' +
+      sendStatusOf(meta) + ']' + (meta.truncated === true ? '\n[output truncated]' : '');
+  };
+  const sendResult = (meta, raw = sendTextOf(meta), message = {}, extra = {}) =>
+    result(meta, { content: [text(raw)], ...message }, extra);
+  const sendCall = (extra = {}) => call('terminal_send', extra);
+  const baseMeta = sendMetaOf();
+  const baseRaw = sendTextOf(baseMeta);
+  const baseReceipt = { raw: baseRaw, outputLength: 5, waitReason: 'inferred_idle', exit: '', truncated: false };
+  const pairedSend = (meta, raw = sendTextOf(meta)) =>
+    merge(project(sendCall()), project(sendResult(meta, raw)));
+  // 直接投影：白名单字段、尾标记与原文一致性。
+  assert.deepEqual(plain(projectTerminalSend(baseMeta, baseRaw)), baseReceipt);
+  for (const wait of ['stdin_read', 'inferred_idle', 'timeout']) {
+    const meta = sendMetaOf({ waitReason: wait });
+    assert.deepEqual(plain(projectTerminalSend(meta, sendTextOf(meta))),
+      { ...baseReceipt, raw: sendTextOf(meta), waitReason: wait }, '等待原因 ' + wait);
+  }
+  {
+    const meta = sendMetaOf({ viewport: 'bye', waitReason: 'session_exit',
+      sessionStatus: { kind: 'exited', exitCode: 0, signal: null } });
+    const raw = sendTextOf(meta);
+    assert.deepEqual(plain(projectTerminalSend(meta, raw)),
+      { raw, outputLength: 3, waitReason: 'session_exit', exit: '0', truncated: false });
+    const signaled = sendMetaOf({ viewport: 'bye', waitReason: 'session_exit',
+      sessionStatus: { kind: 'exited', exitCode: null, signal: 'SIGTERM' } });
+    assert.equal(must(projectTerminalSend(signaled, sendTextOf(signaled))).exit, 'SIGTERM');
+    const unknown = sendMetaOf({ viewport: '', waitReason: 'session_exit',
+      sessionStatus: { kind: 'exited' } });
+    const unknownRaw = sendTextOf(unknown);
+    assert.deepEqual(plain(projectTerminalSend(unknown, unknownRaw)),
+      { raw: unknownRaw, outputLength: 0, waitReason: 'session_exit', exit: 'null', truncated: false });
+  }
+  {
+    const emptyMeta = sendMetaOf({ viewport: '' });
+    const emptyRaw = sendTextOf(emptyMeta);
+    assert.deepEqual(plain(projectTerminalSend(emptyMeta, emptyRaw)),
+      { raw: emptyRaw, outputLength: 0, waitReason: 'inferred_idle', exit: '', truncated: false });
+    const literal = sendMetaOf({ viewport: '(no new output)' });
+    assert.equal(must(projectTerminalSend(literal, sendTextOf(literal))).outputLength, 15);
+  }
+  // ANSI 转义按原始 UTF-16 长度计入，不被剥离或改写。
+  {
+    const ansiMeta = sendMetaOf({ viewport: '\x1b[31mred\x1b[0m\n> \x1b[2K' });
+    const ansiRaw = sendTextOf(ansiMeta);
+    const ansiRow = pairedSend(ansiMeta, ansiRaw);
+    assert.equal(must(ansiRow.terminalSend).raw, ansiRaw);
+    assert.equal(must(ansiRow.terminalSend).outputLength, ansiMeta.viewport.length);
+    assert.equal(ansiRow.toolOutput, ansiRaw);
+    assert.ok(must(ansiRow.terminalSend).raw.includes('\x1b[31m'));
+    const emoji = sendMetaOf({ viewport: 'a😀b' });
+    assert.equal(must(pairedSend(emoji).terminalSend).outputLength, 4);
+  }
+  {
+    const cut = sendMetaOf({ viewport: '0123456789', truncated: true });
+    const cutRaw = sendTextOf(cut);
+    assert.deepEqual(plain(projectTerminalSend(cut, cutRaw)),
+      { raw: cutRaw, outputLength: 10, waitReason: 'inferred_idle', exit: '', truncated: true });
+    const tailMeta = sendMetaOf({ viewport: '0123456789', truncated: true });
+    const tailRaw = '456789\n[wait: inferred_idle]\n[session: running]\n[output truncated]';
+    assert.deepEqual(plain(projectTerminalSend(tailMeta, tailRaw)),
+      { raw: tailRaw, outputLength: 6, waitReason: 'inferred_idle', exit: '', truncated: true });
+    assert.equal(projectTerminalSend(tailMeta,
+      'X56789\n[wait: inferred_idle]\n[session: running]\n[output truncated]'), undefined);
+    assert.equal(projectTerminalSend(tailMeta, tailRaw.replace('\n[output truncated]', '')), undefined);
+    const cappedRaw = 'hello\n[wait: inferred_idle]\n[session: running]\n[output truncated]';
+    assert.deepEqual(plain(projectTerminalSend(baseMeta, cappedRaw)),
+      { raw: cappedRaw, outputLength: 5, waitReason: 'inferred_idle', exit: '', truncated: true });
+  }
+  // 伪造尾标记：元数据与尾标记矛盾、双尾、仅原文冒充宿主渲染均拒绝；视口内嵌的伪标记只算普通输出。
+  for (const [meta, raw] of [
+    [baseMeta, 'hello\n[wait: timeout]\n[session: running]'],
+    [sendMetaOf({ waitReason: 'timeout' }), baseRaw],
+    [baseMeta, baseRaw + '\n[wait: inferred_idle]\n[session: running]'],
+    [baseMeta, 'hello\n[wait: inferred_idle]\n[session: exited code=0 signal=null]'],
+    [sendMetaOf({ sessionStatus: { kind: 'exited', exitCode: 0, signal: null } }), baseRaw],
+    [sendMetaOf({ viewport: 'hello\n[wait: inferred_idle]\n[session: running]' }),
+      'hello\n[wait: inferred_idle]\n[session: running]'],
+    [sendMetaOf({ truncated: true }), baseRaw],
+    [baseMeta, baseRaw + '\n[output truncated]x'],
+    [sendMetaOf({ truncated: true }),
+      'hello\n[wait: inferred_idle]\n[session: running]\n[output truncated]\n[wait: timeout]\n[session: running]'],
+    [baseMeta, 'hello\r\n[wait: inferred_idle]\r\n[session: running]']
+  ]) {
+    assert.equal(projectTerminalSend(meta, raw), undefined, '伪造尾标记必须拒绝');
+  }
+  {
+    const embedded = sendMetaOf({ viewport: 'out\n[wait: timeout]\n[session: exited code=0 signal=null]' });
+    const embeddedRaw = sendTextOf(embedded);
+    assert.deepEqual(plain(projectTerminalSend(embedded, embeddedRaw)),
+      { raw: embeddedRaw, outputLength: embedded.viewport.length,
+        waitReason: 'inferred_idle', exit: '', truncated: false });
+    assert.equal(pairedSend(embedded, embeddedRaw).terminalSend.raw, embeddedRaw);
+  }
+  for (const meta of [
+    sendMetaOf({ viewport: undefined }), sendMetaOf({ viewport: 42 }),
+    sendMetaOf({ viewport: 'x'.repeat(262145) }), sendMetaOf({ waitReason: undefined }),
+    sendMetaOf({ waitReason: 'unknown' }), sendMetaOf({ waitReason: 'session_exit' }),
+    sendMetaOf({ sessionStatus: null }), sendMetaOf({ sessionStatus: { kind: 'paused' } }),
+    sendMetaOf({ sessionStatus: { kind: 'exited', exitCode: '0' } }),
+    sendMetaOf({ sessionStatus: { kind: 'exited', exitCode: 0.5 } }),
+    sendMetaOf({ sessionStatus: { kind: 'exited', exitCode: 0, signal: 'sigterm' } }),
+    sendMetaOf({ sessionStatus: { kind: 'exited', exitCode: 0, signal: 'SIG' } }),
+    sendMetaOf({ truncated: undefined }), sendMetaOf({ truncated: 'false' }), {}
+  ]) {
+    assert.equal(projectTerminalSend(meta, baseRaw), undefined, '畸形 meta 必须拒绝');
+  }
+  assert.equal(projectTerminalSend(baseMeta, ''), undefined);
+  assert.equal(projectTerminalSend(baseMeta, baseRaw + 'x'.repeat(262144)), undefined);
+  assert.equal(projectTerminalSend(baseMeta, 'x'.repeat(262145)), undefined);
+  // 端到端：同轮合格 terminal_send 才公开，结果先到、分页与前缀拼接一致。
+  const sendHead = project(sendCall());
+  const sendTail = project(sendResult(baseMeta, baseRaw));
+  assert.equal(sendHead.terminalSend, undefined);
+  assert.equal(sendTail.terminalSend, undefined);
+  const sendGood = merge(sendHead, sendTail);
+  const sendLive = [];
+  appendOrMerge(sendLive, sendHead);
+  appendOrMerge(sendLive, sendTail);
+  const sendPage = history([sendCall(), sendResult(baseMeta, baseRaw)]);
+  assert.equal(sendPage.length, 1);
+  for (const row of [sendGood, merge(sendTail, sendHead), sendLive[0], sendPage[0],
+    history([sendResult(baseMeta, baseRaw), sendCall()])[0],
+    prefix(history([sendCall()]), history([sendResult(baseMeta, baseRaw)]))[0],
+    prefix(sendPage, history([sendCall(), sendResult(baseMeta, baseRaw)]))[0]]) {
+    assert.deepEqual(plain(row.terminalSend), baseReceipt, '同轮 terminal_send 投影');
+    assert.equal(row.toolOutput, baseRaw);
+    assert.equal(row.toolSingleText, true);
+    assert.equal(row.fileResultMeta, undefined);
+    assert.equal(row.webResultMeta, undefined);
+  }
+  for (const frame of [
+    sendResult(baseMeta, baseRaw, { isError: true }),
+    sendResult(baseMeta, baseRaw, { isError: undefined }),
+    sendResult(baseMeta, baseRaw, { role: 'assistant' }),
+    sendResult(baseMeta, baseRaw, { toolCallId: 'wrong' }),
+    sendResult(baseMeta, baseRaw, { source: { kind: 'other', callId } }),
+    sendResult(baseMeta, baseRaw, { content: [] }),
+    sendResult(baseMeta, baseRaw, { content: [text(baseRaw), text('extra')] }),
+    sendResult(baseMeta, baseRaw, { content: [{ type: 'tool-result', content: [text(baseRaw)] }] }),
+    sendResult(baseMeta, baseRaw, { content: [{ type: 'text', text: baseRaw, isError: true }] }),
+    sendResult(baseMeta, baseRaw, {}, { parentCallId: 'parent' }),
+    sendResult(baseMeta, baseRaw, {}, { error: {} }),
+    sendResult(baseMeta, baseRaw, {}, { turn: 3 }),
+    sendResult(baseMeta, baseRaw, {}, { turn: 0 }),
+    sendResult(baseMeta, baseRaw, {}, { turn: 2.5 }),
+    sendResult(baseMeta, baseRaw, {}, { callId: 'wrong' }),
+    sendResult(sendMetaOf({ stopped: true }), baseRaw),
+    sendResult(sendMetaOf({ binary: true }), baseRaw),
+    sendResult(sendMetaOf({ isBinary: true }), baseRaw),
+    sendResult(sendMetaOf({ diffs: [] }), baseRaw)
+  ]) {
+    const row = project(frame);
+    assert.equal(row.terminalSend, undefined);
+    assert.equal(merge(sendHead, row).terminalSend, undefined, '失败/跨轮/嵌套结果不得暴露');
+    assert.equal(merge(row, sendHead).terminalSend, undefined);
+    assert.equal(merge(sendGood, row).terminalSend, undefined);
+  }
+  for (const patch of [{ turn: 3 }, { turn: 0 }, { turn: 2.5 }, { turn: undefined },
+    { parentCallId: 'parent' }, { arguments: '[]' }, { arguments: 'bad' }, { callId: 'different' }]) {
+    assert.equal(merge(project(sendCall(patch)), sendTail).terminalSend, undefined, '异常调用帧不得配对');
+  }
+  for (const name of ['bash', 'pwsh', 'terminal_read', 'terminal_open', 'terminal_list',
+    'grep', 'read', 'web_fetch', 'unrelated']) {
+    assert.equal(merge(project(call(name)), sendTail).terminalSend, undefined, '非 terminal_send ' + name);
+  }
+  assert.equal(pairedSend(baseMeta, baseRaw).terminalSend !== undefined, true);
+  assert.equal(merge(project(sendCall()),
+    project(result({ cwd: '/qa' }, { content: [text(baseRaw)] }))).terminalSend, undefined);
+  assert.equal(merge(project(sendCall()),
+    project(result(undefined, { content: [text(baseRaw)] }))).terminalSend, undefined);
+  // 重复与重试：重复帧幂等；重试输出不匹配或失败时不得沿用旧回执。
+  const dupLive = [];
+  appendOrMerge(dupLive, sendHead);
+  appendOrMerge(dupLive, sendTail);
+  appendOrMerge(dupLive, project(sendResult(baseMeta, baseRaw)));
+  assert.equal(dupLive.length, 1);
+  assert.deepEqual(plain(dupLive[0].terminalSend), baseReceipt);
+  assert.deepEqual(plain(merge(sendGood, project(sendResult(baseMeta, baseRaw))).terminalSend), baseReceipt);
+  const dupPage = history([sendCall(), sendResult(baseMeta, baseRaw), sendResult(baseMeta, baseRaw)]);
+  assert.equal(dupPage.length, 1);
+  assert.deepEqual(plain(dupPage[0].terminalSend), baseReceipt);
+  const retryMeta = sendMetaOf({ viewport: 'second', waitReason: 'timeout' });
+  const retryRaw = sendTextOf(retryMeta);
+  const retried = merge(sendGood, project(sendResult(retryMeta, retryRaw)));
+  assert.deepEqual(plain(retried.terminalSend), plain(projectTerminalSend(retryMeta, retryRaw)));
+  assert.equal(retried.toolOutput, retryRaw);
+  const stale = merge(sendGood, project(sendResult(retryMeta, retryRaw + 'tail')));
+  assert.equal(stale.toolOutput, retryRaw + 'tail');
+  assert.equal(stale.terminalSend, undefined);
+  assert.equal(merge(sendGood, project(sendResult(baseMeta, baseRaw, { isError: true }))).terminalSend, undefined);
+  assert.equal(merge(sendGood, project(sendResult(retryMeta, retryRaw, {}, { turn: 3 }))).terminalSend, undefined);
 }
 
 verify(hub, model);

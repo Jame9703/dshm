@@ -10,6 +10,11 @@
     { "name": "mobile_run_collapse", "value": "收起" },
     { "name": "mobile_run_expand", "value": "展开中间 %s 行" },
     { "name": "mobile_run_duplicate", "value": "已合并重复输出" },
-    { "name": "mobile_run_empty", "value": "无输出" }
+    { "name": "mobile_run_empty", "value": "无输出" },
+    { "name": "mobile_run_truncated", "value": "已截断" },
+    { "name": "mobile_terminal_wait_stdin", "value": "等待输入" },
+    { "name": "mobile_terminal_wait_idle", "value": "可能已空闲" },
+    { "name": "mobile_terminal_wait_timeout", "value": "等待超时" },
+    { "name": "mobile_terminal_wait_exit", "value": "已退出" }
   ]
 }

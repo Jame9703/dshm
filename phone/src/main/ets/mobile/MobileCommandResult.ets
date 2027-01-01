@@ -19,6 +19,7 @@ const USER_TERMINAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 export interface MobileCommandResult {
   jobs?: JobReceiptRow[];
   jobState?: string;
+  terminalWait?: string;
   jobDetail?: string;
   runs?: CommandRun[];
   command: string;
@@ -231,6 +232,7 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
   let output = item.toolOutput;
   let repeated = false;
   let range = '';
+  let terminalWait: string | undefined = undefined;
   let truncated = false;
   if (shell) {
     command = getString(args, 'command') ?? '';
@@ -273,6 +275,14 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
         return undefined;
       }
       command = text;
+      const send = item.terminalSend;
+      if (send && send.raw === output && Number.isSafeInteger(send.outputLength) &&
+        send.outputLength >= 0 && send.outputLength <= output.length) {
+        output = output.slice(0, send.outputLength);
+        terminalWait = send.waitReason;
+        exit = send.exit;
+        truncated = send.truncated;
+      }
     } else {
       const offset = getNumber(args, 'offset');
       const count = getNumber(args, 'count');
@@ -291,7 +301,7 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
   }
   const clean = visibleOutput(output);
   return { runs: commandRuns(output, clean), command: visibleOutput(command), output: clean, repeated: repeated,
-    range: range, truncated: truncated, exit: visibleOutput(exit), failed: !!exit && exit !== '0', cwd: visibleOutput(cwd) };
+    terminalWait: terminalWait, range: range, truncated: truncated, exit: visibleOutput(exit), failed: !!exit && exit !== '0', cwd: visibleOutput(cwd) };
 }
 
 /** 只从后台启动工具的真实回执定位可观察任务。普通 shell 输出和通知文本均不能成为操作入口。 */

@@ -118,6 +118,34 @@ function verify(raw) {
   assert.equal(sent.exit,'');
   assert.equal(sent.failed,false);
   assert.equal(sent.output,'FIRST\n[wait: quiet]\n[session: running]');
+  const sendOutput=(viewport,waitReason='stdin_read',exit='',truncated=false)=>{
+    const status = exit ? 'exited code='+exit+' signal=null' : 'running';
+    const raw=(viewport||'(no new output)')+'\n[wait: '+waitReason+']\n[session: '+status+']'+
+      (truncated?'\n[output truncated]':'');
+    const input=make('terminal_send',sendArgs,raw);
+    input.terminalSend={raw,outputLength:viewport.length,waitReason,exit,truncated};
+    return input;
+  };
+  const literalFooter = 'actual\n[wait: stdin_read]\n[session: running]';
+  const linked=sendOutput(literalFooter);
+  assert.equal(result(linked).output,literalFooter);
+  assert.equal(result(linked).terminalWait,'stdin_read');
+  assert.equal(result({...linked,terminalSend:undefined}).output,linked.toolOutput);
+  assert.equal(result({...linked,toolOutput:'other'}).output,'other');
+  const changed='unrelated '+linked.toolOutput;
+  assert.equal(result({...linked,toolOutput:changed}).output,changed);
+  assert.equal(result(sendOutput('')).output,'');
+  assert.equal(result(sendOutput('(no new output)')).output,'(no new output)');
+  assert.equal(result(sendOutput('value','timeout')).failed,false);
+  const clipped=result(sendOutput('\x1b[32mOK\x1b[0m','inferred_idle','',true));
+  assert.equal(clipped.truncated,true);
+  assert.equal(clipped.output,'OK');
+  assert.equal(clipped.runs?.[0]?.color,32);
+  assert.equal(result(sendOutput('error','session_exit','4')).failed,true);
+  assert.equal(result(sendOutput('ok','session_exit','0')).failed,false);
+  for(const outputLength of [-1,0.1,linked.toolOutput.length+1]) {
+    assert.equal(result({...linked,terminalSend:{...linked.terminalSend,outputLength}}).output,linked.toolOutput);
+  }
   const userMarker='COMMAND\n[exit code: 7]';
   const literal=result(make('terminal_send',sendArgs,userMarker));
   assert.equal(literal.output,userMarker,'持久终端的输出不应被当作退出标志');
@@ -300,7 +328,7 @@ for (const dark of [false,true]) {
 }
 const view = mobile('MobileCommandCard');
 {
-  const methods = ['reset','output','status','detail','failedState'].map(key =>
+  const methods = ['reset','output','status','detail','failedState','waitLabel','failureDetail'].map(key =>
     view.match(new RegExp('^  private '+key+'\\([\\s\\S]*?^  \}', 'm'))[0]);
   const Card = runInNewContext(stripTypeScriptTypes('class Card {\n'+methods.join('\n')+'\n}\nCard'),{
     $r:(key, value)=>key+' '+value
@@ -318,6 +346,15 @@ const view = mobile('MobileCommandCard');
   assert.equal(ui.detail(),'0–2 / 5');
   ui.result.truncated=true;
   assert.equal(ui.detail(),'app.string.mobile_run_clipped 0–2 / 5');
+  for(const [terminalWait,suffix] of [['stdin_read','stdin'],['timeout','timeout'],['inferred_idle','idle'],['session_exit','exit']]){
+    ui.result={terminalWait,exit:'',failed:false};
+    assert.equal(ui.status(),'app.string.mobile_terminal_wait_'+suffix+' undefined');
+    assert.equal(ui.detail(),'');
+  }
+  ui.result={terminalWait:'session_exit',exit:'7',failed:true};
+  assert.equal(ui.detail(),'app.string.mobile_run_code 7');
+  assert.ok(view.includes("if (this.result.truncated)"));
+  assert.ok(view.includes("mobile_run_truncated"));
 }
 const sliceCode = view.slice(view.indexOf('function runWindow('), view.indexOf('/** 不把'));
 const windowOf = runInNewContext(stripTypeScriptTypes(sliceCode + '\nrunWindow'));
@@ -337,6 +374,9 @@ assert.match(view,/this\.Lines\(this\.tail, this\.output\(\)\.length - this\.tai
 verify(source);
 if(process.argv.includes('--self-test')) {
   for (const [from,to] of [
+    ['send.raw === output', 'true'],
+    ['output.slice(0, send.outputLength)', 'output'],
+    ['truncated = send.truncated;', 'truncated = false;'],
     ["name === 'job_output' ||", 'false ||'],
     ["requested ? 'requested' : 'finished'", "'finished'"],
     ["if (dropped >= 0)", "if (false)"],
