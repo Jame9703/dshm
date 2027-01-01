@@ -176,8 +176,16 @@ function verifyWiring(source) {
     "this.panelPage = 'scheduleDetail';",
     "if (this.panelPage === 'scheduleDetail' || this.panelPage === 'scheduleNew') {",
     "if (this.sheet === 'terminal' && this.panelPage === 'terminalOptions') {",
-    "if (this.sheet === 'files' && this.panelPage === 'fileTools') {"
+    "if (this.sheet === 'files' && this.panelPage === 'fileTools') {",
+    "if (this.sheet === 'files' && this.panelPage === 'fileOcr') {",
+    "if (this.sheet === 'sentDocument' && this.panelPage === 'sentDocumentOcr') {",
+    "if (this.sheet === 'historyImage' && this.panelPage === 'historyImageOcr') {"
   ]) { has(panel, token, 'panelBackStep 缺少: ' + token); }
+  const title = methodBlock(source, 'sheetTitle');
+  for (const token of ["if (this.panelPage === 'fileOcr') {",
+    "if (this.panelPage === 'sentDocumentOcr') {", "if (this.panelPage === 'historyImageOcr') {"]) {
+    has(title, token, 'sheetTitle 缺少 OCR 标题接管: ' + token);
+  }
   const openRaw = methodBlock(source, 'openToolDetailRaw');
   has(openRaw, 'if (!this.toolDetailCurrent(this.toolDetailTicket) || this.toolDetailRaw) { return; }',
     '技术子页打开需校验详情有效且未打开');
@@ -931,7 +939,8 @@ function verifyState(Shell, handler) {
     assert.equal(s.panelBackStep(), false, '列表层交回原有返回流程');
     assert.equal(s.closeCalls, 0);
   }
-  for (const [sheet, page] of [['terminal', 'terminalOptions'], ['files', 'fileTools'], ['files', 'fileOcr']]) {
+  for (const [sheet, page] of [['terminal', 'terminalOptions'], ['files', 'fileTools'], ['files', 'fileOcr'],
+    ['sentDocument', 'sentDocumentOcr'], ['historyImage', 'historyImageOcr']]) {
     const s = makeState(Shell);
     s.sheet = sheet;
     s.panelPage = page;
@@ -941,7 +950,9 @@ function verifyState(Shell, handler) {
     assert.equal(s.panelBackStep(), true, page + ' 子页返回主页面');
     assert.equal(s.panelPage, '');
     assert.equal(s.sheet, sheet, page + ' 仍留在原浮窗');
+    assert.equal(s.closeCalls, 0, page + ' OCR 退图片不得直接关闭浮窗');
     assert.equal(s.toolDetailBackStep(), false, '无来源面板子页不得走工具返回');
+    assert.equal(s.panelBackStep(), false, page + ' 图片层再返回交回原页关闭流程');
   }
   {
     const s = makeState(Shell);
@@ -1205,7 +1216,13 @@ if (process.argv.includes('--self-test')) {
     ['技术子页未显示顶栏返回', source => mutateInMethod(source, 'sheetCanGoBack',
       "if (this.sheet === 'toolDetail' && this.toolDetailRaw) { return true; }\n", '')],
     ['面板子页未显示顶栏返回', source => mutateInMethod(source, 'sheetCanGoBack',
-      'if (this.panelPage.length > 0) { return true; }\n', '')]
+      'if (this.panelPage.length > 0) { return true; }\n', '')],
+    ['文件 OCR 子页未逐级返回', source => mutateInMethod(source, 'panelBackStep',
+      "if (this.sheet === 'files' && this.panelPage === 'fileOcr') {", 'if (false) {')],
+    ['历史图片 OCR 子页未逐级返回', source => mutateInMethod(source, 'panelBackStep',
+      "if (this.sheet === 'historyImage' && this.panelPage === 'historyImageOcr') {", 'if (false) {')],
+    ['待发图片 OCR 子页未逐级返回', source => mutateInMethod(source, 'panelBackStep',
+      "if (this.sheet === 'sentDocument' && this.panelPage === 'sentDocumentOcr') {", 'if (false) {')]
   ];
   for (const [label, makeMutant] of cases) {
     let mutated;

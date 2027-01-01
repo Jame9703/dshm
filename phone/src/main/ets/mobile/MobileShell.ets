@@ -750,7 +750,7 @@ struct MobileAttachmentPreview {
         Image(this.source)
           .width(90)
           .height(90)
-          .objectFit(this.source.startsWith('data:image/') ? ImageFit.Contain : ImageFit.Cover)
+          .objectFit(ImageFit.Contain)
           .borderRadius(RADIUS_TILE)
           .autoResize(true)
           .accessibilityText(this.attachmentName)
@@ -4002,7 +4002,8 @@ export struct MobileShell {
       snapshot.phase !== HubPhase.LIVE || !this.officeView?.current())) {
       this.closeSheet();
     }
-    if (this.sheet === 'sentDocument' && (selectionChanged || !snapshot.connected || snapshot.phase !== HubPhase.LIVE)) {
+    if (this.sheet === 'sentDocument' && (selectionChanged || !snapshot.connected || snapshot.phase !== HubPhase.LIVE ||
+      !this.sentDocument || !this.sentDocument.current())) {
       this.closeSheet();
     }
     if (this.sheet === 'historyImage' && (selectionChanged || snapshot.phase !== HubPhase.LIVE || !snapshot.connected)) {
@@ -9448,10 +9449,16 @@ export struct MobileShell {
       return maskedDisplay(path.substring(path.lastIndexOf('/') + 1));
     }
     if (this.sheet === 'sentDocument') {
+      if (this.panelPage === 'sentDocumentOcr') {
+        return localized(getContext(this), $r('app.string.mobile_image_ocr_extract'));
+      }
       return localized(getContext(this), this.sentDocument?.draft ?
         $r('app.string.mobile_draft_doc_title') : $r('app.string.mobile_sent_doc_title'));
     }
     if (this.sheet === 'historyImage') {
+      if (this.panelPage === 'historyImageOcr') {
+        return localized(getContext(this), $r('app.string.mobile_image_ocr_extract'));
+      }
       return localized(getContext(this), $r('app.string.mobile_history_image_title'));
     }
     if (this.sheet === 'files') {
@@ -9863,6 +9870,14 @@ export struct MobileShell {
       return true;
     }
     if (this.sheet === 'files' && this.panelPage === 'fileTools') {
+      this.panelPage = '';
+      return true;
+    }
+    if (this.sheet === 'sentDocument' && this.panelPage === 'sentDocumentOcr') {
+      this.panelPage = '';
+      return true;
+    }
+    if (this.sheet === 'historyImage' && this.panelPage === 'historyImageOcr') {
       this.panelPage = '';
       return true;
     }
@@ -13113,6 +13128,9 @@ export struct MobileShell {
     this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
       this.homeInput.markEdited();
       this.homeInput.files = next;
+      if (this.sheet === 'sentDocument' && this.sentDocument && !this.sentDocument.current()) {
+        this.closeSheet();
+      }
       if (this.mobileDraftStore !== undefined) {
         this.persistMobileDraft(this.homeInput);
         this.flushMobileDraftsNow();
@@ -13983,6 +14001,7 @@ export struct MobileShell {
       if (result.text.length > 0) {
         const separator: string = draft.text.length > 0 && !draft.text.endsWith('\n') ? '\n' : '';
         draft.edit(draft.text + separator + result.text);
+        draft.caret = draft.text.length;
         if (!this.scanHome) {
           this.syncEditor();
         }
@@ -14152,6 +14171,9 @@ export struct MobileShell {
     const host: string = this.composerHost;
     const session: string = this.composerSession;
     this.hub.removeAttachment(receiptId);
+    if (this.sheet === 'sentDocument' && this.sentDocument && !this.sentDocument.current()) {
+      this.closeSheet();
+    }
     if (this.mobileDraftStore === undefined || session.length === 0) {
       return;
     }
@@ -19687,6 +19709,7 @@ export struct MobileShell {
           this.historyImageGeneration = generation;
           this.historyPictureName = path.slice(path.lastIndexOf('/') + 1);
           this.historyImageUri = uri;
+          this.panelPage = '';
           this.showSheet('historyImage');
         }
       };
@@ -20243,6 +20266,22 @@ export struct MobileShell {
     return this.sheet === 'historyImage' && this.messageSessionCurrent(owner, generation);
   }
 
+  private historyImageOcr(): (open: boolean) => void {
+    const ticket: number = this.historyImageTicket;
+    const owner: string = this.historyImageOwner;
+    const generation: number = this.historyImageGeneration;
+    const host: string = this.composerHost;
+    const session: string = this.composerSession;
+    return (open: boolean): void => {
+      if (this.sheet !== 'historyImage' || ticket !== this.historyImageTicket || host !== this.composerHost ||
+        session !== this.composerSession || this.activeHostId !== host || !this.historyImageCurrent(owner, generation)) {
+        return;
+      }
+      if (this.panelPage && this.panelPage !== 'historyImageOcr') { return; }
+      this.panelPage = open ? 'historyImageOcr' : '';
+    };
+  }
+
   /** 清理图片引用与在途请求票据；只释放内存状态，不写盘、不记录标识。 */
   private releaseHistoryImage(): void {
     this.historyImageActionTicket++;
@@ -20309,6 +20348,7 @@ export struct MobileShell {
     this.historyImageOwner = owner;
     this.historyImageGeneration = generation;
     this.historyImageFile = file;
+    this.panelPage = '';
     this.showSheet('historyImage');
     this.requestHistoryImage(file, owner, generation);
   }
@@ -20359,6 +20399,9 @@ export struct MobileShell {
       || this.activeHostId !== host || this.sheet !== 'historyImage'
       || !this.historyImageCurrent(owner, generation) || this.sending || this.connectBusy
       || this.systemPickerActive || this.attachBusy || this.homeAttachBusy || this.dictationActive()) {
+      return false;
+    }
+    if (this.snap.subagentReadOnly || this.snap.subagentParentId || this.archiveSendBlocked()) {
       return false;
     }
     const draft: MobileTextDraft = this.sessionInput;
@@ -20827,6 +20870,23 @@ export struct MobileShell {
     }
   }
 
+  private sentDocumentOcr(): (open: boolean) => void {
+    const ticket: number = this.sentDocumentTicket;
+    const document: SentDocument | undefined = this.sentDocument;
+    const host: string = this.composerHost;
+    const session: string = this.composerSession;
+    const connection: number = this.connectGeneration;
+    return (open: boolean): void => {
+      if (this.sheet !== 'sentDocument' || ticket !== this.sentDocumentTicket || document === undefined ||
+        document !== this.sentDocument || !document.current() || host !== this.composerHost ||
+        session !== this.composerSession || connection !== this.connectGeneration || this.activeHostId !== host) {
+        return;
+      }
+      if (this.panelPage && this.panelPage !== 'sentDocumentOcr') { return; }
+      this.panelPage = open ? 'sentDocumentOcr' : '';
+    };
+  }
+
   private presentDraftDocument(name: string, size: number, home: boolean, owner: () => boolean,
     read: () => Promise<Uint8Array | undefined>, mediaType: string = ''): void {
     if (this.attachBusy || this.homeAttachBusy || this.sending || this.connectBusy || !owner()) { return; }
@@ -20850,6 +20910,9 @@ export struct MobileShell {
       insert: (text: string): boolean => {
         if (!text.trim() || !current() || this.attachBusy || this.homeAttachBusy || this.sending ||
           this.connectBusy || this.dictationActive()) { return false; }
+        if (!home && (this.snap.subagentReadOnly || this.snap.subagentParentId || this.archiveSendBlocked())) {
+          return false;
+        }
         const draft: MobileTextDraft = home ? this.homeInput : this.sessionInput;
         const separator = draft.text && !draft.text.endsWith('\n') ? '\n' : '';
         const next = draft.text + separator + text;
@@ -20865,6 +20928,7 @@ export struct MobileShell {
       }
     };
     this.notice = '';
+    this.panelPage = '';
     this.showSheet('sentDocument');
   }
 
@@ -21055,6 +21119,7 @@ export struct MobileShell {
       }
     };
     this.notice = '';
+    this.panelPage = '';
     this.showSheet('sentDocument');
   }
 
@@ -21319,6 +21384,10 @@ export struct MobileShell {
         MobileHistoryImage({
           source: this.historyImageUri,
           actionBusy: this.historyImageActionBusy,
+          readOnly: this.snap.subagentReadOnly || !!this.snap.subagentParentId ||
+            this.archiveBlockStateFor(this.snap) !== 0,
+          ocrOpen: this.panelPage === 'historyImageOcr',
+          onOcrChange: this.historyImageOcr(),
           onDecodeFailed: (): void => { this.onHistoryImageDecodeFailed(); },
           onInsertText: this.historyImageInsertSink(),
           onImageAction: (action: string): void => { this.onHistoryImageAction(action); }
@@ -33431,6 +33500,8 @@ export struct MobileShell {
           document: this.sentDocument, busy: this.attachBusy || this.homeAttachBusy || this.sending,
           readOnly: !this.sentDocument.home && (this.snap.subagentReadOnly || !!this.snap.subagentParentId ||
             this.archiveBlockStateFor(this.snap) !== 0),
+          ocrOpen: this.panelPage === 'sentDocumentOcr',
+          onOcrChange: this.sentDocumentOcr(),
           bodyFamily: this.chatTextFamily, codeFamily: this.chatCodeFamily
         }).layoutWeight(1)
       } else if (this.sheet === 'historyImage') {

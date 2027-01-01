@@ -35,19 +35,24 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
     'class Hub {',
     ...['confirmFileMention', 'fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
       'toggleDirectory', 'closeFilePreview', 'openFile', 'attachWorkspaceFile', 'attachLocalFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
-      'searchWorkspaceFiles', 'openWorkspaceMatch']
+      'hasPendingDocument', 'loadPendingDocument', 'sessionImageContextCurrent', 'removeAttachment', 'clearAttachments',
+      'consumeSubmittedFiles', 'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
     '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
+    PickOutcome: { PICKED: 'picked' },
     util: { TextEncoder, Base64Helper: class {
       async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
+      async decode(value) { return new Uint8Array(Buffer.from(value, 'base64')); }
     } },
     PreviewKind: { BINARY: 'binary', MARKDOWN: 'markdown', CODE: 'code', TEXT: 'text', IMAGE: 'image', TOO_LARGE: 'too_large' },
     PREVIEW_LIMIT_BYTES: 512 * 1024, MAX_ATTACHMENT_BYTES: 1024 * 1024, SessionActivity: class {},
     friendlyFailure: (code, message) => message || code, attachmentLeaf: name => name,
-    isDocumentAttachment: () => false, fileUploadPayload: () => ({}), fileUploadEndpoint: () => 'fileUpload',
+    isDocumentAttachment: () => false,
+    fileUploadPayload: (agent, data, name) => ({ agentId: agent, data: data, displayName: name }),
+    fileUploadEndpoint: () => 'fileUpload',
     projectFileUpload: value => value && value.receiptId && value.file ? value : undefined
   });
 }
@@ -123,9 +128,9 @@ function fixture(Hub) {
     conn: host, mobileHostId: 'local', mobileAttachmentScoped: true, hostRevision: 1, connectionEpoch: 1,
     selectedSessionId: 's', unaryReady: true, sessions: [{ id: 's', cwd: '/old', raw }], trajectoryList: [],
     outboxList: [], parkedOutboxes: new Map(), stopRunWatch() {}, notify() {},
-    attachLocalFile(name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument) {
+    attachLocalFile(name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument, selection) {
       uploads.push({ name, data, bytes });
-      uploadArgs.push({ name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument });
+      uploadArgs.push({ name, data, bytes, mediaType, staged, previewUri, workspaceCopy, workspaceDocument, selection });
       return { ok: true };
     }
   });
@@ -371,6 +376,166 @@ async function verifyLocalPreviewPolicy(Hub) {
     assert.equal(f.api.attachmentList[0].mediaType, mediaType, 'pending MIME 保持原图类型');
     assert.equal(f.api.attachmentList[0].bytes, png.length, 'pending 字节保持原件');
   }
+}
+
+async function verifyRemoteWorkspaceImagePreviews(Hub) {
+  const png = THUMB_PNG;
+  const base64 = png.toString('base64');
+  const thumb = THUMB_JPEG;
+  const openRemoteImage = async (name = 'photo.png', mobile = true) => {
+    const f = imageHost(Hub, name, png, mobile);
+    Object.assign(f.api, {
+      mobileHostId: 'host-A', selectedSubagentParentId: '', attachmentRevision: 0, record() {}
+    });
+    await f.api.openWorkspace('s');
+    await f.api.openFile(name, name);
+    return f;
+  };
+
+  const shape = await openRemoteImage();
+  assert.equal(shape.api.fileBrowser.preview.kind, 'image');
+  const shaped = await shape.api.attachWorkspaceFile('photo.png', 'photo.png', png.length,
+    async () => thumb);
+  assert.equal(shaped.ok, true);
+  const shapedArgs = shape.uploadArgs.at(-1);
+  assert.equal(shapedArgs.data, base64, '远端工作区图片上传字节保持原件');
+  assert.equal(shapedArgs.bytes, png.length);
+  assert.equal(shapedArgs.mediaType, 'image/png');
+  assert.equal(shapedArgs.previewUri, thumb);
+  assert.equal(shapedArgs.workspaceDocument, undefined);
+  assert.ok(shapedArgs.selection, '远端手机当前显式打开的图片必须传入内存副本引用');
+  assert.equal(shapedArgs.selection.outcome, 'picked');
+  assert.equal(shapedArgs.selection.uri, '');
+  assert.equal(shapedArgs.selection.name, 'photo.png');
+  assert.equal(shapedArgs.selection.mediaType, 'image/png');
+  assert.equal(shapedArgs.selection.bytes, png.length);
+  assert.equal(shapedArgs.selection.base64, base64);
+  assert.equal(shapedArgs.selection.reason, '');
+  assert.equal(shapedArgs.selection.snapshot, undefined);
+  assert.equal(shapedArgs.selection.workspaceCopy, undefined);
+  assert.equal(shapedArgs.selection.workspaceRoot, undefined);
+  assert.ok(!JSON.stringify(shapedArgs.selection).includes(shape.host.root), '选中引用不得携带主机路径');
+  assert.ok(!JSON.stringify(shapedArgs.selection).includes('sha256'), '选中引用不得携带本地哈希');
+
+  const real = await openRemoteImage();
+  Object.assign(real.api, {
+    attachmentList: [], pendingDocumentRefs: new WeakMap(), parkedAttachments: new Map(), activity: {}
+  });
+  delete real.api.attachLocalFile;
+  let receipt = 0;
+  let response = { name: 'photo.png', bytes: png.length };
+  real.hooks.set('fileUpload', () => ok({ receiptId: 'r-' + (++receipt), file: response }));
+  const openedCalls = real.calls.length;
+  const bound = await real.api.attachWorkspaceFile('photo.png', 'photo.png', png.length);
+  assert.equal(bound.ok, true, '真实上传路径应成功');
+  assert.equal(real.api.attachmentList.length, 1);
+  const pending = real.api.attachmentList[0];
+  const ref = real.api.pendingDocumentRefs.get(pending);
+  assert.ok(ref && ref.picked, '上传成功后按对象身份绑定内存原件');
+  assert.equal(ref.hash, '');
+  assert.equal(ref.host, 'host-A');
+  assert.equal(ref.session, 's');
+  assert.equal(ref.name, 'photo.png');
+  assert.equal(ref.size, png.length);
+  assert.equal(ref.picked.outcome, 'picked');
+  assert.equal(ref.picked.uri, '');
+  assert.equal(ref.picked.base64, base64);
+  assert.equal(real.api.hasPendingDocument(pending), true);
+  assert.equal(real.api.hasPendingDocument({ ...pending }), false, '副本对象不得复用绑定');
+  assert.ok(!JSON.stringify(pending).includes(base64), '待发快照不得持久化原件 base64');
+  assert.ok(!JSON.stringify(pending).includes(real.host.root), '待发快照不得包含主机路径');
+  const upload = real.calls.slice(openedCalls).find(call => call.name === 'fileUpload');
+  assert.ok(upload, '必须经过原有上传端点');
+  assert.equal(upload.data, base64, '上传字节未改变');
+  assert.equal(upload.displayName, 'photo.png');
+  const callsBeforeRead = real.calls.length;
+  const readBytes = await real.api.loadPendingDocument(pending, '/never-read');
+  assert.ok(readBytes);
+  assert.deepEqual(Array.from(readBytes), Array.from(png));
+  assert.equal(real.calls.length, callsBeforeRead, '待发图片预览不得再访问主机路径或读取主机文件');
+
+  real.api.mobileHostId = 'host-B';
+  assert.equal(real.api.hasPendingDocument(pending), false, '换主机后绑定失效');
+  assert.equal(await real.api.loadPendingDocument(pending, '/never-read'), undefined);
+  real.api.mobileHostId = 'host-A';
+  real.api.selectedSessionId = 'other';
+  assert.equal(real.api.hasPendingDocument(pending), false, '换会话后绑定失效');
+  assert.equal(await real.api.loadPendingDocument(pending, '/never-read'), undefined);
+  real.api.selectedSessionId = 's';
+  assert.equal(real.api.hasPendingDocument(pending), true);
+
+  const pngB = Buffer.from([...png, 0x01, 0x02, 0x03]);
+  const base64B = pngB.toString('base64');
+  real.identity.version = 'v2';
+  real.identity.bytes = pngB.length;
+  real.hooks.set('workspaceBytes', () => new Uint8Array(pngB));
+  await real.api.openFile('photo.png', 'photo.png');
+  assert.equal(real.api.fileBrowser.preview.kind, 'image');
+  response = { name: 'photo.png', bytes: pngB.length };
+  const boundB = await real.api.attachWorkspaceFile('photo.png', 'photo.png', pngB.length);
+  assert.equal(boundB.ok, true);
+  assert.equal(real.api.attachmentList.length, 2);
+  const pendingB = real.api.attachmentList[1];
+  const refB = real.api.pendingDocumentRefs.get(pendingB);
+  assert.ok(refB && refB.picked);
+  assert.notEqual(refB, ref);
+  assert.equal(refB.picked.base64, base64B);
+  assert.equal(ref.picked.base64, base64);
+  assert.equal(real.api.hasPendingDocument(pending), true);
+  assert.equal(real.api.hasPendingDocument(pendingB), true);
+  assert.deepEqual(Array.from(await real.api.loadPendingDocument(pending, '/never-read')), Array.from(png));
+  assert.deepEqual(Array.from(await real.api.loadPendingDocument(pendingB, '/never-read')), Array.from(pngB));
+  real.api.removeAttachment(pending.receiptId);
+  assert.equal(real.api.hasPendingDocument(pending), false);
+  assert.equal(await real.api.loadPendingDocument(pending, '/never-read'), undefined);
+  assert.equal(real.api.pendingDocumentRefs.get(pending), undefined);
+  assert.equal(real.api.hasPendingDocument(pendingB), true, '移除同名旧图不得影响新图');
+  assert.deepEqual(Array.from(await real.api.loadPendingDocument(pendingB, '/never-read')), Array.from(pngB));
+  real.api.consumeSubmittedFiles('host-A', 's', [pendingB]);
+  assert.equal(real.api.hasPendingDocument(pendingB), false);
+  assert.equal(await real.api.loadPendingDocument(pendingB, '/never-read'), undefined);
+  assert.equal(real.api.pendingDocumentRefs.get(pendingB), undefined);
+  assert.equal(real.api.attachmentList.length, 0);
+
+  const limit = await openRemoteImage();
+  assert.equal((await limit.api.attachWorkspaceFile('photo.png', 'photo.png', 1024 * 1024 + 1)).ok, false,
+    '超过端侧附件上限必须拒绝');
+  assert.equal(limit.uploadArgs.length, 0, '越界不得上传或绑定');
+  limit.identity.bytes = 1024 * 1024 + 1;
+  assert.equal((await limit.api.attachWorkspaceFile('photo.png', 'photo.png', 10)).ok, false,
+    '实际文件超过端侧附件上限必须拒绝');
+  assert.equal(limit.uploadArgs.length, 0);
+
+  const local = await openRemoteImage();
+  local.api.mobileHostId = '';
+  assert.equal((await local.api.attachWorkspaceFile('photo.png', 'photo.png', png.length)).ok, true);
+  assert.equal(local.uploadArgs.at(-1).selection, undefined, '本机图片不构造远端内存绑定');
+  assert.equal(local.uploadArgs.at(-1).data, base64);
+
+  const desktop = await openRemoteImage('photo.png', false);
+  assert.equal((await desktop.api.attachWorkspaceFile('photo.png', 'photo.png', png.length)).ok, true);
+  assert.equal(desktop.uploadArgs.at(-1).selection, undefined, '非手机作用域不构造内存绑定');
+  assert.equal(desktop.uploadArgs.at(-1).data, base64);
+
+  const text = textHost(Hub, 'hello');
+  text.api.mobileHostId = 'host-A';
+  await text.api.openWorkspace('s');
+  await text.api.openFile('a.txt', 'a.txt');
+  assert.equal((await text.api.attachWorkspaceFile('a.txt', 'a.txt', text.identity.bytes)).ok, true);
+  assert.equal(text.uploadArgs.at(-1).selection, undefined, '远端非图片不构造内存绑定');
+  assert.equal(text.uploadArgs.at(-1).workspaceDocument, undefined);
+
+  const binary = await openRemoteImage('payload.bin');
+  assert.equal(binary.api.fileBrowser.preview.kind, 'binary');
+  assert.equal((await binary.api.attachWorkspaceFile('payload.bin', 'payload.bin', png.length)).ok, true);
+  assert.equal(binary.uploadArgs.at(-1).mediaType, 'image/png');
+  assert.equal(binary.uploadArgs.at(-1).selection, undefined, '仅显式打开的图片预览可绑定');
+
+  const invalid = await openRemoteImage();
+  invalid.hooks.set('workspaceBytes', () => new Uint8Array(png.length));
+  assert.equal((await invalid.api.attachWorkspaceFile('photo.png', 'photo.png', png.length)).ok, true);
+  assert.equal(invalid.uploadArgs.at(-1).mediaType, '');
+  assert.equal(invalid.uploadArgs.at(-1).selection, undefined, '字节签名未核对不得绑定');
 }
 
 async function verifyHtmlFirstPage(Hub) {
@@ -1467,6 +1632,7 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
   await verifyAttachments(Hub);
   await verifyMobileThumbnails(Hub);
   await verifyLocalPreviewPolicy(Hub);
+  await verifyRemoteWorkspaceImagePreviews(Hub);
   await verifyDocumentAttachments(Hub, workspaceDocumentPath);
 }
 
@@ -1659,7 +1825,16 @@ if (process.argv.includes('--self-test')) {
       "if (false) {\n          return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };\n        }"],
     ["if (mediaType.startsWith('image/') && previewUri !== undefined &&\n        (previewUri.startsWith('file://') || (previewUri.length <= 32791",
       "if (mediaType === 'image/jpeg' && previewUri !== undefined &&\n        (previewUri.startsWith('file://') || (previewUri.length <= 32791"],
-    ["(previewUri.startsWith('file://') || (previewUri.length <= 32791", "(true || (previewUri.length <= 32791"]
+    ["(previewUri.startsWith('file://') || (previewUri.length <= 32791", "(true || (previewUri.length <= 32791"],
+    ['this.mobileHostId.length > 0 &&', 'true &&'],
+    ['page.kind === PreviewKind.IMAGE && page.path === path', 'page.path === path'],
+    ['actualMime.length > 0 && content.bytes > 0', 'content.bytes > 0'],
+    ['outcome: PickOutcome.PICKED,', 'outcome: PickOutcome.FAILED,'],
+    ['base64: content.data,', "base64: '',"],
+    ['selection = picked;', 'selection = undefined;'],
+    ['documentPath.length > 0 ? documentPath : undefined, selection);',
+      'documentPath.length > 0 ? documentPath : undefined);'],
+    ['if (bytes > MAX_ATTACHMENT_BYTES) {', 'if (false) {']
   ]) {
     const changed = hub.replace(source, replacement);
     assert.notEqual(changed, hub, source);

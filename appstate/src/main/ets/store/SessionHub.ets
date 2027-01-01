@@ -44,7 +44,7 @@ import type { LiveAssistantView } from './LiveAssistant';
 import { emptyAccountOverview, projectAccountOverview } from '../model/Account';
 import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
-import { MAX_ATTACHMENT_BYTES } from 'platform';
+import { MAX_ATTACHMENT_BYTES, PickOutcome } from 'platform';
 import type { PickedFile } from 'platform';
 import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
@@ -7966,8 +7966,23 @@ export class SessionHub {
           return { ok: false, name: name, reason: '无法确认完整的文件原件，请刷新后重试或选择本地文件。' };
         }
       }
+      let selection: PickedFile | undefined = undefined;
+      if (this.mobileAttachmentScoped === true && this.mobileHostId.length > 0 &&
+        page !== undefined && page.kind === PreviewKind.IMAGE && page.path === path && page.note.length === 0 &&
+        actualMime.length > 0 && content.bytes > 0 && content.bytes <= MAX_ATTACHMENT_BYTES && content.data.length > 0) {
+        const picked: PickedFile = {
+          outcome: PickOutcome.PICKED,
+          uri: '',
+          name: name,
+          mediaType: actualMime,
+          bytes: content.bytes,
+          base64: content.data,
+          reason: ''
+        };
+        selection = picked;
+      }
       return await this.attachLocalFile(name, content.data, content.bytes, actualMime,
-        undefined, previewUri, undefined, documentPath.length > 0 ? documentPath : undefined);
+        undefined, previewUri, undefined, documentPath.length > 0 ? documentPath : undefined, selection);
     } catch (err) {
       return { ok: false, name: name, reason: '主机无法读取该文件。' };
     }

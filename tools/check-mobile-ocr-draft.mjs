@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = (rel) => readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
 const shellSource = read('phone/src/main/ets/mobile/MobileShell.ets');
+const sentSource = read('phone/src/main/ets/mobile/MobileSentDocument.ets');
 
 function method(source, name) {
   const match = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
@@ -25,8 +26,38 @@ function verifyStatic(source) {
   const wire = source.match(/MobileHistoryImage\(\{[\s\S]*?\}\)/);
   assert.ok(wire, '未找到 MobileHistoryImage 接线');
   assert.match(wire[0], /source:\s*this\.historyImageUri/);
+  assert.match(wire[0], /readOnly:\s*this\.snap\.subagentReadOnly \|\| !!this\.snap\.subagentParentId \|\|/);
+  assert.match(wire[0], /ocrOpen:\s*this\.panelPage === 'historyImageOcr'/);
+  assert.match(wire[0], /onOcrChange:\s*this\.historyImageOcr\(\)/);
   assert.match(wire[0], /onDecodeFailed:\s*\(\): void => \{ this\.onHistoryImageDecodeFailed\(\); \}/);
   assert.match(wire[0], /onInsertText:\s*this\.historyImageInsertSink\(\)/);
+  const sentWire = source.match(/MobileSentDocument\(\{[\s\S]*?\}\)/);
+  assert.ok(sentWire, '未找到 MobileSentDocument 接线');
+  assert.match(sentWire[0], /readOnly:/);
+  assert.match(sentWire[0], /ocrOpen:\s*this\.panelPage === 'sentDocumentOcr'/);
+  assert.match(sentWire[0], /onOcrChange:\s*this\.sentDocumentOcr\(\)/);
+  const sentImageWire = sentSource.match(/MobileHistoryImage\(\{[\s\S]*?\}\)/);
+  assert.ok(sentImageWire, '待发图片未接入 MobileHistoryImage');
+  assert.match(sentSource, /@Prop ocrOpen: boolean = false;/);
+  assert.match(sentSource, /onOcrChange: \(open: boolean\) => void =/);
+  assert.match(sentImageWire[0], /readOnly:\s*this\.readOnly/);
+  assert.match(sentImageWire[0], /ocrOpen:\s*this\.ocrOpen/);
+  assert.match(sentImageWire[0], /onOcrChange:\s*this\.onOcrChange/);
+  const historyOcr = method(source, 'historyImageOcr');
+  for (const part of ['this.historyImageTicket', 'this.historyImageOwner', 'this.historyImageGeneration',
+    'this.composerHost', 'this.composerSession', 'this.activeHostId !== host',
+    '!this.historyImageCurrent(owner, generation)', "this.panelPage = open ? 'historyImageOcr' : ''"]) {
+    assert.ok(historyOcr.includes(part), '历史图片 OCR 回调绑定缺少 ' + part);
+  }
+  const sentOcr = method(source, 'sentDocumentOcr');
+  for (const part of ['this.sentDocumentTicket', 'this.sentDocument', 'this.composerHost', 'this.composerSession',
+    'this.connectGeneration', 'document.current()', "this.panelPage = open ? 'sentDocumentOcr' : ''"]) {
+    assert.ok(sentOcr.includes(part), '待发图片 OCR 回调绑定缺少 ' + part);
+  }
+  assert.match(source, /if \(!home && \(this\.snap\.subagentReadOnly \|\| this\.snap\.subagentParentId \|\| this\.archiveSendBlocked\(\)\)\) \{/);
+  const apply = method(source, 'applySnapshot');
+  assert.ok(apply.includes('!this.sentDocument || !this.sentDocument.current()'), '快照同步需关闭失效的待发预览');
+  assert.match(source, /if \(this\.sheet === 'sentDocument' && this\.sentDocument && !this\.sentDocument\.current\(\)\) \{\s*this\.closeSheet\(\);\s*\}/);
 
   for (const part of ['this.historyImageTicket', 'this.historyImageFile', 'this.historyImageOwner',
     'this.historyImageGeneration', 'this.composerHost', 'this.composerSession', 'this.connectGeneration']) {
@@ -44,6 +75,7 @@ function verifyStatic(source) {
     assert.ok(insert.includes(part), '插入守卫缺少 ' + part);
   }
   assert.match(insert, /if \(this\.historyImageInserting \|\|[\s\S]*?\) \{\s*return false;\s*\}/);
+  assert.match(insert, /if \(this\.snap\.subagentReadOnly \|\| this\.snap\.subagentParentId \|\| this\.archiveSendBlocked\(\)\) \{\s*return false;\s*\}/);
   assert.match(insert, /const draft: MobileTextDraft = this\.sessionInput;/);
   assert.match(insert, /const separator: string = current\.length > 0 && !current\.endsWith\('\\n'\) \? '\\n' : '';/);
   assert.match(insert, /draft\.edit\(next\);/);
@@ -90,8 +122,10 @@ class FakeDraft {
 }
 
 function compile(source) {
-  const names = ['messageSessionCurrent', 'historyImageCurrent', 'releaseHistoryImage',
-    'dismissHistoryImage', 'historyImageInsertSink', 'insertHistoryImageText'];
+  const names = ['messageSessionCurrent', 'archiveBlockStateFor', 'archiveSendBlocked',
+    'historyImageCurrent', 'historyImageOcr', 'sentDocumentOcr',
+    'releaseHistoryImage', 'dismissHistoryImage', 'historyImageInsertSink', 'insertHistoryImageText',
+    'presentDraftDocument', 'removeAttachment'];
   const code = ['class Shell {', ...names.map((name) => method(source, name)), '}', 'Shell'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), {});
 }
@@ -101,12 +135,17 @@ function fixture(Shell) {
   const calls = { sync: 0, close: 0, sends: 0, copies: 0, snapshot: 0 };
   const hub = {
     selectedSessionId: 'sess-a',
+    archivedSessionIds: [],
+    sessions: [],
     snapshot() {
       calls.snapshot++;
-      return { selectedSessionId: this.selectedSessionId };
+      return { selectedSessionId: this.selectedSessionId, archivedSessionIds: this.archivedSessionIds,
+        sessions: this.sessions };
     },
     sendPrompt() { calls.sends++; return Promise.resolve(); },
-    copyText() { calls.copies++; }
+    copyText() { calls.copies++; },
+    pending: true,
+    removeAttachment() { this.pending = false; }
   };
   const attachments = [{ name: '已有附件.png', bytes: 12, mediaType: 'image/png', kind: 'image' }];
   Object.assign(ui, {
@@ -126,6 +165,7 @@ function fixture(Shell) {
     homeAttachBusy: false,
     dictating: false,
     sheet: '',
+    panelPage: '',
     featureSheetVisible: false,
     sheetDismissing: false,
     notice: '',
@@ -134,7 +174,9 @@ function fixture(Shell) {
     sessionInput: new FakeDraft(''),
     homeInput: new FakeDraft('首页草稿'),
     sessionDrafts: new Map(),
-    snap: { attachments, selectedSessionId: 'sess-a' },
+    snap: { attachments, selectedSessionId: 'sess-a', archivedSessionIds: [], sessions: [] },
+    sentDocumentTicket: 0,
+    sentDocument: undefined,
     historyImageTicket: 0,
     historyImageFile: undefined,
     historyImageOwner: '',
@@ -144,6 +186,9 @@ function fixture(Shell) {
     historyImageFailed: false,
     historyImageInserting: false,
     onSync: undefined,
+    showSheet(name) { this.sheet = name; },
+    editHomeInput(text) { this.homeInput.text = text; },
+    editSessionInput(text) { this.sessionInput.text = text; },
     dictationActive() { return this.dictating; },
     syncEditor() {
       calls.sync++;
@@ -170,6 +215,7 @@ function fixture(Shell) {
 function openPreview(ui, file) {
   ui.releaseHistoryImage();
   ui.sheet = 'historyImage';
+  ui.panelPage = '';
   ui.featureSheetVisible = true;
   ui.sheetDismissing = false;
   ui.historyImageOwner = ui.composerKey;
@@ -415,6 +461,130 @@ function verifyReplay(source) {
     assert.equal(ui.sessionDrafts.get('5:host-a:sess-b'), draftB);
     assert.equal(ui.homeInput.text, '首页草稿');
   }
+
+  // 只读会话、子代理与归档在动作执行前重验：隐藏之外仍拒绝写入，恢复后可插入。
+  for (const [label, mutate, restore] of [
+    ['只读会话', (ui) => { ui.snap.subagentReadOnly = true; }, (ui) => { ui.snap.subagentReadOnly = false; }],
+    ['子代理父级', (ui) => { ui.snap.subagentParentId = 'parent'; }, (ui) => { ui.snap.subagentParentId = undefined; }],
+    ['快照已归档', (ui) => { ui.snap.archivedSessionIds = ['sess-a']; }, (ui) => { ui.snap.archivedSessionIds = []; }],
+    ['Hub 已归档', (ui) => { ui.hub.archivedSessionIds = ['sess-a']; }, (ui) => { ui.hub.archivedSessionIds = []; }]
+  ]) {
+    const { ui, calls } = fixture(Shell);
+    ui.sessionInput = new FakeDraft('受保护草稿');
+    const sink = openPreview(ui, fileA);
+    mutate(ui);
+    assert.equal(sink(label), false, label + ' 应拒绝插入');
+    assert.equal(ui.sessionInput.text, '受保护草稿');
+    assert.equal(ui.sheet, 'historyImage');
+    assert.equal(calls.sync, 0);
+    assert.equal(calls.close, 0);
+    restore(ui);
+    assert.equal(sink('恢复后插入'), true, label + ' 恢复后仍可插入');
+    assert.equal(ui.sessionInput.text, '受保护草稿\n恢复后插入');
+  }
+
+  // OCR 回调绑定页面票据、会话与主机：旧回调不得改写重开后的 panelPage。
+  {
+    const { ui } = fixture(Shell);
+    openPreview(ui, fileA);
+    const first = ui.historyImageOcr();
+    first(true);
+    assert.equal(ui.panelPage, 'historyImageOcr');
+    ui.composerHost = 'host-b';
+    first(false);
+    assert.equal(ui.panelPage, 'historyImageOcr');
+    ui.composerHost = 'host-a';
+    first(false);
+    assert.equal(ui.panelPage, '');
+    first(true);
+    assert.equal(ui.panelPage, 'historyImageOcr');
+    openPreview(ui, fileB);
+    const second = ui.historyImageOcr();
+    first(true);
+    assert.equal(ui.panelPage, '', '重开前的旧回调不得打开新 OCR 子页');
+    second(true);
+    assert.equal(ui.panelPage, 'historyImageOcr');
+    ui.composerSession = 'sess-b';
+    second(false);
+    assert.equal(ui.panelPage, 'historyImageOcr', '会话变化后旧回调失效');
+    ui.composerSession = 'sess-a';
+    second(false);
+    assert.equal(ui.panelPage, '');
+  }
+  {
+    const { ui } = fixture(Shell);
+    ui.sheet = 'sentDocument';
+    ui.featureSheetVisible = true;
+    ui.sentDocumentTicket = 1;
+    ui.sentDocument = { current: () => true };
+    const oldCb = ui.sentDocumentOcr();
+    oldCb(true);
+    assert.equal(ui.panelPage, 'sentDocumentOcr');
+    ui.composerSession = 'sess-b';
+    oldCb(false);
+    assert.equal(ui.panelPage, 'sentDocumentOcr');
+    ui.composerSession = 'sess-a';
+    ui.connectGeneration++;
+    oldCb(false);
+    assert.equal(ui.panelPage, 'sentDocumentOcr');
+    ui.connectGeneration--;
+    oldCb(false);
+    assert.equal(ui.panelPage, '');
+    const stale = ui.sentDocumentOcr();
+    ui.sentDocumentTicket = 2;
+    const live = { current: () => true };
+    ui.sentDocument = live;
+    stale(true);
+    assert.equal(ui.panelPage, '', '重开前的旧回调不得打开新 OCR 子页');
+    const cur = ui.sentDocumentOcr();
+    cur(true);
+    assert.equal(ui.panelPage, 'sentDocumentOcr');
+    live.current = () => false;
+    cur(false);
+    assert.equal(ui.panelPage, 'sentDocumentOcr', '待发附件移除后旧回调失效');
+  }
+
+  // 待发图片预览：首页不受后台会话归档/只读影响；会话在动作执行前重验归档与只读。
+  {
+    const { ui, calls } = fixture(Shell);
+    ui.snap.archivedSessionIds = ['sess-a'];
+    ui.snap.subagentReadOnly = true;
+    ui.homeInput = new FakeDraft('首页原稿');
+    ui.presentDraftDocument('home.png', 3, true, () => true, async () => undefined, 'image/png');
+    assert.equal(ui.sentDocument.image, true);
+    assert.equal(ui.sentDocument.insert('首页识别'), true);
+    assert.equal(ui.homeInput.text, '首页原稿\n首页识别');
+    assert.equal(ui.sheet, '');
+    assert.equal(calls.close, 1);
+  }
+  {
+    const { ui, calls } = fixture(Shell);
+    ui.presentDraftDocument('sess.png', 3, false, () => true, async () => undefined, 'image/png');
+    const doc = ui.sentDocument;
+    ui.snap.archivedSessionIds = ['sess-a'];
+    assert.equal(doc.insert('已归档'), false);
+    assert.equal(ui.sessionInput.text, '');
+    assert.equal(ui.sheet, 'sentDocument');
+    ui.snap.archivedSessionIds = [];
+    ui.snap.subagentReadOnly = true;
+    assert.equal(doc.insert('只读'), false);
+    assert.equal(ui.sessionInput.text, '');
+    ui.snap.subagentReadOnly = false;
+    assert.equal(doc.insert('会话识别'), true);
+    assert.equal(ui.sessionInput.text, '会话识别');
+    assert.equal(calls.close, 1);
+  }
+  // 预览中的待发附件被移除后关闭失效浮窗，旧操作随之失效。
+  {
+    const { ui, calls } = fixture(Shell);
+    ui.hub.pending = true;
+    ui.presentDraftDocument('pending.png', 3, false, () => ui.hub.pending, async () => undefined, 'image/png');
+    assert.equal(ui.sheet, 'sentDocument');
+    ui.removeAttachment('r1');
+    assert.equal(ui.sheet, '', '待发附件移除后必须关闭失效预览');
+    assert.equal(calls.close, 1);
+    assert.equal(ui.sentDocument.insert('迟到'), false);
+  }
 }
 
 function verify(source) {
@@ -470,7 +640,16 @@ if (process.argv.includes('--self-test')) {
     ['insertHistoryImageText', '    this.historyImageInserting = true;', '    this.historyImageInserting = false;'],
     ['insertHistoryImageText', '    this.dismissHistoryImage();\n    return true;', '    return true;'],
     ['insertHistoryImageText', '      return false;\n    }\n    const draft: MobileTextDraft = this.sessionInput;',
-      '      return true;\n    }\n    const draft: MobileTextDraft = this.sessionInput;']
+      '      return true;\n    }\n    const draft: MobileTextDraft = this.sessionInput;'],
+    ['insertHistoryImageText', '    if (this.snap.subagentReadOnly || this.snap.subagentParentId || this.archiveSendBlocked()) {',
+      '    if (false) {'],
+    ['historyImageOcr', "      this.panelPage = open ? 'historyImageOcr' : '';", "      this.panelPage = '';"],
+    ['sentDocumentOcr', "      this.panelPage = open ? 'sentDocumentOcr' : '';", "      this.panelPage = '';"],
+    ['historyImageOcr', '    const ticket: number = this.historyImageTicket;', '    const ticket: number = 0;'],
+    ['sentDocumentOcr', '    const ticket: number = this.sentDocumentTicket;', '    const ticket: number = 0;'],
+    ['presentDraftDocument', '        if (!home && (this.snap.subagentReadOnly || this.snap.subagentParentId || this.archiveSendBlocked())) {',
+          '        if (false) {'],
+    ['removeAttachment', "    if (this.sheet === 'sentDocument' && this.sentDocument && !this.sentDocument.current()) {\n      this.closeSheet();\n    }\n", '']
   ];
   for (const [target, from, to] of mutations) {
     let mutant = '';

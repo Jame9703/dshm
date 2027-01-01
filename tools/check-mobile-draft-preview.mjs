@@ -222,8 +222,31 @@ assert.ok(shell.includes('this.homeInput.files.indexOf(file)'));
 assert.ok(shell.includes('this.openPendingDocument(att);'));
 assert.ok(shell.includes('this.openHomeDocument(file);'));
 assert.ok(viewer.includes('this.document.draft === true'));
+async function checkScan(source) {
+  const Scan = runInNewContext(stripTypeScriptTypes('class Scan {\n'+method(source,'finishScan')+'\n} Scan'),
+    {COMPOSER_FOCUS_RESTORE_DELAY_MS:0});
+  const draft = {text:'AB',caret:1,edit(value){this.text=value;}};
+  let caretAtSync = -1;
+  const persisted = [];
+  const view = Object.assign(new Scan(), {scanRequestId: 4, scanMode:'ocr',scanDraft:draft,scanHome:false,
+    syncPendingSheet(){},scanCurrent:id=>id===4,syncEditor(){caretAtSync=draft.caret;},
+    mobileDraftStore:{}, persistMobileDraft(value){persisted.push(value.caret);},
+    cancelMobileScan(){},scheduleComposerFocusRestore(){}});
+  const result={status:'ok',text:'CD😀',failedCount:0,files:[]};
+  await view.finishScan(3,result);
+  assert.equal(draft.text,'AB');
+  await view.finishScan(4,result);
+  assert.equal(draft.text,'AB\nCD😀');
+  assert.equal(caretAtSync,draft.text.length);
+  assert.ok(persisted.length && persisted.every(offset=>offset===draft.text.length));
+}
+const thumbnail = shell.slice(shell.indexOf('struct MobileAttachmentPreview'), shell.indexOf('struct MobileShell'));
+assert.match(thumbnail,/Image\(this.source\)\s*\.width\(90\)\s*\.height\(90\)\s*\.objectFit\(ImageFit.Contain\)/);
+await checkScan(shell);
 await verify(hub,shell);
 if(process.argv.includes('--self-test')) {
+  await assert.rejects(checkScan(shell.replace(method(shell,'finishScan'),method(shell,'finishScan')
+    .replace('draft.caret = draft.text.length;',''))),assert.AssertionError);
   await assert.rejects(verify(hub,shell.replace('draft.version === version && this.sentDocumentTicket', 'true && this.sentDocumentTicket')),assert.AssertionError);
   await assert.rejects(verify(hub.replace('ref.host === this.mobileHostId', 'true'),shell),assert.AssertionError);
   await assert.rejects(verify(hub.replace('ref.session === this.selectedSessionId', 'true'),shell),assert.AssertionError);

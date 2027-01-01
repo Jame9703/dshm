@@ -59,6 +59,8 @@ export struct MobileSentDocument {
   };
   @Prop busy: boolean = false;
   @Prop readOnly: boolean = false;
+  @Prop ocrOpen: boolean = false;
+  onOcrChange: (open: boolean) => void = (_open: boolean): void => {};
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
   @State private phase: string = 'loading';
@@ -263,6 +265,9 @@ export struct MobileSentDocument {
         MobileHistoryImage({
           source: this.imageSource,
           actionBusy: this.busy || this.imageBusy,
+          readOnly: this.readOnly,
+          ocrOpen: this.ocrOpen,
+          onOcrChange: this.onOcrChange,
           onDecodeFailed: (): void => { this.imageSource = ''; this.phase = 'failed'; },
           onInsertText: (text: string): boolean => this.alive && !this.readOnly && !this.busy &&
             this.document.current() && this.document.insert(text),
