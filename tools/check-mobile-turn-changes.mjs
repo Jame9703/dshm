@@ -94,10 +94,20 @@ async function verifyPositions(source) {
     const rows={setData(items){this.items=items;},getData(index){return this.items[index];}};
     const ui=Object.assign(new View(),{summary,rows,index,reading,loadDiff,loadedKey:'',layoutVersion:0,token:0,
       canPreview:()=>true,onPreview:(i,p,line,position)=>saved=position});
+    ui.colorRows=async()=>{};
     ui.aboutToAppear();
     return ui;
   }
   const settle=()=>new Promise(setImmediate);
+  const deferred=Promise.withResolvers();
+  const stale=mount(0);
+  stale.colorRows=async (_rows,path)=>{if(path==='a.txt') await deferred.promise;};
+  await settle();
+  stale.openFile(1);
+  await settle();
+  deferred.resolve();
+  await settle();
+  assert.equal(stale.view.index,1,'late syntax job must not overwrite another file');
   const a=mount(0);
   await settle();
   a.firstRow=75;
@@ -131,9 +141,60 @@ async function verifyPositions(source) {
   await settle();
   assert.equal(b.firstRow,0,'different turn must not inherit positions');
 }
+async function verifySyntax(source) {
+  const lexer=read('phone/src/main/ets/mobile/MobileCodeSyntax.ets').replaceAll('export ', '');
+  const body=source.slice(source.indexOf('interface LineSyntax')).replace('@Concurrent','');
+  const code=lexer+'\n'+body+'\nclass Paint {\n'+extractMethod(source,'colorRows')+'\n}\nnew Paint()';
+  const tasks=[];
+  const taskpool={Task:class { constructor(fn,...args){this.run=()=>fn(...args);} },
+    execute:async job=>{tasks.push(job);return job.run();}};
+  const client=runInNewContext(stripTypeScriptTypes(code),{taskpool});
+  const rows=[['hunk',''],['del','/* removed'],['add','const n = 48;'],['context','  return n;'],
+    ['context','*/'],['toolhunk',''],['context','  const word = "夏🌳"; // note'],['context','x'.repeat(1001)]]
+    .map(([kind,text])=>({kind,text}));
+  await client.colorRows(rows,'dir/test.ts');
+  assert.equal(tasks.length,1);
+  const joined=runs=>runs.map(r=>r.text).join('');
+  assert.ok(rows[2].afterColors.some(run=>run.kind==='number' && run.text==='48'));
+  assert.ok(rows[3].beforeColors.some(run=>run.kind==='comment'));
+  assert.ok(rows[3].afterColors.some(run=>run.kind==='keyword'));
+  assert.equal(joined(rows[3].beforeColors),rows[3].text);
+  assert.equal(joined(rows[6].afterColors),rows[6].text);
+  assert.equal(rows[7].beforeColors.length,0);
+  await client.colorRows(rows,'report.txt');
+  await client.colorRows([{kind:'context',text:'a'.repeat(65537)}],'large.py');
+  assert.equal(tasks.length,1);
+  const raw=[{kind:'add',text:'def fruit(): return 123'}];
+  await client.colorRows(raw,'demo.py');
+  assert.equal(joined(raw[0].afterColors),raw[0].text);
+  assert.ok(raw[0].afterColors.some(r=>r.kind==='keyword'));
+  const core=source.slice(source.indexOf('const COLLAPSED_LIMIT'),source.indexOf('@Component'));
+  const view=runInNewContext(stripTypeScriptTypes(core)+'\n({sideBySide,clipText,MAX_LINE_CHARS})');
+  const testRows=[['del','units = 12'],['del','label = "winter"'],['add','units = 48'],['add','label = "summer"']]
+    .map(([kind,text],i)=>({key:String(i),kind,text}));
+  await client.colorRows(testRows,'Moss.py');
+  const paired=view.sideBySide(testRows);
+  assert.deepEqual(Array.from(paired,r=>[joined(r.beforeColors),joined(r.afterColors)]),
+    [['units = 12','units = 48'],['label = "winter"','label = "summer"']]);
+  const long='const value = "'+'A'.repeat(1600)+'"; // END';
+  assert.equal(view.clipText(long,view.MAX_LINE_CHARS,false,undefined),long);
+  const plain=[{kind:'context',text:long}];
+  await client.colorRows(plain,'test.ts');
+  assert.equal(plain[0].text,long);
+  assert.equal(plain[0].afterColors.length,0);
+  taskpool.execute=async()=>{throw Error('unavailable');};
+  const fallback=[{kind:'context',text:'  return 2;'}];
+  await client.colorRows(fallback,'fallback.ts');
+  assert.deepEqual(fallback,[{kind:'context',text:'  return 2;'}]);
+  assert.equal((source.match(/copyOption\(CopyOptions.LocalDevice\)/g)||[]).length>=2,true);
+  assert.match(source,/beforeColors: left\?\.beforeColors, afterColors: right\?\.afterColors/);
+  assert.ok(source.includes('this.SyntaxSpans(value, runs)'));
+}
+await verifySyntax(review);
 await verifyPositions(review);
 verifyRendering(review);
 if (process.argv.includes('--self-test')) {
+  await assert.rejects(verifySyntax(review.replace('before ? \'add\' : \'del\'',"'del'")),assert.AssertionError);
   await assert.rejects(verifyPositions(review.replace('positions: this.positions,','')),assert.AssertionError);
   await assert.rejects(verifyPositions(review.replace("built.note !== 'created'",'true')),assert.AssertionError);
   assert.throws(()=>verifyRendering(review.replace("beforeKey: left?.key", "beforeKey: undefined")),assert.AssertionError);

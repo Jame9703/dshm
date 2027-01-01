@@ -8,12 +8,16 @@ import { RowListDataSource } from './MobileModels';
 import { MobileSheetActions } from './MobileSheetActions';
 import type { TurnChangeDiff, TurnChangeFile, TurnChangeHunk, TurnChangeSummary } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
-import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
+import { taskpool } from '@kit.ArkTS';
+import { codeHint, longCodeRuns } from './MobileCodeSyntax';
+import type { CodeRun } from './MobileCodeSyntax';
+import { codeColor } from './MobileLongCodeText';
+import { isNativeDark, Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
 const COLLAPSED_LIMIT: number = 3;
 const MAX_RENDERED_LINES: number = 5000;
-const MAX_LINE_CHARS: number = 400;
+const MAX_LINE_CHARS: number = 2048;
 const MAX_LABEL_CHARS: number = 200;
 const UNSAFE_CHARS: RegExp =
   /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
@@ -42,6 +46,8 @@ interface ReviewRow {
   sign: string;
   text: string;
   hunkNo: number;
+  beforeColors?: CodeRun[];
+  afterColors?: CodeRun[];
   beforeKey?: string;
   afterKey?: string;
   beforeText?: string;
@@ -145,6 +151,7 @@ function sideBySide(rows: ReviewRow[]): ReviewRow[] {
       const right = middle + n < i ? rows[middle + n] : undefined;
       result.push({ key: 'pair-' + first.key + '-' + n, kind: 'pair', sign: '', text: '', hunkNo: 0,
         beforeKey: left?.key, afterKey: right?.key,
+        beforeColors: left?.beforeColors, afterColors: right?.afterColors,
         oldNo: left?.oldNo ?? '', newNo: right?.newNo ?? '', beforeText: left?.text, afterText: right?.text });
     }
   }
@@ -698,6 +705,34 @@ export struct MobileChangeReview {
     this.fetchDiff(next, file, token).catch((_err: Object): void => {});
   }
 
+  private async colorRows(rows: ReviewRow[], path: string): Promise<void> {
+    if (!rows.length || rows.length > 1500) { return; }
+    const name = path.substring(path.lastIndexOf('/') + 1);
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) { return; }
+    const language = codeHint(name.substring(dot + 1));
+    if (!language) { return; }
+    const lines: string[] = [];
+    const kinds: string[] = [];
+    let size = 0;
+    for (const row of rows) {
+      size += row.text.length + 1;
+      if (size > 65536) { return; }
+      lines.push(row.text);
+      kinds.push(row.kind);
+    }
+    try {
+      const task = new taskpool.Task(diffSyntax, lines, kinds, language);
+      const result = await taskpool.execute(task);
+      if (!Array.isArray(result) || result.length !== rows.length) { return; }
+      const colors: LineSyntax[] = result;
+      for (let i = 0; i < rows.length; i++) {
+        rows[i].beforeColors = colors[i].before;
+        rows[i].afterColors = colors[i].after;
+      }
+    } catch (_err) { /* Keep the original, selectable text if coloring is unavailable. */ }
+  }
+
   private async fetchDiff(index: number, file: TurnChangeFile, token: number): Promise<void> {
     let result: TurnChangeDiff | undefined = undefined;
     let failed: boolean = false;
@@ -719,6 +754,8 @@ export struct MobileChangeReview {
       this.showFailed(index, file);
       return;
     }
+    await this.colorRows(built.rows, file.path);
+    if (!this.active || token !== this.token || this.currentIndex !== index) { return; }
     const paired = this.split && built.note !== 'created' && built.note !== 'deleted';
     const target = paired ? sideBySide(built.rows) : built.rows;
     const saved = this.positions.get(this.loadedKey);
@@ -1030,14 +1067,29 @@ export struct MobileChangeReview {
   }
 
   @Builder
-  CodeText(value: string) {
+  SyntaxSpans(value: string, runs?: CodeRun[]) {
+    if (runs && runs.length > 0) {
+      ForEach(runs, (run: CodeRun) => {
+        Span(run.text).fontColor(codeColor(run.kind, isNativeDark(), Light.TEXT))
+      }, (_run: CodeRun, index: number): string => index.toString())
+    } else {
+      Span(value).fontColor(Light.TEXT)
+    }
+  }
+
+  @Builder
+  CodeText(value: string, runs?: CodeRun[]) {
     if (this.wrap) {
-      Text(clipText(value, MAX_LINE_CHARS, false, undefined))
+      Text() {
+        this.SyntaxSpans(clipText(value, MAX_LINE_CHARS, false, undefined), runs)
+      }
         .fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
         .wordBreak(WordBreak.BREAK_ALL).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
     } else {
       Scroll() {
-        Text(value).fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
+        Text() {
+          this.SyntaxSpans(value, runs)
+        }.fontSize(this.codeSize).fontFamily(this.codeFamily).fontColor(Light.TEXT)
           .maxLines(1).copyOption(CopyOptions.LocalDevice)
           .onAreaChange((_old: Area, area: Area): void => {
             this.widest = Math.max(this.widest, Number(area.width));
@@ -1053,10 +1105,10 @@ export struct MobileChangeReview {
   }
 
   @Builder
-  DiffCell(number: string, value: string, changed: boolean, added: boolean) {
+  DiffCell(number: string, value: string, changed: boolean, added: boolean, runs?: CodeRun[]) {
     Row({ space: 5 }) {
       this.RowGutter(number)
-      this.CodeText(value)
+      this.CodeText(value, runs)
     }.padding({ top: 4, bottom: 4, right: 5 }).layoutWeight(1).alignItems(VerticalAlign.Top)
       .backgroundColor(changed ? (added ? Light.SUCCESS_SOFT : Light.DANGER_SOFT) : Light.SURFACE_ALT)
   }
@@ -1074,8 +1126,8 @@ export struct MobileChangeReview {
         .wordBreak(WordBreak.BREAK_ALL)
     } else if (this.split && this.view.note !== 'created' && this.view.note !== 'deleted') {
       Row({ space: 1 }) {
-        this.DiffCell(row.oldNo, row.beforeText ?? row.text, row.beforeText !== undefined, false)
-        this.DiffCell(row.newNo, row.afterText ?? row.text, row.afterText !== undefined, true)
+        this.DiffCell(row.oldNo, row.beforeText ?? row.text, row.beforeText !== undefined, false, row.beforeColors)
+        this.DiffCell(row.newNo, row.afterText ?? row.text, row.afterText !== undefined, true, row.afterColors)
       }.width('100%').alignItems(VerticalAlign.Top)
     } else {
       Row({ space: 4 }) {
@@ -1086,7 +1138,7 @@ export struct MobileChangeReview {
           .textAlign(TextAlign.Center)
           .fontSize(this.codeSize)
           .fontColor(row.kind === 'add' ? Light.SUCCESS : row.kind === 'del' ? Light.DANGER : Light.TEXT_SECONDARY)
-        this.CodeText(row.text)
+        this.CodeText(row.text, row.kind === 'del' ? row.beforeColors : row.afterColors)
       }
       .alignItems(VerticalAlign.Top)
       .width('100%')
@@ -1252,4 +1304,54 @@ export struct MobileChangeReview {
     .height('100%')
     .alignItems(HorizontalAlign.Start)
   }
+}
+// Each hunk is a separate fragment. Run the lexer on each side so removed
+// strings and comments cannot change the lexical state of inserted lines.
+interface LineSyntax {
+  before: CodeRun[];
+  after: CodeRun[];
+}
+
+@Concurrent
+function diffSyntax(lines: string[], kinds: string[], language: string): LineSyntax[] {
+  const colors: LineSyntax[] = [];
+  for (let i = 0; i < lines.length; i++) { colors.push({ before: [], after: [] }); }
+  for (let side = 0; side < 2; side++) {
+    const before = side === 0;
+    const indices: number[] = [];
+    const text: string[] = [];
+    for (let i = 0; i <= lines.length; i++) {
+      if (i < lines.length && kinds[i] !== 'hunk' && kinds[i] !== 'toolhunk') {
+        if (kinds[i] !== (before ? 'add' : 'del')) {
+          indices.push(i);
+          text.push(lines[i]);
+        }
+        continue;
+      }
+      if (!indices.length) { continue; }
+      const runs = longCodeRuns(text.join('\n'), language);
+      let line = 0;
+      for (const run of runs) {
+        const parts: string[] = run.text.split('\n');
+        for (let j = 0; j < parts.length; j++) {
+          if (j > 0) { line++; }
+          if (!parts[j]) { continue; }
+          const index = indices[line];
+          const target = before ? colors[index].before : colors[index].after;
+          target.push({ text: parts[j], kind: run.kind });
+        }
+      }
+      for (const index of indices) {
+        const row = colors[index];
+        const spans = before ? row.before : row.after;
+        if (spans.length > 48 || lines[index].length > 1000 ||
+          spans.map((span: CodeRun): string => span.text).join('') !== lines[index]) {
+          spans.length = 0;
+        }
+      }
+      indices.length = 0;
+      text.length = 0;
+    }
+  }
+  return colors;
 }
