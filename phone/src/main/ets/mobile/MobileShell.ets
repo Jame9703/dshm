@@ -12084,7 +12084,7 @@ export struct MobileShell {
             !this.appForegroundActive || this.pendingSheetVisible || this.fileOpenTicket !== ticket ||
             !previewCurrent()) { return; }
           const live = this.hub.snapshot();
-          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent); }
+          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent, save); }
         };
       }
       this.hub.locateWorkspaceFile(link.path, this.composerSession).then((located: boolean): void => {

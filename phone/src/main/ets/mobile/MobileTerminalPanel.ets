@@ -5,6 +5,7 @@ import { PreviewKind } from 'appstate';
 import type { FilePreview } from 'appstate';
 import { MobileFileReader } from './MobileWorkspace';
 import { FrameCallback, curves } from '@kit.ArkUI';
+import { KeyCode } from '@kit.InputKit';
 import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
 import { AgentShell, AgentTerminalSource, MobileTerminalClient, MobileTerminalShell } from './MobileTerminalClient';
@@ -148,6 +149,9 @@ export struct MobileTerminalPanel {
   @State private historyCount: number = 0;
   @State private browsing: boolean = false;
   private renameToken: number = 0;
+  private recallToken: number = 0;
+  private draftVersion: number = 0;
+  private composing: boolean = false;
   private serial: number = 0;
   private titleSerial: number = 0;
   @State private followEnd: boolean = true;
@@ -494,6 +498,8 @@ export struct MobileTerminalPanel {
     this.sandboxMode = '';
     this.movingTab = '';
     this.readingToken++;
+    this.recallToken++;
+    this.composing = false;
     this.newer = false;
     this.phase = 'idle';
     this.transcript = '';
@@ -625,6 +631,8 @@ export struct MobileTerminalPanel {
   }
 
   private resetTab(tab: MobileTerminalTab): void {
+    this.recallToken++;
+    this.composing = false;
     tab.phase = 'starting';
     tab.exitCode = undefined;
     tab.directory = '';
@@ -737,6 +745,8 @@ export struct MobileTerminalPanel {
     let next: number = index;
     if (next >= remaining.length) next = remaining.length - 1;
     const target: MobileTerminalTab = remaining[next];
+    this.recallToken++;
+    this.composing = false;
     this.activeId = target.id;
     this.syncTab(target);
     this.applyActive(target);
@@ -822,6 +832,8 @@ export struct MobileTerminalPanel {
     if (target === undefined) return;
     if (this.findPage !== undefined || this.page === 'terminalFind') { this.closeFind(); }
     if (this.editingId.length > 0) this.clearRenameState();
+    this.recallToken++;
+    this.composing = false;
     this.activeId = id;
     this.syncTab(target);
     this.applyActive(target);
@@ -929,6 +941,7 @@ export struct MobileTerminalPanel {
     if (this.findOpen()) return;
     const tab: MobileTerminalTab | undefined = this.tabById(tabId);
     if (tab === undefined) return;
+    if (value !== this.line) { this.draftVersion++; }
     this.line = value;
     tab.line = value;
   }
@@ -939,24 +952,88 @@ export struct MobileTerminalPanel {
     if (tab !== undefined) tab.line = value;
   }
 
-  private recallPrevious(): void {
-    const current: MobileTerminalClient | undefined = this.activeClient();
-    if (current === undefined) return;
-    const recalled: string | undefined = current.historyUp(this.line);
-    if (recalled !== undefined) this.setActiveLine(recalled);
-    this.browsing = current.browsingHistory();
+  private recallPrevious(tabId?: string): void {
+    if (tabId !== undefined && tabId !== this.activeId) return;
     const tab: MobileTerminalTab | undefined = this.activeTab();
-    if (tab !== undefined) tab.browsing = this.browsing;
+    const current: MobileTerminalClient | undefined = tab?.client;
+    if (tab === undefined || current === undefined) return;
+    const recalled: string | undefined = current.historyUp(this.line);
+    if (recalled !== undefined) {
+      this.setActiveLine(recalled);
+      this.composing = false;
+      if (this.localManual(tab.id)) this.scheduleRecallCaret(tab.id, recalled);
+    }
+    this.browsing = current.browsingHistory();
+    tab.browsing = this.browsing;
   }
 
-  private recallNext(): void {
-    const current: MobileTerminalClient | undefined = this.activeClient();
-    if (current === undefined) return;
-    const recalled: string | undefined = current.historyDown();
-    if (recalled !== undefined) this.setActiveLine(recalled);
-    this.browsing = current.browsingHistory();
+  private recallNext(tabId?: string): void {
+    if (tabId !== undefined && tabId !== this.activeId) return;
     const tab: MobileTerminalTab | undefined = this.activeTab();
-    if (tab !== undefined) tab.browsing = this.browsing;
+    const current: MobileTerminalClient | undefined = tab?.client;
+    if (tab === undefined || current === undefined) return;
+    const recalled: string | undefined = current.historyDown();
+    if (recalled !== undefined) {
+      this.setActiveLine(recalled);
+      this.composing = false;
+      if (this.localManual(tab.id)) this.scheduleRecallCaret(tab.id, recalled);
+    }
+    this.browsing = current.browsingHistory();
+    tab.browsing = this.browsing;
+  }
+
+  private historyKeysVisible(tabId: string): boolean {
+    return this.localManual(tabId) && (this.historyCount > 0 || this.browsing);
+  }
+
+  private canRecallPrevious(tabId: string): boolean {
+    return this.localManual(tabId) && this.canWrite && !this.waiting && this.historyCount > 0;
+  }
+
+  private canRecallNext(tabId: string): boolean {
+    return this.localManual(tabId) && this.canWrite && !this.waiting && this.browsing;
+  }
+
+  private scheduleRecallCaret(tabId: string, value: string): void {
+    const token: number = ++this.recallToken;
+    const version: number = this.draftVersion;
+    this.getUIContext().postFrameCallback(new TerminalTabScrollFrame((): void => {
+      if (token !== this.recallToken || version !== this.draftVersion || this.activeId !== tabId ||
+        !this.localManual(tabId) || this.line !== value || this.findOpen() || !this.canWrite || this.waiting) return;
+      this.multiEditor.caretPosition(value.length);
+    }));
+  }
+
+  private onDraftChanged(tabId: string, value: string, previewText?: PreviewText): void {
+    if (this.localManual(tabId)) {
+      this.composing = previewText !== undefined && previewText.value.length > 0;
+    }
+    this.setDraft(tabId, value);
+  }
+
+  private draftKeyHasModifier(event: KeyEvent): boolean {
+    if (event.metaKey > 0) return true;
+    if (event.getModifierKeyState === undefined) return false;
+    return event.getModifierKeyState(['Shift']) || event.getModifierKeyState(['Alt']) ||
+      event.getModifierKeyState(['Ctrl']);
+  }
+
+  private handleDraftKey(tabId: string, event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down) return false;
+    if (event.keyCode !== KeyCode.KEYCODE_DPAD_UP && event.keyCode !== KeyCode.KEYCODE_DPAD_DOWN) return false;
+    if (!this.localManual(tabId) || this.findOpen() || this.editingId || !this.canWrite || this.waiting) return false;
+    if (this.composing || this.draftMultiline() || this.draftKeyHasModifier(event)) return false;
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP) {
+      if (this.historyCount <= 0) return false;
+      this.recallPrevious(tabId);
+      return true;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN) {
+      if (!this.browsing) return false;
+      this.recallNext(tabId);
+      return true;
+    }
+    return false;
   }
 
   private clearDisplay(): void {
@@ -1226,29 +1303,49 @@ export struct MobileTerminalPanel {
           }
         }.layoutWeight(1).height(32).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
       } else {
-        ForEach(['Home', '←', '→', 'End', 'clear'], (key: string) => {
-          Button(key === 'clear' ? $r('app.string.mobile_terminal_clear_input') : key)
-            .height(32).layoutWeight(key === 'clear' ? 1.5 : 1).padding(0)
-            .fontSize(key === '←' || key === '→' ? 17 : 13)
-            .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
-            .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
-            .onClick((): void => { this.moveDraft(tabId, key); })
-        }, (key: string): string => key)
-        if (this.localManual(tabId)) {
-          Button($r('app.string.mobile_terminal_newline'))
-            .height(32).layoutWeight(1).padding(0).fontSize(13)
-            .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
-            .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
-            .accessibilityText($r('app.string.mobile_terminal_newline_accessibility'))
-            .onClick((): void => { this.insertNewline(tabId); })
-        }
+        Scroll() {
+          Row({ space: 5 }) {
+            if (this.historyKeysVisible(tabId)) {
+              Button('↑')
+                .height(32).constraintSize({ minWidth: 38 }).padding({ left: 9, right: 9 }).fontSize(17)
+                .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+                .focusOnTouch(false).enabled(this.canRecallPrevious(tabId))
+                .opacity(this.canRecallPrevious(tabId) ? 1 : 0.4)
+                .accessibilityText($r('app.string.mobile_terminal_prev_accessibility'))
+                .onClick((): void => { this.recallPrevious(tabId); })
+              Button('↓')
+                .height(32).constraintSize({ minWidth: 38 }).padding({ left: 9, right: 9 }).fontSize(17)
+                .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+                .focusOnTouch(false).enabled(this.canRecallNext(tabId))
+                .opacity(this.canRecallNext(tabId) ? 1 : 0.4)
+                .accessibilityText($r('app.string.mobile_terminal_next_accessibility'))
+                .onClick((): void => { this.recallNext(tabId); })
+            }
+            ForEach(['Home', '←', '→', 'End', 'clear'], (key: string) => {
+              Button(key === 'clear' ? $r('app.string.mobile_terminal_clear_input') : key)
+                .height(32).constraintSize({ minWidth: key === 'clear' ? 52 : 38 }).padding({ left: 9, right: 9 })
+                .fontSize(key === '←' || key === '→' ? 17 : 13)
+                .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+                .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
+                .onClick((): void => { this.moveDraft(tabId, key); })
+            }, (key: string): string => key)
+            if (this.localManual(tabId)) {
+              Button($r('app.string.mobile_terminal_newline'))
+                .height(32).constraintSize({ minWidth: 38 }).padding({ left: 9, right: 9 }).fontSize(13)
+                .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+                .focusOnTouch(false).enabled(this.line.length > 0 && !this.waiting)
+                .accessibilityText($r('app.string.mobile_terminal_newline_accessibility'))
+                .onClick((): void => { this.insertNewline(tabId); })
+            }
+          }
+        }.layoutWeight(1).height(32).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
       }
     }.width('100%').height(32)
   }
 
   @Builder
   TerminalComposer(tabId: string) {
-    if (this.canWrite && !this.editingId && (this.hostId || this.line.length)) {
+    if (this.canWrite && !this.editingId && (this.hostId || this.line.length || this.historyKeysVisible(tabId))) {
       this.TerminalKeys(tabId)
     }
     Row({ space: 8 }) {
@@ -1268,7 +1365,10 @@ export struct MobileTerminalPanel {
           .padding({ left: 12, right: 12, top: 8, bottom: 8 })
           .enabled(this.canWrite && !this.waiting)
           .enterKeyType(this.draftMultiline() ? EnterKeyType.NEW_LINE : EnterKeyType.Send)
-          .onChange((value: string): void => { this.setDraft(tabId, value); })
+          .onChange((value: string, previewText?: PreviewText): void => {
+            this.onDraftChanged(tabId, value, previewText);
+          })
+          .onKeyPreIme((event: KeyEvent): boolean => this.handleDraftKey(tabId, event))
           .onSubmit((): void => { this.submit(tabId); })
       } else {
         TextInput({ text: this.line, controller: this.editor, placeholder: $r('app.string.mobile_terminal_placeholder') })

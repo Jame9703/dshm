@@ -780,6 +780,114 @@ async function check(source) {
     assert.deepEqual(opened,[['dir/a#3.txt','a#3.txt',1]]);
     assert.equal(state.retryFileOpen,undefined);
   }
+  async function replayFail(previewOnly = false) {
+    const {state,resolvers,opened}=delivery();
+    const opens=[], saved=[], flushed=[];
+    Object.assign(state,{cachedEntries:[entry],pendingSheetVisible:false,
+      flushSnapshotNow(){flushed.push(1);},
+      saveWorkspaceOriginal:async()=>{saved.push(1);}});
+    state.hub.closeFilePreview=()=>{
+      state.snap.fileError='';state.snap.filePreview=undefined;state.snap.fileLoading=false;
+    };
+    state.hub.openFile=(p,name,line)=>{
+      assert.deepEqual([p,name,line],['dir/a#3.txt','a#3.txt',1]);
+      opened.push([p,name,line]);
+      return new Promise(resolve=>opens.push(resolve));
+    };
+    const h={state,resolvers,opened,opens,saved,flushed};
+    if(previewOnly)state.deliverableLocateAction(entry,true)(path);
+    else state.deliverableFileAction(entry)(path,'save');
+    assert.equal(resolvers.length,1,'first open locates before preview');
+    resolvers[0](true);
+    await new Promise(setImmediate);
+    assert.equal(opens.length,1,'first open reads after locate');
+    state.snap.fileError='missing';
+    state.snap.filePreview={path:'dir/a#3.txt',name:'a#3.txt',note:'missing'};
+    opens[0]();
+    await new Promise(setImmediate);
+    assert.equal(saved.length,0,'failed first open must not save');
+    assert.equal(typeof state.retryFileOpen,'function');
+    assert.equal(state.retryFileName,'a#3.txt');
+    return h;
+  }
+  {
+    const h=await replayFail();
+    const retry=h.state.retryFileOpen;
+    retry(); retry();
+    assert.equal(h.resolvers.length,2,'retry reopens exactly once');
+    h.resolvers[1](true);
+    await new Promise(setImmediate);
+    assert.equal(h.opens.length,2,'retry reads once');
+    h.state.snap.fileError='';
+    h.state.snap.filePreview={path:'dir/a#3.txt',name:'a#3.txt',note:''};
+    h.opens[1]();
+    await new Promise(setImmediate);
+    assert.equal(h.saved.length,1,'retry success saves original exactly once');
+    assert.equal(h.flushed.length,1,'save intent flushes snapshot once');
+    assert.equal(h.state.retryFileOpen,undefined);
+    retry();
+    await new Promise(setImmediate);
+    assert.equal(h.resolvers.length,2,'stale retry cannot reopen after success');
+    assert.equal(h.opens.length,2);
+    assert.equal(h.saved.length,1,'stale retry cannot save again');
+  }
+  {
+    const h=await replayFail(true);
+    const retry=h.state.retryFileOpen;
+    retry(); retry();
+    assert.equal(h.resolvers.length,2,'plain preview retry reopens once');
+    h.resolvers[1](true);
+    await new Promise(setImmediate);
+    assert.equal(h.opens.length,2);
+    h.state.snap.fileError='';
+    h.state.snap.filePreview={path:'dir/a#3.txt',name:'a#3.txt',note:''};
+    h.opens[1]();
+    await new Promise(setImmediate);
+    assert.equal(h.saved.length,0,'plain preview retry must not save');
+    assert.equal(h.flushed.length,0,'plain preview retry must not flush for save');
+    assert.equal(h.state.retryFileOpen,undefined);
+  }
+  for(const [label,mutate] of [
+    ['switch session', h=>{h.state.composerKey='A:2';h.state.composerSession='2';h.state.snap.selectedSessionId='2';}],
+    ['close sheet', h=>{h.state.sheet='';h.state.featureSheetVisible=false;h.state.sheetDismissing=true;
+      h.state.fileOpenTicket++;h.state.retryFileOpen=undefined;h.state.retryFileName='';}],
+    ['sheet hidden', h=>{h.state.featureSheetVisible=false;}],
+    ['sheet dismissing', h=>{h.state.sheetDismissing=true;}],
+    ['background', h=>{h.state.appForegroundActive=false;}],
+    ['pending sheet', h=>{h.state.pendingSheetVisible=true;}],
+    ['stale ticket', h=>{h.state.fileOpenTicket++;}],
+    ['removed deliverable', h=>{h.state.cachedEntries=[];}],
+  ]) {
+    const h=await replayFail();
+    const retry=h.state.retryFileOpen;
+    mutate(h);
+    retry();
+    await new Promise(setImmediate);
+    assert.equal(h.resolvers.length,1,label+' retry must not reopen');
+    assert.equal(h.opens.length,1,label+' retry must not read');
+    assert.equal(h.saved.length,0,label+' retry must not save');
+  }
+  for(const [label,mutate] of [
+    ['switch session', h=>{h.state.composerKey='A:2';h.state.composerSession='2';h.state.snap.selectedSessionId='2';}],
+    ['close sheet', h=>{h.state.sheet='';h.state.featureSheetVisible=false;h.state.sheetDismissing=true;}],
+    ['background', h=>{h.state.appForegroundActive=false;}],
+    ['pending sheet', h=>{h.state.pendingSheetVisible=true;}],
+  ]) {
+    const h=await replayFail();
+    const retry=h.state.retryFileOpen;
+    retry();
+    assert.equal(h.resolvers.length,2);
+    h.resolvers[1](true);
+    await new Promise(setImmediate);
+    assert.equal(h.opens.length,2);
+    mutate(h);
+    h.state.snap.fileError='';
+    h.state.snap.filePreview={path:'dir/a#3.txt',name:'a#3.txt',note:''};
+    h.opens[1]();
+    await new Promise(setImmediate);
+    assert.equal(h.saved.length,0,label+' stale retry completion must not save');
+    assert.equal(h.flushed.length,0,label+' stale retry must not flush for save');
+  }
   const list = [];
   flattenVisible([{name:'dir',path:'dir',kind:'directory', loaded:true, children:[
     {name:'A b.md',path:'dir/A b.md',kind:'file',children:[]}
@@ -1068,6 +1176,9 @@ if (process.argv.includes('--self-test')) {
     ['!this.sessionInput.text.trim() && !this.chosenCommands','!this.chosenCommands'],
     ['seq !== this.snap.retryFailureSeq','false'],
     ['current.y - y +','0 +'],
+    ['this.openFilesSheet(link, previewCurrent, save)', 'this.openFilesSheet(link, previewCurrent)'],
+    ["if (save && this.sheet === 'files'", "if (this.sheet === 'files'"],
+    ["if (this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing ||", "if (this.sheet !== 'files' || this.sheetDismissing ||"],
   ]) {
     const mutant = shell.replace(from,to);
     assert.notEqual(mutant, shell, from);

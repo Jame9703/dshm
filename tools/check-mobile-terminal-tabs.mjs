@@ -148,6 +148,8 @@ function makeSandbox(instances) {
       this.browsingValue = false;
       this.historyUpValue = undefined;
       this.historyDownValue = undefined;
+      this.historyUpArgs = [];
+      this.historyDownArgs = [];
       this.renameHandler = undefined;
       instances.push(this);
     }
@@ -165,8 +167,18 @@ function makeSandbox(instances) {
     async sendScript(text) { this.scriptCalls.push(text); }
     reconnect() { this.reconnectCalls++; }
     clearScreen() { this.text = ''; this.emit(); }
-    historyUp() { return this.historyUpValue; }
-    historyDown() { return this.historyDownValue; }
+    historyUp(currentLine) {
+      this.historyUpArgs.push(currentLine);
+      if (this.historyUpValue === undefined) return undefined;
+      this.browsingValue = true;
+      return this.historyUpValue;
+    }
+    historyDown() {
+      this.historyDownArgs.push(true);
+      if (this.historyDownValue === undefined) return undefined;
+      this.browsingValue = false;
+      return this.historyDownValue;
+    }
     async rename(value) {
       this.renameCalls.push(value);
       if (this.renameHandler !== undefined) return await this.renameHandler(value);
@@ -203,6 +215,8 @@ function makeSandbox(instances) {
     Edge: { Bottom: 'bottom' },
     ScrollSource: { DRAG: 0, FLING: 1, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, OTHER_USER_INPUT: 3, SCROLLER: 6 },
     ScrollAlign: { AUTO: 'AUTO', START: 'START', CENTER: 'CENTER', END: 'END' },
+    KeyCode: { KEYCODE_DPAD_UP: 2012, KEYCODE_DPAD_DOWN: 2013 },
+    KeyType: { Down: 0, Up: 1 },
     $r: name => name,
     getContext: () => ({}),
     localizedOr: (_ctx, _id, fallback) => fallback,
@@ -231,6 +245,10 @@ function makePanel(Harness) {
   h.directory = '';
   h.line = '';
   h.multiEditor = { getCaretOffset: () => ({ index: 0 }), caretPosition: () => {} };
+  h.editor = { getCaretOffset: () => ({ index: 0 }), caretPosition: () => {} };
+  h.recallToken = 0;
+  h.draftVersion = 0;
+  h.composing = false;
   h.canWrite = false;
   h.waiting = false;
   h.historyCount = 0;
@@ -1493,6 +1511,202 @@ async function runLogic(source) {
     assert.equal(c1.scriptCalls.length, c1Scripts + 1);
     h.release();
   }
+
+  // 本地手动终端：编辑键行历史快捷、草稿往返、光标末尾与切标签/续编防串写。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.hostId = '';
+    h.handleAction();
+    await settle();
+    const first = h.tabs[0];
+    const c1 = first.client;
+    c1.emitReady('ready');
+    let caret = 2;
+    const caretWrites = [];
+    h.multiEditor = {
+      getCaretOffset: () => ({ index: caret }),
+      caretPosition: (value) => { caret = value; caretWrites.push(value); }
+    };
+    h.tabScrollFrames.length = 0;
+    const takeFrames = () => {
+      const frames = h.tabScrollFrames.slice();
+      h.tabScrollFrames.length = 0;
+      return frames;
+    };
+    h.setDraft(first.id, 'draft keep');
+    assert.equal(h.historyKeysVisible(first.id), false, 'history keys hidden without history');
+    c1.historyCountValue = 2;
+    c1.browsingValue = false;
+    c1.emitReady('ready two');
+    assert.equal(h.historyCount, 2);
+    assert.equal(h.historyKeysVisible(first.id), true, 'history keys shown with history');
+    assert.equal(h.canRecallPrevious(first.id), true);
+    assert.equal(h.canRecallNext(first.id), false, 'down disabled before browsing');
+    const sends = c1.sendCalls.length;
+    const scripts = c1.scriptCalls.length;
+    c1.historyUpValue = 'echo previous command';
+    h.recallPrevious(first.id);
+    assert.equal(h.line, 'echo previous command', 'up fills previous command');
+    assert.equal(first.line, 'echo previous command');
+    assert.deepEqual(c1.historyUpArgs, ['draft keep'], 'up hands current draft for restoration');
+    assert.equal(h.browsing, true, 'browsing state follows client');
+    assert.equal(h.canRecallNext(first.id), true, 'down enabled while browsing');
+    const upFrames = takeFrames();
+    assert.equal(caretWrites.length, 0, 'caret waits for next frame');
+    for (const frame of upFrames) frame.onFrame(0);
+    assert.equal(caret, 'echo previous command'.length, 'history fill moves caret to end');
+    assert.equal(caretWrites.length, 1);
+    assert.equal(c1.sendCalls.length, sends, 'history shortcut never sends');
+    assert.equal(c1.scriptCalls.length, scripts, 'history shortcut never runs script');
+    c1.historyDownValue = 'draft keep';
+    c1.browsingValue = true;
+    h.recallNext(first.id);
+    assert.equal(h.line, 'draft keep', 'down restores original draft');
+    assert.equal(first.line, 'draft keep');
+    assert.equal(h.browsing, false, 'leaving history clears browsing state');
+    for (const frame of takeFrames()) frame.onFrame(0);
+    assert.equal(caret, 'draft keep'.length, 'restored draft caret at end');
+    assert.equal(c1.sendCalls.length, sends, 'draft restoration never sends');
+
+    c1.historyUpValue = 'echo stale place';
+    h.recallPrevious(first.id);
+    const staleTabFrames = takeFrames();
+    h.startTerminal();
+    await settle();
+    assert.equal(h.activeId, h.tabs[1].id);
+    h.tabScrollFrames.length = 0;
+    const beforeStale = caretWrites.length;
+    for (const frame of staleTabFrames) frame.onFrame(0);
+    assert.equal(caretWrites.length, beforeStale, 'late caret must not write after tab switch');
+    h.selectTab(first.id);
+    h.tabScrollFrames.length = 0;
+    h.setDraft(first.id, 'draft for stale click');
+    c1.historyUpValue = 'should stay';
+    h.recallPrevious(h.tabs[1].id);
+    assert.equal(h.line, 'draft for stale click', 'stale history button ignored');
+    assert.equal(takeFrames().length, 0, 'stale history click schedules nothing');
+
+    c1.historyUpValue = 'echo recalled';
+    h.recallPrevious(first.id);
+    const continuationFrames = takeFrames();
+    assert.equal(h.line, 'echo recalled');
+    h.onDraftChanged(first.id, 'echo recalled more', undefined);
+    h.onDraftChanged(first.id, 'echo recalled', undefined);
+    const beforeEdit = caretWrites.length;
+    for (const frame of continuationFrames) frame.onFrame(0);
+    assert.equal(caretWrites.length, beforeEdit, 'late caret must ignore user edits');
+
+    h.setDraft(first.id, 'draft next');
+    c1.historyUpValue = 'echo first';
+    h.recallPrevious(first.id);
+    const olderFrames = takeFrames();
+    c1.historyUpValue = 'echo second';
+    h.recallPrevious(first.id);
+    const newerFrames = takeFrames();
+    for (const frame of olderFrames) frame.onFrame(0);
+    assert.equal(caretWrites.length, beforeEdit, 'superseded recall frame ignored');
+    for (const frame of newerFrames) frame.onFrame(0);
+    assert.equal(caret, 'echo second'.length, 'latest recall sets caret');
+    h.release();
+  }
+
+  // 本地手动终端：物理键盘单行无修饰上下键回看，不动多行/IME/远程/代理且不发送。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.hostId = '';
+    h.handleAction();
+    await settle();
+    const tab = h.tabs[0];
+    const client = tab.client;
+    client.historyCountValue = 1;
+    client.browsingValue = false;
+    client.emitReady('ready');
+    let caret = 0;
+    const caretWrites = [];
+    h.multiEditor = {
+      getCaretOffset: () => ({ index: caret }),
+      caretPosition: (value) => { caret = value; caretWrites.push(value); }
+    };
+    h.tabScrollFrames.length = 0;
+    const takeFrames = () => {
+      const frames = h.tabScrollFrames.slice();
+      h.tabScrollFrames.length = 0;
+      return frames;
+    };
+    const key = (type, keyCode, modifiers, metaKey) => ({
+      type, keyCode, keyText: '', keySource: 0, deviceId: 0, metaKey: metaKey ?? 0, timestamp: 0,
+      intentionCode: 0, stopPropagation: () => {},
+      getModifierKeyState: names => names.some(name => (modifiers ?? []).includes(name))
+    });
+    const up = (modifiers, metaKey, type = 0) => key(type, 2012, modifiers, metaKey);
+    const down = (modifiers) => key(0, 2013, modifiers, 0);
+    h.setDraft(tab.id, 'draft keyboard');
+    assert.equal(h.handleDraftKey(tab.id, up([], 0, 1)), false, 'key up is not consumed');
+    assert.equal(h.line, 'draft keyboard');
+    assert.equal(client.historyUpArgs.length, 0, 'key up must not recall');
+    assert.equal(h.handleDraftKey(tab.id, up(['Shift'])), false, 'modified up ignored');
+    assert.equal(h.handleDraftKey(tab.id, up(['Alt'])), false, 'alt up ignored');
+    assert.equal(h.handleDraftKey(tab.id, up(['Ctrl'])), false, 'ctrl up ignored');
+    assert.equal(h.handleDraftKey(tab.id, up([], 1)), false, 'meta-modified up ignored');
+    assert.equal(h.line, 'draft keyboard', 'modified keys keep draft');
+    assert.equal(client.historyUpArgs.length, 0);
+    h.setDraft(tab.id, 'line one\nline two');
+    assert.equal(h.handleDraftKey(tab.id, up([], 0)), false, 'multiline draft keeps arrow keys');
+    assert.equal(h.line, 'line one\nline two', 'multiline draft untouched');
+    assert.equal(client.historyUpArgs.length, 0);
+    h.setDraft(tab.id, 'ni');
+    h.onDraftChanged(tab.id, 'ni', { offset: 0, value: 'ni' });
+    assert.equal(h.composing, true, 'preview text marks IME pre-edit');
+    assert.equal(h.handleDraftKey(tab.id, up([], 0)), false, 'IME pre-edit keeps arrow keys');
+    assert.equal(h.line, 'ni', 'IME pre-edit draft untouched');
+    assert.equal(client.historyUpArgs.length, 0);
+    assert.equal(h.handleDraftKey(tab.id, down([])), false, 'down ignored when not browsing');
+    h.onDraftChanged(tab.id, '你', undefined);
+    assert.equal(h.composing, false, 'committed IME text ends pre-edit');
+    h.setDraft(tab.id, 'draft keyboard');
+    client.historyUpValue = 'ls -la';
+    client.browsingValue = false;
+    assert.equal(h.handleDraftKey(tab.id, up([], 0)), true, 'plain up recalls history');
+    assert.equal(h.line, 'ls -la', 'physical up fills history');
+    assert.equal(tab.line, 'ls -la');
+    assert.equal(client.browsingValue, true);
+    assert.deepEqual(client.historyUpArgs, ['draft keyboard'], 'physical up preserves draft');
+    for (const frame of takeFrames()) frame.onFrame(0);
+    assert.equal(caret, 'ls -la'.length, 'physical recall moves caret to end');
+    assert.equal(client.sendCalls.length, 0, 'physical recall never sends');
+    assert.equal(client.scriptCalls.length, 0, 'physical recall never runs script');
+    assert.equal(tab.submitted, '', 'physical recall never marks submitted');
+    client.historyDownValue = 'draft keyboard';
+    assert.equal(h.handleDraftKey(tab.id, down([])), true, 'plain down restores draft while browsing');
+    assert.equal(h.line, 'draft keyboard', 'physical down restores draft');
+    for (const frame of takeFrames()) frame.onFrame(0);
+    assert.equal(caret, 'draft keyboard'.length, 'restored physical draft caret at end');
+    assert.equal(client.sendCalls.length, 0, 'physical down never sends');
+
+    h.setDraft(tab.id, 'remote draft');
+    client.historyUpValue = 'remote history';
+    client.historyCountValue = 1;
+    h.hostId = 'remote';
+    h.tabScrollFrames.length = 0;
+    assert.equal(h.handleDraftKey(tab.id, up([], 0)), false, 'remote tab ignores history arrows');
+    assert.equal(h.line, 'remote draft', 'remote draft untouched');
+    h.hostId = '';
+    tab.agentId = 'agent-1';
+    assert.equal(h.handleDraftKey(tab.id, up([], 0)), false, 'agent tab ignores history arrows');
+    assert.equal(h.line, 'remote draft', 'agent draft untouched');
+    assert.equal(takeFrames().length, 0, 'blocked history arrows schedule nothing');
+    tab.agentId = '';
+    client.historyCountValue = 0;
+    client.emit();
+    assert.equal(h.historyCount, 0);
+    h.setDraft(tab.id, 'no history');
+    assert.equal(h.handleDraftKey(tab.id, up([], 0)), false, 'up without history keeps native behavior');
+    assert.equal(h.line, 'no history', 'empty history draft untouched');
+    assert.equal(client.sendCalls.length, 0, 'history keys never send');
+    h.release();
+  }
 }
 
 function verifyStatic(source, table) {
@@ -1598,6 +1812,10 @@ function verifyStatic(source, table) {
   assert.match(composer, /\.onClick\(\(\): void => \{ this\.runAction\(tabId\); \}\)/, 'run button uses runAction with tab id');
   assert.doesNotMatch(composer, /\.onClick\(\(\): void => \{ this\.submit\(tabId\); \}\)/, 'run button must not bypass runAction');
   assert.match(composer, /this\.runLabel\(tabId\)/, 'run label keyed by tab');
+  assert.match(composer, /\.onChange\(\(value: string, previewText\?: PreviewText\): void => \{\s*this\.onDraftChanged\(tabId, value, previewText\);\s*\}\)/,
+    'local draft callback tracks IME preview');
+  assert.equal((composer.match(/\.onKeyPreIme\(\(event: KeyEvent\): boolean => this\.handleDraftKey\(tabId, event\)\)/g) ?? []).length, 1,
+    'only local composer handles hardware history keys');
   const runAction = sliceBlock(source, 'private runAction(tabId: string): void');
   assert.match(runAction, /this\.deliver\(tabId, this\.localManual\(tabId\) && this\.draftMultiline\(\)\)/,
     'run button routes multiline local drafts to script delivery');
@@ -1641,6 +1859,36 @@ function verifyStatic(source, table) {
   assert.doesNotMatch(statusBlock, /mobile-terminal-refresh|RefreshTerminal/, 'main status keeps only resume/reconnect');
   assert.ok(statusBlock.includes('this.resumeOutput()'), 'reading view keeps jump-to-latest in status row');
   assert.ok(statusBlock.includes('this.reconnectAction(this.activeTab())'), 'disconnected states keep reconnect in status row');
+  assert.ok(composer.includes('(this.hostId || this.line.length || this.historyKeysVisible(tabId))'),
+    'history keys remain reachable after run clears the draft');
+  const keysBlock = sliceBlock(source, 'TerminalKeys(tabId: string) {');
+  assert.match(keysBlock, /if \(this\.historyKeysVisible\(tabId\)\) \{/, 'history keys only rendered when useful');
+  assert.match(keysBlock, /Button\('↑'\)/, 'up history key present');
+  assert.match(keysBlock, /Button\('↓'\)/, 'down history key present');
+  assert.match(keysBlock, /accessibilityText\(\$r\('app\.string\.mobile_terminal_prev_accessibility'\)\)/, 'up history accessibility');
+  assert.match(keysBlock, /accessibilityText\(\$r\('app\.string\.mobile_terminal_next_accessibility'\)\)/, 'down history accessibility');
+  assert.match(keysBlock, /\.enabled\(this\.canRecallPrevious\(tabId\)\)/, 'up history disabled state');
+  assert.match(keysBlock, /\.enabled\(this\.canRecallNext\(tabId\)\)/, 'down history disabled state');
+  assert.match(keysBlock, /\.opacity\(this\.canRecallPrevious\(tabId\) \? 1 : 0\.4\)/, 'up history disabled opacity');
+  assert.match(keysBlock, /\.opacity\(this\.canRecallNext\(tabId\) \? 1 : 0\.4\)/, 'down history disabled opacity');
+  assert.match(keysBlock, /this\.recallPrevious\(tabId\)/, 'history key recalls previous');
+  assert.match(keysBlock, /this\.recallNext\(tabId\)/, 'history key recalls next');
+  assert.equal((keysBlock.match(/scrollable\(ScrollDirection\.Horizontal\)/g) ?? []).length, 2,
+    'remote and local key rows scroll horizontally to avoid squeeze');
+  assert.doesNotMatch(keysBlock, /layoutWeight\(key === 'clear'/, 'local edit keys no longer squeeze by weights');
+  const recallCaret = sliceBlock(source, 'private scheduleRecallCaret(tabId: string, value: string): void {');
+  assert.match(recallCaret, /token !== this\.recallToken/, 'caret frame ignores superseded recall');
+  assert.match(recallCaret, /version !== this\.draftVersion/, 'caret frame ignores user edits');
+  assert.match(recallCaret, /this\.activeId !== tabId/, 'caret frame ignores tab switch');
+  assert.match(recallCaret, /this\.line !== value/, 'caret frame matches recalled text');
+  assert.match(recallCaret, /this\.multiEditor\.caretPosition\(value\.length\)/, 'caret placed at recalled end');
+  const draftKey = sliceBlock(source, 'private handleDraftKey(tabId: string, event: KeyEvent): boolean {');
+  assert.match(draftKey, /event\.type !== KeyType\.Down/, 'history keys only on key down');
+  assert.match(draftKey, /this\.composing \|\| this\.draftMultiline\(\) \|\| this\.draftKeyHasModifier\(event\)/,
+    'history keys skip IME pre-edit, multiline and modified keys');
+  assert.match(draftKey, /KeyCode\.KEYCODE_DPAD_UP/, 'hardware up handled');
+  assert.match(draftKey, /KeyCode\.KEYCODE_DPAD_DOWN/, 'hardware down handled');
+  assert.doesNotMatch(draftKey, /submit\(|deliver\(|send\(|sendScript\(/, 'history keys never send');
   assert.match(source, /if \(this\.showHistoryToolbar\(\) && \(this\.historyCount > 0 \|\| this\.browsing\)\) \{/, 'history navigation only rendered when useful');
   assert.ok(options.includes('$r(\'app.string.mobile_terminal_prev\')') && options.includes('$r(\'app.string.mobile_terminal_next\')'), 'history navigation lives in more page');
   assert.match(sliceBlock(source, 'private showHistoryToolbar()'),
@@ -1717,6 +1965,17 @@ async function main() {
     const buttonBypass = panel.replace('.onClick((): void => { this.runAction(tabId); })', '.onClick((): void => { this.submit(tabId); })');
     assert.notEqual(buttonBypass, panel);
     assert.throws(() => verifyStatic(buttonBypass, resources), /run button uses runAction/);
+    const noComposing = panel.replace('if (this.composing || this.draftMultiline() || this.draftKeyHasModifier(event)) return false;',
+      'if (this.draftMultiline() || this.draftKeyHasModifier(event)) return false;');
+    assert.notEqual(noComposing, panel);
+    await assert.rejects(runLogic(noComposing), /IME pre-edit keeps arrow keys/);
+    const noMultiline = panel.replace('if (this.composing || this.draftMultiline() || this.draftKeyHasModifier(event)) return false;',
+      'if (this.composing || this.draftKeyHasModifier(event)) return false;');
+    assert.notEqual(noMultiline, panel);
+    await assert.rejects(runLogic(noMultiline), /multiline draft keeps arrow keys/);
+    const noDraftVersion = panel.replace('version !== this.draftVersion || ', '');
+    assert.notEqual(noDraftVersion, panel);
+    await assert.rejects(runLogic(noDraftVersion), /late caret must ignore user edits/);
   }
   console.log('PASS mobile terminal tabs: manual open, up to 8 tabs, switch/ack isolation, rename states, close retry, release, tab reveal and status toolbar');
 }

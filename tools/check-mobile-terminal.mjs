@@ -1685,13 +1685,13 @@ for (const name of ['prev', 'next', 'clear']) {
   assert.ok(resources.some(row => row.name === 'mobile_terminal_' + name + '_accessibility' && row.value), name);
   assert.match(panel, new RegExp("accessibilityText\\(\\$r\\('app\\.string\\.mobile_terminal_" + name + "_accessibility'\\)\\)"));
 }
-const recallBodies = [...panel.matchAll(/private (recallPrevious|recallNext|clearDisplay)\(\): void \{([\s\S]*?)\n  \}/g)];
+const recallBodies = [...panel.matchAll(/private (recallPrevious|recallNext|clearDisplay)\((?:tabId\?: string)?\): void \{([\s\S]*?)\n  \}/g)];
 assert.equal(recallBodies.length, 3);
 for (const [, name, body] of recallBodies) {
   assert.ok(!/\.send\(|stream|terminal\//.test(body), name + ' must stay local');
 }
-assert.match(panel, /private recallPrevious\(\): void \{[\s\S]*?historyUp\(this\.line\)[\s\S]*?\n  \}/);
-assert.match(panel, /private recallNext\(\): void \{[\s\S]*?historyDown\(\)[\s\S]*?\n  \}/);
+assert.match(panel, /private recallPrevious\(tabId\?: string\): void \{[\s\S]*?historyUp\(this\.line\)[\s\S]*?\n  \}/);
+assert.match(panel, /private recallNext\(tabId\?: string\): void \{[\s\S]*?historyDown\(\)[\s\S]*?\n  \}/);
 assert.match(panel, /private clearDisplay\(\): void \{[\s\S]*?clearScreen\(\)[\s\S]*?\n  \}/);
 assert.match(panel, /systemMaterial\(actionButtonMaterial\(this\.canStart\(\) \? accentTint\(\) : dangerTint\(\)\)\)/,
   'bottom immersive button retained');
