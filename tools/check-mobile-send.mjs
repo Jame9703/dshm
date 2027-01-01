@@ -12,7 +12,14 @@ const mobile = read('phone/src/main/ets/mobile/MobileShell.ets');
 const referenceEditor = read('phone/src/main/ets/mobile/MobileReferenceEditor.ets');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
 const helpers = read('phone/src/main/ets/mobile/MobileHelpers.ets');
+const quotedMessage = read('phone/src/main/ets/mobile/MobileQuotedMessage.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
+class MenuItemId {
+  constructor(key) { this.key = key; }
+  static of(key) { return new MenuItemId(key); }
+  equals(item) { return !!item && item.key === this.key; }
+}
+MenuItemId.COPY = MenuItemId.of('copy');
 const addMenuStrings = JSON.parse(read('phone/src/main/resources/base/element/mobile_add_menu.json')).string;
 const stringResource = name => {
   const value = addMenuStrings.find(item => item.name === name)?.value;
@@ -31,7 +38,8 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
   const text = shellSource.match(/^class MobileTextDraft [\s\S]*?^\}/m)?.[0];
   const home = shellSource.match(/^class MobileHomeDraft [\s\S]*?^\}/m)?.[0];
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
-  assert.ok(text && home && actionError, 'missing draft classes or actionError');
+  const quoteCheck = quotedMessage.match(/^export (function hasMessageQuote\([\s\S]*?^\})/m)?.[1];
+  assert.ok(text && home && actionError && quoteCheck, 'missing draft classes, actionError or hasMessageQuote');
   const shellMethodNames = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret',
     'measureConversationEditorHeight', 'onConversationEditorAppear', 'composerSelectionSink', 'applyComposerSelection',
     'conversationEditorVisibleLines', 'conversationEditorMaxExtraHeight', 'conversationEditorExtraHeight', 'conversationEditorHeight',
@@ -46,7 +54,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     'suggestionContextCurrent', 'slashSuggestionContextCurrent', 'requestSlashSuggestions',
     'browseReference', 'requestReferenceSuggestions', 'refreshSuggestionsOnDraft',
     'findSuggestionCommand', 'pickSuggestion', 'isAvailableSkillToken',
-    'safeWorkspaceDocument', 'documentPrompt', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
+    'safeWorkspaceDocument', 'documentPrompt', 'userSelectionMenu', 'userMessageActions', 'sendDraft', 'showSendFailure', 'homeCanSend',
     'stillSendingHome', 'quickSend', 'submitHome', 'submitHomeGoal', 'clearHomeGoal', 'releaseHistoryImage', 'dismissHistoryImage'];
   const shellMap = new Map();
   const fixtureSkip = new Set(['flushSnapshotNow', 'beginDetailOpen', 'closeSheet', 'showSheet', 'openModelSheet',
@@ -77,13 +85,13 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
   assert.equal(composerConsts.length, 5, 'missing composer editor constants');
   const referenceEditorSource = editorSource.replace(/^export /gm, '');
   const masking = read('phone/src/main/ets/mobile/MobileSecretDisplay.ets').replaceAll('export ', '');
-  const source = [masking, suggestionConsts.join('\n'), composerConsts.join('\n'), referenceEditorSource, suggestionQuery, text, home, actionError, ...commandWire, documentPath,
+  const source = [masking, quoteCheck, suggestionConsts.join('\n'), composerConsts.join('\n'), referenceEditorSource, suggestionQuery, text, home, actionError, ...commandWire, documentPath,
     'class Shell {', ...shellMethods, '}', 'class Hub {', ...hubMethods, '}', '({ Shell, Hub, MobileTextDraft, MobileHomeDraft })'].join('\n');
   let sequence = 0;
   return runInNewContext(stripTypeScriptTypes(source), {
     copyMobileText:(ctx,text)=>ctx.recordCopy(text),
     util:{Base64Helper:class { async encodeToString(data){return Buffer.from(data).toString('base64');} }},
-    setTimeout, clearTimeout, COMPOSER_INPUT_ID_CONVERSATION: 'conversation',
+    setTimeout, clearTimeout, COMPOSER_INPUT_ID_CONVERSATION: 'conversation', TextMenuItemId: MenuItemId,
     ConversationFrame: class { constructor(callback) { this.callback = callback; } }, Light: { TEXT: '#fff' }, SessionActivity, getRecord, TAB_HOME: 'home', HubPhase: { LIVE: 'live' }, PromptMode: { QUEUE: 'queue', STEER: 'steer' },
     SESSION_CREATE_ENDPOINT: 'create', SESSION_LIST_ENDPOINT: 'list', SESSION_PROMPT_ENDPOINT: 'prompt',
     GOALS_GET_ENDPOINT: 'getGoal', GOALS_CREATE_ENDPOINT: 'goal', goalTextFromReply: x => x?.objective,
@@ -1043,6 +1051,199 @@ async function verify(shellSource, hubSource) {
     await late;
     assert.equal(ui.sessionInput.text, '', 'late reuse must never fill B');
     assert.equal(events('prompt').length, 0, 'message reuse never auto sends');
+  }
+
+  {
+    const menuFixture = () => {
+      const f = make();
+      const copied = [];
+      const frames = [];
+      f.ui.detailOpen = true;
+      f.ui.entriesReady = true;
+      f.ui.getUIContext = () => ({
+        recordCopy: value => copied.push(value),
+        postFrameCallback: frame => frames.push(frame),
+        getFocusController: () => ({ requestFocus() {} }),
+        getPromptAction: () => ({ showToast() {} })
+      });
+      return { ...f, copied, frames };
+    };
+    const items = () => [
+      { id: MenuItemId.of('selectAll'), content: '全选' },
+      { id: MenuItemId.of('copy'), content: '复制' },
+      { id: MenuItemId.of('translate'), content: '翻译' }
+    ];
+    const keys = list => Array.from(list, item => item.id.key);
+    const find = (menu, key) => menu.find(item => item.id.key === key);
+    const range = (start, end) => ({ start, end });
+    const message = (body, id = 'm1', extra = {}) => ({ role: 'user', body, item: { id, humanPrompt: true }, ...extra });
+
+    {
+      const { ui, copied, events } = menuFixture();
+      const entry = message('第一行😀\n第二行🌿尾', 'multi');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('draft');
+      const options = ui.userSelectionMenu(entry);
+      const menu = options.onCreateMenu(items());
+      assert.deepEqual(keys(menu),
+        ['selectAll', 'copy', 'chat.reply.quote', 'chat.reply.reuse', 'chat.reply.copy', 'translate']);
+      assert.ok(menu.every(item => typeof item.content === 'string' && item.content.length > 0));
+      assert.equal(find(menu, 'copy').content, '复制', 'system selection COPY preserved');
+      assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.quote'), range(0, 11)), true);
+      const quoted = 'draft\n\n> 第一行😀\n> 第二行🌿\n\n';
+      assert.equal(ui.sessionInput.text, quoted, 'quote multiline emoji selection');
+      assert.equal(ui.sessionInput.caret, quoted.length);
+      copied.length = 0;
+      assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.copy'), range(0, 3)), true);
+      assert.deepEqual(copied, [entry.body], 'chat.reply.copy copies the whole original message');
+      ui.editSessionInput('原草稿');
+      const reuseMenu = options.onCreateMenu(items());
+      assert.equal(options.onMenuItemClick(find(reuseMenu, 'chat.reply.reuse'), range(0, 11)), true);
+      assert.equal(ui.sessionInput.text, '原草稿\n第一行😀\n第二行🌿', 'reuse multiline emoji selection');
+      ui.editSessionInput('');
+      const emptyQuote = options.onCreateMenu(items());
+      options.onMenuItemClick(find(emptyQuote, 'chat.reply.quote'), range(0, 2));
+      assert.equal(ui.sessionInput.text, '> 第一\n\n', 'quote into empty draft');
+      ui.editSessionInput('');
+      const emptyReuse = options.onCreateMenu(items());
+      options.onMenuItemClick(find(emptyReuse, 'chat.reply.reuse'), range(0, 2));
+      assert.equal(ui.sessionInput.text, '第一', 'reuse into empty draft');
+      assert.equal(events('prompt').length, 0, 'selection menu actions never auto send');
+    }
+
+    {
+      const { ui, copied } = menuFixture();
+      const entry = message('hello world', 'snap');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('before');
+      const options = ui.userSelectionMenu(entry);
+      ui.editSessionInput('after');
+      const menu = options.onCreateMenu(items());
+      assert.ok(find(menu, 'chat.reply.quote'), 'onCreateMenu snapshots current draft for quote');
+      assert.ok(find(menu, 'chat.reply.reuse'), 'onCreateMenu snapshots current draft for reuse');
+      ui.editSessionInput('changed');
+      assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.quote'), range(0, 5)), true);
+      assert.equal(ui.sessionInput.text, 'changed', 'stale menu draft blocks quote');
+      assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.reuse'), range(0, 5)), true);
+      assert.equal(ui.sessionInput.text, 'changed', 'stale menu draft blocks reuse');
+      assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.copy'), range(0, 5)), true);
+      assert.deepEqual(copied, [entry.body], 'stale menu draft still allows whole message copy');
+      const reopened = options.onCreateMenu(items());
+      assert.ok(find(reopened, 'chat.reply.quote'), 'edited draft can quote when menu reopens');
+      assert.equal(options.onMenuItemClick(find(reopened, 'chat.reply.quote'), range(0, 5)), true);
+      assert.equal(ui.sessionInput.text, 'changed\n\n> hello\n\n', 'reopened menu uses fresh draft snapshot');
+    }
+
+    {
+      const { ui, copied } = menuFixture();
+      const entry = message('a😀 \nb', 'bad');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('keep');
+      const options = ui.userSelectionMenu(entry);
+      const menu = options.onCreateMenu(items());
+      assert.ok(find(menu, 'chat.reply.quote'));
+      for (const [start, end, label] of [
+        [1, 2, 'split high surrogate'], [2, 3, 'split low surrogate'], [-1, 1, 'negative'],
+        [0, entry.body.length + 1, 'past end'], [2, 2, 'empty'], [3, 4, 'whitespace'],
+        [undefined, undefined, 'missing range']
+      ]) {
+        assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.quote'), { start, end }), true, label);
+        assert.equal(ui.sessionInput.text, 'keep', 'invalid selection quote noop ' + label);
+        assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.reuse'), { start, end }), true, label);
+        assert.equal(ui.sessionInput.text, 'keep', 'invalid selection reuse noop ' + label);
+      }
+      assert.equal(copied.length, 0, 'invalid selection never copies');
+      assert.equal(options.onMenuItemClick(find(menu, 'chat.reply.copy'), { start: 1, end: 2 }), true);
+      assert.deepEqual(copied, [entry.body], 'whole message copy ignores invalid selection');
+    }
+
+    {
+      const { ui, api, copied } = menuFixture();
+      const entry = message('hello world', 'plain');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('draft');
+      const options = ui.userSelectionMenu(entry);
+      const menu = options.onCreateMenu(items());
+      api.subagentReadOnly = true;
+      options.onMenuItemClick(find(menu, 'chat.reply.quote'), range(0, 5));
+      options.onMenuItemClick(find(menu, 'chat.reply.reuse'), range(0, 5));
+      assert.equal(ui.sessionInput.text, 'draft', 'read-only blocks open menu quote and reuse');
+      options.onMenuItemClick(find(menu, 'chat.reply.copy'), range(0, 5));
+      assert.deepEqual(copied, [entry.body], 'read-only open menu still copies whole message');
+      const readOnlyMenu = options.onCreateMenu(items());
+      assert.equal(find(readOnlyMenu, 'chat.reply.quote'), undefined, 'read-only hides quote');
+      assert.equal(find(readOnlyMenu, 'chat.reply.reuse'), undefined, 'read-only hides reuse');
+      assert.ok(find(readOnlyMenu, 'chat.reply.copy'), 'read-only keeps whole message copy');
+      api.subagentReadOnly = false;
+      const writableAgain = options.onCreateMenu(items());
+      assert.ok(find(writableAgain, 'chat.reply.quote'), 'writable draft exposes quote again');
+      api.archivedSessionIds = ['A'];
+      options.onMenuItemClick(find(menu, 'chat.reply.quote'), range(0, 5));
+      options.onMenuItemClick(find(menu, 'chat.reply.reuse'), range(0, 5));
+      assert.equal(ui.sessionInput.text, 'draft', 'archived blocks open menu quote and reuse');
+      const archivedMenu = options.onCreateMenu(items());
+      assert.equal(find(archivedMenu, 'chat.reply.quote'), undefined, 'archived hides quote');
+      assert.equal(find(archivedMenu, 'chat.reply.reuse'), undefined, 'archived hides reuse');
+      assert.ok(find(archivedMenu, 'chat.reply.copy'), 'archived keeps whole message copy');
+      api.archivedSessionIds = [];
+      const restoredMenu = options.onCreateMenu(items());
+      assert.ok(find(restoredMenu, 'chat.reply.quote'), 'restored session exposes quote');
+    }
+
+    {
+      const { ui, copied } = menuFixture();
+      const entry = message('https://name:FAKE@example.invalid', 'masked');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('draft');
+      const options = ui.userSelectionMenu(entry);
+      const menu = options.onCreateMenu(items());
+      assert.deepEqual(keys(menu), ['selectAll', 'copy', 'translate'], 'masked message has no custom selection actions');
+      for (const key of ['chat.reply.quote', 'chat.reply.reuse', 'chat.reply.copy']) {
+        options.onMenuItemClick({ id: MenuItemId.of(key), content: key }, range(0, 5));
+      }
+      assert.equal(ui.sessionInput.text, 'draft', 'masked selection never edits draft');
+      assert.equal(copied.length, 0, 'masked selection never exposes raw body');
+    }
+
+    {
+      const { ui } = menuFixture();
+      const entry = message('hello', 'sys');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('draft');
+      const options = ui.userSelectionMenu(entry);
+      const menu = options.onCreateMenu(items());
+      const again = options.onCreateMenu([
+        ...items(),
+        { id: MenuItemId.of('chat.reply.quote'), content: '旧引用' },
+        { id: MenuItemId.of('chat.reply.reuse'), content: '旧添加' },
+        { id: MenuItemId.of('chat.reply.copy'), content: '旧复制' }
+      ]);
+      assert.deepEqual(keys(again), keys(menu), 'existing custom items are replaced, not duplicated');
+      const noCopy = options.onCreateMenu([{ id: MenuItemId.of('selectAll'), content: '全选' }]);
+      assert.deepEqual(keys(noCopy), ['selectAll'], 'no system COPY means no custom selection actions');
+    }
+
+    for (const [label, expire] of [
+      ['session switch', ({ ui, select }) => { select('B'); ui.editSessionInput('B draft'); }],
+      ['host switch', ({ ui, select, changeHost }) => { changeHost('remote'); select('A'); ui.editSessionInput('remote draft'); }]
+    ]) {
+      const f = menuFixture();
+      const { ui, copied } = f;
+      const entry = message('live body', 'live');
+      ui.cachedEntries = [entry];
+      ui.editSessionInput('A draft');
+      const options = ui.userSelectionMenu(entry);
+      const menu = options.onCreateMenu(items());
+      expire(f);
+      const current = ui.sessionInput.text;
+      options.onMenuItemClick(find(menu, 'chat.reply.quote'), range(0, 4));
+      options.onMenuItemClick(find(menu, 'chat.reply.reuse'), range(0, 4));
+      options.onMenuItemClick(find(menu, 'chat.reply.copy'), range(0, 4));
+      assert.equal(ui.sessionInput.text, current, label + ' never edits new draft');
+      assert.equal(copied.length, 0, label + ' blocks expired actions');
+      const expiredMenu = options.onCreateMenu(items());
+      assert.deepEqual(keys(expiredMenu), ['selectAll', 'copy', 'translate'], label + ' hides expired actions');
+    }
   }
 
   {

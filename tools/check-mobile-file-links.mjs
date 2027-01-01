@@ -30,8 +30,14 @@ const parseTex = mathExport('MobileTex','parseTex');
 const inlineTexText = mathExport('MobileInlineTex','inlineTexText');
 const math = read('phone/src/main/ets/mobile/MobileMarkdownMath.ets');
 
-function verify(links, component) {
-  component = markdownViewOf(component);
+function verify(links, viewSource) {
+  const helpersAt = viewSource.indexOf('/** 常见私有凭据');
+  const helpersEnd = viewSource.indexOf('interface MergedSpan {');
+  assert(helpersAt >= 0 && helpersEnd > helpersAt, '缺少链接展示或复制辅助函数');
+  const linkHelpers = viewSource.slice(helpersAt, helpersEnd).replaceAll('export ', '');
+  assert.match(linkHelpers, /function linkDisplayText\(/);
+  assert.match(linkHelpers, /function copyMobileText\(/);
+  const component = markdownViewOf(viewSource);
   assert.doesNotMatch(links, /openExternalUrl|openFile\(|fs\.|fileIo|sendPrompt|fetch\(/);
   assert.match(component, /if \(sp\.href\.length > 0 && this\.linkAvailable\(sp\.href\)\)/);
   assert.match(component, /\.onClick\(\(\) => \{\s*this\.openLink\(sp\.href\);\s*\}\)/);
@@ -42,13 +48,32 @@ function verify(links, component) {
   const clickAt = component.indexOf('\n  private linkAvailable(') + 1;
   assert(clickAt > 0, '缺少 linkAvailable 方法');
   const click = component.slice(clickAt, component.lastIndexOf('\n}'));
-  const code = [json, web, model.slice(model.indexOf('function span(')), links, math, 'class View {', methods, click, '}',
-    '({ View, resolveMobileFileLink, resolveToolFileLink, repairMobileLinkTargets })'].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
-  const external = [], opened = [];
+  const code = [json, web, model.slice(model.indexOf('function span(')), links, math, read('phone/src/main/ets/mobile/MobileSecretDisplay.ets'), linkHelpers,
+    'class View {', methods, click, '}',
+    '({ View, resolveMobileFileLink, resolveToolFileLink, repairMobileLinkTargets, linkDisplayText })'].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
+  const external = [], opened = [], dialogs = [], copied = [], toasts = [];
+  const material = { kind: 'dialogMaterial' };
+  const ui = {
+    showAlertDialog: options => { dialogs.push(options); },
+    getPromptAction: () => ({ showToast: options => { toasts.push(options.message); } })
+  };
   const api = runInNewContext(stripTypeScriptTypes(code), {
     parseTex, inlineTexText,
-    MdBlockKind, openExternalUrl: async url => { external.push(url); return true; }
+    MdBlockKind,
+    $r: key => key,
+    dialogMaterial: () => material,
+    copyText: value => {
+      copied.push(value);
+      return { then: callback => { callback(true); return { catch: () => {} }; } };
+    },
+    openExternalUrl: async url => { external.push(url); return true; }
   });
+  const viewAt = props => Object.assign(new api.View(), { getUIContext: () => ui }, props);
+  const dialogButton = (dialog, value) => {
+    const button = (dialog.buttons || []).find(item => item.value === value);
+    assert(button, '缺少菜单按钮 ' + value);
+    return button;
+  };
   const workspace = '/data/我的 工作区';
   const root = (href, dir = workspace) => api.resolveMobileFileLink(href, dir);
   const tool = (name, args, dir = workspace) => api.resolveToolFileLink(name, JSON.stringify(args), dir);
@@ -106,31 +131,109 @@ function verify(links, component) {
   for (const name of ['bash', 'shell', 'Read', 'cat', 'other.read', 'doc_search']) {
     assert.equal(tool(name, { file_path: 'a', path: 'b', command: 'cat a' }), undefined);
   }
-  const renderer = Object.assign(new api.View(), { workspace, streaming: false, onFileLink: target => opened.push(target) });
+  const renderer = viewAt({ workspace, streaming: false, onFileLink: target => opened.push(target) });
   const input = '[源码](./src/报告\\(v2\\).ts#L8) 和 [说明](docs/my (test).md:3) 与 [网页](https://example.test/a?x=1#b)';
   const spans = renderer.blocksFor(input)[0].spans.filter(s => s.href);
   assert.equal(spans.length, 3);
-  assert.equal(opened.length + external.length, 0, '渲染不能读取文件或打开网址');
+  assert.equal(opened.length + external.length + dialogs.length, 0, '渲染不能读取文件或打开网址');
   assert(renderer.linkAvailable(spans[0].href));
   renderer.openLink(spans[0].href);
   renderer.openLink(spans[1].href);
   assertTarget(opened[0], 'src/报告(v2).ts', 8);
   assertTarget(opened[1], 'docs/my (test).md', 3);
   assert.deepEqual(external, [], '本地路径不能送入外部链接处理器');
-  renderer.openLink(spans[2].href);
-  assert.deepEqual(external, ['https://example.test/a?x=1#b']);
+  assert.equal(dialogs.length, 0, '本地文件点击不能弹网页菜单');
+  const webHref = spans[2].href;
+  renderer.openLink(webHref);
+  assert.equal(dialogs.length, 1, '网页链接应先弹出确认菜单');
+  assert.equal(external.length, 0, '弹出菜单时不能直接打开浏览器');
+  const firstDialog = dialogs[0];
+  assert.equal(firstDialog.systemMaterial, material, '网页菜单应使用 dialogMaterial');
+  assert.equal(firstDialog.title, 'app.string.chat_link_open_title');
+  assert.equal(firstDialog.message, webHref);
+  assert.equal(firstDialog.autoCancel, true);
+  assert.equal(typeof firstDialog.cancel, 'function');
+  assert.equal(firstDialog.buttons.length, 3, '网页菜单应有取消、复制、浏览器三个按钮');
+  assert.deepEqual([...firstDialog.buttons.map(button => button.value)], [
+    'app.string.chat_link_open_cancel',
+    'app.string.chat_link_open_copy',
+    'app.string.chat_link_open_browser'
+  ]);
+  dialogButton(firstDialog, 'app.string.chat_link_open_cancel').action();
+  firstDialog.cancel();
+  assert.equal(external.length, 0, '取消菜单不能打开浏览器');
+  assert.equal(copied.length, 0, '取消菜单不应复制链接');
+  dialogButton(firstDialog, 'app.string.chat_link_open_copy').action();
+  assert.deepEqual(copied, [webHref], '复制应写入精确原始链接');
+  assert.equal(external.length, 0, '复制链接不能打开浏览器');
+  assert.equal(toasts.length, 1, '复制成功后应提示');
+  dialogButton(firstDialog, 'app.string.chat_link_open_browser').action();
+  assert.deepEqual(external, [webHref], '点击浏览器后才打开原始链接');
+  assert.equal(dialogs.length, 1);
+
+  const secretHref = 'https://user:pass@example.test/p?token=abc123&x=1&api_key=SECRET#access_token=frag&ok=2';
+  const secretShown = 'https://***@example.test/p?token=***&x=1&api_key=***#access_token=***&ok=2';
+  assert.equal(api.linkDisplayText(secretHref), secretShown);
+  assert.equal(api.linkDisplayText('https://example.test/?%74oken=hidden'),'https://example.test/?%74oken=***');
+  assert.ok(!api.linkDisplayText('https://example.test/sk-123456789012345678901234').includes('123456789012345678901234'));
+  renderer.openLink(secretHref);
+  assert.equal(dialogs.length, 2, '敏感链接也应弹出确认菜单');
+  assert.equal(external.length, 1, '敏感链接弹菜单时不能打开浏览器');
+  const secretDialog = dialogs[1];
+  assert.equal(secretDialog.systemMaterial, material);
+  assert.equal(secretDialog.title, 'app.string.chat_link_open_title_masked', '敏感链接标题应标记已遮蔽');
+  assert.equal(secretDialog.message, secretShown);
+  for (const secret of ['pass', 'abc123', 'SECRET', 'frag']) {
+    assert.equal(secretDialog.message.includes(secret), false, '菜单不能明文显示 ' + secret);
+  }
+  dialogButton(secretDialog, 'app.string.chat_link_open_cancel').action();
+  secretDialog.cancel();
+  assert.equal(external.length, 1, '取消敏感链接菜单不能打开浏览器');
+  assert.equal(copied.length, 1, '取消菜单不应复制敏感链接');
+  dialogButton(secretDialog, 'app.string.chat_link_open_copy').action();
+  assert.equal(copied.length, 2);
+  assert.equal(copied[1], secretHref, '复制应保留精确原始链接而不是遮蔽文本');
+  assert.equal(external.length, 1, '复制敏感链接不能打开浏览器');
+  dialogButton(secretDialog, 'app.string.chat_link_open_browser').action();
+  assert.equal(external.length, 2, '确认后才打开原始链接');
+  assert.equal(external[1], secretHref);
+  assert.equal(dialogs.length, 2);
+
   for (const href of rejected.filter(h => !h.startsWith('http:') && !h.startsWith('https:'))) {
     assert.equal(renderer.linkAvailable(href), false);
+    const before = [dialogs.length, external.length, opened.length];
     renderer.openLink(href);
+    assert.deepEqual([dialogs.length, external.length, opened.length], before, '非 http(s) 不应弹菜单或打开目标 ' + href);
   }
+  const beforeStreaming = [dialogs.length, external.length, opened.length];
   renderer.streaming = true;
   assert.equal(renderer.linkAvailable('docs/file.md'), false);
   renderer.openLink('docs/file.md');
   renderer.streaming = false;
+  assert.deepEqual([dialogs.length, external.length, opened.length], beforeStreaming, '流式期间不能打开本地文件');
+  const beforeStale = [dialogs.length, external.length, opened.length];
   renderer.workspace = '/new';
   renderer.openLink(workspace + '/old.md');
   assert.equal(opened.length, 2);
-  assert.equal(external.length, 1);
+  assert.equal(external.length, 2);
+  assert.equal(dialogs.length, 2);
+  assert.deepEqual([dialogs.length, external.length, opened.length], beforeStale, '过期工作区链接不应打开目标');
+
+  const webLinks = [], webFiles = [];
+  const webView = viewAt({
+    workspace, streaming: false,
+    onWebLink: href => webLinks.push(href),
+    onFileLink: target => webFiles.push(target)
+  });
+  const beforeOnWeb = [dialogs.length, external.length, copied.length];
+  const customWeb = 'https://example.test/custom?token=HIDDEN';
+  webView.openLink(customWeb);
+  assert.deepEqual(webLinks, [customWeb], 'onWebLink 应继续接收原始链接');
+  assert.deepEqual([dialogs.length, external.length, copied.length], beforeOnWeb, '有 onWebLink 时不应弹菜单、复制或调用浏览器');
+  webView.openLink('docs/local.md');
+  assert.deepEqual(webLinks, [customWeb, 'docs/local.md'], 'onWebLink 保留原有优先分发');
+  assert.equal(webFiles.length, 0, '有 onWebLink 时不应走本地文件打开');
+  assert.deepEqual([dialogs.length, external.length, copied.length], beforeOnWeb, '有 onWebLink 时不应产生副作用');
   const linkedMath=renderer.blocksFor('公式 $x^2$ [文件](docs/$x$.md)')[0];
   assert.equal(linkedMath.spans[0].text.trim(),'公式 x²');
   assert.equal(linkedMath.spans.find(s=>s.href).href,'docs/$x$.md');
@@ -143,7 +246,8 @@ function verify(links, component) {
   assert.equal(typeof repairLink, 'function', '缺少 repairMobileLinkTargets');
   const replyTargets = [];
   const replyExternalBefore = external.length;
-  const replyView = Object.assign(new api.View(), {
+  const replyDialogsBefore = dialogs.length;
+  const replyView = viewAt({
     workspace, streaming: false, onFileLink: target => replyTargets.push(target)
   });
   const realReply = '【QAFind1945.pdf](QAFind1945.pdf)';
@@ -157,6 +261,7 @@ function verify(links, component) {
   assert.equal(replyTargets.length, 1, '点击应打开真实回复文件');
   assertTarget(replyTargets[0], 'QAFind1945.pdf');
   assert.equal(external.length, replyExternalBefore, '本地文件点击不能走外部链接');
+  assert.equal(dialogs.length, replyDialogsBefore, '本地文件点击不能弹网页菜单');
   for (const [broken, fixed, href, path] of [
     ['【QAFind1945.pdf](./QAFind1945.pdf)', '[QAFind1945.pdf](./QAFind1945.pdf)', './QAFind1945.pdf', 'QAFind1945.pdf'],
     ['【QAFind1945.pdf](docs/QAFind1945.pdf)', '[QAFind1945.pdf](docs/QAFind1945.pdf)', 'docs/QAFind1945.pdf', 'docs/QAFind1945.pdf'],
@@ -236,6 +341,8 @@ function verify(links, component) {
   assert.equal(fenced.kind, MdBlockKind.CODE);
   assert.equal(fenced.text, realReply);
   assert.equal(fenced.spans.length, 0);
+  assert.equal(external.length, replyExternalBefore, '本地文件与修复链接不能打开浏览器');
+  assert.equal(dialogs.length, replyDialogsBefore, '本地文件与修复链接不能弹网页菜单');
 }
 
 verify(source, view);
@@ -251,6 +358,16 @@ if (process.argv.includes('--self-test')) {
     [source, "getNumber(data, 'offset')", "getNumber(data, 'line')"],
     [view, 'if (!this.streaming)', 'if (true)'],
     [view, 'this.onFileLink(target);', 'openExternalUrl(href);'],
+    [view, "return key + '=***';", 'return part;'],
+    [view, 'const masked: boolean = shown !== url;', 'const masked: boolean = false;'],
+    [view, 'message: shown,', 'message: url,'],
+    [view, 'systemMaterial: dialogMaterial(),', 'systemMaterial: undefined,'],
+    [view, 'this.openWebLinkDialog(href);', 'openExternalUrl(href);'],
+    [view, "copyMobileText(ui, url);", 'copyMobileText(ui, shown);'],
+    [view, "{ value: $r('app.string.chat_link_open_cancel'), action: (): void => {} },",
+      "{ value: $r('app.string.chat_link_open_cancel'), action: (): void => { openExternalUrl(url); } },"],
+    [view, 'if (this.onWebLink) { this.onWebLink(href); return; }',
+      'if (false && this.onWebLink) { this.onWebLink(href); return; }'],
     [view, 'repairMobileLinkTargets(block.text)', 'block.text']
   ]) {
     const mutant = part.replace(before, after);

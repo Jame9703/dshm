@@ -992,6 +992,8 @@ export struct MobileShell {
   // IME 已经持有编辑中的正文。逐键只写草稿，避免把文本再送回 TextInput 触发第二次布局。
   private sessionInput: MobileTextDraft = new MobileTextDraft();
   @State private editorRevision: number = 0;
+  /** 手指正按在普通用户气泡正文上时保留原生划词，不再触发整条长按菜单。 */
+  private userTextTouching: boolean = false;
   @State private composerQuotes: string[] = [];
   @State private sessionHasText: boolean = false;
   @State private sessionMissingAttachments: boolean = false;
@@ -20956,6 +20958,110 @@ export struct MobileShell {
       this.archiveBlockStateFor(this.snap) === 0 && this.archiveBlockStateFor(live) === 0;
   }
 
+  private userSelectionMenu(entry: ConversationEntry): EditMenuOptions {
+    const owner: string = this.composerKey;
+    const generation: number = this.connectGeneration;
+    const session: string = this.composerSession;
+    const host: string = this.composerHost;
+    // Long-lived rows can outlast many edits. Snapshot the draft when the menu opens.
+    let draft: MobileTextDraft = this.sessionInput;
+    let revision = -1;
+    let version = -1;
+    let attachedCount = -1;
+    let hasAttachments = false;
+    const body: string = entry.body;
+    const item: TrajectoryItem | undefined = entry.item;
+    const messageId: string = item !== undefined ? item.id : '';
+    const quoteId: TextMenuItemId = TextMenuItemId.of('chat.reply.quote');
+    const reuseId: TextMenuItemId = TextMenuItemId.of('chat.reply.reuse');
+    const copyId: TextMenuItemId = TextMenuItemId.of('chat.reply.copy');
+    const messageCurrent = (): boolean => this.entriesReady && this.cachedEntries.includes(entry) &&
+      entry.role === 'user' && entry.body === body && body.length > 0 &&
+      !needsMask(body) && !hasMessageQuote(body) && item !== undefined && item.id === messageId &&
+      item.humanPrompt === true && !item.relayKind && !this.sheet &&
+      this.messageSessionCurrent(owner, generation) && this.composerKey === owner &&
+      this.composerHost === host && this.activeHostId === host && this.composerSession === session &&
+      draft.draftHost === host && draft.draftSession === session;
+    const draftCurrent = (): boolean => draft === this.sessionInput && this.editorRevision === revision &&
+      draft.version === version && draft.attachedCount === attachedCount &&
+      draft.draftHasAttachments === hasAttachments && draft.draftHost === host &&
+      draft.draftSession === session && this.userTextWritable();
+    const selectionOf = (range: TextRange): string => {
+      const first: number = range.start ?? -1;
+      const last: number = range.end ?? -1;
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) { return ''; }
+      const start: number = Math.min(first, last);
+      const end: number = Math.max(first, last);
+      if (start < 0 || start >= end || end > body.length) { return ''; }
+      if (start > 0 && body.charCodeAt(start) >= 0xDC00 && body.charCodeAt(start) <= 0xDFFF &&
+        body.charCodeAt(start - 1) >= 0xD800 && body.charCodeAt(start - 1) <= 0xDBFF) { return ''; }
+      if (end < body.length && body.charCodeAt(end - 1) >= 0xD800 && body.charCodeAt(end - 1) <= 0xDBFF &&
+        body.charCodeAt(end) >= 0xDC00 && body.charCodeAt(end) <= 0xDFFF) { return ''; }
+      const selected: string = body.substring(start, end);
+      if (!selected.trim() || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)) { return ''; }
+      return selected;
+    };
+    const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
+      const menu: TextMenuItem[] = items.filter((entryItem: TextMenuItem): boolean =>
+        !entryItem.id.equals(quoteId) && !entryItem.id.equals(reuseId) && !entryItem.id.equals(copyId));
+      const copy: number = menu.findIndex((entryItem: TextMenuItem): boolean =>
+        entryItem.id.equals(TextMenuItemId.COPY));
+      if (copy >= 0 && messageCurrent()) {
+        let offset: number = 1;
+        if (draftCurrent()) {
+          const quote: TextMenuItem = { id: quoteId, content: $r('app.string.chat_quote') };
+          const reuse: TextMenuItem = { id: reuseId, content: $r('app.string.mobile_user_reuse') };
+          menu.splice(copy + offset, 0, quote);
+          offset++;
+          menu.splice(copy + offset, 0, reuse);
+          offset++;
+        }
+        const copyMessage: TextMenuItem = { id: copyId, content: $r('app.string.mobile_user_copy') };
+        menu.splice(copy + offset, 0, copyMessage);
+      }
+      return menu;
+    };
+    const options: EditMenuOptions = {
+      onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
+        draft = this.sessionInput;
+        revision = this.editorRevision;
+        version = draft.version;
+        attachedCount = draft.attachedCount;
+        hasAttachments = draft.draftHasAttachments;
+        return prepare(items);
+      },
+      onPrepareMenu: prepare,
+      onMenuItemClick: (menuItem: TextMenuItem, range: TextRange): boolean => {
+        const quote: boolean = menuItem.id.equals(quoteId);
+        const reuse: boolean = menuItem.id.equals(reuseId);
+        const copy: boolean = menuItem.id.equals(copyId);
+        if (!quote && !reuse && !copy) { return false; }
+        if (!messageCurrent()) { return true; }
+        if (copy) {
+          copyMobileText(this.getUIContext(), body);
+          return true;
+        }
+        const selected: string = selectionOf(range);
+        if (!selected) { return true; }
+        if (!draftCurrent()) { return true; }
+        if (quote) {
+          const quoted: string = selected.replace(/\r\n?/g, '\n').split('\n')
+            .map((line: string): string => '> ' + line).join('\n');
+          const gap: string = draft.text && !draft.text.endsWith('\n\n')
+            ? (draft.text.endsWith('\n') ? '\n' : '\n\n') : '';
+          this.editSessionInput(draft.text + gap + quoted + '\n\n');
+        } else {
+          this.editSessionInput(draft.text + (draft.text ? '\n' : '') + selected);
+        }
+        draft.caret = draft.text.length;
+        this.syncEditor();
+        this.getUIContext().getFocusController().requestFocus(COMPOSER_INPUT_ID_CONVERSATION);
+        return true;
+      }
+    };
+    return options;
+  }
+
   /** Create the native action menu only on demand, never on every row. */
   private async userMessageActions(entry: ConversationEntry): Promise<void> {
     const draft = this.sessionInput;
@@ -21458,6 +21564,15 @@ export struct MobileShell {
                   .fontSize(this.chatBodyFontSize)
                   .lineHeight(this.chatBodyFontSize + 7)
                   .fontColor(this.nativeDark ? '#F2F2F2' : '#1E2025')
+                  .copyOption(CopyOptions.LocalDevice)
+                  .editMenuOptions(this.userSelectionMenu(entry))
+                  .onTouch((event: TouchEvent): void => {
+                    if (event.type === TouchType.Down) {
+                      this.userTextTouching = true;
+                    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+                      this.userTextTouching = false;
+                    }
+                  })
               }
             }
           }
@@ -21469,8 +21584,11 @@ export struct MobileShell {
             .border({ width: this.hasWallpaper() ? 0.6 : 0, color: wallpaperEdge(this.nativeDark) })
             .width(hasMessageQuote(entry.body) ? '82%' : undefined)
             .constraintSize({ maxWidth: '82%' })
-            .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
-              this.userMessageActions(entry).catch((_err: Object) => {});
+            // 先让 Text 的系统选区识别长按，气泡空白处仍可长按整条操作。
+            .gesture(LongPressGesture({ duration: 680, repeat: false }).onAction((): void => {
+              if (!this.userTextTouching) {
+                this.userMessageActions(entry).catch((_err: Object) => {});
+              }
             }))
         }
         .width('100%')

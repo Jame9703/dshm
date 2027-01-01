@@ -23,7 +23,8 @@ import type { DisplayFormula } from './MobileMarkdownMath';
 import { liveMarkdownTable, parseMarkdownTable, splitTableParagraph, tableHitAt } from './MobileMarkdownTable';
 import type { LiveMarkdownTable, MarkdownTable, TableHit } from './MobileMarkdownTable';
 import { MdBlock, MdBlockKind, MdSpan, parseInline, parseMarkdown } from 'appstate';
-import { copyText, isOpenableUrl, openExternalUrl } from 'platform';
+import { maskedDisplay } from './MobileSecretDisplay';
+import { copyText, dialogMaterial, isOpenableUrl, openExternalUrl } from 'platform';
 import { FrameCallback, SelectionContainer, SelectionContainerController, SelectionContainerTextJoinStyle, UIContext } from '@kit.ArkUI';
 import type { SelectionContainerAttribute, SelectionContainerEditMenuOptions } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -65,6 +66,78 @@ function selectedBlockText(block: MdBlock, range: TextRange): string {
   }
   if (!selected.trim() || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)) { return ''; }
   return selected;
+}
+
+
+/** 常见私有凭据的链接参数名；展示前统一遮蔽，避免把 token、签名等明文放进弹窗。 */
+const LINK_SECRET_PARAM: RegExp = /^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|auth(?:orization)?|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|pwd|sig(?:nature)?|credential|x-amz-credential|x-amz-signature|x-goog-signature|session(?:id)?|cookie|jwt|bearer|ticket|code)$/i;
+
+function maskLinkParam(part: string): string {
+  const eq: number = part.indexOf('=');
+  if (eq <= 0) {
+    return part;
+  }
+  const key: string = part.substring(0, eq);
+  try {
+    if (!LINK_SECRET_PARAM.test(decodeURIComponent(key).trim())) { return part; }
+  } catch (_err) {
+    // Do not display a value when its parameter name cannot be decoded.
+  }
+  return key + '=***';
+}
+
+function maskLinkParams(source: string): string {
+  return source.split('&').map((part: string): string => maskLinkParam(part)).join('&');
+}
+
+/** 把 http(s) 链接转为可展示地址：保留主机与路径，遮蔽 userinfo 及敏感查询/片段参数。 */
+function linkDisplayText(href: string): string {
+  const raw: string = href.trim();
+  const schemeEnd: number = raw.indexOf('://');
+  if (schemeEnd < 0) {
+    return raw;
+  }
+  const scheme: string = raw.substring(0, schemeEnd + 3);
+  const after: string = raw.substring(schemeEnd + 3);
+  let cut: number = after.length;
+  const marks: string[] = ['/', '?', '#'];
+  for (const mark of marks) {
+    const at: number = after.indexOf(mark);
+    if (at >= 0 && at < cut) {
+      cut = at;
+    }
+  }
+  let authority: string = after.substring(0, cut);
+  const userAt: number = authority.lastIndexOf('@');
+  if (userAt >= 0) {
+    authority = '***@' + authority.substring(userAt + 1);
+  }
+  let rest: string = after.substring(cut);
+  let fragment: string = '';
+  const hashAt: number = rest.indexOf('#');
+  if (hashAt >= 0) {
+    fragment = rest.substring(hashAt + 1);
+    rest = rest.substring(0, hashAt);
+  }
+  let query: string = '';
+  const queryAt: number = rest.indexOf('?');
+  if (queryAt >= 0) {
+    query = rest.substring(queryAt + 1);
+    rest = rest.substring(0, queryAt);
+  }
+  let out: string = scheme + authority + rest;
+  if (query.length > 0) {
+    out += '?' + maskLinkParams(query);
+  }
+  if (fragment.length > 0) {
+    const fragmentQuery: number = fragment.indexOf('?');
+    if (fragmentQuery >= 0) {
+      out += '#' + fragment.substring(0, fragmentQuery + 1) + maskLinkParams(fragment.substring(fragmentQuery + 1));
+    } else {
+      out += '#' + maskLinkParams(fragment);
+    }
+  }
+  return maskedDisplay(out);
 }
 
 export function copyMobileText(ui: UIContext, value: string): void {
@@ -1666,10 +1739,36 @@ export struct MarkdownView {
     return isOpenableUrl(href) || (!this.streaming && resolveMobileFileLink(href, this.workspace) !== undefined);
   }
 
+  private openWebLinkDialog(href: string): void {
+    if (!isOpenableUrl(href)) { return; }
+    const url: string = href.trim();
+    const shown: string = linkDisplayText(url);
+    const masked: boolean = shown !== url;
+    const ui: UIContext = this.getUIContext();
+    ui.showAlertDialog({
+      title: masked ? $r('app.string.chat_link_open_title_masked') : $r('app.string.chat_link_open_title'),
+      message: shown,
+      systemMaterial: dialogMaterial(),
+      autoCancel: true,
+      cancel: (): void => {},
+      buttons: [
+        { value: $r('app.string.chat_link_open_cancel'), action: (): void => {} },
+        { value: $r('app.string.chat_link_open_copy'), action: (): void => { copyMobileText(ui, url); } },
+        {
+          value: $r('app.string.chat_link_open_browser'),
+          action: (): void => {
+            if (!isOpenableUrl(url)) { return; }
+            openExternalUrl(url).catch((_err: Object): void => {});
+          }
+        }
+      ]
+    });
+  }
+
   private openLink(href: string): void {
     if (this.onWebLink) { this.onWebLink(href); return; }
     if (isOpenableUrl(href)) {
-      openExternalUrl(href).catch((_err: Object): void => {});
+      this.openWebLinkDialog(href);
       return;
     }
     if (!this.streaming) {
