@@ -565,6 +565,30 @@ async function runLogic(source) {
     assert.equal(a.stopCalls + b.stopCalls + c.stopCalls, 3, 'explicit close still stops clients');
   }
 
+  // Switching buffers invalidates frozen output and its search snapshot.
+  {
+    instances.length=0;
+    const h=fresh();
+    h.startTerminal();
+    const client=instances[0];
+    client.screenVersion=1;
+    client.emitReady('temporary');
+    const tab=h.activeTab();
+    tab.followEnd=false;
+    tab.readingY=127;
+    h.findTab=tab.id;
+    h.findPage={text:'temporary'};
+    h.page='terminalFind';
+    client.screenVersion=2;
+    client.emitReady('primary');
+    assert.equal(h.findPage,undefined);
+    assert.equal(h.page,'');
+    assert.equal(tab.readingY,0);
+    assert.equal(h.transcript,'primary');
+    assert.equal(h.followEnd,true);
+    h.release();
+  }
+
   // Non-following tabs hold a stable reading snapshot, including across a panel remount.
   {
     instances.length = 0;

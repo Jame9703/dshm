@@ -41,6 +41,7 @@ class MobileTerminalTab {
   exitCode: number | undefined = undefined;
   directory: string = '';
   transcript: string = '';
+  screenVersion: number = 0;
   runs: CommandRun[] = [];
   line: string = '';
   submitted: string = '';
@@ -302,7 +303,8 @@ export struct MobileTerminalPanel {
 
   private quoteMatches(page: FilePreview, text: string): void {
     const tab = this.activeTab();
-    if (tab && tab.id === this.findTab && this.findPage?.text === page.text) {
+    if (tab && tab.id === this.findTab && (tab.screenVersion ?? 0) === (tab.client?.screenVersion ?? 0) &&
+      this.findPage?.text === page.text) {
       this.quoteOutput(tab, text, true);
     }
   }
@@ -311,6 +313,7 @@ export struct MobileTerminalPanel {
     const id = TextMenuItemId.of('dshm.terminal.quote');
     let owner: MobileTerminalTab | undefined = undefined;
     let snapshot = '';
+    let version = 0;
     const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
       const menu = items.filter((item: TextMenuItem): boolean => !item.id.equals(id));
       const copy = menu.findIndex((item: TextMenuItem): boolean => item.id.equals(TextMenuItemId.COPY));
@@ -323,6 +326,7 @@ export struct MobileTerminalPanel {
     const options: EditMenuOptions = {
       onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
         owner = this.activeTab();
+        version = owner?.screenVersion ?? 0;
         snapshot = this.transcript;
         return prepare(items);
       },
@@ -339,7 +343,8 @@ export struct MobileTerminalPanel {
         if (start < 0 || start >= end || end > snapshot.length ||
           !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return true;
         const selected = snapshot.slice(start, end);
-        if (selected !== this.transcript.slice(start, end) ||
+        if (version !== (tab.screenVersion ?? 0) || version !== (tab.client?.screenVersion ?? 0) ||
+          selected !== this.transcript.slice(start, end) ||
           /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)) {
           this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_terminal_quote_changed') });
           return true;
@@ -702,6 +707,7 @@ export struct MobileTerminalPanel {
     this.recallToken++;
     this.composing = false;
     tab.phase = 'starting';
+    tab.screenVersion = 0;
     tab.exitCode = undefined;
     tab.directory = '';
     tab.transcript = '';
@@ -738,6 +744,13 @@ export struct MobileTerminalPanel {
     tab.phase = current.status;
     tab.exitCode = current.exitCode;
     tab.directory = current.directory;
+    // A paused reader and an open search belong to one screen only.
+    if (tab.screenVersion !== current.screenVersion) {
+      tab.screenVersion = current.screenVersion;
+      if (this.findPage && this.findTab === tab.id && this.activeId === tab.id) this.closeFind();
+      tab.followEnd = true;
+      tab.readingY = 0;
+    }
     // Hold a bounded snapshot while reading. The client's live tail can wrap independently.
     const latest = current.transcript();
     if (this.findPage && this.findTab === tab.id && tab.id === this.activeId) {

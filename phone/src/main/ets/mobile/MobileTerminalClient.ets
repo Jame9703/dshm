@@ -112,6 +112,12 @@ interface TerminalInk {
 /** Keep only style boundaries; split OSC/control strings never enter text or the clipboard. */
 class MobileTerminalOutput {
   text: string = '';
+  screenVersion: number = 0;
+  private alternate?: MobileTerminalOutput;
+  private savedRow: number = 0;
+  private savedColumn: number = 0;
+  private savedColor: number = 0;
+  private savedBold: boolean = false;
   private escape: number = 0;
   private cursor: number = -1;
   private up: number = 0;
@@ -142,6 +148,7 @@ class MobileTerminalOutput {
   }
 
   setRows(rows: number): void {
+    this.alternate?.setRows(rows);
     if (!Number.isSafeInteger(rows) || rows < 1 || rows === this.screenRows) { return; }
     this.screenRows = rows;
     this.up = Math.min(this.up, this.viewportRows() - 1);
@@ -175,6 +182,7 @@ class MobileTerminalOutput {
     this.base += shift;
     while (this.breakHead < this.breaks.length && this.breaks[this.breakHead] < this.base) {
       this.breakHead++;
+      if (this.savedRow > 0) this.savedRow--;
     }
     this.up = Math.min(this.up, this.breaks.length - this.breakHead);
     if (this.breakHead > 1024) {
@@ -209,11 +217,13 @@ class MobileTerminalOutput {
   // Scan the combined text before splitting at ANSI style boundaries. Search,
   // selection and styled rendering all share the same offsets and masked text.
   display(): string {
+    if (this.alternate) return this.alternate.display();
     if (this.visibleText === undefined) { this.visibleText = maskedDisplay(this.text); }
     return this.visibleText;
   }
 
   runs(): CommandRun[] {
+    if (this.alternate) return this.alternate.runs();
     if (this.cached !== undefined) { return this.cached; }
     const text = this.display();
     const runs: CommandRun[] = [];
@@ -237,6 +247,7 @@ class MobileTerminalOutput {
   }
 
   setColumns(columns: number): void {
+    this.alternate?.setColumns(columns);
     if (!Number.isSafeInteger(columns) || columns < 2) return;
     const width = Math.min(4096, columns);
     if (width === this.columns) return;
@@ -566,9 +577,63 @@ class MobileTerminalOutput {
     return result;
   }
 
-  append(chunk: string): void {
+  private cursorRow(): number {
+    return this.breaks.length - this.up - this.firstRow();
+  }
+
+  private rememberCursor(text: string): void {
+    this.savedRow = this.breaks.length - this.up - this.breakHead;
+    this.savedColumn = this.columnAtCursor(text);
+    this.savedColor = this.style.color;
+    this.savedBold = this.style.bold;
+  }
+
+  private restoreCursor(text: string): string {
+    this.style.color = this.savedColor;
+    this.style.bold = this.savedBold;
+    this.dirty = true;
+    const row = this.savedRow - (this.firstRow() - this.breakHead);
+    return this.position(text, 'H', Math.max(0, row) + 1, this.savedColumn + 1);
+  }
+
+  private finishFrame(text: string): void {
+    this.visibleText = undefined;
     this.cached = undefined;
-    let text: string = this.text;
+    this.text = text;
+    this.trim();
+  }
+
+  // The parser belongs to the stream. The cursor, colors, glyphs and row
+  // indexes belong to a screen. Never append alternate output to scrollback.
+  private changeScreen(mode: number, enter: boolean): MobileTerminalOutput {
+    if (enter && !this.alternate) {
+      const alt = new MobileTerminalOutput(0, this.viewportRows());
+      alt.setColumns(this.columns);
+      alt.style.color = this.style.color;
+      alt.style.bold = this.style.bold;
+      alt.dirty = true;
+      alt.text = alt.position('', 'H', this.cursorRow() + 1, this.columnAtCursor(this.text) + 1);
+      this.alternate = alt;
+      this.screenVersion++;
+    } else if (!enter && this.alternate) {
+      const alt = this.alternate;
+      this.alternate = undefined;
+      this.screenVersion++;
+      // DECSET 1049 restores the untouched main cursor and rendition. Older
+      // 47/1047 modes carry the alternate cursor and rendition back instead.
+      if (mode !== 1049) {
+        this.style.color = alt.style.color;
+        this.style.bold = alt.style.bold;
+        this.dirty = true;
+        this.finishFrame(this.position(this.text, 'H', alt.cursorRow() + 1, alt.columnAtCursor(alt.text) + 1));
+      }
+    }
+    return this.alternate ?? this;
+  }
+
+  append(chunk: string): void {
+    let screen: MobileTerminalOutput = this.alternate ?? this;
+    let text: string = screen.text;
     let input = this.pendingHigh + chunk;
     this.pendingHigh = '';
     const last = input.charCodeAt(input.length - 1);
@@ -581,22 +646,40 @@ class MobileTerminalOutput {
       const code: number = input.charCodeAt(i);
       if (this.escape === 1) {
         this.params = '';
+        if (ch === '7') screen.rememberCursor(text);
+        if (ch === '8') text = screen.restoreCursor(text);
         this.escape = ch === '[' ? 2 : (ch === ']' || ch === 'P' || ch === '_' || ch === '^' ? 3 : 0);
       } else if (this.escape === 2) {
         if (code >= 64 && code <= 126) {
-          if (ch === 'm' && this.style.apply(this.params)) {
-            this.dirty = true;
+          if ((ch === 'h' || ch === 'l') && /^\?[0-9;]{1,47}$/.test(this.params)) {
+            for (const parameter of this.params.slice(1).split(';')) {
+              const mode = Number(parameter);
+              if (mode === 1048) {
+                if (ch === 'h') screen.rememberCursor(text);
+                else text = screen.restoreCursor(text);
+              } else if (mode === 47 || mode === 1047 || mode === 1049) {
+                screen.finishFrame(text);
+                screen = this.changeScreen(mode, ch === 'h');
+                text = screen.text;
+              }
+            }
+          } else if (ch === 's' && !this.params) {
+            screen.rememberCursor(text);
+          } else if (ch === 'u' && !this.params) {
+            text = screen.restoreCursor(text);
+          } else if (ch === 'm' && screen.style.apply(this.params)) {
+            screen.dirty = true;
           } else if ('ABEFd'.includes(ch) && /^\d{0,9}$/.test(this.params)) {
-            text = this.position(text, ch, Math.max(1, Number(this.params)), 1);
+            text = screen.position(text, ch, Math.max(1, Number(this.params)), 1);
           } else if ((ch === 'H' || ch === 'f') && /^\d{0,9}(;\d{0,9})?$/.test(this.params)) {
             const coords = this.params.split(';');
-            text = this.position(text, ch, Math.max(1, Number(coords[0])), Math.max(1, Number(coords[1] ?? '')));
+            text = screen.position(text, ch, Math.max(1, Number(coords[0])), Math.max(1, Number(coords[1] ?? '')));
           } else if (ch === 'J' && /^\??[0123]?$/.test(this.params)) {
-            text = this.eraseDisplay(text, Number(this.params.replace('?', '')));
+            text = screen.eraseDisplay(text, Number(this.params.replace('?', '')));
           } else if (ch === 'K' && /^[012]?$/.test(this.params)) {
-            text = this.overwrite(text, '', Number(this.params));
+            text = screen.overwrite(text, '', Number(this.params));
           } else if ((ch === 'G' || ch === 'C' || ch === 'D') && /^\d{0,9}$/.test(this.params)) {
-            this.move(text, ch, Math.max(1, Number(this.params)));
+            screen.move(text, ch, Math.max(1, Number(this.params)));
           }
           this.escape = 0;
         } else if (this.params.length <= 48) { this.params += ch; }
@@ -605,21 +688,21 @@ class MobileTerminalOutput {
       } else if (code === 27) {
         this.escape = 1;
       } else if (ch === '\r') {
-        this.cursor = 0;
+        screen.cursor = 0;
       } else if (ch === '\n') {
-        if (this.up > 0) {
-          text = this.hardBreak(text, this.breaks.length - this.up);
-          this.up--;
-          this.cursor = 0;
+        if (screen.up > 0) {
+          text = screen.hardBreak(text, screen.breaks.length - screen.up);
+          screen.up--;
+          screen.cursor = 0;
           continue;
         }
-        if (this.dirty) { this.mark(text.length); }
-        this.addBreak(text.length, false);
-        this.tailWidth = 0;
+        if (screen.dirty) { screen.mark(text.length); }
+        screen.addBreak(text.length, false);
+        screen.tailWidth = 0;
         text += '\n';
-        this.cursor = -1;
+        screen.cursor = -1;
       } else if (ch === '\b') {
-        this.move(text, 'D', 1);
+        screen.move(text, 'D', 1);
       } else if (ch === '\t' || (code >= 32 && code !== 127)) {
         const start = i;
         while (i + 1 < input.length) {
@@ -627,21 +710,28 @@ class MobileTerminalOutput {
           if ((next < 32 && next !== 9) || next === 127) break;
           i++;
         }
-        text = this.writeRun(text, input.slice(start, i + 1));
+        text = screen.writeRun(text, input.slice(start, i + 1));
       }
     }
-    this.visibleText = undefined;
-    this.text = text;
-    this.trim();
+    screen.finishFrame(text);
   }
 
   clear(): void {
+    this.screenVersion++;
+    this.pendingHigh = '';
+    if (this.alternate) {
+      this.alternate.clear();
+      return;
+    }
+    this.savedRow = 0;
+    this.savedColumn = 0;
+    this.savedColor = 0;
+    this.savedBold = false;
     this.cached = undefined;
     this.ink = [];
     this.style = new AnsiStyle();
     this.cursor = -1;
     this.up = 0;
-    this.pendingHigh = '';
     this.dirty = false;
     this.visibleText = undefined;
     this.text = '';
@@ -766,6 +856,8 @@ export class MobileTerminalClient {
       this.interrupted();
     }
   }
+
+  get screenVersion(): number { return this.output.screenVersion; }
 
   transcriptRuns(): CommandRun[] {
     return this.output.runs();
@@ -1101,7 +1193,9 @@ export class MobileTerminalClient {
             - (getNumber(windowInfo, 'frameOverheadBytes') ?? 0));
         }
         this.outputSequence = sequence;
+        const version = this.output.screenVersion + 1;
         this.output = new MobileTerminalOutput(this.scrollback, this.snapshotRows(info));
+        this.output.screenVersion = version;
         if (info) this.output.setColumns(getNumber(info, 'cols') ?? 0);
         this.output.append(getString(value, 'screen') ?? '');
         if (this.observing) {

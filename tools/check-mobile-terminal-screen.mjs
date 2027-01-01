@@ -323,6 +323,57 @@ const tests = [
       }
     }
   }],
+  ['alternate screen restores the main buffer, rendition and scrollback', ({Output}) => {
+    const enter=ESC+'[?1049h',exit=ESC+'[?1049l';
+    const o=new Output(6,3);
+    o.append('a\r\nb\r\nc\r\n'+ESC+'[31;1mM571');
+    const main=o.display();
+    o.append(enter+ESC+'[2J'+ESC+'[H'+ESC+'[32;22mA923');
+    assert.equal(o.display().trimEnd(),'A923');
+    assert.equal(o.screenVersion,1);
+    o.append(enter);
+    assert.equal(o.display().trimEnd(),'A923');
+    assert.equal(o.screenVersion,1);
+    o.append('\r\n1\r\n2\r\n3\r\n4');
+    assert.equal(o.display(),'2\n3\n4');
+    o.append(exit+exit+'D285');
+    assert.equal(o.screenVersion,2);
+    assert.equal(o.display(),main+'D285');
+    assert.equal(styleAt(o,main.length).color,31);
+    assert.equal(styleAt(o,main.length).bold,true);
+    assert.equal(runsText(o),o.display());
+    o.append(enter);
+    assert.equal(o.display().trim(),'');
+    o.append('discard');
+    o.clear();
+    assert.equal(o.display(),'');
+    o.setColumns(20);o.setRows(5);
+    o.append(exit);
+    assert.equal(o.display(),main+'D285');
+  }],
+  ['mode sequences split at every unit and ignored inside OSC', ({Output})=>{
+    for (const mode of [47,1047,1049]){
+      const open=ESC+'[?25;'+mode+'h', close=ESC+'[?'+mode+';25l';
+      const command='main'+open+ESC+'[H'+ESC+'[32mZ'+close+'!';
+      const split=feed(Output,command.split(''),20,5);
+      assert.equal(split.display(),mode===1049?'main!':'m!in');
+      assert.equal(split.screenVersion,2);
+      assert.deepEqual(split.runs(),feed(Output,[command],20,5).runs());
+      const hidden=feed(Output,['original'+ESC+']0;'+open,BEL+'ok']);
+      assert.equal(hidden.display(),'originalok');
+      assert.equal(hidden.screenVersion,0);
+    }
+  }],
+  ['saved cursors are screen-local and follow scrollback trimming', ({Output})=>{
+    for (const [save,restore] of [[ESC+'7',ESC+'8'],[ESC+'[s',ESC+'[u'],[ESC+'[?1048h',ESC+'[?1048l']]) {
+      const o=feed(Output,[ESC+'[31mA',save,'B'+ESC+'[32mC',restore,'X']);
+      assert.equal(o.display(),'AXC');
+      assert.equal(styleAt(o,1).color,31);
+      assert.equal(styleAt(o,2).color,32);
+      const trimmed=feed(Output,['a\r\nb'+save+'\r\nc\r\nd\r\ne'+restore+'!'],0,2);
+      assert.equal(trimmed.display(),'d!\ne');
+    }
+  }],
   ['maskedDisplay mock is identity', ({ Output, masked }) => {
     const out = feed(Output, ['secret-token-42' + CR + 'X']);
     const before = masked.calls;
@@ -349,6 +400,9 @@ function runSuite(ctx) {
 function selfTest() {
   const source = read(MOBILE + 'MobileTerminalClient.ets');
   for (const [before, after] of [
+    ['if (this.alternate) return this.alternate.display();', ''],
+    ['if (mode !== 1049)', 'if (true)'],
+    ['this.savedColor = this.style.color;', 'this.savedColor = 0;'],
     ['this.up = this.breaks.length - next;', 'this.up = 0;'],
     ['this.shiftBreaks(index, replacement.length - (end - start));', ''],
     ['this.trim(this.rowStart(top));',''],
@@ -358,8 +412,8 @@ function selfTest() {
     ['if (this.cursor >= this.columns) this.cursor = this.columns - 1;', ''],
     ['if (start === this.text.length) target = this.breaks.length;', ''],
     ['this.cursor = 0;', 'this.cursor = -1;'],
-    ["this.move(text, 'D', 1);", ''],
-    ['this.overwrite(text, \'\', Number(this.params))', 'text'],
+    ["screen.move(text, 'D', 1);", ''],
+    ['screen.overwrite(text, \'\', Number(this.params))', 'text'],
     ['this.cursor + 1 : Number.MAX_SAFE_INTEGER', 'this.cursor : Number.MAX_SAFE_INTEGER'],
     ['Math.min(count, this.columns) - 1', 'Math.min(count, this.columns)'],
     ['Math.min(this.columns - 1, this.cursor + count)', 'this.cursor + count'],
@@ -372,7 +426,7 @@ function selfTest() {
     const ctx = extract(broken);
     assert.throws(() => runSuite(ctx), assert.AssertionError, before);
   }
-  console.log('ok terminal screen self-test - 17 mutations');
+  console.log('ok terminal screen self-test - 20 mutations');
 }
 
 const ctx = extract();

@@ -374,8 +374,18 @@ function verifyPanel(source) {
     assert.equal(test.ui.tabs.length,2);
     assert.ok(!test.ui.dismissed);
   }
+  for (const delivered of [false,true]) {
+    const stale=open();
+    stale.tab.client.screenVersion=1;
+    if(delivered) stale.tab.screenVersion=1;
+    stale.click(3,1);
+    assert.deepEqual(stale.quotes,[],'identical text on another screen must not revive a selection');
+  }
   const find=open();
   Object.assign(find.ui,{page:'terminalFind',findTab:'one',findPage:{text:'current'}});
+  find.tab.client.screenVersion=1;
+  find.ui.quoteMatches({text:'current'},'foreign');
+  find.tab.screenVersion=1;
   find.ui.quoteMatches({text:'old'},'foreign');
   assert.deepEqual(find.quotes,[]);
   find.ui.quoteMatches({text:'current'},'current');

@@ -446,6 +446,26 @@ async function verify(clientSource, muxSource) {
     assert.equal(carrier.streams.size, 0);
   }
   {
+    const {terminal,open,baseline,messages,carrier,inputs}=mock(code);
+    const old=await open();
+    old.onItem({...baseline,writable:false,screen:'obsolete'});
+    const previous=terminal.screenVersion;
+    terminal.reconnect();
+    const fresh=carrier.streams.get(messages.at(-1).streamId).sink;
+    // Snapshot shape emitted by xterm-addon-serialize with both buffers active.
+    fresh.onItem({...baseline,screen:'normal123\x1b[?1049h\x1b[H\x1b[31mRED\r\n\x1b[0mSECOND'});
+    assert.equal(terminal.transcript(),'RED\nSECOND');
+    assert.ok(terminal.screenVersion>previous);
+    const alternate=terminal.screenVersion;
+    old.onItem({type:'output',sequence:41,data:'stale'});
+    fresh.onItem({type:'output',sequence:41,data:'\x1b[?10'});
+    fresh.onItem({type:'output',sequence:42,data:'49l!'});
+    assert.equal(terminal.transcript(),'normal123!');
+    assert.ok(terminal.screenVersion>alternate);
+    assert.equal(inputs().length,0);
+    await terminal.stop();
+  }
+  {
     const {terminal,open,baseline,messages,carrier,creates,closes,inputs,state}=mock(code);
     const old=await open();
     old.onItem({...baseline,writable:false});
