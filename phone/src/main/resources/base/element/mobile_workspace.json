@@ -445,6 +445,10 @@
       "value": "添加原文件"
     },
     {
+      "name": "mobile_book_hidden_skipped",
+      "value": "隐藏行列已留空"
+    },
+    {
       "name": "mobile_book_missing",
       "value": "%d 项公式无缓存"
     },

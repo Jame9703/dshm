@@ -144,13 +144,15 @@ class LegacySheet {
   private sheet: WorkbookSheet;
   private book: LegacyBook;
   private scratch: DataView = new DataView(new ArrayBuffer(8));
+  private hiddenRows: Uint8Array = new Uint8Array(8192);
+  private hiddenCols: Uint8Array = new Uint8Array(32);
 
   constructor(name: string, book: LegacyBook) {
     this.sheet = { name: name, rows: [], formulas: {}, displays: {}, formatted: false, missing: 0 };
     this.book = book;
   }
 
-  private put(row: number, column: number, value: string, style: number = -1): void {
+  private place(row: number, column: number): string[] {
     const rows = this.sheet.rows;
     this.width = Math.max(this.width, column + 1);
     bounded(column < 256 && Math.max(rows.length, row + 1) * this.width <= this.book.cells);
@@ -158,6 +160,11 @@ class LegacySheet {
     const fields = rows[row];
     check(column >= fields.length);
     while (fields.length < column) { fields.push(''); }
+    return fields;
+  }
+
+  private put(row: number, column: number, value: string, style: number = -1): void {
+    const fields = this.place(row, column);
     fields.push(value);
     this.book.chars -= value.length;
     if (style >= 0 && style < this.book.styles.length) {
@@ -171,6 +178,66 @@ class LegacySheet {
       }
     }
     bounded(this.book.chars >= 0);
+  }
+
+  private hole(row: number, column: number): void {
+    const fields = this.place(row, column);
+    fields.push('');
+  }
+
+  private skip(row: number, column: number): void {
+    this.sheet.skippedHidden = true;
+    this.hole(row, column);
+  }
+
+  private hiddenRow(row: number): boolean {
+    return (this.hiddenRows[row >> 3] & (1 << (row & 7))) !== 0;
+  }
+
+  private hiddenColumn(column: number): boolean {
+    return column < 256 && (this.hiddenCols[column >> 3] & (1 << (column & 7))) !== 0;
+  }
+
+  // Collect hidden state before reading cells so a ROW or COLINFO record that
+  // follows cell records still hides those cells, and repeated records cannot
+  // make a hidden row or column visible again.
+  private scanHidden(record: Records): void {
+    record.bof(0x0010);
+    let depth = 0;
+    let columnRecords = 0;
+    let scanned = 0;
+    while (true) {
+      if ((scanned++ & 4095) === 0) { bounded(true); }
+      const type = record.next();
+      if (type === 0x0809) { depth++; continue; }
+      if (type === 0x000a) {
+        if (depth === 0) { break; }
+        depth--;
+        continue;
+      }
+      if (depth) { continue; }
+      if (type === 0x0208) {
+        check(record.end - record.pos >= 14);
+        if ((record.data.getUint16(record.pos + 12, true) & 0x20) !== 0) {
+          const row = record.data.getUint16(record.pos, true);
+          const index = row >> 3;
+          this.hiddenRows[index] = this.hiddenRows[index] | (1 << (row & 7));
+        }
+      } else if (type === 0x007d) {
+        columnRecords++;
+        bounded(columnRecords <= 16384);
+        check(record.end - record.pos >= 10);
+        const first = record.data.getUint16(record.pos, true);
+        const last = record.data.getUint16(record.pos + 2, true);
+        check(first <= last && last < 256);
+        if ((record.data.getUint16(record.pos + 8, true) & 1) !== 0) {
+          for (let column = first; column <= last; column++) {
+            const index = column >> 3;
+            this.hiddenCols[index] = this.hiddenCols[index] | (1 << (column & 7));
+          }
+        }
+      }
+    }
   }
 
   private number(row: number, column: number, value: number, style: number): void {
@@ -201,7 +268,9 @@ class LegacySheet {
     }
   }
 
-  read(record: Records): WorkbookSheet {
+  read(data: DataView, start: number, limit: number): WorkbookSheet {
+    this.scanHidden(new Records(data, start, limit));
+    const record = new Records(data, start, limit);
     record.bof(0x0010);
     let depth = 0;
     while (true) {
@@ -216,13 +285,24 @@ class LegacySheet {
         type !== 0x0205 && type !== 0x0204 && type !== 0x0006)) { continue; }
       const row = record.u16();
       const col = record.u16();
+      const rowHidden = this.hiddenRow(row);
       if (type === 0x00bd) {
         let next = col;
         while (record.pos + 6 <= record.end - 2) {
           const format = record.u16();
-          this.number(row, next++, rk(record.u32(), this.scratch), format);
+          const bits = record.u32();
+          if (rowHidden || this.hiddenColumn(next)) {
+            this.skip(row, next);
+          } else {
+            this.number(row, next, rk(bits, this.scratch), format);
+          }
+          next++;
         }
         check(next > col && record.u16() === next - 1 && record.pos === record.end);
+        continue;
+      }
+      if (rowHidden || this.hiddenColumn(col)) {
+        this.skip(row, col);
         continue;
       }
       const style = record.u16();
@@ -291,7 +371,7 @@ export function readLegacyWorkbook(bytes: Uint8Array): WorkbookSheet[] | string 
       if (!tab.visible) { continue; }
       const stop = offsets[offsets.indexOf(tab.position) + 1] ?? data.byteLength;
       const sheet = new LegacySheet(tab.name, book);
-      output.push(sheet.read(new Records(data, tab.position, stop)));
+      output.push(sheet.read(data, tab.position, stop));
     }
     return output.length ? output : 'invalid';
   } catch (err) {

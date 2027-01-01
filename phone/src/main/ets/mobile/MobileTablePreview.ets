@@ -106,6 +106,12 @@ export struct MobileTablePreview {
     return formula && formula !== value ? value + '\n' + formula : value;
   }
 
+  private detailHeight(): number {
+    if (this.row < 0) { return 40; }
+    const text = this.inspectCell();
+    return text.length > 10 || text.includes('\n') ? 76 : 40;
+  }
+
   private toggle(index: number): void {
     this.row = -1;
     if (this.selected.includes(index)) {
@@ -237,18 +243,24 @@ export struct MobileTablePreview {
           .backgroundColor(Light.PRESS_BG).onClick((): void => { this.load(); })
       } else {
         if (this.workbook) {
-          Scroll() {
-            Row({ space: 6 }) {
-              ForEach(this.sheets, (sheet: WorkbookSheet, i: number) => {
-                Button(maskedDisplay(sheet.name))
-                  .height(34).constraintSize({ maxWidth: 192 }).fontSize(14)
-                  .fontColor(this.sheetIndex === i ? Light.ACCENT : Light.TEXT_SECONDARY)
-                  .backgroundColor(this.sheetIndex === i ? Light.PRESS_BG : Color.Transparent)
-                  .accessibilitySelected(this.sheetIndex === i)
-                  .onClick((): void => { if (i !== this.sheetIndex) { this.showSheet(i); } })
-              }, (_sheet: WorkbookSheet, i: number): string => String(i))
+          Row({ space: 8 }) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.sheets, (sheet: WorkbookSheet, i: number) => {
+                  Button(maskedDisplay(sheet.name))
+                    .height(34).constraintSize({ maxWidth: 192 }).fontSize(14)
+                    .fontColor(this.sheetIndex === i ? Light.ACCENT : Light.TEXT_SECONDARY)
+                    .backgroundColor(this.sheetIndex === i ? Light.PRESS_BG : Color.Transparent)
+                    .accessibilitySelected(this.sheetIndex === i)
+                    .onClick((): void => { if (i !== this.sheetIndex) { this.showSheet(i); } })
+                }, (_sheet: WorkbookSheet, i: number): string => String(i))
+              }
+            }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).layoutWeight(1).scrollBar(BarState.Off)
+            if (this.sheets[this.sheetIndex].skippedHidden) {
+              Text($r('app.string.mobile_book_hidden_skipped'))
+                .fontSize(12).fontColor(Light.TEXT_SECONDARY).maxLines(1)
             }
-          }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Off)
+          }.width('100%')
         }
         if (this.locating) {
           Row({ space: 6 }) {
@@ -311,8 +323,13 @@ export struct MobileTablePreview {
             }, (_record: string[], index: number): string => String(this.sheetIndex) + ':' + index)
           }.width('100%').layoutWeight(1).cachedCount(3)
           .divider({ strokeWidth: 0.5, color: Light.DIVIDER })
+          .onAreaChange((previous: Area, current: Area): void => {
+            if (this.alive && this.row >= 0 && Number(current.height) < Number(previous.height)) {
+              this.list.scrollToIndex(this.row, false, ScrollAlign.AUTO);
+            }
+          })
         }.layoutWeight(1).width('100%').borderRadius(13).clip(true)
-        MobileSheetActions({ actionHeight: this.row >= 0 ? 76 : 40 }) {
+        MobileSheetActions({ actionHeight: this.detailHeight() }) {
           Row({ space: 6 }) {
             if (this.selected.length > 0) {
               Text($r('app.string.mobile_table_selected', this.selected.length))
@@ -325,7 +342,7 @@ export struct MobileTablePreview {
               Scroll() {
                 Text(maskedDisplay(this.inspectCell()).slice(0, 32000)).width('100%').fontSize(14)
                   .fontColor(Light.TEXT).copyOption(CopyOptions.LocalDevice)
-              }.layoutWeight(1).constraintSize({ maxHeight: 75 })
+              }.layoutWeight(1).constraintSize({ maxHeight: this.detailHeight() })
               if (this.cellText().length > 32000) {
                 Text('…').fontColor(Light.TEXT_SECONDARY)
               }

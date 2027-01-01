@@ -119,6 +119,55 @@ async function verify(source) {
   offsetBook._elements.push(el('workbookPr',{date1904:'1'}));
   const [offset] = await run(source,{...styleParts,book:offsetBook})(styleBytes);
   assert.equal(offset.displays['0:1'],'1/2/30');
+  const hiddenSheet = el('worksheet', {},
+    el('cols', {},
+      el('col', { min:'2', max:'2', hidden:'true' }),
+      el('col', { min:'4', max:'6', hidden:'1' }),
+      el('col', { min:'7', max:'7', hidden:'0' })),
+    el('sheetData', {},
+      el('row', { r:'1' },
+        el('c', { r:'A1' }, text('v','10')),
+        el('c', { r:'B1', t:'s', s:'1' }, text('v','0')),
+        el('c', { r:'C1' }, text('f','1+1'), text('v','2')),
+        el('c', { r:'D1', s:'1' }, text('f','2*2'), text('v','55')),
+        el('c', { r:'G1' }, text('v','7'))),
+      el('row', { r:'2', hidden:'1' },
+        el('c', { r:'A2', s:'1' }, text('f','A1'), text('v',''))),
+      el('row', { r:'3', hidden:'true' },
+        el('c', { r:'C3', t:'s' }, text('v','0')))));
+  const [hidden] = structuredClone(await run(source, { links: styledLinks, styles, sheet: hiddenSheet })(styleBytes));
+  assert.equal(hidden.skippedHidden, true);
+  assert.deepEqual(hidden.rows, [
+    ['10','','2','','','','7'], ['','','','','','',''], ['','','','','','','']]);
+  assert.equal(hidden.missing, 0);
+  assert.deepEqual(hidden.formulas, {'0:2':'=1+1'});
+  assert.deepEqual(hidden.displays, {});
+  assert.equal(hidden.formatted, false);
+  const idleSheet = el('worksheet', {},
+    el('cols', {}, el('col', { min:'2', max:'3', hidden:'1' })),
+    el('sheetData', {},
+      el('row', { r:'1', hidden:'1' }),
+      el('row', { r:'2' }, el('c', { r:'A2' }, text('v','5')))));
+  const [idle] = structuredClone(await run(source, { sheet: idleSheet })(bytes));
+  assert.equal(idle.skippedHidden, false);
+  assert.deepEqual(idle.rows, [[''], ['5']]);
+  for (const [min, max, expected] of [
+    ['1','16385','bookLimit'], ['0','1','bookLimit'], ['3','1','bookLimit'],
+    ['99999999999999999999','99999999999999999999','bookLimit'],
+    ['x','2','invalid'], ['2','','invalid']
+  ]) {
+    const rangeSheet = el('worksheet', {},
+      el('cols', {}, el('col', { min, max, hidden:'1' })),
+      el('sheetData', {}, el('row', { r:'1' }, el('c', { r:'A1' }, text('v','1')))));
+    assert.equal(await run(source, { sheet: rangeSheet })(bytes), expected, min + ':' + max);
+  }
+  const many = { _name:'cols', _attributes:{}, _elements: [] };
+  for (let i = 0; i < 16385; i++) { many._elements.push(el('col', { min:'1', max:'1', hidden:'0' })); }
+  const crowd = el('worksheet', {}, many, el('sheetData', {}, el('row', { r:'1' }, el('c', { r:'A1' }, text('v','1')))));
+  assert.equal(await run(source, { sheet: crowd })(bytes), 'bookLimit');
+  const badHidden = el('worksheet', {}, el('sheetData', {},
+    el('row', { r:'1', hidden:'1' }, el('c', { r:'B2' }, text('v','1')))));
+  assert.equal(await run(source, { sheet: badHidden })(bytes), 'invalid');
   const external = structuredClone(links);
   external._elements[1]._attributes.TargetMode = 'External';
   assert.equal(await run(source,{links:external})(bytes),'invalid');
@@ -167,6 +216,12 @@ if (process.argv.includes('--self-test')) {
   await assert.rejects(verify(code.replace('if (shown !== value)', 'if (false)')), assert.AssertionError);
   await assert.rejects(verify(code.replace('state && state !==', 'false && state !==')), assert.AssertionError);
   await assert.rejects(verify(code.replace('!== part.crc', '< 0')), assert.AssertionError);
+  await assert.rejects(verify(code.replace("if (total > 16384)", "if (false)")), assert.AssertionError);
+  await assert.rejects(verify(code.replace("if (rowHidden || hiddenColumn(columns, col))", "if (rowHidden)")), assert.AssertionError);
+  await assert.rejects(verify(code.replace("const rowHidden = isHiddenFlag(attribute(row, 'hidden'));", "const rowHidden = false;")), assert.AssertionError);
+  await assert.rejects(verify(code.replace("return value === '1' || value === 'true';", "return false;")), assert.AssertionError);
+  await assert.rejects(verify(code.replace("skippedHidden = true;", "skippedHidden = false;")), assert.AssertionError);
+  await assert.rejects(verify(code.replace("max > 16384 ||", "false ||")), assert.AssertionError);
   assert.throws(() => switchSheets(panel.replace('this.selected = [];','')), assert.AssertionError);
 }
 console.log('PASS workbook archive, relationships, sparse rows, formula cache, limits and sheet selection');

@@ -9,6 +9,7 @@ export interface WorkbookSheet {
   formulas: Record<string, string>;
   displays: Record<string, string>;
   formatted: boolean;
+  skippedHidden?: boolean;
 }
 
 function richText(node?: Object): string {
@@ -46,6 +47,66 @@ function workbookFormats(styles: Object): string[] {
   });
 }
 
+interface HiddenRange {
+  min: number;
+  max: number;
+}
+
+function isHiddenFlag(value: string): boolean {
+  return value === '1' || value === 'true';
+}
+
+function hiddenColumnRanges(document: Object): HiddenRange[] {
+  const ranges: HiddenRange[] = [];
+  let total = 0;
+  for (const cols of children(document, 'cols')) {
+    for (const col of children(cols, 'col')) {
+      total++;
+      if (total > 16384) { throw new Error('limit'); }
+      if (!isHiddenFlag(attribute(col, 'hidden'))) { continue; }
+      const minText = attribute(col, 'min');
+      const maxText = attribute(col, 'max');
+      if (!/^[0-9]+$/.test(minText) || !/^[0-9]+$/.test(maxText)) { throw new Error('xml'); }
+      const min = Number(minText);
+      const max = Number(maxText);
+      if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 1 || max > 16384 || min > max) {
+        throw new Error('limit');
+      }
+      ranges.push({ min: min, max: max });
+    }
+  }
+  if (!ranges.length) { return ranges; }
+  ranges.sort((left: HiddenRange, right: HiddenRange): number => left.min - right.min);
+  const merged: HiddenRange[] = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const last = merged[merged.length - 1];
+    const next = ranges[i];
+    if (next.min <= last.max + 1) {
+      if (next.max > last.max) { last.max = next.max; }
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged;
+}
+
+function hiddenColumn(ranges: HiddenRange[], col: number): boolean {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const item = ranges[mid];
+    if (col < item.min) {
+      high = mid - 1;
+    } else if (col > item.max) {
+      low = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface WorkbookBudget {
   formats: string[];
   use1904: boolean;
@@ -64,9 +125,12 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
   let width = 1;
   const data = children(document, 'sheetData')[0];
   if (!data) { throw new Error('xml'); }
+  const columns = hiddenColumnRanges(document);
+  let skippedHidden = false;
   for (const row of children(data, 'row')) {
     const r = Number(attribute(row, 'r') || String(rows.length + 1));
     if (!Number.isSafeInteger(r) || r <= rows.length || r * width > remaining) { throw new Error('limit'); }
+    const rowHidden = isHiddenFlag(attribute(row, 'hidden'));
     while (rows.length < r) { rows.push([]); }
     const fields = rows[r - 1];
     for (const cell of children(row, 'c')) {
@@ -81,6 +145,11 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
       if (col <= fields.length || col > 16384 || r * col > remaining) { throw new Error('limit'); }
       width = Math.max(width, col);
       while (fields.length < col - 1) { fields.push(''); }
+      if (rowHidden || hiddenColumn(columns, col)) {
+        skippedHidden = true;
+        fields.push('');
+        continue;
+      }
       let value = savedValue(cell, strings);
       const formula = children(cell, 'f')[0];
       if (formula) {
@@ -112,7 +181,8 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
   }
   if (!rows.length) { rows.push(['']); }
   for (const fields of rows) { while (fields.length < width) { fields.push(''); } }
-  return { name: name, rows: rows, missing: missing, formulas: formulas, displays: displays, formatted: formatted };
+  return { name: name, rows: rows, missing: missing, formulas: formulas, displays: displays, formatted: formatted,
+    skippedHidden: skippedHidden };
 }
 
 function relatedPath(target: string): string {

@@ -41,7 +41,7 @@ function test(source) {
     const decoder = new TextDecoder(encoding, opts);
     return { decodeToString: bytes => decoder.decode(bytes) };
   } } };
-  const actions = panel.slice(panel.indexOf('  private toggle('), panel.indexOf('  @Builder'));
+  const actions = panel.slice(panel.indexOf('  private inspectCell('), panel.indexOf('  @Builder'));
   const {parseDelimited, tableColumn, tableSelection, Selection} = runInNewContext(stripTypeScriptTypes(code + '\nclass Selection {\n' + actions + '\n}') +
     '\n({parseDelimited, tableColumn, tableSelection, Selection})', {util, ScrollAlign:{CENTER:1}, $r:id=>id});
   const parse = (data, tab = false) => structuredClone(parseDelimited(Buffer.from(data), tab));
@@ -74,6 +74,14 @@ function test(source) {
   const draft = [];
   const view = Object.assign(new Selection(), { rows, alive: true, selected: [], row: 119, column: 1,
     insert: value => { draft.push(value); return true; } });
+  const details = Object.assign(new Selection(), { sheets: [], row: -1, column: 0, rows: [['278'], ['x\ny'], ['long value in bottom row']] });
+  assert.equal(details.detailHeight(), 40);
+  details.row = 0;
+  assert.equal(details.detailHeight(), 40, 'short values keep the same footer height');
+  details.row = 1;
+  assert.equal(details.detailHeight(), 76);
+  details.row = 2;
+  assert.equal(details.detailHeight(), 76);
   const jumps = [], errors = [];
   const seeker = Object.assign(new Selection(), { alive:true, phase:'ready', locating:true, selected:[1],
     rows: Array.from({length:120}, (_, i) => Array(i === 0 ? 1 : 28).fill('')),

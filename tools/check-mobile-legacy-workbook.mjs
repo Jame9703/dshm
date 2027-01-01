@@ -66,6 +66,102 @@ function compound(body, small) {
 const bof = kind => rec(0x809,u16(0x600),u16(kind),Buffer.alloc(12));
 const end = rec(10);
 const address = (r,c,style=0) => Buffer.concat([u16(r),u16(c),u16(style)]);
+const label = (r,c,text,style=0) => rec(0x204,address(r,c,style),u16(text.length),Buffer.from([0]),Buffer.from(text,'ascii'));
+const rowRecord = (row, flags) => {
+  const data = Buffer.alloc(16);
+  data.writeUInt16LE(row,0);
+  data.writeUInt16LE(flags,12);
+  return rec(0x208,data);
+};
+const colInfo = (first, last, flags) => {
+  const data = Buffer.alloc(12);
+  data.writeUInt16LE(first,0);
+  data.writeUInt16LE(last,2);
+  data.writeUInt16LE(flags,8);
+  return rec(0x7d,data);
+};
+function hiddenBook(records) {
+  const globals = [bof(5), rec(0xe0,u16(0),u16(0)),rec(0xe0,u16(0),u16(10)),
+    rec(0xfc,u32(1),u32(1),u16(3),Buffer.from([0,65])),
+    rec(0x3c,Buffer.from([1]),Buffer.from('中文','utf16le'))];
+  const name = Buffer.from('表','utf16le');
+  const bound = pos => rec(0x85,u32(pos),Buffer.from([0,0,1,1]),name);
+  const start = Buffer.concat([...globals,bound(0),end]).length;
+  return Buffer.concat([...globals,bound(start),end,bof(16),...records,end]);
+}
+function hiddenSheetRecords(late) {
+  const missing = (r,c) => rec(6,address(r,c),Buffer.from('000000000000ffff','hex'),Buffer.alloc(8));
+  const cells = [
+    label(0,0,'A'),
+    rec(0x27e,address(0,1,1),u32(123*4+3)),
+    rec(0x27e,address(0,2,1),u32(125*4+3)),
+    rec(6,address(0,3),Buffer.from('000000000000ffff','hex'),Buffer.alloc(8)),
+    rec(0x207,u16(4),Buffer.from([0]),Buffer.from('NOPE')),
+    rec(0x203,address(0,4),real(9.5)),
+    label(1,0,'HIDDEN_ROW'),
+    rec(0x27e,address(1,1,1),u32(50*4+3)),
+    missing(1,2),
+    label(2,0,'R2'),
+    rec(0x27e,address(2,1,1),u32(77*4+3)),
+    missing(2,2),
+    rec(0x27e,address(3,0,1),u32(99*4+3)),
+    rec(0xbd,u16(4),u16(0),u16(0),u32(10*4+2),u16(0),u32(20*4+2),u16(0),u32(30*4+2),u16(2)),
+    label(5,0,'TAIL')
+  ];
+  const hidden = [rowRecord(1,0x20),rowRecord(3,0x20),rowRecord(5,0x20),
+    colInfo(1,1,1),colInfo(3,4,1),colInfo(2,2,2)];
+  if (late) {
+    const visible = [rowRecord(1,0),rowRecord(3,0),rowRecord(5,0),
+      colInfo(1,1,0),colInfo(3,4,0),colInfo(2,2,0)];
+    return [...cells,...hidden,...visible];
+  }
+  return [...hidden,...cells];
+}
+function verifyHidden(parse) {
+  const normal = hiddenBook(hiddenSheetRecords(false));
+  const late = hiddenBook(hiddenSheetRecords(true));
+  for (const input of [normal,late,compound(normal,false)]) {
+    const output = structuredClone(parse(input));
+    assert.ok(Array.isArray(output));
+    const [sheet] = output;
+    assert.equal(sheet.name,'表');
+    assert.deepEqual(sheet.rows,[
+      ['A','','1.25','',''],
+      ['','','','',''],
+      ['R2','','','',''],
+      ['','','','',''],
+      ['10','','30','',''],
+      ['','','','','']
+    ]);
+    assert.deepEqual(sheet.displays,{'0:2':'125.00%'});
+    assert.deepEqual(sheet.formulas,{});
+    assert.equal(sheet.missing,1);
+    assert.equal(sheet.formatted,true);
+    assert.equal(sheet.skippedHidden,true);
+  }
+  const onlyHiddenFormatted = hiddenBook([
+    colInfo(1,1,1), label(0,0,'A'), rec(0x27e,address(0,1,1),u32(50*4+3))
+  ]);
+  const [hiddenFormatted] = structuredClone(parse(onlyHiddenFormatted));
+  assert.deepEqual(hiddenFormatted.rows,[['A','']]);
+  assert.deepEqual(hiddenFormatted.displays,{});
+  assert.equal(hiddenFormatted.formatted,false);
+  assert.equal(hiddenFormatted.missing,0);
+  assert.equal(hiddenFormatted.skippedHidden,true);
+  const metadataOnly = hiddenBook([rowRecord(0,0x20),colInfo(0,0,1),label(1,1,'B')]);
+  const [metadataSheet] = structuredClone(parse(metadataOnly));
+  assert.deepEqual(metadataSheet.rows,[['',''],['','B']]);
+  assert.equal(metadataSheet.skippedHidden,undefined);
+  const allColumns = hiddenBook([colInfo(0,255,1),label(0,5,'Z')]);
+  const [hiddenColumns] = structuredClone(parse(allColumns));
+  assert.deepEqual(hiddenColumns.rows,[['','','','','','']]);
+  assert.equal(hiddenColumns.skippedHidden,true);
+  assert.equal(parse(hiddenBook([colInfo(0,256,1),label(0,0,'A')])),'invalid');
+  assert.equal(parse(hiddenBook([colInfo(2,1,1),label(0,0,'A')])),'invalid');
+  assert.equal(parse(hiddenBook([rec(0x7d,Buffer.alloc(8)),label(0,0,'A')])),'invalid');
+  assert.equal(parse(hiddenBook([rec(0x208,Buffer.alloc(12)),label(0,0,'A')])),'invalid');
+  assert.equal(parse(hiddenBook([rowRecord(65535,0x20),rec(0x203,address(65535,254),real(7))])),'bookLimit');
+}
 function sample(more = [], hidden = false) {
   const globals = [bof(5), rec(0xe0,u16(0),u16(0)),rec(0xe0,u16(0),u16(10)),
     rec(0xfc,u32(1),u32(1),u16(3),Buffer.from([0,65])),
@@ -107,13 +203,20 @@ function verify(code) {
   }
   assert.equal(parse(Buffer.concat([bof(5),rec(0x2f,u16(0)),end])),'bookLocked');
   assert.equal(parse(sample([rec(0x203,address(65535,254),real(7))])),'bookLimit');
+  verifyHidden(parse);
 }
 verify(source);
 assert.ok(read('Delimited').includes('if (legacy) { return readLegacyWorkbook(bytes); }'));
 assert.ok(read('Workspace').includes("legacy: this.page.name.toLowerCase().endsWith('.xls')"));
 if (process.argv.includes('--self-test')) {
   for (const [part, repl] of [['bits >> 2','bits >>> 2'], ['state === 0 && kind === 0','kind === 0'],
-    ['if (this.id === 0x002f)','if (false)'], ['this.number(row, col, record.floating(), style)','this.number(row, col, 0, style)']]) {
+    ['if (this.id === 0x002f)','if (false)'], ['this.number(row, col, record.floating(), style)','this.number(row, col, 0, style)'],
+    ['(record.data.getUint16(record.pos + 12, true) & 0x20) !== 0','false'],
+    ['(record.data.getUint16(record.pos + 8, true) & 1) !== 0','false'],
+    ['this.scanHidden(new Records(data, start, limit));',''],
+    ['this.sheet.skippedHidden = true;','this.sheet.skippedHidden = false;'],
+    ['this.hole(row, column);',''],
+    ['first <= last && last < 256','first <= last']]) {
     assert.throws(()=>verify(source.replace(part,repl)),assert.AssertionError);
   }
 }
