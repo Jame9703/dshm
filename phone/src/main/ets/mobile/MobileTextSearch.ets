@@ -1,4 +1,5 @@
 import { taskpool, util } from '@kit.ArkTS';
+import { MobileLinePattern } from './MobileLinePattern';
 import type { TextPageSpan } from './MobileTextPages';
 export interface FileMatch {
   row: number;
@@ -79,7 +80,18 @@ function validPageText(text: string): boolean {
   return true;
 }
 
-export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: string, matchCase: boolean, whole: boolean): string {
+@Concurrent
+export function searchPatternLines(lines: string[], term: string, matchCase: boolean, whole: boolean): string {
+  try {
+    const pattern = new MobileLinePattern(term, matchCase, whole, (): boolean => taskpool.Task.isCanceled());
+    return JSON.stringify(pattern.find(lines, 2000));
+  } catch (_err) {
+    return '';
+  }
+}
+
+export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: string, matchCase: boolean, whole: boolean,
+  pattern: boolean = false): string {
   if (taskpool.Task.isCanceled()) return '';
   const view: Uint8Array = new Uint8Array(bytes);
   const length: number = view.length;
@@ -87,6 +99,12 @@ export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: strin
   if (spans === undefined) return '';
   const decoder = util.TextDecoder.create('utf-8', { fatal: true });
   const out: FileMatch[] = [];
+  let compiled: MobileLinePattern | undefined = undefined;
+  if (pattern) {
+    try {
+      compiled = new MobileLinePattern(term, matchCase, whole, (): boolean => taskpool.Task.isCanceled());
+    } catch (_err) { return ''; }
+  }
   let expectedLine: number = 1;
   for (let i: number = 0; i < spans.length; i++) {
     if (taskpool.Task.isCanceled()) return '';
@@ -103,7 +121,11 @@ export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: strin
     const lines: string[] = splitPageLines(text);
     if (lines.length > MAX_PAGE_LINES || span.line !== expectedLine) return '';
     expectedLine += lines.length;
-    const found: FileMatch[] = findFileMatches(lines, term, matchCase, whole);
+    let found: FileMatch[];
+    try {
+      found = compiled ? compiled.find(lines, MAX_MATCHES - out.length) :
+        findFileMatches(lines, term, matchCase, whole);
+    } catch (_err) { return ''; }
     if (taskpool.Task.isCanceled()) return '';
     const base: number = span.line - 1;
     for (let j: number = 0; j < found.length; j++) {

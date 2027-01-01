@@ -31,16 +31,18 @@ function makeSandbox(state, extra) {
   return { __arkts: { util, taskpool }, util, taskpool, ArrayBuffer, Uint8Array, DataView, TextDecoder, ...extra };
 }
 function compile(source, names, extra = {}, state = { canceled: false, decodeCalls: 0, isCanceledCalls: 0, cancelAfterDecode: false }) {
-  const code = stripTypeScriptTypes(prepareSource(source)); const api = runInNewContext(code + '\n;({' + names.join(',') + '})', makeSandbox(state, extra), { timeout: 15000 });
+  const pattern = readFileSync(resolve(ROOT,'phone/src/main/ets/mobile/MobileLinePattern.ets'),'utf8');
+  const prepared = source.replace("import { MobileLinePattern } from './MobileLinePattern';", () => pattern);
+  const code = stripTypeScriptTypes(prepareSource(prepared)); const api = runInNewContext(code + '\n;({' + names.join(',') + '})', makeSandbox(state, extra), { timeout: 15000 });
   return { api, state };
 }
 function encode(text) { const data = Buffer.from(text, 'utf8'); const bytes = new ArrayBuffer(data.length); new Uint8Array(bytes).set(data); return bytes; }
 function loadPages(source) { const { api } = compile(source, ['indexTextPages']); assert.equal(typeof api.indexTextPages, 'function', 'indexTextPages 未能载入'); return (bytes) => api.indexTextPages(bytes); }
 function loadSearch(source, index) {
-  const { api, state } = compile(source, ['findTextPages', 'findFileMatches', 'matchingLines', 'matchingPageLines'], { __pages: { indexTextPages: index } });
+  const { api, state } = compile(source, ['searchPatternLines','findTextPages', 'findFileMatches', 'matchingLines', 'matchingPageLines'], { __pages: { indexTextPages: index } });
   assert.equal(typeof api.findFileMatches, 'function', 'findFileMatches 未能导出为函数'); assert.equal(typeof api.findTextPages, 'function', 'findTextPages 未能导出为函数');
   assert.equal(typeof api.matchingLines, 'function', 'matchingLines 未能导出为函数'); assert.equal(typeof api.matchingPageLines, 'function', 'matchingPageLines 未能导出为函数');
-  return { call: api.findTextPages, lines: api.matchingLines, pageLines: api.matchingPageLines, state };
+  return { pattern: api.searchPatternLines, call: api.findTextPages, lines: api.matchingLines, pageLines: api.matchingPageLines, state };
 }
 function fixture(index, text) { const bytes = encode(text); const spansJson = index(bytes); assert.ok(typeof spansJson === 'string' && spansJson.startsWith('['), '真实 indexTextPages 未生成索引：' + JSON.stringify(spansJson).slice(0, 80)); return { bytes, spansJson, spans: JSON.parse(spansJson) }; }
 function parseMatches(result, label) {
@@ -56,7 +58,7 @@ function verifySourceOnly(source) {
   assert.match(viewer, /@Concurrent\s+function searchTextPages\([\s\S]*?return findTextPages\(/);
   assert.match(viewer, /new taskpool.Task\(searchTextPages, data\.slice\(\).buffer/);
   const text = source.replace(/\r\n?/g, '\n');
-  assert.match(text, /export\s+function\s+findTextPages\s*\(\s*bytes\s*:\s*ArrayBuffer\s*,\s*spansJson\s*:\s*string\s*,\s*term\s*:\s*string\s*,\s*matchCase\s*:\s*boolean\s*,\s*whole\s*:\s*boolean\s*\)\s*:\s*string\b/, '缺少 export function findTextPages 契约签名');
+  assert.match(text, /export\s+function\s+findTextPages\s*\(\s*bytes\s*:\s*ArrayBuffer\s*,\s*spansJson\s*:\s*string\s*,\s*term\s*:\s*string\s*,\s*matchCase\s*:\s*boolean\s*,\s*whole\s*:\s*boolean\s*,\s*pattern: boolean = false\s*\)\s*:\s*string\b/, '缺少 export function findTextPages 契约签名');
   const fm = text.match(/export\s+interface\s+FileMatch\s*\{([^}]*)\}/); assert.ok(fm, '缺少 export interface FileMatch');
   for (const key of ['row', 'start', 'end']) assert.match(fm[1], new RegExp('\\b' + key + '\\s*:\\s*number\\b'), 'FileMatch.' + key + ' 必须是 number');
   assert.match(text, /export\s+function\s+findFileMatches\s*\(\s*lines\s*:\s*string\[\]\s*,\s*term\s*:\s*string\s*,\s*matchCase\s*:\s*boolean\s*,\s*whole\s*:\s*boolean\s*\)\s*:\s*FileMatch\[\]/, '缺少 export function findFileMatches 契约签名');
@@ -180,7 +182,20 @@ const MATCH_MUTANTS = [
 ];
 function verifySource(source, pagesSource) {
   verifySourceOnly(source); const index = loadPages(pagesSource); const loaded = loadSearch(source, index);
-  verifyCall(loaded.call, loaded.state, index); verifyMatching(loaded, index); return loaded;
+  verifyCall(loaded.call, loaded.state, index); verifyMatching(loaded, index);
+  const f = fixture(index,'\uFEFFtemp-183\n'+'skip\n'.repeat(1200)+'TEMP-591');
+  const term = '^(?:temp|heat)-[0-9]{3}$';
+  const result = loaded.call(f.bytes,f.spansJson,term,false,false,true);
+  assert.deepEqual(JSON.parse(result),[{row:0,start:0,end:8},{row:1201,start:0,end:8}]);
+  assert.equal(loaded.pageLines(f.bytes,f.spansJson,result),'temp-183\nTEMP-591');
+  assert.equal(loaded.call(f.bytes,f.spansJson,term,false,false),'[]');
+  assert.equal(loaded.call(f.bytes,f.spansJson,'[',false,false,true),'');
+  assert.equal(loaded.pattern(['hello'],'[',false,false),'');
+  assert.equal(loaded.pattern(['💡code 91'],'code \\d+',true,false),'[{"row":0,"start":2,"end":9}]');
+  loaded.state.canceled=true;
+  assert.equal(loaded.pattern(['hello'],'hello',false,false),'');
+  loaded.state.canceled=false;
+  return loaded;
 }
 const MUTANTS = [
   ['忽略 matchCase', ({ call }) => (b, s, t, _mc, w) => call(b, s, t, false, w)],

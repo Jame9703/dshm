@@ -75,23 +75,40 @@ function checkMarkdownPosition(reader) {
 }
 checkMarkdownPosition(page);
 
-function checkFind(reader) {
+async function checkFind(reader) {
   const frames = [], jumps = [], timers = new Map();
+  const taskCalls = [], canceledTasks = [], taskWorkers = [];
   let serial = 0;
   const methods = ['matchSpans','firstMatchAt','canRender','searchAcrossPages','syncMatchPage','acceptSearch','scrollMatch','lineNumber','findButtonEnabled', 'openFind', 'focusFind', 'cancelFind', 'closeFind', 'searchPage', 'stepMatch', 'onPage'];
   const code = [
-    read('MobileTextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
+    read('MobileTextSearch').replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
     'class Reader {', ...methods.map(n => block(reader, n)), '}',
-    '({ Reader, findFileMatches })'
+    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches })'
   ].join('\n');
-  const { Reader, findFileMatches: find } = runInNewContext(stripTypeScriptTypes(code), {
+  class FakeTask {
+    constructor(func, ...args) { this.func = func; this.args = args; taskCalls.push(this); }
+  }
+  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches } =
+    runInNewContext(stripTypeScriptTypes(code), {
     PreviewKind: { TEXT:'text', CODE:'code', MARKDOWN:'markdown' },
     staticHtmlDocument: compileStaticHtml().staticHtmlDocument,
     FileFocusCallback: class { constructor(fn) { frames.push(fn); } }, ScrollAlign: { CENTER: 'center' },
     setTimeout: fn => { timers.set(++serial, fn); return serial; },
-    clearTimeout: id => timers.delete(id)
+    clearTimeout: id => timers.delete(id),
+    searchPatternLines: () => '',
+    taskpool: {
+      Task: FakeTask,
+      execute: task => {
+        const worker = Promise.withResolvers();
+        worker.task = task;
+        taskWorkers.push(worker);
+        return worker.promise;
+      },
+      cancel: task => { canceledTasks.push(task); }
+    }
   });
+  const flush = () => new Promise(setImmediate);
   const lines = ['Dog dog dog_1', '', '爱猫 猫 犬', 'DOG and dogs', '🐶.[]+.[]+'];
   assert.equal(find(lines, 'dog', false, false).length, 5);
   assert.equal(find(lines, 'dog', false, true).length, 3);
@@ -244,6 +261,150 @@ function checkFind(reader) {
   assert.ok(dense.length<=193);
   assert.equal(dense.reduce((n,s)=>n+s.end-s.start,0),3000);
   assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
+  assert.ok(reader.includes('@State private pattern: boolean = false;'), 'regex option defaults off');
+  assert.ok(reader.includes("this.pattern = !this.pattern; this.searchPage();"), 'regex button reruns search');
+  assert.ok(reader.includes("$r('app.string.mobile_find_pattern')"), 'regex option label');
+  assert.ok(reader.includes("accessibilityChecked(this.pattern)"), 'regex option exposes checked state');
+  assert.match(reader, /if \(this\.pattern && patternUnsupported\(this\.findTerm\)\)[\s\S]*?mobile_find_pattern_hint/,
+    'unsupported hint only with regex enabled and matching term');
+  assert.ok(reader.includes("this.findFailed ? (this.pattern ? $r('app.string.mobile_find_pattern_failed')"),
+    'regex failure shows concise Chinese message');
+  assert.ok(reader.includes('findAll: (term: string, matchCase: boolean, whole: boolean, pattern?: boolean) => Promise<FileMatch[] | undefined>'),
+    'full search accepts optional pattern flag');
+  assert.ok(patternUnsupported('a\\1') && patternUnsupported('a\\k<name>') &&
+    patternUnsupported('(?=x)') && patternUnsupported('(?!x)') &&
+    patternUnsupported('(?<=x)') && patternUnsupported('(?<!x)'));
+  assert.equal(patternUnsupported('(?<name>x)'), false);
+  assert.equal(patternUnsupported('dog'), false);
+  assert.equal(parsePatternMatches(''), undefined);
+  assert.equal(parsePatternMatches('bad'), undefined);
+  assert.equal(parsePatternMatches('{}'), undefined);
+  assert.deepEqual(Array.from(parsePatternMatches('[]')), []);
+
+  // Regex search runs in taskpool with a lines copy and guards stale completions.
+  const regex = Object.assign(new Reader(), {
+    live: true, finding: true, findTerm: 'd.g', matchCase: false, wholeWord: false, pattern: true,
+    findEpoch: 0, findTimer: -1, matchIndex: -1, matchRow: -1, matches: [], findTask: undefined,
+    fullSearchAvailable: false, fullSearch: false, lines: ['Dog', 'dig'], lineCount: 2,
+    page: { path: '/r', startLine: 1 }, findPath: '/r', spreadsheet: () => false, canRender: () => false,
+    locateLine() {}, getUIContext: () => ({ postFrameCallback(fn) { frames.push(fn); } }),
+    controller: { scrollToIndex(i) { jumps.push(i); } }, rows: { setData() {} }
+  });
+  const regexCallBase = taskCalls.length;
+  regex.searchPage();
+  assert.equal(taskCalls.length, regexCallBase + 1);
+  const firstTask = taskCalls[taskCalls.length - 1];
+  assert.deepEqual(Array.from(firstTask.args[0]), ['Dog', 'dig']);
+  assert.notEqual(firstTask.args[0], regex.lines, 'task receives a copy of page lines');
+  assert.deepEqual(firstTask.args.slice(1), ['d.g', false, false]);
+  assert.equal(regex.findTask, firstTask);
+  assert.equal(regex.matches.length, 0);
+  const firstWorker = taskWorkers[taskWorkers.length - 1];
+  assert.equal(firstWorker.task, firstTask);
+  firstWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 3 }, { row: 1, start: 0, end: 3 }]));
+  await flush();
+  assert.equal(regex.findTask, undefined);
+  assert.equal(regex.findFailed, false);
+  assert.equal(regex.matches.length, 2);
+  assert.equal(regex.matchIndex, 0);
+  assert.equal(regex.matchRow, 0);
+  assert.deepEqual(Array.from(regex.matchSpans('Dog', 0), s => s.kind), [2]);
+  regex.findTerm = '[';
+  regex.searchPage();
+  taskWorkers[taskWorkers.length - 1].resolve('');
+  await flush();
+  assert.equal(regex.findFailed, true);
+  assert.equal(regex.matches.length, 0);
+  assert.equal(regex.matchIndex, -1);
+  assert.equal(regex.findTask, undefined);
+  regex.searchPage();
+  taskWorkers[taskWorkers.length - 1].reject(new Error('worker'));
+  await flush();
+  assert.equal(regex.findFailed, true);
+  regex.findTerm = 'a+';
+  regex.searchPage();
+  const staleTask = taskCalls[taskCalls.length - 1];
+  const staleWorker = taskWorkers[taskWorkers.length - 1];
+  const canceledBase = canceledTasks.length;
+  regex.findTerm = 'b+';
+  regex.searchPage();
+  assert.ok(canceledTasks.slice(canceledBase).includes(staleTask), 'old regex task is canceled');
+  const freshTask = taskCalls[taskCalls.length - 1];
+  const freshWorker = taskWorkers[taskWorkers.length - 1];
+  assert.notEqual(freshTask, staleTask);
+  assert.equal(regex.findTask, freshTask);
+  staleWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 1 }, { row: 1, start: 0, end: 1 }]));
+  await flush();
+  assert.equal(regex.matches.length, 0, 'stale regex callback cannot touch new state');
+  assert.equal(regex.matchIndex, -1);
+  assert.equal(regex.findTask, freshTask);
+  freshWorker.resolve(JSON.stringify([{ row: 1, start: 0, end: 1 }]));
+  await flush();
+  assert.equal(regex.matches.length, 1);
+  assert.equal(regex.matchRow, 1);
+  assert.equal(regex.matchIndex, 0);
+  const timerBase = taskCalls.length;
+  regex.findTerm = 'x';
+  regex.searchPage(true);
+  const staleTimerId = regex.findTimer;
+  assert.ok(staleTimerId >= 0 && timers.has(staleTimerId));
+  const staleFire = timers.get(staleTimerId);
+  timers.delete(staleTimerId);
+  regex.findTerm = 'y';
+  regex.searchPage(true);
+  assert.equal(timers.has(staleTimerId), false, 'debounce cancels old timer');
+  staleFire();
+  assert.equal(taskCalls.length, timerBase, 'stale debounce cannot launch a task');
+  const currentTimer = regex.findTimer;
+  const fire = timers.get(currentTimer);
+  timers.delete(currentTimer);
+  fire();
+  assert.equal(taskCalls.length, timerBase + 1);
+  assert.equal(taskCalls[taskCalls.length - 1].args[1], 'y');
+  const pendingTask = taskCalls[taskCalls.length - 1];
+  const pendingWorker = taskWorkers[taskWorkers.length - 1];
+  const closeCanceledBase = canceledTasks.length;
+  regex.closeFind();
+  assert.ok(canceledTasks.slice(closeCanceledBase).includes(pendingTask), 'closing find cancels task');
+  assert.equal(regex.pattern, false);
+  assert.equal(regex.findTask, undefined);
+  assert.equal(regex.findTerm, '');
+  assert.equal(regex.matches.length, 0);
+  pendingWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 1 }]));
+  await flush();
+  assert.equal(regex.matches.length, 0, 'closed find ignores canceled task result');
+
+  // Full-text mode keeps findAll and passes the regex flag as its fourth argument.
+  const fullCalls = [];
+  const full = Object.assign(new Reader(), {
+    live: true, finding: true, findTerm: 'a+', matchCase: true, wholeWord: false, pattern: true,
+    findEpoch: 0, findTimer: -1, matchIndex: -1, matchRow: -1, matches: [], findTask: undefined,
+    fullSearchAvailable: true, fullSearch: true, lines: [], lineCount: 0,
+    page: { path: '/full', startLine: 1 }, findPath: '/full', spreadsheet: () => false, canRender: () => false,
+    locateLine() {}, getUIContext: () => ({ postFrameCallback() {} }),
+    controller: { scrollToIndex() {} }, rows: { setData() {} }
+  });
+  full.findAll = (term, matchCase, whole, pattern) => {
+    fullCalls.push([term, matchCase, whole, pattern]);
+    return Promise.resolve([{ row: 0, start: 0, end: 1 }]);
+  };
+  full.searchPage();
+  await flush();
+  assert.deepEqual(fullCalls, [['a+', true, false, true]]);
+  assert.equal(full.searching, false);
+  assert.equal(full.matches.length, 1);
+  assert.equal(full.matchIndex, 0);
+  assert.equal(full.findFailed, false);
+  full.findTerm = 'a';
+  full.pattern = false;
+  full.findAll = (term, matchCase, whole, pattern) => {
+    fullCalls.push([term, matchCase, whole, pattern]);
+    return Promise.resolve(undefined);
+  };
+  full.searchPage();
+  await flush();
+  assert.deepEqual(fullCalls, [['a+', true, false, true], ['a', true, false, false]]);
+  assert.equal(full.findFailed, true);
 }
 
 async function checkWorkspaceBrowser(source) {
@@ -1490,7 +1651,7 @@ checkStaticHtml(page,html);
 async function checkCopyHits(source) {
   const copied=[], errors=[];
   const code=[
-    read('MobileTextSearch').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
+    read('MobileTextSearch').replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ',''),
     'class View {',...['copyMatchedRows','searchAcrossPages','cancelFind'].map(n=>block(source,n)),'} View'
   ].join('\n');
   const View=runInNewContext(stripTypeScriptTypes(code),{
@@ -1528,7 +1689,14 @@ async function checkCopyHits(source) {
   assert.equal(copied.length,2);
 }
 await checkCopyHits(page);
-checkFind(page);
+await checkFind(page);
+const searchSource = read('MobileTextSearch');
+assert.match(searchSource,
+  /@Concurrent\s+export function searchPatternLines\(\s*lines: string\[\],\s*term: string,\s*matchCase: boolean,\s*whole: boolean\s*\): string/,
+  'searchPatternLines stays exported and concurrent');
+assert.doesNotThrow(() => stripTypeScriptTypes(
+  searchSource.replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ','')),
+  'stripTypeScriptTypes keeps search module testable after removing @Concurrent');
 await check(shell);
 await checkWorkspaceBrowser(page);
 if (process.argv.includes('--self-test')) {
@@ -1566,7 +1734,7 @@ if (process.argv.includes('--self-test')) {
   }
   for (const guard of ['this.findPath !== this.page.path || ', 'epoch !== this.findEpoch || ', 'this.cancelFind();']) {
     assert.ok(page.includes(guard));
-    assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);
+    await assert.rejects(checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);
   }
   for (const [from,to] of [
     ['if (!mentioned.has(file.path))', 'if (true)'],

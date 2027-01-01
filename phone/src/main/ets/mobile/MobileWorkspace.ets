@@ -1,7 +1,8 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
+import { taskpool } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { staticHtmlDocument } from './MobileStaticHtml';
-import { findFileMatches, matchingLines } from './MobileTextSearch';
+import { findFileMatches, matchingLines, searchPatternLines } from './MobileTextSearch';
 import type { FileMatch } from './MobileTextSearch';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
@@ -64,6 +65,20 @@ function fileLines(text: string): string[] {
     rows.pop();
   }
   return rows;
+}
+
+function patternUnsupported(term: string): boolean {
+  return /\\[1-9]|\\k<|\(\?<?[=!]/.test(term);
+}
+
+function parsePatternMatches(text: string): FileMatch[] | undefined {
+  if (!text) return undefined;
+  try {
+    const hits: FileMatch[] = JSON.parse(text);
+    return Array.isArray(hits) ? hits : undefined;
+  } catch (_err) {
+    return undefined;
+  }
 }
 
 @Component
@@ -669,8 +684,8 @@ export struct MobileFileReader {
   readMatchLines: (matches: FileMatch[]) => Promise<string> = async (_matches: FileMatch[]): Promise<string> => '';
   @State private copyingMatches: boolean = false;
   private copyTicket: number = 0;
-  findAll: (term: string, matchCase: boolean, whole: boolean) => Promise<FileMatch[] | undefined> =
-    async (_term: string, _matchCase: boolean, _whole: boolean): Promise<FileMatch[] | undefined> => undefined;
+  findAll: (term: string, matchCase: boolean, whole: boolean, pattern?: boolean) => Promise<FileMatch[] | undefined> =
+    async (_term: string, _matchCase: boolean, _whole: boolean, _pattern?: boolean): Promise<FileMatch[] | undefined> => undefined;
   cancelAll: () => void = (): void => {};
   revealMatch: (row: number) => boolean = (_row: number): boolean => false;
   @State private fullSearch: boolean = true;
@@ -680,11 +695,13 @@ export struct MobileFileReader {
   @State private findTerm: string = '';
   @State private matchCase: boolean = false;
   @State private wholeWord: boolean = false;
+  @State private pattern: boolean = false;
   @State private matchIndex: number = -1;
   @State private matchRow: number = -1;
   @State private matches: FileMatch[] = [];
   private findTimer: number = -1;
   private findEpoch: number = 0;
+  private findTask?: taskpool.Task;
   private findPath: string = '';
   private findText: string = '';
   private findWasMarkdown: boolean = false;
@@ -851,6 +868,15 @@ export struct MobileFileReader {
   }
 
   private cancelFind(): void {
+    if (this.findTask !== undefined) {
+      const task: taskpool.Task = this.findTask;
+      this.findTask = undefined;
+      try {
+        taskpool.cancel(task);
+      } catch (_err) {
+        // The task may already have completed or been canceled.
+      }
+    }
     if (this.searching || this.copyingMatches) this.cancelAll();
     this.copyTicket++;
     this.copyingMatches = false;
@@ -870,6 +896,7 @@ export struct MobileFileReader {
     this.findTerm = '';
     this.matchCase = false;
     this.wholeWord = false;
+    this.pattern = false;
     this.matches = [];
     this.matchIndex = -1;
     this.matchRow = -1;
@@ -902,9 +929,63 @@ export struct MobileFileReader {
       this.findTimer = -1;
       if (this.searchAcrossPages()) {
         this.searching = true;
-        this.findAll(this.findTerm, this.matchCase, this.wholeWord).then((hits: FileMatch[] | undefined): void => {
+        this.findAll(this.findTerm, this.matchCase, this.wholeWord, this.pattern).then((hits: FileMatch[] | undefined): void => {
           this.acceptSearch(epoch, hits);
         }).catch((_err: Object): void => { this.acceptSearch(epoch, undefined); });
+        return;
+      }
+      if (this.pattern) {
+        const lines: string[] = this.lines.slice();
+        const term: string = this.findTerm;
+        const matchCase: boolean = this.matchCase;
+        const whole: boolean = this.wholeWord;
+        try {
+          const task: taskpool.Task = new taskpool.Task(searchPatternLines, lines, term, matchCase, whole);
+          this.findTask = task;
+          taskpool.execute(task).then((value: Object): void => {
+            if (!this.live || !this.finding || epoch !== this.findEpoch || this.findTask !== task) return;
+            this.findTask = undefined;
+            let text: string = '';
+            if (typeof value === 'string') text = value;
+            const hits: FileMatch[] | undefined = parsePatternMatches(text);
+            if (hits === undefined) {
+              this.findFailed = true;
+              this.matchIndex = -1;
+              this.matchRow = -1;
+              this.matches = [];
+              return;
+            }
+            this.findFailed = false;
+            this.matches = hits;
+            let kept: number = -1;
+            if (keepMatch !== undefined) {
+              for (let i: number = 0; i < this.matches.length; i++) {
+                const hit: FileMatch = this.matches[i];
+                if (hit.row === keepMatch.row && hit.start === keepMatch.start && hit.end === keepMatch.end) {
+                  kept = i;
+                  break;
+                }
+              }
+            }
+            if (kept >= 0) {
+              this.matchIndex = kept;
+              this.matchRow = this.matches[kept].row;
+              this.scrollMatch();
+              return;
+            }
+            this.stepMatch(1);
+          }).catch((_err: Object): void => {
+            if (!this.live || !this.finding || epoch !== this.findEpoch || this.findTask !== task) return;
+            this.findTask = undefined;
+            this.findFailed = true;
+            this.matchIndex = -1;
+            this.matchRow = -1;
+            this.matches = [];
+          });
+        } catch (_err) {
+          this.findTask = undefined;
+          this.findFailed = true;
+        }
         return;
       }
       this.matches = findFileMatches(this.lines, this.findTerm, this.matchCase, this.wholeWord);
@@ -1093,6 +1174,11 @@ export struct MobileFileReader {
             .backgroundColor(this.wholeWord ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
             .focusOnTouch(false).accessibilityChecked(this.wholeWord)
             .onClick((): void => { this.wholeWord = !this.wholeWord; this.searchPage(); })
+          Button($r('app.string.mobile_find_pattern')).height(30).fontSize(12).padding({ left: 10, right: 10 })
+            .fontColor(this.pattern ? Light.ACCENT : Light.TEXT_SECONDARY)
+            .backgroundColor(this.pattern ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
+            .focusOnTouch(false).accessibilityChecked(this.pattern)
+            .onClick((): void => { this.pattern = !this.pattern; this.searchPage(); })
           if (this.matches.length > 0 && !this.searching) {
             Button($r('app.string.mobile_copy_hits'))
               .height(30).fontSize(12).padding({ left: 9, right: 9 })
@@ -1119,8 +1205,12 @@ export struct MobileFileReader {
           }
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(32).align(Alignment.Start).width('100%')
+      if (this.pattern && patternUnsupported(this.findTerm)) {
+        Text($r('app.string.mobile_find_pattern_hint'))
+          .fontSize(12).fontColor(Light.TEXT_TERTIARY).width('100%')
+      }
       if (this.findFailed || this.matches.length >= 2000) {
-        Text(this.findFailed ? $r('app.string.mobile_find_failed') : $r('app.string.mobile_find_limit'))
+        Text(this.findFailed ? (this.pattern ? $r('app.string.mobile_find_pattern_failed') : $r('app.string.mobile_find_failed')) : $r('app.string.mobile_find_limit'))
           .fontSize(12).fontColor(Light.WARNING).width('100%')
       }
     }.width('100%')

@@ -176,7 +176,35 @@ async function verifyActions(page) {
   assert.equal(ui.sessionInput.text,'keep\nanswer');
   assert.equal(ui.sentDocument.insert('duplicate'),false);
 }
+function verifySearchBridge(component) {
+  const fn = component.match(/@Concurrent\s+function searchTextPages\([\s\S]*?^}/m);
+  assert.ok(fn, '缺少 @Concurrent searchTextPages');
+  const calls = [];
+  const code = [fn[0].replace('@Concurrent',''),
+    'function findTextPages(bytes, spans, term, matchCase, whole, pattern = false) {',
+    '  calls.push({ spans, term, matchCase, whole, pattern });',
+    "  if (!term) return '';",
+    "  if (pattern) { try { new RegExp(term); } catch (_err) { return ''; } }",
+    "  return JSON.stringify([{ row: 0, start: 0, end: 1 }]);",
+    '}', '({ search: searchTextPages })'].join('\n');
+  const { search } = runInNewContext(stripTypeScriptTypes(code), { calls });
+  const bytes = new ArrayBuffer(4);
+  assert.equal(search(bytes, '[]', 'l.st', true, false), '[{"row":0,"start":0,"end":1}]');
+  assert.equal(calls[0].pattern, false);
+  assert.equal(calls[0].matchCase, true);
+  assert.equal(search(bytes, '[]', 'l.st', true, true, true), '[{"row":0,"start":0,"end":1}]');
+  assert.equal(calls[1].pattern, true);
+  assert.equal(calls[1].whole, true);
+  assert.equal(search(bytes, '[]', '', false, false, true), '');
+  assert.equal(calls[2].pattern, true);
+  assert.equal(calls.length, 3);
+}
 async function verifyTextPreview(component) {
+  assert.match(component, /@Concurrent\s+function searchTextPages\(bytes: ArrayBuffer, spans: string, term: string, matchCase: boolean, whole: boolean, pattern: boolean = false\): string \{\s*return findTextPages\(bytes, spans, term, matchCase, whole, pattern\);/);
+  assert.match(component, /findAll: \(term: string, matchCase: boolean, whole: boolean, pattern: boolean = false\): Promise<FileMatch\[\] \| undefined> =>\s*this\.searchDocument\(term, matchCase, whole, pattern\),/);
+  assert.match(component, /private async searchDocument\(term: string, matchCase: boolean, whole: boolean, pattern: boolean = false\): Promise<FileMatch\[\] \| undefined>/);
+  assert.match(component, /new taskpool\.Task\(searchTextPages, data\.slice\(\)\.buffer, JSON\.stringify\(this\.ranges\), term, matchCase, whole, pattern\)/);
+  verifySearchBridge(component);
   const matcherState = { calls: [], fail: false, throwError: false };
   const code = [previewTypes, component.slice(component.indexOf('function searchTextPages('), component.indexOf('export interface SentDocument')).replaceAll('@Concurrent',''),
     mobile('TextPages').replace(/^import .*$/gm,'').replace('@Concurrent','').replaceAll('export ',''),
@@ -407,6 +435,59 @@ async function verifyTextPreview(component) {
   await ui.load();
   assert.equal(ui.phase, 'ready');
   assert.equal(await ui.readMatchLines(hits), 'rows:6000');
+  const searchGates = [];
+  taskHook = task => {
+    if (task.args.length !== 6) return undefined;
+    const gate = Promise.withResolvers();
+    gate.task = task;
+    searchGates.push(gate);
+    return gate.promise;
+  };
+  const emptyQuery = ui.searchDocument('', true, false, true);
+  assert.equal(searchGates.length, 0);
+  assert.equal(await emptyQuery, undefined);
+  cancelBase = canceled;
+  const patternQuery = ui.searchDocument('l.st', true, true, true);
+  assert.equal(searchGates.length, 1);
+  const patternGate = searchGates[0];
+  assert.equal(patternGate.task.args[2], 'l.st');
+  assert.equal(patternGate.task.args[3], true);
+  assert.equal(patternGate.task.args[4], true);
+  assert.equal(patternGate.task.args[5], true);
+  ui.cancelSearch();
+  assert.equal(patternGate.task.canceled, true);
+  assert.equal(canceled, cancelBase + 1);
+  patternGate.resolve(JSON.stringify([{ row: 6000, start: 0, end: 4 }]));
+  assert.equal(await patternQuery, undefined);
+  const keptPatternDoc = ui.document;
+  const switchedQuery = ui.searchDocument('l.st', false, false, true);
+  assert.equal(searchGates.length, 2);
+  const switchGate = searchGates[1];
+  assert.equal(switchGate.task.args[5], true);
+  ui.document = Object.assign({}, keptPatternDoc);
+  switchGate.resolve(JSON.stringify([{ row: 6000, start: 0, end: 4 }]));
+  assert.equal(await switchedQuery, undefined);
+  ui.document = keptPatternDoc;
+  const failedQuery = ui.searchDocument('l.st', false, false, true);
+  assert.equal(searchGates.length, 3);
+  searchGates[2].resolve('');
+  assert.equal(await failedQuery, undefined);
+  assert.equal(searchGates.length, 3);
+  const patternHitQuery = ui.searchDocument('l.st', true, true, true);
+  assert.equal(searchGates.length, 4);
+  searchGates[3].resolve(JSON.stringify([{ row: 6000, start: 0, end: 4 }]));
+  const patternHits = await patternHitQuery;
+  assert.equal(patternHits.length, 1);
+  assert.equal(await ui.readMatchLines(patternHits), 'rows:6000');
+  const literalQuery = ui.searchDocument('last', true, true);
+  assert.equal(searchGates.length, 5);
+  const literalGate = searchGates[4];
+  assert.equal(literalGate.task.args[5], false);
+  literalGate.resolve(JSON.stringify([{ row: 6000, start: 0, end: 4 }]));
+  const literalHits = await literalQuery;
+  assert.equal(literalHits.length, 1);
+  assert.equal(await ui.readMatchLines(literalHits), 'rows:6000');
+  taskHook = undefined;
 }
 await verifyTextPreview(reader);
 await verifyActions(shell);
@@ -416,6 +497,14 @@ if (process.argv.includes('--self-test')) {
   for(const guard of ['fatal: true','BINARY_CONTROL_CHARS.test(text)','doc.size <= TEXT_PREVIEW_LIMIT_BYTES']) {
     await assert.rejects(verifyTextPreview(reader.replace(guard,guard === 'fatal: true' ? 'fatal: false' :
       guard.startsWith('doc.') ? 'true' : 'false')),assert.AssertionError);
+  }
+  for (const mutate of [
+    s => s.replace('findTextPages(bytes, spans, term, matchCase, whole, pattern)', 'findTextPages(bytes, spans, term, matchCase, whole)'),
+    s => s.replace('JSON.stringify(this.ranges), term, matchCase, whole, pattern)', 'JSON.stringify(this.ranges), term, matchCase, whole, false)'),
+    s => s.replace('this.searchDocument(term, matchCase, whole, pattern),', 'this.searchDocument(term, matchCase, whole),'),
+    s => s.replace("this.ranges.length || !term) return undefined;", "this.ranges.length) return undefined;")
+  ]) {
+    await assert.rejects(verifyTextPreview(mutate(reader)), assert.AssertionError);
   }
   assert.throws(()=>wiring(shell.replace('this.openSentDocument(file)','')));
   for(const value of ['!this.mobileHostId && ', 'item.humanPrompt === true && ']) {

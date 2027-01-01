@@ -43,6 +43,9 @@
     { "name": "mobile_find_close", "value": "关闭查找" },
     { "name": "mobile_find_case", "value": "区分大小写" },
     { "name": "mobile_find_whole", "value": "整词匹配" },
+    { "name": "mobile_find_pattern", "value": "正则" },
+    { "name": "mobile_find_pattern_failed", "value": "表达式无效、过于复杂或查找失败" },
+    { "name": "mobile_find_pattern_hint", "value": "不支持反向引用和环视" },
     { "name": "mobile_find_partial", "value": "仅查找本页" },
     {
       "name": "mobile_pdf_failed",

@@ -11,8 +11,8 @@ import { runImageAction } from './MobileImageActions';
 import { MobileFileReader } from './MobileWorkspace';
 
 @Concurrent
-function searchTextPages(bytes: ArrayBuffer, spans: string, term: string, matchCase: boolean, whole: boolean): string {
-  return findTextPages(bytes, spans, term, matchCase, whole);
+function searchTextPages(bytes: ArrayBuffer, spans: string, term: string, matchCase: boolean, whole: boolean, pattern: boolean = false): string {
+  return findTextPages(bytes, spans, term, matchCase, whole, pattern);
 }
 
 @Concurrent
@@ -202,12 +202,12 @@ export struct MobileSentDocument {
     }
   }
 
-  private async searchDocument(term: string, matchCase: boolean, whole: boolean): Promise<FileMatch[] | undefined> {
+  private async searchDocument(term: string, matchCase: boolean, whole: boolean, pattern: boolean = false): Promise<FileMatch[] | undefined> {
     this.cancelSearch();
     const data = this.bytes;
     const doc = this.document;
     if (!this.alive || !doc.current() || !data || this.phase !== 'ready' || !this.ranges.length || !term) return undefined;
-    const task = new taskpool.Task(searchTextPages, data.slice().buffer, JSON.stringify(this.ranges), term, matchCase, whole);
+    const task = new taskpool.Task(searchTextPages, data.slice().buffer, JSON.stringify(this.ranges), term, matchCase, whole, pattern);
     this.searchTask = task;
     try {
       const result = await taskpool.execute(task);
@@ -359,8 +359,8 @@ export struct MobileSentDocument {
           pdfOwner: this.document.pdfOwner ?? '',
           onPageRequest: (line: number): void => { this.turnPage(line); },
           fullSearchAvailable: this.ranges.length > 0,
-          findAll: (term: string, matchCase: boolean, whole: boolean): Promise<FileMatch[] | undefined> =>
-            this.searchDocument(term, matchCase, whole),
+          findAll: (term: string, matchCase: boolean, whole: boolean, pattern: boolean = false): Promise<FileMatch[] | undefined> =>
+            this.searchDocument(term, matchCase, whole, pattern),
           cancelAll: (): void => { this.cancelSearch(); },
           revealMatch: (row: number): boolean => this.revealMatch(row),
           readMatchLines: (matches: FileMatch[]): Promise<string> => this.readMatchLines(matches),
