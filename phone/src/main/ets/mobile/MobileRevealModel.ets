@@ -43,7 +43,9 @@ export function officeTarget(item: TrajectoryItem, root: string, manual: boolean
   const data = parseJson(item.toolArgs);
   const path = getString(data, 'path')?.trim() ?? '';
   const anchor = getString(data, 'anchor')?.trim() ?? '';
-  if (!path.startsWith('/') || !/\.(docx|pptx|xlsx)$/i.test(path) || !cleanId(anchor) ||
+  if (!path.startsWith('/') || (manual && name !== 'doc_reveal' ?
+    !/\.(?:doc|docx|ppt|pptx|xlsx)$/i.test(path) : !/\.(docx|pptx|xlsx)$/i.test(path)) ||
+    !cleanId(anchor) ||
     (getField(data, 'anchor') !== undefined && getString(data, 'anchor') === undefined) ||
     !resolveToolFileLink('doc_reveal', item.toolArgs, root)) { return undefined; }
   if (name !== 'doc_reveal') {
@@ -101,7 +103,7 @@ export function officeReference(path: string, passage: OfficePassage): string {
 
 /** Compact caption only. Tapping a chip still shows the complete literal path and excerpt. */
 export function officeCaption(body: string): string {
-  const match = /^\[文档引用\] \/[^\r\n]*\/([^/\r\n]+\.(?:docx|xlsx|pptx))#[^\r\n]+\n/i.exec(body);
+  const match = /^\[文档引用\] \/[^\r\n]*\/([^/\r\n]+\.(?:doc|docx|ppt|pptx|xlsx))#[^\r\n]+\n/i.exec(body);
   return match ? match[1] + ' · ' + body.substring(match[0].length) : body;
 }
 
@@ -110,7 +112,7 @@ function officeOutline(text: string): OfficePassage[] {
   const result: OfficePassage[] = [];
   const seen = new Set<string>();
   for (const line of text.slice(0, 131072).split('\n')) {
-    const match = /^\[((?:docx|pptx|xlsx):.{1,295})\] (heading|table|sheet|slide) · (.{1,600})$/.exec(line);
+    const match = /^\[((?:doc|docx|ppt|pptx|xlsx):.{1,295})\] (heading|table|sheet|slide) · (.{1,600})$/.exec(line);
     if (!match || seen.has(match[1]) || !cleanId(match[1])) { continue; }
     const parts = match[3].split(' — ');
     const label = parts[0];

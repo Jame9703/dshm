@@ -332,6 +332,68 @@ function sendJson(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+const LEGACY_MAX_BYTES = 16 * 1024 * 1024;
+const legacyType = filename => /\.(doc|ppt)$/i.test(filename);
+const legacyError = (status, message) => Object.assign(new Error(message), { status });
+let legacyReaders = 0;
+
+// Parse a bounded snapshot, never a path supplied to the worker. No conversion,
+// macro execution, or temporary copy in the user's workspace.
+async function legacyRead(root, filename, action, payload, signal) {
+  if (legacyReaders >= 2) throw legacyError(429, 'Document reader busy');
+  legacyReaders++;
+  let worker, timer, abort;
+  try {
+    const handle = await fs.promises.open(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0));
+    let bytes;
+    try {
+      const stat = await handle.stat();
+      const resolved = await fs.promises.realpath(filename);
+      const check = await fs.promises.stat(resolved);
+      if (!stat.isFile() || !inside(root, resolved) || check.dev !== stat.dev || check.ino !== stat.ino) {
+        throw legacyError(403, 'Document is outside the authorized workspace');
+      }
+      if (stat.size > LEGACY_MAX_BYTES) throw legacyError(413, 'Legacy document exceeds 16 MiB');
+      bytes = new Uint8Array(stat.size);
+      for (let offset = 0; offset < bytes.length;) {
+        if (signal.aborted) throw legacyError(499, 'Document read cancelled');
+        const part = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!part.bytesRead) throw legacyError(409, 'Document changed during read');
+        offset += part.bytesRead;
+      }
+      const after = await handle.stat();
+      if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw legacyError(409, 'Document changed during read');
+    } finally {
+      await handle.close();
+    }
+    if (signal.aborted) throw legacyError(499, 'Document read cancelled');
+    const { Worker } = require('node:worker_threads');
+    worker = new Worker(path.join(__dirname, 'dshm-legacy-office.cjs'), {
+      workerData: { bytes, extension: path.extname(filename).toLowerCase(), action, payload },
+      transferList: [bytes.buffer], resourceLimits: { maxOldGenerationSizeMb: 96 }
+    });
+    const result = await new Promise((resolve, reject) => {
+      abort = () => reject(legacyError(499, 'Document read cancelled'));
+      signal.addEventListener('abort', abort, { once: true });
+      timer = setTimeout(() => reject(legacyError(504, 'Document processing timed out')), 15000);
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.once('exit', () => reject(legacyError(500, 'Document reader stopped')));
+    });
+    if (!result?.ok) throw legacyError(result?.status || 422, result?.error || 'Cannot read legacy document');
+    if (Buffer.byteLength(JSON.stringify(result)) > MAX_OUTPUT) throw legacyError(413, 'Document response too large');
+    return result;
+  } catch (error) {
+    if (Number.isInteger(error.status)) throw error;
+    throw legacyError(500, 'Legacy document reader unavailable');
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal.removeEventListener('abort', abort);
+    try { if (worker) await worker.terminate(); } finally { legacyReaders--; }
+  }
+}
+
 function statusFor(code) {
   if (code === 'stale') return 409;
   if (code === 'unsupported') return 415;
@@ -431,7 +493,7 @@ function register(ctx, pythonProcess, options = {}) {
     return roots;
   };
 
-  const sourceFile = (value) => {
+  const sourceFile = (value, allowLegacy = false) => {
     if (typeof value !== 'string' || !path.isAbsolute(value) || value.length > 4096 || /[\0\r\n]/.test(value)) throw Object.assign(new Error('Invalid document path'), { status: 400 });
     const lexical = path.resolve(value);
     let target;
@@ -439,7 +501,9 @@ function register(ctx, pythonProcess, options = {}) {
     const roots = requireRoots();
     const root = roots.find((candidate) => inside(candidate, lexical) && inside(candidate, target));
     if (root === undefined) throw Object.assign(new Error('Document is outside the authorized workspace'), { status: 403 });
-    if (!EXTENSIONS.has(path.extname(target).toLowerCase())) throw Object.assign(new Error('Only DOCX, XLSX and PPTX files are supported'), { status: 415 });
+    if (!EXTENSIONS.has(path.extname(target).toLowerCase()) && !(allowLegacy && legacyType(target))) {
+      throw Object.assign(new Error('Unsupported document format for this action'), { status: 415 });
+    }
     const stat = fs.statSync(target);
     if (!stat.isFile()) throw Object.assign(new Error('Document not found'), { status: 404 });
     if (stat.size > MAX_FILE_SIZE) throw Object.assign(new Error('Document exceeds the 64 MiB size limit'), { status: 413 });
@@ -447,6 +511,10 @@ function register(ctx, pythonProcess, options = {}) {
   };
 
   const processDocument = async (root, action, filename, payload, signal) => {
+    if (legacyType(filename)) {
+      if (action !== 'read' && action !== 'outline') throw legacyError(415, 'Legacy documents are read-only');
+      return legacyRead(root, filename, action, payload, signal);
+    }
     const result = await pythonProcess.run({ argv: ['-c', PYTHON_CODE, action, filename, JSON.stringify(payload)], cwd: root, sessionRoot: root, timeoutMs: TIMEOUT_MS, signal });
     if (!result?.ok || result.rc !== '0') {
       const error = new Error(result?.error || result?.errStderr?.trim() || (result?.rc === '124' ? 'Document processing timed out' : 'Document processing failed'));
@@ -515,10 +583,10 @@ function register(ctx, pythonProcess, options = {}) {
       response.once('close', abort);
       try {
         const body = await readBody(request);
-        const source = sourceFile(body.path);
+        const action = body.action;
+        const source = sourceFile(body.path, action === 'read');
         const root = source.root;
         const filename = source.target;
-        const action = body.action;
         if (action !== 'read' && action !== 'edit') { sendJson(response, 400, { ok: false, error: 'Invalid document action' }); return; }
         const payload = {};
         if (action === 'read') {
@@ -589,7 +657,7 @@ function register(ctx, pythonProcess, options = {}) {
       try {
         const body = await readBody(request);
         const action = body.action;
-        const source = sourceFile(body.path);
+        const source = sourceFile(body.path, ['read', 'search', 'outline'].includes(action));
         const root = source.root;
         const filename = source.target;
         if (action === 'reveal') {

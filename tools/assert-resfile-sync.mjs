@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildLegacyOfficeParser } from './lib/legacy-office-parser.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // 与 place-host-app.mjs 的 FILES 保持同步（新增文件两处一起改）
@@ -107,6 +108,7 @@ const FILES = [
   // —— 静默白修，必须进清单。
   'boot-seed.cjs',
   'dshm-office-content.cjs',
+  'dshm-legacy-office.cjs',
 ];
 const SRC_DIR = join(ROOT, 'hostcore', 'app');
 const DST_DIR = join(ROOT, 'hostruntime', 'src', 'main', 'resources', 'resfile', 'resources', 'app');
@@ -135,6 +137,28 @@ for (const name of FILES) {
     console.error(`FAIL：${name} 不一致（hostcore ${src.length}B vs resfile ${dst.length}B）——重跑 place-host-app.mjs`);
     failed += 1;
   }
+}
+
+// 旧版 Office 解析器由生成器按手机端 ArkTS 源码产出，按同一生成器字节检查。
+const LEGACY_PARSER_FILE = 'dshm-legacy-parser.cjs';
+try {
+  const expected = buildLegacyOfficeParser();
+  const dstPath = join(DST_DIR, LEGACY_PARSER_FILE);
+  if (!existsSync(dstPath)) {
+    console.error(`FAIL：resfile/resources/app/${LEGACY_PARSER_FILE} 缺失（先跑 place-host-app.mjs）`);
+    failed += 1;
+  } else {
+    const actual = readFileSync(dstPath);
+    if (expected.equals(actual)) {
+      console.log(`ok  ：${LEGACY_PARSER_FILE} 与生成器一致（${expected.length}B）`);
+    } else {
+      console.error(`FAIL：${LEGACY_PARSER_FILE} 与生成器字节不一致（生成器 ${expected.length}B vs resfile ${actual.length}B）——重跑 place-host-app.mjs`);
+      failed += 1;
+    }
+  }
+} catch (e) {
+  console.error(`FAIL：${LEGACY_PARSER_FILE} 生成失败（${e && e.message}）`);
+  failed += 1;
 }
 
 const REMOTE_FILES = ['phone-client.mjs', 'core/crypto.mjs', 'core/frames.mjs', 'core/pairing.mjs', 'core/tunnel.mjs', 'core/ws.mjs'];
@@ -173,4 +197,4 @@ if (failed > 0) {
   console.error(`assert-resfile-sync：${failed} 项失同步`);
   process.exit(1);
 }
-console.log(`assert-resfile-sync：${FILES.length + 1} 件快照全部同步`);
+console.log(`assert-resfile-sync：${FILES.length + 2} 件快照全部同步`);

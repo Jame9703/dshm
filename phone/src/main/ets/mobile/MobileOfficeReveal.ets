@@ -330,6 +330,8 @@ export struct MobileOfficeReveal {
   private localizedHeading(label: string): Resource | undefined {
     const paragraph = /^Paragraph (\d+)$/.exec(label);
     if (paragraph) { return $r('app.string.mobile_reveal_para', paragraph[1]); }
+    const slideLabel = /^Slide (\d+)$/.exec(label);
+    if (slideLabel) { return $r('app.string.mobile_office_slide', Number(slideLabel[1])); }
     const cell = /^Table (\d+) cell (\d+) paragraph (\d+)$/.exec(label);
     if (cell) { return $r('app.string.mobile_reveal_cell', cell[1], cell[2], cell[3]); }
     const slide = /^Slide (\d+) (shape|table) (\d+) paragraph (\d+)$/.exec(label);
@@ -343,6 +345,12 @@ export struct MobileOfficeReveal {
   private heading(item: OfficePassage): ResourceStr {
     if (this.phase === 'outline' && /^docx:p:\d+$/.test(item.id)) {
       return $r('app.string.mobile_reveal_para', String(Number(item.id.substring(7)) + 1));
+    }
+    if (this.phase === 'outline' && /^doc:p:\d+$/.test(item.id)) {
+      return $r('app.string.mobile_reveal_para', String(Number(item.id.substring(6)) + 1));
+    }
+    if (this.phase === 'outline' && /^ppt:s:\d+$/.test(item.id)) {
+      return $r('app.string.mobile_office_slide', Number(item.id.substring(6)));
     }
     const located = this.localizedHeading(item.label);
     if (located) { return located; }
@@ -541,7 +549,7 @@ export struct MobileOfficeReveal {
             .officeActionStyle(false)
             .onClick((): void => { if (this.returnQuery) { this.backToMatches(); } else { this.showOutline(); } })
         }
-        if (this.phase === 'ready') {
+        if (this.phase === 'ready' && !/\.(doc|ppt)$/i.test(this.view.target.path)) {
           // 直接绑定选区，避免传给 Builder 的值参数在底栏首次挂载后不再刷新。
           Button(this.selected >= 0 && !this.editable() ? $r('app.string.mobile_copy_readonly') :
             $r('app.string.mobile_copy_edit')).officeActionStyle(false)

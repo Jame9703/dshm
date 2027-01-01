@@ -29,6 +29,7 @@ function create(code, fault = '') {
   });
   let entry = fault === 'exists' ? stat('file', 7n, 11) : undefined;
   const original = entry;
+  let targetPath = destination;
   let decoded;
   let passedThrough = false;
   let owned;
@@ -38,10 +39,11 @@ function create(code, fault = '') {
       if (path === '/storage') return stat('dir', 1n);
       if (path === '/storage/work') return stat(fault === 'ancestor-link' ? 'link' : 'dir', 2n);
       if (path === root) return stat(fault === 'leaf-link' ? 'link' : 'dir', parent);
-      if (path === destination && entry) return entry;
+      if (path === targetPath && entry) return entry;
       throw Error('cannot access');
     },
     openSync(path, flags, mode) {
+      targetPath = path;
       opened.push({ path, flags, mode });
       if (fault === 'readonly') throw Error('access denied');
       if (entry && (flags & 0o200)) throw Error('exists');
@@ -117,8 +119,12 @@ function create(code, fault = '') {
 async function verify(source) {
   const code = compile(source);
   const ok = create(code);
-  for (const ext of ['Pdf', 'xlsx', 'DOCX', 'pptX', 'CsV', 'TSV']) assert.equal(ok.importableDocument('test.' + ext), true);
-  for (const name of ['.csv', '../x.tsv', 'abc.csv.exe', '.pdf', '', 'a.pdf.exe', 'a.xls', 'a.jpg', 'a.doc', 'a.PDF ', '../a.pdf', 'a\\x.pdf', 'a\0x.pdf']) {
+  for (const ext of ['Pdf', 'xlsx', 'DOCX', 'pptX', 'CsV', 'TSV', 'doc', 'DOC', 'Doc', 'ppt', 'PPT', 'Ppt']) {
+    assert.equal(ok.importableDocument('test.' + ext), true);
+  }
+  for (const name of ['.csv', '../x.tsv', 'abc.csv.exe', '.pdf', '', 'a.pdf.exe', 'a.xls', 'a.doc.exe', 'a.DOC.EXE',
+    'a.docm', 'a.doc.', 'a.doc2', 'a.doc/x', 'a.do', 'a.document', 'a.ppt.exe', 'a.PPT.EXE', 'a.pptm', 'a.ppt.',
+    'a.ppt2', 'a.pt', 'a.presentation', 'a.PDF ', '../a.pdf', 'a\\x.pdf', 'a\0x.pdf']) {
     assert.equal(ok.importableDocument(name), false, '文件名 ' + name);
     assert.equal(await ok.run(root, { ...sample, name }), '');
   }
@@ -130,6 +136,15 @@ async function verify(source) {
     { base64: 'AQ==' }]) assert.equal(await ok.run(root, { ...sample, ...invalid }), '');
   assert.equal(await ok.importDocumentCopy(root, sample, () => false), '');
   assert.equal(ok.opened.length, 0);
+  for (const [input, ext] of [['报告.DOC', '.doc'], ['幻灯片.Ppt', '.ppt'], ['混合.DoC', '.doc']]) {
+    const c = create(code);
+    assert.equal(c.importableDocument(input), true, input);
+    assert.equal(await c.importDocumentCopy(root, { ...sample, name: input }, () => false), '', input);
+    assert.equal(c.opened.length, 0, input);
+    const copy = 'DSHM-' + id + ext;
+    assert.equal(await c.run(root, { ...sample, name: input }), copy, input);
+    assert.deepEqual(c.opened.map((o) => o.path), [root + '/' + copy], input);
+  }
   assert.equal(await ok.run(), resultName);
   assert.deepEqual(ok.opened, [{ path: destination, flags: 1 | 0o100 | 0o200 | 0o400000, mode: 0o600 }]);
   assert.deepEqual(ok.actions, [['write', 1, 2, 3, 4, 5], ['sync']]);

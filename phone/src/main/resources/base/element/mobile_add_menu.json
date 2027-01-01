@@ -320,6 +320,10 @@
       "value": "附件 %d 是工作区表格 %s。请按分隔文本读取，保留字段中的引号、换行和前导零。"
     },
     {
+      "name": "mobile_import_receipt",
+      "value": "工作区副本"
+    },
+    {
       "name": "mobile_import_ref",
       "value": "附件 %d 的工作区副本为 ./%s。使用 doc_read 时请先按当前工作目录补全绝对路径。"
     },

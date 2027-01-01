@@ -2666,7 +2666,7 @@ function verifySessionReferences(shell, helperSource) {
   assert.match(referenceText, /@Prop text: string = '';/);
   assert.match(referenceText, /@Prop labels: string\[\] = \[\];/);
   assert.match(userBranch,
-    /if \(entry\.sessionLabels !== undefined && entry\.sessionLabels\.length > 0\) \{\s*MobileReferenceText\(\{\s*text: entry\.body,\s*labels: entry\.sessionLabels,\s*family: this\.chatTextFamily,\s*bodySize: this\.chatBodyFontSize,\s*dark: this\.nativeDark\s*\}\)\s*\} else \{\s*Text\(entry\.body\)/,
+    /if \(entry\.sessionLabels !== undefined && entry\.sessionLabels\.length > 0\) \{\s*MobileReferenceText\(\{\s*text: entry\.body,\s*labels: entry\.sessionLabels,\s*family: this\.chatTextFamily,\s*bodySize: this\.chatBodyFontSize,\s*dark: this\.nativeDark\s*\}\)\s*\} else if \(entry\.item\.userAttachments\?\.length && entry\.body\.includes\('DSHM-'\)\) \{\s*MobileImportedMessage\(\{\s*text: entry\.body, split: this\.importReceiptOffset\(entry\.body, entry\.item\.userAttachments\),\s*family: this\.chatTextFamily, bodySize: this\.chatBodyFontSize, dark: this\.nativeDark\s*\}\)\s*\} else \{\s*Text\(entry\.body\)/,
     '仅带结构化引用标签的用户气泡使用 MobileReferenceText');
   assert.match(shell, /import \{ MobileRecallDetails \} from '\.\/MobileRecallDetails';/);
   assert.match(userBranch,
@@ -5061,6 +5061,7 @@ if (process.argv.includes('--self-test')) {
       '未检出会话引用投影回归 ' + from);
   }
   for (const [from, to] of [
+    ["entry.item.userAttachments?.length && entry.body.includes('DSHM-')", 'true'],
     ['if (entry.sessionLabels !== undefined && entry.sessionLabels.length > 0) {', 'if (false) {'],
     ['text: entry.body,\n                  labels: entry.sessionLabels,',
       'text: entry.body,\n                  labels: [],'],

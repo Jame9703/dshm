@@ -24,7 +24,7 @@ const TrajectoryKind = readEnum(trajectory, 'TrajectoryKind');
 
 function buildCode(parts) {
   return [parts.json, parts.links, parts.model,
-    '({ officeTarget, officePage, officeReference, documentWindow, isOfficePageOverflow })'].join('\n')
+    '({ officeTarget, officePage, officeReference, officeCaption, documentWindow, isOfficePageOverflow })'].join('\n')
     .replace(/^import .*;$/gm, '')
     .replaceAll('export ', '');
 }
@@ -35,7 +35,7 @@ function verify(parts = sources) {
   assert.doesNotMatch(parts.model, /@ohos|fileIo|readFile|fs\.|fetch\(|openExternalUrl|sendPrompt/, 'Office 定位模型不得触碰设备或文件');
   assert.doesNotMatch(parts.links, /@ohos|fileIo|fs\.|fetch\(|openExternalUrl|sendPrompt/, '文件链接模块不得触碰设备或文件');
   const api = runInNewContext(stripTypeScriptTypes(buildCode(parts)), { ToolState, TrajectoryKind });
-  for (const name of ['officeTarget', 'officePage', 'officeReference', 'documentWindow', 'isOfficePageOverflow']) {
+  for (const name of ['officeTarget', 'officePage', 'officeReference', 'officeCaption', 'documentWindow', 'isOfficePageOverflow']) {
     assert.equal(typeof api[name], 'function', '缺少 ' + name);
   }
   const workspace = '/data/工作 区';
@@ -110,7 +110,7 @@ function verify(parts = sources) {
     workspace + '/../秘密.docx', workspace + '//报告.docx',
     workspace + '/目录//报告.docx', workspace + '/%2e%2e/x.docx', workspace + '/a%2Fb.docx',
     workspace + '/a\\b.docx', workspace + '/a\u0000b.docx', workspace + '/a\nb.docx',
-    workspace + '/a\u202eb.docx', workspace + '/报告.pdf', workspace + '/报告.doc',
+    workspace + '/a\u202eb.docx', workspace + '/报告.pdf', workspace + '/报告.doc', workspace + '/报告.ppt',
     workspace + '/报告.docx.bak', workspace + '/报告', workspace + '/..'
   ];
   for (const path of rejectedPaths) {
@@ -172,6 +172,39 @@ function verify(parts = sources) {
   assert.equal(parsePage(page({ focus: 'missing' }), ''), undefined);
   assert.equal(parsePage(page({ anchor: 'p1\u0000', focus: 'p1-a' }), 'p1'), undefined);
 
+  // 旧版只读分页与分片后缀：doc:p:0 / ppt:s:1 可定位到 :n 分片
+  const legacyChunk = parsePage(page({
+    anchor: 'doc:p:0', focus: 'doc:p:0:1',
+    items: [entry({ id: 'doc:p:0:0', label: 'Paragraph 1', value: '前', readOnly: true }),
+      entry({ id: 'doc:p:0:1', label: 'Paragraph 1', value: '正文', readOnly: true })]
+  }), 'doc:p:0');
+  assert.deepEqual(plain(legacyChunk), {
+    items: [
+      { id: 'doc:p:0:0', label: 'Paragraph 1', value: '前', readOnly: true },
+      { id: 'doc:p:0:1', label: 'Paragraph 1', value: '正文', readOnly: true }
+    ],
+    focus: 1
+  });
+  const pptChunk = parsePage(page({
+    anchor: 'ppt:s:1', focus: 'ppt:s:1:2',
+    items: [entry({ id: 'ppt:s:1:1', label: 'Slide 1', value: '一', readOnly: true }),
+      entry({ id: 'ppt:s:1:2', label: 'Slide 1', value: '二', readOnly: true })]
+  }), 'ppt:s:1');
+  assert(pptChunk && pptChunk.focus === 1);
+  assert.equal(parsePage(page({ anchor: 'doc:p:0', focus: 'doc:p:01', items: [entry({ id: 'doc:p:01' })] }), 'doc:p:0'), undefined);
+  assert.equal(parsePage(page({ anchor: 'ppt:s:1', focus: 'ppt:s:10', items: [entry({ id: 'ppt:s:10' })] }), 'ppt:s:1'), undefined);
+  assert.equal(parsePage(page({ items: [entry({ id: 'doc:p:0:1' }), entry({ id: 'doc:p:0:1' })] })), undefined);
+  const readOnlyEntries = parsePage(page({ truncated: true, items: [
+    entry({ id: 'doc:p:0', label: 'Paragraph 1', value: '正文', readOnly: false }),
+    entry({ id: 'ppt:s:1', label: 'Slide 1', value: '大纲' })] }));
+  assert(readOnlyEntries);
+  assert.equal(readOnlyEntries.items[0].readOnly, true);
+  assert.equal(readOnlyEntries.items[1].readOnly, undefined);
+  const readOnlyWindow = windowOf(winRaw({ version: 'c'.repeat(64), items: [
+    entry({ id: 'doc:p:0:1', label: 'Paragraph 1', value: '正文', readOnly: true })],
+    anchor: 'doc:p:0', focus: 'doc:p:0:1' }), 'doc:p:0', 9);
+  assert(readOnlyWindow && readOnlyWindow.focus === 0 && readOnlyWindow.items[0].readOnly === true);
+
   // 重复 id、长度与标签裁剪
   assert.equal(parsePage(page({ items: [entry(), entry()] })), undefined);
   assert.equal(parsePage(page({ items: [entry({ id: 'p1-a' }), entry({ id: 'p1-a', value: '别的' })] })), undefined);
@@ -214,6 +247,15 @@ function verify(parts = sources) {
   const pageWithAnchor = parsePage(page({ anchor: 'p1', focus: 'p1-a' }), 'p1');
   assert.equal(api.officeReference(docPath, pageWithAnchor.items[pageWithAnchor.focus]),
     '[文档引用] /data/工作 区/报告.docx#p1-a\n> 内容\n');
+  // 旧版 .doc/.ppt 引用与引用摘要：分片后缀 ID 必须保留
+  assert.equal(api.officeReference(workspace + '/旧版.doc', { id: 'doc:p:0:1', label: 'Paragraph 1', value: '正文' }),
+    '[文档引用] /data/工作 区/旧版.doc#doc:p:0:1\n> 正文\n');
+  assert.equal(api.officeReference(workspace + '/旧版.ppt', { id: 'ppt:s:1:2', label: 'Slide 1', value: '大纲' }),
+    '[文档引用] /data/工作 区/旧版.ppt#ppt:s:1:2\n> 大纲\n');
+  assert.equal(api.officeCaption('[文档引用] /data/工作 区/旧版.doc#doc:p:0:1\n> 正文\n'),
+    '旧版.doc · > 正文\n');
+  assert.equal(api.officeCaption('[文档引用] /data/工作 区/旧版.ppt#ppt:s:1\n> 大纲\n'),
+    '旧版.ppt · > 大纲\n');
 
   // 默认模式只接受 doc_reveal；手动查看才接受 doc_read/doc_search/doc_outline
   const manualArgs = (extra = {}) => ({ path: docPath, anchor: 'p1', page: 0, query: 'x', ...extra });
@@ -280,6 +322,104 @@ function verify(parts = sources) {
   assert.deepEqual(plain(capped[199]), { id: 'docx:p:199', label: 'H199', value: 'V199' });
   assert.deepEqual(plain(manual(item({ toolName: 'doc_outline',
     toolOutput: 'x'.repeat(131072) + '\n[docx:p:0] heading · 越界 — 忽略' }, { path: docPath })).outline), []);
+
+  // 手动 .doc/.ppt 只读查看：仅 doc_read/doc_search/doc_outline 放行，doc_reveal 仍拒绝
+  const legacyDoc = workspace + '/旧版.DOC';
+  const legacyPpt = workspace + '/旧版.PPT';
+  for (const legacyPath of [legacyDoc, legacyPpt, workspace + '/a.doc', workspace + '/子/old.PPT']) {
+    assert.equal(target(item({ toolName: 'doc_reveal' }, args({ path: legacyPath }))), undefined,
+      '自动 doc_reveal 仍应拒绝旧版 ' + legacyPath);
+    assert.equal(manual(item({ toolName: 'doc_reveal' }, args({ path: legacyPath }))), undefined,
+      '手动 doc_reveal 仍应拒绝旧版 ' + legacyPath);
+  }
+  for (const legacyPath of [legacyDoc, legacyPpt]) {
+    for (const toolName of ['doc_read', 'doc_search', 'doc_outline']) {
+      assert(manual(item({ toolName, toolOutput: '' },
+        { path: legacyPath, anchor: 'doc:p:0', page: 0, query: 'x' })), '手动 ' + toolName + ' 应允许 ' + legacyPath);
+    }
+    for (const toolName of ['read', 'doc_reveal ', 'DOC_READ', 'doc_outline ', '', undefined]) {
+      assert.equal(manual(item({ toolName, toolOutput: '' },
+        { path: legacyPath, anchor: 'doc:p:0', page: 0, query: 'x' })), undefined,
+        '手动旧版应拒绝未授权工具 ' + toolName);
+    }
+  }
+  const legacyRead = manual(item({ toolName: 'doc_read' },
+    { path: legacyDoc, anchor: 'doc:p:0', page: 1, query: '正文' }));
+  assert(legacyRead, '手动 doc_read 应允许 .doc');
+  assert.equal(legacyRead.path, legacyDoc);
+  assert.equal(legacyRead.anchor, 'doc:p:0');
+  assert.equal(legacyRead.page, 1);
+  assert.equal(legacyRead.query, '正文');
+  assert.equal(legacyRead.quote, '');
+  assert.equal(legacyRead.note, '');
+  const legacyPptRead = manual(item({ toolName: 'doc_read' },
+    { path: legacyPpt, anchor: 'ppt:s:1', page: 0, query: '' }));
+  assert(legacyPptRead, '手动 doc_read 应允许 .ppt');
+  assert.equal(legacyPptRead.path, legacyPpt);
+  assert.equal(legacyPptRead.anchor, 'ppt:s:1');
+  assert.equal(legacyPptRead.page, 0);
+  assert.equal(legacyPptRead.query, '');
+  const legacySearch = manual(item({ toolName: 'doc_search' },
+    { path: legacyPpt, anchor: 'ppt:s:1', page: 2, query: '大纲' }));
+  assert(legacySearch);
+  assert.equal(legacySearch.path, legacyPpt);
+  assert.equal(legacySearch.anchor, '');
+  assert.equal(legacySearch.page, 2);
+  assert.equal(legacySearch.query, '大纲');
+  assert.equal(legacySearch.quote, '');
+  assert.equal(legacySearch.note, '');
+  for (const extra of [{ page: 100001 }, { page: -1 }, { page: 1.5 }, { page: '1' }, { page: null },
+    { query: 'q'.repeat(501) }, { query: 5 }, { query: null }, { anchor: 1 }, { anchor: 'a\nb' },
+    { anchor: 'a'.repeat(301) }, { anchor: 'doc:p:0\u0000' }]) {
+    assert.equal(manual(item({ toolName: 'doc_read' }, { path: legacyDoc, ...extra })), undefined,
+      '手动旧版 doc_read 应拒绝 ' + JSON.stringify(extra));
+  }
+  for (const extra of [{ query: '' }, { query: '   ' }, { query: undefined }, { query: 7 },
+    { query: 'q'.repeat(501) }, { page: 100001 }, { page: -1 }, { page: 0.5 }, { page: '0' }]) {
+    assert.equal(manual(item({ toolName: 'doc_search' }, { path: legacyDoc, query: '有效', ...extra })), undefined,
+      '手动旧版 doc_search 应拒绝 ' + JSON.stringify(extra));
+  }
+  for (const bad of [item({ toolName: 'doc_read', toolState: ToolState.FAILED }, { path: legacyDoc }),
+    item({ toolName: 'doc_read', toolDiffStatus: 'nested' }, { path: legacyDoc }),
+    item({ toolName: 'doc_read', id: 'wrong' }, { path: legacyDoc }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/../秘密.doc' }),
+    item({ toolName: 'doc_read' }, { path: '/tmp/秘密.doc' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '-副本/秘密.doc' }),
+    item({ toolName: 'doc_read' }, { path: '秘密.doc' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/子/../秘密.ppt' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/a\\b.doc' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/a\u0000b.doc' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/a\nb.ppt' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/%2e%2e/秘密.doc' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/秘密.pdf' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/秘密.docm' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/秘密.doc.bak' }),
+    item({ toolName: 'doc_read' }, { path: workspace + '/秘密.rtf' })]) {
+    assert.equal(manual(bad), undefined, '手动旧版仍须通过轨迹与路径校验');
+  }
+  // 手动旧版大纲：doc:p:0 / ppt:s:1 及分片后缀 ID
+  const legacyOutlineText = [
+    '[doc:p:0] heading · Paragraph 1 — 正文',
+    '[doc:p:1] heading · Paragraph 2 — 结果',
+    '[ppt:s:1] slide · Slide 1 — 大纲',
+    '[doc:p:0:2] heading · Paragraph 1 — 分片',
+    '[doc:p:0] heading · 重复 — 忽略',
+    '[doc:p:\u0001] heading · 控制字符 — 忽略'
+  ].join('\n');
+  const legacyOutline = manual(item({ toolName: 'doc_outline', toolOutput: legacyOutlineText },
+    { path: legacyDoc, anchor: 'doc:p:0', page: 7, query: '忽略' }));
+  assert(legacyOutline);
+  assert.equal(legacyOutline.path, legacyDoc);
+  assert.equal(legacyOutline.anchor, '');
+  assert.equal(legacyOutline.page, 0);
+  assert.equal(legacyOutline.query, '');
+  assert.deepEqual(plain(legacyOutline.outline), [
+    { id: 'doc:p:0', label: 'Paragraph 1', value: '正文' },
+    { id: 'doc:p:1', label: 'Paragraph 2', value: '结果' },
+    { id: 'ppt:s:1', label: 'Slide 1', value: '大纲' },
+    { id: 'doc:p:0:2', label: 'Paragraph 1', value: '分片' }
+  ]);
+  assert.deepEqual(plain(manual(item({ toolName: 'doc_outline' }, { path: legacyPpt })).outline), []);
 
   // documentWindow 分页、版本、错页、空页与边界
   const version = '0123456789abcdef'.repeat(4);
@@ -370,12 +510,14 @@ async function verifyRequest(code) {
       destroy() { closed++; }
     }) };
   const script = (sources.json + '\n' + code).replace(/^import .*;$/gm,'').replaceAll('export ','');
-  const run = runInNewContext(stripTypeScriptTypes(script)+'\nreadOfficePage', {
+  const contentApi = runInNewContext(stripTypeScriptTypes(script)+'\n({ readOfficePage, postOfficeContent })', {
     http, ArrayBuffer, util: {
       TextEncoder: class { encodeInto(value) { return new TextEncoder().encode(value); } },
       TextDecoder: { create: (...args) => ({decodeToString: bytes => new TextDecoder(...args).decode(bytes)}) }
     }
   });
+  const run = (...args) => contentApi.readOfficePage(...args);
+  const post = (payload, target = address, jarArg = jar) => contentApi.postOfficeContent(target, jarArg, payload);
   const path = '/work/表格.xlsx';
   for (const target of [{...address, baseUrl: url+'/proxy'}, {...address, origin:'http://localhost:8765'},
     {authority:'other.test', origin:'http://other.test',baseUrl:'http://other.test'},undefined]) {
@@ -425,6 +567,53 @@ async function verifyRequest(code) {
   assert.equal(await run(address,jar,'/work/big.xlsx','',0,''),undefined);
   assert.equal(calls,beforeBig.calls + 1);
   assert.equal(closed,beforeBig.closed + 1);
+
+  // 旧版 .doc/.ppt 只允许 read；非 read 在发起请求前拒绝
+  const legacyDocPath = '/work/旧版.doc';
+  const legacyPptPath = '/work/旧版.PPT';
+  const beforeLegacyRead = { calls, closed };
+  const legacyDoc = await run(address, jar, legacyDocPath, 'doc:p:0', 1, '正文');
+  assert.equal(legacyDoc?.ok, true);
+  assert.equal(calls, beforeLegacyRead.calls + 1);
+  assert.equal(closed, beforeLegacyRead.closed + 1);
+  assert.equal(endpoints[endpoints.length - 1][0], url + '/dshm-office/content');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(endpoints[endpoints.length - 1][1].extraData)),
+    { action: 'read', path: legacyDocPath, anchor: 'doc:p:0', page: 1, query: '正文' });
+  const beforeLegacyPpt = calls;
+  assert.equal((await run(address, jar, legacyPptPath, 'ppt:s:1', 0, ''))?.ok, true);
+  assert.equal(calls, beforeLegacyPpt + 1);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(endpoints[endpoints.length - 1][1].extraData)),
+    { action: 'read', path: legacyPptPath, anchor: 'ppt:s:1', page: 0, query: '' });
+  assert.equal((await post({ action: 'read', path: '/work/旧版.PPT', anchor: 'ppt:s:1', page: 0, query: '' }))?.status, 200);
+  const beforeLegacyReject = { calls, closed };
+  for (const legacyPath of [legacyDocPath, '/work/旧版.ppt', '/work/OLD.DOC', '/work/OLD.PPT']) {
+    for (const payload of [
+      { action: 'edit', path: legacyPath, version: '0'.repeat(64), changes: [{ id: 'doc:p:0', value: 'x' }] },
+      { action: 'reveal', path: legacyPath, anchor: 'doc:p:0' },
+      { action: 'outline', path: legacyPath },
+      { action: '', path: legacyPath },
+      { action: 'READ', path: legacyPath },
+      { action: 'read ', path: legacyPath },
+      { action: 7, path: legacyPath },
+      { path: legacyPath }
+    ]) {
+      assert.equal(await post(payload), undefined, '旧版非 read 应在发请求前拒绝 ' + JSON.stringify(payload));
+    }
+  }
+  assert.equal(calls, beforeLegacyReject.calls);
+  assert.equal(closed, beforeLegacyReject.closed);
+  const beforeLegacyBadPath = { calls, closed };
+  for (const invalid of ['work/a.doc', '../work/a.doc', '/work/../a.doc', '/work/./a.ppt',
+    '/work/a\\b.doc', '/work/a\u0000b.ppt', '/work/a\nb.doc', '/work/a.pdf', '/work/a.docm',
+    '/data/' + 'a'.repeat(4090) + '.doc']) {
+    assert.equal(await run(address, jar, invalid, '', 0, ''), undefined, '非法旧版路径应拒绝 ' + invalid);
+  }
+  assert.equal(calls, beforeLegacyBadPath.calls);
+  assert.equal(closed, beforeLegacyBadPath.closed);
+  const beforeModernEdit = { calls, closed };
+  assert.equal((await post({ action: 'edit', path: '/work/表格.docx', version: '0'.repeat(64), changes: [] }))?.status, 200);
+  assert.equal(calls, beforeModernEdit.calls + 1);
+  assert.equal(closed, beforeModernEdit.closed + 1);
 }
 
 async function verifyNavigation(source) {
@@ -494,6 +683,44 @@ async function verifyNavigation(source) {
   changedBetweenReads.view=fallback.view;
   await changedBetweenReads.load('',1,'changed again');
   assert.equal(changedBetweenReads.phase,'stale');assert.equal(reads.length,6);
+
+  // 手动 .doc/.ppt 只读查看：分片 ID 可读可引用，但不能进入编辑或另存
+  const legacyTarget={path:'/qa/legacy.doc',anchor:'doc:p:0',quote:'',note:''};
+  const hp=Object.assign(new Reader(),{live:true,draft:new MobileOfficeDraft(legacyTarget.path)});
+  const hpInserts=[];
+  hp.view={...h.view,target:legacyTarget,
+    insert:text=>{hpInserts.push(text);return true;},
+    read:async (anchor,page,query)=>{
+      assert.deepEqual([anchor,page,query],['doc:p:0',0,'']);
+      return {ok:true,page:0,pages:1,total:2,pageSize:20,version:'c'.repeat(64),
+        anchor:'doc:p:0',focus:'doc:p:0:1',
+        items:[{id:'doc:p:0:1',label:'Paragraph 1',value:'旧版正文',readOnly:true},
+          {id:'doc:p:1',label:'Paragraph 2',value:'第二段',readOnly:true}]};}};
+  await hp.load('doc:p:0',0,'');
+  assert.equal(hp.phase,'ready');assert.equal(hp.selected,0);
+  assert.equal(hp.rows[0].id,'doc:p:0:1');assert.equal(hp.rows[0].readOnly,true);
+  assert.equal(hp.editable(),false);hp.beginEdit();assert.equal(hp.phase,'ready');assert.equal(hp.editCount,0);
+  hp.quote();assert.deepEqual(hpInserts,['[文档引用] /qa/legacy.doc#doc:p:0:1\n> 旧版正文\n']);
+  const pptTarget={path:'/qa/legacy.ppt',anchor:'ppt:s:1',quote:'',note:''};
+  const hq=Object.assign(new Reader(),{live:true,draft:new MobileOfficeDraft(pptTarget.path)});
+  const hqInserts=[];
+  hq.view={...hp.view,target:pptTarget,
+    insert:text=>{hqInserts.push(text);return true;},
+    read:async (anchor,page,query)=>{
+      assert.deepEqual([anchor,page,query],['ppt:s:1',0,'']);
+      return {ok:true,page:0,pages:1,total:1,pageSize:20,version:'d'.repeat(64),
+        anchor:'ppt:s:1',focus:'ppt:s:1:2',
+        items:[{id:'ppt:s:1:2',label:'Slide 1',value:'大纲',readOnly:true}]};}};
+  await hq.load('ppt:s:1',0,'');
+  assert.equal(hq.phase,'ready');assert.equal(hq.selected,0);
+  assert.equal(hq.editable(),false);hq.beginEdit();assert.equal(hq.phase,'ready');assert.equal(hq.editCount,0);
+  hq.quote();assert.deepEqual(hqInserts,['[文档引用] /qa/legacy.ppt#ppt:s:1:2\n> 大纲\n']);
+  const legacyDraft=new MobileOfficeDraft('/qa/legacy.doc');
+  assert.equal(legacyDraft.canEdit({id:'doc:p:0:1',label:'Paragraph 1',value:'正文',readOnly:true}),false);
+  assert.equal(legacyDraft.canEdit({id:'doc:p:0',label:'Paragraph 1',value:'正文',readOnly:false}),false);
+  assert.equal(legacyDraft.set({id:'doc:p:0:1',label:'Paragraph 1',value:'正文',readOnly:true},'改动'),'invalid');
+  assert.equal(legacyDraft.count(),0);
+  assert.equal(new MobileOfficeDraft('/qa/legacy.ppt').canEdit({id:'ppt:s:1:2',label:'Slide 1',value:'大纲'}),false);
 }
 function verifyStaleContent(source) {
   const start = source.indexOf('StaleContent()');
@@ -548,6 +775,8 @@ if (process.argv.includes('--self-test')) {
     assert.throws(() => verifyStaleContent(bad), assert.AssertionError, '未能检测 StaleContent 反例');
   }
   const transportCases = [['readTimeout: 130000','readTimeout: 30000'],['maxRedirects: 0','maxRedirects: 2'],["'action': 'read'","'action': 'edit'"],
+    ["getString(payload, 'action') === 'read' && /\\.(doc|ppt)$/i.test(path)", 'false'],
+    ["getString(payload, 'action') === 'read' && /\\.(doc|ppt)$/i.test(path)", 'true'],
     ['request.destroy();',''],['address.baseUrl !== address.origin','false'],
     ['page > 100000','false'],['query.length > 500','false'],['page < 0','false'],
     ['!Number.isSafeInteger(page)','false'],["'page': page","'page': 0"],["'query': query","'query': ''"],
@@ -564,6 +793,9 @@ if (process.argv.includes('--self-test')) {
     ['model', 'value.length <= 300', 'true'],
     ['model', '!/[\\x00-\\x1F\\x7F-\\x9F\\u2028-\\u202E\\u2066-\\u2069]/.test(value)', 'true'],
     ['model', "!/\\.(docx|pptx|xlsx)$/i.test(path)", 'false'],
+    ['model', "!/\\.(?:doc|docx|ppt|pptx|xlsx)$/i.test(path)", 'false'],
+    ['model', "name !== 'doc_reveal' ?", 'true ?'],
+    ['model', '(?:doc|docx|ppt|pptx|xlsx):', '(?:docx|pptx|xlsx):'],
     ['model', "!resolveToolFileLink('doc_reveal', item.toolArgs, root)", 'false'],
     ['model', "!path.startsWith('/')", 'false'],
     ['model', "(getField(data, 'anchor') !== undefined && getString(data, 'anchor') === undefined)", 'false'],

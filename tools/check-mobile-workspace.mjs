@@ -401,7 +401,7 @@ async function openDocumentBrowser(Hub, overrides = {}) {
 
 async function verifyDocumentAttachments(Hub, workspaceDocumentPath) {
   for (const path of ['report.docx', 'docs/report.docx', 'docs/data.xlsx', 'docs/deck.pptx', 'docs/guide.PDF',
-    '团队/2026 汇总.xlsx', '表格/A.CSV', 'data.tsv']) {
+    '团队/2026 汇总.xlsx', '表格/A.CSV', 'data.tsv', 'docs/旧版.DOC', 'docs/简报.ppt']) {
     assert.equal(workspaceDocumentPath(path), path);
   }
   const unsafe = [
@@ -502,7 +502,7 @@ if (process.argv.includes('--self-test')) {
       'if (part.length === 0) {'],
     ['\\u0000-\\u001f\\u007f-\\u009f', ''],
     ["path.startsWith('/') || path === '~' || path.startsWith('~/') ||", "path.startsWith('/') ||"],
-    ["if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') { return ''; }",
+    ["if (ext !== 'doc' && ext !== 'ppt' && ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') { return ''; }",
       "if (ext.length === 0) { return ''; }"],
     ['documentPath.length > 0 ? documentPath : undefined', 'content.absolutePath'],
     ['documentPath.length > 0 ? documentPath : undefined', 'undefined'],

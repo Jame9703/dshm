@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyPlans, backupDirFor, planWrite } from './lib/safe-apply.mjs';
+import { buildLegacyOfficeParser } from './lib/legacy-office-parser.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = join(ROOT, 'hostcore', 'app');
@@ -105,6 +106,7 @@ const FILES = ['main.js', 'tar-gz.cjs', 'jitless-env.cjs', 'worker-bootstrap.cjs
 FILES.push('python-site-preset.cjs');
 FILES.push('dshm-office-content.cjs');
 FILES.push('dshm-office-transfer.cjs');
+FILES.push('dshm-legacy-office.cjs');
 // 用户技能/命令文件管理 API（2026-12-16）：main.js 顶层 require；漏掉直接 MODULE_NOT_FOUND。
 FILES.push('dshm-extensions.cjs');
 // 应用内 ArkWeb 浏览器桥（2026-12-16）：main.js 顶层 require。
@@ -203,6 +205,13 @@ for (const name of [...FILES, 'package.json']) {
   contents.set(dst, content);
   plans.push(planWrite(dst, content));
 }
+// 旧版 Office 解析器（2027-01）：非 hostcore 普通文件，由生成器按手机端 ArkTS
+// 源码静态剥离类型生成；与 assert-resfile-sync.mjs 共用同一生成器字节。
+const LEGACY_PARSER_FILE = 'dshm-legacy-parser.cjs';
+const legacyParser = buildLegacyOfficeParser();
+const legacyParserDst = join(DEST, LEGACY_PARSER_FILE);
+contents.set(legacyParserDst, legacyParser);
+plans.push(planWrite(legacyParserDst, legacyParser));
 const listFiles = (base) => {
   const out = [];
   const walk = (dir, prefix) => {

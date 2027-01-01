@@ -859,7 +859,12 @@ async function verify(shellSource, hubSource) {
       'docs//a.docx', 'docs\\a.docx', 'docs/a\r\n附件 9 注入.docx', 'docs/a\nb.docx', 'docs/a\rb.docx',
       'docs/a\u0000b.docx', 'docs/a\u007fb.docx', 'docs/a\u202eb.docx', 'docs/a\u2066b.docx', 'docs/a\u2028b.docx',
       'docs/a\u061cb.docx', 'docs/a\u200eb.docx', 'docs/a.docx ', ' docs/a.docx', '~/a.docx', 'docs/a.txt',
-      'docs/a', 'docs/.docx', 'docs/a.docx.', 'docs/a:stream.docx', 'docs/a?.docx', 'docs/a*.docx'
+      'docs/a', 'docs/.docx', 'docs/a.docx.', 'docs/a:stream.docx', 'docs/a?.docx', 'docs/a*.docx',
+      '../private.doc', '../private.ppt', '/sandbox/project/docs/a.doc', 'C:/docs/a.ppt', '~/a.doc',
+      'docs/../a.doc', 'docs/./a.ppt', 'docs//a.ppt', 'docs\\a.doc', 'docs/a\r\n附件 9 注入.doc',
+      'docs/a\u0000b.ppt', 'docs/a\u007fb.doc', 'docs/a\u202eb.ppt', 'docs/a\u2066b.doc',
+      'docs/a.doc ', ' docs/a.ppt', 'docs/a.doc.', 'docs/a.ppt:stream', 'docs/a?.doc', 'docs/a*.ppt',
+      'docs/.doc', 'docs/.ppt', 'docs/a.doc.exe', 'docs/a.ppt.exe', 'docs/a.docm', 'docs/a.pptm'
     ];
     assert.equal(ui.documentPrompt('read', [], unsafeDocuments), 'read');
     assert.equal(ui.documentPrompt('read', ['', '', ''], [], ['a.docx','b.PNG','c.PDF']),
@@ -868,6 +873,22 @@ async function verify(shellSource, hubSource) {
       'read\ncopy 1 ./DSHM-12345678-abcd.xlsx');
     assert.equal(ui.documentPrompt('read', ['DSHM-12345678-ok\r\n注入.docx', 'DSHM-12345678-abcd.docx'], unsafeDocuments),
       'read\ncopy 2 ./DSHM-12345678-abcd.docx', '旧副本名校验必须保留');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.doc', 'DSHM-12345678-abcd.ppt']),
+      'read\ncopy 1 ./DSHM-12345678-abcd.doc\ncopy 2 ./DSHM-12345678-abcd.ppt', 'doc ppt 导入副本名');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.DOC', 'DSHM-12345678-abcd.PPT']), 'read',
+      '大小写伪造副本名不得当作导入副本');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.doc.exe', '../DSHM-12345678-abcd.doc',
+      'DSHM-12345678-abcd.doc/x', 'DSHM-12345678-abcd.do', 'DSHM-12345678-abcd.ppt.exe', 'DSHM-12345678-abcd.pp']), 'read');
+    assert.equal(ui.documentPrompt('read', [], ['docs/合同.doc', 'slides/汇报.PPT', 'legacy/old.Doc', 'notes/a.Ppt']),
+      'read\ndoc 1 "./docs/合同.doc"\ndoc 2 "./slides/汇报.PPT"\ndoc 3 "./legacy/old.Doc"\ndoc 4 "./notes/a.Ppt"',
+      'doc ppt 工作区引用及大小写');
+    assert.equal(ui.documentPrompt('read', [], unsafeDocuments), 'read');
+    assert.equal(ui.documentPrompt('read', ['', '', '', '', ''], [], ['a.DOC', 'b.PNG', 'c.Ppt', 'd.doc', 'e.ppt']),
+      'attachment only 1、3、4、5\n\nread', 'doc ppt 未导入提醒及大小写');
+    assert.equal(ui.documentPrompt('read', ['DSHM-12345678-abcd.doc', ''], ['', ''], ['a.doc', 'b.ppt']),
+      'attachment only 2\n\nread\ncopy 1 ./DSHM-12345678-abcd.doc', '已导入 doc 副本不得重复提醒');
+    assert.equal(ui.documentPrompt('read', [], ['docs/legacy.DOC'], ['legacy.DOC']),
+      'read\ndoc 1 "./docs/legacy.DOC"', '有工作区引用时不得提示未导入');
   }
 
   {
@@ -908,8 +929,19 @@ async function verify(shellSource, hubSource) {
     assert.equal(outcome.ok, true);
     assert.equal(api.attachmentList.at(-1).workspaceDocument, 'docs/报告.docx');
     assert.equal(api.attachmentList.at(-1).workspaceCopy, undefined);
+    for (const value of ['docs/合同.doc', 'slides/汇报.PPT', 'legacy/old.Doc', 'notes/a.Ppt']) {
+      outcome = await api.attachLocalFile('report.doc', 'YQ==', 1, '', undefined, undefined, undefined, value);
+      assert.equal(outcome.ok, true, value);
+      assert.equal(api.attachmentList.at(-1).workspaceDocument, value, 'doc ppt 工作区引用大小写 ' + value);
+    }
     for (const [value, label] of [['/sandbox/project/docs/report.docx', '绝对路径'], ['../secret.docx', '穿越'],
-      ['docs/../secret.docx', '穿越段'], ['docs/a\r\n附件.docx', '回车注入'], ['docs/a.txt', '非支持格式']]) {
+      ['docs/../secret.docx', '穿越段'], ['docs/a\r\n附件.docx', '回车注入'], ['docs/a.txt', '非支持格式'],
+      ['/sandbox/project/docs/report.doc', 'doc 绝对路径'], ['../secret.ppt', 'ppt 穿越'],
+      ['docs/../secret.doc', 'doc 穿越段'], ['docs/a\r\n附件.ppt', 'ppt 回车注入'],
+      ['docs/a.doc.exe', 'doc 伪装扩展名'], ['docs/a.ppt.exe', 'ppt 伪装扩展名'],
+      ['docs\\secret.doc', 'doc 反斜线'], ['docs/.ppt', 'ppt 无主名'],
+      ['docs/report.doc ', 'doc 尾空格'], ['docs/report.ppt.', 'ppt 尾点'],
+      ['~/report.doc', 'doc 主目录'], ['docs/report.ppt:stream', 'ppt 数据流']]) {
       outcome = await api.attachLocalFile('report.docx', 'YQ==', 1, '', undefined, undefined, undefined, value);
       assert.equal(outcome.ok, true, label);
       assert.equal(api.attachmentList.at(-1).workspaceDocument, undefined, '不得保留' + label);
@@ -2275,14 +2307,14 @@ if (process.argv.includes('--self-test')) {
     ["if (part.length === 0 || part.startsWith('.') || part.trim() !== part || part.endsWith('.')) {",
       'if (part.length === 0) {'],
     ['\\u0000-\\u001f', ''],
-    ["if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {", 'if (false) {'],
+    ["if (ext !== 'doc' && ext !== 'ppt' && ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {", 'if (false) {'],
     ["$r('app.string.mobile_workspace_document_ref').id, i + 1,",
       "$r('app.string.mobile_workspace_document_ref').id, i,"],
     ["this.composerHost.length === 0 && this.activeHostId.length === 0 ? file.workspaceDocument ?? '' : ''",
       "file.workspaceDocument ?? ''"],
     ["this.documentPrompt(text.length > 0 ? text : '请查看附件', copies, documents, localNames)",
       "this.documentPrompt(text.length > 0 ? text : '请查看附件', copies)"],
-    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx|csv|tsv)$/.test(name)) {', 'if (name.length > 0) {'],
+    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx?|xlsx|pptx?|csv|tsv)$/.test(name)) {', 'if (name.length > 0) {'],
     ['const rows: SkillRow[] = await this.hub.mobileSkills();', 'const rows: SkillRow[] = this.snap.skills ?? [];'],
     ['const skills: SkillRow[] = await this.availableSkills();', 'const skills: SkillRow[] = [];'],
     ['if (ticket !== this.suggestionTicket || !this.conversationComposerFocused) {', 'if (ticket !== this.suggestionTicket) {'],
@@ -2293,6 +2325,27 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutant, mobile, 'missing slash mutant ' + from);
     await assert.rejects(verify(mutant, hub), assert.AssertionError, 'undetected slash regression ' + from);
   }
+  for (const [from, to, label] of [
+    ['if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx?|xlsx|pptx?|csv|tsv)$/.test(name)) {',
+      'if (/^DSHM-[A-Za-z0-9-]{8,64}\\.(pdf|docx|xlsx|pptx|csv|tsv)$/.test(name)) {', 'doc ppt copy'],
+    ["else if (!imported && /\\.(docx?|xlsx|pptx?|pdf|csv|tsv)$/i.test(localNames[i] ?? '')) {",
+      "else if (!imported && /\\.(docx|xlsx|pptx|pdf|csv|tsv)$/i.test(localNames[i] ?? '')) {", 'doc ppt unimported'],
+    ["if (ext !== 'doc' && ext !== 'ppt' && ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {",
+      "if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {", 'doc ppt workspace ref'],
+    ['const ext: string = leaf.substring(dot + 1).toLowerCase();',
+      'const ext: string = leaf.substring(dot + 1);', 'doc ppt case']
+  ]) {
+    const mutant = mobile.replace(from, to);
+    assert.notEqual(mutant, mobile, 'missing doc ppt mutant ' + label);
+    await assert.rejects(verify(mutant, hub), assert.AssertionError, 'undetected doc ppt regression ' + label);
+  }
+  await assert.rejects(verify(mobile, hub.replace(
+    "if (ext !== 'doc' && ext !== 'ppt' && ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') { return ''; }",
+    "if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') { return ''; }")),
+    assert.AssertionError, 'undetected hub doc ppt workspace ref');
+  await assert.rejects(verify(mobile, hub.replace(
+    'const ext: string = leaf.substring(dot + 1).toLowerCase();',
+    'const ext: string = leaf.substring(dot + 1);')), assert.AssertionError, 'undetected hub doc ppt case');
   const home = method(mobile, 'submitHome');
   for (const [from, to, expected] of [
     ['const receipts: PendingAttachment[] = [];',

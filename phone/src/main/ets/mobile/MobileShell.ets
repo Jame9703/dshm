@@ -291,7 +291,7 @@ import { MobileReferenceText } from './MobileReferenceText';
 import { MobilePathText } from './MobilePathText';
 import { pathMentions } from './MobilePathMention';
 import { promptAction } from '@kit.ArkUI';
-import { hasMessageQuote, MobileQuotedMessage } from './MobileQuotedMessage';
+import { hasMessageQuote, importSuffixStart, MobileImportedMessage, MobileQuotedMessage } from './MobileQuotedMessage';
 import { MobileRecallDetails } from './MobileRecallDetails';
 import { MobileWorkflowPanel } from './MobileWorkflowPanel';
 import { MobileQuestionReply } from './MobileQuestionReply';
@@ -12766,7 +12766,7 @@ export struct MobileShell {
       return '';
     }
     const ext: string = leaf.substring(dot + 1).toLowerCase();
-    if (ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {
+    if (ext !== 'doc' && ext !== 'ppt' && ext !== 'docx' && ext !== 'xlsx' && ext !== 'pptx' && ext !== 'pdf' && ext !== 'csv' && ext !== 'tsv') {
       return '';
     }
     return path;
@@ -12781,7 +12781,7 @@ export struct MobileShell {
     for (let i = 0; i < count; i++) {
       const name: string = i < copies.length ? copies[i] : '';
       let imported = false;
-      if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx|xlsx|pptx|csv|tsv)$/.test(name)) {
+      if (/^DSHM-[A-Za-z0-9-]{8,64}\.(pdf|docx?|xlsx|pptx?|csv|tsv)$/.test(name)) {
         imported = true;
         const label = /\.(csv|tsv)$/.test(name) ? $r('app.string.mobile_table_copy_ref') :
           name.endsWith('.pdf') ? $r('app.string.mobile_pdf_copy_ref') : $r('app.string.mobile_import_ref');
@@ -12797,7 +12797,7 @@ export struct MobileShell {
       } else if (document.length > 0) {
         result += '\n' + getContext(this).resourceManager.getStringSync(
           $r('app.string.mobile_workspace_document_ref').id, i + 1, JSON.stringify('./' + document));
-      } else if (!imported && /\.(docx|xlsx|pptx|pdf|csv|tsv)$/i.test(localNames[i] ?? '')) {
+      } else if (!imported && /\.(docx?|xlsx|pptx?|pdf|csv|tsv)$/i.test(localNames[i] ?? '')) {
         unimported.push(String(i + 1));
       }
     }
@@ -18445,6 +18445,12 @@ export struct MobileShell {
     };
   }
 
+  private importReceiptOffset(text: string, files: MessageAttachment[]): number {
+    const resources = getContext(this).resourceManager;
+    return importSuffixStart(text, files, (index: number, name: string): string =>
+      resources.getStringSync($r('app.string.mobile_import_ref').id, index, name));
+  }
+
   private officeStepLabel(item: TrajectoryItem, label: string): string {
     const target = this.manualOfficeTarget(item);
     if (!target) { return label; }
@@ -21415,6 +21421,11 @@ export struct MobileShell {
                   family: this.chatTextFamily,
                   bodySize: this.chatBodyFontSize,
                   dark: this.nativeDark
+                })
+              } else if (entry.item.userAttachments?.length && entry.body.includes('DSHM-')) {
+                MobileImportedMessage({
+                  text: entry.body, split: this.importReceiptOffset(entry.body, entry.item.userAttachments),
+                  family: this.chatTextFamily, bodySize: this.chatBodyFontSize, dark: this.nativeDark
                 })
               } else {
                 Text(entry.body)

@@ -8,7 +8,7 @@
  *
  * 本插件只做工具面薄转发：读取 host-ready.json 的 baseUrl/token，POST JSON。
  * 工具名用 `doc_*` 前缀，避免与上游 `dsh-tool-document` 的 `document_render/convert/recalculate` 冲突。
- * 只支持已授权工作区内的 .docx/.xlsx/.pptx；PDF 仍走上游预览。
+ * 旧版 DOC/PPT 仅支持已授权工作区的只读文本提取，不能请求定位。
  */
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -118,7 +118,7 @@ function formatOutline(result) {
     const text = typeof section.text === 'string' && section.text.length > 0 ? ` — ${section.text.replace(/\s+/g, ' ').slice(0, 220)}` : '';
     lines.push(`[${section.anchor}] ${section.kind} · ${section.label}${text}`);
   }
-  lines.push('锚点（方括号内）可直接传给 doc_read 的 anchor 或 doc_reveal 的 anchor。');
+  lines.push('锚点（方括号内）可直接传给 doc_read 的 anchor。');
   return clampText(lines.join('\n'));
 }
 
@@ -149,10 +149,10 @@ const textOutput = {
 function apply(ctx) {
   ctx.tools.register(defineTool({
     name: 'doc_outline',
-    description: 'Read the outline of a DOCX/XLSX/PPTX document in the authorized workspace: headings, tables, slides or sheets, '
-      + 'each with a stable anchor id. Use the anchors with doc_read or doc_reveal. For layout rendering/conversion use upstream document_render/document_convert.',
+    description: 'Read the outline of a DOC/DOCX/XLSX/PPT/PPTX document in the authorized workspace: headings, tables, slides or sheets, '
+      + 'each with a stable anchor id. Use anchors with doc_read. DOC and PPT are text-only and do not support doc_reveal. For layout rendering/conversion use upstream document_render/document_convert.',
     parameters: {
-      path: { type: 'string', required: true, description: 'Absolute path of a .docx/.xlsx/.pptx inside the authorized workspace.' },
+      path: { type: 'string', required: true, description: 'Absolute path of a .doc/.docx/.xlsx/.ppt/.pptx inside the authorized workspace.' },
     },
     output: textOutput,
     async execute(args) {
@@ -166,11 +166,11 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name: 'doc_read',
-    description: 'Read a paged slice of a DOCX/XLSX/PPTX document in the authorized workspace. Pass query to filter lines, '
+    description: 'Read a paged slice of a DOC/DOCX/XLSX/PPT/PPTX document in the authorized workspace. Pass query to filter lines, '
       + 'or anchor (from doc_outline/doc_search) to jump to a location; results use stable ids like docx:p:3 or xlsx:Sheet1:B2. '
-      + 'Page size is 20 items.',
+      + 'Page size is 20 items. Read binary Word 97 DOC and PowerPoint PPT text directly without conversion.',
     parameters: {
-      path: { type: 'string', required: true, description: 'Absolute path of a .docx/.xlsx/.pptx inside the authorized workspace.' },
+      path: { type: 'string', required: true, description: 'Absolute path of a .doc/.docx/.xlsx/.ppt/.pptx inside the authorized workspace.' },
       page: { type: 'integer', description: 'Zero-based page number (default 0).' },
       query: { type: 'string', description: 'Optional case-insensitive text filter over labels and values.' },
       anchor: { type: 'string', description: 'Optional anchor id; returns the page containing it and marks focus.' },
@@ -187,9 +187,9 @@ function apply(ctx) {
 
   ctx.tools.register(defineTool({
     name: 'doc_search',
-    description: 'Search a DOCX/XLSX/PPTX document in the authorized workspace by text and return matching anchors with snippets.',
+    description: 'Search a DOC/DOCX/XLSX/PPT/PPTX document in the authorized workspace by text and return matching anchors with snippets.',
     parameters: {
-      path: { type: 'string', required: true, description: 'Absolute path of a .docx/.xlsx/.pptx inside the authorized workspace.' },
+      path: { type: 'string', required: true, description: 'Absolute path of a .doc/.docx/.xlsx/.ppt/.pptx inside the authorized workspace.' },
       query: { type: 'string', required: true, description: 'Text to search (case-insensitive).' },
       page: { type: 'integer', description: 'Zero-based page number of matches (default 0).' },
     },
@@ -200,7 +200,7 @@ function apply(ctx) {
       const { baseUrl, token } = await endpoint();
       const result = await postJson(baseUrl, `token=${encodeURIComponent(token)}`, { action: 'search', ...target });
       if (!result.ok) throw new Error(typeof result.error === 'string' ? result.error : '文档搜索失败');
-      return { ok: true, detail: formatRead(result, '命中位置可直接用作 doc_read / doc_reveal 的 anchor。') };
+      return { ok: true, detail: formatRead(result, '命中位置可直接用作 doc_read 的 anchor。') };
     },
   }));
 

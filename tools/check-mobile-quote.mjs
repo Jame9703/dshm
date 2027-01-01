@@ -78,7 +78,16 @@ function verify(view) {
 const user = read('phone/src/main/ets/mobile/MobileQuotedMessage.ets');
 function testUser(code) {
   const body = code.slice(code.indexOf('interface QuoteRun'),code.indexOf('@Component')).replaceAll('export ','');
-  const {messageQuoteRuns,hasMessageQuote} = runInNewContext(stripTypeScriptTypes(body)+'\n({messageQuoteRuns,hasMessageQuote})');
+  const {messageQuoteRuns,hasMessageQuote,importSuffixStart} = runInNewContext(stripTypeScriptTypes(body)+'\n({messageQuoteRuns,hasMessageQuote,importSuffixStart})');
+  const receipt=(i,name)=>'attachment '+i+' at ./'+name+'.';
+  const files=[{kind:'file',name:'first.DOC'},{kind:'file',name:'second.ppt'}];
+  const name='DSHM-d26b817b-102d-4b24-8081-123456789abc.';
+  const tail=receipt(1,name+'doc')+'\n'+receipt(2,name+'ppt');
+  assert.equal(importSuffixStart('body\n'+tail,files,receipt),4);
+  assert.equal(importSuffixStart(tail,files,receipt),0);
+  for(const raw of [tail+'!', tail+'\nkeep this', receipt(2,name+'doc'), receipt(1,name+'ppt'), receipt(1,'DSHM-bad.doc')]) {
+    assert.equal(importSuffixStart(raw,files,receipt),raw.length);
+  }
   const parts = text => Array.from(messageQuoteRuns(text),r=>[r.quote,r.text]);
   assert.equal(hasMessageQuote('x > 3\n    > code'),false);
   assert.equal(hasMessageQuote('  > Hi'),true);

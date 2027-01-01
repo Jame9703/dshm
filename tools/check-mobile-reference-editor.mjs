@@ -79,7 +79,7 @@ function verify(source = read(TARGET)) {
     assert.equal(quoted.edit('next',0,0),office+'next');
     assert.equal(compact('draft\n\n'+office).withoutQuote(0),'draft');
     assert.equal(compact(office+'new').withoutQuote(0),'new');
-    for (const ext of ['docx', 'XLSX', 'pptx']) {
+    for (const ext of ['docx', 'XLSX', 'pptx', 'DOC', 'ppt']) {
       const header = '[文档引用] /data/' + A + '/One.' + ext + '#part:1';
       const wire = header + '\n> first\n> ' + B + '\n\n';
       const literal = compact(wire);

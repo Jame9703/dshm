@@ -24,9 +24,11 @@ export async function readOfficePage(address: HostAddress | undefined, jar: Cook
 export async function postOfficeContent(address: HostAddress | undefined, jar: CookieJar,
   payload: Record<string, Object>): Promise<OfficeResponse | undefined> {
   const path: string = getString(payload, 'path') ?? '';
+  const legacyRead: boolean = getString(payload, 'action') === 'read' && /\.(doc|ppt)$/i.test(path);
   if (!address || !/^127\.0\.0\.1:\d{1,5}$/.test(address.authority) ||
     address.origin !== 'http://' + address.authority || address.baseUrl !== address.origin ||
-    !path.startsWith('/') || path.length > 4096 || !/\.(docx|pptx|xlsx)$/i.test(path) ||
+    !path.startsWith('/') || path.length > 4096 ||
+    (!/\.(docx|pptx|xlsx)$/i.test(path) && !legacyRead) ||
     /[\x00-\x1f\\]/.test(path) || path.split('/').some((part: string): boolean => part === '..' || part === '.')) {
     return undefined;
   }

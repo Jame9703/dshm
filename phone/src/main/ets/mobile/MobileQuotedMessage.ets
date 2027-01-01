@@ -1,6 +1,7 @@
 /** Literal WebUI message-quote spans. The original Markdown stays on the message. */
 import { officeCaption } from './MobileRevealModel';
 import { MobileReferenceText } from './MobileReferenceText';
+import type { MessageAttachment } from 'appstate';
 import { Light } from './MobileTheme';
 
 interface QuoteRun {
@@ -15,7 +16,7 @@ export function hasMessageQuote(value: string): boolean {
 
 export function messageQuoteRuns(text: string): QuoteRun[] {
   const runs: QuoteRun[] = [];
-  const pattern = /^(?:\[文档引用\] \/[^\r\n]{1,4096}\.(?:docx|xlsx|pptx)#[^\r\n]{1,300}\r?\n)? {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gim;
+  const pattern = /^(?:\[文档引用\] \/[^\r\n]{1,4096}\.(?:docx?|xlsx|pptx?)#[^\r\n]{1,300}\r?\n)? {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gim;
   let start = 0;
   let match = pattern.exec(text);
   while (match !== null) {
@@ -37,6 +38,57 @@ export function messageQuoteRuns(text: string): QuoteRun[] {
   }
   if (start < text.length) { runs.push({ offset: start, text: text.slice(start), quote: false }); }
   return runs;
+}
+
+// Only fold exact import receipts at the very end, matched to actual attachments.
+// Keep the raw body unchanged for copy, resend and the model.
+export function importSuffixStart(text: string, files: MessageAttachment[],
+  receipt: (index: number, name: string) => string): number {
+  let end = text.length;
+  for (let i = files.length - 1; i >= 0 && end > 0; i--) {
+    const start = text.lastIndexOf('\n', end - 1) + 1;
+    if (end - start > 300) { break; }
+    const line = text.slice(start, end);
+    const match = /DSHM-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(docx?|pptx?|xlsx)/i.exec(line);
+    if (!match) { break; }
+    if (files[i].kind === 'file' && files[i].name.toLowerCase().endsWith('.' + match[1].toLowerCase()) &&
+      line === receipt(i + 1, match[0])) {
+      end = Math.max(0, start - 1);
+    }
+  }
+  return end;
+}
+
+@Component
+export struct MobileImportedMessage {
+  @Prop text: string = '';
+  @Prop family: string = '';
+  @Prop bodySize: number = 15;
+  @Prop dark: boolean = false;
+  @Prop split: number = 0;
+  @State private expanded: boolean = false;
+
+  build() {
+    Column({ space: 6 }) {
+      if (this.split > 0) {
+        Text(this.text.substring(0, this.split))
+          .fontFamily(this.family).fontSize(this.bodySize).lineHeight(this.bodySize + 7)
+          .fontColor(this.dark ? '#F2F2F2' : '#1E2025')
+      }
+      if (this.split < this.text.length) {
+        Row({ space: 4 }) {
+          Text($r('app.string.mobile_import_receipt')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_SECONDARY])
+            .rotate({ angle: this.expanded ? 90 : 0 })
+        }.height(30).accessibilityGroup(true).accessibilitySelected(this.expanded)
+        .onClick((): void => { this.expanded = !this.expanded; })
+        if (this.expanded) {
+          Text(this.text.substring(this.split).trim()).fontSize(13).lineHeight(19)
+            .fontColor(Light.TEXT_SECONDARY).copyOption(CopyOptions.LocalDevice)
+        }
+      }
+    }.alignItems(HorizontalAlign.Start)
+  }
 }
 
 @Component
