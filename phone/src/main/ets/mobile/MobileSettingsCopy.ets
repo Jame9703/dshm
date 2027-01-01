@@ -32,6 +32,14 @@ export function generalSettingVisible(key: string): boolean {
     && !key.startsWith('ui-settings-account.') && !key.startsWith('ui-onboarding.');
 }
 
+export const EXECUTION_KEYS: string[] = [
+  'agent-loop.maxParallelToolCalls', 'bash-sandbox.timeoutMs', 'bash-sandbox.maxOutputBytes'
+];
+
+export function isExecutionLimit(key: string): boolean {
+  return EXECUTION_KEYS.includes(key);
+}
+
 export function generalGroupIconKind(title: string): string {
   if (title === 'ui-theme') {
     return 'general:ui-theme';
@@ -41,6 +49,9 @@ export function generalGroupIconKind(title: string): string {
   }
   if (title === 'subagent') {
     return 'general:subagent';
+  }
+  if (title === 'execution') {
+    return 'general:execution';
   }
   return 'general';
 }
@@ -58,6 +69,9 @@ export function generalGroupLabel(title: string): string {
   if (title === 'subagent') {
     return '子智能体';
   }
+  if (title === 'execution') {
+    return '工具执行';
+  }
   return title;
 }
 
@@ -73,6 +87,9 @@ export function generalGroupSummary(title: string): string {
   }
   if (title === 'subagent') {
     return '委派层数与并发数量';
+  }
+  if (title === 'execution') {
+    return '控制模型调用工具和运行命令的方式';
   }
   if (title === '其他已修改项') {
     return '用户改过的其它 Host 设置';
@@ -123,6 +140,15 @@ export function generalItemLabel(key: string, fallback: string): string {
   if (key === 'subagent.maxActiveSubagents') {
     return '最大并发数';
   }
+  if (key === 'agent-loop.maxParallelToolCalls') {
+    return '并行工具调用数';
+  }
+  if (key === 'bash-sandbox.timeoutMs') {
+    return '命令超时';
+  }
+  if (key === 'bash-sandbox.maxOutputBytes') {
+    return '单流输出上限';
+  }
   return fallback;
 }
 
@@ -168,6 +194,15 @@ export function generalItemHint(key: string, rawHint: string): string {
   }
   if (key === 'subagent.maxActiveSubagents') {
     return '允许同时运行的子智能体数量上限。';
+  }
+  if (key === 'agent-loop.maxParallelToolCalls') {
+    return '模型单步可同时执行的工具调用数上限。';
+  }
+  if (key === 'bash-sandbox.timeoutMs') {
+    return '模型未指定时使用此时限，最长不超过主机上限。超时后命令可能转入后台。';
+  }
+  if (key === 'bash-sandbox.maxOutputBytes') {
+    return '模型运行命令时，标准输出和错误输出分别计数。超出部分可能被截断。';
   }
   let hint: string = rawHint.replace(`Host 设置项 ${key}`, '').trim();
   while (hint.length > 0) {
@@ -217,6 +252,25 @@ export function generalSettingValueText(key: string, textValue: string): string 
   if ((key === 'ui-theme.fontSize' || key === 'ui-theme.codeFontSize' ||
     key === 'ui-theme.terminalFontSize') && textValue.length > 0) {
     return `${textValue} px`;
+  }
+  if (isExecutionLimit(key) && textValue.length > 0) {
+    const trimmed: string = textValue.trim();
+    if (trimmed.length === 0) {
+      return textValue;
+    }
+    if (key === 'agent-loop.maxParallelToolCalls') {
+      return `${trimmed} 个`;
+    }
+    if (key === 'bash-sandbox.maxOutputBytes') {
+      return `${trimmed} 字节`;
+    }
+    if (/^[0-9]+$/.test(trimmed)) {
+      const parsed: number = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed > 0 && parsed % 1000 === 0) {
+        return `${parsed / 1000} 秒`;
+      }
+    }
+    return `${trimmed} 毫秒`;
   }
   return textValue;
 }

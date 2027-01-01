@@ -2467,7 +2467,7 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
   t.eq('标签：终端字号', generalItemLabel('ui-theme.terminalFontSize', 'Terminal font size'), '终端字号');
   t.eq('标签：终端字体', generalItemLabel('ui-theme.terminalFontFamily', 'Terminal font family'), '终端字体');
   t.eq('标签：繁忙时的发送行为', generalItemLabel('ui-conversation.busyEnter', 'Busy enter'), '繁忙时的发送行为');
-  t.eq('标签：未知项回退 Host 文案', generalItemLabel('agent-loop.maxParallelToolCalls', 'Max parallel tool calls'), 'Max parallel tool calls');
+  t.eq('标签：未知项回退 Host 文案', generalItemLabel('custom.unknown', 'Max parallel tool calls'), 'Max parallel tool calls');
   t.eq('说明：字号大小', generalItemHint('ui-theme.fontSize', 'Font size; Host 设置项 ui-theme.fontSize'), '仅影响会话内容的字号');
   t.eq('说明：代码字号', generalItemHint('ui-theme.codeFontSize', ''), '用于代码块、行内代码与工具输出');
   t.eq('说明：终端字号含范围', generalItemHint('ui-theme.terminalFontSize', ''),
@@ -2476,12 +2476,16 @@ console.log('\n## P0 页面框架：面板注册表 + 导航状态（页面 ≠ 
     '用于终端输出与命令输入。多个字体用英文逗号分隔，留空使用系统等宽字体。');
   t.eq('说明：繁忙时的发送行为', generalItemHint('ui-conversation.busyEnter', ''),
     '智能体运行时发送新消息的处理方式');
-  t.eq('说明：未知项仍剥离 Host 设置项尾注', generalItemHint('agent-loop.maxParallelToolCalls', '并行工具调用数；Host 设置项 agent-loop.maxParallelToolCalls'),
+  t.eq('说明：未知项仍剥离 Host 设置项尾注', generalItemHint('custom.unknown', '并行工具调用数；Host 设置项 custom.unknown'),
     '并行工具调用数');
   t.eq('选项：queue 排队发送', generalChoiceText('ui-conversation.busyEnter', 'queue', 'queue'), '排队发送');
   t.eq('选项：steer 插话发送', generalChoiceText('ui-conversation.busyEnter', 'steer', 'steer'), '插话发送');
   t.eq('选项：未知键回退原显示名', generalChoiceText('custom.choice', 'x', '显示名'), '显示名');
   t.eq('选项：无显示名回退原值', generalChoiceText('custom.choice', 'x', ''), 'x');
+  t.eq('工具执行：并行上限', generalItemLabel('agent-loop.maxParallelToolCalls', ''), '并行工具调用数');
+  t.eq('工具执行：命令超时换算为整秒', generalSettingValueText('bash-sandbox.timeoutMs', '60000'), '60 秒');
+  t.eq('工具执行：非整秒保留精度', generalSettingValueText('bash-sandbox.timeoutMs', '1500'), '1500 毫秒');
+  t.eq('工具执行：输出上限', generalSettingValueText('bash-sandbox.maxOutputBytes', '64000'), '64000 字节');
   t.eq('当前值：字号带 px', generalSettingValueText('ui-theme.fontSize', '14'), '14 px');
   t.eq('当前值：代码字号带 px', generalSettingValueText('ui-theme.codeFontSize', '11'), '11 px');
   t.eq('当前值：终端字号带 px', generalSettingValueText('ui-theme.terminalFontSize', '17'), '17 px');

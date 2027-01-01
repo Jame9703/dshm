@@ -456,13 +456,13 @@ async function verifyAgentLimits(source) {
   const writes=[];
   const ui=runInNewContext(stripTypeScriptTypes([
     copy,functions(settings,'parseSettingInput'),functions(settings,'projectGeneralGroups'),
-    'class Shell {',...['phoneGeneralGroups','saveGeneralItem','restoreGeneralItemDefault','generalItemWriteCurrent','generalItemWritable','rollbackGeneralItem','commitGeneralItemValue','selectGeneralChoice','toggleGeneralItem'].map(n=>member(source,n)),
+    'class Shell {',...['phoneGeneralGroups','generalItemNumericInput','saveGeneralItem','restoreGeneralItemDefault','generalItemWriteCurrent','generalItemWritable','generalItemRestoreVisible','generalItemSaveVisible','rollbackGeneralItem','commitGeneralItemValue','selectGeneralChoice','toggleGeneralItem'].map(n=>member(source,n)),
     '} new Shell()'
   ].join('\n').replaceAll('export ','')),{
     isGeneralNamespace:name=>name==='ui-chat', SettingKind:{TEXT:'text',CHOICE:'choice',TOGGLE:'toggle'},SettingValueType:{NUMBER:'number'},
-    getContext:()=>null,$r:key=>key,localized:()=> 'invalid',SettingsWriteOutcome:{OK:'ok'}
+    getContext:()=>({resourceManager:{getStringSync:(_,v)=>v}}),$r:key=>key,localized:()=> 'invalid',SettingsWriteOutcome:{OK:'ok'}
   });
-  const depth={key:'subagent.maxDepth',kind:'text',valueType:'number',userSet:true};
+  const depth={hostWritable:true,readOnly:false,key:'subagent.maxDepth',kind:'text',valueType:'number',userSet:true};
   const capacity={...depth,key:'subagent.maxActiveSubagents',userSet:false};
   const groups=ui.phoneGeneralGroups([{title:'subagent',items:[depth,capacity]}]);
   assert.deepEqual(JSON.parse(JSON.stringify(groups)),[{title:'subagent',items:[depth,capacity]}]);
@@ -487,6 +487,166 @@ async function verifyAgentLimits(source) {
     await ui.restoreGeneralItemDefault();
     assert.deepEqual(writes.pop(),[field.key]);
     assert.equal(ui.settingsNote,'');
+  }
+  const executionKeys=['agent-loop.maxParallelToolCalls','bash-sandbox.timeoutMs','bash-sandbox.maxOutputBytes'];
+  const executionItem=(key,extra={})=>({key,kind:'text',valueType:'number',userSet:false,hostWritable:true,
+    readOnly:false,hasMin:false,minValue:0,hasMax:false,maxValue:0,stepValue:1,required:false,pattern:'',...extra});
+  const maxParallel=executionItem(executionKeys[0]);
+  const timeout=executionItem(executionKeys[1]);
+  const maxOutput=executionItem(executionKeys[2]);
+  const hiddenAgents=executionItem('agent-loop.agents',{kind:'choice',valueType:'other'});
+  const hiddenBash=executionItem('bash-sandbox.unsupported');
+  const wrongType=executionItem(executionKeys[1],{kind:'choice',valueType:'string'});
+  const published=JSON.parse(JSON.stringify(ui.phoneGeneralGroups([
+    {title:'agent-loop',items:[maxParallel,hiddenAgents,wrongType]},
+    {title:'bash-sandbox',items:[timeout,maxOutput,hiddenBash]}
+  ])));
+  assert.equal(published.length,1,'无关字段隐藏后不保留空分组');
+  assert.equal(published[0].title,'execution');
+  assert.deepEqual(published[0].items.map(item=>item.key),executionKeys);
+  assert.deepEqual(published[0].items,[maxParallel,timeout,maxOutput].map(item=>JSON.parse(JSON.stringify(item))));
+  const setParallel=executionItem(executionKeys[0],{userSet:true});
+  const duplicateParallel=executionItem(executionKeys[0]);
+  const otherSet=executionItem('custom.other',{userSet:true});
+  const dedup=JSON.parse(JSON.stringify(ui.phoneGeneralGroups([
+    {title:'agent-loop',items:[setParallel,duplicateParallel]},
+    {title:'custom',items:[otherSet]}
+  ])));
+  const flatKeys=dedup.flatMap(group=>group.items.map(item=>item.key));
+  assert.equal(flatKeys.filter(key=>key===executionKeys[0]).length,1,'已设置项不重复');
+  const executionGroup=dedup.find(group=>group.title==='execution');
+  assert.deepEqual(executionGroup.items,[JSON.parse(JSON.stringify(setParallel))]);
+  const modifiedGroup=dedup.find(group=>group.title==='其他已修改项');
+  assert.deepEqual(modifiedGroup.items.map(item=>item.key),['custom.other']);
+  const partial=JSON.parse(JSON.stringify(ui.phoneGeneralGroups([{title:'bash-sandbox',items:[timeout]}])));
+  assert.deepEqual(partial,[{title:'execution',items:[JSON.parse(JSON.stringify(timeout))]}],'仅出现主机发布的字段');
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.phoneGeneralGroups([
+    {title:'agent-loop',items:[hiddenAgents,wrongType]}
+  ]))),[],'未发布或类型不符的字段不合成执行分组');
+  const otherLimit = executionItem('bash-sandbox.maxTimeoutMs',{userSet:true});
+  const alreadySet = ui.phoneGeneralGroups([{title:'bash-sandbox',items:[timeout,otherLimit]}]);
+  assert.equal(alreadySet.find(group=>group.title==='其他已修改项').items[0],otherLimit);
+  ui.settingTextValue = key=>key==='bash-sandbox.maxTimeoutMs'?'600000':'';
+  const executionFields=[maxParallel,timeout,maxOutput];
+  for(const field of executionFields){
+    ui.generalItemKey=field.key;
+    ui.activeHostId='host';
+    ui.connectGeneration=1;
+    ui.generalActiveItem=()=>field;
+    ui.hub.writeSetting=async(k,v)=>{writes.push([k,v]);return {outcome:'ok'};};
+    ui.hub.unsetSetting=async k=>{writes.push([k]);return {outcome:'ok'};};
+    for(const bad of ['0','-1','-0','1.25','1e3','0x10','abc','','  ','9007199254740992','+1','Infinity','NaN']){
+      ui.generalItemWriteTicket=0;
+      writes.length=0;
+      ui.settingsNote='before';
+      ui.generalItemDraft=bad;
+      await ui.saveGeneralItem();
+      assert.equal(writes.length,0,field.key+' 拒绝 '+bad);
+      assert.equal(ui.settingsNote,'invalid',field.key+' '+bad);
+      assert.equal(ui.settingBusy,false);
+    }
+    if (field===timeout) {
+      ui.generalItemDraft = '600001';
+      await ui.saveGeneralItem();
+      assert.equal(writes.length,0);
+    }
+    for(const value of [1,8,field===timeout?600000:9007199254740991]){
+      ui.generalItemWriteTicket=0;
+      writes.length=0;
+      ui.generalItemKey=field.key;
+      ui.settingsNote='stale';
+      ui.generalItemDraft=String(value);
+      await ui.saveGeneralItem();
+      assert.deepEqual(writes,[[field.key,value]]);
+      assert.equal(ui.settingsNote,'','保存成功保持静默');
+      assert.equal(ui.settingBusy,false);
+      assert.equal(ui.generalItemKey,'');
+    }
+    ui.generalItemKey=field.key;
+    writes.length=0;
+    ui.settingsNote='stale';
+    ui.generalItemDraft='8';
+    await ui.restoreGeneralItemDefault();
+    assert.deepEqual(writes,[[field.key]]);
+    assert.equal(ui.settingsNote,'','恢复默认保持静默');
+    assert.equal(ui.settingBusy,false);
+    assert.equal(ui.generalItemKey,'');
+  }
+  for(const readOnlyField of [
+    executionItem(executionKeys[0],{readOnly:true,userSet:true}),
+    executionItem(executionKeys[1],{hostWritable:false,userSet:true})
+  ]){
+    ui.generalItemKey=readOnlyField.key;
+    ui.generalItemDraft='8';
+    ui.settingsNote='';
+    ui.generalItemWriteTicket=0;
+    ui.generalActiveItem=()=>readOnlyField;
+    ui.hub.writeSetting=async(k,v)=>{writes.push([k,v]);return {outcome:'ok'};};
+    ui.hub.unsetSetting=async k=>{writes.push([k]);return {outcome:'ok'};};
+    writes.length=0;
+    assert.equal(ui.generalItemWritable(),false,'只读项不可写');
+    assert.equal(ui.generalItemSaveVisible(),false,'只读项隐藏保存');
+    assert.equal(ui.generalItemRestoreVisible(),false,'只读项隐藏恢复默认');
+    await ui.saveGeneralItem();
+    await ui.restoreGeneralItemDefault();
+    assert.equal(writes.length,0,'只读项不发起写入或恢复');
+    assert.equal(ui.settingBusy,false);
+  }
+  const writableField=executionItem(executionKeys[0]);
+  ui.generalActiveItem=()=>writableField;
+  ui.activeHostId='host';
+  ui.connectGeneration=1;
+  for(const outcome of ['failed','ok']){
+    ui.generalItemWriteTicket=0;
+    ui.generalItemKey=writableField.key;
+    ui.generalItemDraft='8';
+    ui.settingsNote='';
+    const pending=Promise.withResolvers();
+    ui.hub.writeSetting=()=>pending.promise;
+    const saving=ui.saveGeneralItem();
+    assert.equal(ui.settingBusy,true);
+    ui.generalItemKey='other';
+    ui.generalItemDraft='keep';
+    ui.settingsNote='new-context';
+    pending.resolve(outcome==='ok'?{outcome:'ok'}:{outcome:'failed',message:'old'});
+    await saving;
+    assert.equal(ui.generalItemKey,'other','过期保存回执不清理新项');
+    assert.equal(ui.generalItemDraft,'keep');
+    assert.equal(ui.settingsNote,'new-context','过期保存回执不覆盖提示');
+    assert.equal(ui.settingBusy,false);
+  }
+  {
+    const pending=Promise.withResolvers();
+    ui.hub.unsetSetting=()=>pending.promise;
+    ui.generalItemKey=writableField.key;
+    ui.generalItemDraft='8';
+    ui.settingsNote='';
+    ui.generalItemWriteTicket=0;
+    const restoring=ui.restoreGeneralItemDefault();
+    assert.equal(ui.settingBusy,true);
+    ui.generalItemKey='other';
+    ui.settingsNote='new-context';
+    pending.resolve({outcome:'failed',message:'old'});
+    await restoring;
+    assert.equal(ui.generalItemKey,'other');
+    assert.equal(ui.settingsNote,'new-context','过期恢复回执不覆盖提示');
+    assert.equal(ui.settingBusy,false);
+  }
+  {
+    ui.activeHostId='host';
+    ui.connectGeneration=1;
+    ui.generalItemKey=writableField.key;
+    ui.generalItemDraft='8';
+    ui.settingsNote='';
+    ui.generalItemWriteTicket=0;
+    const pending=Promise.withResolvers();
+    ui.hub.writeSetting=()=>pending.promise;
+    const saving=ui.saveGeneralItem();
+    ui.connectGeneration=2;
+    ui.settingsNote='new-host';
+    pending.resolve({outcome:'failed',message:'old'});
+    await saving;
+    assert.equal(ui.settingsNote,'new-host','切换连接后忽略旧主机回执');
   }
   for (const kind of ['choice','toggle']) {
     const item={kind,key:'item',hostWritable:true,readOnly:false};

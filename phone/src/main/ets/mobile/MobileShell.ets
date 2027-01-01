@@ -80,6 +80,7 @@ import {
   projectGeneralGroups,
   SessionHub,
   SettingKind,
+  SettingValueType,
   subagentMetaLabel,
   subagentModeLabel,
   SubagentRowState,
@@ -204,7 +205,7 @@ import { MobileMossPanel } from './MobileMossPanel';
 import { mossTurnAvailable, mossTurnStart, mossTurnReply } from './MobileMossTurn';
 import type { MobileMossTurn } from './MobileMossTurn';
 import type { MobileDictationListener } from './MobileDictation';
-import { nativeFontList, terminalFontSize, transcriptMode } from './MobileSettingsCopy';
+import { EXECUTION_KEYS, isExecutionLimit, nativeFontList, terminalFontSize, transcriptMode } from './MobileSettingsCopy';
 import { importableDocument, importDocumentCopy } from './MobileDocumentImport';
 import { MobileScanner, mobileScanAvailable } from './MobileScan';
 import type { MobileScanResult } from './MobileScan';
@@ -1103,6 +1104,7 @@ export struct MobileShell {
   @State private meDisplayVisible: boolean = false;
   @State private meChatVisible: boolean = false;
   @State private meSubagentVisible: boolean = false;
+  @State private meExecutionVisible: boolean = false;
   @State private meConversationVisible: boolean = false;
   @State private meGeneralVisible: boolean = false;
   private settingRowSource: RowListDataSource<SettingRow> = new RowListDataSource<SettingRow>();
@@ -5388,11 +5390,13 @@ export struct MobileShell {
   private rebuildMeRows(): void {
     const all: SettingGroup[] = this.generalGroups();
     this.meSubagentVisible = all.some((group: SettingGroup) => group.title === 'subagent');
+    this.meExecutionVisible = all.some((group: SettingGroup) => group.title === 'execution');
     this.meDisplayVisible = all.some((group: SettingGroup) => group.title === 'ui-theme');
     this.meChatVisible = all.some((group: SettingGroup) => group.title === 'ui-chat');
     this.meConversationVisible = all.some((group: SettingGroup) => group.title === 'ui-conversation');
     const groups: SettingGroup[] = all.filter((group: SettingGroup) =>
-      group.title !== 'ui-theme' && group.title !== 'ui-conversation' && group.title !== 'ui-chat' && group.title !== 'subagent');
+      group.title !== 'ui-theme' && group.title !== 'ui-conversation' && group.title !== 'ui-chat' &&
+      group.title !== 'subagent' && group.title !== 'execution');
     const rows: MeRow[] = [];
     let sig: string = '';
     for (let i = 0; i < groups.length; i++) {
@@ -5401,7 +5405,7 @@ export struct MobileShell {
       const row: MeRow = {
         key: `me:general:${group.title}`,
         title: generalGroupLabel(group.title),
-        iconKind: generalGroupIconKind(group.title),
+        iconKind: group.title === 'execution' ? 'general:execution' : generalGroupIconKind(group.title),
         action: `general:${group.title}`,
         first: i === 0,
         last: last,
@@ -11484,20 +11488,34 @@ export struct MobileShell {
     return this.derivedGeneralGroups;
   }
 
+  private generalItemNumericInput(item: SettingItem): boolean {
+    return item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents' || isExecutionLimit(item.key);
+  }
+
   /** 手机端通用设置过滤：已在「主题/模型设置/权限」提供的项，以及内部 onboarding 状态不再重复展示。 */
   private phoneGeneralGroups(groups: SettingGroup[]): SettingGroup[] {
     const projected: SettingGroup[] = projectGeneralGroups(groups);
     const limits: SettingItem[] = [];
+    const executionSource = new Map<string, SettingItem>();
     const display: SettingItem[] = [];
     for (const group of groups) {
       for (const item of group.items) {
         if (item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents') {
           limits.push(item);
         }
+        if (isExecutionLimit(item.key) && item.valueType === SettingValueType.NUMBER &&
+          item.kind === SettingKind.TEXT && !executionSource.has(item.key)) {
+          executionSource.set(item.key, item);
+        }
         if (item.key === 'ui-settings.enabled' || (item.key.startsWith('ui-chat.') && generalSettingVisible(item.key))) {
           display.push(item);
         }
       }
+    }
+    const execution: SettingItem[] = [];
+    for (const key of EXECUTION_KEYS) {
+      const field = executionSource.get(key);
+      if (field) { execution.push(field); }
     }
     const out: SettingGroup[] = [];
     for (let i = 0; i < projected.length; i++) {
@@ -11506,6 +11524,7 @@ export struct MobileShell {
       for (let j = 0; j < group.items.length; j++) {
         const item: SettingItem = group.items[j];
         if (item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents') { continue; }
+        if (executionSource.has(item.key)) { continue; }
         if (item.key !== 'ui-settings.enabled' && !item.key.startsWith('ui-chat.') && generalSettingVisible(item.key)) {
           items.push(item);
         }
@@ -11516,6 +11535,7 @@ export struct MobileShell {
       }
     }
     if (limits.length > 0) { out.push({ title: 'subagent', items: limits }); }
+    if (execution.length > 0) { out.push({ title: 'execution', items: execution }); }
     if (display.length > 0) {
       out.push({ title: 'ui-chat', items: display });
     }
@@ -11687,7 +11707,7 @@ export struct MobileShell {
 
   private async saveGeneralItem(): Promise<void> {
     const item: SettingItem | undefined = this.generalActiveItem();
-    if (item === undefined || this.settingBusy) {
+    if (item === undefined || this.settingBusy || !this.generalItemWritable()) {
       return;
     }
     this.settingBusy = true;
@@ -11705,6 +11725,22 @@ export struct MobileShell {
             this.settingsNote = localized(getContext(this), minimum === 0 ?
               $r('app.string.mobile_agent_depth_invalid') : $r('app.string.mobile_agent_limit_invalid'));
             return;
+          }
+        }
+        if (isExecutionLimit(item.key)) {
+          const raw: string = this.generalItemDraft.trim();
+          const parsedNumber: number = Number(raw);
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsedNumber) || parsedNumber <= 0) {
+            this.settingsNote = localized(getContext(this), $r('app.string.mobile_execution_limit_invalid'));
+            return;
+          }
+          if (item.key === 'bash-sandbox.timeoutMs') {
+            const cap = Number(this.settingTextValue('bash-sandbox.maxTimeoutMs'));
+            if (Number.isFinite(cap) && cap > 0 && parsedNumber > cap) {
+              this.settingsNote = getContext(this).resourceManager.getStringSync(
+                $r('app.string.mobile_execution_timeout_limit').id, String(cap));
+              return;
+            }
           }
         }
         const parsed: SettingInputResult = parseSettingInput(item, this.generalItemDraft);
@@ -11742,7 +11778,7 @@ export struct MobileShell {
 
   private async restoreGeneralItemDefault(): Promise<void> {
     const item: SettingItem | undefined = this.generalActiveItem();
-    if (item === undefined || this.settingBusy) {
+    if (item === undefined || this.settingBusy || !this.generalItemWritable()) {
       return;
     }
     this.settingBusy = true;
@@ -24627,6 +24663,8 @@ export struct MobileShell {
         this.MeWebIcon(WebUiGlyph.GAUGE)
       } else if (iconKind === 'general:subagent') {
         this.MeWebIcon(WebUiGlyph.FORK)
+      } else if (iconKind === 'general:execution') {
+        this.MeWebIcon(WebUiGlyph.TERMINAL)
       } else if (iconKind === 'general:ui-theme') {
         SymbolGlyph($r('sys.symbol.textformat'))
           .fontSize(18)
@@ -25504,6 +25542,10 @@ export struct MobileShell {
               if (this.meSubagentVisible) {
                 this.MeCardDivider(56)
                 this.MeFeatureRow('general:subagent', generalGroupLabel('subagent'), 'general:subagent')
+              }
+              if (this.meExecutionVisible) {
+                this.MeCardDivider(56)
+                this.MeFeatureRow('general:execution', generalGroupLabel('execution'), 'general:execution')
               }
               this.MeCardDivider(56)
               this.MeFeatureRow('session', '默认会话权限', 'permissions')
@@ -28415,19 +28457,26 @@ export struct MobileShell {
           }
 
           if (item.kind === SettingKind.TEXT) {
-            TextInput({
-              text: this.generalItemDraft,
-              placeholder: item.textValue.length > 0 ? item.textValue : '请输入'
-            })
-              .type(item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents' ? InputType.Number : InputType.Normal)
-              .fontSize(17)
-              .fontColor(Light.TEXT)
-              .backgroundColor(Light.SURFACE_ALT)
-              .borderRadius(RADIUS_TILE)
-              .height(56)
-              .width('100%')
-              .enabled(item.hostWritable && !item.readOnly)
-              .onChange((value: string) => { this.generalItemDraft = value; })
+            Row() {
+              TextInput({
+                text: this.generalItemDraft,
+                placeholder: item.textValue.length > 0 ? item.textValue : '请输入'
+              })
+                .type(this.generalItemNumericInput(item) ? InputType.Number : InputType.Normal)
+                .fontSize(17)
+                .fontColor(Light.TEXT)
+                .backgroundColor(Light.SURFACE_ALT)
+                .borderRadius(RADIUS_TILE)
+                .height(56)
+                .layoutWeight(1)
+                .enabled(item.hostWritable && !item.readOnly)
+                .onChange((value: string) => { this.generalItemDraft = value; })
+              if (item.key === 'bash-sandbox.timeoutMs' || item.key === 'bash-sandbox.maxOutputBytes') {
+                Text(item.key === 'bash-sandbox.timeoutMs' ? $r('app.string.mobile_execution_ms') :
+                  $r('app.string.mobile_execution_bytes'))
+                  .fontSize(14).fontColor(Light.TEXT_SECONDARY).padding({ right: 14 })
+              }
+            }.width('100%').borderRadius(RADIUS_TILE).backgroundColor(Light.SURFACE_ALT)
           } else if (item.kind === SettingKind.TOGGLE) {
             Row() {
               Text(generalItemLabel(item))
