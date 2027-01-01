@@ -273,7 +273,8 @@ import type { MobileFileResult, MobileFileResultRow } from './MobileFileResult';
 import { MobileHistoryImage } from './MobileHistoryImage';
 import { runImageAction } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
-import { MobileQuestionCard, questionDraftFor, reviewCallId } from './MobileQuestionCard';
+import { MobileQuestionCard, questionDraftFor, reviewCallId, withdrawnDraftFor, legacyQuestionCall } from './MobileQuestionCard';
+import type { MobileQuestionDraft } from './MobileQuestionCard';
 import { replyFileIndex } from './MobileReplyFiles';
 import { MobileDeliverables } from './MobileDeliverables';
 import { MobileChangeReview, MobileChangeSummary } from './MobileChangeReview';
@@ -593,6 +594,18 @@ class MobileHomeDraft extends MobileTextDraft {
     const scope: string = `${files.length}:${files}\u0001${this.goal.length}:${this.goal}\u0001${this.goalRounds}`;
     return super.promptId(hub, scope);
   }
+}
+
+/** 已撤回问答的最小恢复记录：只保留已挂载草稿与上下文元数据，不持有问题项或历史轨迹。 */
+interface WithdrawnAnswer {
+  draft: MobileQuestionDraft;
+  id: string;
+  callId: string;
+  session: string;
+  host: string;
+  generation: number;
+  hostRevision: number;
+  rowIndex: number;
 }
 
 /** 拖动滑杆时直接更新 Row 的渲染变换，避免触发 MobileShell 整页重建与逐帧布局。 */
@@ -982,6 +995,9 @@ export struct MobileShell {
   /** 草稿恢复存储：挂载后异步打开；未就绪时保持原有内存草稿行为。 */
   private questionStore: MobileDraftStore | undefined = undefined;
   private questionOpening: Promise<void> | undefined = undefined;
+  /** 当前过渡中消失的问题项暂存：立即转为最小记录，不长期持有。 */
+  private withdrawnAnswers: WithdrawnAnswer[] = [];
+  private withdrawnContext: string = '';
   private mobileDraftStore: MobileDraftStore | undefined = undefined;
   private mobileDraftOpenToken: number = 0;
   private composerKey: string = '';
@@ -4033,12 +4049,175 @@ export struct MobileShell {
     }
     this.resolveNativeLaunch();
     this.syncPendingSheet();
+    if (this.questionStore && previous && (pendingChanged || this.withdrawnAnswers.length > 0)) {
+      this.recoverWithdrawnAnswers(previous, snapshot);
+    }
     const reveal = this.pendingReveal;
     this.pendingReveal = undefined;
     if (reveal && !selectionChanged && !this.conversationComposerFocused && !this.keyboardOpen &&
       !this.systemPickerActive && !this.dictationActive() && !this.hostPickerOpen && !this.pendingForSelected().length) {
       this.openOfficeReveal(reveal);
     }
+  }
+
+  /**
+   * 仅在同一已选会话、同一宿主代际下，凭 ask_user_question 的明确撤回终态把已挂载草稿追加回输入框。
+   * 消失项立即转为不含 PendingItem/轨迹引用的最小记录；暂缓恢复在键盘/焦点解除时重试。
+   */
+  private recoverWithdrawnAnswers(previous: HubSnapshot, snapshot: HubSnapshot): void {
+    const host = this.activeHostId;
+    const generation = this.connectGeneration;
+    const session = snapshot.selectedSessionId;
+    const hostRevision = snapshot.sessionActionHost;
+    // The device Host has the empty ID. A delivery must remain in the same
+    // scope from the time it was displayed to the moment of restoration.
+    const context = JSON.stringify([host, this.composerHost, generation, hostRevision, session]);
+    const changed = context !== this.withdrawnContext;
+    if (changed || host !== this.composerHost || !session) {
+      this.withdrawnContext = context;
+      this.withdrawnAnswers = [];
+      if (host !== this.composerHost || !session) { return; }
+    }
+    if (changed || previous.pending !== snapshot.pending) {
+      for (const item of snapshot.pending) {
+        if (item.sessionId === session && item.kind === PendingKind.QUESTION) { legacyQuestionCall(item, snapshot.trajectory); }
+      }
+    }
+    if (changed) { return; }
+    if (previous.pending !== snapshot.pending && previous.selectedSessionId === session &&
+      previous.sessionActionHost === hostRevision) {
+      for (const item of previous.pending) {
+        if (item.sessionId !== session || item.kind !== PendingKind.QUESTION) { continue; }
+        const callId = item.questionCallId ?? legacyQuestionCall(item, previous.trajectory);
+        if (!callId ||
+          callId.length > 512 || this.withdrawnPendingPresent(snapshot.pending, item.id, session, callId)) { continue; }
+        const draft = withdrawnDraftFor(item);
+        if (!draft || draft.submitting) { continue; }
+        this.withdrawnAnswers = this.withdrawnAnswers.filter((record: WithdrawnAnswer): boolean => record.callId !== callId);
+        if (this.withdrawnAnswers.length >= 8) { this.withdrawnAnswers.shift(); }
+        this.withdrawnAnswers.push({
+          draft: draft, id: item.id, callId: callId, session: session, host: host,
+          generation: generation, hostRevision: hostRevision, rowIndex: -1
+        });
+      }
+    }
+    if (!this.withdrawnAnswers.length || !snapshot.connected) { return; }
+    const remaining: WithdrawnAnswer[] = [];
+    for (const record of this.withdrawnAnswers) {
+      if (this.withdrawnPendingPresent(snapshot.pending, record.id, session, record.callId)) { continue; }
+      const outcome = this.withdrawnQuestionOutcome(snapshot.trajectory, record);
+      if (outcome === 'settled') { continue; }
+      if (outcome !== 'aborted' || !this.withdrawnComposerReady(record, snapshot)) {
+        remaining.push(record);
+        continue;
+      }
+      const live = this.hub.snapshot();
+      if (live.selectedSessionId !== session || live.sessionActionHost !== hostRevision ||
+        this.withdrawnPendingPresent(live.pending, record.id, session, record.callId)) { continue; }
+      if (!live.connected || live.subagentReadOnly || live.subagentParentId ||
+        this.withdrawnQuestionOutcome(live.trajectory, record) !== 'aborted') { continue; }
+      const text = record.draft.withdrawnText();
+      if (!text) {
+        record.draft.finishWithdrawal();
+        continue;
+      }
+      if (!this.appendWithdrawnAnswers(record, text)) {
+        remaining.push(record);
+        continue;
+      }
+      record.draft.finishWithdrawal();
+    }
+    this.withdrawnAnswers = remaining;
+  }
+
+  private withdrawnPendingPresent(pending: PendingItem[], id: string, session: string, callId: string): boolean {
+    return pending.some((item: PendingItem): boolean => item.id === id ||
+      (item.kind === PendingKind.QUESTION && item.sessionId === session && (!item.questionCallId || item.questionCallId === callId)));
+  }
+
+  // The tool can settle in the middle of the trajectory without changing the
+  // last row. Recheck its slot, rescanning only if the call moved or is new.
+  private withdrawnQuestionOutcome(trajectory: TrajectoryItem[], record: WithdrawnAnswer): string {
+    const matches = (item: TrajectoryItem): boolean => !item.internal && item.callId === record.callId &&
+      item.toolName === 'ask_user_question';
+    let index = record.rowIndex;
+    if (index < 0 || index >= trajectory.length || !matches(trajectory[index])) {
+      index = trajectory.length - 1;
+      while (index >= 0 && !matches(trajectory[index])) { index--; }
+      record.rowIndex = index;
+    }
+    if (index < 0) { return 'none'; }
+    const row = trajectory[index];
+    if (row.toolState === ToolState.FAILED) {
+      return row.questionAborted === true ? 'aborted' : 'settled';
+    }
+    return row.toolState === ToolState.SUCCESS || row.toolState === ToolState.REJECTED ? 'settled' : 'none';
+  }
+
+  /** 追加前再次核对同一已选会话/主机代际，并避开输入、命令稿、听写、只读、归档与发送中。 */
+  private withdrawnComposerReady(record: WithdrawnAnswer, snapshot: HubSnapshot): boolean {
+    if (!this.active || !this.appForegroundActive || !this.detailOpen || !snapshot.connected || snapshot.subagentParentId) {
+      return false;
+    }
+    if (this.activeHostId !== record.host || this.composerHost !== record.host ||
+      this.connectGeneration !== record.generation || this.composerSession !== record.session ||
+      this.snap.selectedSessionId !== record.session || snapshot.selectedSessionId !== record.session ||
+      snapshot.sessionActionHost !== record.hostRevision || this.snap.sessionActionHost !== record.hostRevision ||
+      this.hub.terminalHostRevision() !== record.hostRevision) {
+      return false;
+    }
+    if (this.connectBusy || this.attachBusy || this.sending || this.systemPickerActive || this.hostPickerOpen ||
+      this.aboutOpen || this.pendingSheetVisible || this.dictation !== undefined || this.dictationActive() ||
+      this.dictationPermissionBusy || this.dictationPermissionDialogOpen || this.dictationPermissionHome) {
+      return false;
+    }
+    if (this.keyboardOpen || this.conversationComposerFocused || this.homeComposerFocused ||
+      this.composerFocusTarget !== COMPOSER_FOCUS_NONE) {
+      return false;
+    }
+    if (!this.userTextWritable()) {
+      return false;
+    }
+    const draft: MobileTextDraft = this.sessionInput;
+    if (draft.draftHost !== record.host || draft.draftSession !== record.session) {
+      return false;
+    }
+    if (this.chosenCommands.has(draft) || draft.text.trimStart().startsWith('/')) {
+      return false;
+    }
+    return true;
+  }
+
+  /** 保留原草稿与附件，把撤回问答作为新段落一次性追加到末尾；沿用现有编辑器同步且不请求焦点。 */
+  private appendWithdrawnAnswers(record: WithdrawnAnswer, text: string): boolean {
+    if (this.composerSession !== record.session || this.composerHost !== record.host) {
+      return false;
+    }
+    const draft: MobileTextDraft = this.sessionInput;
+    if (draft.draftHost !== record.host || draft.draftSession !== record.session) {
+      return false;
+    }
+    const next: string = draft.text.length === 0 ? text : draft.text + '\n' + text;
+    if (next === draft.text) {
+      return false;
+    }
+    this.editSessionInput(next);
+    if (this.sessionInput !== draft || draft.text !== next) {
+      return false;
+    }
+    draft.caret = next.length;
+    this.syncEditor();
+    return true;
+  }
+
+  /** 暂缓恢复在键盘收起或输入框失焦后立即重试，不依赖下一次快照也不轮询。 */
+  private retryPendingWithdrawnAnswers(): void {
+    if (!this.questionStore || !this.withdrawnAnswers.length) { return; }
+    const previous: HubSnapshot | undefined = this.previousSnapshot ?? this.snap;
+    if (!previous) {
+      return;
+    }
+    this.recoverWithdrawnAnswers(previous, this.snap);
   }
 
   private activeWork(entry: ConversationEntry): boolean {
@@ -4229,6 +4408,9 @@ export struct MobileShell {
 
   private onComposerKeyboardChanged(): void {
     this.syncPendingSheet();
+    if (!this.keyboardOpen) {
+      this.retryPendingWithdrawnAnswers();
+    }
     if (this.imeUnderlayHeight > 0) {
       if (this.keyboardOpen && !this.featureSheetVisible && !this.sheetDismissing
         && Math.abs(this.shellHeight - this.imeUnderlayHeight) < 0.5) {
@@ -15448,6 +15630,7 @@ export struct MobileShell {
             })
             .onBlur((): void => {
               this.homeComposerFocused = false;
+              this.retryPendingWithdrawnAnswers();
             })
             .onChange((text: string): void => { this.editHomeInput(text); })
             .accessibilityText('任务输入框')
@@ -16902,6 +17085,7 @@ export struct MobileShell {
     this.pendingSheetKey = '';
     this.pendingSheetTicket = 0;
     this.syncPendingSheet();
+    if (this.questionStore) { this.retryPendingWithdrawnAnswers(); }
   }
 
   // 同组按最长题预留空间，翻页时不反复调整高度。长方案与复杂审批保留大窗口。
@@ -22825,6 +23009,7 @@ export struct MobileShell {
           this.conversationComposerFocused = false;
           this.clearSuggestions();
           this.scheduleConversationEditorMeasure();
+          this.retryPendingWithdrawnAnswers();
         })
         .onTextSelectionChange((this.composerSelectionSink(this.sessionInput, this.editorRevision)))
         .onAppear((): void => { this.onConversationEditorAppear(); })

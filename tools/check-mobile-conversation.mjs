@@ -40,6 +40,7 @@ const referenceText = read('MobileReferenceText');
 const hubSource = readFileSync(new URL('../appstate/src/main/ets/store/SessionHub.ets', import.meta.url), 'utf8');
 const todoHistorySource = read('MobileTodoHistory');
 const secretDisplay = read('MobileSecretDisplay');
+const questionCard = read('MobileQuestionCard');
 const jsonValue = readFileSync(new URL('../connection/src/main/ets/protocol/JsonValue.ets', import.meta.url), 'utf8');
 
 function plainModule(text) {
@@ -73,6 +74,24 @@ function expandPrivate(source, seeds) {
   return names;
 }
 
+function withdrawalMethodNames(source) {
+  const names = [];
+  const stop = new Set(['editSessionInput', 'syncEditor', 'userTextWritable', 'dictationActive']);
+  const queue = ['recoverWithdrawnAnswers'];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (names.includes(name) || stop.has(name)) continue;
+    if (!source.includes('  private ' + name + '(') && !source.includes('  private async ' + name + '(')) continue;
+    names.push(name);
+    const body = privateBlock(source, name);
+    for (const match of body.matchAll(/this\.(\w+)\(/g)) {
+      const next = match[1];
+      if (!names.includes(next) && !stop.has(next)) queue.push(next);
+    }
+  }
+  return names;
+}
+
 function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySource) {
   const logicSeeds = ['turnPlans', 'isSubmittedPlan', 'planItemKey', 'applySnapshot', 'offerModelHelp', 'readingPageVisible', 'selectedSession', 'pairedTodoRow', 'conversationEntries', 'pendingForSelected',
     'hasQuestionReceipt', 'sameQuestionReceiptValues', 'questionReceiptKey', 'appendQuestionReceipt',
@@ -88,7 +107,11 @@ function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySo
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
     'visibleBodyY', 'preserveLiveReadingPosition', 'waitingForFirstResponse', 'liveDurableTailBody', 'liveDurableTailReasoning', 'detailTailAtViewportEnd', 'onLiveAssistantGrow'];
-  const logic = expandPrivate(shell, logicSeeds).map(name => privateBlock(shell, name));
+  const logicNames = expandPrivate(shell, logicSeeds);
+  for (const name of withdrawalMethodNames(shell)) {
+    if (!logicNames.includes(name)) logicNames.push(name);
+  }
+  const logic = logicNames.map(name => privateBlock(shell, name));
   const view = block(shell, '  ConversationView() {', '\n  }');
   assert.match(view, /LazyForEach\(this\.conversationRowSource,/);
   const tail = block(shell, '  ConversationTailButton() {', '\n  }');
@@ -4415,6 +4438,359 @@ function verifySheetKeyboard(source) {
   assert.equal(pendingKeyboard.state.focusClears, 1, '首次弹出待答浮窗清输入焦点');
 }
 
+async function verifyWithdrawnAnswers(shell, cardSource = questionCard, secretSource = secretDisplay) {
+  const methods = withdrawalMethodNames(shell);
+  assert.ok(methods.includes('recoverWithdrawnAnswers'), '找不到真实撤回恢复方法');
+  const cardPrefix = (secretSource + '\n' + cardSource.split('@Component')[0])
+    .replace(/^import .*$/gm, '').replaceAll('@Observed', '').replaceAll('export ', '');
+  const stubs = [
+    '  private userTextWritable(): boolean { return this.writable !== false; }',
+    '  private dictationActive(): boolean { return this.dictation !== undefined; }',
+    '  private editSessionInput(text: string): void {',
+    '    const draft = this.sessionInput;',
+    '    const prior = draft.text;',
+    '    draft.edit(text);',
+    '    this.editCalls++;',
+    '    if (draft.text === prior && text !== prior) { throw new Error("editor sync failed"); }',
+    '  }',
+    '  private syncEditor(): void { this.syncCalls++; }'
+  ].join('\n');
+  const program = [
+    cardPrefix,
+    'class WithdrawalShell {',
+    ...methods.map(name => privateBlock(shell, name)),
+    stubs,
+    '}',
+    '({ create: () => new WithdrawalShell(), questionDraftFor, withdrawnDraftFor })'
+  ].join('\n');
+  const limitMatch = shell.match(/const WITHDRAWN_ANSWER_LIMIT(?:\s*:\s*number)?\s*=\s*(\d+)\s*;/);
+  const api = runInNewContext(stripTypeScriptTypes(program), {
+    ToolState: { PENDING: 'pending', RUNNING: 'running', SUCCESS: 'success', FAILED: 'failed', REJECTED: 'rejected' },
+    PendingKind: { APPROVAL: 'approval', QUESTION: 'question' },
+    COMPOSER_FOCUS_NONE: '',
+    WITHDRAWN_ANSWER_LIMIT: limitMatch ? Number(limitMatch[1]) : 8
+  });
+  const colorQuestion = (patch = {}) => ({
+    id: 'color', title: 'Pick a color', header: '', detail: '',
+    choices: [{ id: 'Red', label: 'Red', detail: '' }, { id: 'Blue', label: 'Blue', detail: '' }],
+    multiSelect: false, allowFreeText: true, planReview: false, approveLabel: 'Approve', canSkip: true, ...patch
+  });
+  const itemOf = ({ question: questionPatch = {}, item: itemPatch = {} } = {}) => {
+    const question = colorQuestion(questionPatch);
+    return {
+      id: 'question:1#color', kind: 'question', sessionId: 'S', sessionTitle: 'S', title: 'Pick a color',
+      detail: '', raw: '{}', choices: question.choices, multiSelect: question.multiSelect,
+      allowFreeText: question.allowFreeText, questions: [question], questionCallId: 'call-1', at: 1, ...itemPatch
+    };
+  };
+  const memoryStore = () => {
+    const rows = new Map();
+    const puts = [];
+    return {
+      rows, puts,
+      read(host, key) { return rows.get(JSON.stringify([host, key])); },
+      put(row) {
+        const key = JSON.stringify([row.host, row.session]);
+        puts.push(row.text);
+        if (row.text) rows.set(key, { ...row });
+        else rows.delete(key);
+      }
+    };
+  };
+  const baseSnapshot = (patch = {}) => ({
+    connected: true, selectedSessionId: 'S', sessionActionHost: 7, pending: [], trajectory: [],
+    attachments: [], ...patch
+  });
+  const terminalRow = (patch = {}) => ({
+    kind: 'tool', callId: 'call-1', toolName: 'ask_user_question', toolState: 'failed',
+    questionAborted: true, internal: false, ...patch
+  });
+  const makeShell = (options = {}) => {
+    const state = api.create();
+    const store = memoryStore();
+    const draft = {
+      text: options.text ?? '', version: 0, caret: -1,
+      draftHost: 'H', draftSession: 'S',
+      draftHasAttachments: options.attachments === true,
+      attachedCount: options.attachments === true ? 2 : 0,
+      draftAttachmentKnown: options.attachments === true,
+      restoredNeedsAttachments: options.attachments === true,
+      edit(next) {
+        if (next !== this.text) { this.text = next; this.version++; }
+      }
+    };
+    Object.assign(state, {
+      active: true, appForegroundActive: true, activeHostId: 'H', composerHost: 'H', composerSession: 'S',
+      connectGeneration: 1, connectBusy: false, attachBusy: false, sending: false, systemPickerActive: false,
+      hostPickerOpen: false, aboutOpen: false, pendingSheetVisible: false, dictation: undefined,
+      dictationPermissionBusy: false, dictationPermissionDialogOpen: false, dictationPermissionHome: false,
+      keyboardOpen: false, conversationComposerFocused: false, homeComposerFocused: false,
+      composerFocusTarget: '', writable: true,
+      sessionInput: draft, chosenCommands: new WeakMap(),
+      withdrawnAnswers: [], withdrawnContext: '', detailOpen:true,
+      hostTerminalRevision: 7, editCalls: 0, syncCalls: 0,
+      snap: baseSnapshot({ attachments: options.attachments === true ? [{ receiptId: 'keep' }] : [] })
+    });
+    state.hub = {
+      sends: 0,
+      sendMessage() { this.sends++; throw new Error('禁止自动发送'); },
+      snapshot: () => state.snap,
+      terminalHostRevision: () => state.hostTerminalRevision
+    };
+    const mount = (item) => {
+      const answer = api.questionDraftFor(item);
+      answer.attach(item, 'H', store);
+      return answer;
+    };
+    return { state, store, draft, mount };
+  };
+  const step = (state, previous, snapshot) => {
+    state.snap = snapshot;
+    state.recoverWithdrawnAnswers(previous, snapshot);
+  };
+  const queueWithdrawal = (options = {}) => {
+    const fixture = makeShell(options);
+    const item = itemOf({ item: options.item ?? {} });
+    const answer = fixture.mount(item);
+    answer.edit(options.answer ?? 'queued answer');
+    const s0 = baseSnapshot({ pending: [item] });
+    const s1 = baseSnapshot({ pending: [] });
+    step(fixture.state, s0, s0);
+    step(fixture.state, s0, s1);
+    return { ...fixture, item, answer, s0, s1 };
+  };
+
+  for (const scenario of ['ok','late','ambiguous','mismatch','unmounted','continued']) {
+    const {state,draft,store}=makeShell();
+    state.activeHostId=state.composerHost=draft.draftHost='';
+    const item=itemOf({item:{questionCallId:undefined}});
+    const raw={id:'color',question:'Pick a color',multi_select:false,options:[{label:'Red'},{label:'Blue'}]};
+    if(scenario==='mismatch') raw.options[0].label='yellow';
+    const running=terminalRow({toolState:'running',questionAborted:false,toolArgs:JSON.stringify({questions:[raw]})});
+    if(scenario!=='unmounted') api.questionDraftFor(item).attach(item,'',store).edit('legacy');
+    const trajectory=scenario==='ambiguous'?[running,{...running,callId:'other'}]:[running];
+    const start=baseSnapshot({pending:[item],trajectory});
+    const end=baseSnapshot({trajectory:[terminalRow()]});
+    step(state,start,start);
+    const mid=scenario==='late'?baseSnapshot({pending:[item],trajectory:end.trajectory}):start;
+    step(state,start,mid);
+    if(scenario==='continued')end.pending=[itemOf({item:{id:'late',questionContinued:true}})];
+    step(state,mid,end);
+    assert.equal(draft.text,['ok','late'].includes(scenario)?'- Pick a color\n  legacy':'',scenario);
+    assert.equal(store.rows.size,0);
+  }
+
+  // Empty host ID is the phone's actual local environment. The tool result
+  // can replace a row without changing the array length or the last item.
+  {
+    const {state,draft,store} = makeShell();
+    state.activeHostId = state.composerHost = draft.draftHost = '';
+    const item = itemOf();
+    const answer = api.questionDraftFor(item).attach(item,'',store);
+    answer.edit('local answer');
+    const tail = {id:'tail',kind:'message',streaming:true};
+    const s0 = baseSnapshot({pending:[item]});
+    const s1 = baseSnapshot({trajectory:[terminalRow({toolState:'running',questionAborted:false}),tail]});
+    const s2 = baseSnapshot({trajectory:[terminalRow(),tail]});
+    step(state,s0,s0);
+    step(state,s0,s1);
+    assert.equal(draft.text,'');
+    step(state,s1,s2);
+    assert.equal(draft.text,'- Pick a color\n  local answer');
+    assert.equal(state.hub.sends,0);
+  }
+
+  // 先丢 pending 后收终态；已有文本与附件保留，重放不重复，绝不发送。
+  {
+    const { state, store, draft, mount } = makeShell({ text: 'existing line', attachments: true });
+    const item = itemOf({ item: { id: 'question:10#color' } });
+    const answer = mount(item);
+    answer.edit('first line\nsecond line');
+    assert.equal(api.withdrawnDraftFor(item)?.withdrawnText(), '- Pick a color\n  first line\nsecond line');
+    const s0 = baseSnapshot({ pending: [item] });
+    step(state, s0, s0);
+    const removed = baseSnapshot({ pending: [] });
+    step(state, s0, removed);
+    assert.equal(draft.text, 'existing line', '仅移除 pending 不能恢复');
+    assert.equal(store.rows.size, 1, '未确认前保留原问答草稿');
+    const offline = baseSnapshot({ pending: [], connected: false });
+    step(state, removed, offline);
+    assert.equal(draft.text, 'existing line', '断线不能凭 pending 消失恢复');
+    step(state, offline, removed);
+    assert.equal(draft.text, 'existing line', '重连但无终态不能恢复');
+    const done = baseSnapshot({ pending: [], trajectory: [terminalRow()] });
+    step(state, removed, done);
+    const expected = 'existing line\n- Pick a color\n  first line\nsecond line';
+    assert.equal(draft.text, expected, '先丢 pending 后收终态应恢复一次');
+    assert.equal(state.editCalls, 1, '只写入会话草稿一次');
+    assert.equal(state.syncCalls, 1, '复用现有编辑器同步');
+    assert.equal(store.rows.size, 0, '恢复后清除原问答草稿');
+    assert.equal(draft.draftHasAttachments, true, '保留编辑器已有附件状态');
+    assert.equal(draft.attachedCount, 2, '保留编辑器已有附件计数');
+    assert.equal(draft.draftAttachmentKnown, true);
+    assert.equal(draft.restoredNeedsAttachments, true);
+    assert.equal(state.hub.sends, 0, '禁止自动发送');
+    assert.equal(state.sending, false);
+    step(state, done, done);
+    step(state, s0, done);
+    step(state, done, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, expected, '重复回放不重复追加');
+    assert.equal(state.editCalls, 1);
+  }
+
+  // 先有终态后丢 pending；pending 仍在时不能提前恢复。
+  {
+    const { state, draft, mount } = makeShell();
+    const item = itemOf({ item: { id: 'question:20#color' } });
+    const answer = mount(item);
+    answer.edit('reverse order');
+    const s0 = baseSnapshot({ pending: [item] });
+    step(state, s0, s0);
+    const pendingTerminal = baseSnapshot({ pending: [item], trajectory: [terminalRow()] });
+    step(state, s0, pendingTerminal);
+    assert.equal(draft.text, '', '仍有 pending 时不得恢复');
+    step(state, pendingTerminal, baseSnapshot({ pending: [item], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '');
+    const removed = baseSnapshot({ pending: [], trajectory: pendingTerminal.trajectory });
+    step(state, pendingTerminal, removed);
+    const expected = '- Pick a color\n  reverse order';
+    assert.equal(draft.text, expected, '先有终态后丢 pending 应恢复一次');
+    assert.equal(state.editCalls, 1);
+    step(state, pendingTerminal, removed);
+    step(state, removed, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, expected, '反序恢复后重复回放不重复追加');
+    assert.equal(state.editCalls, 1);
+  }
+
+  // 交错重投 continued 卡片：待答期间不确认；补答卡片挂载后消失才恢复一次。
+  {
+    const { state, store, draft, mount } = makeShell();
+    const original = itemOf({ item: { id: 'question:30#color' } });
+    const originalDraft = mount(original);
+    originalDraft.edit('continued answer');
+    const s0 = baseSnapshot({ pending: [original] });
+    step(state, s0, s0);
+    const removed = baseSnapshot({ pending: [] });
+    step(state, s0, removed);
+    const continued = itemOf({ item: { id: 'question:31#color', questionContinued: true } });
+    const withContinued = baseSnapshot({ pending: [continued] });
+    step(state, removed, withContinued);
+    assert.equal(draft.text, '', '重投 continued 仍待答时不得恢复');
+    const continuedDraft = mount(continued);
+    assert.equal(continuedDraft.custom, 'continued answer', '补答卡片加载原已填草稿');
+    assert.ok(api.withdrawnDraftFor(continued), '补答卡片挂载后可参与后续恢复');
+    const continuedTerminal = baseSnapshot({ pending: [continued], trajectory: [terminalRow()] });
+    step(state, withContinued, continuedTerminal);
+    assert.equal(draft.text, '', 'continued 仍在 pending 时不得确认');
+    const done = baseSnapshot({ pending: [], trajectory: [terminalRow()] });
+    step(state, continuedTerminal, done);
+    const expected = '- Pick a color\n  continued answer';
+    assert.equal(draft.text, expected, 'continued 消失且终态明确后只恢复一次');
+    assert.equal(state.editCalls, 1, '交错重投不产生重复追加');
+    assert.equal(store.rows.size, 0, '恢复后清除 continued 草稿');
+    step(state, done, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, expected);
+    assert.equal(state.editCalls, 1);
+  }
+
+  // 宿主切换、会话切换与宿主修订变化都不应恢复。
+  {
+    const { state, draft, s1 } = queueWithdrawal();
+    state.activeHostId = 'H2';
+    state.composerHost = 'H2';
+    state.connectGeneration = 2;
+    step(state, s1, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '', '切换宿主后不得恢复旧问答');
+    assert.equal(state.editCalls, 0);
+  }
+  {
+    const { state, draft, s1 } = queueWithdrawal();
+    state.composerSession = 'S2';
+    state.sessionInput.draftSession = 'S2';
+    step(state, s1, baseSnapshot({ pending: [], selectedSessionId: 'S2', trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '', '切换已选会话后不得恢复旧问答');
+    assert.equal(state.editCalls, 0);
+  }
+  {
+    const { state, draft, s1 } = queueWithdrawal();
+    step(state, s1, baseSnapshot({ pending: [], sessionActionHost: 8, trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '', '宿主修订变化后不得恢复旧问答');
+    assert.equal(state.editCalls, 0);
+  }
+
+  // internal、错误工具名不确认；明确撤回才恢复。失败但非撤回永久不恢复。
+  {
+    const { state, draft, s1 } = queueWithdrawal();
+    const internal = baseSnapshot({ pending: [], trajectory: [terminalRow({ internal: true })] });
+    step(state, s1, internal);
+    assert.equal(draft.text, '', 'internal 终态不能确认撤回');
+    const wrongTool = baseSnapshot({ pending: [], trajectory: [terminalRow({ toolName: 'bash' })] });
+    step(state, internal, wrongTool);
+    assert.equal(draft.text, '');
+    const real = baseSnapshot({ pending: [], trajectory: [terminalRow()] });
+    step(state, wrongTool, real);
+    assert.equal(draft.text, '- Pick a color\n  queued answer', '非内部明确撤回终态到达后恢复');
+    assert.equal(state.editCalls, 1);
+  }
+  {
+    const { state, draft, s1 } = queueWithdrawal();
+    const failed = baseSnapshot({ pending: [], trajectory: [terminalRow({ questionAborted: false })] });
+    step(state, s1, failed);
+    assert.equal(draft.text, '', '失败但非撤回不能恢复');
+    step(state, failed, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '', '已结算失败不再改判为撤回');
+  }
+
+  // 审批、计划、未挂载与已提交问题全部排除。
+  {
+    const { state, draft, mount } = makeShell();
+    const approvalQuestion = colorQuestion({
+      id: 'cua-app-access', title: 'Allow?', canSkip: false, allowFreeText: false,
+      approvalKind: 'cua-app-access', approveLabel: 'Allow', rejectLabel: 'Deny',
+      choices: [{ id: 'Allow', label: 'Allow', detail: '' }, { id: 'Deny', label: 'Deny', detail: '' }]
+    });
+    const approval = {
+      id: 'approval-1', kind: 'approval', sessionId: 'S', sessionTitle: 'S', title: 'Allow?', detail: '',
+      raw: '{}', choices: approvalQuestion.choices, multiSelect: false, allowFreeText: false,
+      questions: [approvalQuestion], questionCallId: 'call-appr', at: 1
+    };
+    mount(approval);
+    const p0 = baseSnapshot({ pending: [approval] });
+    step(state, p0, p0);
+    step(state, p0, baseSnapshot({ pending: [], trajectory: [terminalRow({ callId: 'call-appr' })] }));
+    assert.equal(draft.text, '', '审批不处理');
+    const planQuestion = colorQuestion({
+      id: 'plan-review', title: 'Plan', detail: 'Plan text', planReview: true, canSkip: false, approveLabel: 'Red'
+    });
+    const plan = {
+      id: 'plan-1', kind: 'question', sessionId: 'S', sessionTitle: 'S', title: 'Plan', detail: 'Plan text',
+      raw: '{}', choices: planQuestion.choices, multiSelect: false, allowFreeText: true,
+      questions: [planQuestion], questionCallId: 'call-plan', at: 1
+    };
+    const planDraft = mount(plan);
+    planDraft.edit('revision');
+    assert.equal(api.withdrawnDraftFor(plan), undefined, '计划审核不保留撤回答复');
+    const q0 = baseSnapshot({ pending: [plan] });
+    step(state, q0, q0);
+    step(state, q0, baseSnapshot({ pending: [], trajectory: [terminalRow({ callId: 'call-plan' })] }));
+    assert.equal(draft.text, '', '计划审核不处理');
+    const neverMounted = itemOf({ item: { id: 'question:40#color' } });
+    const n0 = baseSnapshot({ pending: [neverMounted] });
+    step(state, n0, n0);
+    step(state, n0, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '', '未真实挂载的问题不恢复');
+    const submitted = itemOf({ item: { id: 'question:41#color' } });
+    const submittedDraft = mount(submitted);
+    submittedDraft.edit('submitted answer');
+    await submittedDraft.submit(async () => true);
+    assert.equal(api.withdrawnDraftFor(submitted), undefined, '已提交问答不保留撤回答复');
+    const u0 = baseSnapshot({ pending: [submitted] });
+    step(state, u0, u0);
+    step(state, u0, baseSnapshot({ pending: [], trajectory: [terminalRow()] }));
+    assert.equal(draft.text, '', '已提交问答不恢复');
+  }
+}
+
 verifySheetKeyboard(page);
 await verifyReadingAck(page);
 verifyFirstHistory(page);
@@ -4422,6 +4798,7 @@ verifyComposerHeight(page);
 verifyPanelPages(page);
 await verifyNavigation(page);
 await run(page, models);
+await verifyWithdrawnAnswers(page);
 verifyComplexRows(page, helpers);
 verifySessionImageAttachments(page, helpers);
 verifyOrderedParts(page, helpers);
@@ -4844,5 +5221,17 @@ if (process.argv.includes('--self-test')) {
   assert.throws(() => verifyLiveAssistant(liveAssistant.replace(
     '  private onLiveView(view: LiveAssistantView | undefined): void {\n    if (!this.visible) {',
     '  private onLiveView(view: LiveAssistantView | undefined): void {\n    if (false) {')), assert.AssertionError, '未检出隐藏状态回调拦截');
+  for (const [from, to, label] of [
+    ["const next: string = draft.text.length === 0 ? text : draft.text + '\\n' + text;",
+      'const next: string = text;', '覆盖已有草稿'],
+    ["return row.questionAborted === true ? 'aborted' : 'settled';",
+      "return 'aborted';", '放宽撤回终态筛选'],
+    ['if (!this.appendWithdrawnAnswers(record, text)) {',
+      'if (!this.appendWithdrawnAnswers(record, text) || true) {', '恢复后不释放草稿']
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, '撤回恢复变异未生效 ' + label);
+    await assert.rejects(() => verifyWithdrawnAnswers(mutant), assert.AssertionError, '未检出撤回恢复回归 ' + label);
+  }
 }
 console.log('通过手机会话检查，200 条 × 1024 字符，首屏行键逐字扫描 0 次，运行态切换 10 次，列表重载 0 次；覆盖隐藏首页不重排、栈底对齐键盘变化不滚第二次、手势阅读历史保留与显式跳底。');

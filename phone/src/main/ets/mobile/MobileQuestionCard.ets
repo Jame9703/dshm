@@ -1,5 +1,6 @@
 import { MobileSheetActions } from './MobileSheetActions';
-import type { AskUserQuestionAnswerItem, PendingChoice, PendingItem, PendingQuestion, QuestionWait } from 'appstate';
+import { ToolState } from 'appstate';
+import type { TrajectoryItem, AskUserQuestionAnswerItem, PendingChoice, PendingItem, PendingQuestion, QuestionWait } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { isNativeDark, Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 import type { MobileDraftStore } from './MobileDraftStore';
@@ -107,6 +108,79 @@ function initialAnswer(question: PendingQuestion): SavedQuestion {
   return { selected: selected, custom: '', skipped: false, remember: false };
 }
 
+const WITHDRAWN_MAX_CHARS: number = 65536;
+
+function normalSkippableQuestion(question: PendingQuestion): boolean {
+  return question.canSkip === true && !question.planReview && !question.approvalKind;
+}
+
+function answerChoiceLabel(question: PendingQuestion, id: string): string {
+  let choice: PendingChoice | undefined = undefined;
+  for (let i = 0; i < question.choices.length; i++) {
+    if (question.choices[i].id === id) { choice = question.choices[i]; break; }
+  }
+  if (choice === undefined) { return ''; }
+  const stripped: string = labelWithoutBadge(choice.label);
+  for (let i = 0; i < question.choices.length; i++) {
+    const other: PendingChoice = question.choices[i];
+    if (other.id !== choice.id && other.label === stripped) { return choice.label; }
+  }
+  return stripped;
+}
+
+interface LegacyChoice {
+  label: string;
+  description?: string;
+}
+
+interface LegacyQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  multi_select?: boolean;
+  options?: LegacyChoice[];
+}
+
+interface LegacyArguments {
+  questions: LegacyQuestion[];
+}
+
+// Legacy ask_user_question omits wait.callId. Link only a unique running
+// call in the same session, never an old result with a similar title.
+const legacyQuestions: WeakMap<PendingItem, string> = new WeakMap<PendingItem, string>();
+
+export function legacyQuestionCall(item: PendingItem, rows: TrajectoryItem[]): string {
+  if (item.questionCallId !== undefined || !item.questions?.length || item.questionContinued ||
+    item.questions.some((q: PendingQuestion): boolean => !normalSkippableQuestion(q))) { return ''; }
+  const known = legacyQuestions.get(item);
+  if (known !== undefined) { return known; }
+  let candidate: TrajectoryItem | undefined = undefined;
+  for (const row of rows) {
+    if (row.internal || row.toolName !== 'ask_user_question' || row.toolState !== ToolState.RUNNING) { continue; }
+    if (candidate) { return ''; }
+    candidate = row;
+  }
+  if (!candidate?.callId || !candidate.toolArgs || candidate.toolArgs.length > 65536) { return ''; }
+  try {
+    const args: LegacyArguments = JSON.parse(candidate.toolArgs);
+    if (!Array.isArray(args.questions) || args.questions.length !== item.questions.length) { return ''; }
+    for (let i = 0; i < args.questions.length; i++) {
+      const raw = args.questions[i];
+      const question = item.questions[i];
+      const options: LegacyChoice[] = raw.options ?? [];
+      if (raw.id !== question.id || raw.question !== question.title || (raw.header ?? '') !== question.header ||
+        (raw.multi_select === true) !== question.multiSelect || !Array.isArray(options) ||
+        options.length !== question.choices.length) { return ''; }
+      for (let j = 0; j < options.length; j++) {
+        if (options[j].label !== question.choices[j].label ||
+          (options[j].description ?? '') !== question.choices[j].detail) { return ''; }
+      }
+    }
+    legacyQuestions.set(item, candidate.callId);
+    return candidate.callId;
+  } catch (_err) { return ''; }
+}
+
 interface ReviewIntent {
   kind?: string;
   callId?: string;
@@ -168,6 +242,10 @@ export class MobileQuestionDraft {
   submitting: boolean = false;
   failed: boolean = false;
   private saved: SavedQuestion[] = [];
+  private picked: string[][] = [];
+  private submissionKey: string = '';
+  private concluded: boolean = false;
+  private withdrawalDone: boolean = false;
 
   resumedWait?: () => void;
   private saveProgress?: (text: string) => void;
@@ -182,15 +260,21 @@ export class MobileQuestionDraft {
       return this;
     }
     const call = item.questionCallId;
-    if (this.saveProgress || this.changed || typeof host !== 'string' || !item.sessionId || !call?.trim() || !store ||
+    if (call === undefined && item.sessionId && store && !this.withdrawalDone &&
+      this.questions.length > 0 && this.questions.every((q: PendingQuestion): boolean => normalSkippableQuestion(q))) {
+      this.submissionKey = JSON.stringify([item.sessionId, '']);
+      return this;
+    }
+    if (this.withdrawalDone || this.saveProgress || this.changed || typeof host !== 'string' || !item.sessionId || !call?.trim() || !store ||
       !this.questions.length || this.questions.some((q: PendingQuestion): boolean =>
         !!q.approvalKind || q.planReview || !q.canSkip)) { return this; }
     const key = JSON.stringify([item.sessionId, call]);
+    this.submissionKey = key;
     this.saveProgress = (text: string): void => {
       store.put({ host: host, session: key, text: text, caret: 0, needsAttachments: false });
     };
     const load = (): void => {
-      if (this.changed || this.submitting) { return; }
+      if (this.withdrawalDone || this.changed || this.submitting) { return; }
       const value = store.read(host, key);
       if (value) { this.loadProgress(value.text); }
     };
@@ -221,6 +305,7 @@ export class MobileQuestionDraft {
   }
 
   private loadProgress(text: string): void {
+    if (this.withdrawalDone) { return; }
     try {
       const data: QuestionProgress = JSON.parse(text);
       if (!data || !Number.isInteger(data.index) || data.index < 0 || data.index >= this.questions.length ||
@@ -244,6 +329,15 @@ export class MobileQuestionDraft {
         checked.push({ selected: selected, custom: a.custom, skipped: a.skipped, remember: false });
       }
       this.saved = checked;
+      this.picked = [];
+      for (let i = 0; i < checked.length; i++) {
+        const defaults: string[] = initialAnswer(this.questions[i]).selected;
+        const explicit: string[] = [];
+        for (const id of checked[i].selected) {
+          if (defaults.indexOf(id) < 0) { explicit.push(id); }
+        }
+        this.picked.push(explicit);
+      }
       this.takingTime = data.wait;
       this.restore(data.index);
       if (data.wait) { this.resumedWait?.(); }
@@ -251,6 +345,7 @@ export class MobileQuestionDraft {
   }
 
   checkpoint(): void {
+    if (this.withdrawalDone) { return; }
     this.changed = true;
     if (!this.saveProgress || this.submitting) { return; }
     if (this.questions.length === 1 && this.questions[0].planReview) {
@@ -267,7 +362,7 @@ export class MobileQuestionDraft {
   }
 
   revisit(index: number): void {
-    if (this.submitting || index < 0 || index >= this.index || !Number.isInteger(index)) { return; }
+    if (this.withdrawalDone || this.submitting || index < 0 || index >= this.index || !Number.isInteger(index)) { return; }
     this.store();
     this.restore(index);
     this.checkpoint();
@@ -285,6 +380,7 @@ export class MobileQuestionDraft {
   initialize(questions: PendingQuestion[]): void {
     this.questions = questions;
     this.saved = questions.map((question: PendingQuestion): SavedQuestion => initialAnswer(question));
+    this.picked = questions.map((): string[] => []);
     if (questions.length > 0) {
       this.restore(0);
     }
@@ -320,36 +416,48 @@ export class MobileQuestionDraft {
   }
 
   toggle(id: string): void {
-    if (this.submitting) { return; }
+    if (this.withdrawalDone || this.submitting) { return; }
     const question: PendingQuestion = this.current();
     if (!question.choices.some((choice: PendingChoice): boolean => choice.id === id)) { return; }
     if (!approvalLabelAllowed(question, id, this.remember)) { return; }
     this.skipped = false;
     this.failed = false;
     if (!question.multiSelect) { this.custom = ''; }
-    if (this.selected.indexOf(id) >= 0) {
+    const wasSelected: boolean = this.selected.indexOf(id) >= 0;
+    if (wasSelected) {
       this.selected = this.selected.filter((other: string): boolean => other !== id);
     } else {
       this.selected = question.multiSelect ? this.selected.concat([id]) : [id];
+    }
+    const chosen: string[] = this.picked[this.index] ?? [];
+    if (question.multiSelect) {
+      if (wasSelected) {
+        this.picked[this.index] = chosen.filter((other: string): boolean => other !== id);
+      } else if (chosen.indexOf(id) < 0) {
+        this.picked[this.index] = chosen.concat([id]);
+      }
+    } else {
+      this.picked[this.index] = wasSelected ? [] : [id];
     }
     this.checkpoint();
   }
 
   edit(text: string): void {
     const question: PendingQuestion = this.current();
-    if (this.submitting || !question.allowFreeText || this.custom === text) { return; }
+    if (this.withdrawalDone || this.submitting || !question.allowFreeText || this.custom === text) { return; }
     this.custom = text;
     this.skipped = false;
     this.failed = false;
     if (!question.multiSelect && text.trim().length > 0) {
       // 单选的补充文字是自定义答复。计划审核时填写文字代表要求修改。
       this.selected = [];
+      this.picked[this.index] = [];
     }
     this.checkpoint();
   }
 
   setRemember(on: boolean): void {
-    if (this.submitting || !this.questions.length) { return; }
+    if (this.withdrawalDone || this.submitting || !this.questions.length) { return; }
     const question: PendingQuestion = this.current();
     if (!rememberPairReady(question) || this.remember === on) { return; }
     this.remember = on;
@@ -357,6 +465,7 @@ export class MobileQuestionDraft {
     this.custom = '';
     this.skipped = false;
     this.failed = false;
+    this.picked[this.index] = [];
     this.store();
   }
 
@@ -371,12 +480,13 @@ export class MobileQuestionDraft {
   }
 
   async submit(send: (answers: AskUserQuestionAnswerItem[]) => Promise<boolean>, skip: boolean = false): Promise<void> {
-    if (this.submitting || !this.questions.length) { return; }
+    if (this.withdrawalDone || this.concluded || this.submitting || !this.questions.length) { return; }
     if (skip) {
       if (!this.current().canSkip || this.current().planReview) { return; }
       this.skipped = true;
       this.selected = [];
       this.custom = '';
+      this.picked[this.index] = [];
     }
     if (!this.canSubmit()) { return; }
     this.store();
@@ -407,6 +517,7 @@ export class MobileQuestionDraft {
     this.failed = false;
     try {
       if (await send(answers)) {
+        this.concluded = true;
         this.saveProgress?.('');
         return;
       }
@@ -416,13 +527,94 @@ export class MobileQuestionDraft {
   }
 
   async cancel(discard: () => Promise<boolean>): Promise<void> {
-    if (this.submitting) { return; }
+    if (this.withdrawalDone || this.concluded || this.submitting) { return; }
     this.submitting = true;
     try {
-      if (await discard()) { this.saveProgress?.(''); return; }
+      if (await discard()) {
+        this.concluded = true;
+        this.saveProgress?.('');
+        return;
+      }
     } catch (err) { /* 确认失败时保留原卡片。 */ }
     this.failed = true;
     this.submitting = false;
+  }
+
+  answersWithdrawable(sessionId: string, callId: string): boolean {
+    if (this.withdrawalDone || this.concluded || this.submitting || this.submissionKey.length === 0) { return false; }
+    if (this.submissionKey !== JSON.stringify([sessionId, callId])) { return false; }
+    if (!this.questions.length) { return false; }
+    for (let i = 0; i < this.questions.length; i++) {
+      if (!normalSkippableQuestion(this.questions[i])) { return false; }
+    }
+    return true;
+  }
+
+  withdrawnText(): string {
+    if (this.withdrawalDone || this.concluded || this.submitting || !this.questions.length) { return ''; }
+    const blocks: string[] = [];
+    let total: number = 0;
+    for (let i = 0; i < this.questions.length; i++) {
+      const question: PendingQuestion = this.questions[i];
+      if (!normalSkippableQuestion(question)) { return ''; }
+      let selected: string[] = [];
+      let custom: string = '';
+      let skipped: boolean = false;
+      let explicit: string[] = [];
+      if (i === this.index) {
+        selected = this.selected.slice();
+        custom = this.custom;
+        skipped = this.skipped;
+        explicit = (this.picked[i] ?? []).slice();
+      } else {
+        const saved: SavedQuestion | undefined = this.saved[i];
+        if (saved === undefined) { continue; }
+        selected = saved.selected.slice();
+        custom = saved.custom;
+        skipped = saved.skipped;
+        explicit = (this.picked[i] ?? []).slice();
+      }
+      const defaults: string[] = initialAnswer(question).selected;
+      if (i >= this.index) {
+        const changed: boolean = custom.trim().length > 0 || explicit.length > 0 ||
+          selected.length !== defaults.length ||
+          selected.some((id: string): boolean => defaults.indexOf(id) < 0);
+        if (!changed) { continue; }
+      }
+      if (skipped) { continue; }
+      const customText: string = custom.trim();
+      const values: string[] = [];
+      const chosen: string[] = customText.length > 0 && !question.multiSelect ? [] : selected;
+      for (let j = 0; j < chosen.length; j++) {
+        const id: string = chosen[j];
+        if (defaults.indexOf(id) >= 0 && explicit.indexOf(id) < 0) { continue; }
+        const label: string = answerChoiceLabel(question, id);
+        if (label.length > 0) { values.push(label); }
+      }
+      if (customText.length > 0) { values.push(customText); }
+      if (values.length === 0) { continue; }
+      const title: string = (question.title ?? '').trim();
+      if (title.length === 0) { continue; }
+      const answer: string = values.join(', ');
+      const block: string = '- ' + title + '\n  ' + answer;
+      if (title.length > WITHDRAWN_MAX_CHARS || answer.length > WITHDRAWN_MAX_CHARS ||
+        block.length > WITHDRAWN_MAX_CHARS || needsMask(title) || needsMask(answer)) { continue; }
+      const separator: number = blocks.length > 0 ? 2 : 0;
+      if (total + separator + block.length > WITHDRAWN_MAX_CHARS) { continue; }
+      blocks.push(block);
+      total += separator + block.length;
+    }
+    const text: string = blocks.join('\n\n');
+    if (text.length === 0 || needsMask(text)) { return ''; }
+    return text;
+  }
+
+  finishWithdrawal(): void {
+    if (this.withdrawalDone) { return; }
+    this.withdrawalDone = true;
+    const clear: ((text: string) => void) | undefined = this.saveProgress;
+    this.saveProgress = undefined;
+    if (clear !== undefined) { clear(''); }
   }
 }
 
@@ -441,6 +633,16 @@ export function questionDraftFor(item: PendingItem): MobileQuestionDraft {
   draft.initialize(item.questions && item.questions.length > 0 ? item.questions : [fallback]);
   questionDrafts.set(item, draft);
   return draft;
+}
+
+export function withdrawnDraftFor(item: PendingItem): MobileQuestionDraft | undefined {
+  if (!item || typeof item.sessionId !== 'string' || item.sessionId.length === 0 ||
+    (!item.questionCallId?.trim() && !legacyQuestions.has(item))) { return undefined; }
+  const cached: MobileQuestionDraft | undefined = questionDrafts.get(item);
+  if (cached === undefined || !cached.answersWithdrawable(item.sessionId, item.questionCallId ?? '')) {
+    return undefined;
+  }
+  return cached;
 }
 
 @Component

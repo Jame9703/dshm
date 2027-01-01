@@ -26,7 +26,8 @@ const question = id => ({
   allowFreeText: true, multiSelect: false, planReview: false
 });
 async function run(model) {
-  const create = runInNewContext(stripTypeScriptTypes(model) + '\nquestionDraftFor', {});
+  const api = runInNewContext(stripTypeScriptTypes(model) + '\n({ questionDraftFor, withdrawnDraftFor })', {});
+  const create = api.questionDraftFor;
   const db = new Map();
   const key = (host, session) => JSON.stringify([host, session]);
   const storage = {
@@ -152,7 +153,125 @@ async function run(model) {
   late.edit('sk-' + '1'.repeat(30));
   assert.equal(db.size, 0);
 }
+async function runWithdrawal(model) {
+  const api = runInNewContext(stripTypeScriptTypes(model) + '\n({ questionDraftFor, withdrawnDraftFor })', {});
+  const questionDraftFor = api.questionDraftFor;
+  const withdrawnDraftFor = api.withdrawnDraftFor;
+  const db = new Map();
+  const key = (host, session) => JSON.stringify([host, session]);
+  const storage = {
+    read: (h, s) => db.get(key(h, s)),
+    put(row) {
+      const k = key(row.host, row.session);
+      if (row.text) db.set(k, structuredClone(row));
+      else db.delete(k);
+    }
+  };
+  const itemOf = (questions, patch = {}) => ({ id: 'withdraw-item', sessionId: 'session',
+    questionCallId: 'call', questions, ...patch });
+  const mount = item => questionDraftFor(item).attach(item, 'one', storage);
+  const keptOf = item => {
+    const draft = withdrawnDraftFor(item);
+    return draft === undefined ? '' : draft.withdrawnText();
+  };
+  const colorQuestion = (patch = {}) => ({
+    ...question('color'), title: 'Pick a color', multiSelect: true, ...patch
+  });
+
+  // Mounted ordinary question with a call: selection plus custom answer, multiline preserved.
+  const answered = itemOf([colorQuestion()]);
+  const answeredDraft = mount(answered);
+  answeredDraft.toggle('Red');
+  answeredDraft.edit('  first line\nsecond line  ');
+  const keptDraft = withdrawnDraftFor(answered);
+  assert.ok(keptDraft, 'mounted ordinary question keeps a draft');
+  const keptText = keptDraft.withdrawnText();
+  assert.ok(keptText.startsWith('- ' + 'Pick a color'), 'kept answer starts with a list title');
+  assert.match(keptText, /\n {2}\S/, 'answer follows the title on an indented line');
+  assert.ok(keptText.indexOf('Pick a color') < keptText.indexOf('Red'));
+  assert.ok(keptText.includes('Red'), 'selected option is kept');
+  assert.match(keptText, /first line\n[ \t]*second line/, 'multiline custom answer keeps its line break');
+
+  // Untouched recommended initial selection and skipped questions are not kept.
+  const recommendedQuestion = {
+    ...question('recommended'), title: 'Recommended choice', multiSelect: false,
+    choices: [
+      { id: 'Red', label: 'Red (Recommended)', detail: '' },
+      { id: 'Blue', label: 'Blue', detail: '' }
+    ]
+  };
+  const recommendedItem = itemOf([recommendedQuestion]);
+  mount(recommendedItem);
+  assert.equal(keptOf(recommendedItem), '', 'unchanged recommended selection is not kept');
+  const skippedItem = itemOf([colorQuestion({ multiSelect: false })]);
+  const skippedDraft = mount(skippedItem);
+  await skippedDraft.submit(async () => false, true);
+  assert.equal(keptOf(skippedItem), '', 'skipped answer is not kept');
+
+  // Sensitive values never reach the kept text.
+  const secret = 'sk-' + '1'.repeat(31);
+  const sensitiveItem = itemOf([colorQuestion()]);
+  const sensitiveDraft = mount(sensitiveItem);
+  sensitiveDraft.toggle('Blue');
+  sensitiveDraft.edit(secret);
+  const sensitiveText = keptOf(sensitiveItem);
+  assert.ok(!sensitiveText.includes(secret), 'secret custom answer is not kept');
+  assert.ok(!sensitiveText.includes('1'.repeat(31)), 'masked secret content is not exposed');
+
+  // Submitted answers, approvals and plan reviews are excluded.
+  const submittedItem = itemOf([colorQuestion({ multiSelect: false })]);
+  const submittedDraft = mount(submittedItem);
+  submittedDraft.toggle('Red');
+  await submittedDraft.submit(async () => true);
+  assert.equal(keptOf(submittedItem), '', 'submitted answers are not kept');
+  const approvalItem = itemOf([{
+    id: 'cua-app-access', title: 'Allow?', canSkip: false,
+    choices: [{ id: 'Allow', label: 'Allow', detail: '' }, { id: 'Deny', label: 'Deny', detail: '' }],
+    allowFreeText: false, multiSelect: false, planReview: false,
+    approvalKind: 'cua-app-access', approveLabel: 'Allow', rejectLabel: 'Deny'
+  }], { id: 'approval-item' });
+  const approvalDraft = mount(approvalItem);
+  approvalDraft.toggle('Allow');
+  assert.equal(withdrawnDraftFor(approvalItem), undefined, 'approval is excluded');
+  const planQuestion = {
+    ...question('plan-review'), title: 'Plan', planReview: true, canSkip: false, allowFreeText: true,
+    detail: 'Plan text', approveLabel: 'Red',
+    choices: [{ id: 'Red', label: 'Red', detail: '' }, { id: 'Blue', label: 'Blue', detail: '' }]
+  };
+  const planItem = itemOf([planQuestion], { id: 'plan-item', questionCallId: undefined,
+    raw: JSON.stringify({ questions: [{ id: 'plan-review', detail: 'Plan text',
+      intent: { kind: 'plan-review', callId: 'plan-call', approve: 'Red' } }] }) });
+  const planDraft = mount(planItem);
+  planDraft.edit('revision');
+  assert.equal(withdrawnDraftFor(planItem), undefined, 'plan review is excluded');
+
+  // Not mounted, draft without mount, and missing call identity are excluded.
+  const neverMounted = itemOf([colorQuestion()]);
+  assert.equal(withdrawnDraftFor(neverMounted), undefined, 'never mounted is excluded');
+  const createdOnly = itemOf([colorQuestion()]);
+  questionDraftFor(createdOnly);
+  assert.equal(withdrawnDraftFor(createdOnly), undefined, 'draft without mount is excluded');
+  const noCall = itemOf([colorQuestion()], { questionCallId: undefined });
+  mount(noCall);
+  assert.equal(withdrawnDraftFor(noCall), undefined, 'question without call identity is excluded');
+
+  // Finishing clears the original question store and the same object cannot recover again.
+  db.clear();
+  const doneItem = itemOf([colorQuestion()]);
+  const doneDraft = mount(doneItem);
+  doneDraft.toggle('Blue');
+  doneDraft.edit('keep me');
+  assert.equal(db.size, 1, 'edited ordinary draft is stored');
+  const finishable = withdrawnDraftFor(doneItem);
+  assert.ok(finishable, 'mounted draft is recoverable');
+  const once = finishable.withdrawnText();
+  assert.ok(once.includes('Blue') && once.includes('keep me'));
+  finishable.finishWithdrawal();
+  assert.equal(db.size, 0, 'original question store is cleared');
+  assert.equal(keptOf(doneItem), '', 'finished object cannot recover again');
+}
 await run(source);
+await runWithdrawal(source);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verify(shell.replace('this.composerHost, this.questionStore', 'this.questionStore')));
   for (const [old, replacement] of [['prior.call === call','true'],['prior.detail === detail','true'],
@@ -160,5 +279,18 @@ if (process.argv.includes('--self-test')) {
     ['!!q.approvalKind', 'false'], ["this.saveProgress?.('');", ''], ['needsMask(text) ?', 'false ?']]) {
     await assert.rejects(() => run(source.replace(old, replacement)), assert.AssertionError);
   }
+  for (const [pattern, replacement, label] of [
+    [/(function\s+withdrawnDraftFor\s*\([^)]*\)\s*:[^{]*\{\s*)/, '$1return undefined; ', 'withdrawn lookup'],
+    [/(withdrawnText\s*\(\s*\)\s*(?::\s*string\s*)?\{\s*)/, "$1return ''; ", 'withdrawn text'],
+    [/(finishWithdrawal\s*\(\s*\)\s*(?::\s*void\s*)?\{\s*)/, '$1return; ', 'finish withdrawal'],
+    [/function\s+needsMask\s*\([^)]*\)\s*:\s*boolean\s*\{\s*return\s+displayPattern\(\)\.test\(text\);?\s*\}/,
+      'function needsMask(): boolean { return false; }', 'sensitive mask guard']
+  ]) {
+    assert.match(source, pattern, 'self-test mutation target missing: ' + label);
+    const mutated = source.replace(pattern, replacement);
+    assert.notEqual(mutated, source, 'self-test mutation did not change source: ' + label);
+    await assert.rejects(() => runWithdrawal(mutated), assert.AssertionError,
+      'self-test mutation is not asserted: ' + label);
+  }
 }
-console.log('PASS question recovery, isolation, navigation, validation and cleanup');
+console.log('PASS question recovery, withdrawal, isolation, navigation, validation and cleanup');
