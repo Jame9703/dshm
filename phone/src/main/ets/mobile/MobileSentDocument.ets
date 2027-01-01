@@ -43,6 +43,7 @@ export interface SentDocument {
   draft?: boolean;
   image?: boolean;
   imageResult?: (result: string) => void;
+  imageShare?: (source: string, text: string, current: () => boolean) => Promise<boolean>;
   home?: boolean;
   name: string;
   size: number;
@@ -335,6 +336,24 @@ export struct MobileSentDocument {
     }
   }
 
+  private async shareImage(text: string): Promise<boolean> {
+    const doc = this.document;
+    const source = this.imageSource;
+    const share = doc.imageShare;
+    const current = (): boolean => this.alive && this.phase === 'image' && this.document === doc &&
+      doc.current() && this.imageSource === source;
+    if (!share || !source || this.busy || this.imageBusy || !current()) { return false; }
+    this.imageBusy = true;
+    try {
+      const shared = await share(source, text, current);
+      return current() && shared === true;
+    } catch (_err) {
+      return false;
+    } finally {
+      if (this.alive) { this.imageBusy = false; }
+    }
+  }
+
   private async imageAction(action: string): Promise<void> {
     const doc = this.document;
     const source = this.imageSource;
@@ -362,7 +381,8 @@ export struct MobileSentDocument {
           onDecodeFailed: (): void => { this.imageSource = ''; this.phase = 'failed'; },
           onInsertText: (text: string): boolean => this.alive && !this.readOnly && !this.busy &&
             this.document.current() && this.document.insert(text),
-          onImageAction: (action: string): void => { this.imageAction(action).catch((_err: Object) => {}); }
+          onImageAction: (action: string): void => { this.imageAction(action).catch((_err: Object) => {}); },
+          onShare: this.document.imageShare ? (text: string): Promise<boolean> => this.shareImage(text) : undefined
         }).width('100%').layoutWeight(1)
       } else if (this.phase === 'ready' && this.page) {
         if (this.largeNotice) {

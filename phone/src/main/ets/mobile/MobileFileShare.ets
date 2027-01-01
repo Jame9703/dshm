@@ -27,7 +27,7 @@ export async function pruneFileShares(cache: string): Promise<void> {
 }
 
 export async function shareOriginal(context: common.UIAbilityContext, name: string, bytes: ArrayBuffer,
-  current: () => boolean): Promise<boolean> {
+  current: () => boolean, image: boolean = false): Promise<boolean> {
   if (!context.cacheDir || !name.trim() || name === '.' || name === '..' ||
     /[\/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name) || !current()) return false;
   const dir = context.cacheDir + '/' + SHARE_PREFIX + Date.now().toString() + '-' + util.generateRandomUUID(true);
@@ -46,7 +46,8 @@ export async function shareOriginal(context: common.UIAbilityContext, name: stri
     }
     if (!current()) return false;
     const record: systemShare.SharedRecord = {
-      utd: utd.UniformDataType.FILE, uri: fileUri.getUriFromPath(path), title: name
+      utd: image ? utd.UniformDataType.IMAGE : utd.UniformDataType.FILE,
+      uri: fileUri.getUriFromPath(path), title: name
     };
     const controller = new systemShare.ShareController(new systemShare.SharedData(record));
     await controller.show(context, {

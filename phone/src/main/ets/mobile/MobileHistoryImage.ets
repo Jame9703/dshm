@@ -1,4 +1,5 @@
 import { MobileSheetActions } from './MobileSheetActions';
+import { WebUiIcon, WebUiGlyph } from './WebUiIcon';
 import { actionButtonMaterial, immersiveMaterialSupported, OcrService } from 'platform';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { copyMobileText } from './MarkdownView';
@@ -27,6 +28,7 @@ export struct MobileHistoryImage {
   onDecodeFailed: () => void = (): void => {};
   onInsertText: (text: string) => boolean = (_text: string): boolean => false;
   onImageAction: (action: string) => void = (_action: string): void => {};
+  onShare?: (text: string) => Promise<boolean>;
   @State private scaleValue: number = HISTORY_MIN_SCALE;
   @State private offsetX: number = 0;
   @State private offsetY: number = 0;
@@ -34,6 +36,7 @@ export struct MobileHistoryImage {
   @State private ocrPhase: number = OCR_PHASE_IDLE;
   @State private ocrText: string = '';
   @State private editing: boolean = false;
+  @State private sharing: boolean = false;
   private imageAspect: number = 0;
   private firstId: number = -1;
   private secondId: number = -1;
@@ -45,6 +48,7 @@ export struct MobileHistoryImage {
   private viewHeight: number = 0;
   private mounted: boolean = false;
   private ocrTicket: number = 0;
+  private shareTicket: number = 0;
   private suppressOcrNotify: boolean = false;
 
   aboutToAppear(): void {
@@ -186,8 +190,15 @@ export struct MobileHistoryImage {
     }
   }
 
+  /** 取消在途分享的结果回写与提示，换源、离页或切换识别态时调用。 */
+  private cancelShare(): void {
+    this.shareTicket++;
+    this.sharing = false;
+  }
+
   /** 清理识别文本并推进票据，使在途结果与旧请求全部失效。 */
   private resetOcrState(): void {
+    this.cancelShare();
     const wasOpen: boolean = this.ocrPhase !== OCR_PHASE_IDLE;
     this.ocrTicket++;
     this.ocrPhase = OCR_PHASE_IDLE;
@@ -218,6 +229,7 @@ export struct MobileHistoryImage {
     if (this.actionBusy) {
       return;
     }
+    this.cancelShare();
     const ticket: number = ++this.ocrTicket;
     const source: string = this.source;
     this.ocrText = '';
@@ -293,6 +305,59 @@ export struct MobileHistoryImage {
     }
   }
 
+  private requestShareImage(): void {
+    if (this.ocrPhase !== OCR_PHASE_IDLE || this.source.length === 0) {
+      return;
+    }
+    // Empty text requests the original file. OCR sharing always requires nonblank text.
+    this.beginShare('');
+  }
+
+  private requestShareText(): void {
+    if (this.ocrPhase !== OCR_PHASE_READY || this.ocrText.trim().length === 0) {
+      return;
+    }
+    this.beginShare(this.ocrText);
+  }
+
+  /** 分享为只读操作：仅受忙态、预览态、在途请求与回调存在性约束，不受 readOnly 限制。 */
+  private beginShare(text: string): void {
+    if (!this.mounted || this.actionBusy || this.sharing || this.previewOnly) {
+      return;
+    }
+    const callback: ((text: string) => Promise<boolean>) | undefined = this.onShare;
+    if (callback === undefined) {
+      return;
+    }
+    const ticket: number = ++this.shareTicket;
+    const source: string = this.source;
+    this.sharing = true;
+    try {
+      callback(text).then((shared: boolean): void => {
+        this.finishShare(ticket, source, shared === true);
+      }).catch((_err: Object): void => {
+        this.finishShare(ticket, source, false);
+      });
+    } catch (_err) {
+      this.finishShare(ticket, source, false);
+    }
+  }
+
+  private finishShare(ticket: number, source: string, shared: boolean): void {
+    if (!this.mounted || ticket !== this.shareTicket || this.source !== source) {
+      return;
+    }
+    this.sharing = false;
+    if (shared) {
+      return;
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_share_failed') });
+    } catch (_err) {
+      return;
+    }
+  }
+
   private copyResult(): void {
     if (this.ocrPhase !== OCR_PHASE_READY || this.ocrText.trim().length === 0) {
       return;
@@ -328,19 +393,35 @@ export struct MobileHistoryImage {
       if (this.ocrPhase === OCR_PHASE_READY) {
         MobileSheetActions({ actionHeight: 48 }) {
           Row({ space: 8 }) {
-            Button() {
-              Text($r('app.string.mobile_image_ocr_back'))
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(neutralText())
+            if (!this.previewOnly && this.onShare !== undefined) {
+              Button({ type: ButtonType.Circle }) {
+                WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 19, color: neutralText() })
+              }
+              .width(44)
+              .height(44)
+              .padding(0)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(this.ocrText.trim().length > 0 && !this.actionBusy && !this.sharing)
+              .accessibilityText($r('app.string.mobile_image_share_text'))
+              .focusOnTouch(false)
+              .onClick((): void => { this.requestShareText(); })
             }
-            .height(44)
-            .layoutWeight(1)
-            .padding(0)
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
-            .systemMaterial(actionButtonMaterial(neutralTint()))
-            .focusOnTouch(false)
-            .onClick((): void => { this.backToImage(); })
+            if (this.onOcrChange === undefined) {
+              Button() {
+                Text($r('app.string.mobile_image_ocr_back'))
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(neutralText())
+              }
+              .height(44)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .focusOnTouch(false)
+              .onClick((): void => { this.backToImage(); })
+            }
             Button() {
               Text($r('app.string.mobile_image_ocr_copy'))
                 .fontSize(15)
@@ -377,57 +458,63 @@ export struct MobileHistoryImage {
         }
       }
       if (this.ocrPhase === OCR_PHASE_IDLE) {
-        Stack({ alignContent: Alignment.Center }) {
-          Image(this.source)
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Contain)
-            .scale({ x: this.scaleValue, y: this.scaleValue })
-            .translate({ x: this.offsetX, y: this.offsetY })
-            .onComplete((info) => {
-              if (info && info.width > 0 && info.height > 0) {
-                this.imageAspect = info.width / info.height;
-                this.clampOffset();
-              }
-            })
-            .onError((): void => { this.onDecodeFailed(); })
-            .hitTestBehavior(HitTestMode.None)
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(this.source)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+              .scale({ x: this.scaleValue, y: this.scaleValue })
+              .translate({ x: this.offsetX, y: this.offsetY })
+              .onComplete((info) => {
+                if (info && info.width > 0 && info.height > 0) {
+                  this.imageAspect = info.width / info.height;
+                  this.clampOffset();
+                }
+              })
+              .onError((): void => { this.onDecodeFailed(); })
+              .hitTestBehavior(HitTestMode.None)
+          }
+          .width('100%')
+          .height('100%')
+          .onAreaChange((_oldArea: Area, newArea: Area): void => {
+            this.viewWidth = Number(newArea.width);
+            this.viewHeight = Number(newArea.height);
+            this.clampOffset();
+          })
+          .monopolizeEvents(true)
+          .onTouch((event: TouchEvent): void => { this.handleImageTouch(event); })
+          // 限制双击的触点移动距离，防止连续短拖触发还原。
+          .gesture(TapGesture({ count: 2, distanceThreshold: 3 }).onAction((): void => {
+            if (!this.multiTouch) { this.toggleZoom(); }
+          }))
+          .borderRadius(18)
+          .backgroundColor(Light.SURFACE_ALT)
+          .clip(true)
+          if (!this.previewOnly && this.onShare !== undefined) {
+            Button({ type: ButtonType.Circle }) {
+              WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 19, color: neutralText() })
+            }
+            .width(40)
+            .height(40)
+            .padding(0)
+            .margin({ top: 10, right: 10 })
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+            .systemMaterial(actionButtonMaterial(neutralTint()))
+            .enabled(this.source.length > 0 && !this.actionBusy && !this.sharing)
+            .accessibilityText($r('app.string.mobile_image_share_original'))
+            .focusOnTouch(false)
+            .onClick((): void => { this.requestShareImage(); })
+          }
         }
         .width('100%')
-        .onAreaChange((_oldArea: Area, newArea: Area): void => {
-          this.viewWidth = Number(newArea.width);
-          this.viewHeight = Number(newArea.height);
-          this.clampOffset();
-        })
-        .monopolizeEvents(true)
-        .onTouch((event: TouchEvent): void => { this.handleImageTouch(event); })
-        // 限制双击的触点移动距离，防止连续短拖触发还原。
-        .gesture(TapGesture({ count: 2, distanceThreshold: 3 }).onAction((): void => {
-          if (!this.multiTouch) { this.toggleZoom(); }
-        }))
         .layoutWeight(1)
-        .borderRadius(18)
-        .backgroundColor(Light.SURFACE_ALT)
-        .clip(true)
       } else {
         Column() {
           if (this.ocrPhase === OCR_PHASE_READY) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.doc_text'))
-                .fontSize(15)
-                .fontColor([Light.ACCENT])
-              Text($r('app.string.mobile_image_ocr_result_title'))
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Light.TEXT_SECONDARY)
-              Blank()
-              Text($r('app.string.mobile_image_ocr_result_hint'))
-                .fontSize(12)
-                .fontColor(Light.TEXT_TERTIARY)
-            }
-            .width('100%')
-            .padding({ left: 2, right: 2, bottom: 8 })
             TextArea({ text: this.ocrText, placeholder: $r('app.string.mobile_image_ocr_placeholder') })
+              .accessibilityDescription(this.editing ? $r('app.string.mobile_image_ocr_result_hint') :
+                $r('app.string.mobile_image_ocr_result_title'))
               .fontSize(15)
               .lineHeight(23)
               .fontColor(Light.TEXT)

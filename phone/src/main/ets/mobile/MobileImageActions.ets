@@ -21,6 +21,16 @@ interface ImagePayload {
   byteLength: number;
 }
 
+interface DecodeOutcome {
+  status: string;
+  mediaType: string;
+  bytes: ArrayBuffer;
+}
+
+function decodeOutcome(status: string, mediaType: string, bytes: ArrayBuffer): DecodeOutcome {
+  return { status: status, mediaType: mediaType, bytes: bytes };
+}
+
 function stillCurrent(current: () => boolean): boolean {
   try {
     return current() === true;
@@ -80,6 +90,40 @@ function parseSource(source: string): ImagePayload | undefined {
     return undefined;
   }
   return { mediaType: mediaType, extension: extension, payload: payload, byteLength: byteLength };
+}
+
+/** 解析结果统一做 16MiB 边界、Base64 解码、长度核对与原始字节复用；各异步边界复核 current。 */
+async function decodeImageSource(parsed: ImagePayload, current: () => boolean): Promise<DecodeOutcome> {
+  if (parsed.byteLength > MAX_SOURCE_BYTES) {
+    return decodeOutcome('too-large', '', new ArrayBuffer(0));
+  }
+  let decoded: Uint8Array = new Uint8Array(0);
+  try {
+    decoded = await new util.Base64Helper().decode(parsed.payload);
+  } catch (_err) {
+    return decodeOutcome(stillCurrent(current) ? 'failed' : 'cancelled', '', new ArrayBuffer(0));
+  }
+  if (!stillCurrent(current)) {
+    return decodeOutcome('cancelled', '', new ArrayBuffer(0));
+  }
+  if (decoded.byteLength !== parsed.byteLength || decoded.byteLength <= 0) {
+    return decodeOutcome('failed', '', new ArrayBuffer(0));
+  }
+  if (decoded.byteLength > MAX_SOURCE_BYTES) {
+    return decodeOutcome('too-large', '', new ArrayBuffer(0));
+  }
+  const backing = decoded.buffer;
+  let buffer: ArrayBuffer;
+  if (backing instanceof ArrayBuffer && decoded.byteOffset === 0 && backing.byteLength === decoded.byteLength) {
+    buffer = backing;
+  } else {
+    buffer = new ArrayBuffer(decoded.byteLength);
+    new Uint8Array(buffer).set(decoded);
+  }
+  if (!stillCurrent(current)) {
+    return decodeOutcome('cancelled', '', new ArrayBuffer(0));
+  }
+  return decodeOutcome('ok', parsed.mediaType, buffer);
 }
 
 function trimNameSpaces(value: string): string {
@@ -331,44 +375,51 @@ export async function runImageAction(action: string, source: string, name: strin
     if (parsed === undefined) {
       return 'failed';
     }
-    if (parsed.byteLength > MAX_SOURCE_BYTES) {
-      return 'too-large';
-    }
     if (!context) {
       return 'failed';
     }
-    let decoded: Uint8Array = new Uint8Array(0);
-    try {
-      decoded = await new util.Base64Helper().decode(parsed.payload);
-    } catch (_err) {
-      return stillCurrent(current) ? 'failed' : 'cancelled';
-    }
-    if (!stillCurrent(current)) {
-      return 'cancelled';
-    }
-    if (decoded.byteLength !== parsed.byteLength || decoded.byteLength <= 0) {
-      return 'failed';
-    }
-    if (decoded.byteLength > MAX_SOURCE_BYTES) {
-      return 'too-large';
-    }
-    const backing = decoded.buffer;
-    let buffer: ArrayBuffer;
-    if (backing instanceof ArrayBuffer && decoded.byteOffset === 0 && backing.byteLength === decoded.byteLength) {
-      buffer = backing;
-    } else {
-      buffer = new ArrayBuffer(decoded.byteLength);
-      new Uint8Array(buffer).set(decoded);
-    }
-    if (!stillCurrent(current)) {
-      return 'cancelled';
+    const outcome: DecodeOutcome = await decodeImageSource(parsed, current);
+    if (outcome.status !== 'ok') {
+      return outcome.status;
     }
     if (action === 'save') {
-      return await saveImage(parsed.mediaType, buffer, name, context, current);
+      return await saveImage(outcome.mediaType, outcome.bytes, name, context, current);
     }
-    return await copyImage(buffer, current);
+    return await copyImage(outcome.bytes, current);
   } catch (_err) {
     return stillCurrent(current) ? 'failed' : 'cancelled';
+  }
+}
+
+/**
+ * 复用本机 data URL 解析、Base64 解码与边界校验后，把原始图片字节交给调用方分享。
+ * 已过期、非图片、无效或超过 16MiB 返回 false；不转码，不直接调用系统分享能力。
+ */
+export async function shareImageSource(source: string, name: string, current: () => boolean,
+  share: (name: string, bytes: ArrayBuffer, current: () => boolean) => Promise<boolean>): Promise<boolean> {
+  try {
+    if (!stillCurrent(current)) {
+      return false;
+    }
+    const parsed: ImagePayload | undefined = parseSource(source);
+    if (parsed === undefined) {
+      return false;
+    }
+    const outcome: DecodeOutcome = await decodeImageSource(parsed, current);
+    if (outcome.status !== 'ok') {
+      return false;
+    }
+    const shareName: string = safeFileName(name, outcome.mediaType);
+    if (!stillCurrent(current)) {
+      return false;
+    }
+    const shared: boolean = await share(shareName, outcome.bytes, (): boolean => stillCurrent(current));
+    if (!stillCurrent(current)) {
+      return false;
+    }
+    return shared === true;
+  } catch (_err) {
+    return false;
   }
 }
 

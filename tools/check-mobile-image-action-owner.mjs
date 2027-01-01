@@ -27,7 +27,7 @@ function compact(text) {
 }
 
 function verifyStatic(source) {
-  assert.ok(source.includes("import { runImageAction, workspaceImageThumbnail } from './MobileImageActions';"),
+  assert.ok(source.includes("import { runImageAction, shareImageSource, workspaceImageThumbnail } from './MobileImageActions';"),
     'Shell 必须从本机 MobileImageActions 导入 runImageAction');
   assert.ok(source.includes('@State private historyImageActionBusy: boolean = false;'),
     '缺少由 Shell 维护的 @State actionBusy');
@@ -145,7 +145,7 @@ class Deferred {
 function compile(source, sandbox) {
   const names = ['messageSessionCurrent', 'historyImageCurrent', 'releaseHistoryImage', 'dismissHistoryImage',
     'requestHistoryImage', 'onHistoryImageDecodeFailed', 'historyImageActionCurrent',
-    'applyHistoryImageActionResult', 'onHistoryImageAction'];
+    'applyHistoryImageActionResult', 'onHistoryImageAction', 'shareHistoryImage', 'shareImageContent'];
   const code = ['class Shell {', ...names.map((name) => method(source, name)), '}', 'Shell'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), sandbox);
 }
@@ -162,6 +162,12 @@ function fixture(source, options = {}) {
     String,
     Number,
     Math,
+    shareText: options.text,
+    shareOriginal: options.share,
+    async shareImageSource(source, name, current, send) {
+      if (options.wait) await options.wait;
+      return current() && send(name, source, current);
+    },
     runImageAction(action, imageSource, imageName, hostContext, current) {
       const call = { action, source: imageSource, name: imageName, context: hostContext, current };
       runCalls.push(call);
@@ -181,7 +187,7 @@ function fixture(source, options = {}) {
   let loadPromise = options.loadPromise ?? Promise.resolve(SOURCE_B);
   Object.assign(ui, {
     active: true,
-    detailOpen: true,
+    detailOpen: true, appForegroundActive:true, panelPage:'', shareContext:()=>contextValue,
     activeHostId: 'host-a',
     composerHost: 'host-a',
     composerKey: '5:host-a:sess-a',
@@ -247,6 +253,37 @@ async function expectResult(result, expectedToast) {
 }
 
 async function verifyBehavior(source) {
+  {
+    const images = [], texts = [];
+    const {ui,context}=fixture(source,{
+      share:async (ctx,name,bytes,current,image)=>{images.push([ctx,name,bytes,current(),image]);return true;},
+      text:async (ctx,record)=>{texts.push([ctx,record.content]);return true;}
+    });
+    assert.equal(await ui.shareHistoryImage(''),true);
+    assert.deepEqual(images,[[context,'photo-a.png',SOURCE_A,true,true]]);
+    assert.equal(await ui.shareHistoryImage('wrong panel'),false);
+    ui.panelPage='historyImageOcr';
+    assert.equal(await ui.shareHistoryImage(''),false);
+    assert.equal(await ui.shareHistoryImage('   '),false);
+    assert.equal(await ui.shareHistoryImage(' Edited\n结果 '),true);
+    assert.deepEqual(texts,[[context,' Edited\n结果 ']]);
+    assert.equal(images.length,1);
+    assert.equal(ui.historyImageActionBusy,false);
+    assert.equal(ui.historyImageSaving,false);
+  }
+  for(const patch of [{historyImageTicket:77},{historyImageFile:{}},{historyImageUri:SOURCE_B},
+    {appForegroundActive:false},{sheetDismissing:true},{featureSheetVisible:false},{pendingSheetVisible:true},
+    {connectGeneration:8},{composerSession:'changed'},{panelPage:'historyImageOcr'}]){
+    const wait=new Deferred();
+    const {ui}=fixture(source,{wait:wait.promise,share:()=>assert.fail('expired owner')});
+    const result=ui.shareHistoryImage('');
+    assert.equal(ui.historyImageActionBusy,true);
+    assert.equal(await ui.shareHistoryImage(''),false);
+    Object.assign(ui,patch);
+    wait.resolve();
+    assert.equal(await result,false);
+    assert.equal(ui.historyImageActionBusy,false);
+  }
   // 成功复制/保存与失败/过大/取消/异常映射。
   await expectResult('copied', 'mobile_image_action_copied');
   await expectResult('saved', 'mobile_image_action_saved');

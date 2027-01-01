@@ -280,7 +280,7 @@ import { MobileFileResultCard } from './MobileFileResultCard';
 import { mobileFileResult } from './MobileFileResult';
 import type { MobileFileResult, MobileFileResultRow } from './MobileFileResult';
 import { MobileHistoryImage } from './MobileHistoryImage';
-import { runImageAction, workspaceImageThumbnail } from './MobileImageActions';
+import { runImageAction, shareImageSource, workspaceImageThumbnail } from './MobileImageActions';
 import { MobileThumbnail } from './MobileThumbnail';
 import { MobileQuestionCard, questionDraftFor, reviewCallId, withdrawnDraftFor, legacyQuestionCall } from './MobileQuestionCard';
 import type { MobileQuestionDraft } from './MobileQuestionCard';
@@ -9811,6 +9811,7 @@ export struct MobileShell {
       return this.sentDocument ? maskedDisplay(this.sentDocument.name) + ' · ' + formatBytes(this.sentDocument.size) : '';
     }
     if (this.sheet === 'historyImage') {
+      if (this.panelPage === 'historyImageOcr') { return ''; }
       return localized(getContext(this), $r('app.string.mobile_history_image_subtitle'));
     }
     if (this.sheet === 'files') {
@@ -12681,6 +12682,62 @@ export struct MobileShell {
       if (!this.workspaceImageCurrent(page, ticket) || (this.panelPage && this.panelPage !== 'fileOcr')) { return; }
       this.panelPage = open ? 'fileOcr' : '';
     };
+  }
+
+  private async shareImageContent(source: string, name: string, text: string,
+    current: () => boolean): Promise<boolean> {
+    const valid = (): boolean => this.appForegroundActive && this.featureSheetVisible &&
+      !this.pendingSheetVisible && !this.sheetDismissing && current();
+    const context = this.shareContext();
+    if (!context || !valid()) return false;
+    if (text.length > 0) {
+      if (!text.trim()) return false;
+      return shareText(context, { content: text });
+    }
+    return shareImageSource(source, name, valid,
+      (fileName: string, bytes: ArrayBuffer, live: () => boolean): Promise<boolean> =>
+        shareOriginal(context, fileName, bytes, live, true));
+  }
+
+  private workspaceImageShare(page: FilePreview): (text: string) => Promise<boolean> {
+    const ticket = this.fileOpenTicket;
+    return async (text: string): Promise<boolean> => {
+      const current = (): boolean => this.workspaceImageCurrent(page, ticket) &&
+        this.panelPage === (text.length ? 'fileOcr' : '') && !this.sending && !this.snap.fileLoading;
+      if (!current() || this.attachBusy || !page.imageSource) return false;
+      this.attachBusy = true;
+      try {
+        return await this.shareImageContent(page.imageSource, page.name, text, current);
+      } finally {
+        this.attachBusy = false;
+      }
+    };
+  }
+
+  private async shareHistoryImage(text: string): Promise<boolean> {
+    const ticket = this.historyImageTicket;
+    const file = this.historyImageFile;
+    const source = this.historyImageUri;
+    const owner = this.historyImageOwner;
+    const generation = this.historyImageGeneration;
+    const host = this.composerHost;
+    const session = this.composerSession;
+    const connection = this.connectGeneration;
+    if (this.historyImageActionBusy || !source || (!file && !this.historyPictureName) ||
+      !this.historyImageCurrent(owner, generation)) return false;
+    const action = ++this.historyImageActionTicket;
+    const current = (): boolean => this.panelPage === (text.length ? 'historyImageOcr' : '') &&
+      this.historyImageActionCurrent(action, ticket, file, source, owner, generation, host, session, connection);
+    this.historyImageActionBusy = true;
+    this.historyImageSaving = true;
+    try {
+      return await this.shareImageContent(source, file?.name ?? this.historyPictureName, text, current);
+    } finally {
+      if (this.historyImageActionTicket === action) {
+        this.historyImageSaving = false;
+        this.historyImageActionBusy = false;
+      }
+    }
   }
 
   private workspaceImageHandler(page: FilePreview): (action: string) => void {
@@ -21064,6 +21121,9 @@ export struct MobileShell {
       name: name, size: size, draft: true, home: home, current: current,
       pdfOwner: JSON.stringify(['draft', this.activeHostId, home ? 'home' : this.composerKey]),
       image: /^image\/(png|jpeg|gif|webp)$/.test(mediaType),
+      imageShare: (source: string, text: string, live: () => boolean): Promise<boolean> =>
+        this.shareImageContent(source, name, text, (): boolean => current() && live() &&
+          this.panelPage === (text.length ? 'sentDocumentOcr' : '')),
       imageResult: (result: string): void => {
         if (current()) { this.applyHistoryImageActionResult(result); }
       },
@@ -21562,6 +21622,7 @@ export struct MobileShell {
           onOcrChange: this.historyImageOcr(),
           onDecodeFailed: (): void => { this.onHistoryImageDecodeFailed(); },
           onInsertText: this.historyImageInsertSink(),
+          onShare: (text: string): Promise<boolean> => this.shareHistoryImage(text),
           onImageAction: (action: string): void => { this.onHistoryImageAction(action); }
         })
           .width('100%')
@@ -28114,6 +28175,7 @@ export struct MobileShell {
                 toolsOpen: this.panelPage === 'fileTools',
                 imageOcrOpen: this.panelPage === 'fileOcr',
                 onImageOcrChange: this.workspaceImageOcr(this.snap.filePreview),
+                onWorkspaceImageShare: this.workspaceImageShare(this.snap.filePreview),
                 onWorkspaceImageAction: this.workspaceImageHandler(this.snap.filePreview),
                 readOnly: this.snap.subagentReadOnly || this.archiveBlockStateFor(this.snap) !== 0,
                 onToolsHeight: (height: number): void => {

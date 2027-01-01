@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 手机历史图片复制/保存按钮门禁：
+ * 手机历史图片复制/保存/分享按钮门禁：
  * 静态核对 MobileHistoryImage.ets 与 mobile_image_actions.json，并在隔离 VM 中执行真实组件方法：
- * 仅显式点击复制/保存才回调宿主、忙态阻止重复、空源/非图片态/非法动作拦截、回调异常不外抛、不引入 IO/日志/网络。
+ * 仅显式点击复制/保存/分享才回调宿主、忙态阻止重复、空源/非图片态/非法动作拦截、回调异常不外抛、不引入 IO/日志/网络。
  * 用法：node tools/check-mobile-image-buttons.mjs [--self-test]
  */
 import assert from 'node:assert/strict';
@@ -23,7 +23,9 @@ const EXPECTED_STRINGS = {
   mobile_image_action_saved: '已保存',
   mobile_image_action_copied: '已复制',
   mobile_image_action_failed: '操作失败，请重试',
-  mobile_image_action_too_large: '图片过大，无法处理'
+  mobile_image_action_too_large: '图片过大，无法处理',
+  mobile_image_share_original: '分享图片',
+  mobile_image_share_text: '分享识别文字'
 };
 
 function verifyResources(source, resourceText) {
@@ -37,7 +39,7 @@ function verifyResources(source, resourceText) {
   const entries = new Map();
   for (const entry of parsed.string) {
     assert.ok(entry && typeof entry.name === 'string' && typeof entry.value === 'string', '资源条目需包含字符串 name/value');
-    assert.ok(/^mobile_image_action_[a-z0-9_]+$/.test(entry.name), '资源名需使用 mobile_image_action_ 前缀: ' + entry.name);
+    assert.ok(/^mobile_image_(?:action|share)_[a-z0-9_]+$/.test(entry.name), '资源名需使用 mobile_image_action_ 或 mobile_image_share_ 前缀: ' + entry.name);
     assert.ok(!entries.has(entry.name), '资源名重复: ' + entry.name);
     assert.ok(entry.value.trim().length > 0, '资源值不能为空: ' + entry.name);
     assert.match(entry.value, /[\u4e00-\u9fff]/, '资源值需为中文: ' + entry.name);
@@ -49,10 +51,11 @@ function verifyResources(source, resourceText) {
     assert.equal(entries.get(name), value, '中文资源文案不符 ' + name);
   }
   assert.equal(entries.size, Object.keys(EXPECTED_STRINGS).length, '资源清单需与约定一致');
-  const used = new Set([...source.matchAll(/\$r\('app\.string\.(mobile_image_action_[a-z0-9_]+)'\)/g)].map((m) => m[1]));
+  const used = new Set([...source.matchAll(/\$r\('app\.string\.(mobile_image_(?:action|share)_[a-z0-9_]+)'\)/g)].map((m) => m[1]));
   for (const name of used) assert.ok(entries.has(name), '组件引用了未定义资源 ' + name);
   for (const name of ['mobile_image_action_copy', 'mobile_image_action_save',
-    'mobile_image_action_copy_a11y', 'mobile_image_action_save_a11y']) {
+    'mobile_image_action_copy_a11y', 'mobile_image_action_save_a11y',
+    'mobile_image_share_original', 'mobile_image_share_text']) {
     assert.ok(used.has(name), '按钮资源未被组件引用 ' + name);
   }
 }
@@ -65,8 +68,9 @@ function methodBlock(source, name) {
 
 function verifyStatic(source) {
   const imports = [...source.matchAll(/^import\s+[^\n]+;$/gm)].map((m) => m[0]);
-  assert.equal(imports.length, 4, '仅允许已有依赖和纯展示的系统材质底栏');
+  assert.equal(imports.length, 5, '仅允许已有依赖、WebUiGlyph 图标和纯展示的系统材质底栏');
   assert.ok(imports.includes("import { MobileSheetActions } from './MobileSheetActions';"));
+  assert.ok(imports.includes("import { WebUiIcon, WebUiGlyph } from './WebUiIcon';"), '分享按钮需使用 WebUI 图标');
   assert.equal((source.match(/MobileSheetActions\(\{/g) ?? []).length, 3, '图片、识别中和识别结果均需光感底栏');
   assert.ok(!source.includes('MobileImageActions'), '组件不得直接引用 IO 模块 MobileImageActions');
   for (const part of ['console.', 'hilog', 'fetch(', 'http://', 'https://', 'WebSocket', 'requestPermissions',
@@ -103,6 +107,67 @@ function verifyStatic(source) {
   assert.ok(request.includes("if (action !== 'copy' && action !== 'save') {"), '只允许 copy/save 动作');
   assert.ok(request.includes('if (this.ocrPhase !== OCR_PHASE_IDLE) {'), '仅图片态允许操作');
   assert.ok(request.includes('try {') && request.includes('} catch (_err) {'), '宿主回调异常不得外抛');
+
+  // 分享：可选回调、双入口仅图标、可见性/忙态/异常/失败提示与只读可分享。
+  assert.ok(source.includes('onShare?: (text: string) => Promise<boolean>;'), '需新增可选 onShare 回调');
+  assert.equal((source.match(/WebUiGlyph\.SHARE/g) || []).length, 2, '图片原图与 OCR 文本各一个 SHARE 图标按钮');
+  assert.equal((source.match(/if \(!this\.previewOnly && this\.onShare !== undefined\) \{/g) || []).length, 2,
+    '回调缺失或 previewOnly 时两处分享按钮均不显示');
+  assert.equal((source.match(/this\.requestShareImage\(\);/g) || []).length, 1, '仅图片区分享按钮触发原图分享');
+  assert.equal((source.match(/this\.requestShareText\(\);/g) || []).length, 1, '仅 OCR 顶部分享按钮触发文本分享');
+  assert.equal((source.match(/this\.beginShare\(/g) || []).length, 2, '仅两个显式入口调用 beginShare');
+  assert.ok(source.includes(".onClick((): void => { this.requestShareImage(); })"), '图片分享按钮需显式点击');
+  assert.ok(source.includes(".onClick((): void => { this.requestShareText(); })"), 'OCR 分享按钮需显式点击');
+  assert.ok(source.includes("$r('app.string.mobile_image_share_original')"), '图片分享需无障碍 mobile_image_share_original');
+  assert.ok(source.includes("$r('app.string.mobile_image_share_text')"), 'OCR 分享需无障碍 mobile_image_share_text');
+  assert.ok(source.includes('.enabled(this.source.length > 0 && !this.actionBusy && !this.sharing)'),
+    '原图分享按钮需空源/忙态/在途禁用');
+  assert.ok(source.includes('.enabled(this.ocrText.trim().length > 0 && !this.actionBusy && !this.sharing)'),
+    'OCR 分享按钮仅非空且空闲时启用');
+  const shareImage = methodBlock(source, 'requestShareImage');
+  assert.ok(shareImage.includes('this.ocrPhase !== OCR_PHASE_IDLE || this.source.length === 0'), '仅图片态非空源可分享原图');
+  assert.ok(shareImage.includes("this.beginShare('');"), '原图由宿主解码，不能把 data URL 当文字发送');
+  assert.ok(!shareImage.includes('readOnly'), '只读图片仍可分享原图');
+  const shareText = methodBlock(source, 'requestShareText');
+  assert.ok(shareText.includes('this.ocrPhase !== OCR_PHASE_READY || this.ocrText.trim().length === 0'), '仅非空识别结果可分享');
+  assert.ok(shareText.includes('this.beginShare(this.ocrText);'), '分享 OCR 需传入当前编辑后的 ocrText');
+  assert.ok(!shareText.includes('readOnly'), '只读状态不限制文本分享');
+  const beginShare = methodBlock(source, 'beginShare');
+  assert.ok(beginShare.includes('if (!this.mounted || this.actionBusy || this.sharing || this.previewOnly) {'),
+    '分享需有卸载/忙态/在途/预览保护');
+  assert.ok(!beginShare.includes('readOnly'), '分享不受 readOnly 限制');
+  assert.ok(beginShare.includes('const callback: ((text: string) => Promise<boolean>) | undefined = this.onShare;'),
+    '需显式检查分享回调');
+  assert.ok(beginShare.includes('if (callback === undefined) {'), '回调缺失不得调用');
+  assert.ok(beginShare.includes('this.sharing = true;'), '分享在途需防重复');
+  assert.ok(beginShare.includes('const ticket: number = ++this.shareTicket;') && beginShare.includes('const source: string = this.source;'),
+    '需记录分享票据与源以防护换源/卸载');
+  assert.ok(beginShare.includes('try {') && beginShare.includes('} catch (_err) {'), '分享回调异常不得外抛');
+  const finishShare = methodBlock(source, 'finishShare');
+  assert.ok(finishShare.includes('if (!this.mounted || ticket !== this.shareTicket || this.source !== source) {'),
+    '分享结果需校验挂载/票据/源');
+  assert.ok(finishShare.includes('this.sharing = false;'), '结束需释放在途忙态');
+  assert.ok(finishShare.includes('if (shared) {\n      return;\n    }'), '分享成功不提示');
+  assert.equal((finishShare.match(/showToast/g) || []).length, 1, '仅失败提示');
+  assert.ok(finishShare.includes("$r('app.string.mobile_files_share_failed')"), '失败需提示 mobile_files_share_failed');
+  assert.equal((source.match(/mobile_files_share_failed/g) || []).length, 1, '失败提示仅一处');
+  const cancelShare = methodBlock(source, 'cancelShare');
+  assert.ok(cancelShare.includes('this.shareTicket++;') && cancelShare.includes('this.sharing = false;'),
+    '取消分享需使旧票据失效并释放在途状态');
+  const resetOcr = methodBlock(source, 'resetOcrState');
+  assert.ok(resetOcr.includes('this.cancelShare();'), '换源/卸载/退出 OCR 需取消在途分享');
+  const startOcrBlock = methodBlock(source, 'startOcr');
+  assert.ok(startOcrBlock.includes('this.cancelShare();'), '进入 OCR 需取消在途分享');
+  for (const name of ['aboutToAppear', 'aboutToDisappear', 'onOcrOpenChanged', 'onSourceChanged', 'startOcr',
+    'applyOcrResult', 'applyOcrFailure', 'retryOcr', 'backToImage', 'updateOcrText', 'copyResult', 'insertDraft',
+    'toggleZoom', 'handleImageTouch', 'restore']) {
+    const block = methodBlock(source, name);
+    assert.ok(!block.includes('onShare'), name + ' 不得自动触发分享');
+    assert.ok(!block.includes('requestShareImage') && !block.includes('requestShareText') && !block.includes('beginShare'),
+      name + ' 不得自动开始分享');
+  }
+  const insertDraft = methodBlock(source, 'insertDraft');
+  assert.ok(insertDraft.includes('if (this.readOnly) {\n      return;\n    }'), '原写入限制需保留');
 
   // 底部图片态四项同排：放大/还原、复制、保存、提取文字，紧凑无截字，主次色与系统光感一致。
   const zoomAt = source.indexOf("Text(this.zoomed() ? $r('app.string.mobile_history_image_zoom_out')");
@@ -206,7 +271,7 @@ function findMatchingBrace(text, openIndex) {
 }
 
 function createHarness(js) {
-  const mon = { actions: [], throwOnAction: false };
+  const mon = { actions: [], throwOnAction: false, shares: [], toasts: [] };
   const api = runInNewContext(js, {
     $r: (key) => key,
     immersiveMaterialSupported: () => true,
@@ -220,12 +285,165 @@ function createHarness(js) {
       mon.actions.push(action);
       if (mon.throwOnAction) throw new Error('host failed');
     };
+    inst.getUIContext = () => ({
+      getPromptAction: () => ({
+        showToast: (options) => { mon.toasts.push(options.message); }
+      })
+    });
     inst.aboutToAppear();
     mon.actions.length = 0;
     mon.throwOnAction = false;
+    mon.shares.length = 0;
+    mon.toasts.length = 0;
     return inst;
   };
   return { api, mon, make };
+}
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+async function verifyShare(js) {
+  const { api, mon, make } = createHarness(js);
+
+  // 1. 原图分享：只读可分享，传源 data URL，成功无提示，在途防重复。
+  {
+    const inst = make();
+    inst.readOnly = true;
+    let received = '';
+    inst.onShare = (text) => {
+      received = text;
+      mon.shares.push(text);
+      return Promise.resolve(true);
+    };
+    inst.requestShareImage();
+    assert.equal(received, '', '原图分享不传递 data URL 到文字通道');
+    assert.equal(inst.sharing, true, '在途分享需标记');
+    inst.requestShareImage();
+    assert.equal(mon.shares.length, 1, '在途分享需防重复');
+    await flush();
+    assert.equal(inst.sharing, false, '成功后需释放在途状态');
+    assert.equal(mon.toasts.length, 0, '分享成功不得提示');
+    assert.equal(mon.actions.length, 0, '分享不得触发复制/保存');
+  }
+
+  // 2. 失败/异常/同步抛错均提示 mobile_files_share_failed。
+  {
+    const inst = make();
+    inst.onShare = () => Promise.resolve(false);
+    inst.requestShareImage();
+    await flush();
+    assert.deepEqual(mon.toasts, ['app.string.mobile_files_share_failed'], '返回 false 需失败提示');
+    mon.toasts.length = 0;
+    inst.onShare = () => Promise.reject(new Error('reject'));
+    inst.requestShareImage();
+    await flush();
+    assert.deepEqual(mon.toasts, ['app.string.mobile_files_share_failed'], '拒绝需失败提示');
+    assert.equal(inst.sharing, false, '失败后需释放在途状态');
+    mon.toasts.length = 0;
+    inst.onShare = () => { throw new Error('sync'); };
+    inst.requestShareImage();
+    assert.deepEqual(mon.toasts, ['app.string.mobile_files_share_failed'], '同步抛错需失败提示');
+    assert.equal(inst.sharing, false, '同步抛错后需释放在途状态');
+  }
+
+  // 3. 回调缺失、actionBusy、previewOnly、空源均拦截。
+  {
+    const inst = make();
+    inst.onShare = (text) => { mon.shares.push(text); return Promise.resolve(true); };
+    inst.actionBusy = true;
+    inst.requestShareImage();
+    assert.equal(mon.shares.length, 0, 'actionBusy 需拦截');
+    inst.actionBusy = false;
+    inst.previewOnly = true;
+    inst.requestShareImage();
+    assert.equal(mon.shares.length, 0, 'previewOnly 需拦截');
+    inst.previewOnly = false;
+    inst.source = '';
+    inst.requestShareImage();
+    assert.equal(mon.shares.length, 0, '空源需拦截');
+    inst.source = SOURCE_A;
+    inst.onShare = undefined;
+    inst.requestShareImage();
+    assert.equal(mon.shares.length, 0, '缺少回调需拦截');
+  }
+
+  // 4. OCR 编辑文本分享：仅 READY 且非空，传编辑后原文，readOnly 可分享。
+  {
+    const inst = make();
+    inst.readOnly = true;
+    inst.ocrPhase = api.OCR_PHASE_READY;
+    inst.updateOcrText('  第一行\n第二行  ');
+    let received = '';
+    inst.onShare = (text) => { received = text; mon.shares.push(text); return Promise.resolve(true); };
+    inst.requestShareText();
+    assert.equal(received, '  第一行\n第二行  ', '需分享编辑后的 ocrText 原文');
+    assert.deepEqual(mon.shares, ['  第一行\n第二行  ']);
+    await flush();
+    assert.equal(mon.toasts.length, 0, '文本分享成功不得提示');
+    assert.equal(inst.ocrPhase, api.OCR_PHASE_READY, '分享不得改变 OCR 态');
+    inst.updateOcrText('   ');
+    inst.requestShareText();
+    assert.equal(mon.shares.length, 1, '空 OCR 文本不得分享');
+    inst.updateOcrText('内容');
+    inst.actionBusy = true;
+    inst.requestShareText();
+    assert.equal(mon.shares.length, 1, 'OCR 分享忙态需拦截');
+    inst.actionBusy = false;
+    inst.previewOnly = true;
+    inst.requestShareText();
+    assert.equal(mon.shares.length, 1, 'previewOnly 需拦截文本分享');
+  }
+
+  // 5. 换源与卸载使在途结果失效且不提示。
+  {
+    const inst = make();
+    let resolveOld;
+    inst.onShare = () => new Promise((resolve) => { resolveOld = resolve; });
+    inst.requestShareImage();
+    assert.equal(inst.sharing, true);
+    inst.source = 'data:image/png;base64,BBBB';
+    inst.onSourceChanged();
+    assert.equal(inst.sharing, false, '换源需取消在途分享');
+    resolveOld(false);
+    await flush();
+    assert.equal(mon.toasts.length, 0, '换源后旧结果不得提示');
+  }
+  {
+    const inst = make();
+    let resolveOld;
+    inst.onShare = () => new Promise((resolve) => { resolveOld = resolve; });
+    inst.requestShareImage();
+    inst.aboutToDisappear();
+    assert.equal(inst.sharing, false, '卸载需取消在途分享');
+    resolveOld(false);
+    await flush();
+    assert.equal(mon.toasts.length, 0, '卸载后旧结果不得提示');
+  }
+
+  // 6. 退出 OCR 与进入 OCR 均取消旧分享。
+  {
+    const inst = make();
+    inst.ocrPhase = api.OCR_PHASE_READY;
+    inst.updateOcrText('文本');
+    let resolveOld;
+    inst.onShare = () => new Promise((resolve) => { resolveOld = resolve; });
+    inst.requestShareText();
+    inst.backToImage();
+    assert.equal(inst.sharing, false, '退出 OCR 需取消在途分享');
+    resolveOld(false);
+    await flush();
+    assert.equal(mon.toasts.length, 0, '退出 OCR 后旧结果不得提示');
+  }
+  {
+    const inst = make();
+    let resolveOld;
+    inst.onShare = () => new Promise((resolve) => { resolveOld = resolve; });
+    inst.requestShareImage();
+    inst.startOcr();
+    assert.equal(inst.sharing, false, '进入 OCR 需取消在途分享');
+    resolveOld(false);
+    await flush();
+    assert.equal(mon.toasts.length, 0, '进入 OCR 后旧结果不得提示');
+  }
 }
 
 function verifyBehavior(js) {
@@ -293,6 +511,7 @@ async function verify(source, resourceText, js) {
   verifyStatic(source);
   verifyResources(source, resourceText);
   verifyBehavior(js);
+  await verifyShare(js);
 }
 
 const source = read(COMPONENT);
@@ -351,7 +570,26 @@ if (process.argv.includes('--self-test')) {
     mutate("        Text($r('app.string.mobile_image_action_save'))", '        Text(\'save\')', '保存按钮资源'),
     mutate('const HISTORY_MIN_SCALE: number = 1;', 'const HISTORY_MIN_SCALE: number = 1; // as any', '严格子集'),
     mutate(".onClick((): void => { this.startOcr(); })", ".onClick((): void => { this.requestImageAction('save'); })", '提取文字行为保留'),
-    mutate('.onClick((): void => { this.toggleZoom(); })', '.onClick((): void => { this.onImageAction(\'copy\'); })', '缩放行为保留')
+    mutate('.onClick((): void => { this.toggleZoom(); })', '.onClick((): void => { this.onImageAction(\'copy\'); })', '缩放行为保留'),
+    mutate('onShare?: (text: string) => Promise<boolean>;', 'onShare?: (text: string) => Promise<void>;', '分享回调签名'),
+    mutate("if (!this.previewOnly && this.onShare !== undefined) {", 'if (this.onShare !== undefined) {', '回调缺失或预览态隐藏分享'),
+    mutate('WebUiGlyph.SHARE', 'WebUiGlyph.COPY', '分享使用 SHARE 图标'),
+    mutate("            .accessibilityText($r('app.string.mobile_image_share_original'))\n", '', '原图分享无障碍'),
+    mutate("              .accessibilityText($r('app.string.mobile_image_share_text'))\n", '', '文本分享无障碍'),
+    mutate("      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_share_failed') });\n", '', '分享失败提示'),
+    mutate('if (shared) {\n      return;\n    }',
+      "if (shared) {\n      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_share_failed') });\n      return;\n    }", '分享成功不提示'),
+    mutate('if (!this.mounted || this.actionBusy || this.sharing || this.previewOnly) {',
+      'if (!this.mounted || this.actionBusy || this.previewOnly) {', '分享忙态与防重复'),
+    mutate('if (!this.mounted || this.actionBusy || this.sharing || this.previewOnly) {',
+      'if (!this.mounted || this.actionBusy || this.sharing || this.previewOnly || this.readOnly) {',
+      '只读仍可分享'),
+    mutate('  private resetOcrState(): void {\n    this.cancelShare();\n', '  private resetOcrState(): void {\n', '换源卸载取消分享'),
+    mutate('this.beginShare(this.ocrText);', 'this.beginShare(this.source);', '文本分享传编辑后原文'),
+    mutate('    if (this.readOnly) {\n      return;\n    }\n    const text: string = this.ocrText;',
+      '    const text: string = this.ocrText;', '原写入限制保留'),
+    mutate("  aboutToAppear(): void {\n    this.materialSupported = immersiveMaterialSupported();",
+      "  aboutToAppear(): void {\n    this.beginShare(this.source);\n    this.materialSupported = immersiveMaterialSupported();", '挂载不自动分享')
   ];
   for (const [mutant, label] of cases) expectFail(mutant, label);
 
@@ -380,4 +618,4 @@ if (process.argv.includes('--self-test')) {
   console.log('[self-test] 通过：' + cases.length + ' 个源码故障注入与 2 个资源变异均被捕获');
 }
 
-console.log('PASS 手机历史图片复制/保存按钮：显式触发/忙态防重/空源与动作白名单/异常隔离/四项同排紧凑无截字/无障碍/中文资源/零 IO 日志');
+console.log('PASS 手机历史图片复制/保存/分享按钮：显式触发/忙态防重/空源与动作白名单/异常隔离/四项同排紧凑无截字/分享成功静默失败提示/换源卸载取消/无障碍/中文资源/零 IO 日志');

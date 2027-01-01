@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_image_share_original", "value": "分享图片" },
+    { "name": "mobile_image_share_text", "value": "分享识别文字" },
     {
       "name": "mobile_image_action_copy",
       "value": "复制"

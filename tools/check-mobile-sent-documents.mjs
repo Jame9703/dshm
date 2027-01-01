@@ -31,7 +31,7 @@ async function verifyShareCache(source) {
     },
     Date:{now:()=>clock}, fileUri:{getUriFromPath:path=>'file://'+path},
     util:{generateRandomUUID:()=> 'ec74b203-0f2d-479e-9e83-10000000000'+dirs.length},
-    utd:{UniformDataType:{FILE:'general.file'}},
+    utd:{UniformDataType:{FILE:'general.file',IMAGE:'general.image'}},
     setTimeout: (fn,ms)=>timers.push({fn,ms}),
     systemShare:{
       SelectionMode:{SINGLE:1},SharePreviewMode:{DEFAULT:1},
@@ -43,7 +43,7 @@ async function verifyShareCache(source) {
   const api=runInNewContext(stripTypeScriptTypes(source.replace(/^import .*$/gm,'').replaceAll('export ','')+
     '\n({shareOriginal,pruneFileShares})'),context);
   const bytes=new Uint8Array([0,1,255]).buffer;
-  const send=(name='样例 3.pdf')=>api.shareOriginal({cacheDir},name,bytes,()=>owned);
+  const send=(name='样例 3.pdf',image=false)=>api.shareOriginal({cacheDir},name,bytes,()=>owned,image);
   for(const name of ['', '..', 'x/../f', 'a\\b', 'a\u202efdp.exe', 'f\n'])assert.equal(await send(name),false);
   assert.equal(dirs.length,0);
   assert.equal(await send(),true);
@@ -65,6 +65,12 @@ async function verifyShareCache(source) {
   clock+=3600001;
   await api.pruneFileShares(cacheDir);
   assert.deepEqual(removed,dirs);
+  fail=false;
+  assert.equal(await send('sample.png', true),true);
+  assert.equal(panels[0].utd,'general.file');
+  assert.equal(panels[2].utd,'general.image');
+  assert.equal(panels[2].content,undefined);
+  assert.equal(panels[2].uri,'file://'+dirs[dirs.length-1]+'/sample.png');
 }
 await verifyShareCache(mobile('FileShare'));
 if(process.argv.includes('--self-test')) {
@@ -287,7 +293,7 @@ async function verifyTextPreview(component) {
     }`,
     'class Reader {', 'matchEpoch: number = 0;', 'searchEpoch: number = 0;',
     'matchTask: taskpool.Task | undefined = undefined;', 'searchTask: taskpool.Task | undefined = undefined;',
-    ...['searchDocument','cancelSearch','cancelMatchRead','readMatchLines','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action','shareDocument'].map(n=>method(component,n)),
+    ...['searchDocument','cancelSearch','cancelMatchRead','readMatchLines','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action','shareDocument','shareImage'].map(n=>method(component,n)),
     '}','({Reader,isDocumentAttachment})'].join('\n');
   let delay;
   let canceled = 0;
@@ -319,6 +325,24 @@ async function verifyTextPreview(component) {
     assert.equal(view.bytes,data);
     return view.page;
   };
+  let complete;
+  let stillValid;
+  const preview = Object.assign(new Reader(),{
+    phase:'image',imageSource:'data:image/png;base64,EXAMPLE',alive:true,
+    document:{current:()=>true,imageShare:(src,text,current)=>{
+      assert.equal(src,preview.imageSource); assert.equal(text,'result');
+      stillValid=current;
+      return new Promise(resolve=>{complete=resolve;});
+    }}
+  });
+  const sharing=preview.shareImage('result');
+  assert.ok(stillValid());
+  assert.equal(await preview.shareImage('duplicate'),false);
+  preview.imageSource='';
+  assert.equal(stillValid(),false);
+  complete(true);
+  assert.equal(await sharing,false);
+  assert.equal(preview.imageBusy,false);
   const line = '中'.repeat(31) + 'QATEST\r\n';
   const raw = Uint8Array.from(Buffer.from(line.repeat(6000) + 'last'));
   const saved = [];

@@ -670,6 +670,7 @@ export struct MobileFileReader {
   @Prop attaching: boolean = false;
   @Prop imageOcrOpen: boolean = false;
   onImageOcrChange: (open: boolean) => void = (_open: boolean): void => {};
+  onWorkspaceImageShare?: (text: string) => Promise<boolean>;
   onWorkspaceImageAction: (action: string) => void = (_action: string): void => {};
   @Prop canEditOffice: boolean = false;
   onEditOffice: (path: string) => void = (_path: string): void => {};
@@ -1602,6 +1603,7 @@ export struct MobileFileReader {
             readOnly: this.readOnly,
             ocrOpen: this.imageOcrOpen,
             onOcrChange: this.onImageOcrChange,
+            onShare: this.onWorkspaceImageShare,
             onImageAction: this.onWorkspaceImageAction,
             onInsertText: this.draftWriter(this.page.path),
             onDecodeFailed: (): void => { this.imageFailed = true; }

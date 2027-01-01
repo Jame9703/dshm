@@ -36,6 +36,8 @@ assert.equal((EXACT_SOURCE.length - 'data:image/png;base64,'.length) * 3 / 4 - 2
 function verifyStatic(text) {
   assert.match(text, /export async function runImageAction\(action: string, source: string, name: string,\s*context: common\.Context, current: \(\) => boolean\): Promise<string> \{/,
     'runImageAction 导出签名必须与约定一致');
+  assert.match(text, /export async function shareImageSource\(source: string, name: string, current: \(\) => boolean,\s*share: \(name: string, bytes: ArrayBuffer, current: \(\) => boolean\) => Promise<boolean>\): Promise<boolean> \{/,
+    'shareImageSource 导出签名必须与约定一致');
   assert.match(text, /export async function workspaceImageThumbnail\(data: string, mediaType: string\): Promise<string> \{/,
     'workspaceImageThumbnail 导出签名必须与约定一致');
   for (const part of [
@@ -49,6 +51,9 @@ function verifyStatic(text) {
     'MAX_SOURCE_BYTES: number = 16 * 1024 * 1024',
     'MAX_COPY_PIXELS: number = 12000000',
     'new util.Base64Helper().decode(parsed.payload)',
+    'async function decodeImageSource(parsed: ImagePayload, current: () => boolean): Promise<DecodeOutcome>',
+    'const shareName: string = safeFileName(name, outcome.mediaType);',
+    'await share(shareName, outcome.bytes, (): boolean => stillCurrent(current))',
     'new picker.DocumentViewPicker(context)',
     'view.save({ newFileNames: [fileName] })',
     'writeExport(uris[0], bytes, (): boolean => stillCurrent(current))',
@@ -95,7 +100,8 @@ function verifyStatic(text) {
   for (const part of ['console.', 'hilog', 'fetch(', 'http://', 'https://', 'WebSocket', 'requestPermissions',
     'preferences', 'writeFile', 'appendFile', 'fileIo', 'fs.', 'decodeSync', 'encodeToStringSync', 'setDataSync',
     'photoAccessHelper', 'persistPermission', 'unlink', 'mkdir', 'sendMessage', 'sendPrompt', 'upload',
-    'createPixelMap({', 'data.localOnly', 'data.shareOption']) {
+    'createPixelMap({', 'data.localOnly', 'data.shareOption', 'ShareKit', 'systemShare',
+    'shareService', 'wantAgent']) {
     assert.ok(!text.includes(part), '禁止日志/网络/持久化/改权限/缩放解码：' + part);
   }
   assert.ok(!/\bany\b|\bunknown\b| as [A-Za-z]/.test(text), '遵守 ArkTS 严格子集，禁止 any/unknown/as');
@@ -105,6 +111,16 @@ function verifyStatic(text) {
   const actionText = text.slice(0, thumbStart);
   assert.ok(!actionText.includes('desiredSize') && !actionText.includes('createImagePacker'),
     '复制/保存路径不得缩放解码或转码');
+  const shareStart = text.indexOf('export async function shareImageSource(');
+  assert.ok(shareStart > 0 && shareStart < thumbStart, 'shareImageSource 必须位于缩略图之前');
+  const shareText = text.slice(shareStart, thumbStart);
+  assert.ok(shareText.includes('decodeImageSource(parsed, current)'), '分享必须复用共享解析/解码');
+  assert.ok(!shareText.includes('encodeToString') && !shareText.includes('createImagePacker') &&
+    !shareText.includes('createPixelMap'), '分享必须使用原始字节，不得转码或重解码');
+  assert.ok(!shareText.includes('container') && !shareText.includes('context'), '分享不依赖上下文');
+  const runStart = text.indexOf('export async function runImageAction(');
+  assert.ok(runStart > 0 && text.slice(runStart, shareStart).includes('decodeImageSource(parsed, current)'),
+    'runImageAction 必须复用共享解析/解码');
   const finallyAt = text.indexOf('} finally {');
   assert.ok(finallyAt > 0, '相册复制必须使用 finally 释放资源');
   const tail = text.slice(finallyAt, thumbStart);
@@ -129,7 +145,7 @@ function verifyStatic(text) {
 
 function compile(text) {
   const code = text.replace(/^import\s[^\n]*\n/gm, '').replace(/^export\s+/gm, '');
-  return stripTypeScriptTypes(code + '\n({ runImageAction, workspaceImageThumbnail });', { mode: 'transform' });
+  return stripTypeScriptTypes(code + '\n({ runImageAction, workspaceImageThumbnail, shareImageSource });', { mode: 'transform' });
 }
 
 function fixture(js, options = {}) {
@@ -825,9 +841,208 @@ async function verifyThumbnail(js) {
   }
 }
 
+async function verifyShare(js) {
+  const RAW_WEBP = 'UklGRg==';
+
+  // 1) 正常分享：复用解析/解码，safeFileName 净化文件名，原始字节原样传递，不转码。
+  {
+    const env = fixture(js);
+    let calls = 0;
+    let gotName = '';
+    let gotBytes = null;
+    let gotCurrent = null;
+    const result = await env.api.shareImageSource(PNG_SRC, '../../evil.exe', env.current,
+      async (name, bytes, cur) => {
+        calls++;
+        gotName = name;
+        gotBytes = bytes;
+        gotCurrent = cur;
+        return true;
+      });
+    assert.equal(result, true, '正常分享必须返回 true');
+    assert.equal(calls, 1, '分享回调只应调用一次');
+    assert.equal(gotName, 'evil.png', '分享文件名必须复用 safeFileName');
+    assert.equal(gotBytes, env.state.decodedBuffers[0], '分享必须直接复用解码出的原始 ArrayBuffer');
+    assert.deepEqual([...new Uint8Array(gotBytes)], [...PNG_BYTES], '分享字节必须为原图逐字节内容');
+    assert.equal(env.state.decodeCalls, 1);
+    assert.equal(env.state.decodePayloads[0], PNG_SRC.slice('data:image/png;base64,'.length));
+    assert.equal(env.state.createImageSourceCalls, 0, '分享不得创建 ImageSource');
+    assert.equal(env.state.createImagePackerCalls, 0, '分享不得转码');
+    assert.equal(env.state.encodeCalls, 0);
+    assert.equal(env.state.pickerContexts.length, 0);
+    assert.equal(env.state.writes.length, 0);
+    assert.equal(env.state.pasteboardData.length, 0);
+    assert.equal(env.state.pasteboardSets.length, 0);
+    assert.equal(gotCurrent(), true, '传入分享回调的 current 必须可调用');
+  }
+  for (const [media, prefix, input, expected] of [
+    ['jpeg', 'data:image/jpeg;base64,', 'photo.JPG', 'photo.JPG'],
+    ['jpeg', 'data:image/jpeg;base64,', 'photo.bin', 'photo.jpeg'],
+    ['gif', 'data:image/gif;base64,', '../../x', 'x.gif'],
+    ['webp', 'data:image/webp;base64,', 'a/b\\c.png', 'c.webp'],
+    ['png', 'data:image/png;base64,', 'CON.png', '_CON.png'],
+    ['png', 'data:image/png;base64,', '   ...   ', 'image.png']
+  ]) {
+    const env = fixture(js);
+    let gotName = '';
+    const payload = media === 'webp' ? RAW_WEBP : 'AAAA';
+    const shared = await env.api.shareImageSource(prefix + payload, input, env.current,
+      async (name, bytes) => {
+        gotName = name;
+        assert.deepEqual([...new Uint8Array(bytes)], [...Buffer.from(payload, 'base64')],
+          media + ' 分享字节必须为解码后的原始内容');
+        return true;
+      });
+    assert.equal(shared, true, media + ' 分享应成功');
+    assert.equal(gotName, expected, '分享文件名净化不符：' + input);
+    assert.equal(env.state.writes.length, 0);
+    assert.equal(env.state.pasteboardSets.length, 0);
+  }
+
+  // 2) 拒绝：过期、非图片、无效数据、超过 16MiB、解码异常均返回 false 且绝不调用分享。
+  {
+    const stale = fixture(js, { current: false });
+    let calls = 0;
+    const result = await stale.api.shareImageSource(PNG_SRC, 'a.png', stale.current, async () => {
+      calls++;
+      return true;
+    });
+    assert.equal(result, false, '已过期必须返回 false');
+    assert.equal(stale.state.decodeCalls, 0, '已过期不得解码');
+    assert.equal(calls, 0, '已过期不得调用分享');
+
+    const throwing = fixture(js, { currentThrows: true });
+    assert.equal(await throwing.api.shareImageSource(PNG_SRC, 'a.png', throwing.current,
+      async () => {
+        calls++;
+        return true;
+      }), false, 'current 抛错必须返回 false');
+    assert.equal(throwing.state.decodeCalls, 0);
+    assert.equal(calls, 0);
+  }
+  {
+    const invalid = [
+      '', 'https://example.invalid/a.png', 'data:image/png;base64,', 'data:image/png;base64,!!!!',
+      'data:image/png;base64,A===', 'data:image/png;base64,AAA', 'data:image/png;base64,AAAA=',
+      'data:image/svg+xml;base64,AAAA', 'data:image/bmp;base64,AAAA', 'data:text/plain;base64,AAAA',
+      ' data:image/png;base64,AAAA', 'data:image/png;base64,AAAA\n', null, undefined
+    ];
+    const env = fixture(js);
+    let calls = 0;
+    for (const bad of invalid) {
+      assert.equal(await env.api.shareImageSource(bad, 'a.png', env.current, async () => {
+        calls++;
+        return true;
+      }), false, '非图片/无效数据必须返回 false：' + JSON.stringify(bad));
+    }
+    assert.equal(env.state.decodeCalls, 0, '非图片/无效数据不得解码');
+    assert.equal(calls, 0, '非图片/无效数据不得调用分享');
+  }
+  {
+    const over = fixture(js);
+    let calls = 0;
+    assert.equal(await over.api.shareImageSource(OVER_SOURCE, 'big.png', over.current, async () => {
+      calls++;
+      return true;
+    }), false, '超过 16MiB 必须返回 false');
+    assert.equal(over.state.decodeCalls, 0, '超过 16MiB 不得解码');
+    assert.equal(calls, 0, '超过 16MiB 不得调用分享');
+    const exact = fixture(js, { fault: 'decode-wrong' });
+    assert.equal(await exact.api.shareImageSource(EXACT_SOURCE, 'max.png', exact.current,
+      async () => {
+        calls++;
+        return true;
+      }), false, '恰好 16MiB 解码异常必须返回 false');
+    assert.equal(exact.state.decodeCalls, 1, '恰好 16MiB 应进入解码');
+    assert.equal(calls, 0);
+  }
+  for (const fault of ['decode', 'decode-empty', 'decode-wrong']) {
+    const env = fixture(js, { fault });
+    let calls = 0;
+    assert.equal(await env.api.shareImageSource(PNG_SRC, 'a.png', env.current, async () => {
+      calls++;
+      return true;
+    }), false, fault + ' 必须返回 false');
+    assert.equal(calls, 0, fault + ' 不得调用分享');
+  }
+  {
+    const env = fixture(js, { fault: 'decode-slice' });
+    let gotBytes = null;
+    assert.equal(await env.api.shareImageSource(PNG_SRC, 'slice.png', env.current,
+      async (name, bytes) => {
+        gotBytes = bytes;
+        return true;
+      }), true, '偏移切片仍应分享成功');
+    assert.notEqual(gotBytes, env.state.decodedBuffers[0], '切片必须复制为独立 ArrayBuffer');
+    assert.deepEqual([...new Uint8Array(gotBytes)], [...PNG_BYTES], '切片复制后字节必须一致');
+  }
+
+  // 3) 分享回调整体拒绝或抛错，以及迟到回调与过期窗口。
+  {
+    const env = fixture(js);
+    assert.equal(await env.api.shareImageSource(PNG_SRC, 'a.png', env.current,
+      async () => false), false, '分享回调返回 false 必须返回 false');
+    const throwEnv = fixture(js);
+    assert.equal(await throwEnv.api.shareImageSource(PNG_SRC, 'a.png', throwEnv.current,
+      async () => {
+        throw new Error('synthetic share failure');
+      }), false, '分享回调抛错必须返回 false');
+    assert.equal(throwEnv.state.decodeCalls, 1);
+  }
+  {
+    const env = fixture(js, { flipAt: 'decode' });
+    let calls = 0;
+    assert.equal(await env.api.shareImageSource(PNG_SRC, 'a.png', env.current, async () => {
+      calls++;
+      return true;
+    }), false, '解码期间过期必须返回 false');
+    assert.equal(calls, 0, '解码后过期不得调用分享');
+  }
+  {
+    const env = fixture(js);
+    let late = null;
+    let calls = 0;
+    const result = await env.api.shareImageSource(PNG_SRC, 'a.png', env.current,
+      async (name, bytes, cur) => {
+        calls++;
+        late = cur;
+        assert.equal(cur(), true, '分享执行期间 current 仍为真');
+        env.state.current = false;
+        return true;
+      });
+    assert.equal(calls, 1);
+    assert.equal(result, false, '分享异步期间过期即使回调成功也必须返回 false');
+    assert.equal(typeof late, 'function', '分享回调必须获得 current 回调');
+    assert.equal(late(), false, '迟到回调在过期后必须返回 false');
+  }
+  {
+    const env = fixture(js);
+    const startEnv = fixture(js);
+    let late = null;
+    assert.equal(await env.api.shareImageSource(PNG_SRC, 'a.png', env.current,
+      async (name, bytes, cur) => {
+        late = cur;
+        return true;
+      }), true, '正常分享应返回 true');
+    env.state.current = false;
+    assert.equal(late(), false, '迟到回调在会话结束后必须返回 false');
+    const throwEnv = fixture(js);
+    let lateThrow = null;
+    assert.equal(await throwEnv.api.shareImageSource(PNG_SRC, 'a.png', throwEnv.current,
+      async (name, bytes, cur) => {
+        lateThrow = cur;
+        return true;
+      }), true, '正常分享应返回 true');
+    throwEnv.state.currentThrows = true;
+    assert.equal(lateThrow(), false, '迟到回调遇到 current 抛错必须安全返回 false');
+    assert.equal(startEnv.state.decodeCalls, 0);
+  }
+}
+
 verifyStatic(source);
 const js = compile(source);
 await verifyBehavior(js);
+await verifyShare(js);
 
 if (process.argv.includes('--self-test')) {
   const mutations = [
@@ -883,6 +1098,15 @@ if (process.argv.includes('--self-test')) {
     ['缩略图编码原始输出', 'new Uint8Array(encoded)', 'new Uint8Array(0)'],
     ['缩略图 JPEG data URL', "return 'data:image/jpeg;base64,' + base64;",
       "return 'data:image/png;base64,' + base64;"],
+    ['分享忽略拒绝结果', "    if (outcome.status !== 'ok') {\n      return false;\n    }\n    const shareName",
+      '    const shareName'],
+    ['分享文件名净化复用', 'const shareName: string = safeFileName(name, outcome.mediaType);',
+      'const shareName: string = name;'],
+    ['分享原始字节不转码', 'share(shareName, outcome.bytes, (): boolean => stillCurrent(current))',
+      'share(shareName, new ArrayBuffer(0), (): boolean => stillCurrent(current))'],
+    ['分享迟到校验',
+      '    const shared: boolean = await share(shareName, outcome.bytes, (): boolean => stillCurrent(current));\n    if (!stillCurrent(current)) {\n      return false;\n    }\n    return shared === true;',
+      '    return await share(shareName, outcome.bytes, (): boolean => stillCurrent(current));'],
     ['缩略图释放 ImagePacker', 'await packer.release();', 'await Promise.resolve();'],
     ['缩略图释放 ImageSource',
       '    if (source !== undefined) {\n      try {\n        await source.release();\n      } catch (_err) {\n        // 已释放或失效。\n      }\n    }\n  }\n}',
@@ -897,6 +1121,7 @@ if (process.argv.includes('--self-test')) {
     try {
       verifyStatic(mutant);
       await verifyBehavior(compile(mutant));
+      await verifyShare(compile(mutant));
     } catch (err) {
       failed = err instanceof assert.AssertionError || err instanceof Error;
     }
