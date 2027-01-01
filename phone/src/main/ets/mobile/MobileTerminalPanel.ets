@@ -79,6 +79,22 @@ export class MobileTerminalShelf {
     return !!session && session === this.session && host === this.host && this.revision === revision;
   }
 
+  private liveTab(id: string, session: string, host: string, revision: number): MobileTerminalTab | undefined {
+    if (!id || !this.matches(session, host, revision)) return undefined;
+    return this.tabs.find((item: MobileTerminalTab): boolean => item.client?.matchesTerminal(id) === true);
+  }
+
+  terminalTitle(id: string, session: string, host: string, revision: number): string {
+    return this.liveTab(id, session, host, revision)?.title ?? '';
+  }
+
+  focusTerminal(id: string, session: string, host: string, revision: number): boolean {
+    const tab = this.liveTab(id, session, host, revision);
+    if (!tab) return false;
+    this.active = tab.id;
+    return true;
+  }
+
   take(): MobileTerminalTab[] {
     const tabs = this.tabs;
     this.tabs = [];
@@ -215,9 +231,12 @@ export struct MobileTerminalPanel {
   }
 
   private observe(): void {
+    this.watchToken++;
+    this.cancelWatch?.();
+    this.cancelWatch = undefined;
     const source = this.source;
     if (!source || !this.canMinimize()) { return; }
-    const token = ++this.watchToken;
+    const token = this.watchToken;
     this.cancelWatch = source.watch(this.sessionId, (items: AgentShell[]): void => {
       if (this.watchToken === token && this.canMinimize()) {
         this.agents = items;
@@ -588,7 +607,10 @@ export struct MobileTerminalPanel {
 
   private onTargetChanged(): void {
     this.release();
-    if (this.alive) { this.bindCleanup(); }
+    if (this.alive) {
+      this.bindCleanup();
+      this.observe();
+    }
     this.titleSerial = 0;
     this.line = '';
     this.directory = '';

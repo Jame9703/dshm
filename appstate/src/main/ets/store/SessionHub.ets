@@ -11309,6 +11309,7 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
           if ((name === 'grep' || name === 'glob' || name === 'read' ||
             name === 'job_list' || name === 'job_output' || name === 'job_kill' ||
             name === 'web_search' || name === 'web_fetch' ||
+            name === 'user_terminal_list' || name === 'user_terminal_read' ||
             name === 'terminal_open' || name === 'terminal_list' || name === 'terminal_close' || name === 'terminal_signal' ||
             name === 'list_agents' || name === 'list_subagent_models' || name === 'wait_agent' ||
             name === 'interrupt_agent' || name === 'send_message' ||

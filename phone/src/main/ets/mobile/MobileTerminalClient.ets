@@ -924,6 +924,10 @@ export class MobileTerminalClient {
       this.connection === this.hub.terminalConnection();
   }
 
+  matchesTerminal(id: string): boolean {
+    return id.length > 0 && id === this.id && this.status !== 'closed' && this.current();
+  }
+
   private current(): boolean {
     return this.alive && this.sessionId.length > 0 && this.sameHost() &&
       this.hub.snapshot().selectedSessionId === this.sessionId;

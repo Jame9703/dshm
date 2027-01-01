@@ -17,6 +17,9 @@ export interface TerminalReceiptRow {
 
 const LIST_LIMIT = 64;
 const LINE_LIMIT = 1024;
+const USER_TITLE_LIMIT = 120;
+const USER_LIST_EMPTY = '(no user terminals)';
+const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const OUTPUT_LIMIT = 16384;
 const TRUNCATED_MARKER = '[output truncated]';
 
@@ -71,6 +74,35 @@ function listRows(text: string): TerminalReceiptRow[] | undefined {
       pid: visibleText(match[7] ?? ''),
       exit: visibleText(match[5] ?? ''),
       signal: visibleText(signal),
+      output: ''
+    });
+  }
+  return rows;
+}
+
+/** user_terminal_list: 每行 <uuid> · <标题> · <目录> · command running: yes|no|unknown；只取标题与当时状态。 */
+function userListRows(text: string): TerminalReceiptRow[] | undefined {
+  if (text === USER_LIST_EMPTY) { return []; }
+  if (!text || text.endsWith(TRUNCATED_MARKER)) { return undefined; }
+  const lines = text.split('\n');
+  if (lines.length > LIST_LIMIT) { return undefined; }
+  const rows: TerminalReceiptRow[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || line.length > LINE_LIMIT) { return undefined; }
+    const match = /^(\S+) · (.+?) · (.+) · command running: (yes|no|unknown)$/.exec(line);
+    if (!match || !USER_ID.test(match[1])) { return undefined; }
+    const rawTitle = match[2];
+    if (!rawTitle || rawTitle.length > USER_TITLE_LIMIT || !rawTitle.trim()) { return undefined; }
+    const running = match[4];
+    rows.push({
+      id: '',
+      name: visibleText(rawTitle),
+      kind: '',
+      status: running === 'yes' ? 'busy' : running === 'no' ? 'idle' : 'unknown',
+      pid: '',
+      exit: '',
+      signal: '',
       output: ''
     });
   }
@@ -141,7 +173,8 @@ export function terminalFailureHint(item: TrajectoryItem): Resource | undefined 
 export function terminalReceipt(item: TrajectoryItem): TerminalReceiptRow[] | undefined {
   const name = item.toolName;
   if ((name !== 'terminal_open' && name !== 'terminal_list' && name !== 'terminal_close' &&
-    name !== 'terminal_signal') || item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS ||
+    name !== 'terminal_signal' && name !== 'user_terminal_list') || item.kind !== TrajectoryKind.TOOL ||
+    item.toolState !== ToolState.SUCCESS ||
     !item.callId || item.id !== 'ev-call-' + item.callId || item.cardCall !== true || item.toolSingleText !== true ||
     item.toolDiffStatus === 'nested' || item.streaming || !item.toolCallTurn ||
     !Number.isSafeInteger(item.toolCallTurn) || item.toolCallTurn < 1 ||
@@ -149,6 +182,7 @@ export function terminalReceipt(item: TrajectoryItem): TerminalReceiptRow[] | un
     item.toolOutput.length > 262144) { return undefined; }
   const args = parseJson(item.toolArgs);
   if (args === undefined || !isRecord(args)) { return undefined; }
+  if (name === 'user_terminal_list') { return userListRows(item.toolOutput); }
   if (name === 'terminal_open') { return openRows(item.toolOutput); }
   if (name === 'terminal_list') { return listRows(item.toolOutput); }
   if (name === 'terminal_close') { return closeRows(item.toolOutput, args); }

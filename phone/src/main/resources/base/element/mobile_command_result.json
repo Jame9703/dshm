@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "mobile_run_lines", "value": "%s 行" },
     { "name": "mobile_run_code", "value": "退出码 %s" },
     { "name": "mobile_run_signal", "value": "信号 %s" },
     { "name": "mobile_run_no_exit", "value": "无退出码" },

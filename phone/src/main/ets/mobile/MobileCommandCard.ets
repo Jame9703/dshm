@@ -29,6 +29,8 @@ export struct MobileCommandCard {
   @Prop codeSize: number = 13;
   copy: (text: string) => void = (_text: string): void => {};
   @Prop externalCopy: boolean = false;
+  @Prop terminalTitle: string = '';
+  @State private longLine: boolean = false;
   @State private expanded: boolean = false;
   @State private head: string = '';
   @State private tail: string = '';
@@ -42,6 +44,7 @@ export struct MobileCommandCard {
     this.wrapped = true;
     const text = this.output();
     const lines = text.split('\n');
+    this.longLine = lines.some((line: string): boolean => line.length > 24 || /[^\x20-\x7e]/.test(line) && line.length > 12);
     this.hidden = lines.length > 12 ? lines.length - 8 : 0;
     this.head = this.hidden ? lines.slice(0, 4).join('\n') : text;
     this.tail = this.hidden ? lines.slice(-4).join('\n') : '';
@@ -61,7 +64,7 @@ export struct MobileCommandCard {
     if (this.result.exit) {
       return this.failedState() ? $r('app.string.mobile_command_failure') : $r('app.string.mobile_command_success');
     }
-    return $r('app.string.mobile_run_session');
+    return this.terminalTitle || $r('app.string.mobile_run_session');
   }
 
   /** 成功时收起退出码；失败时保留退出码、信号或主机给出的失败详情。 */
@@ -81,6 +84,10 @@ export struct MobileCommandCard {
   private detail(): ResourceStr {
     if (this.failedState() || this.result.exit) { return this.failureDetail(); }
     if (this.result.range) {
+      const match = /^0–(\d+) \/ (\d+)$/.exec(this.result.range);
+      if (match && !this.result.truncated && match[1] === match[2]) {
+        return $r('app.string.mobile_run_lines', match[1]);
+      }
       return this.result.truncated ? $r('app.string.mobile_run_clipped', this.result.range) : this.result.range;
     }
     return '';
@@ -196,7 +203,7 @@ export struct MobileCommandCard {
           .backgroundColor(Color.Transparent).onClick((): void => { this.expanded = !this.expanded; })
         if (!this.expanded) { this.Lines(this.tail, this.output().length - this.tail.length) }
       }
-      if (!this.externalCopy || this.result.output.length > 24 || this.result.output.trim().includes('\n')) {
+      if (!this.externalCopy || this.longLine || this.result.repeated) {
         Row({ space: 4 }) {
           if (this.result.repeated) {
             Text($r('app.string.mobile_run_duplicate')).fontSize(12).fontColor(Light.TEXT_TERTIARY)
@@ -204,10 +211,12 @@ export struct MobileCommandCard {
           } else {
             Blank()
           }
-          Button(this.wrapped ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
-            .fontSize(12).fontColor(this.wrapped ? Light.TEXT_SECONDARY : Light.ACCENT)
-            .padding({ left: 5, right: 5 }).height(36).backgroundColor(Color.Transparent)
-            .focusOnTouch(false).onClick((): void => { this.wrapped = !this.wrapped; })
+          if (this.longLine) {
+            Button(this.wrapped ? $r('app.string.chat_code_scroll') : $r('app.string.chat_code_wrap'))
+              .fontSize(12).fontColor(this.wrapped ? Light.TEXT_SECONDARY : Light.ACCENT)
+              .padding({ left: 5, right: 5 }).height(36).backgroundColor(Color.Transparent)
+              .focusOnTouch(false).onClick((): void => { this.wrapped = !this.wrapped; })
+          }
           if (!this.externalCopy) {
             Button({ type: ButtonType.Capsule }) {
               Row({ space: 3 }) {

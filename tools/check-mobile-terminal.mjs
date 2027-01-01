@@ -449,6 +449,8 @@ async function verify(clientSource, muxSource) {
     const {terminal,open,baseline,messages,carrier,inputs}=mock(code);
     const old=await open();
     old.onItem({...baseline,writable:false,screen:'obsolete'});
+    assert.equal(terminal.matchesTerminal(baseline.info.id),true);
+    assert.equal(terminal.matchesTerminal('other'),false);
     const previous=terminal.screenVersion;
     terminal.reconnect();
     const fresh=carrier.streams.get(messages.at(-1).streamId).sink;

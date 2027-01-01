@@ -152,6 +152,55 @@ function verify(raw) {
     assert.equal(result(make('terminal_send',args,'reply')),undefined);
   }
   assert.equal(result(make('terminal_read',{},'raw\n[lines: 1-1 of 1]')),undefined);
+  const terminalId='3f2a8b64-1c2d-4e5f-9a6b-7c8d9e0f1a2b';
+  const userRead=(args,text)=>result(make('user_terminal_read',args,text));
+  const screen=userRead({id:terminalId,lines:2},'\x1b[31mCERISE\x1b[0m\n[lines: 0-1 of 3]');
+  assert.ok(screen);
+  assert.equal(screen.command,'');
+  assert.equal(screen.exit,'');
+  assert.equal(screen.failed,false);
+  assert.equal(screen.repeated,false);
+  assert.equal(screen.range,'0–1 / 3');
+  assert.equal(screen.truncated,false);
+  assert.equal(screen.output,'CERISE');
+  assert.deepEqual(Array.from(screen.runs??[],r=>[r.text,r.color]),[['CERISE',31]]);
+  assert.ok(!JSON.stringify(screen).includes(terminalId),'不能显示终端 uuid');
+  assert.ok(userRead({id:terminalId},'only\n[lines: 0-1 of 1]'),'lines 缺省合法');
+  assert.equal(userRead({id:terminalId,lines:1},'one\n[lines: 0-1 of 1]').range,'0–1 / 1');
+  const screenCut=userRead({id:terminalId,lines:500},'newest\n[lines: 0-1 of 9]\n[output truncated]');
+  assert.equal(screenCut.output,'newest');
+  assert.equal(screenCut.range,'0–1 / 9');
+  assert.equal(screenCut.truncated,true);
+  const screenEmpty=userRead({id:terminalId},'(empty screen)\n[lines: 0-0 of 0]');
+  assert.equal(screenEmpty.output,'(empty screen)');
+  assert.equal(screenEmpty.range,'0–0 / 0');
+  assert.equal(screenEmpty.truncated,false);
+  const screenSecret='sk-'+'B2'.repeat(14);
+  const maskedScreen=userRead({id:terminalId},screenSecret.slice(0,2)+'\x1b[31m'+screenSecret.slice(2)+'\x1b[0m\n[lines: 0-1 of 1]');
+  assert.equal(maskedScreen.output,maskedDisplay(screenSecret));
+  assert.ok(!JSON.stringify(maskedScreen).includes(screenSecret));
+  assert.ok(!JSON.stringify(maskedScreen).includes(terminalId));
+  assert.ok(!maskedScreen.runs?.length);
+  for (const id of ['','not-a-uuid',terminalId.toUpperCase(),' '+terminalId,terminalId+'\n',
+    terminalId.slice(1),terminalId.slice(0,-1),'0ab13456-89ab-3abc-8abc-0ab1345689ab',
+    '0ab13456-89ab-4abc-cabc-0ab1345689ab',42,null]) {
+    assert.equal(userRead({id},'x\n[lines: 0-1 of 1]'),undefined,JSON.stringify(id));
+  }
+  assert.equal(userRead({},'x\n[lines: 0-1 of 1]'),undefined);
+  for (const lines of [0,-1,1.5,'2',null,true,9007199254740992]) {
+    assert.equal(userRead({id:terminalId,lines},'x\n[lines: 0-1 of 1]'),undefined,String(lines));
+  }
+  for (const output of ['missing','text\n[lines: 1-2 of 2]','text\n[lines: 0-3 of 2]',
+    'text\n[lines: 0-1 of 9007199254740992]','text\n[lines: 0-9007199254740992 of 2]',
+    'text\n[lines: 0-1 of 2]\ntrailing text','text\n[lines: 0-1 of 2]\n[output truncated] ',
+    'text\n[lines: -1-2 of 2]','text\n[lines: 0-1 of 2] ']) {
+    assert.equal(userRead({id:terminalId},output),undefined,output);
+  }
+  assert.equal(userRead({id:terminalId,lines:1,run_in_background:true},'x\n[lines: 0-1 of 1]'),undefined);
+  const userItem=make('user_terminal_read',{id:terminalId,lines:1},'x\n[lines: 0-1 of 1]');
+  assert.equal(result({...userItem,toolState:'failed'}),undefined,'失败回执不展示');
+  assert.equal(result({...userItem,toolSuccessTurn:2}),undefined,'跨轮回执不展示');
+  assert.equal(result({...userItem,cardCall:false}),undefined,'非单轮卡片不展示');
   const intact='A\n[exit code: 7]\nB\n';
   assert.equal(result(make('bash',shell,intact)).output,intact,'仅提取末行退出标记');
   const color=result(make('bash',shell,'\x1b[31m红色\x1b[0m\n'));
@@ -250,6 +299,26 @@ for (const dark of [false,true]) {
   assert.ok(colorCache.size <= 2048, '有界缓存');
 }
 const view = mobile('MobileCommandCard');
+{
+  const methods = ['reset','output','status','detail','failedState'].map(key =>
+    view.match(new RegExp('^  private '+key+'\\([\\s\\S]*?^  \}', 'm'))[0]);
+  const Card = runInNewContext(stripTypeScriptTypes('class Card {\n'+methods.join('\n')+'\n}\nCard'),{
+    $r:(key, value)=>key+' '+value
+  });
+  const ui = new Card();
+  ui.terminalTitle='终端 2';
+  ui.result={range:'0–3 / 3',output:'$ echo VALUE\nVALUE\n$ '};
+  ui.reset();
+  assert.equal(ui.status(),'终端 2');
+  assert.equal(ui.detail(),'app.string.mobile_run_lines 3');
+  assert.equal(ui.longLine,false);
+  ui.result={range:'0–2 / 5',output:'W'.repeat(90)};
+  ui.reset();
+  assert.equal(ui.longLine,true);
+  assert.equal(ui.detail(),'0–2 / 5');
+  ui.result.truncated=true;
+  assert.equal(ui.detail(),'app.string.mobile_run_clipped 0–2 / 5');
+}
 const sliceCode = view.slice(view.indexOf('function runWindow('), view.indexOf('/** 不把'));
 const windowOf = runInNewContext(stripTypeScriptTypes(sliceCode + '\nrunWindow'));
 const styled = compile(source).mobileCommandResult(make('bash',shell,
@@ -291,7 +360,13 @@ if(process.argv.includes('--self-test')) {
     ['output = output.slice(0, tail.index);',''],
     ['output: clean','output: output'],
     ['runs: commandRuns(output, clean)', 'runs: undefined'],
-    ['command: visibleOutput(command)','command: command']
+    ['command: visibleOutput(command)','command: command'],
+    ["if (!USER_TERMINAL_ID.test(getString(args, 'id') ?? '')) { return undefined; }",''],
+    ['if (lines === undefined || !Number.isSafeInteger(lines) || lines < 1) { return undefined; }',''],
+    ['Number(tail[1]) !== 0','false'],
+    ['Number(tail[2]) > Number(tail[3])) { return undefined; }','false) { return undefined; }'],
+    ['output = output.slice(0, tail.index);',''],
+    ['truncated = !!tail[4];','truncated = false;']
   ]) {
     const mutant=source.replaceAll(from,to);
     assert.notEqual(mutant,source,from);

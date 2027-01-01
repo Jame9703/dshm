@@ -47,7 +47,7 @@ import {
   SnackBarStyleOptions,
   SnackBarOperationType
 } from '@kit.UIDesignKit';
-import { getBoolean, getNumber, getString, parseTarget } from 'connection';
+import { getBoolean, getNumber, getString, parseJson, parseTarget } from 'connection';
 import {
   HubPhase,
   NodeKind,
@@ -13017,6 +13017,41 @@ export struct MobileShell {
     this.hub.openFile(page.path, page.name, line, true).catch((_err: Object) => {});
   }
 
+  // Only trust the ID in a validated call or roster row, never a name or a pty-N alias.
+  private userTerminalId(item: TrajectoryItem, index: number): string {
+    if (item.toolName !== 'user_terminal_read' && item.toolName !== 'user_terminal_list') return '';
+    const entry = this.commandEntry(item);
+    if (!entry || !Number.isSafeInteger(index) || index < 0) return '';
+    if (item.toolName === 'user_terminal_read' && entry.result && index === 0) {
+      return getString(parseJson(item.toolArgs), 'id') ?? '';
+    }
+    if (item.toolName === 'user_terminal_list' && entry.receipt && index < entry.receipt.length) {
+      const line = item.toolOutput.split('\n')[index];
+      return line.slice(0, line.indexOf(' · '));
+    }
+    return '';
+  }
+
+  private userTerminalTitle(item: TrajectoryItem, index: number): string {
+    const id = this.userTerminalId(item, index);
+    if (!id) return '';
+    return maskedDisplay(this.terminalShelf.terminalTitle(id, this.composerSession, this.activeHostId,
+      this.hub.terminalHostRevision()));
+  }
+
+  private focusUserTerminal(item: TrajectoryItem, index: number): void {
+    if (!this.toolDetailOpen(item) || this.toolDetailRaw || this.pendingSheetVisible || this.sheetDismissing ||
+      !this.appForegroundActive || !this.snap.connected || this.snap.subagentReadOnly ||
+      this.snap.subagentParentId || this.archiveSendBlocked()) return;
+    const id = this.userTerminalId(item, index);
+    if (!id || !this.terminalShelf.focusTerminal(id, this.composerSession, this.activeHostId,
+      this.hub.terminalHostRevision())) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_terminal_not_open') });
+      return;
+    }
+    this.openSessionTerminal();
+  }
+
   private openSessionTerminal(): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration) || !this.snap.connected ||
       this.snap.subagentReadOnly || this.archiveSendBlocked()) { return; }
@@ -19496,6 +19531,7 @@ export struct MobileShell {
     if (result !== undefined) {
       MobileCommandCard({
         result: result, externalCopy: this.toolDetailOpen(item),
+        terminalTitle: this.userTerminalTitle(item, 0),
         codeFamily: this.chatCodeFamily,
         codeSize: this.toolTextFontSize(),
         copy: this.inlineResultCopy(item, result.output, this.toolDetailOpen(item))
@@ -19674,7 +19710,12 @@ export struct MobileShell {
         } else if (this.commandEntry(item)?.web !== undefined) {
           this.WebResultBody(item, this.commandEntry(item)?.web)
         } else if (this.commandEntry(item)?.receipt !== undefined) {
-          MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [] })
+          MobileTerminalReceiptCard({ rows: this.commandEntry(item)?.receipt ?? [],
+            tabTitle: (index: number): string => this.userTerminalTitle(item, index),
+            onView: item.toolName === 'user_terminal_list' && !this.snap.subagentReadOnly &&
+              !this.snap.subagentParentId && !this.archiveSendBlocked() ?
+              (index: number): void => { this.focusUserTerminal(item, index); } : undefined
+          })
         } else if (item.toolName.startsWith('schedule_')) {
           this.ScheduleReceiptBody(item, scheduleReceipt(item, this.composerSession))
         } else if (this.commandEntry(item)?.agent !== undefined) {
@@ -19693,11 +19734,13 @@ export struct MobileShell {
             })
           if (this.showTerminalAction(item)) {
             Blank()
-            Button($r('app.string.mobile_terminal_view')).fontSize(13).fontColor(Light.ACCENT).height(38)
+            Button(item.toolName === 'user_terminal_read' ? $r('app.string.mobile_terminal_view') :
+              $r('app.string.mobile_terminal_choose')).fontSize(13).fontColor(Light.ACCENT).height(38)
               .padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
               .onClick((): void => {
                 if (this.toolDetailOpen(item) && this.snap.trajectory.includes(item) && this.showTerminalAction(item)) {
-                  this.openSessionTerminal();
+                  if (item.toolName === 'user_terminal_read') { this.focusUserTerminal(item, 0); }
+                  else { this.openSessionTerminal(); }
                 }
               })
           }
@@ -20967,7 +21010,8 @@ export struct MobileShell {
   }
 
   private showTerminalAction(item: TrajectoryItem): boolean {
-    return (item.toolName === 'terminal_open' || item.toolName === 'terminal_send' ||
+    return ((item.toolName === 'user_terminal_read' && !!this.expandedCommandResult(item)) ||
+      item.toolName === 'terminal_open' || item.toolName === 'terminal_send' ||
       item.toolName === 'terminal_list' || item.toolName === 'terminal_read') &&
       item.toolState !== ToolState.FAILED && item.toolState !== ToolState.REJECTED &&
       !this.snap.subagentReadOnly && !this.archiveSendBlocked();

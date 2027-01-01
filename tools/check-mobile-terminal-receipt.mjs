@@ -133,6 +133,72 @@ function verify(raw) {
   assert.equal(result(make('terminal_list', {}, many)).length, 64);
   assert.equal(result(make('terminal_list', {}, 'x [shell] running\n' + many)), undefined);
 
+  const userUuid = '3f5c2a1e-1b2c-4d3e-8f40-123456789abc';
+  assert.equal(result(make('user_terminal_list', {}, '(no user terminals)')).length, 0);
+  const userText = [
+    userUuid + ' · 部署服务 · /srv/private-app · command running: yes',
+    '123e4567-e89b-42d3-a456-426614174000 · 日志 · /home/private-project · command running: no',
+    'aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee · 构建 · C:\\secret · command running: unknown'
+  ].join('\n');
+  const users = result(make('user_terminal_list', {}, userText));
+  assert.equal(users.length, 3);
+  assert.deepEqual(plain(users[0]), {
+    id: '', name: '部署服务', kind: '', status: 'busy',
+    pid: '', exit: '', signal: '', output: ''
+  });
+  assert.deepEqual(plain(users[1]), {
+    id: '', name: '日志', kind: '', status: 'idle',
+    pid: '', exit: '', signal: '', output: ''
+  });
+  assert.deepEqual(plain(users[2]), {
+    id: '', name: '构建', kind: '', status: 'unknown',
+    pid: '', exit: '', signal: '', output: ''
+  });
+  const userJson = JSON.stringify(users);
+  assert.ok(!userJson.includes(userUuid), '不回显 UUID');
+  assert.ok(!userJson.includes('/srv/private-app'), '不回显目录');
+  assert.ok(!userJson.includes('/home/private-project'), '不回显目录');
+  assert.ok(!userJson.includes('command running'), '不回显原始命令状态行');
+  const userMasked = result(make('user_terminal_list', {},
+    userUuid + ' · ' + secret + ' · /tmp · command running: yes'));
+  assert.equal(userMasked[0].name, maskedDisplay(secret));
+  assert.ok(!JSON.stringify(userMasked).includes(secret));
+  const userClean = result(make('user_terminal_list', {},
+    userUuid + ' · ma\x1b[31min · /tmp · command running: yes'));
+  assert.equal(userClean[0].name, 'main');
+  for (const text of [
+    '', '(no user terminals)\n', '(no user terminals)\n' + userText,
+    'not-a-uuid · 名称 · /tmp · command running: yes',
+    userUuid.toUpperCase() + ' · 名称 · /tmp · command running: yes',
+    userUuid.replaceAll('-', '') + ' · 名称 · /tmp · command running: yes',
+    userUuid + ' · 名称 · /tmp · command running: maybe',
+    userUuid + ' · 名称 · /tmp · command running: yes extra',
+    userUuid + ' · 名称 · /tmp · command running: yes\n',
+    userUuid + ' · 名称 · /tmp',
+    userUuid + ' · 名称 · /tmp · running: yes',
+    userUuid + ' ·  · /tmp · command running: yes',
+    userUuid + ' ·    · /tmp · command running: yes',
+    userUuid + ' · ' + 'a'.repeat(121) + ' · /tmp · command running: yes',
+    userUuid + ' · 名称 · ' + '/' + 'x'.repeat(1024) + ' · command running: yes',
+    userUuid + ' · 名称 · /tmp · command running: yes\n[output truncated]'
+  ]) assert.equal(result(make('user_terminal_list', {}, text)), undefined, JSON.stringify(text.slice(0, 70)));
+  const maxUserTitle = result(make('user_terminal_list', {},
+    userUuid + ' · ' + 'a'.repeat(120) + ' · /tmp · command running: yes'));
+  assert.equal(maxUserTitle.length, 1);
+  assert.equal(maxUserTitle[0].name.length, 120);
+  const userBase = userUuid + ' · 名称 · /';
+  const userTail = ' · command running: no';
+  const exactUserLine = userBase + 'x'.repeat(1024 - userBase.length - userTail.length) + userTail;
+  assert.equal(exactUserLine.length, 1024);
+  assert.equal(result(make('user_terminal_list', {}, exactUserLine)).length, 1);
+  const manyUsers = Array.from({ length: 64 }, (_, i) =>
+    userUuid + ' · t' + i + ' · /tmp · command running: no').join('\n');
+  assert.equal(result(make('user_terminal_list', {}, manyUsers)).length, 64);
+  assert.equal(result(make('user_terminal_list', {}, manyUsers + '\n' + exactUserLine)), undefined);
+  assert.equal(result({ ...make('user_terminal_list', {}, userText), cardCall: false }), undefined);
+  assert.equal(result({ ...make('user_terminal_list', {}, userText), toolCallTurn: 2 }), undefined);
+  assert.equal(result({ ...make('user_terminal_list', { id: userUuid }, userText), streaming: true }), undefined);
+
   const closed = result(make('terminal_close', { sessionId: 'term-1' }, 'closed terminal session term-1'));
   assert.deepEqual(plain(closed[0]), {
     id: 'term-1', name: '', kind: '', status: 'closed',
@@ -257,11 +323,16 @@ if (process.argv.includes('--self-test')) {
     ['const code = item.terminalErrorCode;', 'const code = item.toolOutput;'],
     ["default: return undefined;", "default: return $r('app.string.failure_fallback');"],
     ["case 'SEND_ACTIVE': return", "case 'SEND_ACTIVE': return undefined; //"],
-    ["name !== 'terminal_send' &&", "name !== 'terminal_never' &&"]
+    ["name !== 'terminal_send' &&", "name !== 'terminal_never' &&"],
+    ["if (!match || !USER_ID.test(match[1])) { return undefined; }", "if (!match) { return undefined; }"],
+    ["if (!rawTitle || rawTitle.length > USER_TITLE_LIMIT || !rawTitle.trim()) { return undefined; }", "if (!rawTitle) { return undefined; }"],
+    ["name: visibleText(rawTitle),", "name: rawTitle,"],
+    ["status: running === 'yes' ? 'busy' : running === 'no' ? 'idle' : 'unknown',", "status: 'idle',"],
+    ["if (name === 'user_terminal_list') { return userListRows(item.toolOutput); }", "if (name === 'user_terminal_list') { return []; }"]
   ]) {
     const mutant = source.replaceAll(from, to);
     assert.notEqual(mutant, source, from);
     assert.throws(() => verify(mutant), assert.AssertionError, from);
   }
 }
-console.log('PASS 手机终端回执：四类静态回执、同轮成功、截断超限、控制符、脱敏、失败提示和原始回退');
+console.log('PASS 手机终端回执：五类静态回执、同轮成功、截断超限、控制符、脱敏、失败提示和原始回退');

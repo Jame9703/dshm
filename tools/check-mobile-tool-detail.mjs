@@ -841,6 +841,40 @@ function verify(source, labels) {
   verifyGoals(compiled, source);
 }
 
+function verifyTerminalTarget(source) {
+  const Handler=runInNewContext(stripTypeScriptTypes('class Shell {\n'+methodBlock(source,'userTerminalId')+'\n'+methodBlock(source,'focusUserTerminal')+'\n}\nShell'),{
+    getString:(args,key)=>args?.[key],parseJson:JSON.parse,$r:name=>name
+  });
+  const item={toolName:'user_terminal_read',toolArgs:JSON.stringify({id:'read-id'})};
+  const calls=[];
+  const opened=[];
+  const ui=Object.assign(new Handler(),{
+    composerSession:'chat',activeHostId:'host',appForegroundActive:true,snap:{connected:true},
+    toolDetailOpen:candidate=>candidate===item,archiveSendBlocked:()=>false,
+    commandEntry:()=>({result:{},receipt:[{},{}]}),hub:{terminalHostRevision:()=>8},
+    terminalShelf:{focusTerminal(...args){calls.push(args);return args[0]!=='missing';}},
+    getUIContext:()=>({getPromptAction:()=>({showToast(){}})}),
+    openSessionTerminal:()=>opened.push(1)
+  });
+  ui.focusUserTerminal(item,0);
+  assert.deepEqual(calls.pop(),['read-id','chat','host',8]);
+  ui.focusUserTerminal(item,1);
+  ui.focusUserTerminal({...item},0);
+  ui.appForegroundActive=false;ui.focusUserTerminal(item,0);ui.appForegroundActive=true;
+  ui.pendingSheetVisible=true;ui.focusUserTerminal(item,0);ui.pendingSheetVisible=false;
+  assert.equal(calls.length,0);
+  item.toolName='user_terminal_list';
+  item.toolOutput='left · duplicate · /tmp · command running: no\nright · duplicate · /tmp · command running: no';
+  ui.focusUserTerminal(item,1);
+  assert.deepEqual(calls.pop(),['right','chat','host',8]);
+  item.toolOutput='missing · name · /tmp · command running: no';
+  ui.focusUserTerminal(item,0);
+  assert.equal(opened.length,2,'missing terminal must not fall back to a different tab');
+  ui.commandEntry=()=>undefined;
+  ui.focusUserTerminal(item,0);
+  assert.equal(calls.length,1,'reject stale entry');
+}
+verifyTerminalTarget(shell);
 verify(shell, resources);
 
 if (process.argv.includes('--self-test')) {

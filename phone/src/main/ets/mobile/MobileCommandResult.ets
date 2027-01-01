@@ -13,6 +13,9 @@ export interface JobReceiptRow {
   status: string;
 }
 
+/** user_terminal_read 只接受终端控制器生成的规范小写 v4 UUID。 */
+const USER_TERMINAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export interface MobileCommandResult {
   jobs?: JobReceiptRow[];
   jobState?: string;
@@ -213,7 +216,7 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
   const name = item.toolName;
   const shell = name === 'bash' || name === 'pwsh';
   const job = name === 'job_list' || name === 'job_output' || name === 'job_kill';
-  if ((!shell && !job && name !== 'terminal_send' && name !== 'terminal_read') ||
+  if ((!shell && !job && name !== 'terminal_send' && name !== 'terminal_read' && name !== 'user_terminal_read') ||
     item.kind !== TrajectoryKind.TOOL || item.toolState !== ToolState.SUCCESS || !item.callId ||
     item.id !== 'ev-call-' + item.callId || item.cardCall !== true || item.toolSingleText !== true ||
     item.toolDiffStatus === 'nested' || item.streaming || !item.toolCallTurn || !Number.isSafeInteger(item.toolCallTurn) ||
@@ -249,6 +252,19 @@ export function mobileCommandResult(item: TrajectoryItem): MobileCommandResult |
       repeated = true;
       output = output.slice(0, pos);
     }
+  } else if (name === 'user_terminal_read') {
+    if (!USER_TERMINAL_ID.test(getString(args, 'id') ?? '')) { return undefined; }
+    if (getField(args, 'lines') !== undefined) {
+      const lines = getNumber(args, 'lines');
+      if (lines === undefined || !Number.isSafeInteger(lines) || lines < 1) { return undefined; }
+    }
+    const tail = /\n\[lines: (\d+)-(\d+) of (\d+)\](\n\[output truncated\])?$/.exec(output);
+    if (!tail || !Number.isSafeInteger(Number(tail[1])) || !Number.isSafeInteger(Number(tail[2])) ||
+      !Number.isSafeInteger(Number(tail[3])) || Number(tail[1]) !== 0 ||
+      Number(tail[2]) > Number(tail[3])) { return undefined; }
+    range = tail[1] + '–' + tail[2] + ' / ' + tail[3];
+    truncated = !!tail[4];
+    output = output.slice(0, tail.index);
   } else {
     if (!getString(args, 'sessionId')?.trim()) { return undefined; }
     if (name === 'terminal_send') {

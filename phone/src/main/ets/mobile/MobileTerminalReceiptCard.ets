@@ -5,6 +5,8 @@ import { Light } from './MobileTheme';
 @Component
 export struct MobileTerminalReceiptCard {
   @Prop rows: TerminalReceiptRow[] = [];
+  tabTitle?: (index: number) => string;
+  onView?: (index: number) => void;
 
   private badge(status: string): Resource {
     switch (status) {
@@ -13,17 +15,22 @@ export struct MobileTerminalReceiptCard {
       case 'exited': return $r('app.string.chat_step_exited');
       case 'closing': return $r('app.string.chat_step_closing');
       case 'signaled': return $r('app.string.chat_step_signaled');
+      case 'busy': return $r('app.string.mobile_terminal_was_busy');
+      case 'idle': return $r('app.string.mobile_terminal_was_idle');
+      case 'unknown': return $r('app.string.mobile_terminal_was_unknown');
       default: return $r('app.string.chat_step_closed');
     }
   }
 
   private tone(row: TerminalReceiptRow): string {
-    if (row.status === 'running' || row.status === 'started') { return Light.SUCCESS; }
+    if (row.status === 'running' || row.status === 'started' || row.status === 'busy') { return Light.SUCCESS; }
     if (row.status === 'closing' || (row.exit && row.exit !== '0' && row.exit !== 'null')) { return Light.WARNING; }
     return Light.TEXT_SECONDARY;
   }
 
   private title(row: TerminalReceiptRow, index: number): ResourceStr {
+    const label = this.tabTitle?.(index);
+    if (label) return label;
     if (row.name) { return row.name; }
     const number = /^(?:pty|term)-(\d{1,8})$/.exec(row.id);
     if (number) { return $r('app.string.mobile_terminal_number', number[1]); }
@@ -38,6 +45,9 @@ export struct MobileTerminalReceiptCard {
         Text(this.title(row, index)).fontColor(Light.TEXT).fontSize(14).fontWeight(500)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         Text(this.badge(row.status)).fontSize(12).fontColor(this.tone(row))
+        if (this.onView) {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Light.TEXT_TERTIARY])
+        }
       }.width('100%')
       if (row.status === 'running' && row.control) {
         Text(row.control === 'agent' ? $r('app.string.mobile_terminal_was_agent') :
@@ -59,7 +69,16 @@ export struct MobileTerminalReceiptCard {
           Column() {
             ForEach(this.rows, (row: TerminalReceiptRow, index: number) => {
               if (index > 0) { Divider().color(Light.HAIRLINE).strokeWidth(0.6) }
-              this.RecordLine(row, index)
+              if (this.onView) {
+                Row() {
+                  this.RecordLine(row, index)
+                }.width('100%').constraintSize({ minHeight: 44 }).borderRadius(12)
+                  .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                  .accessibilityGroup(true).accessibilityDescription($r('app.string.mobile_terminal_view'))
+                  .onClick((): void => { this.onView?.(index); })
+              } else {
+                this.RecordLine(row, index)
+              }
             })
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 260 }).scrollBar(BarState.Auto)

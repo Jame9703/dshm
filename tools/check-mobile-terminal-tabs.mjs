@@ -589,6 +589,57 @@ async function runLogic(source) {
     h.release();
   }
 
+  // A tool can only refocus an already attached tab in its own live session.
+  {
+    instances.length=0;
+    const shelf=new Shelf();
+    const owner={shelf,revision:7,canMinimize:()=>true,dismiss(){}};
+    const h=Object.assign(fresh(),owner);
+    h.aboutToAppear();
+    h.startTerminal();
+    h.startTerminal();
+    const [a,b]=instances;
+    a.matchesTerminal=id=>id==='target-a';
+    b.matchesTerminal=id=>id==='target-b';
+    a.emitReady('first'); b.emitReady('second');
+    h.minimize(); h.aboutToDisappear();
+    const last=shelf.active;
+    assert.equal(shelf.terminalTitle('target-a',shelf.session,shelf.host,7),shelf.tabs[0].title);
+    assert.equal(shelf.terminalTitle('target-b',shelf.session,shelf.host,7),shelf.tabs[1].title);
+    assert.equal(shelf.terminalTitle('target-b',shelf.session,shelf.host,9),'');
+    assert.equal(shelf.terminalTitle('missing',shelf.session,shelf.host,7),'');
+    assert.equal(shelf.active,last,'title lookup cannot focus a tab');
+    for(const args of [['target-a','other',shelf.host,7],['target-a',shelf.session,'other',7],
+      ['target-a',shelf.session,shelf.host,8],['unknown',shelf.session,shelf.host,7]]) {
+      assert.equal(shelf.focusTerminal(...args),false);
+      assert.equal(shelf.active,last);
+    }
+    assert.equal(shelf.focusTerminal('target-a',shelf.session,shelf.host,7),true);
+    assert.notEqual(shelf.active,last);
+    const restored=Object.assign(fresh(),owner);
+    restored.aboutToAppear();
+    assert.equal(restored.activeClient(),a);
+    assert.equal(restored.transcript,'first');
+    assert.equal(instances.length,2);
+    assert.equal(a.sendCalls.length+b.sendCalls.length,0);
+    restored.aboutToDisappear();
+  }
+  {
+    const h=fresh(), watch=[], closed=[];
+    h.source={watch(id,push){watch.push({id,push});return ()=>closed.push(id);},async bundle(){return 'off';}};
+    h.canMinimize=()=>true;
+    h.aboutToAppear();
+    h.sessionId='new';
+    h.onTargetChanged();
+    assert.deepEqual(closed,['S']);
+    assert.equal(watch.at(-1).id,'new');
+    watch[0].push([{id:'stale'}]);
+    assert.deepEqual(Array.from(h.agents),[]);
+    h.observe();
+    assert.deepEqual(closed,['S','new']);
+    h.aboutToDisappear();
+    assert.deepEqual(closed,['S','new','new']);
+  }
   // Non-following tabs hold a stable reading snapshot, including across a panel remount.
   {
     instances.length = 0;

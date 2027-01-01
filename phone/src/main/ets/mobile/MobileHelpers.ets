@@ -982,9 +982,9 @@ function toolActionTitle(item: TrajectoryItem, context: common.Context): string 
   if (key === 'job_kill') { return localized(context, $r('app.string.chat_job_kill')); }
   if (key === 'terminal_open') { return localized(context, $r('app.string.chat_step_open')); }
   if (key === 'terminal_send') { return localized(context, $r('app.string.chat_step_send')); }
-  if (key === 'terminal_read') { return localized(context, $r('app.string.chat_step_read')); }
+  if (key === 'terminal_read' || key === 'user_terminal_read') { return localized(context, $r('app.string.chat_step_read')); }
   if (key === 'terminal_signal') { return localized(context, $r('app.string.chat_step_signal')); }
-  if (key === 'terminal_list') { return localized(context, $r('app.string.chat_step_list')); }
+  if (key === 'terminal_list' || key === 'user_terminal_list') { return localized(context, $r('app.string.chat_step_list')); }
   if (key === 'terminal_close') { return localized(context, $r('app.string.chat_step_close')); }
   if (key === 'ask_user_question' || key === 'ask_user' || key === 'ask_question' || key === 'question') {
     return localized(context, $r('app.string.chat_step_ask'));
