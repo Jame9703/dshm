@@ -11,7 +11,8 @@ const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8'
 const panelPath = 'phone/src/main/ets/mobile/MobileTerminalPanel.ets';
 const resourcesPath = 'phone/src/main/resources/base/element/mobile_terminal.json';
 const panel = read(panelPath);
-const resources = JSON.parse(read(resourcesPath)).string;
+const resources = JSON.parse(read(resourcesPath)).string.concat(
+  JSON.parse(read('phone/src/main/resources/base/element/mobile_turn.json')).string.filter(row => row.name === 'chat_quote'));
 const UI_METHODS = new Set(['AgentChoices','ShellButton', 'ShellOptions', 'TerminalKeys', 'TerminalComposer', 'MoreEntry', 'TerminalTabChip', 'TerminalTabs', 'RenameEditor', 'CleanupNotice', 'TerminalOptions', 'TerminalFind', 'build']);
 
 function skipQuoted(text, index) {

@@ -13,7 +13,8 @@ const connection = 'connection/src/main/ets/protocol/';
 const client = read(mobile + 'MobileTerminalClient.ets');
 const ansi = read(mobile + 'MobileAnsi.ets');
 const panel = read(mobile + 'MobileTerminalPanel.ets');
-const resources = JSON.parse(read('phone/src/main/resources/base/element/mobile_terminal.json')).string;
+const resources = JSON.parse(read('phone/src/main/resources/base/element/mobile_terminal.json')).string.concat(
+  JSON.parse(read('phone/src/main/resources/base/element/mobile_turn.json')).string.filter(row => row.name === 'chat_quote'));
 const table = read('dshcompat/src/main/ets/Endpoints.ets');
 const transport = read(connection + 'Connection.ets');
 const mux = read(connection + 'RemoteMux.ets');

@@ -14712,6 +14712,36 @@ export struct MobileShell {
     this.showSheet('messageSearch');
   }
 
+  private terminalQuoteHandler(): (text: string, park: () => boolean) => boolean {
+    const current = this.terminalGuard();
+    const draft = this.sessionInput;
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const version = draft.version;
+    const count = draft.attachedCount;
+    const hasFiles = draft.draftHasAttachments;
+    return (text: string, park: () => boolean): boolean => {
+      const live = this.hub.snapshot();
+      if (!current() || !this.messageSessionCurrent(owner, generation) || !this.appForegroundActive ||
+        !this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible || this.sending ||
+        this.attachBusy || this.dictationActive() || this.snap.subagentReadOnly || live.subagentReadOnly ||
+        this.snap.subagentParentId || live.subagentParentId || this.archiveBlockStateFor(this.snap) !== 0 ||
+        this.archiveBlockStateFor(live) !== 0 || draft !== this.sessionInput || draft.version !== version ||
+        draft.attachedCount !== count || draft.draftHasAttachments !== hasFiles ||
+        draft.draftHost !== this.composerHost || draft.draftSession !== this.composerSession ||
+        text.length > 32000 || !text.trim()) return false;
+      const quoted = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
+        .map((line: string): string => '> ' + line).join('\n');
+      const gap = draft.text && !draft.text.endsWith('\n\n') ? (draft.text.endsWith('\n') ? '\n' : '\n\n') : '';
+      if (!park()) return false;
+      this.editSessionInput(draft.text + gap + quoted + '\n\n');
+      draft.caret = draft.text.length;
+      this.syncEditor();
+      this.sheetDraftInserted = true;
+      return true;
+    };
+  }
+
   private terminalGuard(): () => boolean {
     const host = this.activeHostId;
     const session = this.snap.selectedSessionId;
@@ -33612,6 +33642,7 @@ export struct MobileShell {
           },
           source: new AgentTerminalSource(), shelf: this.terminalShelf, revision: this.hub.terminalHostRevision(),
           canMinimize: this.terminalGuard(),
+          onQuote: this.terminalQuoteHandler(),
           dismiss: (): void => { this.closeSheet(); },
           sessionId: this.snap.selectedSessionId, hostId: this.activeHostId,
           terminalSize: this.chatTerminalSize, terminalFamily: this.chatTerminalFamily

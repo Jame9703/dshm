@@ -119,6 +119,7 @@ export struct MobileTerminalPanel {
   @State private sandboxMode: string = '';
   @State private returnable: boolean = false;
   revision: number = -1;
+  onQuote?: (text: string, park: () => boolean) => boolean;
   canMinimize: () => boolean = (): boolean => false;
   dismiss: () => void = (): void => {};
   @Prop @Watch('onTerminalFontChanged') terminalSize: number = 13;
@@ -281,6 +282,73 @@ export struct MobileTerminalPanel {
     else if (outcome !== 'returned') {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_terminal_return_failed') });
     }
+  }
+
+  private quoteOutput(tab: MobileTerminalTab, text: string, fromFind: boolean): void {
+    if (!this.alive || !this.onQuote || !this.canMinimize() || tab !== this.activeTab() ||
+      this.editingId || this.renaming || this.confirmReturn || this.shellMode || this.optionsOpen() ||
+      this.findOpen() !== fromFind || !text.trim()) return;
+    if (text.length > 32000) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_terminal_quote_limit') });
+      return;
+    }
+    const accepted = this.onQuote(text, (): boolean => {
+      if (fromFind) this.closeFind();
+      return this.park();
+    });
+    if (accepted) this.dismiss();
+    else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_terminal_quote_failed') });
+  }
+
+  private quoteMatches(page: FilePreview, text: string): void {
+    const tab = this.activeTab();
+    if (tab && tab.id === this.findTab && this.findPage?.text === page.text) {
+      this.quoteOutput(tab, text, true);
+    }
+  }
+
+  private outputMenu(): EditMenuOptions {
+    const id = TextMenuItemId.of('dshm.terminal.quote');
+    let owner: MobileTerminalTab | undefined = undefined;
+    let snapshot = '';
+    const prepare = (items: TextMenuItem[]): TextMenuItem[] => {
+      const menu = items.filter((item: TextMenuItem): boolean => !item.id.equals(id));
+      const copy = menu.findIndex((item: TextMenuItem): boolean => item.id.equals(TextMenuItemId.COPY));
+      if (copy >= 0 && owner && this.onQuote && this.canMinimize() && owner === this.activeTab()) {
+        const quote: TextMenuItem = { id: id, content: $r('app.string.chat_quote') };
+        menu.splice(copy + 1, 0, quote);
+      }
+      return menu;
+    };
+    const options: EditMenuOptions = {
+      onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
+        owner = this.activeTab();
+        snapshot = this.transcript;
+        return prepare(items);
+      },
+      onPrepareMenu: prepare,
+      onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
+        if (!item.id.equals(id)) return false;
+        const tab = owner;
+        owner = undefined;
+        if (!tab || tab !== this.activeTab() || !this.alive) return true;
+        const first = range.start ?? -1;
+        const last = range.end ?? -1;
+        const start = Math.min(first, last);
+        const end = Math.max(first, last);
+        if (start < 0 || start >= end || end > snapshot.length ||
+          !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return true;
+        const selected = snapshot.slice(start, end);
+        if (selected !== this.transcript.slice(start, end) ||
+          /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)) {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_terminal_quote_changed') });
+          return true;
+        }
+        this.quoteOutput(tab, selected, false);
+        return true;
+      }
+    };
+    return options;
   }
 
   private minimize(): void {
@@ -1895,6 +1963,7 @@ export struct MobileTerminalPanel {
         MobileFileReader({
           page: this.findSource(), searchOnly: true, readOnly: true, terminalSearch: true,
           terminalNewer: this.findNewer,
+          onQuoteMatches: (page: FilePreview, text: string): void => { this.quoteMatches(page, text); },
           onRefreshTerminal: (): void => { this.refreshFind(); },
           codeFamily: this.terminalTextFamily(),
           onCloseSearch: (): void => { this.closeFind(); }
@@ -2011,6 +2080,7 @@ export struct MobileTerminalPanel {
                 .lineHeight(this.terminalLineHeight())
                 .fontColor(Light.TEXT)
                 .copyOption(CopyOptions.LocalDevice)
+                .editMenuOptions(this.outputMenu())
                 .wordBreak(WordBreak.BREAK_ALL)
                 .onAreaChange((_oldArea: Area, _newArea: Area): void => {
                   if (_oldArea.height !== _newArea.height) { this.positionTranscript(); }

@@ -687,6 +687,7 @@ export struct MobileFileReader {
   readMatchLines: (matches: FileMatch[]) => Promise<string> = async (_matches: FileMatch[]): Promise<string> => '';
   @State private copyingMatches: boolean = false;
   private copyTicket: number = 0;
+  onQuoteMatches?: (page: FilePreview, text: string) => void;
   findAll: (term: string, matchCase: boolean, whole: boolean, pattern?: boolean) => Promise<FileMatch[] | undefined> =
     async (_term: string, _matchCase: boolean, _whole: boolean, _pattern?: boolean): Promise<FileMatch[] | undefined> => undefined;
   cancelAll: () => void = (): void => {};
@@ -1070,6 +1071,14 @@ export struct MobileFileReader {
     }));
   }
 
+  private quoteMatchedRows(): void {
+    if (!this.terminalSearch || !this.onQuoteMatches || !this.live || !this.finding || this.searching ||
+      this.copyingMatches || this.findTimer >= 0 || !this.matches.length || this.loading || this.toolsOpen ||
+      this.findPath !== this.page.path) { return; }
+    const text: string = matchingLines(this.lines, this.matches);
+    if (text) { this.onQuoteMatches(this.page, text); }
+  }
+
   private async copyMatchedRows(): Promise<void> {
     if (!this.live || !this.finding || this.searching || this.copyingMatches || this.findTimer >= 0 ||
       !this.matches.length || this.loading || this.toolsOpen) { return; }
@@ -1183,6 +1192,13 @@ export struct MobileFileReader {
             .backgroundColor(this.pattern ? Light.ACCENT_SOFT : Light.SURFACE_ALT)
             .focusOnTouch(false).accessibilityChecked(this.pattern)
             .onClick((): void => { this.pattern = !this.pattern; this.searchPage(); })
+          if (this.terminalSearch && this.onQuoteMatches && this.matches.length > 0 && !this.searching) {
+            Button($r('app.string.chat_quote'))
+              .height(30).fontSize(12).padding({ left: 9, right: 9 })
+              .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT)
+              .enabled(!this.copyingMatches && !this.loading).focusOnTouch(false)
+              .onClick((): void => { this.quoteMatchedRows(); })
+          }
           if (this.matches.length > 0 && !this.searching) {
             Button($r('app.string.mobile_copy_hits'))
               .height(30).fontSize(12).padding({ left: 9, right: 9 })

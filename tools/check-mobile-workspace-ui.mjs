@@ -1752,6 +1752,54 @@ async function checkCopyHits(source) {
   assert.equal(copied.length,2);
 }
 await checkCopyHits(page);
+async function checkQuoteMatches(source) {
+  let clipboard=0, quoted=[];
+  const code=[
+    read('MobileTextSearch').replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ',''),
+    'class View {',...['quoteMatchedRows'].map(n=>block(source,n)),'} View'
+  ].join('\n');
+  const View=runInNewContext(stripTypeScriptTypes(code),{
+    copyMobileText:()=>{clipboard++;},$r:key=>key
+  });
+  const page={path:'qa.txt'};
+  const onQuoteMatches=(p,text)=>quoted.push({p,text});
+  const ui=Object.assign(new View(),{
+    terminalSearch:true,onQuoteMatches,live:true,finding:true,searching:false,copyingMatches:false,
+    findTimer:-1,loading:false,toolsOpen:false,findPath:page.path,page,
+    lines:['a  a','b','  A'],matches:[{row:0,start:0,end:1},{row:0,start:3,end:4},{row:2,start:2,end:3}]
+  });
+  ui.quoteMatchedRows();
+  assert.equal(quoted.length,1,'normal quote');
+  assert.equal(quoted[0].p,page);
+  assert.equal(quoted[0].text,'a  a\n  A','matchingLines dedupe rows');
+  assert.equal(clipboard,0,'quote must not touch clipboard');
+  for(const [patch,label] of [
+    [{terminalSearch:false},'terminalSearch false'],
+    [{onQuoteMatches:undefined},'no callback'],
+    [{live:false},'stale live'],
+    [{finding:false},'not finding'],
+    [{searching:true},'searching'],
+    [{copyingMatches:true},'copying'],
+    [{findTimer:0},'timer pending'],
+    [{matches:[]},'no matches'],
+    [{loading:true},'loading'],
+    [{toolsOpen:true},'tools open'],
+    [{findPath:'other.txt'},'stale page'],
+    [{matches:[{row:9,start:0,end:1}]},'no result']
+  ]) {
+    const before=quoted.length;
+    Object.assign(ui,{terminalSearch:true,onQuoteMatches,live:true,finding:true,searching:false,copyingMatches:false,
+      findTimer:-1,loading:false,toolsOpen:false,findPath:page.path,page,
+      matches:[{row:0,start:0,end:1},{row:0,start:3,end:4},{row:2,start:2,end:3}]},patch);
+    ui.quoteMatchedRows();
+    assert.equal(quoted.length,before,label+' must reject');
+  }
+  assert.equal(clipboard,0);
+  assert.match(source,/onQuoteMatches\?:\s*\(page: FilePreview, text: string\) => void;/);
+  assert.match(source,/this\.terminalSearch && this\.onQuoteMatches[\s\S]*?chat_quote[\s\S]*?quoteMatchedRows\(\)[\s\S]*?mobile_copy_hits/);
+  assert.doesNotMatch(block(source,'quoteMatchedRows'),/await|copyMobileText|taskpool|setTimeout/);
+}
+await checkQuoteMatches(page);
 await checkFind(page);
 checkReaderTools(page);
 const searchSource = read('MobileTextSearch');
