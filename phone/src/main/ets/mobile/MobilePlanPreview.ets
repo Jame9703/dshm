@@ -117,7 +117,7 @@ export struct MobilePlanPreview {
     this.emitHeight();
   }
 
-  // 只有历史计划的浮窗标题会重复正文 H1。审核、原文、复制和查找都使用完整 Markdown。
+  // 历史计划与审核全文只在排版视图去掉重复标题。原文、复制和查找都保留完整 Markdown。
   private formattedBody(): string {
     if (!this.headerTitle || !this.markdown.startsWith('# ')) { return this.markdown; }
     const end = this.markdown.indexOf('\n');

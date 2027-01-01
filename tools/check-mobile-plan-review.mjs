@@ -108,6 +108,63 @@ function verify(text, question = card) {
   assert.ok(build.includes("this.reviewGrew();"));
   assert.match(build, /Number\(current.height\) < Number\(previous.height\)/);
   assert.ok(read('ets/mobile/MobileQuestionCard.ets').includes('this.planHeaderProvided ? Visibility.None : Visibility.Visible'));
+  // 待审批全文传入首行 Markdown 的真实标题，避免预览标题与正文首行重复。
+  const reviewCall = layer.match(/if \(this\.reviewingPlan\(\)\) \{\s+MobilePlanPreview\(\{([\s\S]*?)\n\s*\}\)/);
+  assert.ok(reviewCall, '待审批全文应渲染 MobilePlanPreview');
+  const reviewed = reviewCall[1];
+  const titleStart = reviewed.match(/\bheaderTitle:\s*/);
+  assert.ok(titleStart, '待审批全文 MobilePlanPreview 应传入 headerTitle');
+  let titleEnd = -1, titleDepth = 0, titleQuote = '';
+  for (let i = titleStart.index + titleStart[0].length; i < reviewed.length; i++) {
+    const ch = reviewed[i];
+    if (titleQuote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === titleQuote) { titleQuote = ''; }
+      continue;
+    }
+    if (ch === "'" || ch === '"') { titleQuote = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') { titleDepth++; }
+    else if (ch === ')' || ch === ']' || ch === '}') { titleDepth--; }
+    else if (ch === ',' && titleDepth === 0) { titleEnd = i; break; }
+  }
+  assert.ok(titleEnd > titleStart.index, '待审批全文 headerTitle 参数未结束');
+  const headerExpr = reviewed.slice(titleStart.index + titleStart[0].length, titleEnd).trim();
+  const helperCodes = new Map();
+  let helperFrontier = [headerExpr];
+  while (helperFrontier.length > 0) {
+    const names = new Set();
+    for (const sourceCode of helperFrontier) {
+      for (const match of sourceCode.matchAll(/this\.([A-Za-z_$][\w$]*)\s*\(/g)) { names.add(match[1]); }
+    }
+    const next = [];
+    for (const name of names) {
+      if (helperCodes.has(name)) { continue; }
+      const found = text.match(new RegExp('^  (?:private )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
+      assert.ok(found, '缺少待审批标题辅助方法 ' + name);
+      helperCodes.set(name, found[0]);
+      next.push(found[0]);
+    }
+    helperFrontier = next;
+  }
+  const Header = runInNewContext(stripTypeScriptTypes('class Header {\n' +
+    [...helperCodes.values()].join('\n') + '\n}\nHeader'), {});
+  const headerGetter = runInNewContext('(function(){ return (' + headerExpr + '); })', {});
+  for (const [markdown, expectedTitle, expectedBody] of [
+    ['# 计划标题\n\n正文第一段', '计划标题', '正文第一段'],
+    ['# 计划标题\n\n- 步骤一\n- 步骤二', '计划标题', '- 步骤一\n- 步骤二'],
+    ['# 计划标题  \r\n\r\n正文第一段\r\n第二行', '计划标题', '正文第一段\r\n第二行'],
+    ['# 计划标题\n正文第一段', '计划标题', '正文第一段'],
+    ['普通正文无标题\n第二行', undefined, '普通正文无标题\n第二行'],
+    ['## 二级标题\n正文', undefined, '## 二级标题\n正文']
+  ]) {
+    const instance = new Header();
+    instance.pendingReviewText = () => markdown;
+    const title = headerGetter.call(instance);
+    assert.ok(typeof title === 'string', '待审批全文标题应为字符串');
+    if (expectedTitle !== undefined) { assert.equal(title.trim(), expectedTitle); }
+    const formatted = Object.assign(new Format(), { markdown, headerTitle: title }).formattedBody();
+    assert.equal(formatted, expectedBody, JSON.stringify(markdown));
+  }
   const action = method('reviewAction');
   assert.doesNotMatch(layer, /Scroll\(/);
   assert.ok(method('PendingCard').includes('reviewScroller: this.pendingReviewScroller,'));
@@ -496,6 +553,12 @@ if (process.argv.includes('--self-test')) {
     assert.ok(card.includes(anchor));
     assert.throws(() => verify(source, card.replace(anchor, '')), assert.AssertionError);
   }
+  const pendingLayer = source.match(/^  PendingSheetLayer\(\)[\s\S]*?^  \}/m)?.[0];
+  assert.ok(pendingLayer, '待审批全文浮层缺失');
+  const pendingHeaderLine = pendingLayer.match(/\bheaderTitle:\s*[^\n]+/)?.[0];
+  assert.ok(pendingHeaderLine, '待审批全文缺少 headerTitle');
+  assert.throws(() => verify(source.replace(pendingHeaderLine, "headerTitle: '',")), assert.AssertionError);
+  assert.throws(() => verify(source.replace(pendingHeaderLine, "headerTitle: '固定标题',")), assert.AssertionError);
   for (const [before,after] of [
     ['reviewScroller: this.pendingReviewScroller,',''],
     ['canDiscuss: this.discussablePlan(item)', 'canDiscuss: true'],

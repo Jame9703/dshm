@@ -230,7 +230,10 @@ function conversationChecks(page) {
       '顶部手动渐变遮罩已移除，不残留手工渐隐/蒙层或命中拦截，仅保留输入浮层滚动穿透'],
     [!view.includes('this.ConversationGoalBanner()') && /Column\(\)\{this\.ConversationGoalBanner\(\)Column\(\{[^}]*\}\)\{/.test(surface)
       && banner.includes('if(this.planEnabled())') && banner.includes('.enabled(this.canSwitchPlan()).onClick(this.planAction(false))')
-      && banner.includes('Text(this.snap.goalText)') && banner.includes('this.openSessionGoalEditor()')
+      && banner.includes('Text(this.goalBarDetail())') && banner.includes('this.openSessionGoalEditor()')
+      && get('goalBarDetail').includes("this.snap.goalPhase!=='blocked'")
+      && get('goalBarDetail').includes('maskedDisplay(this.snap.goalBlockedReason)')
+      && get('goalBarDetail').includes('returnreason||this.snap.goalText;')
       && get('openSessionGoalEditor').includes('this.homeGoalDraft=this.snap.goalText')
       && get('planEnabled').includes('this.snap.planPending?!this.snap.planActive:this.snap.planActive')
       && get('togglePlan').includes("this.hub.executeCommand(wanted?'/plan':'/planoff')")
@@ -763,6 +766,8 @@ if (process.argv.includes('--self-test')) {
     ['.contentStartOffset(68 + this.conversationTopExtension())', '.contentStartOffset(68 + this.conversationTopExtension())\n        .hitTestBehavior(HitTestMode.None)'],
     ['.stackFromEnd(this.detailStackFromEnd)', '.clip(true)\n        .stackFromEnd(this.detailStackFromEnd)'],
     ['this.ConversationGoalBanner()', ''],
+    ['Text(this.goalBarDetail())', 'Text("")'],
+    ['const reason = maskedDisplay(this.snap.goalBlockedReason)', 'const reason = this.snap.goalBlockedReason'],
     ['this.homeGoalDraft = this.snap.goalText;', 'this.homeGoalDraft = "";'],
     ["wanted ? '/plan' : '/plan off'", "'/plan'"],
     ["this.openCaptureTools(true)", "this.openCaptureTools(false)"],

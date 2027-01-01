@@ -22,7 +22,7 @@ const compact = text => text.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').re
 
 const methodNames = [
   'archiveBlockStateFor', 'goalEditorLocked', 'goalToggleVisible', 'goalHasRoundLimit', 'goalProgressText', 'goalExhausted', 'canResumeGoal',
-  'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'goalToggleLabel',
+  'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'goalBarDetail', 'goalToggleLabel',
   'goalToggleHint', 'goalWriteBlockedLocal', 'goalWriteBlocked', 'goalWriteBlockedIn', 'goalActionKeyFor',
   'goalTogglePending', 'goalToggleEnabled', 'goalContextCurrent', 'goalContextCurrentIn', 'goalRevisionNear',
   'goalTargetCurrent', 'goalTargetCurrentIn', 'goalActionStillOwned',
@@ -33,6 +33,7 @@ const methodNames = [
 function compile(source) {
   const code = ['class Shell {', ...methodNames.map(name => method(source, name)), '}', '({ Shell })'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), {
+    maskedDisplay: value => value.replace('secret', '***'),
     $r: id => String(id).replace('app.string.', ''),
     actionError: (note, allowed) => allowed.includes(note.code) ? '' : (note.message || note.code || 'error')
   });
@@ -177,7 +178,7 @@ async function verify(source, resourceText) {
   const strip = compact(method(source, 'goalStripHeight'));
 
   assert.ok(banner.includes('if(this.planEnabled())') && banner.includes('this.planAction(false)')
-    && banner.includes('Text(this.snap.goalText)'), '计划胶囊与目标主体需并存');
+    && banner.includes('Text(this.goalBarDetail())'), '计划胶囊与目标主体需并存');
   assert.ok(banner.includes('if(this.goalHasRoundLimit())') && banner.includes('this.goalProgressText()'),
     '仅在存在轮次上限时显示紧凑进度');
   assert.ok(banner.includes('Text(this.goalBarStateLabel())'), '目标条需显示状态');
@@ -251,6 +252,13 @@ async function verify(source, resourceText) {
     assert.equal(cold.ui.goalToggleHint(), 'mobile_goal_pause');
     assert.equal(cold.ui.goalBarStateLabel(), 'mobile_goal_running');
     assert.equal(cold.ui.goalProgressText(), '1/5');
+    cold.ui.snap.goalBlockedReason = '  retry\n  secret ';
+    assert.equal(cold.ui.goalBarDetail(), cold.ui.snap.goalText);
+    cold.ui.snap.goalPhase = 'blocked';
+    assert.equal(cold.ui.goalBarDetail(), 'retry ***');
+    cold.ui.snap.goalBlockedReason = '  ';
+    assert.equal(cold.ui.goalBarDetail(), cold.ui.snap.goalText);
+    cold.ui.snap.goalPhase = 'active';
     assert.equal(cold.ui.goalWriteBlockedLocal(), false, '编辑器渲染态只依赖 this.snap');
     cold.ui.snap.archivedSessionIds = ['A'];
     assert.equal(cold.ui.goalToggleEnabled(), false, '冷渲染仍拦截归档目标');

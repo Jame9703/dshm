@@ -5,6 +5,10 @@
       "value": "计划"
     },
     {
+      "name": "mobile_plan_history_title",
+      "value": "历史计划"
+    },
+    {
       "name": "mobile_plan_history_empty",
       "value": "暂无历史计划"
     },

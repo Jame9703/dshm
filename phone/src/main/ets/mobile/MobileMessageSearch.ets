@@ -148,6 +148,7 @@ export struct MobileMessageSearch {
   @Prop codeSize: number = 13;
   @State private plans: boolean = false;
   @Prop seedQuery: string = '';
+  @Prop historyOnly: boolean = false;
   @Prop @Watch('reset') currentConversation: boolean = false;
   @Prop @Watch('reset') archivedOnly: boolean = false;
   @Prop @Watch('reset') owner: string = '';
@@ -181,7 +182,12 @@ export struct MobileMessageSearch {
   aboutToAppear(): void {
     this.mounted = true;
     this.reset();
-    if (this.seedQuery) { this.change(this.seedQuery, true); }
+    if (this.seedQuery && !this.historyStandalone()) { this.change(this.seedQuery, true); }
+  }
+
+  /** 仅当前会话允许 historyOnly 作为独立历史计划页。 */
+  private historyStandalone(): boolean {
+    return this.historyOnly && this.currentConversation;
   }
 
   aboutToDisappear(): void {
@@ -251,7 +257,7 @@ export struct MobileMessageSearch {
     if (this.page === 'planDocument') { this.page = ''; }
     this.planTitle = '';
     this.planHeight = 0;
-    this.plans = false;
+    this.plans = this.historyStandalone();
     this.localOnly = this.currentConversation;
     this.noIndex = false;
     this.query = '';
@@ -261,7 +267,7 @@ export struct MobileMessageSearch {
   }
 
   private showPlans(): void {
-    if (!this.currentConversation || this.plans || !this.current(this.generation)) { return; }
+    if (this.historyStandalone() || !this.currentConversation || this.plans || !this.current(this.generation)) { return; }
     this.invalidate();
     this.clearPages();
     this.hits = [];
@@ -271,7 +277,7 @@ export struct MobileMessageSearch {
   }
 
   private setScope(local: boolean): void {
-    if (!this.currentConversation || (!this.plans && this.localOnly === local) || !this.current(this.generation)) { return; }
+    if (this.historyStandalone() || !this.currentConversation || (!this.plans && this.localOnly === local) || !this.current(this.generation)) { return; }
     this.plans = false;
     this.planHeight = 0;
     this.localOnly = local;
@@ -288,7 +294,7 @@ export struct MobileMessageSearch {
   }
 
   private change(text: string, immediate: boolean): void {
-    if (this.plans || !this.mounted || !this.active || this.host !== this.hub.terminalHostRevision()) { return; }
+    if (this.historyStandalone() || this.plans || !this.mounted || !this.active || this.host !== this.hub.terminalHostRevision()) { return; }
     const query: string = text.trim();
     if (immediate && this.phase === 'loading' && this.timer < 0 && this.query.trim() === query) { return; }
     this.invalidate();
@@ -634,7 +640,7 @@ export struct MobileMessageSearch {
 
   build() {
     Column({ space: 10 }) {
-      if (this.currentConversation && this.page !== 'planDocument') {
+      if (this.currentConversation && this.page !== 'planDocument' && !this.historyStandalone()) {
         Row({ space: 5 }) {
           this.ScopeTab($r('app.string.mobile_message_search_current'), 'current', (): void => { this.setScope(true); })
           this.ScopeTab($r('app.string.mobile_plan_history_tab'), 'plan', (): void => { this.showPlans(); })
@@ -644,6 +650,7 @@ export struct MobileMessageSearch {
       if (this.plans && this.currentConversation) {
         MobilePlanHistory({
           owner: this.owner, active: this.active, page: $page, planTitle: $planTitle, planHeight: $planHeight,
+          historyOnly: this.historyOnly,
           planStatus: this.planStatus,
           bodyFamily: this.bodyFamily, codeFamily: this.codeFamily, bodySize: this.bodySize, codeSize: this.codeSize
         })

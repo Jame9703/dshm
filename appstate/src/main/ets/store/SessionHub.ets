@@ -9101,6 +9101,7 @@ export class SessionHub {
       const cut: number = fresh ? cursor : throughSeq;
       const hasMore: boolean = hasMoreValue;
       const collected: SessionPlanEntry[] = [];
+      const pendingPlans = new Map<string, PlanHistoryCall>();
       let oldestSeq: number = -1;
       let previousSeq: number = -1;
       for (let i = 0; i < records.length; i++) {
@@ -9130,12 +9131,20 @@ export class SessionHub {
           oldestSeq = seq;
         }
         previousSeq = seq;
-        const view: SubmittedPlanView | undefined = submittedPlanOf(eventType, getRecord(event, 'data'));
+        const data = getRecord(event, 'data');
+        if (eventType === 'tool/result' && pendingPlans.size > 0) {
+          matchPlanReview(pendingPlans, data);
+          continue;
+        }
+        const view = submittedPlanOf(eventType, data);
         if (view !== undefined) {
-          collected.push({
-            callId: view.callId, title: view.title, markdown: view.markdown,
-            seq: seq, time: time
-          });
+          const plan: SessionPlanEntry = { callId: view.callId, title: view.title, markdown: view.markdown, seq: seq, time: time };
+          collected.push(plan);
+          const turn = getNumber(data, 'turn');
+          if (eventType === 'tool/call' && getField(data, 'parentCallId') === undefined &&
+            turn !== undefined && Number.isSafeInteger(turn) && turn > 0) {
+            pendingPlans.set(view.callId, { turn: turn, plan: plan });
+          }
         }
       }
       if (hasMore && oldestSeq <= 0) {
@@ -10241,8 +10250,42 @@ function feedbackFromReply(value: Object | undefined): FeedbackRow[] | undefined
   return rows;
 }
 
+interface PlanHistoryCall {
+  turn: number;
+  plan: SessionPlanEntry;
+}
+
+// 只从同页已配对的工具回执提取结论。跨页或无法确认时留空，不保存修改意见。
+function matchPlanReview(calls: Map<string, PlanHistoryCall>, data: Object | undefined): void {
+  const message = getRecord(data, 'message');
+  const source = getRecord(message, 'source');
+  const callId = getString(source, 'callId') ?? '';
+  const call = calls.get(callId);
+  if (!call || getNumber(data, 'turn') !== call.turn || getField(data, 'parentCallId') !== undefined ||
+    getString(source, 'kind') !== 'tool' || getString(message, 'role') !== 'tool' ||
+    (getField(message, 'toolCallId') !== undefined && getString(message, 'toolCallId') !== callId) ||
+    (getField(data, 'callId') !== undefined && getString(data, 'callId') !== callId)) { return; }
+  calls.delete(callId);
+  const blocks = getArray(message, 'content');
+  if (!blocks || blocks.length !== 1 || getString(blocks[0], 'type') !== 'text') { return; }
+  const text = getString(blocks[0], 'text') ?? '';
+  const failed = getBoolean(message, 'isError');
+  if (failed === true && /^(?:Error: )?The user chose to keep planning;/.test(text)) {
+    if (getField(data, 'error') !== undefined &&
+      getString(getRecord(data, 'error'), 'code') !== 'PLAN_REVISION_REQUESTED') { return; }
+    call.plan.review = 'revision';
+  } else if (failed === false && getField(data, 'error') === undefined) {
+    if (text === 'Plan approved — plan mode exited; carry out the plan starting with your next step.') {
+      call.plan.review = 'approved';
+    } else if (text === 'The user dismissed the plan review to reply in their own words; plan mode remains active.') {
+      call.plan.review = 'discussed';
+    }
+  }
+}
+
 /** 只读历史计划分页：单条已提交计划的元数据与完整 Markdown。 */
 export interface SessionPlanEntry {
+  review?: string;
   callId: string;
   title: string;
   markdown: string;

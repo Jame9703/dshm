@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const hub = read('appstate/src/main/ets/store/SessionHub.ets');
+const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+const searchPanel = read('phone/src/main/ets/mobile/MobileMessageSearch.ets');
 const wire = read('appstate/src/main/ets/model/Wire.ets');
 const compaction = read('appstate/src/main/ets/model/Compaction.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
@@ -38,6 +40,187 @@ function classMethods(source) {
     if (!map.has(match[1])) { map.set(match[1], match[0]); }
   }
   return map;
+}
+
+function tryMemberMethod(source, name) {
+  const lines = source.split('\n');
+  const head = new RegExp('^  (?:private |public )?(?:async )?' + name + '\\(');
+  const start = lines.findIndex(line => head.test(line));
+  if (start < 0) { return undefined; }
+  if (lines[start].includes('{') && lines[start].trimEnd().endsWith('}')) { return lines[start]; }
+  let end = start + 1;
+  while (end < lines.length && lines[end] !== '  }') { end++; }
+  if (end >= lines.length) { return undefined; }
+  return lines.slice(start, end + 1).join('\n');
+}
+
+function memberMethod(source, name) {
+  const found = tryMemberMethod(source, name);
+  assert.ok(found, 'missing method ' + name);
+  return found;
+}
+
+function compileClassMethods(source, roots) {
+  const codes = new Map();
+  const queue = roots.map(name => ({ name, required: true }));
+  while (queue.length > 0) {
+    const item = queue.shift();
+    if (codes.has(item.name)) { continue; }
+    const code = tryMemberMethod(source, item.name);
+    if (!code) {
+      if (item.required) { assert.fail('missing method ' + item.name); }
+      continue;
+    }
+    codes.set(item.name, code);
+    for (const match of code.matchAll(/this\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+      if (!codes.has(match[1])) { queue.push({ name: match[1], required: false }); }
+    }
+  }
+  return runInNewContext(stripTypeScriptTypes('class Component {\n' + [...codes.values()].join('\n') +
+    '\n}\nComponent'), { clearTimeout() {} });
+}
+
+function guardBefore(text, marker) {
+  const index = text.indexOf(marker);
+  assert.ok(index >= 0, 'missing marker ' + marker);
+  const pattern = /\bif\s*\(/g;
+  let last = -1, match;
+  while ((match = pattern.exec(text)) !== null && match.index < index) {
+    last = match.index + match[0].lastIndexOf('(');
+  }
+  assert.ok(last >= 0, 'missing guard before ' + marker);
+  let depth = 0, quote = '', end = -1;
+  for (let i = last; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) { quote = ''; }
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '(') { depth++; }
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) { end = i; break; }
+    }
+  }
+  assert.ok(end > last, 'unterminated guard before ' + marker);
+  assert.match(text.slice(end + 1), /^\s*\{/, 'guard must open a block before ' + marker);
+  return text.slice(last + 1, end).trim();
+}
+
+function verifyPlanHistoryMenu(shellSource = shell, panelSource = searchPanel) {
+  assert.match(panelSource, /@Prop(?:\s+@Watch\([^)]*\))?\s+historyOnly\s*:\s*boolean\s*=\s*false;/,
+    'MobileMessageSearch 应声明 historyOnly Prop');
+  const menu = memberMethod(shellSource, 'detailTitleBarContent');
+  const entryAt = menu.indexOf('this.openMessageSearch(true)');
+  assert.ok(entryAt >= 0, '右上更多菜单历史计划入口应调用 openMessageSearch(true)');
+  assert.equal(menu.match(/this\.openMessageSearch\(true\)/g).length, 1, '历史计划菜单入口应唯一');
+  const entryLead = menu.slice(Math.max(0, entryAt - 600), entryAt);
+  assert.match(entryLead, /label:\s*\$r\([^)]+\),[\s\S]*action:\s*\(\):\s*void\s*=>\s*\{[\s\S]*$/,
+    '历史计划入口应作为带标签的菜单项动作打开搜索');
+  const callAt = shellSource.indexOf('MobileMessageSearch({');
+  assert.ok(callAt >= 0, '找不到 MobileMessageSearch 渲染调用');
+  const wiring = shellSource.slice(callAt, callAt + 3500);
+  const historyProp = wiring.match(/\bhistoryOnly:\s*([^\n,]+)/);
+  assert.ok(historyProp, 'MobileShell 应传入 MobileMessageSearch 的 historyOnly Prop');
+  assert.match(historyProp[1], /this\.searchPlansOnly/, 'historyOnly 应绑定 searchPlansOnly');
+
+  const openSearch = memberMethod(shellSource, 'openMessageSearch');
+  const Shell = runInNewContext(stripTypeScriptTypes('class Shell {\n' + openSearch + '\n}\nShell'), {});
+  const ui = Object.assign(new Shell(), {
+    connectBusy: false, activeHostId: 'H', composerHost: 'H', sending: false, attachBusy: false,
+    detailOpen: true, notice: '旧提示', searchPlansOnly: false,
+    composerKey: 'S|H|1', connectGeneration: 2, composerSession: 'S', sessionCurrent: true,
+    cancelled: 0, sheets: [],
+    cancelSessionSearchTimers() { this.cancelled++; },
+    messageSessionCurrent() { return this.sessionCurrent; },
+    showSheet(name) { this.sheets.push(name); }
+  });
+  ui.sessionCurrent = false;
+  ui.openMessageSearch(true);
+  assert.equal(ui.sheets.length, 0, '非当前会话时不得打开独立历史计划');
+  assert.equal(ui.searchPlansOnly, false);
+  assert.equal(ui.cancelled, 0);
+  ui.sessionCurrent = true;
+  ui.openMessageSearch(true);
+  assert.equal(ui.searchPlansOnly, true, '历史计划入口应启用 searchPlansOnly');
+  assert.equal(ui.notice, '');
+  assert.equal(ui.cancelled, 1);
+  assert.deepEqual(ui.sheets, ['messageSearch']);
+  ui.openMessageSearch();
+  assert.equal(ui.searchPlansOnly, false, '普通搜索入口应退出独立历史计划模式');
+  assert.equal(ui.sheets.length, 2);
+  ui.openMessageSearch(false);
+  assert.equal(ui.searchPlansOnly, false);
+  ui.connectBusy = true;
+  ui.openMessageSearch(true);
+  assert.equal(ui.sheets.length, 3, '不可交互时不得打开搜索浮窗');
+
+  const buildAt = panelSource.indexOf('  build()');
+  assert.ok(buildAt >= 0, '找不到 MobileMessageSearch build');
+  const buildText = panelSource.slice(buildAt);
+  const historyCondition = guardBefore(buildText, 'MobilePlanHistory({');
+  const tabsCondition = guardBefore(buildText, 'this.ScopeTab(');
+  const conditionRoots = new Set();
+  for (const condition of [historyCondition, tabsCondition]) {
+    for (const match of condition.matchAll(/this\.([A-Za-z_$][\w$]*)\s*\(/g)) { conditionRoots.add(match[1]); }
+  }
+  const Search = compileClassMethods(panelSource, ['reset', 'showPlans', 'setScope', ...conditionRoots]);
+  const passed = (condition, context) =>
+    runInNewContext('(function(){ return (' + condition + '); })', {}).call(context);
+  const resetSearch = (currentConversation, historyOnly) => {
+    let focused = 0;
+    const instance = Object.assign(new Search(), {
+      currentConversation, historyOnly, page: '',
+      owner: 'O', active: true, archivedOnly: false, seedQuery: '',
+      planTitle: '旧标题', planHeight: 88, plans: false, localOnly: false, noIndex: false,
+      query: '旧查询', hits: [{ id: 'old' }], more: true, phase: 'ready',
+      pageStartIndex: 1, pageStartOffset: 2, nextIndex: 3, nextOffset: 4,
+      pageStack: [{ index: 0, offset: 0 }], cacheIndex: 0, cacheId: 'a', cacheSource: 'b', cacheMasked: 'c',
+      generation: 4, timer: -1, mounted: true, host: 7, selected: 'S',
+      hub: { terminalHostRevision: () => 7, snapshot: () => ({ selectedSessionId: 'S' }) },
+      getUIContext: () => ({ getFocusController: () => ({ clearFocus() { focused++; } }) })
+    });
+    instance.reset();
+    instance.focused = () => focused;
+    return instance;
+  };
+
+  const historyInChat = resetSearch(true, true);
+  assert.equal(passed(historyCondition, historyInChat), true, '独立历史计划模式在对话内应直接显示历史计划');
+  assert.equal(passed(tabsCondition, historyInChat), false, '独立历史计划模式应隐藏 ScopeTab');
+  assert.equal(historyInChat.query, '');
+  assert.equal(historyInChat.hits.length, 0);
+  assert.equal(historyInChat.page, '');
+  assert.equal(historyInChat.planTitle, '');
+  assert.equal(historyInChat.planHeight, 0);
+  historyInChat.showPlans();
+  assert.equal(historyInChat.plans, true);
+  historyInChat.setScope(false);
+  assert.equal(historyInChat.plans, true, '独立历史计划模式不能切回消息搜索');
+  assert.equal(historyInChat.localOnly, true, '独立历史计划模式不能切换搜索范围');
+
+  const normalInChat = resetSearch(true, false);
+  assert.equal(passed(historyCondition, normalInChat), false, '普通搜索模式不得自动进入历史计划');
+  assert.equal(passed(tabsCondition, normalInChat), true, '普通对话搜索应保留 ScopeTab');
+  normalInChat.showPlans();
+  assert.equal(passed(historyCondition, normalInChat), true, '普通模式仍可手动切换到计划标签');
+  assert.equal(normalInChat.plans, true);
+  normalInChat.setScope(true);
+  assert.equal(normalInChat.plans, false, '普通模式可从计划标签切回对话搜索');
+  normalInChat.page = 'planDocument';
+  assert.equal(passed(tabsCondition, normalInChat), false, '计划文档页应隐藏 ScopeTab');
+
+  const historyOutside = resetSearch(false, true);
+  assert.equal(passed(historyCondition, historyOutside), false, '独立历史计划模式只在对话内生效');
+  assert.equal(passed(tabsCondition, historyOutside), false, '对话外不应显示 ScopeTab');
+  assert.equal(historyOutside.localOnly, false);
+
+  historyInChat.historyOnly = false;
+  historyInChat.reset();
+  assert.equal(passed(historyCondition, historyInChat), false, '退出独立历史计划模式后恢复普通搜索');
+  assert.equal(passed(tabsCondition, historyInChat), true, '退出独立历史计划模式后恢复 ScopeTab');
 }
 
 function compile(service, wireSource, compactionSource, jsonSource) {
@@ -124,6 +307,39 @@ const NEW_MD = '# 同名计划\n\n新正文';
 const PTC_MD = '# PTC 计划\n\nPTC 正文';
 const PAGE2_MD = '# 第二页计划\n\n第二页正文';
 const PAGE2_OLD_MD = '# 第二页旧计划\n\n第二页旧正文';
+const APPROVED_TEXT = 'Plan approved — plan mode exited; carry out the plan starting with your next step.';
+const DISMISSED_TEXT = 'The user dismissed the plan review to reply in their own words; plan mode remains active.';
+const REVISION_TEXT = 'The user chose to keep planning; revise the plan and present it again.';
+const planTurnCall = (seq, callId, markdown, turn, extra = {}) => ev(seq, 'tool/call', {
+  name: 'exit_plan_mode', callId, arguments: JSON.stringify({ plan: markdown }), turn, ...extra
+});
+const planResult = (seq, callId, text, options = {}) => {
+  const {
+    turn = 1,
+    omitTurn = false,
+    role = 'tool',
+    kind = 'tool',
+    sourceCallId = callId,
+    includeSourceCallId = true,
+    includeToolCallId = true,
+    toolCallId = callId,
+    includeIsError = true,
+    isError = false,
+    content = [{ type: 'text', text }],
+    omitContent = false,
+    messageExtra = {},
+    dataExtra = {}
+  } = options;
+  const source = { kind };
+  if (includeSourceCallId) { source.callId = sourceCallId; }
+  const message = { role, source, ...messageExtra };
+  if (!omitContent) { message.content = content; }
+  if (includeToolCallId) { message.toolCallId = toolCallId; }
+  if (includeIsError) { message.isError = isError; }
+  const data = { message, ...dataExtra };
+  if (!omitTurn) { data.turn = turn; }
+  return ev(seq, 'tool/result', data);
+};
 
 const page1Records = [];
 for (let seq = 71; seq <= 100; seq++) {
@@ -240,7 +456,7 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
   const pageBlock = service.match(/export interface SessionPlanPage \{[\s\S]*?^\}/m);
   assert.ok(entryBlock, 'missing SessionPlanEntry interface');
   assert.ok(pageBlock, 'missing SessionPlanPage interface');
-  for (const field of ['callId: string;', 'title: string;', 'markdown: string;', 'seq: number;', 'time: number;']) {
+  for (const field of ['review?: string;', 'callId: string;', 'title: string;', 'markdown: string;', 'seq: number;', 'time: number;']) {
     assert.ok(entryBlock[0].includes(field), 'SessionPlanEntry missing ' + field);
   }
   for (const field of ['plans: SessionPlanEntry[];', 'throughSeq: number;', 'beforeSeq: number;', 'hasMore: boolean;']) {
@@ -285,6 +501,220 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
       plans: [], throughSeq: 100, beforeSeq: -1, hasMore: false
     });
     assert.equal(calls.length, 1);
+  }
+
+  // In-page plan review: only a same-page earlier top-level tool/call exit_plan_mode
+  // with callId + positive integer turn and a following strictly matching tool/result.
+  const readPlanRecords = async records => {
+    const cursor = records.reduce((max, record) => Math.max(max, record.event.seq), 0);
+    const { api } = autoFixture(Hub, () => okValue(records, cursor, false));
+    const page = await api.readPlanPage(SESSION, HOST);
+    assert.ok(page, 'review fixture page must load');
+    return page;
+  };
+  const reviewOf = (page, callId) => {
+    const entry = page.plans.find(plan => plan.callId === callId);
+    assert.ok(entry, 'missing plan entry ' + callId);
+    return entry.review;
+  };
+
+  // Same-title versions keep separate callId-bound reviews; approved/revision/discussed/undefined.
+  {
+    const page = await readPlanRecords([
+      planTurnCall(1, 'rev-approved', '# 同名计划\n\n批准版本', 1),
+      planResult(2, 'rev-approved', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(3, 'rev-discussed', '# 同名计划\n\n结束版本', 1),
+      planResult(4, 'rev-discussed', DISMISSED_TEXT, { turn: 1, includeToolCallId: false }),
+      planTurnCall(5, 'rev-revision', '# 同名计划\n\n修改版本', 2),
+      planResult(6, 'rev-revision', 'Error: ' + REVISION_TEXT, { turn: 2, isError: true }),
+      planTurnCall(7, 'rev-feedback', '# 同名计划\n\n反馈版本', 2),
+      planResult(8, 'rev-feedback', 'The user chose to keep planning; their feedback: 调整步骤',
+        { turn: 2, isError: true }),
+      planTurnCall(9, 'rev-missing', '# 同名计划\n\n缺结果版本', 3)
+    ]);
+    assert.equal(page.plans.length, 5);
+    assert.deepEqual(Array.from(page.plans, plan => [plan.callId, plan.review]), [
+      ['rev-missing', undefined],
+      ['rev-feedback', 'revision'],
+      ['rev-revision', 'revision'],
+      ['rev-discussed', 'discussed'],
+      ['rev-approved', 'approved']
+    ]);
+    assert.equal(new Set(page.plans.map(plan => plan.title)).size, 1, '同名版本都保留标题');
+    assert.equal(new Set(page.plans.map(plan => plan.markdown)).size, 5, '同名版本不得串审核');
+  }
+
+  // Cross-turn and cross-call results must not backfill another call.
+  {
+    const crossTurn = await readPlanRecords([
+      planTurnCall(11, 'cross-turn', '# 跨轮', 1),
+      planResult(12, 'cross-turn', APPROVED_TEXT, { turn: 2 })
+    ]);
+    assert.equal(reviewOf(crossTurn, 'cross-turn'), undefined, 'cross-turn result must not backfill');
+    const crossCall = await readPlanRecords([
+      planTurnCall(21, 'cross-a', '# 跨调用 A', 1),
+      planTurnCall(22, 'cross-b', '# 跨调用 B', 1),
+      planResult(23, 'cross-b', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(24, 'cross-c', '# 跨调用 C', 1),
+      planResult(25, 'cross-c', APPROVED_TEXT, { turn: 1, sourceCallId: 'call-other' }),
+      planTurnCall(26, 'cross-d', '# 跨调用 D', 1),
+      planResult(27, 'cross-d', APPROVED_TEXT, { turn: 1, toolCallId: 'call-other' })
+    ]);
+    assert.equal(reviewOf(crossCall, 'cross-a'), undefined, '相邻调用不得吞别调用结果');
+    assert.equal(reviewOf(crossCall, 'cross-b'), 'approved');
+    assert.equal(reviewOf(crossCall, 'cross-c'), undefined, '未知 source.callId 不得回填');
+    assert.equal(reviewOf(crossCall, 'cross-d'), undefined, 'toolCallId 不一致不得回填');
+  }
+
+  // Out-of-order result before call and missing result stay undefined.
+  {
+    const page = await readPlanRecords([
+      planResult(31, 'out-of-order', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(32, 'out-of-order', '# 乱序', 1),
+      planTurnCall(33, 'no-result', '# 缺结果', 1)
+    ]);
+    assert.equal(reviewOf(page, 'out-of-order'), undefined, '先到的结果不得回填');
+    assert.equal(reviewOf(page, 'no-result'), undefined, '缺结果保持 undefined');
+  }
+
+  // Nested calls, nested results and PTC dispatch plans are not top-level tool/call.
+  {
+    const page = await readPlanRecords([
+      planTurnCall(41, 'nested-call', '# 嵌套调用', 1, { parentCallId: 'parent' }),
+      planResult(42, 'nested-call', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(43, 'nested-result', '# 嵌套结果', 1),
+      planResult(44, 'nested-result', APPROVED_TEXT, { turn: 1, dataExtra: { parentCallId: 'parent' } }),
+      ptcStart(45, 'ptc-plan', '# PTC 审核计划'),
+      planResult(46, 'ptc-plan', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(47, 'top-level', '# 顶级', 1),
+      planResult(48, 'top-level', APPROVED_TEXT, { turn: 1 })
+    ]);
+    assert.equal(reviewOf(page, 'nested-call'), undefined, '嵌套调用不得参与页内审核');
+    assert.equal(reviewOf(page, 'nested-result'), undefined, '嵌套结果不得回填');
+    assert.equal(reviewOf(page, 'ptc-plan'), undefined, 'PTC 计划不得参与顶级审核');
+    assert.equal(reviewOf(page, 'top-level'), 'approved', '顶级配对仍应回填');
+  }
+
+  // Failed/success-mismatched/fake approvals and non-standard revision text stay undefined.
+  {
+    const page = await readPlanRecords([
+      planTurnCall(45, 'conflicting', '# 结果与错误码冲突', 1),
+      planResult(46, 'conflicting', REVISION_TEXT,
+        { turn: 1, isError: true, dataExtra: { error: {code:'PLAN_REVIEW_INTERRUPTED'} } }),
+      planTurnCall(47, 'confirmed', '# 有错误码的修改意见', 1),
+      planResult(48, 'confirmed', REVISION_TEXT,
+        { turn: 1, isError: true, dataExtra: { error: {code:'PLAN_REVISION_REQUESTED'} } }),
+      planTurnCall(51, 'failed-approved', '# 失败伪批准', 1),
+      planResult(52, 'failed-approved', APPROVED_TEXT, { turn: 1, isError: true }),
+      planTurnCall(53, 'failed-discussed', '# 失败伪结束', 1),
+      planResult(54, 'failed-discussed', DISMISSED_TEXT, { turn: 1, isError: true }),
+      planTurnCall(55, 'missing-flag', '# 缺少失败标志', 1),
+      planResult(56, 'missing-flag', APPROVED_TEXT, { turn: 1, includeIsError: false }),
+      planTurnCall(57, 'error-meta', '# 错误元数据', 1),
+      planResult(58, 'error-meta', APPROVED_TEXT,
+        { turn: 1, isError: false, dataExtra: { error: { code: 'PLAN_REVIEW_INTERRUPTED' } } }),
+      planTurnCall(59, 'failed-revision', '# 失败修改', 1),
+      planResult(60, 'failed-revision', REVISION_TEXT, { turn: 1, isError: true }),
+      planTurnCall(61, 'success-revision', '# 成功伪修改', 1),
+      planResult(62, 'success-revision', REVISION_TEXT, { turn: 1, isError: false }),
+      planTurnCall(63, 'short-revision', '# 非标准修改', 1),
+      planResult(64, 'short-revision', 'Error: The user chose to keep planning.', { turn: 1, isError: true })
+    ]);
+    for (const callId of ['failed-approved', 'failed-discussed', 'missing-flag', 'error-meta',
+      'success-revision', 'short-revision']) {
+      assert.equal(reviewOf(page, callId), undefined, '失败或非标准结果不得回填: ' + callId);
+    }
+    assert.equal(reviewOf(page, 'failed-revision'), 'revision');
+    assert.equal(reviewOf(page, 'confirmed'), 'revision');
+    assert.equal(reviewOf(page, 'conflicting'), undefined);
+  }
+
+  // Call turn must be a positive safe integer and result turn must match it.
+  {
+    const page = await readPlanRecords([
+      planTurnCall(71, 'turn-zero', '# 零轮', 0),
+      planResult(72, 'turn-zero', APPROVED_TEXT, { turn: 0 }),
+      planTurnCall(73, 'turn-negative', '# 负轮', -1),
+      planResult(74, 'turn-negative', APPROVED_TEXT, { turn: -1 }),
+      planTurnCall(75, 'turn-fraction', '# 小数轮', 1.5),
+      planResult(76, 'turn-fraction', APPROVED_TEXT, { turn: 1.5 }),
+      ev(77, 'tool/call', {
+        name: 'exit_plan_mode', callId: 'turn-missing', arguments: JSON.stringify({ plan: '# 缺轮' })
+      }),
+      planResult(78, 'turn-missing', APPROVED_TEXT, { turn: 1 }),
+      ev(79, 'tool/call', {
+        name: 'exit_plan_mode', callId: 'turn-string', arguments: JSON.stringify({ plan: '# 字符串轮' }),
+        turn: '1'
+      }),
+      planResult(80, 'turn-string', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(81, 'ok-after-bad-turn', '# 正常轮', 1),
+      planResult(82, 'ok-after-bad-turn', APPROVED_TEXT, { turn: 1 })
+    ]);
+    for (const callId of ['turn-zero', 'turn-negative', 'turn-fraction', 'turn-missing', 'turn-string']) {
+      assert.equal(reviewOf(page, callId), undefined, '非法调用轮次不得回填: ' + callId);
+    }
+    assert.equal(reviewOf(page, 'ok-after-bad-turn'), 'approved');
+  }
+
+  // Message role/source/toolCallId/content must match the strict result shape.
+  {
+    const page = await readPlanRecords([
+      planTurnCall(91, 'bad-role', '# 角色错误', 1),
+      planResult(92, 'bad-role', APPROVED_TEXT, { turn: 1, role: 'assistant' }),
+      planTurnCall(93, 'bad-kind', '# 来源错误', 1),
+      planResult(94, 'bad-kind', APPROVED_TEXT, { turn: 1, kind: 'user' }),
+      planTurnCall(95, 'missing-source-id', '# 缺来源ID', 1),
+      planResult(96, 'missing-source-id', APPROVED_TEXT, { turn: 1, includeSourceCallId: false }),
+      planTurnCall(97, 'missing-content', '# 缺内容', 1),
+      planResult(98, 'missing-content', '', { turn: 1, omitContent: true }),
+      planTurnCall(99, 'empty-content', '# 空内容', 1),
+      planResult(100, 'empty-content', '', { turn: 1, content: [] }),
+      planTurnCall(101, 'two-blocks', '# 双文本块', 1),
+      planResult(102, 'two-blocks', '', {
+        turn: 1, content: [{ type: 'text', text: APPROVED_TEXT }, { type: 'text', text: 'extra' }]
+      }),
+      planTurnCall(103, 'non-text', '# 非文本块', 1),
+      planResult(104, 'non-text', '', { turn: 1, content: [{ type: 'json', text: APPROVED_TEXT }] }),
+      planTurnCall(105, 'padded-text', '# 多余空白', 1),
+      planResult(106, 'padded-text', APPROVED_TEXT + '\n', { turn: 1 }),
+      planTurnCall(107, 'wrong-text', '# 错误文案', 1),
+      planResult(108, 'wrong-text', 'Plan approved', { turn: 1 }),
+      planTurnCall(109, 'data-call-mismatch', '# 回执调用ID错', 1),
+      planResult(110, 'data-call-mismatch', APPROVED_TEXT, { turn: 1, dataExtra: { callId: 'other' } }),
+      planTurnCall(111, 'missing-turn-result', '# 缺结果轮', 1),
+      planResult(112, 'missing-turn-result', APPROVED_TEXT, { turn: 1, omitTurn: true }),
+      planTurnCall(113, 'valid-after-bad', '# 后续正常', 1),
+      planResult(114, 'valid-after-bad', APPROVED_TEXT, { turn: 1 })
+    ]);
+    for (const callId of ['bad-role', 'bad-kind', 'missing-source-id', 'missing-content',
+      'empty-content', 'two-blocks', 'non-text', 'padded-text', 'wrong-text',
+      'data-call-mismatch', 'missing-turn-result']) {
+      assert.equal(reviewOf(page, callId), undefined, '畸形回执不得回填: ' + callId);
+    }
+    assert.equal(reviewOf(page, 'valid-after-bad'), 'approved');
+  }
+
+  // Same-page only: a result on a newer page must not backfill a call on an older page.
+  {
+    const olderRecords = [
+      planTurnCall(11, 'cross-page', '# 跨页计划', 1)
+    ];
+    const newerRecords = [
+      planResult(21, 'cross-page', APPROVED_TEXT, { turn: 1 })
+    ];
+    const { api, calls } = autoFixture(Hub, (endpoint) => {
+      if (endpoint === 'session/events') {
+        return okValue(newerRecords, 30, true);
+      }
+      return okValue(olderRecords, 30, false);
+    });
+    const first = await api.readPlanPage(SESSION, HOST);
+    assert.ok(first);
+    assert.equal(first.plans.length, 0, '结果页没有计划调用');
+    const second = await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq);
+    assert.ok(second);
+    assert.equal(reviewOf(second, 'cross-page'), undefined, '跨页回执不得回填');
+    assert.equal(calls.length, 2);
   }
 
   // Invalid arguments / stale initial ownership never issue a request.
@@ -430,7 +860,7 @@ async function verifyPlanList() {
     readPlanPage(...args) { calls.push(args); return responses.shift(); }
   };
   const ui = runInNewContext(stripTypeScriptTypes(body+'} new MobilePlanHistory()'), {
-    SessionHub: { shared: () => client }, formatDate:()=> 'date', formatClock:()=> 'time'
+    SessionHub: { shared: () => client }, getContext:()=>({}), $r:key=>key, localized:(_,id)=>id, formatDate:()=> 'date', formatClock:()=> 'time'
   });
   const plan = (callId,seq) => ({callId, title:'同名', markdown:'正文'+seq, seq,time:seq});
   const page = (beforeSeq,plans=[],hasMore=true) => ({throughSeq:100,beforeSeq,plans,hasMore});
@@ -454,6 +884,14 @@ async function verifyPlanList() {
   assert.equal(ui.dateLabel(ui.plans[0]),'已批准  ·  date  time');
   assert.equal(ui.dateLabel(ui.plans[1]),'已修改  ·  date  time');
   assert.equal(ui.dateLabel(plan('unknown',12)),'date  time');
+  assert.equal(ui.dateLabel({...plan('deep',9),review:'approved'}),'app.string.mobile_plan_approved  ·  date  time');
+  assert.equal(ui.dateLabel({...plan('deep',9),review:'revision'}),'app.string.mobile_revision_requested  ·  date  time');
+  assert.equal(ui.dateLabel({...ui.plans[0],review:'revision'}),'已批准  ·  date  time');
+  ui.syncHeight();
+  const withTabs = ui.planHeight;
+  ui.historyOnly = true;
+  ui.syncHeight();
+  assert.ok(ui.planHeight > 0 && ui.planHeight < withTabs);
   ui.openPlan(ui.plans[1]);
   assert.equal(ui.page,'planDocument');
   assert.equal(ui.selected.markdown,'正文55');
@@ -468,6 +906,7 @@ async function verifyPlanList() {
 }
 await verifyPlanList();
 await verify();
+verifyPlanHistoryMenu();
 
 if (process.argv.includes('--self-test')) {
   const mutations = [
@@ -501,7 +940,7 @@ if (process.argv.includes('--self-test')) {
       "if (getString(record, 'type') !== 'event') {\n          return undefined;\n        }",
       'if (false) {\n          return undefined;\n        }'],
     ['submittedPlanOf data dropped', 'hub',
-      "submittedPlanOf(eventType, getRecord(event, 'data'))",
+      'submittedPlanOf(eventType, data)',
       'submittedPlanOf(eventType, undefined)'],
     ['hasMore zero oldest guard dropped', 'hub',
       'if (hasMore && oldestSeq <= 0) {\n        return undefined;\n      }',
@@ -511,8 +950,78 @@ if (process.argv.includes('--self-test')) {
       "export type { SessionPlanEntry } from './store/SessionHub';"],
     ['SessionPlanEntry markdown contract changed', 'hub',
       '  markdown: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划',
-      '  markdown?: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划']
+      '  markdown?: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划'],
+    ['legacy readPlanPage without page review rejected', 'hub',
+      "        if (eventType === 'tool/result' && pendingPlans.size > 0) {\n          matchPlanReview(pendingPlans, data);\n          continue;\n        }",
+      "        if (false) {\n          matchPlanReview(pendingPlans, data);\n          continue;\n        }"],
+    ['SessionPlanEntry review contract changed', 'hub',
+      '  review?: string;\n  callId: string;',
+      '  callId: string;'],
+    ['top-level plan call guard dropped', 'hub',
+      "eventType === 'tool/call' && getField(data, 'parentCallId') === undefined &&",
+      "eventType === 'tool/call' &&"],
+    ['positive integer call turn check dropped', 'hub',
+      'turn !== undefined && Number.isSafeInteger(turn) && turn > 0) {',
+      'turn !== undefined) {'],
+    ['result turn must match call turn', 'hub',
+      "if (!call || getNumber(data, 'turn') !== call.turn || getField(data, 'parentCallId') !== undefined ||",
+      "if (!call || getField(data, 'parentCallId') !== undefined ||"],
+    ['nested result parent guard dropped', 'hub',
+      "getNumber(data, 'turn') !== call.turn || getField(data, 'parentCallId') !== undefined ||",
+      "getNumber(data, 'turn') !== call.turn ||"],
+    ['tool source kind guard dropped', 'hub',
+      "getString(source, 'kind') !== 'tool' ||",
+      'false ||'],
+    ['tool message role guard dropped', 'hub',
+      "getString(message, 'role') !== 'tool' ||",
+      'false ||'],
+    ['result toolCallId mismatch accepted', 'hub',
+      "(getField(message, 'toolCallId') !== undefined && getString(message, 'toolCallId') !== callId) ||",
+      'false ||'],
+    ['result matched to wrong pending call', 'hub',
+      'const call = calls.get(callId);',
+      'const call = calls.values().next().value;'],
+    ['single text content block guard dropped', 'hub',
+      "if (!blocks || blocks.length !== 1 || getString(blocks[0], 'type') !== 'text') { return; }",
+      "if (!blocks || blocks.length < 1 || getString(blocks[0], 'type') !== 'text') { return; }"],
+    ['content text type guard dropped', 'hub',
+      "getString(blocks[0], 'type') !== 'text'",
+      'false'],
+    ['isError guard ignored', 'hub',
+      "const failed = getBoolean(message, 'isError');",
+      'const failed = false;'],
+    ['result error metadata guard dropped', 'hub',
+      "} else if (failed === false && getField(data, 'error') === undefined) {",
+      '} else if (failed === false) {'],
+    ['failed revision prefix guard accepts any failure', 'hub',
+      'if (failed === true && /^(?:Error: )?The user chose to keep planning;/.test(text)) {',
+      'if (failed === true) {'],
+    ['approved result text exact match weakened', 'hub',
+      "if (text === 'Plan approved — plan mode exited; carry out the plan starting with your next step.') {",
+      "if (text.includes('Plan approved')) {"],
+    ['approved review mapping changed', 'hub',
+      "call.plan.review = 'approved';",
+      "call.plan.review = 'discussed';"],
+    ['discussed review mapping changed', 'hub',
+      "call.plan.review = 'discussed';",
+      "call.plan.review = 'approved';"],
+    ['revision review mapping changed', 'hub',
+      "call.plan.review = 'revision';",
+      "call.plan.review = 'approved';"]
   ];
+  {
+    const menuAnchor = 'this.openMessageSearch(true)';
+    assert.ok(shell.includes(menuAnchor), 'mutation anchor missing: plan history menu');
+    assert.throws(() => verifyPlanHistoryMenu(shell.replace(menuAnchor, 'this.openMessageSearch(false)')),
+      { name: 'AssertionError' }, 'plan history menu entry');
+    const buildAt = searchPanel.indexOf('  build()');
+    const tabsCondition = guardBefore(searchPanel.slice(buildAt), 'this.ScopeTab(');
+    const at = searchPanel.indexOf(tabsCondition, buildAt);
+    assert.ok(at >= 0, 'mutation anchor missing: scope tab guard');
+    const mutatedPanel = searchPanel.slice(0, at) + 'true' + searchPanel.slice(at + tabsCondition.length);
+    assert.throws(() => verifyPlanHistoryMenu(shell, mutatedPanel),
+      { name: 'AssertionError' }, 'history-only scope tabs');
+  }
   for (const [name, target, from, to] of mutations) {
     const source = target === 'hub' ? hub : entry;
     assert.ok(source.includes(from), 'mutation anchor missing: ' + name);

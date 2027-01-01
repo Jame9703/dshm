@@ -2,7 +2,7 @@
 import { curves } from '@kit.ArkUI';
 import { SessionHub, formatDate, formatClock } from 'appstate';
 import type { SessionPlanEntry, SessionPlanPage, TrajectoryItem } from 'appstate';
-import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { actionButtonMaterial, immersiveMaterialSupported, localized } from 'platform';
 import { Light, accentTint } from './MobileTheme';
 import { MobilePlanPreview } from './MobilePlanPreview';
 import { MobileSheetActions } from './MobileSheetActions';
@@ -17,6 +17,7 @@ export struct MobilePlanHistory {
   @Link @Watch('syncHeight') page: string;
   @Link planHeight: number;
   @Link planTitle: string;
+  @Prop @Watch('syncHeight') historyOnly: boolean = false;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
   @Prop bodySize: number = 15;
@@ -39,6 +40,11 @@ export struct MobilePlanHistory {
     if (!this.mounted || !this.active) { return; }
     if (this.page === 'planDocument') {
       this.planHeight = this.finding ? 0 : 90 + Math.max(64, this.documentHeight);
+    } else if (this.historyOnly) {
+      // 独立历史页没有搜索标签行，只保留上下内边距，少量计划按实际行数收紧。
+      const rows: number = this.plans.length;
+      this.planHeight = 22 + (rows > 0 ? rows * 71 : 88) + (this.hasMore ? 68 : 0) +
+        (this.skipped && rows > 0 ? 30 : 0);
     } else {
       // 标签行、间距和底部安全留白，短列表随内容收紧。
       this.planHeight = 68 + Math.max(88, this.plans.length * 71) + (this.hasMore ? 68 : 0) +
@@ -131,8 +137,7 @@ export struct MobilePlanHistory {
     this.page = 'planDocument';
   }
 
-  // The history endpoint lists submissions only. Use confirmed outcomes from
-  // the same conversation, never infer approval from titles or list position.
+  // Prefer the live trajectory when it contains the exact same submission.
   private matchOutcomes(plans: SessionPlanEntry[]): void {
     const byCall = new Map<string, SessionPlanEntry>();
     for (const plan of plans) { byCall.set(plan.callId, plan); }
@@ -146,7 +151,12 @@ export struct MobilePlanHistory {
   }
 
   private dateLabel(plan: SessionPlanEntry): string {
-    const status = this.outcomes.get(plan.callId);
+    let status = this.outcomes.get(plan.callId);
+    if (!status && plan.review) {
+      if (plan.review === 'approved') { status = localized(getContext(this), $r('app.string.mobile_plan_approved')); }
+      if (plan.review === 'revision') { status = localized(getContext(this), $r('app.string.mobile_revision_requested')); }
+      if (plan.review === 'discussed') { status = localized(getContext(this), $r('app.string.mobile_plan_discussed')); }
+    }
     const date = formatDate(plan.time) + '  ' + formatClock(plan.time);
     return status ? status + '  ·  ' + date : date;
   }

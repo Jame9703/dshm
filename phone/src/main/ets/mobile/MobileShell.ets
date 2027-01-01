@@ -1272,6 +1272,7 @@ export struct MobileShell {
   @State private panelPage: string = '';
   @State private searchPlanTitle: string = '';
   @State private searchPlanHeight: number = 0;
+  @State private searchPlansOnly: boolean = false;
   @State private fileToolsHeight: number = 0;
   @State private terminalOptionsHeight: number = 0;
   private turnPanelGeneration: number = -1;
@@ -9069,6 +9070,7 @@ export struct MobileShell {
     this.planPreviewTitle = '';
     this.searchPlanTitle = '';
     this.searchPlanHeight = 0;
+    this.searchPlansOnly = false;
     this.planPreviewMarkdown = '';
     this.planPreviewBodyHeight = 0;
     this.planPreviewFinding = false;
@@ -9336,7 +9338,8 @@ export struct MobileShell {
     }
     if (this.sheet === 'messageSearch') {
       if (this.panelPage === 'planDocument') { return maskedDisplay(this.searchPlanTitle); }
-      return localized(getContext(this), $r('app.string.mobile_message_search_title'));
+      return localized(getContext(this), this.searchPlansOnly ? $r('app.string.mobile_plan_history_title')
+        : $r('app.string.mobile_message_search_title'));
     }
     if (this.sheet === 'sessionSchedule') {
       if (this.panelPage === 'scheduleDetail') {
@@ -13163,6 +13166,12 @@ export struct MobileShell {
     return $r('app.string.mobile_goal_pause');
   }
 
+  private goalBarDetail(): string {
+    if (this.snap.goalPhase !== 'blocked') { return this.snap.goalText; }
+    const reason = maskedDisplay(this.snap.goalBlockedReason).replace(/\s+/g, ' ').trim();
+    return reason || this.snap.goalText;
+  }
+
   private goalBarStateLabel(): Resource {
     return this.goalExhausted() ? $r('app.string.mobile_goal_limit_reached') : this.goalStateLabel();
   }
@@ -14067,12 +14076,16 @@ export struct MobileShell {
     return true;
   }
 
-  private openMessageSearch(): void {
+  private openMessageSearch(historyOnly: boolean = false): void {
     if (this.connectBusy || this.activeHostId !== this.composerHost || this.sending || this.attachBusy) {
+      return;
+    }
+    if (historyOnly && !this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
     this.notice = '';
     this.cancelSessionSearchTimers();
+    this.searchPlansOnly = historyOnly;
     this.showSheet('messageSearch');
   }
 
@@ -17338,6 +17351,17 @@ export struct MobileShell {
     return item.questions[0].detail;
   }
 
+  /** 审核全文标题：只取首行一级标题交给预览去重；空或异常返回空串以保留原文与回退标题。 */
+  private reviewPlanTitle(): string {
+    const markdown: string = this.pendingReviewText();
+    if (!markdown.startsWith('# ')) { return ''; }
+    const end: number = markdown.indexOf('\n');
+    const line: string = (end < 0 ? markdown : markdown.substring(0, end)).replace(/\r$/, '');
+    const title: string = line.substring(2).trim();
+    if (title.length === 0 || /[\u0000-\u001f\u007f]/.test(title)) { return ''; }
+    return title;
+  }
+
   /** 计划预览正文之外的固定高度：Scroll 上下内边距 12、间距 10、底部按钮栏 44/56、下边距 12。 */
   private planPreviewChrome(): number {
     return 34 + (this.materialSupported ? 56 : 44);
@@ -17532,11 +17556,16 @@ export struct MobileShell {
       Row({ space: 8 }) {
         if (this.pendingReviewText().length > 0) {
           WebUiIcon({ glyph: WebUiGlyph.PLAN, iconSize: 19, color: Light.ACCENT })
-          Text(this.reviewingPlan() ? $r('app.string.mobile_plan_full_title') : $r('app.string.mobile_plan_review'))
+          Text(this.reviewingPlan()
+            ? maskedDisplay(this.reviewPlanTitle()) || localized(getContext(this), $r('app.string.mobile_plan_full_title'))
+            : localized(getContext(this), $r('app.string.mobile_plan_review')))
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(Light.TEXT)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
           if (this.reviewingPlan()) {
             this.ReviewControl(this.pendingSheetKey, 'back', $r('app.string.mobile_plan_back_review'))
           } else {
@@ -17579,6 +17608,7 @@ export struct MobileShell {
         if (this.reviewingPlan()) {
           MobilePlanPreview({
             markdown: this.pendingReviewText(),
+            headerTitle: this.reviewPlanTitle(),
             bodyFamily: this.chatTextFamily,
             codeFamily: this.chatCodeFamily,
             bodySize: this.chatBodyFontSize,
@@ -21853,6 +21883,9 @@ export struct MobileShell {
   /** 标题、返回键和菜单交给目的页，分别参与系统导航转场。 */
   private detailTitleBarContent(): TitleBarContentOptions {
     const items: HdsNavigationMenuItemOptions[] = [];
+    const menuOwner: string = this.composerKey;
+    const menuGeneration: number = this.connectGeneration;
+    const menuSession: string = this.composerSession;
     if (this.snap.running && !this.snap.subagentReadOnly) {
       items.push({
         content: {
@@ -21922,6 +21955,22 @@ export struct MobileShell {
         action: (): void => { this.openMessageSearch(); }
       }
     });
+    if (this.detailOpen && menuSession.length > 0 && this.composerSession === menuSession &&
+      this.snap.selectedSessionId === menuSession && this.activeHostId === this.composerHost) {
+      items.push({
+        content: {
+          icon: new SymbolGlyphModifier($r('sys.symbol.clock')).fontColor([Light.ICON]),
+          label: $r('app.string.mobile_plan_history_title'),
+          action: (): void => {
+            if (this.composerSession !== menuSession || this.snap.selectedSessionId !== menuSession ||
+              !this.messageSessionCurrent(menuOwner, menuGeneration)) {
+              return;
+            }
+            this.openMessageSearch(true);
+          }
+        }
+      });
+    }
     if (!this.snap.subagentParentId && this.selectedSession() !== undefined) {
       if (!this.selectedSession()?.origin && !this.selectedSession()?.parentSessionId &&
         !this.snap.archivedSessionIds.includes(this.snap.selectedSessionId)) {
@@ -22643,7 +22692,7 @@ export struct MobileShell {
                   .accessibilityText($r('app.string.mobile_goal_progress_aria',
                     this.snap.goalRoundsStarted, this.snap.goalMaxRounds))
               }
-              Text(this.snap.goalText)
+              Text(this.goalBarDetail())
                 .fontSize(13)
                 .fontColor(Light.TEXT_SECONDARY)
                 .maxLines(1)
@@ -32520,6 +32569,7 @@ export struct MobileShell {
             this.snap.sessionActionHost, this.snap.subagentParentId, this.snap.subagentMode]),
           seedQuery: this.detailOpen ? '' : this.sessionQuery,
           currentConversation: this.detailOpen,
+          historyOnly: this.searchPlansOnly,
           archivedOnly: this.showArchived,
           onLocate: (sessionId: string, messageId: string, offset: number): void => {
             this.locateMessage(sessionId, messageId, offset);
