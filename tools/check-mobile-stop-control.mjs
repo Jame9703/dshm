@@ -129,7 +129,7 @@ async function verify(page, service) {
   assert.match(send, /if \(this.running\) \{[\s\S]*?this.composerExpanded && this.ready && !this.pausing[\s\S]*?mobile-chat-busy-send[\s\S]*?} else \{\s*Button[\s\S]*?sys.symbol.arrow_up/);
   assert.ok(send.includes('mobile_queue_steer') && send.includes('mobile_busy_queue'));
   assert.ok(button.includes('.systemMaterial(actionButtonMaterial(this.systemAccentTint()))'));
-  assert.equal(button.split('.width(4).height(16).borderRadius(2)').length - 1,2);
+  assert.equal(button.split('Column().width(16).height(16).borderRadius(4).backgroundColor(Color.White)').length - 1,1);
   assert.ok(button.includes('.width(40).height(40)') && button.includes('mobile_pause_generation'));
   assert.ok(!button.includes('sendDraft') && !button.includes('stop_circle'));
 
@@ -327,7 +327,8 @@ if (process.argv.includes('--self-test')) {
   for (const [from,to] of [['running: this.snap.running,\n            pausing: this.stopPending,','running: false,'],
     ['if (this.composerExpanded && this.ready && !this.pausing)', 'if (true)'],
     ['this.stopPending || !this.messageSessionCurrent','!this.messageSessionCurrent'],
-    ['latest.visibleCompletedTurn !== completed','false'], ['.onClick(this.stopHandler())','']]) {
+    ['latest.visibleCompletedTurn !== completed','false'], ['.onClick(this.stopHandler())',''],
+    ['.width(16).height(16).borderRadius(4).backgroundColor(Color.White)','.width(16).height(16).backgroundColor(Color.White)']]) {
     await assert.rejects(verify(shell.replace(from,to),hub),assert.AssertionError);
   }
   await assert.rejects(verify(shell.replace('this.sessionInput.text.length || this.sessionInput.restoredNeedsAttachments', 'this.sessionInput.restoredNeedsAttachments'),hub),assert.AssertionError);

@@ -23654,10 +23654,7 @@ export struct MobileShell {
         if (this.stopPending) {
           LoadingProgress().width(19).height(19).color(Color.White)
         } else {
-          Row({ space: 5 }) {
-            Column().width(4).height(16).borderRadius(2).backgroundColor(Color.White)
-            Column().width(4).height(16).borderRadius(2).backgroundColor(Color.White)
-          }
+          Column().width(16).height(16).borderRadius(4).backgroundColor(Color.White)
         }
       }
       .id('mobile-chat-stop-turn')
