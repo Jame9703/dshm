@@ -1218,8 +1218,10 @@ struct StaticFileView {
       .databaseAccess(false)
       .geolocationAccess(false)
       .multiWindowAccess(false)
-      .imageAccess(false)
-      .onlineImageAccess(false)
+      .imageAccess(this.documentText.includes('<img src="data:image/'))
+      // ArkWeb also blocks inline data images with this switch off. Requests remain
+      // offline through blockNetwork and the rebuilt document's data-only image CSP.
+      .onlineImageAccess(this.documentText.includes('<img src="data:image/'))
       .blockNetwork(true)
       .mixedMode(MixedMode.None)
       .darkMode(WebDarkMode.Auto)

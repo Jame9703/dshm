@@ -14,6 +14,7 @@ import type { WorkspaceBytesWire, WorkspaceListingProjection } from '../model/Wi
 const PAGE_LINES: number = 120;
 const CONTEXT_LINES: number = 8;
 const ATTACHMENT_PAGE_LINES: number = 1000;
+const HTML_PREVIEW_MAX_BYTES: number = 48000;
 const FILE_CHANGED: string = '文件已变更或无法校验路径，请刷新后重新选择。';
 const BAD_LIST: string = '无法核对目录内容，请刷新后重试。';
 const BAD_LINK: string = '只能定位当前会话工作区内的普通文件。';
@@ -459,6 +460,11 @@ export class WorkspaceFileBrowser {
       if (!this.valid() || serial !== this.previewRead) { return; }
       if ((paging && expected.version !== this.previewVersion) || !this.listed(path, name)) {
         throw new Error(FILE_CHANGED);
+      }
+      // 手机首次打开完整小 HTML 时与附件同样按 1000 行读取首屏，避免 121–1000 行文档被截断而退回源码。
+      if (this.tablePreview && !paging && line === 1 && /\.html?$/i.test(name) &&
+        expected.bytes > 0 && expected.bytes <= HTML_PREVIEW_MAX_BYTES) {
+        limit = ATTACHMENT_PAGE_LINES;
       }
       // Preserve the paged raw reader for UTF-8. A BOM-encoded table can fail the
       // Host text check; only offer the byte reader after stat and scope checks.

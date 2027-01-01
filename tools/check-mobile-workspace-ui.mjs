@@ -6,6 +6,40 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const read = n => readFileSync(new URL('../phone/src/main/ets/mobile/' + n + '.ets', import.meta.url), 'utf8');
+const utilContext = () => ({
+  util: {
+    Base64Helper: class {
+      decodeSync(text) {
+        if (typeof text !== 'string' || text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) {
+          throw new Error('decodeSync: invalid base64');
+        }
+        return new Uint8Array(Buffer.from(text, 'base64'));
+      }
+    }
+  }
+});
+const stripModule = source => source.replace(/^import .*$/gm, '').replaceAll('export ', '');
+function compileStaticHtml(source = read('MobileStaticHtml'), image = read('MobileHtmlImage')) {
+  const code = stripModule(image) + '\n' + stripModule(source) + '\n({ staticHtmlDocument, inlineImagePixels })';
+  return runInNewContext(stripTypeScriptTypes(code), utilContext());
+}
+const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const JPEG_1X1 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function pngBase64(width, height, dataLength = 1) {
+  const u32 = n => Buffer.from([n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255]);
+  const ihdr = Buffer.concat([u32(13), Buffer.from('IHDR'), u32(width), u32(height), Buffer.from([8, 6, 0, 0, 0, 0, 0, 0, 0])]);
+  const idat = Buffer.concat([u32(dataLength), Buffer.from('IDAT'), Buffer.alloc(dataLength), Buffer.alloc(4)]);
+  const iend = Buffer.concat([u32(0), Buffer.from('IEND'), Buffer.alloc(4)]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), ihdr, idat, iend]).toString('base64');
+}
+function badPadding(base64) {
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  if (!padding) throw new Error('missing padding');
+  const index = base64.length - padding - 1;
+  const value = B64_ALPHABET.indexOf(base64[index]);
+  return base64.slice(0, index) + B64_ALPHABET[value + 1] + base64.slice(index + 1);
+}
 const shell = read('MobileShell');
 const page = read('MobileWorkspace');
 const usage = read('MobileReplyUsage');
@@ -28,7 +62,7 @@ function checkFind(reader) {
   ].join('\n');
   const { Reader, findFileMatches: find } = runInNewContext(stripTypeScriptTypes(code), {
     PreviewKind: { TEXT:'text', CODE:'code', MARKDOWN:'markdown' },
-    staticHtmlDocument: runInNewContext(stripTypeScriptTypes(read('MobileStaticHtml').replaceAll('export ','') + '\nstaticHtmlDocument')),
+    staticHtmlDocument: compileStaticHtml().staticHtmlDocument,
     FileFocusCallback: class { constructor(fn) { frames.push(fn); } }, ScrollAlign: { CENTER: 'center' },
     setTimeout: fn => { timers.set(++serial, fn); return serial; },
     clearTimeout: id => timers.delete(id)
@@ -404,10 +438,10 @@ async function check(source) {
   assert.match(page,/LazyForEach\(this\.rows,/);
 }
 
-function checkStaticHtml(reader, source) {
+function checkStaticHtml(reader, source, image = read('MobileHtmlImage')) {
   assert.doesNotMatch(reader,/this\.ReaderAction\(this\.markdown \?/);
   assert.ok(reader.includes("this.ReaderAction($r('app.string.mobile_files_markdown')"));
-  const doc = runInNewContext(stripTypeScriptTypes(source.replaceAll('export ', '') + '\nstaticHtmlDocument'));
+  const { staticHtmlDocument: doc, inlineImagePixels } = compileStaticHtml(source, image);
   const body = doc('<!doctype html><title>PrivateTitle</title><style>.card{color:#123}</style>' +
     '<div class="card" style="padding:12px" onclick="bad()">A &amp; B</div>' +
     '<table><tr><td colspan="2">合计</td></tr></table><script>bad()</script>' +
@@ -419,15 +453,126 @@ function checkStaticHtml(reader, source) {
   assert.ok(body.includes('.card{color:#123}') && body.includes('<div class="card" style="padding:12px">A &amp; B</div>'));
   assert.ok(body.includes('<td colspan="2">合计</td>'));
   assert.doesNotMatch(body,/PrivateTitle|bad\(\)|outside|hidden|example\.invalid|file:|<(?:script|form|iframe|svg|img|input)|href=|refresh/i);
+  const sheet = css => doc('<style>' + css + '</style><p>sample</p>');
+  const responsive = '.intro{color:red} @media (max-width:480px){.intro{color:blue}}';
+  assert.ok(sheet(responsive).includes(responsive));
+  const dark = '@media (prefers-color-scheme: dark){.intro{color:white}}';
+  assert.ok(sheet(dark).includes(dark));
+  for (const bad of ['@import "external";', '@font-face{font-family:foo;src:local(external)}',
+    '@media (max-width:480px){a{background:url(external)}}',
+    '@media (max-width:480px){@import "external";}',
+    '@media (max-width:480px){a{background:image-set("external" 1x)}}']) {
+    assert.ok(!sheet(bad).includes('external'));
+  }
   assert.equal(doc('<script>blank()</script>'), '');
   assert.equal(doc('x'.repeat(48001)), '');
   assert.equal(doc('<p>hi</p><script>incomplete'), '');
-  for (const guard of ['incognitoMode: true','.javaScriptAccess(false)', '.blockNetwork(true)',
-    '.fileAccess(false)', '.domStorageAccess(false)', '.imageAccess(false)', "return !request.getRequestUrl().startsWith('data:text/html')",
+  for (const guard of ['incognitoMode: true', '.javaScriptAccess(false)', '.blockNetwork(true)',
+    '.fileAccess(false)', '.domStorageAccess(false)', '.databaseAccess(false)', '.geolocationAccess(false)',
+    '.multiWindowAccess(false)', ".imageAccess(this.documentText.includes('<img src=\"data:image/'))",
+    ".onlineImageAccess(this.documentText.includes('<img src=\"data:image/'))", '.mixedMode(MixedMode.None)', '.onShowFileSelector((): boolean => true)',
+    "return !request.getRequestUrl().startsWith('data:text/html')",
     'this.controller.loadData(encodeURIComponent(this.documentText),', '!this.page.truncated', 'staticHtmlDocument(this.page.text)',
     'this.markdown && this.htmlBody', 'this.htmlRevision++']) {
     assert.ok(reader.includes(guard), guard);
   }
+  assert.ok(inlineImagePixels('image/png', PNG_1X1) > 0, 'small PNG');
+  assert.ok(inlineImagePixels('image/jpeg', JPEG_1X1) > 0, 'small JPEG');
+  const pngPage = doc(`<p>png</p><img src="data:image/PNG;base64,${PNG_1X1}" alt="p" width="32" class="pic">`);
+  assert.ok(pngPage.includes(`<img src="data:image/png;base64,${PNG_1X1}" alt="p" class="pic" width="32">`));
+  assert.ok(pngPage.includes("default-src 'none'; img-src data:;"));
+  const jpegPage = doc(`<p>jpg</p><img src="data:image/jpeg;base64,${JPEG_1X1}" alt="j">`);
+  assert.ok(jpegPage.includes(`<img src="data:image/jpeg;base64,${JPEG_1X1}" alt="j">`));
+  assert.ok(jpegPage.includes('img-src data:'));
+  // Wrong MIME, truncated data, per-image pixel/side caps and base64 length cap.
+  assert.equal(inlineImagePixels('image/gif', PNG_1X1), 0);
+  assert.equal(inlineImagePixels('image/svg+xml', PNG_1X1), 0);
+  assert.equal(inlineImagePixels('image/png', JPEG_1X1), 0);
+  assert.equal(inlineImagePixels('image/jpeg', PNG_1X1), 0);
+  assert.equal(inlineImagePixels('image/png', PNG_1X1.slice(0, -4)), 0);
+  assert.equal(inlineImagePixels('image/png', PNG_1X1.slice(0, -1)), 0);
+  assert.equal(inlineImagePixels('image/jpeg', JPEG_1X1.slice(0, -4)), 0);
+  assert.equal(inlineImagePixels('image/png', pngBase64(2000, 2000)), 4000000);
+  assert.equal(inlineImagePixels('image/png', pngBase64(2001, 2000)), 0);
+  assert.equal(inlineImagePixels('image/png', pngBase64(4097, 1)), 0);
+  assert.equal(inlineImagePixels('image/png', pngBase64(0, 1)), 0);
+  const oversized = pngBase64(1, 1, 36000);
+  assert.ok(oversized.length > 48000);
+  assert.equal(inlineImagePixels('image/png', oversized), 0);
+  const svgBase64 = Buffer.from('<svg onload="alert(1)"></svg>').toString('base64');
+  const rejectedSources = [
+    `data:image/gif;base64,${PNG_1X1}`,
+    `data:image/svg+xml;base64,${svgBase64}`,
+    `data:text/html;base64,${Buffer.from('<script>bad()</script>').toString('base64')}`,
+    `data:image/webp;base64,${PNG_1X1}`,
+    `data:image/png;base64,${JPEG_1X1}`,
+    `data:image/jpeg;base64,${PNG_1X1}`,
+    `data:image/png;base64,${PNG_1X1.slice(0, -4)}`,
+    'https://example.invalid/p.png', 'file:///tmp/p.png', '/relative/p.png', 'javascript:alert(1)'
+  ];
+  for (const src of rejectedSources) {
+    const output = doc(`<p>bad</p><img src="${src}" alt="fallback">`);
+    assert.ok(output.includes('fallback'), src);
+    assert.doesNotMatch(output, /<img|img-src|svg|script|example\.invalid|file:|\/relative\/|javascript:/i, src);
+  }
+  // Non-standard base64: bad padding bits, whitespace, URL-safe alphabet, missing padding, empty.
+  const badPadPng = badPadding(PNG_1X1);
+  const badPadJpeg = badPadding(JPEG_1X1);
+  assert.notEqual(badPadPng, PNG_1X1);
+  assert.notEqual(badPadJpeg, JPEG_1X1);
+  assert.equal(inlineImagePixels('image/png', badPadPng), 0);
+  assert.equal(inlineImagePixels('image/jpeg', badPadJpeg), 0);
+  for (const value of [badPadPng, badPadJpeg, PNG_1X1.slice(0, 4) + ' ' + PNG_1X1.slice(4),
+    PNG_1X1.slice(0, 4) + '\n' + PNG_1X1.slice(4), '-' + PNG_1X1.slice(1), '_' + PNG_1X1.slice(1),
+    PNG_1X1.replace(/=+$/, ''), '']) {
+    assert.equal(inlineImagePixels('image/png', value), 0, value);
+  }
+  const badPadDoc = doc(`<p>b64</p><img src="data:image/png;base64,${badPadPng}" alt="badpad">`);
+  assert.ok(badPadDoc.includes('badpad') && !badPadDoc.includes('<img'));
+  const spacedDoc = doc(`<p>b64</p><img src="data:image/png;base64,${PNG_1X1.slice(0, 4)} ${PNG_1X1.slice(4)}" alt="spaced">`);
+  assert.ok(spacedDoc.includes('spaced') && !spacedDoc.includes('<img'));
+  // Event handlers and embedded layout styles are stripped.
+  const events = doc(`<p>x</p><div onmouseover="evil">t</div>` +
+    `<img src="data:image/png;base64,${PNG_1X1}" alt="e" onerror="alert(1)" onload="evil" onclick="bad()" style="background:url(outside)" srcset="https://example.invalid/x.png">`);
+  assert.ok(events.includes('<div>t</div>'));
+  assert.ok(events.includes(`<img src="data:image/png;base64,${PNG_1X1}" alt="e">`));
+  assert.doesNotMatch(events, /onerror|onload|onclick|onmouseover|style=|srcset|alert|evil|outside|example\.invalid/i);
+  // External/file images, SVG, stylesheet links and CSS URLs are rejected.
+  const links = doc(`<p>links</p><style>@import url("https://example.invalid/a.css");</style>` +
+    `<style>.x{background:url(https://example.invalid/b.png)}</style>` +
+    `<style>.ok{color:#123}</style>` +
+    `<link rel="stylesheet" href="https://example.invalid/c.css">` +
+    `<link rel="stylesheet" href="file:///tmp/d.css">` +
+    `<img src="https://example.invalid/p.png"><img src="file:///tmp/p.png">` +
+    `<img src="data:image/svg+xml;base64,${svgBase64}">` +
+    `<a href="https://example.invalid">link text</a>`);
+  assert.ok(links.includes('link text'));
+  assert.ok(links.includes('.ok{color:#123}'));
+  assert.doesNotMatch(links, /@import|url\(|<link|<img|<svg|<a |href=|https?:|file:|\/tmp\//i);
+  // At most 8 images and 8,000,000 cumulative pixels (each image capped at 4,000,000).
+  const nine = Array.from({ length: 9 }, (_, i) => `<img src="data:image/png;base64,${PNG_1X1}" alt="n${i}">`).join('');
+  const nineDoc = doc(`<p>many</p>${nine}`);
+  assert.equal((nineDoc.match(/<img /g) || []).length, 8);
+  assert.ok(nineDoc.includes('alt="n0"') && nineDoc.includes('alt="n7"'));
+  assert.ok(!nineDoc.includes('alt="n8"') && nineDoc.includes('n8'));
+  assert.ok(nineDoc.includes('img-src data:'));
+  const twoMPng = pngBase64(2000, 2000);
+  const budgetDoc = doc(`<p>budget</p><img src="data:image/png;base64,${twoMPng}" alt="b1">` +
+    `<img src="data:image/png;base64,${twoMPng}" alt="b2"><img src="data:image/png;base64,${twoMPng}" alt="b3">`);
+  assert.equal((budgetDoc.match(/<img /g) || []).length, 2);
+  assert.ok(budgetDoc.includes('alt="b1"') && budgetDoc.includes('alt="b2"'));
+  assert.ok(!budgetDoc.includes('alt="b3"') && budgetDoc.includes('b3'));
+  // Alt text is escaped, bounded to 256 code units and escaped when an image is dropped.
+  const altDoc = doc(`<p>esc</p><img src="data:image/png;base64,${PNG_1X1}" alt='a<b>&"c'>`);
+  assert.ok(altDoc.includes('alt="a&lt;b&gt;&amp;&quot;c"'));
+  assert.doesNotMatch(altDoc, /alt="a<b>/);
+  const longAlt = 'y'.repeat(300);
+  const longDoc = doc(`<p>long</p><img src="data:image/png;base64,${PNG_1X1}" alt="${longAlt}">`);
+  assert.ok(longDoc.includes(`alt="${'y'.repeat(256)}"`));
+  assert.ok(!longDoc.includes(`alt="${longAlt}"`));
+  const rejectedAlt = doc('<p>r</p><img src="https://example.invalid/x" alt="<script>x</script>">');
+  assert.ok(rejectedAlt.includes('&lt;script&gt;x&lt;/script&gt;'));
+  assert.doesNotMatch(rejectedAlt, /<script|<\/script/i);
 }
 const html = read('MobileStaticHtml');
 checkStaticHtml(page,html);
@@ -436,6 +581,36 @@ await check(shell);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkStaticHtml(page.replace('.blockNetwork(true)', ''),html),assert.AssertionError);
   assert.throws(()=>checkStaticHtml(page,html.replace('source.length > 48000', 'false')),assert.AssertionError);
+  for (const [from, to] of [
+    [".onlineImageAccess(this.documentText.includes('<img src=\"data:image/'))", '.onlineImageAccess(true)'],
+    [".imageAccess(this.documentText.includes('<img src=\"data:image/'))", '.imageAccess(true)'],
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, from);
+    assert.throws(() => checkStaticHtml(mutant, html), assert.AssertionError, from);
+  }
+  for (const [from, to] of [
+    ['budget.count >= 8', 'budget.count >= 9'],
+    ['budget.pixels + pixels > 8000000', 'budget.pixels + pixels >= 8000000'],
+    [".replace(/&/g, '&amp;')", ''],
+    ['(?:url|image|', '(?:image|'],
+    [`} else if (key === 'class' &&`, `} else if (key === 'onerror') { classes += pair[0]; } else if (key === 'class' &&`],
+  ]) {
+    const mutant = html.replace(from, to);
+    assert.notEqual(mutant, html, from);
+    assert.throws(() => checkStaticHtml(page, mutant), assert.AssertionError, from);
+  }
+  const image = read('MobileHtmlImage');
+  for (const [from, to] of [
+    ['const MAX_PIXELS: number = 4000000;', 'const MAX_PIXELS: number = 8000000;'],
+    ['const MAX_SIDE: number = 4096;', 'const MAX_SIDE: number = 5000;'],
+    ['const MAX_BASE64: number = 48000;', 'const MAX_BASE64: number = 60000;'],
+    ['if (padding === 2 ? (value & 15) !== 0 : (value & 3) !== 0) return undefined;', 'if (false) return undefined;'],
+  ]) {
+    const mutant = image.replace(from, to);
+    assert.notEqual(mutant, image, from);
+    assert.throws(() => checkStaticHtml(page, html, mutant), assert.AssertionError, from);
+  }
   for (const guard of ['this.findPath !== this.page.path || ', 'epoch !== this.findEpoch || ', 'this.cancelFind();']) {
     assert.ok(page.includes(guard));
     assert.throws(() => checkFind(page.replaceAll(guard, '')), assert.AssertionError, guard);

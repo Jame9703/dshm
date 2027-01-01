@@ -54,6 +54,24 @@ const entry = (name, type = 'file') => ({ name, type, size: 128 });
 const root = () => ok({ path: '', entries: [entry('a.txt'), entry('b.txt'), entry('src', 'directory'),
   entry('link', 'symlink'), entry('..'), entry('a/b'), entry('other', 'other')], truncated: false });
 
+function pageHost(Hub, name, input, mobile = true) {
+  const f = fixture(Hub);
+  f.api.mobileAttachmentScoped = mobile;
+  const identity = { version: 'v1', absolutePath: f.host.root + '/' + name, bytes: Buffer.byteLength(input) };
+  f.hooks.set('list', () => ok({ path: '', entries: [entry(name)], truncated: false }));
+  f.hooks.set('stat', () => ok({ ...identity }));
+  const lines = input.length ? input.split('\n') : [];
+  if (input.endsWith('\n')) lines.pop();
+  const read = args => {
+    const { offset, limit } = args.range;
+    const chunk = lines.slice(offset - 1, offset - 1 + limit);
+    const eof = offset - 1 + chunk.length >= lines.length;
+    return ok({ ...identity, text: chunk.join('\n'), offset, lines: chunk.length, eof });
+  };
+  f.hooks.set('read', read);
+  return { ...f, identity };
+}
+
 function fixture(Hub) {
   const calls = [], watches = [], uploads = [], uploadArgs = [], hooks = new Map();
   const rows = Array.from({ length: 250 }, (_, i) => 'text-' + (i + 1));
@@ -175,6 +193,121 @@ async function verifyAttachments(Hub) {
     if (failureKind === 'over') assert.equal(reads, 0);
     if (failureKind !== 'close') assert.equal(f.api.fileBrowser.preview, original, '失败保留原预览');
   }
+}
+
+async function verifyHtmlFirstPage(Hub) {
+  const rows = Array.from({ length: 122 }, (_, i) => '<p>line-' + (i + 1) + '</p>');
+  const html = rows.join('\n');
+  for (const name of ['page.html', 'PAGE.HTM']) {
+    const f = pageHost(Hub, name, html, true);
+    await f.api.openWorkspace('s');
+    await f.api.openFile(name, name);
+    const page = f.api.fileBrowser.preview;
+    assert.equal(page.note, '');
+    assert.equal(page.startLine, 1);
+    assert.equal(page.text, html, '122 行小 HTML 首次预览应完整显示 ' + name);
+    assert.equal(page.nextLine, undefined);
+    assert.equal(page.previousLine, undefined);
+    assert.equal(page.truncated, false);
+    const reads = f.calls.filter(call => call.name === 'read');
+    assert.equal(reads.at(-1).range.offset, 1);
+    assert.equal(reads.at(-1).range.limit, 1000, '首次小 HTML 按 1000 行取首屏 ' + name);
+  }
+  const head = '<p>', tail = '</p>';
+  const atLimit = head + 'a'.repeat(48000 - head.length - tail.length) + tail;
+  assert.equal(Buffer.byteLength(atLimit), 48000);
+  const max = pageHost(Hub, 'max.html', atLimit, true);
+  await max.api.openWorkspace('s');
+  await max.api.openFile('max.html', 'max.html');
+  assert.equal(max.calls.filter(call => call.name === 'read').at(-1).range.limit, 1000,
+    '48000 字节边界按 1000 行读取');
+  assert.equal(max.api.fileBrowser.preview.truncated, false);
+  const empty = pageHost(Hub, 'empty.html', '', true);
+  await empty.api.openWorkspace('s');
+  await empty.api.openFile('empty.html', 'empty.html');
+  assert.equal(empty.calls.filter(call => call.name === 'read').at(-1).range.limit, 120,
+    '0 字节文件仍按普通页读取');
+  const largeRows = rows.slice();
+  largeRows[0] = largeRows[0] + 'a'.repeat(48001 - Buffer.byteLength(html));
+  const largeHtml = largeRows.join('\n');
+  assert.equal(Buffer.byteLength(largeHtml), 48001);
+  const large = pageHost(Hub, 'large.html', largeHtml, true);
+  await large.api.openWorkspace('s');
+  await large.api.openFile('large.html', 'large.html');
+  const largePage = large.api.fileBrowser.preview;
+  assert.equal(large.calls.filter(call => call.name === 'read').at(-1).range.limit, 120,
+    '超过 48000 字节的大 HTML 仍按普通页读取');
+  assert.equal(largePage.truncated, true);
+  assert.equal(largePage.nextLine, 121);
+  assert.equal(largePage.text.split('\n').length, 120);
+  const text = pageHost(Hub, 'notes.txt', html, true);
+  await text.api.openWorkspace('s');
+  await text.api.openFile('notes.txt', 'notes.txt');
+  assert.equal(text.calls.filter(call => call.name === 'read').at(-1).range.limit, 120,
+    '普通文本保持 120 行分页');
+  assert.equal(text.api.fileBrowser.preview.truncated, true);
+  assert.equal(text.api.fileBrowser.preview.nextLine, 121);
+  const jump = pageHost(Hub, 'jump.html', html, true);
+  await jump.api.openWorkspace('s');
+  await jump.api.openFile('jump.html', 'jump.html', 101);
+  assert.equal(jump.calls.filter(call => call.name === 'read').at(-1).range.offset, 93);
+  assert.equal(jump.calls.filter(call => call.name === 'read').at(-1).range.limit, 120,
+    '跳行读取不扩大为 1000 行');
+  assert.equal(jump.api.fileBrowser.preview.startLine, 93);
+  assert.equal(jump.api.fileBrowser.preview.focusLine, 101);
+  const desktop = pageHost(Hub, 'page.html', html, false);
+  await desktop.api.openWorkspace('s');
+  await desktop.api.openFile('page.html', 'page.html');
+  assert.equal(desktop.calls.filter(call => call.name === 'read').at(-1).range.limit, 120,
+    '非手机工作区保持 120 行分页');
+  assert.equal(desktop.api.fileBrowser.preview.truncated, true);
+  assert.equal(desktop.api.fileBrowser.preview.nextLine, 121);
+  const many = Array.from({ length: 1500 }, (_, i) => '<p>' + (i + 1) + '</p>').join('\n');
+  assert.ok(Buffer.byteLength(many) <= 48000);
+  const paged = pageHost(Hub, 'many.html', many, true);
+  await paged.api.openWorkspace('s');
+  await paged.api.openFile('many.html', 'many.html');
+  const first = paged.api.fileBrowser.preview;
+  assert.equal(first.startLine, 1);
+  assert.equal(first.nextLine, 1001);
+  assert.equal(first.truncated, true);
+  assert.equal(first.text.split('\n').length, 1000);
+  const reads = () => paged.calls.filter(call => call.name === 'read');
+  await paged.api.openFile('many.html', 'many.html', first.nextLine, true);
+  const second = paged.api.fileBrowser.preview;
+  assert.equal(second.startLine, 1001);
+  assert.equal(second.text.split('\n')[0], '<p>1001</p>');
+  assert.equal(second.text.split('\n').at(-1), '<p>1120</p>');
+  assert.equal(reads().at(-1).range.offset, 1001);
+  assert.equal(reads().at(-1).range.limit, 120);
+  assert.equal(second.previousLine, 881);
+  assert.equal(second.nextLine, 1121);
+  await paged.api.openFile('many.html', 'many.html', second.previousLine, true);
+  const back = paged.api.fileBrowser.preview;
+  assert.equal(back.startLine, 881);
+  assert.equal(back.text.split('\n')[0], '<p>881</p>');
+  assert.equal(back.text.split('\n').at(-1), '<p>1000</p>');
+  assert.equal(reads().at(-1).range.offset, 881);
+  assert.equal(reads().at(-1).range.limit, 120);
+  assert.equal(back.nextLine, 1001, '回翻必须衔接首屏末行');
+  assert.equal(back.previousLine, 761);
+  await paged.api.openFile('many.html', 'many.html', back.previousLine, true);
+  const earlier = paged.api.fileBrowser.preview;
+  assert.equal(earlier.startLine, 761);
+  assert.equal(earlier.text.split('\n')[0], '<p>761</p>');
+  assert.equal(earlier.text.split('\n').at(-1), '<p>880</p>');
+  assert.equal(earlier.nextLine, 881, '连续回翻不得跳行');
+  assert.equal(reads().at(-1).range.limit, 120);
+  const stale = pageHost(Hub, 'many.html', many, true);
+  await stale.api.openWorkspace('s');
+  await stale.api.openFile('many.html', 'many.html');
+  const staleNext = stale.api.fileBrowser.preview.nextLine;
+  stale.identity.version = 'v2';
+  const before = stale.calls.filter(call => call.name === 'read').length;
+  await stale.api.openFile('many.html', 'many.html', staleNext, true);
+  assert.ok(stale.api.fileBrowser.preview.note && !stale.api.fileBrowser.preview.text,
+    '后续分页仍拦截版本变化');
+  assert.equal(stale.calls.filter(call => call.name === 'read').length, before);
 }
 
 async function verify(impl = browser, hubImpl = hub) {
@@ -378,6 +511,7 @@ async function verify(impl = browser, hubImpl = hub) {
   assert.ok(await windows.api.locateWorkspaceFile('D:\\Test\\a.txt', 's'));
   await windows.api.openFile('a.txt', 'a.txt');
   assert.equal(windows.api.fileBrowser.preview.startLine, 1);
+  await verifyHtmlFirstPage(Hub);
   await verifyAttachments(Hub);
   await verifyDocumentAttachments(Hub, workspaceDocumentPath);
 }
@@ -491,7 +625,14 @@ if (process.argv.includes('--self-test')) {
     ['used + 1 === bytes.length', 'false'],
     ['finalStat.version !== expected.version', 'false'],
     ['expected.bytes > maxBytes', 'false'],
-    ["page.text.includes('\\uFFFD')", 'false']
+    ["page.text.includes('\\uFFFD')", 'false'],
+    ['limit = ATTACHMENT_PAGE_LINES;', 'limit = PAGE_LINES;'],
+    ['expected.bytes <= HTML_PREVIEW_MAX_BYTES', 'expected.bytes < HTML_PREVIEW_MAX_BYTES'],
+    ['expected.bytes > 0 && expected.bytes <= HTML_PREVIEW_MAX_BYTES',
+      'expected.bytes >= 0 && expected.bytes <= HTML_PREVIEW_MAX_BYTES'],
+    ['/\\.html?$/i.test(name)', 'true'],
+    ['this.tablePreview && !paging && line === 1 && /\\.html?$/i.test(name)',
+      '!paging && line === 1 && /\\.html?$/i.test(name)']
   ]) {
     const changed = browser.replaceAll(source, replacement);
     assert.notEqual(changed, browser, source);
