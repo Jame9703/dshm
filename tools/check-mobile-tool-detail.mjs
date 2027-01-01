@@ -279,6 +279,10 @@ function verifyView(source, labels) {
     /if \(action\.reason === DismissReason\.PRESS_BACK && this\.sheet === 'toolDetail' && this\.toolDetailRaw\) \{\s*this\.closeToolDetailRaw\(\);\s*return;\s*\}/,
     '系统返回手势需先退出原始数据子页');
   const copyTab = methodBlock(source, 'ToolDetailCopyTabBar');
+  assert.ok(copyTab.includes("this.toolDetailTodo?.baseline === 'previous'"));
+  assert.ok(copyTab.includes("this.toolDetailFull = !this.toolDetailFull;"));
+  assert.ok(copyTab.includes("actionButtonMaterial(neutralTint())"));
+  assert.ok(copyTab.includes("mobile_todo_history_copy_list"));
   assert.ok(copyTab.includes("app.string.mobile_tool_copy_result"), '复制按钮缺少文案');
   assert.ok(copyTab.includes('.enabled(this.toolDetailOpen(item))') && copyTab.includes('mobile_tool_done'), '无可复制内容时显示完成');
   assert.ok(copyTab.includes('if (this.toolDetailCopyAvailable(item)) { this.copyToolDetailResult(item); }') && copyTab.includes('else { this.closeSheet(); }'), '复制与完成动作');
@@ -627,6 +631,31 @@ function verifyState(source) {
     const before = copied.length;
     state.copyToolDetailResult(empty);
     assert.equal(copied.length, before, '空结果不得触发复制');
+  }
+
+  {
+    const before = { id:'order-old', kind:'job',todoSnapshot:[
+      {content:'Keep',status:'pending'},{content:'Remove',status:'pending'},{content:'Second',status:'pending'}]};
+    const after = { id:'order-new', kind:'job',todoSnapshot:[
+      {content:'Second',status:'in_progress'},{content:'Keep',status:'pending'}]};
+    const state = makeState(Shell);
+    state.snap.trajectory.push(before,after);
+    state.hubState.trajectory.push(before,after);
+    state.openToolDetail(after);
+    assert.ok(state.toolDetailTodo);
+    assert.equal(state.toolDetailFull,false);
+    const full = '0/2\n▸ Second\n· Keep';
+    assert.equal(state.toolDetailCopyText(after),full+'\n− · Remove');
+    state.toolDetailFull=true;
+    copied.length=0;
+    state.copyToolDetailResult(after);
+    assert.equal(copied[0].text,full);
+    state.clearToolDetail();
+    assert.equal(state.toolDetailFull,false,'close clears the toggle');
+    assert.equal(state.toolDetailCopyAvailable(after),false);
+    state.openToolDetail(before);
+    assert.equal(state.toolDetailFull,false,'opening another snapshot never reuses the last mode');
+    state.clearToolDetail();
   }
 
   {

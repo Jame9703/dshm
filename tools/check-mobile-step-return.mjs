@@ -1064,12 +1064,15 @@ function verifyState(Shell, handler) {
     assert.notEqual(s.toolDetailTodo, undefined, '打开待办快照需计算历史');
     assert.equal(s.toolDetailTodo.copy, '2/3\n✓ 甲\n✓ 乙\n· 丙', '已打开快照正确复制');
     const ticket = s.toolDetailTicket;
+    s.toolDetailFull = true;
     s.showSheet('files');
+    assert.equal(s.toolDetailFull, false);
     assert.equal(s.toolDetailTodo, undefined, '离开详情清理待办历史');
     s.sheetGoBack();
     assert.equal(s.sheet, 'toolDetail');
     assert.equal(s.toolDetailTicket, ticket + 2);
     assert.notEqual(s.toolDetailTodo, undefined, '返回后需重算待办历史');
+    assert.equal(s.toolDetailFull,true,'返回同一份记录保留完整清单模式');
     assert.equal(s.toolDetailTodo.copy, '2/3\n✓ 甲\n✓ 乙\n· 丙', '返回后快照仍正确复制');
     s.closeSheet();
     assert.equal(s.toolDetailTodo, undefined, '关闭复位待办历史');

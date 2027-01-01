@@ -69,12 +69,18 @@ function verify(text) {
       { content: '乙', status: 'in_progress', previous: '', change: 'added' },
       { content: '丙', status: 'pending', previous: '', change: 'added' }
     ],
-    unchanged: [], total: 3, done: 1, baseline: 'initial', copy: '1/3\n✓ 甲\n▸ 乙\n· 丙'
+    unchanged: [], ordered: [
+      { content: '甲', status: 'completed', previous: '', change: '' },
+      { content: '乙', status: 'in_progress', previous: '', change: '' },
+      { content: '丙', status: 'pending', previous: '', change: '' }
+    ],
+    total: 3, done: 1, baseline: 'initial', copy: '1/3\n✓ 甲\n▸ 乙\n· 丙',
+    currentCopy: '1/3\n✓ 甲\n▸ 乙\n· 丙'
   });
   const h1 = todoHistory(j1, [j0, j1], true);
   same(h1.rows, [
     { content: '乙', status: 'completed', previous: 'in_progress', change: 'updated' },
-    { content: '甲', status: 'completed', previous: 'completed', change: 'moved' },
+    { content: '甲', status: 'completed', previous: 'completed', change: 'moved', fromIndex: 1, toIndex: 2 },
     { content: '丁', status: 'pending', previous: '', change: 'added' },
     { content: '丙', status: 'pending', previous: 'pending', change: 'removed' }
   ]);
@@ -83,6 +89,12 @@ function verify(text) {
   assert.equal(h1.total, 3);
   assert.equal(h1.done, 2);
   assert.equal(h1.copy, '2/3\n✓ 乙\n✓ 甲\n· 丁\n− · 丙');
+  same(h1.ordered, [
+    { content: '乙', status: 'completed', previous: '', change: '' },
+    { content: '甲', status: 'completed', previous: '', change: '' },
+    { content: '丁', status: 'pending', previous: '', change: '' }
+  ]);
+  assert.equal(h1.currentCopy, '2/3\n✓ 乙\n✓ 甲\n· 丁');
   const h2 = todoHistory(j2, [j0, j1, j2], true);
   assert.equal(h2.baseline, 'previous');
   assert.equal(h2.rows.length, 0);
@@ -131,7 +143,7 @@ function verify(text) {
   // 空清单：首项空、清空、对照空基线。
   const empty = job('empty', []);
   const he = todoHistory(empty, [empty], false);
-  same(he, { rows: [], unchanged: [], total: 0, done: 0, baseline: 'initial', copy: '0/0' });
+  same(he, { rows: [], unchanged: [], ordered: [], total: 0, done: 0, baseline: 'initial', copy: '0/0', currentCopy: '0/0' });
   const cleared = job('cleared', []);
   const hc = todoHistory(cleared, [j0, cleared], false);
   assert.equal(hc.baseline, 'previous');
@@ -141,6 +153,8 @@ function verify(text) {
     ['丙', 'pending', 'pending', 'removed']
   ]);
   assert.equal(hc.copy, '0/0\n− ✓ 甲\n− ▸ 乙\n− · 丙');
+  same(hc.ordered, []);
+  assert.equal(hc.currentCopy, '0/0');
   const created = job('created', [todo('新', 'pending')]);
   const hnew = todoHistory(created, [empty, created], true);
   assert.equal(hnew.baseline, 'previous');
@@ -187,7 +201,7 @@ function verify(text) {
   same(hspaced.rows, [{ content: '甲', status: 'completed', previous: 'pending', change: 'updated' }]);
   const emptyTool = tool([]);
   same(todoHistory(emptyTool, [emptyTool], false),
-    { rows: [], unchanged: [], total: 0, done: 0, baseline: 'initial', copy: '0/0' });
+    { rows: [], unchanged: [], ordered: [], total: 0, done: 0, baseline: 'initial', copy: '0/0', currentCopy: '0/0' });
   const orphanTool = tool(A);
   assert.equal(todoHistory(orphanTool, [good], false), undefined);
 
@@ -288,9 +302,85 @@ function verify(text) {
   assert.equal(statusSymbol('in_progress'), '▸');
   assert.equal(statusSymbol('completed'), '✓');
 
+  // 未变项夹在两项之间：ordered 按当前真实顺序，currentCopy 不含移除部分。
+  const sp = job('sp', [todo('前', 'pending'), todo('中', 'pending'), todo('后', 'in_progress')]);
+  const sc = job('sc', [todo('前', 'completed'), todo('中', 'pending'), todo('后', 'completed')]);
+  const hs = todoHistory(sc, [sp, sc], false);
+  same(hs.rows, [
+    { content: '前', status: 'completed', previous: 'pending', change: 'updated' },
+    { content: '后', status: 'completed', previous: 'in_progress', change: 'updated' }
+  ]);
+  same(hs.unchanged, [{ content: '中', status: 'pending', previous: 'pending', change: 'unchanged' }]);
+  same(hs.ordered, [
+    { content: '前', status: 'completed', previous: '', change: '' },
+    { content: '中', status: 'pending', previous: '', change: '' },
+    { content: '后', status: 'completed', previous: '', change: '' }
+  ]);
+  assert.equal(hs.currentCopy, '2/3\n✓ 前\n· 中\n✓ 后');
+  assert.equal(hs.copy, hs.currentCopy);
+
+  // 纯调序：仅真正移动的行带 fromIndex/toIndex（完整清单 1 起始位置）。
+  const ro = job('ro', [todo('一', 'pending'), todo('二', 'pending'), todo('三', 'pending'), todo('四', 'pending')]);
+  const rn = job('rn', [todo('一', 'pending'), todo('二', 'pending'), todo('四', 'pending'), todo('三', 'pending')]);
+  const hr = todoHistory(rn, [ro, rn], false);
+  same(hr.rows, [
+    { content: '四', status: 'pending', previous: 'pending', change: 'moved', fromIndex: 4, toIndex: 3 },
+    { content: '三', status: 'pending', previous: 'pending', change: 'moved', fromIndex: 3, toIndex: 4 }
+  ]);
+  same(hr.unchanged.map(row => [row.content, row.change]), [['一', 'unchanged'], ['二', 'unchanged']]);
+  same(hr.ordered.map(row => [row.content, row.change, row.previous]), [
+    ['一', '', ''], ['二', '', ''], ['四', '', ''], ['三', '', '']
+  ]);
+  assert.equal(hr.currentCopy, '0/4\n· 一\n· 二\n· 四\n· 三');
+
+  // 仅增删不误判移动：完整位置变化但相对保留序不变的行仍是 unchanged，且不带索引。
+  const ao = job('ao', [todo('一', 'pending'), todo('二', 'pending'), todo('三', 'pending')]);
+  const an = job('an', [todo('零', 'pending'), todo('一', 'pending'), todo('二', 'pending')]);
+  const ha = todoHistory(an, [ao, an], false);
+  same(ha.rows.map(row => [row.content, row.change]), [['零', 'added'], ['三', 'removed']]);
+  assert.ok(ha.rows.every(row => row.change !== 'moved'), '仅增删不得判为移动');
+  same(ha.unchanged.map(row => [row.content, row.change, row.previous]), [
+    ['一', 'unchanged', 'pending'], ['二', 'unchanged', 'pending']
+  ]);
+  assert.equal('fromIndex' in ha.rows[0], false);
+  assert.equal('toIndex' in ha.rows[0], false);
+  assert.equal('fromIndex' in ha.unchanged[0], false);
+  same(ha.ordered.map(row => row.content), ['零', '一', '二']);
+  assert.equal(ha.currentCopy, '0/3\n· 零\n· 一\n· 二');
+  const rmn = job('rmn', [todo('二', 'pending')]);
+  const hrmn = todoHistory(rmn, [ao, rmn], false);
+  same(hrmn.rows.map(row => [row.content, row.status, row.change]), [
+    ['一', 'pending', 'removed'], ['三', 'pending', 'removed']
+  ]);
+  same(hrmn.unchanged.map(row => [row.content, row.change]), [['二', 'unchanged']]);
+  assert.equal('fromIndex' in hrmn.unchanged[0], false);
+  assert.equal(hrmn.currentCopy, '0/1\n· 二');
+  assert.equal(hrmn.copy, '0/1\n· 二\n− · 一\n− · 三');
+
+  // 脱敏冲突：原始文本不同但脱敏后完全相同，必须按原始文本区分。
+  const secretA = 'sk-' + '1234567' + 'aaaaaaaaaa' + '1234567890';
+  const secretB = 'sk-' + '1234567' + 'bbbbbbbbbb' + '9876543210';
+  const mpa = job('mpa', [todo(secretA, 'pending'), todo('甲', 'pending')]);
+  const mpb = job('mpb', [todo(secretB, 'pending'), todo('甲', 'pending')]);
+  const hcol = todoHistory(mpb, [mpa, mpb], false);
+  assert.equal(hcol.rows.length, 2);
+  assert.equal(hcol.rows[0].content, hcol.rows[1].content, '脱敏文本碰撞');
+  same(hcol.rows.map(row => [row.change, row.status, row.previous]), [
+    ['added', 'pending', ''], ['removed', 'pending', 'pending']
+  ]);
+  same(hcol.unchanged.map(row => [row.content, row.change]), [['甲', 'unchanged']]);
+  assert.equal(hcol.ordered.length, 2);
+  assert.equal(hcol.ordered[0].content, hcol.rows[0].content);
+  assert.equal(hcol.ordered[1].content, '甲');
+  assert.equal(hcol.ordered[0].change, '');
+  assert.equal(hcol.ordered[0].previous, '');
+  assert.doesNotMatch(JSON.stringify(hcol), /aaaaaaaaaa|bbbbbbbbbb|1234567890/);
+  assert.equal(hcol.currentCopy, '0/2\n· ' + hcol.ordered[0].content + '\n· 甲');
+  assert.equal(hcol.copy, hcol.currentCopy + '\n− · ' + hcol.ordered[0].content);
+
   // 纯函数导出契约、严格子集；卡片只呈现已脱敏的行，不扫描历史且只用资源文案。
-  assert.match(text, /export interface TodoHistory \{[\s\S]*?rows: TodoHistoryRow\[\];[\s\S]*?unchanged: TodoHistoryRow\[\];[\s\S]*?total: number;[\s\S]*?done: number;[\s\S]*?baseline: string;[\s\S]*?copy: string;[\s\S]*?\}/);
-  assert.match(text, /export interface TodoHistoryRow \{\s*content: string;\s*status: string;\s*previous: string;\s*change: string;\s*\}/);
+  assert.match(text, /export interface TodoHistory \{[\s\S]*?rows: TodoHistoryRow\[\];[\s\S]*?unchanged: TodoHistoryRow\[\];[\s\S]*?ordered: TodoHistoryRow\[\];[\s\S]*?total: number;[\s\S]*?done: number;[\s\S]*?baseline: string;[\s\S]*?copy: string;[\s\S]*?currentCopy: string;[\s\S]*?\}/);
+  assert.match(text, /export interface TodoHistoryRow \{\s*content: string;\s*status: string;\s*previous: string;\s*change: string;\s*fromIndex\?: number;\s*toIndex\?: number;\s*\}/);
   assert.match(text, /export function todoHistory\(item: TrajectoryItem, trajectory: TrajectoryItem\[\], hasMore: boolean\): TodoHistory \| undefined/);
   assert.match(text, /export function pairedTodoCall\(call: TrajectoryItem, next: TrajectoryItem \| undefined\): boolean/);
   assert.doesNotMatch(text, /@Component|\$r\('/, '模型文件保持纯函数，不承载视图');
@@ -335,7 +425,11 @@ if (process.argv.includes('--self-test')) {
     ['index + 1 < trajectory.length ? trajectory[index + 1] : undefined',
       'trajectory.find((other: TrajectoryItem): boolean => other !== item && other.kind === TrajectoryKind.JOB && other.todoSnapshot !== undefined)'],
     ['return { content: maskedDisplay(content), status: status, previous: previous, change: change };',
-      'return { content: content, status: status, previous: previous, change: change };']
+      'return { content: content, status: status, previous: previous, change: change };'],
+    ['movedRow.toIndex = i + 1;', 'movedRow.toIndex = i;'],
+    ['result.ordered.push(makeRow(current[i].content, current[i].status, \'\', \'\'));',
+      'result.ordered.push(makeRow(current[i].content, current[i].status, \'\', \'added\'));'],
+    ["result.currentCopy = lines.join('\\n');", "result.currentCopy = result.copy;"]
   ];
   for (const [from, to] of mutants) {
     const mutant = model.replace(from, to);

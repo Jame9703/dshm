@@ -12,15 +12,19 @@ export interface TodoHistoryRow {
   status: string;
   previous: string;
   change: string;
+  fromIndex?: number;
+  toIndex?: number;
 }
 
 export interface TodoHistory {
   rows: TodoHistoryRow[];
   unchanged: TodoHistoryRow[];
+  ordered: TodoHistoryRow[];
   total: number;
   done: number;
   baseline: string;
   copy: string;
+  currentCopy: string;
 }
 
 interface TodoEntry {
@@ -196,12 +200,13 @@ function statusSymbol(status: string): string {
 
 function buildHistory(current: TodoEntry[], previous: TodoEntry[] | undefined, hasMore: boolean): TodoHistory {
   const result: TodoHistory = {
-    rows: [], unchanged: [], total: current.length, done: 0, baseline: '', copy: ''
+    rows: [], unchanged: [], ordered: [], total: current.length, done: 0, baseline: '', copy: '', currentCopy: ''
   };
   for (let i = 0; i < current.length; i++) {
     if (current[i].status === 'completed') {
       result.done++;
     }
+    result.ordered.push(makeRow(current[i].content, current[i].status, '', ''));
   }
   if (previous === undefined) {
     result.baseline = hasMore ? 'unavailable' : 'initial';
@@ -211,8 +216,10 @@ function buildHistory(current: TodoEntry[], previous: TodoEntry[] | undefined, h
   } else {
     result.baseline = 'previous';
     const previousByTitle: Map<string, string> = new Map<string, string>();
+    const previousPosition: Map<string, number> = new Map<string, number>();
     for (let i = 0; i < previous.length; i++) {
       previousByTitle.set(previous[i].content, previous[i].status);
+      previousPosition.set(previous[i].content, i);
     }
     const currentTitles: Set<string> = new Set<string>();
     for (let i = 0; i < current.length; i++) {
@@ -241,7 +248,13 @@ function buildHistory(current: TodoEntry[], previous: TodoEntry[] | undefined, h
       if (before !== item.status) {
         result.rows.push(makeRow(item.content, item.status, before, 'updated'));
       } else if (moved) {
-        result.rows.push(makeRow(item.content, item.status, before, 'moved'));
+        const movedRow: TodoHistoryRow = makeRow(item.content, item.status, before, 'moved');
+        const from: number | undefined = previousPosition.get(item.content);
+        if (from !== undefined) {
+          movedRow.fromIndex = from + 1;
+          movedRow.toIndex = i + 1;
+        }
+        result.rows.push(movedRow);
       } else {
         result.unchanged.push(makeRow(item.content, item.status, before, 'unchanged'));
       }
@@ -255,6 +268,7 @@ function buildHistory(current: TodoEntry[], previous: TodoEntry[] | undefined, h
   for (let i = 0; i < current.length; i++) {
     lines.push(statusSymbol(current[i].status) + ' ' + maskedDisplay(current[i].content));
   }
+  result.currentCopy = lines.join('\n');
   for (let i = 0; i < result.rows.length; i++) {
     const row: TodoHistoryRow = result.rows[i];
     if (row.change === 'removed') {

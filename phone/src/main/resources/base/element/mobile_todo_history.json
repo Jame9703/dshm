@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "mobile_todo_history_all", "value": "完整清单" },
+    { "name": "mobile_todo_history_diff", "value": "查看变化" },
+    { "name": "mobile_todo_history_copy_list", "value": "复制清单" },
+    { "name": "mobile_todo_history_position", "value": "第 %d 项 → 第 %d 项" },
     {
       "name": "mobile_todo_history_title",
       "value": "待办清单"
@@ -14,11 +18,11 @@
     },
     {
       "name": "mobile_todo_history_baseline_previous",
-      "value": "与上次清单相比"
+      "value": "本次变化"
     },
     {
       "name": "mobile_todo_history_baseline_unavailable",
-      "value": "旧清单不可用"
+      "value": "无法对比上次清单"
     },
     {
       "name": "mobile_todo_history_added",
@@ -42,7 +46,7 @@
     },
     {
       "name": "mobile_todo_history_unchanged",
-      "value": "%d 项未变化"
+      "value": "%d 项未变 · 已折叠"
     },
     {
       "name": "mobile_todo_history_expand",

@@ -1821,6 +1821,7 @@ export struct MobileShell {
   private toolDetailSession: string = '';
   /** 当前详情条目的待办历史：打开/恢复时按已加载轨迹计算，关闭即清理，不读实时清单。 */
   private toolDetailTodo: TodoHistory | undefined = undefined;
+  @State private toolDetailFull: boolean = false;
   // Cache only successful pairs. A replayed or replaced object must be checked again.
   private pairedTodoCache: WeakMap<TrajectoryItem, TrajectoryItem> = new WeakMap<TrajectoryItem, TrajectoryItem>();
   /** 工具详情打开文件/Office/终端/后台任务时的一次性来源：只用于逐级返回原详情并恢复展开态，不重读不重发。 */
@@ -1834,6 +1835,7 @@ export struct MobileShell {
   private toolDetailReturnWorkspace: string = '';
   private toolDetailReturnRaw: boolean = false;
   private toolDetailReturnHeight: number = 0;
+  private toolDetailReturnFull: boolean = false;
   @State private selectedFeedback: FeedbackRow | undefined = undefined;
   private feedbackChoice: string = '';
   private feedbackTicket: number = 0;
@@ -18762,6 +18764,7 @@ export struct MobileShell {
     this.toolDetailTicket++;
     this.toolDetailItem = undefined;
     this.toolDetailTodo = undefined;
+    this.toolDetailFull = false;
     this.toolDetailRaw = false;
     this.toolDetailBodyHeight = 0;
     this.toolDetailOwner = '';
@@ -18788,6 +18791,7 @@ export struct MobileShell {
     this.toolDetailReturnWorkspace = '';
     this.toolDetailReturnRaw = false;
     this.toolDetailReturnHeight = 0;
+    this.toolDetailReturnFull = false;
   }
 
   /** 离开 toolDetail 进入子浮层前抓取现场；来源只保留一次，子浮层内继续下钻不改写它。 */
@@ -18806,6 +18810,7 @@ export struct MobileShell {
     this.toolDetailReturnWorkspace = this.messageWorkspace;
     this.toolDetailReturnRaw = this.toolDetailRaw;
     this.toolDetailReturnHeight = this.toolDetailBodyHeight;
+    this.toolDetailReturnFull = this.toolDetailFull;
   }
 
   /**
@@ -18881,6 +18886,7 @@ export struct MobileShell {
     const session: string = this.toolDetailReturnSession;
     const raw: boolean = this.toolDetailReturnRaw;
     const height: number = this.toolDetailReturnHeight;
+    const full: boolean = this.toolDetailReturnFull;
     const leaving: string = this.sheet;
     this.clearToolDetailReturn();
     if (leaving === 'files') {
@@ -18901,6 +18907,7 @@ export struct MobileShell {
     }
     this.toolDetailItem = item;
     this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);
+    this.toolDetailFull = full && this.toolDetailTodo?.baseline === 'previous';
     this.toolDetailOwner = owner;
     this.toolDetailGeneration = generation;
     this.toolDetailHost = host;
@@ -18940,6 +18947,7 @@ export struct MobileShell {
     const ticket: number = ++this.toolDetailTicket;
     this.toolDetailItem = item;
     this.toolDetailTodo = todoHistory(item, this.snap.trajectory, this.snap.historyHasMore === true);
+    this.toolDetailFull = false;
     this.toolDetailRaw = false;
     this.toolDetailBodyHeight = 0;
     this.toolDetailOwner = this.composerKey;
@@ -18981,7 +18989,7 @@ export struct MobileShell {
       return replyCopyText(item.questionReply, this.questionReplySkippedLabel());
     }
     if (this.toolDetailOpen(item) && this.toolDetailTodo !== undefined) {
-      return this.toolDetailTodo.copy;
+      return this.toolDetailFull ? this.toolDetailTodo.currentCopy : this.toolDetailTodo.copy;
     }
     if (item.kind === TrajectoryKind.GOAL) { return ''; }
     const fileResult: MobileFileResult | undefined = this.expandedFileResult(item);
@@ -19708,7 +19716,7 @@ export struct MobileShell {
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 6, right: 6, bottom: 4 })
       } else if (this.toolDetailTodo !== undefined) {
-        MobileTodoHistoryCard({ value: this.toolDetailTodo })
+        MobileTodoHistoryCard({ value: this.toolDetailTodo, full: this.toolDetailFull })
       } else {
         if (this.launchTarget(item)) {
           this.LaunchTargetButton(item, this.launchTarget(item))
@@ -19911,16 +19919,30 @@ export struct MobileShell {
 
   @Builder
   ToolDetailCopyTabBar(item: TrajectoryItem) {
-    Column() {
+    Row({ space: 10 }) {
+      if (this.toolDetailTodo?.baseline === 'previous' && !this.toolDetailRaw) {
+        Button(this.toolDetailFull ? $r('app.string.mobile_todo_history_diff') : $r('app.string.mobile_todo_history_all'))
+          .fontSize(15).fontWeight(500).fontColor(neutralText())
+          .height(50).layoutWeight(1).padding(0)
+          .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+          .systemMaterial(actionButtonMaterial(neutralTint()))
+          .focusOnTouch(false)
+          .onClick((): void => {
+            if (this.toolDetailOpen(item) && this.toolDetailTodo?.baseline === 'previous') {
+              this.toolDetailFull = !this.toolDetailFull;
+            }
+          })
+      }
       Button() {
         Text(this.hasQuestionReceipt(item) ? $r('app.string.mobile_tool_copy_all') :
+          this.toolDetailFull && this.toolDetailTodo ? $r('app.string.mobile_todo_history_copy_list') :
           this.toolDetailCopyAvailable(item) ? $r('app.string.mobile_tool_copy_result') : $r('app.string.mobile_tool_done'))
           .fontSize(15)
           .fontWeight(600)
           .fontColor(Color.White)
       }
       .height(50)
-      .width('100%')
+      .layoutWeight(1)
       .padding(0)
       .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
       .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
