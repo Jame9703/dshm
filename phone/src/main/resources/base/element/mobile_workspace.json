@@ -16,6 +16,7 @@
     { "name": "mobile_office_all_text", "value": "浏览全文" },
     { "name": "mobile_office_missing", "value": "没有匹配的内容" },
     { "name": "mobile_office_changed", "value": "文档已更新，请重新载入后再引用。" },
+    { "name": "mobile_office_edit_conflict", "value": "原件已更新。请先复制下方修改，重新载入会清除这些内容。" },
     { "name": "mobile_office_reload", "value": "重新载入" },
     { "name": "mobile_office_total", "value": "%d 条" },
     { "name": "mobile_reveal_para", "value": "第 %s 段" },

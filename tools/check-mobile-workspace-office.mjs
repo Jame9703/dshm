@@ -58,7 +58,24 @@ async function verify(code){
     assert.equal(f.log.saves.length,0);
     f.identity.version='changed';
     assert.equal(await view.read('',1,''),undefined);
-    f.ui.backToOfficePreview();
+    const opened=[];
+    let guard;
+    f.ui.openFilesSheet=(link,current)=>{ f.ui.sheet='files'; guard=current; opened.push(link.path); };
+    f.ui.flushSnapshotNow=()=>{ f.snap.filePreview=undefined; };
+    view.protect(true,false);
+    assert.equal(view.reloadPreview(),false);
+    view.protect(false,true);
+    assert.equal(view.reloadPreview(),false);
+    view.protect(false,false);
+    assert.equal(view.reloadPreview(),true);
+    assert.deepEqual(opened,[f.page.path]);
+    assert.equal(f.snap.filePreview,undefined);
+    assert.equal(guard(),true);
+    f.hub.hostRevision++;
+    assert.equal(guard(),false);
+    f.hub.hostRevision--;
+    assert.equal(view.reloadPreview(),false);
+    assert.equal(opened.length,1);
     assert.equal(f.ui.sheet,'files');
     assert.equal(view.current(),false);
     assert.equal(await view.read('',2,''),undefined);
@@ -85,7 +102,7 @@ async function verify(code){
 }
 await verify(source);
 if(process.argv.includes('--self-test')){
-  for(const key of ['!this.sent && ','!this.loading && ','!this.activeHostId &&','!this.pendingSheetVisible &&',
+  for(const key of ['this.officeDirty || this.officeSaving || ', '!this.sent && ','!this.loading && ','!this.activeHostId &&','!this.pendingSheetVisible &&',
     'identity.version !== this.previewVersion ||','identity.bytes !== page.size ||','serial === this.previewRead &&',
     'this.filesOwner === owner &&','this.officeOpening === page','savedPath || !current()']){
     const mutant=source.replace(key,key==='this.officeOpening === page'?'false':key.startsWith('savedPath')?'!current()':'');

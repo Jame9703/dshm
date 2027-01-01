@@ -495,6 +495,22 @@ async function verifyNavigation(source) {
   await changedBetweenReads.load('',1,'changed again');
   assert.equal(changedBetweenReads.phase,'stale');assert.equal(reads.length,6);
 }
+function verifyStaleContent(source) {
+  const start = source.indexOf('StaleContent()');
+  assert.ok(start > 0, '缺少 StaleContent');
+  const open = source.indexOf('{', start);
+  let depth = 0, end = -1;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{') { depth++; }
+    else if (source[i] === '}') { depth--; if (depth === 0) { end = i; break; } }
+  }
+  assert.ok(end > open, 'StaleContent 不完整');
+  const block = source.slice(open + 1, end);
+  assert.doesNotMatch(block, /Text\s*\(\s*maskedDisplay\s*\(\s*change\.id\s*\)/, '版本冲突时不得用 Text(maskedDisplay(change.id)) 展示裸技术 ID');
+  assert.doesNotMatch(block, /Text\s*\(\s*change\.id\b/, '版本冲突时不得直接展示裸技术 ID');
+  assert.match(block, /Text\s*\([^)]*change\.value[^)]*\)[\s\S]*?\.copyOption\s*\(\s*CopyOptions\.LocalDevice\s*\)/,
+    '版本冲突时须保留可复制的已修改内容');
+}
 function verifyStepLabel(source) {
   const method = source.slice(source.indexOf('  private officeStepLabel('), source.indexOf('  private activityLabel('));
   const code = 'class Shell {\n' + method + '}\nnew Shell()';
@@ -510,12 +526,27 @@ const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
 verifyStepLabel(shell);
 const reader=read('phone/src/main/ets/mobile/MobileOfficeReveal.ets');
 await verifyNavigation(reader);
+verifyStaleContent(reader);
 
 const transport = read('connection/src/main/ets/protocol/OfficeRead.ets');
 await verifyRequest(transport);
 verify();
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verifyStepLabel(shell.replace('const name = maskedDisplay(target.path.substring', 'const name = (target.path.substring')), assert.AssertionError);
+  const staleBase = ['  @Builder','  StaleContent() {','    Text($r(\'app.string.mobile_office_changed\'))',
+    '    if (this.editCount) {','      ForEach(this.draft?.changes() ?? [], (change: OfficeChange) => {',
+    '        Column({ space: 6 }) {',
+    '          Text(maskedDisplay(change.value)).fontSize(16).copyOption(CopyOptions.LocalDevice)',
+    '        }','      })','    }','  }','  build() {','  }'].join('\n');
+  verifyStaleContent(staleBase);
+  for (const bad of [
+    staleBase.replace('Text(maskedDisplay(change.value))', 'Text(maskedDisplay(change.id)).fontSize(12) Text(maskedDisplay(change.value))'),
+    staleBase.replace('Text(maskedDisplay(change.value))', 'Text(change.id) Text(maskedDisplay(change.value))'),
+    staleBase.replace('.copyOption(CopyOptions.LocalDevice)', ''),
+    staleBase.replace('maskedDisplay(change.value)', "$r('app.string.mobile_office_changed')")
+  ]) {
+    assert.throws(() => verifyStaleContent(bad), assert.AssertionError, '未能检测 StaleContent 反例');
+  }
   const transportCases = [['readTimeout: 130000','readTimeout: 30000'],['maxRedirects: 0','maxRedirects: 2'],["'action': 'read'","'action': 'edit'"],
     ['request.destroy();',''],['address.baseUrl !== address.origin','false'],
     ['page > 100000','false'],['query.length > 500','false'],['page < 0','false'],

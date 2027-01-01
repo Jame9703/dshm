@@ -20453,6 +20453,15 @@ export struct MobileShell {
     let savedPath = '';
     this.officeView = {
       target: target, current: current,
+      reloadPreview: (): boolean => {
+        if (!source || !current() || this.officeDirty || this.officeSaving || !this.appForegroundActive) { return false; }
+        // 预览绑定旧版本。回到文件页重新获取身份，下一次编辑仍须通过完整校验。
+        this.openFilesSheet({ path: source.path, line: 0 }, (): boolean =>
+          this.messageSessionCurrent(owner, generation) && this.hub.terminalHostRevision() === host &&
+          !this.activeHostId && this.messageWorkspace === root && !this.archiveSendBlocked());
+        this.flushSnapshotNow();
+        return true;
+      },
       fit: (height: number): void => {
         if (current()) { this.officeHeight = height; }
       },

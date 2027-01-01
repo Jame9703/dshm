@@ -20,6 +20,7 @@ export interface OfficeView {
   target: OfficeTarget;
   read: (anchor: string, page: number, query: string) => Promise<Object | undefined>;
   current: () => boolean;
+  reloadPreview?: () => boolean;
   fit: (height: number) => void;
   insert: (text: string) => boolean;
   save: (version: string, changes: OfficeChange[]) => Promise<string>;
@@ -60,6 +61,7 @@ export struct MobileOfficeReveal {
   private requestedPage: number = 0;
   private focus: number = -1;
   private live: boolean = false;
+  private editedLabels: Map<string, string> = new Map<string, string>();
   private scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
@@ -74,6 +76,7 @@ export struct MobileOfficeReveal {
     this.live = false;
     this.ticket++;
     this.draft?.clear();
+    this.editedLabels.clear();
     this.editorText = '';
   }
 
@@ -220,6 +223,11 @@ export struct MobileOfficeReveal {
     if (commit) {
       this.error = this.draft.set(item, this.editorText);
       if (this.error) { return; }
+      if (this.draft.changed(item.id) && item.label) {
+        this.editedLabels.set(item.id, item.label);
+      } else {
+        this.editedLabels.delete(item.id);
+      }
       this.editCount = this.draft.count();
     }
     this.getUIContext().getFocusController().clearFocus();
@@ -259,6 +267,7 @@ export struct MobileOfficeReveal {
       this.fit();
     } else {
       this.draft.clear();
+      this.editedLabels.clear();
       this.editCount = 0;
       this.rows = [];
       this.selected = -1;
@@ -282,14 +291,21 @@ export struct MobileOfficeReveal {
     this.selected = -1;
     this.phase = 'stale';
     this.error = '';
-    this.view.fit(this.editCount ? 0 : 310);
+    let height = 310;
+    for (const change of this.draft?.changes() ?? []) {
+      height += 47 + 24 * Math.max(1, Math.ceil(change.value.length / 20), change.value.split('\n').length);
+      if (height > 645) { break; }
+    }
+    this.view.fit(height > 645 ? 0 : height);
   }
 
   private reload(): void {
     if (!this.live || !this.view.current() || this.phase !== 'stale') { return; }
+    this.editedLabels.clear();
     this.draft?.clear();
     this.editCount = 0;
     this.view.protect(false, false);
+    if (this.view.reloadPreview?.()) { return; }
     this.retry();
   }
 
@@ -311,20 +327,40 @@ export struct MobileOfficeReveal {
     return $r('app.string.mobile_copy_edit_invalid');
   }
 
-  private heading(item: OfficePassage): ResourceStr {
-    if (this.phase === 'outline' && /^docx:p:\d+$/.test(item.id)) {
-      return $r('app.string.mobile_reveal_para', String(Number(item.id.substring(7)) + 1));
-    }
-    const paragraph = /^Paragraph (\d+)$/.exec(item.label);
+  private localizedHeading(label: string): Resource | undefined {
+    const paragraph = /^Paragraph (\d+)$/.exec(label);
     if (paragraph) { return $r('app.string.mobile_reveal_para', paragraph[1]); }
-    const cell = /^Table (\d+) cell (\d+) paragraph (\d+)$/.exec(item.label);
+    const cell = /^Table (\d+) cell (\d+) paragraph (\d+)$/.exec(label);
     if (cell) { return $r('app.string.mobile_reveal_cell', cell[1], cell[2], cell[3]); }
-    const slide = /^Slide (\d+) (shape|table) (\d+) paragraph (\d+)$/.exec(item.label);
+    const slide = /^Slide (\d+) (shape|table) (\d+) paragraph (\d+)$/.exec(label);
     if (slide) {
       return slide[2] === 'shape' ? $r('app.string.mobile_reveal_shape', slide[1], slide[3], slide[4]) :
         $r('app.string.mobile_reveal_slide_cell', slide[1], slide[3], slide[4]);
     }
+    return undefined;
+  }
+
+  private heading(item: OfficePassage): ResourceStr {
+    if (this.phase === 'outline' && /^docx:p:\d+$/.test(item.id)) {
+      return $r('app.string.mobile_reveal_para', String(Number(item.id.substring(7)) + 1));
+    }
+    const located = this.localizedHeading(item.label);
+    if (located) { return located; }
     return maskedDisplay(item.label || item.id);
+  }
+
+  private changeHeading(change: OfficeChange, index: number): ResourceStr {
+    const label = this.editedLabels.get(change.id);
+    const located = label ? this.localizedHeading(label) : undefined;
+    if (located) { return located; }
+    const paragraph = /^docx:p:(\d+)$/.exec(change.id);
+    if (paragraph) { return $r('app.string.mobile_reveal_para', String(Number(paragraph[1]) + 1)); }
+    const cell = /^docx:t:(\d+):(\d+):(\d+)$/.exec(change.id);
+    if (cell) {
+      return $r('app.string.mobile_reveal_cell', String(Number(cell[1]) + 1),
+        String(Number(cell[2]) + 1), String(Number(cell[3]) + 1));
+    }
+    return $r('app.string.mobile_changes_review_tool_hunk', index + 1);
   }
 
   private contextNote(): string {
@@ -532,19 +568,20 @@ export struct MobileOfficeReveal {
 
   @Builder
   StaleContent() {
-    Text($r('app.string.mobile_office_changed')).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+    Text(this.editCount ? $r('app.string.mobile_office_edit_conflict') : $r('app.string.mobile_office_changed'))
+      .fontSize(14).fontColor(Light.TEXT_SECONDARY)
       .textAlign(TextAlign.Center).padding(8)
     if (this.editCount) {
       Scroll() {
         Column({ space: 14 }) {
-          ForEach(this.draft?.changes() ?? [], (change: OfficeChange) => {
+          ForEach(this.draft?.changes() ?? [], (change: OfficeChange, index: number) => {
             Column({ space: 6 }) {
-              Text(maskedDisplay(change.id)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+              Text(this.changeHeading(change, index)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
               Text(maskedDisplay(change.value)).fontSize(16).fontColor(Light.TEXT).copyOption(CopyOptions.LocalDevice)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }, (change: OfficeChange): string => change.id)
         }.padding(14).width('100%')
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
     }
   }
 
