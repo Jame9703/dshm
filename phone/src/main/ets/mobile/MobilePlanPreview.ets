@@ -4,7 +4,12 @@
  * 预览对应 WebUI PlanPreview：嵌入现有 sheet 的全高只读 Markdown 正文，复用 MarkdownView，
  * 底部提供复制 Markdown 与原文 / 排版切换，按钮沿用工作区的半透明着色和系统沉浸光感材质。
  */
-import { PreviewKind } from 'appstate';
+import { PreviewKind, SessionHub } from 'appstate';
+import type { PlanFileReader } from 'appstate';
+import type { PictureHandle } from './MobileReplyPicture';
+import { MobilePlanReference } from './MobilePlanReference';
+import { workspaceFile } from './MobileFileLink';
+import type { MobileFileLink } from './MobileFileLink';
 import type { FilePreview } from 'appstate';
 import { MobileFileReader } from './MobileWorkspace';
 import { MobileSheetActions } from './MobileSheetActions';
@@ -86,6 +91,64 @@ export struct MobilePlanPreview {
   private formattedHeight: number = 0;
   private reportedHeight: number = 0;
   private reportedFinding: boolean = false;
+  @Prop sessionId: string = '';
+  @Prop host: number = -1;
+  @Prop workspace: string = '';
+  isCurrent: (body: string) => boolean = (_body: string): boolean => false;
+  @State private referencePath: string = '';
+  private referenceLine: number = 0;
+  private referenceVersion: number = 0;
+
+  private ownsPlan(body: string, session: string, host: number, root: string): boolean {
+    return this.mounted && this.markdown === body && this.sessionId === session && this.host === host &&
+      !!root && root === this.workspace && this.isCurrent(body) &&
+      SessionHub.shared().planWorkspace(session, host) === root;
+  }
+
+  private openReference(link: MobileFileLink): void {
+    if (this.finding || this.raw || this.referencePath ||
+      !this.ownsPlan(this.markdown, this.sessionId, this.host, this.workspace)) return;
+    const target = workspaceFile(link.path, this.workspace, link.line);
+    if (!target || target.path !== link.path) return;
+    this.referenceVersion++;
+    this.referenceLine = target.line;
+    this.referencePath = target.path;
+    this.onFinding(true);
+  }
+
+  private closeReference(): void {
+    if (!this.referencePath) return;
+    this.getUIContext().getFocusController().clearFocus();
+    this.referenceVersion++;
+    this.referencePath = '';
+    this.onFinding(false);
+    this.reportedHeight = 0;
+    this.emitHeight();
+  }
+
+  private readReference(path: string, line: number, active: () => boolean): Promise<PlanFileReader | undefined> {
+    const session = this.sessionId;
+    const host = this.host;
+    const root = this.workspace;
+    const body = this.markdown;
+    const version = this.referenceVersion;
+    return SessionHub.shared().openPlanFile(session, host, root, path, line, (): boolean =>
+      active() && version === this.referenceVersion && this.referencePath === path && this.ownsPlan(body, session, host, root));
+  }
+
+  private async readPicture(path: string): Promise<PictureHandle | undefined> {
+    const session = this.sessionId;
+    const host = this.host;
+    const root = this.workspace;
+    const body = this.markdown;
+    const current = (): boolean => this.ownsPlan(body, session, host, root);
+    const uri = await SessionHub.shared().readPlanPicture(session, host, root, body, path, current);
+    if (!uri || !current()) return undefined;
+    return { uri: uri, open: (): void => {
+      if (current()) this.openReference({ path: path, line: 0 });
+    } };
+  }
+
 
   aboutToAppear(): void { this.mounted = true; }
 
@@ -149,6 +212,11 @@ export struct MobilePlanPreview {
       Scroll() {
         MarkdownView({
           text: this.formattedBody(),
+          workspace: this.workspace,
+          pictureId: this.sessionId,
+          documentPath: this.workspace ? 'plan.md' : '',
+          loadPicture: (path: string): Promise<PictureHandle | undefined> => this.readPicture(path),
+          onFileLink: (link: MobileFileLink): void => { this.openReference(link); },
           textColor: Light.TEXT,
           secondaryColor: Light.TEXT_SECONDARY,
           accentColor: Light.ACCENT,
@@ -208,7 +276,8 @@ export struct MobilePlanPreview {
     }
   }
 
-  build() {
+  @Builder
+  PlanBody() {
     Column({ space: 10 }) {
       Stack({ alignContent: Alignment.Top }) {
         // Leave the original scroll and Markdown nodes mounted while searching the source.
@@ -282,5 +351,26 @@ export struct MobilePlanPreview {
     .width('100%')
     .height('100%')
     .padding({ left: 14, right: 14, bottom: 12 })
+  }
+
+  build() {
+    Stack() {
+      Column() {
+        this.PlanBody()
+      }.width('100%').height('100%')
+      .visibility(this.referencePath ? Visibility.Hidden : Visibility.Visible)
+      .enabled(!this.referencePath)
+      if (this.referencePath) {
+        MobilePlanReference({
+          path: this.referencePath, line: this.referenceLine,
+          bodyFamily: this.bodyFamily, codeFamily: this.codeFamily,
+          openFile: (path: string, line: number, active: () => boolean): Promise<PlanFileReader | undefined> =>
+            this.readReference(path, line, active),
+          onBack: (): void => { this.closeReference(); }
+        }).width('100%').height('100%')
+          .transition(TransitionEffect.move(TransitionEdge.END).combine(TransitionEffect.OPACITY)
+            .animation({ duration: 280, curve: Curve.EaseOut }))
+      }
+    }.width('100%').height('100%')
   }
 }

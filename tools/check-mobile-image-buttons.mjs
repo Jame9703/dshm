@@ -108,7 +108,9 @@ function verifyStatic(source) {
   const zoomAt = source.indexOf("Text(this.zoomed() ? $r('app.string.mobile_history_image_zoom_out')");
   assert.ok(zoomAt > 0, '缺少图片态放大/还原按钮');
   const toolbarAt = source.lastIndexOf('Row({ space: 8 }) {', zoomAt);
-  const toolbarEnd = source.indexOf("} else if (this.ocrPhase !== OCR_PHASE_READY) {", zoomAt);
+  assert.ok(source.includes('@Prop previewOnly: boolean = false;'));
+  assert.ok(source.includes('if (!this.previewOnly && this.ocrPhase === OCR_PHASE_IDLE) {\n        MobileSheetActions'));
+  const toolbarEnd = source.indexOf("} else if (!this.previewOnly && this.ocrPhase !== OCR_PHASE_READY) {", zoomAt);
   assert.ok(toolbarAt >= 0 && toolbarEnd > zoomAt, '缺少图片态底部四按钮同排');
   const toolbar = source.slice(toolbarAt, toolbarEnd);
   const order = ["mobile_history_image_zoom_out", 'mobile_image_action_copy', 'mobile_image_action_save', 'mobile_image_ocr_extract'];
@@ -324,6 +326,8 @@ if (process.argv.includes('--self-test')) {
     mutate('onImageAction: (action: string) => void = (_action: string): void => {};',
       'onImageAction: (action: string) => void = (_action: string): void => { this.requestImageAction(_action); };',
       '默认回调不得递归'),
+    mutate("@Prop previewOnly: boolean = false;", '@Prop previewOnly: boolean = true;', '普通图片仍显示操作栏'),
+    mutate("!this.previewOnly && this.ocrPhase === OCR_PHASE_IDLE", 'this.ocrPhase === OCR_PHASE_IDLE', '计划图片仅预览'),
     mutate("@Prop actionBusy: boolean = false;", '@Prop actionBusy: number = 0;', '忙态属性类型'),
     mutate("        Row({ space: 8 }) {", '        Row({ space: 10 }) {', '按钮紧凑间距'),
     mutate('          .enabled(!this.actionBusy)\n            .accessibilityText($r(\'app.string.mobile_image_action_copy_a11y\'))', '          .accessibilityText($r(\'app.string.mobile_image_action_copy_a11y\'))', '复制忙态禁用'),

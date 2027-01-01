@@ -343,6 +343,10 @@ export struct MobilePlanHistory {
       Column() {
         ForEach(this.selected ? [this.previewId] : [], (id: number) => {
           MobilePlanPreview({
+            sessionId: this.sessionId, host: this.host,
+            workspace: this.hub.planWorkspace(this.sessionId, this.host),
+            isCurrent: (body: string): boolean => this.contextCurrent() && this.page === 'planDocument' &&
+              id === this.previewId && this.selected?.markdown === body,
             markdown: this.selected?.markdown ?? '', headerTitle: this.selected?.title ?? '', bodyFamily: this.bodyFamily,
             codeFamily: this.codeFamily, bodySize: this.bodySize, codeSize: this.codeSize,
             onBodyHeight: (height: number): void => {

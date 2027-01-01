@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_plan_reference_failed", "value": "无法打开文件，请检查文件是否仍在当前工作区" },
+    { "name": "mobile_plan_reference_back", "value": "返回计划" },
     { "name": "mobile_plan_find_hint", "value": "查找计划原文" },
     {
       "name": "mobile_plan_preview_copy",

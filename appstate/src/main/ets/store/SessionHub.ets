@@ -5380,6 +5380,80 @@ export class SessionHub {
     }
   }
 
+  // A plan never borrows the interactive file browser or changes its selection.
+  planWorkspace(session: string, host: number): string {
+    if (!session || !this.mobileAttachmentScoped || this.mobileHostId || !this.unaryReady ||
+      this.selectedSessionId !== session || this.hostRevision !== host || this.selectedSubagentParentId ||
+      this.sessions.some((row: SessionListItem): boolean => row.id === session && row.origin === 'subagent')) return '';
+    const root = this.fileRootFor(session);
+    return root.length > 1 ? root : '';
+  }
+
+  async readPlanPicture(session: string, host: number, root: string, body: string, path: string,
+    active: () => boolean): Promise<string> {
+    const owner = this.activity;
+    const conn = this.conn;
+    const epoch = this.connectionEpoch;
+    const current = (): boolean => active() && this.activity === owner && this.conn === conn &&
+      this.connectionEpoch === epoch && root === this.planWorkspace(session, host);
+    if (!root || !workspaceRelativePath(path) || !/\.(png|jpe?g|gif|webp)$/i.test(path) ||
+      !current() || !markdownBodyHasImage(body, path, root)) return '';
+    const uri = await this.scheduleMarkdownPicture(conn, session, root, path, current);
+    return current() ? uri : '';
+  }
+
+  async openPlanFile(session: string, host: number, root: string, path: string, line: number,
+    active: () => boolean): Promise<PlanFileReader | undefined> {
+    const owner = this.activity;
+    const conn = this.conn;
+    const epoch = this.connectionEpoch;
+    let closed = false;
+    const current = (): boolean => !closed && active() && this.activity === owner && this.conn === conn &&
+      this.connectionEpoch === epoch && root === this.planWorkspace(session, host);
+    if (!root || !workspaceRelativePath(path) || !Number.isSafeInteger(line) || line < 0 || !current()) return undefined;
+    const browser = new WorkspaceFileBrowser(conn, session, root, current, (): void => {}, (): string[] => [], true);
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const close = (): void => {
+      if (!closed) { closed = true; browser.dispose(); }
+    };
+    const validPage = (): FilePreview | undefined => {
+      const page = browser.preview;
+      return current() && page && !page.note && page.path === path && page.name === name ? page : undefined;
+    };
+    let handedOff = false;
+    try {
+      if (!await browser.locate(path) || !current()) return undefined;
+      await browser.open(path, name, Math.max(1, line), false);
+      const page = validPage();
+      if (!page) return undefined;
+      let busy = false;
+      const reader: PlanFileReader = {
+        page: page, current: current, close: close,
+        read: async (): Promise<Uint8Array | undefined> => {
+          const target = validPage();
+          if (!target || busy) return undefined;
+          const data = await browser.original(target);
+          return target === validPage() ? data : undefined;
+        },
+        turn: async (target: number): Promise<FilePreview | undefined> => {
+          const before = validPage();
+          if (!before || busy || !Number.isSafeInteger(target) || target < 1 ||
+            (target !== before.nextLine && target !== before.previousLine)) return undefined;
+          busy = true;
+          try {
+            await browser.open(path, name, target, true);
+            const next = validPage();
+            return next !== before ? next : undefined;
+          } finally { busy = false; }
+        }
+      };
+      handedOff = true;
+      return reader;
+    } finally {
+      if (!handedOff) close();
+    }
+  }
+
   private fileRootFor(scope: string): string {
     const row: SessionListItem | undefined = this.sessions.find((item: SessionListItem): boolean => item.id === scope);
     if (row === undefined) { return ''; }
@@ -10494,6 +10568,14 @@ function matchPlanReview(calls: Map<string, PlanHistoryCall>, data: Object | und
       call.plan.review = 'discussed';
     }
   }
+}
+
+export interface PlanFileReader {
+  page: FilePreview;
+  current: () => boolean;
+  turn: (line: number) => Promise<FilePreview | undefined>;
+  read: () => Promise<Uint8Array | undefined>;
+  close: () => void;
 }
 
 /** 只读历史计划分页：单条已提交计划的元数据与完整 Markdown。 */

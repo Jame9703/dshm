@@ -136,6 +136,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileMossPanel.ets',
   'mobile/MobileMossVoice.ets',
   'mobile/MobilePlanPreview.ets',
+  'mobile/MobilePlanReference.ets',
   'mobile/MobilePlanHistory.ets',
   'mobile/MobileTeamBoard.ets',
   'mobile/MobileActionCard.ets',

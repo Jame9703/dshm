@@ -182,7 +182,7 @@ function verify(text, question = card) {
   assert.ok(method('PendingCard').includes('reviewScroller: this.pendingReviewScroller,'));
   assert.match(layer,/visibility\(this.reviewingPlan\(\) \? Visibility.Hidden : Visibility.Visible\)/);
   assert.ok(layer.includes('.enabled(!this.reviewingPlan())'));
-  assert.match(layer,/if \(this.reviewingPlan\(\)\) \{\s+MobilePlanPreview\(\{\s+markdown: this.pendingReviewText\(\)/);
+  assert.match(layer,/if \(this.reviewingPlan\(\)\) \{\s+MobilePlanPreview\(\{\s+sessionId: this.composerSession,[\s\S]*?workspace: this.hub.planWorkspace\(this.composerSession, this.snap.sessionActionHost\),[\s\S]*?markdown: this.pendingReviewText\(\)/);
   for (const id of ['read','back','options']) assert.ok(layer.includes("this.ReviewControl(this.pendingSheetKey, '" + id + "'"));
   for (const label of labels) assert.ok(label.value.trim() && layer.includes('app.string.' + label.name));
   assert.ok(method('ReviewControl').includes('.systemMaterial('));
@@ -251,7 +251,7 @@ function checkSearch(preview, reader) {
   assert.doesNotMatch(preview, /submit\(|answerQuestion|decidePending|setRemember|onAttachFile|onSaveFile/);
   assert.match(reader, /if \(this.searchOnly\) this.openFind\(\)/);
   assert.match(reader, /if \(this.searchOnly\) this.onCloseSearch\(\)/);
-  assert.match(reader, /if \(!this.searchOnly && !this.page.note && !this.embeddedImage\(\) && this.pdfControlsPath !== this.page.path &&\s+this.officeFindPath !== this.page.path\) \{\s+MobileSheetActions/);
+  assert.match(reader, /if \(!this.searchOnly && !this.referenceOnly && !this.page.note && !this.embeddedImage\(\) &&\s+this.pdfControlsPath !== this.page.path && this.officeFindPath !== this.page.path\) \{\s+MobileSheetActions/);
   assert.match(reader, /if \(!this\.searchOnly && !this\.pdf\(\) && !this\.office\(\) && !this\.table &&\s+\(this\.page\.previousLine !== undefined \|\| this\.page\.nextLine !== undefined\)\)/);
 }
 const preview = read('ets/mobile/MobilePlanPreview.ets');
@@ -685,7 +685,7 @@ if (process.argv.includes('--self-test')) {
     ['else this.updateFinding(true);', 'else this.finding = true;']
   ]) {
     assert.ok(preview.includes(before), before);
-    assert.throws(() => checkPlanWidget(preview.replace(before, after)), assert.AssertionError, before);
+    assert.throws(() => checkPlanWidget(preview.replaceAll(before, after)), assert.AssertionError, before);
   }
 }
 console.log('PASS 待审计划全文、返回、定位审核、换题及会话隔离');

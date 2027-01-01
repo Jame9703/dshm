@@ -21,6 +21,7 @@ export struct MobileHistoryImage {
   @Prop @Watch('onSourceChanged') source: string = '';
   @Prop actionBusy: boolean = false;
   @Prop readOnly: boolean = false;
+  @Prop previewOnly: boolean = false;
   @Prop @Watch('onOcrOpenChanged') ocrOpen: boolean = false;
   onOcrChange?: (open: boolean) => void;
   onDecodeFailed: () => void = (): void => {};
@@ -501,7 +502,7 @@ export struct MobileHistoryImage {
         .clip(true)
       }
 
-      if (this.ocrPhase === OCR_PHASE_IDLE) {
+      if (!this.previewOnly && this.ocrPhase === OCR_PHASE_IDLE) {
         MobileSheetActions({ actionHeight: 48 }) {
           Row({ space: 8 }) {
             Button() {
@@ -562,7 +563,7 @@ export struct MobileHistoryImage {
           .width('100%')
           .padding({ left: 4, right: 4, bottom: 4 })
         }
-      } else if (this.ocrPhase !== OCR_PHASE_READY) {
+      } else if (!this.previewOnly && this.ocrPhase !== OCR_PHASE_READY) {
         MobileSheetActions({ actionHeight: 48 }) {
           Row({ space: 10 }) {
             Button() {

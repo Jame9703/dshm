@@ -424,6 +424,9 @@ function checkReaderTools(reader) {
     'unavailable note blocks share');
   assert.equal(state({ onShareFile: () => {}, searchOnly: true }).toolsHas('share'), false,
     'find-only view hides share');
+  const reference = state({ onShareFile: () => {}, referenceOnly: true });
+  assert.equal(reference.toolsHas('share'),false);
+  assert.equal(reference.toolsHas('save'),false);
   const pdf = state({ onShareFile: () => {}, pdfControlsPath: '/pdf.pdf',
     page: { path: '/pdf.pdf', name: 'report.pdf', kind: 'binary', text: '', size: 10, note: '' } });
   assert.equal(pdf.toolsHas('save'), false, 'loaded PDF controls own save');
@@ -1764,13 +1767,13 @@ if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkStaticHtml(page.replace('.blockNetwork(true)', ''),html),assert.AssertionError);
   assert.throws(()=>checkStaticHtml(page,html.replace('source.length > 48000', 'false')),assert.AssertionError);
   for (const [from, to] of [
-    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.page.note;"],
-    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly;"],
-    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
-    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
     ["const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];",
       "const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save', 'share'];"],

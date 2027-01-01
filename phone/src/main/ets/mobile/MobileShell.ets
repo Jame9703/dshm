@@ -18199,6 +18199,10 @@ export struct MobileShell {
         .enabled(!this.reviewingPlan())
         if (this.reviewingPlan()) {
           MobilePlanPreview({
+            sessionId: this.composerSession, host: this.snap.sessionActionHost,
+            workspace: this.hub.planWorkspace(this.composerSession, this.snap.sessionActionHost),
+            isCurrent: (body: string): boolean => this.reviewingPlan() && this.pendingReviewText() === body &&
+              this.pendingSheetAllowed() && this.appForegroundActive,
             markdown: this.pendingReviewText(),
             headerTitle: this.reviewPlanTitle(),
             bodyFamily: this.chatTextFamily,
@@ -33676,6 +33680,10 @@ export struct MobileShell {
         MobileReplyUsage({ usage: this.usageDetail })
       } else if (this.sheet === 'planPreview' && this.planPreviewCurrent(this.planPreviewTicket)) {
         MobilePlanPreview({
+          sessionId: this.planPreviewSession, host: this.planPreviewHostRevision,
+          workspace: this.hub.planWorkspace(this.planPreviewSession, this.planPreviewHostRevision),
+          isCurrent: (body: string): boolean => this.planPreviewCurrent(this.planPreviewTicket) &&
+            this.planPreviewMarkdown === body && !this.sheetDismissing && this.appForegroundActive,
           markdown: this.planPreviewMarkdown,
           headerTitle: this.planPreviewTitle,
           bodyFamily: this.chatTextFamily,

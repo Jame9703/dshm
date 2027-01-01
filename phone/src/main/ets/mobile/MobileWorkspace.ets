@@ -653,6 +653,7 @@ export struct MobileFileReader {
   @Prop markdownStartY: number = 0;
   bindMarkdownOffset?: (read: () => number) => void;
   @Prop readOnly: boolean = false;
+  @Prop referenceOnly: boolean = false;
   @Prop loading: boolean = false;
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
@@ -755,6 +756,7 @@ export struct MobileFileReader {
   // The raw reader survives pagination. Bind only when this exact preview mounts,
   // keeping stale async completions tied to the old page and draft.
   private draftWriter(path: string): (text: string) => boolean {
+    if (this.referenceOnly) return (_text: string): boolean => false;
     const write = this.bindDocument();
     return (text: string): boolean => write(path, text);
   }
@@ -773,7 +775,7 @@ export struct MobileFileReader {
   }
 
   private canEditOfficeCopy(): boolean {
-    return this.canEditOffice && !this.sent && !this.loading && !this.page.note &&
+    return this.canEditOffice && !this.sent && !this.referenceOnly && !this.loading && !this.page.note &&
       this.officeCopyName(this.page.name);
   }
 
@@ -797,11 +799,11 @@ export struct MobileFileReader {
   }
 
   private fileToolsEnabled(): boolean {
-    return !this.searchOnly && !this.sent;
+    return !this.searchOnly && !this.sent && !this.referenceOnly;
   }
 
   private embeddedImage(): boolean {
-    return !this.sent && !this.searchOnly && !this.terminalSearch && this.page.kind === PreviewKind.IMAGE &&
+    return !this.sent && !this.searchOnly && !this.referenceOnly && !this.terminalSearch && this.page.kind === PreviewKind.IMAGE &&
       !!this.page.imageSource?.startsWith('data:image/') && !this.imageFailed && !this.page.note;
   }
 
@@ -1294,7 +1296,7 @@ export struct MobileFileReader {
   }
 
   private canExportOriginal(): boolean {
-    return !this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216;
+    return !this.referenceOnly && !this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216;
   }
 
   @Builder
@@ -1317,8 +1319,8 @@ export struct MobileFileReader {
     if (kind === 'render') return this.canRender();
     if (kind === 'sheet') return this.spreadsheet() && this.page.kind !== PreviewKind.BINARY;
     if (kind === 'edit') return this.canEditOfficeCopy();
-    if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;
-    if (kind === 'save') return !this.page.note && this.pdfControlsPath !== this.page.path;
+    if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;
+    if (kind === 'save') return !this.page.note && !this.referenceOnly && this.pdfControlsPath !== this.page.path;
     return false;
   }
 
@@ -1524,7 +1526,7 @@ export struct MobileFileReader {
         .visibility(this.sent ? Visibility.None : Visibility.Visible)
         .accessibilityText($r('app.string.mobile_files_copy_path'))
         .onClick((): void => { copyMobileText(this.getUIContext(), this.page.path); })
-        Text(this.page.path)
+        Text(this.referenceOnly ? '' : this.page.path)
           .fontSize(12)
           .lineHeight(17)
           .fontColor(Light.TEXT_SECONDARY)
@@ -1575,7 +1577,7 @@ export struct MobileFileReader {
         }
       }
       .width('100%')
-      .visibility(this.searchOnly || this.finding || (this.sent && this.page.kind === PreviewKind.BINARY) ? Visibility.None : Visibility.Visible)
+      .visibility(this.searchOnly || this.finding || (this.referenceOnly && !!this.page.imageSource) || (this.sent && this.page.kind === PreviewKind.BINARY) ? Visibility.None : Visibility.Visible)
       }
       if (this.finding) {
         this.FindBar()
@@ -1588,7 +1590,12 @@ export struct MobileFileReader {
           .copyOption(CopyOptions.LocalDevice)
       }
       if (this.page.imageSource && !this.imageFailed) {
-        if (this.embeddedImage()) {
+        if (this.referenceOnly) {
+          MobileHistoryImage({
+            source: this.page.imageSource ?? '', readOnly: true, previewOnly: true,
+            onDecodeFailed: (): void => { this.imageFailed = true; }
+          }).width('100%').layoutWeight(1)
+        } else if (this.embeddedImage()) {
           MobileHistoryImage({
             source: this.page.imageSource ?? '',
             actionBusy: this.loading || this.attaching,
@@ -1751,8 +1758,8 @@ export struct MobileFileReader {
         }
       }
       // The PDF editor owns the action row while choosing pages or extracting.
-      if (!this.searchOnly && !this.page.note && !this.embeddedImage() && this.pdfControlsPath !== this.page.path &&
-        this.officeFindPath !== this.page.path) {
+      if (!this.searchOnly && !this.referenceOnly && !this.page.note && !this.embeddedImage() &&
+        this.pdfControlsPath !== this.page.path && this.officeFindPath !== this.page.path) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
             if (this.sent && this.toolsHas('share')) {
