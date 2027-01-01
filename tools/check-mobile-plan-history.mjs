@@ -448,7 +448,7 @@ function deferredFixture(Hub) {
 async function verify(service = hub, wireSource = wire, compactionSource = compaction,
   jsonSource = json, indexSource = entry) {
   const method = extractMethod(service, 'readPlanPage');
-  assert.match(method, /async readPlanPage\(sessionId: string, host: number, throughSeq: number = -1,[\s\S]*?beforeSeq: number = -1, newer\?: SessionPlanPage\): Promise<SessionPlanPage \| undefined>/);
+  assert.match(method, /async readPlanPage\(sessionId: string, host: number, throughSeq: number = -1,[\s\S]*?beforeSeq: number = -1, newer\?: SessionPlanPage, onFailure\?: \(reason: string\) => void\): Promise<SessionPlanPage \| undefined>/);
   assert.doesNotMatch(method, /record\(|notify\(|trajectoryList\s*=/);
   assert.match(indexSource, /export type \{[^}]*\bSessionPlanEntry\b[^}]*\} from '\.\/store\/SessionHub';/);
   assert.match(indexSource, /export type \{[^}]*\bSessionPlanPage\b[^}]*\} from '\.\/store\/SessionHub';/);
@@ -463,6 +463,28 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
     assert.ok(pageBlock[0].includes(field), 'SessionPlanPage missing ' + field);
   }
   const { Hub } = compile(service, wireSource, compactionSource, jsonSource);
+
+  for (const [code,expected] of [['session/not-found','missing'],['gateway/carrier-lost','offline'],
+    ['gateway/peer-disposed','offline'],['gateway/method-unavailable','unsupported'],['unrecognized','failed']]) {
+    const {api}=autoFixture(Hub,()=>({ok:false,error:{code,message:'do not expose internal diagnostics'}}));
+    const reasons=[];
+    assert.equal(await api.readPlanPage(SESSION,HOST,-1,-1,undefined,r=>reasons.push(r)),undefined);
+    assert.deepEqual(reasons,[expected]);
+  }
+  {
+    const {api,calls}=autoFixture(Hub,()=>okValue(page1Records,100,true));
+    const p=await api.readPlanPage(SESSION,HOST);
+    api.followEpoch++;
+    let actual='';
+    assert.equal(await api.readPlanPage(SESSION,HOST,p.throughSeq,p.beforeSeq,p,r=>actual=r),undefined);
+    assert.equal(actual,'expired');
+    assert.equal(calls.length,1);
+    api.unaryReady=false;
+    assert.equal(await api.readPlanPage(SESSION,HOST,-1,-1,undefined,r=>actual=r),undefined);
+    assert.equal(actual,'offline');
+    assert.equal(await api.readPlanPage('',HOST,-1,-1,undefined,r=>actual=r),undefined);
+    assert.equal(actual,'invalid');
+  }
 
   // Two pages: first via session/events cursor, second via fixed session/page throughSeq + beforeSeq.
   {
@@ -1003,10 +1025,17 @@ async function verifyPlanList() {
     ] }),
     terminalHostRevision: () => HOST,
     unsubscribe(callback) { assert.equal(callback,ui.onProgress); },
-    readPlanPage(...args) { calls.push(args); return responses.shift(); }
+    readPlanPage(...args) {
+      calls.push(args);
+      const next=responses.shift();
+      if(typeof next==='string'){args[5](next);return undefined;}
+      return next;
+    }
   };
+  const timers=[];
   const ui = runInNewContext(stripTypeScriptTypes(body+'} new MobilePlanHistory()'), {
-    ToolState: {RUNNING:'running',PENDING:'pending'}, SessionHub: { shared: () => client }, getContext:()=>({}), $r:key=>key, localized:(_,id)=>id, formatDate:()=> 'date', formatClock:()=> 'time'
+    setTimeout:fn=>timers.push(fn),clearTimeout:()=>{},
+    maskedDisplay:s=>s,ToolState: {RUNNING:'running',PENDING:'pending'}, SessionHub: { shared: () => client }, getContext:()=>({}), $r:key=>key, localized:(_,id)=>id, formatDate:()=> 'date', formatClock:()=> 'time'
   });
   const plan = (callId,seq) => ({callId, title:'同名', markdown:'正文'+seq, seq,time:seq});
   const page = (beforeSeq,plans=[],hasMore=true) => ({throughSeq:100,beforeSeq,plans,hasMore});
@@ -1018,7 +1047,8 @@ async function verifyPlanList() {
   const page41 = page(41,[],false);
   const expectCall = (index, throughSeq, beforeSeq, previous) => {
     const call = calls[index];
-    assert.equal(call.length,5);
+    assert.equal(call.length,6);
+    assert.equal(typeof call[5],'function');
     assert.deepEqual(call.slice(0,4),[SESSION,HOST,throughSeq,beforeSeq]);
     assert.equal(call[4], previous,'only the exact previous page may be used, including retry');
   };
@@ -1052,6 +1082,20 @@ async function verifyPlanList() {
   assert.equal(ui.dateLabel({...ui.plans[0],review:'revision'}),'已批准  ·  date  time');
   ui.syncHeight();
   assert.equal(ui.newer,undefined);
+  ui.filterPlans('正文92',false);
+  ui.filterPlans('正文55',false);
+  timers[1]();timers[0]();
+  assert.equal(ui.filter,'正文55','late timer ignored');
+  assert.deepEqual(plain(ui.shownPlans()).map(p=>p.callId),['a']);
+  ui.openPlan(ui.plans[0]);
+  assert.equal(ui.page,'','stale filtered row cannot open a plan');
+  ui.filterPlans(' 正文55 ',true);
+  assert.deepEqual(plain(ui.shownPlans()).map(p=>p.callId),['a']);
+  ui.filterPlans('not in list',true);
+  assert.equal(ui.shownPlans().length,0);
+  assert.equal(ui.emptyLabel(),'app.string.mobile_plan_history_nomatch');
+  ui.filterPlans('',true);
+  assert.equal(ui.shownPlans().length,2);
   const waiting=plan('live',42);
   const item={toolName:'exit_plan_mode',callId:'live',submittedPlanTitle:waiting.title,
     submittedPlanMarkdown:waiting.markdown,status:'等待',toolState:'running'};
@@ -1074,6 +1118,40 @@ async function verifyPlanList() {
   ui.openPlan(ui.plans[1]);
   assert.equal(ui.page,'planDocument');
   assert.equal(ui.selected.markdown,'正文55');
+  ui.page='';
+  ui.hasMore=true;
+  ui.newer=page50;
+  ui.beforeSeq=50;
+  ui.filterPlans('正文',true);
+  const original=ui.plans;
+  responses.push('expired','offline',page(93,[plan('fresh',95)]),page(80,[plan('next',85)],false));
+  await ui.loadMore();
+  assert.equal(ui.restart,true);
+  assert.equal(ui.errorLabel(),'app.string.mobile_plan_history_expired');
+  assert.equal(ui.plans,original);
+  await ui.loadMore();
+  expectCall(8,-1,-1,undefined);
+  assert.equal(ui.plans,original);
+  assert.equal(ui.failure,'offline');
+  await ui.loadMore();
+  expectCall(9,-1,-1,undefined);
+  assert.equal(ui.restart,false);
+  assert.deepEqual(plain(ui.shownPlans()).map(p=>p.callId),['fresh']);
+  await ui.loadMore();
+  assert.deepEqual(plain(ui.shownPlans()).map(p=>p.callId),['fresh','next']);
+  assert.equal(ui.filter,'正文');
+  ui.filterPlans('正文33',true);
+  ui.hasMore=true;
+  responses.push(page(70,[plan('another',72)]),page(60,[]),page(50,[plan('more',56)]),page(30,[plan('match',33)],false));
+  const beforeSearch=calls.length;
+  await ui.loadMore();
+  assert.equal(calls.length-beforeSearch,3,'one request gesture scans at most three pages');
+  assert.equal(ui.shownPlans().length,0);
+  assert.equal(ui.emptyLabel(),'app.string.mobile_plan_history_more_matches');
+  await ui.loadMore();
+  assert.deepEqual(plain(ui.shownPlans()).map(p=>p.callId),['match']);
+  assert.equal(ui.plans.length,5);
+  ui.filterPlans('late',false);
   const late=Promise.withResolvers();
   ui.hasMore=true;
   responses.push(late.promise);
@@ -1081,7 +1159,9 @@ async function verifyPlanList() {
   ui.aboutToDisappear();
   late.resolve(page(30,[plan('old',35)]));
   await pending;
-  assert.equal(ui.plans.length,2);
+  timers.at(-1)();
+  assert.equal(ui.filter,'正文33');
+  assert.equal(ui.plans.length,5);
 }
 await verifyPlanList();
 await verify();
@@ -1110,7 +1190,7 @@ if (process.argv.includes('--self-test')) {
       'this.selectedSessionId !== sessionId || this.hostRevision !== host ||\n        this.mobileHostId !== hostId',
       'false || false ||\n        false'],
     ['older page cursor drift accepted', 'hub',
-      'if (!fresh && cursor !== throughSeq) {\n        return undefined;\n      }',
+      "if (!fresh && cursor !== throughSeq) {\n        onFailure?.('expired');\n        return undefined;\n      }",
       'if (false) {\n        return undefined;\n      }'],
     ['older page overlap accepted', 'hub',
       'if (!fresh && beforeSeq >= 0 && seq >= beforeSeq) {\n          return undefined;\n        }',

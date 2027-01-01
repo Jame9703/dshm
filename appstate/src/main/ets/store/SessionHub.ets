@@ -9240,10 +9240,11 @@ export class SessionHub {
    * 不修改轨迹、不通知、不记录日志。
    */
   async readPlanPage(sessionId: string, host: number, throughSeq: number = -1,
-    beforeSeq: number = -1, newer?: SessionPlanPage): Promise<SessionPlanPage | undefined> {
+    beforeSeq: number = -1, newer?: SessionPlanPage, onFailure?: (reason: string) => void): Promise<SessionPlanPage | undefined> {
     try {
       if (sessionId.length === 0 || sessionId.length > 512 ||
         /[\s\u0000-\u001f\u007f-\u009f]/.test(sessionId)) {
+        onFailure?.('invalid');
         return undefined;
       }
       const fresh: boolean = throughSeq === -1 && beforeSeq === -1;
@@ -9260,6 +9261,7 @@ export class SessionHub {
       }
       if (this.unaryReady !== true || this.hostRevision !== host ||
         this.selectedSessionId !== sessionId) {
+        onFailure?.(this.unaryReady ? 'expired' : 'offline');
         return undefined;
       }
       const parentId: string = this.selectedSubagentParentId;
@@ -9278,6 +9280,7 @@ export class SessionHub {
           token.throughSeq !== throughSeq || token.beforeSeq !== beforeSeq || token.hasMore !== true ||
           newer.throughSeq !== token.throughSeq || newer.beforeSeq !== token.beforeSeq ||
           newer.hasMore !== token.hasMore) {
+          onFailure?.('expired');
           return undefined;
         }
         newerToken = token;
@@ -9287,6 +9290,7 @@ export class SessionHub {
       const endpoint: string = fresh
         ? compactionSummaryEndpoint(sessionPageEndpoint()) : sessionPageEndpoint();
       if (endpoint.length === 0) {
+        onFailure?.('unsupported');
         return undefined;
       }
       const request: Record<string, Object> = {
@@ -9308,9 +9312,15 @@ export class SessionHub {
         this.mobileHostId !== hostId || this.activity !== owner || this.conn !== conn ||
         this.selectedSubagentParentId !== parentId || this.selectedSubagentMode !== mode ||
         this.followEpoch !== epoch || this.unaryReady !== true) {
+        onFailure?.(this.unaryReady ? 'expired' : 'offline');
         return undefined;
       }
       if (result === undefined || result === null || result.ok !== true || result.value === undefined) {
+        const code = result?.error?.code ?? '';
+        if (code === 'session/not-found') onFailure?.('missing');
+        else if (code === 'gateway/carrier-lost' || code === 'gateway/peer-disposed') onFailure?.('offline');
+        else if (code === 'gateway/method-unavailable') onFailure?.('unsupported');
+        else onFailure?.('failed');
         return undefined;
       }
       const value: Object = result.value;
@@ -9322,6 +9332,7 @@ export class SessionHub {
         return undefined;
       }
       if (!fresh && cursor !== throughSeq) {
+        onFailure?.('expired');
         return undefined;
       }
       const cut: number = fresh ? cursor : throughSeq;
@@ -9459,6 +9470,7 @@ export class SessionHub {
       });
       return page;
     } catch (_error) {
+      onFailure?.(this.unaryReady ? 'failed' : 'offline');
       return undefined;
     }
   }

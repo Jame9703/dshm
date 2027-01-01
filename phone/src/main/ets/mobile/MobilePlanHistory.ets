@@ -11,6 +11,29 @@ import { maskedDisplay } from './MobileSecretDisplay';
 const PLAN_EMPTY_SKIP_LIMIT: number = 3;
 const PLAN_ROW_GAP: number = 6;
 
+function planMatches(plan: SessionPlanEntry, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  return !needle || maskedDisplay(plan.title).toLowerCase().includes(needle) ||
+    maskedDisplay(plan.markdown).toLowerCase().includes(needle);
+}
+
+// Extract only after masking the complete body so a cut token cannot leak its tail.
+function planExcerpt(plan: SessionPlanEntry, query: string): string {
+  const body = maskedDisplay(plan.markdown);
+  const needle = query.trim().toLowerCase();
+  if (!needle || !body) return '';
+  const found = body.toLowerCase().indexOf(needle);
+  const heading = /^\uFEFF?\s*#\s+([^\r\n]+)\r?\n\s*/.exec(body);
+  const skip = heading && heading[1].trim() === maskedDisplay(plan.title).trim() ? heading[0].length : 0;
+  let start = Math.max(skip, found - 12);
+  if (start >= body.length) start = 0;
+  if (body.charCodeAt(start) >= 0xdc00 && body.charCodeAt(start) <= 0xdfff) start--;
+  let end = Math.min(body.length, start + 140);
+  if (body.charCodeAt(end) >= 0xdc00 && body.charCodeAt(end) <= 0xdfff) end--;
+  const segment = body.slice(start, end).replace(/\s+/g, ' ').trim();
+  return (start > skip ? '…' : '') + segment + (end < body.length ? '…' : '');
+}
+
 @Component
 export struct MobilePlanHistory {
   @Prop @Watch('reset') owner: string = '';
@@ -28,6 +51,13 @@ export struct MobilePlanHistory {
   @State private hasMore: boolean = true;
   @State private loading: boolean = false;
   @State private failed: boolean = false;
+  @State private failure: string = '';
+  @State private restart: boolean = false;
+  @State private query: string = '';
+  @State private filter: string = '';
+  @State private matches: SessionPlanEntry[] = [];
+  private filterTicket: number = 0;
+  private filterTimer: number = -1;
   @State private skipped: boolean = false;
   @State private selected: SessionPlanEntry | undefined = undefined;
   private hub: SessionHub = SessionHub.shared();
@@ -62,7 +92,7 @@ export struct MobilePlanHistory {
     if (rows <= 0) {
       return Math.max(20, this.emptyHeight > 0 ? this.emptyHeight : this.statusLineHeight());
     }
-    const row: number = this.rowHeight > 0 ? this.rowHeight : this.rowEstimate();
+    const row: number = this.rowHeight > 0 ? this.rowHeight : this.rowEstimate() + (this.filter ? this.statusLineHeight() + 2 : 0);
     return rows * row + Math.max(0, rows - 1) * PLAN_ROW_GAP;
   }
 
@@ -82,6 +112,62 @@ export struct MobilePlanHistory {
     this.syncHeight();
   }
 
+  private searchVisible(): boolean {
+    return this.plans.length > 1 || this.query.length > 0 || (this.hasMore && this.plans.length > 0);
+  }
+
+  private shownPlans(): SessionPlanEntry[] {
+    return this.filter ? this.matches : this.plans;
+  }
+
+  private cancelFilter(): void {
+    this.filterTicket++;
+    if (this.filterTimer >= 0) clearTimeout(this.filterTimer);
+    this.filterTimer = -1;
+  }
+
+  private filterPlans(text: string, submit: boolean): void {
+    this.cancelFilter();
+    this.query = text;
+    const ticket = this.filterTicket;
+    const apply = (): void => {
+      if (ticket !== this.filterTicket || !this.contextCurrent()) return;
+      this.filterTimer = -1;
+      if (!!this.filter !== !!text.trim()) this.rowHeight = 0;
+      this.filter = text.trim();
+      this.matches = this.filter ? this.plans.filter((plan: SessionPlanEntry): boolean =>
+        planMatches(plan, this.filter)) : [];
+      this.syncHeight();
+    };
+    if (submit || !text.trim()) apply();
+    else this.filterTimer = setTimeout(apply, 140);
+  }
+
+  private errorLabel(): Resource {
+    switch (this.failure) {
+      case 'expired': return $r('app.string.mobile_plan_history_expired');
+      case 'missing': return $r('app.string.mobile_plan_history_missing');
+      case 'offline': return $r('app.string.mobile_plan_history_offline');
+      case 'invalid': return $r('app.string.mobile_plan_history_invalid');
+      case 'unsupported': return $r('app.string.mobile_plan_history_unsupported');
+      default: return this.plans.length ? $r('app.string.mobile_plan_history_partial') :
+        $r('app.string.mobile_plan_history_failed');
+    }
+  }
+
+  private emptyLabel(): Resource {
+    if (this.failed) return this.errorLabel();
+    if (this.filter) return this.hasMore ? $r('app.string.mobile_plan_history_more_matches') :
+      $r('app.string.mobile_plan_history_nomatch');
+    return this.hasMore ? $r('app.string.mobile_plan_history_older') : $r('app.string.mobile_plan_history_empty');
+  }
+
+  private nextLabel(): Resource {
+    if (this.failed) return this.restart ? $r('app.string.mobile_plan_history_restart') :
+      $r('app.string.mobile_plan_history_retry');
+    return this.filter ? $r('app.string.mobile_plan_history_search_more') : $r('app.string.mobile_plan_history_load_more');
+  }
+
   private syncHeight(): void {
     if (!this.mounted || !this.active) { return; }
     if (this.page === 'planDocument') {
@@ -89,8 +175,9 @@ export struct MobilePlanHistory {
     } else {
       // 独立历史页没有搜索标签行；其余为标签行与面板上下留白。行高取实测值，未测量时按可用字号估算。
       const chrome: number = this.historyOnly ? 22 : 68;
-      this.planHeight = Math.ceil(chrome + this.rowsHeight(this.plans.length) +
-        (this.hasMore ? 68 : 0) + (this.skipped && this.plans.length > 0 ? 30 : 0));
+      const rows = this.shownPlans().length;
+      this.planHeight = Math.ceil(chrome + this.rowsHeight(rows) + (this.searchVisible() ? 54 : 0) +
+        (this.hasMore ? 68 : 0) + ((this.failed || (this.skipped && !this.filter)) && rows > 0 ? 30 : 0));
     }
   }
   private host: number = -1;
@@ -118,6 +205,7 @@ export struct MobilePlanHistory {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.cancelFilter();
     this.hub.unsubscribe(this.onProgress);
     this.pendingPlans.clear();
     this.ticket++;
@@ -125,6 +213,13 @@ export struct MobilePlanHistory {
   }
 
   private reset(): void {
+    this.cancelFilter();
+    this.query = '';
+    this.rowHeight = 0;
+    this.filter = '';
+    this.matches = [];
+    this.restart = false;
+    this.failure = '';
     this.ticket++;
     this.newer = undefined;
     this.plans = [];
@@ -166,10 +261,26 @@ export struct MobilePlanHistory {
     const token: number = ++this.ticket;
     try {
       for (let i = 0; i < PLAN_EMPTY_SKIP_LIMIT && this.hasMore; i++) {
+        let reason = 'failed';
         const page: SessionPlanPage | undefined = await this.hub.readPlanPage(this.sessionId, this.host,
-          this.throughSeq, this.beforeSeq, this.newer);
+          this.restart ? -1 : this.throughSeq, this.restart ? -1 : this.beforeSeq,
+          this.restart ? undefined : this.newer, (failure: string): void => { reason = failure; });
         if (!this.current(token)) { return; }
-        if (!page) { this.failed = true; return; }
+        if (!page) {
+          if (reason === 'expired' || (reason === 'offline' && this.newer)) this.restart = true;
+          this.failure = reason;
+          this.failed = true;
+          return;
+        }
+        // Replace an expired snapshot only after the host accepts a new first page.
+        if (this.restart) {
+          this.restart = false;
+          this.plans = [];
+          this.matches = [];
+          this.pendingPlans.clear();
+          this.outcomes = new Map<string, string>();
+          this.seen.clear();
+        }
         this.throughSeq = page.throughSeq;
         this.beforeSeq = page.beforeSeq;
         this.hasMore = page.hasMore;
@@ -185,19 +296,24 @@ export struct MobilePlanHistory {
         if (added.length > 0) {
           this.matchOutcomes(added);
           this.plans = this.plans.concat(added);
-          return;
+          if (!this.filter) return;
+          const hits = added.filter((plan: SessionPlanEntry): boolean => planMatches(plan, this.filter));
+          this.matches = this.matches.concat(hits);
+          if (hits.length) return;
         }
       }
       this.skipped = this.hasMore;
     } catch {
-      if (this.current(token)) { this.failed = true; }
+      if (this.current(token)) { this.failure = 'failed'; this.failed = true; }
     } finally {
       if (this.current(token)) { this.loading = false; this.syncHeight(); }
     }
   }
 
   private openPlan(plan: SessionPlanEntry): void {
-    if (!this.current(this.ticket) || this.page || !this.seen.has(plan.callId)) { return; }
+    if (!this.current(this.ticket) || this.page || !this.seen.has(plan.callId) ||
+      !this.shownPlans().some((entry: SessionPlanEntry): boolean => entry.callId === plan.callId &&
+        entry.seq === plan.seq && entry.markdown === plan.markdown)) { return; }
     this.finding = false;
     this.documentHeight = Math.min(620, Math.ceil(plan.markdown.length / 24) * 24);
     this.previewId++;
@@ -259,6 +375,11 @@ export struct MobilePlanHistory {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
+        if (this.filter) {
+          Text(planExcerpt(plan, this.filter))
+            .fontSize(this.statusFontSize()).lineHeight(this.statusLineHeight())
+            .fontColor(Light.TEXT).width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
         Text(maskedDisplay(this.dateLabel(plan)))
           .fontSize(this.statusFontSize())
           .lineHeight(this.statusLineHeight())
@@ -285,23 +406,35 @@ export struct MobilePlanHistory {
     })
     .accessibilityGroup(true)
     .accessibilityText($r('app.string.mobile_plan_history_row_aria',
-      maskedDisplay(plan.title), maskedDisplay(this.dateLabel(plan))))
-    .onClick((): void => { this.openPlan(plan); })
+      this.filter ? maskedDisplay(plan.title) + ' ' + planExcerpt(plan, this.filter) : maskedDisplay(plan.title),
+      maskedDisplay(this.dateLabel(plan))))
+    .onClick((): void => {
+      this.getUIContext().getFocusController().clearFocus();
+      this.openPlan(plan);
+    })
   }
 
   @Builder
   ListPage() {
-    if (this.plans.length) {
+    if (this.searchVisible()) {
+      Search({ value: this.query, placeholder: this.hasMore ? $r('app.string.mobile_plan_history_search_loaded') :
+        $r('app.string.mobile_plan_history_search') })
+        .id('planHistorySearch').height(44).width('100%').margin({ bottom: 10 })
+        .backgroundColor(Light.FIELD_BG).fontColor(Light.TEXT).placeholderColor(Light.TEXT_TERTIARY)
+        .maxLength(160)
+        .onChange((text: string): void => { this.filterPlans(text, false); })
+        .onSubmit((text: string): void => { this.filterPlans(text, true); })
+    }
+    if (this.shownPlans().length) {
       List({ space: PLAN_ROW_GAP }) {
-        ForEach(this.plans, (plan: SessionPlanEntry) => {
+        ForEach(this.shownPlans(), (plan: SessionPlanEntry) => {
           ListItem() { this.PlanRow(plan) }
-        }, (plan: SessionPlanEntry): string => plan.callId)
+        }, (plan: SessionPlanEntry): string => plan.callId + ':' + plan.seq)
       }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
     } else {
       Column() {
         if (!this.loading) {
-          Text(this.failed ? $r('app.string.mobile_plan_history_failed') : this.hasMore ?
-            $r('app.string.mobile_plan_history_older') : $r('app.string.mobile_plan_history_empty'))
+          Text(this.emptyLabel())
             .fontSize(14).fontColor(Light.TEXT_SECONDARY)
             .onAreaChange((_old: Area, area: Area): void => {
               this.measuredEmptyHeight(Number(area.height));
@@ -312,12 +445,14 @@ export struct MobilePlanHistory {
     if (this.loading) {
       LoadingProgress().width(28).height(28).color(Light.ACCENT).margin(12)
     } else if (this.hasMore) {
-      if (this.skipped && this.plans.length > 0) {
+      if (this.failed && this.shownPlans().length > 0) {
+        Text(this.errorLabel()).fontSize(13).fontColor(Light.WARNING).margin({ top: 8 })
+      } else if (this.skipped && !this.filter && this.plans.length > 0) {
         Text($r('app.string.mobile_plan_history_older'))
           .fontSize(13).fontColor(Light.TEXT_SECONDARY).margin({ top: 8 })
       }
       MobileSheetActions({ actionHeight: 44 }) {
-        Button(this.failed ? $r('app.string.mobile_plan_history_retry') : $r('app.string.mobile_plan_history_load_more'))
+        Button(this.nextLabel())
           .height(44).width('100%').fontSize(15).fontColor(Color.White)
           .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint()))

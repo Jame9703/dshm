@@ -1,5 +1,17 @@
 {
   "string": [
+    { "name": "mobile_plan_history_search", "value": "搜索标题或计划正文" },
+    { "name": "mobile_plan_history_search_loaded", "value": "搜索已加载的计划" },
+    { "name": "mobile_plan_history_nomatch", "value": "没有匹配的计划" },
+    { "name": "mobile_plan_history_more_matches", "value": "已加载的计划中没有匹配项" },
+    { "name": "mobile_plan_history_search_more", "value": "查找更早的计划" },
+    { "name": "mobile_plan_history_partial", "value": "未能加载更早的计划" },
+    { "name": "mobile_plan_history_offline", "value": "连接已断开，请重新连接后重试" },
+    { "name": "mobile_plan_history_expired", "value": "会话已更新，请重新加载计划" },
+    { "name": "mobile_plan_history_missing", "value": "未找到此会话" },
+    { "name": "mobile_plan_history_invalid", "value": "会话地址无效" },
+    { "name": "mobile_plan_history_unsupported", "value": "当前主机不支持读取历史计划" },
+    { "name": "mobile_plan_history_restart", "value": "重新加载" },
     {
       "name": "mobile_plan_history_tab",
       "value": "计划"
