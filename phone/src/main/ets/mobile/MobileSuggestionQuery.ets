@@ -22,6 +22,7 @@ export interface MobileSuggestionEdit {
 }
 
 export interface MobileSuggestionOption {
+  inlineDefinition?: string;
   kind: string;
   title: string;
   detail: string;

@@ -9,6 +9,7 @@ import { Light, isNativeDark, RADIUS_CARD, topControlLightColor } from './Mobile
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
 export interface MobileSuggestion {
+  inlineDefinition?: string;
   kind: string;
   title: string;
   detail: string;
@@ -124,6 +125,7 @@ export struct MobileSuggestions {
     if (!this.hasDetail(item)) {
       return false;
     }
+    if (item.inlineDefinition) { return true; }
     if (this.preferFullTitle(item)) {
       return item.title.length <= SUGGESTION_SHORT_TITLE_MAX;
     }
@@ -165,7 +167,8 @@ export struct MobileSuggestions {
       .backgroundColor(Light.TILE_BG)
       .border({ width: 0.5, color: Light.TILE_BORDER })
 
-      Text(this.shortcutLabel(item) ?? item.title)
+      Text(item.inlineDefinition === '@deepseek-ai/dsh-command-compact' ? $r('app.string.mobile_inline_compact') :
+        (this.shortcutLabel(item) ?? item.title))
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor(Light.TEXT)
@@ -384,7 +387,7 @@ export struct MobileSuggestions {
                   this.SuggestionRow(item)
                 }
               }, (item: MobileSuggestion, index: number) =>
-                JSON.stringify([index, item.ticket, item.kind, item.title, item.detail, item.insert]))
+                JSON.stringify([index, item.ticket, item.kind, item.title, item.detail, item.insert, item.inlineDefinition]))
             }
             .width('100%')
             .constraintSize({ maxHeight: SUGGESTION_LIST_MAX_HEIGHT })

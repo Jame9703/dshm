@@ -7652,11 +7652,12 @@ export struct MobileShell {
   }
 
   private showSuggestionItems(items: MobileSuggestion[]): void {
-    let signature: string = this.suggestionTrigger === '@' && items.length ? String(this.suggestionTicket) : '';
+    let signature: string = (this.suggestionTrigger === '@' || this.suggestionTrigger === '/') && items.length
+      ? String(this.suggestionTicket) : '';
     for (let i: number = 0; i < items.length; i++) {
       const item: MobileSuggestion = items[i];
-      if (this.suggestionTrigger === '@') { item.ticket = this.suggestionTicket; }
-      signature = signature + item.kind + MOBILE_SUGGESTION_SEPARATOR + item.title + MOBILE_SUGGESTION_SEPARATOR
+      if (this.suggestionTrigger === '@' || this.suggestionTrigger === '/') { item.ticket = this.suggestionTicket; }
+      signature = signature + (item.inlineDefinition ?? '') + MOBILE_SUGGESTION_SEPARATOR + item.kind + MOBILE_SUGGESTION_SEPARATOR + item.title + MOBILE_SUGGESTION_SEPARATOR
         + item.detail + MOBILE_SUGGESTION_SEPARATOR + item.insert + '\n';
     }
     if (signature === this.suggestionItemSignature) {
@@ -7668,17 +7669,60 @@ export struct MobileShell {
     this.suggestionBridge.show(items);
   }
 
+  private validInlineCommandName(name: string): boolean {
+    if (name.length <= 1 || !name.startsWith('/') || /[\s\x00-\x1f\x7f]/.test(name)) { return false; }
+    const trigger: MobileSuggestionTrigger | undefined = detectMobileSuggestion(name, name.length);
+    return trigger !== undefined && trigger.trigger === '/' && trigger.start === 0 && trigger.end === name.length;
+  }
+
+  /** 正文行内候选只额外放行主机明确无输入、有定义身份、不接受附件且为合法单 token 的命令。 */
+  private inlineHostCommandAllowed(cmd: CommandCandidate): boolean {
+    if (cmd.acceptsInput !== false) { return false; }
+    const definitionId: string = cmd.definitionId ?? '';
+    if (definitionId.trim().length === 0) { return false; }
+    if (cmd.acceptsAttachments === true) { return false; }
+    if (this.localCommand(cmd.name, cmd).length > 0) { return false; }
+    return this.validInlineCommandName(cmd.name);
+  }
+
+  private inlineCommandResultCurrent(draft: MobileTextDraft, version: number, ownerKey: string, generation: number): boolean {
+    return this.messageSessionCurrent(ownerKey, generation) && this.sessionInput === draft && draft.version === version;
+  }
+
+  private async runInlineCommand(name: string, draft: MobileTextDraft, version: number, ownerKey: string, generation: number): Promise<void> {
+    try {
+      const note: ActionNotice = await this.hub.executeCommand(name);
+      const err: string = actionError(note, ['command.executed']);
+      if (err.length > 0 && this.inlineCommandResultCurrent(draft, version, ownerKey, generation)) {
+        this.notice = `命令执行失败：${err}`;
+      }
+    } catch (_err) {
+      if (this.inlineCommandResultCurrent(draft, version, ownerKey, generation)) {
+        this.showSendFailure();
+      }
+    } finally {
+      this.sending = false;
+    }
+  }
+
   private slashSuggestionItems(query: string, skills: SkillRow[] = []): MobileSuggestion[] {
     const options: MobileSuggestionOption[] = [];
     const commands: CommandCandidate[] = this.localCommandItems();
     const inline = this.suggestionStart > 0 && this.sessionInput.text.substring(0, this.suggestionStart).trim().length > 0;
     for (let i: number = 0; i < commands.length; i++) {
       const cmd: CommandCandidate = commands[i];
-      if (inline && !this.localCommand(cmd.name, cmd)) { continue; }
+      const local: string = this.localCommand(cmd.name, cmd);
+      if (inline && !local && !this.inlineHostCommandAllowed(cmd)) { continue; }
+      let detail: string = cmd.detail ?? '';
+      if (inline && !local) {
+        const tap: string = localized(getContext(this), $r('app.string.mobile_command_tap_run'));
+        detail = tap;
+      }
       options.push({
         kind: 'command',
         title: cmd.name,
-        detail: cmd.detail ?? '',
+        detail: detail,
+        inlineDefinition: inline && !local ? cmd.definitionId : undefined,
         insert: cmd.name
       });
     }
@@ -7699,7 +7743,8 @@ export struct MobileShell {
     const items: MobileSuggestion[] = [];
     for (let i: number = 0; i < filtered.length; i++) {
       const option: MobileSuggestionOption = filtered[i];
-      items.push({ kind: option.kind, title: option.title, detail: option.detail, insert: option.insert });
+      items.push({ kind: option.kind, title: option.title, detail: option.detail, insert: option.insert,
+        inlineDefinition: option.inlineDefinition });
     }
     return items;
   }
@@ -8116,7 +8161,7 @@ export struct MobileShell {
     return undefined;
   }
 
-  /** 选中技能或命令写回草稿，不自动发送；本地命令和技能不会被误当成待执行主机命令。 */
+  /** 点选行内无参命令只执行命令；其他候选打开本地面板或写回草稿。 */
   private pickSuggestion(item: MobileSuggestion): void {
     if (item.kind === 'parent' || (item.ticket !== undefined && item.ticket !== this.suggestionTicket)) { return; }
     if (!this.suggestionTargetAvailable() || this.suggestionTrigger.length === 0) {
@@ -8164,8 +8209,18 @@ export struct MobileShell {
       }
       const local = this.localCommand(command.name, command);
       if (text.substring(0, this.suggestionStart).trim()) {
-        // Consume just this span. Never dispatch host commands from the middle of a message.
-        if (!local || (local === 'model' && this.snap.sessionModelSelectable === false)) {
+        // 主机命令仅限显式点选。展示后目录可能已刷新，再核验同一会话和定义。
+        if (item.inlineDefinition) {
+          const live = this.hub.snapshot();
+          const active = live.commands.find((row: CommandCandidate): boolean => row.name === command.name);
+          if (!active || live.commandsFor !== this.composerSession || live.subagentReadOnly ||
+            !this.currentCommandTarget(this.composerSession, this.connectGeneration) ||
+            !this.inlineHostCommandAllowed(active) || !this.inlineHostCommandAllowed(command) ||
+            active.definitionId !== item.inlineDefinition || command.definitionId !== item.inlineDefinition) {
+            this.clearSuggestions();
+            return;
+          }
+        } else if (!local || (local === 'model' && this.snap.sessionModelSelectable === false)) {
           this.clearSuggestions();
           return;
         }
@@ -8180,7 +8235,13 @@ export struct MobileShell {
         if (this.mobileDraftStore !== undefined) { this.persistMobileDraft(draft); }
         this.clearSuggestions();
         this.syncEditor();
-        this.openLocalCommand(local);
+        if (local) {
+          this.openLocalCommand(local);
+        } else {
+          this.sending = true;
+          this.runInlineCommand(command.name, draft, draft.version, this.composerKey, this.connectGeneration)
+            .catch((_err: Object): void => {});
+        }
         return;
       }
       if (!local) {

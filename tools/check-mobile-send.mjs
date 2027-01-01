@@ -434,6 +434,78 @@ async function verify(shellSource, hubSource) {
     assert.equal(events('permissionSheet').length,1);
     assert.equal(events('prompt').length+events('command').length,0);
   }
+  {
+    const { ui, api, events } = make();
+    ui.detailOpen = true;
+    const compact = { name: '/compact', definitionId: '@deepseek-ai/dsh-command-compact',
+      args: '', acceptsInput: false, acceptsAttachments: false };
+    const parameter = { name: '/command', definitionId: '@deepseek-ai/dsh-command-other',
+      args: '[value]', acceptsInput: true, acceptsAttachments: true };
+    api.commandsFor = 'A';
+    api.commands = [compact, parameter];
+    ui.snap.commandsFor = 'A';
+    ui.snap.commands = api.commands;
+    const receipt = { receiptId: 'keep-inline' };
+    api.attachmentList = [receipt];
+    ui.sessionInput.edit('正文 /c 后文');
+    ui.sessionInput.caret = 5;
+    ui.refreshSuggestionsOnDraft();
+    await nextTurn();
+    const shown = Array.from(ui.suggestionBridge.shown);
+    const candidate = shown.find(x => x.kind === 'command' && x.title === '/compact');
+    assert.ok(candidate, '正文中的无参主机命令必须出现在行内候选');
+    assert.ok(!shown.some(x => x.title === '/command'), '正文中的参数主机命令不显示');
+    assert.equal(events('command').length + events('prompt').length, 0, '行内候选只展示，显式点选前不得执行');
+    assert.equal(ui.sessionInput.text, '正文 /c 后文');
+    ui.pickSuggestion(candidate);
+    await nextTurn();
+    await nextTurn();
+    ui.pickSuggestion(candidate);
+    await nextTurn();
+    assert.equal(ui.sessionInput.text, '正文  后文');
+    assert.equal(ui.sessionInput.caret, 3);
+    assert.equal(events('prompt').length, 0, '点选行内命令不得把正文发给模型');
+    assert.equal(events('command').length, 1, '显式点选只执行一次无参主机命令');
+    assert.equal(events('command')[0].agentId, 'A');
+    assert.equal(events('command')[0].line, '/compact', '只执行命令本身，正文前后不作为参数');
+    assert.equal(events('command')[0].submittedAttachments.length, 0, '附件不作为命令参数提交');
+    assert.equal(api.attachmentList[0], receipt, '点选行内命令必须保留附件');
+    assert.ok(ui.sessionInput.text.includes('正文') && ui.sessionInput.text.includes('后文'),
+      '点选行内命令必须保留正文前后');
+    assert.ok(!ui.sessionInput.text.includes('/c') && !ui.sessionInput.text.includes('/compact'),
+      '只消费被点选的候选片段');
+  }
+  for (const boundary of ['edit', 'session', 'return', 'host', 'generation', 'catalog', 'definition', 'parameter']) {
+    const { ui, api, events, select, changeHost } = make();
+    ui.detailOpen = true;
+    const compact = { name: '/compact', definitionId: '@deepseek-ai/dsh-command-compact',
+      args: '', acceptsInput: false, acceptsAttachments: false };
+    api.commandsFor = 'A';
+    api.commands = [compact];
+    ui.snap.commandsFor = 'A';
+    ui.snap.commands = api.commands;
+    ui.sessionInput.edit('正文 /c 后文');
+    ui.sessionInput.caret = 5;
+    ui.refreshSuggestionsOnDraft();
+    await nextTurn();
+    const candidate = ui.suggestionBridge.shown.find(x => x.kind === 'command' && x.title === '/compact');
+    assert.ok(candidate, '行内无参主机命令候选 ' + boundary);
+    if (boundary === 'edit') ui.sessionInput.edit('正文 已修改');
+    if (boundary === 'session') select('B');
+    if (boundary === 'return') { select('B'); select('A'); }
+    if (boundary === 'host') { changeHost('remote'); select('A'); }
+    if (boundary === 'generation') ui.connectGeneration++;
+    if (boundary === 'catalog') { api.commands = []; ui.snap.commands = []; }
+    if (boundary === 'definition') api.commands = [{...compact, definitionId:'replacement'}];
+    if (boundary === 'parameter') api.commands = [{...compact, acceptsInput:true}];
+    const before = ui.sessionInput.text;
+    ui.pickSuggestion(candidate);
+    await nextTurn();
+    await nextTurn();
+    assert.equal(events('command').length + events('prompt').length, 0, '过期或跨会话的行内候选不得执行 ' + boundary);
+    if (boundary === 'edit') assert.equal(ui.sessionInput.text, '正文 已修改', '过期候选不得改写草稿');
+    assert.equal(ui.sessionInput.text, before, '已失效命令不得改写草稿');
+  }
   const localNames = ['/file', '/model', '/permission', '/feedback', '/export'];
   const rpcFree = ({ log }) => assert.deepEqual(log.filter(call => ![
     'catalog', 'modelSheet', 'permissionSheet', 'filePicker'

@@ -168,6 +168,14 @@
       "value": "使用当前会话的工作区"
     },
     {
+      "name": "mobile_inline_compact",
+      "value": "压缩上下文"
+    },
+    {
+      "name": "mobile_command_tap_run",
+      "value": "点击执行"
+    },
+    {
       "name": "mobile_command_unavailable",
       "value": "命令目录暂不可用，草稿已保留"
     },
