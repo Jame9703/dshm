@@ -42,6 +42,7 @@ import { patchCordisStartup } from './lib/cordis-startup.mjs';
 import { patchPostStartupImports } from './lib/post-startup-imports.mjs';
 import { patchOpenInAppReveal } from './lib/open-in-app-reveal.mjs';
 import { patchWorkspaceRemoteSlot } from './lib/workspace-remote-slot.mjs';
+import { patchTerminalLinks } from './lib/terminal-links.mjs';
 import { patchTerminalFont } from './lib/terminal-font.mjs';
 import { patchSettingsNoDocumentAction } from './lib/settings-no-doc.mjs';
 import { patchWebCancellation } from './lib/web-cancellation.mjs';
@@ -6089,6 +6090,12 @@ patchPluginLocaleDetail();
    `never started` 条目（真机实证）。运行时应只由 profile 根层提供。 */
 patchPtcPresetWorkflowDisabled();
 patchTerminalBundleRows();
+{
+  const tool = join(STAGE, 'node_modules', '@deepseek-ai', 'dsh-tool-terminal', 'lib', 'index.js');
+  const source = readFileSync(tool, 'utf8');
+  const linked = patchTerminalLinks(source);
+  if (source !== linked) writeFileSync(tool, linked, 'utf8');
+}
 patchTerminalKeyboardResizeGuard();
 patchFsLocalLink();
 patchFsLocalPermissionHint();

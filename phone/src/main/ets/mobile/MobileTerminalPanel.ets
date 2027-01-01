@@ -122,6 +122,7 @@ export struct MobileTerminalPanel {
   @Link @Watch('onPageChanged') page: string;
   shelf?: MobileTerminalShelf;
   source?: AgentTerminalSource;
+  @Prop targetAgentId: string = '';
   onOptionsHeight?: (height: number) => void;
   onExpanded?: (expanded: boolean) => void;
   onAgentsVisible?: (visible: boolean) => void;
@@ -200,7 +201,11 @@ export struct MobileTerminalPanel {
     this.alive = true;
     terminalCleanup.open(getContext(this));
     this.bindCleanup();
-    this.observe();
+    this.restoreTabs();
+    this.observe(this.targetAgentId);
+  }
+
+  private restoreTabs(): void {
     const shelf = this.shelf;
     if (!shelf) { return; }
     const park = (): boolean => this.parkForReturn();
@@ -230,16 +235,26 @@ export struct MobileTerminalPanel {
     this.revealTab(current.id);
   }
 
-  private observe(): void {
+  private observe(target: string = ''): void {
     this.watchToken++;
     this.cancelWatch?.();
     this.cancelWatch = undefined;
     const source = this.source;
     if (!source || !this.canMinimize()) { return; }
     const token = this.watchToken;
+    let requested = target;
+    const initial = this.activeId;
     this.cancelWatch = source.watch(this.sessionId, (items: AgentShell[]): void => {
       if (this.watchToken === token && this.canMinimize()) {
         this.agents = items;
+        if (requested) {
+          const id = requested;
+          requested = '';
+          const match = items.find((row: AgentShell): boolean => row.id === id);
+          if (match && this.alive && this.activeId === initial && !this.page && !this.editingId) {
+            this.viewAgent(match);
+          }
+        }
         // 无本地标签时，候选模型终端会额外占一排 40 vp 和 8 vp 间距。
         this.onAgentsVisible?.(items.length > 0);
       }

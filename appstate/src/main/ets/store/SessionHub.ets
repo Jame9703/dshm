@@ -165,13 +165,14 @@ import {
   indexOfItem,
   makeItem,
   mergeTrajectoryItem,
+  projectTerminalLinks,
   PendingKind,
   RiskLevel,
   Speaker,
   ToolState,
   TrajectoryKind
 } from '../model/Trajectory';
-import type { CompactionInfo, MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, SessionRecallStat, TrajectoryItem } from '../model/Trajectory';
+import type { CompactionInfo, MessageAttachment, PendingChoice, PendingItem, PendingQuestion, PresentedDocument, RecordedToolChange, SessionRecallStat, TerminalLink, TrajectoryItem } from '../model/Trajectory';
 import { compactionSummaryEndpoint, compactionSummaryText } from '../model/Compaction';
 import {
   abandonWorkflow,
@@ -11432,9 +11433,14 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
               }
             }
           }
+          let terminalLinks: TerminalLink[] | undefined = undefined;
+          if (singleText && resultMeta !== undefined && getField(resultMeta, 'dshmTerminalLinks') !== undefined) {
+            terminalLinks = projectTerminalLinks(resultMeta);
+          }
           if (singleText || file || web) {
             item.cardCandidate = { singleText: singleText, file: file,
-              cwd: cwd && cardPathValid(cwd, true) ? cwd : undefined, web: web, webTool: webTool };
+              cwd: cwd && cardPathValid(cwd, true) ? cwd : undefined, web: web, webTool: webTool,
+              terminalLinks: terminalLinks };
           }
         }
       }

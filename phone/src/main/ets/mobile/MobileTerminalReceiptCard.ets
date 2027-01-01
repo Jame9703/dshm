@@ -6,6 +6,7 @@ import { Light } from './MobileTheme';
 export struct MobileTerminalReceiptCard {
   @Prop rows: TerminalReceiptRow[] = [];
   tabTitle?: (index: number) => string;
+  canView: (index: number) => boolean = (_index: number): boolean => true;
   onView?: (index: number) => void;
 
   private badge(status: string): Resource {
@@ -45,7 +46,7 @@ export struct MobileTerminalReceiptCard {
         Text(this.title(row, index)).fontColor(Light.TEXT).fontSize(14).fontWeight(500)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         Text(this.badge(row.status)).fontSize(12).fontColor(this.tone(row))
-        if (this.onView) {
+        if (this.onView && this.canView(index)) {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Light.TEXT_TERTIARY])
         }
       }.width('100%')
@@ -69,7 +70,7 @@ export struct MobileTerminalReceiptCard {
           Column() {
             ForEach(this.rows, (row: TerminalReceiptRow, index: number) => {
               if (index > 0) { Divider().color(Light.HAIRLINE).strokeWidth(0.6) }
-              if (this.onView) {
+              if (this.onView && this.canView(index)) {
                 Row() {
                   this.RecordLine(row, index)
                 }.width('100%').constraintSize({ minHeight: 44 }).borderRadius(12)

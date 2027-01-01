@@ -189,6 +189,8 @@ export interface TrajectoryItem {
   /** 仅保存工具回传且验证通过的改动片段。原始参数继续独立保留。 */
   toolDiffs?: ToolDiff[];
   toolDiffStatus?: string;
+  /** 仅受控终端工具成功结果携带的终端链接；每条仅 sessionId 与 id，不进入任何文本。 */
+  terminalLinks?: TerminalLink[];
   /** 成功工具结果中按 .52 ImageAttachmentRef 投影的图片摘要。 */
   toolImages?: MessageAttachment[];
   /** .52 submittedPlan 投影的计划标题（顶级 Markdown 标题）。 */
@@ -272,12 +274,45 @@ export interface TrajectoryItem {
   expanded: boolean;
 }
 
+/** 受控终端投影条目：仅允许 pty-正整数 会话标识与小写 v4 UUID。 */
+export interface TerminalLink {
+  sessionId: string;
+  id: string;
+}
+
+/** 严格校验 resultMeta.dshmTerminalLinks：最多 64 条，任一畸形、重复或歧义即整体拒绝。 */
+export function projectTerminalLinks(meta: Object): TerminalLink[] | undefined {
+  const field: Object | undefined = getField(meta, 'dshmTerminalLinks');
+  if (field === undefined || !Array.isArray(field)) { return undefined; }
+  const entries: Object[] = field;
+  if (entries.length === 0 || entries.length > 64) { return undefined; }
+  const out: TerminalLink[] = [];
+  const seenSessions: string[] = [];
+  const seenIds: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry: Object = entries[i];
+    if (!isRecord(entry)) { return undefined; }
+    const sessionId: string | undefined = getString(entry, 'sessionId');
+    const id: string | undefined = getString(entry, 'id');
+    if (sessionId === undefined || id === undefined) { return undefined; }
+    if (!/^pty-[1-9][0-9]{0,15}$/.test(sessionId)) { return undefined; }
+    if (!Number.isSafeInteger(Number(sessionId.substring(4)))) { return undefined; }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) { return undefined; }
+    if (seenSessions.indexOf(sessionId) >= 0 || seenIds.indexOf(id) >= 0) { return undefined; }
+    seenSessions.push(sessionId);
+    seenIds.push(id);
+    out.push({ sessionId: sessionId, id: id });
+  }
+  return out;
+}
+
 interface ToolCardCandidate {
   singleText: boolean;
   file?: Object;
   cwd?: string;
   web?: Object;
   webTool?: string;
+  terminalLinks?: TerminalLink[];
 }
 
 /** 构造一个带默认值的条目（ArkTS 要求显式初始化所有字段） */
@@ -539,6 +574,11 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
       }
       if (single && (name === 'bash' || name === 'pwsh' || name === 'terminal_send' || name === 'terminal_read')) {
         merged.terminalCwd = candidate?.cwd ?? receipt.terminalCwd;
+      }
+      if (single && (name === 'terminal_open' || name === 'terminal_send' || name === 'terminal_read' ||
+        name === 'terminal_list')) {
+        const links: TerminalLink[] | undefined = candidate?.terminalLinks ?? receipt.terminalLinks;
+        if (links) merged.terminalLinks = links;
       }
     }
   }

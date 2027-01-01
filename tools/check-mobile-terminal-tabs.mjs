@@ -376,6 +376,100 @@ async function runLogic(source) {
     instances.length=0;
   }
 
+  instances.length = 0;
+  // 精确 targetAgentId：首个有效 watch 列表精确命中才自动打开一次，不抢焦点、不重开、不发命令。
+  {
+    const h = fresh();
+    h.targetAgentId = 'model-target';
+    let push = () => {};
+    let listed = 0;
+    h.canMinimize = () => true;
+    h.source = {
+      watch(id, update) { assert.equal(id, 'S'); listed++; push = update; return () => {}; },
+      async bundle() { return 'off'; }
+    };
+    h.aboutToAppear();
+    await settle();
+    assert.equal(listed, 1, 'watch registered on first mount');
+    assert.equal(h.tabs.length, 0, 'target never opens before watch list');
+    const decoy = { id: 'model-other', title: 'model-target', control: 'agent' };
+    const target = { id: 'model-target', title: 'Agent 标题', control: 'agent' };
+    const other = { id: 'model-second', title: '第二个', control: 'agent' };
+    push([decoy]);
+    assert.equal(h.tabs.length, 0, 'title alone never matches target');
+    push([decoy, target, other]);
+    assert.equal(h.tabs.length, 0, 'target only considered in the first valid watch list');
+    push([]);
+    assert.equal(h.tabs.length, 0);
+  }
+  {
+    const h = fresh();
+    h.targetAgentId = 'model-target';
+    let push = () => {};
+    h.canMinimize = () => true;
+    h.source = {
+      watch(_id, update) { push = update; return () => {}; },
+      async bundle() { return 'off'; }
+    };
+    h.aboutToAppear();
+    await settle();
+    assert.equal(h.tabs.length, 0);
+    const target = { id: 'model-target', title: 'Agent 标题', control: 'agent' };
+    const other = { id: 'model-second', title: '另一个', control: 'agent' };
+    push([other, target]);
+    const opened = h.tabs.filter(tab => tab.agentId === 'model-target');
+    assert.equal(opened.length, 1, 'exact target opens once');
+    assert.equal(h.tabs.length, 1, 'non-target rows never open');
+    assert.equal(h.activeId, opened[0].id, 'first target open activates its tab');
+    const client = opened[0].client;
+    assert.ok(client);
+    assert.equal(client.agentId, 'model-target');
+    assert.equal(client.openCalls, 1);
+    assert.deepEqual(client.sendCalls, [], 'target open never sends commands');
+    assert.deepEqual(client.sendKeyCalls, [], 'target open never sends keys');
+    assert.deepEqual(client.scriptCalls, [], 'target open never sends scripts');
+    assert.equal(client.stopCalls, 0);
+    const targetTabId = opened[0].id;
+    push([other, target]);
+    push([target, other]);
+    assert.equal(h.tabs.length, 1, 'repeat push never reopens');
+    assert.equal(client.openCalls, 1);
+    assert.equal(h.activeId, targetTabId, 'repeat push keeps active target tab');
+    h.viewAgent(other);
+    await settle();
+    const others = h.tabs.filter(tab => tab.agentId === 'model-second');
+    assert.equal(others.length, 1);
+    const otherTabId = others[0].id;
+    const otherClient = others[0].client;
+    const otherOpens = otherClient.openCalls;
+    assert.equal(h.activeId, otherTabId);
+    push([target, other]);
+    assert.equal(h.tabs.length, 2, 'repeat push opens no duplicate tab');
+    assert.equal(client.openCalls, 1);
+    assert.equal(otherClient.openCalls, otherOpens);
+    assert.equal(h.activeId, otherTabId, 'repeat push never steals focus');
+    assert.deepEqual(client.sendCalls, []);
+    assert.deepEqual(otherClient.sendCalls, []);
+  }
+  // 没有目标时不自动打开任何代理终端。
+  {
+    instances.length = 0;
+    const h = fresh();
+    h.targetAgentId = '';
+    let push = () => {};
+    h.canMinimize = () => true;
+    h.source = {
+      watch(_id, update) { push = update; return () => {}; },
+      async bundle() { return 'off'; }
+    };
+    h.aboutToAppear();
+    await settle();
+    push([{ id: 'model-target', title: 'Agent 标题', control: 'agent' }]);
+    await settle();
+    assert.equal(h.tabs.length, 0, 'no target never auto opens');
+    assert.equal(instances.length, 0);
+  }
+
   // 默认空闲，不自动分配；手动打开后才有第一个终端。
   {
     const h = fresh();
@@ -468,6 +562,54 @@ async function runLogic(source) {
       next.aboutToDisappear();
       assert.equal(a.stopCalls + b.stopCalls, 2);
     }
+  }
+
+  // 目标代理已在 shelf：恢复后切到对应 tab，不新建客户端、不重开。
+  {
+    instances.length = 0;
+    const shelf = new Shelf();
+    const owner = { shelf, revision: 5, canMinimize: () => true, dismiss: () => {} };
+    const first = Object.assign(fresh(), owner);
+    const target = { id: 'model-target', title: 'Agent 标题', control: 'agent' };
+    const other = { id: 'model-second', title: '另一个', control: 'agent' };
+    let firstPush = () => {};
+    first.source = {
+      watch(_id, update) { firstPush = update; return () => {}; },
+      async bundle() { return 'off'; }
+    };
+    first.aboutToAppear();
+    firstPush([target, other]);
+    first.viewAgent(target);
+    const targetClient = first.activeTab().client;
+    targetClient.emitReady('target ready');
+    first.viewAgent(other);
+    const otherClient = first.activeTab().client;
+    otherClient.emitReady('other ready');
+    assert.equal(first.tabs.length, 2);
+    assert.equal(first.activeId, first.tabs[1].id);
+    first.minimize();
+    assert.equal(shelf.tabs.length, 2);
+    const restored = Object.assign(fresh(), owner);
+    restored.targetAgentId = 'model-target';
+    let restoredPush = () => {};
+    restored.source = {
+      watch(_id, update) { restoredPush = update; return () => {}; },
+      async bundle() { return 'off'; }
+    };
+    const mounted = instances.length;
+    restored.aboutToAppear();
+    assert.equal(restored.tabs.length, 2, 'shelf tabs restored first');
+    const expected = restored.tabs.find(tab => tab.agentId === 'model-target');
+    assert.ok(expected);
+    restoredPush([target, other]);
+    await settle();
+    assert.equal(restored.tabs.length, 2, 'shelf hit opens no new tab');
+    assert.equal(instances.length, mounted, 'shelf hit opens no new client');
+    assert.equal(restored.activeId, expected.id, 'shelf hit selects the target tab');
+    assert.equal(targetClient.openCalls, 1);
+    assert.equal(otherClient.openCalls, 1);
+    assert.deepEqual(targetClient.sendCalls, []);
+    assert.deepEqual(otherClient.sendCalls, []);
   }
 
   // Returning to the source toolDetail parks live tabs without dismiss or process loss.
@@ -1831,7 +1973,10 @@ function verifyStatic(source, table) {
   assert.match(mount, /terminalCleanup\.open\(getContext\(this\)\);/, 'mount opens cleanup store');
   assert.match(mount, /this\.bindCleanup\(\);/, 'mount subscribes cleanup');
   assert.doesNotMatch(mount, /new MobileTerminalClient|startTerminal\(|openClient\(|\.send\(/, 'mount may only resume held clients');
-  assert.match(mount, /shelf\.matches\(this.sessionId, this.hostId, this.revision\)/);
+  assert.ok(mount.indexOf('this.restoreTabs();') >= 0 && mount.indexOf('this.restoreTabs();') < mount.indexOf('this.observe(this.targetAgentId);'));
+  const restore = sliceBlock(source, 'private restoreTabs(): void');
+  assert.doesNotMatch(restore, /new MobileTerminalClient|startTerminal\(|openClient\(|\.send\(/);
+  assert.match(restore, /shelf\.matches\(this.sessionId, this.hostId, this.revision\)/);
   assert.match(source, /mobile_terminal_minimize/);
   assert.match(source, /mobile_terminal_resume|this\.dismiss\(\)/);
   assert.match(source, /@Link @Watch\('onPageChanged'\) page: string;/, 'panel page link');

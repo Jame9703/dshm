@@ -65,6 +65,27 @@ export class AgentTerminalSource {
     return this.hub.terminalConnection().openStream('terminal/watch', args, sink);
   }
 
+  // Validate the receipt against the current roster without attaching a stream.
+  async hasAgent(session: string, id: string): Promise<boolean> {
+    let stop: () => void = (): void => {};
+    let timeout = -1;
+    try {
+      return await new Promise<boolean>((resolve) => {
+        timeout = setTimeout((): void => { resolve(false); }, 5000);
+        const release = this.watch(session, (items: AgentShell[]): void => {
+          resolve(items.some((item: AgentShell): boolean => item.id === id));
+        });
+        if (release) stop = release;
+        else resolve(false);
+      });
+    } catch (_err) {
+      return false;
+    } finally {
+      if (timeout >= 0) clearTimeout(timeout);
+      stop();
+    }
+  }
+
   async bundle(enable?: boolean): Promise<string> {
     if (AppStorage.get<string>(KEY_ACTIVE_HOST_ID) || !this.hub.snapshot().connected) { return ''; }
     const method = enable === undefined ? 'pluginManager/listBundles' : 'pluginManager/setBundleEnabled';
