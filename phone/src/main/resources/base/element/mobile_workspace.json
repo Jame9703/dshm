@@ -56,6 +56,14 @@
       "value": "此 PDF 需要密码，请保存原件后在阅读器中打开。"
     },
     {
+      "name": "mobile_files_share_original",
+      "value": "分享原件"
+    },
+    {
+      "name": "mobile_files_share_failed",
+      "value": "无法分享原件，请稍后重试"
+    },
+    {
       "name": "mobile_files_save_original",
       "value": "保存原件"
     },

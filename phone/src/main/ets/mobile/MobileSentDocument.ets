@@ -51,6 +51,7 @@ export interface SentDocument {
   insert: (text: string) => boolean;
   save: (data: Uint8Array) => Promise<void>;
   reuse: (data: Uint8Array) => Promise<void>;
+  share?: (data: Uint8Array) => Promise<void>;
 }
 
 // A reader owns one verified copy for its lifetime. Every background parser
@@ -321,6 +322,19 @@ export struct MobileSentDocument {
     else if (!this.readOnly && !this.document.draft) { await this.document.reuse(bytes); }
   }
 
+  private async shareDocument(): Promise<void> {
+    const doc = this.document;
+    const bytes = this.bytes;
+    const share = doc.share;
+    if (!this.alive || this.busy || !share || !bytes || this.phase !== 'ready' || this.document !== doc ||
+      this.loadedDoc !== doc || !doc.current() || bytes.byteLength !== doc.size || doc.size <= 0) { return; }
+    try {
+      await share(bytes);
+    } catch (_err) {
+      // Sharing failed; the verified original bytes stay available to preview, save and reuse.
+    }
+  }
+
   private async imageAction(action: string): Promise<void> {
     const doc = this.document;
     const source = this.imageSource;
@@ -371,7 +385,10 @@ export struct MobileSentDocument {
             (path: string, text: string): boolean => this.alive && !this.readOnly && !this.busy &&
               this.document.name === path && this.document.insert(text),
           onSaveFile: (): void => { this.action(true); },
-          onAttachFile: (): void => { this.action(false); }
+          onAttachFile: (): void => { this.action(false); },
+          onShareFile: this.document.share
+            ? (): void => { this.shareDocument().catch((_err: Object): void => {}); }
+            : undefined
         }).layoutWeight(1)
       } else if (this.phase === 'failed') {
         Text($r('app.string.mobile_sent_doc_missing')).fontSize(14).fontColor(Light.TEXT_SECONDARY)

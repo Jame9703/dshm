@@ -14,6 +14,63 @@ const reader = mobile('SentDocument');
 const shell = mobile('Shell');
 const method = (s, name) => s.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'))[0];
 const func = name => hub.match(new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0];
+async function verifyShareCache(source) {
+  const dirs = [], removed = [], panels = [], timers = [];
+  const cacheDir = '/private/cache';
+  let owned = true, short = false, switchDoc = false, fail = false;
+  let written;
+  const context = {
+    fs: {
+      OpenMode: {CREATE: 1, WRITE_ONLY: 2},
+      mkdir: async path => dirs.push(path),
+      rmdir: async path => removed.push(path),
+      listFile: async () => ['unrelated','dshm-share-not-a-transfer',...dirs.map(path => path.split('/').pop())],
+      open: async path => ({fd:path}),
+      write: async (fd,data) => { written = data; if (switchDoc) owned=false; return data.byteLength - Number(short); },
+      stat: async () => ({size:written.byteLength}), close: async () => {}
+    },
+    Date:{now:()=>clock}, fileUri:{getUriFromPath:path=>'file://'+path},
+    util:{generateRandomUUID:()=> 'ec74b203-0f2d-479e-9e83-10000000000'+dirs.length},
+    utd:{UniformDataType:{FILE:'general.file'}},
+    setTimeout: (fn,ms)=>timers.push({fn,ms}),
+    systemShare:{
+      SelectionMode:{SINGLE:1},SharePreviewMode:{DEFAULT:1},
+      SharedData:class { constructor(record){this.record=record;} },
+      ShareController:class { constructor(data){this.data=data;} async show(){if(fail)throw Error('panel');panels.push(this.data.record);} }
+    }
+  };
+  let clock = 1800000000000;
+  const api=runInNewContext(stripTypeScriptTypes(source.replace(/^import .*$/gm,'').replaceAll('export ','')+
+    '\n({shareOriginal,pruneFileShares})'),context);
+  const bytes=new Uint8Array([0,1,255]).buffer;
+  const send=(name='样例 3.pdf')=>api.shareOriginal({cacheDir},name,bytes,()=>owned);
+  for(const name of ['', '..', 'x/../f', 'a\\b', 'a\u202efdp.exe', 'f\n'])assert.equal(await send(name),false);
+  assert.equal(dirs.length,0);
+  assert.equal(await send(),true);
+  assert.equal(await send(),true);
+  assert.equal(written,bytes);
+  assert.equal(panels[0].uri,'file://'+dirs[0]+'/样例 3.pdf');
+  assert.notEqual(panels[0].uri,panels[1].uri);
+  assert.equal(timers.length,2);
+  assert.equal(removed.length,0);
+  short=true; assert.equal(await send(),false); short=false;
+  switchDoc=true; assert.equal(await send(),false); switchDoc=false;
+  assert.equal(await send(),false); owned=true;
+  fail=true; await assert.rejects(send(),/panel/);
+  assert.deepEqual(removed,dirs.slice(2));
+  assert.equal(panels.length,2);
+  removed.length=0;
+  await api.pruneFileShares(cacheDir);
+  assert.deepEqual(removed,[]);
+  clock+=3600001;
+  await api.pruneFileShares(cacheDir);
+  assert.deepEqual(removed,dirs);
+}
+await verifyShareCache(mobile('FileShare'));
+if(process.argv.includes('--self-test')) {
+  await assert.rejects(verifyShareCache(mobile('FileShare').replace('if (!current()) return false;\n    const record','const record')), assert.AssertionError);
+}
+
 async function verify(source, adapter) {
   const code = [previewTypes,adapter, 'const SESSION_DOCUMENT_REFS = new WeakMap();',
     func('attachmentLeaf'),func('messageAttachment'), 'class Hub {',
@@ -132,6 +189,7 @@ async function verifyActions(page) {
   let invalidate = false;
   const methods = ['openSentDocument','reuseSentDocument','saveDocumentBytes'].map(name=>method(page,name));
   const Panel = runInNewContext(stripTypeScriptTypes('class Actions {\n'+methods.join('\n')+'\n}\nActions'), {
+    shareOriginal:async(ctx,name,buffer,active)=>{ if(active()) shared.push([name,buffer]); return true; },
     ArrayBuffer,$r:key=>key,mimeTypeForName:()=> 'application/pdf',
     picker:{DocumentViewPicker:class {
       async save(opts){ selected.push(opts.newFileNames[0]); if(invalidate) ui.sentDocumentTicket++; return ['chosen']; }
@@ -139,9 +197,11 @@ async function verifyActions(page) {
     writeExport:async(uri,data,valid)=>{ if(valid()) writes.push(uri); return true; },
     util:{Base64Helper:class{async encodeToString(bytes){return Buffer.from(bytes).toString('base64');}}}
   });
+  const shared=[];
   const file = {kind:'file',name:'report.pdf',bytes:3};
   const payload = new Uint8Array([1,2,3]);
   const ui = Object.assign(new Panel(),{
+    appForegroundActive:true, shareContext:()=>({}),
     composerSession:'a',composerHost:'',activeHostId:'',sessionInput:{text:'keep'},snap:{},sentDocumentTicket:0,
     hub:{ownsLocalDocument:f=>file===f, loadLocalDocument:async()=>payload,
       attachLocalFile:async(...args)=>{upload.push(args);return {ok:true};}},
@@ -153,12 +213,18 @@ async function verifyActions(page) {
   ui.openSentDocument(file);
   const old = ui.sentDocument;
   assert.equal(await old.read(),payload);
+  await old.share(payload);
+  assert.deepEqual(shared,[[file.name,payload.buffer]]);
+  ui.appForegroundActive=false; await old.share(payload); ui.appForegroundActive=true;
+  await old.share(new Uint8Array([1]));
   await old.save(payload);
   assert.deepEqual(writes,['chosen']);
   invalidate=true;
   await old.save(payload);
   assert.equal(writes.length,1);
   assert.equal(selected.length,2);
+  await old.share(payload);
+  assert.equal(shared.length,1);
   assert.equal(old.insert('expired'),false);
   ui.openSentDocument(file);
   const busy = ui.sentDocument.reuse(payload);
@@ -221,7 +287,7 @@ async function verifyTextPreview(component) {
     }`,
     'class Reader {', 'matchEpoch: number = 0;', 'searchEpoch: number = 0;',
     'matchTask: taskpool.Task | undefined = undefined;', 'searchTask: taskpool.Task | undefined = undefined;',
-    ...['searchDocument','cancelSearch','cancelMatchRead','readMatchLines','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action'].map(n=>method(component,n)),
+    ...['searchDocument','cancelSearch','cancelMatchRead','readMatchLines','revealMatch','load','showTextPage','turnPage','aboutToDisappear','action','shareDocument'].map(n=>method(component,n)),
     '}','({Reader,isDocumentAttachment})'].join('\n');
   let delay;
   let canceled = 0;
@@ -275,6 +341,14 @@ async function verifyTextPreview(component) {
   assert.equal(ui.page.nextLine,undefined);
   ui.turnPage(5001);
   assert.equal(ui.page.text,line.repeat(1000));
+  const shared=[];
+  doc.share=async bytes=>shared.push(bytes);
+  await ui.shareDocument();
+  assert.equal(shared[0],raw,'share original bytes even when viewing an interior page');
+  doc.current=()=>false; await ui.shareDocument(); doc.current=()=>true;
+  ui.busy=true; await ui.shareDocument(); ui.busy=false;
+  ui.document={...doc}; await ui.shareDocument(); ui.document=doc;
+  assert.equal(shared.length,1);
   await ui.action(true); await ui.action(false);
   assert.equal(saved.length,2);
   assert.equal(saved[0],raw);

@@ -80,6 +80,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileInlineOffset.ets',
   'mobile/MobileTextPages.ets',
   'mobile/MobileTextSearch.ets',
+  'mobile/MobileFileShare.ets',
   'mobile/MobileLinePattern.ets',
   'mobile/MobileOfficePreview.ets',
   'mobile/MobileOfficeReveal.ets',

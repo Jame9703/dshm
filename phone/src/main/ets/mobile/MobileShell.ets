@@ -256,6 +256,7 @@ import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPane
 import { MobileSessionActions } from './MobileSessionActions';
 import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
+import { pruneFileShares, shareOriginal } from './MobileFileShare';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { OfficeChange, SessionDownload } from 'connection';
 import { MobileBackgroundJobs, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
@@ -2000,6 +2001,7 @@ export struct MobileShell {
     this.syncRootKeyboardOpen();
     this.bindComposerHost();
     this.openMobileDraftStore();
+    pruneFileShares(getContext(this).cacheDir);
     this.hub.subscribe(this.listener);
     this.applySnapshot(this.hub.snapshot());
     this.startTaskPoll();
@@ -12280,7 +12282,7 @@ export struct MobileShell {
 
   /** navigation 缺省为普通打开；null 保留 trail；记录用于返回恢复，重试原样传递。 */
   private openFilesSheet(link?: MobileFileLink, previewCurrent?: () => boolean, save: boolean = false,
-    navigation?: MobileDocumentTrailRecord | null): void {
+    navigation?: MobileDocumentTrailRecord | null, share: boolean = false): void {
     if (!this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
       return;
     }
@@ -12306,7 +12308,7 @@ export struct MobileShell {
             !this.appForegroundActive || this.pendingSheetVisible || this.fileOpenTicket !== ticket ||
             !previewCurrent()) { return; }
           const live = this.hub.snapshot();
-          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent, save, navigation); }
+          if (!live.fileLoading && live.fileError) { this.openFilesSheet(link, previewCurrent, save, navigation, share); }
         };
       }
       this.hub.locateWorkspaceFile(link.path, this.composerSession).then((located: boolean): void => {
@@ -12319,12 +12321,12 @@ export struct MobileShell {
           if (ticket === this.fileOpenTicket && !this.hub.snapshot().fileError) {
             this.retryFileOpen = undefined;
             this.retryFileName = '';
-            if (save && this.sheet === 'files' && this.featureSheetVisible && !this.sheetDismissing &&
+            if ((save || share) && this.sheet === 'files' && this.featureSheetVisible && !this.sheetDismissing &&
               this.appForegroundActive && !this.pendingSheetVisible && previewCurrent && previewCurrent()) {
               this.flushSnapshotNow();
               const page = this.snap.filePreview;
               if (page && page.path === link.path && page.name === name && !page.note) {
-                this.saveWorkspaceOriginal(previewCurrent).catch((_err: Object): void => {});
+                this.saveWorkspaceOriginal(previewCurrent, share).catch((_err: Object): void => {});
               }
             }
           }
@@ -12573,8 +12575,8 @@ export struct MobileShell {
         copyMobileText(this.getUIContext(), link.path);
         return;
       }
-      if (action === 'save') {
-        this.openFilesSheet(link, current, true);
+      if (action === 'save' || action === 'share') {
+        this.openFilesSheet(link, current, action === 'save', undefined, action === 'share');
         return;
       }
       if ((action !== 'mention' && action !== 'all') || !this.userTextWritable() ||
@@ -12854,7 +12856,7 @@ export struct MobileShell {
     return current() ? bytes : undefined;
   }
 
-  private async saveWorkspaceOriginal(sourceCurrent?: () => boolean): Promise<void> {
+  private async saveWorkspaceOriginal(sourceCurrent?: () => boolean, share: boolean = false): Promise<void> {
     const page = this.snap.filePreview;
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
@@ -12862,11 +12864,11 @@ export struct MobileShell {
       this.hub.snapshot().filePreview === page && (!sourceCurrent || sourceCurrent());
     if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
     await this.saveDocumentBytes(page.name, page.size, current,
-      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page));
+      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page), share);
   }
 
   private async saveDocumentBytes(name: string, size: number, current: () => boolean,
-    read: () => Promise<Uint8Array | undefined>): Promise<void> {
+    read: () => Promise<Uint8Array | undefined>, share: boolean = false): Promise<void> {
     if (this.attachBusy || this.sending || !current()) { return; }
     this.attachBusy = true;
     let writing = false;
@@ -12875,6 +12877,18 @@ export struct MobileShell {
       if (!current()) { return; }
       if (!data || data.byteLength !== size || data.buffer.byteLength !== size) {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+        return;
+      }
+      if (share) {
+        const active = (): boolean => current() && this.appForegroundActive && !this.pendingSheetVisible && !this.sheetDismissing;
+        const ctx = this.shareContext();
+        const buffer = data.buffer;
+        if (!active()) return;
+        const opened = ctx && buffer instanceof ArrayBuffer &&
+          await shareOriginal(ctx, name, buffer, active).catch((_err: Object): boolean => false);
+        if (!opened && active()) {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_share_failed') });
+        }
         return;
       }
       const context = this.getUIContext().getHostContext();
@@ -21056,6 +21070,8 @@ export struct MobileShell {
       },
       save: (data: Uint8Array): Promise<void> => this.saveDocumentBytes(name, size, current,
         (): Promise<Uint8Array | undefined> => Promise.resolve(data)),
+      share: (data: Uint8Array): Promise<void> => this.saveDocumentBytes(name, size, current,
+        (): Promise<Uint8Array | undefined> => Promise.resolve(data), true),
       reuse: (): Promise<void> => Promise.resolve(),
       insert: (text: string): boolean => {
         if (!text.trim() || !current() || this.attachBusy || this.homeAttachBusy || this.sending ||
@@ -21256,6 +21272,8 @@ export struct MobileShell {
       },
       save: (data: Uint8Array): Promise<void> => this.saveDocumentBytes(file.name, file.bytes, current,
         (): Promise<Uint8Array | undefined> => Promise.resolve(data)),
+      share: (data: Uint8Array): Promise<void> => this.saveDocumentBytes(file.name, file.bytes, current,
+        (): Promise<Uint8Array | undefined> => Promise.resolve(data), true),
       reuse: (data: Uint8Array): Promise<void> => this.reuseSentDocument(file, data, writable),
       insert: (text: string): boolean => {
         if (!text.trim() || this.attachBusy || !writable()) { return false; }
@@ -24682,13 +24700,17 @@ export struct MobileShell {
     }
   }
 
+  private shareContext(): common.UIAbilityContext | undefined {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
   private shareAssistantText(entry: ConversationEntry): void {
     const text: string = this.visibleReply(entry).trim();
     if (text.length === 0) {
       return;
     }
     try {
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const ctx = this.shareContext();
       if (ctx === undefined || ctx === null) {
         this.notice = '无法打开系统分享面板';
         return;
@@ -28101,6 +28123,7 @@ export struct MobileShell {
                 readDocument: (path: string): Promise<Uint8Array | undefined> => this.readPreviewDocument(path),
                 canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
                 onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
+                onShareFile: (): void => { this.saveWorkspaceOriginal(undefined, true).catch((_err: Object) => {}); },
                 onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
                 onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
                 attaching: this.attachBusy || this.sending,

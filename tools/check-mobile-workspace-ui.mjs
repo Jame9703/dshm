@@ -407,6 +407,66 @@ async function checkFind(reader) {
   assert.equal(full.findFailed, true);
 }
 
+function checkReaderTools(reader) {
+  const methods = ['toolsHas', 'toolsDividerAfter'].map(name => block(reader, name));
+  const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')));
+  const state = (patch = {}) => Object.assign(new Tools(), {
+    sent: false, table: false, searchOnly: false, loading: false, attaching: false,
+    markdown: false, onShareFile: undefined, pdfControlsPath: '',
+    page: { path: '/a.txt', name: 'a.txt', kind: 'text', text: 'hi', size: 10, note: '' },
+    canRender: () => false, spreadsheet: () => false, canEditOfficeCopy: () => false
+  }, patch);
+  const base = state();
+  assert.equal(base.toolsHas('share'), false, 'share requires the optional callback');
+  const shared = state({ onShareFile: () => {} });
+  assert.equal(shared.toolsHas('share'), true, 'callback without note allows share');
+  assert.equal(state({ onShareFile: () => {}, page: { ...base.page, note: '不可用' } }).toolsHas('share'), false,
+    'unavailable note blocks share');
+  assert.equal(state({ onShareFile: () => {}, searchOnly: true }).toolsHas('share'), false,
+    'find-only view hides share');
+  const pdf = state({ onShareFile: () => {}, pdfControlsPath: '/pdf.pdf',
+    page: { path: '/pdf.pdf', name: 'report.pdf', kind: 'binary', text: '', size: 10, note: '' } });
+  assert.equal(pdf.toolsHas('save'), false, 'loaded PDF controls own save');
+  assert.equal(pdf.toolsHas('share'), true, 'loaded PDF still allows share');
+  assert.equal(pdf.toolsDividerAfter('share'), false, 'share is last when save is hidden');
+  assert.equal(shared.toolsHas('save'), true);
+  assert.equal(shared.toolsDividerAfter('share'), true, 'divider between share and save');
+  assert.equal(shared.toolsDividerAfter('save'), false, 'no divider after save');
+  const shareOnly = state({ onShareFile: () => {}, pdfControlsPath: '/a.txt' });
+  assert.equal(shareOnly.toolsHas('save'), false);
+  assert.equal(shareOnly.toolsHas('share'), true);
+  assert.equal(shareOnly.toolsDividerAfter('share'), false, 'no trailing divider on share only');
+  const editAndShare = state({ onShareFile: () => {}, canEditOfficeCopy: () => true });
+  assert.equal(editAndShare.toolsHas('edit'), true);
+  assert.equal(editAndShare.toolsDividerAfter('edit'), true, 'divider before share');
+  assert.ok(reader.includes('onShareFile?: () => void;'), 'optional share callback prop');
+  assert.ok(reader.includes("this.materialSupported ? Color.Transparent : Light.SURFACE_ALT") &&
+    reader.includes('immersiveMaterialSupported()') && reader.includes('.systemMaterial(actionButtonMaterial('),
+    'immersive material is preserved');
+  const header = reader.slice(reader.indexOf('  MinimalHeader() {'), reader.indexOf('  @Builder\n  ToolsPage()'));
+  assert.ok(header.includes("Button($r('app.string.mobile_file_more'))"), 'menu button stays available');
+  assert.match(header, /Button\(\$r\('app\.string\.mobile_file_more'\)\)[\s\S]*?\.height\(40\)/, 'menu button height');
+  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save']) {"),
+    'menu height estimate counts share');
+  assert.ok(header.includes('this.onToolsHeight?.(rows * 53);'), 'menu height estimate keeps row unit');
+  const tools = reader.slice(reader.indexOf('  ToolsPage() {'), reader.indexOf('  @Builder\n  ReaderPage()'));
+  assert.ok(reader.includes('.enabled(!requiresOriginal || this.canExportOriginal())'));
+  assert.ok(reader.includes('.opacity(!requiresOriginal || this.canExportOriginal() ? 1 : 0.4)'));
+  assert.ok(tools.includes("mobile_files_save_original'), true,"));
+  assert.ok(tools.includes("mobile_files_share_original'), true,"));
+  const shareAt = tools.indexOf("$r('app.string.mobile_files_share_original')");
+  const saveAt = tools.indexOf("$r('app.string.mobile_files_save_original')");
+  assert.ok(shareAt > 0 && saveAt > shareAt, 'share row is added before save');
+  assert.ok(tools.includes("if (this.toolsHas('share')) {") && tools.includes("$r('sys.symbol.share')"));
+  assert.match(tools, /if \(this\.toolsHas\('share'\)\) \{[\s\S]*?this\.onShareFile\?\.\(\);[\s\S]*?this\.onTools\(false\);/,
+    'share invokes callback and closes tools');
+  assert.ok(reader.includes('.constraintSize({ minHeight: 52 })') && reader.includes('.strokeWidth(0.5)') &&
+    reader.includes('.margin({ left: 56, right: 16 })'), 'tool row and divider metrics');
+  assert.ok(tools.includes('.height(\'100%\')') && tools.includes('.onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })'),
+    'tool page reports its height');
+  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];"));
+}
+
 async function checkWorkspaceBrowser(source) {
   const timers = new Map();
   const frames = [];
@@ -1238,10 +1298,10 @@ async function check(source) {
     assert.equal(copies.length,1);
     assert.equal(resolvers.length,0);
   }
-  for (const race of ['ok','session','removed','closed','path','ticket']) {
+  for (const kind of ['save','share']) for (const race of ['ok','session','removed','closed','path','ticket']) {
     const {state,resolvers}=delivery();
     const saved=[];
-    Object.assign(state,{cachedEntries:[entry],flushSnapshotNow(){},saveWorkspaceOriginal:async()=>saved.push(1)});
+    Object.assign(state,{cachedEntries:[entry],flushSnapshotNow(){},saveWorkspaceOriginal:async(current,share)=>saved.push(share)});
     state.hub.openFile=async(p,name)=>{
       state.snap.filePreview={path:p,name};
       if(race==='session')state.composerKey='wrong';
@@ -1251,11 +1311,11 @@ async function check(source) {
       if(race==='path')state.snap.filePreview.path='mismatch';
     };
     const action=state.deliverableFileAction(entry);
-    action(path,'save');
-    assert.equal(resolvers.length,1,'save must validate the workspace file before opening');
+    action(path,kind);
+    assert.equal(resolvers.length,1,kind+' must validate the workspace file before opening');
     resolvers[0](true);
     await new Promise(setImmediate);
-    assert.equal(saved.length,race==='ok'?1:0,race);
+    assert.deepEqual(saved,race==='ok'?[kind==='share']:[],kind+' '+race);
   }
   {
     const {state,click,resolvers,opened} = delivery();
@@ -1690,6 +1750,7 @@ async function checkCopyHits(source) {
 }
 await checkCopyHits(page);
 await checkFind(page);
+checkReaderTools(page);
 const searchSource = read('MobileTextSearch');
 assert.match(searchSource,
   /@Concurrent\s+export function searchPatternLines\(\s*lines: string\[\],\s*term: string,\s*matchCase: boolean,\s*whole: boolean\s*\): string/,
@@ -1702,6 +1763,31 @@ await checkWorkspaceBrowser(page);
 if (process.argv.includes('--self-test')) {
   assert.throws(()=>checkStaticHtml(page.replace('.blockNetwork(true)', ''),html),assert.AssertionError);
   assert.throws(()=>checkStaticHtml(page,html.replace('source.length > 48000', 'false')),assert.AssertionError);
+  for (const [from, to] of [
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+      "if (kind === 'share') return !!this.onShareFile && !this.page.note;"],
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+      "if (kind === 'share') return !!this.onShareFile && !this.searchOnly;"],
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+      "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
+    ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;",
+      "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
+    ["const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];",
+      "const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save', 'share'];"],
+    ["for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save']) {",
+      "for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save']) {"],
+  ]) {
+    const mutant = page.replace(from, to);
+    assert.notEqual(mutant, page, from);
+    assert.throws(() => checkReaderTools(mutant), assert.AssertionError, from);
+  }
+  const shareRow = "        if (this.toolsHas('share')) {\n          this.FileToolsRow($r('sys.symbol.share'), $r('app.string.mobile_files_share_original'), true,\n            this.toolsDividerAfter('share'), (): void => {\n              this.onShareFile?.();\n              this.onTools(false);\n            })\n        }\n";
+  const noShare = page.replace(shareRow, '');
+  assert.notEqual(noShare, page, 'share row exists before save');
+  assert.throws(() => checkReaderTools(noShare), assert.AssertionError, 'missing share row is rejected');
+  const swappedShare = noShare.replace(/(        if \(this\.toolsHas\('save'\)\) \{[\s\S]*?\n        }\n)/, block => block + shareRow);
+  assert.notEqual(swappedShare, page, 'share row precedes save row');
+  assert.throws(() => checkReaderTools(swappedShare), assert.AssertionError, 'share row after save is rejected');
   for (const [from, to] of [
     [".onlineImageAccess(this.documentText.includes('<img src=\"data:image/'))", '.onlineImageAccess(true)'],
     [".imageAccess(this.documentText.includes('<img src=\"data:image/'))", '.imageAccess(true)'],
@@ -1748,9 +1834,9 @@ if (process.argv.includes('--self-test')) {
     ['!this.sessionInput.text.trim() && !this.chosenCommands','!this.chosenCommands'],
     ['seq !== this.snap.retryFailureSeq','false'],
     ['current.y - y +','0 +'],
-    ['this.openFilesSheet(link, previewCurrent, save, navigation)', 'this.openFilesSheet(link, previewCurrent, false, navigation)'],
-    ['this.openFilesSheet(link, previewCurrent, save, navigation)', 'this.openFilesSheet(link, previewCurrent, save)'],
-    ["if (save && this.sheet === 'files'", "if (this.sheet === 'files'"],
+    ['this.openFilesSheet(link, previewCurrent, save, navigation, share)', 'this.openFilesSheet(link, previewCurrent, false, navigation, share)'],
+    ['this.openFilesSheet(link, previewCurrent, save, navigation, share)', 'this.openFilesSheet(link, previewCurrent, save)'],
+    ["if ((save || share) && this.sheet === 'files'", "if (this.sheet === 'files'"],
     ["if (this.sheet !== 'files' || !this.featureSheetVisible || this.sheetDismissing ||", "if (this.sheet !== 'files' || this.sheetDismissing ||"],
   ]) {
     const mutant = shell.replace(from,to);

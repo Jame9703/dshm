@@ -174,6 +174,33 @@ async function verifyAttachments(Hub) {
       if (input === mixed) assert.ok(calls.slice(before).filter(c => c.name === 'read').length > 1);
     }
   }
+  for (const ending of ['', '\n', '\r\n']) {
+    const input = '\uFEFF' + '原始文件 😄\n第二行' + ending;
+    for (const variant of ['ok','body','prefix','absent','stale','suffix']) {
+      if (variant === 'suffix' && !ending) continue;
+      const f = textHost(Hub, input, false);
+      f.hooks.set('read', args => {
+        const result = f.read(args);
+        result.value.text = result.value.text.replace(/^\uFEFF/,'');
+        return result;
+      });
+      f.hooks.set('workspaceBytes', () => {
+        if (variant === 'absent') return undefined;
+        const bytes = new Uint8Array(Buffer.from(input));
+        if (variant === 'prefix') bytes[0]=0;
+        if (variant === 'body') bytes[3]^=1;
+        if (variant === 'suffix') bytes[bytes.length-1]=0;
+        if (variant === 'stale') f.api.closeFilePreview();
+        return bytes;
+      });
+      await f.api.openWorkspace('s');
+      await f.api.openFile('a.txt','a.txt');
+      const outcome = await f.api.attachWorkspaceFile('a.txt','a.txt',f.identity.bytes);
+      assert.equal(outcome.ok,variant==='ok',variant);
+      assert.equal(f.uploads.length, Number(variant==='ok'));
+      if (outcome.ok) assert.equal(f.uploads[0].data,Buffer.from(input).toString('base64'));
+    }
+  }
   for (const failureKind of ['empty', 'version', 'identity', 'bytes', 'nul', 'lossy', 'late', 'close', 'over', 'missing']) {
     const f = textHost(Hub, failureKind === 'empty' ? '' : mixed);
     await f.api.openWorkspace('s');
@@ -1865,6 +1892,9 @@ await checkSearchPreferences();
 await verify(browser);
 if (process.argv.includes('--self-test')) {
   for (const [source, replacement] of [
+    ['raw[i + 3] !== bytes[i]', 'false'],
+    ['raw[0] !== 0xef', 'false'],
+    ['raw[raw.length - 1] !== 10', 'false'],
     ["getString(frame, 'kind') !== 'change'", 'false'],
     ['normalPath(absolutePath) !== this.root', 'false && normalPath(absolutePath) !== this.root'],
     ['expected.version !== this.previewVersion', 'false'],

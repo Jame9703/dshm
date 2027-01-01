@@ -660,6 +660,7 @@ export struct MobileFileReader {
     (): ((path: string, text: string) => boolean) => (_path: string, _text: string): boolean => false;
   readDocument: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
   onSaveFile: () => void = (): void => {};
+  onShareFile?: () => void;
   @State private imageFailed: boolean = false;
   @State private pdfControlsPath: string = '';
   @State private officeFindPath: string = '';
@@ -1292,18 +1293,37 @@ export struct MobileFileReader {
       .onClick(action)
   }
 
+  private canExportOriginal(): boolean {
+    return !this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216;
+  }
+
+  @Builder
+  ShareOriginalButton() {
+    Button({ type: ButtonType.Circle }) {
+      WebUiIcon({ glyph: WebUiGlyph.SHARE, iconSize: 19, color: neutralText() })
+    }
+    .width(44).height(44)
+    .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+    .systemMaterial(actionButtonMaterial(neutralTint()))
+    .accessibilityText($r('app.string.mobile_files_share_original'))
+    .id('mobile-share-original')
+    .enabled(this.canExportOriginal())
+    .onClick((): void => { this.onShareFile?.(); })
+  }
+
   private toolsHas(kind: string): boolean {
     if (kind === 'copyPath') return !this.sent;
     if (kind === 'copyPage') return !this.table && this.page.text.length > 0;
     if (kind === 'render') return this.canRender();
     if (kind === 'sheet') return this.spreadsheet() && this.page.kind !== PreviewKind.BINARY;
     if (kind === 'edit') return this.canEditOfficeCopy();
+    if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note;
     if (kind === 'save') return !this.page.note && this.pdfControlsPath !== this.page.path;
     return false;
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1317,7 +1337,7 @@ export struct MobileFileReader {
   }
 
   @Builder
-  FileToolsRow(icon: Resource, label: Resource, enabled: boolean, divider: boolean, action: () => void) {
+  FileToolsRow(icon: Resource, label: Resource, requiresOriginal: boolean, divider: boolean, action: () => void) {
     Column() {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
@@ -1340,8 +1360,8 @@ export struct MobileFileReader {
       .padding({ left: 16, right: 16 })
       .alignItems(VerticalAlign.Center)
       .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-      .enabled(enabled)
-      .opacity(enabled ? 1 : 0.4)
+      .enabled(!requiresOriginal || this.canExportOriginal())
+      .opacity(!requiresOriginal || this.canExportOriginal() ? 1 : 0.4)
       .accessibilityGroup(true)
       .onClick(action)
       if (divider) {
@@ -1386,7 +1406,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'render', 'sheet', 'edit', 'share', 'save']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1402,14 +1422,14 @@ export struct MobileFileReader {
     Scroll() {
       Column() {
         if (this.toolsHas('copyPath')) {
-          this.FileToolsRow($r('sys.symbol.link'), $r('app.string.mobile_files_copy_path'), true,
+          this.FileToolsRow($r('sys.symbol.link'), $r('app.string.mobile_files_copy_path'), false,
             this.toolsDividerAfter('copyPath'), (): void => {
               copyMobileText(this.getUIContext(), this.page.path);
               this.onTools(false);
             })
         }
         if (this.toolsHas('copyPage')) {
-          this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_files_copy_page'), true,
+          this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_files_copy_page'), false,
             this.toolsDividerAfter('copyPage'), (): void => {
               copyMobileText(this.getUIContext(), this.page.text);
               this.onTools(false);
@@ -1417,7 +1437,7 @@ export struct MobileFileReader {
         }
         if (this.toolsHas('render')) {
           if (this.markdown) {
-            this.FileToolsRow($r('sys.symbol.textformat'), $r('app.string.mobile_file_tools_raw'), true,
+            this.FileToolsRow($r('sys.symbol.textformat'), $r('app.string.mobile_file_tools_raw'), false,
               this.toolsDividerAfter('render'), (): void => {
                 this.rawMarkdownPath = this.page.path;
                 this.markdown = false;
@@ -1425,7 +1445,7 @@ export struct MobileFileReader {
                 this.onTools(false);
               })
           } else {
-            this.FileToolsRow($r('sys.symbol.textformat'), $r('app.string.mobile_file_tools_formatted'), true,
+            this.FileToolsRow($r('sys.symbol.textformat'), $r('app.string.mobile_file_tools_formatted'), false,
               this.toolsDividerAfter('render'), (): void => {
                 this.rawMarkdownPath = '';
                 this.markdown = true;
@@ -1435,7 +1455,7 @@ export struct MobileFileReader {
         }
         if (this.toolsHas('sheet')) {
           if (this.table) {
-            this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_file_tools_raw'), true,
+            this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_file_tools_raw'), false,
               this.toolsDividerAfter('sheet'), (): void => {
                 this.rawTablePath = this.page.path;
                 this.table = false;
@@ -1443,7 +1463,7 @@ export struct MobileFileReader {
                 this.onTools(false);
               })
           } else {
-            this.FileToolsRow($r('sys.symbol.list_bullet'), $r('app.string.mobile_file_tools_table'), true,
+            this.FileToolsRow($r('sys.symbol.list_bullet'), $r('app.string.mobile_file_tools_table'), false,
               this.toolsDividerAfter('sheet'), (): void => {
                 this.rawTablePath = '';
                 this.table = true;
@@ -1452,15 +1472,21 @@ export struct MobileFileReader {
           }
         }
         if (this.toolsHas('edit')) {
-          this.FileToolsRow($r('sys.symbol.square_and_pencil'), $r('app.string.mobile_files_edit_copy'), true,
+          this.FileToolsRow($r('sys.symbol.square_and_pencil'), $r('app.string.mobile_files_edit_copy'), false,
             this.toolsDividerAfter('edit'), (): void => {
               this.requestEditOfficeCopy(this.page.path);
               this.onTools(false);
             })
         }
+        if (this.toolsHas('share')) {
+          this.FileToolsRow($r('sys.symbol.share'), $r('app.string.mobile_files_share_original'), true,
+            this.toolsDividerAfter('share'), (): void => {
+              this.onShareFile?.();
+              this.onTools(false);
+            })
+        }
         if (this.toolsHas('save')) {
-          this.FileToolsRow($r('sys.symbol.arrow_down'), $r('app.string.mobile_files_save_original'),
-            !this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216,
+          this.FileToolsRow($r('sys.symbol.arrow_down'), $r('app.string.mobile_files_save_original'), true,
             this.toolsDividerAfter('save'), (): void => {
               this.onSaveFile();
               this.onTools(false);
@@ -1536,6 +1562,9 @@ export struct MobileFileReader {
               this.table = true;
             })
           }
+        }
+        if (this.sent && this.pdfControlsPath === this.page.path && this.toolsHas('share')) {
+          this.ShareOriginalButton()
         }
         if (!this.table && this.page.text.length > 0) {
           this.FindButton($r('sys.symbol.magnifyingglass'), $r('app.string.mobile_find_file'), 'open',
@@ -1726,6 +1755,9 @@ export struct MobileFileReader {
         this.officeFindPath !== this.page.path) {
         MobileSheetActions({ actionHeight: 44 }) {
           Row({ space: 10 }) {
+            if (this.sent && this.toolsHas('share')) {
+              this.ShareOriginalButton()
+            }
             if (!this.fileToolsEnabled()) {
             Button() {
               Text($r('app.string.mobile_files_save_original'))
@@ -1738,7 +1770,7 @@ export struct MobileFileReader {
             .padding(0)
             .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
             .systemMaterial(actionButtonMaterial(neutralTint()))
-            .enabled(!this.loading && !this.attaching && this.page.size > 0 && this.page.size <= 16777216)
+            .enabled(this.canExportOriginal())
             .onClick((): void => { this.onSaveFile(); })
             }
             Button() {

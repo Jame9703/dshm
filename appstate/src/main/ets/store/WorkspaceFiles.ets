@@ -806,7 +806,19 @@ export class WorkspaceFileBrowser {
         used += chunk.length;
         if (page.eof) {
           // .52 的 cutPage 只在行间放 LF。最后一行是否以 LF 结束由整文件字节数判定；
-          // 兼容桥自带分隔符，不再补。剥离 BOM 或其他长度不符的响应一律拒绝。
+          // TextDecoder may omit a UTF-8 BOM. Never guess the missing bytes:
+          // verify a version-pinned original against the complete paged body.
+          const missing = bytes.length - used;
+          if (missing === 3 || (missing === 4 && !page.trailingLF)) {
+            const raw = await this.readOriginal(path, name, expected, serial);
+            if (!raw || raw[0] !== 0xef || raw[1] !== 0xbb || raw[2] !== 0xbf ||
+              (missing === 4 && raw[raw.length - 1] !== 10)) { return undefined; }
+            for (let i = 0; i < used; i++) {
+              if (raw[i + 3] !== bytes[i]) { return undefined; }
+            }
+            bytes.set(raw);
+            used = raw.length;
+          }
           if (!page.trailingLF && getNumber(value, 'bytes') === expected.bytes && used + 1 === bytes.length) {
             bytes[used++] = 10;
           }

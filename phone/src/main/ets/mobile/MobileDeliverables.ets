@@ -270,6 +270,7 @@ export struct MobileDeliverables {
         }
       }
       this.Action(item, 'copy', WebUiGlyph.COPY, $r('app.string.mobile_files_copy_path'))
+      this.Action(item, 'share', WebUiGlyph.SHARE, $r('app.string.mobile_files_share_original'))
       this.Action(item, 'save', WebUiGlyph.NONE, $r('app.string.mobile_files_save_original'))
     }
     .width(202).padding(6)

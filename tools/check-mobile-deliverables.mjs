@@ -12,6 +12,7 @@ const entry = read('appstate/src/main/ets/Index.ets');
 const shapes = read('dshcompat/src/main/ets/EventShape.ets');
 const json = read('connection/src/main/ets/protocol/JsonValue.ets');
 const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+const deliverablesUi = read('phone/src/main/ets/mobile/MobileDeliverables.ets');
 
 function extract(source, name) {
   const found = source.match(new RegExp('function ' + name + '\\([\\s\\S]*?^\\}', 'm'));
@@ -267,8 +268,37 @@ function verify(service = hub, trajectory = model) {
   assert.deepEqual(plain(instance.deliverablePaths()), ['out/a.md', 'out/b.pdf', 'out/legacy.txt']);
 }
 
+function verifyMenu(source = deliverablesUi) {
+  const actions = source.match(/@Builder\s+Actions\(item: PresentedDocument\) \{([\s\S]*?)\n  \}/);
+  assert.ok(actions, '缺少交付物更多菜单');
+  const body = actions[1];
+  const copy = body.indexOf("'copy'");
+  const share = body.indexOf("'share'");
+  const save = body.indexOf("'save'");
+  assert.ok(copy >= 0 && share > copy && save > share, '分享原文件须位于复制之后、保存原件之前');
+  assert.match(body, /this\.Action\(item, 'share', WebUiGlyph\.SHARE, \$r\('app\.string\.mobile_files_share_original'\)\)/, '分享动作、图标与资源键');
+  assert.match(body, /this\.Action\(item, 'save', WebUiGlyph\.NONE, \$r\('app\.string\.mobile_files_save_original'\)\)/, '保存原件保留');
+  const menu = source.match(/private fileMenu\(item: PresentedDocument\): CustomPopupOptions \{([\s\S]*?)\n  \}/);
+  assert.ok(menu, '缺少更多菜单弹窗配置');
+  assert.ok(menu[1].includes('adaptiveMaterial(false, Light.GLASS_SHADE)'), '保持沉浸光感材质');
+  assert.ok(menu[1].includes('if (!immersiveMaterialSupported()) { options.popupColor = Light.CARD_STRONG; }'), '不支持沉浸材质时回退');
+  const column = actions[0].slice(actions[0].lastIndexOf('Column()'));
+  assert.ok(!/\.height\(/.test(column), '菜单高度随内容自适应');
+  assert.ok(source.includes(".width('100%').height(44)"), '菜单行保持 44 高度');
+}
+
 verify();
+verifyMenu();
 if (process.argv.includes('--self-test')) {
+  const menuMutants = [
+    ["      this.Action(item, 'share', WebUiGlyph.SHARE, $r('app.string.mobile_files_share_original'))", ''],
+    ["'share', WebUiGlyph.SHARE", "'share', WebUiGlyph.COPY"]
+  ];
+  for (const [from, to] of menuMutants) {
+    const mutant = deliverablesUi.replace(from, to);
+    assert.notEqual(mutant, deliverablesUi, from);
+    assert.throws(() => verifyMenu(mutant), assert.AssertionError, from);
+  }
   const hubMutants = [
     ["if (seen.indexOf(path) >= 0) {\n      continue;\n    }", ''],
     ["if (part === '..' || part === '.') {\n      return false;\n    }", "if (part === '.') {\n      return false;\n    }"],
