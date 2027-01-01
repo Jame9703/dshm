@@ -231,8 +231,9 @@ function conversationChecks(page) {
     [!view.includes('this.ConversationGoalBanner()') && /Column\(\)\{this\.ConversationGoalBanner\(\)Column\(\{[^}]*\}\)\{/.test(surface)
       && banner.includes('if(this.planEnabled())') && banner.includes('.enabled(this.canSwitchPlan()).onClick(this.planAction(false))')
       && banner.includes('Text(this.goalBarDetail())') && banner.includes('this.openSessionGoalEditor()')
-      && get('goalBarDetail').includes("this.snap.goalPhase!=='blocked'")
-      && get('goalBarDetail').includes('maskedDisplay(this.snap.goalBlockedReason)')
+      && get('goalBlockMessage').includes("this.snap.goalPhase!=='blocked'")
+      && get('goalBlockMessage').includes('maskedDisplay(this.snap.goalBlockedReason)')
+      && get('goalBarDetail').includes('this.goalBlockMessage()')
       && get('goalBarDetail').includes('returnreason||maskedDisplay(this.snap.goalText);')
       && get('openSessionGoalEditor').includes('this.homeGoalDraft=saved!==undefined?saved.text:this.snap.goalText')
       && get('planEnabled').includes('this.snap.planPending?!this.snap.planActive:this.snap.planActive')
@@ -767,7 +768,7 @@ if (process.argv.includes('--self-test')) {
     ['.stackFromEnd(this.detailStackFromEnd)', '.clip(true)\n        .stackFromEnd(this.detailStackFromEnd)'],
     ['this.ConversationGoalBanner()', ''],
     ['Text(this.goalBarDetail())', 'Text("")'],
-    ['const reason = maskedDisplay(this.snap.goalBlockedReason)', 'const reason = this.snap.goalBlockedReason'],
+    ['return maskedDisplay(this.snap.goalBlockedReason)', 'return this.snap.goalBlockedReason'],
     ['this.homeGoalDraft = saved !== undefined ? saved.text : this.snap.goalText;', 'this.homeGoalDraft = saved !== undefined ? saved.text : "";'],
     ["wanted ? '/plan' : '/plan off'", "'/plan'"],
     ["this.openCaptureTools(true)", "this.openCaptureTools(false)"],

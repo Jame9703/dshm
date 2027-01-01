@@ -248,6 +248,18 @@
       "value": "增加 1 轮"
     },
     {
+      "name": "mobile_goal_block_reason",
+      "value": "受阻原因"
+    },
+    {
+      "name": "mobile_goal_queue_failed",
+      "value": "下一轮未能加入队列，请稍后继续。"
+    },
+    {
+      "name": "mobile_goal_prompt_rejected",
+      "value": "本轮未能启动，请检查目标内容后再继续。"
+    },
+    {
       "name": "mobile_goal_add_hint",
       "value": "调高上限并保存后，点「继续目标」恢复执行。"
     },

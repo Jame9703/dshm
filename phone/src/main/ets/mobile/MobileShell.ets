@@ -13735,13 +13735,29 @@ export struct MobileShell {
 
   // .52 在提高轮次上限后仍保留上次阻塞原因，直到用户主动继续。
   private roundLimitBlock(): boolean {
-    return this.snap.goalPhase === 'blocked' &&
-      /^Goal reached its configured limit of [1-9]\d* rounds\.$/.test(this.snap.goalBlockedReason);
+    if (this.snap.goalPhase !== 'blocked') { return false; }
+    if (this.snap.goalBlockedCode) { return this.snap.goalBlockedCode === 'round-limit'; }
+    return /^Goal reached its configured limit of [1-9]\d* rounds\.$/.test(this.snap.goalBlockedReason);
+  }
+
+  private goalBlockMessage(): string {
+    if (this.snap.goalPhase !== 'blocked' || this.roundLimitBlock()) { return ''; }
+    if (this.snap.goalBlockedCode === 'queue-failed') {
+      return localized(getContext(this), $r('app.string.mobile_goal_queue_failed'));
+    }
+    if (this.snap.goalBlockedCode === 'prompt-rejected') {
+      return localized(getContext(this), $r('app.string.mobile_goal_prompt_rejected'));
+    }
+    return maskedDisplay(this.snap.goalBlockedReason).trim();
+  }
+
+  private showGoalBlockMessage(): boolean {
+    return this.sheet === 'sessionGoal' && this.editingGoalId.length > 0 && !this.goalEditorStale() &&
+      this.goalBlockMessage().length > 0;
   }
 
   private goalBarDetail(): string {
-    if (this.snap.goalPhase !== 'blocked' || this.roundLimitBlock()) { return maskedDisplay(this.snap.goalText); }
-    const reason = maskedDisplay(this.snap.goalBlockedReason).replace(/\s+/g, ' ').trim();
+    const reason = this.goalBlockMessage().replace(/\s+/g, ' ');
     return reason || maskedDisplay(this.snap.goalText);
   }
 
@@ -28009,10 +28025,21 @@ export struct MobileShell {
           .fontSize(12)
           .fontColor(Light.DANGER)
           .width('100%')
-      } else if (this.editingGoalId && (this.goalExhausted() || (this.snap.goalBlockedReason && !this.roundLimitBlock()))) {
-        Text(this.goalExhausted() ? $r('app.string.mobile_goal_add_hint') : maskedDisplay(this.snap.goalBlockedReason))
-          .fontSize(13).lineHeight(18).fontColor(Light.TEXT_SECONDARY).maxLines(2).width('100%')
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      } else if (this.editingGoalId && this.goalExhausted()) {
+        Text($r('app.string.mobile_goal_add_hint'))
+          .fontSize(13).lineHeight(18).fontColor(Light.TEXT_SECONDARY).width('100%')
+      }
+      if (this.showGoalBlockMessage()) {
+        Scroll() {
+          Text() {
+            Span($r('app.string.mobile_goal_block_reason')).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+            Span('  ' + this.goalBlockMessage())
+          }
+          .fontSize(14).lineHeight(20).fontColor(Light.TEXT_SECONDARY).width('100%')
+          .copyOption(CopyOptions.LocalDevice)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: this.keyboardOpen ? 40 : 80 })
       }
       if (this.sheet === 'sessionGoal' && this.editingGoalId.length > 0 && this.snap.goalPhase !== 'complete' &&
         !this.goalDraftChanged()) {
@@ -33563,7 +33590,7 @@ export struct MobileShell {
       : this.sheet === 'replyUsage' ? ((this.usageDetail?.routes?.length ?? 0) > 1 ? 640 : 430)
       : this.sheet === 'toolDetail' ? (this.toolDetailBodyHeight > 0
         ? Math.min(620, this.sheetFrameHeight(true) + this.toolDetailBodyHeight + notice) : 420)
-      : (this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.keyboardOpen ? SheetSize.LARGE : (this.editingGoalId ? 396 : 360))
+      : (this.sheet === 'goal' || this.sheet === 'sessionGoal') ? (this.keyboardOpen ? SheetSize.LARGE : (this.editingGoalId ? (this.showGoalBlockMessage() ? 462 : 396) : 360))
       : Math.min(620, this.compactFeatureHeight() + notice);
   }
 

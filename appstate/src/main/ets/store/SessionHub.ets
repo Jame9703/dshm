@@ -661,6 +661,7 @@ export interface HubSnapshot {
   goalRevision: number;
   goalPhase: string;
   goalActivation: string;
+  goalBlockedCode?: string;
   goalBlockedReason: string;
   goalRoundsStarted: number;
   goalMaxRounds: number;
@@ -2221,6 +2222,7 @@ export class SessionHub {
       goalRevision: this.activity.goalRevision,
       goalPhase: this.activity.goalPhase,
       goalActivation: this.activity.goalActivation,
+      goalBlockedCode: this.activity.goalBlockedCode,
       goalBlockedReason: this.activity.goalBlockedReason,
       goalRoundsStarted: this.activity.goalRoundsStarted,
       goalMaxRounds: this.activity.goalMaxRounds,

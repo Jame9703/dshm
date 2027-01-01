@@ -1303,6 +1303,7 @@ export class SessionActivity {
   goalPhase: string = '';
   goalActivation: string = '';
   goalActivationNeeded: boolean = false;
+  goalBlockedCode: string = '';
   goalBlockedReason: string = '';
   goalRoundsStarted: number = 0;
   goalMaxRounds: number = 0;
@@ -1342,7 +1343,9 @@ export class SessionActivity {
     this.goalText = phase === 'complete' ? '' : text;
     this.goalPhase = phase;
     this.goalActivation = activation;
-    this.goalBlockedReason = getString(getRecord(goal, 'blockedReason'), 'message') ?? '';
+    const blocked = getRecord(goal, 'blockedReason');
+    this.goalBlockedCode = phase === 'blocked' ? (getString(blocked, 'code') ?? '').trim() : '';
+    this.goalBlockedReason = phase === 'blocked' ? getString(blocked, 'message') ?? '' : '';
     this.goalRoundsStarted = Math.max(same ? this.goalRoundsStarted : 0, getNumber(value, 'roundsStarted') ?? 0);
     this.goalMaxRounds = getNumber(goal, 'maxGoalRounds') ?? 0;
     return true;

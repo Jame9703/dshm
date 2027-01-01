@@ -361,14 +361,17 @@ async function verify(service, model) {
   const delayed = Promise.withResolvers();
   replies.push(delayed.promise);
   const waiting = api.refreshGoal();
-  update(3, 'goal', { goal: { ...goal(2, 'blocked'), blockedReason: { message: '额度不足' } } });
+  update(3, 'goal', { goal: { ...goal(2, 'blocked'), blockedReason: { code: 'model-reported', message: '额度不足' } } });
   delayed.resolve(ok(goal(1)));
   await waiting;
   assert.equal(state.goalBlockedReason, '额度不足');
+  assert.equal(state.goalBlockedCode, 'model-reported');
   assert.equal(state.goalRevision, 2);
   assert.equal(update(2, 'goal', null), false);
   assert.equal(state.goalPhase, 'blocked');
   update(4, 'goal', { goal: goal(3, 'complete') });
+  assert.equal(state.goalBlockedCode, '');
+  assert.equal(state.goalBlockedReason, '');
   assert.equal(state.goalText, '');
   assert.ok(update(5, 'goal', null));
   assert.equal(state.goalId, '');

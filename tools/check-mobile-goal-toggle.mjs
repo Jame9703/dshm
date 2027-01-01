@@ -22,7 +22,7 @@ const compact = text => text.replace(/^\s*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, '').re
 
 const methodNames = [
   'archiveBlockStateFor', 'goalEditorLocked', 'goalToggleVisible', 'goalHasRoundLimit', 'goalProgressText', 'goalExhausted', 'canResumeGoal',
-  'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'roundLimitBlock', 'goalBarDetail', 'goalToggleLabel',
+  'goalCanPause', 'goalStateLabel', 'goalEditorStale', 'goalBarStateLabel', 'roundLimitBlock', 'goalBlockMessage', 'showGoalBlockMessage', 'goalBarDetail', 'goalToggleLabel',
   'goalToggleHint', 'goalWriteBlockedLocal', 'goalWriteBlocked', 'goalWriteBlockedIn', 'goalActionKeyFor',
   'goalTogglePending', 'goalToggleEnabled', 'goalContextCurrent', 'goalContextCurrentIn', 'goalRevisionNear',
   'goalTargetCurrent', 'goalTargetCurrentIn', 'goalActionStillOwned',
@@ -36,6 +36,7 @@ const methodNames = [
 function compile(source) {
   const code = ['class Shell {', ...methodNames.map(name => method(source, name)), '}', '({ Shell })'].join('\n');
   return runInNewContext(stripTypeScriptTypes(code), {
+    getContext: () => ({}), localized: (_, id) => id,
     maskedDisplay: value => value.replace('secret', '***'),
     $r: id => String(id).replace('app.string.', ''),
     actionError: (note, allowed) => allowed.includes(note.code) ? '' : (note.message || note.code || 'error')
@@ -348,6 +349,17 @@ async function verify(source, resourceText) {
     assert.equal(capped.ui.goalBarDetail(), 'work ***');
     capped.snap.goalBlockedReason = '需要确认';
     assert.equal(capped.ui.goalBarDetail(), '需要确认');
+    capped.snap.goalBlockedCode = 'round-limit';
+    assert.equal(capped.ui.goalBarDetail(), 'work ***');
+    capped.snap.goalBlockedReason = 'Goal reached its configured limit of 1 rounds.';
+    capped.snap.goalBlockedCode = 'model-reported';
+    assert.equal(capped.ui.goalBarDetail(), capped.snap.goalBlockedReason);
+    capped.snap.goalBlockedReason = 'first\nsecret';
+    assert.equal(capped.ui.goalBlockMessage(), 'first\n***');
+    capped.snap.goalBlockedCode = 'prompt-rejected';
+    assert.equal(capped.ui.goalBarDetail(), 'mobile_goal_prompt_rejected');
+    capped.snap.goalBlockedCode = 'queue-failed';
+    assert.equal(capped.ui.goalBarDetail(), 'mobile_goal_queue_failed');
     assert.equal(capped.ui.goalBarStateLabel(), 'mobile_goal_blocked');
 
     const complete = fixture(Shell, { snap: { goalPhase: 'complete', goalText: '持续推进测试目标' } });
