@@ -1374,6 +1374,8 @@ export class SessionHub {
   private markdownPictureQueue: Array<() => void> = [];
   private markdownPicturePending: Map<string, MarkdownPicturePendingEntry> =
     new Map<string, MarkdownPicturePendingEntry>();
+  /** 每页仅弱引用保存未配对审核回执枚举；不保留消息、反馈或旧页链。 */
+  private planPageTokens: WeakMap<SessionPlanPage, PlanPageToken> | undefined = undefined;
 
   /** 切换手机代理目标时隔离待发文本与回执。相同主机重连保留会话和草稿。 */
   bindMobileHost(id: string): void {
@@ -9079,10 +9081,11 @@ export class SessionHub {
    * 首次以两个 -1 通过 session/events 取当前游标，后续固定 throughSeq 与上页最小 seq
    * 走 session/page；保留当前子代理地址。严格拒绝畸形回包、游标漂移或非递减分页，
    * 主机版本/活动/连接/会话或子代理地址在 await 后变化时返回 undefined；
+   * 可选第五参传入紧邻上一页原样 page 对象，仅用于配对跨页审核回执。
    * 不修改轨迹、不通知、不记录日志。
    */
   async readPlanPage(sessionId: string, host: number, throughSeq: number = -1,
-    beforeSeq: number = -1): Promise<SessionPlanPage | undefined> {
+    beforeSeq: number = -1, newer?: SessionPlanPage): Promise<SessionPlanPage | undefined> {
     try {
       if (sessionId.length === 0 || sessionId.length > 512 ||
         /[\s\u0000-\u001f\u007f-\u009f]/.test(sessionId)) {
@@ -9097,6 +9100,8 @@ export class SessionHub {
           beforeSeq > throughSeq)) {
           return undefined;
         }
+      } else if (newer !== undefined) {
+        return undefined;
       }
       if (this.unaryReady !== true || this.hostRevision !== host ||
         this.selectedSessionId !== sessionId) {
@@ -9108,6 +9113,20 @@ export class SessionHub {
       const owner: SessionActivity = this.activity;
       const conn: Connection = this.conn;
       const epoch: number = this.followEpoch;
+      let newerToken: PlanPageToken | undefined = undefined;
+      if (newer !== undefined) {
+        const tokens: WeakMap<SessionPlanPage, PlanPageToken> | undefined = this.planPageTokens;
+        const token: PlanPageToken | undefined = tokens === undefined ? undefined : tokens.get(newer);
+        if (token === undefined || token.sessionId !== sessionId || token.host !== host ||
+          token.hostId !== hostId || token.owner !== owner || token.conn !== conn ||
+          token.epoch !== epoch || token.parentId !== parentId || token.mode !== mode ||
+          token.throughSeq !== throughSeq || token.beforeSeq !== beforeSeq || token.hasMore !== true ||
+          newer.throughSeq !== token.throughSeq || newer.beforeSeq !== token.beforeSeq ||
+          newer.hasMore !== token.hasMore) {
+          return undefined;
+        }
+        newerToken = token;
+      }
       const address: Object = parentId.length > 0
         ? followSubagentAddress(parentId, sessionId, mode) : followSessionAddress(sessionId);
       const endpoint: string = fresh
@@ -9154,6 +9173,10 @@ export class SessionHub {
       const hasMore: boolean = hasMoreValue;
       const collected: SessionPlanEntry[] = [];
       const pendingPlans = new Map<string, PlanHistoryCall>();
+      const receipts: PlanPageReceipt[] = [];
+      const planCallIds: Set<string> = new Set<string>();
+      const duplicateCallIds: Set<string> = new Set<string>();
+      const resultCallIds: Set<string> = new Set<string>();
       let oldestSeq: number = -1;
       let previousSeq: number = -1;
       for (let i = 0; i < records.length; i++) {
@@ -9184,8 +9207,19 @@ export class SessionHub {
         }
         previousSeq = seq;
         const data = getRecord(event, 'data');
-        if (eventType === 'tool/result' && pendingPlans.size > 0) {
-          matchPlanReview(pendingPlans, data);
+        if (eventType === 'tool/result') {
+          const message = getRecord(data, 'message');
+          const source = getRecord(message, 'source');
+          const callId: string = getString(source, 'callId') ?? '';
+          const claimed: boolean = pendingPlans.has(callId);
+          if (callId.length > 0) { resultCallIds.add(callId); }
+          if (pendingPlans.size > 0) {
+            matchPlanReview(pendingPlans, data);
+          }
+          if (!claimed) {
+            const receipt: PlanPageReceipt | undefined = planReviewReceipt(data, seq);
+            if (receipt !== undefined) { receipts.push(receipt); }
+          }
           continue;
         }
         const view = submittedPlanOf(eventType, data);
@@ -9193,6 +9227,8 @@ export class SessionHub {
           const plan: SessionPlanEntry = { callId: view.callId, title: view.title, markdown: view.markdown, seq: seq, time: time };
           collected.push(plan);
           const turn = getNumber(data, 'turn');
+          if (planCallIds.has(view.callId)) { duplicateCallIds.add(view.callId); }
+          planCallIds.add(view.callId);
           if (eventType === 'tool/call' && getField(data, 'parentCallId') === undefined &&
             turn !== undefined && Number.isSafeInteger(turn) && turn > 0) {
             pendingPlans.set(view.callId, { turn: turn, plan: plan });
@@ -9205,6 +9241,27 @@ export class SessionHub {
       if (beforeSeq >= 0 && oldestSeq >= beforeSeq) {
         return undefined;
       }
+      if (newerToken !== undefined) {
+        const token: PlanPageToken = newerToken;
+        pendingPlans.forEach((call: PlanHistoryCall, callId: string): void => {
+          if (duplicateCallIds.has(callId) || resultCallIds.has(callId)) { return; }
+          let matched: PlanPageReceipt | undefined = undefined;
+          let count: number = 0;
+          for (let ri = 0; ri < token.receipts.length; ri++) {
+            const receipt: PlanPageReceipt = token.receipts[ri];
+            if (receipt.callId !== callId) { continue; }
+            count++;
+            matched = receipt;
+          }
+          if (count !== 1 || matched === undefined) { return; }
+          const review: string = matched.review;
+          if (review !== 'approved' && review !== 'revision' && review !== 'discussed') { return; }
+          if (matched.callId !== callId || matched.turn !== call.turn ||
+            matched.seq <= call.plan.seq || matched.seq < token.beforeSeq ||
+            matched.seq > token.throughSeq) { return; }
+          call.plan.review = review;
+        });
+      }
       const plans: SessionPlanEntry[] = [];
       const seen: Set<string> = new Set<string>();
       for (let i = collected.length - 1; i >= 0; i--) {
@@ -9215,12 +9272,37 @@ export class SessionHub {
         seen.add(entry.callId);
         plans.push(entry);
       }
-      return {
+      const unpaired: PlanPageReceipt[] = [];
+      for (let i = 0; i < receipts.length; i++) {
+        if (!planCallIds.has(receipts[i].callId)) {
+          unpaired.push(receipts[i]);
+        }
+      }
+      const page: SessionPlanPage = {
         plans: plans,
         throughSeq: cut,
         beforeSeq: oldestSeq,
         hasMore: hasMore
       };
+      if (!hasMore) { return page; }
+      if (this.planPageTokens === undefined) {
+        this.planPageTokens = new WeakMap<SessionPlanPage, PlanPageToken>();
+      }
+      this.planPageTokens.set(page, {
+        sessionId: sessionId,
+        host: host,
+        hostId: hostId,
+        owner: owner,
+        conn: conn,
+        epoch: epoch,
+        parentId: parentId,
+        mode: mode,
+        throughSeq: cut,
+        beforeSeq: oldestSeq,
+        hasMore: hasMore,
+        receipts: unpaired
+      });
+      return page;
     } catch (_error) {
       return undefined;
     }
@@ -10351,6 +10433,52 @@ export interface SessionPlanPage {
   throughSeq: number;
   beforeSeq: number;
   hasMore: boolean;
+}
+
+interface PlanPageReceipt {
+  callId: string;
+  turn: number;
+  seq: number;
+  review: string;
+}
+
+interface PlanPageToken {
+  sessionId: string;
+  host: number;
+  hostId: string;
+  owner: SessionActivity;
+  conn: Connection;
+  epoch: number;
+  parentId: string;
+  mode: string;
+  throughSeq: number;
+  beforeSeq: number;
+  hasMore: boolean;
+  receipts: PlanPageReceipt[];
+}
+
+// 仅保存严格校验后的回执枚举，复用 matchPlanReview 的形状与结论校验，不保留原始消息。
+function planReviewReceipt(data: Object | undefined, seq: number): PlanPageReceipt | undefined {
+  const message: Object | undefined = getRecord(data, 'message');
+  const source: Object | undefined = getRecord(message, 'source');
+  const callId: string | undefined = getString(source, 'callId');
+  if (callId === undefined || callId.length === 0) {
+    return undefined;
+  }
+  const turn: number | undefined = getNumber(data, 'turn');
+  if (turn === undefined || !Number.isSafeInteger(turn) || turn <= 0) {
+    return { callId: callId, turn: -1, seq: seq, review: '' };
+  }
+  const plan: SessionPlanEntry = { callId: callId, title: '', markdown: '', seq: seq, time: 0 };
+  const probe: Map<string, PlanHistoryCall> = new Map<string, PlanHistoryCall>();
+  probe.set(callId, { turn: turn, plan: plan });
+  matchPlanReview(probe, data);
+  return {
+    callId: callId,
+    turn: turn,
+    seq: seq,
+    review: probe.has(callId) ? '' : (plan.review ?? '')
+  };
 }
 
 /** .52 `submittedPlan()` 的已校验投影，仅在拿到事件时解析一次。 */

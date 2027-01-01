@@ -1,7 +1,7 @@
 /** 历史计划只在选中该标签时读取，返回列表保留位置。 */
 import { curves } from '@kit.ArkUI';
-import { SessionHub, formatDate, formatClock } from 'appstate';
-import type { SessionPlanEntry, SessionPlanPage, TrajectoryItem } from 'appstate';
+import { SessionHub, ToolState, formatDate, formatClock } from 'appstate';
+import type { HubSnapshot, HubSubscriber, SessionPlanEntry, SessionPlanPage, TrajectoryItem } from 'appstate';
 import { actionButtonMaterial, immersiveMaterialSupported, localized } from 'platform';
 import { Light, accentTint } from './MobileTheme';
 import { MobilePlanPreview } from './MobilePlanPreview';
@@ -9,6 +9,7 @@ import { MobileSheetActions } from './MobileSheetActions';
 import { maskedDisplay } from './MobileSecretDisplay';
 
 const PLAN_EMPTY_SKIP_LIMIT: number = 3;
+const PLAN_ROW_GAP: number = 6;
 
 @Component
 export struct MobilePlanHistory {
@@ -36,19 +37,60 @@ export struct MobilePlanHistory {
   private finding: boolean = false;
   @State private previewId: number = 0;
 
+  private titleFontSize(): number {
+    return Math.max(13, Number.isFinite(this.bodySize) && this.bodySize > 0 ? this.bodySize : 15);
+  }
+
+  private statusFontSize(): number {
+    const code: number = Number.isFinite(this.codeSize) && this.codeSize > 0 ? this.codeSize : 13;
+    return Math.max(11, Math.min(this.titleFontSize(), code) - 1);
+  }
+
+  private titleLineHeight(): number {
+    return Math.ceil(this.titleFontSize() * 1.35);
+  }
+
+  private statusLineHeight(): number {
+    return Math.ceil(this.statusFontSize() * 1.35);
+  }
+
+  private rowEstimate(): number {
+    return Math.max(48, this.titleLineHeight() + this.statusLineHeight() + 2 + 16);
+  }
+
+  private rowsHeight(rows: number): number {
+    if (rows <= 0) {
+      return Math.max(20, this.emptyHeight > 0 ? this.emptyHeight : this.statusLineHeight());
+    }
+    const row: number = this.rowHeight > 0 ? this.rowHeight : this.rowEstimate();
+    return rows * row + Math.max(0, rows - 1) * PLAN_ROW_GAP;
+  }
+
+  private measuredRowHeight(height: number): void {
+    if (!Number.isFinite(height)) { return; }
+    const measured: number = Math.ceil(height);
+    if (measured <= 0 || measured === this.rowHeight) { return; }
+    this.rowHeight = measured;
+    this.syncHeight();
+  }
+
+  private measuredEmptyHeight(height: number): void {
+    if (!Number.isFinite(height)) { return; }
+    const measured: number = Math.ceil(height);
+    if (measured <= 0 || measured === this.emptyHeight) { return; }
+    this.emptyHeight = measured;
+    this.syncHeight();
+  }
+
   private syncHeight(): void {
     if (!this.mounted || !this.active) { return; }
     if (this.page === 'planDocument') {
       this.planHeight = this.finding ? 0 : 90 + Math.max(64, this.documentHeight);
-    } else if (this.historyOnly) {
-      // 独立历史页没有搜索标签行，只保留上下内边距，少量计划按实际行数收紧。
-      const rows: number = this.plans.length;
-      this.planHeight = 22 + (rows > 0 ? rows * 71 : 88) + (this.hasMore ? 68 : 0) +
-        (this.skipped && rows > 0 ? 30 : 0);
     } else {
-      // 标签行、间距和底部安全留白，短列表随内容收紧。
-      this.planHeight = 68 + Math.max(88, this.plans.length * 71) + (this.hasMore ? 68 : 0) +
-        (this.skipped && this.plans.length > 0 ? 30 : 0);
+      // 独立历史页没有搜索标签行；其余为标签行与面板上下留白。行高取实测值，未测量时按可用字号估算。
+      const chrome: number = this.historyOnly ? 22 : 68;
+      this.planHeight = Math.ceil(chrome + this.rowsHeight(this.plans.length) +
+        (this.hasMore ? 68 : 0) + (this.skipped && this.plans.length > 0 ? 30 : 0));
     }
   }
   private host: number = -1;
@@ -57,23 +99,39 @@ export struct MobilePlanHistory {
   private beforeSeq: number = -1;
   private seen: Set<string> = new Set<string>();
   planStatus: (item: TrajectoryItem) => string = (_item: TrajectoryItem): string => '';
-  private outcomes: Map<string, string> = new Map<string, string>();
+  @State private outcomes: Map<string, string> = new Map<string, string>();
+  private newer: SessionPlanPage | undefined = undefined;
+  private rowHeight: number = 0;
+  private emptyHeight: number = 0;
+  private pendingPlans: Map<string, SessionPlanEntry> = new Map<string, SessionPlanEntry>();
+  private onProgress: HubSubscriber = (snapshot: HubSnapshot): void => {
+    if (!this.active || !this.mounted || this.pendingPlans.size === 0 ||
+      snapshot.selectedSessionId !== this.sessionId || this.host !== this.hub.terminalHostRevision()) { return; }
+    this.updateOutcomes(snapshot.trajectory, this.pendingPlans);
+  };
 
   aboutToAppear(): void {
     this.mounted = true;
     this.reset();
+    this.hub.subscribe(this.onProgress);
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.hub.unsubscribe(this.onProgress);
+    this.pendingPlans.clear();
     this.ticket++;
+    this.newer = undefined;
   }
 
   private reset(): void {
     this.ticket++;
+    this.newer = undefined;
     this.plans = [];
     this.seen.clear();
-    this.outcomes.clear();
+    this.pendingPlans.clear();
+    this.outcomes = new Map<string, string>();
+    this.skipped = false;
     this.selected = undefined;
     this.failed = false;
     this.loading = false;
@@ -85,14 +143,23 @@ export struct MobilePlanHistory {
     if (this.mounted && this.active) { this.loadMore(); }
   }
 
-  private current(token: number): boolean {
-    return this.mounted && this.active && token === this.ticket && this.host === this.hub.terminalHostRevision() &&
+  private contextCurrent(): boolean {
+    return this.mounted && this.active && this.host === this.hub.terminalHostRevision() &&
       this.sessionId === this.hub.snapshot().selectedSessionId;
+  }
+
+  private current(token: number): boolean {
+    if (!this.contextCurrent()) {
+      this.newer = undefined;
+      return false;
+    }
+    return token === this.ticket;
   }
 
   // 每次最多读三页。没有新计划时保留继续向前查找的入口。
   private async loadMore(): Promise<void> {
-    if (this.loading || !this.hasMore || !this.current(this.ticket)) { return; }
+    if (!this.current(this.ticket)) { return; }
+    if (this.loading || !this.hasMore) { return; }
     this.loading = true;
     this.failed = false;
     this.skipped = false;
@@ -100,12 +167,14 @@ export struct MobilePlanHistory {
     try {
       for (let i = 0; i < PLAN_EMPTY_SKIP_LIMIT && this.hasMore; i++) {
         const page: SessionPlanPage | undefined = await this.hub.readPlanPage(this.sessionId, this.host,
-          this.throughSeq, this.beforeSeq);
+          this.throughSeq, this.beforeSeq, this.newer);
         if (!this.current(token)) { return; }
         if (!page) { this.failed = true; return; }
         this.throughSeq = page.throughSeq;
         this.beforeSeq = page.beforeSeq;
         this.hasMore = page.hasMore;
+        // 只保留上次成功获取的原页对象供下一次请求与重试使用；没有更多时立即释放。
+        this.newer = this.hasMore ? page : undefined;
         const added: SessionPlanEntry[] = [];
         for (const entry of page.plans) {
           if (!this.seen.has(entry.callId)) {
@@ -141,39 +210,58 @@ export struct MobilePlanHistory {
   private matchOutcomes(plans: SessionPlanEntry[]): void {
     const byCall = new Map<string, SessionPlanEntry>();
     for (const plan of plans) { byCall.set(plan.callId, plan); }
-    for (const item of this.hub.snapshot().trajectory) {
+    this.updateOutcomes(this.hub.snapshot().trajectory, byCall);
+  }
+
+  private updateOutcomes(items: TrajectoryItem[], byCall: Map<string, SessionPlanEntry>): void {
+    let next: Map<string, string> | undefined = undefined;
+    for (const item of items) {
       if (item.toolName !== 'exit_plan_mode' || !item.callId || item.internal) { continue; }
       const plan = byCall.get(item.callId);
-      if (plan && plan.title === item.submittedPlanTitle && plan.markdown === item.submittedPlanMarkdown) {
-        this.outcomes.set(plan.callId, this.planStatus(item));
+      if (!plan || plan.title !== item.submittedPlanTitle || plan.markdown !== item.submittedPlanMarkdown) { continue; }
+      if (item.toolState === ToolState.PENDING || item.toolState === ToolState.RUNNING) {
+        if (plan.review) { continue; }
+        this.pendingPlans.set(plan.callId, plan);
+      } else {
+        this.pendingPlans.delete(plan.callId);
       }
+      const status = this.planStatus(item);
+      if (this.outcomes.get(plan.callId) === status) { continue; }
+      if (!next) { next = new Map<string, string>(this.outcomes); }
+      next.set(plan.callId, status);
     }
+    if (next) { this.outcomes = next; }
+  }
+
+  private reviewLabel(review: string | undefined): string {
+    if (!review) { return ''; }
+    if (review === 'approved') { return localized(getContext(this), $r('app.string.mobile_plan_approved')); }
+    if (review === 'revision') { return localized(getContext(this), $r('app.string.mobile_revision_requested')); }
+    if (review === 'discussed') { return localized(getContext(this), $r('app.string.mobile_plan_discussed')); }
+    return '';
   }
 
   private dateLabel(plan: SessionPlanEntry): string {
-    let status = this.outcomes.get(plan.callId);
-    if (!status && plan.review) {
-      if (plan.review === 'approved') { status = localized(getContext(this), $r('app.string.mobile_plan_approved')); }
-      if (plan.review === 'revision') { status = localized(getContext(this), $r('app.string.mobile_revision_requested')); }
-      if (plan.review === 'discussed') { status = localized(getContext(this), $r('app.string.mobile_plan_discussed')); }
-    }
+    const status: string = this.outcomes.get(plan.callId) || this.reviewLabel(plan.review);
     const date = formatDate(plan.time) + '  ' + formatClock(plan.time);
-    return status ? status + '  ·  ' + date : date;
+    return status.length > 0 ? status + '  ·  ' + date : date;
   }
 
   @Builder
   PlanRow(plan: SessionPlanEntry) {
     Row({ space: 10 }) {
-      Column({ space: 3 }) {
+      Column({ space: 2 }) {
         Text(maskedDisplay(plan.title))
-          .fontSize(15)
+          .fontSize(this.titleFontSize())
+          .lineHeight(this.titleLineHeight())
           .fontWeight(FontWeight.Medium)
           .fontColor(Light.TEXT)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
-        Text(this.dateLabel(plan))
-          .fontSize(12)
+        Text(maskedDisplay(this.dateLabel(plan)))
+          .fontSize(this.statusFontSize())
+          .lineHeight(this.statusLineHeight())
           .fontColor(Light.TEXT_SECONDARY)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -186,22 +274,25 @@ export struct MobilePlanHistory {
         .fontColor([Light.TEXT_TERTIARY])
     }
     .width('100%')
-    .constraintSize({ minHeight: 54 })
-    .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+    .constraintSize({ minHeight: 48 })
+    .padding({ left: 14, right: 12, top: 8, bottom: 8 })
     .borderRadius(16)
     .backgroundColor(Light.SURFACE_ALT)
     .border({ width: 0.5, color: Light.TILE_BORDER })
     .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .onAreaChange((_old: Area, area: Area): void => {
+      this.measuredRowHeight(Number(area.height));
+    })
     .accessibilityGroup(true)
     .accessibilityText($r('app.string.mobile_plan_history_row_aria',
-      maskedDisplay(plan.title), this.dateLabel(plan)))
+      maskedDisplay(plan.title), maskedDisplay(this.dateLabel(plan))))
     .onClick((): void => { this.openPlan(plan); })
   }
 
   @Builder
   ListPage() {
     if (this.plans.length) {
-      List({ space: 8 }) {
+      List({ space: PLAN_ROW_GAP }) {
         ForEach(this.plans, (plan: SessionPlanEntry) => {
           ListItem() { this.PlanRow(plan) }
         }, (plan: SessionPlanEntry): string => plan.callId)
@@ -212,6 +303,9 @@ export struct MobilePlanHistory {
           Text(this.failed ? $r('app.string.mobile_plan_history_failed') : this.hasMore ?
             $r('app.string.mobile_plan_history_older') : $r('app.string.mobile_plan_history_empty'))
             .fontSize(14).fontColor(Light.TEXT_SECONDARY)
+            .onAreaChange((_old: Area, area: Area): void => {
+              this.measuredEmptyHeight(Number(area.height));
+            })
         }
       }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
     }

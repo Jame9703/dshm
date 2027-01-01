@@ -214,7 +214,7 @@ import { AgentTerminalSource } from './MobileTerminalClient';
 import { MobileTerminalPanel, MobileTerminalShelf } from './MobileTerminalPanel';
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileFeedback } from './MobileFeedback';
-import { MobilePlanPreview, MobilePlanTile } from './MobilePlanPreview';
+import { MobilePlanPreview, MobilePlanTile, mobilePlanHeading } from './MobilePlanPreview';
 import { MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { MobileOfficeReveal } from './MobileOfficeReveal';
@@ -17515,15 +17515,9 @@ export struct MobileShell {
     return item.questions[0].detail;
   }
 
-  /** 审核全文标题：只取首行一级标题交给预览去重；空或异常返回空串以保留原文与回退标题。 */
+  /** 审核全文标题：跳过 BOM 与开头空行，只取首个一级标题交给预览去重；空或异常返回空串以保留原文与回退标题。 */
   private reviewPlanTitle(): string {
-    const markdown: string = this.pendingReviewText();
-    if (!markdown.startsWith('# ')) { return ''; }
-    const end: number = markdown.indexOf('\n');
-    const line: string = (end < 0 ? markdown : markdown.substring(0, end)).replace(/\r$/, '');
-    const title: string = line.substring(2).trim();
-    if (title.length === 0 || /[\u0000-\u001f\u007f]/.test(title)) { return ''; }
-    return title;
+    return mobilePlanHeading(this.pendingReviewText())?.title ?? '';
   }
 
   /** 计划预览正文之外的固定高度：Scroll 上下内边距 12、间距 10、底部按钮栏 44/56、下边距 12。 */

@@ -103,6 +103,9 @@ function verify(text, question = card) {
   dialog.secondaryButton.action();dialog.secondaryButton.action();assert.equal(requests,1);
 
   assert.ok(method('PendingCard').includes('planHeaderProvided: this.pendingReviewText().length > 0'));
+  // 顶部页头必须显示提取出的标题并先脱敏，空标题才回退到“计划全文”。
+  assert.ok(text.includes("? maskedDisplay(this.reviewPlanTitle()) || localized(getContext(this), $r('app.string.mobile_plan_full_title'))"),
+    '顶部页头应使用脱敏后的审核标题并保留回退');
   const build = question.match(/^  build\(\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
   assert.match(build, /Scroll\(this\.reviewScroller\) \{\s+this\.QuestionBody\(\)\s+\}[\s\S]*?\.layoutWeight\(1\)[\s\S]*?this\.QuestionActions\(\)/);
   assert.ok(build.includes("this.reviewGrew();"));
@@ -146,7 +149,7 @@ function verify(text, question = card) {
     }
     helperFrontier = next;
   }
-  const Header = runInNewContext(stripTypeScriptTypes('class Header {\n' +
+  const Header = runInNewContext(stripTypeScriptTypes(heading+'\nclass Header {\n' +
     [...helperCodes.values()].join('\n') + '\n}\nHeader'), {});
   const headerGetter = runInNewContext('(function(){ return (' + headerExpr + '); })', {});
   for (const [markdown, expectedTitle, expectedBody] of [
@@ -154,8 +157,17 @@ function verify(text, question = card) {
     ['# 计划标题\n\n- 步骤一\n- 步骤二', '计划标题', '- 步骤一\n- 步骤二'],
     ['# 计划标题  \r\n\r\n正文第一段\r\n第二行', '计划标题', '正文第一段\r\n第二行'],
     ['# 计划标题\n正文第一段', '计划标题', '正文第一段'],
-    ['普通正文无标题\n第二行', undefined, '普通正文无标题\n第二行'],
-    ['## 二级标题\n正文', undefined, '## 二级标题\n正文']
+    ['普通正文无标题\n第二行', '', '普通正文无标题\n第二行'],
+    ['## 二级标题\n正文', '', '## 二级标题\n正文'],
+    ['\uFEFF# 计划标题\n\n正文第一段', '计划标题', '正文第一段'],
+    ['\n\n# 计划标题\r\n\r\n正文第一段\r\n第二行', '计划标题', '正文第一段\r\n第二行'],
+    ['\uFEFF\r\n  # 计划标题  \r\n\r\n    正文缩进\r\n', '计划标题', '    正文缩进\r\n'],
+    ['   # 计划标题 ###\n\n正文', '计划标题', '正文'],
+    ['    # 缩进代码\n正文', '', '    # 缩进代码\n正文'],
+    ['\t# 缩进代码\n正文', '', '\t# 缩进代码\n正文'],
+    ['   ## 二级标题\n正文', '', '   ## 二级标题\n正文'],
+    ['# 计划\u0001标题\n正文', '', '# 计划\u0001标题\n正文'],
+    ['只有标题', '', '只有标题']
   ]) {
     const instance = new Header();
     instance.pendingReviewText = () => markdown;
@@ -245,15 +257,29 @@ function checkSearch(preview, reader) {
 const preview = read('ets/mobile/MobilePlanPreview.ets');
 const reader = read('ets/mobile/MobileWorkspace.ets');
 checkSearch(preview,reader);
+const heading = preview.match(/^export function mobilePlanHeading\([\s\S]*?^}/m)[0].replace('export ', '');
 const formatted = preview.match(/^  private formattedBody\(\)[\s\S]*?^  }/m)[0];
-const Format = runInNewContext(stripTypeScriptTypes('class Format {\n'+formatted+'\n}\nFormat'));
+const Format = runInNewContext(stripTypeScriptTypes(heading+'\nclass Format {\n'+formatted+'\n}\nFormat'));
 const body = (markdown,headerTitle) => Object.assign(new Format(),{markdown,headerTitle}).formattedBody();
 assert.equal(body('# Pine\r\n\r\n    code','Pine'),'    code');
 assert.equal(body('# Pine\n\nText','Cove'),'# Pine\n\nText');
 assert.equal(body('# Pine\n\nText',''),'# Pine\n\nText');
 assert.equal(body('# Pine\n','Pine'),'# Pine\n');
+assert.equal(body('\uFEFF# Pine\n\nText','Pine'),'Text');
+assert.equal(body('\n\n# Pine\r\n\r\nText\r\nNext','Pine'),'Text\r\nNext');
+assert.equal(body('   # Pine\n\n    code\n','Pine'),'    code\n');
+assert.equal(body(' # Pine\n\n  - item\n    nested','Pine'),'  - item\n    nested');
+assert.equal(body('# Pine ###\n\nText','Pine'),'Text');
+assert.equal(body('    # Pine\n\nText','Pine'),'    # Pine\n\nText');
+assert.equal(body('\t# Pine\n\nText','Pine'),'\t# Pine\n\nText');
+assert.equal(body('## Pine\n\nText','Pine'),'## Pine\n\nText');
+assert.equal(body('# Pine','Pine'),'# Pine');
+assert.equal(body('\uFEFF# Pine\r\n\r\n','Pine'),'\uFEFF# Pine\r\n\r\n');
 assert.ok(source.includes('headerTitle: this.planPreviewTitle'));
 assert.ok(preview.includes('text: this.formattedBody()'));
+assert.ok(preview.includes('Text(this.markdown)'));
+assert.ok(preview.includes('copyMobileText(this.getUIContext(), this.markdown)'));
+assert.ok(preview.includes('text: this.markdown'));
 async function checkPause(page) {
   const functions = ['pauseForDiscussion','discussionGoalKey','goalActionKeyFor','goalTogglePending','goalCanPause']
     .map(name=>page.match(new RegExp('^  private (?:async )?'+name+'\\([\\s\\S]*?^  \\}', 'm'))[0]);

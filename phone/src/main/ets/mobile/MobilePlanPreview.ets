@@ -13,6 +13,22 @@ import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { copyMobileText, MarkdownView } from './MarkdownView';
 import { fileArtwork } from './MobileFileArtwork';
 
+interface PlanHeading {
+  title: string;
+  raw: string;
+  end: number;
+}
+
+/** 只识别首个非空行的一级标题。保留原文偏移，不对缩进代码或复制内容做 trim。 */
+export function mobilePlanHeading(markdown: string): PlanHeading | undefined {
+  const match = /^\uFEFF?(?:[ \t]*\r?\n)* {0,3}#[ \t]+([^\r\n]+)(?:\r?\n|$)/.exec(markdown);
+  if (!match) { return undefined; }
+  const raw = match[1].trim();
+  const title = raw.replace(/(?:^|[ \t]+)#+$/, '').trim();
+  if (!title || /[\u0000-\u001f\u007f]/.test(title)) { return undefined; }
+  return { title: title, raw: raw, end: match[0].length };
+}
+
 @Component
 export struct MobilePlanTile {
   @Prop title: string = '';
@@ -119,11 +135,12 @@ export struct MobilePlanPreview {
 
   // 历史计划与审核全文只在排版视图去掉重复标题。原文、复制和查找都保留完整 Markdown。
   private formattedBody(): string {
-    if (!this.headerTitle || !this.markdown.startsWith('# ')) { return this.markdown; }
-    const end = this.markdown.indexOf('\n');
-    if (end < 0 || this.markdown.slice(2, end).trim() !== this.headerTitle.trim()) { return this.markdown; }
-    const body = this.markdown.slice(end + 1).replace(/^(?:[ \t]*\r?\n)+/, '');
-    return body.trim().length > 0 ? body : this.markdown;
+    const title = this.headerTitle.trim();
+    if (!title) { return this.markdown; }
+    const heading = mobilePlanHeading(this.markdown);
+    if (!heading || (title !== heading.title && title !== heading.raw)) { return this.markdown; }
+    const body = this.markdown.slice(heading.end).replace(/^(?:[ \t]*\r?\n)+/, '');
+    return body.trim() ? body : this.markdown;
   }
 
   @Builder

@@ -275,7 +275,7 @@ function compile(service, wireSource, compactionSource, jsonSource) {
     SESSION_EVENTS_ENDPOINT: 'session/events',
     SESSION_LIST_ENDPOINT: 'session/list',
     argsFor: (endpoint, body) => ({ endpoint, request: body }),
-    Map, Set
+    WeakMap, Map, Set
   });
 }
 
@@ -448,7 +448,7 @@ function deferredFixture(Hub) {
 async function verify(service = hub, wireSource = wire, compactionSource = compaction,
   jsonSource = json, indexSource = entry) {
   const method = extractMethod(service, 'readPlanPage');
-  assert.match(method, /async readPlanPage\(sessionId: string, host: number, throughSeq: number = -1,[\s\S]*?beforeSeq: number = -1\): Promise<SessionPlanPage \| undefined>/);
+  assert.match(method, /async readPlanPage\(sessionId: string, host: number, throughSeq: number = -1,[\s\S]*?beforeSeq: number = -1, newer\?: SessionPlanPage\): Promise<SessionPlanPage \| undefined>/);
   assert.doesNotMatch(method, /record\(|notify\(|trajectoryList\s*=/);
   assert.match(indexSource, /export type \{[^}]*\bSessionPlanEntry\b[^}]*\} from '\.\/store\/SessionHub';/);
   assert.match(indexSource, /export type \{[^}]*\bSessionPlanPage\b[^}]*\} from '\.\/store\/SessionHub';/);
@@ -717,6 +717,151 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
     assert.equal(calls.length, 2);
   }
 
+  // Adjacent pages: fifth argument must be the exact previous page object; four args never backfill.
+  {
+    const newerRecords = [userEv(71), planResult(80, 'boundary', APPROVED_TEXT, { turn: 1 })];
+    const olderRecords = [planTurnCall(60, 'boundary', '# 边界计划', 1)];
+    const setup = () => autoFixture(Hub, (endpoint) => endpoint === 'session/events'
+      ? okValue(newerRecords, 100, true) : okValue(olderRecords, 100, false));
+    {
+      const { api } = setup();
+      const first = await api.readPlanPage(SESSION, HOST);
+      assert.ok(first);
+      const second = await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq);
+      assert.ok(second);
+      assert.equal(reviewOf(second, 'boundary'), undefined, 'four args must not backfill across pages');
+    }
+    {
+      const { api, calls } = setup();
+      const first = await api.readPlanPage(SESSION, HOST);
+      assert.ok(first);
+      const second = await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq, first);
+      assert.ok(second);
+      assert.equal(reviewOf(second, 'boundary'), 'approved', 'adjacent page review must pair');
+      assert.equal(calls.length, 2);
+    }
+  }
+
+  // Multi-page chain: middle page can pair its call and still keep its own unpaired receipt for the next page.
+  {
+    const page1Records = [userEv(71), planResult(80, 'mid', APPROVED_TEXT, { turn: 1 })];
+    const page2Records = [
+      planResult(50, 'deep', 'Error: ' + REVISION_TEXT, { turn: 2, isError: true }),
+      planTurnCall(60, 'mid', '# 中间页计划', 1)
+    ];
+    const page3Records = [planTurnCall(40, 'deep', '# 最旧计划', 2)];
+    const { api } = autoFixture(Hub, (endpoint, args) => {
+      if (endpoint === 'session/events') { return okValue(page1Records, 100, true); }
+      if (args.request.beforeSeq === 71) { return okValue(page2Records, 100, true); }
+      if (args.request.beforeSeq === 50) { return okValue(page3Records, 100, false); }
+      return { ok: false, error: { code: 'unexpected' } };
+    });
+    const first = await api.readPlanPage(SESSION, HOST);
+    assert.ok(first);
+    const second = await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq, first);
+    assert.ok(second);
+    assert.equal(reviewOf(second, 'mid'), 'approved');
+    assert.equal(await api.readPlanPage(SESSION, HOST, 100, 50, first), undefined,
+      'non-adjacent newer page must reject');
+    const third = await api.readPlanPage(SESSION, HOST, second.throughSeq, second.beforeSeq, second);
+    assert.ok(third);
+    assert.equal(reviewOf(third, 'deep'), 'revision');
+  }
+
+  // Newer page identity/context/continuity strict checks reject before any request.
+  {
+    const newerRecords = [userEv(71), planResult(80, 'x', APPROVED_TEXT, { turn: 1 })];
+    const olderRecords = [planTurnCall(60, 'x', '# 计划', 1)];
+    const setup = () => autoFixture(Hub, (endpoint) => endpoint === 'session/events'
+      ? okValue(newerRecords, 100, true) : okValue(olderRecords, 100, false));
+    {
+      const { api, calls } = setup();
+      const first = await api.readPlanPage(SESSION, HOST);
+      assert.ok(first);
+      assert.equal(await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq, { ...first }), undefined,
+        'forged page object must reject');
+      assert.equal(await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq - 1, first), undefined,
+        'beforeSeq continuity must reject');
+      assert.equal(await api.readPlanPage(SESSION, HOST, first.throughSeq - 1, first.beforeSeq, first), undefined,
+        'throughSeq continuity must reject');
+      assert.equal(await api.readPlanPage(SESSION, HOST, -1, -1, first), undefined,
+        'fresh page must reject newer context');
+      assert.equal(calls.length, 1, 'rejected newer context must not request');
+    }
+    for (const mutate of [
+      api => { api.mobileHostId = 'H2'; },
+      api => { api.activity = { tag: 'other' }; },
+      api => { api.conn = { call() { throw new Error('replaced'); } }; },
+      api => { api.followEpoch++; },
+      api => { api.selectedSubagentParentId = 'P'; },
+      api => { api.selectedSubagentMode = 'continuable'; }
+    ]) {
+      const { api, calls } = setup();
+      const first = await api.readPlanPage(SESSION, HOST);
+      assert.ok(first);
+      mutate(api);
+      assert.equal(await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq, first), undefined,
+        'stale newer context must reject');
+      assert.equal(calls.length, 1);
+    }
+    {
+      const { api, calls } = autoFixture(Hub, (endpoint) => endpoint === 'session/events'
+        ? okValue(newerRecords, 100, false) : okValue(olderRecords, 100, false));
+      const first = await api.readPlanPage(SESSION, HOST);
+      assert.ok(first);
+      assert.equal(await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq, first), undefined,
+        'exhausted newer page must reject');
+      assert.equal(calls.length, 1);
+    }
+  }
+
+  // Cross-page receipts: strict shape, callId/turn/seq, duplicate/conflict/malformed rejection.
+  {
+    const cross = async (newerTail, olderRecords) => {
+      const newerRecords = [userEv(71), ...newerTail];
+      const { api } = autoFixture(Hub, (endpoint) => endpoint === 'session/events'
+        ? okValue(newerRecords, 100, true) : okValue(olderRecords, 100, false));
+      const first = await api.readPlanPage(SESSION, HOST);
+      assert.ok(first);
+      const second = await api.readPlanPage(SESSION, HOST, first.throughSeq, first.beforeSeq, first);
+      assert.ok(second, 'older page must still load');
+      return reviewOf(second, 'x');
+    };
+    const older = [planTurnCall(60, 'x', '# 边界', 1)];
+    const bad = [
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, role: 'assistant' }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, kind: 'user' }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, toolCallId: 'other' }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, content: [
+        { type: 'text', text: APPROVED_TEXT }, { type: 'text', text: 'extra' }
+      ] }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, isError: true }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, dataExtra: { error: { code: 'X' } } }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1, dataExtra: { parentCallId: 'p' } }),
+      planResult(80, 'x', APPROVED_TEXT, { turn: 2 }),
+      planResult(80, 'other', APPROVED_TEXT, { turn: 1 })
+    ];
+    for (const record of bad) {
+      assert.equal(await cross([record], older), undefined, 'malformed/conflicting cross-page receipt must reject');
+    }
+    assert.equal(await cross([
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1 }),
+      planResult(81, 'x', APPROVED_TEXT, { turn: 1 })
+    ], older), undefined, 'duplicate cross-page receipts must reject');
+    assert.equal(await cross([
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1 }),
+      planResult(81, 'x', REVISION_TEXT, { turn: 1, isError: true })
+    ], older), undefined, 'conflicting cross-page receipts must reject');
+    assert.equal(await cross([
+      planResult(80, 'x', APPROVED_TEXT, { turn: 1 }),
+      planTurnCall(85, 'x', '# 新页同名', 2)
+    ], older), undefined, 'receipt conflicting with newer page call must reject');
+    assert.equal(await cross([planResult(80, 'x', APPROVED_TEXT, { turn: 1 })], [
+      planTurnCall(60, 'x', '# 重复一', 1),
+      planTurnCall(65, 'x', '# 重复二', 1)
+    ]), undefined, 'duplicate old page calls must reject');
+  }
+
   // Invalid arguments / stale initial ownership never issue a request.
   for (const [sessionId, host, throughSeq, beforeSeq] of [
     ['', HOST, -1, -1], ['bad id', HOST, -1, -1], [SESSION, HOST + 1, -1, -1],
@@ -857,29 +1002,47 @@ async function verifyPlanList() {
       {callId:'a',toolName:'exit_plan_mode',internal:true,submittedPlanTitle:'同名',submittedPlanMarkdown:'正文55',status:'内部'}
     ] }),
     terminalHostRevision: () => HOST,
+    unsubscribe(callback) { assert.equal(callback,ui.onProgress); },
     readPlanPage(...args) { calls.push(args); return responses.shift(); }
   };
   const ui = runInNewContext(stripTypeScriptTypes(body+'} new MobilePlanHistory()'), {
-    SessionHub: { shared: () => client }, getContext:()=>({}), $r:key=>key, localized:(_,id)=>id, formatDate:()=> 'date', formatClock:()=> 'time'
+    ToolState: {RUNNING:'running',PENDING:'pending'}, SessionHub: { shared: () => client }, getContext:()=>({}), $r:key=>key, localized:(_,id)=>id, formatDate:()=> 'date', formatClock:()=> 'time'
   });
   const plan = (callId,seq) => ({callId, title:'同名', markdown:'正文'+seq, seq,time:seq});
   const page = (beforeSeq,plans=[],hasMore=true) => ({throughSeq:100,beforeSeq,plans,hasMore});
+  const page90 = page(90,[plan('b',92)]);
+  const page80 = page(80);
+  const page70 = page(70);
+  const page60 = page(60);
+  const page50 = page(50,[plan('b',59),plan('a',55)]);
+  const page41 = page(41,[],false);
+  const expectCall = (index, throughSeq, beforeSeq, previous) => {
+    const call = calls[index];
+    assert.equal(call.length,5);
+    assert.deepEqual(call.slice(0,4),[SESSION,HOST,throughSeq,beforeSeq]);
+    assert.equal(call[4], previous,'only the exact previous page may be used, including retry');
+  };
   Object.assign(ui,{active:true,mounted:true,host:HOST,sessionId:SESSION,page:''});
   ui.planStatus = item=>item.status;
-  responses.push(page(90,[plan('b',92)]),page(80),page(70),page(60),undefined,
-    page(50,[plan('b',59),plan('a',55)]),page(41,[],false));
+  responses.push(page90,page80,page70,page60,undefined,page50,page41);
   await ui.loadMore();
   assert.equal(calls.length,1);
+  expectCall(0,-1,-1,undefined);
   await ui.loadMore();
   assert.equal(calls.length,4);
   assert.equal(ui.skipped,true);
+  expectCall(1,100,90,page90);
+  expectCall(2,100,80,page80);
+  expectCall(3,100,70,page70);
   await ui.loadMore();
   assert.equal(ui.failed,true);
   assert.equal(ui.plans.length,1);
+  expectCall(4,100,60,page60);
   await ui.loadMore();
-  assert.deepEqual(calls.at(-1),[SESSION,HOST,100,60]);
+  expectCall(5,100,60,page60);
   assert.deepEqual(plain(ui.plans).map(x=>x.markdown),['正文92','正文55']);
   await ui.loadMore();
+  expectCall(6,100,50,page50);
   assert.equal(ui.hasMore,false);
   assert.equal(ui.dateLabel(ui.plans[0]),'已批准  ·  date  time');
   assert.equal(ui.dateLabel(ui.plans[1]),'已修改  ·  date  time');
@@ -888,6 +1051,22 @@ async function verifyPlanList() {
   assert.equal(ui.dateLabel({...plan('deep',9),review:'revision'}),'app.string.mobile_revision_requested  ·  date  time');
   assert.equal(ui.dateLabel({...ui.plans[0],review:'revision'}),'已批准  ·  date  time');
   ui.syncHeight();
+  assert.equal(ui.newer,undefined);
+  const waiting=plan('live',42);
+  const item={toolName:'exit_plan_mode',callId:'live',submittedPlanTitle:waiting.title,
+    submittedPlanMarkdown:waiting.markdown,status:'等待',toolState:'running'};
+  ui.updateOutcomes([item],new Map([['live',{...waiting,review:'approved'}]]));
+  assert.equal(ui.pendingPlans.size,0);
+  ui.updateOutcomes([item],new Map([['live',waiting]]));
+  assert.equal(ui.dateLabel(waiting),'等待  ·  date  time');
+  const finished={...item,status:'已批准',toolState:'success'};
+  ui.onProgress({selectedSessionId:'other',trajectory:[finished]});
+  assert.equal(ui.dateLabel(waiting),'等待  ·  date  time');
+  ui.onProgress({selectedSessionId:SESSION,trajectory:[finished]});
+  assert.equal(ui.dateLabel(waiting),'已批准  ·  date  time');
+  assert.equal(ui.pendingPlans.size,0);
+  ui.measuredRowHeight(60.2);
+  assert.equal(ui.rowsHeight(2),128);
   const withTabs = ui.planHeight;
   ui.historyOnly = true;
   ui.syncHeight();
@@ -952,8 +1131,8 @@ if (process.argv.includes('--self-test')) {
       '  markdown: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划',
       '  markdown?: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划'],
     ['legacy readPlanPage without page review rejected', 'hub',
-      "        if (eventType === 'tool/result' && pendingPlans.size > 0) {\n          matchPlanReview(pendingPlans, data);\n          continue;\n        }",
-      "        if (false) {\n          matchPlanReview(pendingPlans, data);\n          continue;\n        }"],
+      "          if (pendingPlans.size > 0) {\n            matchPlanReview(pendingPlans, data);\n          }",
+      "          if (false) {\n            matchPlanReview(pendingPlans, data);\n          }"],
     ['SessionPlanEntry review contract changed', 'hub',
       '  review?: string;\n  callId: string;',
       '  callId: string;'],
@@ -1007,7 +1186,37 @@ if (process.argv.includes('--self-test')) {
       "call.plan.review = 'approved';"],
     ['revision review mapping changed', 'hub',
       "call.plan.review = 'revision';",
-      "call.plan.review = 'approved';"]
+      "call.plan.review = 'approved';"],
+    ['cross-page fifth page context ignored', 'hub',
+      'if (newer !== undefined) {\n        const tokens: WeakMap<SessionPlanPage, PlanPageToken> | undefined = this.planPageTokens;',
+      'if (false) {\n        const tokens: WeakMap<SessionPlanPage, PlanPageToken> | undefined = this.planPageTokens;'],
+    ['cross-page token scope ignored', 'hub',
+      'if (token === undefined || token.sessionId !== sessionId || token.host !== host ||\n          token.hostId !== hostId || token.owner !== owner || token.conn !== conn ||\n          token.epoch !== epoch || token.parentId !== parentId || token.mode !== mode ||',
+      'if (token === undefined ||'],
+    ['cross-page page continuity ignored', 'hub',
+      'token.throughSeq !== throughSeq || token.beforeSeq !== beforeSeq || token.hasMore !== true ||\n          newer.throughSeq !== token.throughSeq || newer.beforeSeq !== token.beforeSeq ||\n          newer.hasMore !== token.hasMore) {',
+      'false) {'],
+    ['cross-page duplicate receipts accepted', 'hub',
+      'if (count !== 1 || matched === undefined) { return; }',
+      'if (matched === undefined) { return; }'],
+    ['cross-page turn mismatch accepted', 'hub',
+      'if (matched.callId !== callId || matched.turn !== call.turn ||',
+      'if (matched.callId !== callId ||'],
+    ['cross-page malformed receipt accepted', 'hub',
+      "if (review !== 'approved' && review !== 'revision' && review !== 'discussed') { return; }",
+      'if (false) { return; }'],
+    ['cross-page duplicate old calls accepted', 'hub',
+      'if (duplicateCallIds.has(callId) || resultCallIds.has(callId)) { return; }',
+      'if (resultCallIds.has(callId)) { return; }'],
+    ['cross-page receipt conflicting with newer call accepted', 'hub',
+      'if (!planCallIds.has(receipts[i].callId)) {',
+      'if (true) {'],
+    ['cross-page receipt extraction bypasses matchPlanReview', 'hub',
+      'matchPlanReview(probe, data);',
+      "plan.review = 'approved';"],
+    ['cross-page page token not stored', 'hub',
+      'this.planPageTokens.set(page, {',
+      'if (false) this.planPageTokens.set(page, {']
   ];
   {
     const menuAnchor = 'this.openMessageSearch(true)';
