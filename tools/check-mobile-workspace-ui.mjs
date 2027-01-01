@@ -1573,11 +1573,13 @@ async function check(source) {
     viewer.activeHostId='B';reload();viewer.activeHostId='A';
     viewer.documentReloadAction(80)();
     assert.deepEqual(events,[]);
-    reload();
+    reload({index:8});
     assert.deepEqual(events,[['test.txt','test.txt',1]]);
     snap.filePreview={...snap.filePreview,size:48};
     finish();await new Promise(setImmediate);
     assert.equal(viewer.fileOpenTicket,82);
+    assert.equal(viewer.fileAnchorTicket,82);
+    assert.equal(viewer.fileAnchor.index,8);
     reload();
     assert.deepEqual(events,[['test.txt','test.txt',1],'render']);
     viewer.documentReloadAction(82)();
@@ -1873,6 +1875,57 @@ async function checkQuoteMatches(source) {
 }
 await checkQuoteMatches(page);
 await checkFind(page);
+function checkRefreshPosition(table, office) {
+  const models = read('MobileModels');
+  const helpers = models.slice(models.indexOf('export function readAnchorInset')).replaceAll('export ', '');
+  const {readAnchorInset, applyAnchorInset} = runInNewContext(stripTypeScriptTypes(helpers + '\n({readAnchorInset,applyAnchorInset})'));
+  const deltas = [];
+  const list = {getItemRect: () => ({y:-30,height:44}),scrollBy: (x,y) => deltas.push(y)};
+  assert.equal(readAnchorInset(list,0),30);
+  applyAnchorInset(list,0,30);
+  list.getItemRect = () => ({y:0,height:44});
+  applyAnchorInset(list,0,30);
+  applyAnchorInset(list,0,80);
+  assert.deepEqual(deltas,[30,43]);
+  const load = source => {
+    assert.ok(source.includes('initialIndex: this.initialRow'));
+    assert.ok(source.includes('this.bindAnchor?.((): MobileReadAnchor | undefined => this.captureAnchor())'));
+    const methods = ['captureAnchor','restoreAnchor'].map(name => block(source, name));
+    return runInNewContext(stripTypeScriptTypes(['class Reader {', ...methods, '}', 'Reader'].join('\n')), {readAnchorInset});
+  };
+  const Table = load(table);
+  const first = Object.assign(new Table(), {alive:true,phase:'ready',topIndex:33,first:9,
+    sheets:[{name:'Spring'},{name:'Winter'}],sheetIndex:1,rawValues:true,selected:[33]});
+  const readAnchor = first.captureAnchor();
+  assert.equal(readAnchor.sheet,'Winter');
+  assert.equal(readAnchor.selected,undefined);
+  const updated = Object.assign(new Table(), {readAnchor,initialRow:0,columnCount:7,rowCount:19,
+    sheets:[{name:'Winter',formatted:true}],sheetIndex:0});
+  updated.restoreAnchor();
+  assert.deepEqual([updated.topIndex,updated.initialRow,updated.first,updated.rawValues],[18,18,4,true]);
+  updated.sheets = [{name:'Spring'}];
+  updated.initialRow = 0;
+  updated.restoreAnchor();
+  assert.equal(updated.initialRow,0);
+  first.alive=false;
+  assert.equal(first.captureAnchor(),undefined);
+  const Office = load(office);
+  const ppt = Object.assign(new Office(),{alive:true,phase:'ready',slides:true,blocks:[{number:1},{number:5}],topIndex:1});
+  ppt.readAnchor=ppt.captureAnchor();
+  ppt.blocks=[{number:1},{number:3},{number:5}];
+  ppt.restoreAnchor();
+  assert.equal(ppt.initialRow,2);
+  ppt.blocks=[{number:1}];
+  ppt.restoreAnchor();
+  assert.equal(ppt.initialRow,0);
+  ppt.slides=false;
+  ppt.readAnchor={index:6};
+  ppt.blocks=Array(10).fill({});
+  ppt.restoreAnchor();
+  assert.equal(ppt.initialRow,6);
+}
+
+checkRefreshPosition(read('MobileTablePreview'),read('MobileOfficePreview'));
 checkReaderTools(page);
 const searchSource = read('MobileTextSearch');
 assert.match(searchSource,

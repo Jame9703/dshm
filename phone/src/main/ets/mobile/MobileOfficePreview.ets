@@ -1,3 +1,4 @@
+import type { MobileReadAnchor } from './MobileModels';
 import { legacyWordBlocks } from './MobileLegacyWord';
 import { legacySlideBlocks } from './MobileLegacySlides';
 import { MobileSheetActions } from './MobileSheetActions';
@@ -6,7 +7,7 @@ import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { officeBlocks, blockText, selectedOfficeText } from './MobileOfficeText';
 import type { OfficeBlock } from './MobileOfficeText';
-import { RowListDataSource } from './MobileModels';
+import { RowListDataSource, applyAnchorInset, readAnchorInset } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
 import { findFileMatches } from './MobileTextSearch';
@@ -169,10 +170,16 @@ export struct MobileOfficePreview {
   private findEpoch: number = 0;
   private findTimer: number = -1;
 
+  readAnchor?: MobileReadAnchor;
+  bindAnchor?: (read: () => MobileReadAnchor | undefined) => void;
+  private topIndex: number = 0;
+  private initialRow: number = 0;
+  private pendingInset: number = 0;
   bindBusy?: (read: () => boolean) => void;
 
   aboutToAppear(): void {
     this.alive = true;
+    this.bindAnchor?.((): MobileReadAnchor | undefined => this.captureAnchor());
     this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.finding || this.selected.length > 0));
     this.load();
   }
@@ -203,12 +210,32 @@ export struct MobileOfficePreview {
       if (typeof result === 'string') { this.phase = result; return; }
       if (!Array.isArray(result) || !result.length) { this.phase = 'failed'; return; }
       this.blocks = result;
+      this.restoreAnchor();
       this.hasText = this.blocks.some((block: OfficeBlock): boolean => !!blockText(block));
       this.source.setData(this.blocks);
       this.phase = 'ready';
     } catch (_err) {
       if (this.alive) { this.phase = 'failed'; }
     } finally { this.task = undefined; }
+  }
+
+  private captureAnchor(): MobileReadAnchor | undefined {
+    if (!this.alive || this.phase !== 'ready') { return undefined; }
+    return { index: this.topIndex, inset: readAnchorInset(this.scroller, this.topIndex),
+      slide: this.slides ? this.blocks[this.topIndex]?.number : undefined };
+  }
+
+  private restoreAnchor(): void {
+    const anchor = this.readAnchor;
+    if (!anchor) { return; }
+    const slide = anchor.slide;
+    const match = this.slides && slide !== undefined ?
+      this.blocks.findIndex((block: OfficeBlock): boolean => block.number === slide) : -1;
+    this.initialRow = match >= 0 ? match : Math.max(0, Math.min(this.blocks.length - 1, anchor.index));
+    this.topIndex = this.initialRow;
+    if (this.slides ? match >= 0 : this.initialRow === anchor.index) {
+      this.pendingInset = anchor.inset ?? 0;
+    }
   }
 
   private clearSearchIndex(): void {
@@ -603,12 +630,18 @@ export struct MobileOfficePreview {
         }
       } else {
         if (this.finding) { this.FindBar() }
-        List({ space: 4, scroller: this.scroller }) {
+        List({ space: 4, scroller: this.scroller, initialIndex: this.initialRow }) {
           LazyForEach(this.source, (block: OfficeBlock, index: number) => {
             ListItem() { this.Block(block, index) }
           }, (_block: OfficeBlock, index: number): string => String(index))
         }.width('100%').layoutWeight(1).cachedCount(3).scrollBar(BarState.Auto)
+        .onScrollIndex((first: number): void => { if (first >= 0) { this.topIndex = first; } })
         .onAreaChange((before: Area, after: Area): void => {
+          if (this.alive && this.pendingInset > 0) {
+            const inset = this.pendingInset;
+            this.pendingInset = 0;
+            applyAnchorInset(this.scroller, this.initialRow, inset);
+          }
           if (this.finding && before.height !== after.height) { this.scrollToMatch(); }
         })
         MobileSheetActions({ actionHeight: 40 }) {

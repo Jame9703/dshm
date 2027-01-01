@@ -1,9 +1,10 @@
+import type { MobileReadAnchor } from './MobileModels';
 import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import type { WorkbookSheet } from './MobileWorkbook';
 import { parseWorkbook, parseDelimited, tableColumn, tableSelection } from './MobileDelimited';
-import { RowListDataSource } from './MobileModels';
+import { RowListDataSource, applyAnchorInset, readAnchorInset } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint, neutralTint } from './MobileTheme';
 
@@ -33,10 +34,16 @@ export struct MobileTablePreview {
   private alive: boolean = false;
   private task?: taskpool.Task;
 
+  readAnchor?: MobileReadAnchor;
+  bindAnchor?: (read: () => MobileReadAnchor | undefined) => void;
+  private topIndex: number = 0;
+  private initialRow: number = 0;
+  private pendingInset: number = 0;
   bindBusy?: (read: () => boolean) => void;
 
   aboutToAppear(): void {
     this.alive = true;
+    this.bindAnchor?.((): MobileReadAnchor | undefined => this.captureAnchor());
     this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.locating || this.selected.length > 0 || this.row >= 0));
     this.load();
   }
@@ -69,14 +76,36 @@ export struct MobileTablePreview {
       if (!Array.isArray(result) || !result.length) { this.phase = 'failed'; return; }
       if (this.workbook) {
         this.sheets = result;
-        this.showSheet(0);
+        const sheetName = this.readAnchor?.sheet;
+        const match = sheetName ? this.sheets.findIndex((sheet: WorkbookSheet): boolean => sheet.name === sheetName) : -1;
+        this.showSheet(Math.max(0, match));
+        if (match >= 0) { this.restoreAnchor(); }
       } else {
         this.populate(result);
+        this.restoreAnchor();
       }
       this.phase = 'ready';
     } catch (_err) {
       if (this.alive) { this.phase = 'failed'; }
     } finally { this.task = undefined; }
+  }
+
+  private captureAnchor(): MobileReadAnchor | undefined {
+    if (!this.alive || this.phase !== 'ready') { return undefined; }
+    return { index: this.topIndex, inset: readAnchorInset(this.list, this.topIndex),
+      sheet: this.sheets[this.sheetIndex]?.name, column: this.first, raw: this.rawValues };
+  }
+
+  private restoreAnchor(): void {
+    const anchor = this.readAnchor;
+    if (!anchor || anchor.sheet !== this.sheets[this.sheetIndex]?.name) { return; }
+    this.first = Math.max(0, Math.min(this.columnCount - 3, anchor.column ?? 0));
+    this.initialRow = Math.max(0, Math.min(this.rowCount - 1, anchor.index));
+    this.topIndex = this.initialRow;
+    if (this.initialRow === anchor.index) {
+      this.pendingInset = anchor.inset ?? 0;
+    }
+    this.rawValues = !!anchor.raw && !!this.sheets[this.sheetIndex]?.formatted;
   }
 
   private populate(rows: string[][]): void {
@@ -97,6 +126,8 @@ export struct MobileTablePreview {
     this.row = -1;
     this.column = -1;
     this.rawValues = false;
+    this.topIndex = 0;
+    this.initialRow = 0;
     this.sheetIndex = index;
     this.populate(this.sheets[index].rows);
     if (this.phase === 'ready') { this.list.scrollEdge(Edge.Top); }
@@ -320,13 +351,19 @@ export struct MobileTablePreview {
             if (this.columnCount > 1) { this.Heading(1) }
             if (this.columnCount > 2) { this.Heading(2) }
           }.height(31).width('100%').backgroundColor(Light.PRESS_BG)
-          List({ scroller: this.list }) {
+          List({ scroller: this.list, initialIndex: this.initialRow }) {
             LazyForEach(this.source, (record: string[], index: number) => {
               ListItem() { this.TableRow(record, index) }
             }, (_record: string[], index: number): string => String(this.sheetIndex) + ':' + index)
           }.width('100%').layoutWeight(1).cachedCount(3)
+          .onScrollIndex((first: number): void => { if (first >= 0) { this.topIndex = first; } })
           .divider({ strokeWidth: 0.5, color: Light.DIVIDER })
           .onAreaChange((previous: Area, current: Area): void => {
+            if (this.alive && this.pendingInset > 0) {
+              const inset = this.pendingInset;
+              this.pendingInset = 0;
+              applyAnchorInset(this.list, this.initialRow, inset);
+            }
             if (this.alive && this.row >= 0 && Number(current.height) < Number(previous.height)) {
               this.list.scrollToIndex(this.row, false, ScrollAlign.AUTO);
             }

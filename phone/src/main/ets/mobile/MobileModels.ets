@@ -337,3 +337,30 @@ export class RowListDataSource<T> implements IDataSource {
     }
   }
 }
+
+// Only passed to the next reader during a refresh. Do not restore selections from old content.
+export interface MobileReadAnchor {
+  index: number;
+  inset?: number;
+  sheet?: string;
+  column?: number;
+  raw?: boolean;
+  slide?: number;
+}
+
+export function readAnchorInset(list: Scroller, index: number): number {
+  try {
+    const cell: RectResult = list.getItemRect(index);
+    return cell.height > 0 && cell.y < 0 && cell.y + cell.height > 0 ? -cell.y : 0;
+  } catch (_err) { return 0; }
+}
+
+export function applyAnchorInset(list: Scroller, index: number, inset: number): void {
+  if (!(inset > 0)) { return; }
+  try {
+    const cell: RectResult = list.getItemRect(index);
+    if (cell.height <= 0 || cell.y + cell.height <= 0) { return; }
+    const delta = cell.y + Math.min(inset, Math.max(0, cell.height - 1));
+    if (Math.abs(delta) > 0.25) { list.scrollBy(0, delta); }
+  } catch (_err) { /* A detached list keeps its initial row. */ }
+}

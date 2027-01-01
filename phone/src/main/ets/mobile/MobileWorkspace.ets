@@ -22,7 +22,7 @@ import type { MobileFileLink } from './MobileFileLink';
 import type { PictureLoad } from './MobileReplyPicture';
 import { copyMobileText, MarkdownView } from './MarkdownView';
 import { RowListDataSource } from './MobileModels';
-import type { FileTreeRow } from './MobileModels';
+import type { FileTreeRow, MobileReadAnchor } from './MobileModels';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
 function flattenVisible(nodes: FileNode[], depth: number, result: FileTreeRow[]): void {
@@ -660,7 +660,9 @@ export struct MobileFileReader {
   bindDocument: () => ((path: string, text: string) => boolean) =
     (): ((path: string, text: string) => boolean) => (_path: string, _text: string): boolean => false;
   readDocument: (path: string) => Promise<Uint8Array | undefined> = async (_path: string): Promise<Uint8Array | undefined> => undefined;
-  onReloadFile?: () => void;
+  readAnchor?: MobileReadAnchor;
+  private currentAnchor?: () => MobileReadAnchor | undefined;
+  onReloadFile?: (anchor?: MobileReadAnchor) => void;
   watchFile?: (changed: () => void) => (() => void) | undefined;
   onAutoRefresh?: (enabled: boolean) => void;
   @Prop @Watch('syncFileWatch') autoRefresh: boolean = false;
@@ -843,7 +845,7 @@ export struct MobileFileReader {
       return;
     }
     this.reloadTimer = -1;
-    this.onReloadFile?.();
+    this.onReloadFile?.(this.currentAnchor?.());
   }
 
   private onPage(): void {
@@ -1500,7 +1502,7 @@ export struct MobileFileReader {
           this.FileToolsRow($r('sys.symbol.arrow_clockwise'), $r('app.string.mobile_files_refresh'), false,
             this.toolsDividerAfter('reload'), (): void => {
               this.onTools(false);
-              this.onReloadFile?.();
+              this.onReloadFile?.(this.currentAnchor?.());
             })
         }
         if (this.toolsHas('auto')) {
@@ -1701,6 +1703,8 @@ export struct MobileFileReader {
       } else if (this.table) {
         ForEach([this.page.path], (path: string) => {
           MobileTablePreview({
+            readAnchor: this.readAnchor,
+            bindAnchor: (read: () => MobileReadAnchor | undefined): void => { this.currentAnchor = read; },
             bindBusy: (read: () => boolean): void => { this.readerBusy = read; },
             workbook: /\.xlsx?$/i.test(this.page.name),
             legacy: this.page.name.toLowerCase().endsWith('.xls'),
@@ -1712,6 +1716,8 @@ export struct MobileFileReader {
       } else if (this.office()) {
         ForEach([this.page.path], (path: string) => {
           MobileOfficePreview({
+            readAnchor: this.readAnchor,
+            bindAnchor: (read: () => MobileReadAnchor | undefined): void => { this.currentAnchor = read; },
             bindBusy: (read: () => boolean): void => { this.readerBusy = read; },
             onFinding: (finding: boolean): void => {
               if (this.live && this.page.path === path) { this.officeFindPath = finding ? path : ''; }

@@ -344,7 +344,7 @@ import {
   TAB_SESSIONS,
   TAB_TASKS
 } from './MobileModels';
-import type { ConversationEntry, ConversationPart, ConversationRow, MeRow, ModelProviderGroup, SessionGroup, SettingRow, TaskRow, TurnChangeAnchor } from './MobileModels';
+import type { MobileReadAnchor, ConversationEntry, ConversationPart, ConversationRow, MeRow, ModelProviderGroup, SessionGroup, SettingRow, TaskRow, TurnChangeAnchor } from './MobileModels';
 import { HomeSendButton, PressSurface, SessionAddButton } from './MobileControls';
 import {
   AmbientBackdrop,
@@ -1851,6 +1851,8 @@ export struct MobileShell {
   private filesOwner: string = '';
   private filesGeneration: number = -1;
   private fileOpenTicket: number = 0;
+  private fileAnchorTicket: number = -1;
+  private fileAnchor?: MobileReadAnchor;
   @State private documentTrail: MobileDocumentTrailRecord[] = [];
   private documentRestore: MobileDocumentTrailRecord | undefined = undefined;
   private documentRestoreTicket: number = -1;
@@ -13024,8 +13026,8 @@ export struct MobileShell {
     };
   }
 
-  private documentReloadAction(ticket: number): () => void {
-    return (): void => {
+  private documentReloadAction(ticket: number): (anchor?: MobileReadAnchor) => void {
+    return (anchor?: MobileReadAnchor): void => {
       const page = this.snap.filePreview;
       const live = this.hub.snapshot();
       if (!page || live.filePreview !== page || ticket !== this.fileOpenTicket || this.sheet !== 'files' ||
@@ -13038,6 +13040,8 @@ export struct MobileShell {
         if (ticket !== this.fileOpenTicket || this.sheet !== 'files' || !next || next === page ||
           next.path !== page.path || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) { return; }
         this.fileOpenTicket++;
+        this.fileAnchor = next.note ? undefined : anchor;
+        this.fileAnchorTicket = this.fileOpenTicket;
         this.flushSnapshotNow();
       }).catch((_err: Object) => {});
     };
@@ -28392,6 +28396,7 @@ export struct MobileShell {
                 canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
                 onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
                 onShareFile: (): void => { this.saveWorkspaceOriginal(undefined, true).catch((_err: Object) => {}); },
+                readAnchor: this.fileAnchorTicket === this.fileOpenTicket ? this.fileAnchor : undefined,
                 onReloadFile: this.documentReloadAction(this.fileOpenTicket),
                 watchFile: this.documentWatchAction(this.fileOpenTicket),
                 autoRefresh: this.fileAutoRefresh,
