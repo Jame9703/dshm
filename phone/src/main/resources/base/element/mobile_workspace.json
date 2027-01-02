@@ -408,6 +408,22 @@
       "value": "保留文字层并补充识别页面图片中的文字"
     },
     {
+      "name": "mobile_office_include_pictures",
+      "value": "含图片文字"
+    },
+    {
+      "name": "mobile_office_ocr_progress",
+      "value": "正在识别图片 %d/%d"
+    },
+    {
+      "name": "mobile_office_ocr_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_office_ocr_partial",
+      "value": "部分图片未识别出文字，已保留其余内容"
+    },
+    {
       "name": "mobile_pdf_extract",
       "value": "提取文字"
     },

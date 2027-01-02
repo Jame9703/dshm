@@ -4,9 +4,9 @@ import { legacySlideBlocks } from './MobileLegacySlides';
 import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
 import { FrameCallback } from '@kit.ArkUI';
-import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
-import { officeBlocks, blockText, selectedOfficeText } from './MobileOfficeText';
-import type { OfficeBlock, OfficePicture } from './MobileOfficeText';
+import { actionButtonMaterial, immersiveMaterialSupported, OcrService } from 'platform';
+import { officeBlocks, blockText, selectedOfficeText, officeOcrItems, officeOcrDraft } from './MobileOfficeText';
+import type { OfficeBlock, OfficePicture, OfficeOcrItem } from './MobileOfficeText';
 import { RowListDataSource, applyAnchorInset, readAnchorInset } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
@@ -155,6 +155,12 @@ export struct MobileOfficePreview {
   @State private matches: OfficeMatch[] = [];
   @State private matchIndex: number = -1;
   @State private searching: boolean = false;
+  @State private includePicturesText: boolean = false;
+  @State private ocrBusy: boolean = false;
+  @State private ocrProgress: number = 0;
+  @State private ocrTotal: number = 0;
+  private ocrTicket: number = 0;
+  private ocrCancel: boolean = false;
   private blocks: OfficeBlock[] = [];
   private hasText: boolean = false;
   private source: RowListDataSource<OfficeBlock> = new RowListDataSource<OfficeBlock>();
@@ -181,12 +187,14 @@ export struct MobileOfficePreview {
   aboutToAppear(): void {
     this.alive = true;
     this.bindAnchor?.((): MobileReadAnchor | undefined => this.captureAnchor());
-    this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.finding || this.selected.length > 0));
+    this.bindBusy?.((): boolean => this.alive && (this.phase === 'loading' || this.finding || this.selected.length > 0 || this.ocrBusy));
     this.load();
   }
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.ocrTicket++;
+    this.ocrCancel = true;
     this.cancelSearch();
     this.clearSearchIndex();
     if (this.task) {
@@ -300,13 +308,82 @@ export struct MobileOfficePreview {
     }
   }
 
-  private add(): void {
-    if (!this.alive || this.phase !== 'ready') { return; }
-    const text = this.selected.length ? selectedOfficeText(this.blocks, this.selected) : allOfficeText(this.blocks);
+  private pictureCount(): number {
+    if (this.phase !== 'ready' || !this.blocks.length) { return 0; }
+    return officeOcrItems(this.blocks, this.selected).length;
+  }
+
+  private insertDraft(text: string): void {
     if (!text) {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_office_large') });
     } else if (!this.insert(text)) {
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+    }
+  }
+
+  private cancelOcr(): void {
+    this.ocrCancel = true;
+    this.ocrTicket++;
+    this.ocrBusy = false;
+    this.ocrProgress = 0;
+    this.ocrTotal = 0;
+  }
+
+  private async add(): Promise<void> {
+    if (!this.alive || this.phase !== 'ready' || this.ocrBusy) { return; }
+    const base = this.selected.length ? selectedOfficeText(this.blocks, this.selected) : allOfficeText(this.blocks);
+    const items: OfficeOcrItem[] = this.includePicturesText ? officeOcrItems(this.blocks, this.selected) : [];
+    if (!items.length) {
+      this.insertDraft(base);
+      return;
+    }
+    const ticket: number = ++this.ocrTicket;
+    this.ocrCancel = false;
+    this.ocrBusy = true;
+    this.ocrTotal = items.length;
+    this.ocrProgress = 0;
+    const results: Array<string | null> = [];
+    let failed = 0;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        if (!this.alive || ticket !== this.ocrTicket || this.ocrCancel) { return; }
+        this.ocrProgress = i;
+        let text = '';
+        try {
+          text = await OcrService.recognizeDataUrl(items[i].source,
+            (): boolean => this.alive && ticket === this.ocrTicket && !this.ocrCancel);
+        } catch (_err) {
+          text = '';
+        }
+        if (!this.alive || ticket !== this.ocrTicket || this.ocrCancel) { return; }
+        if (text.trim()) {
+          results.push(text);
+        } else {
+          failed++;
+          results.push(null);
+        }
+        this.ocrProgress = i + 1;
+      }
+      if (!this.alive || ticket !== this.ocrTicket) { return; }
+      const merged: string = officeOcrDraft(this.blocks, this.selected, results);
+      this.ocrBusy = false;
+      this.ocrProgress = 0;
+      this.ocrTotal = 0;
+      if (!merged) {
+        this.insertDraft('');
+      } else if (this.insert(merged)) {
+        if (failed > 0) {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_office_ocr_partial') });
+        }
+      } else {
+        this.insertDraft('');
+      }
+    } finally {
+      if (this.alive && ticket === this.ocrTicket) {
+        this.ocrBusy = false;
+        this.ocrProgress = 0;
+        this.ocrTotal = 0;
+      }
     }
   }
 
@@ -585,6 +662,20 @@ export struct MobileOfficePreview {
   }
 
   @Builder
+  OcrProgress() {
+    Row({ space: 8 }) {
+      LoadingProgress().width(18).height(18).color(Light.ACCENT)
+      Text($r('app.string.mobile_office_ocr_progress', Math.min(this.ocrProgress + 1, this.ocrTotal), this.ocrTotal))
+        .fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+      Button($r('app.string.mobile_office_ocr_cancel')).height(32).fontSize(13)
+        .fontColor(Light.ACCENT)
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.PRESS_BG)
+        .systemMaterial(actionButtonMaterial(neutralTint()))
+        .onClick((): void => { this.cancelOcr(); })
+    }.width('100%').height(36).padding({ left: 12, right: 12 })
+  }
+
+  @Builder
   Block(block: OfficeBlock, index: number) {
     Row({ space: 8 }) {
       Column({ space: 5 }) {
@@ -675,6 +766,7 @@ export struct MobileOfficePreview {
           }
           if (this.finding && before.height !== after.height) { this.scrollToMatch(); }
         })
+        if (this.ocrBusy) { this.OcrProgress() }
         MobileSheetActions({ actionHeight: 40 }) {
           Row({ space: 6 }) {
             if (this.selected.length > 0) {
@@ -710,11 +802,21 @@ export struct MobileOfficePreview {
               .focusOnTouch(false)
               .onClick((): void => { this.copySelected(); })
             }
+            if (this.pictureCount() > 0) {
+              Button($r('app.string.mobile_office_include_pictures'))
+                .height(32).fontSize(12).padding({ left: 8, right: 8 })
+                .fontColor(this.includePicturesText ? Light.ACCENT : Light.TEXT_SECONDARY)
+                .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+                .systemMaterial(actionButtonMaterial(neutralTint()))
+                .enabled(!this.ocrBusy)
+                .accessibilitySelected(this.includePicturesText)
+                .onClick((): void => { this.includePicturesText = !this.includePicturesText; })
+            }
             Button(this.selected.length ? $r('app.string.mobile_table_add') : $r('app.string.mobile_office_all'))
               .height(36).fontSize(13).fontColor(Color.White)
               .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
               .systemMaterial(actionButtonMaterial(accentTint()))
-              .enabled(this.hasText)
+              .enabled(!this.ocrBusy && (this.hasText || (this.includePicturesText && this.pictureCount() > 0)))
               .onClick((): void => { this.add(); })
           }.width('100%').height(40)
         }

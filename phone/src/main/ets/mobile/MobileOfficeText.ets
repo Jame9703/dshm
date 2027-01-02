@@ -441,3 +441,68 @@ export function selectedOfficeText(blocks: OfficeBlock[], selected: number[]): s
   }
   return output;
 }
+
+export interface OfficeOcrItem {
+  block: number;
+  source: string;
+}
+
+// 按段落/幻灯片与图片出现顺序列出待识别图片；selected 为空表示整份文档。
+export function officeOcrItems(blocks: OfficeBlock[], selected: number[]): OfficeOcrItem[] {
+  const items: OfficeOcrItem[] = [];
+  const chosen: Set<number> = new Set<number>(selected);
+  for (let i = 0; i < blocks.length; i++) {
+    if (selected.length > 0 && !chosen.has(i)) { continue; }
+    const pictures = blocks[i].pictures;
+    if (!pictures) { continue; }
+    for (const picture of pictures) {
+      items.push({ block: i, source: picture.source });
+    }
+  }
+  return items;
+}
+
+// 将逐张识别结果按块顺序合入正文；识别行与正文/其他图片中已出现的文本行去重。
+// ocr 与 officeOcrItems 的结果一一对应，null 表示该图片识别失败。
+export function officeOcrDraft(blocks: OfficeBlock[], selected: number[], ocr: Array<string | null>): string {
+  const chosen: Set<number> = new Set<number>(selected);
+  const seen: Set<string> = new Set<string>();
+  let output = '';
+  let previous = '';
+  let cursor = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const pictures = block.pictures ?? [];
+    if (selected.length > 0 && !chosen.has(i)) { cursor += pictures.length; continue; }
+    const parts: string[] = [];
+    const base = blockText(block);
+    if (base) {
+      for (const raw of base.split(/\r?\n/)) {
+        const key = raw.replace(/\s+/g, ' ').trim();
+        if (key) { seen.add(key); }
+      }
+      parts.push(base);
+    }
+    const ocrLines: string[] = [];
+    for (let p = 0; p < pictures.length; p++) {
+      const text = cursor < ocr.length ? ocr[cursor] : null;
+      cursor++;
+      if (typeof text !== 'string') { continue; }
+      for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) { continue; }
+        const key = line.replace(/\s+/g, ' ');
+        if (seen.has(key)) { continue; }
+        seen.add(key);
+        ocrLines.push(line);
+      }
+    }
+    if (ocrLines.length > 0) { parts.push(ocrLines.join('\n')); }
+    if (!parts.length) { continue; }
+    if (output) { output += previous === 'row' && block.kind === 'row' ? '\n' : '\n\n'; }
+    output += parts.join('\n');
+    if (output.length > 32000) { return ''; }
+    previous = block.kind;
+  }
+  return output;
+}

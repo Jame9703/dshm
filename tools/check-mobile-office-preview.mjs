@@ -39,7 +39,7 @@ async function verify(code) {
   let parts = structuredClone(files);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   const reads = [];
-  const {officeBlocks, selectedOfficeText} = runInNewContext(stripTypeScriptTypes(ts)+'\n({officeBlocks,selectedOfficeText})',{
+  const {officeBlocks, selectedOfficeText, officeOcrItems, officeOcrDraft} = runInNewContext(stripTypeScriptTypes(ts)+'\n({officeBlocks,selectedOfficeText,officeOcrItems,officeOcrDraft})',{
     OfficeArchive: class {
       async picture(key) { reads.push(key); return parts[key]; }
       has(key) { return Object.hasOwn(parts,key); }
@@ -148,6 +148,21 @@ async function verify(code) {
     Object.assign(parts['ppt/_rels/presentation.xml.rels']._elements[0]._attributes,patch);
     assert.equal(await officeBlocks(null,true),'failed');
   }
+  assert.equal(reads.filter(path=>path==='word/media/test.png').length,4);
+  const ocrBlocks = [
+    {kind:'paragraph',title:'',text:'标题\n重复'},
+    {kind:'paragraph',title:'',text:'第二段',pictures:[{source:'a',ratio:1}]},
+    {kind:'paragraph',title:'',text:'',pictures:[{source:'b',ratio:1},{source:'c',ratio:1}]}
+  ];
+  assert.equal(JSON.stringify(officeOcrItems(ocrBlocks,[]).map(x=>[x.block,x.source])),JSON.stringify([[1,'a'],[2,'b'],[2,'c']]));
+  assert.equal(JSON.stringify(officeOcrItems(ocrBlocks,[2]).map(x=>x.source)),JSON.stringify(['b','c']));
+  assert.equal(officeOcrItems(ocrBlocks,[0]).length,0);
+  assert.equal(officeOcrDraft(ocrBlocks,[],['图片一\n重复','图片二\n图片一','']), '标题\n重复\n\n第二段\n图片一\n\n图片二');
+  assert.equal(officeOcrDraft(ocrBlocks,[2],[null,'图片二\n图片一']), '图片二\n图片一');
+  assert.equal(officeOcrDraft(ocrBlocks,[1],['补充',null]), '第二段\n补充');
+  assert.equal(officeOcrDraft(ocrBlocks,[0],['未选中的图片文字']), '标题\n重复');
+  assert.equal(officeOcrDraft([{kind:'row',title:'',text:'A'},{kind:'row',title:'',text:'',pictures:[{source:'x',ratio:1}]}],[],['B']), 'A\nB');
+  assert.equal(officeOcrDraft([{kind:'paragraph',title:'',text:'x'.repeat(32001),pictures:[{source:'x',ratio:1}]}],[],['y']), '');
 }
 async function verifyExtraction(view) {
   const text = logic.slice(logic.indexOf('export function blockText('));
@@ -235,6 +250,13 @@ function wiring(view) {
     'maskedDisplay(block.text)','ForEach(block.columns','maskedDisplay(value)','this.insert(text)','actionButtonMaterial(accentTint())']) assert.ok(view.includes(token));
   assert.ok(view.includes('Image(picture.source)') && view.includes('!block.title && !block.pictures'));
   assert.ok(view.includes('this.onPicture?.(picture.source)') && part.includes('this.openIllustration(path, source)'));
+  for (const token of ['OcrService.recognizeDataUrl', 'includePicturesText', 'officeOcrItems(',
+    'officeOcrDraft(', 'this.cancelOcr()', 'mobile_office_ocr_progress', 'mobile_office_include_pictures',
+    'this.ocrTicket++', 'this.alive && ticket === this.ocrTicket && !this.ocrCancel']) {
+    assert.ok(view.includes(token), 'missing office OCR integration: ' + token);
+  }
+  assert.match(view, /Button\(\$r\('app\.string\.mobile_office_include_pictures'\)\)/);
+  assert.match(view, /if \(this\.ocrBusy\) \{ this\.OcrProgress\(\) \}/);
   assert.ok(workspace.includes("this.picturePage !== 'officeOcr'") && workspace.includes('this.insertIllustrationText?.(text)'));
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
 }
