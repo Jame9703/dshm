@@ -39,7 +39,7 @@ async function verify(code) {
   let parts = structuredClone(files);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   const reads = [];
-  const {officeBlocks, selectedOfficeText} = runInNewContext(stripTypeScriptTypes(ts)+'\n({officeBlocks,selectedOfficeText})',{
+  const {officeBlocks, selectedOfficeText, officeOcrItems, officeOcrDraft} = runInNewContext(stripTypeScriptTypes(ts)+'\n({officeBlocks,selectedOfficeText,officeOcrItems,officeOcrDraft})',{
     OfficeArchive: class {
       async picture(key) { reads.push(key); return parts[key]; }
       has(key) { return Object.hasOwn(parts,key); }
@@ -84,10 +84,26 @@ async function verify(code) {
     assert.equal((await officeBlocks(null,false))[5].pictures,undefined);
   }
   assert.equal(reads.length,1);
+  parts[rels] = relations('media/test.png');
+  parts[rels]._elements[0]._attributes.TargetMode = 'External';
+  const linked = (await officeBlocks(null,false))[5];
+  assert.equal(linked.pictures,undefined);
+  assert.ok(linked.notices?.includes('picture-external'),'external links are flagged');
+  assert.equal(reads.length,1,'external images are never read');
+  for (const [file,code] of [['pic.emf','picture-vector'],['pic.wmf','picture-vector'],['pic.svg','picture-vector'],
+    ['pic.gif','picture-format'],['pic.webp','picture-format']]) {
+    parts['word/media/'+file] = Buffer.from('not-an-image');
+    parts[rels] = relations('media/'+file);
+    const blocked = structuredClone((await officeBlocks(null,false))[5]);
+    assert.equal(blocked.pictures,undefined,file);
+    assert.ok(blocked.notices?.includes(code),file+' should report '+code);
+    assert.equal(reads.length,1,'unsupported '+file+' is not read');
+  }
   parts[rels] = relations('/word/media/test.png');
   parts['word/media/test.png'] = png.subarray(0,20);
   const broken = await officeBlocks(null,false);
   assert.equal(broken[5].pictures,undefined);
+  assert.ok(broken[5].notices?.includes('picture-size'),'broken or oversized images report degradation');
   assert.equal(broken[6].text,'after');
   parts['ppt/slides/three.xml']._elements[0]._elements[0]._elements.push(picture);
   parts['ppt/slides/_rels/three.xml.rels'] = relations('../media/test.png');
@@ -103,11 +119,14 @@ async function verify(code) {
   const oversize = Buffer.from(png);
   oversize.writeUInt32BE(8192,16);
   parts['word/media/test.png'] = oversize;
-  assert.equal((await officeBlocks(null,false))[5].pictures,undefined);
+  const oversized = (await officeBlocks(null,false))[5];
+  assert.equal(oversized.pictures,undefined);
+  assert.ok(oversized.notices?.includes('picture-size'),'oversized images report degradation');
   parts['word/media/test.png'] = png;
   for (let i=0;i<90;i++) body.push(node('w:p',{},node('w:r',{},drawing)));
   const repeated = await officeBlocks(null,false);
   assert.equal(repeated.filter(block=>block.pictures).length,64);
+  assert.ok(repeated.some(block=>block.notices?.includes('picture-limit')),'picture reference cap is visible');
   assert.equal(reads.filter(path=>path==='word/media/test.png').length,4,'reuse repeated embeds');
   parts = structuredClone(files);
   const point = (idx, value) => node('c:pt',{idx:String(idx)},node('c:v',{}, {_text:value}));
@@ -148,6 +167,106 @@ async function verify(code) {
     Object.assign(parts['ppt/_rels/presentation.xml.rels']._elements[0]._attributes,patch);
     assert.equal(await officeBlocks(null,true),'failed');
   }
+  assert.equal(reads.filter(path=>path==='word/media/test.png').length,4);
+  parts = structuredClone(files);
+  parts['ppt/slides/three.xml']._elements[0]._elements[0]._elements.push(frame);
+  const near = (a,b) => Math.abs(a-b) < 1e-6;
+  const ser2 = (name, pairs) => node('c:ser',{},tx(name),
+    node('c:cat',{},node('c:strRef',{},node('c:strCache',{},...pairs.map(([idx,cat])=>point(idx,String(cat)))))),
+    node('c:val',{},node('c:numLit',{},...pairs.map(([idx,v])=>point(idx,String(v))))));
+  // 用显式点避免把空类别误当作 0；A: Q1=10,Q2=10；B: Q1=20,Q2=50。
+  const stackedSer = (name, values) => node('c:ser',
+    {},
+    tx(name),
+    node('c:cat', {}, node('c:strRef', {}, node('c:strCache', {}, point(0,'Q1'), point(1,'Q2')))),
+    node('c:val', {}, node('c:numLit', {}, ...values))
+  );
+  const stackedChart = node('c:chartSpace',
+    {},
+    node('c:chart',
+      {},
+      node('c:plotArea',
+        {},
+        node('c:barChart',
+          {},
+          node('c:grouping', {val:'stacked'}),
+          stackedSer('A', [point(0,'10'), point(1,'10'), node('c:pt',{idx:'2'}, node('c:v', {}, {_text:''}))]),
+          stackedSer('B', [point(0,'20'), point(1,'50'), point(3,'#N/A')])
+        )
+      )
+    )
+  );
+  parts['ppt/charts/chart1.xml'] = stackedChart;
+  parts['ppt/slides/_rels/three.xml.rels'] = links('../charts/chart1.xml');
+  const stackedBlocks = await officeBlocks(null,true);
+  const stacked = structuredClone(stackedBlocks.find(block=>block.kind==='chart'));
+  assert.equal(stacked.columns.length,4,'missing points are omitted, not zero bars');
+  assert.ok(!stacked.columns.some(row=>/\s0$/.test(row)),'missing not displayed as zero');
+  assert.ok(near(stacked.bars[0].start,0) && near(stacked.bars[0].width,10/60*100));
+  assert.ok(near(stacked.bars[1].start,0) && near(stacked.bars[1].width,10/60*100));
+  assert.ok(near(stacked.bars[2].start,10/60*100) && near(stacked.bars[2].width,20/60*100));
+  assert.ok(near(stacked.bars[3].start,10/60*100) && near(stacked.bars[3].width,50/60*100));
+  const percentChart = structuredClone(stackedChart);
+  percentChart._elements[0]._elements[0]._elements[0]._elements[0]._attributes.val = 'percentStacked';
+  parts['ppt/charts/chart1.xml'] = percentChart;
+  const percent = structuredClone((await officeBlocks(null,true)).find(block=>block.kind==='chart'));
+  assert.ok(near(percent.bars[0].start,0) && near(percent.bars[0].width,10/30*100));
+  assert.ok(near(percent.bars[1].start,0) && near(percent.bars[1].width,10/60*100));
+  assert.ok(near(percent.bars[2].start,10/30*100) && near(percent.bars[2].width,20/30*100));
+  assert.ok(near(percent.bars[3].start,10/60*100) && near(percent.bars[3].width,50/60*100));
+  const comboChart = node('c:chartSpace',
+    {},
+    node('c:chart',
+      {},
+      node('c:plotArea',
+        {},
+        node('c:barChart', {}, ser2('A', [[0,10],[1,20]])),
+        node('c:lineChart', {}, ser2('B', [[0,30],[1,40]]))
+      )
+    )
+  );
+  parts['ppt/charts/chart1.xml'] = comboChart;
+  const combo = structuredClone((await officeBlocks(null,true)).find(block=>block.kind==='chart'));
+  assert.equal(combo.columns.length,4);
+  assert.equal(combo.bars[2].series,1,'combo series keeps separate colour sequence');
+  assert.ok(near(combo.bars[2].start,0) && near(combo.bars[2].width,30/40*100));
+  parts = structuredClone(files);
+  const orderedBody = parts['word/document.xml']._elements[0]._elements;
+  orderedBody.push(node('w:p',{},span('before'),node('w:r',{},node('w:drawing',{},node('a:blip',{embed:'rPic'}))),span('after')));
+  parts['word/media/test.png'] = png;
+  parts['word/_rels/document.xml.rels'] = node('Relationships',{},
+    node('Relationship',{Id:'rPic',Target:'media/test.png',Type:'internal/image'}),
+    node('Relationship',{Id:'rH',Target:'header1.xml',Type:'internal/header',TargetMode:'Internal'}));
+  parts['word/footnotes.xml'] = node('w:footnotes',{},
+    node('w:footnote',{type:'separator'},p('separator note')),
+    node('w:footnote',{type:'normal'},p('footnote one')));
+  parts['word/comments.xml'] = node('w:comments',{},node('w:comment',{},p('comment one')));
+  parts['word/header1.xml'] = node('w:hdr',{},p('header one'));
+  const ordered = await officeBlocks(null,false);
+  assert.equal(ordered.length,11);
+  assert.equal(ordered[5].text,'before');
+  assert.ok(ordered[6].pictures && ordered[6].text==='','picture stays between surrounding runs');
+  assert.equal(ordered[7].text,'after');
+  assert.equal(ordered[8].kind,'footnote');
+  assert.equal(ordered[8].text,'footnote one');
+  assert.equal(ordered[9].kind,'comment');
+  assert.equal(ordered[9].text,'comment one');
+  assert.equal(ordered[10].kind,'header');
+  assert.equal(ordered[10].text,'header one');
+  const ocrBlocks = [
+    {kind:'paragraph',title:'',text:'标题\n重复'},
+    {kind:'paragraph',title:'',text:'第二段',pictures:[{source:'a',ratio:1}]},
+    {kind:'paragraph',title:'',text:'',pictures:[{source:'b',ratio:1},{source:'c',ratio:1}]}
+  ];
+  assert.equal(JSON.stringify(officeOcrItems(ocrBlocks,[]).map(x=>[x.block,x.source])),JSON.stringify([[1,'a'],[2,'b'],[2,'c']]));
+  assert.equal(JSON.stringify(officeOcrItems(ocrBlocks,[2]).map(x=>x.source)),JSON.stringify(['b','c']));
+  assert.equal(officeOcrItems(ocrBlocks,[0]).length,0);
+  assert.equal(officeOcrDraft(ocrBlocks,[],['图片一\n重复','图片二\n图片一','']), '标题\n重复\n\n第二段\n图片一\n\n图片二');
+  assert.equal(officeOcrDraft(ocrBlocks,[2],[null,'图片二\n图片一']), '图片二\n图片一');
+  assert.equal(officeOcrDraft(ocrBlocks,[1],['补充',null]), '第二段\n补充');
+  assert.equal(officeOcrDraft(ocrBlocks,[0],['未选中的图片文字']), '标题\n重复');
+  assert.equal(officeOcrDraft([{kind:'row',title:'',text:'A'},{kind:'row',title:'',text:'',pictures:[{source:'x',ratio:1}]}],[],['B']), 'A\nB');
+  assert.equal(officeOcrDraft([{kind:'paragraph',title:'',text:'x'.repeat(32001),pictures:[{source:'x',ratio:1}]}],[],['y']), '');
 }
 async function verifyExtraction(view) {
   const text = logic.slice(logic.indexOf('export function blockText('));
@@ -235,6 +354,17 @@ function wiring(view) {
     'maskedDisplay(block.text)','ForEach(block.columns','maskedDisplay(value)','this.insert(text)','actionButtonMaterial(accentTint())']) assert.ok(view.includes(token));
   assert.ok(view.includes('Image(picture.source)') && view.includes('!block.title && !block.pictures'));
   assert.ok(view.includes('this.onPicture?.(picture.source)') && part.includes('this.openIllustration(path, source)'));
+  for (const token of ['OcrService.recognizeDataUrl', 'includePicturesText', 'officeOcrItems(',
+    'officeOcrDraft(', 'this.cancelOcr()', 'mobile_office_ocr_progress', 'mobile_office_include_pictures',
+    'this.ocrTicket++', 'this.alive && ticket === this.ocrTicket && !this.ocrCancel']) {
+    assert.ok(view.includes(token), 'missing office OCR integration: ' + token);
+  }
+  assert.match(view, /Button\(\$r\('app\.string\.mobile_office_include_pictures'\)\)/);
+  assert.match(view, /if \(this\.ocrBusy\) \{ this\.OcrProgress\(\) \}/);
+  for (const token of ['noticeText(', 'block.notices', 'mobile_office_notice_external',
+    'mobile_office_notice_vector', 'mobile_office_notice_size', 'mobile_office_legacy_images']) {
+    assert.ok(view.includes(token), 'missing office degradation notice: ' + token);
+  }
   assert.ok(workspace.includes("this.picturePage !== 'officeOcr'") && workspace.includes('this.insertIllustrationText?.(text)'));
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
 }

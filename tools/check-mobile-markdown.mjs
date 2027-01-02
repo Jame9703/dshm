@@ -10,6 +10,9 @@ const tableSource = read('phone/src/main/ets/mobile/MobileMarkdownTable.ets').re
 const {liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable} = runInNewContext(stripTypeScriptTypes(tableSource) + '\n({liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable})');
 const model = read('appstate/src/main/ets/model/Markdown.ets');
 const source = read('phone/src/main/ets/mobile/MarkdownView.ets');
+const frontmatterSource = read('phone/src/main/ets/mobile/MobileFrontmatter.ets').replaceAll('export ', '');
+const { splitFrontmatter, parseFrontmatterFields } = runInNewContext(stripTypeScriptTypes(frontmatterSource) +
+  '\n({ splitFrontmatter, parseFrontmatterFields })');
 // strip 模式不转换 TS 枚举，取实际 MdBlockKind 值给同一份解析器使用。
 const kinds = model.match(/export enum MdBlockKind \{([^}]+)\}/)[1];
 const MdBlockKind = Object.fromEntries([...kinds.matchAll(/(\w+) = '([^']+)'/g)].map(m => [m[1], m[2]]));
@@ -276,8 +279,14 @@ function verify(view) {
   assert.match(messageColumn, /ForEach\(this\.blocksFor\(this\.text\),/);
   assert.match(messageColumn, /this\.blockView\(block, index\)/);
   assert.match(messageColumn, /=> this\.blockKey\(index\)/);
-  assert.doesNotMatch(markdown, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
+  assert.match(messageColumn, /this\.previewDocument && !this\.streaming[\s\S]*?this\.FrontmatterBox\(\)/);
   const markdownMethods = topLevelMethods(markdown);
+  assert.ok(markdownMethods.has('FrontmatterBox') && markdownMethods.get('FrontmatterBox').builder, '缺少元数据卡片');
+  for (const part of ['this.frontmatterFallback()', 'this.frontmatterFields()', 'field.key', 'field.value',
+    'field.block ? this.codeFamily : this.bodyFamily', 'CopyOptions.LocalDevice']) {
+    assert.ok(markdownMethods.get('FrontmatterBox').text.includes(part), '元数据卡片缺少 ' + part);
+  }
+  assert.doesNotMatch(markdown, /@State\s+private blocks|@Watch\('onTextChanged'\)|aboutToAppear\(/);
   for (const needed of ['fadeStartFor', 'fadeStartOf', 'blocksFor', 'sameBlock', 'isPlainText', 'blockKey', 'quoteMenu']) {
     assert.ok(markdownMethods.has(needed), 'MarkdownView 缺少方法 ' + needed);
   }
@@ -292,7 +301,8 @@ function verify(view) {
       lexes++;
       return lang === 'ts' ? [{text, kind:'plain'}] : [];
     },
-    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable
+    parseMarkdown(text) { parses++; return parseMarkdown(text); }, MdBlockKind, parseInline, repairMobileLinkTargets, liveMarkdownTable, splitTableParagraph, tableHitAt, parseMarkdownTable,
+    splitFrontmatter, parseFrontmatterFields
   });
   function newState(streaming) {
     const state = create();
@@ -411,6 +421,42 @@ function verify(view) {
   state.toggleCodeWrap('b');
   state.toggleCodeWrap('a');
   assert.deepEqual([...state.horizontalCode], ['b'], '切换同一代码块不改变其他代码块');
+  const documentState = newState(false);
+  documentState.previewDocument = true;
+  documentState.text = '---\ntitle: 文档\ntags:\n  - one\n  - two\n---\n# 标题\n\n正文';
+  const documentBlocks = documentState.blocksFor(documentState.text);
+  assert.equal(documentBlocks.length, 2, '文档预览剥离 frontmatter 后解析正文');
+  assert.equal(documentBlocks[0].kind, MdBlockKind.HEADING);
+  assert.equal(documentBlocks[0].text, '标题');
+  assert.equal(documentBlocks[1].text, '正文');
+  assert.equal(documentState.frontmatterVisible(), true);
+  assert.equal(documentState.frontmatterFallback(), '');
+  const metaFields = Array.from(documentState.frontmatterFields(), field => [field.key, field.value, field.block]);
+  assert.deepEqual(metaFields, [['title', '文档', false], ['tags', '- one\n- two', true]]);
+  const invalidDocument = newState(false);
+  invalidDocument.previewDocument = true;
+  invalidDocument.text = '---\ntitle: [bad\n---\n正文';
+  const invalidBlocks = invalidDocument.blocksFor(invalidDocument.text);
+  assert.equal(invalidBlocks.length, 1);
+  assert.equal(invalidBlocks[0].text, '正文');
+  assert.equal(invalidDocument.frontmatterVisible(), true, '无效 YAML 回退展示原文');
+  assert.equal(invalidDocument.frontmatterFallback(), 'title: [bad');
+  assert.equal(Array.from(invalidDocument.frontmatterFields()).length, 0);
+  const emptyDocument = newState(false);
+  emptyDocument.previewDocument = true;
+  emptyDocument.text = '---\n---\n正文';
+  assert.equal(emptyDocument.frontmatterVisible(), false, '空 frontmatter 不显示空卡片');
+  assert.equal(emptyDocument.blocksFor(emptyDocument.text)[0].text, '正文');
+  const chatState = newState(false);
+  chatState.text = '---\na: 1\n---\n正文';
+  assert.equal(chatState.frontmatterVisible(), false, '聊天正文不解析 frontmatter');
+  assert.ok(chatState.blocksFor(chatState.text).some(block => block.text.includes('a: 1') || block.text.includes('---')),
+    '未开启文档预览时保留原始正文');
+  documentState.streaming = true;
+  assert.equal(documentState.frontmatterVisible(), false, '流式正文不显示元数据卡片');
+  assert.equal(documentState.frontmatterFields().length, 0);
+  documentState.streaming = false;
+  parses = 0;
   const grid = {widths:Array(24).fill(100),rows:Array(16).fill([])};
   state.tableOffsets = [];
   state.turnTable(3,grid,1);
@@ -827,6 +873,10 @@ if (process.argv.includes('--self-test')) {
     assert.notEqual(mutant, source, '变异未生效 ' + from);
     assert.throws(() => verify(mutant), assert.AssertionError, '未检出回归 ' + from);
   }
+  const noFrontmatter = source.replace(
+    'const split = this.previewDocument && !this.streaming ? splitFrontmatter(text) : undefined;', 'const split = undefined;');
+  assert.notEqual(noFrontmatter, source, 'frontmatter 变异未生效');
+  assert.throws(() => verify(noFrontmatter), assert.AssertionError, '未检出文档 frontmatter 未剥离回归');
   const reindented = source.replace(/^ +/gm, spaces => ' '.repeat((spaces.length * 2) % 7 + 1));
   assert.notEqual(reindented, source, '缩进变异未生效');
   verify(reindented);

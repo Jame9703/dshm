@@ -1967,6 +1967,7 @@ export struct MobileFileReader {
             workspace: this.workspace,
             documentPath: this.workspace ? this.page.path : '',
             pictureId: this.workspace ? this.page.path : '',
+            previewDocument: true,
             loadPicture: this.loadPicture,
             onFileLink: this.onFileLink,
             textColor: Light.TEXT,

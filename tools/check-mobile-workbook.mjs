@@ -151,6 +151,39 @@ async function verify(source) {
   const [idle] = structuredClone(await run(source, { sheet: idleSheet })(bytes));
   assert.equal(idle.skippedHidden, false);
   assert.deepEqual(idle.rows, [[''], ['5']]);
+  const mergeSheet = el('worksheet', {},
+    el('sheetData', {}, el('row', { r:'1' },
+      el('c', { r:'A1' }, text('v','merged')),
+      el('c', { r:'C1' }, text('v','7')))),
+    el('mergeCells', {}, el('mergeCell', { ref:'A1:B2' })),
+    el('conditionalFormatting', { sqref:'C1' }, el('cfRule', { type:'cellIs' })));
+  const commentRels = el('Relationships', {},
+    el('Relationship', { Id:'c1', Type:'/comments', Target:'../comments1.xml' }));
+  const comments = el('comments', {},
+    el('comment', { ref:'A1' }, el('text', {}, text('t','批注内容'))),
+    el('comment', { ref:'C1' }, el('text', {}, text('t','第二条'))));
+  const extraZip = zip([...fixture,
+    ['xl/comments1.xml','comments'], ['xl/worksheets/_rels/a.xml.rels','commentRels'],
+    ['xl/media/image1.png','media',0], ['xl/charts/chart1.xml','chart',0],
+    ['xl/drawings/drawing1.xml','drawing',0]]);
+  const [annotated] = structuredClone(await run(source, { sheet: mergeSheet, comments, commentRels })(extraZip));
+  assert.deepEqual(annotated.merges, [{ r:0, c:0, rs:2, cs:2 }]);
+  assert.deepEqual(annotated.comments, { '0:0':'批注内容', '0:2':'第二条' });
+  assert.deepEqual(annotated.unsupported.slice().sort(), ['charts','conditionalFormatting','images','shapes']);
+  const invalidMerges = [
+    [el('mergeCells', {}, el('mergeCell', { ref:'A1:B2:C3' })), 'invalid'],
+    [el('mergeCells', {}, el('mergeCell', { ref:'B2:A1' })), 'bookLimit'],
+    [el('mergeCells', {}, el('mergeCell', { ref:'A1:XFD1048576' })), 'bookLimit']
+  ];
+  for (const [mergeCells, expected] of invalidMerges) {
+    const invalidSheet = el('worksheet', {}, el('sheetData', {},
+      el('row', { r:'1' }, el('c', { r:'A1' }, text('v','1')))), mergeCells);
+    assert.equal(await run(source, { sheet: invalidSheet })(bytes), expected, JSON.stringify(mergeCells));
+  }
+  const externalComments = structuredClone(commentRels);
+  externalComments._elements[0]._attributes.TargetMode = 'External';
+  const [plain] = await run(source, { sheet: mergeSheet, comments, commentRels: externalComments })(extraZip);
+  assert.equal(plain.comments, undefined, 'external comments are not loaded');
   for (const [min, max, expected] of [
     ['1','16385','bookLimit'], ['0','1','bookLimit'], ['3','1','bookLimit'],
     ['99999999999999999999','99999999999999999999','bookLimit'],

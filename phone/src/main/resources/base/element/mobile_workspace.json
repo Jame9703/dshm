@@ -396,6 +396,78 @@
       "value": "识别页面中的图片和文字"
     },
     {
+      "name": "mobile_pdf_mixed",
+      "value": "图文识别"
+    },
+    {
+      "name": "mobile_pdf_mixed_add",
+      "value": "合并到草稿"
+    },
+    {
+      "name": "mobile_pdf_mixed_desc",
+      "value": "保留文字层并补充识别页面图片中的文字"
+    },
+    {
+      "name": "mobile_office_include_pictures",
+      "value": "含图片文字"
+    },
+    {
+      "name": "mobile_office_ocr_progress",
+      "value": "正在识别图片 %d/%d"
+    },
+    {
+      "name": "mobile_office_ocr_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "mobile_office_ocr_partial",
+      "value": "部分图片未识别出文字，已保留其余内容"
+    },
+    {
+      "name": "mobile_office_header",
+      "value": "页眉"
+    },
+    {
+      "name": "mobile_office_footer",
+      "value": "页脚"
+    },
+    {
+      "name": "mobile_office_footnote",
+      "value": "脚注"
+    },
+    {
+      "name": "mobile_office_endnote",
+      "value": "尾注"
+    },
+    {
+      "name": "mobile_office_comment",
+      "value": "批注"
+    },
+    {
+      "name": "mobile_office_notice_external",
+      "value": "外链图片不会自动联网加载"
+    },
+    {
+      "name": "mobile_office_notice_vector",
+      "value": "矢量图暂不支持原生预览，可查看原版"
+    },
+    {
+      "name": "mobile_office_notice_format",
+      "value": "该图片格式暂不支持原生预览，可查看原版"
+    },
+    {
+      "name": "mobile_office_notice_size",
+      "value": "图片超出大小或像素限制，已跳过"
+    },
+    {
+      "name": "mobile_office_notice_limit",
+      "value": "图片数量或总体积超出预览限制，部分图片已跳过"
+    },
+    {
+      "name": "mobile_office_legacy_images",
+      "value": "旧版 DOC/PPT 仅提取文字，不展示图片，可查看原版"
+    },
+    {
       "name": "mobile_pdf_extract",
       "value": "提取文字"
     },
@@ -541,7 +613,35 @@
     },
     {
       "name": "mobile_xls_hint",
-      "value": "仅显示保存值，点行号可加入草稿。"
+      "value": "仅显示保存值，不展示图片和图表；点行号可加入草稿。"
+    },
+    {
+      "name": "mobile_book_unsupported_prefix",
+      "value": "部分内容未显示："
+    },
+    {
+      "name": "mobile_book_images",
+      "value": "图片"
+    },
+    {
+      "name": "mobile_book_charts",
+      "value": "图表"
+    },
+    {
+      "name": "mobile_book_shapes",
+      "value": "形状"
+    },
+    {
+      "name": "mobile_book_conditional",
+      "value": "条件格式"
+    },
+    {
+      "name": "mobile_table_merged",
+      "value": "合并单元格：%s"
+    },
+    {
+      "name": "mobile_table_comment",
+      "value": "批注：%s"
     },
     {
       "name": "mobile_office_slide",

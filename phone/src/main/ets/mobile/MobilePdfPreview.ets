@@ -45,6 +45,40 @@ function selectedPdfPages(text: string, count: number): number[] | string {
   return pages.sort((a: number, b: number): number => a - b);
 }
 
+// 多页提取时同一页眉/页脚会反复出现：只保留最早一页的首次出现，避免重复标记进入草稿。
+function dedupePdfPages(pages: Array<string | null>): Array<string | null> {
+  if (pages.length < 2) { return pages; }
+  const counts: Map<string, number> = new Map<string, number>();
+  for (const page of pages) {
+    if (page === null) { continue; }
+    const seen: Set<string> = new Set<string>();
+    for (const raw of page.split('\n')) {
+      const key: string = raw.replace(/\s+/g, ' ').trim();
+      if (!key || seen.has(key)) { continue; }
+      seen.add(key);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  const emitted: Set<string> = new Set<string>();
+  const result: Array<string | null> = [];
+  for (const page of pages) {
+    if (page === null) { result.push(null); continue; }
+    const kept: string[] = [];
+    for (const raw of page.split('\n')) {
+      const line: string = raw.trim();
+      if (!line) { continue; }
+      const key: string = line.replace(/\s+/g, ' ');
+      if ((counts.get(key) ?? 0) > 1) {
+        if (emitted.has(key)) { continue; }
+        emitted.add(key);
+      }
+      kept.push(line);
+    }
+    result.push(kept.join('\n'));
+  }
+  return result;
+}
+
 // API 26 consumes the original bytes directly. Older controllers require a private file.
 class PdfSource {
   private path: string = '';
@@ -393,7 +427,7 @@ export struct MobilePdfPreview {
     if (this.extracting || !this.alive || this.phase !== 'ready') { return; }
     this.pageInput = '';
     if (mode !== 'jump' && this.count === 1) {
-      this.extract([0], mode === 'scan');
+      this.extract([0], mode === 'scan', mode === 'mixed');
       return;
     }
     this.pageMode = mode;
@@ -404,6 +438,7 @@ export struct MobilePdfPreview {
     if (!this.alive || this.phase !== 'ready' || !this.pageMode || this.extracting) { return; }
     const jump = this.pageMode === 'jump';
     const fullPage = this.pageMode === 'scan';
+    const mixed = this.pageMode === 'mixed';
     const pages = selectedPdfPages(this.pageInput, this.count);
     if (typeof pages === 'string' || (jump && pages.length !== 1)) {
       this.getUIContext().getPromptAction().showToast({
@@ -417,7 +452,7 @@ export struct MobilePdfPreview {
       this.onControlsChange?.(false);
       this.turn(pages[0] - this.index);
     } else {
-      this.extract(pages, fullPage);
+      this.extract(pages, fullPage, mixed);
     }
   }
 
@@ -429,7 +464,7 @@ export struct MobilePdfPreview {
     }
   }
 
-  private async extract(indices: number[], fullPage: boolean = false): Promise<void> {
+  private async extract(indices: number[], fullPage: boolean = false, mixed: boolean = false): Promise<void> {
     if (!this.alive || this.phase !== 'ready' || this.extracting) { return; }
     this.cancelling = false;
     this.progress = 1;
@@ -444,7 +479,7 @@ export struct MobilePdfPreview {
       if (!this.alive || this.cancelling) { return; }
       const ctx = this.getUIContext().getHostContext();
       if (!ctx || !bytes) { throw new Error('unavailable'); }
-      const task = new taskpool.Task(readPdfPages, ctx.cacheDir, bytes, indices, fullPage);
+      const task = new taskpool.Task(readPdfPages, ctx.cacheDir, bytes, indices, fullPage, mixed);
       this.task = task;
       task.onReceiveData((position: number): void => {
         if (!this.alive || this.cancelling || this.task !== task || !Number.isInteger(position) ||
@@ -462,12 +497,13 @@ export struct MobilePdfPreview {
       }
       const pages: Array<string | null> = JSON.parse(result);
       if (!Array.isArray(pages) || pages.length !== indices.length) { throw new Error('incomplete'); }
+      const cleaned: Array<string | null> = dedupePdfPages(pages);
       const parts: string[] = [];
       let found = false;
       let failed = false;
       for (let i = 0; i < pages.length; i++) {
         const label = ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_page').id, indices[i] + 1);
-        const page = pages[i];
+        const page = cleaned[i];
         if (page === null) {
           failed = true;
           parts.push(label + '\n' + ctx.resourceManager.getStringSync($r('app.string.mobile_pdf_page_failed').id));
@@ -554,7 +590,8 @@ export struct MobilePdfPreview {
           .systemMaterial(actionButtonMaterial(neutralTint()))
           .onClick((): void => { this.pageMode = ''; this.onControlsChange?.(false); })
         Button(this.pageMode === 'jump' ? $r('app.string.mobile_pdf_go') :
-          this.pageMode === 'scan' ? $r('app.string.mobile_pdf_scan_add') : $r('app.string.mobile_pdf_add'))
+          this.pageMode === 'scan' ? $r('app.string.mobile_pdf_scan_add') :
+          this.pageMode === 'mixed' ? $r('app.string.mobile_pdf_mixed_add') : $r('app.string.mobile_pdf_add'))
           .height(40).layoutWeight(2).fontSize(14).fontColor(Color.White)
           .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
           .systemMaterial(actionButtonMaterial(accentTint()))
@@ -636,6 +673,18 @@ export struct MobilePdfPreview {
   }
 
   @Builder
+  MixedButton() {
+    if (canIUse('SystemCapability.AI.OCR.TextRecognition')) {
+      Button($r('app.string.mobile_pdf_mixed'))
+        .height(36).fontSize(13).fontColor(Light.TEXT).padding({ left: 10, right: 10 })
+        .accessibilityDescription($r('app.string.mobile_pdf_mixed_desc'))
+        .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+        .systemMaterial(actionButtonMaterial(neutralTint()))
+        .onClick((): void => { this.choosePages('mixed'); })
+    }
+  }
+
+  @Builder
   ExtractButton() {
     Button($r('app.string.mobile_pdf_extract'))
       .height(36).fontSize(13).fontColor(Color.White).padding({ left: 10, right: 10 })
@@ -666,6 +715,7 @@ export struct MobilePdfPreview {
           }.width('100%').height(40)
           Row({ space: 8 }) {
             this.ScanButton()
+            this.MixedButton()
             this.ExtractButton()
           }.width('100%').height(36).justifyContent(FlexAlign.Center)
         }.width('100%')
@@ -678,6 +728,7 @@ export struct MobilePdfPreview {
           this.TurnButton(1)
           this.SearchButton()
           this.ScanButton()
+          this.MixedButton()
           this.ExtractButton()
         }.width('100%').height(40)
       }

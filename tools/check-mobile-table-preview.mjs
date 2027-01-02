@@ -31,7 +31,8 @@ function verify(source, widget) {
   assert.ok(source.includes("$r('app.string.mobile_table_attach')"));
   for (const part of ['new taskpool.Task(parseDelimited', 'LazyForEach(this.source', 'taskpool.cancel',
     'maskedDisplay(this.inspectCell())', 'tableSelection(this.rows', 'this.selected.length < 100',
-    '.systemMaterial(actionButtonMaterial(accentTint()))', 'this.alive']) {
+    '.systemMaterial(actionButtonMaterial(accentTint()))', 'this.alive', 'this.unsupportedCodes()',
+    'mobile_book_unsupported_prefix', 'this.mergeAt(', 'this.mergeLabel(', 'sheet?.comments']) {
     assert.ok(widget.includes(part), part);
   }
 }
@@ -41,7 +42,7 @@ function test(source) {
     const decoder = new TextDecoder(encoding, opts);
     return { decodeToString: bytes => decoder.decode(bytes) };
   } } };
-  const actions = panel.slice(panel.indexOf('  private inspectCell('), panel.indexOf('  @Builder'));
+  const actions = panel.slice(panel.indexOf('  private mergeAt('), panel.indexOf('  @Builder'));
   const {parseDelimited, tableColumn, tableSelection, Selection} = runInNewContext(stripTypeScriptTypes(code + '\nclass Selection {\n' + actions + '\n}') +
     '\n({parseDelimited, tableColumn, tableSelection, Selection})', {util, ScrollAlign:{CENTER:1}, $r:id=>id});
   const parse = (data, tab = false) => structuredClone(parseDelimited(Buffer.from(data), tab));
@@ -126,6 +127,16 @@ function test(source) {
   view.alive = false;
   view.add();
   assert.deepEqual(draft, []);
+  const annotated = Object.assign(new Selection(), { sheetIndex:0, sheets:[{ merges:[{r:0,c:0,rs:2,cs:2}],
+    comments:{'0:0':'note'}, formulas:{}, displays:{} }], row:0, column:0, rows:[['v']] });
+  assert.equal(annotated.inspectCell(), 'v\n批注：note\n合并单元格：A1:B2');
+  annotated.row = 1;
+  assert.equal(annotated.inspectCell(), '合并单元格：A1:B2');
+  annotated.row = 0;
+  annotated.column = 2;
+  assert.equal(annotated.inspectCell(), '');
+  const noticePanel = Object.assign(new Selection(), { sheets:[{ unsupported:['images','charts'] }], sheetIndex:0 });
+  assert.deepEqual(Array.from(noticePanel.unsupportedCodes()), ['images','charts']);
   assert.equal(tableSelection(rows, [124]), '');
   assert.equal(tableSelection([['a'.repeat(31996)]], [0]).length, 32000);
   assert.equal(tableSelection([['a'.repeat(31991)],['']], [0,1]).length, 32000);

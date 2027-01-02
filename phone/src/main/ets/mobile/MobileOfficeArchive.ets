@@ -88,6 +88,14 @@ export class OfficeArchive {
     return this.parts.has(path.toLowerCase());
   }
 
+  hasPrefix(prefix: string): boolean {
+    const lower = prefix.toLowerCase();
+    for (const key of this.parts.keys()) {
+      if (key.startsWith(lower)) { return true; }
+    }
+    return false;
+  }
+
   private async unpack(path: string): Promise<ArrayBuffer> {
     const part = this.parts.get(path.toLowerCase());
     if (!part || !part.size || (part.method !== 0 && part.method !== 8)) { throw new Error('archive'); }
