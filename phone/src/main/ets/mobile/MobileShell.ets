@@ -1686,6 +1686,10 @@ export struct MobileShell {
   @State private showArchived: boolean = false;
   /** 归档筛选第三态：false=隐藏归档/仅归档两段；true=全部（会话分组后追加已归档分组）。 */
   @State private showAllArchived: boolean = false;
+  /** 会话视图：workspace=按工作区（默认）/ tree=按工作区树 / flat=单列表（对齐 Web groupBy）。 */
+  @State private sessionGroupMode: string = 'workspace';
+  /** 会话排序：updated=最近更新（默认，Host 已按 updatedAt 倒序）/ manual=手动排序（按工作区登记顺序）。 */
+  @State private sessionOrderMode: string = 'updated';
   /** 当前重算后的归档集合（含挂起变更），供“全部”视图判断行是否只读/禁用归档。 */
   private archivedDisplayIds: string[] = [];
   /** 会话页各工作区分组的折叠状态 key（会话/归档分开记）。 */
@@ -2037,6 +2041,7 @@ export struct MobileShell {
     this.startTaskPoll();
     this.prefsReady = this.prefs.attach(getContext(this) as common.UIAbilityContext).then(async () => {
       await this.restoreMobileDefaultsCache();
+      await this.restoreSessionViewPrefs();
     }).catch((_err: Object) => {});
     if (this.launchUrl.length > 0) {
       this.onLaunchUrlChanged();
@@ -5376,7 +5381,7 @@ export struct MobileShell {
     }
     const attachHub: SessionHub | undefined = this.hub;
     const attachRevision: number = attachHub !== undefined ? attachHub.mobileAttachmentDraftRevision() : 0;
-    const localKey: string = `${this.composerHost}|${selectedId}|${selectedRunning ? '1' : '0'}|${localStarted.join(',')}|${localDraftKey}|${attachRevision}`;
+    const localKey: string = `${this.composerHost}|${selectedId}|${selectedRunning ? '1' : '0'}|${localStarted.join(',')}|${localDraftKey}|${attachRevision}|view:${this.sessionGroupMode}:${this.sessionOrderMode}`;
     const overrideKey: string = `${this.pendingArchivedIds.join(',')}|${this.pendingUnarchivedIds.join(',')}`;
     const pinnedIds: string[] = this.snap.pinnedSessionIds ?? [];
     const archivedKey: string = JSON.stringify([archivedIds, pinnedIds]);
@@ -5451,6 +5456,93 @@ export struct MobileShell {
         sessions: pinned, rows: new RowListDataSource<SessionListItem>()
       };
       activeGroups.unshift(top);
+    }
+    // 手动排序：按 Host 工作区登记的手动会话顺序重排组内会话（未登记会话保持原相对顺序排在后面）。
+    if (this.sessionOrderMode === 'manual') {
+      const manualRank: Map<string, number> = new Map<string, number>();
+      let manualNext: number = 0;
+      for (let i = 0; i < this.snap.workspaceRows.length; i++) {
+        const row: WorkspaceRow = this.snap.workspaceRows[i];
+        const ids: string[] = row.sessionIds !== undefined ? row.sessionIds : [];
+        for (let j = 0; j < ids.length; j++) {
+          if (!manualRank.has(ids[j])) {
+            manualRank.set(ids[j], manualNext);
+            manualNext++;
+          }
+        }
+      }
+      if (manualRank.size > 0) {
+        for (let i = 0; i < activeGroups.length; i++) {
+          const group: SessionGroup = activeGroups[i];
+          const list: SessionListItem[] = group.sessions.slice();
+          const order: number[] = [];
+          for (let j = 0; j < list.length; j++) { order.push(j); }
+          order.sort((a: number, b: number): number => {
+            const ra: number = manualRank.has(list[a].id) ? manualRank.get(list[a].id) as number : manualNext;
+            const rb: number = manualRank.has(list[b].id) ? manualRank.get(list[b].id) as number : manualNext;
+            if (ra !== rb) { return ra - rb; }
+            return a - b;
+          });
+          const sorted: SessionListItem[] = [];
+          for (let j = 0; j < order.length; j++) { sorted.push(list[order[j]]); }
+          group.sessions = sorted;
+        }
+      }
+    }
+    // 按工作区树：按工作区路径嵌套深度缩进并在父工作区之后排列（顶部置顶组保持在最前）。
+    if (this.sessionGroupMode === 'tree') {
+      const paths: string[] = [];
+      for (let i = 0; i < this.snap.workspaceRows.length; i++) { paths.push(this.snap.workspaceRows[i].path); }
+      const depthMap: Map<string, number> = new Map<string, number>();
+      for (let i = 0; i < paths.length; i++) {
+        const p: string = paths[i];
+        if (p.length === 0) { continue; }
+        let depth: number = 0;
+        for (let j = 0; j < paths.length; j++) {
+          const other: string = paths[j];
+          if (other.length > 0 && other !== p && p.startsWith(other) && p.length > other.length) { depth++; }
+        }
+        depthMap.set(p, depth);
+      }
+      const treeList: SessionGroup[] = [];
+      for (let i = 0; i < activeGroups.length; i++) {
+        const group: SessionGroup = activeGroups[i];
+        const depth: number = depthMap.has(group.cwd) ? depthMap.get(group.cwd) as number : 0;
+        const label: string = depth > 0 ? `${'　'.repeat(depth)}↳ ${group.label}` : group.label;
+        treeList.push({ cwd: group.cwd, label: label, sessions: group.sessions, rows: group.rows });
+      }
+      const pinnedFirst: SessionGroup[] = [];
+      const treeRest: SessionGroup[] = [];
+      for (let i = 0; i < treeList.length; i++) {
+        if (treeList[i].cwd === 'dshm:pinned') {
+          pinnedFirst.push(treeList[i]);
+        } else {
+          treeRest.push(treeList[i]);
+        }
+      }
+      treeRest.sort((a: SessionGroup, b: SessionGroup): number => {
+        const da: number = depthMap.has(a.cwd) ? depthMap.get(a.cwd) as number : 0;
+        const db: number = depthMap.has(b.cwd) ? depthMap.get(b.cwd) as number : 0;
+        return da - db;
+      });
+      activeGroups.length = 0;
+      for (let i = 0; i < pinnedFirst.length; i++) { activeGroups.push(pinnedFirst[i]); }
+      for (let i = 0; i < treeRest.length; i++) { activeGroups.push(treeRest[i]); }
+    } else if (this.sessionGroupMode === 'flat') {
+      const flatSessions: SessionListItem[] = [];
+      for (let i = 0; i < activeGroups.length; i++) {
+        const group: SessionGroup = activeGroups[i];
+        for (let j = 0; j < group.sessions.length; j++) { flatSessions.push(group.sessions[j]); }
+      }
+      activeGroups.length = 0;
+      if (flatSessions.length > 0) {
+        activeGroups.push({
+          cwd: 'dshm:flat',
+          label: '全部会话',
+          sessions: flatSessions,
+          rows: new RowListDataSource<SessionListItem>()
+        });
+      }
     }
     const activeChanged: boolean = this.syncSessionGroupRows(activeGroups, this.sessionGroups);
     const archiveChanged: boolean = this.syncSessionGroupRows(archivedGroups, this.archivedGroups);
@@ -5530,7 +5622,93 @@ export struct MobileShell {
     }
     this.showAllArchived = wantAll;
     this.sessionGroupSource.setData(this.showArchived ? this.archivedGroups
-      : (this.showAllArchived === true ? this.sessionGroups.concat(this.archivedGroups) : this.sessionGroups));
+      : (this.showAllArchived === true ? this.displaySessionGroups(this.sessionGroups, this.archivedGroups) : this.sessionGroups));
+  }
+
+  private async restoreSessionViewPrefs(): Promise<void> {
+    const raw: string = await this.prefs.loadSessionViewPrefs();
+    if (raw.length === 0) { return; }
+    try {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const group: string = parsed['group'] ?? '';
+      const order: string = parsed['order'] ?? '';
+      const nextGroup: string = group === 'tree' || group === 'flat' || group === 'workspace' ? group : this.sessionGroupMode;
+      const nextOrder: string = order === 'manual' || order === 'updated' ? order : this.sessionOrderMode;
+      if (nextGroup === this.sessionGroupMode && nextOrder === this.sessionOrderMode) { return; }
+      this.sessionGroupMode = nextGroup;
+      this.sessionOrderMode = nextOrder;
+      this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+      this.sessionGroupSource.setData(this.currentDisplayedGroups());
+    } catch (err) {
+      // 损坏的偏好忽略，保持默认视图
+    }
+  }
+
+  private persistSessionViewPrefs(): void {
+    const data: Record<string, string> = {};
+    data['group'] = this.sessionGroupMode;
+    data['order'] = this.sessionOrderMode;
+    const text: string = JSON.stringify(data);
+    this.prefsReady.then((): void => {
+      this.prefs.saveSessionViewPrefs(text).catch((_err: Object) => {});
+    }).catch((_err: Object) => {});
+  }
+
+  private currentDisplayedGroups(): SessionGroup[] {
+    if (this.showArchived) { return this.archivedGroups; }
+    if (this.showAllArchived === true) { return this.displaySessionGroups(this.sessionGroups, this.archivedGroups); }
+    return this.sessionGroups;
+  }
+
+  private setSessionGroupMode(mode: string): void {
+    if (mode !== 'workspace' && mode !== 'tree' && mode !== 'flat') { return; }
+    if (this.sessionGroupMode === mode) { return; }
+    this.sessionGroupMode = mode;
+    this.persistSessionViewPrefs();
+    this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+    this.sessionGroupSource.setData(this.currentDisplayedGroups());
+  }
+
+  private setSessionOrderMode(order: string): void {
+    if (order !== 'manual' && order !== 'updated') { return; }
+    if (this.sessionOrderMode === order) { return; }
+    this.sessionOrderMode = order;
+    this.persistSessionViewPrefs();
+    this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+    this.sessionGroupSource.setData(this.currentDisplayedGroups());
+  }
+
+  /** 长按会话页顶部分段控件打开视图与排序菜单（对齐 Web 视图选项：分组方式/排序方式）。 */
+  private async openSessionViewMenu(): Promise<void> {
+    if (!this.active) { return; }
+    const mark = (on: boolean, text: string): string => on ? `✓ ${text}` : `　 ${text}`;
+    const menu: promptAction.ActionMenuOptions = {
+      title: '视图与排序',
+      buttons: [
+        { text: mark(this.sessionGroupMode === 'workspace', '按工作区'), color: Light.TEXT },
+        { text: mark(this.sessionGroupMode === 'tree', '按工作区树'), color: Light.TEXT },
+        { text: mark(this.sessionGroupMode === 'flat', '单列表'), color: Light.TEXT },
+        { text: mark(this.sessionOrderMode === 'manual', '手动排序'), color: Light.TEXT },
+        { text: mark(this.sessionOrderMode === 'updated', '最近更新'), color: Light.TEXT }
+      ]
+    };
+    let choice: promptAction.ActionMenuResult;
+    try {
+      choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
+    } catch (err) {
+      return;
+    }
+    if (choice.index === 0) {
+      this.setSessionGroupMode('workspace');
+    } else if (choice.index === 1) {
+      this.setSessionGroupMode('tree');
+    } else if (choice.index === 2) {
+      this.setSessionGroupMode('flat');
+    } else if (choice.index === 3) {
+      this.setSessionOrderMode('manual');
+    } else if (choice.index === 4) {
+      this.setSessionOrderMode('updated');
+    }
   }
 
   private sessionLocallyStarted(id: string): boolean {
@@ -18133,6 +18311,9 @@ export struct MobileShell {
         .animation({ duration: 280, curve: curves.springMotion(0.32, 0.86) })
         .hitTestBehavior(this.sessionSearchOpen ? HitTestMode.None : HitTestMode.Default)
         .onTouch((event: TouchEvent) => { this.onHeaderLeftTouch(event); })
+        .gesture(LongPressGesture({ duration: 460, repeat: false }).onAction((): void => {
+          this.openSessionViewMenu().catch((_err: Object): void => {});
+        }))
 
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))

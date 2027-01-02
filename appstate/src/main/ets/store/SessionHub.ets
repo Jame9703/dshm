@@ -10653,6 +10653,8 @@ export interface WorkspaceRow {
   title: string;
   /** 该工作区记账的会话数（注册表给的是 sessionIds，这里只留数量供列表显示） */
   sessionCount: number;
+  /** 该工作区的手动会话顺序（Host 记账顺序；顶部按置顶集合再排序） */
+  sessionIds: string[];
 }
 
 /** 单个 `WorkspaceView` → 行；没有 id 就不造行（id 是删除/归档唯一的键） */
@@ -10662,11 +10664,20 @@ function projectWorkspaceRow(view: Object): WorkspaceRow | undefined {
     return undefined;
   }
   const sessionIds: Object[] | undefined = getArray(view, 'sessionIds');
+  const ids: string[] = [];
+  if (sessionIds !== undefined) {
+    for (let i = 0; i < sessionIds.length; i++) {
+      if (typeof sessionIds[i] === 'string') {
+        ids.push(sessionIds[i] as string);
+      }
+    }
+  }
   return {
     id: id,
     path: getString(view, 'path') ?? '',
     title: getString(view, 'title') ?? '',
-    sessionCount: sessionIds === undefined ? 0 : sessionIds.length
+    sessionCount: sessionIds === undefined ? 0 : sessionIds.length,
+    sessionIds: ids
   };
 }
 
