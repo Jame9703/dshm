@@ -632,3 +632,19 @@ export type {
   WorkspaceListingWire,
   WorkspaceTextWire
 } from './model/Wire';
+
+// ── 工具执行主机选项（与 WebUI exec-host 对齐，只移动工具执行位置，不移动会话宿主与工作区）──
+export {
+  EXEC_HOST_LOCAL,
+  parseExecHostState,
+  parseExecHostSelection,
+  parseExecHostListing,
+  execHostFailure
+} from './model/ExecHost';
+export type {
+  ExecHostEntry,
+  ExecHostSelection,
+  ExecHostState,
+  ExecHostDir,
+  ExecHostListing
+} from './model/ExecHost';
