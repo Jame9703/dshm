@@ -117,6 +117,39 @@ function testPure(api) {
   hit = detectMobileSuggestion('/mo 后文', 3);
   assert.ok(hit && hit.query === 'mo' && hit.end === 3);
 
+  // M04：光标中段选取整词，中文前后文与带空格参数不误判，删除/撤销后重新计算一致。
+  hit = detectMobileSuggestion('/model', 3);
+  assert.ok(hit && hit.trigger === '/' && hit.query === 'mo' && hit.start === 0 && hit.end === 6,
+    '光标在命令词中间时替换终点覆盖整个命令词');
+  let midEdit = applyMobileSuggestionEdit('/model 后文', 0, detectMobileSuggestion('/model 后文', 2).end, '/model');
+  assert.equal(midEdit.text, '/model 后文');
+  assert.equal(midEdit.caret, 6);
+  midEdit = applyMobileSuggestionEdit('/mdl', 0, detectMobileSuggestion('/mdl', 2).end, '/model');
+  assert.equal(midEdit.text, '/model ');
+  assert.equal(midEdit.caret, 7);
+  hit = detectMobileSuggestion('请帮我看看，/pl 参数 带 空格', 9);
+  assert.ok(hit && hit.trigger === '/' && hit.query === 'pl' && hit.start === 6 && hit.end === 9,
+    '中文标点后触发，带空格参数不影响命令词区间');
+  hit = detectMobileSuggestion('请帮我看看，/pl 参数 带 空格', 8);
+  assert.ok(hit && hit.query === 'p' && hit.start === 6 && hit.end === 9, '光标在命令词中段仍覆盖整词');
+  assert.equal(detectMobileSuggestion('请帮我看看，/pl 参数 带 空格', 12), undefined, '参数区不再弹出建议');
+  assert.equal(detectMobileSuggestion('请用/pl', 5), undefined, '中文紧贴斜杠不触发');
+  assert.equal(detectMobileSuggestion('中文/路径', 5), undefined);
+  hit = detectMobileSuggestion('/mo后文', 3);
+  assert.ok(hit && hit.query === 'mo' && hit.end === 3, '中文紧贴命令词不并入替换区间');
+  midEdit = applyMobileSuggestionEdit('/mo后文', 0, hit.end, '/model');
+  assert.equal(midEdit.text, '/model 后文');
+  assert.equal(midEdit.text.includes('后文'), true, '写回不能吞掉后面紧贴的中文');
+  hit = detectMobileSuggestion('/goal 增加 一个 目标', 5);
+  assert.ok(hit && hit.query === 'goal' && hit.end === 5);
+  assert.equal(applyMobileSuggestionEdit('/goal 增加 一个 目标', 0, hit.end, '/goal').text, '/goal 增加 一个 目标',
+    '命令后已有参数与空格时不重复补空格');
+  // 删除后回退：先输错再删掉尾字母，再撤销恢复，触发查询词随当前文本确定。
+  assert.equal(detectMobileSuggestion('/mode', 5).query, 'mode');
+  assert.equal(detectMobileSuggestion('/mod', 4).query, 'mod');
+  assert.equal(detectMobileSuggestion('/mode', 5).query, 'mode');
+  assert.equal(detectMobileSuggestion('/pl', 3).end, 3);
+
   // 中间光标替换保留后文，不产生双空格，标点前不硬塞空格。
   let edit = applyMobileSuggestionEdit('前文 @fi 后文', 3, 6, '@file.md');
   assert.equal(edit.text, '前文 @file.md 后文');
@@ -256,6 +289,10 @@ function selfTest() {
       { kind: 'command', title: '/model', detail: '', insert: '/model' }]).length, 1));
   expectRed('光标跳到末尾', 'caret = previousCaret + (nextText.length - previousText.length);', 'caret = nextText.length;',
     api => assert.equal(api.adjustMobileCaretAfterEdit('abc', 'abXc', 2), 3));
+  expectRed('光标中段的替换终点退回光标处', 'end: tokenEnd, query: query, quoted: false', 'end: caret, query: query, quoted: false',
+    api => assert.equal(api.detectMobileSuggestion('/model', 3).end, 6));
+  expectRed('中文被并入命令词', 'if (text.charCodeAt(tokenEnd) >= 128) {', 'if (text.charCodeAt(tokenEnd) >= 128 && false) {',
+    api => assert.equal(api.detectMobileSuggestion('/mo后文', 3).end, 3));
 }
 
 const api = loadPure(pureSource);

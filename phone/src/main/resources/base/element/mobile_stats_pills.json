@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "mobile_stats_pill_desc",
+      "value": "查看会话用量与性能详情"
+    },
+    {
+      "name": "mobile_stats_mode_title",
+      "value": "输入区性能读数"
+    },
+    {
+      "name": "mobile_stats_mode_compact",
+      "value": "精简"
+    },
+    {
+      "name": "mobile_stats_mode_compact_desc",
+      "value": "精简读数：只显示生成速度与缓存命中"
+    },
+    {
+      "name": "mobile_stats_mode_detailed",
+      "value": "详细"
+    },
+    {
+      "name": "mobile_stats_mode_detailed_desc",
+      "value": "详细读数：宽屏时同时显示轮次与步数"
+    }
+  ]
+}

@@ -127,6 +127,11 @@ function detectSlashTrigger(text: string, caret: number): MobileSuggestionTrigge
     if (ch === '/' || ch === '\\' || ch === '@' || ch === '"' || ch === '\'') {
       return undefined;
     }
+    // 命令与技能名只由 ASCII 组成：中文等非 ASCII 正文紧贴时视为词边界，
+    // 既不把「中文/路径」误判成指令，也不让写回吞掉后面的中文。
+    if (text.charCodeAt(tokenEnd) >= 128) {
+      break;
+    }
     tokenEnd++;
   }
   if (caret > tokenEnd) {
@@ -136,7 +141,8 @@ function detectSlashTrigger(text: string, caret: number): MobileSuggestionTrigge
   if (query.length > 0 && isSuggestionPunctuation(query.charAt(0))) {
     return undefined;
   }
-  return { trigger: '/', start: lead, end: caret, query: query, quoted: false };
+  // 光标停在命令词中间时，替换终点取到整个命令词的末尾，选中建议后不残留半截尾字母。
+  return { trigger: '/', start: lead, end: tokenEnd, query: query, quoted: false };
 }
 
 function detectAtTrigger(text: string, caret: number): MobileSuggestionTrigger | undefined {

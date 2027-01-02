@@ -235,6 +235,7 @@ import type { ScheduleReceipt } from './MobileScheduleReceipt';
 import { forkTitle } from './MobileForkTitle';
 import { MobileCodeSteps } from './MobileCodeSteps';
 import { traceEvent, codeStepRows } from './MobileTraceData';
+import { composerStatsText, statsSpeedText, statsCacheHitLabel, statsPillWide } from './MobileStatsPills';
 import type { TraceLine, TraceEvent } from './MobileTraceData';
 import { MobileExecutionTrace } from './MobileExecutionTrace';
 import { MobileTurnOutline } from './MobileTurnOutline';
@@ -24568,6 +24569,67 @@ export struct MobileShell {
     return this.contextAvailable() ? Math.min(100, Math.round(this.snap.contextUsed / this.snap.contextCapacity * 100)) : 0;
   }
 
+  /** 输入区实时读数：生成速度与会话级缓存命中，口径与 Web StatsPills 一致。 */
+  private composerStatsText(): string {
+    return composerStatsText(!this.chatCompactUsage, statsPillWide(this.shellWidth),
+      statsSpeedText(this.snap.statsDecodeTokens, this.snap.statsDecodeMs),
+      statsCacheHitLabel(this.snap.tokensCacheRead, this.usageInput()),
+      this.snap.statsTurns, this.snap.statsSteps);
+  }
+
+  /** 读数可见性：仅在自己的主会话、贴底、非子代理、宽于 360vp 且确有读数时显示。 */
+  private composerStatsVisible(): boolean {
+    return this.snap.connected && !!this.snap.selectedSessionId && this.detailAtBottom && !this.snap.subagentParentId &&
+      this.shellWidth >= 360 && this.composerStatsText().length > 0;
+  }
+
+  @Builder
+  ConversationStatsPill() {
+    Row({ space: 4 }) {
+      Text(this.composerStatsText())
+        .fontSize(11).fontWeight(500).fontColor(Light.TEXT_SECONDARY)
+        .maxLines(1).maxFontSize(11).minFontSize(9)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: statsPillWide(this.shellWidth) ? 168 : 112 })
+    }
+    .id('mobile-composer-stats')
+    .height(32)
+    .padding({ left: 8, right: 8 })
+    .borderRadius(16)
+    .border({ width: 1, color: Color.Transparent })
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG).border({ width: 1, color: Light.CONTROL_BORDER }) } })
+    .focusOnTouch(false)
+    .responseRegion({ x: -2, y: -4, width: 44, height: 44 })
+    .accessibilityText($r('app.string.mobile_stats_pill_desc'))
+    .accessibilityDescription(this.composerStatsText())
+    .onClick((): void => {
+      if (this.composerStatsVisible() && this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
+        this.openSettingsSubpage('usage');
+      }
+    })
+  }
+
+  /** 切换精简/详细读数偏好；写入宿主 ui-chat.performanceUsage，失败回滚并沿用设置提示。 */
+  private async setPerformanceUsage(mode: string): Promise<void> {
+    const next: string = mode === 'detailed' ? 'detailed' : 'compact';
+    const current: string = this.chatCompactUsage ? 'compact' : 'detailed';
+    if (this.settingBusy || !this.snap.connected || current === next) { return; }
+    this.settingBusy = true;
+    this.settingsNote = '';
+    try {
+      const result = await this.hub.writeSetting('ui-chat.performanceUsage', next);
+      if (result.outcome === SettingsWriteOutcome.OK) {
+        this.chatCompactUsage = next === 'compact';
+      } else {
+        this.settingsNote = result.message;
+      }
+    } catch (e) {
+      this.settingsNote = `写入设置失败：${(e as Error).message}`;
+    } finally {
+      this.settingBusy = false;
+    }
+  }
+
   @Builder
   ConversationContextMeter() {
     Button({ type: ButtonType.Circle }) {
@@ -24675,6 +24737,7 @@ export struct MobileShell {
           }
           Blank()
           this.ConversationTailButton()
+          if (this.composerStatsVisible()) { this.ConversationStatsPill() }
           if (this.contextMeterVisible()) { this.ConversationContextMeter() }
           Row({ space: 4 }) {
             Text(this.conversationModelLabel())
@@ -24683,7 +24746,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom && !this.contextMeterVisible() ? 266 : 309) - (this.snap.running && (this.sessionHasText || this.snap.attachments.length > 0) ? 49 : 0))) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom && !this.contextMeterVisible() ? 266 : 309) - (this.composerStatsVisible() ? (statsPillWide(this.shellWidth) ? 176 : 120) : 0) - (this.snap.running && (this.sessionHasText || this.snap.attachments.length > 0) ? 49 : 0))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -30653,6 +30716,28 @@ export struct MobileShell {
         .borderRadius(18)
         .backgroundColor(Light.SURFACE)
 
+        Row({ space: 6 }) {
+          Text($r('app.string.mobile_stats_mode_title')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+          Button($r('app.string.mobile_stats_mode_compact'))
+            .fontSize(13).fontWeight(500).height(34).padding({ left: 12, right: 12 })
+            .fontColor(this.chatCompactUsage ? Color.White : Light.ACCENT)
+            .backgroundColor(this.chatCompactUsage ? Light.ACCENT : Light.ACCENT_SOFT)
+            .enabled(!this.settingBusy)
+            .accessibilityDescription($r('app.string.mobile_stats_mode_compact_desc'))
+            .onClick((): void => { this.setPerformanceUsage('compact').catch((_err: Object) => {}); })
+          Button($r('app.string.mobile_stats_mode_detailed'))
+            .fontSize(13).fontWeight(500).height(34).padding({ left: 12, right: 12 })
+            .fontColor(!this.chatCompactUsage ? Color.White : Light.ACCENT)
+            .backgroundColor(!this.chatCompactUsage ? Light.ACCENT : Light.ACCENT_SOFT)
+            .enabled(!this.settingBusy)
+            .accessibilityDescription($r('app.string.mobile_stats_mode_detailed_desc'))
+            .onClick((): void => { this.setPerformanceUsage('detailed').catch((_err: Object) => {}); })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 10, top: 8, bottom: 8 })
+        .borderRadius(18)
+        .backgroundColor(Light.SURFACE)
+
         Column({ space: 12 }) {
           Row({ space: 8 }) {
             Text($r('app.string.chat_token_sum')).fontSize(14).fontColor(Light.TEXT)
@@ -34390,7 +34475,9 @@ export struct MobileShell {
             this.traceSessionCurrent(this.turnNavigationTicket, this.turnPanelOwner, this.turnPanelGeneration)
               ? this.hub.readTracePage(this.composerSession, this.snap.sessionActionHost, through, before, accept)
               : Promise.resolve(undefined),
-          jump: (mark: MobileTurnMark, next: number): Promise<boolean> => this.jumpToTurnMark(mark, next)
+          jump: (mark: MobileTurnMark, next: number): Promise<boolean> => this.jumpToTurnMark(mark, next),
+          live: (): boolean => this.snap.connected && this.snap.running &&
+            this.traceSessionCurrent(this.turnNavigationTicket, this.turnPanelOwner, this.turnPanelGeneration)
         })
       } else if (this.sheet === 'turnOutline') {
         MobileTurnOutline({

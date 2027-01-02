@@ -21,6 +21,10 @@ export class TraceEvent {
   cacheWrite: number = -1;
   total: number = -1;
   first: number = 0;
+  /** request/header 的安全选项摘要（仅白名单标量）；空串表示无。 */
+  options: string = '';
+  /** request/header 的原因（initial/resume/change/series）；其余事件为空。 */
+  reason: string = '';
 }
 
 export class TraceLine {
@@ -136,6 +140,19 @@ export function traceEvent(event: Object): TraceEvent | undefined {
     row.state = getString(getRecord(data, 'reason'), 'kind') ?? '';
   } else if (type === 'request/context' || type === 'model/selection') {
     row.model = safeExcerpt(getString(data, 'model') ?? '').slice(0, 100);
+  } else if (type === 'request/header') {
+    // Only whitelist scalars of the request header. Tool schemas, headers and raw bodies stay out of the reader.
+    const header = getRecord(data, 'header');
+    const config = getRecord(header, 'config');
+    if (!config) { return undefined; }
+    const configModel = keyOf(config, 'model');
+    if (configModel) { row.model = configModel.slice(0, 100); }
+    const reason = keyOf(data, 'reason');
+    if (reason === 'initial' || reason === 'resume' || reason === 'change' || reason === 'series') {
+      row.reason = reason;
+    }
+    row.options = traceRequestOptions(header);
+    row.text = row.options;
   } else if (type === 'user/message') {
     if (getString(getRecord(data, 'source'), 'kind') !== 'user') {
       row.type = 'context';
@@ -180,6 +197,47 @@ export function traceEvent(event: Object): TraceEvent | undefined {
   return row;
 }
 
+/** 仅白名单标量的请求选项摘要；工具模式、请求体、停止词正文与凭据一律不进入。 */
+export function traceRequestOptions(header: Object | undefined): string {
+  const config = getRecord(header, 'config');
+  if (!config) { return ''; }
+  const parts: string[] = [];
+  const provider = keyOf(config, 'provider');
+  if (provider) { parts.push(provider.slice(0, 60)); }
+  const effort = keyOf(config, 'reasoningEffort');
+  if (effort) { parts.push('推理 ' + effort.slice(0, 32)); }
+  const temperature = getNumber(config, 'temperature');
+  if (temperature !== undefined && Number.isFinite(temperature) && temperature >= 0 && temperature <= 4) {
+    parts.push('温度 ' + Number(temperature.toFixed(3)).toString());
+  }
+  const maxTokens = getNumber(config, 'maxTokens');
+  if (maxTokens !== undefined && Number.isSafeInteger(maxTokens) && maxTokens > 0) {
+    parts.push('最大输出 ' + maxTokens.toString());
+  }
+  const stop = getArray(config, 'stop');
+  if (stop && stop.length > 0 && stop.length <= 64) { parts.push('停止词 ' + stop.length.toString() + ' 项'); }
+  const tools = getArray(header, 'tools');
+  if (tools) { parts.push('工具 ' + tools.length.toString() + ' 个'); }
+  const joined = parts.join(' · ');
+  return joined.length > 240 ? joined.slice(0, 239) + '…' : joined;
+}
+
+/** 轨迹时间显示：本地时间，或按请求头同款的 Unix 秒（毫秒保留三位）。 */
+export function traceTimeValue(ms: number, unix: boolean, precise: boolean = false, showDay: boolean = false): string {
+  if (ms <= 0 || !Number.isFinite(ms)) { return '—'; }
+  if (unix) { return (Math.round(ms) / 1000).toFixed(3); }
+  const date = new Date(Math.round(ms));
+  const clock = [date.getHours(), date.getMinutes(), date.getSeconds()].map((v: number): string =>
+    v.toString().padStart(2, '0')).join(':');
+  const day = showDay ? (date.getMonth() + 1) + '/' + date.getDate() + ' ' : '';
+  return day + clock + (precise ? '.' + date.getMilliseconds().toString().padStart(3, '0') : '');
+}
+
+/** 仅看工具：保留带调用 id 的工具行（含 PTC 子调用），其余行在过滤时隐藏。 */
+export function traceIsToolLine(line: TraceLine): boolean {
+  return line.event.call !== '';
+}
+
 export function traceSpeed(event: TraceEvent): string {
   if (event.output < 0 || event.first <= 0 || event.at <= event.first) { return ''; }
   return (event.output * 1000 / (event.at - event.first)).toFixed(1);
@@ -215,7 +273,11 @@ export function traceTurns(events: TraceEvent[], showPartial: boolean = false): 
   }
   const calls = new Map<string, TraceLine>();
   for (const event of events) {
-    if (event.model) { model = event.model; continue; }
+    if (event.model) {
+      model = event.model;
+      // request/header 既是模型路由标记也要作为独立的请求选项行展示，不能只被前一条吸收。
+      if (event.type !== 'request/header') { continue; }
+    }
     if (event.type === 'turn/start') {
       if (turns.length) { turns[turns.length - 1].next = event.seq; }
       group = new TraceTurn();
