@@ -124,7 +124,11 @@ import {
   WORKSPACE_CREATE_ENDPOINT,
   WORKSPACE_FOLLOW_ENDPOINT,
   WORKSPACE_DELETE_ENDPOINT,
+  WORKSPACE_RENAME_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
+  DIRECTORY_PICKER_LIST_ENDPOINT,
+  DIRECTORY_PICKER_CREATE_ENDPOINT,
+  DIRECTORY_PICKER_PICK_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_PIN_SESSION_ENDPOINT,
   WORKSPACE_UNPIN_SESSION_ENDPOINT,
@@ -6791,6 +6795,54 @@ export class SessionHub {
     return notice('workspace.deleted');
   }
 
+  /**
+   * 重命名工作区登记（对齐 Web `workspace/rename`）。请求 `{workspaceId, title}`，
+   * 回复 `{workspace}`；空白标题本地拒绝，重名由 Host 以 `workspace/name-conflict` 拒绝。
+   * 只改显示名，不改目录、文件与会话归属。
+   */
+  async renameWorkspace(workspaceId: string, title: string): Promise<ActionNotice> {
+    const nextTitle: string = title.trim();
+    if (workspaceId.length === 0) {
+      return notice('workspace.no-id');
+    }
+    if (nextTitle.length === 0) {
+      return notice('workspace.rename.empty');
+    }
+    if (!this.unaryReady) {
+      return noticeWith('offline', 'action', 'workspace.rename');
+    }
+    const inner: Record<string, Object> = {};
+    inner['workspaceId'] = workspaceId;
+    inner['title'] = nextTitle;
+    const args: Object | undefined = argsFor(WORKSPACE_RENAME_ENDPOINT, inner as Object);
+    if (args === undefined) {
+      return noticeWith('contract.missing', 'endpoint', WORKSPACE_RENAME_ENDPOINT);
+    }
+    const host: number = this.hostRevision;
+    const result: RpcResult = await this.conn.call(WORKSPACE_RENAME_ENDPOINT, args);
+    if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'workspace.rename'); }
+    if (!result.ok) {
+      const f = result.error;
+      const code: string = f === undefined ? 'unknown' : f.code;
+      this.record(`workspace/rename fail ${code}`);
+      return noticeWith('workspace.rename.failed', 'reason',
+        friendlyFailure(code, f === undefined ? '' : f.message));
+    }
+    const updated = getRecord(result.value, 'workspace');
+    const row: WorkspaceRow | undefined = updated === undefined ? undefined : projectWorkspaceRow(updated);
+    if (row === undefined || row.id !== workspaceId) {
+      return notice('workspace.rename.failed');
+    }
+    const next: WorkspaceRow[] = [];
+    for (let i = 0; i < this.workspaceRows.length; i++) {
+      next.push(this.workspaceRows[i].id === workspaceId ? row : this.workspaceRows[i]);
+    }
+    if (next.length === this.workspaceRows.length) { this.workspaceRows = next; }
+    this.record(`workspace/rename ok ${workspaceId.substring(0, 8)}`);
+    this.notify();
+    return noticeWith('workspace.renamed', 'title', row.title);
+  }
+
   /** 上游归档会同时移除置顶。两类流帧可分开到达，不能出现一行同时归档和置顶。 */
   private acceptArchiveSet(archived: string[]): void {
     this.archivedIds = archived;
@@ -6849,6 +6901,264 @@ export class SessionHub {
     }
   }
 
+
+  /**
+   * 带运行态确认的归档请求（对齐 Web 的两段式确认）。
+   * stopActivity=false：会话仍有运行中的回合/作业/子智能体/定时执行时，Host 以
+   * `workspace/session-active` 拒绝且不写入；这里解析 details.activity 供界面列出对象。
+   * 确认后调用 stopActivity=true：Host 先写归档，再请求停止各活动家族。
+   * 被拒绝时不修改任何本地归档状态。
+   */
+  async archiveSessionAttempt(sessionId: string, stopActivity: boolean): Promise<ArchiveAttempt> {
+    const failed: ArchiveAttempt = { status: 'failed', archivedSessionIds: [], activity: [], reason: '' };
+    if (sessionId.length === 0) {
+      failed.reason = 'archive.no-session';
+      return failed;
+    }
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const inner: Record<string, Object> = {};
+    inner['sessionId'] = sessionId;
+    if (stopActivity) { inner['stopActivity'] = true; }
+    const args: Object | undefined = argsFor(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, inner as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const archiveRevision = this.archiveRevision;
+    if (this.pendingArchiveIds.includes(sessionId)) { return failed; }
+    this.pendingArchiveIds.push(sessionId);
+    try {
+      const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, args);
+      if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+      if (!result.ok) {
+        const f = result.error;
+        const code: string = f === undefined ? 'unknown' : f.code;
+        this.record(`workspace/archiveSession fail ${code}`);
+        if (code === 'workspace/session-active') {
+          const activity: ArchiveActivityGroup[] = archiveActivityGroups(f);
+          if (activity.length > 0) {
+            return { status: 'active', archivedSessionIds: [], activity: activity, reason: '' };
+          }
+        }
+        failed.reason = friendlyFailure(code, f === undefined ? '' : f.message);
+        return failed;
+      }
+      const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+      if (archived === undefined || !archived.includes(sessionId)) {
+        failed.reason = 'archive.failed';
+        return failed;
+      }
+      if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+      if (!this.archivedIds.includes(sessionId)) {
+        failed.reason = 'archive.failed';
+        return failed;
+      }
+      this.record(`archive ok ${sessionId.substring(0, 12)}（归档集 ${this.archivedIds.length}）${stopActivity ? ' stop' : ''}`);
+      this.notify();
+      return { status: 'archived', archivedSessionIds: archived, activity: [], reason: '' };
+    } finally {
+      if (host === this.hostRevision) {
+        this.pendingArchiveIds = this.pendingArchiveIds.filter((id: string): boolean => id !== sessionId);
+      }
+    }
+  }
+
+
+  /**
+   * 归档整个工作区的全部未归档会话（对齐 Web `workspace/archiveAllSessions`）。
+   * Host 在任一成员仍有运行中工作时整体拒绝（`workspace/sessions-active`）且不写入，
+   * 界面据此列出活动会话并报告“未归档任何会话”；成功时只返回新增 id 集合供撤销。
+   */
+  async archiveWorkspaceSessions(workspaceId: string): Promise<ArchiveWorkspaceAttempt> {
+    const failed: ArchiveWorkspaceAttempt = {
+      status: 'failed', archivedSessionIds: [], newlyArchivedSessionIds: [], activeSessions: [], reason: ''
+    };
+    if (workspaceId.length === 0) {
+      failed.reason = 'workspace.no-id';
+      return failed;
+    }
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const inner: Record<string, Object> = {};
+    inner['workspaceId'] = workspaceId;
+    const args: Object | undefined = argsFor(WORKSPACE_ARCHIVE_ALL_SESSIONS_ENDPOINT, inner as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const archiveRevision = this.archiveRevision;
+    const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_ALL_SESSIONS_ENDPOINT, args);
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      const code: string = f === undefined ? 'unknown' : f.code;
+      this.record(`workspace/archiveAllSessions fail ${code}`);
+      if (code === 'workspace/sessions-active') {
+        const active: ArchiveActiveSession[] = archiveActiveSessions(f);
+        if (active.length > 0) {
+          return {
+            status: 'active', archivedSessionIds: [], newlyArchivedSessionIds: [], activeSessions: active, reason: ''
+          };
+        }
+      }
+      failed.reason = friendlyFailure(code, f === undefined ? '' : f.message);
+      return failed;
+    }
+    const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+    const newly = this.registrySessionIds(result.value, 'newlyArchivedSessionIds');
+    if (archived === undefined || newly === undefined) {
+      failed.reason = 'archive.failed';
+      return failed;
+    }
+    const archivedSet: Set<string> = new Set<string>(archived);
+    for (let i = 0; i < newly.length; i++) {
+      if (!archivedSet.has(newly[i])) {
+        failed.reason = 'archive.failed';
+        return failed;
+      }
+    }
+    if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+    this.record(`archive workspace ok ${newly.length}/${archived.length}`);
+    this.notify();
+    return {
+      status: 'archived', archivedSessionIds: archived, newlyArchivedSessionIds: newly, activeSessions: [], reason: ''
+    };
+  }
+
+  /**
+   * 读取远端主机的目录列表（对齐 Web DirectoryBrowser 的远端语义）。
+   * path 为空表示 Host 主目录；路径解析完全由 Host 完成，客户端不拼接路径。
+   * 失败时 reason 为上游错误码（如 directory-picker/unavailable 表示该主机只提供原生选择器）。
+   */
+  async listRemoteDirectory(path: string): Promise<RemoteDirListing> {
+    const failed: RemoteDirListing = {
+      ok: false, path: '', home: '', crumbs: [], entries: [], truncated: false, reason: ''
+    };
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const body: Record<string, Object> = {};
+    if (path.length > 0) { body['path'] = path; }
+    const args: Object | undefined = argsFor(DIRECTORY_PICKER_LIST_ENDPOINT, body as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const result: RpcResult = await this.conn.call(DIRECTORY_PICKER_LIST_ENDPOINT, args);
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      failed.reason = f === undefined ? 'unknown' : f.code;
+      this.record(`directoryPicker/list fail ${failed.reason}`);
+      return failed;
+    }
+    const listing: Object | undefined = result.value !== undefined && isRecord(result.value)
+      ? result.value : getRecord(result.value, 'listing');
+    const listedPath: string = listing === undefined ? '' : (getString(listing, 'path') ?? '');
+    if (listing === undefined || listedPath.length === 0) {
+      failed.reason = 'directory-picker/invalid-listing';
+      return failed;
+    }
+    const crumbs: RemoteDirEntry[] = projectDirectoryEntries(getArray(listing, 'crumbs'));
+    const entries: RemoteDirEntry[] = projectDirectoryEntries(getArray(listing, 'entries'));
+    return {
+      ok: true,
+      path: listedPath,
+      home: getString(listing, 'home') ?? '',
+      crumbs: crumbs,
+      entries: entries,
+      truncated: getBoolean(listing, 'truncated') === true,
+      reason: ''
+    };
+  }
+
+  /** 在远端主机指定父目录下创建子目录（单个目录名）；返回 Host 给出的新目录绝对路径。 */
+  async createRemoteDirectory(parentPath: string, name: string): Promise<RemoteDirResult> {
+    const failed: RemoteDirResult = { status: 'failed', path: '', reason: '' };
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const trimmedName: string = name.trim();
+    if (parentPath.length === 0 || trimmedName.length === 0 ||
+      trimmedName.indexOf('/') >= 0 || trimmedName.indexOf('\\') >= 0 ||
+      trimmedName === '.' || trimmedName === '..') {
+      failed.reason = 'directory-picker/invalid-name';
+      return failed;
+    }
+    const body: Record<string, Object> = {};
+    body['path'] = parentPath;
+    body['name'] = trimmedName;
+    const args: Object | undefined = argsFor(DIRECTORY_PICKER_CREATE_ENDPOINT, body as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const result: RpcResult = await this.conn.call(DIRECTORY_PICKER_CREATE_ENDPOINT, args);
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      failed.reason = f === undefined ? 'unknown' : f.code;
+      this.record(`directoryPicker/createDirectory fail ${failed.reason}`);
+      return failed;
+    }
+    const created: string = typeof result.value === 'string' ? result.value as string
+      : (getString(result.value, 'path') ?? '');
+    if (created.length === 0) {
+      failed.reason = 'directory-picker/create-failed';
+      return failed;
+    }
+    return { status: 'created', path: created, reason: '' };
+  }
+
+  /**
+   * 请远端主机在自己的桌面上打开系统目录选择器（仅当远端只提供 native picker 时回退使用）。
+   * 返回值：picked（用户选定 Host 侧目录）/ cancelled（用户取消）/ failed。
+   */
+  async pickRemoteDirectory(): Promise<RemoteDirResult> {
+    const failed: RemoteDirResult = { status: 'failed', path: '', reason: '' };
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const empty: Record<string, Object> = {};
+    const args: Object | undefined = argsFor(DIRECTORY_PICKER_PICK_ENDPOINT, empty as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    let result: RpcResult;
+    try {
+      result = await this.conn.call(DIRECTORY_PICKER_PICK_ENDPOINT, args);
+    } catch (err) {
+      failed.reason = 'carrier/transport';
+      return failed;
+    }
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      failed.reason = f === undefined ? 'unknown' : f.code;
+      this.record(`directoryPicker/pick fail ${failed.reason}`);
+      return failed;
+    }
+    const picked: string = typeof result.value === 'string' ? result.value as string
+      : (getString(result.value, 'path') ?? '');
+    if (picked.length === 0) {
+      return { status: 'cancelled', path: '', reason: '' };
+    }
+    return { status: 'picked', path: picked, reason: '' };
+  }
 
   /**
    * 取消归档一个会话：请求 {sessionId}，回复完整归档集合。
@@ -10384,6 +10694,131 @@ export function put(n: ActionNotice, key: string, value: string): ActionNotice {
   return n;
 }
 
+/** 一组仍占用会话的活动对象（对齐 Host `SessionActivity`：turn / job / subagent / schedule 等家族） */
+export interface ArchiveActivityGroup {
+  kind: string;
+  entries: string[];
+}
+
+/**
+ * 归档尝试的结果（两段式确认用）。
+ * status：`archived` 已归档；`active` Host 以 workspace/session-active 拒绝且列出活动；
+ * `failed` 其它失败（reason 为可展示原因）。
+ */
+export interface ArchiveAttempt {
+  status: string;
+  archivedSessionIds: string[];
+  activity: ArchiveActivityGroup[];
+  reason: string;
+}
+
+/** 批量归档被拒时仍在运行的一个会话及其活动 */
+export interface ArchiveActiveSession {
+  sessionId: string;
+  activity: ArchiveActivityGroup[];
+}
+
+/**
+ * 归档整个工作区会话的尝试结果（`workspace/archiveAllSessions`）。
+ * status：`archived` 已归档（newlyArchivedSessionIds 为本次新增，用于限定撤销范围）；
+ * `active` 被 Host 以 workspace/sessions-active 整体拒绝（未写入任何一条）；
+ * `failed` 其它失败。
+ */
+export interface ArchiveWorkspaceAttempt {
+  status: string;
+  archivedSessionIds: string[];
+  newlyArchivedSessionIds: string[];
+  activeSessions: ArchiveActiveSession[];
+  reason: string;
+}
+
+/** 从 `{sessionId, activity}` 列表解析活动对象（批量归档被拒 details.sessions） */
+function archiveActiveSessions(failure: RemoteFailure | undefined): ArchiveActiveSession[] {
+  if (failure === undefined) { return []; }
+  const parsed: Object | undefined = parseJson(failure.details);
+  if (parsed === undefined) { return []; }
+  const sessions: Object[] | undefined = getArray(parsed, 'sessions');
+  if (sessions === undefined) { return []; }
+  const out: ArchiveActiveSession[] = [];
+  for (let i = 0; i < sessions.length; i++) {
+    const row: Object = sessions[i];
+    const sid: string = getString(row, 'sessionId') ?? '';
+    const activity: ArchiveActivityGroup[] = archiveActivityGroupsOf(getRecord(row, 'activity'));
+    if (sid.length > 0 && activity.length > 0) {
+      out.push({ sessionId: sid, activity: activity });
+    }
+  }
+  return out;
+}
+
+/** 从 workspace/session-active 的 details（JSON 字符串 `{sessionId, activity}`）提取活动清单 */
+function archiveActivityGroups(failure: RemoteFailure | undefined): ArchiveActivityGroup[] {
+  if (failure === undefined) { return []; }
+  const parsed: Object | undefined = parseJson(failure.details);
+  if (parsed === undefined) { return []; }
+  return archiveActivityGroupsOf(getRecord(parsed, 'activity'));
+}
+
+function archiveActivityGroupsOf(activity: Object | undefined): ArchiveActivityGroup[] {
+  if (activity === undefined) { return []; }
+  const kind: string = getString(activity, 'kind') ?? '';
+  if (kind.length === 0) { return []; }
+  const entries: string[] = [];
+  const items: Object[] | undefined = getArray(activity, 'items');
+  if (items !== undefined) {
+    for (let i = 0; i < items.length; i++) {
+      const item: Object = items[i];
+      const label: string = getString(item, 'label') ?? '';
+      const id: string = getString(item, 'id') ?? '';
+      const text: string = label.length > 0 ? label : id;
+      if (text.length > 0) { entries.push(text); }
+    }
+  }
+  return [{ kind: kind, entries: entries }];
+}
+
+/** 远端主机目录项（Host DirectoryEntry：绝对 path 由 Host 给出，客户端不拼接） */
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+  hidden: boolean;
+}
+
+/** 远端主机一层目录列表结果（对齐 Host DirectoryListing） */
+export interface RemoteDirListing {
+  ok: boolean;
+  path: string;
+  home: string;
+  crumbs: RemoteDirEntry[];
+  entries: RemoteDirEntry[];
+  truncated: boolean;
+  reason: string;
+}
+
+/** 远端新建目录/原生选择结果 */
+export interface RemoteDirResult {
+  status: string;
+  path: string;
+  reason: string;
+}
+
+/** 把 Host 目录项数组投影为强类型条目（保留 Host 给出的绝对路径） */
+function projectDirectoryEntries(raw: Object[] | undefined): RemoteDirEntry[] {
+  const out: RemoteDirEntry[] = [];
+  if (raw === undefined) { return out; }
+  for (let i = 0; i < raw.length; i++) {
+    const item: Object = raw[i];
+    const path: string = getString(item, 'path') ?? '';
+    if (path.length === 0) { continue; }
+    out.push({
+      name: getString(item, 'name') ?? path,
+      path: path,
+      hidden: getBoolean(item, 'hidden') === true
+    });
+  }
+  return out;
+}
+
 /** 工作区注册表的一行（E132：`workspace/follow` 投影） */
 export interface WorkspaceRow {
   id: string;
@@ -10391,6 +10826,8 @@ export interface WorkspaceRow {
   title: string;
   /** 该工作区记账的会话数（注册表给的是 sessionIds，这里只留数量供列表显示） */
   sessionCount: number;
+  /** 该工作区的手动会话顺序（Host 记账顺序；顶部按置顶集合再排序） */
+  sessionIds: string[];
 }
 
 /** 单个 `WorkspaceView` → 行；没有 id 就不造行（id 是删除/归档唯一的键） */
@@ -10400,11 +10837,20 @@ function projectWorkspaceRow(view: Object): WorkspaceRow | undefined {
     return undefined;
   }
   const sessionIds: Object[] | undefined = getArray(view, 'sessionIds');
+  const ids: string[] = [];
+  if (sessionIds !== undefined) {
+    for (let i = 0; i < sessionIds.length; i++) {
+      if (typeof sessionIds[i] === 'string') {
+        ids.push(sessionIds[i] as string);
+      }
+    }
+  }
   return {
     id: id,
     path: getString(view, 'path') ?? '',
     title: getString(view, 'title') ?? '',
-    sessionCount: sessionIds === undefined ? 0 : sessionIds.length
+    sessionCount: sessionIds === undefined ? 0 : sessionIds.length,
+    sessionIds: ids
   };
 }
 

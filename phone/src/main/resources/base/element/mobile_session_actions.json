@@ -117,6 +117,18 @@
     {
       "name": "mobile_session_unpin_ok",
       "value": "已取消置顶"
+    },
+    {
+      "name": "mobile_session_copy_id",
+      "value": "复制会话 ID"
+    },
+    {
+      "name": "mobile_session_id_copied",
+      "value": "已复制会话 ID"
+    },
+    {
+      "name": "mobile_session_id_copy_failed",
+      "value": "复制失败，请重试"
     }
   ]
 }

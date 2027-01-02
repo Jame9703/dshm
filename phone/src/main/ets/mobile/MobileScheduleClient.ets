@@ -1,6 +1,6 @@
 import { SessionHub } from 'appstate';
 import { getString, getNumber, getRecord, getBoolean, getArray, isRecord } from 'connection';
-import { argsFor, SCHEDULE_CATALOG, SCHEDULE_CREATE, SCHEDULE_EDIT, SCHEDULE_HISTORY } from 'dshcompat';
+import { argsFor, SCHEDULE_CATALOG, SCHEDULE_CREATE, SCHEDULE_EDIT, SCHEDULE_HISTORY, SCHEDULE_LIST, SCHEDULE_RUN, SCHEDULE_DELIVERY_LIMITS, SCHEDULE_DELETE_INACTIVE } from 'dshcompat';
 
 export interface MobileSchedule {
   id: string;
@@ -18,11 +18,36 @@ export interface MobileSchedule {
   interval: number;
   simple: boolean;
   lastDeliveredAt: string;
+  timeZone: string;
+  clock: string;
+  weekdays: number[];
+  cronExpression: string;
+  rruleText: string;
+  everySeconds: number;
+  afterSeconds: number;
+  targetKind: string;
+  targetSessionId: string;
+  deliverySessionId: string;
+  deliveryAt: string;
+  deliveryFloorEndsAt: string;
 }
 
 export interface MobileDelivery {
   scheduledAt: string;
   deliveredAt: string;
+  targetSessionId?: string;
+}
+
+/** Editable timing selector shared by create and edit. `keep` leaves stored timing untouched. */
+export interface MobileTimingDraft {
+  kind: string;
+  minutes?: number;
+  date?: string;
+  time?: string;
+  timeZone?: string;
+  weekdays?: number[];
+  expression?: string;
+  rrule?: string;
 }
 
 interface ScheduleRruleInfo {
@@ -69,6 +94,47 @@ function parseRrule(rrule: string): ScheduleRruleInfo {
   return info;
 }
 
+interface ScheduleExtra {
+  timeZone: string;
+  clock: string;
+  weekdays: number[];
+  cronExpression: string;
+  rruleText: string;
+  everySeconds: number;
+  afterSeconds: number;
+  deliverySessionId: string;
+  deliveryAt: string;
+  deliveryFloorEndsAt: string;
+}
+
+/** Parse wall-clock fields and delivery metadata shared by session and management projections. */
+function scheduleExtra(value: Record<string, Object>): ScheduleExtra {
+  const time = getString(value, 'time') ?? '';
+  const rawDays = getArray(value, 'weekdays');
+  const weekdays: number[] = [];
+  if (rawDays !== undefined) {
+    for (const day of rawDays) {
+      if (typeof day === 'number' && Number.isSafeInteger(day) && day >= 1 && day <= 7 && !weekdays.includes(day)) {
+        weekdays.push(day);
+      }
+    }
+  }
+  const lastDelivery = getRecord(value, 'lastDelivery');
+  const deliveryAt = getString(lastDelivery, 'deliveredAt') ?? '';
+  return {
+    timeZone: getString(value, 'timeZone') ?? '',
+    clock: /^[0-2][0-9]:[0-5][0-9]/.test(time) ? time.slice(0, 5) : '',
+    weekdays: weekdays,
+    cronExpression: getString(value, 'expression') ?? '',
+    rruleText: getString(value, 'rrule') ?? '',
+    everySeconds: getNumber(value, 'everySeconds') ?? 0,
+    afterSeconds: getNumber(value, 'afterSeconds') ?? 0,
+    deliverySessionId: getString(lastDelivery, 'targetSessionId') ?? '',
+    deliveryAt: Number.isFinite(Date.parse(deliveryAt)) ? deliveryAt : '',
+    deliveryFloorEndsAt: getString(value, 'deliveryFloorEndsAt') ?? ''
+  };
+}
+
 export function taskForSession(value: Object | undefined, session: string): MobileSchedule | undefined {
   if (!isRecord(value) || !session) { return undefined; }
   const target = getRecord(value, 'target');
@@ -97,12 +163,108 @@ export function taskForSession(value: Object | undefined, session: string): Mobi
   if (deliverySession === session && Number.isFinite(Date.parse(deliveredAt))) {
     lastDeliveredAt = deliveredAt;
   }
+  const extra = scheduleExtra(value);
   return {
     id: id, title: title, prompt: prompt, status: status, kind: kind, updatedAt: updatedAt,
     scheduledAt: scheduledAt, running: getBoolean(value, 'executionActive') === true,
     once: once, everyMinutes: everyMinutes, count: rule.count, frequency: rule.frequency,
-    interval: rule.interval, simple: rule.simple, lastDeliveredAt: lastDeliveredAt
+    interval: rule.interval, simple: rule.simple, lastDeliveredAt: lastDeliveredAt,
+    timeZone: extra.timeZone, clock: extra.clock, weekdays: extra.weekdays,
+    cronExpression: extra.cronExpression, rruleText: extra.rruleText,
+    everySeconds: extra.everySeconds, afterSeconds: extra.afterSeconds,
+    targetKind: 'session', targetSessionId: session,
+    deliverySessionId: extra.deliverySessionId, deliveryAt: extra.deliveryAt,
+    deliveryFloorEndsAt: extra.deliveryFloorEndsAt
   };
+}
+
+/** Host-wide task projection: accepts every stored target kind for the task manager. */
+export function taskForManager(value: Object | undefined): MobileSchedule | undefined {
+  if (!isRecord(value)) { return undefined; }
+  const target = getRecord(value, 'target');
+  const targetKind = getString(target, 'kind') ?? '';
+  if (targetKind !== 'session' && targetKind !== 'new_once' && targetKind !== 'new') { return undefined; }
+  const targetSessionId = getString(target, 'sessionId') ?? '';
+  if (targetKind === 'session' && !targetSessionId) { return undefined; }
+  const id = getString(value, 'id') ?? '';
+  const title = getString(value, 'title') ?? '';
+  const prompt = getString(value, 'prompt') ?? '';
+  const status = getString(value, 'status') ?? '';
+  const kind = getString(value, 'kind') ?? '';
+  const updatedAt = getString(value, 'updatedAt') ?? '';
+  const scheduledAt = getString(value, 'scheduledAt') ?? '';
+  if (!id || id.length > 512 || !title || !prompt || !Number.isFinite(Date.parse(scheduledAt)) ||
+    (status !== 'active' && status !== 'paused' && status !== 'ended')) { return undefined; }
+  const rrule = getString(value, 'rrule') ?? '';
+  const rule = parseRrule(kind === 'rrule' ? rrule : '');
+  const everySeconds = getNumber(value, 'everySeconds');
+  const once = kind === 'after' || kind === 'at' || (kind === 'rrule' && rule.once);
+  let everyMinutes = 0;
+  if (kind === 'every' && everySeconds !== undefined && Number.isSafeInteger(everySeconds) && everySeconds > 0 && everySeconds % 60 === 0) {
+    everyMinutes = everySeconds / 60;
+  }
+  const extra = scheduleExtra(value);
+  return {
+    id: id, title: title, prompt: prompt, status: status, kind: kind, updatedAt: updatedAt,
+    scheduledAt: scheduledAt, running: getBoolean(value, 'executionActive') === true,
+    once: once, everyMinutes: everyMinutes, count: rule.count, frequency: rule.frequency,
+    interval: rule.interval, simple: rule.simple,
+    lastDeliveredAt: extra.deliverySessionId === targetSessionId ? extra.deliveryAt : '',
+    timeZone: extra.timeZone, clock: extra.clock, weekdays: extra.weekdays,
+    cronExpression: extra.cronExpression, rruleText: extra.rruleText,
+    everySeconds: extra.everySeconds, afterSeconds: extra.afterSeconds,
+    targetKind: targetKind, targetSessionId: targetSessionId,
+    deliverySessionId: extra.deliverySessionId, deliveryAt: extra.deliveryAt,
+    deliveryFloorEndsAt: extra.deliveryFloorEndsAt
+  };
+}
+
+/** Build a typed timing selector from the guided editor draft; undefined rejects invalid input. */
+export function timingFromDraft(draft: MobileTimingDraft): Record<string, Object> | undefined {
+  const kind = draft.kind;
+  const zone = (draft.timeZone ?? '').trim();
+  const clock = (draft.time ?? '').trim();
+  const clockOk = /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(clock);
+  if (kind === 'after' || kind === 'every') {
+    const minutes = draft.minutes === undefined ? 0 : draft.minutes;
+    if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) { return undefined; }
+    if (kind === 'after') { return { 'kind': 'after', 'after_seconds': minutes * 60 }; }
+    return { 'kind': 'every', 'every_seconds': minutes * 60 };
+  }
+  if (kind === 'at') {
+    const date = (draft.date ?? '').trim();
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date) || !clockOk || !zone) { return undefined; }
+    const at: Record<string, Object> = { 'date': date, 'time': clock + ':00', 'time_zone': zone };
+    return { 'kind': 'at', 'at': at };
+  }
+  if (kind === 'daily') {
+    if (!clockOk || !zone) { return undefined; }
+    const daily: Record<string, Object> = { 'time': clock + ':00', 'time_zone': zone };
+    return { 'kind': 'daily', 'daily': daily };
+  }
+  if (kind === 'weekly') {
+    const raw = draft.weekdays ?? [];
+    const days: number[] = [];
+    for (const day of raw) {
+      if (Number.isSafeInteger(day) && day >= 1 && day <= 7 && !days.includes(day)) { days.push(day); }
+    }
+    days.sort((a: number, b: number): number => a - b);
+    if (!clockOk || !zone || days.length === 0) { return undefined; }
+    const weekly: Record<string, Object> = { 'time': clock + ':00', 'time_zone': zone, 'weekdays': days };
+    return { 'kind': 'weekly', 'weekly': weekly };
+  }
+  if (kind === 'cron') {
+    const expression = (draft.expression ?? '').trim();
+    if (!expression || !zone) { return undefined; }
+    const cron: Record<string, Object> = { 'expression': expression, 'time_zone': zone };
+    return { 'kind': 'cron', 'cron': cron };
+  }
+  if (kind === 'rrule') {
+    const rrule = (draft.rrule ?? '').trim();
+    if (!rrule.startsWith('DTSTART')) { return undefined; }
+    return { 'kind': 'rrule', 'rrule': rrule };
+  }
+  return undefined;
 }
 
 // Decode only attributed host messages. Unknown formats keep their full original text.
@@ -151,6 +313,8 @@ export function scheduleNotice(body: string): string {
 /** One panel, one connection. Never repeat a write after an ambiguous response. */
 export class MobileScheduleClient {
   createdId: string = '';
+  createdTask: MobileSchedule | undefined = undefined;
+  deliveryLimitSeconds: number = -1;
   private readonly hub: SessionHub = SessionHub.shared();
   private readonly conn = this.hub.terminalConnection();
   private readonly session: string;
@@ -172,6 +336,18 @@ export class MobileScheduleClient {
     const snap = this.hub.snapshot();
     return snap.connected && snap.selectedSessionId === this.session && !snap.subagentParentId &&
       !snap.subagentReadOnly && !snap.archivedSessionIds.includes(this.session);
+  }
+
+  /** Keep session-scoped validation strict while allowing Host-wide manager tasks. */
+  private adopt(value: Object | undefined, model: MobileSchedule): MobileSchedule | undefined {
+    if (model.targetKind === 'session' && model.targetSessionId === this.session) {
+      return taskForSession(value, this.session);
+    }
+    const parsed = taskForManager(value);
+    if (!parsed || parsed.targetKind !== model.targetKind || parsed.targetSessionId !== model.targetSessionId) {
+      return undefined;
+    }
+    return parsed;
   }
 
   private async call(method: string, body: Record<string, Object>): Promise<Object | undefined> {
@@ -246,7 +422,7 @@ export class MobileScheduleClient {
       const result = await this.call(SCHEDULE_EDIT, body);
       if (!result || getString(result, 'id') !== task.id) { return false; }
       if (action === 'delete') { return getBoolean(result, 'deleted') === true; }
-      const revised = taskForSession(result, this.session);
+      const revised = this.adopt(result, task);
       return revised !== undefined && revised.status === (action === 'pause' ? 'paused' : 'active');
     } finally {
       this.writing = false;
@@ -278,7 +454,7 @@ export class MobileScheduleClient {
     try {
       const result = await this.call(SCHEDULE_EDIT, body);
       if (!result || getString(result, 'id') !== task.id) { return false; }
-      const revised = taskForSession(result, this.session);
+      const revised = this.adopt(result, task);
       if (!revised || revised.title !== nextTitle || revised.prompt !== nextPrompt ||
         (task.status === 'paused' && revised.status !== 'paused')) { return false; }
       if (mode === 'every') { return revised.everyMinutes === minutes; }
@@ -288,6 +464,152 @@ export class MobileScheduleClient {
       this.writing = false;
       this.known.delete(task.id);
     }
+  }
+
+  /** Host-wide task page: `all` / `active` / `inactive`, newest host order preserved. */
+  async listAll(scope: string): Promise<MobileSchedule[] | undefined> {
+    if (this.writing || !this.current()) { return undefined; }
+    if (scope !== 'all' && scope !== 'active' && scope !== 'inactive') { return undefined; }
+    const token = ++this.revision;
+    this.known.clear();
+    const body: Record<string, Object> = { 'limit': 200 };
+    if (scope === 'active') { body['active'] = true; }
+    if (scope === 'inactive') { body['active'] = false; }
+    const value = await this.call(SCHEDULE_LIST, body);
+    if (token !== this.revision || !isRecord(value)) { return undefined; }
+    const items = getArray(value, 'items');
+    if (items === undefined) { return undefined; }
+    const rows: MobileSchedule[] = [];
+    for (const row of items) {
+      const task = taskForManager(row);
+      if (task && !this.known.has(task.id)) {
+        this.known.set(task.id, task);
+        rows.push(task);
+      }
+    }
+    return rows;
+  }
+
+  /** Create with a guided timing selector and an explicit Host-wide delivery target. */
+  async createTimed(title: string, prompt: string, draft: MobileTimingDraft, targetKind: string = 'session'): Promise<boolean> {
+    if (this.writing || !this.current() || !title.trim() || !prompt.trim() ||
+      title.trim().length > 120) { return false; }
+    if (targetKind !== 'session' && targetKind !== 'new_once' && targetKind !== 'new') { return false; }
+    const timing = timingFromDraft(draft);
+    if (timing === undefined) { return false; }
+    const target: Record<string, Object> = targetKind === 'session'
+      ? { 'kind': 'session', 'sessionId': this.session } : { 'kind': targetKind };
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_CREATE, {
+        'title': title.trim(), 'prompt': prompt.trim(), 'timing': timing, 'target': target
+      });
+      const created = taskForManager(result);
+      if (!created || created.title !== title.trim() || created.prompt !== prompt.trim() ||
+        created.targetKind !== targetKind || created.kind !== draft.kind) { return false; }
+      if (targetKind === 'session' && created.targetSessionId !== this.session) { return false; }
+      this.createdId = created.id;
+      this.createdTask = created;
+      this.known.set(created.id, created);
+      return true;
+    } finally { this.writing = false; }
+  }
+
+  /** Edit text together with an optional guided timing change; `keep`/undefined never sends timing. */
+  async editTimed(task: MobileSchedule, title: string, prompt: string, draft: MobileTimingDraft | undefined): Promise<boolean> {
+    const nextTitle = title.trim();
+    const nextPrompt = prompt.trim();
+    if (this.writing || !this.current() || this.known.get(task.id) !== task ||
+      !Number.isFinite(Date.parse(task.updatedAt)) || task.running || !nextTitle || !nextPrompt) { return false; }
+    const patch: Record<string, Object> = { 'title': nextTitle, 'prompt': nextPrompt };
+    let nextKind = '';
+    if (draft !== undefined && draft.kind !== 'keep') {
+      const timing = timingFromDraft(draft);
+      if (timing === undefined) { return false; }
+      patch['timing'] = timing;
+      nextKind = draft.kind;
+    }
+    const body: Record<string, Object> = {
+      'id': task.id, 'action': 'update', 'patch': patch, 'expectedUpdatedAt': task.updatedAt
+    };
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_EDIT, body);
+      if (!result || getString(result, 'id') !== task.id) { return false; }
+      const revised = this.adopt(result, task);
+      if (!revised || revised.title !== nextTitle || revised.prompt !== nextPrompt ||
+        (task.status === 'paused' && revised.status !== 'paused')) { return false; }
+      if (nextKind.length > 0) { return revised.kind === nextKind; }
+      return revised.kind === task.kind;
+    } finally {
+      this.writing = false;
+      this.known.delete(task.id);
+    }
+  }
+
+  /** Manual run of a known task; distinguishes queued, pending-slot and failure. */
+  async run(task: MobileSchedule): Promise<string | undefined> {
+    if (this.writing || !this.current() || this.known.get(task.id) !== task || task.status === 'ended') {
+      return undefined;
+    }
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_RUN, { 'id': task.id });
+      if (!isRecord(result) || getString(result, 'id') !== task.id) { return 'failed'; }
+      const code = getString(result, 'code') ?? '';
+      if (code === 'schedule_execution_pending') { return 'pending'; }
+      if (code === 'schedule_not_found') { return 'missing'; }
+      return this.adopt(result, task) !== undefined ? 'queued' : 'failed';
+    } finally { this.writing = false; }
+  }
+
+  /** Read the Host's minimum interval between new-session deliveries. */
+  async loadDeliveryLimits(): Promise<number | undefined> {
+    if (this.writing || !this.current()) { return undefined; }
+    const value = await this.call(SCHEDULE_DELIVERY_LIMITS, {});
+    if (!isRecord(value)) { return undefined; }
+    const interval = getNumber(value, 'newSessionIntervalSeconds');
+    if (interval === undefined || !Number.isSafeInteger(interval) || interval < 0) { return undefined; }
+    this.deliveryLimitSeconds = interval;
+    return interval;
+  }
+
+  /** Remove every ended Host task; returns the removed count or undefined on failure. */
+  async deleteInactive(): Promise<number | undefined> {
+    if (this.writing || !this.current()) { return undefined; }
+    this.writing = true;
+    this.revision++;
+    try {
+      const result = await this.call(SCHEDULE_DELETE_INACTIVE, {});
+      if (!isRecord(result)) { return undefined; }
+      const count = getNumber(result, 'deleted');
+      if (count === undefined || !Number.isSafeInteger(count) || count < 0) { return undefined; }
+      this.known.clear();
+      return count;
+    } finally { this.writing = false; }
+  }
+
+  /** Task-manager delivery history: keeps every target session for cross-session jumping. */
+  async historyAll(task: MobileSchedule): Promise<MobileDelivery[] | undefined> {
+    if (this.writing || !this.current() || this.known.get(task.id) !== task) { return undefined; }
+    const token = this.revision;
+    const value = await this.call(SCHEDULE_HISTORY, { 'id': task.id, 'limit': 20 });
+    if (token !== this.revision || !value || getString(value, 'id') !== task.id) { return undefined; }
+    const records = getArray(value, 'records');
+    if (records === undefined) { return undefined; }
+    const output: MobileDelivery[] = [];
+    for (const row of records) {
+      const targetSessionId = getString(row, 'targetSessionId') ?? '';
+      const scheduledAt = getString(row, 'scheduledAt') ?? '';
+      const deliveredAt = getString(row, 'deliveredAt') ?? '';
+      if (!targetSessionId || !Number.isFinite(Date.parse(scheduledAt)) ||
+        !Number.isFinite(Date.parse(deliveredAt))) { continue; }
+      output.push({ scheduledAt: scheduledAt, deliveredAt: deliveredAt, targetSessionId: targetSessionId });
+    }
+    return output;
   }
 
   async history(task: MobileSchedule): Promise<MobileDelivery[] | undefined> {

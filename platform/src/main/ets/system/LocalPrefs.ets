@@ -61,6 +61,8 @@ const PREF_KEY_UI_STYLE_POLICY: string = 'uiStylePolicyVersion';
 const PREF_KEY_ACTIVE_HOST: string = 'activeHost';
 /** 启动缓存：默认模型 / 默认工作空间 / 默认权限（JSON，见 MobileDefaultsCache） */
 const PREF_KEY_MOBILE_DEFAULTS_CACHE: string = 'mobileDefaultsCache';
+/** 手机会话列表视图偏好（分组方式/排序方式），JSON 字符串 */
+const PREF_KEY_SESSION_VIEW: string = 'mobileSessionViewPrefs';
 /** 语音伴随悬浮条播报音色：female / male / online（2026-12-22） */
 const PREF_KEY_COMPANION_VOICE: string = 'companionVoice';
 /** 语音伴随悬浮条背景透明度百分比（35-100，2026-12-22） */
@@ -462,6 +464,41 @@ export class LocalPrefs {
     } catch (err) {
       const e = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'saveUiStyle failed: %{public}s', e.message);
+      return false;
+    }
+  }
+
+  /** 读取手机会话列表视图偏好（未保存或失败返回空串） */
+  async loadSessionViewPrefs(): Promise<string> {
+    if (this.store === undefined) {
+      return '';
+    }
+    try {
+      const present: boolean = await this.store.has(PREF_KEY_SESSION_VIEW);
+      if (!present) {
+        return '';
+      }
+      const raw: preferences.ValueType = await this.store.get(PREF_KEY_SESSION_VIEW, '');
+      return typeof raw === 'string' ? raw : '';
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'loadSessionViewPrefs failed: %{public}s', e.message);
+      return '';
+    }
+  }
+
+  /** 保存手机会话列表视图偏好 */
+  async saveSessionViewPrefs(value: string): Promise<boolean> {
+    if (this.store === undefined) {
+      return false;
+    }
+    try {
+      await this.store.put(PREF_KEY_SESSION_VIEW, value);
+      await this.store.flush();
+      return true;
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'saveSessionViewPrefs failed: %{public}s', e.message);
       return false;
     }
   }

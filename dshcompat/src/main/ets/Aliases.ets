@@ -107,6 +107,11 @@ export const SCHEDULE_CATALOG: string = 'schedule/catalog';
 export const SCHEDULE_CREATE: string = 'schedule/create';
 export const SCHEDULE_EDIT: string = 'schedule/edit';
 export const SCHEDULE_HISTORY: string = 'schedule/history';
+export const SCHEDULE_DELIVERY_LIMITS: string = 'schedule/deliveryLimits';
+export const SCHEDULE_VIEW: string = 'schedule/view';
+export const SCHEDULE_LIST: string = 'schedule/list';
+export const SCHEDULE_RUN: string = 'schedule/run';
+export const SCHEDULE_DELETE_INACTIVE: string = 'schedule/deleteInactive';
 /** 会话轨迹流（**流式**，必须走 mux 载体） */
 export const SESSION_FOLLOW_ENDPOINT: string = 'session/follow';
 /** 审批/提问控制流（**流式**） */
@@ -208,6 +213,20 @@ export const WORKSPACE_UNARCHIVE_SESSION_ENDPOINT: string = 'workspace/unarchive
 /** 请求 { sessionId }，响应是注册表完整的置顶顺序，最近置顶的在前。 */
 export const WORKSPACE_PIN_SESSION_ENDPOINT: string = 'workspace/pinSession';
 export const WORKSPACE_UNPIN_SESSION_ENDPOINT: string = 'workspace/unpinSession';
+/** 重命名工作区登记（请求 `{workspaceId, title}`，回复 `{workspace}`） */
+export const WORKSPACE_RENAME_ENDPOINT: string = 'workspace/rename';
+/** 一次归档一个工作区的全部会话（请求 `{workspaceId}`，回复 `{archivedSessionIds, newlyArchivedSessionIds}`） */
+export const WORKSPACE_ARCHIVE_ALL_SESSIONS_ENDPOINT: string = 'workspace/archiveAllSessions';
+/** 重排工作区登记顺序（请求 `{workspaceId, beforeWorkspaceId?}`，回复 `{workspaceIds}`） */
+export const WORKSPACE_INSERT_BEFORE_ENDPOINT: string = 'workspace/insertBefore';
+/** 重排某个工作区内的会话顺序（请求 `{workspaceId, sessionId, beforeSessionId?}`，回复 `{workspace}`） */
+export const WORKSPACE_INSERT_SESSION_BEFORE_ENDPOINT: string = 'workspace/insertSessionBefore';
+/** Host 目录浏览：列出某一层目录（具名参数 `path` 可省略，省略表示 Host 主目录） */
+export const DIRECTORY_PICKER_LIST_ENDPOINT: string = 'directoryPicker/list';
+/** Host 目录浏览：在已有父目录下创建子目录（具名参数 `path`, `name`） */
+export const DIRECTORY_PICKER_CREATE_ENDPOINT: string = 'directoryPicker/createDirectory';
+/** Host 目录选择：在 Host 所在机器的桌面上打开系统目录选择器（无参） */
+export const DIRECTORY_PICKER_PICK_ENDPOINT: string = 'directoryPicker/pick';
 
 /**
  * 技能清单（E135）。请求 `{request:{scope?}}`（REQUEST 形态），回复为技能摘要列表。
