@@ -17,6 +17,8 @@ import { MobileSheetActions } from './MobileSheetActions';
 import { MobileRetryPolicy } from './MobileRetryPolicy';
 import { MobileSubagentPolicy } from './MobileSubagentPolicy';
 import { MobileWebSearchSettings } from './MobileWebSearchSettings';
+import { MobileReadAloudSettings } from './MobileReadAloudSettings';
+import { readStoredReadAloudVoice, writeStoredReadAloudVoice } from './MobileReadAloudStore';
 import { parseMobileGoalRound } from './MobileGoalRound';
 import type { MobileGoalRound } from './MobileGoalRound';
 import { fileArtwork } from './MobileFileArtwork';
@@ -126,6 +128,12 @@ import {
   webSettingsPlanCount,
   webSettingsProblem,
   webSettingsSummary,
+  READ_ALOUD_DEFAULT_VOICE,
+  READ_ALOUD_SAMPLE_TEXT,
+  effectiveReadAloudVoice,
+  readAloudSelectionProblem,
+  readAloudVoiceLabel,
+  storedReadAloudVoice,
   SubagentRowState,
   Speaker,
   isDocumentAttachment,
@@ -1662,8 +1670,13 @@ export struct MobileShell {
   @State private deviceNote: string = '';
   @State private deviceBusy: boolean = false;
   @State private deviceDiscovering: boolean = false;
-  /** 设备控制子页：'' 主列表 | headset 耳机语音 | wireless 无线调试 */
+  /** 设备控制子页：'' 主列表 | headset 耳机语音 | wireless 无线调试 | readaloud 朗读服务 */
   @State private devicePage: string = '';
+  /** 朗读服务：当前保存的系统音色、TextReader 能力与试听状态（偏好只存本机） */
+  @State private readAloudVoice: string = READ_ALOUD_DEFAULT_VOICE;
+  @State private readAloudTextReader: boolean = false;
+  @State private readAloudPreviewing: boolean = false;
+  private readAloudPreviewCallback: ((state: string) => void) | undefined = undefined;
   /** 鸿蒙特性（悬浮球/隐私/云同步/后台继续任务） */
   @State private backgroundTransferEnabled: boolean = true;
   @State private floatingEnabled: boolean = false;
@@ -2073,6 +2086,8 @@ export struct MobileShell {
     this.materialSupported = immersiveMaterialSupported();
     BackgroundTransfer.init();
     this.backgroundTransferEnabled = BackgroundTransfer.enabled();
+    this.readAloudTextReader = this.readAloud.supportsTextReader();
+    this.initReadAloudVoice();
     this.syncRootKeyboardOpen();
     this.bindComposerHost();
     this.openMobileDraftStore();
@@ -4050,8 +4065,95 @@ export struct MobileShell {
     if (this.deviceBusy || this.deviceDiscovering) {
       return;
     }
+    this.stopReadAloudPreview();
     this.devicePage = '';
     this.deviceNote = '';
+  }
+
+  /** 启动时恢复本机朗读音色偏好，并同步给系统朗读引擎（online 等不可用值按离线女声）。 */
+  private initReadAloudVoice(): void {
+    let stored: string = READ_ALOUD_DEFAULT_VOICE;
+    try {
+      stored = readStoredReadAloudVoice(getContext(this));
+    } catch (_err) {
+      stored = READ_ALOUD_DEFAULT_VOICE;
+    }
+    this.readAloudVoice = stored;
+    const effective: string = effectiveReadAloudVoice(stored);
+    try {
+      this.readAloud.setVoice(effective).catch((_err: Object) => {});
+    } catch (_err) {
+      /* 引擎尚未初始化时忽略，下次切换音色会重新应用。 */
+    }
+  }
+
+  /**
+   * 切换并保存系统朗读音色：先让系统引擎接受（moss 可能触发系统语音包下载），
+   * 成功后写本地偏好；失败返回可读原因并保留原音色。
+   */
+  private async applyReadAloudVoice(voice: string): Promise<string> {
+    const problem: string = readAloudSelectionProblem(voice);
+    if (problem.length > 0) {
+      return problem;
+    }
+    const effective: string = effectiveReadAloudVoice(voice);
+    let ok: boolean = false;
+    try {
+      ok = await this.readAloud.setVoice(effective);
+    } catch (_err) {
+      return `切换音色失败：系统朗读引擎不可用（${readAloudVoiceLabel(voice)}）。`;
+    }
+    if (!ok) {
+      return effective === 'moss'
+        ? '系统语音包下载失败或当前不可用，已保留原音色。'
+        : `系统朗读引擎拒绝了「${readAloudVoiceLabel(voice)}」，已保留原音色。`;
+    }
+    this.stopReadAloudPreview();
+    this.readAloudVoice = effective;
+    let saved: boolean = false;
+    try {
+      saved = await writeStoredReadAloudVoice(getContext(this), effective);
+    } catch (_err) {
+      saved = false;
+    }
+    if (!saved) {
+      return '音色已临时切换，但保存到本机失败：重启后会恢复上次保存的音色。';
+    }
+    return '';
+  }
+
+  /** 试听当前音色：用固定示例句播报，不读取会话；再次点击或切走时停止。 */
+  private toggleReadAloudPreview(): void {
+    if (this.readAloudPreviewing) {
+      this.stopReadAloudPreview();
+      return;
+    }
+    this.stopReadAloud();
+    const callback = (state: string): void => {
+      if (this.readAloudPreviewCallback !== callback) { return; }
+      if (state === 'playing' || state === 'paused') { return; }
+      this.readAloudPreviewCallback = undefined;
+      this.readAloudPreviewing = false;
+    };
+    this.readAloudPreviewCallback = callback;
+    this.readAloudPreviewing = true;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (!ctx) { callback('failed'); return; }
+      const outcome = this.readAloud.start(ctx, READ_ALOUD_SAMPLE_TEXT, false, callback);
+      if (outcome === 'unavailable' || outcome === 'empty') { callback('failed'); }
+    } catch (_err) {
+      callback('failed');
+    }
+  }
+
+  private stopReadAloudPreview(): void {
+    const callback = this.readAloudPreviewCallback;
+    this.readAloudPreviewCallback = undefined;
+    this.readAloudPreviewing = false;
+    if (callback) {
+      try { this.readAloud.stop(callback); } catch (_err) { /* 引擎可能已释放 */ }
+    }
   }
 
   private openDeviceControlSheet(): void {
@@ -10433,7 +10535,10 @@ export struct MobileShell {
       if (this.devicePage === 'wireless') {
         return '通过无线调试授权操作本机';
       }
-      return '选择耳机语音或无线调试';
+      if (this.devicePage === 'readaloud') {
+        return '系统离线语音的音色、语言与试听';
+      }
+      return '选择朗读服务、耳机语音或无线调试';
     }
     if (this.sheet === 'harmony') {
       if (this.harmonyPage === 'floating') {
@@ -32680,6 +32785,7 @@ export struct MobileShell {
     Scroll() {
       Column({ space: 12 }) {
         Column() {
+          this.DeviceMethodRow('朗读服务', 'readaloud', false)
           this.DeviceMethodRow('耳机语音', 'headset', false)
           this.DeviceMethodRow('无线调试', 'wireless', true)
         }
@@ -32763,6 +32869,18 @@ export struct MobileShell {
           .opacity(this.sheetReveal ? 1 : 0)
           .translate({ y: this.sheetReveal ? 0 : 12 })
           .animation({ duration: 380, delay: 40, curve: curves.springMotion(0.36, 0.86) })
+        } else if (this.devicePage === 'readaloud') {
+          Column() {
+            MobileReadAloudSettings({
+              currentVoice: this.readAloudVoice,
+              previewing: this.readAloudPreviewing,
+              textReaderAvailable: this.readAloudTextReader,
+              applyVoice: (voice: string): Promise<string> => this.applyReadAloudVoice(voice),
+              togglePreview: (): void => { this.toggleReadAloudPreview(); }
+            })
+          }
+          .width('100%')
+          .padding({ left: 4, right: 4, top: 4, bottom: 8 })
         } else {
           Column({ space: 14 }) {
             Text('无线调试')
@@ -32949,6 +33067,20 @@ export struct MobileShell {
           .onClick(() => {
             toggleHeadsetVoice(!headsetVoiceEnabled(this.headsetVoiceStatus));
           })
+      } else if (this.devicePage === 'readaloud') {
+        Button() {
+          Text(this.readAloudPreviewing ? '停止试听' : '试听当前音色')
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+          .height(50)
+          .width('100%')
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .enabled(!this.deviceBusy)
+          .onClick(() => { this.toggleReadAloudPreview(); })
       } else {
         Button() {
           Text('刷新状态')

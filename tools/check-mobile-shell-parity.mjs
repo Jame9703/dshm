@@ -125,6 +125,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileRetryPolicy.ets',
   'mobile/MobileSubagentPolicy.ets',
   'mobile/MobileWebSearchSettings.ets',
+  'mobile/MobileReadAloudSettings.ets',
+  'mobile/MobileReadAloudStore.ets',
   'mobile/MobileFileArtwork.ets',
   'mobile/MobileHelpers.ets',
   'mobile/MobileHistoryImage.ets',

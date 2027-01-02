@@ -297,6 +297,27 @@ export {
   parseWebInt
 } from './model/WebSearchSettings';
 export type { WebSettingsView, WebSettingsPlan } from './model/WebSearchSettings';
+// 朗读服务选项（C05：系统离线语音音色/语言/可用状态/试听文案与系统-云边界说明；零运行时依赖可单测）
+export {
+  READ_ALOUD_DEFAULT_VOICE,
+  READ_ALOUD_LANGUAGE,
+  READ_ALOUD_SAMPLE_TEXT,
+  READ_ALOUD_VOICES,
+  storedReadAloudVoice,
+  effectiveReadAloudVoice,
+  readAloudVoiceOption,
+  readAloudVoiceLabel,
+  readAloudVoiceDetail,
+  readAloudVoiceAvailable,
+  readAloudVoiceNeedsDownload,
+  readAloudSelectionProblem,
+  readAloudVoiceNotice,
+  readAloudStatusLine,
+  readAloudLanguageLine,
+  readAloudServiceNote,
+  readAloudVoiceSummary
+} from './model/ReadAloudOptions';
+export type { ReadAloudVoiceOption } from './model/ReadAloudOptions';
 // 模型提供方重试策略（纯投影 + 校验，零依赖可单测）
 export { projectRetryTargets, validRetryPolicy } from './model/ModelRetry';
 export type { RetryBackoff, RetryPolicy, RetryTarget } from './model/ModelRetry';

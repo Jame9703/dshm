@@ -319,7 +319,7 @@ if (process.argv.includes('--self-test')) {
   }
   const shellMutations = [
     ['this.readCallback !== callback ||', ''],
-    ['try { this.readAloud.stop(callback); }', 'try { this.readAloud.stop(); }'],
+    ['try { this.readAloud.stop(callback); } catch (_err) { /* The engine may have been released. */ }', 'try { this.readAloud.stop(); } catch (_err) { /* The engine may have been released. */ }'],
     ["this.readingPhase = 'loading';", ''],
     ['this.stopReadAloud();\n    this.cancelEffortAutoSave();', 'this.cancelEffortAutoSave();']
   ];
