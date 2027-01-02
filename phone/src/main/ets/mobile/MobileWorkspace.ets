@@ -35,9 +35,19 @@ function flattenVisible(nodes: FileNode[], depth: number, result: FileTreeRow[])
   }
 }
 
-function visibleFiles(rows: FileTreeRow[], query: string, exclusions: string[] = [], hidden: boolean = true): FileTreeRow[] {
+function hiddenEntry(path: string): boolean {
+  return path.startsWith('.') || path.includes('/.');
+}
+
+function visibleFiles(rows: FileTreeRow[], query: string, exclusions: string[] = [], hidden: boolean = true,
+  focus: string = ''): FileTreeRow[] {
   const key: string = query.trim().toLowerCase();
-  if (!key) { return rows; }
+  if (!key) {
+    // A message can explicitly reveal a hidden file without exposing its siblings.
+    if (hidden) { return rows; }
+    return rows.filter((row: FileTreeRow): boolean => !hiddenEntry(row.node.path) ||
+      row.node.path === focus || focus.startsWith(row.node.path + '/'));
+  }
   // 主机搜索失败时也要尊重用户排除项。仅过滤已展开的树，不扫描磁盘。
   const ignored = new Set<string>(exclusions);
   return rows.filter((row: FileTreeRow): boolean => {
@@ -106,6 +116,7 @@ export struct MobileWorkspaceBrowser {
   @State private filter: string = '';
   @State private shown: number = 0;
   @State private includeHidden: boolean = false;
+  @State private hiddenInTree: boolean = false;
   @State private respectGitignore: boolean = true;
   @State private searching: boolean = false;
   @State private searchFailed: boolean = false;
@@ -297,7 +308,11 @@ export struct MobileWorkspaceBrowser {
   }
 
   private applyTree(reset: boolean): void {
-    const items: FileTreeRow[] = this.searching ? [] : visibleFiles(this.all, this.filter, this.enabledPaths(), this.includeHidden);
+    const items: FileTreeRow[] = this.searching ? [] : visibleFiles(this.all, this.filter, this.enabledPaths(), this.includeHidden, this.focusPath);
+    if (!this.filter.trim()) {
+      this.hiddenInTree = this.includeHidden ? this.all.some((row: FileTreeRow): boolean => hiddenEntry(row.node.path)) :
+        items.length < this.all.length;
+    }
     this.rows.setData(items);
     this.shown = items.length;
     if (items.length === 0) {
@@ -343,6 +358,8 @@ export struct MobileWorkspaceBrowser {
     this.saveOptions();
     if (this.filter.trim().length > 0) {
       this.startSearch(0);
+    } else {
+      this.applyTree(false);
     }
   }
 
@@ -406,6 +423,38 @@ export struct MobileWorkspaceBrowser {
     this.reloadTree(true);
   }
 
+  private fileHit(name: string): number {
+    const key = this.filter.trim().toLowerCase();
+    if (!key) { return -1; }
+    const lower = name.toLowerCase();
+    return lower.length === name.length ? lower.indexOf(key) : -1;
+  }
+
+  private fileParent(path: string): string {
+    const end = path.lastIndexOf('/');
+    return end > 0 ? path.slice(0, end) : '';
+  }
+
+  @Builder
+  FileName(row: FileTreeRow, start: number, length: number) {
+    Text() {
+      if (start >= 0) {
+        Span(row.node.name.slice(0, start))
+        Span(row.node.name.slice(start, start + length))
+          .fontColor(Light.ACCENT).fontWeight(FontWeight.Bold)
+          .textBackgroundStyle({ color: Light.ACCENT_SOFT, radius: 4 })
+        Span(row.node.name.slice(start + length))
+      } else {
+        Span(row.node.name)
+      }
+    }
+    .fontSize(14)
+    .fontWeight(this.focusPath === row.node.path ? FontWeight.Medium : FontWeight.Regular)
+    .fontColor(this.focusPath === row.node.path ? Light.ACCENT : Light.TEXT)
+    .maxLines(2)
+    .textOverflow({ overflow: TextOverflow.Ellipsis })
+  }
+
   @Builder
   FileRow(row: FileTreeRow) {
     Row({ space: 10 }) {
@@ -420,14 +469,9 @@ export struct MobileWorkspaceBrowser {
       }
       Image(fileArtwork(row.node.name, row.node.kind === NodeKind.DIRECTORY)).width(21).height(21)
       Column({ space: 2 }) {
-        Text(row.node.name)
-          .fontSize(14)
-          .fontWeight(this.focusPath === row.node.path ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.focusPath === row.node.path ? Light.ACCENT : Light.TEXT)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if ((this.filter || this.resultMode) && row.depth > 0) {
-          Text(row.node.path)
+        this.FileName(row, this.fileHit(row.node.name), this.filter.trim().toLowerCase().length)
+        if ((this.filter || this.resultMode) && this.fileParent(row.node.path)) {
+          Text(this.fileParent(row.node.path))
             .fontSize(11)
             .fontColor(Light.TEXT_TERTIARY)
             .maxLines(1)
@@ -493,7 +537,7 @@ export struct MobileWorkspaceBrowser {
           .onClick((): void => { this.onRules(); })
       }
       .width('100%')
-      if (this.filter.trim().length > 0) {
+      if (this.filter.trim().length > 0 || this.hiddenInTree) {
         Row({ space: 8 }) {
           Button($r('app.string.mobile_files_search_hidden'))
             .height(30)
@@ -505,16 +549,18 @@ export struct MobileWorkspaceBrowser {
             .focusOnTouch(false)
             .accessibilityChecked(this.includeHidden)
             .onClick((): void => { this.toggleHidden(); })
-          Button($r('app.string.mobile_files_search_gitignore'))
-            .height(30)
-            .fontSize(12)
-            .padding({ left: 12, right: 12 })
-            .fontColor(this.respectGitignore ? Light.ACCENT : Light.TEXT_SECONDARY)
-            .backgroundColor(this.respectGitignore ? Light.ACCENT_SOFT : Light.PRESS_BG)
-            .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-            .focusOnTouch(false)
-            .accessibilityChecked(this.respectGitignore)
-            .onClick((): void => { this.toggleGitignore(); })
+          if (this.filter.trim()) {
+            Button($r('app.string.mobile_files_search_gitignore'))
+              .height(30)
+              .fontSize(12)
+              .padding({ left: 12, right: 12 })
+              .fontColor(this.respectGitignore ? Light.ACCENT : Light.TEXT_SECONDARY)
+              .backgroundColor(this.respectGitignore ? Light.ACCENT_SOFT : Light.PRESS_BG)
+              .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+              .focusOnTouch(false)
+              .accessibilityChecked(this.respectGitignore)
+              .onClick((): void => { this.toggleGitignore(); })
+          }
           if (this.resultMode) {
             Text($r('app.string.mobile_files_search_count', this.shown))
               .fontSize(12)
@@ -578,14 +624,15 @@ export struct MobileWorkspaceBrowser {
               this.FileRow(row)
             }
           }, (row: FileTreeRow): string => JSON.stringify([row.node.path, row.node.kind, row.node.loaded,
-            row.node.size, row.node.deliverable, row.depth, this.filter.length > 0, this.resultMode]))
+            row.node.size, row.node.deliverable, row.depth, this.filter.trim(), this.resultMode]))
         }
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
         .cachedCount(3)
       } else if (!this.loading && !this.searching && !this.error) {
-        Text(this.filter.trim().length > 0 ? $r('app.string.mobile_files_search_empty') : $r('app.string.mobile_files_empty'))
+        Text(this.filter.trim().length > 0 ? $r('app.string.mobile_files_search_empty') :
+          this.hiddenInTree && !this.includeHidden ? $r('app.string.mobile_files_only_hidden') : $r('app.string.mobile_files_empty'))
           .fontSize(14)
           .fontColor(Light.TEXT_SECONDARY)
           .layoutWeight(1)

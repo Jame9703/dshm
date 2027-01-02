@@ -597,7 +597,7 @@ async function checkWorkspaceBrowser(source) {
   const depths = rows => Array.from(rows, row => row.depth);
   const privateNames = ['cancelSearch', 'clearSearch', 'onOwner', 'restoreOptions','saveOptions','rulesHandler','enabledPaths', 'onListing', 'onFocusPath', 'reloadTree',
     'onFilterChange', 'startSearch', 'requestSearch', 'acceptWorkspaceSearch', 'applyTree', 'applyResults',
-    'toggleHidden', 'toggleGitignore', 'refresh', 'chooseRow', 'chooseResult', 'finishChoose'];
+    'toggleHidden', 'toggleGitignore', 'fileHit', 'fileParent', 'refresh', 'chooseRow', 'chooseResult', 'finishChoose'];
   const lifecycle = source.slice(source.indexOf('  aboutToAppear(): void {'),
     source.indexOf('  private cancelSearch(): void {'));
   const code = [
@@ -691,6 +691,28 @@ async function checkWorkspaceBrowser(source) {
     assert.equal(reopened.rules.length,2);
     assert.equal(reopened.filter,'');
     reopened.aboutToDisappear();
+  }
+  {
+    const {state,searches}=makeBrowser();
+    const hidden = { ...alpha, name:'.private', path:'.private', children:[
+      {...alphaNote, path:'.private/note.md'}, {...alphaGuide,path:'.private/guide.txt'}] };
+    state.getRoots=()=>[hidden, {...alphaGuide,path:'Guide.txt'}];
+    state.aboutToAppear();
+    assert.deepEqual(paths(state.rows.data),['Guide.txt']);
+    assert.equal(state.hiddenInTree,true);
+    state.toggleHidden();
+    assert.deepEqual(paths(state.rows.data),['.private','.private/note.md','.private/guide.txt','Guide.txt']);
+    state.toggleHidden();
+    state.focusPath='.private/note.md';
+    state.onFocusPath();
+    assert.deepEqual(paths(state.rows.data),['.private','.private/note.md','Guide.txt']);
+    assert.equal(searches.length,0);
+    state.filter=' UID ';
+    assert.equal(state.fileHit('Guide.txt'),1);
+    assert.equal(state.fileHit('other.txt'),-1);
+    assert.equal(state.fileParent('Guide.txt'),'');
+    assert.equal(state.fileParent('docs/ref/Guide.txt'),'docs/ref');
+    state.aboutToDisappear();
   }
   // Debounce, stale responses, query mismatch and trimmed query acceptance.
   {

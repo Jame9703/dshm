@@ -172,6 +172,10 @@
       "value": "当前目录中没有匹配的项目"
     },
     {
+      "name": "mobile_files_only_hidden",
+      "value": "这里只有隐藏文件，开启「含隐藏项」即可查看"
+    },
+    {
       "name": "mobile_files_empty",
       "value": "此工作区暂时没有文件"
     },
