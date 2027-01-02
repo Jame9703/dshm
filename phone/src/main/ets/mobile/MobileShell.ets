@@ -55,6 +55,9 @@ import {
   PIAI_SETTINGS_NS,
   baseURLPlaceholder,
   buildRouteProfile,
+  bundleErrorText,
+  commandNameReserved,
+  commandUsesArguments,
   buildSubagentRoster,
   checkApiKeyDraft,
   checkBaseURL,
@@ -88,6 +91,16 @@ import {
   SubagentRowState,
   Speaker,
   isDocumentAttachment,
+  extensionNameError,
+  installSpecLooksValid,
+  marketEntryInstallable,
+  marketEntryStatus,
+  marketExcerpt,
+  marketIndexLabel,
+  marketSourceLooksValid,
+  pendingBuildsText,
+  skillReadOnly,
+  visibleBundles,
   ToolState,
   TrajectoryKind
 } from 'appstate';
@@ -129,6 +142,12 @@ import type {
   PiAiModelRow,
   PiAiProviderView,
   PluginItem,
+  ManagedBundleRow,
+  ManagedPluginRow,
+  MarketEntryRow,
+  MarketIndexRow,
+  UserSkillRow,
+  UserCommandRow,
   QueuedItem,
   PendingQuestion,
   QuestionWait,
@@ -1499,6 +1518,23 @@ export struct MobileShell {
   @State private modelFromSettings: boolean = false;
   /** 设置子页标识（设置项已整合到“我的”页，不再有抽屉里的设置中心首页）。 */
   @State private settingsTab: string = '';
+  /** 插件管理页（E01/E02）：安装来源草稿、移除确认目标、展开详情的插件包。 */
+  @State private pluginInstallDraft: string = '';
+  @State private pluginRemoveTarget: string = '';
+  @State private pluginOpenName: string = '';
+  @State private marketQueryDraft: string = '';
+  @State private marketSourceDraft: string = '';
+  /** 用户技能/斜杠命令管理（E04/E05）：编辑器草稿、展开预览与删除确认。 */
+  @State private userExtEditingKind: string = '';
+  @State private userExtEditingName: string = '';
+  @State private userExtNameDraft: string = '';
+  @State private userExtDescDraft: string = '';
+  @State private userExtWhenDraft: string = '';
+  @State private userExtBodyDraft: string = '';
+  @State private userExtOpenKind: string = '';
+  @State private userExtOpenName: string = '';
+  @State private userExtRemoveKind: string = '';
+  @State private userExtRemoveName: string = '';
   /** 模型设置子页标识：'' = 首页，models = 可用模型，add = 添加模型方式选择，providers = 第三方模型提供商，credentials = 自定义模型 API，retry = 重试策略。 */
   @State @Watch('onModelFlowStateChanged') private modelsPage: string = '';
   /** 重试策略投影缓存：只在进入重试子页和设置刷新时读取，避免渲染时反复构建新列表。 */
@@ -3058,6 +3094,15 @@ export struct MobileShell {
       this.hub.refreshAgentPresets().catch((_err: Object) => {});
     } else if (tab === 'skills') {
       this.hub.refreshSkills().catch((_err: Object) => {});
+      this.hub.refreshUserExtensions().catch((_err: Object) => {});
+    } else if (tab === 'plugins') {
+      this.pluginInstallDraft = '';
+      this.pluginRemoveTarget = '';
+      this.pluginOpenName = '';
+      this.marketQueryDraft = '';
+      this.marketSourceDraft = '';
+      this.hub.refreshPluginManager().catch((_err: Object) => {});
+      this.hub.refreshPluginMarket().catch((_err: Object) => {});
     }
     this.settingsTab = tab;
     this.usageToggled = false;
@@ -3072,7 +3117,14 @@ export struct MobileShell {
 
   private openPluginsSheet(): void {
     this.notice = '';
+    this.pluginInstallDraft = '';
+    this.pluginRemoveTarget = '';
+    this.pluginOpenName = '';
+    this.marketQueryDraft = '';
+    this.marketSourceDraft = '';
     this.hub.loadStaticFacts().catch((_err: Object) => {});
+    this.hub.refreshPluginManager().catch((_err: Object) => {});
+    this.hub.refreshPluginMarket().catch((_err: Object) => {});
     this.showSheet('plugins');
   }
 
@@ -30631,65 +30683,651 @@ export struct MobileShell {
     return this.derivedVisiblePlugins;
   }
 
+  private pluginBundleList(): ManagedBundleRow[] {
+    return visibleBundles(this.snap.pluginBundles);
+  }
+
+  private pluginBundleTag(bundle: ManagedBundleRow): string {
+    if (bundle.removable || (!bundle.official && bundle.installed)) {
+      return '用户安装';
+    }
+    if (bundle.official && bundle.optional) {
+      return '官方可选';
+    }
+    return bundle.official ? '官方插件' : '插件包';
+  }
+
+  private pluginBundleStatus(bundle: ManagedBundleRow): string {
+    if (bundle.errorCode.length > 0) {
+      return `异常：${bundleErrorText(bundle.errorCode, bundle.errorDiagnostic)}`;
+    }
+    const parts: string[] = [];
+    if (!bundle.installed) {
+      parts.push('未安装');
+    } else {
+      parts.push(bundle.enabled ? '已启用' : '已停用');
+    }
+    if (bundle.version.length > 0) {
+      parts.push('v' + bundle.version);
+    }
+    if (bundle.readOnlyReason.length > 0) {
+      parts.push('只读');
+    }
+    return parts.join(' · ');
+  }
+
+  private pluginRowsFor(bundle: ManagedBundleRow): ManagedPluginRow[] {
+    const rows: ManagedPluginRow[] = [];
+    for (let i = 0; i < bundle.rowIds.length; i++) {
+      for (let j = 0; j < this.snap.managedPlugins.length; j++) {
+        if (this.snap.managedPlugins[j].entryId === bundle.rowIds[i]) {
+          rows.push(this.snap.managedPlugins[j]);
+          break;
+        }
+      }
+    }
+    return rows;
+  }
+
+  private pluginRowStatus(row: ManagedPluginRow): string {
+    if (row.diagnostic.length > 0) {
+      return `启动异常：${row.diagnostic}`;
+    }
+    if (!row.enabled) {
+      return '条目已停用';
+    }
+    if (row.phase === 'active') {
+      return '运行中';
+    }
+    return row.phase.length > 0 ? `阶段：${row.phase}` : '未运行';
+  }
+
+  private togglePluginBundle(bundle: ManagedBundleRow): void {
+    if (this.snap.pluginBusy) {
+      return;
+    }
+    this.pluginRemoveTarget = '';
+    if (!bundle.installed) {
+      const spec: string = bundle.installSpec.length > 0 ? bundle.installSpec : bundle.name;
+      this.hub.installPluginBundle(spec, []).catch((_err: Object) => {});
+      return;
+    }
+    this.hub.setPluginBundleEnabled(bundle.name, !bundle.enabled).catch((_err: Object) => {});
+  }
+
+  private confirmRemovePlugin(name: string): void {
+    if (this.snap.pluginBusy || name.length === 0) {
+      return;
+    }
+    this.pluginRemoveTarget = '';
+    this.hub.removePluginBundle(name).catch((_err: Object) => {});
+  }
+
+  private submitPluginInstall(): void {
+    if (this.snap.pluginBusy) {
+      return;
+    }
+    this.hub.installPluginBundle(this.pluginInstallDraft, []).then((): void => {
+      if (this.snap.pluginNote.length === 0) {
+        this.pluginInstallDraft = '';
+      }
+    }).catch((_err: Object) => {});
+  }
+
+  private retryPluginPending(): void {
+    if (this.snap.pluginBusy) {
+      return;
+    }
+    if (this.snap.pluginPendingBuilds.length > 0) {
+      this.hub.retryPendingPluginChange().catch((_err: Object) => {});
+      return;
+    }
+    this.hub.reloadPluginManager().catch((_err: Object) => {});
+  }
+
   @Builder
-  SettingsPluginsContent() {
-    Scroll() {
-      Column({ space: 8 }) {
-        Text(pluginSummary(this.visiblePlugins()))
+  PluginMarketSection() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('插件市场')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .layoutWeight(1)
+        Button(this.snap.marketBusy ? '处理中…' : '刷新市场')
           .fontSize(12)
+          .height(30)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(Light.ACCENT_SOFT)
+          .fontColor(Light.ACCENT)
+          .enabled(!this.snap.marketBusy)
+          .onClick(() => { this.hub.refreshPluginMarket().catch((_err: Object) => {}); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.snap.marketNote.length > 0) {
+        Text(this.snap.marketNote)
+          .fontSize(12)
+          .lineHeight(17)
           .fontColor(Light.TEXT_SECONDARY)
           .width('100%')
-        if (this.visiblePlugins().length === 0) {
-          WebEmptyCard(WebUiGlyph.PLUGIN, '暂无插件',
-            '这里只显示官方实验性插件和用户自行安装的插件。')
-        } else {
-          Column() {
-            ForEach(this.visiblePlugins(), (plugin: PluginItem, index: number) => {
-              Row({ space: 12 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  Image($r('app.media.webui_plugin_row'))
-                    .width(24)
-                    .height(24)
-                    .opacity(plugin.enabled ? 1 : 0.45)
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(11)
-                .backgroundColor(Light.ACCENT_SOFT)
+      }
 
+      if (this.snap.marketIndexes.length > 0) {
+        Column({ space: 6 }) {
+          ForEach(this.snap.marketIndexes, (index: MarketIndexRow) => {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(marketIndexLabel(index))
+                  .fontSize(12)
+                  .fontColor(this.snap.marketIndexUrl === index.url ? Light.ACCENT : Light.TEXT)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(index.error.length > 0 ? `索引异常：${index.error}` : index.url)
+                  .fontSize(11)
+                  .fontColor(index.error.length > 0 ? Light.DANGER : Light.TEXT_TERTIARY)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Text(this.snap.marketIndexUrl === index.url ? '当前' : '选用')
+                .fontSize(11)
+                .fontColor(Light.ACCENT)
+                .onClick(() => {
+                  if (this.snap.marketIndexUrl !== index.url) {
+                    this.hub.selectPluginMarketIndex(index.url).catch((_err: Object) => {});
+                  }
+                })
+              Text('移除')
+                .fontSize(11)
+                .fontColor(Light.DANGER)
+                .onClick(() => { this.hub.removePluginMarketSource(index.url).catch((_err: Object) => {}); })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }, (index: MarketIndexRow) => index.url)
+        }
+        .width('100%')
+        .padding(8)
+        .borderRadius(12)
+        .backgroundColor(Light.ACCENT_SOFT_2)
+      }
+
+      Row({ space: 8 }) {
+        TextInput({ text: this.marketSourceDraft, placeholder: '索引源地址 https://…' })
+          .fontSize(12)
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE)
+          .borderRadius(12)
+          .height(36)
+          .layoutWeight(1)
+          .enabled(!this.snap.marketBusy)
+          .onChange((value: string) => { this.marketSourceDraft = value; })
+        Button('添加来源')
+          .fontSize(11)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(Light.ACCENT_SOFT)
+          .fontColor(Light.ACCENT)
+          .enabled(!this.snap.marketBusy && marketSourceLooksValid(this.marketSourceDraft))
+          .onClick(() => {
+            const url: string = this.marketSourceDraft;
+            this.hub.addPluginMarketSource(url).then((): void => {
+              this.marketSourceDraft = '';
+            }).catch((_err: Object) => {});
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        TextInput({ text: this.marketQueryDraft, placeholder: '搜索市场插件' })
+          .fontSize(12)
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE)
+          .borderRadius(12)
+          .height(36)
+          .layoutWeight(1)
+          .enabled(!this.snap.marketBusy && this.snap.marketIndexUrl.length > 0)
+          .onChange((value: string) => { this.marketQueryDraft = value; })
+        Button('搜索')
+          .fontSize(11)
+          .height(36)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(Light.ACCENT)
+          .fontColor(Light.ON_ACCENT)
+          .enabled(!this.snap.marketBusy && this.snap.marketIndexUrl.length > 0)
+          .onClick(() => { this.hub.searchPluginMarket(this.marketQueryDraft).catch((_err: Object) => {}); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.snap.marketEntries.length > 0) {
+        Column() {
+          ForEach(this.snap.marketEntries, (entry: MarketEntryRow, index: number) => {
+            Column({ space: 6 }) {
+              Row({ space: 8 }) {
                 Column({ space: 2 }) {
-                  Text(plugin.moduleName)
+                  Text(entry.title)
                     .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(Light.TEXT)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(`${plugin.enabled ? '已启用' : '未启用'}${plugin.phase.length > 0 ? ' · ' + plugin.phase : ''}${experimentalPluginModules().indexOf(plugin.moduleName) >= 0 ? ' · 官方实验性' : ' · 用户安装'}`)
-                    .fontSize(12)
-                    .fontColor(Light.TEXT_SECONDARY)
+                  Text(`${entry.name}${entry.version.length > 0 ? ' · v' + entry.version : ''}`)
+                    .fontSize(11)
+                    .fontColor(Light.TEXT_TERTIARY)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
+
+                Text(marketEntryStatus(entry))
+                  .fontSize(11)
+                  .fontColor(entry.compatible ? Light.TEXT_SECONDARY : Light.DANGER)
+                  .maxLines(2)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+
+              if (entry.description.length > 0) {
+                Text(entry.description.length > 120 ? entry.description.substring(0, 120) + '…' : entry.description)
+                  .fontSize(12)
+                  .lineHeight(16)
+                  .fontColor(Light.TEXT_SECONDARY)
+                  .width('100%')
+              }
+
+              Row({ space: 8 }) {
+                Button(this.snap.marketDetailName === entry.name && this.snap.marketDetail !== undefined ? '收起详情' : '详情')
+                  .fontSize(11)
+                  .height(30)
+                  .backgroundColor(Light.SURFACE)
+                  .fontColor(Light.ACCENT)
+                  .enabled(!this.snap.marketBusy)
+                  .onClick(() => { this.hub.readPluginMarketDetail(entry.name).catch((_err: Object) => {}); })
+                if (marketEntryInstallable(entry)) {
+                  Button(entry.installation === 'update-available' ? '更新' : '安装')
+                    .fontSize(11)
+                    .height(30)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .fontColor(Light.ACCENT)
+                    .enabled(!this.snap.pluginBusy && !this.snap.marketBusy)
+                    .onClick(() => { this.hub.installPluginMarketEntry(entry.name).catch((_err: Object) => {}); })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              if (this.snap.marketDetailName === entry.name && this.snap.marketDetail !== undefined) {
+                if (this.snap.marketDetail.status === 'found' && this.snap.marketDetail.markdown.length > 0) {
+                  Text(marketExcerpt(this.snap.marketDetail.markdown, 1200))
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                    .padding(8)
+                    .borderRadius(10)
+                    .backgroundColor(Light.ACCENT_SOFT_2)
+                } else {
+                  Text('该条目没有可显示的详情文档。')
+                    .fontSize(12)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .width('100%')
+                }
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .alignItems(HorizontalAlign.Start)
+
+            if (index < this.snap.marketEntries.length - 1) {
+              Divider()
+                .strokeWidth(0.5)
+                .color(Light.DIVIDER)
+                .margin({ left: 12, right: 12 })
+            }
+          }, (entry: MarketEntryRow) => `${entry.name}@${entry.version}`)
+        }
+        .width('100%')
+        .borderRadius(14)
+        .backgroundColor(Light.SURFACE)
+        .border({ width: 0.5, color: Light.BORDER })
+        if (this.snap.marketCanMore) {
+          Button(this.snap.marketBusy ? '加载中…' : '加载更多')
+            .fontSize(12)
+            .height(34)
+            .width('100%')
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.marketBusy)
+            .onClick(() => { this.hub.morePluginMarket().catch((_err: Object) => {}); })
+        }
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(Light.SURFACE)
+    .border({ width: 0.5, color: Light.BORDER })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  SettingsPluginsContent() {
+    Scroll() {
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Text(`插件包 ${this.snap.pluginBundles.length} 个 · Loader 条目 ${this.snap.managedPlugins.length} 个`)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+            .layoutWeight(1)
+          Button(this.snap.pluginBusy ? '处理中…' : '刷新')
+            .fontSize(12)
+            .height(30)
+            .padding({ left: 12, right: 12 })
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.pluginBusy)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+            .onClick(() => { this.hub.reloadPluginManager().catch((_err: Object) => {}); })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.snap.pluginPendingBuilds.length > 0) {
+          Column({ space: 8 }) {
+            Text('构建脚本待批准')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.TEXT)
+              .width('100%')
+            Text(pendingBuildsText(this.snap.pluginPendingBuilds))
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+            Row({ space: 8 }) {
+              Button('取消')
+                .fontSize(12)
+                .height(34)
+                .layoutWeight(1)
+                .backgroundColor(Light.SURFACE)
+                .fontColor(Light.TEXT_SECONDARY)
+                .enabled(!this.snap.pluginBusy)
+                .onClick(() => { this.hub.clearPluginPendingBuilds(); })
+              Button('批准并重试')
+                .fontSize(12)
+                .height(34)
+                .layoutWeight(1)
+                .backgroundColor(Light.ACCENT)
+                .fontColor(Light.ON_ACCENT)
+                .enabled(!this.snap.pluginBusy)
+                .onClick(() => { this.retryPluginPending(); })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(12)
+          .borderRadius(14)
+          .backgroundColor(Light.ACCENT_SOFT_2)
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        if (this.snap.pluginNote.length > 0) {
+          Column({ space: 8 }) {
+            Text(this.snap.pluginNote)
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.snap.pluginErrorCode.length > 0 ? Light.DANGER : Light.TEXT_SECONDARY)
+              .width('100%')
+            if (this.snap.pluginErrorCode.length > 0 && this.snap.pluginPendingBuilds.length === 0) {
+              Text('重试')
+                .fontSize(12)
+                .fontColor(Light.ACCENT)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                .onClick(() => { this.retryPluginPending(); })
+            }
+          }
+          .width('100%')
+          .padding(12)
+          .borderRadius(14)
+          .backgroundColor(Light.ACCENT_SOFT_2)
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        if (this.snap.pluginSyncNote.length > 0) {
+          Row({ space: 8 }) {
+            Text(this.snap.pluginSyncNote)
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(Light.TEXT_SECONDARY)
+              .layoutWeight(1)
+            Text('刷新')
+              .fontSize(12)
+              .fontColor(Light.ACCENT)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+              .onClick(() => { this.hub.reloadPluginManager().catch((_err: Object) => {}); })
+          }
+          .width('100%')
+          .padding(12)
+          .borderRadius(14)
+          .backgroundColor(Light.ACCENT_SOFT_2)
+          .alignItems(VerticalAlign.Center)
+        }
+
+        Column({ space: 8 }) {
+          Text('安装用户插件')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Light.TEXT)
+            .width('100%')
+          Text('填写 npm 包名（可带版本），或本地路径 / git 地址；是否可安装以宿主校验为准。')
+            .fontSize(12)
+            .lineHeight(16)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+          Row({ space: 8 }) {
+            TextInput({ text: this.pluginInstallDraft, placeholder: '例如 @scope/dsh-plugin 或 1.2.3' })
+              .fontSize(13)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(12)
+              .height(38)
+              .layoutWeight(1)
+              .enabled(!this.snap.pluginBusy)
+              .onChange((value: string) => { this.pluginInstallDraft = value; })
+            Button(this.snap.pluginBusy ? '处理中…' : '安装')
+              .fontSize(12)
+              .height(38)
+              .padding({ left: 14, right: 14 })
+              .backgroundColor(Light.ACCENT)
+              .fontColor(Light.ON_ACCENT)
+              .enabled(!this.snap.pluginBusy && installSpecLooksValid(this.pluginInstallDraft))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+              .onClick(() => { this.submitPluginInstall(); })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(14)
+        .backgroundColor(Light.SURFACE)
+        .border({ width: 0.5, color: Light.BORDER })
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.snap.marketAvailable) {
+          this.PluginMarketSection()
+        }
+
+        if (this.snap.pluginBundles.length === 0) {
+          WebEmptyCard(WebUiGlyph.PLUGIN, this.snap.pluginLoaded ? '没有可管理的插件包' : '正在读取插件包…',
+            this.snap.pluginLoaded ? '宿主没有返回可管理的插件包。' : '请稍候。')
+        } else {
+          Column() {
+            ForEach(this.pluginBundleList(), (bundle: ManagedBundleRow, index: number) => {
+              Column({ space: 6 }) {
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    Image($r('app.media.webui_plugin_row'))
+                      .width(24)
+                      .height(24)
+                      .opacity(bundle.enabled ? 1 : 0.45)
+                  }
+                  .width(34)
+                  .height(34)
+                  .borderRadius(11)
+                  .backgroundColor(Light.ACCENT_SOFT)
+
+                  Column({ space: 2 }) {
+                    Text(bundle.title.length > 0 ? bundle.title : bundle.name)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Light.TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(`${this.pluginBundleTag(bundle)}${bundle.title.length > 0 && bundle.title !== bundle.name ? ' · ' + bundle.name : ''}`)
+                      .fontSize(11)
+                      .fontColor(Light.TEXT_TERTIARY)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Text(this.pluginBundleStatus(bundle))
+                    .fontSize(11)
+                    .fontColor(bundle.errorCode.length > 0 ? Light.DANGER : Light.TEXT_SECONDARY)
+                    .maxLines(2)
+                    .textAlign(TextAlign.End)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+
+                if (bundle.description.length > 0) {
+                  Text(bundle.description)
+                    .fontSize(12)
+                    .lineHeight(16)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
+
+                Row({ space: 8 }) {
+                  Button(bundle.installed ? (bundle.enabled ? '停用' : '启用') : '安装')
+                    .fontSize(12)
+                    .height(32)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .fontColor(Light.ACCENT)
+                    .enabled(!this.snap.pluginBusy)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                    .onClick(() => { this.togglePluginBundle(bundle); })
+                  if (bundle.removable && bundle.installed) {
+                    Button(this.pluginRemoveTarget === bundle.name ? '确认移除' : '移除')
+                      .fontSize(12)
+                      .height(32)
+                      .backgroundColor(this.pluginRemoveTarget === bundle.name ? Light.DANGER : Light.SURFACE)
+                      .fontColor(this.pluginRemoveTarget === bundle.name ? Light.ON_ACCENT : Light.DANGER)
+                      .enabled(!this.snap.pluginBusy)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                      .onClick(() => {
+                        if (this.pluginRemoveTarget === bundle.name) {
+                          this.confirmRemovePlugin(bundle.name);
+                        } else {
+                          this.pluginRemoveTarget = bundle.name;
+                        }
+                      })
+                    if (this.pluginRemoveTarget === bundle.name) {
+                      Button('取消')
+                        .fontSize(12)
+                        .height(32)
+                        .backgroundColor(Light.SURFACE)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .onClick(() => { this.pluginRemoveTarget = ''; })
+                    }
+                  }
+                  Text(this.pluginOpenName === bundle.name ? '收起条目' : '查看条目')
+                    .fontSize(12)
+                    .fontColor(Light.ACCENT)
+                    .layoutWeight(1)
+                    .textAlign(TextAlign.End)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+                    .onClick(() => {
+                      this.pluginOpenName = this.pluginOpenName === bundle.name ? '' : bundle.name;
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                if (this.pluginOpenName === bundle.name) {
+                  if (this.pluginRowsFor(bundle).length === 0) {
+                    Text('该插件包没有声明可管理的 Loader 条目。')
+                      .fontSize(12)
+                      .fontColor(Light.TEXT_TERTIARY)
+                      .width('100%')
+                  } else {
+                    ForEach(this.pluginRowsFor(bundle), (row: ManagedPluginRow) => {
+                      Row({ space: 8 }) {
+                        Column({ space: 2 }) {
+                          Text(row.title.length > 0 ? row.title : row.moduleName)
+                            .fontSize(12)
+                            .fontColor(Light.TEXT)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(this.pluginRowStatus(row))
+                            .fontSize(11)
+                            .fontColor(Light.TEXT_SECONDARY)
+                            .maxLines(2)
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .layoutWeight(1)
+
+                        Button(row.enabled ? '停用' : '启用')
+                          .fontSize(11)
+                          .height(28)
+                          .backgroundColor(Light.ACCENT_SOFT)
+                          .fontColor(Light.ACCENT)
+                          .enabled(!this.snap.pluginBusy)
+                          .onClick(() => {
+                            this.hub.setPluginEntryEnabled(row.entryId, !row.enabled).catch((_err: Object) => {});
+                          })
+                      }
+                      .width('100%')
+                      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                      .borderRadius(10)
+                      .backgroundColor(Light.ACCENT_SOFT_2)
+                      .alignItems(VerticalAlign.Center)
+                    }, (row: ManagedPluginRow) => row.entryId)
+                  }
+                }
               }
               .width('100%')
               .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-              .alignItems(VerticalAlign.Center)
+              .alignItems(HorizontalAlign.Start)
 
-              if (index < this.visiblePlugins().length - 1) {
+              if (index < this.pluginBundleList().length - 1) {
                 Divider()
                   .strokeWidth(0.5)
                   .color(Light.DIVIDER)
-                  .margin({ left: 58, right: 12 })
+                  .margin({ left: 12, right: 12 })
               }
-            }, (plugin: PluginItem) => plugin.entryId)
+            }, (bundle: ManagedBundleRow) => bundle.name)
           }
           .width('100%')
           .borderRadius(18)
           .backgroundColor(Light.SURFACE)
           .border({ width: 0.5, color: Light.BORDER })
         }
-        Text('仅显示官方实验性插件与用户自行安装的插件；基础运行模块不在此列出。')
+
+        Text('修改会先写入宿主配置并核对实际生效：需要重启、待批准构建、同步延迟或失败回滚都会在上方提示。')
           .fontSize(12)
           .lineHeight(16)
           .fontColor(Light.TEXT_TERTIARY)
@@ -30705,10 +31343,511 @@ export struct MobileShell {
     .scrollBar(BarState.Off)
   }
 
+  private openUserExtEditor(kind: string, name: string): void {
+    this.userExtEditingKind = kind;
+    this.userExtEditingName = name;
+    this.userExtOpenKind = '';
+    this.userExtOpenName = '';
+    this.userExtRemoveKind = '';
+    this.userExtRemoveName = '';
+    this.userExtNameDraft = '';
+    this.userExtDescDraft = '';
+    this.userExtWhenDraft = '';
+    this.userExtBodyDraft = '';
+    if (name.length === 0) {
+      return;
+    }
+    if (kind === 'skill') {
+      for (let i = 0; i < this.snap.userSkills.length; i++) {
+        const row: UserSkillRow = this.snap.userSkills[i];
+        if (row.name === name && !skillReadOnly(row)) {
+          this.userExtNameDraft = row.name;
+          this.userExtDescDraft = row.description;
+          this.userExtWhenDraft = row.whenToUse;
+          this.userExtBodyDraft = row.body;
+          return;
+        }
+      }
+      this.closeUserExtEditor();
+      return;
+    }
+    for (let i = 0; i < this.snap.userCommands.length; i++) {
+      const row: UserCommandRow = this.snap.userCommands[i];
+      if (row.name === name) {
+        this.userExtNameDraft = row.name;
+        this.userExtDescDraft = row.description;
+        this.userExtBodyDraft = row.body;
+        return;
+      }
+    }
+    this.closeUserExtEditor();
+  }
+
+  private closeUserExtEditor(): void {
+    this.userExtEditingKind = '';
+    this.userExtEditingName = '';
+    this.userExtNameDraft = '';
+    this.userExtDescDraft = '';
+    this.userExtWhenDraft = '';
+    this.userExtBodyDraft = '';
+  }
+
+  private submitUserExtension(): void {
+    if (this.snap.userExtensionsBusy) {
+      return;
+    }
+    const kind: string = this.userExtEditingKind;
+    const original: string = this.userExtEditingName;
+    if (kind === 'skill') {
+      this.hub.saveUserSkillDraft(this.userExtNameDraft, this.userExtDescDraft, this.userExtWhenDraft,
+        this.userExtBodyDraft, original).then((ok: boolean) => {
+        if (ok) {
+          this.closeUserExtEditor();
+        }
+      }).catch((_err: Object) => {});
+      return;
+    }
+    if (kind === 'command') {
+      this.hub.saveUserCommandDraft(this.userExtNameDraft, this.userExtDescDraft, this.userExtBodyDraft,
+        original).then((ok: boolean) => {
+        if (ok) {
+          this.closeUserExtEditor();
+        }
+      }).catch((_err: Object) => {});
+    }
+  }
+
+  private confirmRemoveUserExtension(kind: string, name: string): void {
+    if (this.snap.userExtensionsBusy || name.length === 0) {
+      return;
+    }
+    this.userExtRemoveKind = '';
+    this.userExtRemoveName = '';
+    if (this.userExtEditingKind === kind && this.userExtEditingName === name) {
+      this.closeUserExtEditor();
+    }
+    if (kind === 'skill') {
+      this.hub.deleteUserSkillByName(name).catch((_err: Object) => {});
+    } else {
+      this.hub.deleteUserCommandByName(name).catch((_err: Object) => {});
+    }
+  }
+
+  private userExtNameError(): string {
+    if (this.userExtEditingKind === 'skill') {
+      return extensionNameError(this.userExtNameDraft.trim(), false);
+    }
+    if (this.userExtEditingKind === 'command') {
+      return extensionNameError(this.userExtNameDraft.trim(), true);
+    }
+    return '';
+  }
+
+  private userExtDraftReady(): boolean {
+    if (this.snap.userExtensionsBusy || this.userExtEditingKind.length === 0) {
+      return false;
+    }
+    if (this.userExtNameError().length > 0) {
+      return false;
+    }
+    return this.userExtDescDraft.trim().length > 0 && this.userExtBodyDraft.trim().length > 0;
+  }
+
+  private userExtRowContent(kind: string, name: string): string {
+    if (kind === 'skill') {
+      for (let i = 0; i < this.snap.userSkills.length; i++) {
+        if (this.snap.userSkills[i].name === name) {
+          const row: UserSkillRow = this.snap.userSkills[i];
+          return row.content.length > 0 ? row.content : row.body;
+        }
+      }
+      return '';
+    }
+    for (let i = 0; i < this.snap.userCommands.length; i++) {
+      if (this.snap.userCommands[i].name === name) {
+        const row: UserCommandRow = this.snap.userCommands[i];
+        return row.content.length > 0 ? row.content : row.body;
+      }
+    }
+    return '';
+  }
+
+  @Builder
+  UserExtensionsManager() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('用户技能与命令管理')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .layoutWeight(1)
+        Button(this.snap.userExtensionsBusy ? '处理中…' : '刷新')
+          .fontSize(12)
+          .height(30)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(Light.ACCENT_SOFT)
+          .fontColor(Light.ACCENT)
+          .enabled(!this.snap.userExtensionsBusy)
+          .onClick(() => { this.hub.refreshUserExtensions().catch((_err: Object) => {}); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.snap.userExtensionsNote.length > 0) {
+        Text(this.snap.userExtensionsNote)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(Light.TEXT_SECONDARY)
+          .width('100%')
+      }
+
+      if (!this.snap.userExtensionsAvailable) {
+        Text(this.snap.userExtensionsLoaded ? '技能与命令的新建、编辑、删除仅在本机 Host 上可用。' : '正在读取用户技能与命令…')
+          .fontSize(12)
+          .lineHeight(16)
+          .fontColor(Light.TEXT_TERTIARY)
+          .width('100%')
+      } else {
+        Row({ space: 8 }) {
+          Button('新建技能')
+            .fontSize(12)
+            .height(32)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.userExtensionsBusy)
+            .onClick(() => { this.openUserExtEditor('skill', ''); })
+          Button('新建命令')
+            .fontSize(12)
+            .height(32)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.userExtensionsBusy)
+            .onClick(() => { this.openUserExtEditor('command', ''); })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.userExtEditingKind.length > 0) {
+          Column({ space: 8 }) {
+            Text(this.userExtEditingKind === 'skill'
+              ? (this.userExtEditingName.length > 0 ? `编辑技能 ${this.userExtEditingName}` : '新建技能')
+              : (this.userExtEditingName.length > 0 ? `编辑命令 /${this.userExtEditingName}` : '新建斜杠命令'))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.TEXT)
+              .width('100%')
+            TextInput({ text: this.userExtNameDraft, placeholder: this.userExtEditingName.length > 0 ? '名称（小写字母开头）' : '名称，例如 code-review' })
+              .fontSize(13)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(10)
+              .height(36)
+              .width('100%')
+              .enabled(!this.snap.userExtensionsBusy)
+              .onChange((value: string) => { this.userExtNameDraft = value; })
+            if (this.userExtNameError().length > 0) {
+              Text(this.userExtNameError())
+                .fontSize(11)
+                .fontColor(Light.DANGER)
+                .width('100%')
+            }
+            TextInput({ text: this.userExtDescDraft, placeholder: '说明（必填，用于清单展示与触发判断）' })
+              .fontSize(13)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(10)
+              .height(36)
+              .width('100%')
+              .enabled(!this.snap.userExtensionsBusy)
+              .onChange((value: string) => { this.userExtDescDraft = value; })
+            if (this.userExtEditingKind === 'skill') {
+              TextInput({ text: this.userExtWhenDraft, placeholder: '适用时机（可选）' })
+                .fontSize(13)
+                .backgroundColor(Light.SURFACE)
+                .borderRadius(10)
+                .height(36)
+                .width('100%')
+                .enabled(!this.snap.userExtensionsBusy)
+                .onChange((value: string) => { this.userExtWhenDraft = value; })
+            }
+            TextArea({ text: this.userExtBodyDraft, placeholder: this.userExtEditingKind === 'skill' ? '技能正文（Markdown）' : '命令提示词，可用 $ARGUMENTS 接收参数' })
+              .fontSize(13)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(10)
+              .height(150)
+              .width('100%')
+              .enabled(!this.snap.userExtensionsBusy)
+              .onChange((value: string) => { this.userExtBodyDraft = value; })
+            if (this.userExtEditingKind === 'command' && commandUsesArguments(this.userExtBodyDraft)) {
+              Text('提示：调用该命令时，$ARGUMENTS 会替换为 /名称 后面的参数文本。')
+                .fontSize(11)
+                .lineHeight(15)
+                .fontColor(Light.TEXT_TERTIARY)
+                .width('100%')
+            }
+            Row({ space: 8 }) {
+              Button('取消')
+                .fontSize(12)
+                .height(34)
+                .layoutWeight(1)
+                .backgroundColor(Light.SURFACE)
+                .fontColor(Light.TEXT_SECONDARY)
+                .enabled(!this.snap.userExtensionsBusy)
+                .onClick(() => { this.closeUserExtEditor(); })
+              Button(this.snap.userExtensionsBusy ? '保存中…' : '保存')
+                .fontSize(12)
+                .height(34)
+                .layoutWeight(1)
+                .backgroundColor(Light.ACCENT)
+                .fontColor(Light.ON_ACCENT)
+                .enabled(this.userExtDraftReady())
+                .onClick(() => { this.submitUserExtension(); })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(12)
+          .backgroundColor(Light.ACCENT_SOFT_2)
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        if (this.snap.userSkills.length > 0) {
+          Text(`技能（${this.snap.userSkills.length}）`)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+          Column({ space: 6 }) {
+            ForEach(this.snap.userSkills, (skill: UserSkillRow) => {
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(`${skill.name}${skillReadOnly(skill) ? ' · 内置只读' : ' · 用户'}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Light.TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (skill.description.length > 0) {
+                      Text(skill.description)
+                        .fontSize(11)
+                        .lineHeight(15)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Text(this.userExtOpenKind === 'skill' && this.userExtOpenName === skill.name ? '收起' : '查看全文')
+                    .fontSize(11)
+                    .fontColor(Light.ACCENT)
+                    .onClick(() => {
+                      const same: boolean = this.userExtOpenKind === 'skill' && this.userExtOpenName === skill.name;
+                      this.userExtOpenKind = same ? '' : 'skill';
+                      this.userExtOpenName = same ? '' : skill.name;
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+
+                if (skill.error.length > 0) {
+                  Text(`解析异常：${skill.error}`)
+                    .fontSize(11)
+                    .fontColor(Light.DANGER)
+                    .width('100%')
+                }
+                if (skill.whenToUse.length > 0) {
+                  Text(`适用时机：${skill.whenToUse}`)
+                    .fontSize(11)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .width('100%')
+                }
+                if (!skillReadOnly(skill)) {
+                  Row({ space: 8 }) {
+                    Button('编辑')
+                      .fontSize(11)
+                      .height(28)
+                      .backgroundColor(Light.ACCENT_SOFT)
+                      .fontColor(Light.ACCENT)
+                      .enabled(!this.snap.userExtensionsBusy)
+                      .onClick(() => { this.openUserExtEditor('skill', skill.name); })
+                    Button(this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name ? '确认删除' : '删除')
+                      .fontSize(11)
+                      .height(28)
+                      .backgroundColor(this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name ? Light.DANGER : Light.SURFACE)
+                      .fontColor(this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name ? Light.ON_ACCENT : Light.DANGER)
+                      .enabled(!this.snap.userExtensionsBusy)
+                      .onClick(() => {
+                        if (this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name) {
+                          this.confirmRemoveUserExtension('skill', skill.name);
+                        } else {
+                          this.userExtRemoveKind = 'skill';
+                          this.userExtRemoveName = skill.name;
+                        }
+                      })
+                    if (this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name) {
+                      Button('取消')
+                        .fontSize(11)
+                        .height(28)
+                        .backgroundColor(Light.SURFACE)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .onClick(() => { this.userExtRemoveKind = ''; this.userExtRemoveName = ''; })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+                if (this.userExtOpenKind === 'skill' && this.userExtOpenName === skill.name) {
+                  Text(this.userExtRowContent('skill', skill.name))
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                    .padding(8)
+                    .borderRadius(10)
+                    .backgroundColor(Light.ACCENT_SOFT_2)
+                }
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(10)
+              .backgroundColor(Light.SURFACE)
+              .border({ width: 0.5, color: Light.BORDER })
+              .alignItems(HorizontalAlign.Start)
+            }, (skill: UserSkillRow) => `${skill.source}:${skill.name}:${skill.updatedAt}`)
+          }
+          .width('100%')
+        }
+
+        if (this.snap.userCommands.length > 0) {
+          Text(`斜杠命令（${this.snap.userCommands.length}）`)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+          Column({ space: 6 }) {
+            ForEach(this.snap.userCommands, (command: UserCommandRow) => {
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(`/${command.name}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Light.TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (command.description.length > 0) {
+                      Text(command.description)
+                        .fontSize(11)
+                        .lineHeight(15)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    if (commandUsesArguments(command.body)) {
+                      Text('使用 $ARGUMENTS 接收参数')
+                        .fontSize(11)
+                        .fontColor(Light.TEXT_TERTIARY)
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Text(this.userExtOpenKind === 'command' && this.userExtOpenName === command.name ? '收起' : '查看全文')
+                    .fontSize(11)
+                    .fontColor(Light.ACCENT)
+                    .onClick(() => {
+                      const same: boolean = this.userExtOpenKind === 'command' && this.userExtOpenName === command.name;
+                      this.userExtOpenKind = same ? '' : 'command';
+                      this.userExtOpenName = same ? '' : command.name;
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+
+                if (command.error.length > 0) {
+                  Text(`解析异常：${command.error}`)
+                    .fontSize(11)
+                    .fontColor(Light.DANGER)
+                    .width('100%')
+                }
+                Row({ space: 8 }) {
+                  Button('编辑')
+                    .fontSize(11)
+                    .height(28)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .fontColor(Light.ACCENT)
+                    .enabled(!this.snap.userExtensionsBusy && !commandNameReserved(command.name))
+                    .onClick(() => { this.openUserExtEditor('command', command.name); })
+                  Button(this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name ? '确认删除' : '删除')
+                    .fontSize(11)
+                    .height(28)
+                    .backgroundColor(this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name ? Light.DANGER : Light.SURFACE)
+                    .fontColor(this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name ? Light.ON_ACCENT : Light.DANGER)
+                    .enabled(!this.snap.userExtensionsBusy && !commandNameReserved(command.name))
+                    .onClick(() => {
+                      if (this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name) {
+                        this.confirmRemoveUserExtension('command', command.name);
+                      } else {
+                        this.userExtRemoveKind = 'command';
+                        this.userExtRemoveName = command.name;
+                      }
+                    })
+                  if (this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name) {
+                    Button('取消')
+                      .fontSize(11)
+                      .height(28)
+                      .backgroundColor(Light.SURFACE)
+                      .fontColor(Light.TEXT_SECONDARY)
+                      .onClick(() => { this.userExtRemoveKind = ''; this.userExtRemoveName = ''; })
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                if (this.userExtOpenKind === 'command' && this.userExtOpenName === command.name) {
+                  Text(this.userExtRowContent('command', command.name))
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                    .padding(8)
+                    .borderRadius(10)
+                    .backgroundColor(Light.ACCENT_SOFT_2)
+                }
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(10)
+              .backgroundColor(Light.SURFACE)
+              .border({ width: 0.5, color: Light.BORDER })
+              .alignItems(HorizontalAlign.Start)
+            }, (command: UserCommandRow) => `${command.name}:${command.updatedAt}`)
+          }
+          .width('100%')
+        }
+
+        if (this.snap.userSkills.length === 0 && this.snap.userCommands.length === 0) {
+          Text('还没有用户技能或斜杠命令；点击上方按钮创建。')
+            .fontSize(12)
+            .fontColor(Light.TEXT_TERTIARY)
+            .width('100%')
+        }
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(Light.ACCENT_SOFT_2)
+    .alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   SettingsSkillsContent() {
     Scroll() {
       Column({ space: 10 }) {
+        this.UserExtensionsManager()
         if (this.snap.skillNote.length > 0) {
           Text(this.snap.skillNote)
             .fontSize(12)

@@ -188,6 +188,59 @@ export {
   settingsUnsetArgs,
   splitSettingKey
 } from './model/Settings';
+// 插件包管理（E01/E02：官方 dsh-plugin-manager 的呈现契约与中文文案）
+export {
+  PLUGIN_APPLICATION_APPLIED,
+  PLUGIN_APPLICATION_CANCELLED,
+  PLUGIN_APPLICATION_FAILED,
+  PLUGIN_APPLICATION_OVERRIDDEN,
+  PLUGIN_APPLICATION_RESTART,
+  bundleErrorText,
+  bundleSyncPending,
+  changeNoticeText,
+  failureRolledBack,
+  installSpecLooksValid,
+  localizedField,
+  pendingBuildsText,
+  projectManagedBundles,
+  projectManagedPlugins,
+  projectPluginChange,
+  restartReasonText,
+  visibleBundles
+} from './model/PluginManager';
+export type { ManagedBundleRow, ManagedPluginRow, PluginChangeOutcome } from './model/PluginManager';
+// 插件市场（E03：官方 dsh-plugin-market 的呈现契约）
+export {
+  marketEntryInstallable,
+  marketEntryStatus,
+  marketExcerpt,
+  marketIndexLabel,
+  marketSourceLooksValid,
+  projectMarketDetail,
+  projectMarketIndexes,
+  projectMarketSearch
+} from './model/PluginMarket';
+export type { MarketDetail, MarketEntryRow, MarketIndexRow, MarketSearchPage } from './model/PluginMarket';
+// 用户技能与斜杠命令管理（E04/E05：本机 Host /dshm-ext/* 的呈现契约）
+export {
+  COMMAND_ARGUMENTS_TOKEN,
+  EXTENSION_NAME_PATTERN,
+  RESERVED_COMMAND_NAMES,
+  buildSaveCommandPayload,
+  buildSaveSkillPayload,
+  commandNameReserved,
+  commandUsesArguments,
+  extensionDeletedNotice,
+  extensionFailureText,
+  extensionNameError,
+  extensionNameValid,
+  extensionSavedNotice,
+  parseUserExtensions,
+  skillReadOnly,
+  validateCommandDraft,
+  validateSkillDraft
+} from './model/UserExtensions';
+export type { UserCommandRow, UserExtensionsSnapshot, UserSkillRow } from './model/UserExtensions';
 export { sessionContextLine, workspaceNameOf } from './model/SessionContext';
 export { sheetNoteText, sheetNoteVisible } from './model/Sheets';
 export { placeholderOf, structSettingEditorHints, textSettingEditorHints } from './model/SettingEditors';

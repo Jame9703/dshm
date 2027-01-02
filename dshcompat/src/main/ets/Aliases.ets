@@ -336,6 +336,27 @@ export const PERMISSION_PRESETS_SET_ENDPOINT: string = 'permissionPresets/set';
  *   实测回复是 `CommandDescriptor[]`（D2b §6.1），`description` 之外还有可选 `input.hint`。
  */
 export const COMMANDS_LIST_ENDPOINT: string = 'commands/list';
+
+/*
+ * ── 插件管理（E01/E02：官方 dsh-plugin-manager / dsh-plugin-market）─────────
+ *
+ * 均为 NAMED 形态（具名参数对象直传）。改动端点统一返回 ChangeResult：
+ * `{application, restartReason?, stage, target, enabled?, error?, pendingBuilds?, bundle?, version?, packageResult?}`。
+ */
+export const PLUGIN_MANAGER_LIST_BUNDLES_ENDPOINT: string = 'pluginManager/listBundles';
+export const PLUGIN_MANAGER_LIST_PLUGINS_ENDPOINT: string = 'pluginManager/listPlugins';
+export const PLUGIN_MANAGER_INSTALL_BUNDLE_ENDPOINT: string = 'pluginManager/installBundle';
+export const PLUGIN_MANAGER_SET_BUNDLE_ENABLED_ENDPOINT: string = 'pluginManager/setBundleEnabled';
+export const PLUGIN_MANAGER_SET_PLUGIN_ENABLED_ENDPOINT: string = 'pluginManager/setPluginEnabled';
+export const PLUGIN_MANAGER_REMOVE_BUNDLE_ENDPOINT: string = 'pluginManager/removeBundle';
+export const PLUGIN_MANAGER_WAIT_FOR_INSTALL_ENDPOINT: string = 'pluginManager/waitForInstall';
+export const PLUGIN_MANAGER_CANCEL_INSTALL_ENDPOINT: string = 'pluginManager/cancelInstall';
+
+/** 插件市场索引（E03：仅当市场扩展在宿主启用时调用成功）。 */
+export const PLUGIN_MARKET_LIST_INDEXES_ENDPOINT: string = 'pluginMarket/listIndexes';
+export const PLUGIN_MARKET_SET_INDEXES_ENDPOINT: string = 'pluginMarket/setIndexes';
+export const PLUGIN_MARKET_SEARCH_ENDPOINT: string = 'pluginMarket/search';
+export const PLUGIN_MARKET_READ_ENTRY_DETAIL_ENDPOINT: string = 'pluginMarket/readEntryDetail';
 /** 工作区内文件路径候选（`@` 文件的真实来源） */
 export const FILE_REFERENCES_LIST_ENDPOINT: string = 'fileReferences/list';
 /** 可 `@` 提及的会话候选（与文件候选是两个不同端点，不能互相替代） */

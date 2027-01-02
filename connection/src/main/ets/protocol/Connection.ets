@@ -16,6 +16,15 @@ import { ProtocolSurface, FALLBACK_SURFACE } from './Surface';
 import { CookieJar } from './Cookies';
 import { HttpClient, HttpOutcome } from './HttpClient';
 import { readOfficePage } from './OfficeRead';
+import {
+  deleteUserCommand as deleteUserCommandApi,
+  deleteUserSkill as deleteUserSkillApi,
+  extensionsHostAvailable,
+  listUserExtensions as listUserExtensionsApi,
+  saveUserCommand as saveUserCommandApi,
+  saveUserSkill as saveUserSkillApi
+} from './ExtensionsApi';
+import type { ExtensionsReply } from './ExtensionsApi';
 import { writeOfficeCopy } from './OfficeCopy';
 import type { OfficeChange } from './OfficeCopy';
 import { workspacePost } from './WorkspacePart';
@@ -272,6 +281,57 @@ export class Connection {
     const mux = this.mux;
     const page = await readOfficePage(address, this.jar, path, anchor, pageIndex, query);
     return this.address === address && this.mux === mux ? page : undefined;
+  }
+
+  // ─────────────────────── 用户技能 / 命令管理（E04/E05） ───────────────────────
+
+  /** 扩展管理接口是否可用（本机回环 Host + 登录态）。 */
+  extensionsAvailable(): boolean {
+    return this.address !== undefined && extensionsHostAvailable(this.address, this.jar);
+  }
+
+  private staleExtensionsReply(): ExtensionsReply {
+    return { status: 0, ok: false, error: '连接已变化，请重试。' };
+  }
+
+  async listUserExtensions(): Promise<ExtensionsReply> {
+    const address = this.address;
+    const jar = this.jar;
+    const mux = this.mux;
+    const reply = await listUserExtensionsApi(address, jar);
+    return this.address === address && this.mux === mux && this.jar === jar ? reply : this.staleExtensionsReply();
+  }
+
+  async saveUserSkill(payload: Record<string, Object>): Promise<ExtensionsReply> {
+    const address = this.address;
+    const jar = this.jar;
+    const mux = this.mux;
+    const reply = await saveUserSkillApi(address, jar, payload);
+    return this.address === address && this.mux === mux && this.jar === jar ? reply : this.staleExtensionsReply();
+  }
+
+  async deleteUserSkill(name: string): Promise<ExtensionsReply> {
+    const address = this.address;
+    const jar = this.jar;
+    const mux = this.mux;
+    const reply = await deleteUserSkillApi(address, jar, name);
+    return this.address === address && this.mux === mux && this.jar === jar ? reply : this.staleExtensionsReply();
+  }
+
+  async saveUserCommand(payload: Record<string, Object>): Promise<ExtensionsReply> {
+    const address = this.address;
+    const jar = this.jar;
+    const mux = this.mux;
+    const reply = await saveUserCommandApi(address, jar, payload);
+    return this.address === address && this.mux === mux && this.jar === jar ? reply : this.staleExtensionsReply();
+  }
+
+  async deleteUserCommand(name: string): Promise<ExtensionsReply> {
+    const address = this.address;
+    const jar = this.jar;
+    const mux = this.mux;
+    const reply = await deleteUserCommandApi(address, jar, name);
+    return this.address === address && this.mux === mux && this.jar === jar ? reply : this.staleExtensionsReply();
   }
 
   async saveOfficeCopy(path: string, version: string, changes: OfficeChange[]): Promise<string> {
