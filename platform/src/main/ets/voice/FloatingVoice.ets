@@ -173,6 +173,17 @@ export class FloatingVoice {
     cap.on('readData', (data: ArrayBuffer): void => {
       if (this.active === cb && this.capturer === cap) this.feed(cb, data);
     });
+    // 通话或其它应用抢占音频焦点时主动停麦并通知上层退避重试，不能停留在“正在听你说”。
+    try {
+      cap.on('audioInterrupt', (event: audio.InterruptEvent): void => {
+        if (this.active !== cb || this.capturer !== cap) return;
+        if (event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN &&
+          (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+            event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP)) {
+          this.fail(cb, '麦克风被其它音频占用');
+        }
+      });
+    } catch (_error) { /* 旧系统不支持中断事件时保持原有收音。 */ }
     await cap.start();
     if (this.active !== cb) return false;
     hilog.info(0x0000, 'DSHM-Speech', 'floating input=%{public}s',
@@ -310,6 +321,7 @@ export class FloatingVoice {
     if (cap !== undefined) {
       // 立即切断数据，尚在 start() 中的录音流等其返回后再 stop，避免先释放后启动。
       try { cap.off('readData'); } catch (_e) { /* 回调另有实例校验 */ }
+      try { cap.off('audioInterrupt'); } catch (_e) { /* 旧系统未注册中断监听 */ }
       FloatingVoice.micWork = FloatingVoice.micWork.then((): Promise<void> => this.releaseMic(cap, true));
     }
     return FloatingVoice.micWork;
