@@ -6,9 +6,28 @@ import { taskpool, util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import fileIO from '@ohos.fileio';
 
+// 同一页的文字层与图片识别可能包含同一行，按去空白后的文本合并并保持首次出现顺序。
+export function mergePdfLines(layer: string, recognized: string): string {
+  const lines: string[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (const source of [layer, recognized]) {
+    for (const raw of source.split(/\r?\n/)) {
+      const line: string = raw.trim();
+      if (!line) { continue; }
+      const key: string = line.replace(/\s+/g, ' ');
+      if (seen.has(key)) { continue; }
+      seen.add(key);
+      lines.push(line);
+    }
+  }
+  return lines.join('\n');
+}
+
 // PdfDocument's text API is synchronous and path-based. Never use a workspace name or URI here.
+// fullPage 只走图片识别；mixed 同时保留文字层并补充图片识别，识别失败时仍返回文字层。
 @Concurrent
-export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: number[], fullPage: boolean = false): Promise<string> {
+export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: number[], fullPage: boolean = false,
+  mixed: boolean = false): Promise<string> {
   if (!cache.startsWith('/') || cache === '/' || indices.length < 1 || indices.length > 20 ||
     bytes.byteLength > 16777216) { return ''; }
   for (let i = 0; i < indices.length; i++) {
@@ -36,41 +55,54 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: n
           if (!fullPage && deviceInfo.sdkApiVersion >= 23) {
             try { text = page.getTextContent().trim(); } catch (_err) { /* Try image recognition. */ }
           }
-          if (fullPage || text.length === 0) {
-            if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) { throw new Error('ocr unavailable'); }
-            const width = page.getWidth();
-            const height = page.getHeight();
-            if (!(width > 0 && height > 0 && Number.isFinite(width + height))) { throw new Error('page size'); }
-            // Limit upsampling for mixed pages to 144 dpi while retaining the scan fallback's resolution.
-            const fit = Math.min(1600 / width, 2000 / height);
-            const scale = fullPage ? Math.min(2, fit) : fit;
-            const matrix = new pdfService.PdfMatrix();
-            matrix.width = Math.max(1, Math.floor(width * scale));
-            matrix.height = Math.max(1, Math.floor(height * scale));
-            matrix.x = 0;
-            matrix.y = 0;
-            matrix.rotate = 0;
-            const bitmap = page.getAreaPixelMap(matrix, matrix.width, matrix.height, false, false);
-            // PDFKit's native bitmap is rejected by VisionKit on device. Normalize it
-            // through ImageKit, releasing the source before allocating the OCR image.
-            let encoded: ArrayBuffer;
+          let recognized: string = '';
+          if (fullPage || text.length === 0 || mixed) {
             try {
-              const packer = image.createImagePacker();
+              if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) { throw new Error('ocr unavailable'); }
+              const width = page.getWidth();
+              const height = page.getHeight();
+              if (!(width > 0 && height > 0 && Number.isFinite(width + height))) { throw new Error('page size'); }
+              // Limit upsampling for mixed pages to 144 dpi while retaining the scan fallback's resolution.
+              const fit = Math.min(1600 / width, 2000 / height);
+              const scale = fullPage ? Math.min(2, fit) : fit;
+              const matrix = new pdfService.PdfMatrix();
+              matrix.width = Math.max(1, Math.floor(width * scale));
+              matrix.height = Math.max(1, Math.floor(height * scale));
+              matrix.x = 0;
+              matrix.y = 0;
+              matrix.rotate = 0;
+              const bitmap = page.getAreaPixelMap(matrix, matrix.width, matrix.height, false, false);
+              // PDFKit's native bitmap is rejected by VisionKit on device. Normalize it
+              // through ImageKit, releasing the source before allocating the OCR image.
+              let encoded: ArrayBuffer;
               try {
-                encoded = await packer.packToData(bitmap, {
-                  format: 'image/png', quality: 100, bufferSize: 16 * 1024 * 1024, needsPackProperties: false
-                });
-              } finally { await packer.release(); }
-            } finally { await bitmap.release(); }
-            if (taskpool.Task.isCanceled()) { return ''; }
-            const source = image.createImageSource(encoded);
-            try {
-              const pixels = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+                const packer = image.createImagePacker();
+                try {
+                  encoded = await packer.packToData(bitmap, {
+                    format: 'image/png', quality: 100, bufferSize: 16 * 1024 * 1024, needsPackProperties: false
+                  });
+                } finally { await packer.release(); }
+              } finally { await bitmap.release(); }
+              if (taskpool.Task.isCanceled()) { return ''; }
+              const source = image.createImageSource(encoded);
               try {
-                const result = await textRecognition.recognizeText({ pixelMap: pixels });
-                text = result.value.trim();
-              } finally { await pixels.release(); }
-            } finally { await source.release(); }
+                const pixels = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+                try {
+                  const result = await textRecognition.recognizeText({ pixelMap: pixels });
+                  recognized = result.value.trim();
+                } finally { await pixels.release(); }
+              } finally { await source.release(); }
+            } catch (err) {
+              // 图文混合模式下识别失败不能丢弃已有的文字层。
+              if (fullPage || text.length === 0) { throw err; }
+            }
+          }
+          if (fullPage) {
+            text = recognized;
+          } else if (mixed) {
+            text = mergePdfLines(text, recognized);
+          } else if (text.length === 0) {
+            text = recognized;
           }
           if (taskpool.Task.isCanceled()) { return ''; }
           total += text.length;

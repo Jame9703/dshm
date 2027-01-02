@@ -396,6 +396,18 @@
       "value": "识别页面中的图片和文字"
     },
     {
+      "name": "mobile_pdf_mixed",
+      "value": "图文识别"
+    },
+    {
+      "name": "mobile_pdf_mixed_add",
+      "value": "合并到草稿"
+    },
+    {
+      "name": "mobile_pdf_mixed_desc",
+      "value": "保留文字层并补充识别页面图片中的文字"
+    },
+    {
       "name": "mobile_pdf_extract",
       "value": "提取文字"
     },

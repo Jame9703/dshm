@@ -43,7 +43,7 @@ async function test(implementation, owner) {
     setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
     readPdfPages:()=>{}, $r:id=>({id}),
-    taskpool:{Task:class {constructor(fn,cache,bytes,pages,fullPage){this.pages=pages;this.fullPage=fullPage;} onReceiveData(cb){this.notify=cb;}}, cancel(t){t.cancelled=true;},
+    taskpool:{Task:class {constructor(fn,cache,bytes,pages,fullPage,mixed){this.pages=pages;this.fullPage=fullPage;this.mixed=mixed;} onReceiveData(cb){this.notify=cb;}}, cancel(t){t.cancelled=true;},
       execute(t){activeTask=t;return new Promise(resolve=>{finish=resolve;});}},
     deviceInfo, fs, Uint8Array, ArrayBuffer,
     util: { generateRandomUUID: () => 'test' },
@@ -99,6 +99,12 @@ async function test(implementation, owner) {
   for (const value of ['','0','+2','-1','2-1','2,','1.2','1e2','25','x3','1--2']) {
     assert.equal(pick(value,24),'invalid',value);
   }
+  const dedupe = runInNewContext(stripTypeScriptTypes(model)+'\ndedupePdfPages', {Uint8Array,ArrayBuffer});
+  assert.deepEqual(Array.from(dedupe(['Report\nAlpha\nPage 1','Report\nBeta\nPage 2','Report\nPage 2'])),
+    ['Report\nAlpha\nPage 1','Beta\nPage 2','']);
+  assert.deepEqual(Array.from(dedupe(['Head\nOnly',null,'Head\nLater'])),['Head\nOnly',null,'Later']);
+  assert.deepEqual(Array.from(dedupe(['Repeated\nalpha','repeated  beta'])),['Repeated\nalpha','repeated  beta'],
+    'different lines are not merged by case or spacing alone');
   const resume = async (key, contents=bytes) => {
     const doc=make();
     doc.readingKey=key;
@@ -196,6 +202,24 @@ async function test(implementation, owner) {
   finish('["image"]');
   await new Promise(setImmediate);
   assert.deepEqual(draft.slice(2), ['Page 1\ntext','Page 1\nimage']);
+  await new Promise(setImmediate);
+  scan.count=3;
+  scan.choosePages('mixed');
+  scan.pageInput='1,2';
+  scan.confirmPages();
+  await new Promise(setImmediate);
+  assert.equal(activeTask.fullPage,false);
+  assert.equal(activeTask.mixed,true);
+  assert.deepEqual(Array.from(activeTask.pages),[0,1]);
+  finish('["页眉\\n正文 A\\n页脚","页眉\\n图片文字\\n页脚"]');
+  await new Promise(setImmediate);
+  assert.equal(draft[4], 'Page 1\n页眉\n正文 A\n页脚\n\nPage 2\n图片文字');
+  const retryScan=scan.extract([0,1],false,true);
+  await new Promise(setImmediate);
+  finish('[null,"重试成功"]');
+  await retryScan;
+  assert.equal(scan.extracting,false);
+  assert.equal(draft[5], 'Page 1\napp.string.mobile_pdf_page_failed\n\nPage 2\n重试成功');
   const p = make();
   await p.open();
   assert.equal(p.phase, 'ready');
@@ -408,7 +432,7 @@ async function checkText(source) {
   const pages = [' raw one ', '', 'last'];
   let smallPage = false;
   const recognized = ['ocr0', 'scan', 'ocr2'];
-  const program = source.replace(/^import .*$/gm, '').replace('@Concurrent', '').replace('export ', '');
+  const program = source.replace(/^import .*$/gm, '').replace('@Concurrent', '').replaceAll('@Concurrent', '').replaceAll('export ', '');
   const deviceInfo = { sdkApiVersion: 26 };
   const worker = runInNewContext(stripTypeScriptTypes(program) + '\nreadPdfPages', {
     fileIO: { openSync(path, flags, mode) {
@@ -463,6 +487,24 @@ async function checkText(source) {
   assert.deepEqual(audit.splice(0), ['close', 'page0', 'packer', 'bitmap', 'rgba', 'source', 'page1', 'page2', 'release', 'unlink']);
   assert.deepEqual(progress.splice(0),[1,2,3]);
   textCalls=0; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [0,1,2], false, true), '["raw one\\nocr0","scan","last\\nocr2"]');
+  assert.equal(textCalls, 3);
+  assert.equal(ocrCalls, 3);
+  audit.splice(0); progress.splice(0);
+  textCalls=0; ocrCalls=0;
+  assert.equal(await worker('/cache', data, [0], false, true), '["raw one\\nocr0"]');
+  assert.equal(textCalls, 1);
+  assert.equal(ocrCalls, 1);
+  assert.ok(audit.includes('packer') && audit.includes('release') && audit.includes('unlink'));
+  audit.splice(0); progress.splice(0);
+  textCalls=0; ocrCalls=0;
+  pages[0]='重复行\n正文';
+  recognized[0]='重复行\n图片标记';
+  assert.equal(await worker('/cache', data, [0], false, true), '["重复行\\n正文\\n图片标记"]');
+  pages[0]=' raw one ';
+  recognized[0]='ocr0';
+  textCalls=0; ocrCalls=0;
+  audit.splice(0); progress.splice(0);
   assert.equal(await worker('/cache', data, [0,1,2], false), '["raw one","scan","last"]');
   assert.equal(textCalls, 3);
   assert.equal(ocrCalls, 1);
@@ -483,6 +525,12 @@ async function checkText(source) {
   assert.ok(audit.includes('release') && audit.includes('unlink') && !audit.includes('packer'));
   audit.splice(0);
   assert.equal(await worker('/cache', data, [0,1,2]), '["raw one",null,"last"]');
+  assert.equal(ocrCalls, 0);
+  assert.ok(!audit.includes('packer') && audit.includes('release') && audit.includes('unlink'));
+  audit.splice(0);
+  assert.equal(await worker('/cache', data, [0,2], false, true), '["raw one","last"]',
+    'mixed mode keeps the text layer when OCR is unavailable');
+  assert.equal(await worker('/cache', data, [1], false, true), '[null]');
   assert.equal(ocrCalls, 0);
   assert.ok(!audit.includes('packer') && audit.includes('release') && audit.includes('unlink'));
   audit.splice(0); ocrOff=false;
