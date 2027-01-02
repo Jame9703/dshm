@@ -37,7 +37,7 @@ function compileBrowser(impl) {
     'class Browser {',
     '  constructor(conn, scope, root, current) {',
     '    this.conn = conn; this.scope = scope; this.root = root; this.current = current;',
-    '    this.disposed = false; this.cancelWatch = undefined;',
+    '    this.disposed = false; this.directoryWatches = new Map();',
     '  }',
     take(impl, 'valid', true),
     take(impl, 'dispose', true),

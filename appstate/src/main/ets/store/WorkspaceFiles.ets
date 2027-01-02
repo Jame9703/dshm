@@ -247,6 +247,12 @@ function workspaceError(code: string): string {
   return '主机未能读取工作区，请检查连接和文件权限。';
 }
 
+interface DirectoryWatch {
+  cancel?: () => void;
+  timer: number;
+  attempts: number;
+}
+
 /** 一次浏览只属于一个主机和会话。模型链接只能定位，预览和附件需要另一次明确的用户操作。 */
 export class WorkspaceFileBrowser {
   readonly scope: string;
@@ -269,7 +275,7 @@ export class WorkspaceFileBrowser {
   private changed: boolean = false;
   private disposed: boolean = false;
   private cancelPreviewWatch?: () => void;
-  private cancelWatch: (() => void) | undefined = undefined;
+  private directoryWatches: Map<string, DirectoryWatch> = new Map<string, DirectoryWatch>();
   private conn: Connection;
   private current: () => boolean;
   private notify: () => void;
@@ -298,8 +304,11 @@ export class WorkspaceFileBrowser {
   dispose(): void {
     this.disposed = true;
     this.cancelPreviewWatch?.();
-    this.cancelWatch?.();
-    this.cancelWatch = undefined;
+    this.directoryWatches.forEach((watch: DirectoryWatch): void => {
+      if (watch.timer >= 0) { clearTimeout(watch.timer); }
+      watch.cancel?.();
+    });
+    this.directoryWatches.clear();
   }
 
   private publish(): void {
@@ -311,22 +320,77 @@ export class WorkspaceFileBrowser {
     }
   }
 
-  private openFilesStream(): void {
-    if (this.cancelWatch !== undefined) { return; }
-    const target: WorkspaceTarget = { workspaceFileScopeId: this.scope, path: WORKSPACE_ROOT_REQUEST_PATH };
+  // Host watches only immediate children. Subscribe once per expanded directory.
+  private syncDirectoryWatches(): void {
+    if (!this.valid()) { return; }
+    const visible = new Set<string>();
+    visible.add(WORKSPACE_ROOT_REQUEST_PATH);
+    const pending = this.nodes.slice();
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node || node.kind !== NodeKind.DIRECTORY || !node.loaded || !safeRelative(node.path)) { continue; }
+      visible.add(node.path);
+      for (const child of node.children) { pending.push(child); }
+    }
+    this.directoryWatches.forEach((watch: DirectoryWatch, path: string): void => {
+      if (visible.has(path)) { return; }
+      this.directoryWatches.delete(path);
+      if (watch.timer >= 0) { clearTimeout(watch.timer); }
+      watch.cancel?.();
+    });
+    visible.forEach((path: string): void => { this.openFilesStream(path); });
+  }
+
+  private openFilesStream(path: string = WORKSPACE_ROOT_REQUEST_PATH, attempts: number = 0): void {
+    if (!this.valid() || this.directoryWatches.has(path)) { return; }
+    const target: WorkspaceTarget = { workspaceFileScopeId: this.scope, path: path };
     const args: Object | undefined = argsFor(WORKSPACE_FILES_CHANGES_ENDPOINT, target);
     if (args === undefined) { return; }
+    const watch: DirectoryWatch = { timer: -1, attempts: attempts };
+    this.directoryWatches.set(path, watch);
+    let ended = false;
+    let ready = false;
+    const current = (): boolean => this.valid() && this.directoryWatches.get(path) === watch;
+    const finish = (code: string): void => {
+      if (ended || !current()) { return; }
+      ended = true;
+      watch.cancel = undefined;
+      if (code === 'workspace-file/watch-unsupported' || code === 'workspace-file/outside-workspace' ||
+        code === 'workspace-file/permission-denied' || watch.attempts >= 4) {
+        this.directoryWatches.delete(path);
+        return;
+      }
+      watch.timer = setTimeout((): void => {
+        watch.timer = -1;
+        if (!current()) { return; }
+        this.directoryWatches.delete(path);
+        this.openFilesStream(path, watch.attempts + 1);
+      }, 750 * Math.pow(2, watch.attempts));
+    };
     const sink: StreamSink = {
       onItem: (frame: Object): void => {
-        // ready 只表示监听建立。收到变更只重列，不重订阅，也不自动读取预览。
-        if (!this.valid() || getString(frame, 'kind') !== 'change') { return; }
+        if (ended || !current()) { return; }
+        const kind = getString(frame, 'kind');
+        if (kind === 'ready') {
+          if (ready) { return; }
+          ready = true;
+          // Cover changes between listing a branch and watching it, or during a disconnection.
+          if (attempts === 0 && path === WORKSPACE_ROOT_REQUEST_PATH) { return; }
+        } else if (kind === 'change') {
+          watch.attempts = 0;
+        } else { return; }
         this.changed = true;
         this.publish();
       },
-      onError: (_code: string, _message: string): void => { this.cancelWatch = undefined; },
-      onEnd: (): void => { this.cancelWatch = undefined; }
+      onError: (code: string, _message: string): void => { finish(code); },
+      onEnd: (): void => { finish(''); }
     };
-    this.cancelWatch = this.conn.openStream(WORKSPACE_FILES_CHANGES_ENDPOINT, args, sink);
+    try {
+      const cancel = this.conn.openStream(WORKSPACE_FILES_CHANGES_ENDPOINT, args, sink);
+      if (!cancel) { finish(''); }
+      else if (ended || !current()) { cancel(); }
+      else { watch.cancel = cancel; }
+    } catch (_err) { finish(''); }
   }
 
   private async request(endpoint: string, args: Object | undefined): Promise<Object> {
@@ -444,6 +508,7 @@ export class WorkspaceFileBrowser {
       }
       if (!this.valid() || serial !== this.treeRead) { return; }
       this.nodes = root.nodes;
+      this.syncDirectoryWatches();
       this.truncated = root.truncated;
       if (this.focus && !findNode(this.nodes, this.focus)) { this.focus = ''; }
     } catch (err) {
@@ -466,6 +531,7 @@ export class WorkspaceFileBrowser {
     this.error = '';
     if (node.loaded) {
       this.nodes = setChildren(this.nodes, path, undefined);
+      this.syncDirectoryWatches();
       this.publish();
       return;
     }
@@ -476,6 +542,7 @@ export class WorkspaceFileBrowser {
       const listing: WorkspaceListingProjection = await this.list(path);
       if (!this.valid() || this.branches.get(path) !== serial || findNode(this.nodes, path) !== node) { return; }
       this.nodes = setChildren(this.nodes, path, listing.nodes);
+      this.syncDirectoryWatches();
       this.truncated = this.truncated || listing.truncated;
     } catch (err) {
       if (this.valid() && this.branches.get(path) === serial && findNode(this.nodes, path) === node) {
@@ -559,6 +626,7 @@ export class WorkspaceFileBrowser {
       }
       if (!this.valid() || serial !== this.treeRead) { return false; }
       this.nodes = root.nodes;
+      this.syncDirectoryWatches();
       this.focus = path;
       this.truncated = root.truncated;
       return true;

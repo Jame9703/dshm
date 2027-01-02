@@ -5851,7 +5851,13 @@ export class SessionHub {
     return this.fileBrowser?.watchPreview(page, changed);
   }
 
-  closeFilePreview(): void {
+  closeFilePreview(release: boolean = false): void {
+    if (release && this.fileBrowser) {
+      this.fileBrowser.dispose();
+      this.fileBrowser = undefined;
+      this.notify();
+      return;
+    }
     this.fileBrowser?.close();
   }
 

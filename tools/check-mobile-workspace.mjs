@@ -22,7 +22,7 @@ function take(source, name, method = false) {
   return part[0];
 }
 
-function compile(impl, hubImpl = hub, aliasImpl = aliases) {
+function compile(impl, hubImpl = hub, aliasImpl = aliases, clock = {}) {
   const code = [
     ...aliasImpl.match(/^export const WORKSPACE_FILES_\w+_ENDPOINT:.*$/gm),
     wire.match(/^export const WORKSPACE_ROOT_REQUEST_PATH:.*$/m)[0], json,
@@ -43,7 +43,7 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     // Keep debounce ordering deterministic without waiting 350 ms in every mutant.
-    setTimeout: (fn,ms) => setTimeout(fn, ms === 350 ? 0 : ms), clearTimeout, Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
+    setTimeout: (fn,ms) => setTimeout(fn, ms === 350 ? 0 : ms), clearTimeout, ...clock, Speaker: { USER:'user' }, argsFor: (_, value) => value, NodeKind: { DIRECTORY: 'directory', FILE: 'file' },
     PickOutcome: { PICKED: 'picked' },
     util: { TextEncoder, Base64Helper: class {
       async encodeToString(bytes) { return Buffer.from(bytes).toString('base64'); }
@@ -1513,7 +1513,82 @@ async function verifyHubSearchOpen(Hub) {
   assert.equal(await opening, false, '打开期间活跃校验失败不得视为成功');
 }
 
+async function verifyWatches(impl, hubImpl, aliasImpl) {
+  const timers = new Map();
+  let serial = 0;
+  const { Hub } = compile(impl, hubImpl, aliasImpl, {
+    setTimeout(fn, ms) { timers.set(++serial, {fn, ms}); return serial; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  const {api, calls, watches} = fixture(Hub);
+  const fire = () => {
+    assert.equal(timers.size, 1);
+    const [id, item] = [...timers][0];
+    timers.delete(id);
+    item.fn();
+    return item.ms;
+  };
+  await api.openWorkspace('s');
+  const first = watches[0].sink;
+  first.onItem({kind:'ready'});
+  first.onError('carrier/closed','');
+  first.onEnd();
+  assert.equal(fire(),750);
+  assert.equal(watches.length,2);
+  first.onItem({kind:'change'});
+  assert.equal(calls.length,1);
+  const resumed = watches[1].sink;
+  resumed.onItem({kind:'ready'});
+  resumed.onItem({kind:'ready'});
+  await tick();
+  assert.equal(calls.length,2,'relist exactly once after a gap');
+  await api.toggleDirectory('src');
+  const child = watches[2];
+  assert.equal(child.args.path,'src');
+  child.sink.onItem({kind:'ready'});
+  await tick();
+  const before = calls.length;
+  child.sink.onItem({kind:'change'});
+  await tick();
+  assert.equal(calls.length,before+2);
+  await api.toggleDirectory('src');
+  assert.ok(child.stopped);
+  child.sink.onEnd();
+  assert.equal(timers.size,0);
+  resumed.onEnd();
+  const stale = [...timers.values()][0];
+  api.closeFilePreview(true);
+  assert.equal(timers.size,0);
+  stale.fn();
+  assert.equal(watches.length,3,'late retry cannot resurrect a closed browser');
+  const f=fixture(Hub);
+  let attempts=0, released=0;
+  f.host.openStream=(_name,_args,sink)=>{
+    attempts++;
+    sink.onError('carrier/closed','');
+    return () => { released++; };
+  };
+  await f.api.openWorkspace('s');
+  assert.deepEqual([fire(),fire(),fire(),fire()],[750,1500,3000,6000]);
+  assert.equal(attempts,5);
+  assert.equal(released,5);
+  assert.equal(timers.size,0);
+  f.host.openStream=(_name,_args,sink)=>{sink.onError('workspace-file/watch-unsupported','');return ()=>{};};
+  await f.api.refreshWorkspaceFiles();
+  assert.equal(timers.size,0,'no automatic retry on unsupported hosts');
+  const cold = fixture(Hub);
+  const open = cold.host.openStream;
+  cold.host.openStream = () => undefined;
+  await cold.api.openWorkspace('s');
+  cold.host.openStream = open;
+  assert.equal(fire(),750);
+  assert.equal(cold.watches.length,1);
+  cold.api.closeFilePreview(true);
+  assert.ok(cold.watches[0].stopped);
+}
+
 async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
+  await verifyWatches(impl, hubImpl, aliasImpl);
   const { Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions,
     normalizeWorkspaceExclusion } = compile(impl, hubImpl, aliasImpl);
   assert.match(index,
@@ -1700,7 +1775,8 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
   const readers = calls.filter(c => c.name === 'read').length;
   watches[0].sink.onItem({ kind: 'change', change: { absent: true } });
   await tick();
-  assert.equal(watches.length, 1);
+  assert.equal(watches.length, 2);
+  assert.ok(watches[1].stopped, '折叠后终止子目录监听');
   assert.equal(tree.preview, page);
   assert.equal(calls.filter(c => c.name === 'read').length, readers);
   host.version = 'v2';
@@ -1967,7 +2043,8 @@ if (process.argv.includes('--self-test')) {
     ['raw[i + 3] !== bytes[i]', 'false'],
     ['raw[0] !== 0xef', 'false'],
     ['raw[raw.length - 1] !== 10', 'false'],
-    ["getString(frame, 'kind') !== 'change'", 'false'],
+    ["attempts === 0 && path === WORKSPACE_ROOT_REQUEST_PATH", 'false'],
+    ["this.directoryWatches.get(path) === watch", 'true'],
     ['normalPath(absolutePath) !== this.root', 'false && normalPath(absolutePath) !== this.root'],
     ['expected.version !== this.previewVersion', 'false'],
     ['this.checkIdentity(value, expected);', ''],

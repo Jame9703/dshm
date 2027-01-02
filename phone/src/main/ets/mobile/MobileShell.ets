@@ -9520,7 +9520,7 @@ export struct MobileShell {
       this.retryFileOpen = undefined;
       this.retryFileName = '';
       this.fileLinkLine = 0;
-      this.hub.closeFilePreview();
+      this.hub.closeFilePreview(true);
     }
     this.goalRequest++;
     this.goalSession = '';
