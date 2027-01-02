@@ -317,7 +317,7 @@ export class WsConnection extends EventEmitter {
     try {
       if (frame.opcode === OPCODE.PING) {
         this.emit('ping', frame.payload);
-        this.write(encodeFrame(OPCODE.PONG, frame.payload));
+        this.pong(frame.payload);
         return;
       }
       if (frame.opcode === OPCODE.PONG) {

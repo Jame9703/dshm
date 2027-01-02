@@ -256,7 +256,7 @@ test('fragmentation: a fragmented control frame is a protocol error', async (t) 
 });
 
 test('control: ping is answered with pong carrying the same payload', async (t) => {
-  const { port } = await startWsServer(t, () => {});
+  const { port, connections } = await startWsServer(t, () => {});
   const client = await connect(new URL(`ws://127.0.0.1:${port}/ping`));
   t.after(() => client.destroy());
   await delay(30); // let the server attach its frame handlers before we speak
@@ -265,6 +265,14 @@ test('control: ping is answered with pong carrying the same payload', async (t) 
   client.ping(Buffer.from('probe'));
   const [payload] = await first;
   assert.equal(payload.toString('utf8'), 'probe');
+
+  // The DSH mux sends server-initiated heartbeats. Its client must mask even auto-replies.
+  const peer = connections[0];
+  const reply = waitForEvent(peer, 'pong');
+  const heartbeat = Buffer.from([0, 255, 42]);
+  peer.ping(heartbeat);
+  const [echo] = await reply;
+  assert.deepEqual(echo, heartbeat);
 
   const closed = waitForEvent(client, 'close');
   client.close(CLOSE.NORMAL, 'bye');
