@@ -221,13 +221,57 @@ export function reviewCallId(item: PendingItem): string {
 interface ReviewMemo {
   owner: string;
   call: string;
-  detail: string;
+  version: string;
   text: string;
+  active: boolean;
 }
 
-// Memory only. The store instance scopes notes to this shell's lifetime.
+interface StoredReview {
+  call?: string;
+  version?: string;
+  text?: string;
+}
+
+const REVIEW_TEXT_MAX: number = 65536;
+const REVIEW_RAW_MAX: number = 524288;
+
+// 进程内只登记当前写者，避免迟到回调覆盖新意见；意见正文写入问答草稿存储，
+// 重启后凭同一主机、会话、请求与计划版本找回。
 // A new delivery replaces the writer, so a late callback cannot erase newer edits.
 const reviewMemos: WeakMap<MobileDraftStore, ReviewMemo[]> = new WeakMap<MobileDraftStore, ReviewMemo[]>();
+
+function reviewStoreKey(sessionId: string): string {
+  return JSON.stringify(['plan-review', sessionId]);
+}
+
+function reviewVersion(detail: string): string {
+  let a: number = 0x811c9dc5;
+  let b: number = 0x9e3779b1;
+  let c: number = 0x85ebca6b;
+  for (let i: number = 0; i < detail.length; i++) {
+    const code: number = detail.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ (code + i), 0x27d4eb2f) >>> 0;
+    c = Math.imul(c + code, 0x165667b1) >>> 0;
+  }
+  return detail.length + '-' + a.toString(36) + '-' + b.toString(36) + '-' + c.toString(36);
+}
+
+function storedReviewText(call: string, version: string, text: string): string {
+  if (text.length === 0) { return ''; }
+  const record: StoredReview = { call: call, version: version, text: text };
+  return JSON.stringify(record);
+}
+
+function restoredReviewText(raw: string | undefined, call: string, version: string): string {
+  if (!raw || raw.length > REVIEW_RAW_MAX) { return ''; }
+  try {
+    const data: StoredReview = JSON.parse(raw);
+    if (!data || data.call !== call || data.version !== version || typeof data.text !== 'string' ||
+      data.text.length === 0 || data.text.length > REVIEW_TEXT_MAX || needsMask(data.text)) { return ''; }
+    return data.text;
+  } catch (_err) { return ''; }
+}
 
 @Observed
 export class MobileQuestionDraft {
@@ -255,7 +299,7 @@ export class MobileQuestionDraft {
   attach(item: PendingItem, host: string, store?: MobileDraftStore, opening?: Promise<void>): MobileQuestionDraft {
     if (this.questions.length === 1 && this.questions[0].planReview) {
       if (!this.saveProgress && !this.changed && store && item.sessionId && typeof host === 'string') {
-        this.attachReview(item, host, store);
+        this.attachReview(item, host, store, opening);
       }
       return this;
     }
@@ -283,25 +327,49 @@ export class MobileQuestionDraft {
     return this;
   }
 
-  private attachReview(item: PendingItem, host: string, store: MobileDraftStore): void {
+  private attachReview(item: PendingItem, host: string, store: MobileDraftStore, opening?: Promise<void>): void {
     const owner = JSON.stringify([host, item.sessionId]);
     const notes: ReviewMemo[] = reviewMemos.get(store) ?? [];
     const index = notes.findIndex((memo: ReviewMemo): boolean => memo.owner === owner);
     const prior = index < 0 ? undefined : notes.splice(index, 1)[0];
+    if (prior !== undefined) { prior.active = false; }
+    const key = reviewStoreKey(item.sessionId);
     const call = reviewCallId(item);
-    if (!call) { return; }
-    const detail = this.questions[0].detail;
-    const memo: ReviewMemo = {
-      owner: owner, call: call, detail: detail,
-      text: prior && prior.call === call && prior.detail === detail ? prior.text : ''
-    };
+    if (!call) {
+      // 无法确认请求身份的审核卡不恢复，也不保留旧意见。
+      store.put({ host: host, session: key, text: '', caret: 0, needsAttachments: false });
+      return;
+    }
+    const version: string = reviewVersion(this.questions[0].detail);
+    const kept: string = prior !== undefined && prior.call === call && prior.version === version ? prior.text : '';
+    const memo: ReviewMemo = { owner: owner, call: call, version: version, text: kept, active: true };
     notes.push(memo);
     if (notes.length > 16) { notes.shift(); }
     reviewMemos.set(store, notes);
-    this.custom = memo.text;
+    this.custom = kept;
     this.saveProgress = (value: string): void => {
-      memo.text = value.length <= 65536 && !needsMask(value) ? value : '';
+      if (!memo.active) { return; }
+      const text: string = value.length <= REVIEW_TEXT_MAX && !needsMask(value) ? value : '';
+      memo.text = text;
+      store.put({ host: host, session: key, text: storedReviewText(call, version, text), caret: 0, needsAttachments: false });
     };
+    const load = (): void => {
+      if (!memo.active || this.changed || this.submitting) { return; }
+      const value = store.read(host, key);
+      const persisted: string = restoredReviewText(value?.text, call, version);
+      if (persisted.length === 0) {
+        if (value !== undefined) {
+          // 旧意见属于别的请求、旧版本或已处理：清掉，避免下次改回时被找回。
+          store.put({ host: host, session: key, text: '', caret: 0, needsAttachments: false });
+        }
+        return;
+      }
+      if (persisted === memo.text) { return; }
+      memo.text = persisted;
+      if (this.custom.length === 0) { this.custom = persisted; }
+    };
+    if (opening) { opening.then(load).catch((_err: Object): void => {}); }
+    else { load(); }
   }
 
   private loadProgress(text: string): void {
