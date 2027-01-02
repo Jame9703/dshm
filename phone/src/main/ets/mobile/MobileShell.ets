@@ -34230,6 +34230,7 @@ export struct MobileShell {
           onQuote: this.terminalQuoteHandler(),
           dismiss: (): void => { this.closeSheet(); },
           sessionId: this.snap.selectedSessionId, hostId: this.activeHostId,
+          keyboardOpen: this.keyboardOpen,
           terminalSize: this.chatTerminalSize, terminalFamily: this.chatTerminalFamily
         })
           .layoutWeight(1)

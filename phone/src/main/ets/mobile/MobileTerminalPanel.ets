@@ -140,6 +140,7 @@ export struct MobileTerminalPanel {
   onQuote?: (text: string, park: () => boolean) => boolean;
   canMinimize: () => boolean = (): boolean => false;
   dismiss: () => void = (): void => {};
+  @Prop @Watch('onTerminalKeyboardChanged') keyboardOpen: boolean = false;
   @Prop @Watch('onTerminalFontChanged') terminalSize: number = 13;
   @Prop @Watch('onTerminalFontChanged') terminalFamily: string = '';
   @State private tabs: MobileTerminalTab[] = [];
@@ -1007,6 +1008,14 @@ export struct MobileTerminalPanel {
     return list.length > 0 ? list : 'monospace';
   }
 
+  // Resizing a remote PTY for the IME forces a full ConPTY repaint and changes
+  // absolute cursor coordinates. Only the ArkUI scroll window should shrink.
+  private onTerminalKeyboardChanged(): void {
+    if (!this.hostId) return;
+    if (this.keyboardOpen) { this.cancelFit(); }
+    else { this.scheduleFit(); }
+  }
+
   private onTerminalFontChanged(): void {
     this.scheduleFit();
   }
@@ -1022,6 +1031,7 @@ export struct MobileTerminalPanel {
   private scheduleFit(): void {
     if (!this.alive || this.findOpen()) return;
     this.cancelFit();
+    if (this.hostId && this.keyboardOpen) return;
     const token: number = this.fitToken;
     this.fitTimer = setTimeout((): void => {
       if (token !== this.fitToken || !this.alive) return;
@@ -1039,7 +1049,8 @@ export struct MobileTerminalPanel {
   }
 
   private applyMeasuredToTab(tab: MobileTerminalTab | undefined): void {
-    if (!this.alive || this.findOpen() || !tab?.client || tab.agentId || tab !== this.activeTab() ||
+    if (!this.alive || this.findOpen() || (this.hostId && this.keyboardOpen) ||
+      !tab?.client || tab.agentId || tab !== this.activeTab() ||
       !(this.outputWidthPx > 0 && this.outputHeightPx > 0)) { return; }
     const context = this.getUIContext();
     const glyphWidth = context.getMeasureUtils().measureText({
