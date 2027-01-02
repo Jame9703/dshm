@@ -1516,7 +1516,41 @@ export class SessionHub {
     this.presetRows = [];
     this.presetNote = '';
     this.presetHost = -1;
-    this.resetPluginManagerState();
+    this.pluginReadId++;
+    this.pluginWriteTicket++;
+    this.pluginBundles = [];
+    this.managedPlugins = [];
+    this.pluginNote = '';
+    this.pluginBusy = false;
+    this.pluginLoaded = false;
+    this.pluginPendingBuilds = [];
+    this.pluginPendingSpec = '';
+    this.pluginPendingName = '';
+    this.pluginPendingKind = '';
+    this.pluginSyncNote = '';
+    this.pluginErrorCode = '';
+    this.marketReadId++;
+    this.marketIndexes = [];
+    this.marketEntries = [];
+    this.marketDetail = undefined;
+    this.marketDetailName = '';
+    this.marketNote = '';
+    this.marketBusy = false;
+    this.marketProbed = false;
+    this.marketAvailable = false;
+    this.marketIndexUrl = '';
+    this.marketTitle = '';
+    this.marketQuery = '';
+    this.marketTotal = 0;
+    this.marketNextOffset = -1;
+    this.marketFetchedAt = 0;
+    this.userExtensionsReadId++;
+    this.userExtensionsAvailable = false;
+    this.userExtensionsLoaded = false;
+    this.userExtensionsBusy = false;
+    this.userExtensionsNote = '';
+    this.userSkills = [];
+    this.userCommands = [];
     this.settingsGroups = [];
     this.namespaceStates = [];
     this.retryTargetList = [];
@@ -2147,7 +2181,41 @@ export class SessionHub {
     this.presetRows = [];
     this.presetNote = '';
     this.presetHost = -1;
-    this.resetPluginManagerState();
+    this.pluginReadId++;
+    this.pluginWriteTicket++;
+    this.pluginBundles = [];
+    this.managedPlugins = [];
+    this.pluginNote = '';
+    this.pluginBusy = false;
+    this.pluginLoaded = false;
+    this.pluginPendingBuilds = [];
+    this.pluginPendingSpec = '';
+    this.pluginPendingName = '';
+    this.pluginPendingKind = '';
+    this.pluginSyncNote = '';
+    this.pluginErrorCode = '';
+    this.marketReadId++;
+    this.marketIndexes = [];
+    this.marketEntries = [];
+    this.marketDetail = undefined;
+    this.marketDetailName = '';
+    this.marketNote = '';
+    this.marketBusy = false;
+    this.marketProbed = false;
+    this.marketAvailable = false;
+    this.marketIndexUrl = '';
+    this.marketTitle = '';
+    this.marketQuery = '';
+    this.marketTotal = 0;
+    this.marketNextOffset = -1;
+    this.marketFetchedAt = 0;
+    this.userExtensionsReadId++;
+    this.userExtensionsAvailable = false;
+    this.userExtensionsLoaded = false;
+    this.userExtensionsBusy = false;
+    this.userExtensionsNote = '';
+    this.userSkills = [];
+    this.userCommands = [];
     this.dropPressPrefetch();
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     this.markdownPicturePending?.clear();
@@ -7934,45 +8002,6 @@ export class SessionHub {
   }
 
   // ───────────────────────── 插件管理（E01/E02）─────────────────────────
-
-  /** 断开/切换主机时清空插件管理状态（主机作用域）。 */
-  private resetPluginManagerState(): void {
-    this.pluginReadId++;
-    this.pluginWriteTicket++;
-    this.pluginBundles = [];
-    this.managedPlugins = [];
-    this.pluginNote = '';
-    this.pluginBusy = false;
-    this.pluginLoaded = false;
-    this.pluginPendingBuilds = [];
-    this.pluginPendingSpec = '';
-    this.pluginPendingName = '';
-    this.pluginPendingKind = '';
-    this.pluginSyncNote = '';
-    this.pluginErrorCode = '';
-    this.marketReadId++;
-    this.marketIndexes = [];
-    this.marketEntries = [];
-    this.marketDetail = undefined;
-    this.marketDetailName = '';
-    this.marketNote = '';
-    this.marketBusy = false;
-    this.marketProbed = false;
-    this.marketAvailable = false;
-    this.marketIndexUrl = '';
-    this.marketTitle = '';
-    this.marketQuery = '';
-    this.marketTotal = 0;
-    this.marketNextOffset = -1;
-    this.marketFetchedAt = 0;
-    this.userExtensionsReadId++;
-    this.userExtensionsAvailable = false;
-    this.userExtensionsLoaded = false;
-    this.userExtensionsBusy = false;
-    this.userExtensionsNote = '';
-    this.userSkills = [];
-    this.userCommands = [];
-  }
 
   /** 读取插件包与 Loader 条目（listBundles + listPlugins），供设置页插件管理使用。 */
   async refreshPluginManager(): Promise<void> {

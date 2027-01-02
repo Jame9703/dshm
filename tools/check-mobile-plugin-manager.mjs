@@ -179,7 +179,7 @@ assert.ok(hub.includes('async refreshPluginManager(): Promise<void>'), 'Hub 缺�
 assert.ok(hub.includes('async setPluginBundleEnabled(name: string, enabled: boolean)'), 'Hub 缺少 setPluginBundleEnabled');
 assert.ok(hub.includes('async setPluginEntryEnabled(entryId: string, enabled: boolean)'), 'Hub 缺少 setPluginEntryEnabled');
 assert.ok(hub.includes('async removePluginBundle(name: string)'), 'Hub 缺少 removePluginBundle');
-assert.ok(hub.includes('async installPluginBundle(spec: string, approvedBuilds: string[])'), 'Hub 缺少 installPluginBundle');
+assert.ok(hub.includes('async installPluginBundle(spec: string, approvedBuilds: string[], registry: string = \'\')'), 'Hub 缺少 installPluginBundle');
 assert.ok(hub.includes('async retryPendingPluginChange(): Promise<void>'), 'Hub 缺少 retryPendingPluginChange');
 assert.ok(hub.includes('this.conn.call(PLUGIN_MANAGER_LIST_BUNDLES_ENDPOINT, bundlesArgs)'), 'Hub 未调用 listBundles');
 assert.ok(hub.includes('this.conn.call(PLUGIN_MANAGER_LIST_PLUGINS_ENDPOINT, pluginsArgs)'), 'Hub 未调用 listPlugins');
