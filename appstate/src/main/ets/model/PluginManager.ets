@@ -367,8 +367,13 @@ export function restartReasonText(reason: string): string {
   return '宿主要求重启';
 }
 
+/** 失败码是否意味着宿主已撤销本次改动（回滚）；拒绝类错误在动手前失败，不改动现有配置。 */
+export function failureRolledBack(code: string): boolean {
+  return code === 'operation-error' || code === 'unexpected-package' || code === 'cancelled';
+}
+
 /**
- * 改动结果 → 界面提示（区分：已生效 / 需重启 / 被覆盖 / 失败回滚 / 已取消）。
+ * 改动结果 → 界面提示（区分：已生效 / 需重启 / 被覆盖 / 配置失败（未改动）/ 失败回滚 / 已取消）。
  * 返回空串表示已生效且无需提示。
  */
 export function changeNoticeText(outcome: PluginChangeOutcome): string {
@@ -378,7 +383,10 @@ export function changeNoticeText(outcome: PluginChangeOutcome): string {
   if (outcome.application === PLUGIN_APPLICATION_FAILED) {
     const reasonText: string = bundleErrorText(outcome.errorCode, outcome.errorDiagnostic);
     const detail: string = outcome.incompatible.length > 0 ? ` ${outcome.incompatible}。` : '';
-    return `操作失败：${reasonText}${detail}`;
+    if (failureRolledBack(outcome.errorCode)) {
+      return `操作失败，改动已回滚：${reasonText}${detail}`;
+    }
+    return `操作失败，现有配置未改动：${reasonText}${detail}`;
   }
   if (outcome.application === PLUGIN_APPLICATION_CANCELLED) {
     return '操作已取消，插件文件与配置已回滚。';

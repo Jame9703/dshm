@@ -198,6 +198,7 @@ export {
   bundleErrorText,
   bundleSyncPending,
   changeNoticeText,
+  failureRolledBack,
   installSpecLooksValid,
   localizedField,
   pendingBuildsText,

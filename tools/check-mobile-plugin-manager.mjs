@@ -96,7 +96,15 @@ assert.equal(failed.errorCode, 'operation-error');
 assert.equal(failed.packageKind, 'build-blocked');
 assert.equal(failed.exitCode, 1);
 assert.deepEqual(plain(failed.pendingBuilds), ['esbuild', 'sharp']);
-assert.match(api.changeNoticeText(failed), /回滚/);
+assert.match(api.changeNoticeText(failed), /改动已回滚/);
+const refused = api.projectPluginChange({
+  application: 'failed', stage: 'install', target: 'x',
+  error: { code: 'incompatible-version', incompatible: [{ name: 'pkg', version: '2.0.0', runtimeVersion: '0.3.0', requirements: {} }] }
+});
+assert.match(api.changeNoticeText(refused), /现有配置未改动/, '拒绝类失败不冒充回滚');
+assert.equal(api.changeNoticeText(refused).includes('回滚'), false, '未动手的失败不得写回滚');
+const unexpected = api.projectPluginChange({ application: 'failed', stage: 'install', target: 'x', error: { code: 'unexpected-package' } });
+assert.match(api.changeNoticeText(unexpected), /改动已回滚/);
 assert.match(api.changeNoticeText(api.projectPluginChange({ application: 'cancelled', stage: 'install', target: 'x' })), /回滚/);
 assert.match(api.changeNoticeText(api.projectPluginChange({ application: 'overridden', stage: 'enable', target: 'x' })), /覆盖/);
 assert.match(api.changeNoticeText(api.projectPluginChange(undefined)), /未返回/);
