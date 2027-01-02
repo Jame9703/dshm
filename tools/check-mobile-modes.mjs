@@ -100,6 +100,8 @@ async function verify(service, model) {
   for (const [before,after] of [['armed','disarmed'],['disarmed','armed']]) {
     const {api,calls,replies}=fixture(classes);
     const owner=api.activity;
+    let treeResumes=0;
+    api.fileBrowser={scope:api.selectedSessionId,resumeDirectoryWatches(){treeResumes++;}};
     owner.setGoal(goal(7,'active',before));
     let reopened=0;
     Object.assign(api,{clearGrace(){},refreshSessions(){},reopenSelectedFollow(){reopened++;},
@@ -108,11 +110,14 @@ async function verify(service, model) {
     api.handleConnectionState('connected','');
     assert.equal(owner.goalActivation,'');
     assert.equal(reopened,1);
+    assert.equal(treeResumes,1);
+    api.fileBrowser.scope='different';
     await new Promise(setImmediate);
     assert.equal(owner.goalActivation,after);
     assert.equal(calls.length,1);
     owner.setGoal(goal(8,'paused','disarmed'));
     api.handleConnectionState('connected','');
+    assert.equal(treeResumes,1);
     await new Promise(setImmediate);
     assert.equal(calls.length,1);
   }

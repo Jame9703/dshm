@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "mobile_terminal_resend_title", "value": "再次执行这条命令？" },
+    { "name": "mobile_terminal_resend", "value": "再次执行" },
     { "name": "mobile_terminal_was_busy", "value": "当时正在运行" },
     { "name": "mobile_terminal_was_idle", "value": "当时空闲" },
     { "name": "mobile_terminal_was_unknown", "value": "状态未知" },

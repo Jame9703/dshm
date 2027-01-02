@@ -440,11 +440,17 @@ async function verify(clientSource, muxSource) {
       attach.onItem({...baseline,sequence:81,screen:'$ one done\n$ '});
       assert.equal(terminal.transcript(),'$ one done\n$ ','replace baseline without duplication');
       assert.equal(inputs().length,1,'reconnect never resends');
+      assert.ok(terminal.needsResendConfirmation('one'));
+      assert.ok(!terminal.needsResendConfirmation('two'));
       await terminal.send('two');
       assert.equal(inputs().length,2);
       attach.onItem({type:'ack',sequence:1});
       assert.equal(terminal.status,'ready');
       assert.equal(terminal.historyUp(''),'two');
+      assert.ok(terminal.needsResendConfirmation('one'));
+      await terminal.send('one');
+      attach.onItem({type:'ack',sequence:2});
+      assert.equal(terminal.needsResendConfirmation('one'),false);
       await terminal.stop();
     }
     assert.equal(closes().length, 1);

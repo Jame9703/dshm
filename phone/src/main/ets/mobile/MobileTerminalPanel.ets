@@ -1268,13 +1268,35 @@ export struct MobileTerminalPanel {
     if (tab === undefined || tab.id !== tabId) return;
     const current: MobileTerminalClient | undefined = tab.client;
     if (current === undefined) return;
-    tab.submitted = this.line;
-    if (!tab.followEnd) { this.resumeOutput(); }
-    const failed = (_err: Object): void => {
-      current.stop('uncertain').catch((_stopError: Object): void => {});
+    const line = this.line;
+    const confirm = current.needsResendConfirmation(line);
+    const draft = this.draftVersion;
+    const version = current.screenVersion;
+    let consumed = false;
+    const send = (): void => {
+      if (consumed || (confirm && (!this.alive || draft !== this.draftVersion)) || this.activeTab() !== tab || tab.client !== current ||
+        current.screenVersion !== version || this.line !== line || !current.writable ||
+        current.pending || current.returning || this.findOpen() || this.editingId) { return; }
+      consumed = true;
+      tab.submitted = this.line;
+      if (!tab.followEnd) { this.resumeOutput(); }
+      const failed = (_err: Object): void => {
+        current.stop('uncertain').catch((_stopError: Object): void => {});
+      };
+      if (script) { current.sendScript(this.line).catch(failed); }
+      else { current.send(this.line).catch(failed); }
     };
-    if (script) { current.sendScript(this.line).catch(failed); }
-    else { current.send(this.line).catch(failed); }
+    if (!confirm) { send(); return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.mobile_terminal_resend_title'),
+      message: $r('app.string.mobile_terminal_uncertain'),
+      systemMaterial: dialogMaterial(),
+      autoCancel: true,
+      buttons: [
+        { value: $r('app.string.mobile_terminal_rename_cancel'), action: (): void => {} },
+        { value: $r('app.string.mobile_terminal_resend'), action: send }
+      ]
+    });
   }
 
   private submit(tabId: string): void {
@@ -1288,6 +1310,9 @@ export struct MobileTerminalPanel {
   }
 
   private runLabel(tabId: string): Resource {
+    if (this.activeId === tabId && this.activeTab()?.client?.needsResendConfirmation(this.line)) {
+      return $r('app.string.mobile_terminal_resend');
+    }
     if (this.localManual(tabId) && this.draftMultiline()) {
       return $r('app.string.mobile_terminal_run_lines', this.lineCount().toString());
     }

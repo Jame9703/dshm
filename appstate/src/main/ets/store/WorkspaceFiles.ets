@@ -304,11 +304,27 @@ export class WorkspaceFileBrowser {
   dispose(): void {
     this.disposed = true;
     this.cancelPreviewWatch?.();
-    this.directoryWatches.forEach((watch: DirectoryWatch): void => {
+    this.stopDirectoryWatches();
+  }
+
+  private stopDirectoryWatches(): void {
+    // Invalidate the old owner before close can deliver a synchronous onEnd.
+    const previous = this.directoryWatches;
+    this.directoryWatches = new Map<string, DirectoryWatch>();
+    previous.forEach((watch: DirectoryWatch): void => {
       if (watch.timer >= 0) { clearTimeout(watch.timer); }
       watch.cancel?.();
     });
-    this.directoryWatches.clear();
+  }
+
+  // A new carrier can arrive after all bounded stream retries have expired.
+  // Keep the actual tree, file preview and focus; publish coalesces in-flight reads.
+  resumeDirectoryWatches(): void {
+    if (!this.valid()) { return; }
+    this.stopDirectoryWatches();
+    this.syncDirectoryWatches();
+    this.changed = true;
+    this.publish();
   }
 
   private publish(): void {

@@ -1950,6 +1950,9 @@ export class SessionHub {
       // connection must not overwrite this connection's activation or goal.
       this.goalConnection = (this.goalConnection ?? 0) + 1;
       this.activity.goalReadId++;
+      if (this.unaryReady && this.fileBrowser?.scope === this.selectedSessionId) {
+        this.fileBrowser?.resumeDirectoryWatches();
+      }
       if (this.backgroundJobs !== undefined && this.unaryReady) {
         this.watchBackgroundJobs(this.selectedSessionId, true);
       }

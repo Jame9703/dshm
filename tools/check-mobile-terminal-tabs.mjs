@@ -164,6 +164,7 @@ function makeSandbox(instances) {
     async shells() { return [{ name: 'sh', path: '/bin/sh' }]; }
     async open(path) { this.shellPath = path; this.openCalls++; }
     async stop(result = 'closed') { this.stopCalls++; this.stopResults.push(result); }
+    needsResendConfirmation(line) { return !!line && this.uncertainLine === line; }
     async send(line) { this.sendCalls.push(line); }
     async sendKey(key) { this.sendKeyCalls.push(key); }
     async sendScript(text) { this.scriptCalls.push(text); }
@@ -209,7 +210,7 @@ function makeSandbox(instances) {
   }
   return {
     setTimeout, clearTimeout,
-    MobileTerminalClient: FakeClient,
+    MobileTerminalClient: FakeClient, dialogMaterial: () => ({}),
     terminalCleanup: cleanup,
     retryCalls,
     retryQueue,
@@ -915,6 +916,38 @@ async function runLogic(source) {
     h.release();
   }
 
+  {
+    const h = fresh();
+    h.handleAction();
+    await settle();
+    const tab = h.activeTab(), client = tab.client;
+    h.alive = true;
+    let confirmation;
+    h.getUIContext = () => ({showAlertDialog: value => {confirmation = value;}});
+    client.emitReady('prompt');
+    client.uncertainLine = 'echo once';
+    h.setDraft(tab.id,'echo once');
+    h.runAction(tab.id);
+    assert.equal(client.sendCalls.length,0);
+    assert.equal(h.runLabel(tab.id),'app.string.mobile_terminal_resend');
+    confirmation.buttons[0].action();
+    assert.equal(h.line,'echo once');
+    h.submit(tab.id);
+    h.setDraft(tab.id,'changed');
+    confirmation.buttons[1].action();
+    assert.equal(client.sendCalls.length,0);
+    h.setDraft(tab.id,'echo once');
+    h.submit(tab.id);
+    client.screenVersion = 7;
+    confirmation.buttons[1].action();
+    assert.equal(client.sendCalls.length,0);
+    h.runAction(tab.id);
+    confirmation.buttons[1].action();
+    confirmation.buttons[1].action();
+    assert.deepEqual(client.sendCalls,['echo once']);
+    h.release();
+    instances.length=0;
+  }
   // 切换保留输出、草稿、待确认和历史；旧 onChange 与回包不串标签；ack 只清对应命令。
   {
     instances.length = 0;

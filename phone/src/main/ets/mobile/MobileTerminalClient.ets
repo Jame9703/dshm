@@ -824,6 +824,12 @@ export class MobileTerminalClient {
   private retained: boolean = false;
   private established: boolean = false;
   private unconfirmed: boolean = false;
+  // An attach snapshot proves the stream is live, not whether a prior input ran.
+  private uncertainLine: string = '';
+
+  needsResendConfirmation(line: string): boolean {
+    return this.uncertainLine.length > 0 && this.uncertainLine === line.split('\r\n').join('\n');
+  }
   private owned: boolean = false;
   private renamePending: boolean = false;
   private renameToken: number = 0;
@@ -1033,6 +1039,7 @@ export class MobileTerminalClient {
   private interrupted(): void {
     if (this.status === 'exited') { return; }
     if (!this.established || !this.current()) { this.fail(); return; }
+    if (this.pending && this.inflight) { this.uncertainLine = this.inflight; }
     this.unconfirmed = this.unconfirmed || this.pending;
     this.linkEpoch++;
     this.clearDeadline();
@@ -1327,6 +1334,7 @@ export class MobileTerminalClient {
           this.writable = false;
           this.status = 'readonly';
         } else {
+          if (sent === this.uncertainLine) { this.uncertainLine = ''; }
           this.acknowledged++;
           if (sent.length) { this.remember(sent); }
         }
@@ -1511,6 +1519,7 @@ export class MobileTerminalClient {
     this.gridRows = 0;
     this.viewCols = 0;
     this.viewRows = 0;
+    this.uncertainLine = '';
     this.history = [];
     this.resetHistoryCursor();
     this.clearDeadline();

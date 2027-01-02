@@ -41,6 +41,7 @@ function compileBrowser(impl) {
     '  }',
     take(impl, 'valid', true),
     take(impl, 'dispose', true),
+    take(impl, 'stopDirectoryWatches', true),
     take(impl, 'request', true),
     take(impl, 'stat', true),
     take(impl, 'readPictureDataUri', true),
