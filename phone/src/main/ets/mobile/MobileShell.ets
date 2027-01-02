@@ -13764,12 +13764,17 @@ export struct MobileShell {
     const ticket = this.fileOpenTicket;
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
+    const host = this.composerHost;
+    const session = this.composerSession;
+    const connection = this.connectGeneration;
     return (page: string): void => {
-      if (!this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible ||
+      if (!this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible || !this.appForegroundActive ||
         (page !== 'officePicture' && page !== 'officeOcr' && page !== '') ||
         (this.panelPage && this.panelPage !== 'officePicture' && this.panelPage !== 'officeOcr')) { return; }
       if (sent) {
-        if (!item || this.sheet !== 'sentDocument' || this.sentDocument !== item) { return; }
+        if (!item || this.sheet !== 'sentDocument' || this.sentDocument !== item || !item.current() ||
+          host !== this.composerHost || session !== this.composerSession || connection !== this.connectGeneration ||
+          this.activeHostId !== host) { return; }
       } else if (!file || this.sheet !== 'files' || ticket !== this.fileOpenTicket ||
         this.snap.filePreview !== file || this.hub.snapshot().filePreview !== file ||
         !this.messageSessionCurrent(owner, generation)) { return; }

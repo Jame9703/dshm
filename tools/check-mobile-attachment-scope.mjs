@@ -678,6 +678,29 @@ async function verify(source) {
   }
 
   trace('section8');
+  // 7b) 同一会话 ID 的离线提示词队列也按主机隔离：远端与本机互相看不到对方待发提示。
+  {
+    const f = await createFixture(code);
+    const outboxTexts = () => Array.from(f.api.outboxList, (e) => e.text);
+    f.api.bindMobileHost('remote');
+    await f.api.selectSession('A');
+    f.api.unaryReady = false;
+    assert.equal(await f.api.sendPrompt('离线-远端'), false);
+    assert.deepEqual(outboxTexts(), ['离线-远端']);
+    f.api.bindMobileHost('');
+    await f.api.selectSession('A');
+    assert.equal(Array.from(f.api.outboxList).length, 0, '本机同名会话不得看到远端离线提示');
+    assert.equal(await f.api.sendPrompt('离线-本机'), false);
+    assert.deepEqual(outboxTexts(), ['离线-本机']);
+    f.api.bindMobileHost('remote');
+    await f.api.selectSession('A');
+    assert.deepEqual(outboxTexts(), ['离线-远端'], '切回远端应恢复远端离线提示');
+    f.api.bindMobileHost('');
+    await f.api.selectSession('A');
+    assert.deepEqual(outboxTexts(), ['离线-本机'], '切回本机应恢复本机离线提示');
+  }
+
+  trace('section8');
   // 8) 同主机重连在首次 bind('')（空 id）时也保留草稿，且不会泄漏空暂存键。
   {
     const f = await createFixture(code);
@@ -746,7 +769,10 @@ const MUTANTS = [
     'if (false) {\n      return accepted;\n    }'],
   ['切 Host 同 id 重连误清当前草稿',
     'if (id === this.mobileHostId) {\n      return;\n    }',
-    'if (id === this.mobileHostId) {\n      this.selectedSessionId = \'\';\n      return;\n    }']
+    'if (id === this.mobileHostId) {\n      this.selectedSessionId = \'\';\n      return;\n    }'],
+  ['切 Host 不恢复离线队列',
+    'this.outboxList = this.parkedOutboxes.get(id) ?? [];',
+    'this.outboxList = [];']
 ];
 
 if (process.argv.includes('--self-test')) {

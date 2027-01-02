@@ -27,6 +27,9 @@ const audio = {
   SourceType: { SOURCE_TYPE_LIVE: 'live', SOURCE_TYPE_VOICE_COMMUNICATION: 'comm', SOURCE_TYPE_MIC: 'mic' },
   AudioSamplingRate: { SAMPLE_RATE_16000: 16000 }, AudioChannel: { CHANNEL_1: 1 },
   AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 1 }, AudioEncodingType: { ENCODING_TYPE_RAW: 0 },
+  InterruptType: { INTERRUPT_TYPE_BEGIN: 'begin', INTERRUPT_TYPE_END: 'end' },
+  InterruptHint: { INTERRUPT_HINT_PAUSE: 'pause', INTERRUPT_HINT_STOP: 'stop',
+    INTERRUPT_HINT_RESUME: 'resume', INTERRUPT_HINT_DUCK: 'duck' },
   getAudioManager: () => ({ getStreamManager: () => audio }),
 };
 const FloatingVoice = new Function('speechRecognizer', 'HeadsetVoiceController', 'Date',
@@ -99,7 +102,7 @@ console.log('OK  按直播、通话、普通麦克风顺序选择音源，释放
   audio.createAudioCapturer = async () => {
     trace.push('create');
     return {
-      on(_, callback) { input = callback; },
+      on(event, callback) { if (event === 'readData') input = callback; },
       off() { trace.push('off'); throw Error('off'); },
       async start() { trace.push('start'); await start.promise; },
       async stop() { trace.push('stop'); throw Error('stop'); },
@@ -114,16 +117,16 @@ console.log('OK  按直播、通话、普通麦克风顺序选择音源，释放
   input(new ArrayBuffer(640));
   const reopening = openMic(next);
   await flush();
-  assert.deepEqual(trace, ['create', 'start', 'off'], '退出立即切断数据，等待在途启动完成');
+  assert.deepEqual(trace, ['create', 'start', 'off', 'off'], '退出立即切断数据并解绑中断监听，等待在途启动完成');
   start.resolve();
   assert.equal(await opening, false);
   await flush();
-  assert.deepEqual(trace, ['create', 'start', 'off', 'stop', 'release'], '停止失败仍释放，新录音不能抢占');
+  assert.deepEqual(trace, ['create', 'start', 'off', 'off', 'stop', 'release'], '停止失败仍释放，新录音不能抢占');
   release.resolve();
   await closing;
   assert.equal(await reopening, true);
   await next.stop();
-  assert.deepEqual(trace, [...Array(2)].flatMap(() => ['create', 'start', 'off', 'stop', 'release']));
+  assert.deepEqual(trace, [...Array(2)].flatMap(() => ['create', 'start', 'off', 'off', 'stop', 'release']));
 
   const creation = Promise.withResolvers();
   audio.createAudioCapturer = () => creation.promise;
@@ -136,6 +139,45 @@ console.log('OK  按直播、通话、普通麦克风顺序选择音源，释放
   assert.equal(await late, false);
   assert.equal(releases, 1, '关闭后才创建完成的录音流直接释放');
   console.log('OK  在途启动、旧回调、重复关闭、释放未完成时重开、迟到创建均按顺序回收');
+}
+
+{
+  // 通话/其它应用抢占音频焦点：暂停或停止提示必须停麦并通知上层；结束、恢复、压低音量不打断。
+  const trace = [];
+  let interrupt;
+  audio.isAcousticEchoCancelerSupported = () => true;
+  audio.createAudioCapturer = async () => ({
+    on(event, callback) { if (event === 'audioInterrupt') interrupt = callback; trace.push('on-' + event); },
+    off(event) { trace.push('off-' + event); },
+    async start() { trace.push('start'); },
+    async stop() { trace.push('stop'); },
+    async release() { trace.push('release'); },
+  });
+  for (const [hint, expectedErrors] of [['pause', ['麦克风被其它音频占用']], ['stop', ['麦克风被其它音频占用']],
+    ['duck', []], ['none', []]]) {
+    if (audio.InterruptHint.INTERRUPT_HINT_NONE === undefined) audio.InterruptHint.INTERRUPT_HINT_NONE = 'none';
+    trace.length = 0;
+    interrupt = undefined;
+    const mic = new FloatingVoice(), errors = [];
+    const ok = await mic.start({}, assert.fail, assert.fail, assert.fail, e => errors.push(e), assert.fail, assert.fail);
+    assert.equal(ok, true);
+    interrupt({ eventType: 'end', hintType: hint });
+    interrupt({ eventType: 'begin', hintType: 'resume' });
+    if (expectedErrors.length === 0) interrupt({ eventType: 'begin', hintType: hint });
+    assert.deepEqual(errors, [], '非暂停/停止中断不打断收音：' + hint);
+    if (expectedErrors.length > 0) interrupt({ eventType: 'begin', hintType: hint });
+    await flush();
+    assert.deepEqual(errors, expectedErrors, '暂停/停止中断需要停麦：' + hint);
+    if (expectedErrors.length > 0) {
+      assert.ok(trace.includes('off-readData') && trace.includes('stop') && trace.includes('release'),
+        '中断后必须解绑并释放录音流：' + hint);
+      trace.length = 0;
+      interrupt({ eventType: 'begin', hintType: hint });
+      assert.deepEqual(trace, [], '失效录音流的迟到中断不得重复触发：' + hint);
+    }
+    await mic.stop();
+  }
+  console.log('OK  音频中断按提示停麦、释放并隔离迟到回调，压低与恢复不打断');
 }
 
 const voice = new FloatingVoice();
