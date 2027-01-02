@@ -2,7 +2,7 @@ import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { MobileSheetActions } from './MobileSheetActions';
 import type { SessionListItem } from 'appstate';
 import { sessionTitle } from './MobileHelpers';
-import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
+import { actionButtonMaterial, copyText, immersiveMaterialSupported } from 'platform';
 import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 
 @Component
@@ -21,6 +21,7 @@ export struct MobileSessionActions {
   @State private title: string = '';
   @State private busy: boolean = false;
   @State private failed: boolean = false;
+  @State private copyState: string = '';
   private mounted: boolean = false;
 
   aboutToAppear(): void {
@@ -42,6 +43,30 @@ export struct MobileSessionActions {
     return this.pinReady;
   }
 
+  /** 复制当前会话 ID（含远端主机返回的原始 id），不改动会话状态。 */
+  private async copySessionId(): Promise<void> {
+    const id: string = this.item.id ?? '';
+    if (this.busy || !this.mounted || id.length === 0) {
+      return;
+    }
+    this.busy = true;
+    this.copyState = '';
+    try {
+      const ok: boolean = await copyText(id);
+      if (this.mounted) {
+        this.copyState = ok ? 'copied' : 'failed';
+      }
+    } catch (err) {
+      if (this.mounted) {
+        this.copyState = 'failed';
+      }
+    } finally {
+      if (this.mounted) {
+        this.busy = false;
+      }
+    }
+  }
+
   private async submit(action: string): Promise<void> {
     if (this.busy || !this.mounted || !this.actionReady(action)) {
       return;
@@ -49,6 +74,7 @@ export struct MobileSessionActions {
     this.busy = true;
     this.forkError = '';
     this.failed = false;
+    this.copyState = '';
     const title: string = action === 'read' || action === 'unread' ? '' : this.title.trim();
     try {
       if (action === 'fork' && this.fork) {
@@ -99,6 +125,18 @@ export struct MobileSessionActions {
       Text(this.forkError === 'session.fork-empty' ? $r('app.string.mobile_fork_empty') :
         this.forkError === 'session.fork-open' ? $r('app.string.mobile_fork_open') :
         this.forkError ? $r('app.string.mobile_fork_failed') : $r('app.string.mobile_session_action_failed'))
+        .fontSize(13)
+        .lineHeight(18)
+        .width('100%')
+        .fontColor(Light.DANGER)
+    } else if (this.copyState === 'copied') {
+      Text($r('app.string.mobile_session_id_copied'))
+        .fontSize(13)
+        .lineHeight(18)
+        .width('100%')
+        .fontColor(Light.ACCENT)
+    } else if (this.copyState === 'failed') {
+      Text($r('app.string.mobile_session_id_copy_failed'))
         .fontSize(13)
         .lineHeight(18)
         .width('100%')
@@ -183,6 +221,10 @@ export struct MobileSessionActions {
               this.unread ? $r('sys.symbol.envelope_open') : $r('sys.symbol.envelope'),
               (): void => { this.submit(this.unread ? 'read' : 'unread'); })
           }
+          this.OptionDivider()
+          this.Option($r('app.string.mobile_session_copy_id'), $r('sys.symbol.doc_on_doc'), (): void => {
+            this.copySessionId().catch((_err: Object): void => {});
+          })
         }
         .width('100%').borderRadius(16).clip(true).backgroundColor(Light.PRESS_BG)
       }
