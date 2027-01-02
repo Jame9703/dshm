@@ -1199,7 +1199,9 @@ export struct MobileQuestionCard {
               .onClick((): void => { this.confirmDiscuss(); })
           }
           if (this.draft.current().canSkip && !this.draft.current().planReview) {
-            Button($r('app.string.mobile_questions_skip'))
+            Button(this.draft.questions.length > 1 && this.draft.index + 1 === this.draft.questions.length
+              ? $r('app.string.mobile_questions_skip_submit') : $r('app.string.mobile_questions_skip'))
+              .padding({ left: 12, right: 12 })
               .constraintSize({ minHeight: 44 })
               .fontSize(14)
               .fontColor(Light.TEXT_SECONDARY)
@@ -1364,7 +1366,9 @@ export struct MobileQuestionCard {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .onAreaChange((_old: Area, area: Area): void => {
-      if (this.planHeaderProvided) { this.reviewMeasured(Number(area.height)); }
+      if (this.planHeaderProvided || (!this.draft.current().planReview && !this.draft.current().approvalKind)) {
+        this.reviewMeasured(Number(area.height));
+      }
     })
   }
 

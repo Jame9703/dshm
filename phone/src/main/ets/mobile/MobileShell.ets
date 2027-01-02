@@ -18425,7 +18425,7 @@ export struct MobileShell {
       this.planDecisionHeight > this.planViewportHeight + 2;
   }
 
-  // 同组按最长题预留空间，翻页时不反复调整高度。长方案与复杂审批保留大窗口。
+  // 首帧用题目估算，布局后按当前题正文收紧。计划审核、键盘和权限确认保持独立尺寸。
   private pendingSheetHeight(): number | SheetSize {
     if (!this.pendingSheetVisible) { return 466; }
     if (this.keyboardOpen) { return SheetSize.LARGE; }
@@ -18444,6 +18444,11 @@ export struct MobileShell {
         const base = this.shellWidth >= 360 && text.length <= 120 ? 350 : 378;
         return base + Math.min(124, Math.max(Math.ceil(text.length / 20), text.split('\n').length) * 22);
       }
+    }
+    if (this.pendingSheetKey && this.planDecisionKey === this.pendingSheetKey && this.planDecisionHeight > 0 &&
+      !item.questions.some((question: PendingQuestion) => question.planReview || !!question.approvalKind)) {
+      const total = this.planDecisionHeight + 178 + (item.questionContinued ? 30 : 0);
+      return total < this.shellHeight - 36 ? total : SheetSize.LARGE;
     }
     let height: number = 390;
     for (const question of item.questions) {
@@ -24193,6 +24198,9 @@ export struct MobileShell {
             Text(this.snap.planPending ? $r('app.string.mobile_plan_pending') : $r('app.string.chat_plan_on'))
               .fontSize(13)
               .fontColor(Light.ACCENT)
+            if (!this.planSwitchBusy && this.canSwitchPlan()) {
+              SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Light.ACCENT])
+            }
           }
           .height(34)
           .padding({ left: 12, right: 12 })

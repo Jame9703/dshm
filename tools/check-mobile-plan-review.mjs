@@ -63,10 +63,22 @@ function verify(text, question = card) {
   const q={title:'Pick a fruit', detail:'',choices:[{label:'Apple'},{label:'Pear'}]};
   const questions=[q,{...q}];
   ctl.pendingSheetItems=()=>[{kind:'q',questions}];
+  ctl.pendingSheetKey="group";
   const shortHeight=ctl.pendingSheetHeight();
   assert.ok(shortHeight>=390 && shortHeight<475);
   questions[1].choices=[{label:'Apple',detail:'long detail'},{label:'Pear'}];
   assert.ok(ctl.pendingSheetHeight()>shortHeight);
+  ctl.planDecisionKey='group';
+  ctl.planDecisionHeight=155;
+  assert.equal(ctl.pendingSheetHeight(),333,'short question fits the current page');
+  ctl.planDecisionHeight=347;
+  assert.equal(ctl.pendingSheetHeight(),525,'next question can grow');
+  ctl.planDecisionKey='old';
+  assert.notEqual(ctl.pendingSheetHeight(),525,'ignore measurements of a different question group');
+  ctl.planDecisionKey='group';
+  ctl.planDecisionHeight=700;
+  assert.equal(ctl.pendingSheetHeight(),1000);
+  ctl.planDecisionHeight=0;
   ctl.pendingSheetItems=()=>[activePlan];
   ctl.keyboardOpen=true;assert.equal(ctl.pendingSheetHeight(),1000);ctl.keyboardOpen=false;
   for(const invalid of [{kind:'approval'},{sessionId:'B'},{questionCanCancel:false},{questionCallId:'wait'},
