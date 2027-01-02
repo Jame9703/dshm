@@ -16,6 +16,7 @@ import type { WallpaperChoice } from './MobileWallpaperStore';
 import { MobileSheetActions } from './MobileSheetActions';
 import { MobileRetryPolicy } from './MobileRetryPolicy';
 import { MobileSubagentPolicy } from './MobileSubagentPolicy';
+import { MobileWebSearchSettings } from './MobileWebSearchSettings';
 import { parseMobileGoalRound } from './MobileGoalRound';
 import type { MobileGoalRound } from './MobileGoalRound';
 import { fileArtwork } from './MobileFileArtwork';
@@ -118,6 +119,13 @@ import {
   subagentPolicyOps,
   subagentPolicyProblem,
   subagentPolicySummary,
+  WEB_NS,
+  WEB_API_NS,
+  WEB_SEARCH_NS,
+  webSettingsPlan,
+  webSettingsPlanCount,
+  webSettingsProblem,
+  webSettingsSummary,
   SubagentRowState,
   Speaker,
   isDocumentAttachment,
@@ -162,6 +170,8 @@ import type {
   PiAiProtocolLevels,
   PiAiProviderView,
   SubagentPolicyView,
+  WebSettingsView,
+  WebSettingsPlan,
   PluginItem,
   QueuedItem,
   PendingQuestion,
@@ -3098,8 +3108,51 @@ export struct MobileShell {
       }).catch((_err: Object) => {});
     } else if (page === 'subagentpolicy') {
       this.hub.refreshSettings().catch((_err: Object) => {});
+    } else if (page === 'websearch') {
+      this.hub.refreshSettings().catch((_err: Object) => {});
     }
     this.modelsPage = page;
+  }
+
+  /** 网页搜索与获取设置入口行摘要（模型设置首页用）。 */
+  private webSettingsSummaryText(): string {
+    return webSettingsSummary(this.snap.webSettings);
+  }
+
+  /**
+   * 保存网页搜索与获取设置：按命名空间分批走 revision-fenced 的 settings/mutate
+   * （web → web-deepseek-api → web-search-deepseek），只写本页改动过的字段；
+   * 某一命名空间冲突/拒绝时返回带阶段的提示，由子页展示并保留草稿。
+   */
+  private async saveWebSettings(draft: WebSettingsView): Promise<string> {
+    const problem: string = webSettingsProblem(draft);
+    if (problem.length > 0) {
+      return problem;
+    }
+    const plan: WebSettingsPlan = webSettingsPlan(this.snap.webSettings, draft);
+    if (webSettingsPlanCount(plan) === 0) {
+      return '';
+    }
+    if (plan.web.length > 0) {
+      const webRes = await this.hub.mutateSettingOps(WEB_NS, plan.web);
+      if (webRes.outcome !== SettingsWriteOutcome.OK) {
+        return `搜索/获取提供方未保存：${webRes.message}`;
+      }
+    }
+    if (plan.api.length > 0) {
+      const apiRes = await this.hub.mutateSettingOps(WEB_API_NS, plan.api);
+      if (apiRes.outcome !== SettingsWriteOutcome.OK) {
+        return `DeepSeek Search/Fetch API 设置未保存：${apiRes.message}`;
+      }
+    }
+    if (plan.legacy.length > 0) {
+      const legacyRes = await this.hub.mutateSettingOps(WEB_SEARCH_NS, plan.legacy);
+      if (legacyRes.outcome !== SettingsWriteOutcome.OK) {
+        return `旧版 Messages 搜索设置未保存：${legacyRes.message}`;
+      }
+    }
+    this.hub.loadStaticFacts().catch((_err: Object) => {});
+    return '';
   }
 
   /** 子智能体模型策略入口行摘要（模型设置首页用）。 */
@@ -3150,6 +3203,9 @@ export struct MobileShell {
     }
     if (this.modelsPage === 'subagentpolicy') {
       return 7;
+    }
+    if (this.modelsPage === 'websearch') {
+      return 8;
     }
     return 0;
   }
@@ -10110,6 +10166,9 @@ export struct MobileShell {
       if (this.modelsPage === 'subagentpolicy') {
         return '子智能体';
       }
+      if (this.modelsPage === 'websearch') {
+        return '网页搜索与获取';
+      }
       return '模型设置';
     }
     if (this.sheet === 'plugins') {
@@ -10346,6 +10405,9 @@ export struct MobileShell {
       }
       if (this.modelsPage === 'subagentpolicy') {
         return '允许自主选模型、候选白名单与默认模型';
+      }
+      if (this.modelsPage === 'websearch') {
+        return '搜索与获取提供方、结果数量、密钥引用与兼容端点';
       }
       return '默认模型与可用模型';
     }
@@ -10771,6 +10833,10 @@ export struct MobileShell {
       return;
     }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'subagentpolicy') {
+      this.modelsPage = '';
+      return;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'websearch') {
       this.modelsPage = '';
       return;
     }
@@ -29492,6 +29558,7 @@ export struct MobileShell {
             this.snap.models.length > 0 ? `${this.snap.models.length} 个模型可选` : this.catalogHint(),
             'models', false)
           this.ModelsHomeRow('子智能体', this.subagentPolicySummaryText(), 'subagentpolicy', false)
+          this.ModelsHomeRow('网页搜索与获取', this.webSettingsSummaryText(), 'websearch', false)
           this.ModelsHomeRow(localized(getContext(this), $r('app.string.mobile_retry_entry_title')),
             this.retryRowSummary(), 'retry', true)
         }
@@ -33636,6 +33703,27 @@ export struct MobileShell {
         ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
 
       Column() {
+        if (this.modelsSubActive('websearch')) {
+          MobileWebSearchSettings({
+            hostSettings: this.snap.webSettings,
+            active: this.modelsSubActive('websearch') && this.featureSheetVisible && !this.sheetDismissing,
+            save: (draft: WebSettingsView): Promise<string> => this.saveWebSettings(draft)
+          })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .translate({ x: this.modelsLayerOffset(8) })
+      .scale({
+        x: this.modelsSubActive('websearch') ? 1 : 0.96,
+        y: this.modelsSubActive('websearch') ? 1 : 0.96
+      })
+      .opacity(this.modelsSubActive('websearch') ? 1 : 0)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.modelsSubActive('websearch')
+        ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+
+      Column() {
         this.AddModelSheetContent()
       }
       .width('100%')
@@ -34603,6 +34691,9 @@ export struct MobileShell {
     if (this.sheet === 'modelsettings' && this.modelsPage === 'subagentpolicy') {
       return 640;
     }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'websearch') {
+      return 640;
+    }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'add') {
       return this.sheetFrameHeight(false) + 2 * 64 + 30;
     }
@@ -34615,10 +34706,10 @@ export struct MobileShell {
       return this.sheetFrameHeight(false) + (count ? 20 + count * 74 : 222) +
         (this.credentialEditing ? 52 : 0) + this.sheetNoteHeight(this.credentialNote);
     }
-    // 默认模型、可用模型与重试策略三行，帮助按钮，以及可选的用量卡片。
+    // 默认模型、可用模型、子智能体、网页搜索与获取、重试策略五行，帮助按钮，以及可选的用量卡片。
     const usage = this.hasDevEcoUsage() ? 82 + (this.devEcoReading ?
       6 + 19 * (this.sheetLines(this.devEcoReading, 13, 170, 5) - 1) : 0) : 0;
-    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 4 * 64 + 30 + 12 + 38 +
+    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 5 * 64 + 30 + 12 + 38 +
       (this.materialSupported ? 12 : 0) + usage + this.sheetNoteHeight(this.settingsNote);
   }
 

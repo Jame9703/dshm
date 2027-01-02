@@ -124,6 +124,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileReplyUsage.ets',
   'mobile/MobileRetryPolicy.ets',
   'mobile/MobileSubagentPolicy.ets',
+  'mobile/MobileWebSearchSettings.ets',
   'mobile/MobileFileArtwork.ets',
   'mobile/MobileHelpers.ets',
   'mobile/MobileHistoryImage.ets',

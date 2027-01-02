@@ -90,7 +90,7 @@ function replay(shell) {
   ui.snap.models = list(40);
   assert.equal(height(), 620);
   assert.equal(height('model', { modelPickShowList: false }), slider, '隐藏的长列表不撑高滑块');
-  const home = fit('模型设置首页', height('modelsettings'), 537, 563);
+  const home = fit('模型设置首页', height('modelsettings'), 601, 620);
   assert.ok(height('modelsettings', { usage: true }) >= 620);
   assert.equal(height('modelsettings', { devEcoReading: 'a\nb\nc' }), 620);
   fit('添加方式', height('modelsettings', { modelsPage: 'add' }), 270, 290);
@@ -101,9 +101,11 @@ function replay(shell) {
   assert.equal(height('modelsettings', { keyboardOpen: true }), 620);
   assert.equal(height('modelsettings', { keyboardOpen: false, usage: false, modelsPage: '' }), home);
   assert.equal(height('modelsettings', { modelsPage: 'retry' }), 620, '重试策略子页保持完整滚动视口');
+  assert.equal(height('modelsettings', { modelsPage: 'websearch' }), 620, '网页搜索与获取子页保持完整滚动视口');
+  assert.equal(height('modelsettings', { modelsPage: 'websearch', keyboardOpen: true }), 620, '网页搜索与获取表单键盘展开时保持大浮窗');
   assert.equal(height('modelsettings', { modelsPage: 'retry', keyboardOpen: true }), 620, '重试策略表单键盘展开时保持大浮窗');
-  assert.ok(home >= 96 + 20 + 82 + 4 * 64 + 30 + 12 + 38,
-    '模型设置首页为四行入口、帮助按钮与底部操作栏留足高度');
+  assert.ok(home >= 96 + 20 + 82 + 5 * 64 + 30 + 12 + 38,
+    '模型设置首页为五行入口、帮助按钮与底部操作栏留足高度');
   ui.sheet = 'modelsettings';
   ui.modelsPage = '';
   assert.equal(ui.modelsAddBottomActive(), true, '模型设置首页保留添加模型底栏');
@@ -361,8 +363,8 @@ if (process.argv.includes('--self-test')) {
     ['96 + this.bottomInset', '96'],
     ['actions ? 82 : 0', '0'],
     ['this.modelPickShowList || !this.modelPickModel', 'false'],
-    ['2 * 64 + 30;', '4 * 64 + 30;'],
-    ['4 * 64 + 30', '3 * 64 + 30', 'modelsSettingsHeight'],
+    ['2 * 64 + 30;', '5 * 64 + 30;'],
+    ['5 * 64 + 30', '4 * 64 + 30', 'modelsSettingsHeight'],
     ["this.sheet === 'modelsettings' && this.modelsPage === 'retry'", 'false', 'modelsSettingsHeight'],
     ["return this.sheet === 'modelsettings' && this.modelsPage.length === 0;", 'return false;', 'modelsAddBottomActive'],
     ['this.sheet === \'new\' || (defaults && this.snap.connected && count > 0)', 'false'],

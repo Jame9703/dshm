@@ -273,6 +273,30 @@ export type {
   SubagentPolicyView,
   SubagentRoute
 } from './model/SubagentModelPolicy';
+// 网页搜索与获取设置（C04：web / web-deepseek-api / web-search-deepseek 投影与操作生成；零运行时依赖可单测）
+export {
+  WEB_NS,
+  WEB_API_NS,
+  WEB_SEARCH_NS,
+  WEB_BILLINGS,
+  WEB_OFFICIAL_SEARCH_PROVIDERS,
+  WEB_OFFICIAL_FETCH_PROVIDERS,
+  WEB_COUNT_MIN,
+  WEB_COUNT_MAX,
+  WEB_COUNT_DEFAULT,
+  WEB_MAX_USES_MIN,
+  WEB_MAX_USES_DEFAULT,
+  WEB_DEFAULT_API_KEY_REF,
+  projectWebSettings,
+  webSettingsProblem,
+  webSettingsPlan,
+  webSettingsPlanCount,
+  webSettingsSummary,
+  webBillingLabel,
+  copyWebSettings,
+  parseWebInt
+} from './model/WebSearchSettings';
+export type { WebSettingsView, WebSettingsPlan } from './model/WebSearchSettings';
 // 模型提供方重试策略（纯投影 + 校验，零依赖可单测）
 export { projectRetryTargets, validRetryPolicy } from './model/ModelRetry';
 export type { RetryBackoff, RetryPolicy, RetryTarget } from './model/ModelRetry';

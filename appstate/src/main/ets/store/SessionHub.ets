@@ -211,6 +211,13 @@ import {
 } from '../model/SubagentModelPolicy';
 import type { SubagentPolicyView } from '../model/SubagentModelPolicy';
 import {
+  WEB_NS,
+  WEB_API_NS,
+  WEB_SEARCH_NS,
+  projectWebSettings
+} from '../model/WebSearchSettings';
+import type { WebSettingsView } from '../model/WebSearchSettings';
+import {
   PIAI_SETTINGS_NS,
   piAiProtocolChoices,
   piAiReasoningLevelChoices,
@@ -660,6 +667,8 @@ export interface HubSnapshot {
   piAiReasoningLevels: string[];
   /** 子智能体模型策略（`subagent-model-selection-settings`：自主选模型开关、候选白名单、默认路由） */
   subagentPolicy: SubagentPolicyView;
+  /** 网页搜索与获取设置（`web` / `web-deepseek-api` / `web-search-deepseek`） */
+  webSettings: WebSettingsView;
   /**
    * 每个设置命名空间的**写状态**（`revision` 是并发令牌）。
    *
@@ -1542,6 +1551,8 @@ export class SessionHub {
   private piAiReasoningLevelList: string[] = [];
   /** 子智能体模型策略（同上 `settings/describe` 的 `subagent-model-selection-settings` 命名空间） */
   private subagentPolicyState: SubagentPolicyView = { enabled: false, allowedModels: [], defaultModel: undefined };
+  /** 网页搜索与获取设置（同上 `settings/describe` 的三个网页命名空间） */
+  private webSettingsState: WebSettingsView = projectWebSettings(undefined, undefined, undefined);
   /** `settings/describe` 的顶层 `writable`（Host 是否整体接受写） */
   private describeWritable: boolean = false;
   /** 从 `settings/describe` 取到的凭据引用（`credentials/describe` 的入参） */
@@ -2251,6 +2262,7 @@ export class SessionHub {
       piAiProtocols: this.piAiProtocolList,
       piAiReasoningLevels: this.piAiReasoningLevelList,
       subagentPolicy: this.subagentPolicyState,
+      webSettings: this.webSettingsState,
       commands: this.commands,
       commandsFor: this.commandsFor,
       goalText: this.activity.goalText,
@@ -3732,6 +3744,7 @@ export class SessionHub {
     // pi-ai 路由与协议候选单独投影（见 HubSnapshot.piAiProviders 的说明）
     this.applyPiAiDescribe(value);
     this.applySubagentPolicyDescribe(value);
+    this.applyWebSettingsDescribe(value);
     this.describeWritable = value === undefined ? false : getBoolean(value, 'writable') === true;
     this.permissionSettings = projectPermissionSettings(value);
     const refs: CredentialRefInfo[] = projectCredentialRefs(value);
@@ -3790,6 +3803,35 @@ export class SessionHub {
       }
     }
     this.subagentPolicyState = projectSubagentPolicy(ns === undefined ? undefined : fieldOf(ns, 'value'));
+  }
+
+  /**
+   * 从同一次 `settings/describe` 回复里取网页搜索与获取设置：
+   * `web`（提供方选择）、`web-deepseek-api`（Search/Fetch API）、`web-search-deepseek`（旧版 Messages 搜索）。
+   * 任一命名空间不在时按 Host 默认值投影。
+   */
+  private applyWebSettingsDescribe(value: Object | undefined): void {
+    const namespaces: Object[] | undefined = value === undefined
+      ? undefined : getArray(value, 'namespaces');
+    let webNs: Object | undefined = undefined;
+    let apiNs: Object | undefined = undefined;
+    let legacyNs: Object | undefined = undefined;
+    if (namespaces !== undefined) {
+      for (let i = 0; i < namespaces.length; i++) {
+        const name: string = getString(namespaces[i], 'ns');
+        if (name === WEB_NS) {
+          webNs = namespaces[i];
+        } else if (name === WEB_API_NS) {
+          apiNs = namespaces[i];
+        } else if (name === WEB_SEARCH_NS) {
+          legacyNs = namespaces[i];
+        }
+      }
+    }
+    this.webSettingsState = projectWebSettings(
+      webNs === undefined ? undefined : fieldOf(webNs, 'value'),
+      apiNs === undefined ? undefined : fieldOf(apiNs, 'value'),
+      legacyNs === undefined ? undefined : fieldOf(legacyNs, 'value'));
   }
 
   /**
