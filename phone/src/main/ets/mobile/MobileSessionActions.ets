@@ -1,5 +1,6 @@
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { MobileSheetActions } from './MobileSheetActions';
+import { MobileExecHostOption } from './MobileExecHostOption';
 import type { SessionListItem } from 'appstate';
 import { sessionTitle } from './MobileHelpers';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
@@ -185,6 +186,7 @@ export struct MobileSessionActions {
           }
         }
         .width('100%').borderRadius(16).clip(true).backgroundColor(Light.PRESS_BG)
+        MobileExecHostOption({ sessionId: this.item.id })
       }
     }
     .width('100%')

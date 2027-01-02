@@ -154,10 +154,17 @@ function quote(value) {
  *   · 尾部 `:` 保证整行退出码不影响下一轮。
  * 语义不变：BEGIN 行、输出、`__DSHM_END_<nonce>__<code>` 三段仍然齐全。
  */
-function encodeCommand(command) {
+function clampDim(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < min || n > max) return fallback;
+  return n;
+}
+
+function encodeCommand(command, options) {
   if (typeof command !== 'string' || command.length === 0 || command.includes('\0')) {
     throw new Error('empty command or NUL in command');
   }
+  const interactive = options !== null && typeof options === 'object' && options.interactive === true;
   const nonce = randomBytes(4).toString('hex');
   const marker = `${MARKER_PREFIX}${nonce}__`;
   const begin = `__DSHM_BEGIN_${nonce}__\n`;
@@ -198,6 +205,18 @@ function encodeCommand(command) {
    * （POSIX 规定符号与偏移相反，`CST-8` = UTC+8）。再补一个 `TZ_NAMED` 供需要
    * 可读时区名的场景用，不参与运算。
    */
+  /*
+   * 交互式终端（手机本机终端）：console 本来就是 tty（握手用 stty -echo -onlcr 关过回显），
+   * 这里为该条命令恢复行回显并把窗口尺寸写进 tty winsize 与 COLUMNS/LINES，且**不再把
+   * stdin 绑到 /dev/null** —— 前台程序（read / cat / python -i / 全屏编辑器）因此能持续
+   * 读到用户输入。外层持久 sh 在等待子 shell 期间不读 stdin，SIGINT 由 trap 吞掉后继续
+   * 打印结束标记，真正被杀的是前台进程组（tty ISIG 的 Ctrl+C 语义）。
+   * 命令结束后无条件恢复 -echo -onlcr，避免污染后续工具命令的非交互协议。
+   */
+  const terminalPrefix = interactive
+    ? `trap ':' INT; stty rows ${clampDim(options.rows, 1, 4096, 24)} cols ${clampDim(options.cols, 2, 4096, 80)} echo 2>/dev/null;`
+      + ` COLUMNS=${clampDim(options.cols, 2, 4096, 80)}; LINES=${clampDim(options.rows, 1, 4096, 24)}; export COLUMNS LINES;`
+    : '';
   const script = `B=${quote(bHead)}; C=${quote(bTail)}; D=${quote(eHead)}; F=${quote(eTail)};`
     + ` TZ=${quote('CST-8')}; export TZ;`
     /*
@@ -214,8 +233,11 @@ function encodeCommand(command) {
      * 落到不可写处被静默吞掉。这里兜一层，两条命令用同一个 HOME，读写才对得上。
      */
     + ` HOME=${quote('/root')}; export HOME;`
-    + ` printf '%s%s\\n' "$B" "$C"; ( eval ${quote(command)}\n) 2>&1 </dev/null;`
-    + ` printf '%s%s%d\\n' "$D" "$F" "$?"; :`;
+    + (interactive
+      ? ` printf '%s%s\\n' "$B" "$C"; ${terminalPrefix} ( eval ${quote(command)}\n) 2>&1;`
+        + ` __dshm_rc=$?; trap - INT; stty -echo -onlcr 2>/dev/null; printf '%s%s%d\\n' "$D" "$F" "$__dshm_rc"; :`
+      : ` printf '%s%s\\n' "$B" "$C"; ( eval ${quote(command)}\n) 2>&1 </dev/null;`
+        + ` printf '%s%s%d\\n' "$D" "$F" "$?"; :`);
   const wire = script + '\n';
   return { wire, marker, begin, nonce };
 }

@@ -101,6 +101,22 @@ async function evaluate(pluginRoot) {
   const umlTerminalSrc = readFileSync(join(LIB, 'uml-terminal.cjs'), 'utf8');
   need(umlTerminalSrc.includes('buildInlineScript'), 'uml-terminal 必须复用 buildInlineScript（locale 才对终端生效）');
   need(/PROMPT\s*=\s*'\$ '/.test(umlTerminalSrc), 'uml-terminal 必须保留固定提示符');
+  /* ── ③b 交互终端对齐：TTY 尺寸 / 持续 stdin / 真 SIGINT（T01）────────── */
+  const protocolSrc = readFileSync(join(LIB, 'uml-exec-protocol.cjs'), 'utf8');
+  need(protocolSrc.includes('interactive') && protocolSrc.includes('stty rows') && protocolSrc.includes('cols ')
+    && protocolSrc.includes('COLUMNS') && protocolSrc.includes('LINES'),
+    '交互命令必须写入 tty winsize 与 COLUMNS/LINES');
+  need(protocolSrc.includes("trap ':' INT") && protocolSrc.includes('trap - INT')
+    && protocolSrc.includes('stty -echo -onlcr 2>/dev/null'),
+    '交互命令必须保护外层 sh 的 INT trap 并在结束后恢复 -echo -onlcr');
+  const sessionSrc = readFileSync(join(LIB, 'uml-session.cjs'), 'utf8');
+  need(sessionSrc.includes('writeRaw(data)') && sessionSrc.includes('interruptForeground()'),
+    'UmlSession 必须提供交互原始输入与中断入口');
+  need(umlTerminalSrc.includes('writeRaw') && umlTerminalSrc.includes('TERMINAL_FOREGROUND_PGID')
+    && umlTerminalSrc.includes("signal !== 'SIGINT'") && umlTerminalSrc.includes('processGroupId')
+    && umlTerminalSrc.includes('inputWaiting'),
+    'uml-terminal 必须实现持续 stdin、真 SIGINT 与前台进程组形状');
+  need(/async resize\(colsIn, rowsIn\)/.test(umlTerminalSrc), 'uml-terminal resize 必须校验并记录尺寸');
 
   /* ── ④ 行为面：UML 资源分档 ────────────────────────────────────────── */
   const resources = require(join(LIB, 'uml-resources.cjs'));

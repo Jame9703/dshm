@@ -61,3 +61,53 @@ test('Input memory is bounded and closed terminals reject new writes', async () 
   await terminal.terminate();
   await assert.rejects(terminal.write('echo late\r'), /已结束/);
 });
+
+test('Interactive terminal forwards continuous stdin and Ctrl+C as a real tty interrupt', async () => {
+  const { UmlSession } = require('../lib/uml-session.cjs');
+  const writes = [];
+  let emit;
+  const s = new UmlSession({ timeoutMs: 0, channel: {
+    write(text) { writes.push(text); }, onData(cb) { emit = cb; },
+  } });
+  const term = await createUmlTerminal({ argv: ['/bin/sh'], cwd: '/allowed', cols: 100, rows: 30 }, async () => s);
+  let output = '';
+  term.output.on('data', (chunk) => { output += chunk; });
+  assert.equal(term.pid, 1, 'terminal reports a stable pseudo pid');
+  let revision = (await term.inspectActivity()).revision;
+  await term.write('cat\r');
+  await new Promise(setImmediate);
+  const wire = writes.at(-1);
+  assert.match(wire, /stty rows 30 cols 100 echo/, 'tty size is applied per interactive command');
+  assert.match(wire, /COLUMNS=100; LINES=30; export COLUMNS LINES/);
+  assert.match(wire, /trap ':' INT/);
+  assert.equal(/\) 2>&1 <\/dev\/null;/.test(wire), false, 'interactive command keeps console stdin open');
+  assert.equal((await term.inspectActivity()).state, 'busy');
+  assert.ok((await term.inspectActivity()).revision > revision, 'starting a command bumps the observation revision');
+  assert.deepEqual(await term.inspectForeground(), { processGroupId: 2, inputWaiting: false });
+  const nonce = /GIN_([0-9a-f]{8})/.exec(wire)[1];
+  await term.write('hello');
+  await term.write('\u0003');
+  assert.equal(writes.at(-2), 'hello', 'running command receives raw stdin');
+  assert.equal(writes.at(-1), '\u0003', 'Ctrl+C is delivered as a tty interrupt byte');
+  const before = revision;
+  await term.resize(120, 40);
+  const activity = await term.inspectActivity();
+  assert.ok(activity.revision > before, 'resize bumps the observation revision');
+  emit(`\n__DSHM_BEGIN_${nonce}__\n^C\r\n__DSHM_END_${nonce}__130\n`);
+  await new Promise(setImmediate);
+  assert.ok(output.includes('[exit 130]'), 'signal exit code is shown from the real marker');
+  assert.ok(output.includes('$ '), 'prompt returns after interrupt');
+  assert.equal((await term.inspectActivity()).state, 'idle');
+  assert.deepEqual(await term.inspectForeground(), { processGroupId: 1, inputWaiting: true });
+  revision = (await term.inspectActivity()).revision;
+  await term.write('pwd\r');
+  await new Promise(setImmediate);
+  assert.match(writes.at(-1), /stty rows 40 cols 120 echo/, 'resize applies to the next interactive command');
+  await assert.rejects(term.signalForeground('SIGKILL'), /仅支持 SIGINT/);
+  assert.equal(await term.signalForeground('SIGINT'), 2);
+  assert.equal(writes.at(-1), '\u0003', 'signalForeground SIGINT hits the foreground process group');
+  const nextNonce = /GIN_([0-9a-f]{8})/.exec(writes.find((w) => /stty rows 40 cols 120/.test(w)))[1];
+  emit(`__DSHM_BEGIN_${nextNonce}__\n\x03\r\n__DSHM_END_${nextNonce}__130\n`);
+  await new Promise(setImmediate);
+  await term.terminate();
+});

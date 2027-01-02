@@ -1167,8 +1167,34 @@ export struct MobileTerminalPanel {
       event.getModifierKeyState(['Ctrl']);
   }
 
+  private physicalKeyName(event: KeyEvent): string {
+    const code: number = event.keyCode;
+    if (code === KeyCode.KEYCODE_ESCAPE) return 'Esc';
+    if (code === KeyCode.KEYCODE_TAB) return this.draftKeyHasModifier(event) ? 'Shift+Tab' : 'Tab';
+    if (code === KeyCode.KEYCODE_DPAD_UP) return '↑';
+    if (code === KeyCode.KEYCODE_DPAD_DOWN) return '↓';
+    if (code === KeyCode.KEYCODE_DPAD_LEFT) return '←';
+    if (code === KeyCode.KEYCODE_DPAD_RIGHT) return '→';
+    if (code === KeyCode.KEYCODE_MOVE_HOME) return 'Home';
+    if (code === KeyCode.KEYCODE_MOVE_END) return 'End';
+    if (code === KeyCode.KEYCODE_PAGE_UP) return 'PgUp';
+    if (code === KeyCode.KEYCODE_PAGE_DOWN) return 'PgDn';
+    if (code === KeyCode.KEYCODE_FORWARD_DEL || code === KeyCode.KEYCODE_DEL) return 'Del';
+    if (code === KeyCode.KEYCODE_ENTER || code === KeyCode.KEYCODE_NUMPAD_ENTER) return 'Enter';
+    return '';
+  }
+
   private handleDraftKey(tabId: string, event: KeyEvent): boolean {
     if (event.type !== KeyType.Down) return false;
+    if (this.hostId.length > 0) {
+      // Remote terminal: physical navigation/control keys go straight to xterm input when the key pad is active.
+      if (this.remoteKeysFor !== tabId || this.findOpen() || this.editingId || !this.canWrite || this.waiting ||
+        this.composing) return false;
+      const key: string = this.physicalKeyName(event);
+      if (key.length === 0) return false;
+      this.terminalKey(tabId, key);
+      return true;
+    }
     if (event.keyCode !== KeyCode.KEYCODE_DPAD_UP && event.keyCode !== KeyCode.KEYCODE_DPAD_DOWN) return false;
     if (!this.localManual(tabId) || this.findOpen() || this.editingId || !this.canWrite || this.waiting) return false;
     if (this.composing || this.draftMultiline() || this.draftKeyHasModifier(event)) return false;
@@ -1257,6 +1283,20 @@ export struct MobileTerminalPanel {
     tab.submitted = '';
     if (!tab.followEnd) this.resumeOutput();
     current.sendKey(key).catch((_err: Object): void => {
+      current.stop('uncertain').catch((_stopError: Object): void => {});
+    });
+  }
+
+  private interruptLocal(tabId: string): void {
+    const tab = this.activeTab();
+    const current = tab?.client;
+    if (this.findOpen() || !tab || !current || tab.id !== tabId || !this.localManual(tabId) ||
+      this.editingId || !current.writable || current.pending) return;
+    // Ctrl+C abandons the draft line and forwards the raw tty interrupt byte to the running command.
+    tab.submitted = '';
+    if (!tab.followEnd) this.resumeOutput();
+    this.setDraft(tabId, '');
+    current.sendKey('Ctrl+C').catch((_err: Object): void => {
       current.stop('uncertain').catch((_stopError: Object): void => {});
     });
   }
@@ -1471,7 +1511,8 @@ export struct MobileTerminalPanel {
       if (this.remoteKeysFor === tabId && this.hostId.length > 0) {
         Scroll() {
           Row({ space: 5 }) {
-            ForEach(['Ctrl+C', 'Esc', 'Tab', '↑', '↓', '←', '→', '⌫', 'Enter'], (key: string) => {
+            ForEach(['Ctrl+C', 'Ctrl+D', 'Ctrl+Z', 'Ctrl+L', 'Esc', 'Tab', 'Shift+Tab', '↑', '↓', '←', '→',
+              'Home', 'End', 'PgUp', 'PgDn', '⌫', 'Del', 'Enter'], (key: string) => {
               Button(key).height(32).constraintSize({ minWidth: 38 }).fontSize(14)
                 .fontColor(Light.TEXT).backgroundColor(Light.PRESS_BG).padding({ left: 9, right: 9 })
                 .focusOnTouch(false).enabled(!this.waiting)
@@ -1508,6 +1549,12 @@ export struct MobileTerminalPanel {
                 .onClick((): void => { this.moveDraft(tabId, key); })
             }, (key: string): string => key)
             if (this.localManual(tabId)) {
+              Button('Ctrl+C')
+                .height(32).constraintSize({ minWidth: 52 }).padding({ left: 9, right: 9 }).fontSize(13)
+                .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+                .focusOnTouch(false).enabled(this.canWrite && !this.waiting)
+                .accessibilityText($r('app.string.mobile_terminal_key_send', 'Ctrl+C'))
+                .onClick((): void => { this.interruptLocal(tabId); })
               Button($r('app.string.mobile_terminal_newline'))
                 .height(32).constraintSize({ minWidth: 38 }).padding({ left: 9, right: 9 }).fontSize(13)
                 .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
@@ -1523,7 +1570,8 @@ export struct MobileTerminalPanel {
 
   @Builder
   TerminalComposer(tabId: string) {
-    if (this.canWrite && !this.editingId && (this.hostId || this.line.length || this.historyKeysVisible(tabId))) {
+    if (this.canWrite && !this.editingId && ((this.hostId || this.line.length || this.historyKeysVisible(tabId)) ||
+      this.localManual(tabId))) {
       this.TerminalKeys(tabId)
     }
     Row({ space: 8 }) {

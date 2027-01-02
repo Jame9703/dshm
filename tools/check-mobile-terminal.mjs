@@ -270,6 +270,52 @@ async function verify(clientSource, muxSource) {
     assert.equal(closes().length, change === 'session' ? 1 : 0, 'do not close across hosts');
   }
   {
+    // Consecutive lost receipts stay individually confirmed; only an explicit confirmed resend clears one.
+    const { terminal, open, baseline, inputs, carrier } = mock(code);
+    let sink = await open();
+    sink.onItem(baseline);
+    await terminal.send('one');
+    sink.onError('carrier/closed', 'drop-1');
+    await settle();
+    assert.equal(terminal.status, 'unconfirmed');
+    assert.ok(terminal.needsResendConfirmation('one'));
+    terminal.reconnect();
+    let attach = [...carrier.streams.values()].at(-1).sink;
+    attach.onItem({ ...baseline, sequence: 81, screen: '$ ' });
+    assert.equal(inputs().length, 1, 'reconnect does not replay');
+    await terminal.send('three');
+    assert.equal(inputs().length, 2);
+    attach.onError('carrier/closed', 'drop-2');
+    await settle();
+    assert.equal(terminal.status, 'unconfirmed');
+    assert.ok(terminal.needsResendConfirmation('one'), 'first lost receipt survives a later loss');
+    assert.ok(terminal.needsResendConfirmation('three'), 'latest lost receipt recorded too');
+    assert.ok(!terminal.needsResendConfirmation('two'));
+    terminal.reconnect();
+    attach = [...carrier.streams.values()].at(-1).sink;
+    attach.onItem({ ...baseline, sequence: 121, screen: '$ ' });
+    assert.equal(inputs().length, 2, 'still no automatic replay');
+    await terminal.send('two');
+    attach.onItem({ type: 'ack', sequence: 1 });
+    assert.ok(terminal.needsResendConfirmation('one') && terminal.needsResendConfirmation('three'),
+      'ack of another line clears nothing');
+    await terminal.send('one');
+    attach.onItem({ type: 'ack', sequence: 2 });
+    assert.equal(terminal.needsResendConfirmation('one'), false);
+    assert.ok(terminal.needsResendConfirmation('three'), 'confirming one line keeps the others');
+    await terminal.send('three');
+    attach.onItem({ type: 'ack', sequence: 3 });
+    assert.equal(terminal.needsResendConfirmation('three'), false);
+    assert.equal(terminal.needsResendConfirmation('one'), false);
+    await terminal.send('four');
+    attach.onError('carrier/closed', 'drop-3');
+    await settle();
+    assert.ok(terminal.needsResendConfirmation('four'));
+    await terminal.stop();
+    assert.equal(terminal.needsResendConfirmation('four'), false, 'stop clears uncertain receipts');
+    assert.equal(inputs().length, 6);
+  }
+  {
     const { terminal, state, open, baseline, inputs, closes } = mock(code);
     const sink = await open();
     sink.onItem({ ...baseline, inputWindow: { maxBytes: 64, frameOverheadBytes: 32 } });
@@ -814,13 +860,82 @@ async function verify(clientSource, muxSource) {
     await terminal.send('line\rsecond');
     assert.equal(inputs().length,seq);
     state.host = terminal.hostId = '';
+    await terminal.sendKey('Esc');
+    await terminal.sendKey('Tab');
+    await terminal.sendKey('echo unsafe');
+    assert.equal(inputs().length,seq,'non-interrupt keys still do not reach the local line shell');
     await terminal.sendKey('Ctrl+C');
-    assert.equal(inputs().length,seq,'no control input to local line shell');
+    assert.equal(inputs().length,++seq,'local Ctrl+C sends one raw interrupt write');
+    assert.deepEqual(inputs().at(-1).value,{type:'write',sequence:seq,typed:true,data:'\x03'},'local tty interrupt byte');
+    sink.onItem({type:'ack',sequence:seq});
     state.host = terminal.hostId = 'host';
     state.session = 'other';
     await terminal.sendKey('↑');
     assert.equal(inputs().length,seq,'stale target');
     state.session = 'S';
+    await terminal.stop();
+  }
+  {
+    const { terminal, open, baseline, inputs, state } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    // Program enables DECCKM, bracketed paste and SGR mouse tracking.
+    sink.onItem({ type: 'output', sequence: 41, data: '\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h' });
+    let seq = 0;
+    const ack = (expected) => {
+      seq++;
+      assert.equal(inputs().length, seq, 'one unacknowledged input at a time');
+      assert.deepEqual(inputs().at(-1).value, { type: 'write', sequence: seq, typed: true, data: expected });
+      sink.onItem({ type: 'ack', sequence: seq });
+    };
+    for (const [key, data] of [['↑', '\x1bOA'], ['↓', '\x1bOB'], ['→', '\x1bOC'], ['←', '\x1bOD'],
+      ['Home', '\x1bOH'], ['End', '\x1bOF'], ['PgUp', '\x1b[5~'], ['PgDn', '\x1b[6~'], ['Del', '\x1b[3~'],
+      ['Shift+Tab', '\x1b[Z'], ['Ctrl+D', '\x04'], ['Ctrl+Z', '\x1a'], ['Ctrl+L', '\x0c'], ['Ctrl+A', '\x01'],
+      ['Ctrl+E', '\x05'], ['Ctrl+U', '\x15'], ['Ctrl+K', '\x0b'], ['Ctrl+W', '\x17'], ['Ctrl+R', '\x12']]) {
+      await terminal.sendKey(key);
+      ack(data);
+    }
+    await terminal.sendPaste('echo one\r\necho two\x00');
+    ack('\x1b[200~echo one\necho two\x1b[201~');
+    await terminal.sendMouse('press', 3, 4, 0);
+    ack('\x1b[<0;3;4M');
+    await terminal.sendMouse('release', 3, 4, 0);
+    ack('\x1b[<0;3;4m');
+    await terminal.sendMouse('move', 5, 6, 0);
+    assert.equal(inputs().length, seq, 'move is ignored unless drag tracking ?1002/?1003 is active');
+    sink.onItem({ type: 'output', sequence: 42, data: '\x1b[?1002h' });
+    await terminal.sendMouse('move', 5, 6, 0);
+    ack('\x1b[<32;5;6M');
+    await terminal.sendMouse('press', 2, 2, 64);
+    ack('\x1b[<64;2;2M');
+    await terminal.sendMouse('wheel', 2, 2, 65);
+    ack('\x1b[<65;2;2M');
+    await terminal.sendMouse('press', 2, 2, 99);
+    assert.equal(inputs().length, seq, 'out-of-range button rejected');
+    await terminal.sendPaste('');
+    assert.equal(inputs().length, seq, 'empty paste sends nothing');
+    // Program leaves bracketed paste, mouse tracking and application cursor mode.
+    sink.onItem({ type: 'output', sequence: 43, data: '\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?1l' });
+    assert.equal(terminal.output.mouseMode, '1002', '?1000l does not turn off ?1002 tracking');
+    await terminal.sendPaste('raw');
+    ack('raw');
+    sink.onItem({ type: 'output', sequence: 44, data: '\x1b[?1002l' });
+    await terminal.sendMouse('press', 1, 1, 0);
+    assert.equal(inputs().length, seq, 'no mouse reports after tracking is off');
+    await terminal.sendKey('↑');
+    ack('\x1b[A');
+    // Legacy X10 mouse encoding when ?1006 is off.
+    sink.onItem({ type: 'output', sequence: 45, data: '\x1b[?1000h' });
+    await terminal.sendMouse('press', 2, 5, 0);
+    ack('\x1b[M' + String.fromCharCode(32, 34, 37));
+    await terminal.sendMouse('release', 2, 5, 0);
+    ack('\x1b[M' + String.fromCharCode(35, 34, 37));
+    assert.equal(inputs().length, seq, 'release of a button is valid legacy');
+    state.host = terminal.hostId = '';
+    await terminal.sendPaste('local');
+    await terminal.sendMouse('press', 1, 1, 0);
+    assert.equal(inputs().length, seq, 'paste/mouse reports stay remote-only');
+    state.host = terminal.hostId = 'host';
     await terminal.stop();
   }
   {

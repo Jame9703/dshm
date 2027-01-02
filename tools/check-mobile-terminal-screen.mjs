@@ -387,6 +387,36 @@ const tests = [
       assert.equal(trimmed.display(),'d!\ne');
     }
   }],
+  ['input modes track DECCKM, bracketed paste, mouse reporting and SGR', ({ Output }) => {
+    const o = new Output(0, 5);
+    assert.equal(o.appCursor, false);
+    assert.equal(o.bracketedPaste, false);
+    assert.equal(o.mouseMode, '');
+    assert.equal(o.mouseSgr, false);
+    o.append(ESC+'[?1h'+ESC+'[?2004h'+ESC+'[?1000h'+ESC+'[?1006h');
+    assert.equal(o.appCursor, true);
+    assert.equal(o.bracketedPaste, true);
+    assert.equal(o.mouseMode, '1000');
+    assert.equal(o.mouseSgr, true);
+    assert.equal(o.display(), '');
+    o.append(ESC+'[?1002h');
+    assert.equal(o.mouseMode, '1002');
+    o.append(ESC+'[?1000l');
+    assert.equal(o.mouseMode, '1002', 'disabling a different mouse mode keeps the active one');
+    o.append(ESC+'[?1002l');
+    assert.equal(o.mouseMode, '');
+    o.append(ESC+'[?1003h'+ESC+'[?1006l'+ESC+'[?1l'+ESC+'[?2004l');
+    assert.equal(o.mouseMode, '1003');
+    assert.equal(o.mouseSgr, false);
+    assert.equal(o.appCursor, false);
+    assert.equal(o.bracketedPaste, false);
+    o.append(ESC+']0;'+ESC+'[?1h'+BEL+'text');
+    assert.equal(o.appCursor, false, 'modes inside OSC are ignored');
+    assert.equal(o.display(), 'text');
+    const alt = new Output(0, 5);
+    alt.append(ESC+'[?1h'+ESC+'[?1049h'+ESC+'[?1l');
+    assert.equal(alt.appCursor, false, 'mode state is terminal-global across screens');
+  }],
   ['maskedDisplay mock is identity', ({ Output, masked }) => {
     const out = feed(Output, ['secret-token-42' + CR + 'X']);
     const before = masked.calls;

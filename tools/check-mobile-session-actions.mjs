@@ -252,4 +252,69 @@ if (process.argv.includes('--self-test')) {
     await assert.rejects(verify(hub.replaceAll(from, to)), { name: 'AssertionError' }, from);
   }
 }
-console.log('PASS 会话重命名、置顶和归档状态联动，.52 响应校验、流顺序、主机与会话隔离');
+function verifyExecHost() {
+  const source = read('appstate/src/main/ets/model/ExecHost.ts');
+  const code = [json, source].join('\n').replace(/^import[^\n]*\n/gm, '').replaceAll('export ', '');
+  const model = runInNewContext(stripTypeScriptTypes(code + '\n({ parseExecHostState, parseExecHostSelection, parseExecHostListing, execHostFailure });'), {});
+  const hosts = [
+    { handle: 'h1', displayName: 'Build' },
+    { handle: 'h2', displayName: 'GPU box' }
+  ];
+  const state = model.parseExecHostState({ hosts, selection: { host: 'h2', cwd: '/srv/work' } });
+  assert.deepEqual(plain(state), {
+    hosts: [{ handle: 'h1', name: 'Build' }, { handle: 'h2', name: 'GPU box' }],
+    selection: { host: 'h2', cwd: '/srv/work' }
+  });
+  assert.equal(model.parseExecHostState({ hosts, selection: null }).selection, undefined);
+  assert.deepEqual(plain(model.parseExecHostState({ hosts: [] }).hosts), []);
+  assert.equal(model.parseExecHostState({ hosts: [{ handle: '', displayName: 'x' }] }), undefined);
+  assert.equal(model.parseExecHostState({ hosts: [{ handle: 'a', displayName: 'x' }, { handle: 'a', displayName: 'y' }] }), undefined);
+  assert.equal(model.parseExecHostState({ hosts: [{ handle: 'a', displayName: 'x' }], selection: { host: 'a', cwd: '' } }), undefined);
+  assert.equal(model.parseExecHostState(null), undefined);
+  assert.equal(model.parseExecHostState({ hosts: 'bad' }), undefined);
+  assert.equal(model.parseExecHostState({ hosts: [{ handle: 'a\nb', displayName: 'x' }] }), undefined);
+  const listing = model.parseExecHostListing({
+    path: '/srv/work/src', root: '/', home: '/root',
+    crumbs: [{ name: '/', path: '/', hidden: false }, { name: 'work', path: '/srv/work', hidden: false },
+      { name: 'src', path: '/srv/work/src', hidden: false }],
+    directories: [{ name: 'lib', path: '/srv/work/src/lib', hidden: false }, { name: '.git', path: '/srv/work/src/.git', hidden: true }],
+    truncated: true
+  });
+  assert.equal(listing.path, '/srv/work/src');
+  assert.equal(listing.dirs.length, 2);
+  assert.equal(listing.truncated, true);
+  assert.equal(model.parseExecHostListing({
+    path: '/srv/work', root: '/', home: '/root', crumbs: [{ name: 'src', path: '/srv/work/src', hidden: false }],
+    directories: [], truncated: false
+  }), undefined, 'crumbs must end at listed path');
+  assert.equal(model.parseExecHostListing({
+    path: '/x', root: '/', home: '/root', crumbs: [{ name: 'x', path: '/x', hidden: false }],
+    directories: [{ name: 'a', path: '/x/a' }], truncated: false
+  }), undefined, 'hidden flag is required');
+  assert.equal(model.parseExecHostListing({
+    path: '/x', root: '/', home: '/root', crumbs: [], directories: [], truncated: false
+  }), undefined);
+  assert.equal(model.execHostFailure('execHostOption/unknown-host'), 'unknown-host');
+  assert.equal(model.execHostFailure('execHostOption/not-a-directory'), 'not-directory');
+  assert.equal(model.execHostFailure('execHostOption/unavailable'), 'unavailable');
+  assert.equal(model.execHostFailure('execHostOption/refused'), 'refused');
+  assert.equal(model.execHostFailure('other/error'), 'failed');
+  const actions = read('phone/src/main/ets/mobile/MobileSessionActions.ets');
+  const option = read('phone/src/main/ets/mobile/MobileExecHostOption.ets');
+  assert.ok(actions.includes("import { MobileExecHostOption } from './MobileExecHostOption'"));
+  assert.ok(actions.includes('MobileExecHostOption({ sessionId: this.item.id })'));
+  for (const method of ['execHostOption/state', 'execHostOption/listDirectories', 'execHostOption/setSelection', 'execHostOption/clearSelection']) {
+    assert.ok(option.includes("'" + method + "'"), method);
+  }
+  assert.ok(option.includes('state.hosts.length === 0'), 'option hidden without remote exec hosts');
+  assert.doesNotMatch(option, /setSessionHost|switchHost|host\/switch|selectHost\(/, 'exec host must not switch the session host');
+  assert.ok(option.includes('mobile_exec_host_hint'));
+  const res = JSON.parse(read('phone/src/main/resources/base/element/mobile_exec_host.json'));
+  for (const name of ['mobile_exec_host_title', 'mobile_exec_host_local', 'mobile_exec_host_hint',
+    'mobile_exec_host_cancel', 'mobile_exec_host_here', 'mobile_exec_host_failed']) {
+    assert.ok(res.string.some(item => item.name === name), name);
+  }
+}
+
+verifyExecHost();
+console.log('PASS 会话重命名、置顶和归档状态联动，.52 响应校验、流顺序、主机与会话隔离，执行主机选项投影');

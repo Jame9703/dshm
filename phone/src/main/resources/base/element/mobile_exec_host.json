@@ -1,0 +1,18 @@
+{
+  "string": [
+    { "name": "mobile_exec_host_title", "value": "执行主机" },
+    { "name": "mobile_exec_host_local", "value": "本机" },
+    { "name": "mobile_exec_host_hint", "value": "仅影响后续工具调用的执行位置；会话工作区、差异和终端仍留在当前宿主。" },
+    { "name": "mobile_exec_host_choose", "value": "选择目录" },
+    { "name": "mobile_exec_host_here", "value": "使用此目录" },
+    { "name": "mobile_exec_host_cancel", "value": "取消" },
+    { "name": "mobile_exec_host_empty", "value": "此目录没有子目录" },
+    { "name": "mobile_exec_host_truncated", "value": "目录过多，仅显示部分子目录" },
+    { "name": "mobile_exec_host_on", "value": "工具执行位置已更新" },
+    { "name": "mobile_exec_host_unknown", "value": "找不到该执行主机，请重新选择。" },
+    { "name": "mobile_exec_host_not_directory", "value": "该路径不是可用目录，请返回上一级。" },
+    { "name": "mobile_exec_host_unavailable", "value": "执行主机暂不可用，请检查连接后重试。" },
+    { "name": "mobile_exec_host_refused", "value": "当前会话不允许切换执行位置。" },
+    { "name": "mobile_exec_host_failed", "value": "执行主机切换未完成，请检查连接或宿主支持。" }
+  ]
+}
