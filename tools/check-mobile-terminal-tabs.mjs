@@ -359,6 +359,16 @@ async function runLogic(source) {
     const c = h.activeClient();
     assert.equal(c.agentId,info.id);
     assert.equal(c.openCalls,1);
+    c.control='agent'; c.emitReady('screen');
+    h.startRename();
+    assert.equal(h.editingId,h.activeId);
+    h.setRenameDraft(h.activeId,'编译输出');
+    h.confirmRename();
+    await settle();
+    assert.equal(h.activeTab().title,'编译输出');
+    assert.equal(h.activeTab().agentId,info.id);
+    assert.equal(c.control,'agent');
+    assert.deepEqual(c.renameCalls,['编译输出']);
     c.control='user'; c.canReturn=true; c.emitReady('screen');
     const handBacks=[];
     c.handBack=async flag => { handBacks.push(flag);return flag?'returned':'needs-confirmation'; };
@@ -1990,6 +2000,11 @@ function verifyStatic(source, table) {
   assert.match(more, /\.onClick\(\(\): void => \{ this\.openOptions\(\); \}\)/, 'more entry opens options');
   const options = sliceBlock(source, 'TerminalOptions() {');
   assert.doesNotMatch(options, /mobile_terminal_back|leaveOptions\(\)/, 'duplicate back button removed from more page');
+  const renameEditor=source.slice(source.indexOf('  RenameEditor(tabId:'),source.indexOf('      if (this.renameError.length > 0)'));
+  assert.ok(renameEditor.includes('MobileSheetActions({ actionHeight: 36 })'));
+  assert.equal(renameEditor.split('.systemMaterial(actionButtonMaterial(').length,3);
+  assert.ok(options.includes('.enabled(this.renameAvailable())'));
+  assert.ok(!options.includes('!this.activeTab()?.agentId'));
   assert.doesNotMatch(options, /Button\(\$r\('app\.string\.mobile_terminal_(rename|shell|prev|next|clear|reconnect)'\)/, 'options actions use full rows instead of old compact buttons');
   for (const handler of ['this.startRename()', 'this.toggleShells()', 'this.launchShell(shell)', 'this.recallPrevious()',
     'this.recallNext()', 'this.clearDisplay()', 'this.reconnectAction(this.activeTab())']) {

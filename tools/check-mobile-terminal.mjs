@@ -48,6 +48,7 @@ function mock(code, firstId = 'new-terminal') {
   let serial = 0;
   let nextUuid = firstId;
   const uuids = new Set();
+  const observed = new Set();
   const state = { revision: 1, session: 'S', host: 'host', online: true, closeFails: false, renameFails: false };
   const order = [];
   const cleanupEntries = new Map(), cleanupActive = new Set(), cleanupCalls = { begin: [], finish: [], retry: [] };
@@ -132,7 +133,7 @@ function mock(code, firstId = 'new-terminal') {
         return state.creation ?? { ok: true, value: infoFor(args.request.id) };
       }
       if (endpoint === 'terminal/rename') {
-        assert.ok(uuids.has(args.id), 'rename must target the owning user terminal');
+        assert.ok(uuids.has(args.id) || observed.has(args.id), 'rename must target a known terminal');
         assert.equal(typeof args.title, 'string');
         if (state.renameBefore) await state.renameBefore(args);
         if (state.renameThrows) throw new Error('rename rejected');
@@ -157,7 +158,10 @@ function mock(code, firstId = 'new-terminal') {
     return new MobileTerminalClient(sessionId, 'host', () => {});
   };
   const terminal = createClient(firstId);
-  const observe = (agentId, sessionId = 'S', hostId = 'host') => new MobileTerminalClient(sessionId, hostId, () => {}, agentId);
+  const observe = (agentId, sessionId = 'S', hostId = 'host') => {
+    observed.add(agentId);
+    return new MobileTerminalClient(sessionId, hostId, () => {}, agentId);
+  };
   const spawn = (id, sessionId = 'S') => createClient(id, sessionId);
   const inputs = () => messages.filter(m => m.type === 'item');
   const closes = () => calls.filter(c => c.endpoint === 'terminal/close');
@@ -1717,6 +1721,33 @@ async function verify(clientSource, muxSource) {
     assert.equal(inputs().length, 1, 'script within input limit accepted');
     await terminal.stop();
   }
+  {
+    for (const writable of [false,true]) {
+      const f = mock(code);
+      const id = 'model-rename';
+      const client = f.observe(id);
+      const info = f.infoFor(id, {origin:'agent',control:'agent'});
+      const {sink} = await f.openTerminal(client,info);
+      assert.equal(await client.rename('early'),false,'require validated Agent snapshot');
+      assert.equal(f.renames().length,0);
+      sink.onItem({type:'snapshot',sequence:5,screen:'banner',writable,info});
+      const before = f.messages.length;
+      assert.equal(await client.rename('  Preview  '),true,'observed Agent rename');
+      assert.deepEqual({...f.renames()[0].args},{agentId:'S',id,title:'Preview'});
+      assert.equal(client.control,'agent');
+      assert.equal(client.writable,writable);
+      assert.equal(client.canReturn,false);
+      assert.equal(f.messages.length,before);
+      assert.equal(f.inputs().length + f.handBacks().length + f.creates().length,0);
+      f.state.renameFails=true;
+      assert.equal(await client.rename('rejected'),false);
+      f.state.session='other';
+      assert.equal(await client.rename('stale'),false);
+      assert.equal(f.renames().length,2);
+      await client.stop();
+      assert.equal(f.closes().length,0);
+    }
+  }
 }
 
 for (const ref of panel.matchAll(/\$r\('app\.string\.([^']+)'\)/g)) {
@@ -2124,8 +2155,9 @@ if (process.argv.includes('--self-test')) {
     'if (title.length === 0 || value.length > 120) return false;',
     'if (title.length === 0) return false;'), mux), /oversize title rejected|invalid title sends nothing/);
   await assert.rejects(verify(client.replace(
-    'return this.owned && this.current() && this.hub.snapshot().connected;',
+    'return (this.owned || observed) && this.current() && this.hub.snapshot().connected;',
     'return this.current() && this.hub.snapshot().connected;'), mux), /rename before create rejected/);
+  await assert.rejects(verify(client.replace('this.owned || observed','this.owned'),mux),/observed Agent rename/);
   await assert.rejects(verify(client.replace(
     'return renamed?.ok === true && this.canRename();',
     'return renamed?.ok === true;'), mux), /late rename result ignored/);

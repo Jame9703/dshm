@@ -1404,7 +1404,10 @@ export class MobileTerminalClient {
   }
 
   private canRename(): boolean {
-    return this.owned && this.current() && this.hub.snapshot().connected;
+    // A verified Agent attachment can update metadata without owning the process or its input.
+    const observed = this.observing && this.established && this.outputSequence >= 0 &&
+      (this.status === 'ready' || this.status === 'readonly');
+    return (this.owned || observed) && this.current() && this.hub.snapshot().connected;
   }
 
   async rename(value: string): Promise<boolean> {

@@ -206,15 +206,15 @@
     },
     {
       "name": "mobile_terminal_rename",
-      "value": "重命名"
+      "value": "重命名标签"
     },
     {
       "name": "mobile_terminal_rename_accessibility",
-      "value": "重命名当前终端"
+      "value": "重命名当前终端标签"
     },
     {
       "name": "mobile_terminal_rename_placeholder",
-      "value": "输入终端名称"
+      "value": "输入标签名称"
     },
     {
       "name": "mobile_terminal_rename_confirm",
@@ -226,11 +226,11 @@
     },
     {
       "name": "mobile_terminal_rename_error_empty",
-      "value": "终端名称不能为空"
+      "value": "标签名称不能为空"
     },
     {
       "name": "mobile_terminal_rename_error_long",
-      "value": "终端名称不能超过 120 个字符"
+      "value": "标签名称不能超过 120 个字符"
     },
     {
       "name": "mobile_terminal_rename_error_failed",

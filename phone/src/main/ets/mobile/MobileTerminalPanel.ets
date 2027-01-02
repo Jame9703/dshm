@@ -1263,10 +1263,14 @@ export struct MobileTerminalPanel {
     return $r('app.string.mobile_terminal_run');
   }
 
+  private renameAvailable(): boolean {
+    const tab = this.activeTab();
+    return !!tab && !this.renaming && (!tab.agentId || this.phase === 'ready' || this.phase === 'readonly');
+  }
+
   private startRename(): void {
-    if (this.renaming) return;
     const tab: MobileTerminalTab | undefined = this.activeTab();
-    if (tab === undefined || tab.agentId) return;
+    if (!tab || !this.renameAvailable()) return;
     this.editingId = tab.id;
     this.renameDraft = tab.title;
     this.renameError = '';
@@ -1675,33 +1679,41 @@ export struct MobileTerminalPanel {
           .accessibilityText($r('app.string.mobile_terminal_rename_accessibility'))
           .onChange((value: string): void => { this.setRenameDraft(tabId, value); })
           .onSubmit((): void => { this.confirmRename(); })
-        Button() {
-          Text($r('app.string.mobile_terminal_rename_confirm'))
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Color.White)
-        }
-        .height(36)
-        .padding({ left: 12, right: 12 })
-        .backgroundColor(Light.ACCENT)
-        .borderRadius(RADIUS_TILE)
-        .focusOnTouch(false)
-        .enabled(!this.renaming)
-        .accessibilityText($r('app.string.mobile_terminal_rename_confirm'))
-        .onClick((): void => { this.confirmRename(); })
-        Button() {
-          Text($r('app.string.mobile_terminal_rename_cancel'))
-            .fontSize(12)
-            .fontColor(Light.TEXT_SECONDARY)
-        }
-        .height(36)
-        .padding({ left: 10, right: 10 })
-        .backgroundColor(Light.SURFACE_ALT)
-        .borderRadius(RADIUS_TILE)
-        .focusOnTouch(false)
-        .enabled(!this.renaming)
-        .accessibilityText($r('app.string.mobile_terminal_rename_cancel'))
-        .onClick((): void => { this.cancelRename(); })
+        Row() {
+          MobileSheetActions({ actionHeight: 36 }) {
+            Row({ space: 6 }) {
+              Button() {
+                Text($r('app.string.mobile_terminal_rename_confirm'))
+                  .fontSize(13).maxLines(1).minFontSize(11).maxFontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Color.White)
+              }
+              .height(36)
+              .layoutWeight(1).padding(0)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.ACCENT)
+              .systemMaterial(actionButtonMaterial(accentTint()))
+              .borderRadius(18)
+              .focusOnTouch(false)
+              .enabled(!this.renaming)
+              .accessibilityText($r('app.string.mobile_terminal_rename_confirm'))
+              .onClick((): void => { this.confirmRename(); })
+              Button() {
+                Text($r('app.string.mobile_terminal_rename_cancel'))
+                  .fontSize(13).maxLines(1).minFontSize(11).maxFontSize(13)
+                  .fontColor(Light.TEXT_SECONDARY)
+              }
+              .height(36)
+              .layoutWeight(1).padding(0)
+              .backgroundColor(immersiveMaterialSupported() ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .borderRadius(18)
+              .focusOnTouch(false)
+              .enabled(!this.renaming)
+              .accessibilityText($r('app.string.mobile_terminal_rename_cancel'))
+              .onClick((): void => { this.cancelRename(); })
+            }.width('100%')
+          }
+        }.width(132)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -1797,7 +1809,7 @@ export struct MobileTerminalPanel {
           this.CleanupNotice()
           if (this.editingId.length > 0) {
             this.RenameEditor(this.editingId)
-          } else if (this.activeTab() !== undefined && !this.activeTab()?.agentId) {
+          } else if (this.activeTab() !== undefined) {
             Row({ space: 12 }) {
               Stack() {
                 SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(18).fontColor([Light.ICON])
@@ -1813,8 +1825,8 @@ export struct MobileTerminalPanel {
             .borderRadius(14)
             .backgroundColor(Color.Transparent)
             .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
-            .enabled(!this.renaming && this.tabs.length > 0 && !this.activeTab()?.agentId)
-            .opacity(!this.renaming && this.tabs.length > 0 && !this.activeTab()?.agentId ? 1 : 0.4)
+            .enabled(this.renameAvailable())
+            .opacity(this.renameAvailable() ? 1 : 0.4)
             .accessibilityText($r('app.string.mobile_terminal_rename_accessibility'))
             .onClick((): void => { this.startRename(); })
           }
