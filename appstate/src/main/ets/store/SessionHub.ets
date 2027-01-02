@@ -5705,6 +5705,10 @@ export class SessionHub {
     await this.fileBrowser?.open(path, name, line, paging);
   }
 
+  async reloadFilePreview(page: FilePreview): Promise<void> {
+    await this.fileBrowser?.open(page.path, page.name, 1, false, page);
+  }
+
   watchFilePreview(page: FilePreview, changed: () => void): (() => void) | undefined {
     return this.fileBrowser?.watchPreview(page, changed);
   }

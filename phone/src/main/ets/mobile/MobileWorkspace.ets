@@ -21,7 +21,7 @@ import { Light, accentTint, neutralTint, neutralText } from './MobileTheme';
 import type { MobileFileLink } from './MobileFileLink';
 import type { PictureLoad } from './MobileReplyPicture';
 import { copyMobileText, MarkdownView } from './MarkdownView';
-import { RowListDataSource } from './MobileModels';
+import { RowListDataSource, readAnchorInset, applyAnchorInset } from './MobileModels';
 import type { FileTreeRow, MobileReadAnchor } from './MobileModels';
 import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 
@@ -725,6 +725,7 @@ export struct MobileFileReader {
   @State private wrapLines: boolean = true;
   @State private lineOffset: number = 0;
   private lineOrigin: number = 0;
+  private restoreLineX: number = 0;
   private lineExtent: number = 0;
   private lineViewport: number = 0;
   private firstVisibleLine: number = 0;
@@ -740,6 +741,7 @@ export struct MobileFileReader {
     if (this.readAnchor?.wrap !== undefined) {
       this.wrapLines = this.readAnchor.wrap;
       this.restoreTextLine = this.readAnchor.index;
+      this.restoreLineX = this.wrapLines ? 0 : (this.readAnchor.textX ?? 0);
       if (this.spreadsheet()) { this.rawTablePath = this.page.path; }
     }
     if (this.bindMarkdownOffset) {
@@ -863,7 +865,8 @@ export struct MobileFileReader {
 
   private reloadAnchor(): MobileReadAnchor | undefined {
     if (!this.markdown && !this.table && !this.finding && this.lineCount > 0 && this.page.text) {
-      return { index: this.lineNumber(this.firstVisibleLine), wrap: this.wrapLines };
+      return { index: this.lineNumber(this.firstVisibleLine), wrap: this.wrapLines,
+        inset: readAnchorInset(this.controller, this.firstVisibleLine), textX: this.wrapLines ? 0 : this.lineOffset };
     }
     return this.currentAnchor?.();
   }
@@ -873,6 +876,7 @@ export struct MobileFileReader {
     const first = this.firstVisibleLine;
     const page = this.page;
     this.wrapLines = enabled;
+    this.restoreLineX = 0;
     this.lineOffset = 0;
     this.lineExtent = 0;
     this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
@@ -882,8 +886,16 @@ export struct MobileFileReader {
     }));
   }
 
+  private alignLineOffset(): void {
+    if (this.lineViewport <= 0 || this.wrapLines || this.finding) { return; }
+    const limit = Math.max(0, this.lineExtent - this.lineViewport);
+    this.lineOffset = Math.min(this.restoreLineX || this.lineOffset, limit);
+    if (this.lineOffset === this.restoreLineX) { this.restoreLineX = 0; }
+  }
+
   private panLines(offset: number): void {
     if (this.wrapLines || this.finding || this.lineViewport <= 0) { return; }
+    this.restoreLineX = 0;
     const end = Math.max(0, this.lineExtent - this.lineViewport);
     this.lineOffset = Math.max(0, Math.min(end, this.lineOrigin - offset));
   }
@@ -898,6 +910,7 @@ export struct MobileFileReader {
         old.startLine === this.page.startLine && old.focusLine === this.page.focusLine &&
         old.truncated === this.page.truncated && old.size === this.page.size && old.text === this.page.text) { return; }
     }
+    if (this.restoreTextLine <= 0) { this.restoreLineX = 0; }
     this.lineOffset = 0;
     this.lineExtent = 0;
     this.firstVisibleLine = 0;
@@ -959,7 +972,16 @@ export struct MobileFileReader {
       if (this.restoreTextLine > 0) {
         const row = this.restoreTextLine - this.lineNumber(0);
         this.restoreTextLine = -1;
-        this.controller.scrollToIndex(Math.max(0, Math.min(this.lineCount - 1, row)), false, ScrollAlign.START);
+        const index = Math.max(0, Math.min(this.lineCount - 1, row));
+        this.controller.scrollToIndex(index, false, ScrollAlign.START);
+        const inset = this.readAnchor?.inset ?? 0;
+        if (row === index && inset > 0) {
+          this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+            if (this.live && epoch === this.findEpoch && !this.finding && !this.table && !this.markdown) {
+              applyAnchorInset(this.controller, index, inset);
+            }
+          }));
+        }
         return;
       }
       const index: number = (this.page.focusLine ?? 1) - this.lineNumber(0);
@@ -1376,6 +1398,7 @@ export struct MobileFileReader {
             .maxLines(1).copyOption(CopyOptions.LocalDevice)
             .onAreaChange((_before: Area, area: Area): void => {
               this.lineExtent = Math.max(this.lineExtent, Number(area.width));
+              this.alignLineOffset();
             })
             .translate({ x: -this.lineOffset })
         }
@@ -1383,6 +1406,7 @@ export struct MobileFileReader {
         .enableScrollInteraction(false).scrollBar(BarState.Off).layoutWeight(1).clip(true)
         .onAreaChange((_before: Area, area: Area): void => {
           this.lineViewport = Number(area.width);
+          this.alignLineOffset();
         })
       }
     }

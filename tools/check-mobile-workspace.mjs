@@ -35,7 +35,7 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases) {
     take(hubImpl, 'workspaceDocumentPath'),
     'class Hub {',
     ...['confirmFileMention', 'fileRootFor', 'beginFileBrowser', 'openWorkspace', 'locateWorkspaceFile', 'refreshWorkspaceFiles',
-      'toggleDirectory', 'closeFilePreview', 'watchFilePreview', 'openFile', 'attachWorkspaceFile', 'attachLocalFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
+      'toggleDirectory', 'closeFilePreview', 'reloadFilePreview', 'watchFilePreview', 'openFile', 'attachWorkspaceFile', 'attachLocalFile', 'workspaceOriginal', 'bindMobileHost', 'deliverablePaths',
       'hasPendingDocument', 'loadPendingDocument', 'sessionImageContextCurrent', 'removeAttachment', 'clearAttachments',
       'consumeSubmittedFiles', 'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
@@ -1621,6 +1621,40 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
     assert.equal(f.watches[4].stopped,true);
     await pause();
     assert.equal(n,2);
+  }
+  for (const changedAgain of [false,true]) {
+    const f=fixture(Hub);
+    await f.api.openWorkspace('s');
+    await f.api.openFile('a.txt','a.txt');
+    const browser=f.api.fileBrowser;
+    const first=browser.preview;
+    await f.api.openFile(first.path,first.name,first.nextLine,true);
+    const second=browser.preview;
+    assert.equal(second.startLine,121);
+    f.calls.length=0;
+    await f.api.reloadFilePreview(first);
+    assert.equal(f.calls.length,0,'stale page cannot initiate reload');
+    f.host.version='v2';
+    await f.api.reloadFilePreview(second);
+    assert.equal(browser.preview.startLine,121);
+    assert.equal(browser.preview.nextLine,241);
+    assert.equal(browser.preview.previousLine,1);
+    assert.equal(browser.preview.note,'');
+    const offsets=[];
+    f.hooks.set('read',({range})=>{
+      offsets.push(range.offset);
+      return ok({version:changedAgain && range.offset===1?'v3':'v2',bytes:4800,absolutePath:'/sandbox/project/a.txt',
+        offset:range.offset,lines:range.offset===1?1:0,text:range.offset===1?'short':'',eof:true});
+    });
+    await f.api.reloadFilePreview(browser.preview);
+    assert.deepEqual(offsets,[121,1]);
+    if(changedAgain){
+      assert.ok(browser.preview.note && !browser.preview.text);
+    }else{
+      assert.equal(browser.preview.startLine,1);
+      assert.equal(browser.preview.text,'short');
+      assert.equal(browser.preview.previousLine,undefined);
+    }
   }
   const { api, calls, watches, host, hooks, uploads } = fixture(Hub);
   await api.openWorkspace('s');

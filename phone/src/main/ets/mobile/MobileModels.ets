@@ -342,6 +342,7 @@ export class RowListDataSource<T> implements IDataSource {
 export interface MobileReadAnchor {
   index: number;
   wrap?: boolean;
+  textX?: number;
   inset?: number;
   sheet?: string;
   column?: number;

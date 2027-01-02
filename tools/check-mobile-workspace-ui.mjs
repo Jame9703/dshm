@@ -423,10 +423,10 @@ async function checkFind(reader) {
 }
 
 function checkReaderTools(reader) {
-  const methods = ['toolsHas', 'toolsDividerAfter','pageCopyText','reloadAnchor','lineNumber','panLines','setLineWrap','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
+  const methods = ['toolsHas', 'toolsDividerAfter','pageCopyText','reloadAnchor','lineNumber','alignLineOffset','panLines','setLineWrap','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
   let tick;
   const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')), {
-    util:{TextEncoder:class {encodeInto(value){return Buffer.from(value);}}},
+    readAnchorInset:()=>7,util:{TextEncoder:class {encodeInto(value){return Buffer.from(value);}}},
     ScrollAlign:{START:0},FileFocusCallback: class {constructor(fn) {return fn;}},
     setTimeout: fn => {tick=fn;return 1;}, clearTimeout: () => {tick=undefined;}
   });
@@ -451,6 +451,15 @@ function checkReaderTools(reader) {
   assert.equal(code.reloadAnchor().index,13);
   assert.equal(code.reloadAnchor().wrap,false);
   Object.assign(code,{lineViewport:280,lineExtent:730,lineOrigin:120});
+  code.restoreLineX=320;
+  code.lineExtent=390;
+  code.alignLineOffset();
+  assert.equal(code.lineOffset,110);
+  code.lineExtent=730;
+  code.alignLineOffset();
+  assert.equal(code.reloadAnchor().textX,320);
+  assert.equal(code.reloadAnchor().inset,7);
+  assert.equal(code.restoreLineX,0);
   code.panLines(-90);
   assert.equal(code.lineOffset,210);
   code.panLines(-2000);
@@ -1619,7 +1628,7 @@ async function check(source) {
     const events = [];
     const viewer = Object.assign(Object.create(Object.getPrototypeOf(ui)), ui, {
       snap, featureSheetVisible:true, appForegroundActive:true, fileOpenTicket:81,
-      hub:{snapshot:()=>snap,openFile:(...args)=>new Promise(resolve=>{events.push(args);finish=resolve;})},
+      hub:{snapshot:()=>snap,reloadFilePreview:page=>new Promise(resolve=>{events.push(page);finish=resolve;})},
       flushSnapshotNow:()=>events.push('render')
     });
     const reload = viewer.documentReloadAction(81);
@@ -1630,21 +1639,34 @@ async function check(source) {
     viewer.activeHostId='B';reload();viewer.activeHostId='A';
     viewer.documentReloadAction(80)();
     assert.deepEqual(events,[]);
-    reload({index:8});
-    assert.deepEqual(events,[['test.txt','test.txt',1]]);
+    const original=snap.filePreview;
+    original.startLine=121;
+    reload({index:128,wrap:false,textX:60});
+    assert.deepEqual(events,[original]);
     snap.filePreview={...snap.filePreview,size:48};
     finish();await new Promise(setImmediate);
     assert.equal(viewer.fileOpenTicket,82);
     assert.equal(viewer.fileAnchorTicket,82);
-    assert.equal(viewer.fileAnchor.index,8);
+    assert.equal(viewer.fileAnchor.index,128);
+    assert.equal(viewer.fileAnchor.textX,60);
     reload();
-    assert.deepEqual(events,[['test.txt','test.txt',1],'render']);
+    assert.deepEqual(events,[original,'render']);
     viewer.documentReloadAction(82)();
     viewer.fileOpenTicket++;
     snap.filePreview={...snap.filePreview,size:77};
     finish();await new Promise(setImmediate);
     assert.equal(viewer.fileOpenTicket,83);
     assert.equal(events.length,3);
+    viewer.documentReloadAction(83)({index:127,wrap:false});
+    snap.filePreview={...snap.filePreview,startLine:1};
+    finish();await new Promise(setImmediate);
+    assert.equal(viewer.fileAnchor.index,1);
+    assert.equal(viewer.fileAnchor.wrap,false);
+    assert.equal(viewer.fileAnchor.textX,undefined);
+    viewer.documentReloadAction(84)({index:5,wrap:false});
+    snap.filePreview={...snap.filePreview,note:'read failed'};
+    finish();await new Promise(setImmediate);
+    assert.equal(viewer.fileAnchor,undefined);
   }
   ui.pageFile(12);
   ui.pageFile(137);

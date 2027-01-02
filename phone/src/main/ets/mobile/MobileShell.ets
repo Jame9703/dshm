@@ -13034,13 +13034,17 @@ export struct MobileShell {
         !this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible || !this.appForegroundActive ||
         this.attachBusy || this.sending || this.snap.fileLoading || live.fileLoading ||
         !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) { return; }
-      // Re-stat from the first page. Rebuild byte readers only once the new metadata has arrived.
-      this.hub.openFile(page.path, page.name, 1).then((): void => {
+      // Only refresh the mounted page. Paging still requires an unchanged file version.
+      this.hub.reloadFilePreview(page).then((): void => {
         const next = this.hub.snapshot().filePreview;
         if (ticket !== this.fileOpenTicket || this.sheet !== 'files' || !next || next === page ||
           next.path !== page.path || !this.messageSessionCurrent(this.filesOwner, this.filesGeneration)) { return; }
         this.fileOpenTicket++;
         this.fileAnchor = next.note ? undefined : anchor;
+        if (!next.note && next.startLine !== page.startLine) {
+          // The file shrank past this page. Keep the layout preference, discard stale coordinates.
+          this.fileAnchor = anchor?.wrap !== undefined ? { index: 1, wrap: anchor.wrap } : undefined;
+        }
         this.fileAnchorTicket = this.fileOpenTicket;
         this.flushSnapshotNow();
       }).catch((_err: Object) => {});

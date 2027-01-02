@@ -667,8 +667,10 @@ export class WorkspaceFileBrowser {
   }
 
   /** 链接定位不会调用此方法。翻页只接受当前页明确给出的目标，换文件或版本后需重新选择。 */
-  async open(path: string, name: string, line: number, paging: boolean): Promise<void> {
+  async open(path: string, name: string, line: number, paging: boolean, reload?: FilePreview): Promise<void> {
     if (!this.valid() || this.locating) { return; }
+    if (reload && (this.preview !== reload || reload.path !== path || reload.name !== name ||
+      this.loading() || paging || line !== 1)) { return; }
     const serial: number = ++this.previewRead;
     const current: FilePreview | undefined = this.preview;
     let delimited: WorkspaceFileIdentity | undefined = undefined;
@@ -678,7 +680,7 @@ export class WorkspaceFileBrowser {
     try {
       if (!this.listed(path, name) || !Number.isSafeInteger(line) || line < 1 ||
         line > Number.MAX_SAFE_INTEGER - PAGE_LINES) { throw new Error(BAD_LINK); }
-      let offset: number = Math.max(1, line - CONTEXT_LINES);
+      let offset: number = reload?.startLine ?? Math.max(1, line - CONTEXT_LINES);
       let limit: number = PAGE_LINES;
       if (paging) {
         if (current === undefined || current.path !== path || current.startLine === undefined ||
@@ -727,11 +729,19 @@ export class WorkspaceFileBrowser {
         this.preview = binary;
         return;
       }
-      const value: Object = await this.request(workspaceReadEndpoint(), workspaceReadPayload(this.scope, path, limit, offset));
+      let value: Object = await this.request(workspaceReadEndpoint(), workspaceReadPayload(this.scope, path, limit, offset));
       if (!this.valid() || serial !== this.previewRead) { return; }
       this.checkIdentity(value, expected);
+      let page: WorkspaceTextPage = checkedTextPage(value, offset, limit);
+      // A rewritten file may end before the previous viewport. Retry once, under the same identity.
+      if (reload && offset > 1 && page.eof && page.lines === 0) {
+        offset = 1;
+        value = await this.request(workspaceReadEndpoint(), workspaceReadPayload(this.scope, path, limit, offset));
+        if (!this.valid() || serial !== this.previewRead) { return; }
+        this.checkIdentity(value, expected);
+        page = checkedTextPage(value, offset, limit);
+      }
       const preview: FilePreview = projectWorkspaceText(value, path, name, 0);
-      const page: WorkspaceTextPage = checkedTextPage(value, offset, limit);
       const lines: number = page.lines;
       const eof: boolean = page.eof;
       if (page.trailingLF) {
