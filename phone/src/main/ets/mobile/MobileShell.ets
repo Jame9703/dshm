@@ -177,6 +177,8 @@ import {
   dialogMaterial,
   immersiveMaterialSupported,
   isOpenableUrl,
+  isUserVisiblePath,
+  locateFileInManager,
   openExternalUrl,
   tintedMaterial,
   LiveViewDebugPanel,
@@ -262,7 +264,7 @@ import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPane
 import { MobileSessionActions } from './MobileSessionActions';
 import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
-import { pruneFileShares, shareOriginal } from './MobileFileShare';
+import { openOriginalWith, pruneFileShares, shareOriginal } from './MobileFileShare';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { OfficeChange, SessionDownload } from 'connection';
 import { MobileBackgroundJobs, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
@@ -271,6 +273,8 @@ import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import type { PictureHandle, PictureLoad } from './MobileReplyPicture';
 import { MobileWebCard } from './MobileWebCard';
+import { MobileBrowser, browserDomain, browserTabUrl, browserTabsAfterClose, browserTabsAfterNavigate, browserTabsAfterOpen, isBrowserUrl, normalizeBrowserUrl } from './MobileBrowser';
+import type { BrowserTab, BrowserTabState } from './MobileBrowser';
 import { mobileWebResult, webDomain } from './MobileWebResult';
 import type { MobileWebResult } from './MobileWebResult';
 import { MobileTerminalReceiptCard } from './MobileTerminalReceiptCard';
@@ -1267,6 +1271,12 @@ export struct MobileShell {
   @State private accountWebUrl: string = '';
   @State private accountWebLoading: boolean = false;
   private accountWebController: webview.WebviewController = new webview.WebviewController();
+  /** 应用内受控浏览器子页（F11）：覆盖层挂载，标签清单常驻本组件，关闭不丢历史标签。 */
+  @State private browserOpen: boolean = false;
+  @State private browserTabs: BrowserTab[] = [];
+  @State private browserActiveId: number = 0;
+  @State private browserActiveUrl: string = '';
+  private browserTabNextId: number = 1;
   /** 账号管理子页（应用内登录）是否已挂载，用于退出时保留滑动动画。 */
   @State private accountWebPresent: boolean = false;
   /** 功能 Sheet：'' | model | permission | commands | files */
@@ -2273,6 +2283,10 @@ export struct MobileShell {
   private onShellBackTick(): void {
     if (this.scanMode.length > 0) {
       this.cancelMobileScan();
+      return;
+    }
+    if (this.browserOpen) {
+      this.closeBrowserLayer();
       return;
     }
     if (!this.active) {
@@ -9661,6 +9675,88 @@ export struct MobileShell {
     });
   }
 
+  /** F11：应用内受控浏览器的本地状态与页面操作；标签清单常驻，关闭覆盖层不丢标签。 */
+  private openBrowserLayer(url: string): void {
+    const target: string = normalizeBrowserUrl(url);
+    if (target.length === 0) { return; }
+    const state: BrowserTabState = browserTabsAfterOpen(this.browserTabs, target, this.browserTabNextId);
+    if (state.tabs.length === 0) { return; }
+    this.browserTabs = state.tabs;
+    this.browserActiveId = state.activeId;
+    if (state.nextId > 0) { this.browserTabNextId = state.nextId; }
+    this.browserActiveUrl = browserTabUrl(state.tabs, state.activeId);
+    this.browserOpen = true;
+  }
+
+  private selectBrowserTab(id: number): void {
+    const url: string = browserTabUrl(this.browserTabs, id);
+    if (url.length === 0) { return; }
+    this.browserActiveId = id;
+    this.browserActiveUrl = url;
+    this.browserOpen = true;
+  }
+
+  private closeBrowserTab(id: number): void {
+    const state: BrowserTabState = browserTabsAfterClose(this.browserTabs, this.browserActiveId, id);
+    this.browserTabs = state.tabs;
+    this.browserActiveId = state.activeId;
+    if (state.tabs.length === 0) {
+      this.browserOpen = false;
+      this.browserActiveUrl = '';
+      return;
+    }
+    this.browserActiveUrl = browserTabUrl(state.tabs, state.activeId);
+  }
+
+  private browserNavigate(id: number, url: string, title: string): void {
+    this.browserTabs = browserTabsAfterNavigate(this.browserTabs, id, url, title);
+    const active: string = normalizeBrowserUrl(url);
+    if (id === this.browserActiveId && active.length > 0 && active !== this.browserActiveUrl) {
+      this.browserActiveUrl = active;
+    }
+  }
+
+  private closeBrowserLayer(): void {
+    this.browserOpen = false;
+  }
+
+  private openExternalBrowser(target: string): void {
+    if (!isBrowserUrl(target)) { return; }
+    openExternalUrl(target).then((ok: boolean): void => {
+      if (!ok && this.active) {
+        this.notice = '无法打开外部浏览器，请确认已安装浏览器';
+      }
+    }).catch((_err: Object): void => {
+    });
+  }
+
+  /** 网页链接先确认再打开：只展示域名，不把带参数的完整地址铺进对话框。 */
+  private openBrowserLink(url: string): void {
+    const target: string = normalizeBrowserUrl(url);
+    const domain: string = browserDomain(target);
+    if (target.length === 0 || domain.length === 0) { return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.chat_link_open_title'),
+      message: domain,
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      cancel: (): void => {},
+      buttons: [
+        { value: $r('app.string.chat_link_open_cancel'), action: (): void => {} },
+        { value: $r('app.string.chat_link_open_browser'), action: (): void => { this.openExternalBrowser(target); } },
+        { value: $r('app.string.mobile_browser_open_in_app'), action: (): void => { this.openBrowserLayer(target); } }
+      ]
+    });
+  }
+
+  /** 消息正文的网页链接走同一确认流程；文件链接仍由 MarkdownView 的 onFileLink 处理。 */
+  private browserLinkAction(): (href: string) => void {
+    return (href: string): void => {
+      if (!isBrowserUrl(href)) { return; }
+      this.openBrowserLink(href);
+    };
+  }
+
   private sheetHasHeader(): boolean {
     // 所有原生浮层统一使用顶部标题 + 副标题 + 关闭按钮，避免不同面板头部样式不一致。
     return this.sheet.length > 0;
@@ -13276,6 +13372,63 @@ export struct MobileShell {
       }
     } finally {
       this.attachBusy = false;
+    }
+  }
+
+  /** 「用其他应用打开」：读取原件到隔离缓存后交给系统选择应用；取消/失败不关闭阅读器。 */
+  private async openWorkspaceOriginalWith(): Promise<void> {
+    const page = this.snap.filePreview;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
+      this.hub.snapshot().filePreview === page;
+    if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
+    await this.openDocumentBytes(page.name, page.size, current,
+      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page));
+  }
+
+  private async openDocumentBytes(name: string, size: number, current: () => boolean,
+    read: () => Promise<Uint8Array | undefined>): Promise<void> {
+    if (this.attachBusy || this.sending || !current()) { return; }
+    this.attachBusy = true;
+    try {
+      const data = await read();
+      if (!current()) { return; }
+      if (!data || data.byteLength !== size || data.buffer.byteLength !== size) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+        return;
+      }
+      const active = (): boolean => current() && this.appForegroundActive && !this.pendingSheetVisible && !this.sheetDismissing;
+      const ctx = this.shareContext();
+      const buffer = data.buffer;
+      if (!active()) { return; }
+      const opened = ctx && buffer instanceof ArrayBuffer &&
+        await openOriginalWith(ctx, name, buffer, active).catch((_err: Object): boolean => false);
+      if (!opened && active()) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_open_with_failed') });
+      }
+    } catch (err) {
+      if (current()) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+      }
+    } finally {
+      this.attachBusy = false;
+    }
+  }
+
+  /** 「在文件管理器中定位」：只对用户可见公共目录发起公开选择器定位；取消/失败留在原阅读位置。 */
+  private async locateWorkspaceOriginal(): Promise<void> {
+    const page = this.snap.filePreview;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    if (!page || page.note || this.sheet !== 'files' || this.attachBusy || this.sending || this.snap.fileLoading ||
+      this.hub.snapshot().filePreview !== page || !this.messageSessionCurrent(owner, generation) ||
+      !isUserVisiblePath(page.path)) { return; }
+    const ctx = this.shareContext();
+    if (!ctx) { return; }
+    const status: string = await locateFileInManager(ctx, page.path).catch((): string => 'failed');
+    if (status !== 'ok' && status !== 'cancelled' && this.messageSessionCurrent(owner, generation)) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_locate_failed') });
     }
   }
 
@@ -19878,7 +20031,7 @@ export struct MobileShell {
       if (!this.appForegroundActive || this.sheet !== 'toolDetail' || this.pendingSheetVisible ||
         !this.toolDetailOpen(item) || !this.inlineToolResultCurrent(item, key, generation, host, root) ||
         this.commandEntry(item)?.web !== result || !webDomain(address)) { return; }
-      this.openAboutLink(address);
+      this.openBrowserLink(address);
     };
   }
 
@@ -20546,6 +20699,7 @@ export struct MobileShell {
       locateOffset: messageId && this.locatedMessageId === messageId ? this.locatedOffset : -1,
       fileMentions: this.replyMentions(messageId, body, streaming),
       onMentionFile: this.replyMentionAction(messageId, body),
+      onWebLink: this.browserLinkAction(),
       pictureId: !streaming && !this.activeHostId && !this.snap.subagentParentId && /^ev-[0-9]+$/.test(messageId) &&
         body.includes('![') ? this.composerKey + ':' + this.connectGeneration + ':' + messageId : '',
       loadPicture: this.answerPictureLoader(messageId),
@@ -28975,6 +29129,8 @@ export struct MobileShell {
                 monitorVisible: this.appForegroundActive && this.sheet === 'files' && this.featureSheetVisible &&
                   !this.sheetDismissing && !this.pendingSheetVisible && !this.changeFileTicket,
                 onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
+                onOpenWith: (): void => { this.openWorkspaceOriginalWith().catch((_err: Object) => {}); },
+                onLocateFile: (): void => { this.locateWorkspaceOriginal().catch((_err: Object) => {}); },
                 onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
                 attaching: this.attachBusy || this.sending,
                 onPageRequest: (line: number) => { this.pageFile(line); }
@@ -35272,6 +35428,23 @@ export struct MobileShell {
           .height('100%')
           .backgroundColor(Light.SURFACE)
           .zIndex(60)
+      }
+
+      // F11 应用内受控浏览器：以覆盖层挂载，底层会话草稿与阅读位置原样保留。
+      if (this.browserOpen && this.browserTabs.length > 0) {
+        MobileBrowser({
+          tabs: this.browserTabs,
+          activeId: this.browserActiveId,
+          activeUrl: this.browserActiveUrl,
+          onSelect: (id: number): void => { this.selectBrowserTab(id); },
+          onCloseTab: (id: number): void => { this.closeBrowserTab(id); },
+          onNavigate: (id: number, url: string, title: string): void => { this.browserNavigate(id, url, title); },
+          onExternal: (url: string): void => { this.openExternalBrowser(url); },
+          onClose: (): void => { this.closeBrowserLayer(); }
+        })
+          .width('100%')
+          .height('100%')
+          .zIndex(55)
       }
     }
     .width('100%')

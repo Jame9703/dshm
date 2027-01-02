@@ -76,6 +76,7 @@ function checkMarkdownPosition(reader) {
 checkMarkdownPosition(page);
 
 async function checkFind(reader) {
+  const workspaceStrings = readFileSync(new URL('../phone/src/main/resources/base/element/mobile_workspace.json', import.meta.url), 'utf8');
   const frames = [], jumps = [], timers = new Map();
   const taskCalls = [], canceledTasks = [], taskWorkers = [];
   let serial = 0;
@@ -84,12 +85,12 @@ async function checkFind(reader) {
     read('MobileTextSearch').replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
     'class Reader {', ...methods.map(n => block(reader, n)), '}',
-    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches })'
+    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches, parsePatternResult, searchEmptyHintKind })'
   ].join('\n');
   class FakeTask {
     constructor(func, ...args) { this.func = func; this.args = args; taskCalls.push(this); }
   }
-  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches } =
+  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches, parsePatternResult, searchEmptyHintKind } =
     runInNewContext(stripTypeScriptTypes(code), {
     PreviewKind: { TEXT:'text', CODE:'code', MARKDOWN:'markdown' },
     staticHtmlDocument: compileStaticHtml().staticHtmlDocument,
@@ -275,15 +276,28 @@ async function checkFind(reader) {
   assert.equal(dense.find(x=>x.kind===2).start,1301);
   assert.ok(dense.length<=193);
   assert.equal(dense.reduce((n,s)=>n+s.end-s.start,0),3000);
-  assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
+  assert.match(reader, /if \(this\.page\.truncated && !this\.searchAcrossPages\(\)\)[\s\S]*?mobile_find_partial/,
+    'truncated page must state the unsearched range');
+  assert.ok(reader.includes("$r('app.string.mobile_find_partial', this.lineNumber(0), this.lineNumber(Math.max(0, this.lineCount - 1)))"),
+    'partial hint names the searched line range');
+  assert.ok(reader.includes("$r('app.string.mobile_find_pattern_line')"), 'line-only regex hint');
+  assert.ok(reader.includes("@State private findReason: string = '';") && reader.includes('@State private findLimited: boolean = false;'),
+    'regex failure reason and truncation flags');
   assert.ok(reader.includes('@State private pattern: boolean = false;'), 'regex option defaults off');
   assert.ok(reader.includes("this.pattern = !this.pattern; this.searchPage();"), 'regex button reruns search');
   assert.ok(reader.includes("$r('app.string.mobile_find_pattern')"), 'regex option label');
   assert.ok(reader.includes("accessibilityChecked(this.pattern)"), 'regex option exposes checked state');
   assert.match(reader, /if \(this\.pattern && patternUnsupported\(this\.findTerm\)\)[\s\S]*?mobile_find_pattern_hint/,
     'unsupported hint only with regex enabled and matching term');
-  assert.ok(reader.includes("this.findFailed ? (this.pattern ? $r('app.string.mobile_find_pattern_failed')"),
-    'regex failure shows concise Chinese message');
+  assert.ok(reader.includes("this.findFailed ? (this.pattern ? (this.findReason === 'unsupported' ? $r('app.string.mobile_find_pattern_unsupported')"),
+    'regex failure distinguishes unsupported syntax');
+  assert.ok(reader.includes("this.findReason === 'complex' ? $r('app.string.mobile_find_pattern_complex')") &&
+    reader.includes("this.findReason === 'invalid' ? $r('app.string.mobile_find_pattern_invalid')") &&
+    reader.includes("$r('app.string.mobile_find_pattern_failed'))"), 'regex failure explains complex/invalid/generic cases');
+  assert.ok(parsePatternResult('') === undefined && parsePatternResult('bad') === undefined &&
+    parsePatternResult('{}') === undefined && parsePatternResult('[]') === undefined &&
+    parsePatternResult(JSON.stringify({ ok: false, reason: 'unsupported', limited: false, matches: [] })).reason === 'unsupported',
+    'structured pattern result validation');
   assert.ok(reader.includes('findAll: (term: string, matchCase: boolean, whole: boolean, pattern?: boolean) => Promise<FileMatch[] | undefined>'),
     'full search accepts optional pattern flag');
   assert.ok(patternUnsupported('a\\1') && patternUnsupported('a\\k<name>') &&
@@ -295,6 +309,34 @@ async function checkFind(reader) {
   assert.equal(parsePatternMatches('bad'), undefined);
   assert.equal(parsePatternMatches('{}'), undefined);
   assert.deepEqual(Array.from(parsePatternMatches('[]')), []);
+  // F08: 与 Web FileNavigator.emptyHint 同口径的无结果原因分类。
+  assert.equal(searchEmptyHintKind(false, false, false), '');
+  assert.equal(searchEmptyHintKind(true, false, false), 'hidden');
+  assert.equal(searchEmptyHintKind(false, true, false), 'excluded');
+  assert.equal(searchEmptyHintKind(false, false, true), 'ignored');
+  assert.equal(searchEmptyHintKind(true, true, false), 'both');
+  assert.equal(searchEmptyHintKind(true, false, true), 'hiddenIgnored');
+  assert.equal(searchEmptyHintKind(false, true, true), 'excludedIgnored');
+  assert.equal(searchEmptyHintKind(true, true, true), 'all');
+  const page = read('MobileWorkspace');
+  for (const name of ['mobile_files_empty_hidden', 'mobile_files_empty_excluded', 'mobile_files_empty_both',
+    'mobile_files_empty_ignored', 'mobile_files_empty_hidden_ignored', 'mobile_files_empty_excluded_ignored',
+    'mobile_files_empty_all', 'mobile_files_search_name_only', 'mobile_files_search_include_hidden',
+    'mobile_files_search_show_ignored', 'mobile_files_search_edit_excluded']) {
+    assert.ok(workspaceStrings.includes('"' + name + '"'), '缺少资源 ' + name);
+    assert.ok(page.includes("app.string." + name), '界面未使用资源 ' + name);
+  }
+  assert.ok(page.includes('return searchEmptyHintKind(!this.includeHidden, this.enabledPaths().length > 0, this.respectGitignore);'),
+    '无结果原因必须由隐藏项、排除规则和 Git 忽略三个实际开关推导');
+  assert.match(page, /if \(this\.resultMode && !this\.searchFailed && this\.emptyHintKind\(\)\)[\s\S]*?mobile_files_search_include_hidden[\s\S]*?toggleHidden\(\)/,
+    '无结果时就地提供包含隐藏项');
+  assert.match(page, /mobile_files_search_show_ignored[\s\S]*?toggleGitignore\(\)/, '无结果时就地提供包含被忽略文件');
+  assert.match(page, /mobile_files_search_edit_excluded[\s\S]*?this\.onRules\(\)/, '无结果时就地调整排除规则');
+  assert.ok(page.includes("Text(this.resultMode && !this.searchFailed ? this.emptyHintText() : $r('app.string.mobile_files_search_empty'))"),
+    '仅在已结算的路径搜索无结果时显示原因，不把失败回退或树筛选当作全仓结果');
+  assert.ok(page.includes('mobile_files_search_name_only') &&
+    workspaceStrings.includes('仅按文件名和路径搜索，不搜索文件内容'),
+    '界面需说明名称与路径搜索不是全仓正文搜索');
 
   // Regex search runs in taskpool with a lines copy and guards stale completions.
   const regex = Object.assign(new Reader(), {
@@ -316,19 +358,44 @@ async function checkFind(reader) {
   assert.equal(regex.matches.length, 0);
   const firstWorker = taskWorkers[taskWorkers.length - 1];
   assert.equal(firstWorker.task, firstTask);
-  firstWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 3 }, { row: 1, start: 0, end: 3 }]));
+  const found = (matches, limited = false) => JSON.stringify({ ok: true, reason: '', limited, matches });
+  const failedOutcome = (reason) => JSON.stringify({ ok: false, reason, limited: false, matches: [] });
+  firstWorker.resolve(found([{ row: 0, start: 0, end: 3 }, { row: 1, start: 0, end: 3 }]));
   await flush();
   assert.equal(regex.findTask, undefined);
   assert.equal(regex.findFailed, false);
+  assert.equal(regex.findReason, '');
+  assert.equal(regex.findLimited, false);
   assert.equal(regex.matches.length, 2);
   assert.equal(regex.matchIndex, 0);
   assert.equal(regex.matchRow, 0);
   assert.deepEqual(Array.from(regex.matchSpans('Dog', 0), s => s.kind), [2]);
+  assert.equal(firstTask.func && firstTask.func.name, 'searchPatternLinesResult', 'regex task uses the structured pattern worker');
+  for (const [reason, failed] of [['unsupported', true], ['invalid', true], ['complex', true], ['cancelled', false]]) {
+    regex.findTerm = 'a+';
+    regex.searchPage();
+    taskWorkers[taskWorkers.length - 1].resolve(failedOutcome(reason));
+    await flush();
+    assert.equal(regex.findFailed, failed, '失败分类 findFailed：' + reason);
+    assert.equal(regex.findReason, failed ? reason : '', '失败分类 findReason：' + reason);
+    assert.equal(regex.findLimited, false);
+    assert.equal(regex.matches.length, 0);
+    assert.equal(regex.matchIndex, -1);
+    assert.equal(regex.findTask, undefined);
+  }
+  regex.findTerm = 'a+';
+  regex.searchPage();
+  taskWorkers[taskWorkers.length - 1].resolve(found([{ row: 0, start: 0, end: 1 }], true));
+  await flush();
+  assert.equal(regex.findFailed, false);
+  assert.equal(regex.findLimited, true, '结果达到 2000 上限时提示截断');
+  assert.equal(regex.matches.length, 1);
   regex.findTerm = '[';
   regex.searchPage();
   taskWorkers[taskWorkers.length - 1].resolve('');
   await flush();
   assert.equal(regex.findFailed, true);
+  assert.equal(regex.findReason, 'invalid');
   assert.equal(regex.matches.length, 0);
   assert.equal(regex.matchIndex, -1);
   assert.equal(regex.findTask, undefined);
@@ -348,12 +415,12 @@ async function checkFind(reader) {
   const freshWorker = taskWorkers[taskWorkers.length - 1];
   assert.notEqual(freshTask, staleTask);
   assert.equal(regex.findTask, freshTask);
-  staleWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 1 }, { row: 1, start: 0, end: 1 }]));
+  staleWorker.resolve(found([{ row: 0, start: 0, end: 1 }, { row: 1, start: 0, end: 1 }]));
   await flush();
   assert.equal(regex.matches.length, 0, 'stale regex callback cannot touch new state');
   assert.equal(regex.matchIndex, -1);
   assert.equal(regex.findTask, freshTask);
-  freshWorker.resolve(JSON.stringify([{ row: 1, start: 0, end: 1 }]));
+  freshWorker.resolve(found([{ row: 1, start: 0, end: 1 }]));
   await flush();
   assert.equal(regex.matches.length, 1);
   assert.equal(regex.matchRow, 1);
@@ -385,7 +452,7 @@ async function checkFind(reader) {
   assert.equal(regex.findTask, undefined);
   assert.equal(regex.findTerm, '');
   assert.equal(regex.matches.length, 0);
-  pendingWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 1 }]));
+  pendingWorker.resolve(found([{ row: 0, start: 0, end: 1 }]));
   await flush();
   assert.equal(regex.matches.length, 0, 'closed find ignores canceled task result');
 
@@ -423,7 +490,7 @@ async function checkFind(reader) {
 }
 
 function checkReaderTools(reader) {
-  const methods = ['toolsHas', 'toolsDividerAfter','pageCopyText','reloadAnchor','lineNumber','alignLineOffset','panLines','setLineWrap','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
+  const methods = ['toolsHas', 'toolsDividerAfter','canLocateFile','pageCopyText','reloadAnchor','lineNumber','alignLineOffset','panLines','setLineWrap','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
   let tick;
   const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')), {
     canIUse: name => name === 'SystemCapability.FileManagement.FilePreview.Core',
@@ -433,7 +500,7 @@ function checkReaderTools(reader) {
   });
   const state = (patch = {}) => Object.assign(new Tools(), {
     sent: false, table: false, searchOnly: false, loading: false, attaching: false,
-    markdown: false, onShareFile: undefined, pdfControlsPath: '',
+    markdown: false, onShareFile: undefined, onOpenWith: undefined, onLocateFile: undefined, pdfControlsPath: '',
     page: { path: '/a.txt', name: 'a.txt', kind: 'text', text: 'hi', size: 10, note: '' },
     canRender: () => false, spreadsheet: () => false, canEditOfficeCopy: () => false
   }, patch);
@@ -555,24 +622,58 @@ function checkReaderTools(reader) {
   const editAndShare = state({ onShareFile: () => {}, canEditOfficeCopy: () => true });
   assert.equal(editAndShare.toolsHas('edit'), true);
   assert.equal(editAndShare.toolsDividerAfter('edit'), true, 'divider before share');
+  assert.equal(base.toolsHas('openWith'), false, 'open with requires callback');
+  assert.equal(base.toolsHas('locate'), false, 'locate requires callback');
+  const openWith = state({ onOpenWith: () => {} });
+  assert.equal(openWith.toolsHas('openWith'), true);
+  for (const patch of [{ searchOnly: true }, { referenceOnly: true }, { page: { ...base.page, note: 'x' } }]) {
+    assert.equal(state({ ...openWith, ...patch }).toolsHas('openWith'), false, 'hidden in non-workspace views');
+  }
+  const visible = '/storage/Users/currentUser/Download/app/report.pdf';
+  const located = state({ onLocateFile: () => {}, page: { ...base.page, path: visible } });
+  assert.equal(located.toolsHas('locate'), true, 'user visible workspace file can locate');
+  for (const path of ['/data/storage/el2/base/haps/entry/files/a.txt', '/storage/Users/currentUser/../secret.txt',
+    '/storage/Users/currentUser/Download/./a.txt', '/storage/Users/currentUser/Download\\a.txt', '']) {
+    assert.equal(state({ ...located, page: { ...base.page, path } }).toolsHas('locate'), false, `not locatable: ${path}`);
+  }
+  for (const patch of [{ sent: true }, { searchOnly: true }, { referenceOnly: true }, { page: { ...base.page, path: visible, note: 'x' } }]) {
+    assert.equal(state({ ...located, ...patch }).toolsHas('locate'), false, 'hidden in non-workspace views');
+  }
+  const external = state({ onOpenWith: () => {}, onShareFile: () => {}, onLocateFile: () => {},
+    page: { ...base.page, path: visible } });
+  assert.equal(external.toolsDividerAfter('openWith'), true, 'divider after open with before share');
+  assert.equal(external.toolsDividerAfter('share'), true, 'divider after share before save');
+  assert.equal(external.toolsDividerAfter('save'), true, 'divider after save before locate');
+  assert.equal(external.toolsDividerAfter('locate'), false, 'locate is last');
   assert.ok(reader.includes('onShareFile?: () => void;'), 'optional share callback prop');
+  assert.ok(reader.includes('onOpenWith?: () => void;'), 'optional open-with callback prop');
+  assert.ok(reader.includes('onLocateFile?: () => void;'), 'optional locate callback prop');
   assert.ok(reader.includes("this.materialSupported ? Color.Transparent : Light.SURFACE_ALT") &&
     reader.includes('immersiveMaterialSupported()') && reader.includes('.systemMaterial(actionButtonMaterial('),
     'immersive material is preserved');
   const header = reader.slice(reader.indexOf('  MinimalHeader() {'), reader.indexOf('  @Builder\n  ToolsPage()'));
   assert.ok(header.includes("Button($r('app.string.mobile_file_more'))"), 'menu button stays available');
   assert.match(header, /Button\(\$r\('app\.string\.mobile_file_more'\)\)[\s\S]*?\.height\(40\)/, 'menu button height');
-  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {"),
-    'menu height estimate counts share');
+  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate']) {"),
+    'menu height estimate counts open with and locate');
   assert.ok(header.includes('this.onToolsHeight?.(rows * 53);'), 'menu height estimate keeps row unit');
   const tools = reader.slice(reader.indexOf('  ToolsPage() {'), reader.indexOf('  @Builder\n  ReaderPage()'));
   assert.ok(reader.includes('.enabled(!requiresOriginal || this.canExportOriginal())'));
   assert.ok(reader.includes('.opacity(!requiresOriginal || this.canExportOriginal() ? 1 : 0.4)'));
   assert.ok(tools.includes("mobile_files_save_original'), true,"));
   assert.ok(tools.includes("mobile_files_share_original'), true,"));
+  assert.ok(tools.includes("mobile_files_open_with'), true,"));
+  assert.ok(tools.includes("mobile_files_locate_file'), false,"));
+  const openWithAt = tools.indexOf("$r('app.string.mobile_files_open_with')");
   const shareAt = tools.indexOf("$r('app.string.mobile_files_share_original')");
   const saveAt = tools.indexOf("$r('app.string.mobile_files_save_original')");
-  assert.ok(shareAt > 0 && saveAt > shareAt, 'share row is added before save');
+  const locateAt = tools.indexOf("$r('app.string.mobile_files_locate_file')");
+  assert.ok(openWithAt > 0 && shareAt > openWithAt && saveAt > shareAt && locateAt > saveAt,
+    'open with, share, save and locate rows keep order');
+  assert.match(tools, /if \(this\.toolsHas\('openWith'\)\) \{[\s\S]*?this\.onOpenWith\?\.\(\);[\s\S]*?this\.onTools\(false\);/,
+    'open with invokes callback and closes tools');
+  assert.match(tools, /if \(this\.toolsHas\('locate'\)\) \{[\s\S]*?this\.onLocateFile\?\.\(\);[\s\S]*?this\.onTools\(false\);/,
+    'locate invokes callback and closes tools');
   assert.ok(tools.includes("if (this.toolsHas('share')) {") && tools.includes("$r('sys.symbol.share')"));
   assert.match(tools, /if \(this\.toolsHas\('share'\)\) \{[\s\S]*?this\.onShareFile\?\.\(\);[\s\S]*?this\.onTools\(false\);/,
     'share invokes callback and closes tools');
@@ -580,7 +681,7 @@ function checkReaderTools(reader) {
     reader.includes('.margin({ left: 56, right: 16 })'), 'tool row and divider metrics');
   assert.ok(tools.includes('.height(\'100%\')') && tools.includes('.onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })'),
     'tool page reports its height');
-  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];"));
+  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate'];"));
 }
 
 async function checkWorkspaceBrowser(source) {
@@ -2032,8 +2133,76 @@ function checkRefreshPosition(table, office) {
   assert.equal(ppt.initialRow,6);
 }
 
+async function checkFileActions(shell, shareSource) {
+  assert.ok(shell.includes('onOpenWith: (): void => { this.openWorkspaceOriginalWith().catch((_err: Object) => {}); },'),
+    'shell wires open with');
+  assert.ok(shell.includes('onLocateFile: (): void => { this.locateWorkspaceOriginal().catch((_err: Object) => {}); },'),
+    'shell wires locate');
+  const openStart = shell.indexOf('  private async openWorkspaceOriginalWith(): Promise<void> {');
+  const locateStart = shell.indexOf('  private async locateWorkspaceOriginal(): Promise<void> {');
+  const attachStart = shell.indexOf('  private async attachPreviewFile(): Promise<void> {');
+  assert.ok(openStart > 0 && locateStart > openStart && attachStart > locateStart, 'file action methods present');
+  const openBody = shell.slice(openStart, locateStart);
+  const locateBody = shell.slice(locateStart, attachStart);
+  assert.ok(openBody.includes('this.openDocumentBytes(page.name, page.size, current,') &&
+    openBody.includes('this.hub.workspaceOriginal(page)'), 'open with reads the original bytes');
+  assert.ok(!openBody.includes('closeSheet'), 'open-with failure keeps the reader open');
+  assert.ok(locateBody.includes('isUserVisiblePath(page.path)') && locateBody.includes('locateFileInManager(ctx, page.path)'),
+    'locate checks visibility and uses the public picker');
+  assert.ok(locateBody.includes("status !== 'ok' && status !== 'cancelled'") && !locateBody.includes('closeSheet'),
+    'cancel/failure keeps the original position');
+  const docStart = shell.indexOf('  private async openDocumentBytes(');
+  const docBody = shell.slice(docStart, locateStart);
+  assert.ok(docBody.includes("$r('app.string.mobile_files_open_with_failed')") &&
+    docBody.includes('this.attachBusy = false;') && docBody.includes('openOriginalWith(ctx, name, buffer, active)'),
+    'open-with shares busy guard, callback and failure toast');
+  assert.ok(shareSource.includes("import { mimeTypeForName, openFileWithApp } from 'platform';"));
+  const dirs = [], removed = [], timers = [], opened = [];
+  let owned = true, allowed = true, written;
+  const api = runInNewContext(stripTypeScriptTypes(stripModule(shareSource) +
+    '\n({openOriginalWith,shareOriginal,pruneFileShares})'), {
+    mimeTypeForName: name => 'mime/' + name.split('.').pop(),
+    openFileWithApp: async (_ctx, path, mime) => { opened.push([path, mime]); return allowed; },
+    filePreview: { canPreview: async () => true, openPreview: async () => {} },
+    fileUri: { getUriFromPath: p => 'file://' + p },
+    systemShare: { SelectionMode: { SINGLE: 1 }, SharePreviewMode: { DEFAULT: 1 },
+      SharedData: class {}, ShareController: class { async show() { throw Error('unused'); } } },
+    utd: { UniformDataType: { FILE: 'general.file', IMAGE: 'general.image' } },
+    fs: {
+      OpenMode: { CREATE: 1, WRITE_ONLY: 2 },
+      mkdir: async p => dirs.push(p), rmdir: async p => removed.push(p),
+      open: async p => ({ fd: p }), write: async (_fd, data) => { written = data; return data.byteLength; },
+      stat: async () => ({ size: written.byteLength }), close: async () => {}, listFile: async () => []
+    },
+    util: { generateRandomUUID: () => 'ec74b203-0f2d-479e-9e83-100000000000' },
+    Date: { now: () => 1800000000000 }, setTimeout: (fn, ms) => timers.push({ fn, ms })
+  });
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  const ctx = { cacheDir: '/cache' };
+  for (const name of ['', '..', 'a/../b.txt', 'a\\b', 'x\u202e.exe']) {
+    assert.equal(await api.openOriginalWith(ctx, name, bytes, () => owned), false);
+  }
+  assert.equal(dirs.length, 0, 'invalid names never stage a cache copy');
+  assert.equal(await api.openOriginalWith(ctx, 'report.docx', bytes, () => owned), true);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][1], 'mime/docx');
+  assert.ok(opened[0][0].startsWith(dirs[0] + '/') && opened[0][0].endsWith('/report.docx'));
+  assert.equal(timers.length, 1); assert.equal(timers[0].ms, 3600000);
+  allowed = false;
+  assert.equal(await api.openOriginalWith(ctx, 'report.docx', bytes, () => owned), false);
+  assert.deepEqual(removed, [dirs[1]], 'missing target app cleans cache immediately');
+  assert.equal(timers.length, 1);
+  allowed = true; owned = false;
+  assert.equal(await api.openOriginalWith(ctx, 'report.docx', bytes, () => owned), false);
+  assert.equal(dirs.length, 2, 'stale preview never stages bytes');
+  owned = true;
+  timers[0].fn();
+  assert.ok(removed.includes(dirs[0]), 'successful open cleans cache after one hour');
+}
+
 checkRefreshPosition(read('MobileTablePreview'),read('MobileOfficePreview'));
 checkReaderTools(page);
+await checkFileActions(shell, read('MobileFileShare'));
 const searchSource = read('MobileTextSearch');
 assert.match(searchSource,
   /@Concurrent\s+export function searchPatternLines\(\s*lines: string\[\],\s*term: string,\s*matchCase: boolean,\s*whole: boolean\s*\): string/,
@@ -2055,10 +2224,15 @@ if (process.argv.includes('--self-test')) {
       "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
     ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
-    ["const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];",
+    ["const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate'];",
       "const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'save', 'share'];"],
-    ["for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {",
+    ["for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate']) {",
       "for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'save']) {"],
+    ["if (kind === 'openWith') return !!this.onOpenWith && !this.searchOnly && !this.referenceOnly && !this.page.note;",
+      "if (kind === 'openWith') return !!this.onOpenWith && !this.page.note;"],
+    ["if (path.indexOf(root) !== 0 || path.indexOf('\\\\') >= 0) return false;",
+      "if (path.indexOf(root) !== 0) return false;"],
+    ["if (segments[i] === '.' || segments[i] === '..') return false;", ""],
   ]) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, from);

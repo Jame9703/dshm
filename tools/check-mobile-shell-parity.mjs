@@ -92,6 +92,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileTerminalReceipt.ets',
   'mobile/MobileTerminalReceiptCard.ets',
   'mobile/MobileWebCard.ets',
+  'mobile/MobileBrowser.ets',
   'mobile/MobileTodoHistory.ets',
   'mobile/MobileTodoHistoryCard.ets',
   'mobile/MobileWebResult.ets',

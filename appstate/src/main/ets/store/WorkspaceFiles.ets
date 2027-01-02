@@ -133,6 +133,38 @@ function normalPath(path: string): string {
   return /^[A-Za-z]:[\\/]/.test(path) ? path.replace(/\\/g, '/') : path;
 }
 
+/**
+ * 与 WebUI sidebar-files 的 windowsRoot 一致：盘符加任一分隔符，或以双分隔符开头的 UNC。
+ * Windows 宿主对这些根忽略大小写；路径其余部分仍按 Host 列表返回的拼写核对。
+ */
+export function windowsWorkspaceRoot(root: string): boolean {
+  const path: string = root.replace(/\\/g, '/');
+  return /^[A-Za-z]:\//.test(path) || path.startsWith('//');
+}
+
+/**
+ * 绝对路径位于工作区根之下的部分，等价 WebUI workspace-path 的 relativePathUnder：
+ * 根支持正反斜杠并去掉尾部多余分隔符；Windows 根前缀忽略大小写，POSIX 根逐字匹配。
+ * 返回空串表示路径正是根本身；不在根下返回 undefined。子路径不做任何改写。
+ */
+export function workspacePathUnder(root: string, path: string): string | undefined {
+  if (!root) { return undefined; }
+  const trimmed: string = root.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!trimmed) { return undefined; }
+  const prefix: string = trimmed + '/';
+  if (path.length < prefix.length) { return undefined; }
+  const head: string = path.substring(0, prefix.length);
+  const under: boolean = windowsWorkspaceRoot(prefix) ? head.toLowerCase() === prefix.toLowerCase() : head === prefix;
+  return under ? path.substring(prefix.length) : undefined;
+}
+
+/** Host 声明的绝对路径是否就是该相对路径：Windows 根按宿主语义忽略大小写，POSIX 根精确匹配。 */
+function sameWorkspacePath(root: string, absolutePath: string, relative: string): boolean {
+  const under: string | undefined = workspacePathUnder(root, normalPath(absolutePath));
+  if (under === undefined) { return false; }
+  return windowsWorkspaceRoot(root) ? under.toLowerCase() === relative.toLowerCase() : under === relative;
+}
+
 function safeRelative(path: string): boolean {
   if (!path || path.length > 4096 || path === '~' || path.startsWith('~/')
     || /[\\:?*\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(path)) {
@@ -173,8 +205,9 @@ export function workspaceRoot(path: string): string {
 function relativeFile(input: string, root: string): string {
   if (!root || !input || input.length > 4096 || /%[0-9a-f]{2}/i.test(input)) { return ''; }
   let path: string = normalPath(input);
-  if (path.startsWith(root + '/')) {
-    path = path.substring(root.length + 1);
+  const under: string | undefined = workspacePathUnder(root, path);
+  if (under !== undefined) {
+    path = under;
   } else if (path.startsWith('./')) {
     path = path.substring(2);
   }
@@ -198,7 +231,7 @@ export async function workspaceMentionExists(conn: Connection, scope: string, ro
       if (folder || result.value === undefined || result.value === null) { return false; }
       const version: string = getString(result.value, 'version') ?? '';
       const absolutePath: string = getString(result.value, 'absolutePath') ?? '';
-      return version.length > 0 && normalPath(absolutePath) === checkedRoot + '/' + path;
+      return version.length > 0 && sameWorkspacePath(checkedRoot, absolutePath, path);
     }
     const code: string = result.error?.code ?? '';
     if (!folder || code !== 'workspace-file/not-regular-file') { return false; }
@@ -580,7 +613,7 @@ export class WorkspaceFileBrowser {
     const absolutePath: string = getString(value, 'absolutePath') ?? '';
     // 只信任 Host 声明的已解析路径。路径改写、外指目录和缺失身份均拒绝。
     // 两个 RPC 之间不具备文件系统原子性，读取后还要复核身份，不能把 stat 当授权令牌。
-    if (!version || normalPath(absolutePath) !== this.root + '/' + path) { throw new Error(BAD_LINK); }
+    if (!version || !sameWorkspacePath(this.root, absolutePath, path)) { throw new Error(BAD_LINK); }
     return { version: version, absolutePath: absolutePath, bytes: getNumber(value, 'bytes') ?? -1 };
   }
 
@@ -594,7 +627,7 @@ export class WorkspaceFileBrowser {
 
   async locate(input: string, directory: boolean = false): Promise<boolean> {
     if (!this.valid()) { return false; }
-    const path: string = relativeFile(input, this.root);
+    const requested: string = relativeFile(input, this.root);
     const serial: number = ++this.treeRead;
     this.branches.clear();
     this.previewRead++;
@@ -606,34 +639,42 @@ export class WorkspaceFileBrowser {
     this.error = '';
     this.notify();
     try {
-      if (!path) { throw new Error(directory ? BAD_DIRECTORY : BAD_LINK); }
+      if (!requested) { throw new Error(directory ? BAD_DIRECTORY : BAD_LINK); }
       // 目录定位不调用文件 stat；逐层 list 确认并展开目标目录。
       if (!directory) {
-        await this.stat(path);
+        await this.stat(requested);
         if (!this.valid() || serial !== this.treeRead) { return false; }
       }
       this.openFilesStream();
       const root: WorkspaceListingProjection = await this.list('');
       if (!this.valid() || serial !== this.treeRead) { return false; }
       let level: FileNode[] = root.nodes;
-      const parts: string[] = path.split('/');
+      const parts: string[] = requested.split('/');
+      // Windows 根按宿主语义忽略名称大小写，但仍以 Host 列表返回的拼写作为规范路径。
+      const caseless: boolean = windowsWorkspaceRoot(this.root);
       let expected: string = '';
+      let canonical: string = '';
       for (let i = 0; i < parts.length; i++) {
         if (!this.valid() || serial !== this.treeRead) { return false; }
         const part: string = parts[i];
-        expected = expected.length === 0 ? part : expected + '/' + part;
-        const node: FileNode | undefined = level.find((candidate: FileNode): boolean => candidate.name === part);
-        const last: boolean = i === parts.length - 1;
-        const wantDirectory: boolean = !last || directory;
-        if (node === undefined || node.path !== expected ||
-          node.kind !== (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE)) {
+        expected = canonical.length === 0 ? part : canonical + '/' + part;
+        const wantDirectory: boolean = i !== parts.length - 1 || directory;
+        const typed: FileNode | undefined = level.find((candidate: FileNode): boolean => candidate.name === part &&
+          candidate.kind === (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE));
+        const node: FileNode | undefined = typed ?? (caseless ? level.find((candidate: FileNode): boolean =>
+          candidate.name.toLowerCase() === part.toLowerCase() &&
+          candidate.kind === (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE)) : undefined);
+        const samePath: boolean = node !== undefined &&
+          (caseless ? node.path.toLowerCase() === expected.toLowerCase() : node.path === expected);
+        if (node === undefined || !samePath) {
           const truncated: string = directory ? BAD_DIRECTORY_LIST : '目录列表已截断，无法定位该文件。';
           const invalid: string = directory ? BAD_DIRECTORY : BAD_LINK;
           throw new Error(root.truncated ? truncated : invalid);
         }
+        canonical = node.path;
         if (wantDirectory) {
           const child: WorkspaceListingProjection = await this.list(node.path);
-          if (!this.valid() || serial !== this.treeRead || node.path !== expected) { return false; }
+          if (!this.valid() || serial !== this.treeRead) { return false; }
           node.loaded = true;
           node.children = child.nodes;
           root.truncated = root.truncated || child.truncated;
@@ -643,7 +684,7 @@ export class WorkspaceFileBrowser {
       if (!this.valid() || serial !== this.treeRead) { return false; }
       this.nodes = root.nodes;
       this.syncDirectoryWatches();
-      this.focus = path;
+      this.focus = canonical;
       this.truncated = root.truncated;
       return true;
     } catch (err) {

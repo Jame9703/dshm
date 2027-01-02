@@ -2,7 +2,7 @@
 import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { staticHtmlDocument } from './MobileStaticHtml';
-import { findFileMatches, matchingLines, searchPatternLines } from './MobileTextSearch';
+import { findFileMatches, matchingLines, searchPatternLinesResult } from './MobileTextSearch';
 import type { FileMatch } from './MobileTextSearch';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
@@ -89,6 +89,39 @@ function parsePatternMatches(text: string): FileMatch[] | undefined {
   } catch (_err) {
     return undefined;
   }
+}
+
+/** 行正则任务的结构化结果：失败分类（unsupported/invalid/complex/cancelled）与截断标记。 */
+interface PatternResult {
+  ok: boolean;
+  reason: string;
+  limited: boolean;
+  matches: FileMatch[];
+}
+
+function parsePatternResult(text: string): PatternResult | undefined {
+  if (!text) return undefined;
+  try {
+    const value: PatternResult = JSON.parse(text);
+    if (!value || typeof value.ok !== 'boolean' || typeof value.reason !== 'string' ||
+      typeof value.limited !== 'boolean' || !Array.isArray(value.matches)) return undefined;
+    return value;
+  } catch (_err) {
+    return undefined;
+  }
+}
+
+const FIND_MATCH_LIMIT: number = 2000;
+
+/**
+ * 与 Web FileNavigator.emptyHint 同口径：按隐藏项、用户排除、Git 忽略三个过滤是否生效，
+ * 给出无结果时的原因分类（'' 表示三者均未生效，无需解释）。
+ */
+function searchEmptyHintKind(hiddenLeftOut: boolean, excluded: boolean, ignored: boolean): string {
+  if (hiddenLeftOut && excluded) { return ignored ? 'all' : 'both'; }
+  if (hiddenLeftOut) { return ignored ? 'hiddenIgnored' : 'hidden'; }
+  if (excluded) { return ignored ? 'excludedIgnored' : 'excluded'; }
+  return ignored ? 'ignored' : '';
 }
 
 @Component
@@ -371,6 +404,23 @@ export struct MobileWorkspaceBrowser {
     }
   }
 
+  /** 仅按文件名/路径搜索无结果时，解释哪些过滤条件生效；未生效时返回空串。 */
+  private emptyHintKind(): string {
+    return searchEmptyHintKind(!this.includeHidden, this.enabledPaths().length > 0, this.respectGitignore);
+  }
+
+  private emptyHintText(): Resource {
+    const kind: string = this.emptyHintKind();
+    if (kind === 'hidden') { return $r('app.string.mobile_files_empty_hidden'); }
+    if (kind === 'excluded') { return $r('app.string.mobile_files_empty_excluded'); }
+    if (kind === 'both') { return $r('app.string.mobile_files_empty_both'); }
+    if (kind === 'ignored') { return $r('app.string.mobile_files_empty_ignored'); }
+    if (kind === 'hiddenIgnored') { return $r('app.string.mobile_files_empty_hidden_ignored'); }
+    if (kind === 'excludedIgnored') { return $r('app.string.mobile_files_empty_excluded_ignored'); }
+    if (kind === 'all') { return $r('app.string.mobile_files_empty_all'); }
+    return $r('app.string.mobile_files_search_empty');
+  }
+
   private refresh(): void {
     this.onRefresh();
     if (this.filter.trim().length > 0) {
@@ -631,11 +681,65 @@ export struct MobileWorkspaceBrowser {
         .scrollBar(BarState.Auto)
         .cachedCount(3)
       } else if (!this.loading && !this.searching && !this.error) {
-        Text(this.filter.trim().length > 0 ? $r('app.string.mobile_files_search_empty') :
-          this.hiddenInTree && !this.includeHidden ? $r('app.string.mobile_files_only_hidden') : $r('app.string.mobile_files_empty'))
-          .fontSize(14)
-          .fontColor(Light.TEXT_SECONDARY)
+        if (this.filter.trim().length > 0) {
+          Column({ space: 10 }) {
+            Text(this.resultMode && !this.searchFailed ? this.emptyHintText() : $r('app.string.mobile_files_search_empty'))
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor(Light.TEXT_SECONDARY)
+              .textAlign(TextAlign.Center)
+            if (this.resultMode && !this.searchFailed && this.emptyHintKind()) {
+              Row({ space: 8 }) {
+                if (!this.includeHidden) {
+                  Button($r('app.string.mobile_files_search_include_hidden'))
+                    .height(30)
+                    .fontSize(12)
+                    .padding({ left: 12, right: 12 })
+                    .fontColor(Light.ACCENT)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                    .focusOnTouch(false)
+                    .onClick((): void => { this.toggleHidden(); })
+                }
+                if (this.respectGitignore) {
+                  Button($r('app.string.mobile_files_search_show_ignored'))
+                    .height(30)
+                    .fontSize(12)
+                    .padding({ left: 12, right: 12 })
+                    .fontColor(Light.ACCENT)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                    .focusOnTouch(false)
+                    .onClick((): void => { this.toggleGitignore(); })
+                }
+                if (this.enabledPaths().length > 0) {
+                  Button($r('app.string.mobile_files_search_edit_excluded'))
+                    .height(30)
+                    .fontSize(12)
+                    .padding({ left: 12, right: 12 })
+                    .fontColor(Light.ACCENT)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                    .focusOnTouch(false)
+                    .onClick((): void => { this.onRules(); })
+                }
+              }
+            }
+            Text($r('app.string.mobile_files_search_name_only'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_TERTIARY)
+              .textAlign(TextAlign.Center)
+          }
+          .width('100%')
           .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .padding({ left: 12, right: 12 })
+        } else {
+          Text(this.hiddenInTree && !this.includeHidden ? $r('app.string.mobile_files_only_hidden') : $r('app.string.mobile_files_empty'))
+            .fontSize(14)
+            .fontColor(Light.TEXT_SECONDARY)
+            .layoutWeight(1)
+        }
       }
     }
     .width('100%')
@@ -721,6 +825,8 @@ export struct MobileFileReader {
   onSaveFile: () => void = (): void => {};
   onShareFile?: () => void;
   onPreviewOriginal?: () => void;
+  onOpenWith?: () => void;
+  onLocateFile?: () => void;
   @State private imageFailed: boolean = false;
   @State private pdfControlsPath: string = '';
   @State private officeFindPath: string = '';
@@ -759,6 +865,8 @@ export struct MobileFileReader {
   @State private fullSearch: boolean = true;
   @State private searching: boolean = false;
   @State private findFailed: boolean = false;
+  @State private findReason: string = '';
+  @State private findLimited: boolean = false;
   @State private finding: boolean = false;
   @State private findTerm: string = '';
   @State private matchCase: boolean = false;
@@ -1082,6 +1190,8 @@ export struct MobileFileReader {
     this.copyingMatches = false;
     this.searching = false;
     this.findFailed = false;
+    this.findReason = '';
+    this.findLimited = false;
     if (this.findTimer >= 0) clearTimeout(this.findTimer);
     this.findTimer = -1;
     this.findEpoch++;
@@ -1097,6 +1207,8 @@ export struct MobileFileReader {
     this.matchCase = false;
     this.wholeWord = false;
     this.pattern = false;
+    this.findReason = '';
+    this.findLimited = false;
     this.matches = [];
     this.matchIndex = -1;
     this.matchRow = -1;
@@ -1140,22 +1252,37 @@ export struct MobileFileReader {
         const matchCase: boolean = this.matchCase;
         const whole: boolean = this.wholeWord;
         try {
-          const task: taskpool.Task = new taskpool.Task(searchPatternLines, lines, term, matchCase, whole);
+          const task: taskpool.Task = new taskpool.Task(searchPatternLinesResult, lines, term, matchCase, whole);
           this.findTask = task;
           taskpool.execute(task).then((value: Object): void => {
             if (!this.live || !this.finding || epoch !== this.findEpoch || this.findTask !== task) return;
             this.findTask = undefined;
             let text: string = '';
             if (typeof value === 'string') text = value;
-            const hits: FileMatch[] | undefined = parsePatternMatches(text);
-            if (hits === undefined) {
+            const outcome: PatternResult | undefined = parsePatternResult(text);
+            if (outcome === undefined) {
               this.findFailed = true;
+              this.findReason = 'invalid';
+              this.findLimited = false;
+              this.matchIndex = -1;
+              this.matchRow = -1;
+              this.matches = [];
+              return;
+            }
+            if (!outcome.ok) {
+              const cancelled: boolean = outcome.reason === 'cancelled';
+              this.findFailed = !cancelled;
+              this.findReason = cancelled ? '' : outcome.reason;
+              this.findLimited = false;
               this.matchIndex = -1;
               this.matchRow = -1;
               this.matches = [];
               return;
             }
             this.findFailed = false;
+            this.findReason = '';
+            const hits: FileMatch[] = outcome.matches;
+            this.findLimited = outcome.limited || hits.length >= FIND_MATCH_LIMIT;
             this.matches = hits;
             let kept: number = -1;
             if (keepMatch !== undefined) {
@@ -1178,6 +1305,8 @@ export struct MobileFileReader {
             if (!this.live || !this.finding || epoch !== this.findEpoch || this.findTask !== task) return;
             this.findTask = undefined;
             this.findFailed = true;
+            this.findReason = '';
+            this.findLimited = false;
             this.matchIndex = -1;
             this.matchRow = -1;
             this.matches = [];
@@ -1185,10 +1314,12 @@ export struct MobileFileReader {
         } catch (_err) {
           this.findTask = undefined;
           this.findFailed = true;
+          this.findReason = '';
         }
         return;
       }
       this.matches = findFileMatches(this.lines, this.findTerm, this.matchCase, this.wholeWord);
+      this.findLimited = this.matches.length >= FIND_MATCH_LIMIT;
       let kept: number = -1;
       if (keepMatch !== undefined) {
         for (let i: number = 0; i < this.matches.length; i++) {
@@ -1218,7 +1349,9 @@ export struct MobileFileReader {
     if (!this.live || !this.finding || epoch !== this.findEpoch || !this.searchAcrossPages()) return;
     this.searching = false;
     this.findFailed = !hits;
+    this.findReason = '';
     this.matches = hits ?? [];
+    this.findLimited = this.matches.length >= FIND_MATCH_LIMIT;
     this.stepMatch(1);
   }
 
@@ -1415,17 +1548,25 @@ export struct MobileFileReader {
               .height(30).fontSize(12).padding({ left: 10, right: 10 })
               .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
               .onClick((): void => { this.fullSearch = !this.fullSearch; this.searchPage(); })
-          } else if (this.page.truncated) {
-            Text($r('app.string.mobile_find_partial')).fontSize(11).fontColor(Light.TEXT_TERTIARY)
+          }
+          if (this.page.truncated && !this.searchAcrossPages()) {
+            Text($r('app.string.mobile_find_partial', this.lineNumber(0), this.lineNumber(Math.max(0, this.lineCount - 1))))
+              .fontSize(11).fontColor(Light.TEXT_TERTIARY)
           }
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(32).align(Alignment.Start).width('100%')
       if (this.pattern && patternUnsupported(this.findTerm)) {
         Text($r('app.string.mobile_find_pattern_hint'))
           .fontSize(12).fontColor(Light.TEXT_TERTIARY).width('100%')
+      } else if (this.pattern && this.findTerm.length > 0) {
+        Text($r('app.string.mobile_find_pattern_line'))
+          .fontSize(12).fontColor(Light.TEXT_TERTIARY).width('100%')
       }
-      if (this.findFailed || this.matches.length >= 2000) {
-        Text(this.findFailed ? (this.pattern ? $r('app.string.mobile_find_pattern_failed') : $r('app.string.mobile_find_failed')) : $r('app.string.mobile_find_limit'))
+      if (this.findFailed || this.findLimited) {
+        Text(this.findFailed ? (this.pattern ? (this.findReason === 'unsupported' ? $r('app.string.mobile_find_pattern_unsupported') :
+          this.findReason === 'complex' ? $r('app.string.mobile_find_pattern_complex') :
+          this.findReason === 'invalid' ? $r('app.string.mobile_find_pattern_invalid') :
+          $r('app.string.mobile_find_pattern_failed')) : $r('app.string.mobile_find_failed')) : $r('app.string.mobile_find_limit'))
           .fontSize(12).fontColor(Light.WARNING).width('100%')
       }
     }.width('100%')
@@ -1555,6 +1696,19 @@ export struct MobileFileReader {
     return text;
   }
 
+  /** 仅用户可见公共目录内的真实文件才交给系统定位；沙箱/引用页/已发送副本不显示入口。 */
+  private canLocateFile(): boolean {
+    if (!this.onLocateFile || this.searchOnly || this.referenceOnly || this.sent || this.page.note) return false;
+    const path: string = this.page.path;
+    const root: string = '/storage/Users/currentUser/';
+    if (path.indexOf(root) !== 0 || path.indexOf('\\') >= 0) return false;
+    const segments: string[] = path.substring(root.length).split('/');
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i] === '.' || segments[i] === '..') return false;
+    }
+    return true;
+  }
+
   private toolsHas(kind: string): boolean {
     if (kind === 'wrap') return !this.table && !this.markdown && !this.searchOnly && !this.page.note && this.page.text.length > 0;
     if (kind === 'auto') return !!this.watchFile && !!this.onAutoRefresh && !this.page.note && !this.sent && !this.referenceOnly && !this.searchOnly;
@@ -1568,13 +1722,15 @@ export struct MobileFileReader {
     if (kind === 'original') return !!this.onPreviewOriginal && !this.sent && !this.searchOnly && !this.referenceOnly &&
       !this.page.note && /\.(docx?|pptx?|xlsx?)$/i.test(this.page.name) && canIUse('SystemCapability.FileManagement.FilePreview.Core');
     if (kind === 'edit') return this.canEditOfficeCopy();
+    if (kind === 'openWith') return !!this.onOpenWith && !this.searchOnly && !this.referenceOnly && !this.page.note;
     if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;
     if (kind === 'save') return !this.page.note && !this.referenceOnly && this.pdfControlsPath !== this.page.path;
+    if (kind === 'locate') return this.canLocateFile();
     return false;
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1673,7 +1829,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1767,6 +1923,13 @@ export struct MobileFileReader {
               this.onTools(false);
             })
         }
+        if (this.toolsHas('openWith')) {
+          this.FileToolsRow($r('sys.symbol.arrow_up_right'), $r('app.string.mobile_files_open_with'), true,
+            this.toolsDividerAfter('openWith'), (): void => {
+              this.onOpenWith?.();
+              this.onTools(false);
+            })
+        }
         if (this.toolsHas('share')) {
           this.FileToolsRow($r('sys.symbol.share'), $r('app.string.mobile_files_share_original'), true,
             this.toolsDividerAfter('share'), (): void => {
@@ -1778,6 +1941,13 @@ export struct MobileFileReader {
           this.FileToolsRow($r('sys.symbol.arrow_down'), $r('app.string.mobile_files_save_original'), true,
             this.toolsDividerAfter('save'), (): void => {
               this.onSaveFile();
+              this.onTools(false);
+            })
+        }
+        if (this.toolsHas('locate')) {
+          this.FileToolsRow($r('sys.symbol.folder'), $r('app.string.mobile_files_locate_file'), false,
+            this.toolsDividerAfter('locate'), (): void => {
+              this.onLocateFile?.();
               this.onTools(false);
             })
         }

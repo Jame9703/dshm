@@ -45,8 +45,12 @@
     { "name": "mobile_find_whole", "value": "整词匹配" },
     { "name": "mobile_find_pattern", "value": "正则" },
     { "name": "mobile_find_pattern_failed", "value": "表达式无效、过于复杂或查找失败" },
-    { "name": "mobile_find_pattern_hint", "value": "不支持反向引用和环视" },
-    { "name": "mobile_find_partial", "value": "仅查找本页" },
+    { "name": "mobile_find_pattern_unsupported", "value": "不支持环视、反向引用或命名捕获组，请简化表达式" },
+    { "name": "mobile_find_pattern_complex", "value": "表达式或所在行过于复杂，已停止查找；可改用普通查找或缩小范围" },
+    { "name": "mobile_find_pattern_invalid", "value": "表达式语法有误，请检查括号、字符类和量词" },
+    { "name": "mobile_find_pattern_hint", "value": "正则按行匹配，不支持跨行、环视和反向引用" },
+    { "name": "mobile_find_pattern_line", "value": "正则按行匹配，不支持跨行；不支持环视、反向引用和命名捕获组" },
+    { "name": "mobile_find_partial", "value": "仅在第 %d 至 %d 行查找，文件其余部分未搜索" },
     {
       "name": "mobile_pdf_failed",
       "value": "无法预览此 PDF"
@@ -74,6 +78,62 @@
     {
       "name": "mobile_files_save_original",
       "value": "保存原件"
+    },
+    {
+      "name": "mobile_files_open_with",
+      "value": "用其他应用打开"
+    },
+    {
+      "name": "mobile_files_open_with_failed",
+      "value": "没有可打开此文件的应用"
+    },
+    {
+      "name": "mobile_files_locate_file",
+      "value": "在文件管理器中定位"
+    },
+    {
+      "name": "mobile_files_locate_failed",
+      "value": "无法在文件管理器中定位此文件"
+    },
+    {
+      "name": "mobile_browser_open_in_app",
+      "value": "在应用内打开"
+    },
+    {
+      "name": "mobile_browser_close",
+      "value": "关闭浏览器"
+    },
+    {
+      "name": "mobile_browser_back",
+      "value": "后退"
+    },
+    {
+      "name": "mobile_browser_forward",
+      "value": "前进"
+    },
+    {
+      "name": "mobile_browser_reload",
+      "value": "刷新"
+    },
+    {
+      "name": "mobile_browser_stop",
+      "value": "停止加载"
+    },
+    {
+      "name": "mobile_browser_external",
+      "value": "在外部浏览器打开"
+    },
+    {
+      "name": "mobile_browser_failed",
+      "value": "网页加载失败，可重试或在外部浏览器打开"
+    },
+    {
+      "name": "mobile_browser_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_browser_tab_close",
+      "value": "关闭标签页"
     },
     {
       "name": "mobile_file_more",
@@ -130,6 +190,50 @@
     {
       "name": "mobile_files_search_empty",
       "value": "没有匹配项"
+    },
+    {
+      "name": "mobile_files_search_name_only",
+      "value": "仅按文件名和路径搜索，不搜索文件内容"
+    },
+    {
+      "name": "mobile_files_search_include_hidden",
+      "value": "包含隐藏项"
+    },
+    {
+      "name": "mobile_files_search_show_ignored",
+      "value": "包含被忽略文件"
+    },
+    {
+      "name": "mobile_files_search_edit_excluded",
+      "value": "调整排除规则"
+    },
+    {
+      "name": "mobile_files_empty_hidden",
+      "value": "没有匹配项：隐藏项不会显示，可包含隐藏项后重试。"
+    },
+    {
+      "name": "mobile_files_empty_excluded",
+      "value": "没有匹配项：排除的文件和目录不会显示，可调整排除规则后重试。"
+    },
+    {
+      "name": "mobile_files_empty_both",
+      "value": "没有匹配项：隐藏项以及排除的文件和目录不会显示。"
+    },
+    {
+      "name": "mobile_files_empty_ignored",
+      "value": "没有匹配项：被 .gitignore 等忽略规则排除的文件和目录不会显示，可包含被忽略文件后重试。"
+    },
+    {
+      "name": "mobile_files_empty_hidden_ignored",
+      "value": "没有匹配项：隐藏项，以及被 .gitignore 等忽略规则排除的文件和目录不会显示。"
+    },
+    {
+      "name": "mobile_files_empty_excluded_ignored",
+      "value": "没有匹配项：排除的文件和目录，以及被 .gitignore 等忽略规则排除的文件和目录不会显示。"
+    },
+    {
+      "name": "mobile_files_empty_all",
+      "value": "没有匹配项：隐藏项、排除的文件和目录，以及被 .gitignore 等忽略规则排除的文件和目录不会显示。"
     },
     {
       "name": "mobile_files_search_failed",

@@ -209,12 +209,16 @@ export {
   closeSystemPreview,
   isPreviewDisplayed,
   isSystemPreviewableName,
+  isUserVisiblePath,
+  locateFileInManager,
   mimeTypeForName,
   openFileLocation,
+  openFileWithApp,
   openSystemPreview,
   SYSTEM_PREVIEW_SUFFIXES,
   uriFromPath
 } from './system/FilePreview';
+export type { LocateStatus } from './system/FilePreview';
 /** E147：字符串资源取值入口（状态字符串不能用 `$r`，须经此函数） */
 export { localized, localizedOr } from './system/Strings';
 

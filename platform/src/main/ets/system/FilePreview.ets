@@ -35,12 +35,12 @@
  *   ⇒ 手机/平板上调用会失败，调用方须按返回的 false 走自己的回退（不要崩）。
  */
 
-import { common, Want } from '@kit.AbilityKit';
-import { fileUri } from '@kit.CoreFileKit';
+import { common, Want, wantConstant } from '@kit.AbilityKit';
+import { fileUri, picker } from '@kit.CoreFileKit';
 import { filePreview } from '@kit.PreviewKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { isHandheldForm } from './FilePicker';
+import { isFolderPickerCancelCode } from './FilePicker';
 
 const DOMAIN: number = 0xD5A1;
 const TAG: string = 'platform/filepreview';
@@ -232,63 +232,118 @@ export async function closeSystemPreview(context: common.UIAbilityContext): Prom
 }
 
 /**
- * 系统「文件」App 的包名 / Ability。
- *
- * 【为什么不是 com.huawei.hmos.filemanager】那是 PC / 2in1 的「文件管理」；
- * 手机 / 平板上的文件浏览器是 `com.huawei.hmos.files`（HmFiles），它的 EntryAbility
- * 支持 `fileUri` 参数：传入**文件**的 `file://docs/...` URI，会打开该文件所在的
- * 文件夹并把文件列出来。`com.huawei.hmos.filemanager` 的 DesktopPathPickerAbility
- * 对我们不可见（真机 `aa start` 报 10103001），不能作为兜底。
+ * 用户可见公共目录前缀（系统文件管理可见区）。
+ * 应用沙箱路径不在这里，不能伪装成文件管理可浏览的位置。
  */
-const FILE_MANAGER_BUNDLE: string = 'com.huawei.hmos.files';
-const FILE_MANAGER_ABILITY: string = 'EntryAbility';
-/*
- * PC / 2in1 的「文件管理」是另一个包：`com.huawei.hmos.filemanager` + `MainAbility`。
- * 2026-12-08 真机实测（hdc aa start + fileUri=file://docs/storage/Users/currentUser/test）：
- * 能直接打开「个人 > test」目录并列出文件 ⇒ PC 档必须走这个入口。
- * 旧实现只写死手机包的 `com.huawei.hmos.files`，PC 上 startAbility 被拒后回退到选择器
- * —— 用户看到的就是「右键在文件管理器显示」没反应/弹选择器。
- */
-const PC_FILE_MANAGER_BUNDLE: string = 'com.huawei.hmos.filemanager';
-const PC_FILE_MANAGER_ABILITY: string = 'MainAbility';
+const USER_VISIBLE_ROOT: string = '/storage/Users/currentUser/';
 
-/**
- * 用系统「文件」App 打开文件所在文件夹（真实的文件管理器视图）。
- *
- * `DocumentViewPicker` 是**选择器**（只能选、不能看），这就是上一版"点了只进
- * 选择器"的根因。`fileUri` 参数是 Files App 的入口：传文件 URI，它打开父目录
- * 并选中该文件；传目录 URI，它只打开父目录。所以这里传**文件**的 URI。
- *
- * @returns 是否受理（拒绝时由调用方回退到 picker）
- */
-function openWithFileManager(context: common.UIAbilityContext, uri: string,
-  bundleName: string, abilityName: string): Promise<boolean> {
-  const want: Want = {
-    bundleName: bundleName,
-    abilityName: abilityName,
-    parameters: { fileUri: uri }
-  };
-  return context.startAbility(want).then((): boolean => {
-    hilog.info(DOMAIN, TAG, '系统文件管理器已受理：%{public}s', uri);
-    return true;
-  }).catch((err: BusinessError): boolean => {
-    hilog.warn(DOMAIN, TAG, '系统文件管理器未受理（回退选择器）：code=%{public}d msg=%{public}s',
-      err.code, err.message);
+/** 是否位于用户可见目录内；拒绝点段与反斜杠路径，避免越界或拼出歧义位置。 */
+export function isUserVisiblePath(path: string): boolean {
+  if (typeof path !== 'string') {
     return false;
-  });
+  }
+  const target: string = path.trim();
+  if (!target.startsWith(USER_VISIBLE_ROOT) || target.indexOf('\\') >= 0) {
+    return false;
+  }
+  const segments: string[] = target.substring(USER_VISIBLE_ROOT.length).split('/');
+  for (let i = 0; i < segments.length; i++) {
+    if (segments[i] === '.' || segments[i] === '..') {
+      return false;
+    }
+  }
+  return true;
 }
 
+/** 定位结果：同步桥只回前四种；原生命令还区分取消与失败。 */
+export type LocateStatus = 'ok' | 'empty' | 'nouri' | 'context' | 'cancelled' | 'failed';
 
 /**
- * 打开系统文件管理器并定位到指定文件所在位置。
- *
- * 优先走系统「文件」App（`com.huawei.hmos.files` + `fileUri` 参数）——它会打开
- * 文件所在**文件夹并选中文件**；只有 startAbility 被拒（旧系统/无 Files App）
- * 才回退到 `DocumentViewPicker`（选择器，只能选不能看）。
- *
- * 返回值供同步 JavaScriptProxy 桥使用：ok / empty / nouri / context。
- * 注意：startAbility 是异步的，返回 'ok' 只表示"已发起"；失败会在后台回退
- * 到 picker，并写 hilog（不把异步失败伪装成同步错误）。
+ * 调系统公开的文件选择器契约 `DocumentSelectOptions.defaultFilePathUri`：
+ * 从指定文件位置打开选择器（API 10+），`DocumentSelectMode.FILE`（API 11+）。
+ * HarmonyOS 没有公开的「文件管理器定位到任意绝对路径」Want 契约，不使用私有深链。
+ * 用户取消/失败都如实返回，调用方保留原阅读位置不关闭预览。
+ */
+async function selectAtFile(context: common.UIAbilityContext | common.Context,
+  uri: string): Promise<LocateStatus> {
+  try {
+    const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 1;
+    options.selectMode = picker.DocumentSelectMode.FILE;
+    options.defaultFilePathUri = uri;
+    const view: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+    await view.select(options);
+    return 'ok';
+  } catch (err) {
+    const e = err as BusinessError;
+    const cancelled: boolean = (typeof e.code === 'number' && isFolderPickerCancelCode(e.code)) ||
+      (e.message !== undefined && e.message.toLowerCase().indexOf('cancel') >= 0);
+    hilog.info(DOMAIN, TAG, '定位选择器结束：code=%{public}d cancel=%{public}s',
+      e.code, cancelled ? 'true' : 'false');
+    return cancelled ? 'cancelled' : 'failed';
+  }
+}
+
+/** 原生入口：打开系统文件选择器并定位到指定文件位置；返回真实结束状态供提示。 */
+export async function locateFileInManager(context: common.UIAbilityContext | common.Context,
+  path: string): Promise<LocateStatus> {
+  const target: string = typeof path === 'string' ? path.trim() : '';
+  if (target.length === 0) {
+    return 'empty';
+  }
+  if (context === undefined || context === null) {
+    return 'context';
+  }
+  const uri: string = uriFromPath(target);
+  if (uri.length === 0) {
+    return 'nouri';
+  }
+  if (!isUserVisiblePath(target)) {
+    return 'empty';
+  }
+  return await selectAtFile(context, uri);
+}
+
+/**
+ * 用系统其他受支持应用打开给定文件（「打开方式」）：
+ * 公共 Want `ohos.want.action.viewData` + file URI + MIME + 临时读授权。
+ * 没有匹配应用（或系统拒绝）返回 false，调用方提示并保留原预览位置。
+ */
+export async function openFileWithApp(context: common.UIAbilityContext | common.Context,
+  path: string, mimeType: string): Promise<boolean> {
+  const target: string = typeof path === 'string' ? path.trim() : '';
+  if (target.length === 0 || context === undefined || context === null) {
+    return false;
+  }
+  const uri: string = uriFromPath(target);
+  if (uri.length === 0) {
+    return false;
+  }
+  const abilityCtx: common.UIAbilityContext = context as common.UIAbilityContext;
+  const want: Want = {
+    action: 'ohos.want.action.viewData',
+    uri: uri,
+    flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
+  };
+  const type: string = typeof mimeType === 'string' ? mimeType.trim() : '';
+  if (type.length > 0) {
+    want.type = type;
+  }
+  try {
+    await abilityCtx.startAbility(want);
+    hilog.info(DOMAIN, TAG, '已请求其他应用打开：%{public}s', uri);
+    return true;
+  } catch (err) {
+    const e = err as BusinessError;
+    hilog.warn(DOMAIN, TAG, '未找到可打开该文件的应用：code=%{public}d msg=%{public}s', e.code, e.message);
+    return false;
+  }
+}
+
+/**
+ * WebView 桥的同步入口（WebUI 的「在文件管理器中显示」）。
+ * 只发起公开的文件位置选择器（见 selectAtFile），不等待选择结果；
+ * 返回值：ok / empty / nouri / context。
  */
 export function openFileLocation(context: common.UIAbilityContext | common.Context,
   path: string): string {
@@ -296,45 +351,15 @@ export function openFileLocation(context: common.UIAbilityContext | common.Conte
   if (target.length === 0) {
     return 'empty';
   }
+  if (context === undefined || context === null) {
+    return 'context';
+  }
   const uri: string = uriFromPath(target);
   if (uri.length === 0) {
     return 'nouri';
   }
-  if (context === undefined || context === null) {
-    return 'context';
-  }
-  const abilityCtx: common.UIAbilityContext = context as common.UIAbilityContext;
-  revealInFileManager(abilityCtx, uri).catch((err: BusinessError): void => {
-    hilog.warn(DOMAIN, TAG, '文件管理器定位异步失败：%{public}s', err.message);
+  selectAtFile(context, uri).catch((err: BusinessError): void => {
+    hilog.warn(DOMAIN, TAG, '定位选择器异步失败：%{public}s', err.message);
   });
   return 'ok';
-}
-
-/**
- * 按设备形态选文件管理器入口，失败按序回退：
- * ① 本形态首选（手机/平板=Files；PC/2in1=文件管理）；
- * ② 另一形态入口（跨形态兜底，如平板电脑模式）；
- * ③ DocumentViewPicker（只能选不能看，最后兜底，保留旧行为）。
- */
-async function revealInFileManager(context: common.UIAbilityContext, uri: string): Promise<void> {
-  const handheld: boolean = isHandheldForm();
-  const first: boolean = await openWithFileManager(context, uri,
-    handheld ? FILE_MANAGER_BUNDLE : PC_FILE_MANAGER_BUNDLE,
-    handheld ? FILE_MANAGER_ABILITY : PC_FILE_MANAGER_ABILITY);
-  if (first) {
-    return;
-  }
-  const second: boolean = await openWithFileManager(context, uri,
-    handheld ? PC_FILE_MANAGER_BUNDLE : FILE_MANAGER_BUNDLE,
-    handheld ? PC_FILE_MANAGER_ABILITY : FILE_MANAGER_ABILITY);
-  if (second) {
-    return;
-  }
-  /*
-   * 【不再回退 DocumentViewPicker（2026-12-08，Office 接入方案 A4）】
-   * 选择器只能「选」不能「看」，PC 端历史上正是被它掩盖成「重新选文件」。
-   * 文件管理器不可受理时如实报错（hilog，调用方日志可见）；picker 只保留给
-   * 真正的「选择文件」场景（FilePicker 模块），这里不再兜底。
-   */
-  hilog.warn(DOMAIN, TAG, '文件管理器未受理（已尝试本形态与跨形态入口）：请用系统文件管理打开该目录');
 }

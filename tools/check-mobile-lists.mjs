@@ -114,7 +114,7 @@ function checkLogic(page) {
   const source = [...functions, block(models, 'class SessionGroupDataSource ', '\n}'),
     block(models, 'class RowListDataSource<', '\n}'), 'class Shell {', ...methods,
     homeRootMethod, homeComposerMethod, '}',
-    '({ shell: new Shell(), groups: new SessionGroupDataSource(), homeComposerTopY, compactHomeViewport })'];
+    '({ shell: new Shell(), groups: new SessionGroupDataSource(), homeComposerTopY, compactHomeViewport, pathKey })'];
   const timers = new Map();
   let serial = 0;
   const clock = {
@@ -124,8 +124,21 @@ function checkLogic(page) {
     setTimeout(fn) { timers.set(++serial, fn); return serial; },
     clearTimeout(id) { timers.delete(id); }
   };
-  const { shell: state, groups, homeComposerTopY, compactHomeViewport } =
+  const { shell: state, groups, homeComposerTopY, compactHomeViewport, pathKey } =
     runInNewContext(stripTypeScriptTypes(source.join('\n')), clock);
+  // F09: pathKey 与 Web workspaceKey 同口径——只去尾部多余分隔符，保留大小写、分隔符和文件系统根。
+  assert.equal(pathKey('/A/'), '/A');
+  assert.equal(pathKey('/A///'), '/A');
+  assert.equal(pathKey('/'), '/');
+  assert.equal(pathKey('///'), '/');
+  assert.equal(pathKey(''), '');
+  assert.equal(pathKey('C:\\'), 'C:\\');
+  assert.equal(pathKey('C:/'), 'C:/');
+  assert.equal(pathKey('C:\\work\\'), 'C:\\work');
+  assert.equal(pathKey('C:/work/'), 'C:/work');
+  assert.equal(pathKey('d:\\Work\\My App\\中文\\'), 'd:\\Work\\My App\\中文');
+  assert.notEqual(pathKey('C:/Work'), pathKey('c:/work'), '不同拼写保持独立键，不按大小写或分隔符合并');
+  assert.notEqual(pathKey('C:/Work'), pathKey('C:\\Work'), '分隔符拼写本身不改写');
   const row = (id, cwd, title) => ({ id, cwd, title, origin: '', parentSessionId: '', updatedAt: 1 });
   const sessions = [row('a', '/A', 'Alpha'), row('b', '/A/', 'Beta'), row('c', '/C', 'Gamma'),
     { ...row('child', '/A', 'Gamma'), parentSessionId: 'b' }];
