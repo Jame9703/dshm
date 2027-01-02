@@ -515,3 +515,91 @@ export function scalarFieldValue(view: PiAiProviderView, field: string): Object 
 export function modelsDiffer(before: PiAiModelRow[], after: PiAiModelRow[]): boolean {
   return JSON.stringify(modelsPayload(before)) !== JSON.stringify(modelsPayload(after));
 }
+
+// ── 编辑已有路由与删除确认（C01）─────────────────────────────────────────────
+
+/** 一条路由实际引用的凭据引用：profile 记录了 `apiKeyEnv` 就用它，否则按官方规则派生。 */
+export function providerKeyRef(view: PiAiProviderView): string {
+  return view.apiKeyEnv.length > 0 ? view.apiKeyEnv : deriveKeyRef(view.route);
+}
+
+/**
+ * 除自己之外，还有哪些路由引用同一把凭据（共享密钥）。
+ *
+ * 删除提供方只 `unset ['providers', route]`，Host 上的凭据独立于路由存在；
+ * 但界面必须先告诉用户这把密钥是否被别的路由共用，避免误以为"删了提供方就等于删了密钥"
+ * 或反过来担心"会连带清掉别的提供方在用的密钥"。
+ */
+export function sharedKeyRoutes(route: string, keyRef: string, all: PiAiProviderView[]): string[] {
+  const out: string[] = [];
+  const target: string = keyRef.length > 0 ? keyRef : deriveKeyRef(route);
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].route === route) {
+      continue;
+    }
+    if (providerKeyRef(all[i]) === target) {
+      out.push(all[i].route);
+    }
+  }
+  return out;
+}
+
+/** 删除提供方确认正文：说明影响范围，并明确是否影响共享密钥。 */
+export function deleteProviderConfirm(view: PiAiProviderView, all: PiAiProviderView[]): string {
+  const name: string = view.displayName.length > 0 ? view.displayName : view.route;
+  const models: string = view.models.length > 0 ? `及其声明的 ${view.models.length} 个模型` : '';
+  let text: string = `将删除提供方「${name}」${models}。只移除这条路由设置，不会删除磁盘文件或会话。`;
+  const keyRef: string = providerKeyRef(view);
+  if (view.apiKeyEnv.length === 0 && keyRef.length === 0) {
+    return text;
+  }
+  const shared: string[] = sharedKeyRoutes(view.route, view.apiKeyEnv, all);
+  if (shared.length > 0) {
+    text += `\n密钥 ${keyRef} 同时被 ${shared.join('、')} 引用：删除提供方不会清除这把共享密钥，其他提供方继续可用。`;
+  } else {
+    text += `\n已保存的密钥 ${keyRef} 独立于路由存在，删除提供方不会清除它；如需清除，请到凭据页手动清除。`;
+  }
+  return text;
+}
+
+/** 编辑前拷贝一份视图，表单改动不直接污染 Host 快照投影。 */
+export function cloneProviderView(view: PiAiProviderView): PiAiProviderView {
+  const models: PiAiModelRow[] = [];
+  for (let i = 0; i < view.models.length; i++) {
+    const row: PiAiModelRow = view.models[i];
+    models.push({ id: row.id, name: row.name, contextWindow: row.contextWindow, maxTokens: row.maxTokens });
+  }
+  return {
+    route: view.route,
+    displayName: view.displayName,
+    baseURL: view.baseURL,
+    api: view.api,
+    apiKeyEnv: view.apiKeyEnv,
+    models: models
+  };
+}
+
+/**
+ * 编辑已有路由时的字段校验：只校验发生变化的字段。
+ *
+ * 端点必须仍是合法 URL；协议必须是 schema 候选之一（若 Host 没报候选，
+ * 只有"协议没改"才放行，改协议则拒绝——不能写一个适配器不认识的协议）。
+ */
+export function checkProviderEdit(before: PiAiProviderView, after: PiAiProviderView,
+  choices: string[]): PiAiFieldCheck {
+  if (before.baseURL !== after.baseURL.trim()) {
+    const url: PiAiFieldCheck = checkBaseURL(after.baseURL);
+    if (!url.ok) {
+      return url;
+    }
+  }
+  if (before.api !== after.api) {
+    return checkProtocol(after.api, choices);
+  }
+  return { ok: true, message: '' };
+}
+
+/** 编辑已有路由时的密钥引用：沿用 profile 原值；首次写入密钥时用官方派生名。 */
+export function editKeyRef(before: PiAiProviderView): string {
+  return before.apiKeyEnv.length > 0 ? before.apiKeyEnv : deriveKeyRef(before.route);
+}

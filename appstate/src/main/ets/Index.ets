@@ -202,8 +202,12 @@ export {
   checkBaseURL,
   checkModels,
   checkProtocol,
+  checkProviderEdit,
   checkRoute,
+  cloneProviderView,
+  deleteProviderConfirm,
   deriveKeyRef,
+  editKeyRef,
   emptyModelRow,
   emptyProviderView,
   isHttpUrl,
@@ -217,7 +221,9 @@ export {
   projectPiAiModels,
   projectPiAiProviders,
   protocolLabel,
-  scalarFieldValue
+  providerKeyRef,
+  scalarFieldValue,
+  sharedKeyRoutes
 } from './model/PiAiProviders';
 export type { PiAiFieldCheck, PiAiModelRow, PiAiProviderView } from './model/PiAiProviders';
 // 模型提供方重试策略（纯投影 + 校验，零依赖可单测）

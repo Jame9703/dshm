@@ -56,12 +56,17 @@ import {
   baseURLPlaceholder,
   buildRouteProfile,
   buildSubagentRoster,
+  changedScalarFields,
   checkApiKeyDraft,
   checkBaseURL,
   checkModels,
   checkProtocol,
+  checkProviderEdit,
   checkRoute,
+  cloneProviderView,
+  deleteProviderConfirm,
   deriveKeyRef,
+  editKeyRef,
   emptyAccountOverview,
   formatAccountBalance,
   formatBytes,
@@ -71,8 +76,12 @@ import {
   liveJobCount,
   makeItem,
   parseSettingInput,
+  piAiFieldPath,
   piAiRoutePath,
   protocolLabel,
+  providerKeyRef,
+  scalarFieldValue,
+  sharedKeyRoutes,
   SettingsWriteOutcome,
   permissionConfirmCopy,
   permissionLabelOf,
@@ -1632,6 +1641,8 @@ export struct MobileShell {
   @State private harmonyPage: string = '';
   /** 新增模型提供方 */
   @State private addModelRoute: string = '';
+  /** 编辑已有提供方时记录原路由（空 = 新建）；编辑不改路由 id，只改名称、协议、端点、密钥与模型清单。 */
+  @State private addModelEditing: string = '';
   @State private addModelName: string = '';
   @State private addModelBaseUrl: string = '';
   @State private addModelApi: string = '';
@@ -3257,6 +3268,7 @@ export struct MobileShell {
   }
 
   private openAddModelSheet(): void {
+    this.addModelEditing = '';
     this.addModelRoute = '';
     this.addModelName = '';
     this.addModelBaseUrl = '';
@@ -3270,8 +3282,186 @@ export struct MobileShell {
     this.showSheet('addmodel');
   }
 
+  /** 打开已有提供方的编辑表单：带出当前名称、协议、端点与原路由 id（id 不可改）。 */
+  private openEditModelSheet(provider: PiAiProviderView): void {
+    const view: PiAiProviderView = cloneProviderView(provider);
+    this.addModelEditing = view.route;
+    this.addModelRoute = view.route;
+    this.addModelName = view.displayName;
+    this.addModelBaseUrl = view.baseURL;
+    this.addModelApi = view.api.length > 0 ? view.api
+      : (this.snap.piAiProtocols.length > 0 ? this.snap.piAiProtocols[0] : '');
+    this.addModelId = '';
+    this.addModelDisplay = '';
+    this.addModelKey = '';
+    this.addModelNote = '';
+    this.addModelBusy = false;
+    this.hub.refreshSettings().catch((_err: Object) => {});
+    this.showSheet('addmodel');
+  }
+
+  /** 当前 Host 快照里按路由找提供方；找不到返回 undefined（可能已被其他客户端删除）。 */
+  private providerByRoute(route: string): PiAiProviderView | undefined {
+    for (let i = 0; i < this.snap.piAiProviders.length; i++) {
+      if (this.snap.piAiProviders[i].route === route) {
+        return this.snap.piAiProviders[i];
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 保存对已有提供方的修改：只写发生变化的标量字段；密钥留空表示保留原值。
+   * 模型清单由独立的清单编辑器维护，这里不写 `models`，避免旧表单覆盖别处刚改的声明。
+   */
+  private editingKeyNote(): string {
+    const provider: PiAiProviderView | undefined = this.providerByRoute(this.addModelEditing);
+    if (provider === undefined) {
+      return '';
+    }
+    const ref: string = editKeyRef(provider);
+    const shared: string[] = sharedKeyRoutes(provider.route, provider.apiKeyEnv, this.snap.piAiProviders);
+    if (shared.length > 0) {
+      return `密钥引用 ${ref} 同时被 ${shared.join('、')} 使用：在这里改密钥会一并影响这些提供方，清除前请先确认。`;
+    }
+    return `密钥引用 ${ref}（当前仅此提供方使用）。这里只写入新值，不影响其他提供方的凭据。`;
+  }
+
+  /** 编辑表单里的删除入口：先取当前快照中的提供方，再弹确认。 */
+  private requestDeleteEditingProvider(): void {
+    const provider: PiAiProviderView | undefined = this.providerByRoute(this.addModelEditing);
+    if (provider === undefined) {
+      this.addModelNote = '这个提供方已不在当前设置里，无需删除。';
+      return;
+    }
+    this.confirmDeleteProvider(provider);
+  }
+
+  private async submitEditModel(): Promise<void> {
+    const route: string = this.addModelEditing;
+    const before: PiAiProviderView | undefined = this.providerByRoute(route);
+    if (before === undefined) {
+      this.addModelNote = '这个提供方已不在当前设置里（可能已被其他客户端删除或改名）。请返回列表重新读取。';
+      return;
+    }
+    const after: PiAiProviderView = {
+      route: route,
+      displayName: this.addModelName.trim(),
+      baseURL: this.addModelBaseUrl.trim(),
+      api: this.addModelApi,
+      apiKeyEnv: before.apiKeyEnv,
+      models: before.models
+    };
+    let check = checkProviderEdit(before, after, this.snap.piAiProtocols);
+    if (!check.ok) {
+      this.addModelNote = check.message;
+      return;
+    }
+    check = checkApiKeyDraft(this.addModelKey);
+    if (!check.ok) {
+      this.addModelNote = check.message;
+      return;
+    }
+    const fields: string[] = changedScalarFields(before, after);
+    const storesKey: boolean = this.addModelKey.trim().length > 0;
+    if (fields.length === 0 && !storesKey) {
+      this.addModelNote = '没有需要保存的改动。';
+      return;
+    }
+    this.addModelBusy = true;
+    this.addModelNote = '正在保存提供方…';
+    try {
+      for (let i = 0; i < fields.length; i++) {
+        const field: string = fields[i];
+        if (this.sheet !== 'addmodel' || this.addModelEditing !== route) {
+          return;
+        }
+        const res = await this.hub.writeSettingPath(PIAI_SETTINGS_NS, piAiFieldPath(route, field),
+          scalarFieldValue(after, field));
+        if (res.outcome !== SettingsWriteOutcome.OK) {
+          this.addModelNote = `提供方未完整保存（${field}）：${res.message}`;
+          return;
+        }
+      }
+      if (storesKey) {
+        const keyRef: string = editKeyRef(before);
+        const stored: CredentialWriteResult = await this.hub.setCredential(keyRef, this.addModelKey.trim());
+        if (!stored.ok) {
+          this.addModelNote = `提供方已保存，但密钥未写入：${stored.message}`;
+          return;
+        }
+      }
+      this.settingsNote = '';
+      this.notice = '';
+      this.addModelKey = '';
+      this.addModelEditing = '';
+      this.hub.refreshSettings().catch((_err: Object) => {});
+      this.hub.loadStaticFacts().catch((_err: Object) => {});
+      this.openModelsSheet();
+      this.openModelsPage('providers');
+    } catch (e) {
+      this.addModelNote = `保存失败：${(e as Error).message}`;
+    } finally {
+      this.addModelBusy = false;
+    }
+  }
+
+  /** 删除提供方前先确认，并明确告知共享密钥不受影响。 */
+  private confirmDeleteProvider(provider: PiAiProviderView): void {
+    const route: string = provider.route;
+    this.getUIContext().showAlertDialog({
+      title: '删除这个模型提供方？',
+      message: deleteProviderConfirm(provider, this.snap.piAiProviders),
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      primaryButton: {
+        value: '取消',
+        action: (): void => {
+        }
+      },
+      secondaryButton: {
+        value: '删除',
+        action: (): void => {
+          this.deleteProvider(route).catch((_err: Object) => {});
+        }
+      }
+    });
+  }
+
+  /** 删除一条 pi-ai 路由（`unset ['providers', route]`）；只移除路由设置，不删除凭据。 */
+  private async deleteProvider(route: string): Promise<void> {
+    if (this.addModelBusy || route.length === 0) {
+      return;
+    }
+    this.addModelBusy = true;
+    this.addModelNote = '正在删除提供方…';
+    try {
+      const res = await this.hub.unsetSettingPath(PIAI_SETTINGS_NS, piAiRoutePath(route));
+      if (res.outcome !== SettingsWriteOutcome.OK) {
+        this.addModelNote = `删除未完成：${res.message}`;
+        return;
+      }
+      this.addModelNote = '';
+      this.addModelEditing = '';
+      this.addModelKey = '';
+      this.notice = '';
+      this.hub.refreshSettings().catch((_err: Object) => {});
+      this.hub.loadStaticFacts().catch((_err: Object) => {});
+      this.openModelsSheet();
+      this.openModelsPage('providers');
+    } catch (e) {
+      this.addModelNote = `删除失败：${(e as Error).message}`;
+    } finally {
+      this.addModelBusy = false;
+    }
+  }
+
   private async submitAddModel(): Promise<void> {
     if (this.addModelBusy) {
+      return;
+    }
+    if (this.addModelEditing.length > 0) {
+      await this.submitEditModel();
       return;
     }
     const route: string = this.addModelRoute.trim();
@@ -9715,7 +9905,7 @@ export struct MobileShell {
       return '鸿蒙特性';
     }
     if (this.sheet === 'addmodel') {
-      return '添加模型提供方';
+      return this.addModelEditing.length > 0 ? '编辑模型提供方' : '添加模型提供方';
     }
     if (this.sheet === 'workspaceSessions') {
       return this.openedGroupLabel();
@@ -29373,6 +29563,10 @@ export struct MobileShell {
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
+
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(13)
+                    .fontColor([Light.TEXT_TERTIARY])
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -29386,6 +29580,9 @@ export struct MobileShell {
                 }
               }
               .width('100%')
+              .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+              .animation({ duration: 120, curve: Curve.EaseOut })
+              .onClick(() => { this.openEditModelSheet(provider); })
             }, (provider: PiAiProviderView) => provider.route)
           }
           .width('100%')
@@ -33215,7 +33412,9 @@ export struct MobileShell {
           SymbolGlyph($r('sys.symbol.lightbulb'))
             .fontSize(15)
             .fontColor([Light.ACCENT])
-          Text('为 pi-ai 目录之外的中转站或自部署服务声明端点、协议与模型。')
+          Text(this.addModelEditing.length > 0
+            ? '修改已有提供方的名称、接口协议与端点；路由 ID 保持不变。密钥留空表示保留已保存的值。'
+            : '为 pi-ai 目录之外的中转站或自部署服务声明端点、协议与模型。')
             .fontSize(12)
             .lineHeight(18)
             .fontColor(Light.TEXT_SECONDARY)
@@ -33246,8 +33445,16 @@ export struct MobileShell {
             .borderRadius(RADIUS_PILL)
             .height(46)
             .width('100%')
-            .onChange((value: string) => { this.addModelRoute = value.trim(); })
-          Text('小写字母、数字与连字符，同时作为设置键与凭据引用名。')
+            .enabled(this.addModelEditing.length === 0)
+            .opacity(this.addModelEditing.length === 0 ? 1 : 0.6)
+            .onChange((value: string) => {
+              if (this.addModelEditing.length === 0) {
+                this.addModelRoute = value.trim();
+              }
+            })
+          Text(this.addModelEditing.length > 0
+            ? '路由 ID 是设置键与凭据引用的来源，编辑时不可更改；如需换 ID，请新建提供方后删除旧的。'
+            : '小写字母、数字与连字符，同时作为设置键与凭据引用名。')
             .fontSize(12)
             .fontColor(Light.TEXT_TERTIARY)
             .width('100%')
@@ -33329,46 +33536,49 @@ export struct MobileShell {
         .animation({ duration: 420, curve: curves.springMotion(0.36, 0.86) })
 
         Column({ space: 10 }) {
-          Text('模型凭据')
+          Text(this.addModelEditing.length > 0 ? '模型凭据与密钥' : '模型凭据')
             .fontSize(13)
             .fontWeight(600)
             .fontColor(Light.TEXT_SECONDARY)
             .width('100%')
 
-          Text('模型 ID')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.TEXT_SECONDARY)
-            .width('100%')
-          TextInput({ text: this.addModelId, placeholder: '例如 deepseek-chat' })
-            .fontSize(14)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.SURFACE_MUTED)
-            .borderRadius(RADIUS_PILL)
-            .height(46)
-            .width('100%')
-            .onChange((value: string) => { this.addModelId = value; })
+          if (this.addModelEditing.length === 0) {
+            Text('模型 ID')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+            TextInput({ text: this.addModelId, placeholder: '例如 deepseek-chat' })
+              .fontSize(14)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE_MUTED)
+              .borderRadius(RADIUS_PILL)
+              .height(46)
+              .width('100%')
+              .onChange((value: string) => { this.addModelId = value; })
 
-          Text('模型显示名（可选）')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.TEXT_SECONDARY)
-            .width('100%')
-          TextInput({ text: this.addModelDisplay, placeholder: '例如 DeepSeek Chat' })
-            .fontSize(14)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.SURFACE_MUTED)
-            .borderRadius(RADIUS_PILL)
-            .height(46)
-            .width('100%')
-            .onChange((value: string) => { this.addModelDisplay = value; })
+            Text('模型显示名（可选）')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+            TextInput({ text: this.addModelDisplay, placeholder: '例如 DeepSeek Chat' })
+              .fontSize(14)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE_MUTED)
+              .borderRadius(RADIUS_PILL)
+              .height(46)
+              .width('100%')
+              .onChange((value: string) => { this.addModelDisplay = value; })
+          }
 
-          Text('API 密钥（可选）')
+          Text(this.addModelEditing.length > 0 ? 'API 密钥（留空则保留原密钥）' : 'API 密钥（可选）')
             .fontSize(12)
             .fontWeight(600)
             .fontColor(Light.TEXT_SECONDARY)
             .width('100%')
-          TextInput({ text: this.addModelKey, placeholder: '留空可稍后在凭据中配置' })
+          TextInput({ text: this.addModelKey,
+            placeholder: this.addModelEditing.length > 0 ? '留空保留已保存的密钥' : '留空可稍后在凭据中配置' })
             .type(InputType.Password)
             .fontSize(14)
             .fontColor(Light.TEXT)
@@ -33377,6 +33587,13 @@ export struct MobileShell {
             .height(46)
             .width('100%')
             .onChange((value: string) => { this.addModelKey = value; })
+          if (this.addModelEditing.length > 0) {
+            Text(this.editingKeyNote())
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(Light.TEXT_TERTIARY)
+              .width('100%')
+          }
         }
         .width('100%')
         .padding(16)
@@ -33413,7 +33630,7 @@ export struct MobileShell {
               .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
               .fontColor(Light.TEXT_SECONDARY)
               .onClick(() => { this.showSheet('modelsettings'); })
-            Button(this.addModelBusy ? '正在保存…' : '添加')
+            Button(this.addModelBusy ? '正在保存…' : (this.addModelEditing.length > 0 ? '保存' : '添加'))
               .fontSize(13)
               .fontWeight(600)
               .height(46)
@@ -33429,6 +33646,19 @@ export struct MobileShell {
           .opacity(this.sheetReveal ? 1 : 0)
           .translate({ y: this.sheetReveal ? 0 : 18 })
           .animation({ duration: 420, delay: 120, curve: curves.springMotion(0.36, 0.86) })
+        }
+
+        if (this.addModelEditing.length > 0) {
+          Button(this.addModelBusy ? '正在处理…' : '删除提供方')
+            .fontSize(13)
+            .fontWeight(600)
+            .width('100%')
+            .height(46)
+            .borderRadius(23)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.DANGER_SOFT)
+            .fontColor(Light.DANGER)
+            .enabled(!this.addModelBusy)
+            .onClick(() => { this.requestDeleteEditingProvider(); })
         }
       }
       .width('100%')
