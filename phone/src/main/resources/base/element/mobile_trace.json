@@ -215,6 +215,34 @@
     {
       "name": "trace_children_expand",
       "value": "展开子调用"
+    },
+    {
+      "name": "trace_request",
+      "value": "请求选项"
+    },
+    {
+      "name": "trace_request_reason",
+      "value": "记录原因"
+    },
+    {
+      "name": "trace_request_options",
+      "value": "安全摘要"
+    },
+    {
+      "name": "trace_time_switch",
+      "value": "点按切换本地时间与 Unix 时间戳"
+    },
+    {
+      "name": "trace_tools_only",
+      "value": "仅看工具"
+    },
+    {
+      "name": "trace_tools_only_on",
+      "value": "仅看工具 · 已开启"
+    },
+    {
+      "name": "trace_tools_only_hint",
+      "value": "隐藏输入、回复与压缩行"
     }
   ]
 }

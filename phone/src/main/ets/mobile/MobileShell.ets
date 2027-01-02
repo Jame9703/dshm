@@ -34390,7 +34390,9 @@ export struct MobileShell {
             this.traceSessionCurrent(this.turnNavigationTicket, this.turnPanelOwner, this.turnPanelGeneration)
               ? this.hub.readTracePage(this.composerSession, this.snap.sessionActionHost, through, before, accept)
               : Promise.resolve(undefined),
-          jump: (mark: MobileTurnMark, next: number): Promise<boolean> => this.jumpToTurnMark(mark, next)
+          jump: (mark: MobileTurnMark, next: number): Promise<boolean> => this.jumpToTurnMark(mark, next),
+          live: (): boolean => this.snap.connected && this.snap.running &&
+            this.traceSessionCurrent(this.turnNavigationTicket, this.turnPanelOwner, this.turnPanelGeneration)
         })
       } else if (this.sheet === 'turnOutline') {
         MobileTurnOutline({

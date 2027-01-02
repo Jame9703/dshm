@@ -6,7 +6,7 @@ import { MobileSheetActions } from './MobileSheetActions';
 import { RowListDataSource } from './MobileModels';
 import { activitySummary } from './MobileHelpers';
 import type { TraceBand, TraceSpan, TraceViewport } from './MobileTraceData';
-import { TraceDomain, traceZoom, traceCoordinate, traceWindowPart, traceSpans, traceHit, traceRange, traceSelection, traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed } from './MobileTraceData';
+import { TraceDomain, traceZoom, traceCoordinate, traceWindowPart, traceSpans, traceHit, traceRange, traceSelection, traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed, traceTimeValue, traceIsToolLine } from './MobileTraceData';
 
 interface TraceRow {
   turn: TraceTurn;
@@ -21,7 +21,10 @@ export struct MobileExecutionTrace {
   load: (through: number, before: number, accept: (event: Object) => void) => Promise<TracePageCursor | undefined> =
     async (): Promise<TracePageCursor | undefined> => undefined;
   jump: (mark: MobileTurnMark, next: number) => Promise<boolean> = async (): Promise<boolean> => false;
+  live: () => boolean = (): boolean => false;
   @State private busy: boolean = false;
+  @State private toolsOnly: boolean = false;
+  @State private unixStart: boolean = false;
   @State private error: boolean = false;
   @State private more: boolean = false;
   @State private equal: boolean = false;
@@ -58,16 +61,19 @@ export struct MobileExecutionTrace {
   private revision: number = 0;
   private renderVersion: number = 0;
   private timer: number = -1;
+  private liveTimer: number = -1;
   private titles: Map<number, string> = new Map<number, string>();
 
   aboutToAppear(): void {
     this.alive = true;
     this.reload(false);
+    this.liveTimer = setInterval((): void => { this.liveTick(); }, 1500);
   }
 
   aboutToDisappear(): void {
     this.alive = false;
     this.ready = false;
+    if (this.liveTimer >= 0) { clearInterval(this.liveTimer); this.liveTimer = -1; }
     this.spans = [];
     this.rangeIds.clear();
     this.revision++;
@@ -79,7 +85,13 @@ export struct MobileExecutionTrace {
     this.source.setData([]);
   }
 
-  private async reload(older: boolean): Promise<void> {
+  /** 运行中每 1.5 秒静默补读最新页；保持用户已展开的回合与缩放，不打断详情页。 */
+  private liveTick(): void {
+    if (!this.alive || this.busy || this.page === 'traceDetail' || !this.live()) { return; }
+    this.reload(false, true);
+  }
+
+  private async reload(older: boolean, keepView: boolean = false): Promise<void> {
     if (!this.alive || this.busy || (older && !this.more)) { return; }
     const epoch = ++this.revision;
     this.busy = true;
@@ -93,7 +105,11 @@ export struct MobileExecutionTrace {
           if (row) { incoming.push(row); }
         });
       if (!this.alive || epoch !== this.revision) { return; }
-      if (!page) { this.error = true; return; }
+      if (!page) {
+        // 静默刷新失败不把已显示的轨迹替换成错误态；用户点刷新时仍按原样报错。
+        if (!keepView) { this.error = true; }
+        return;
+      }
       this.cursor = page;
       this.more = page.more;
       const tail = this.turns[this.turns.length - 1];
@@ -108,21 +124,33 @@ export struct MobileExecutionTrace {
       }
       this.history.extend(incoming, page.more);
       this.turns = this.history.turns;
-      this.resetAxis(older);
-      this.detail = older && this.detail && this.page === 'traceDetail' ? this.refreshedDetail(this.detail) : undefined;
-      if (!this.detail && this.page === 'traceDetail') { this.page = ''; }
+      this.resetAxis(older || keepView);
+      if (!keepView) {
+        this.detail = older && this.detail && this.page === 'traceDetail' ? this.refreshedDetail(this.detail) : undefined;
+        if (!this.detail && this.page === 'traceDetail') { this.page = ''; }
+      }
       if (restore) {
         const joined = this.turns[previousCount - 1];
         if (joined && joined.number === tail.number) { this.expanded.add(joined.seq); }
       }
       if (!older || previousCount === 0) {
-        this.expanded.clear();
-        this.tree.clear();
+        if (!keepView) {
+          this.expanded.clear();
+          this.tree.clear();
+        } else {
+          const keep: Set<number> = new Set<number>();
+          for (const turn of this.turns) {
+            keep.add(turn.seq);
+            for (const line of turn.lines) { keep.add(line.event.seq); }
+          }
+          for (const seq of Array.from(this.expanded)) { if (!keep.has(seq)) { this.expanded.delete(seq); } }
+          for (const seq of Array.from(this.tree)) { if (!keep.has(seq)) { this.tree.delete(seq); } }
+        }
         if (this.turns.length > 0) { this.expanded.add(this.turns[0].seq); }
       }
       this.rebuild();
     } catch (_err) {
-      if (this.alive) { this.error = true; }
+      if (this.alive && !keepView) { this.error = true; }
     } finally {
       if (epoch === this.revision) { this.busy = false; }
     }
@@ -142,6 +170,7 @@ export struct MobileExecutionTrace {
       title = activitySummary(tool, context);
     } else {
       const label = event.type === 'user/message' ? $r('app.string.trace_user') :
+        event.type === 'request/header' ? $r('app.string.trace_request') :
         event.type === 'system/message' ? $r('app.string.trace_system') :
         event.type === 'context' ? $r('app.string.trace_context') :
         event.type === 'compaction/summary' ? $r('app.string.trace_compact') :
@@ -159,7 +188,8 @@ export struct MobileExecutionTrace {
 
   private collect(turn: TraceTurn, line: TraceLine, term: string, out: TraceRow[]): void {
     const label = this.title(line);
-    const matched = (!this.rangeActive || this.rangeIds.has(line.event.seq)) && this.matches(line, label, term);
+    const matched = (!this.rangeActive || this.rangeIds.has(line.event.seq)) &&
+      (!this.toolsOnly || traceIsToolLine(line)) && this.matches(line, label, term);
     const at = out.length;
     if (term || this.rangeActive || this.tree.has(line.event.seq)) {
       for (const child of line.children) { this.collect(turn, child, term, out); }
@@ -177,12 +207,13 @@ export struct MobileExecutionTrace {
     const rows: TraceRow[] = [];
     for (const turn of this.turns) {
       const visible: TraceRow[] = [];
-      if (term || this.rangeActive || this.expanded.has(turn.seq)) {
+      if (term || this.rangeActive || this.toolsOnly || this.expanded.has(turn.seq)) {
         for (const line of turn.lines) { this.collect(turn, line, term, visible); }
       }
       if (this.rangeActive && !visible.length) { continue; }
+      if (this.toolsOnly && !visible.length) { continue; }
       if (term && !visible.length && String(turn.number) !== term) { continue; }
-      rows.push({ turn: turn, label: turn.prompt, key: 't' + turn.seq + (term || this.rangeActive || this.expanded.has(turn.seq) ? ':open' : '') });
+      rows.push({ turn: turn, label: turn.prompt, key: 't' + turn.seq + (term || this.rangeActive || this.toolsOnly || this.expanded.has(turn.seq) ? ':open' : '') });
       for (const row of visible) { rows.push(row); }
     }
     this.all = this.turns.length > 0 && this.turns.every((turn: TraceTurn): boolean => this.expanded.has(turn.seq));
@@ -252,12 +283,13 @@ export struct MobileExecutionTrace {
   }
 
   private time(ms: number, precise: boolean = false, showDay: boolean = false): string {
-    if (ms <= 0) { return '—'; }
-    const date = new Date(Math.round(ms));
-    const clock = [date.getHours(), date.getMinutes(), date.getSeconds()].map((v: number): string =>
-      v.toString().padStart(2, '0')).join(':');
-    const day = showDay ? (date.getMonth() + 1) + '/' + date.getDate() + ' ' : '';
-    return day + clock + (precise ? '.' + date.getMilliseconds().toString().padStart(3, '0') : '');
+    return traceTimeValue(ms, this.unixStart, precise, showDay);
+  }
+
+  private toggleToolsOnly(): void {
+    this.toolsOnly = !this.toolsOnly;
+    this.rebuild();
+    this.list.scrollEdge(Edge.Top);
   }
 
   private showLine(row: TraceRow): void {
@@ -281,7 +313,7 @@ export struct MobileExecutionTrace {
         }
         Text(this.duration(turn.duration)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_SECONDARY])
-          .rotate({angle: this.rangeActive || this.query.trim() || this.expanded.has(turn.seq) ? 90 : 0})
+          .rotate({angle: this.rangeActive || this.query.trim() || this.toolsOnly || this.expanded.has(turn.seq) ? 90 : 0})
       }.width('100%')
       Row({ space: 2 }) {
         ForEach(traceBands(turn), (band: TraceBand) => {
@@ -291,7 +323,7 @@ export struct MobileExecutionTrace {
       }.height(4).width('100%')
     }.width('100%').padding(13).backgroundColor(Light.PRESS_BG).borderRadius(16)
     .accessibilityGroup(true)
-    .onClick((): void => { if (!this.rangeActive && !this.query.trim()) { this.toggle(this.expanded, turn.seq); } })
+    .onClick((): void => { if (!this.rangeActive && !this.query.trim() && !this.toolsOnly) { this.toggle(this.expanded, turn.seq); } })
   }
 
   @Builder
@@ -348,6 +380,21 @@ export struct MobileExecutionTrace {
     }.width('100%').padding({top: 7,bottom: 7})
   }
 
+  /** 开始时间点按在本地时间与 Unix 秒之间切换（与 Web 轨迹详情同款）。 */
+  @Builder
+  StartMetric(ms: number) {
+    Row({ space: 10 }) {
+      Text($r('app.string.trace_start')).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+      Text(traceTimeValue(ms, this.unixStart)).fontSize(14).fontColor(Light.TEXT).layoutWeight(1).textAlign(TextAlign.End)
+        .copyOption(CopyOptions.LocalDevice)
+    }
+    .width('100%').constraintSize({ minHeight: 44 })
+    .accessibilityText($r('app.string.trace_time_switch'))
+    .accessibilityDescription(traceTimeValue(ms, this.unixStart))
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+    .onClick((): void => { this.unixStart = !this.unixStart; })
+  }
+
   @Builder
   Primary(label: Resource, run: () => void) {
     MobileSheetActions({ actionHeight: 44 }) {
@@ -367,7 +414,13 @@ export struct MobileExecutionTrace {
           Column() {
             this.Metric($r('app.string.trace_round'), row.turn.number.toString())
             if (line.event.step > 0) { this.Metric($r('app.string.trace_step'), line.event.step.toString()) }
-            this.Metric($r('app.string.trace_start'), this.time(line.start))
+            if (line.start > 0) { this.StartMetric(line.start) }
+            if (line.event.type === 'request/header' && line.event.reason) {
+              this.Metric($r('app.string.trace_request_reason'), line.event.reason)
+            }
+            if (line.event.options) {
+              this.Metric($r('app.string.trace_request_options'), line.event.options)
+            }
             if (line.duration >= 0) { this.Metric($r('app.string.trace_duration'),this.duration(line.duration)) }
             if (line.model) { this.Metric($r('app.string.trace_model'),line.model) }
             if (line.start > 0 && line.event.first >= line.start && line.event.first <= line.event.at) {
@@ -386,7 +439,7 @@ export struct MobileExecutionTrace {
             if (line.event.output >= 0) { this.Metric($r('app.string.trace_output'), line.event.output.toString()) }
             if (line.event.reasoning >= 0) { this.Metric($r('app.string.trace_reasoning'), line.event.reasoning.toString()) }
           }.padding(14).width('100%').backgroundColor(Light.PRESS_BG).borderRadius(16)
-          if (line.event.text || line.result) {
+          if ((line.event.text || line.result) && line.event.type !== 'request/header') {
             Text(line.event.text || line.result).fontSize(16).lineHeight(25).width('100%').fontColor(Light.TEXT)
               .copyOption(CopyOptions.LocalDevice).padding(6)
           }
@@ -647,6 +700,19 @@ export struct MobileExecutionTrace {
           .enabled((this.rangeActive || (!this.query.trim() && this.count > 0)) && !this.busy)
           .onClick((): void => { if (this.rangeActive) { this.clearRange(); } else { this.toggleAll(); } })
       }.width('100%')
+      Row({ space: 6 }) {
+        Button(this.toolsOnly ? $r('app.string.trace_tools_only_on') : $r('app.string.trace_tools_only'))
+          .fontSize(13).fontWeight(500).height(34)
+          .fontColor(this.toolsOnly ? Color.White : Light.ACCENT)
+          .backgroundColor(this.toolsOnly ? Light.ACCENT : Light.ACCENT_SOFT)
+          .accessibilityDescription(this.toolsOnly ? $r('app.string.trace_tools_only_on') : $r('app.string.trace_tools_only'))
+          .onClick((): void => { this.toggleToolsOnly(); })
+        Blank()
+        if (this.toolsOnly) {
+          Text($r('app.string.trace_tools_only_hint')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+            .maxLines(1).maxFontSize(12).minFontSize(9)
+        }
+      }.width('100%').height(36)
       this.Axis()
       if (this.zoomReadout || this.rangeActive) {
         Row({ space: 4 }) {
@@ -682,7 +748,7 @@ export struct MobileExecutionTrace {
       if (this.error) {
         Text($r('app.string.trace_failed_load')).fontColor(Light.DANGER).fontSize(13)
       } else if (!this.count && !this.busy) {
-        Text(this.query || this.rangeActive ? $r('app.string.trace_no_match') : $r('app.string.trace_empty'))
+        Text(this.query || this.rangeActive || this.toolsOnly ? $r('app.string.trace_no_match') : $r('app.string.trace_empty'))
           .fontSize(14).fontColor(Light.TEXT_SECONDARY)
       }
       this.Primary($r('app.string.trace_refresh'),
