@@ -4914,6 +4914,55 @@ export class SessionHub {
     return window === undefined ? -1 : window.first;
   }
 
+  /** Read one immutable trace window without adding raw events to the chat snapshot or its history cache. */
+  async readTracePage(session: string, host: number, through: number, before: number,
+    accept: (event: Object) => void): Promise<TracePageCursor | undefined> {
+    const owner = this.activity;
+    const epoch = this.followEpoch;
+    const conn = this.conn;
+    const parent = this.selectedSubagentParentId;
+    const mode = this.selectedSubagentMode;
+    const current = (): boolean => this.unaryReady && this.selectedSessionId === session && host === this.hostRevision &&
+      this.conn === conn && this.activity === owner && this.followEpoch === epoch &&
+      parent === this.selectedSubagentParentId && mode === this.selectedSubagentMode;
+    const fresh = through === -1 && before === -1;
+    if (!session || !current() || (!fresh && (!Number.isSafeInteger(through) || !Number.isSafeInteger(before) ||
+      before <= 0 || before > through))) { return undefined; }
+    const endpoint = fresh ? compactionSummaryEndpoint(sessionPageEndpoint()) : sessionPageEndpoint();
+    const request: Record<string, Object> = {
+      'address': parent ? followSubagentAddress(parent, session, mode) : followSessionAddress(session),
+      'maxMessages': 30
+    };
+    if (!fresh) {
+      request['throughSeq'] = through;
+      request['beforeSeq'] = before;
+    }
+    const args = argsFor(endpoint, request);
+    if (!args) { return undefined; }
+    const result = await conn.call(endpoint, args);
+    if (!current() || !result.ok) { return undefined; }
+    const records = getArray(result.value, 'records');
+    const cursor = getNumber(result.value, 'cursor') ?? -1;
+    const more = getBoolean(result.value, 'hasMore');
+    if (!records || !Number.isSafeInteger(cursor) || cursor < 0 || (!fresh && cursor !== through) ||
+      more === undefined) { return undefined; }
+    let oldest = -1;
+    let last = -1;
+    const events: Object[] = [];
+    for (const record of records) {
+      const event = getRecord(record, 'event');
+      const seq = getNumber(event, 'seq') ?? -1;
+      if (!event || getString(record, 'type') !== 'event' || !getString(event, 'type') ||
+        !Number.isSafeInteger(seq) || seq <= last || seq > cursor || (!fresh && seq >= before)) { return undefined; }
+      if (oldest < 0) { oldest = seq; }
+      last = seq;
+      events.push(event);
+    }
+    if (more && oldest <= 0) { return undefined; }
+    for (const event of events) { accept(event); }
+    return { through: cursor, before: oldest, more: more };
+  }
+
   /**
    * 按需读取当前会话的整段轮次大纲（`session/projections` 的 sequenced 值）。
    *
@@ -10649,6 +10698,13 @@ export interface SessionPlanPage {
   throughSeq: number;
   beforeSeq: number;
   hasMore: boolean;
+}
+
+/** Only metadata crosses page requests. Events stay in the active reader. */
+export interface TracePageCursor {
+  through: number;
+  before: number;
+  more: boolean;
 }
 
 interface PlanPageReceipt {

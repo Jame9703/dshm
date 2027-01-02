@@ -233,6 +233,7 @@ import { MobileSchedulePanel } from './MobileSchedulePanel';
 import { MobileScheduleReceipt, scheduleReceipt } from './MobileScheduleReceipt';
 import type { ScheduleReceipt } from './MobileScheduleReceipt';
 import { forkTitle } from './MobileForkTitle';
+import { MobileExecutionTrace } from './MobileExecutionTrace';
 import { MobileTurnOutline } from './MobileTurnOutline';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
@@ -4061,7 +4062,7 @@ export struct MobileShell {
     if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
     if (this.planSwitchBusy) this.clearPlanSwitch();
     if (this.realtimeStarting) this.cancelRealtimeStart();
-    if (this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'goalRound' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
+    if (this.sheet === 'executionTrace' || this.sheet === 'modelHelp' || this.sheet === 'quotePreview' || this.sheet === 'goalRound' || this.sheet === 'attachmentName' || this.sheet === 'attachmentReport') { this.closeSheet(); }
     if (this.devEcoBusy || this.devEcoReading) { this.clearDevEcoUsage(); }
     if (this.stopPending) { this.clearStopRequest(); }
     this.terminalShelf?.release();
@@ -4097,6 +4098,10 @@ export struct MobileShell {
     // 只有运行中的会话使用轨迹补齐子任务。阅读已完成的历史不必重新遍历所有工作区。
     const tasksChanged: boolean = !previous || previous.sessions !== snapshot.sessions ||
       previous.running !== snapshot.running || (snapshot.running && historyChanged);
+    if (this.sheet === 'executionTrace' && (selectionChanged || !snapshot.connected || snapshot.phase !== HubPhase.LIVE ||
+      previous?.sessionActionHost !== snapshot.sessionActionHost || previous?.subagentParentId !== snapshot.subagentParentId)) {
+      this.closeSheet();
+    }
     if (this.sheet === 'modelHelp' && this.helpReason && selectionChanged) { this.closeSheet(); }
     if (this.sheet === 'officeReveal' && (selectionChanged || !snapshot.connected ||
       snapshot.phase !== HubPhase.LIVE || !this.officeView?.current())) {
@@ -9624,6 +9629,10 @@ export struct MobileShell {
       }
       return localized(getContext(this), $r('app.string.mobile_schedule_title'));
     }
+    if (this.sheet === 'executionTrace') {
+      return localized(getContext(this), this.panelPage === 'traceDetail' ?
+        $r('app.string.trace_detail') : $r('app.string.trace_title'));
+    }
     if (this.sheet === 'turnOutline') {
       return localized(getContext(this), $r('app.string.mobile_turn_outline_title'));
     }
@@ -9860,6 +9869,9 @@ export struct MobileShell {
     if (this.sheet === 'turnOutline') {
       return localized(getContext(this), $r('app.string.mobile_turn_outline_subtitle'));
     }
+    if (this.sheet === 'executionTrace') {
+      return this.panelPage === 'traceDetail' ? '' : localized(getContext(this), $r('app.string.trace_subtitle'));
+    }
     if (this.sheet === 'sessionActions') {
       return this.activeHostLabel() + ' · ' + sessionCwdLabel(this.actionItem?.cwd ?? '');
     }
@@ -10057,6 +10069,10 @@ export struct MobileShell {
 
   /** 面板子页逐级返回：编辑/记录回详情，详情/新建/更多回主页面；无子页时交回原有流程。 */
   private panelBackStep(): boolean {
+    if (this.sheet === 'executionTrace' && this.panelPage === 'traceDetail') {
+      this.panelPage = '';
+      return true;
+    }
     if (this.sheet === 'teamBoard' && (this.panelPage === 'teamTask' || this.panelPage === 'teamDisable')) {
       this.panelPage = '';
       this.teamTaskTitle = '';
@@ -23087,7 +23103,16 @@ export struct MobileShell {
     return Number.isSafeInteger(value) && value >= 0 ? value : -1;
   }
 
+  private traceSessionCurrent(ticket: number, owner: string, generation: number): boolean {
+    return this.sheet === 'executionTrace' && !this.sheetDismissing && this.turnNavigationTicket === ticket &&
+      owner === this.turnPanelOwner && generation === this.turnPanelGeneration &&
+      this.messageSessionCurrent(owner, generation);
+  }
+
   private turnNavigationCurrent(ticket: number, key: string, generation: number): boolean {
+    if (this.sheet === 'executionTrace') {
+      return this.traceSessionCurrent(ticket, key, generation);
+    }
     return ticket === this.turnNavigationTicket && this.sheet === 'turnOutline' &&
       key === this.turnPanelOwner && generation === this.turnPanelGeneration &&
       this.messageSessionCurrent(key, generation);
@@ -23258,6 +23283,13 @@ export struct MobileShell {
         icon: new SymbolGlyphModifier($r('sys.symbol.list_bullet')).fontColor([Light.ICON]),
         label: $r('app.string.mobile_turn_outline_title'),
         action: (): void => { this.openTurnPanel('turnOutline'); }
+      }
+    });
+    items.push({
+      content: {
+        icon: new SymbolGlyphModifier($r('sys.symbol.clock')).fontColor([Light.ICON]),
+        label: $r('app.string.trace_title'),
+        action: (): void => { this.openTurnPanel('executionTrace'); }
       }
     });
     items.push({
@@ -33811,7 +33843,7 @@ export struct MobileShell {
       const total = this.sheetFrameHeight(false) + this.searchPlanHeight + notice;
       return total > PLAN_PREVIEW_FIT_MAX_VP ? SheetSize.LARGE : total;
     }
-    return (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE
+    return (this.sheet === 'executionTrace' || this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE
       : this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)
       : this.sheet === 'sentDocument' ? SheetSize.LARGE
       : this.sheet === 'sessionSchedule' ? SheetSize.LARGE
@@ -34066,6 +34098,15 @@ export struct MobileShell {
             if (this.sheet === 'sessionSchedule' && !this.sheetDismissing && height > 0 &&
               Math.abs(this.scheduleBodyHeight - height) >= 1) { this.scheduleBodyHeight = Math.ceil(height); }
           }
+        })
+      } else if (this.sheet === 'executionTrace') {
+        MobileExecutionTrace({
+          page: $panelPage,
+          load: (through: number, before: number, accept: (event: Object) => void) =>
+            this.traceSessionCurrent(this.turnNavigationTicket, this.turnPanelOwner, this.turnPanelGeneration)
+              ? this.hub.readTracePage(this.composerSession, this.snap.sessionActionHost, through, before, accept)
+              : Promise.resolve(undefined),
+          jump: (mark: MobileTurnMark, next: number): Promise<boolean> => this.jumpToTurnMark(mark, next)
         })
       } else if (this.sheet === 'turnOutline') {
         MobileTurnOutline({

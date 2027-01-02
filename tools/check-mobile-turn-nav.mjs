@@ -14,6 +14,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+import { verifyTrace } from './lib/mobile-execution-trace.mjs';
+await verifyTrace(process.argv.includes('--self-test'));
 const baseShell = read('phone/src/main/ets/mobile/MobileShell.ets');
 const plain = value => JSON.parse(JSON.stringify(value));
 

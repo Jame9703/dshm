@@ -152,6 +152,8 @@ const PHONE_ONLY = new Set([
   'mobile/MobileRecallDetails.ets',
   'mobile/MobileTurnPanels.ets',
   'mobile/MobileTurnOutline.ets',
+  'mobile/MobileTraceData.ets',
+  'mobile/MobileExecutionTrace.ets',
   'mobile/MobileUploadRetry.ets',
   'mobile/MobileScheduleClient.ets',
   'mobile/MobileSchedulePanel.ets',

@@ -1205,8 +1205,8 @@ if (process.argv.includes('--self-test')) {
       'if (hasMore && oldestSeq <= 0) {\n        return undefined;\n      }',
       'if (false) {\n        return undefined;\n      }'],
     ['appstate type export dropped', 'entry',
-      "export type { SessionPlanEntry, SessionPlanPage } from './store/SessionHub';",
-      "export type { SessionPlanEntry } from './store/SessionHub';"],
+      "export type { SessionPlanEntry, SessionPlanPage, TracePageCursor } from './store/SessionHub';",
+      "export type { SessionPlanEntry, TracePageCursor } from './store/SessionHub';"],
     ['SessionPlanEntry markdown contract changed', 'hub',
       '  markdown: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划',
       '  markdown?: string;\n  seq: number;\n  time: number;\n}\n\n/** 只读历史计划分页：当前页计划'],
@@ -1314,7 +1314,11 @@ if (process.argv.includes('--self-test')) {
   for (const [name, target, from, to] of mutations) {
     const source = target === 'hub' ? hub : entry;
     assert.ok(source.includes(from), 'mutation anchor missing: ' + name);
-    const mutated = source.replace(from, to);
+    // Session trace reads share the paging protocol. Mutate the plan reader when the anchor is in it.
+    const reader = target === 'hub' ? extractMethod(source, 'readPlanPage') : '';
+    const mutated = reader.includes(from)
+      ? source.replace(reader, () => reader.replace(from, to))
+      : source.replace(from, to);
     assert.notEqual(mutated, source, 'mutation no-op: ' + name);
     const args = target === 'hub'
       ? [mutated, wire, compaction, json, entry]

@@ -488,7 +488,7 @@ function conversationChecks(page) {
       && menuOptions.includes('keyboardAvoidMode:KeyboardAvoidMode.DEFAULT')
       && page.includes("keyboardAvoidMode: this.sheet === 'model' || this.sheet === 'permission'")
       && page.includes("? SheetKeyboardAvoidMode.NONE : this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'sessionSchedule' || this.sheet === 'planPreview' ||\n              this.sheet === 'sentDocument' || this.sheet === 'files' || (this.sheet === 'terminal' && this.panelPage === 'terminalFind')\n              ? SheetKeyboardAvoidMode.RESIZE_ONLY")
-      && page.includes("return (this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE\n      : this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)\n      : this.sheet === 'sentDocument' ? SheetSize.LARGE")
+      && page.includes("return (this.sheet === 'executionTrace' || this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE\n      : this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)\n      : this.sheet === 'sentDocument' ? SheetSize.LARGE")
       && page.includes("this.sheet === 'terminal' || this.sheet === 'historyImage'")
       && page.includes("this.sheet === 'turnQueue' ? SheetKeyboardAvoidMode.RESIZE_ONLY")
       && page.includes('? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL')
@@ -784,9 +784,9 @@ if (process.argv.includes('--self-test')) {
     ["this.scanDraft === this.sessionInput", "true"],
     ['      keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,\n      autoCancel:', '      keyboardAvoidMode: KeyboardAvoidMode.NONE,\n      autoCancel:'],
     ["this.sheet === 'planPreview' ? this.planPreviewSheetHeight(notice)", "this.sheet === 'planPreview' ? SheetSize.LARGE"],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE"],
-    ["(this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'turnOutline') ? SheetSize.LARGE"],
+    ["(this.sheet === 'executionTrace' || this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE", "this.sheet === 'messageSearch' ? SheetSize.LARGE"],
+    ["(this.sheet === 'executionTrace' || this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'historyImage') ? SheetSize.LARGE"],
+    ["(this.sheet === 'executionTrace' || this.sheet === 'messageSearch' || this.sheet === 'turnOutline' || this.sheet === 'historyImage') ? SheetSize.LARGE", "(this.sheet === 'messageSearch' || this.sheet === 'turnOutline') ? SheetSize.LARGE"],
     [": this.sheet === 'sentDocument' ? SheetSize.LARGE", ": this.sheet === 'sentDocument' ? 620"],
     ['source: this.historyImageUri,', "source: ''"],
     ["uri.indexOf('data:image/') === 0 ? uri : ''", 'uri'],

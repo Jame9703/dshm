@@ -1,0 +1,164 @@
+{
+  "string": [
+    {
+      "name": "trace_title",
+      "value": "执行轨迹"
+    },
+    {
+      "name": "trace_detail",
+      "value": "步骤详情"
+    },
+    {
+      "name": "trace_subtitle",
+      "value": "按轮次查看消息、调用和耗时"
+    },
+    {
+      "name": "trace_user",
+      "value": "用户消息"
+    },
+    {
+      "name": "trace_system",
+      "value": "系统指令"
+    },
+    {
+      "name": "trace_context",
+      "value": "上下文"
+    },
+    {
+      "name": "trace_compact",
+      "value": "上下文压缩"
+    },
+    {
+      "name": "trace_attempt",
+      "value": "请求尝试"
+    },
+    {
+      "name": "trace_reply",
+      "value": "模型回复"
+    },
+    {
+      "name": "trace_turn",
+      "value": "第 %d 轮"
+    },
+    {
+      "name": "trace_round",
+      "value": "轮次"
+    },
+    {
+      "name": "trace_step",
+      "value": "步骤"
+    },
+    {
+      "name": "trace_failed",
+      "value": "失败"
+    },
+    {
+      "name": "trace_stopped",
+      "value": "已停止"
+    },
+    {
+      "name": "trace_start",
+      "value": "开始时间"
+    },
+    {
+      "name": "trace_duration",
+      "value": "耗时"
+    },
+    {
+      "name": "trace_model",
+      "value": "模型"
+    },
+    {
+      "name": "trace_latency",
+      "value": "首个 Token 延迟"
+    },
+    {
+      "name": "trace_input",
+      "value": "输入（未缓存）"
+    },
+    {
+      "name": "trace_cache",
+      "value": "读取缓存"
+    },
+    {
+      "name": "trace_output",
+      "value": "输出"
+    },
+    {
+      "name": "trace_reasoning",
+      "value": "其中用于思考"
+    },
+    {
+      "name": "trace_jump_failed",
+      "value": "未能定位，请刷新轨迹后重试"
+    },
+    {
+      "name": "trace_jump",
+      "value": "回到这轮对话"
+    },
+    {
+      "name": "trace_search",
+      "value": "搜索轨迹"
+    },
+    {
+      "name": "trace_equal",
+      "value": "等宽"
+    },
+    {
+      "name": "trace_actual",
+      "value": "按耗时"
+    },
+    {
+      "name": "trace_fold",
+      "value": "全部收起"
+    },
+    {
+      "name": "trace_expand",
+      "value": "全部展开"
+    },
+    {
+      "name": "trace_older",
+      "value": "加载更早记录"
+    },
+    {
+      "name": "trace_failed_load",
+      "value": "读取失败，请检查连接后重试"
+    },
+    {
+      "name": "trace_no_match",
+      "value": "已加载的记录中没有匹配结果"
+    },
+    {
+      "name": "trace_empty",
+      "value": "暂无完整轮次"
+    },
+    {
+      "name": "trace_loading",
+      "value": "正在读取…"
+    },
+    {
+      "name": "trace_refresh",
+      "value": "刷新轨迹"
+    },
+    {
+      "name": "trace_pending",
+      "value": "未结束"
+    },
+    {
+      "name": "trace_generate",
+      "value": "生成用时"
+    },
+    {
+      "name": "trace_speed",
+      "value": "生成速度"
+    },
+    {
+      "name": "trace_total",
+      "value": "Token 总量"
+    },
+    {
+      "name": "trace_write",
+      "value": "写入缓存"
+    }
+  ]
+}
