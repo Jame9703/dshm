@@ -16,6 +16,8 @@ import { MobileReplyPicture } from './MobileReplyPicture';
 import type { PictureLoad } from './MobileReplyPicture';
 import { splitMarkdownPictures } from './MobileMarkdownImage';
 import type { MarkdownPicture } from './MobileMarkdownImage';
+import { parseFrontmatterFields, splitFrontmatter } from './MobileFrontmatter';
+import type { FrontmatterField } from './MobileFrontmatter';
 import { renderMobileFootnotes } from './MobileMarkdownFootnotes';
 import { MobileFormula } from './MobileFormula';
 import { settledMath } from './MobileMarkdownMath';
@@ -419,6 +421,8 @@ export struct MarkdownView {
   @Prop workspace: string = '';
   @Prop pictureId: string = '';
   @Prop documentPath: string = '';
+  /** 文档预览：剥离开头 YAML frontmatter 并显示元数据；聊天正文保持原样。 */
+  @Prop previewDocument: boolean = false;
   @Prop locateId: string = '';
   @Prop @Watch('locationChanged') locateOffset: number = -1;
   private locatedCell?: TableHit;
@@ -651,13 +655,18 @@ export struct MarkdownView {
     }
     const previousBlocks: MdBlock[] = this.blocks;
     const previousText: string = this.parsedText;
-    const parsed = parseMarkdown(!this.streaming && text.includes('[^') ? renderMobileFootnotes(text) : text);
-    let next: MdBlock[] = text.includes('|') ? this.separateTables(parsed) : parsed;
+    const split = this.previewDocument && !this.streaming ? splitFrontmatter(text) : undefined;
+    // 文档预览的元数据不进入正文解析；聊天正文不走该分支。
+    const parsed = split === undefined
+      ? parseMarkdown(!this.streaming && text.includes('[^') ? renderMobileFootnotes(text) : text)
+      : parseMarkdown(!this.streaming && split.body.includes('[^') ? renderMobileFootnotes(split.body) : split.body);
+    const content: string = split === undefined ? text : split.body;
+    let next: MdBlock[] = content.includes('|') ? this.separateTables(parsed) : parsed;
     const oldPictures = this.pictures;
     const scopeChanged = this.pictureScope !== scope;
     this.pictureScope = scope;
     this.pictures = undefined;
-    if (scope && text.includes('![')) {
+    if (scope && content.includes('![')) {
       const pictures = new Map<number, MarkdownPicture>();
       next = splitMarkdownPictures(next, this.workspace, pictures, this.documentPath);
       if (pictures.size) { this.pictures = pictures; }
@@ -665,8 +674,8 @@ export struct MarkdownView {
     const previousFormulas = this.formulas;
     const settling = this.parsedStreaming && !this.streaming;
     this.formulas = undefined;
-    const settled = !this.streaming && (text.includes('$') || text.includes('\\(') || text.includes('\\[') ||
-      text.includes('math') && (text.includes('~~~') || text.includes('\x60\x60\x60')));
+    const settled = !this.streaming && (content.includes('$') || content.includes('\\(') || content.includes('\\[') ||
+      content.includes('math') && (content.includes('~~~') || content.includes('\x60\x60\x60')));
     if (settled) {
       const formulas = new Map<number, DisplayFormula>();
       if (this.pictures) {
@@ -685,7 +694,7 @@ export struct MarkdownView {
     }
     const oldTables = this.liveTables;
     let tables: Array<LiveMarkdownTable | undefined> | undefined = undefined;
-    if (this.streaming && text.includes('|')) {
+    if (this.streaming && content.includes('|')) {
       tables = [];
       for (let i = 0; i < next.length; i++) {
         const block = next[i];
@@ -695,7 +704,7 @@ export struct MarkdownView {
     }
     this.liveTables = tables;
     this.parsedStreaming = this.streaming;
-    if (text.includes('](')) {
+    if (content.includes('](')) {
       for (const block of next) {
         if (block.kind === MdBlockKind.CODE || block.kind === MdBlockKind.RULE) {
           continue;
@@ -1074,9 +1083,85 @@ export struct MarkdownView {
     return this.locatedLocal;
   }
 
+  private frontmatterFields(): FrontmatterField[] {
+    if (!this.previewDocument || this.streaming) { return []; }
+    const split = splitFrontmatter(this.text);
+    if (split === undefined || split.source.length === 0) { return []; }
+    return parseFrontmatterFields(split.source) ?? [];
+  }
+
+  private frontmatterFallback(): string {
+    if (!this.previewDocument || this.streaming) { return ''; }
+    const split = splitFrontmatter(this.text);
+    if (split === undefined || split.source.length === 0) { return ''; }
+    return parseFrontmatterFields(split.source) === undefined ? split.source : '';
+  }
+
+  private frontmatterVisible(): boolean {
+    if (!this.previewDocument || this.streaming) { return false; }
+    const split = splitFrontmatter(this.text);
+    if (split === undefined) { return false; }
+    const fields = parseFrontmatterFields(split.source);
+    return fields === undefined ? split.source.length > 0 : fields.length > 0;
+  }
+
+  private frontmatterSize(): number {
+    return Math.max(12, this.bodySize - 2);
+  }
+
+  @Builder
+  FrontmatterBox() {
+    if (this.frontmatterVisible()) {
+      Column({ space: 4 }) {
+        if (this.frontmatterFallback().length > 0) {
+          Text(this.frontmatterFallback())
+            .fontSize(this.frontmatterSize())
+            .fontFamily(this.codeFamily)
+            .fontColor(this.bodyColor())
+            .lineHeight(this.frontmatterSize() * 1.65)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+            .copyOption(CopyOptions.LocalDevice)
+        } else {
+          ForEach(this.frontmatterFields(), (field: FrontmatterField, index: number) => {
+            Row({ space: 12 }) {
+              Text(field.key)
+                .fontSize(this.frontmatterSize())
+                .fontFamily(this.codeFamily)
+                .fontColor(this.secondaryColor)
+                .lineHeight(this.frontmatterSize() * 1.65)
+                .constraintSize({ maxWidth: '42%' })
+                .copyOption(CopyOptions.LocalDevice)
+              Text(field.value)
+                .fontSize(this.frontmatterSize())
+                .fontFamily(field.block ? this.codeFamily : this.bodyFamily)
+                .fontColor(this.bodyColor())
+                .lineHeight(this.frontmatterSize() * 1.65)
+                .layoutWeight(1)
+                .copyOption(CopyOptions.LocalDevice)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          }, (field: FrontmatterField, index: number): string =>
+            index + '|' + field.key + '|' + field.value.length + '|' + (field.block ? 1 : 0))
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .backgroundColor(this.codeBackground)
+      .borderRadius(10)
+      .border({ width: 0.5, color: this.dividerColor })
+      .margin({ bottom: 4 })
+    }
+  }
+
   @Builder
   messageColumn() {
     Column({ space: 8 }) {
+      if (this.previewDocument && !this.streaming) {
+        this.FrontmatterBox()
+      }
       ForEach(this.blocksFor(this.text), (block: MdBlock, index: number) => {
         if (this.locateOffset >= 0 && this.searchBlock() === index && !this.locatedCell) {
           Column() {
