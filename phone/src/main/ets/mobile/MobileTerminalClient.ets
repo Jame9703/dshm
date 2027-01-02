@@ -114,6 +114,7 @@ export class AgentTerminalSource {
 }
 
 const OUTPUT_LIMIT: number = 24576;
+const UNCERTAIN_LIMIT: number = 32;
 const SCROLLBACK_CHAR_LIMIT: number = 131072;
 const SCROLLBACK_LINE_LIMIT: number = 3000;
 const INPUT_LIMIT: number = 4096;
@@ -839,11 +840,30 @@ export class MobileTerminalClient {
   private retained: boolean = false;
   private established: boolean = false;
   private unconfirmed: boolean = false;
-  // An attach snapshot proves the stream is live, not whether a prior input ran.
-  private uncertainLine: string = '';
+  // An attach snapshot proves the stream is live, not whether prior input ran.
+  // Keep every line whose receipt was lost until that exact line is confirmed again.
+  private uncertainLines: string[] = [];
 
   needsResendConfirmation(line: string): boolean {
-    return this.uncertainLine.length > 0 && this.uncertainLine === line.split('\r\n').join('\n');
+    const normalized: string = line.split('\r\n').join('\n');
+    for (let i: number = 0; i < this.uncertainLines.length; i++) {
+      if (this.uncertainLines[i] === normalized) return true;
+    }
+    return false;
+  }
+
+  private rememberUncertain(line: string): void {
+    if (line.length === 0) return;
+    for (let i: number = 0; i < this.uncertainLines.length; i++) {
+      if (this.uncertainLines[i] === line) return;
+    }
+    if (this.uncertainLines.length >= UNCERTAIN_LIMIT) this.uncertainLines.shift();
+    this.uncertainLines.push(line);
+  }
+
+  private clearUncertain(line: string): void {
+    const index: number = this.uncertainLines.indexOf(line);
+    if (index >= 0) this.uncertainLines.splice(index, 1);
   }
   private owned: boolean = false;
   private renamePending: boolean = false;
@@ -1054,7 +1074,7 @@ export class MobileTerminalClient {
   private interrupted(): void {
     if (this.status === 'exited') { return; }
     if (!this.established || !this.current()) { this.fail(); return; }
-    if (this.pending && this.inflight) { this.uncertainLine = this.inflight; }
+    if (this.pending && this.inflight) { this.rememberUncertain(this.inflight); }
     this.unconfirmed = this.unconfirmed || this.pending;
     this.linkEpoch++;
     this.clearDeadline();
@@ -1349,7 +1369,7 @@ export class MobileTerminalClient {
           this.writable = false;
           this.status = 'readonly';
         } else {
-          if (sent === this.uncertainLine) { this.uncertainLine = ''; }
+          this.clearUncertain(sent);
           this.acknowledged++;
           if (sent.length) { this.remember(sent); }
         }
@@ -1603,7 +1623,7 @@ export class MobileTerminalClient {
     this.gridRows = 0;
     this.viewCols = 0;
     this.viewRows = 0;
-    this.uncertainLine = '';
+    this.uncertainLines = [];
     this.history = [];
     this.resetHistoryCursor();
     this.clearDeadline();

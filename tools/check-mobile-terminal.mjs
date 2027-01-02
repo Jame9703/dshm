@@ -270,6 +270,52 @@ async function verify(clientSource, muxSource) {
     assert.equal(closes().length, change === 'session' ? 1 : 0, 'do not close across hosts');
   }
   {
+    // Consecutive lost receipts stay individually confirmed; only an explicit confirmed resend clears one.
+    const { terminal, open, baseline, inputs, carrier } = mock(code);
+    let sink = await open();
+    sink.onItem(baseline);
+    await terminal.send('one');
+    sink.onError('carrier/closed', 'drop-1');
+    await settle();
+    assert.equal(terminal.status, 'unconfirmed');
+    assert.ok(terminal.needsResendConfirmation('one'));
+    terminal.reconnect();
+    let attach = [...carrier.streams.values()].at(-1).sink;
+    attach.onItem({ ...baseline, sequence: 81, screen: '$ ' });
+    assert.equal(inputs().length, 1, 'reconnect does not replay');
+    await terminal.send('three');
+    assert.equal(inputs().length, 2);
+    attach.onError('carrier/closed', 'drop-2');
+    await settle();
+    assert.equal(terminal.status, 'unconfirmed');
+    assert.ok(terminal.needsResendConfirmation('one'), 'first lost receipt survives a later loss');
+    assert.ok(terminal.needsResendConfirmation('three'), 'latest lost receipt recorded too');
+    assert.ok(!terminal.needsResendConfirmation('two'));
+    terminal.reconnect();
+    attach = [...carrier.streams.values()].at(-1).sink;
+    attach.onItem({ ...baseline, sequence: 121, screen: '$ ' });
+    assert.equal(inputs().length, 2, 'still no automatic replay');
+    await terminal.send('two');
+    attach.onItem({ type: 'ack', sequence: 1 });
+    assert.ok(terminal.needsResendConfirmation('one') && terminal.needsResendConfirmation('three'),
+      'ack of another line clears nothing');
+    await terminal.send('one');
+    attach.onItem({ type: 'ack', sequence: 2 });
+    assert.equal(terminal.needsResendConfirmation('one'), false);
+    assert.ok(terminal.needsResendConfirmation('three'), 'confirming one line keeps the others');
+    await terminal.send('three');
+    attach.onItem({ type: 'ack', sequence: 3 });
+    assert.equal(terminal.needsResendConfirmation('three'), false);
+    assert.equal(terminal.needsResendConfirmation('one'), false);
+    await terminal.send('four');
+    attach.onError('carrier/closed', 'drop-3');
+    await settle();
+    assert.ok(terminal.needsResendConfirmation('four'));
+    await terminal.stop();
+    assert.equal(terminal.needsResendConfirmation('four'), false, 'stop clears uncertain receipts');
+    assert.equal(inputs().length, 6);
+  }
+  {
     const { terminal, state, open, baseline, inputs, closes } = mock(code);
     const sink = await open();
     sink.onItem({ ...baseline, inputWindow: { maxBytes: 64, frameOverheadBytes: 32 } });
