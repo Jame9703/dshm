@@ -1,4 +1,6 @@
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
+import { filePreview } from '@kit.PreviewKit';
+import { mimeTypeForName } from 'platform';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import type { common } from '@kit.AbilityKit';
@@ -27,7 +29,7 @@ export async function pruneFileShares(cache: string): Promise<void> {
 }
 
 export async function shareOriginal(context: common.UIAbilityContext, name: string, bytes: ArrayBuffer,
-  current: () => boolean, image: boolean = false): Promise<boolean> {
+  current: () => boolean, image: boolean = false, preview: boolean = false): Promise<boolean> {
   if (!context.cacheDir || !name.trim() || name === '.' || name === '..' ||
     /[\/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name) || !current()) return false;
   const dir = context.cacheDir + '/' + SHARE_PREFIX + Date.now().toString() + '-' + util.generateRandomUUID(true);
@@ -45,6 +47,14 @@ export async function shareOriginal(context: common.UIAbilityContext, name: stri
       await fs.close(file);
     }
     if (!current()) return false;
+    if (preview) {
+      const uri = fileUri.getUriFromPath(path);
+      if (!(await filePreview.canPreview(context, uri)) || !current()) { return false; }
+      await filePreview.openPreview(context, { uri: uri, title: name, mimeType: mimeTypeForName(name) });
+      shown = true;
+      setTimeout((): void => { removeTransfer(dir); }, CACHE_LIFE);
+      return true;
+    }
     const record: systemShare.SharedRecord = {
       utd: image ? utd.UniformDataType.IMAGE : utd.UniformDataType.FILE,
       uri: fileUri.getUriFromPath(path), title: name

@@ -13107,7 +13107,7 @@ export struct MobileShell {
     return current() ? bytes : undefined;
   }
 
-  private async saveWorkspaceOriginal(sourceCurrent?: () => boolean, share: boolean = false): Promise<void> {
+  private async saveWorkspaceOriginal(sourceCurrent?: () => boolean, share: boolean = false, preview: boolean = false): Promise<void> {
     const page = this.snap.filePreview;
     const owner = this.filesOwner;
     const generation = this.filesGeneration;
@@ -13115,11 +13115,11 @@ export struct MobileShell {
       this.hub.snapshot().filePreview === page && (!sourceCurrent || sourceCurrent());
     if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
     await this.saveDocumentBytes(page.name, page.size, current,
-      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page), share);
+      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page), share, preview);
   }
 
   private async saveDocumentBytes(name: string, size: number, current: () => boolean,
-    read: () => Promise<Uint8Array | undefined>, share: boolean = false): Promise<void> {
+    read: () => Promise<Uint8Array | undefined>, share: boolean = false, preview: boolean = false): Promise<void> {
     if (this.attachBusy || this.sending || !current()) { return; }
     this.attachBusy = true;
     let writing = false;
@@ -13130,15 +13130,16 @@ export struct MobileShell {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
         return;
       }
-      if (share) {
+      if (share || preview) {
         const active = (): boolean => current() && this.appForegroundActive && !this.pendingSheetVisible && !this.sheetDismissing;
         const ctx = this.shareContext();
         const buffer = data.buffer;
         if (!active()) return;
         const opened = ctx && buffer instanceof ArrayBuffer &&
-          await shareOriginal(ctx, name, buffer, active).catch((_err: Object): boolean => false);
+          await shareOriginal(ctx, name, buffer, active, false, preview).catch((_err: Object): boolean => false);
         if (!opened && active()) {
-          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_share_failed') });
+          this.getUIContext().getPromptAction().showToast({ message: preview ?
+            $r('app.string.mobile_original_unavailable') : $r('app.string.mobile_files_share_failed') });
         }
         return;
       }
@@ -28777,6 +28778,7 @@ export struct MobileShell {
                 readDocument: (path: string): Promise<Uint8Array | undefined> => this.readPreviewDocument(path),
                 canEditOffice: this.workspaceOfficeReady(this.snap.filePreview),
                 onEditOffice: this.workspaceOfficeAction(this.snap.filePreview),
+                onPreviewOriginal: (): void => { this.saveWorkspaceOriginal(undefined, false, true).catch((_err: Object) => {}); },
                 onShareFile: (): void => { this.saveWorkspaceOriginal(undefined, true).catch((_err: Object) => {}); },
                 readAnchor: this.fileAnchorTicket === this.fileOpenTicket ? this.fileAnchor : undefined,
                 onReloadFile: this.documentReloadAction(this.fileOpenTicket),

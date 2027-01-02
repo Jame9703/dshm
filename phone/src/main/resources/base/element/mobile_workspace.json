@@ -60,6 +60,14 @@
       "value": "分享原件"
     },
     {
+      "name": "mobile_original_preview",
+      "value": "查看原版"
+    },
+    {
+      "name": "mobile_original_unavailable",
+      "value": "系统无法预览此文档，可保存原件后打开"
+    },
+    {
       "name": "mobile_files_share_failed",
       "value": "无法分享原件，请稍后重试"
     },

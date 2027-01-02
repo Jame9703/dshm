@@ -19,7 +19,14 @@ async function verifyShareCache(source) {
   const cacheDir = '/private/cache';
   let owned = true, short = false, switchDoc = false, fail = false;
   let written;
+  const previews = [];
+  let previewAllowed = true;
   const context = {
+    filePreview: {
+      canPreview: async () => { if (!previewAllowed) owned = false; return true; },
+      openPreview: async (_,info) => previews.push(info)
+    },
+    mimeTypeForName: () => 'test/document',
     fs: {
       OpenMode: {CREATE: 1, WRITE_ONLY: 2},
       mkdir: async path => dirs.push(path),
@@ -71,10 +78,18 @@ async function verifyShareCache(source) {
   assert.equal(panels[2].utd,'general.image');
   assert.equal(panels[2].content,undefined);
   assert.equal(panels[2].uri,'file://'+dirs[dirs.length-1]+'/sample.png');
+  const preview = () => api.shareOriginal({cacheDir}, 'chart.docx', bytes, () => owned, false, true);
+  assert.equal(await preview(), true);
+  assert.equal(previews[0].title, 'chart.docx');
+  assert.equal(previews[0].mimeType, 'test/document');
+  previewAllowed = false;
+  assert.equal(await preview(), false);
+  assert.equal(previews.length, 1);
+  assert.equal(panels.length, 3, 'preview never opens a share panel');
 }
 await verifyShareCache(mobile('FileShare'));
 if(process.argv.includes('--self-test')) {
-  await assert.rejects(verifyShareCache(mobile('FileShare').replace('if (!current()) return false;\n    const record','const record')), assert.AssertionError);
+  await assert.rejects(verifyShareCache(mobile('FileShare').replace('if (!current()) return false;\n    if (preview)','if (preview)')), assert.AssertionError);
 }
 
 async function verify(source, adapter) {

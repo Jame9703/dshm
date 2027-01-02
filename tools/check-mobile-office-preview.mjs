@@ -34,7 +34,7 @@ const files = {
 };
 async function verify(code) {
   const helpers = read('OfficeArchive').split('export function localName')[1];
-  const joined = read('HtmlImage')+'\nfunction localName'+helpers+'\n'+code;
+  const joined = read('WorkbookFormat')+'\n'+read('HtmlImage')+'\nfunction localName'+helpers+'\n'+code;
   const ts = joined.replace(/^import .*$/gm,'').replaceAll('export ','');
   let parts = structuredClone(files);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -133,6 +133,12 @@ async function verify(code) {
   parts[rels] = links('/word/charts/chart1.xml');
   parts['word/charts/chart1.xml'] = chart;
   assert.equal((await officeBlocks(null,false)).at(-1).title,'Orders');
+  const cached = node('c:numCache',{},node('c:formatCode',{}, {_text:'0.0%'}),
+    point(0,'-0.125'),point(1,'0'),point(2,'0.375'));
+  series._elements[2] = node('c:val',{},node('c:numRef',{},cached));
+  const rates = structuredClone((await officeBlocks(null,false)).at(-1));
+  assert.deepEqual(rates.columns,['East · June    -12.5%','East · 2    0.0%','East · August    37.5%']);
+  assert.deepEqual(rates.bars.map(b=>[b.start,b.width]),[[0,25],[25,0],[25,75]]);
   parts[rels]._elements[0]._attributes.TargetMode = 'External';
   assert.equal((await officeBlocks(null,false)).at(-1).bars,undefined);
   parts['ppt/slides/_rels/three.xml.rels'] = links('../../charts/chart1.xml');

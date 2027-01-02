@@ -1,3 +1,4 @@
+import { workbookDisplay } from './MobileWorkbookFormat';
 import { embeddedImageRatio } from './MobileHtmlImage';
 import { taskpool, util } from '@kit.ArkTS';
 import { getArray } from 'connection';
@@ -101,8 +102,15 @@ function chartLabel(tx?: Object): string {
   return (label || valueOfNode(children(tx, 'v')[0]) || chartPoints(tx).get(0) || '').slice(0, 256);
 }
 
+function chartFormat(container?: Object): string {
+  const cache = children(children(container, 'numRef')[0], 'numCache')[0] || children(container, 'numLit')[0];
+  return valueOfNode(children(cache, 'formatCode')[0]).trim();
+}
+
 function chartBlock(root: Object, number: number): OfficeBlock | undefined {
   const chart = children(root, 'chart')[0];
+  const epoch = children(root, 'date1904')[0];
+  const use1904 = !!epoch && !['0', 'false'].includes(attribute(epoch, 'val'));
   const title = chartLabel(children(children(chart, 'title')[0], 'tx')[0]);
   const area = children(chart, 'plotArea')[0];
   if (!area) { return undefined; }
@@ -115,8 +123,12 @@ function chartBlock(root: Object, number: number): OfficeBlock | undefined {
   for (const plot of descendants(area, 0)) {
     for (const item of children(plot, 'ser')) {
       const name = chartLabel(children(item, 'tx')[0]);
-      const cats = chartPoints(children(item, 'cat')[0] || children(item, 'xVal')[0]);
-      const data = chartPoints(children(item, 'val')[0] || children(item, 'yVal')[0]);
+      const categorySource = children(item, 'cat')[0] || children(item, 'xVal')[0];
+      const valueSource = children(item, 'val')[0] || children(item, 'yVal')[0];
+      const cats = chartPoints(categorySource);
+      const data = chartPoints(valueSource);
+      const categoryFormat = chartFormat(categorySource);
+      const valueFormat = chartFormat(valueSource);
       const keys: number[] = [];
       data.forEach((_v: string, key: number) => { keys.push(key); });
       keys.sort((a: number, b: number): number => a - b);
@@ -125,8 +137,10 @@ function chartBlock(root: Object, number: number): OfficeBlock | undefined {
         const value = Number(raw);
         if (!Number.isFinite(value)) { continue; }
         if (rows.length >= 128) { return undefined; }
-        const category = cats.get(key) || String(key + 1);
-        rows.push((name ? name + ' · ' : '') + category + '    ' + raw);
+        const label = cats.get(key);
+        const category = label ? workbookDisplay(label, categoryFormat, use1904) : String(key + 1);
+        const display = workbookDisplay(raw, valueFormat, use1904);
+        rows.push((name ? name + ' · ' : '') + category + '    ' + display);
         values.push(value);
         low = Math.min(low, value);
         high = Math.max(high, value);

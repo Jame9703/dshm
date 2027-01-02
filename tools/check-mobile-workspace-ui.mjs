@@ -426,6 +426,7 @@ function checkReaderTools(reader) {
   const methods = ['toolsHas', 'toolsDividerAfter','pageCopyText','reloadAnchor','lineNumber','alignLineOffset','panLines','setLineWrap','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
   let tick;
   const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')), {
+    canIUse: name => name === 'SystemCapability.FileManagement.FilePreview.Core',
     readAnchorInset:()=>7,util:{TextEncoder:class {encodeInto(value){return Buffer.from(value);}}},
     ScrollAlign:{START:0},FileFocusCallback: class {constructor(fn) {return fn;}},
     setTimeout: fn => {tick=fn;return 1;}, clearTimeout: () => {tick=undefined;}
@@ -437,6 +438,11 @@ function checkReaderTools(reader) {
     canRender: () => false, spreadsheet: () => false, canEditOfficeCopy: () => false
   }, patch);
   const base = state();
+  const doc = { onPreviewOriginal: () => {}, page: { ...base.page, name: 'abc.DOCX' } };
+  assert.ok(state(doc).toolsHas('original'));
+  for (const change of [{sent:true},{referenceOnly:true},{searchOnly:true},{onPreviewOriginal:undefined},{page:base.page}]) {
+    assert.equal(state({...doc,...change}).toolsHas('original'),false);
+  }
   assert.ok(base.toolsHas('wrap'));
   for (const patch of [{markdown:true},{table:true},{searchOnly:true},{page:{text:''}}]) {
     assert.equal(state(patch).toolsHas('wrap'), false);
@@ -556,7 +562,7 @@ function checkReaderTools(reader) {
   const header = reader.slice(reader.indexOf('  MinimalHeader() {'), reader.indexOf('  @Builder\n  ToolsPage()'));
   assert.ok(header.includes("Button($r('app.string.mobile_file_more'))"), 'menu button stays available');
   assert.match(header, /Button\(\$r\('app\.string\.mobile_file_more'\)\)[\s\S]*?\.height\(40\)/, 'menu button height');
-  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {"),
+  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {"),
     'menu height estimate counts share');
   assert.ok(header.includes('this.onToolsHeight?.(rows * 53);'), 'menu height estimate keeps row unit');
   const tools = reader.slice(reader.indexOf('  ToolsPage() {'), reader.indexOf('  @Builder\n  ReaderPage()'));
@@ -574,7 +580,7 @@ function checkReaderTools(reader) {
     reader.includes('.margin({ left: 56, right: 16 })'), 'tool row and divider metrics');
   assert.ok(tools.includes('.height(\'100%\')') && tools.includes('.onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })'),
     'tool page reports its height');
-  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];"));
+  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];"));
 }
 
 async function checkWorkspaceBrowser(source) {
@@ -2027,9 +2033,9 @@ if (process.argv.includes('--self-test')) {
       "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
     ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
-    ["const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];",
+    ["const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];",
       "const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'save', 'share'];"],
-    ["for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {",
+    ["for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {",
       "for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'save']) {"],
   ]) {
     const mutant = page.replace(from, to);

@@ -673,6 +673,7 @@ export struct MobileFileReader {
   private readerBusy?: () => boolean;
   onSaveFile: () => void = (): void => {};
   onShareFile?: () => void;
+  onPreviewOriginal?: () => void;
   @State private imageFailed: boolean = false;
   @State private pdfControlsPath: string = '';
   @State private officeFindPath: string = '';
@@ -1491,6 +1492,8 @@ export struct MobileFileReader {
     if (kind === 'copyPage') return !this.table && this.page.text.length > 0;
     if (kind === 'render') return this.canRender();
     if (kind === 'sheet') return this.spreadsheet() && this.page.kind !== PreviewKind.BINARY;
+    if (kind === 'original') return !!this.onPreviewOriginal && !this.sent && !this.searchOnly && !this.referenceOnly &&
+      !this.page.note && /\.(docx?|pptx?|xlsx?)$/i.test(this.page.name) && canIUse('SystemCapability.FileManagement.FilePreview.Core');
     if (kind === 'edit') return this.canEditOfficeCopy();
     if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;
     if (kind === 'save') return !this.page.note && !this.referenceOnly && this.pdfControlsPath !== this.page.path;
@@ -1498,7 +1501,7 @@ export struct MobileFileReader {
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1597,7 +1600,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1676,6 +1679,13 @@ export struct MobileFileReader {
                 this.onTools(false);
               })
           }
+        }
+        if (this.toolsHas('original')) {
+          this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_original_preview'), true,
+            this.toolsDividerAfter('original'), (): void => {
+              this.onPreviewOriginal?.();
+              this.onTools(false);
+            })
         }
         if (this.toolsHas('edit')) {
           this.FileToolsRow($r('sys.symbol.square_and_pencil'), $r('app.string.mobile_files_edit_copy'), false,
