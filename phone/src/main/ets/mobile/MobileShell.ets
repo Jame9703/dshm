@@ -24348,14 +24348,12 @@ export struct MobileShell {
     }
     .width(38)
     .height(38)
+    .backgroundColor(Color.Transparent)
+    .border({ width: 1, color: Color.Transparent })
     .stateStyles({
-      normal: {
-        .backgroundColor(Color.Transparent)
-        .border({ width: 0.5, color: Color.Transparent })
-      },
       pressed: {
-        .backgroundColor(Light.GLASS_FILL)
-        .border({ width: 0.5, color: Light.GLASS_BORDER })
+        .backgroundColor(Light.PRESS_BG)
+        .border({ width: 1, color: Light.CONTROL_BORDER })
       }
     })
     .enabled(this.dictationActive() || (!this.realtimeStarting && !this.realtimeInline && !this.attachBusy && !this.sending && !this.connectBusy))
@@ -24636,14 +24634,12 @@ export struct MobileShell {
           }
           .width(38)
           .height(38)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: Color.Transparent })
           .stateStyles({
-            normal: {
-              .backgroundColor(Color.Transparent)
-              .border({ width: 0.5, color: Color.Transparent })
-            },
             pressed: {
-              .backgroundColor(Light.GLASS_FILL)
-              .border({ width: 0.5, color: Light.GLASS_BORDER })
+              .backgroundColor(Light.PRESS_BG)
+              .border({ width: 1, color: Light.CONTROL_BORDER })
             }
           })
           .focusOnTouch(false)
@@ -24660,14 +24656,12 @@ export struct MobileShell {
           }
           .width(38)
           .height(38)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: Color.Transparent })
           .stateStyles({
-            normal: {
-              .backgroundColor(Color.Transparent)
-              .border({ width: 0.5, color: Color.Transparent })
-            },
             pressed: {
-              .backgroundColor(Light.GLASS_FILL)
-              .border({ width: 0.5, color: Light.GLASS_BORDER })
+              .backgroundColor(Light.PRESS_BG)
+              .border({ width: 1, color: Light.CONTROL_BORDER })
             }
           })
           .focusOnTouch(false)
@@ -24698,14 +24692,12 @@ export struct MobileShell {
           .accessibilityText(this.conversationModelLabel())
           .padding({ left: 10, right: 9 })
           .borderRadius(18)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: Color.Transparent })
           .stateStyles({
-            normal: {
-              .backgroundColor(Color.Transparent)
-              .border({ width: 0.5, color: Color.Transparent })
-            },
             pressed: {
-              .backgroundColor(Light.GLASS_FILL)
-              .border({ width: 0.5, color: Light.GLASS_BORDER })
+              .backgroundColor(Light.PRESS_BG)
+              .border({ width: 1, color: Light.CONTROL_BORDER })
             }
           })
           .focusOnTouch(false)
