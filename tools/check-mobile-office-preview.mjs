@@ -179,6 +179,51 @@ async function verifyExtraction(view) {
     assert.equal(await extract(original,'a.doc'),'');
   }
 }
+function verifyIllustration(reader, page) {
+  const methods = (src, names) => names.map(name => {
+    const start = src.indexOf('  private ' + name + '(');
+    assert.ok(start >= 0, name);
+    return src.slice(start, src.indexOf('\n  }',start)+4);
+  }).join('\n');
+  const test = runInNewContext(stripTypeScriptTypes('new class {\n'+
+    methods(reader,['openIllustration','showingIllustration','picturePageChanged'])+'\n'+
+    methods(page,['officePictureNavigator'])+'\n}'));
+  const file = {path:'one.docx'};
+  Object.assign(test,{live:true,page:file,snap:{filePreview:file},hub:{snapshot:()=>({filePreview:file})},
+    sheet:'files',featureSheetVisible:true,fileOpenTicket:3,office:()=>true, panelPage:'',picturePage:'',
+    draftWriter:()=>text=>!!text,messageSessionCurrent:()=>true});
+  const navigate = test.officePictureNavigator(false);
+  test.onPicturePage = navigate;
+  test.openIllustration(file.path,'https://example.invalid/sample.png');
+  assert.equal(test.panelPage,'');
+  const src='data:image/png;base64,AA==';
+  test.openIllustration('other.docx',src);
+  assert.equal(test.panelPage,'');
+  test.openIllustration(file.path,src);
+  assert.equal(test.panelPage,'officePicture');
+  test.picturePage=test.panelPage;
+  assert.ok(test.showingIllustration());
+  navigate('officeOcr');
+  assert.equal(test.panelPage,'officeOcr');
+  test.fileOpenTicket++;
+  navigate('officePicture');
+  assert.equal(test.panelPage,'officeOcr','stale viewer must not navigate');
+  test.picturePage='';
+  test.picturePageChanged();
+  assert.equal(test.illustration,'');
+  assert.equal(test.insertIllustrationText,undefined);
+  test.sentDocument={};
+  test.sheet='sentDocument';
+  test.panelPage='';
+  const sent = test.officePictureNavigator(true);
+  sent('officePicture');
+  assert.equal(test.panelPage,'officePicture');
+  test.sentDocument={};
+  sent('officeOcr');
+  assert.equal(test.panelPage,'officePicture');
+}
+verifyIllustration(workspace,shell);
+
 function wiring(view) {
   const part = workspace.split('MobileOfficePreview({')[1].split('MobilePdfPreview({')[0];
   assert.ok(part.includes('this.draftWriter(path)') && part.includes('this.readDocument(path)'));
@@ -189,6 +234,8 @@ function wiring(view) {
   for (const token of ['return await officeBlocks','taskpool.cancel','this.alive','LazyForEach(this.source',
     'maskedDisplay(block.text)','ForEach(block.columns','maskedDisplay(value)','this.insert(text)','actionButtonMaterial(accentTint())']) assert.ok(view.includes(token));
   assert.ok(view.includes('Image(picture.source)') && view.includes('!block.title && !block.pictures'));
+  assert.ok(view.includes('this.onPicture?.(picture.source)') && part.includes('this.openIllustration(path, source)'));
+  assert.ok(workspace.includes("this.picturePage !== 'officeOcr'") && workspace.includes('this.insertIllustrationText?.(text)'));
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
 }
 wiring(panel);
@@ -197,6 +244,7 @@ await verify(logic);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(verifyExtraction(panel.replace('new Uint8Array(data)', 'data')),assert.AssertionError);
   assert.throws(()=>wiring(panel.replace('this.insert(text)','')));
+  assert.throws(()=>verifyIllustration(workspace,shell.replace('ticket !== this.fileOpenTicket ||\n        this.snap.filePreview !== file','false ||\n        this.snap.filePreview !== file')),assert.AssertionError);
   for (const [a,b] of [["mode && mode !== 'Internal'",'false'],["output.attach(slide.ids, path);",''],["attribute(rel, 'TargetMode') === 'External'",'false'], ['keys.sort((a: number, b: number): number => a - b)', 'keys.sort((a: number, b: number): number => b - a)'],['selected.slice().sort((a: number, b: number): number => a - b)', 'selected.slice()'],
     ["['0','false'].includes(attribute(source, 'show'))",'false']]) {
     await assert.rejects(verify(logic.replace(a,b)),assert.AssertionError);

@@ -9812,6 +9812,10 @@ export struct MobileShell {
       const path = this.officeView?.target.path ?? '';
       return maskedDisplay(path.substring(path.lastIndexOf('/') + 1));
     }
+    if (this.sheet === 'files' || this.sheet === 'sentDocument') {
+      if (this.panelPage === 'officePicture') { return localized(getContext(this), $r('app.string.mobile_office_picture')); }
+      if (this.panelPage === 'officeOcr') { return localized(getContext(this), $r('app.string.mobile_image_ocr_extract')); }
+    }
     if (this.sheet === 'sentDocument') {
       if (this.panelPage === 'sentDocumentOcr') {
         return localized(getContext(this), $r('app.string.mobile_image_ocr_extract'));
@@ -10206,6 +10210,11 @@ export struct MobileShell {
 
   /** 面板子页逐级返回：编辑/记录回详情，详情/新建/更多回主页面；无子页时交回原有流程。 */
   private panelBackStep(): boolean {
+    if ((this.sheet === 'files' || this.sheet === 'sentDocument') &&
+      (this.panelPage === 'officePicture' || this.panelPage === 'officeOcr')) {
+      this.panelPage = this.panelPage === 'officeOcr' ? 'officePicture' : '';
+      return true;
+    }
     if (this.sheet === 'executionTrace' && this.panelPage === 'traceDetail') {
       this.panelPage = '';
       return true;
@@ -12943,6 +12952,25 @@ export struct MobileShell {
       this.appForegroundActive && this.fileOpenTicket === ticket && !page.note && !!page.imageSource &&
       page.kind === PreviewKind.IMAGE && this.snap.filePreview === page && this.hub.snapshot().filePreview === page &&
       this.messageSessionCurrent(this.filesOwner, this.filesGeneration);
+  }
+
+  private officePictureNavigator(sent: boolean): (page: string) => void {
+    const item = this.sentDocument;
+    const file = this.snap.filePreview;
+    const ticket = this.fileOpenTicket;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    return (page: string): void => {
+      if (!this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible ||
+        (page !== 'officePicture' && page !== 'officeOcr' && page !== '') ||
+        (this.panelPage && this.panelPage !== 'officePicture' && this.panelPage !== 'officeOcr')) { return; }
+      if (sent) {
+        if (!item || this.sheet !== 'sentDocument' || this.sentDocument !== item) { return; }
+      } else if (!file || this.sheet !== 'files' || ticket !== this.fileOpenTicket ||
+        this.snap.filePreview !== file || this.hub.snapshot().filePreview !== file ||
+        !this.messageSessionCurrent(owner, generation)) { return; }
+      this.panelPage = page;
+    };
   }
 
   private workspaceImageOcr(page: FilePreview): (open: boolean) => void {
@@ -28836,7 +28864,7 @@ export struct MobileShell {
         .visibility(this.snap.filePreview === undefined ? Visibility.Visible : Visibility.Hidden)
       if (this.snap.filePreview !== undefined) {
         Column({ space: 4 }) {
-          if (this.panelPage !== 'fileTools' && this.workspaceAttachHint()) {
+          if (!this.panelPage && this.workspaceAttachHint()) {
             Text($r('app.string.mobile_workspace_attach_hint'))
               .fontSize(12)
               .lineHeight(17)
@@ -28855,6 +28883,7 @@ export struct MobileShell {
                 loadPicture: this.documentPictureLoader(this.snap.filePreview),
                 onFileLink: this.documentLinkHandler(this.snap.filePreview),
                 pdfOwner: JSON.stringify(['workspace', this.composerKey, this.messageWorkspace]),
+                picturePage: this.panelPage, onPicturePage: this.officePictureNavigator(false),
                 toolsOpen: this.panelPage === 'fileTools',
                 imageOcrOpen: this.panelPage === 'fileOcr',
                 onImageOcrChange: this.workspaceImageOcr(this.snap.filePreview),
@@ -34499,6 +34528,7 @@ export struct MobileShell {
           document: this.sentDocument, busy: this.attachBusy || this.homeAttachBusy || this.sending,
           readOnly: !this.sentDocument.home && (this.snap.subagentReadOnly || !!this.snap.subagentParentId ||
             this.archiveBlockStateFor(this.snap) !== 0),
+          picturePage: this.panelPage, onPicturePage: this.officePictureNavigator(true),
           ocrOpen: this.panelPage === 'sentDocumentOcr',
           onOcrChange: this.sentDocumentOcr(),
           bodyFamily: this.chatTextFamily, codeFamily: this.chatCodeFamily

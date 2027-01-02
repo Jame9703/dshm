@@ -69,6 +69,8 @@ export struct MobileSentDocument {
   @Prop busy: boolean = false;
   @Prop readOnly: boolean = false;
   @Prop ocrOpen: boolean = false;
+  @Prop picturePage: string = '';
+  onPicturePage?: (page: string) => void;
   onOcrChange: (open: boolean) => void = (_open: boolean): void => {};
   @Prop bodyFamily: string = '';
   @Prop codeFamily: string = 'monospace';
@@ -390,6 +392,8 @@ export struct MobileSentDocument {
             .fontSize(13).fontColor(Light.TEXT_SECONDARY).width('100%').padding({ left: 14, right: 14 })
         }
         MobileFileReader({
+          picturePage: this.picturePage, onPicturePage: this.onPicturePage,
+          allowDraftOcr: this.document.draft === true && !this.readOnly,
           pdfOwner: this.document.pdfOwner ?? '',
           onPageRequest: (line: number): void => { this.turnPage(line); },
           fullSearchAvailable: this.ranges.length > 0,

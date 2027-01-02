@@ -23,6 +23,7 @@ export struct MobileHistoryImage {
   @Prop actionBusy: boolean = false;
   @Prop readOnly: boolean = false;
   @Prop previewOnly: boolean = false;
+  @Prop illustrationOnly: boolean = false;
   @Prop @Watch('onOcrOpenChanged') ocrOpen: boolean = false;
   onOcrChange?: (open: boolean) => void;
   onDecodeFailed: () => void = (): void => {};
@@ -605,34 +606,36 @@ export struct MobileHistoryImage {
             .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
             .systemMaterial(actionButtonMaterial(neutralTint()))
             .onClick((): void => { this.toggleZoom(); })
-            Button() {
-              Text($r('app.string.mobile_image_action_copy'))
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(neutralText())
-                .maxLines(1)
+            if (!this.illustrationOnly) {
+              Button() {
+                Text($r('app.string.mobile_image_action_copy'))
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(neutralText())
+                  .maxLines(1)
+              }
+              .height(44)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(!this.actionBusy)
+              .accessibilityText($r('app.string.mobile_image_action_copy_a11y'))
+              .onClick((): void => { this.requestImageAction('copy'); })
+              Button() {
+                Text($r('app.string.mobile_image_action_save'))
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(neutralText())
+                  .maxLines(1)
+              }
+              .height(44)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
+              .systemMaterial(actionButtonMaterial(neutralTint()))
+              .enabled(!this.actionBusy)
+              .accessibilityText($r('app.string.mobile_image_action_save_a11y'))
+              .onClick((): void => { this.requestImageAction('save'); })
             }
-            .height(44)
-            .padding({ left: 12, right: 12 })
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
-            .systemMaterial(actionButtonMaterial(neutralTint()))
-            .enabled(!this.actionBusy)
-            .accessibilityText($r('app.string.mobile_image_action_copy_a11y'))
-            .onClick((): void => { this.requestImageAction('copy'); })
-            Button() {
-              Text($r('app.string.mobile_image_action_save'))
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(neutralText())
-                .maxLines(1)
-            }
-            .height(44)
-            .padding({ left: 12, right: 12 })
-            .backgroundColor(this.materialSupported ? Color.Transparent : Light.SURFACE_ALT)
-            .systemMaterial(actionButtonMaterial(neutralTint()))
-            .enabled(!this.actionBusy)
-            .accessibilityText($r('app.string.mobile_image_action_save_a11y'))
-            .onClick((): void => { this.requestImageAction('save'); })
             Button() {
               Text($r('app.string.mobile_image_ocr_extract'))
                 .fontSize(15)

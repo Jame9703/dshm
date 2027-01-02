@@ -724,6 +724,11 @@ export struct MobileFileReader {
   @State private imageFailed: boolean = false;
   @State private pdfControlsPath: string = '';
   @State private officeFindPath: string = '';
+  @Prop @Watch('picturePageChanged') picturePage: string = '';
+  onPicturePage?: (page: string) => void;
+  @Prop allowDraftOcr: boolean = false;
+  @State private illustration: string = '';
+  private insertIllustrationText?: (text: string) => boolean;
   @State private materialSupported: boolean = false;
   onAttachFile: () => void = (): void => {};
   @Prop attaching: boolean = false;
@@ -838,6 +843,26 @@ export struct MobileFileReader {
     return (text: string): boolean => write(path, text);
   }
 
+  private picturePageChanged(): void {
+    if (this.picturePage !== 'officePicture' && this.picturePage !== 'officeOcr') {
+      this.illustration = '';
+      this.insertIllustrationText = undefined;
+    }
+  }
+
+  private openIllustration(path: string, source: string): void {
+    if (!this.live || this.loading || this.attaching || !this.onPicturePage || this.picturePage ||
+      this.referenceOnly || this.searchOnly || this.page.path !== path || !this.office() ||
+      !/^data:image\/(png|jpeg);base64,/.test(source)) { return; }
+    this.insertIllustrationText = this.draftWriter(path);
+    this.illustration = source;
+    this.onPicturePage('officePicture');
+  }
+
+  private showingIllustration(): boolean {
+    return !!this.illustration && (this.picturePage === 'officePicture' || this.picturePage === 'officeOcr');
+  }
+
   private office(): boolean {
     return !this.page.note && this.page.kind === PreviewKind.BINARY && /\.(docx?|pptx?)$/i.test(this.page.name);
   }
@@ -901,7 +926,8 @@ export struct MobileFileReader {
 
   private applyFileChange(epoch: number): void {
     if (!this.live || epoch !== this.watchEpoch || !this.monitorVisible || !this.autoRefresh) { return; }
-    if (this.toolsOpen || this.loading || this.attaching || this.finding || this.copyingMatches ||
+    if (this.toolsOpen || this.picturePage === 'officePicture' || this.picturePage === 'officeOcr' ||
+      this.loading || this.attaching || this.finding || this.copyingMatches ||
       this.imageOcrOpen || this.pdfControlsPath === this.page.path || this.officeFindPath === this.page.path ||
       this.readerBusy?.()) {
       this.reloadTimer = setTimeout((): void => { this.applyFileChange(epoch); }, 600);
@@ -1893,6 +1919,7 @@ export struct MobileFileReader {
       } else if (this.office()) {
         ForEach([this.page.path], (path: string) => {
           MobileOfficePreview({
+            onPicture: (source: string): void => { this.openIllustration(path, source); },
             readAnchor: this.readAnchor,
             bindAnchor: (read: () => MobileReadAnchor | undefined): void => { this.currentAnchor = read; },
             bindBusy: (read: () => boolean): void => { this.readerBusy = read; },
@@ -2092,7 +2119,30 @@ export struct MobileFileReader {
       .opacity(this.fileToolsEnabled() && this.toolsOpen ? 0 : 1)
       .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
       .hitTestBehavior(this.fileToolsEnabled() && this.toolsOpen ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
-      .enabled(!(this.fileToolsEnabled() && this.toolsOpen))
+      .enabled(!this.showingIllustration() && !(this.fileToolsEnabled() && this.toolsOpen))
+      .visibility(this.showingIllustration() ? Visibility.Hidden : Visibility.Visible)
+      if (this.showingIllustration()) {
+        MobileHistoryImage({
+          source: this.illustration,
+          illustrationOnly: true,
+          readOnly: this.referenceOnly || (this.readOnly && !this.allowDraftOcr),
+          ocrOpen: this.picturePage === 'officeOcr',
+          onOcrChange: (open: boolean): void => {
+            if (this.live && this.showingIllustration()) {
+              this.onPicturePage?.(open ? 'officeOcr' : 'officePicture');
+            }
+          },
+          onInsertText: (text: string): boolean => {
+            if (!this.live || this.referenceOnly || (this.readOnly && !this.allowDraftOcr) ||
+              this.attaching || this.picturePage !== 'officeOcr') { return false; }
+            return this.insertIllustrationText?.(text) ?? false;
+          },
+          onDecodeFailed: (): void => { if (this.live && this.showingIllustration()) { this.onPicturePage?.(''); } }
+        })
+          .width('100%').height('100%')
+          .padding({ left: 14, right: 14, bottom: 12 })
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 24 })))
+      }
       if (this.fileToolsEnabled()) {
         Column() {
           this.ToolsPage()

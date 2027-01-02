@@ -145,6 +145,7 @@ export struct MobileOfficePreview {
   onFinding: (finding: boolean) => void = (_finding: boolean): void => {};
   @Prop legacy: boolean = false;
   @Prop byteSize: number = 0;
+  onPicture?: (source: string) => void;
   read: () => Promise<Uint8Array | undefined> = async (): Promise<Uint8Array | undefined> => undefined;
   insert: (text: string) => boolean = (_text: string): boolean => false;
   @State private phase: string = 'loading';
@@ -624,6 +625,11 @@ export struct MobileOfficePreview {
             Image(picture.source).width('100%').aspectRatio(Math.max(0.72, picture.ratio))
               .objectFit(ImageFit.Contain).borderRadius(8).draggable(false)
               .accessibilityText($r('app.string.mobile_office_picture'))
+              .onClick((): void => {
+                if (this.alive && this.phase === 'ready' && this.blocks[index] === block) {
+                  this.onPicture?.(picture.source);
+                }
+              })
           }, (_picture: OfficePicture, index: number): string => String(index))
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
