@@ -1,8 +1,15 @@
-import { taskpool } from '@kit.ArkTS';
+import { embeddedImageRatio } from './MobileHtmlImage';
+import { taskpool, util } from '@kit.ArkTS';
 import { getArray } from 'connection';
 import { OfficeArchive, attribute, children, localName, valueOfNode } from './MobileOfficeArchive';
 
+export interface OfficePicture {
+  source: string;
+  ratio: number;
+}
+
 export interface OfficeBlock {
+  pictures?: OfficePicture[];
   kind: string;
   title: string;
   text: string;
@@ -19,11 +26,24 @@ function descendants(node: Object, depth: number): Object[] {
   return getArray(node, '_elements') ?? [];
 }
 
-function textRuns(node: Object, depth: number): string {
+function collectDrawing(node: Object, ids: string[], depth: number): void {
+  if (ids.length >= 32 || depth > 24) { return; }
+  const tag = localName(node);
+  if (tag === 'blip' || tag === 'imagedata') {
+    const key = tag === 'blip' ? 'embed' : 'id';
+    const id = attribute(node, 'r:' + key) || attribute(node, key);
+    if (id) { ids.push(id); }
+    return;
+  }
+  for (const child of descendants(node, depth)) { collectDrawing(child, ids, depth + 1); }
+}
+
+function textRuns(node: Object, depth: number, ids?: string[]): string {
   let text = '';
   for (const item of descendants(node, depth)) {
     const tag = localName(item);
-    if (tag === 't') { text += valueOfNode(item); }
+    if (ids && (tag === 'drawing' || tag === 'pict')) { collectDrawing(item, ids, 0); }
+    else if (tag === 't') { text += valueOfNode(item); }
     else if (tag === 'tab') { text += '\t'; }
     else if (tag === 'br' || tag === 'cr') { text += '\n'; }
     else if (tag === 'r' || tag === 'hyperlink' || tag === 'sdt' || tag === 'sdtContent' ||
@@ -31,22 +51,101 @@ function textRuns(node: Object, depth: number): string {
       const props = children(item, 'rPr')[0];
       const hidden = children(props, 'vanish')[0];
       if (hidden && !['0', 'false', 'off'].includes(wordAttribute(hidden, 'val'))) { continue; }
-      text += textRuns(item, depth + 1);
+      text += textRuns(item, depth + 1, ids);
     }
   }
   return text;
 }
 
-function tableColumns(row: Object): string[] {
+function tableColumns(row: Object, ids?: string[]): string[] {
   const columns: string[] = [];
   for (const cell of children(row, 'tc')) {
     const paragraphs = children(cell, 'p').concat(children(children(cell, 'txBody')[0], 'p'));
-    columns.push(paragraphs.map((p: Object): string => textRuns(p, 0)).join('\n').trim());
+    columns.push(paragraphs.map((p: Object): string => textRuns(p, 0, ids)).join('\n').trim());
   }
   return columns;
 }
 
+interface PictureGroup {
+  block: OfficeBlock;
+  ids: string[];
+  part: string;
+}
+
+// Resolve only explicit embeds once all text has been parsed. Optional media must
+// never consume the archive budget needed by later slides or text extraction.
 class Blocks {
+  private groups: PictureGroup[] = [];
+  private attempts: number = 0;
+
+  attach(ids: string[], part: string): void {
+    if (!ids.length || this.groups.length >= 128) { return; }
+    this.groups.push({ block: this.values[this.values.length - 1], ids: ids, part: part });
+  }
+
+  private async images(archive: OfficeArchive, part: string): Promise<Map<string, string>> {
+    const targets = new Map<string, string>();
+    const split = part.lastIndexOf('/') + 1;
+    const path = part.slice(0, split) + '_rels/' + part.slice(split) + '.rels';
+    if (!archive.has(path)) { return targets; }
+    const rels = await archive.part(path, 'Relationships');
+    for (const rel of children(rels, 'Relationship')) {
+      const mode = attribute(rel, 'TargetMode');
+      if ((mode && mode !== 'Internal') || !attribute(rel, 'Type').endsWith('/image')) { continue; }
+      const target = attribute(rel, 'Target');
+      const word = part.startsWith('word/');
+      const root = word ? 'word/' : 'ppt/';
+      const relative = word ? 'media/' : '../media/';
+      const prefix = '/' + root + 'media/';
+      const name = target.startsWith(prefix) ? target.slice(prefix.length) :
+        (target.startsWith(relative) ? target.slice(relative.length) : '');
+      const id = attribute(rel, 'Id');
+      if (id && /^[^\\/:?%#\x00-\x1f]+\.(png|jpe?g)$/i.test(name)) {
+        targets.set(id, root + 'media/' + name);
+      }
+    }
+    return targets;
+  }
+
+  async resolve(archive: OfficeArchive): Promise<void> {
+    let previous = '';
+    let paths = new Map<string, string>();
+    let remaining = 6291456;
+    const cache = new Map<string, OfficePicture>();
+    for (const group of this.groups) {
+      if (taskpool.Task.isCanceled() || this.attempts >= 64 || remaining <= 0) { break; }
+      if (group.part !== previous) {
+        previous = group.part;
+        try { paths = await this.images(archive, group.part); }
+        catch (_err) { paths = new Map<string, string>(); }
+      }
+      const pictures: OfficePicture[] = [];
+      for (const id of group.ids) {
+        const path = paths.get(id);
+        if (!path || !archive.has(path)) { continue; }
+        if (++this.attempts > 64 || taskpool.Task.isCanceled()) { break; }
+        try {
+          let picture = cache.get(path);
+          if (!picture) {
+            const bytes = await archive.picture(path);
+            if (!bytes || bytes.length > remaining) { continue; }
+            const png = /\.png$/i.test(path);
+            const ratio = embeddedImageRatio(bytes, png);
+            if (!ratio) { continue; }
+            const data = new util.Base64Helper().encodeToStringSync(bytes);
+            picture = { source: (png ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + data, ratio: ratio };
+            cache.set(path, picture);
+          }
+          const size = picture.source.length;
+          if (size > remaining) { continue; }
+          remaining -= size;
+          pictures.push(picture);
+        } catch (_err) { /* A broken picture must not hide adjacent text. */ }
+      }
+      if (pictures.length) { group.block.pictures = pictures; }
+    }
+  }
+
   values: OfficeBlock[] = [];
   private count: number = 0;
 
@@ -63,8 +162,9 @@ function readWordBody(node: Object, headings: Set<string>, output: Blocks, depth
   for (const block of descendants(node, depth)) {
     const tag = localName(block);
     if (tag === 'p') {
-      const text = textRuns(block, 0).trim();
-      if (!text) { continue; }
+      const ids: string[] = [];
+      const text = textRuns(block, 0, ids).trim();
+      if (!text && !ids.length) { continue; }
       const props = children(block, 'pPr')[0];
       const style = children(props, 'pStyle')[0];
       const outline = children(props, 'outlineLvl')[0];
@@ -75,11 +175,16 @@ function readWordBody(node: Object, headings: Set<string>, output: Blocks, depth
       } else {
         output.add('paragraph', '', text);
       }
+      output.attach(ids, 'word/document.xml');
     } else if (tag === 'tbl') {
       for (const row of children(block, 'tr')) {
-        const columns = tableColumns(row);
+        const ids: string[] = [];
+        const columns = tableColumns(row, ids);
         const line = columns.join('\t');
-        if (line.trim()) { output.add('row', '', line, 0, columns.length <= 4 ? columns : undefined); }
+        if (line.trim() || ids.length) {
+          output.add('row', '', line.trim() ? line : '', 0, line.trim() && columns.length <= 4 ? columns : undefined);
+          output.attach(ids, 'word/document.xml');
+        }
       }
     } else if (tag === 'sdt' || tag === 'sdtContent' || tag === 'ins' || tag === 'customXml') {
       readWordBody(block, headings, output, depth + 1);
@@ -106,6 +211,7 @@ async function word(archive: OfficeArchive, output: Blocks): Promise<void> {
 }
 
 class Slide {
+  ids: string[] = [];
   title: string = '';
   lines: string[] = [];
 
@@ -114,6 +220,10 @@ class Slide {
       const kind = localName(shape);
       if (kind === 'grpSp') {
         this.shapes(shape, depth + 1);
+      } else if (kind === 'pic') {
+        const props = children(children(shape, 'nvPicPr')[0], 'cNvPr')[0];
+        if (props && ['1', 'true'].includes(attribute(props, 'hidden'))) { continue; }
+        collectDrawing(shape, this.ids, 0);
       } else if (kind === 'sp') {
         const nv = children(shape, 'nvSpPr')[0];
         const settings = children(nv, 'cNvPr')[0];
@@ -165,15 +275,17 @@ async function presentation(archive: OfficeArchive, output: Blocks): Promise<voi
     const slide = new Slide();
     slide.shapes(tree, 0);
     output.add('slide', slide.title, slide.lines.join('\n'), i + 1);
+    output.attach(slide.ids, path);
   }
 }
 
-export async function officeBlocks(bytes: Uint8Array, slides: boolean): Promise<OfficeBlock[] | string> {
+export async function officeBlocks(bytes: Uint8Array, slides: boolean, pictures: boolean = true): Promise<OfficeBlock[] | string> {
   try {
     const archive = new OfficeArchive(bytes);
     const result = new Blocks();
     if (slides) { await presentation(archive, result); }
     else { await word(archive, result); }
+    if (pictures) { await result.resolve(archive); }
     return result.values.length ? result.values : 'empty';
   } catch (err) {
     return err instanceof Error && err.message === 'limit' ? 'limit' : 'failed';

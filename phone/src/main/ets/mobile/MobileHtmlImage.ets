@@ -39,7 +39,7 @@ function chunkType(bytes: Uint8Array, pos: number): string {
     String.fromCharCode(bytes[pos + 2]) + String.fromCharCode(bytes[pos + 3]);
 }
 
-function pngPixels(bytes: Uint8Array): number {
+function pngPixels(bytes: Uint8Array, dimensions?: number[]): number {
   const sig: number[] = [137, 80, 78, 71, 13, 10, 26, 10];
   if (bytes.length < 33) return 0;
   for (let i: number = 0; i < 8; i++) {
@@ -75,10 +75,12 @@ function pngPixels(bytes: Uint8Array): number {
     }
     pos += 12 + length;
   }
-  return sawIend && pos === bytes.length ? pixelsOf(width, height) : 0;
+  if (!sawIend || pos !== bytes.length) { return 0; }
+  if (dimensions) { dimensions.push(width, height); }
+  return pixelsOf(width, height);
 }
 
-function jpegPixels(bytes: Uint8Array): number {
+function jpegPixels(bytes: Uint8Array, dimensions?: number[]): number {
   const n: number = bytes.length;
   if (n < 4 || bytes[0] !== 0xFF || bytes[1] !== 0xD8 || bytes[2] !== 0xFF) return 0;
   let pos: number = 2;
@@ -127,7 +129,15 @@ function jpegPixels(bytes: Uint8Array): number {
     }
     pos += length;
   }
-  return sawEoi && sawSof && sawSos && pos === n ? pixelsOf(width, height) : 0;
+  if (!sawEoi || !sawSof || !sawSos || pos !== n) { return 0; }
+  if (dimensions) { dimensions.push(width, height); }
+  return pixelsOf(width, height);
+}
+
+export function embeddedImageRatio(bytes: Uint8Array, png: boolean): number {
+  const dimensions: number[] = [];
+  const pixels = png ? pngPixels(bytes, dimensions) : jpegPixels(bytes, dimensions);
+  return pixels > 0 ? dimensions[0] / dimensions[1] : 0;
 }
 
 export function inlineImagePixels(mime: string, base64: string): number {

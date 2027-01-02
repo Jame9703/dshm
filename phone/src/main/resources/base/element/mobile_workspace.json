@@ -536,6 +536,10 @@
       "value": "幻灯片 %d"
     },
     {
+      "name": "mobile_office_picture",
+      "value": "文档插图"
+    },
+    {
       "name": "mobile_office_no_text",
       "value": "未找到可提取的正文"
     },

@@ -34,14 +34,18 @@ const files = {
 };
 async function verify(code) {
   const helpers = read('OfficeArchive').split('export function localName')[1];
-  const joined = 'function localName'+helpers+'\n'+code;
+  const joined = read('HtmlImage')+'\nfunction localName'+helpers+'\n'+code;
   const ts = joined.replace(/^import .*$/gm,'').replaceAll('export ','');
   let parts = structuredClone(files);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const reads = [];
   const {officeBlocks, selectedOfficeText} = runInNewContext(stripTypeScriptTypes(ts)+'\n({officeBlocks,selectedOfficeText})',{
     OfficeArchive: class {
+      async picture(key) { reads.push(key); return parts[key]; }
       has(key) { return Object.hasOwn(parts,key); }
       async part(key) { assert.ok(Object.hasOwn(parts,key)); return parts[key]; }
     },
+    util:{ Base64Helper:class { encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); } }},
     taskpool:{Task:{isCanceled:()=>false}},
     getArray:(v,k)=>v?.[k],getString:(v,k)=>v?.[k],getRecord:(v,k)=>v?.[k]
   });
@@ -56,6 +60,55 @@ async function verify(code) {
   const deck = structuredClone(await officeBlocks(null,true));
   assert.deepEqual(deck.map(x=>x.number),[1,3]);
   assert.equal(selectedOfficeText(deck,[1,0]),'third\ngroup\na\tb\n\nfirst\ngroup\na\tb');
+  const picture = node('p:pic',{},node('p:blipFill',{},node('a:blip',{'r:embed':'rPic'})));
+  const relations = Target => node('Relationships',{},node('Relationship',{Id:'rPic',Target,Type:'internal/image'}));
+  parts['word/media/test.png'] = png;
+  const drawing = node('w:drawing',{},node('a:blip',{embed:'rPic'}));
+  const body = parts['word/document.xml']._elements[0]._elements;
+  body.push(node('w:p',{},node('w:r',{},drawing)), p('after'),
+    node('w:p',{},node('w:r',{},node('w:rPr',{},node('w:vanish')),drawing)));
+  const rels = 'word/_rels/document.xml.rels';
+  parts[rels] = relations('media/test.png');
+  const illustrated = await officeBlocks(null,false);
+  assert.equal(illustrated.length,7);
+  assert.equal(illustrated[5].pictures?.[0]?.source,'data:image/png;base64,'+png.toString('base64'));
+  assert.equal(illustrated[5].pictures?.[0]?.ratio,1);
+  assert.equal(illustrated[6].text,'after');
+  assert.deepEqual(reads,['word/media/test.png']);
+  await officeBlocks(null,false,false);
+  assert.equal(reads.length,1,'extracting draft text skips images');
+  for (const patch of [{TargetMode:'External'},{Target:'media/../test.png'},{Target:'https://example.invalid/media/test.png'},
+    {Target:'/ppt/media/test.png'},{Type:'internal/hyperlink'}]) {
+    parts[rels] = relations('media/test.png');
+    Object.assign(parts[rels]._elements[0]._attributes,patch);
+    assert.equal((await officeBlocks(null,false))[5].pictures,undefined);
+  }
+  assert.equal(reads.length,1);
+  parts[rels] = relations('/word/media/test.png');
+  parts['word/media/test.png'] = png.subarray(0,20);
+  const broken = await officeBlocks(null,false);
+  assert.equal(broken[5].pictures,undefined);
+  assert.equal(broken[6].text,'after');
+  parts['ppt/slides/three.xml']._elements[0]._elements[0]._elements.push(picture);
+  parts['ppt/slides/_rels/three.xml.rels'] = relations('../media/test.png');
+  parts['ppt/media/test.png'] = png;
+  const illustratedDeck = await officeBlocks(null,true);
+  assert.equal(illustratedDeck[0].pictures?.[0]?.ratio,1);
+  assert.equal(illustratedDeck[1].pictures,undefined);
+  assert.equal(reads.at(-1),'ppt/media/test.png');
+  parts['ppt/slides/_rels/three.xml.rels'] = relations('/ppt/media/photo.jpeg');
+  parts['ppt/media/photo.jpeg'] = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==','base64');
+  assert.equal((await officeBlocks(null,true))[0].pictures?.[0]?.source,
+    'data:image/jpeg;base64,'+parts['ppt/media/photo.jpeg'].toString('base64'));
+  const oversize = Buffer.from(png);
+  oversize.writeUInt32BE(8192,16);
+  parts['word/media/test.png'] = oversize;
+  assert.equal((await officeBlocks(null,false))[5].pictures,undefined);
+  parts['word/media/test.png'] = png;
+  for (let i=0;i<90;i++) body.push(node('w:p',{},node('w:r',{},drawing)));
+  const repeated = await officeBlocks(null,false);
+  assert.equal(repeated.filter(block=>block.pictures).length,64);
+  assert.equal(reads.filter(path=>path==='word/media/test.png').length,4,'reuse repeated embeds');
   for (const patch of [{TargetMode:'External'}, {Target:'../outside.xml'}, {Target:'https://example.invalid'}]) {
     parts=structuredClone(files);
     Object.assign(parts['ppt/_rels/presentation.xml.rels']._elements[0]._attributes,patch);
@@ -101,6 +154,7 @@ function wiring(view) {
   assert.ok(view.includes('new taskpool.Task(loadOffice, data, this.slides, this.legacy)'));
   for (const token of ['return await officeBlocks','taskpool.cancel','this.alive','LazyForEach(this.source',
     'maskedDisplay(block.text)','ForEach(block.columns','maskedDisplay(value)','this.insert(text)','actionButtonMaterial(accentTint())']) assert.ok(view.includes(token));
+  assert.ok(view.includes('Image(picture.source)') && view.includes('!block.title && !block.pictures'));
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
 }
 wiring(panel);
@@ -109,7 +163,7 @@ await verify(logic);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(verifyExtraction(panel.replace('new Uint8Array(data)', 'data')),assert.AssertionError);
   assert.throws(()=>wiring(panel.replace('this.insert(text)','')));
-  for (const [a,b] of [["attribute(rel, 'TargetMode') === 'External'",'false'], ['a - b','b - a'],
+  for (const [a,b] of [["mode && mode !== 'Internal'",'false'],["output.attach(slide.ids, path);",''],["attribute(rel, 'TargetMode') === 'External'",'false'], ['a - b','b - a'],
     ["['0','false'].includes(attribute(source, 'show'))",'false']]) {
     await assert.rejects(verify(logic.replace(a,b)),assert.AssertionError);
   }

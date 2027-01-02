@@ -6,7 +6,7 @@ import { taskpool } from '@kit.ArkTS';
 import { FrameCallback } from '@kit.ArkUI';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
 import { officeBlocks, blockText, selectedOfficeText } from './MobileOfficeText';
-import type { OfficeBlock } from './MobileOfficeText';
+import type { OfficeBlock, OfficePicture } from './MobileOfficeText';
 import { RowListDataSource, applyAnchorInset, readAnchorInset } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
 import { Light, accentTint, neutralText, neutralTint } from './MobileTheme';
@@ -42,7 +42,7 @@ class OfficeFrameCallback extends FrameCallback {
 }
 
 @Concurrent
-async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean): Promise<OfficeBlock[] | string> {
+async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean, pictures: boolean = true): Promise<OfficeBlock[] | string> {
   if (legacy) {
     try {
       const blocks: OfficeBlock[] = slides ? legacySlideBlocks(bytes) : legacyWordBlocks(bytes);
@@ -51,7 +51,7 @@ async function loadOffice(bytes: Uint8Array, slides: boolean, legacy: boolean): 
       return err instanceof Error && err.message === 'limit' ? 'limit' : 'failed';
     }
   }
-  return await officeBlocks(bytes, slides);
+  return await officeBlocks(bytes, slides, pictures);
 }
 
 function allOfficeText(blocks: OfficeBlock[]): string {
@@ -70,7 +70,7 @@ export async function draftOfficeText(data: Uint8Array, name: string): Promise<s
     const legacy: boolean = /\.(doc|ppt)$/i.test(name);
     // taskpool 会转移 ArrayBuffer，先复制一份，避免原文件字节失效。
     const copy: Uint8Array = new Uint8Array(data);
-    const task = new taskpool.Task(loadOffice, copy, slides, legacy);
+    const task = new taskpool.Task(loadOffice, copy, slides, legacy, false);
     const result = await taskpool.execute(task);
     if (typeof result === 'string' || !Array.isArray(result) || !result.length) { return ''; }
     return allOfficeText(result);
@@ -251,7 +251,9 @@ export struct MobileOfficePreview {
   }
 
   private async prepareSearchIndex(): Promise<void> {
-    const blocks: OfficeBlock[] = this.blocks;
+    const blocks: OfficeBlock[] = this.blocks.map((block: OfficeBlock): OfficeBlock => {
+      return { kind: block.kind, title: block.title, text: block.text, number: block.number, columns: block.columns };
+    });
     const epoch: number = ++this.lineEpoch;
     const task = new taskpool.Task(officeSearchLines, blocks);
     this.lineTask = task;
@@ -598,8 +600,15 @@ export struct MobileOfficePreview {
           }.width('100%')
         } else if (block.text.length > 0) {
           this.BodyText(maskedDisplay(block.text), index, 1, block.kind === 'row')
-        } else if (!block.title) {
+        } else if (!block.title && !block.pictures) {
           Text($r('app.string.mobile_office_no_text')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+        }
+        if (block.pictures) {
+          ForEach(block.pictures, (picture: OfficePicture) => {
+            Image(picture.source).width('100%').aspectRatio(Math.max(0.72, picture.ratio))
+              .objectFit(ImageFit.Contain).borderRadius(8).draggable(false)
+              .accessibilityText($r('app.string.mobile_office_picture'))
+          }, (_picture: OfficePicture, index: number): string => String(index))
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (blockText(block)) {

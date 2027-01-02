@@ -11,7 +11,7 @@ interface Part {
   crc: number;
 }
 
-// Read only the XML parts referenced by the document. Never extract archive paths
+// Read only the XML and media parts referenced by the document. Never extract archive paths
 // to the filesystem or follow external relationships.
 export class OfficeArchive {
   private parts: Map<string, Part> = new Map<string, Part>();
@@ -88,7 +88,7 @@ export class OfficeArchive {
     return this.parts.has(path.toLowerCase());
   }
 
-  async part(path: string, tag: string): Promise<Object> {
+  private async unpack(path: string): Promise<ArrayBuffer> {
     const part = this.parts.get(path.toLowerCase());
     if (!part || !part.size || (part.method !== 0 && part.method !== 8)) { throw new Error('archive'); }
     this.expanded += part.size;
@@ -101,6 +101,17 @@ export class OfficeArchive {
     if (raw.byteLength !== part.size || (await zlib.createChecksumSync().crc32(0, raw) >>> 0) !== part.crc) {
       throw new Error('archive');
     }
+    return raw;
+  }
+
+  async picture(path: string): Promise<Uint8Array | undefined> {
+    const part = this.parts.get(path.toLowerCase());
+    if (!part || part.size > 2097152 || part.compressed > 2200000) { return undefined; }
+    return new Uint8Array(await this.unpack(path));
+  }
+
+  async part(path: string, tag: string): Promise<Object> {
+    const raw = await this.unpack(path);
     const content = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(raw));
     if (/<!\s*(DOCTYPE|ENTITY)|\x00/i.test(content)) { throw new Error('xml'); }
     let nodes = 0;
