@@ -80,7 +80,7 @@
 
 ## 五、会话、工作区和定时任务
 
-- [ ] **S01 · P1 · 缺入口｜工作区重命名和移除**　Web `WorkspaceDialogs`、`workspace/locales` 有两项操作。原生可选目录和创建登记。移除时应只删除登记，保留磁盘文件与会话，验证会话回到未分组。
+- [ ] **S01 · P1 · 缺入口｜工作区重命名和移除**　Web `WorkspaceDialogs`、`workspace/locales` 有两项操作。原生可选目录和创建登记。移除时应只删除登记，保留磁盘文件与会话，验证会话回到未分组。　【已对齐 2027-01-02：新增 workspace/rename 端点与 SessionHub.renameWorkspace（空白拒绝、重名转达 Host workspace/name-conflict、只更新登记投影）；手机工作区列表每行新增管理菜单，支持重命名（内联输入+保存）与移除登记（二次确认，说明只删登记不删文件与会话；若当前选择则清空选择并刷新注册表/会话，会话回落未分组）；已跑 check-mobile-code-syntax/check-mobile-session-actions/check-mobile-lists/check-mobile-started-sessions 通过（check-mobile-ui 因本 worktree 无 build-profile.json5 无法运行）；待真机验收】
 - [ ] **S02 · P2 · 部分｜会话视图与排序**　Web 有工作区分组、工作区树、单列表、手动排序和最近更新。手机已有分组、折叠和置顶。补等价视图切换和排序持久化，真机检查大列表滚动不回退。
 - [ ] **S03 · P2 · 部分｜归档筛选和批量操作**　手机有普通列表、归档列表、恢复和撤销。对照 Web 的隐藏归档、全部、仅归档和「归档整个工作区的会话」。验证部分失败、撤销范围及只读行为。
 - [ ] **S04 · P1 · 部分｜运行中归档确认**　Web 有将被停止的回合、作业和子智能体清单。手机 `archiveCurrentSession` 等路径直接请求归档，需核实宿主实际拒绝还是停止，并在有影响时先列出对象、获取确认。取消不得修改状态。

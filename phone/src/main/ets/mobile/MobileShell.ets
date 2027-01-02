@@ -1510,6 +1510,8 @@ export struct MobileShell {
   @State private cachedWorkspaceName: string = '';
   @State private workspacePicking: boolean = false;
   @State private workspaceNote: string = '';
+  @State private workspaceRenameId: string = '';
+  @State private workspaceRenameDraft: string = '';
   /** 启动时先从 ArkTS 本地缓存展示的默认值；Host 加载完成后核对并回退到 Host 真值。 */
   @State private cachedModelActive: boolean = false;
   private cachedModelProvider: string = '';
@@ -6926,10 +6928,134 @@ export struct MobileShell {
   private openWorkspaceSheet(): void {
     this.workspaceNote = '';
     this.workspacePicking = false;
+    this.workspaceRenameId = '';
+    this.workspaceRenameDraft = '';
     this.notice = '';
     this.hub.refreshWorkspaceRegistry();
     this.hub.refreshSessions().catch((_err: Object) => {});
     this.showSheet('workspace');
+  }
+
+  /** 工作区行的管理菜单：重命名显示名或移除登记（对应 Web WorkspaceDialogs 的两项操作）。 */
+  private async openWorkspaceRowMenu(row: WorkspaceRow): Promise<void> {
+    if (this.workspacePicking) { return; }
+    const title: string = row.title.length > 0 ? row.title : this.workspaceTitleFor(row.path);
+    const menu: promptAction.ActionMenuOptions = {
+      title: title,
+      buttons: [
+        { text: '重命名工作区', color: Light.TEXT },
+        { text: '移除工作区登记', color: Light.DANGER }
+      ]
+    };
+    let choice: promptAction.ActionMenuResult;
+    try {
+      choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
+    } catch (err) {
+      return;
+    }
+    if (choice.index === 0) {
+      this.startWorkspaceRename(row);
+    } else if (choice.index === 1) {
+      this.confirmRemoveWorkspace(row);
+    }
+  }
+
+  private startWorkspaceRename(row: WorkspaceRow): void {
+    if (this.sheet !== 'workspace' && !(this.sheet === 'new' && this.newSessionPage === 'workspace')) {
+      return;
+    }
+    this.workspaceRenameId = row.id;
+    this.workspaceRenameDraft = row.title.length > 0 ? row.title : workspaceTail(row.path);
+    this.workspaceNote = '';
+  }
+
+  private cancelWorkspaceRename(): void {
+    this.workspaceRenameId = '';
+    this.workspaceRenameDraft = '';
+  }
+
+  private async submitWorkspaceRename(): Promise<void> {
+    if (this.workspacePicking || this.workspaceRenameId.length === 0) { return; }
+    const id: string = this.workspaceRenameId;
+    const name: string = this.workspaceRenameDraft.trim();
+    if (name.length === 0) {
+      this.workspaceNote = '工作区名称不能为空';
+      return;
+    }
+    this.workspacePicking = true;
+    try {
+      const note: ActionNotice = await this.hub.renameWorkspace(id, name);
+      if (note.code === 'workspace.renamed') {
+        if (this.selectedWorkspaceId === id) {
+          this.cachedWorkspaceName = name;
+          this.persistMobileDefaultsCache();
+        }
+        this.workspaceRenameId = '';
+        this.workspaceRenameDraft = '';
+        this.workspaceNote = `已重命名为「${name}」`;
+        this.hub.refreshWorkspaceRegistry();
+      } else {
+        this.workspaceNote = `重命名失败：${note.params['reason'] ?? note.code}`;
+      }
+    } catch (e) {
+      this.workspaceNote = `重命名失败：${(e as Error).message}`;
+    } finally {
+      this.workspacePicking = false;
+    }
+  }
+
+  private confirmRemoveWorkspace(row: WorkspaceRow): void {
+    const title: string = row.title.length > 0 ? row.title : this.workspaceTitleFor(row.path);
+    this.getUIContext().showAlertDialog({
+      title: `移除工作区「${title}」？`,
+      message: '只删除工作区登记：磁盘上的文件不会删除，会话也会保留并回到未分组。',
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      primaryButton: {
+        value: '取消',
+        action: (): void => {
+        }
+      },
+      secondaryButton: {
+        value: '移除登记',
+        action: (): void => {
+          this.removeWorkspaceRegistration(row).catch((_err: Object): void => {});
+        }
+      }
+    });
+  }
+
+  private async removeWorkspaceRegistration(row: WorkspaceRow): Promise<void> {
+    if (this.workspacePicking) { return; }
+    this.workspacePicking = true;
+    this.workspaceNote = `正在移除工作区登记：${row.path}`;
+    try {
+      const note: ActionNotice = await this.hub.deleteWorkspace(row.id);
+      if (note.code !== 'workspace.deleted') {
+        this.workspaceNote = `移除失败：${note.params['reason'] ?? note.code}`;
+        return;
+      }
+      const title: string = row.title.length > 0 ? row.title : this.workspaceTitleFor(row.path);
+      if (this.workspaceRenameId === row.id) {
+        this.workspaceRenameId = '';
+        this.workspaceRenameDraft = '';
+      }
+      if (this.selectedWorkspaceId === row.id) {
+        this.hub.clearWorkspaceSelection();
+        this.hub.setDefaultWorkspace('');
+        this.selectedWorkspaceId = '';
+        this.selectedWorkspacePath = '';
+        this.cachedWorkspaceName = '';
+        this.persistMobileDefaultsCache();
+      }
+      this.workspaceNote = `已移除工作区登记「${title}」，文件与会话均已保留。`;
+      this.hub.refreshWorkspaceRegistry();
+      this.hub.refreshSessions().catch((_err: Object) => {});
+    } catch (e) {
+      this.workspaceNote = `移除失败：${(e as Error).message}`;
+    } finally {
+      this.workspacePicking = false;
+    }
   }
 
   private selectDefaultWorkspace(): void {
@@ -33593,6 +33719,19 @@ export struct MobileShell {
             .borderRadius(11)
             .backgroundColor(Light.ACCENT_BADGE_BG)
         }
+        Button() {
+          SymbolGlyph($r('sys.symbol.ellipsis'))
+            .fontSize(18)
+            .fontColor([Light.TEXT_SECONDARY])
+        }
+        .width(32)
+        .height(32)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('管理工作区')
+        .onClick((): void => {
+          this.openWorkspaceRowMenu(row).catch((_err: Object): void => {});
+        })
       }
       .width('100%')
       .height(64)
@@ -33711,6 +33850,64 @@ export struct MobileShell {
           .borderRadius(RADIUS_TILE)
           .backgroundColor(Light.ACCENT_SOFT_2)
           .alignItems(VerticalAlign.Top)
+        }
+
+        if (this.workspaceRenameId.length > 0) {
+          Column({ space: 10 }) {
+            Text('重命名工作区')
+              .fontSize(13)
+              .fontWeight(600)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+            TextInput({ text: this.workspaceRenameDraft, placeholder: '输入工作区名称' })
+              .height(46)
+              .width('100%')
+              .fontSize(15)
+              .fontColor(Light.TEXT)
+              .placeholderColor(Light.TEXT_TERTIARY)
+              .backgroundColor(Light.PRESS_BG)
+              .enterKeyType(EnterKeyType.Done)
+              .onChange((text: string): void => { this.workspaceRenameDraft = text; })
+              .onSubmit((): void => {
+                this.submitWorkspaceRename().catch((_err: Object): void => {});
+              })
+            Row({ space: 10 }) {
+              Button() {
+                Text('取消')
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(Light.TEXT)
+              }
+              .height(40)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(Light.PRESS_BG)
+              .enabled(!this.workspacePicking)
+              .onClick((): void => {
+                this.cancelWorkspaceRename();
+              })
+              Button() {
+                Text('保存名称')
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(Color.White)
+              }
+              .height(40)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(Light.ACCENT)
+              .enabled(!this.workspacePicking && this.workspaceRenameDraft.trim().length > 0)
+              .onClick((): void => {
+                this.submitWorkspaceRename().catch((_err: Object): void => {});
+              })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(12)
+          .borderRadius(RADIUS_TILE)
+          .backgroundColor(Light.SURFACE_ELEVATED)
+          .border({ width: 0.8, color: Light.BORDER })
         }
 
         Column() {

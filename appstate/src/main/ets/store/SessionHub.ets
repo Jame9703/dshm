@@ -124,6 +124,7 @@ import {
   WORKSPACE_CREATE_ENDPOINT,
   WORKSPACE_FOLLOW_ENDPOINT,
   WORKSPACE_DELETE_ENDPOINT,
+  WORKSPACE_RENAME_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_PIN_SESSION_ENDPOINT,
@@ -6789,6 +6790,54 @@ export class SessionHub {
     this.record(`workspace/delete ok ${workspaceId.substring(0, 8)}`);
     this.notify();
     return notice('workspace.deleted');
+  }
+
+  /**
+   * 重命名工作区登记（对齐 Web `workspace/rename`）。请求 `{workspaceId, title}`，
+   * 回复 `{workspace}`；空白标题本地拒绝，重名由 Host 以 `workspace/name-conflict` 拒绝。
+   * 只改显示名，不改目录、文件与会话归属。
+   */
+  async renameWorkspace(workspaceId: string, title: string): Promise<ActionNotice> {
+    const nextTitle: string = title.trim();
+    if (workspaceId.length === 0) {
+      return notice('workspace.no-id');
+    }
+    if (nextTitle.length === 0) {
+      return notice('workspace.rename.empty');
+    }
+    if (!this.unaryReady) {
+      return noticeWith('offline', 'action', 'workspace.rename');
+    }
+    const inner: Record<string, Object> = {};
+    inner['workspaceId'] = workspaceId;
+    inner['title'] = nextTitle;
+    const args: Object | undefined = argsFor(WORKSPACE_RENAME_ENDPOINT, inner as Object);
+    if (args === undefined) {
+      return noticeWith('contract.missing', 'endpoint', WORKSPACE_RENAME_ENDPOINT);
+    }
+    const host: number = this.hostRevision;
+    const result: RpcResult = await this.conn.call(WORKSPACE_RENAME_ENDPOINT, args);
+    if (host !== this.hostRevision) { return noticeWith('offline', 'action', 'workspace.rename'); }
+    if (!result.ok) {
+      const f = result.error;
+      const code: string = f === undefined ? 'unknown' : f.code;
+      this.record(`workspace/rename fail ${code}`);
+      return noticeWith('workspace.rename.failed', 'reason',
+        friendlyFailure(code, f === undefined ? '' : f.message));
+    }
+    const updated = getRecord(result.value, 'workspace');
+    const row: WorkspaceRow | undefined = updated === undefined ? undefined : projectWorkspaceRow(updated);
+    if (row === undefined || row.id !== workspaceId) {
+      return notice('workspace.rename.failed');
+    }
+    const next: WorkspaceRow[] = [];
+    for (let i = 0; i < this.workspaceRows.length; i++) {
+      next.push(this.workspaceRows[i].id === workspaceId ? row : this.workspaceRows[i]);
+    }
+    if (next.length === this.workspaceRows.length) { this.workspaceRows = next; }
+    this.record(`workspace/rename ok ${workspaceId.substring(0, 8)}`);
+    this.notify();
+    return noticeWith('workspace.renamed', 'title', row.title);
   }
 
   /** 上游归档会同时移除置顶。两类流帧可分开到达，不能出现一行同时归档和置顶。 */
