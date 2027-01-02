@@ -94,13 +94,27 @@ export async function readPdfPages(cache: string, bytes: ArrayBuffer, indices: n
               } finally { await source.release(); }
             } catch (err) {
               // 图文混合模式下识别失败不能丢弃已有的文字层。
-              if (fullPage || text.length === 0) { throw err; }
+              if (fullPage || text.length === 0) { throw new Error(String(err)); }
             }
           }
           if (fullPage) {
             text = recognized;
           } else if (mixed) {
-            text = mergePdfLines(text, recognized);
+            const mergedLines: string[] = [];
+            const seenLines: Set<string> = new Set<string>();
+            const sources: string[] = [text, recognized];
+            for (const sourceText of sources) {
+              const rawLines: string[] = sourceText.split(/\r?\n/);
+              for (const rawLine of rawLines) {
+                const lineText: string = rawLine.trim();
+                if (lineText.length === 0) { continue; }
+                const keyText: string = lineText.replace(/\s+/g, ' ');
+                if (seenLines.has(keyText)) { continue; }
+                seenLines.add(keyText);
+                mergedLines.push(lineText);
+              }
+            }
+            text = mergedLines.join('\n');
           } else if (text.length === 0) {
             text = recognized;
           }

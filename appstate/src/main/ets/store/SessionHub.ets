@@ -138,6 +138,7 @@ import {
   WORKSPACE_DELETE_ENDPOINT,
   WORKSPACE_RENAME_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
+  WORKSPACE_ARCHIVE_ALL_SESSIONS_ENDPOINT,
   DIRECTORY_PICKER_LIST_ENDPOINT,
   DIRECTORY_PICKER_CREATE_ENDPOINT,
   DIRECTORY_PICKER_PICK_ENDPOINT,
@@ -4035,7 +4036,7 @@ export class SessionHub {
     let legacyNs: Object | undefined = undefined;
     if (namespaces !== undefined) {
       for (let i = 0; i < namespaces.length; i++) {
-        const name: string = getString(namespaces[i], 'ns');
+        const name: string = getString(namespaces[i], 'ns') ?? '';
         if (name === WEB_NS) {
           webNs = namespaces[i];
         } else if (name === WEB_API_NS) {

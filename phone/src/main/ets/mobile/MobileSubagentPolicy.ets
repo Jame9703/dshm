@@ -24,7 +24,7 @@ export struct MobileSubagentPolicy {
   @Prop @Watch('onActiveChanged') active: boolean = false;
   save: (draft: SubagentPolicyView) => Promise<string> = (_draft: SubagentPolicyView): Promise<string> => Promise.resolve('');
 
-  @State private enabled: boolean = false;
+  @State private allowAuto: boolean = false;
   @State private allowed: SubagentRoute[] = [];
   @State private defaultKey: string = '';
   @State private busy: boolean = false;
@@ -58,12 +58,13 @@ export struct MobileSubagentPolicy {
 
   /** 用 Host 当前值重置草稿。 */
   private resetDraft(): void {
-    const host: SubagentPolicyView = projectSubagentPolicy({
+    const raw: SubagentPolicyView = {
       enabled: this.hostPolicy.enabled,
       allowedModels: this.hostPolicy.allowedModels,
       defaultModel: this.hostPolicy.defaultModel
-    });
-    this.enabled = host.enabled;
+    };
+    const host: SubagentPolicyView = projectSubagentPolicy(raw);
+    this.allowAuto = host.enabled;
     this.allowed = subagentRoutesCopy(host.allowedModels);
     this.defaultKey = host.defaultModel === undefined ? ''
       : subagentRouteKey(host.defaultModel.provider, host.defaultModel.model);
@@ -93,7 +94,7 @@ export struct MobileSubagentPolicy {
   }
 
   private draftView(): SubagentPolicyView {
-    return { enabled: this.enabled, allowedModels: subagentRoutesCopy(this.allowed), defaultModel: this.draftDefault() };
+    return { enabled: this.allowAuto, allowedModels: subagentRoutesCopy(this.allowed), defaultModel: this.draftDefault() };
   }
 
   /** 候选 = 模型目录 ∪ 已存白名单 ∪ 草稿白名单。 */
@@ -171,13 +172,13 @@ export struct MobileSubagentPolicy {
     if (this.busy) {
       return;
     }
-    this.enabled = !this.enabled;
+    this.allowAuto = !this.allowAuto;
     this.note = '';
     this.failed = false;
   }
 
   private toggleCandidate(provider: string, model: string): void {
-    if (this.busy || !this.enabled) {
+    if (this.busy || !this.allowAuto) {
       return;
     }
     this.allowed = toggleSubagentRoute(this.allowed, provider, model);
@@ -273,7 +274,7 @@ export struct MobileSubagentPolicy {
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
-    .opacity(forDefault || this.enabled || selected ? 1 : 0.55)
+    .opacity(forDefault || this.allowAuto || selected ? 1 : 0.55)
     .onClick((): void => {
       if (forDefault) {
         this.pickDefault(key);
@@ -305,13 +306,13 @@ export struct MobileSubagentPolicy {
               .fontWeight(600)
               .fontColor(Light.TEXT)
               .layoutWeight(1)
-            Text(this.enabled ? '已开启' : '已关闭')
+            Text(this.allowAuto ? '已开启' : '已关闭')
               .fontSize(13)
               .fontWeight(600)
-              .fontColor(this.enabled ? Light.ACCENT : Light.TEXT_SECONDARY)
+              .fontColor(this.allowAuto ? Light.ACCENT : Light.TEXT_SECONDARY)
               .padding({ left: 12, right: 12, top: 7, bottom: 7 })
               .borderRadius(14)
-              .backgroundColor(this.enabled ? Light.ACCENT_SOFT : Light.SURFACE_MUTED)
+              .backgroundColor(this.allowAuto ? Light.ACCENT_SOFT : Light.SURFACE_MUTED)
               .onClick((): void => { this.toggleEnabled(); })
           }
           .width('100%')
@@ -320,7 +321,7 @@ export struct MobileSubagentPolicy {
 
           Divider().strokeWidth(0.8).color(Light.DIVIDER).margin({ left: 14, right: 14 })
 
-          Text(this.enabled ? '候选白名单（点击勾选 / 取消）' : '候选白名单（先开启自主选模型再勾选）')
+          Text(this.allowAuto ? '候选白名单（点击勾选 / 取消）' : '候选白名单（先开启自主选模型再勾选）')
             .fontSize(12)
             .fontWeight(600)
             .fontColor(Light.TEXT_SECONDARY)
@@ -394,7 +395,7 @@ export struct MobileSubagentPolicy {
             .borderRadius(22)
             .layoutWeight(1)
             .fontColor(Color.White)
-            .backgroundColor(this.enabled ? Light.ACCENT : Light.TEXT_TERTIARY)
+            .backgroundColor(this.allowAuto ? Light.ACCENT : Light.TEXT_TERTIARY)
             .enabled(!this.busy)
             .onClick((): void => { this.saveDraft(); })
         }

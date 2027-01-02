@@ -253,7 +253,7 @@ if (process.argv.includes('--self-test')) {
   }
 }
 function verifyExecHost() {
-  const source = read('appstate/src/main/ets/model/ExecHost.ts');
+  const source = read('appstate/src/main/ets/model/ExecHost.ets');
   const code = [json, source].join('\n').replace(/^import[^\n]*\n/gm, '').replaceAll('export ', '');
   const model = runInNewContext(stripTypeScriptTypes(code + '\n({ parseExecHostState, parseExecHostSelection, parseExecHostListing, execHostFailure });'), {});
   const hosts = [

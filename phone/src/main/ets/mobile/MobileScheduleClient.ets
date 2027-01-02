@@ -108,7 +108,7 @@ interface ScheduleExtra {
 }
 
 /** Parse wall-clock fields and delivery metadata shared by session and management projections. */
-function scheduleExtra(value: Record<string, Object>): ScheduleExtra {
+function scheduleExtra(value: Object | undefined): ScheduleExtra {
   const time = getString(value, 'time') ?? '';
   const rawDays = getArray(value, 'weekdays');
   const weekdays: number[] = [];

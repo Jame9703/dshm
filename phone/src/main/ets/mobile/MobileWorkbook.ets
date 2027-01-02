@@ -192,7 +192,7 @@ async function sheetComments(archive: OfficeArchive, sheetPath: string): Promise
         if (!text) { continue; }
         if (text.length > 1000) { text = text.slice(0, 1000); }
         const key = String(ref.row - 1) + ':' + String(ref.col - 1);
-        if (!(key in comments)) {
+        if (comments[key] === undefined) {
           total += text.length;
           if (Object.keys(comments).length >= 2048 || total > 65536) { throw new Error('limit'); }
           comments[key] = text;

@@ -223,7 +223,7 @@ export struct MobileSessionActions {
               (): void => { this.submit(this.unread ? 'read' : 'unread'); })
           }
           this.OptionDivider()
-          this.Option($r('app.string.mobile_session_copy_id'), $r('sys.symbol.doc_on_doc'), (): void => {
+          this.Option($r('app.string.mobile_session_copy_id'), $r('sys.symbol.text_clipboard'), (): void => {
             this.copySessionId().catch((_err: Object): void => {});
           })
         }

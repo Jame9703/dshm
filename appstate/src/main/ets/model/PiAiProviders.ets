@@ -546,7 +546,7 @@ export function modelsPayload(models: PiAiModelRow[]): Object[] {
   const out: Object[] = [];
   for (let i = 0; i < models.length; i++) {
     const row: PiAiModelRow = models[i];
-    const item: Record<string, Object> = {};
+    const item: Record<string, Object | null> = {};
     const extra: Record<string, Object> | undefined = row.extra;
     if (extra !== undefined) {
       const extraKeys: string[] = Object.keys(extra);

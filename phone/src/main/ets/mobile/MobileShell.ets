@@ -6346,7 +6346,7 @@ export struct MobileShell {
         { text: mark(this.sessionOrderMode === 'updated', '最近更新'), color: Light.TEXT }
       ]
     };
-    let choice: promptAction.ActionMenuResult;
+    let choice: promptAction.ActionMenuSuccessResponse;
     try {
       choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
     } catch (err) {
@@ -7859,7 +7859,7 @@ export struct MobileShell {
         { text: '移除工作区登记', color: Light.DANGER }
       ]
     };
-    let choice: promptAction.ActionMenuResult;
+    let choice: promptAction.ActionMenuSuccessResponse;
     try {
       choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
     } catch (err) {
@@ -19576,7 +19576,7 @@ export struct MobileShell {
       title: group.label,
       buttons: [{ text: '归档整个工作区的会话', color: Light.TEXT }]
     };
-    let choice: promptAction.ActionMenuResult;
+    let choice: promptAction.ActionMenuSuccessResponse;
     try {
       choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
     } catch (err) {
@@ -19756,7 +19756,7 @@ export struct MobileShell {
         .backgroundColor(this.nativeDark ? '#24FFFFFF' : '#12000000')
       if (group.cwd !== 'dshm:pinned' && !group.cwd.startsWith('dshm:archived:') && !this.showArchived) {
         Button() {
-          SymbolGlyph($r('sys.symbol.ellipsis'))
+          SymbolGlyph($r('sys.symbol.ellipsis_bubble'))
             .fontSize(15)
             .fontColor([Light.TEXT_TERTIARY])
         }
@@ -36756,7 +36756,7 @@ export struct MobileShell {
             .backgroundColor(Light.ACCENT_BADGE_BG)
         }
         Button() {
-          SymbolGlyph($r('sys.symbol.ellipsis'))
+          SymbolGlyph($r('sys.symbol.ellipsis_bubble'))
             .fontSize(18)
             .fontColor([Light.TEXT_SECONDARY])
         }
