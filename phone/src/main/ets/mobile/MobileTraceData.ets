@@ -41,6 +41,7 @@ export class TraceLine {
 }
 
 export class TraceTurn {
+  partial: boolean = false;
   number: number = 0;
   seq: number = -1;
   next: number = -1;
@@ -62,9 +63,15 @@ function keyOf(data: Object | undefined, key: string): string {
 }
 
 function safeExcerpt(text: string): string {
-  if (text.length > 65536) { return ''; }
-  const safe = maskedDisplay(text).trim();
-  return safe.length > 1600 ? safe.slice(0, 1599) + '…' : safe;
+  // Leave look-ahead for masking tokens at the edge of the preview without retaining the full output.
+  const content = text.trimStart();
+  const sample = content.slice(0, 65536);
+  const safe = maskedDisplay(sample).trim();
+  if (!safe || (safe.length <= 1600 && sample.length === content.length)) { return safe; }
+  let end = Math.min(1599, safe.length);
+  const last = safe.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) { end--; }
+  return safe.slice(0, end) + '…';
 }
 
 function visibleText(data: Object | undefined): string {
@@ -186,12 +193,26 @@ function elapsed(start: number, end: number): number {
   return start > 0 && end >= start ? end - start : -1;
 }
 
-export function traceTurns(events: TraceEvent[]): TraceTurn[] {
+export function traceTurns(events: TraceEvent[], showPartial: boolean = false): TraceTurn[] {
   const turns: TraceTurn[] = [];
   let group: TraceTurn | undefined = undefined;
   let model = '';
   let step = 0;
   let start = 0;
+  // An older page can start inside a turn. Never infer its number from another turn or invent a start time.
+  if (showPartial) {
+    for (const edge of events) {
+      if (edge.type === 'turn/start') { break; }
+      if (edge.turn > 0) {
+        group = new TraceTurn();
+        group.partial = true;
+        group.number = edge.turn;
+        group.seq = events[0].seq;
+        turns.push(group);
+        break;
+      }
+    }
+  }
   const calls = new Map<string, TraceLine>();
   for (const event of events) {
     if (event.model) { model = event.model; continue; }
@@ -270,5 +291,68 @@ export function traceTurns(events: TraceEvent[]): TraceTurn[] {
     }
     if (!event.parent) { group.lines.push(line); }
   }
+  if (turns[0]?.partial && !turns[0].lines.length) { turns.shift(); }
   return turns.reverse();
+}
+
+// Keep just the unpaired prefix for the next page. Completed turns retain their objects and list keys.
+export class TraceWindow {
+  turns: TraceTurn[] = [];
+  private prefix: TraceEvent[] = [];
+
+  extend(older: TraceEvent[], more: boolean): void {
+    const batch = older.concat(this.prefix);
+    const boundary = batch.findIndex((event: TraceEvent): boolean => event.type === 'turn/start');
+    const additions = traceTurns(batch, more);
+    this.prefix = more ? (boundary < 0 ? batch : batch.slice(0, boundary)) : [];
+    const last = this.turns[this.turns.length - 1];
+    if (last?.partial) { this.turns.pop(); }
+    if (this.turns.length > 0 && additions.length > 0) {
+      additions[0].next = this.turns[this.turns.length - 1].seq;
+    }
+    // A newly loaded model selection can precede steps already displayed without a known model.
+    let priorModel = '';
+    for (let i = batch.length - 1; i >= 0; i--) {
+      if (batch[i].model) { priorModel = batch[i].model; break; }
+    }
+    if (priorModel) {
+      for (let i = this.turns.length - 1; i >= 0 && priorModel; i--) {
+        for (const line of this.turns[i].lines) {
+          if (line.model) { priorModel = ''; break; }
+          if (line.event.type === 'assistant/message' || line.event.type === 'assistant/attempt') {
+            line.model = priorModel;
+          }
+        }
+      }
+    }
+    for (const turn of additions) { this.turns.push(turn); }
+  }
+}
+
+export interface TraceBand {
+  line: TraceLine;
+  count: number;
+  weight: number;
+}
+
+// Group adjacent events only when they would be narrower than the overview can display.
+// The longest event sets the tint unless a failure in the group needs attention.
+export function traceBands(turn: TraceTurn): TraceBand[] {
+  const lines = turn.lines.filter((line: TraceLine): boolean => line.duration >= 0);
+  const bands: TraceBand[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const index = lines.length <= 60 ? i : Math.floor(i * 60 / lines.length);
+    const line = lines[i];
+    if (index === bands.length) {
+      bands.push({ line: line, count: 1, weight: Math.max(1, line.duration) });
+    } else {
+      const band = bands[index];
+      band.count++;
+      band.weight += Math.max(1, line.duration);
+      if (line.state === 'error' || (band.line.state !== 'error' && line.duration > band.line.duration)) {
+        band.line = line;
+      }
+    }
+  }
+  return bands;
 }

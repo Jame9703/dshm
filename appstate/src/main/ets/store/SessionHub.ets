@@ -4929,8 +4929,11 @@ export class SessionHub {
     if (!session || !current() || (!fresh && (!Number.isSafeInteger(through) || !Number.isSafeInteger(before) ||
       before <= 0 || before > through))) { return undefined; }
     const endpoint = fresh ? compactionSummaryEndpoint(sessionPageEndpoint()) : sessionPageEndpoint();
+    // Prefer a turn boundary, but retain a hard message budget for a single large turn.
+    const window: Record<string, number> = { 'minMessages': 15, 'minTurns': 2 };
     const request: Record<string, Object> = {
       'address': parent ? followSubagentAddress(parent, session, mode) : followSessionAddress(session),
+      'turnWindow': window,
       'maxMessages': 30
     };
     if (!fresh) {

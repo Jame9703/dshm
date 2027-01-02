@@ -13,9 +13,9 @@ const ui = mobile('MobileExecutionTrace');
 const plain=x=>JSON.parse(JSON.stringify(x));
 
 function project(source) {
-  const script = [json, mobile('MobileSecretDisplay'), source, '({ traceEvent,traceTurns,traceSpeed })'].join('\n')
+  const script = [json, mobile('MobileSecretDisplay'), source, '({ traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands })'].join('\n')
     .replace(/^import .*$/gm,'').replaceAll('export ','');
-  const {traceEvent,traceTurns,traceSpeed}=runInNewContext(stripTypeScriptTypes(script));
+  const {traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands}=runInNewContext(stripTypeScriptTypes(script));
   let seq=0;
   const events=[];
   function send(type,data) {
@@ -52,6 +52,48 @@ function project(source) {
   const older = events.slice(0,boundary);
   const newer = events.slice(boundary);
   assert.equal(traceTurns(newer).length,1,'do not invent a header for a partial turn');
+  for (let cut=1;cut<events.length;cut++) {
+    const window=new TraceWindow();
+    window.extend(events.slice(cut),true);
+    const stable=window.turns.filter(t=>!t.partial);
+    window.extend(events.slice(0,cut),false);
+    assert.deepEqual(plain(window.turns),plain(turns),'restore split at '+cut);
+    assert.ok(stable.every(t=>window.turns.includes(t)),'completed turn objects reused');
+  }
+  const window=new TraceWindow();
+  const edge=events.findIndex(e=>e.type==='assistant/message');
+  window.extend(events.slice(edge),true);
+  assert.equal(window.turns[1].number,1);
+  assert.equal(window.turns[1].partial,true);
+  assert.equal(window.turns[1].duration,-1);
+  window.extend(events.slice(1,edge),true);
+  assert.equal(window.turns[1].partial,false);
+  window.extend(events.slice(0,1),false);
+  assert.deepEqual(plain(window.turns),plain(turns));
+  const large=new TraceWindow();
+  const lines=Array.from({length:180},(_,i)=>traceEvent({type:'assistant/message',seq:i+2,
+    time:100+i,data:{turn:13,step:i+1,message:{content:[text('row '+i)]}}}));
+  for(let i=180;i>0;i-=30) {
+    large.extend(lines.slice(i-30,i),true);
+    assert.equal(large.turns.length,1);
+    assert.equal(large.turns[0].partial,true);
+    assert.equal(large.turns[0].lines.length,210-i);
+  }
+  large.extend([traceEvent({type:'turn/start',seq:1,time:90,data:{turn:13}})],false);
+  assert.equal(large.turns[0].partial,false);
+  assert.equal(large.turns[0].lines.length,180);
+  const longText='X'.repeat(1598)+'🧪'+'Y'.repeat(70000);
+  const long=traceEvent({seq:15,type:'user/message',data:{source:{kind:'user'},content:[text(longText)]}});
+  assert.equal(long.text,'X'.repeat(1598)+'…');
+  const longKey=traceEvent({seq:15,type:'user/message',data:{source:{kind:'user'},content:[text('sk-'+'abc12'.repeat(12)+' '+'Y'.repeat(70000))]}});
+  assert.ok(!longKey.text.includes('abc12abc12'));
+  large.turns[0].lines.forEach((line,index)=>{line.duration=index+1;});
+  large.turns[0].lines[178].state='error';
+  const bands=traceBands(large.turns[0]);
+  assert.equal(bands.length,60);
+  assert.equal(bands.reduce((n,b)=>n+b.count,0),180);
+  assert.equal(bands.reduce((n,b)=>n+b.weight,0),16290);
+  assert.equal(bands.at(-1).line.state,'error');
   assert.deepEqual(plain(traceTurns(older.concat(newer))),plain(turns),'rejoin a split turn once');
   const startOnly = events.filter(e=>e.call!=='two'||e.type!=='tool/ptc-dispatch');
   const pending = traceTurns(startOnly)[1].lines.at(-1).children[0].children[0];
@@ -105,7 +147,8 @@ async function checkRead(body) {
   assert.deepEqual(seen,[8,11,15]);
   pending=result([4,5]);
   await load(15,8);
-  assert.deepEqual(plain(calls[1]),['/page',{address:'s',maxMessages:30,throughSeq:15,beforeSeq:8}]);
+  assert.deepEqual(plain(calls[0]),['/events',{address:'s',turnWindow:{minMessages:15,minTurns:2},maxMessages:30}]);
+  assert.deepEqual(plain(calls[1]),['/page',{address:'s',turnWindow:{minMessages:15,minTurns:2},maxMessages:30,throughSeq:15,beforeSeq:8}]);
   for(const bad of [result([4,5],17),result([4,8]),result([4,4]),result([4,2]),result([0,1])]) {
     pending=bad;
     assert.equal(await load(15,8),undefined);
@@ -119,7 +162,54 @@ async function checkRead(body) {
   assert.deepEqual(seen,[8,11,15,4,5]);
 }
 
+async function checkTracePaging(source) {
+  const record = (seq,type,data) => ({seq,type,data,time:seq*100});
+  const body = [json, mobile('MobileSecretDisplay'),base,'class Panel {',
+    ...['reload','collect','rebuild','toggle'].map(n=>method(source,n)),'}','new Panel()'].join('\n')
+    .replace(/^import .*$/gm,'').replaceAll('export ','');
+  const panel=runInNewContext(stripTypeScriptTypes(body));
+  const reads=[];
+  let rows=[];
+  let failure=false;
+  Object.assign(panel,{alive:true,busy:false,revision:0,renderVersion:0,more:false,turns:[],query:'',
+    titles:new Map(),title:l=>l.event.type,expanded:new Set(),tree:new Set(),
+    source:{setData:next=>{rows=next;}},
+    load:async(through,before,accept)=>{
+      reads.push([through,before]);
+      if(failure)return undefined;
+      if(before<0){
+        accept(record(31,'assistant/message',{turn:5,step:2,message:{content:[{type:'text',text:'ok'}]}}));
+        accept(record(32,'turn/end',{turn:5,reason:{kind:'completed'}}));
+        return {through:32,before:31,more:true};
+      }
+      accept(record(29,'turn/start',{turn:5}));
+      accept(record(30,'step/start',{turn:5,step:2}));
+      return {through:32,before:29,more:false};
+    }});
+  await panel.reload(false);
+  assert.equal(panel.turns[0].partial,true);
+  assert.equal(rows[1].line.duration,-1);
+  const first=rows[0];
+  const firstVersion=panel.renderVersion;
+  failure=true;
+  await panel.reload(true);
+  assert.equal(panel.error,true);
+  assert.equal(rows[0],first,'failure preserves the readable window');
+  failure=false;
+  await panel.reload(true);
+  assert.equal(panel.error,false);
+  assert.equal(panel.renderVersion,firstVersion);
+  assert.deepEqual(reads,[[-1,-1],[32,31],[32,31]]);
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].turn.partial,false);
+  assert.equal(rows[1].line.duration,100);
+  assert.equal(panel.expanded.has(29),true);
+  assert.equal(panel.expanded.has(31),false);
+  assert.equal(panel.more,false);
+}
+
 export async function verifyTrace(selfTest) {
+  await checkTracePaging(ui);
   const turns=project(base);
   const buildMethods=['collect','rebuild','toggle','expandCalls','toggleAll'].map(n=>method(ui,n)).join('\n');
   const controller=runInNewContext(stripTypeScriptTypes('class Panel {\n'+buildMethods+'\n}\nnew Panel()'));
@@ -128,6 +218,11 @@ export async function verifyTrace(selfTest) {
     title:l=>l.event.name||l.event.type,source:{setData:rows=>{visible=rows;}}});
   controller.toggleAll();
   assert.ok(controller.all);
+  const stableKeys=visible.filter(r=>r.turn.number===1).map(r=>r.key);
+  controller.toggle(controller.expanded,turns[0].seq);
+  assert.deepEqual(visible.filter(r=>r.turn.number===1).map(r=>r.key),stableKeys);
+  assert.equal(controller.renderVersion,0);
+  controller.toggle(controller.expanded,turns[0].seq);
   assert.ok(visible.some(r=>r.line?.depth===2));
   controller.toggleAll();
   assert.equal(visible.length,2);
@@ -151,7 +246,9 @@ export async function verifyTrace(selfTest) {
   assert.ok(ui.includes('.systemMaterial(actionButtonMaterial('));
   assert.ok(ui.includes('this.jump(mark, turn.next)'));
   if(selfTest) {
-    assert.throws(()=>project(base.replace('maskedDisplay(text)','text')),assert.AssertionError);
+    await assert.rejects(checkTracePaging(ui.replace('this.expanded.add(joined.seq)','this.expanded.add(tail.seq)')),assert.AssertionError);
+    assert.throws(()=>project(base.replace('if (last?.partial) { this.turns.pop(); }','')),assert.AssertionError);
+    assert.throws(()=>project(base.replace('maskedDisplay(sample)','sample')),assert.AssertionError);
     assert.throws(()=>project(base.replace('(parent.event.root || parent.event.call) !== event.root','false')),assert.AssertionError);
     await assert.rejects(checkRead(page.replace('this.followEpoch === epoch','true')),assert.AssertionError);
     await assert.rejects(checkRead(page.replace('seq <= last','false')),assert.AssertionError);

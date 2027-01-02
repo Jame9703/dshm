@@ -5,7 +5,8 @@ import { Light, accentTint } from './MobileTheme';
 import { MobileSheetActions } from './MobileSheetActions';
 import { RowListDataSource } from './MobileModels';
 import { activitySummary } from './MobileHelpers';
-import { TraceEvent, TraceLine, TraceTurn, traceEvent, traceTurns, traceSpeed } from './MobileTraceData';
+import type { TraceBand } from './MobileTraceData';
+import { traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed } from './MobileTraceData';
 
 interface TraceRow {
   turn: TraceTurn;
@@ -28,7 +29,7 @@ export struct MobileExecutionTrace {
   @State private query: string = '';
   @State private count: number = 0;
   @State private detail: TraceRow | undefined = undefined;
-  private events: TraceEvent[] = [];
+  private history: TraceWindow = new TraceWindow();
   private turns: TraceTurn[] = [];
   private expanded: Set<number> = new Set<number>();
   private tree: Set<number> = new Set<number>();
@@ -50,7 +51,7 @@ export struct MobileExecutionTrace {
     this.alive = false;
     this.revision++;
     if (this.timer >= 0) { clearTimeout(this.timer); }
-    this.events = [];
+    this.history = new TraceWindow();
     this.turns = [];
     this.detail = undefined;
     this.titles.clear();
@@ -74,11 +75,24 @@ export struct MobileExecutionTrace {
       if (!page) { this.error = true; return; }
       this.cursor = page;
       this.more = page.more;
-      this.events = older ? incoming.concat(this.events) : incoming;
-      this.detail = undefined;
-      this.turns = traceTurns(this.events);
-      this.titles.clear();
+      const tail = this.turns[this.turns.length - 1];
+      const restore = older && tail?.partial && this.expanded.has(tail.seq);
+      const previousCount = this.turns.length;
       if (!older) {
+        this.history = new TraceWindow();
+        this.titles.clear();
+        this.renderVersion++;
+      } else if (tail?.partial) {
+        this.expanded.delete(tail.seq);
+      }
+      this.history.extend(incoming, page.more);
+      this.turns = this.history.turns;
+      this.detail = undefined;
+      if (restore) {
+        const joined = this.turns[previousCount - 1];
+        if (joined && joined.number === tail.number) { this.expanded.add(joined.seq); }
+      }
+      if (!older || previousCount === 0) {
         this.expanded.clear();
         this.tree.clear();
         if (this.turns.length > 0) { this.expanded.add(this.turns[0].seq); }
@@ -124,7 +138,10 @@ export struct MobileExecutionTrace {
       for (const child of line.children) { this.collect(turn, child, term, out); }
     }
     if (matched || at < out.length) {
-      out.splice(at, 0, { turn: turn, line: line, label: label, key: 'l' + line.event.seq });
+      const open = !!term || this.tree.has(line.event.seq);
+      out.splice(at, 0, { turn: turn, line: line, label: label,
+        key: 'l' + turn.seq + ':' + line.event.seq + ':' + (line.children.length && open ? '1' : '0') +
+          (line.model ? ':m' : '') });
     }
   }
 
@@ -137,11 +154,10 @@ export struct MobileExecutionTrace {
         for (const line of turn.lines) { this.collect(turn, line, term, visible); }
       }
       if (term && !visible.length && String(turn.number) !== term) { continue; }
-      rows.push({ turn: turn, label: turn.prompt, key: 't' + turn.seq });
+      rows.push({ turn: turn, label: turn.prompt, key: 't' + turn.seq + (term || this.expanded.has(turn.seq) ? ':open' : '') });
       for (const row of visible) { rows.push(row); }
     }
     this.all = this.turns.length > 0 && this.turns.every((turn: TraceTurn): boolean => this.expanded.has(turn.seq));
-    this.renderVersion++;
     this.count = rows.length;
     this.source.setData(rows);
   }
@@ -182,7 +198,7 @@ export struct MobileExecutionTrace {
   }
 
   private async locate(turn: TraceTurn): Promise<void> {
-    if (!this.alive || this.busy || turn.number <= 0) { return; }
+    if (!this.alive || this.busy || turn.partial || turn.number <= 0) { return; }
     this.busy = true;
     try {
       const mark: MobileTurnMark = { turn: turn.number, seq: turn.seq, prompt: '', response: '' };
@@ -226,7 +242,7 @@ export struct MobileExecutionTrace {
     Column({ space: 9 }) {
       Row({ space: 8 }) {
         Text($r('app.string.trace_turn', turn.number)).fontSize(14).fontColor(Light.TEXT).fontWeight(600)
-        Text(turn.prompt || this.time(turn.start)).layoutWeight(1).fontSize(13).fontColor(Light.TEXT_SECONDARY)
+        Text(turn.partial ? $r('app.string.trace_partial') : turn.prompt || this.time(turn.start)).layoutWeight(1).fontSize(13).fontColor(Light.TEXT_SECONDARY)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (turn.state === 'error' || turn.state === 'aborted') {
           Text(turn.state === 'error' ? $r('app.string.trace_failed') : $r('app.string.trace_stopped'))
@@ -237,10 +253,10 @@ export struct MobileExecutionTrace {
           .rotate({angle: this.query.trim() || this.expanded.has(turn.seq) ? 90 : 0})
       }.width('100%')
       Row({ space: 2 }) {
-        ForEach(turn.lines.filter((l: TraceLine): boolean => l.duration >= 0).slice(0, 60), (line: TraceLine) => {
-          Row().height(4).borderRadius(2).backgroundColor(this.lineColor(line))
-            .layoutWeight(this.equal ? 1 : Math.max(1, line.duration))
-        }, (line: TraceLine): string => line.event.seq.toString())
+        ForEach(traceBands(turn), (band: TraceBand) => {
+          Row().height(4).borderRadius(2).backgroundColor(this.lineColor(band.line))
+            .layoutWeight(this.equal ? band.count : band.weight)
+        }, (band: TraceBand): string => band.line.event.seq.toString())
       }.height(4).width('100%')
     }.width('100%').padding(13).backgroundColor(Light.PRESS_BG).borderRadius(16)
     .accessibilityGroup(true)
@@ -334,7 +350,14 @@ export struct MobileExecutionTrace {
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).width('100%').align(Alignment.TopStart)
       if (this.error) { Text($r('app.string.trace_jump_failed')).fontSize(13).fontColor(Light.DANGER) }
-      this.Primary($r('app.string.trace_jump'), (): void => { this.locate(row.turn); })
+      if (row.turn.partial) {
+        this.Primary($r('app.string.trace_older'), (): void => {
+          this.page = '';
+          this.reload(true);
+        })
+      } else {
+        this.Primary($r('app.string.trace_jump'), (): void => { this.locate(row.turn); })
+      }
     }.width('100%').height('100%')
   }
 
@@ -367,7 +390,7 @@ export struct MobileExecutionTrace {
               .onClick((): void => { this.reload(true); })
           }
         }
-      }.width('100%').layoutWeight(1).cachedCount(3).scrollBar(BarState.Auto)
+      }.width('100%').layoutWeight(1).cachedCount(3).maintainVisibleContentPosition(true).scrollBar(BarState.Auto)
       if (this.error) {
         Text($r('app.string.trace_failed_load')).fontColor(Light.DANGER).fontSize(13)
       } else if (!this.count && !this.busy) {

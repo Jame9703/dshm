@@ -159,6 +159,10 @@
     {
       "name": "trace_write",
       "value": "写入缓存"
+    },
+    {
+      "name": "trace_partial",
+      "value": "仅显示后半段，加载更早记录可补全"
     }
   ]
 }
