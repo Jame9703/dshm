@@ -132,7 +132,7 @@
 - [ ] **V06 · P2 · 待验｜真实权限与多方审批**　检查只读、工作区内修改、完全权限和子智能体不同身份。并行待答、改权限、批准一次、记住选择、超时和撤回必须落在原请求，工具实际执行结果与 UI 相符。　【卡住 2027-01-02：需真机验收，已静态核对审批/提问按当前待答对象、票据、主机、会话与事件投递去重，超时/撤回/迟到回执只作用于原请求，审批仅支持单次允许或拒绝（参考 WebUI 核心面板同样只回传 allowed-once/rejected，无持久记住授权）；已跑 check-mobile-approval-queue、check-mobile-questions、check-mobile-question-groups、check-mobile-question-recovery 通过；真实权限档位、子智能体身份与工具执行结果一致性待主代理真机验收】
 - [ ] **V07 · P2 · 待验｜语音与后台行为**　MOSS、听写、朗读、实时操控分别检查打断、返回、换会话、通话占用、权限撤回和后台收音停止。完整有声流程需要单独明确授权。后台闪控球的握姿切换也需单独复核，不能用首页语音按钮的结果代替。　【卡住 2027-01-02：需真机验收，已静态核对实时收音接入音频中断监听（通话/其它应用暂停或停止时立即停麦释放并隔离迟到回调，压低/恢复不打断）、后台/切会话/退出时停听写与 MOSS/朗读、闪控球握姿仅在子窗存活期间监听且销毁解绑；已跑 check-voice-round、check-device-voice、check-mobile-dictation、check-mobile-moss-voice/loop/wiring、check-mobile-read-aloud 通过；完整有声流程、权限撤回、真实通话占用与后台握姿切换需主代理另行授权后真机验收】
 - [ ] **V08 · P2 · 待验｜极简界面和流畅度**　用同一长会话复测冷启动、进入首帧、快速滚动、键盘开合、模型浮窗关闭后再次操作、连续流式输出。区分触摸注入、应用线程、系统合成和动态刷新率。核对浅色、深色、背景图片、字体放大、窄屏、横屏和折叠屏。不能只报平均帧率。　【卡住 2027-01-02：需真机验收，已静态核对会话消息、会话列表、任务轨迹均使用 LazyForEach 虚拟列表，思考浮窗与键盘避让沿用现有几何门禁，主题/深色/背景图/字体缩放走资源与主题表；已跑 check-mobile-conversation、check-mobile-edge、check-mobile-thinking-panel、check-mobile-multiline-select、check-mobile-step-return 通过；帧率/启动时延/跟手度及多形态屏幕必须真机分项采样，本环境无法执行且隔离工作树缺少 build-profile.json5 无法运行 check-mobile-ui；待主代理真机验收】
-- [ ] **V09 · P2 · 待验｜跨设备环境**　手机与普通平板构建通过并不证明两端交互一致。PC 默认构建目前另有 SDK 对 `LOCAL_DEBUG_OTHER_APPS` 的既有识别错误。它影响 PC 复核，不计作手机 WebUI 功能缺失。
+- [ ] **V09 · P2 · 待验｜跨设备环境**　手机与普通平板构建通过并不证明两端交互一致。PC 默认构建目前另有 SDK 对 `LOCAL_DEBUG_OTHER_APPS` 的既有识别错误。它影响 PC 复核，不计作手机 WebUI 功能缺失。　【卡住 2027-01-02：需真机验收，已静态核对 phone/tablet/2in1 分别由独立模块声明 deviceTypes、手机端界面按宿主与设备能力降级而非共用平板布局；本环境禁止 DevEco 完整构建且无真机，无法复核手机与普通平板交互一致性；PC 默认构建的 LOCAL_DEBUG_OTHER_APPS 为既有 SDK 识别问题，不计作手机 WebUI 缺失；待主代理在手机、平板与 PC 环境分别验收】
 
 ## 九、已有能力与验收边界
 
