@@ -272,6 +272,8 @@ import type { GoalReading } from './MobileCommandReceipt';
 import { MobileToolDiff, hasMobileToolDiff } from './MobileToolDiff';
 import type { PictureHandle, PictureLoad } from './MobileReplyPicture';
 import { MobileWebCard } from './MobileWebCard';
+import { MobileBrowser, browserDomain, browserTabUrl, browserTabsAfterClose, browserTabsAfterNavigate, browserTabsAfterOpen, isBrowserUrl, normalizeBrowserUrl } from './MobileBrowser';
+import type { BrowserTab, BrowserTabState } from './MobileBrowser';
 import { mobileWebResult, webDomain } from './MobileWebResult';
 import type { MobileWebResult } from './MobileWebResult';
 import { MobileTerminalReceiptCard } from './MobileTerminalReceiptCard';
@@ -1268,6 +1270,12 @@ export struct MobileShell {
   @State private accountWebUrl: string = '';
   @State private accountWebLoading: boolean = false;
   private accountWebController: webview.WebviewController = new webview.WebviewController();
+  /** 应用内受控浏览器子页（F11）：覆盖层挂载，标签清单常驻本组件，关闭不丢历史标签。 */
+  @State private browserOpen: boolean = false;
+  @State private browserTabs: BrowserTab[] = [];
+  @State private browserActiveId: number = 0;
+  @State private browserActiveUrl: string = '';
+  private browserTabNextId: number = 1;
   /** 账号管理子页（应用内登录）是否已挂载，用于退出时保留滑动动画。 */
   @State private accountWebPresent: boolean = false;
   /** 功能 Sheet：'' | model | permission | commands | files */
@@ -2274,6 +2282,10 @@ export struct MobileShell {
   private onShellBackTick(): void {
     if (this.scanMode.length > 0) {
       this.cancelMobileScan();
+      return;
+    }
+    if (this.browserOpen) {
+      this.closeBrowserLayer();
       return;
     }
     if (!this.active) {
@@ -9651,6 +9663,88 @@ export struct MobileShell {
         }
       }
     });
+  }
+
+  /** F11：应用内受控浏览器的本地状态与页面操作；标签清单常驻，关闭覆盖层不丢标签。 */
+  private openBrowserLayer(url: string): void {
+    const target: string = normalizeBrowserUrl(url);
+    if (target.length === 0) { return; }
+    const state: BrowserTabState = browserTabsAfterOpen(this.browserTabs, target, this.browserTabNextId);
+    if (state.tabs.length === 0) { return; }
+    this.browserTabs = state.tabs;
+    this.browserActiveId = state.activeId;
+    if (state.nextId > 0) { this.browserTabNextId = state.nextId; }
+    this.browserActiveUrl = browserTabUrl(state.tabs, state.activeId);
+    this.browserOpen = true;
+  }
+
+  private selectBrowserTab(id: number): void {
+    const url: string = browserTabUrl(this.browserTabs, id);
+    if (url.length === 0) { return; }
+    this.browserActiveId = id;
+    this.browserActiveUrl = url;
+    this.browserOpen = true;
+  }
+
+  private closeBrowserTab(id: number): void {
+    const state: BrowserTabState = browserTabsAfterClose(this.browserTabs, this.browserActiveId, id);
+    this.browserTabs = state.tabs;
+    this.browserActiveId = state.activeId;
+    if (state.tabs.length === 0) {
+      this.browserOpen = false;
+      this.browserActiveUrl = '';
+      return;
+    }
+    this.browserActiveUrl = browserTabUrl(state.tabs, state.activeId);
+  }
+
+  private browserNavigate(id: number, url: string, title: string): void {
+    this.browserTabs = browserTabsAfterNavigate(this.browserTabs, id, url, title);
+    const active: string = normalizeBrowserUrl(url);
+    if (id === this.browserActiveId && active.length > 0 && active !== this.browserActiveUrl) {
+      this.browserActiveUrl = active;
+    }
+  }
+
+  private closeBrowserLayer(): void {
+    this.browserOpen = false;
+  }
+
+  private openExternalBrowser(target: string): void {
+    if (!isBrowserUrl(target)) { return; }
+    openExternalUrl(target).then((ok: boolean): void => {
+      if (!ok && this.active) {
+        this.notice = '无法打开外部浏览器，请确认已安装浏览器';
+      }
+    }).catch((_err: Object): void => {
+    });
+  }
+
+  /** 网页链接先确认再打开：只展示域名，不把带参数的完整地址铺进对话框。 */
+  private openBrowserLink(url: string): void {
+    const target: string = normalizeBrowserUrl(url);
+    const domain: string = browserDomain(target);
+    if (target.length === 0 || domain.length === 0) { return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.chat_link_open_title'),
+      message: domain,
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      cancel: (): void => {},
+      buttons: [
+        { value: $r('app.string.chat_link_open_cancel'), action: (): void => {} },
+        { value: $r('app.string.chat_link_open_browser'), action: (): void => { this.openExternalBrowser(target); } },
+        { value: $r('app.string.mobile_browser_open_in_app'), action: (): void => { this.openBrowserLayer(target); } }
+      ]
+    });
+  }
+
+  /** 消息正文的网页链接走同一确认流程；文件链接仍由 MarkdownView 的 onFileLink 处理。 */
+  private browserLinkAction(): (href: string) => void {
+    return (href: string): void => {
+      if (!isBrowserUrl(href)) { return; }
+      this.openBrowserLink(href);
+    };
   }
 
   private sheetHasHeader(): boolean {
@@ -19927,7 +20021,7 @@ export struct MobileShell {
       if (!this.appForegroundActive || this.sheet !== 'toolDetail' || this.pendingSheetVisible ||
         !this.toolDetailOpen(item) || !this.inlineToolResultCurrent(item, key, generation, host, root) ||
         this.commandEntry(item)?.web !== result || !webDomain(address)) { return; }
-      this.openAboutLink(address);
+      this.openBrowserLink(address);
     };
   }
 
@@ -20595,6 +20689,7 @@ export struct MobileShell {
       locateOffset: messageId && this.locatedMessageId === messageId ? this.locatedOffset : -1,
       fileMentions: this.replyMentions(messageId, body, streaming),
       onMentionFile: this.replyMentionAction(messageId, body),
+      onWebLink: this.browserLinkAction(),
       pictureId: !streaming && !this.activeHostId && !this.snap.subagentParentId && /^ev-[0-9]+$/.test(messageId) &&
         body.includes('![') ? this.composerKey + ':' + this.connectGeneration + ':' + messageId : '',
       loadPicture: this.answerPictureLoader(messageId),
@@ -35237,6 +35332,23 @@ export struct MobileShell {
           .height('100%')
           .backgroundColor(Light.SURFACE)
           .zIndex(60)
+      }
+
+      // F11 应用内受控浏览器：以覆盖层挂载，底层会话草稿与阅读位置原样保留。
+      if (this.browserOpen && this.browserTabs.length > 0) {
+        MobileBrowser({
+          tabs: this.browserTabs,
+          activeId: this.browserActiveId,
+          activeUrl: this.browserActiveUrl,
+          onSelect: (id: number): void => { this.selectBrowserTab(id); },
+          onCloseTab: (id: number): void => { this.closeBrowserTab(id); },
+          onNavigate: (id: number, url: string, title: string): void => { this.browserNavigate(id, url, title); },
+          onExternal: (url: string): void => { this.openExternalBrowser(url); },
+          onClose: (): void => { this.closeBrowserLayer(); }
+        })
+          .width('100%')
+          .height('100%')
+          .zIndex(55)
       }
     }
     .width('100%')

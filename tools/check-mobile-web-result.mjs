@@ -65,7 +65,7 @@ function verify(code, shell) {
     toolDetailOwner:'A',toolDetailGeneration:3,toolDetailHost:'',toolDetailHostRevision:5,toolDetailSession:'s1',
     hub:{snapshot:()=>hubSnapshot ?? vm.snap,terminalHostRevision:()=>hostRevision},
     messageSessionCurrent:(k,g)=>k===vm.composerKey && g===vm.connectGeneration,
-    commandEntry:()=>({web:search}),openAboutLink:u=>opened.push(u)});
+    commandEntry:()=>({web:search}),openBrowserLink:u=>opened.push(u)});
   const tap=vm.webSourceAction(item,search);
   tap('javascript:noop');tap(url);
   assert.deepEqual(opened,[url]);

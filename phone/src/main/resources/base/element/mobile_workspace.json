@@ -96,6 +96,46 @@
       "value": "无法在文件管理器中定位此文件"
     },
     {
+      "name": "mobile_browser_open_in_app",
+      "value": "在应用内打开"
+    },
+    {
+      "name": "mobile_browser_close",
+      "value": "关闭浏览器"
+    },
+    {
+      "name": "mobile_browser_back",
+      "value": "后退"
+    },
+    {
+      "name": "mobile_browser_forward",
+      "value": "前进"
+    },
+    {
+      "name": "mobile_browser_reload",
+      "value": "刷新"
+    },
+    {
+      "name": "mobile_browser_stop",
+      "value": "停止加载"
+    },
+    {
+      "name": "mobile_browser_external",
+      "value": "在外部浏览器打开"
+    },
+    {
+      "name": "mobile_browser_failed",
+      "value": "网页加载失败，可重试或在外部浏览器打开"
+    },
+    {
+      "name": "mobile_browser_retry",
+      "value": "重试"
+    },
+    {
+      "name": "mobile_browser_tab_close",
+      "value": "关闭标签页"
+    },
+    {
       "name": "mobile_file_more",
       "value": "更多"
     },
