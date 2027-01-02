@@ -123,6 +123,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobilePdfText.ets',
   'mobile/MobileReplyUsage.ets',
   'mobile/MobileRetryPolicy.ets',
+  'mobile/MobileSubagentPolicy.ets',
   'mobile/MobileFileArtwork.ets',
   'mobile/MobileHelpers.ets',
   'mobile/MobileHistoryImage.ets',

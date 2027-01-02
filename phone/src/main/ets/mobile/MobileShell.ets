@@ -15,6 +15,7 @@ import { MobileWallpaperStore } from './MobileWallpaperStore';
 import type { WallpaperChoice } from './MobileWallpaperStore';
 import { MobileSheetActions } from './MobileSheetActions';
 import { MobileRetryPolicy } from './MobileRetryPolicy';
+import { MobileSubagentPolicy } from './MobileSubagentPolicy';
 import { parseMobileGoalRound } from './MobileGoalRound';
 import type { MobileGoalRound } from './MobileGoalRound';
 import { fileArtwork } from './MobileFileArtwork';
@@ -54,6 +55,7 @@ import {
   PendingKind,
   PI_AI_MODALITIES,
   PIAI_SETTINGS_NS,
+  SUBAGENT_MODEL_SELECTION_NS,
   addEmptyModelRow,
   addModelEffort,
   baseURLPlaceholder,
@@ -113,6 +115,9 @@ import {
   SettingValueType,
   subagentMetaLabel,
   subagentModeLabel,
+  subagentPolicyOps,
+  subagentPolicyProblem,
+  subagentPolicySummary,
   SubagentRowState,
   Speaker,
   isDocumentAttachment,
@@ -156,6 +161,7 @@ import type {
   PiAiModelRow,
   PiAiProtocolLevels,
   PiAiProviderView,
+  SubagentPolicyView,
   PluginItem,
   QueuedItem,
   PendingQuestion,
@@ -3090,8 +3096,36 @@ export struct MobileShell {
           this.refreshRetryTargets();
         }
       }).catch((_err: Object) => {});
+    } else if (page === 'subagentpolicy') {
+      this.hub.refreshSettings().catch((_err: Object) => {});
     }
     this.modelsPage = page;
+  }
+
+  /** 子智能体模型策略入口行摘要（模型设置首页用）。 */
+  private subagentPolicySummaryText(): string {
+    return subagentPolicySummary(this.snap.subagentPolicy);
+  }
+
+  /**
+   * 保存子智能体模型策略：一次 settings/mutate 提交 enabled + allowedModels +（变化的）defaultModel，
+   * 共用同一 expectedRevision；冲突/拒绝时返回可读原因，由子页展示并保留草稿。
+   */
+  private async saveSubagentPolicy(draft: SubagentPolicyView): Promise<string> {
+    const problem: string = subagentPolicyProblem(draft);
+    if (problem.length > 0) {
+      return problem;
+    }
+    const ops = subagentPolicyOps(this.snap.subagentPolicy, draft);
+    if (ops.length === 0) {
+      return '';
+    }
+    const res = await this.hub.mutateSettingOps(SUBAGENT_MODEL_SELECTION_NS, ops);
+    if (res.outcome !== SettingsWriteOutcome.OK) {
+      return res.message;
+    }
+    this.hub.loadStaticFacts().catch((_err: Object) => {});
+    return '';
   }
 
   /** 模型设置各层的固定顺序，用于决定横向滑入/滑出方向。 */
@@ -3113,6 +3147,9 @@ export struct MobileShell {
     }
     if (this.modelsPage === 'retry') {
       return 6;
+    }
+    if (this.modelsPage === 'subagentpolicy') {
+      return 7;
     }
     return 0;
   }
@@ -10070,6 +10107,9 @@ export struct MobileShell {
       if (this.modelsPage === 'retry') {
         return localized(getContext(this), $r('app.string.mobile_retry_entry_title'));
       }
+      if (this.modelsPage === 'subagentpolicy') {
+        return '子智能体';
+      }
       return '模型设置';
     }
     if (this.sheet === 'plugins') {
@@ -10303,6 +10343,9 @@ export struct MobileShell {
       }
       if (this.modelsPage === 'retry') {
         return localized(getContext(this), $r('app.string.mobile_retry_entry_subtitle'));
+      }
+      if (this.modelsPage === 'subagentpolicy') {
+        return '允许自主选模型、候选白名单与默认模型';
       }
       return '默认模型与可用模型';
     }
@@ -10724,6 +10767,10 @@ export struct MobileShell {
     }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
       this.retryWriteTicket++;
+      this.modelsPage = '';
+      return;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'subagentpolicy') {
       this.modelsPage = '';
       return;
     }
@@ -29444,6 +29491,7 @@ export struct MobileShell {
           this.ModelsHomeRow('可用模型',
             this.snap.models.length > 0 ? `${this.snap.models.length} 个模型可选` : this.catalogHint(),
             'models', false)
+          this.ModelsHomeRow('子智能体', this.subagentPolicySummaryText(), 'subagentpolicy', false)
           this.ModelsHomeRow(localized(getContext(this), $r('app.string.mobile_retry_entry_title')),
             this.retryRowSummary(), 'retry', true)
         }
@@ -33566,6 +33614,28 @@ export struct MobileShell {
         ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
 
       Column() {
+        if (this.modelsSubActive('subagentpolicy')) {
+          MobileSubagentPolicy({
+            hostPolicy: this.snap.subagentPolicy,
+            catalog: this.snap.models,
+            active: this.modelsSubActive('subagentpolicy') && this.featureSheetVisible && !this.sheetDismissing,
+            save: (draft: SubagentPolicyView): Promise<string> => this.saveSubagentPolicy(draft)
+          })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .translate({ x: this.modelsLayerOffset(7) })
+      .scale({
+        x: this.modelsSubActive('subagentpolicy') ? 1 : 0.96,
+        y: this.modelsSubActive('subagentpolicy') ? 1 : 0.96
+      })
+      .opacity(this.modelsSubActive('subagentpolicy') ? 1 : 0)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.modelsSubActive('subagentpolicy')
+        ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+
+      Column() {
         this.AddModelSheetContent()
       }
       .width('100%')
@@ -34530,6 +34600,9 @@ export struct MobileShell {
     if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
       return 620;
     }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'subagentpolicy') {
+      return 640;
+    }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'add') {
       return this.sheetFrameHeight(false) + 2 * 64 + 30;
     }
@@ -34545,7 +34618,7 @@ export struct MobileShell {
     // 默认模型、可用模型与重试策略三行，帮助按钮，以及可选的用量卡片。
     const usage = this.hasDevEcoUsage() ? 82 + (this.devEcoReading ?
       6 + 19 * (this.sheetLines(this.devEcoReading, 13, 170, 5) - 1) : 0) : 0;
-    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 3 * 64 + 30 + 12 + 38 +
+    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 4 * 64 + 30 + 12 + 38 +
       (this.materialSupported ? 12 : 0) + usage + this.sheetNoteHeight(this.settingsNote);
   }
 

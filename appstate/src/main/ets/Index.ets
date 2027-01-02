@@ -252,6 +252,27 @@ export {
 } from './model/PiAiProviders';
 export type { PiAiFieldCheck, PiAiModelRow, PiAiProviderView } from './model/PiAiProviders';
 export type { PiAiEffortEntry, PiAiEffortFailure, PiAiProtocolLevels } from './model/PiAiProviders';
+// 子智能体模型策略（C03：自主选模型开关、候选白名单、默认路由；零运行时依赖可单测）
+export {
+  SUBAGENT_MODEL_SELECTION_NS,
+  projectSubagentPolicy,
+  subagentPolicyCandidates,
+  subagentPolicyMatches,
+  subagentPolicyOps,
+  subagentPolicyProblem,
+  subagentPolicySummary,
+  subagentRouteKey,
+  subagentRouteOf,
+  subagentRoutesCopy,
+  subagentRoutesEqual,
+  subagentRoutesPayload,
+  toggleSubagentRoute
+} from './model/SubagentModelPolicy';
+export type {
+  SubagentModelCandidate,
+  SubagentPolicyView,
+  SubagentRoute
+} from './model/SubagentModelPolicy';
 // 模型提供方重试策略（纯投影 + 校验，零依赖可单测）
 export { projectRetryTargets, validRetryPolicy } from './model/ModelRetry';
 export type { RetryBackoff, RetryPolicy, RetryTarget } from './model/ModelRetry';
@@ -270,6 +291,7 @@ export type {
   SettingGroup,
   SettingItem,
   SettingInputResult,
+  SettingOp,
   SettingsGroupEntry,
   SettingsKeyParts,
   SettingsNamespaceItems,
