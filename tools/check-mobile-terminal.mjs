@@ -830,6 +830,69 @@ async function verify(clientSource, muxSource) {
     await terminal.stop();
   }
   {
+    const { terminal, open, baseline, inputs, state } = mock(code);
+    const sink = await open();
+    sink.onItem(baseline);
+    // Program enables DECCKM, bracketed paste and SGR mouse tracking.
+    sink.onItem({ type: 'output', sequence: 41, data: '\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h' });
+    let seq = 0;
+    const ack = (expected) => {
+      seq++;
+      assert.equal(inputs().length, seq, 'one unacknowledged input at a time');
+      assert.deepEqual(inputs().at(-1).value, { type: 'write', sequence: seq, typed: true, data: expected });
+      sink.onItem({ type: 'ack', sequence: seq });
+    };
+    for (const [key, data] of [['↑', '\x1bOA'], ['↓', '\x1bOB'], ['→', '\x1bOC'], ['←', '\x1bOD'],
+      ['Home', '\x1bOH'], ['End', '\x1bOF'], ['PgUp', '\x1b[5~'], ['PgDn', '\x1b[6~'], ['Del', '\x1b[3~'],
+      ['Shift+Tab', '\x1b[Z'], ['Ctrl+D', '\x04'], ['Ctrl+Z', '\x1a'], ['Ctrl+L', '\x0c'], ['Ctrl+A', '\x01'],
+      ['Ctrl+E', '\x05'], ['Ctrl+U', '\x15'], ['Ctrl+K', '\x0b'], ['Ctrl+W', '\x17'], ['Ctrl+R', '\x12']]) {
+      await terminal.sendKey(key);
+      ack(data);
+    }
+    await terminal.sendPaste('echo one\r\necho two\x00');
+    ack('\x1b[200~echo one\necho two\x1b[201~');
+    await terminal.sendMouse('press', 3, 4, 0);
+    ack('\x1b[<0;3;4M');
+    await terminal.sendMouse('release', 3, 4, 0);
+    ack('\x1b[<0;3;4m');
+    await terminal.sendMouse('move', 5, 6, 0);
+    assert.equal(inputs().length, seq, 'move is ignored unless drag tracking ?1002/?1003 is active');
+    sink.onItem({ type: 'output', sequence: 42, data: '\x1b[?1002h' });
+    await terminal.sendMouse('move', 5, 6, 0);
+    ack('\x1b[<32;5;6M');
+    await terminal.sendMouse('press', 2, 2, 64);
+    ack('\x1b[<64;2;2M');
+    await terminal.sendMouse('wheel', 2, 2, 65);
+    ack('\x1b[<65;2;2M');
+    await terminal.sendMouse('press', 2, 2, 99);
+    assert.equal(inputs().length, seq, 'out-of-range button rejected');
+    await terminal.sendPaste('');
+    assert.equal(inputs().length, seq, 'empty paste sends nothing');
+    // Program leaves bracketed paste, mouse tracking and application cursor mode.
+    sink.onItem({ type: 'output', sequence: 43, data: '\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?1l' });
+    assert.equal(terminal.output.mouseMode, '1002', '?1000l does not turn off ?1002 tracking');
+    await terminal.sendPaste('raw');
+    ack('raw');
+    sink.onItem({ type: 'output', sequence: 44, data: '\x1b[?1002l' });
+    await terminal.sendMouse('press', 1, 1, 0);
+    assert.equal(inputs().length, seq, 'no mouse reports after tracking is off');
+    await terminal.sendKey('↑');
+    ack('\x1b[A');
+    // Legacy X10 mouse encoding when ?1006 is off.
+    sink.onItem({ type: 'output', sequence: 45, data: '\x1b[?1000h' });
+    await terminal.sendMouse('press', 2, 5, 0);
+    ack('\x1b[M' + String.fromCharCode(32, 34, 37));
+    await terminal.sendMouse('release', 2, 5, 0);
+    ack('\x1b[M' + String.fromCharCode(35, 34, 37));
+    assert.equal(inputs().length, seq, 'release of a button is valid legacy');
+    state.host = terminal.hostId = '';
+    await terminal.sendPaste('local');
+    await terminal.sendMouse('press', 1, 1, 0);
+    assert.equal(inputs().length, seq, 'paste/mouse reports stay remote-only');
+    state.host = terminal.hostId = 'host';
+    await terminal.stop();
+  }
+  {
     const { terminal, state, calls, openTerminal, info } = mock(code);
     state.path = '/bin/zsh';
     state.shells = [{ name:'zsh', path:state.path }, { name:'dup', path:state.path }, {name:'bad', path:'x\ny'}, {}];

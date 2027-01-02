@@ -1167,8 +1167,34 @@ export struct MobileTerminalPanel {
       event.getModifierKeyState(['Ctrl']);
   }
 
+  private physicalKeyName(event: KeyEvent): string {
+    const code: number = event.keyCode;
+    if (code === KeyCode.KEYCODE_ESCAPE) return 'Esc';
+    if (code === KeyCode.KEYCODE_TAB) return this.draftKeyHasModifier(event) ? 'Shift+Tab' : 'Tab';
+    if (code === KeyCode.KEYCODE_DPAD_UP) return '↑';
+    if (code === KeyCode.KEYCODE_DPAD_DOWN) return '↓';
+    if (code === KeyCode.KEYCODE_DPAD_LEFT) return '←';
+    if (code === KeyCode.KEYCODE_DPAD_RIGHT) return '→';
+    if (code === KeyCode.KEYCODE_MOVE_HOME) return 'Home';
+    if (code === KeyCode.KEYCODE_MOVE_END) return 'End';
+    if (code === KeyCode.KEYCODE_PAGE_UP) return 'PgUp';
+    if (code === KeyCode.KEYCODE_PAGE_DOWN) return 'PgDn';
+    if (code === KeyCode.KEYCODE_FORWARD_DEL || code === KeyCode.KEYCODE_DEL) return 'Del';
+    if (code === KeyCode.KEYCODE_ENTER || code === KeyCode.KEYCODE_NUMPAD_ENTER) return 'Enter';
+    return '';
+  }
+
   private handleDraftKey(tabId: string, event: KeyEvent): boolean {
     if (event.type !== KeyType.Down) return false;
+    if (this.hostId.length > 0) {
+      // Remote terminal: physical navigation/control keys go straight to xterm input when the key pad is active.
+      if (this.remoteKeysFor !== tabId || this.findOpen() || this.editingId || !this.canWrite || this.waiting ||
+        this.composing) return false;
+      const key: string = this.physicalKeyName(event);
+      if (key.length === 0) return false;
+      this.terminalKey(tabId, key);
+      return true;
+    }
     if (event.keyCode !== KeyCode.KEYCODE_DPAD_UP && event.keyCode !== KeyCode.KEYCODE_DPAD_DOWN) return false;
     if (!this.localManual(tabId) || this.findOpen() || this.editingId || !this.canWrite || this.waiting) return false;
     if (this.composing || this.draftMultiline() || this.draftKeyHasModifier(event)) return false;
@@ -1485,7 +1511,8 @@ export struct MobileTerminalPanel {
       if (this.remoteKeysFor === tabId && this.hostId.length > 0) {
         Scroll() {
           Row({ space: 5 }) {
-            ForEach(['Ctrl+C', 'Esc', 'Tab', '↑', '↓', '←', '→', '⌫', 'Enter'], (key: string) => {
+            ForEach(['Ctrl+C', 'Ctrl+D', 'Ctrl+Z', 'Ctrl+L', 'Esc', 'Tab', 'Shift+Tab', '↑', '↓', '←', '→',
+              'Home', 'End', 'PgUp', 'PgDn', '⌫', 'Del', 'Enter'], (key: string) => {
               Button(key).height(32).constraintSize({ minWidth: 38 }).fontSize(14)
                 .fontColor(Light.TEXT).backgroundColor(Light.PRESS_BG).padding({ left: 9, right: 9 })
                 .focusOnTouch(false).enabled(!this.waiting)

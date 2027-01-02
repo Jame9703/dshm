@@ -162,6 +162,11 @@ class MobileTerminalOutput {
   private tailWidth: number = 0;
   private breakHead: number = 0;
   private base: number = 0;
+  // xterm input modes owned by the terminal (not the screen): DECCKM, bracketed paste, mouse reporting.
+  appCursor: boolean = false;
+  bracketedPaste: boolean = false;
+  mouseMode: string = '';
+  mouseSgr: boolean = false;
 
   constructor(scrollback: number = -1, rows: number = 0) {
     if (Number.isSafeInteger(scrollback) && scrollback >= 0) {
@@ -691,6 +696,16 @@ class MobileTerminalOutput {
                 screen.finishFrame(text);
                 screen = this.changeScreen(mode, ch === 'h');
                 text = screen.text;
+              } else if (mode === 1) {
+                this.appCursor = ch === 'h';
+              } else if (mode === 2004) {
+                this.bracketedPaste = ch === 'h';
+              } else if (mode === 1000 || mode === 1002 || mode === 1003) {
+                const requested: string = mode.toString();
+                if (ch === 'h') { this.mouseMode = requested; }
+                else if (this.mouseMode === requested) { this.mouseMode = ''; }
+              } else if (mode === 1006) {
+                this.mouseSgr = ch === 'h';
               }
             }
           } else if (ch === 's' && !this.params) {
@@ -1391,14 +1406,82 @@ export class MobileTerminalClient {
       case 'Esc': data = '\x1b'; break;
       case 'Tab': data = '\t'; break;
       case 'Enter': data = '\r'; break;
-      case '↑': data = '\x1b[A'; break;
-      case '↓': data = '\x1b[B'; break;
-      case '→': data = '\x1b[C'; break;
-      case '←': data = '\x1b[D'; break;
+      case '↑': data = this.output.appCursor ? '\x1bOA' : '\x1b[A'; break;
+      case '↓': data = this.output.appCursor ? '\x1bOB' : '\x1b[B'; break;
+      case '→': data = this.output.appCursor ? '\x1bOC' : '\x1b[C'; break;
+      case '←': data = this.output.appCursor ? '\x1bOD' : '\x1b[D'; break;
       case '⌫': data = '\x7f'; break;
+      case 'Del': data = '\x1b[3~'; break;
+      case 'Home': data = this.output.appCursor ? '\x1bOH' : '\x1b[H'; break;
+      case 'End': data = this.output.appCursor ? '\x1bOF' : '\x1b[F'; break;
+      case 'PgUp': data = '\x1b[5~'; break;
+      case 'PgDn': data = '\x1b[6~'; break;
+      case 'Shift+Tab': data = '\x1b[Z'; break;
+      case 'Ctrl+D': data = '\x04'; break;
+      case 'Ctrl+Z': data = '\x1a'; break;
+      case 'Ctrl+L': data = '\x0c'; break;
+      case 'Ctrl+A': data = '\x01'; break;
+      case 'Ctrl+E': data = '\x05'; break;
+      case 'Ctrl+U': data = '\x15'; break;
+      case 'Ctrl+K': data = '\x0b'; break;
+      case 'Ctrl+W': data = '\x17'; break;
+      case 'Ctrl+R': data = '\x12'; break;
+      case 'Ctrl+S': data = '\x13'; break;
+      case 'Ctrl+Q': data = '\x11'; break;
       default: return;
     }
     await this.writeInput(data, '');
+  }
+
+  // Paste like xterm: bracket the payload only when the program enabled ?2004h; never auto-submit.
+  async sendPaste(text: string): Promise<void> {
+    if (!this.hostId || !this.current() || !this.writable || this.pending || this.returning) return;
+    if (typeof text !== 'string' || text.length === 0) return;
+    let normalized: string = '';
+    for (let i: number = 0; i < text.length; i++) {
+      const ch: string = text.charAt(i);
+      if (ch === '\x00') continue;
+      if (ch === '\r') {
+        if (i + 1 < text.length && text.charAt(i + 1) === '\n') i++;
+        normalized += '\n';
+        continue;
+      }
+      normalized += ch;
+    }
+    if (normalized.length === 0) return;
+    const payload: string = this.output.bracketedPaste ? '\x1b[200~' + normalized + '\x1b[201~' : normalized;
+    await this.writeInput(payload, '');
+  }
+
+  // SGR (?1006) or legacy X10 mouse report, only while the foreground program enabled mouse tracking.
+  async sendMouse(action: string, col: number, row: number, button: number = 0): Promise<void> {
+    if (!this.hostId || !this.current() || !this.writable || this.pending || this.returning) return;
+    const mode: string = this.output.mouseMode;
+    if (!mode) return;
+    if (action !== 'press' && action !== 'release' && action !== 'move' && action !== 'wheel') return;
+    if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row) || col < 1 || row < 1) return;
+    if (!Number.isSafeInteger(button) || button < 0 || button > 65) return;
+    const wheel: boolean = button === 64 || button === 65;
+    if (wheel) {
+      if (action !== 'press' && action !== 'wheel') return;
+    } else {
+      if (action === 'wheel') return;
+      if (action === 'move' && mode !== '1002' && mode !== '1003') return;
+    }
+    let payload: string = '';
+    if (this.output.mouseSgr) {
+      let code: number = button;
+      if (action === 'move') code = 32 + button;
+      if (action === 'release') code = button;
+      payload = '\x1b[<' + code.toString() + ';' + col.toString() + ';' + row.toString() +
+        (action === 'release' ? 'm' : 'M');
+    } else {
+      if (col > 223 || row > 223) return;
+      const code: number = action === 'move' ? 32 + button : (action === 'release' ? 3 : button);
+      payload = '\x1b[M' + String.fromCharCode(32 + code) + String.fromCharCode(32 + col) +
+        String.fromCharCode(32 + row);
+    }
+    await this.writeInput(payload, '');
   }
 
   private async writeInput(data: string, line: string, script: boolean = false): Promise<void> {
