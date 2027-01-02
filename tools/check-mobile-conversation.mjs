@@ -325,7 +325,14 @@ async function run(shell, data) {
   const metrics = Object.create(state);
   metrics.snap = { statsDecodeTokens:1096, statsDecodeMs:3186, tokensUncachedInput:16354, tokensCacheRead:94976, tokensCacheWrite:0 };
   assert.equal(metrics.usageSpeed(), '344 tok/s');
-  assert.equal(metrics.usageCacheRate(), '85%');
+  assert.equal(metrics.usageCacheRate(), '85.3%');
+  Object.assign(metrics.snap, { statsDecodeTokens: 23, statsDecodeMs: 5000, tokensUncachedInput: 3, tokensCacheRead: 48267 });
+  assert.equal(metrics.usageSpeed(), '4.6 tok/s');
+  assert.equal(metrics.usageCacheRate(), '>99.9%');
+  Object.assign(metrics.snap, { tokensUncachedInput: 0, tokensCacheWrite: 0 });
+  assert.equal(metrics.usageCacheRate(), '100%');
+  Object.assign(metrics.snap, { tokensCacheRead: 1, tokensCacheWrite: 2000 });
+  assert.equal(metrics.usageCacheRate(), '<0.1%');
   metrics.snap = { statsDecodeTokens:0,statsDecodeMs:0,tokensUncachedInput:0,tokensCacheRead:0,tokensCacheWrite:0 };
   assert.equal(metrics.usageSpeed(), '—');
   assert.equal(metrics.usageCacheRate(), '—');

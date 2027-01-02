@@ -1449,7 +1449,11 @@ export function timeText(ms: number): string {
   if (ms < 1000) {
     return `${ms} 毫秒`;
   }
-  return `${(ms / 1000).toFixed(1)} 秒`;
+  if (ms >= 60000) {
+    const seconds: number = Math.round(ms / 1000);
+    return Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+  }
+  return (ms / 1000).toFixed(1) + ' 秒';
 }
 
 export function bottomActionTransition(): TransitionEffect {

@@ -217,7 +217,7 @@ import { MobileTerminalPanel, MobileTerminalShelf } from './MobileTerminalPanel'
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileFeedback } from './MobileFeedback';
 import { MobilePlanPreview, MobilePlanTile, mobilePlanHeading } from './MobilePlanPreview';
-import { MobileContextCard, MobileReplyUsage } from './MobileReplyUsage';
+import { MobileContextCard, MobileReplyUsage, tokenLabel } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { MobileOfficeReveal } from './MobileOfficeReveal';
 import type { OfficeView } from './MobileOfficeReveal';
@@ -1071,6 +1071,7 @@ export struct MobileShell {
   @State private chatFinalOnly: boolean = false;
   @State private chatDeferFold: boolean = false;
   @State private chatCompactUsage: boolean = false;
+  @State private usageToggled: boolean = false;
   @State private showCodeWork: boolean = true;
   @State private chatTextFamily: string = '';
   @State private chatCodeFamily: string = 'monospace';
@@ -3011,6 +3012,7 @@ export struct MobileShell {
       this.hub.refreshSkills().catch((_err: Object) => {});
     }
     this.settingsTab = tab;
+    this.usageToggled = false;
     this.generalPage = '';
     this.generalItemWriteTicket++;
     this.generalItemKey = '';
@@ -30374,12 +30376,29 @@ export struct MobileShell {
   private usageSpeed(): string {
     const ms: number = this.snap.statsDecodeMs;
     if (ms <= 0 || this.snap.statsDecodeTokens <= 0) { return '—'; }
-    return Math.round(this.snap.statsDecodeTokens * 1000 / ms) + ' tok/s';
+    const speed: number = this.snap.statsDecodeTokens * 1000 / ms;
+    return (speed < 10 ? speed.toFixed(1) : Math.round(speed).toString()) + ' tok/s';
   }
 
   private usageCacheRate(): string {
     const total: number = this.snap.tokensUncachedInput + this.snap.tokensCacheRead + this.snap.tokensCacheWrite;
-    return total > 0 ? Math.round(100 * this.snap.tokensCacheRead / total) + '%' : '—';
+    if (total <= 0) { return '—'; }
+    const rate: number = 100 * this.snap.tokensCacheRead / total;
+    if (rate > 99.9 && rate < 100) { return '>99.9%'; }
+    if (rate > 0 && rate < 0.1) { return '<0.1%'; }
+    return Number(rate.toFixed(1)).toString() + '%';
+  }
+
+  private usageInput(): number {
+    return this.snap.tokensUncachedInput + this.snap.tokensCacheRead + this.snap.tokensCacheWrite;
+  }
+
+  @Builder
+  UsageLine(label: ResourceStr, value: string) {
+    Row({ space: 8 }) {
+      Text(label).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
+      Text(value).fontSize(13).fontColor(Light.TEXT)
+    }.width('100%')
   }
 
   private sessionAgentLabel(): ResourceStr {
@@ -30461,78 +30480,59 @@ export struct MobileShell {
         .borderRadius(18)
         .backgroundColor(Light.SURFACE)
 
-        if (this.chatCompactUsage) {
-          Column({ space: 10 }) {
-            Row() {
-              Text($r('app.string.chat_usage_total')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.tokensUncachedInput + this.snap.tokensCacheRead + this.snap.tokensCacheWrite}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-            Row() {
-              Text('输出').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.tokensOutput}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
+        Column({ space: 12 }) {
+          Row({ space: 8 }) {
+            Text($r('app.string.chat_token_sum')).fontSize(14).fontColor(Light.TEXT)
+            Text(tokenLabel(this.usageInput() + this.snap.tokensOutput)).fontSize(16)
+              .fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+            Blank()
+            Text(this.chatCompactUsage !== this.usageToggled
+              ? $r('app.string.chat_stats_more') : $r('app.string.chat_stats_less'))
+              .fontSize(13).fontColor(Light.ACCENT)
           }
-          .width('100%')
-          .padding(14)
-          .borderRadius(18)
-          .backgroundColor(Light.SURFACE)
-        } else {
-          Column({ space: 10 }) {
-            Row() {
-              Text('模型用时').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(timeText(this.snap.statsLlmMs)).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-            Divider().strokeWidth(0.5).color(Light.DIVIDER)
-            Row() {
-              Text('工具用时').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(timeText(this.snap.statsToolMs)).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-            Divider().strokeWidth(0.5).color(Light.DIVIDER)
-            Row() {
-              Text($r('app.string.chat_ttft_avg')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(this.snap.statsTtftSteps > 0
-                ? timeText(Math.round(this.snap.statsTtftMs / this.snap.statsTtftSteps)) : '—')
-                .fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-            Divider().strokeWidth(0.5).color(Light.DIVIDER)
-            Row() {
-              Text($r('app.string.chat_decode_stats')).fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.statsDecodeTokens} tokens · ${timeText(this.snap.statsDecodeMs)}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-          }
-          .width('100%')
-          .padding(14)
-          .borderRadius(18)
-          .backgroundColor(Light.SURFACE)
-          .border({ width: 0.5, color: Light.BORDER })
+          .id('mobile-session-stats-toggle')
+          .width('100%').height(44)
+          .accessibilityGroup(true)
+          .onClick(() => { this.usageToggled = !this.usageToggled; })
 
-          SectionTitle('Token 用量', `${this.snap.tokensUncachedInput + this.snap.tokensOutput + this.snap.tokensCacheRead + this.snap.tokensCacheWrite}`)
-          Column({ space: 10 }) {
-            Row() {
-              Text('未缓存输入').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.tokensUncachedInput}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
+          this.UsageLine($r('app.string.chat_usage_total'), tokenLabel(this.usageInput()))
+          this.UsageLine($r('app.string.chat_stats_output'), tokenLabel(this.snap.tokensOutput))
+          if (this.chatCompactUsage === this.usageToggled) {
             Divider().strokeWidth(0.5).color(Light.DIVIDER)
-            Row() {
-              Text('输出').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.tokensOutput}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-            Divider().strokeWidth(0.5).color(Light.DIVIDER)
-            Row() {
-              Text('缓存读取').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.tokensCacheRead}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
-            Divider().strokeWidth(0.5).color(Light.DIVIDER)
-            Row() {
-              Text('缓存写入').fontSize(13).fontColor(Light.TEXT_SECONDARY).layoutWeight(1)
-              Text(`${this.snap.tokensCacheWrite}`).fontSize(13).fontColor(Light.TEXT)
-            }.width('100%')
+            this.UsageLine($r('app.string.chat_stats_uncached'), tokenLabel(this.snap.tokensUncachedInput))
+            this.UsageLine($r('app.string.chat_stats_read'), tokenLabel(this.snap.tokensCacheRead))
+            if (this.snap.tokensCacheWrite > 0) {
+              this.UsageLine($r('app.string.chat_stats_write'), tokenLabel(this.snap.tokensCacheWrite))
+            }
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, bottom: 14 })
+        .borderRadius(18)
+        .backgroundColor(Light.SURFACE)
+
+        if (this.chatCompactUsage === this.usageToggled && (this.snap.statsLlmMs > 0 ||
+          this.snap.statsToolMs > 0 || this.snap.statsTtftSteps > 0 || this.snap.statsDecodeMs > 0)) {
+          Column({ space: 12 }) {
+            if (this.snap.statsLlmMs > 0) {
+              this.UsageLine($r('app.string.chat_stats_model'), timeText(this.snap.statsLlmMs))
+            }
+            if (this.snap.statsToolMs > 0) {
+              this.UsageLine($r('app.string.chat_stats_tool'), timeText(this.snap.statsToolMs))
+            }
+            if (this.snap.statsTtftSteps > 0) {
+              this.UsageLine($r('app.string.chat_ttft_avg'),
+                timeText(Math.round(this.snap.statsTtftMs / this.snap.statsTtftSteps)))
+            }
+            if (this.snap.statsDecodeMs > 0) {
+              this.UsageLine($r('app.string.chat_decode_stats'),
+                tokenLabel(this.snap.statsDecodeTokens) + ' tokens · ' + timeText(this.snap.statsDecodeMs))
+            }
           }
           .width('100%')
           .padding(14)
           .borderRadius(18)
           .backgroundColor(Light.SURFACE)
-          .border({ width: 0.5, color: Light.BORDER })
         }
         if (this.snap.statsTurns === 0 && this.snap.statsSteps === 0) {
           Text('当前会话还没有可用的用量统计；发起对话后会自动累计。')
@@ -33804,11 +33804,11 @@ export struct MobileShell {
       if (this.diagnosticsPage === 'events') { return base + 28 + Math.max(70, this.snap.unknownEventTypes.length * 62); }
       if (this.diagnosticsPage === 'logs' && !this.snap.trace.length) { return base + 98; }
     }
-    if (this.settingsTab === 'usage' && this.chatCompactUsage) {
+    if (this.settingsTab === 'usage' && this.chatCompactUsage !== !!this.usageToggled) {
       const detail = this.snap.contextSystem >= 0 && this.snap.contextTools >= 0 && this.snap.contextMessages >= 0 &&
         this.snap.contextSystem + this.snap.contextTools + this.snap.contextMessages > 0;
       const meter = this.snap.connected && this.snap.contextCapacity > 0 && this.snap.contextUsed >= 0 ? (detail ? 144 : 68) : 0;
-      return base + 254 + meter + (this.snap.agentPreset ? 30 : 0) + (!this.snap.statsTurns && !this.snap.statsSteps ? 48 : 0);
+      return base + 289 + meter + (this.snap.agentPreset ? 30 : 0) + (!this.snap.statsTurns && !this.snap.statsSteps ? 48 : 0);
     }
     return 620;
   }

@@ -2,7 +2,7 @@
 import type { ReplyUsage, ReplyUsageRoute, ReplyCounts } from 'appstate';
 import { Light } from './MobileTheme';
 
-function tokenLabel(value: number): string {
+export function tokenLabel(value: number): string {
   return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 

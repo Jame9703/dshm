@@ -149,7 +149,11 @@ function replay(shell) {
   assert.equal(settings('diagnostics'), 620, '诊断首页包括实况窗调试卡');
   fit('连接状态', settings('diagnostics', { diagnosticsPage: 'status' }), 258, 300);
   fit('空事件', settings('diagnostics', { diagnosticsPage: 'events' }), 210, 230);
-  fit('精简用量', settings('usage'), 350, 400);
+  fit('精简用量', settings('usage'), 385, 435);
+  const statsHeight = (chatCompactUsage, usageToggled) => settings('usage', { chatCompactUsage, usageToggled });
+  assert.equal(statsHeight(true, true), statsHeight(false, false));
+  assert.equal(statsHeight(false, true), statsHeight(true, false));
+  assert.ok(statsHeight(true, true) > statsHeight(true, false));
   fit('权限设置', settings('permissions'), 440, 480);
 
   const pairing = fit('配对首页', height('pairing'), 440, 475);
