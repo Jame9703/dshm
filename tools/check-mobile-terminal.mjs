@@ -814,8 +814,14 @@ async function verify(clientSource, muxSource) {
     await terminal.send('line\rsecond');
     assert.equal(inputs().length,seq);
     state.host = terminal.hostId = '';
+    await terminal.sendKey('Esc');
+    await terminal.sendKey('Tab');
+    await terminal.sendKey('echo unsafe');
+    assert.equal(inputs().length,seq,'non-interrupt keys still do not reach the local line shell');
     await terminal.sendKey('Ctrl+C');
-    assert.equal(inputs().length,seq,'no control input to local line shell');
+    assert.equal(inputs().length,++seq,'local Ctrl+C sends one raw interrupt write');
+    assert.deepEqual(inputs().at(-1).value,{type:'write',sequence:seq,typed:true,data:'\x03'},'local tty interrupt byte');
+    sink.onItem({type:'ack',sequence:seq});
     state.host = terminal.hostId = 'host';
     state.session = 'other';
     await terminal.sendKey('↑');

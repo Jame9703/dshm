@@ -1261,6 +1261,20 @@ export struct MobileTerminalPanel {
     });
   }
 
+  private interruptLocal(tabId: string): void {
+    const tab = this.activeTab();
+    const current = tab?.client;
+    if (this.findOpen() || !tab || !current || tab.id !== tabId || !this.localManual(tabId) ||
+      this.editingId || !current.writable || current.pending) return;
+    // Ctrl+C abandons the draft line and forwards the raw tty interrupt byte to the running command.
+    tab.submitted = '';
+    if (!tab.followEnd) this.resumeOutput();
+    this.setDraft(tabId, '');
+    current.sendKey('Ctrl+C').catch((_err: Object): void => {
+      current.stop('uncertain').catch((_stopError: Object): void => {});
+    });
+  }
+
   private deliver(tabId: string, script: boolean): void {
     if (this.findOpen() || !this.canWrite || this.waiting || !this.line.trim()) return;
     if (this.activeId !== tabId) return;
@@ -1508,6 +1522,12 @@ export struct MobileTerminalPanel {
                 .onClick((): void => { this.moveDraft(tabId, key); })
             }, (key: string): string => key)
             if (this.localManual(tabId)) {
+              Button('Ctrl+C')
+                .height(32).constraintSize({ minWidth: 52 }).padding({ left: 9, right: 9 }).fontSize(13)
+                .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
+                .focusOnTouch(false).enabled(this.canWrite && !this.waiting)
+                .accessibilityText($r('app.string.mobile_terminal_key_send', 'Ctrl+C'))
+                .onClick((): void => { this.interruptLocal(tabId); })
               Button($r('app.string.mobile_terminal_newline'))
                 .height(32).constraintSize({ minWidth: 38 }).padding({ left: 9, right: 9 }).fontSize(13)
                 .fontColor(Light.TEXT_SECONDARY).backgroundColor(Light.PRESS_BG)
@@ -1523,7 +1543,8 @@ export struct MobileTerminalPanel {
 
   @Builder
   TerminalComposer(tabId: string) {
-    if (this.canWrite && !this.editingId && (this.hostId || this.line.length || this.historyKeysVisible(tabId))) {
+    if (this.canWrite && !this.editingId && ((this.hostId || this.line.length || this.historyKeysVisible(tabId)) ||
+      this.localManual(tabId))) {
       this.TerminalKeys(tabId)
     }
     Row({ space: 8 }) {

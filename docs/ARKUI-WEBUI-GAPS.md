@@ -69,7 +69,7 @@
 
 ## 四、终端、后台任务和远程主机
 
-- [ ] **T01 · P1 · 条件｜本机交互式终端**　Web 使用 xterm，手机本机 `uml-terminal.cjs` 是命令式终端。多行脚本、历史召回与编辑键已有，缺真实前台信号、TTY 尺寸和持续标准输入。验收需覆盖交互式程序和 Ctrl+C 真中断，不能仅打印 `^C`。
+- [ ] **T01 · P1 · 条件｜本机交互式终端**　Web 使用 xterm，手机本机 `uml-terminal.cjs` 是命令式终端。多行脚本、历史召回与编辑键已有，缺真实前台信号、TTY 尺寸和持续标准输入。验收需覆盖交互式程序和 Ctrl+C 真中断，不能仅打印 `^C`。　【已对齐 2027-01-02：uml-terminal 交互命令写 tty winsize/COLUMNS/LINES、保留 stdin 并转发持续输入，Ctrl+C/SIGINT 经 console tty 发送真实中断字节、外层 sh INT trap 保活并恢复 -echo；inspectForeground/Activity 返回进程组与 busy/idle revision；手机本机终端新增 Ctrl+C；已跑 node --test uml-terminal-input、check-uml-terminal、check-mobile-terminal(-tabs/-screen)、check-mobile-code-syntax、check-mobile-send；待真机验收】
 - [ ] **T02 · P2 · 部分｜远端终端按键和完整屏幕**　手机已验证上下键、Enter、Ctrl+C、重连及命令确认。仍需对照 xterm 验证逐键输入、组合键、实体键盘、Tab 补全、鼠标模式、粘贴、全屏编辑器、主备屏、宽字符和旋转重排。不能将本机限制套到远端。
 - [ ] **T03 · P1 · 待验｜终端恢复边界**　6 秒断线后的未发送草稿、已执行但丢回执时的确认都已验证。还需覆盖多个标签同时断流、连续多条未确认、宿主已重启导致原进程消失、关闭回执丢失、重启后清理。仅恢复输入内容，不能自动重放。
 - [ ] **T04 · P1 · 待验｜远端后台作业**　已有运行列表、停止、输出分流、复制、分段续读和本机断点回放。实测远端长任务跨断网、宿主重启、文件截断、同名任务与重复停止，核对输出偏移无丢失或重复。

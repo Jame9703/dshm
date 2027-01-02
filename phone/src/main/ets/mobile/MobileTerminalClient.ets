@@ -1383,7 +1383,8 @@ export class MobileTerminalClient {
 
   // Only explicit keys can send a control byte. Never pass arbitrary input through this path.
   async sendKey(key: string): Promise<void> {
-    if (!this.hostId) return;
+    // Local UML terminal only accepts the tty interrupt byte (real SIGINT); editing keys stay in the draft.
+    if (!this.hostId && key !== 'Ctrl+C') return;
     let data = '';
     switch (key) {
       case 'Ctrl+C': data = '\x03'; break;

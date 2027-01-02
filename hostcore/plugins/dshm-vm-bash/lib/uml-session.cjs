@@ -90,14 +90,23 @@ class UmlSession {
     next.send();
   }
 
-  #send(cmd, resolve, reject, cancelToken, onOutput) {
-    const { wire, nonce } = encodeCommand(cmd, { index: this.seq++ });
+  #send(cmd, resolve, reject, cancelToken, onOutput, interactive) {
+    const commandOptions = { index: this.seq++ };
+    if (interactive !== undefined && interactive !== null && typeof interactive === 'object') {
+      commandOptions.interactive = interactive.interactive === true;
+      commandOptions.cols = interactive.cols;
+      commandOptions.rows = interactive.rows;
+    }
+    const { wire, nonce } = encodeCommand(cmd, commandOptions);
     this.decoder.expect(nonce);
     const timer = this.timeoutMs === 0 ? null : setTimeout(() => {
       this.#fail(new UmlExecTimeout(this.timeoutMs));
     }, this.timeoutMs);
     timer?.unref?.();
-    this.pending = { nonce, resolve, reject, timer, output: '', cancelToken, onOutput };
+    this.pending = {
+      nonce, resolve, reject, timer, output: '', cancelToken, onOutput,
+      interactive: commandOptions.interactive === true,
+    };
     this.state = 'busy';
     try {
       this.channel.write(wire);
@@ -165,9 +174,11 @@ class UmlSession {
         }
         reject(error);
       };
+      const interactive = opts && typeof opts === 'object' && opts.interactive === true
+        ? { interactive: true, cols: opts.cols, rows: opts.rows } : undefined;
       const send = () => {
         sentAt = Date.now();
-        this.#send(cmd, wrappedResolve, wrappedReject, cancelToken, opts?.onOutput);
+        this.#send(cmd, wrappedResolve, wrappedReject, cancelToken, opts?.onOutput, interactive);
       };
       if (this.pending === null && this.queue.length === 0) send();
       else this.queue.push({ send, reject: wrappedReject, cancelToken });
@@ -189,6 +200,31 @@ class UmlSession {
     const [item] = this.queue.splice(index, 1);
     item.reject(new UmlExecCancelled());
     return true;
+  }
+
+  /**
+   * 向 console 直接写原始字节（交互终端持续标准输入）：不进入命令队列、不触碰 nonce
+   * 解码器状态。仅在已有一条 interactive 命令在途且会话未失败时放行，避免把用户
+   * 输入误当成下一条 shell 脚本行。
+   */
+  writeRaw(data) {
+    if (typeof data !== 'string' || data.length === 0) return false;
+    if (this.state === 'failed' || this.state === 'stopped') return false;
+    if (this.pending === null || this.pending.interactive !== true) return false;
+    try {
+      this.channel.write(data);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 给交互式前台进程组发 tty 中断字节（ISIG 的 Ctrl+C）。外层 sh 的 INT trap 与
+   * 前台子进程的默认 SIGINT 处置决定真实结果；没有交互命令在途时返回 false。
+   */
+  interruptForeground() {
+    return this.writeRaw('\u0003');
   }
 
   /** 【第25轮 P2】该 cancelToken 的命令是否已写入 console 正在执行（尚未返回）。 */
