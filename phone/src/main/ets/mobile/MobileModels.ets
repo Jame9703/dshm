@@ -341,6 +341,7 @@ export class RowListDataSource<T> implements IDataSource {
 // Only passed to the next reader during a refresh. Do not restore selections from old content.
 export interface MobileReadAnchor {
   index: number;
+  wrap?: boolean;
   inset?: number;
   sheet?: string;
   column?: number;

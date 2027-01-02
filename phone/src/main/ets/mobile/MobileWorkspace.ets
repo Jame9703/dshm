@@ -1,5 +1,5 @@
 /** 工作区浏览器仅在用户打开浮窗时挂载。使用独立数据源，避免流式回复触发目录更新。 */
-import { taskpool } from '@kit.ArkTS';
+import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { staticHtmlDocument } from './MobileStaticHtml';
 import { findFileMatches, matchingLines, searchPatternLines } from './MobileTextSearch';
@@ -722,6 +722,14 @@ export struct MobileFileReader {
   private findWasMarkdown: boolean = false;
   private rows: RowListDataSource<string> = new RowListDataSource<string>();
   private controller: Scroller = new Scroller();
+  @State private wrapLines: boolean = true;
+  @State private lineOffset: number = 0;
+  private lineOrigin: number = 0;
+  private lineExtent: number = 0;
+  private lineViewport: number = 0;
+  private firstVisibleLine: number = 0;
+  private lastTextPage?: FilePreview;
+  private restoreTextLine: number = -1;
   private markdownScroller: Scroller = new Scroller();
   private markdownScrollLive: boolean = false;
   private markdownStartConsumed: boolean = false;
@@ -729,6 +737,11 @@ export struct MobileFileReader {
 
   aboutToAppear(): void {
     this.live = true;
+    if (this.readAnchor?.wrap !== undefined) {
+      this.wrapLines = this.readAnchor.wrap;
+      this.restoreTextLine = this.readAnchor.index;
+      if (this.spreadsheet()) { this.rawTablePath = this.page.path; }
+    }
     if (this.bindMarkdownOffset) {
       this.bindMarkdownOffset((): number => this.readMarkdownOffset());
     }
@@ -845,10 +858,49 @@ export struct MobileFileReader {
       return;
     }
     this.reloadTimer = -1;
-    this.onReloadFile?.(this.currentAnchor?.());
+    this.onReloadFile?.(this.reloadAnchor());
+  }
+
+  private reloadAnchor(): MobileReadAnchor | undefined {
+    if (!this.markdown && !this.table && !this.finding && this.lineCount > 0 && this.page.text) {
+      return { index: this.lineNumber(this.firstVisibleLine), wrap: this.wrapLines };
+    }
+    return this.currentAnchor?.();
+  }
+
+  private setLineWrap(enabled: boolean): void {
+    if (!this.live || this.wrapLines === enabled || this.finding) { return; }
+    const first = this.firstVisibleLine;
+    const page = this.page;
+    this.wrapLines = enabled;
+    this.lineOffset = 0;
+    this.lineExtent = 0;
+    this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
+      if (!this.live || this.page !== page || this.finding || this.markdown || this.table ||
+        this.wrapLines !== enabled || first < 0 || first >= this.lineCount) { return; }
+      this.controller.scrollToIndex(first, false, ScrollAlign.START);
+    }));
+  }
+
+  private panLines(offset: number): void {
+    if (this.wrapLines || this.finding || this.lineViewport <= 0) { return; }
+    const end = Math.max(0, this.lineExtent - this.lineViewport);
+    this.lineOffset = Math.max(0, Math.min(end, this.lineOrigin - offset));
   }
 
   private onPage(): void {
+    // Sheet transitions can republish the same page as a fresh @Prop object.
+    // Keep the active list, gesture offset and pending file watch in that case.
+    if (this.watchFile) {
+      const old = this.lastTextPage;
+      this.lastTextPage = this.page.text && !this.page.note ? this.page : undefined;
+      if (old && this.lastTextPage && old.path === this.page.path && old.kind === this.page.kind &&
+        old.startLine === this.page.startLine && old.focusLine === this.page.focusLine &&
+        old.truncated === this.page.truncated && old.size === this.page.size && old.text === this.page.text) { return; }
+    }
+    this.lineOffset = 0;
+    this.lineExtent = 0;
+    this.firstVisibleLine = 0;
     if (this.watchFile) { this.syncFileWatch(); }
     if (this.pdfControlsPath !== this.page.path || !this.pdf()) { this.pdfControlsPath = ''; }
     if (this.officeFindPath !== this.page.path || !this.office()) { this.officeFindPath = ''; }
@@ -890,6 +942,7 @@ export struct MobileFileReader {
       }
       return;
     }
+    if (this.restoreTextLine > 0 && this.canRender()) { this.rawMarkdownPath = this.page.path; }
     this.markdown = !this.rawMarkdownPath && this.canRender() && (this.page.focusLine ?? 0) <= 1;
     this.locateLine();
   }
@@ -901,6 +954,12 @@ export struct MobileFileReader {
     const epoch = this.findEpoch;
     this.getUIContext().postFrameCallback(new FileFocusCallback((): void => {
       if (!this.live || epoch !== this.findEpoch || !this.lineCount || this.markdown || this.finding || this.table) {
+        return;
+      }
+      if (this.restoreTextLine > 0) {
+        const row = this.restoreTextLine - this.lineNumber(0);
+        this.restoreTextLine = -1;
+        this.controller.scrollToIndex(Math.max(0, Math.min(this.lineCount - 1, row)), false, ScrollAlign.START);
         return;
       }
       const index: number = (this.page.focusLine ?? 1) - this.lineNumber(0);
@@ -1286,29 +1345,46 @@ export struct MobileFileReader {
         .fontColor((this.finding ? this.matchRow === index : this.lineNumber(index) === this.page.focusLine) ? Light.ACCENT : Light.TEXT_TERTIARY)
         .width(40)
         .textAlign(TextAlign.End)
-      Text() {
-        if (this.finding && this.matches.length > 0 && line.length > 0) {
-          ForEach(this.matchSpans(line, index), (part: MatchSpan) => {
-            if (part.kind === 0) {
-              Span(line.slice(part.start, part.end))
-            } else {
-              Span(line.slice(part.start, part.end))
-                .fontColor(part.kind === 2 ? Light.ON_ACCENT : Light.ACCENT)
-                .fontWeight(part.kind === 2 ? FontWeight.Bold : FontWeight.Medium)
-                .textBackgroundStyle({ color: part.kind === 2 ? Light.ACCENT : Light.ACCENT_SOFT, radius: 4 })
-            }
-          }, (part: MatchSpan): string => part.start + ':' + part.end + ':' + part.kind)
-        } else {
-          Span(line.length > 0 ? line : ' ')
+      if (this.wrapLines || this.finding) {
+        Text() {
+          if (this.finding && this.matches.length > 0 && line.length > 0) {
+            ForEach(this.matchSpans(line, index), (part: MatchSpan) => {
+              if (part.kind === 0) {
+                Span(line.slice(part.start, part.end))
+              } else {
+                Span(line.slice(part.start, part.end))
+                  .fontColor(part.kind === 2 ? Light.ON_ACCENT : Light.ACCENT)
+                  .fontWeight(part.kind === 2 ? FontWeight.Bold : FontWeight.Medium)
+                  .textBackgroundStyle({ color: part.kind === 2 ? Light.ACCENT : Light.ACCENT_SOFT, radius: 4 })
+              }
+            }, (part: MatchSpan): string => part.start + ':' + part.end + ':' + part.kind)
+          } else {
+            Span(line.length > 0 ? line : ' ')
+          }
         }
+          .fontFamily(this.codeFamily)
+          .fontSize(13)
+          .lineHeight(21)
+          .fontColor(Light.TEXT)
+          .wordBreak(WordBreak.BREAK_ALL)
+          .layoutWeight(1)
+          .copyOption(CopyOptions.LocalDevice)
+      } else {
+        Scroll() {
+          Text(line.length > 0 ? line : ' ')
+            .fontFamily(this.codeFamily).fontSize(13).lineHeight(21).fontColor(Light.TEXT)
+            .maxLines(1).copyOption(CopyOptions.LocalDevice)
+            .onAreaChange((_before: Area, area: Area): void => {
+              this.lineExtent = Math.max(this.lineExtent, Number(area.width));
+            })
+            .translate({ x: -this.lineOffset })
+        }
+        .scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+        .enableScrollInteraction(false).scrollBar(BarState.Off).layoutWeight(1).clip(true)
+        .onAreaChange((_before: Area, area: Area): void => {
+          this.lineViewport = Number(area.width);
+        })
       }
-        .fontFamily(this.codeFamily)
-        .fontSize(13)
-        .lineHeight(21)
-        .fontColor(Light.TEXT)
-        .wordBreak(WordBreak.BREAK_ALL)
-        .layoutWeight(1)
-        .copyOption(CopyOptions.LocalDevice)
     }
     .width('100%')
     .alignItems(VerticalAlign.Top)
@@ -1370,7 +1446,19 @@ export struct MobileFileReader {
     .onClick((): void => { this.onShareFile?.(); })
   }
 
+  private pageCopyText(): string {
+    const text = this.page.text;
+    // Workspace pages are joined with LF. Only a complete UTF-8 page can prove the missing final byte.
+    if (this.watchFile && !this.page.note && !this.page.truncated && this.page.startLine === 1 &&
+      this.page.nextLine === undefined && this.page.size > text.length &&
+      new util.TextEncoder().encodeInto(text).byteLength + 1 === this.page.size) {
+      return text + '\n';
+    }
+    return text;
+  }
+
   private toolsHas(kind: string): boolean {
+    if (kind === 'wrap') return !this.table && !this.markdown && !this.searchOnly && !this.page.note && this.page.text.length > 0;
     if (kind === 'auto') return !!this.watchFile && !!this.onAutoRefresh && !this.page.note && !this.sent && !this.referenceOnly && !this.searchOnly;
     if (kind === 'reload') return !!this.onReloadFile && !this.sent && !this.searchOnly && !this.referenceOnly &&
       !this.loading && !this.attaching && !this.imageOcrOpen && this.pdfControlsPath !== this.page.path &&
@@ -1386,7 +1474,7 @@ export struct MobileFileReader {
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1438,6 +1526,22 @@ export struct MobileFileReader {
   }
 
   @Builder
+  FileToolsToggle(icon: Resource, label: Resource, enabled: boolean, divider: boolean,
+    change: (value: boolean) => void) {
+    Row({ space: 12 }) {
+      Stack() {
+        SymbolGlyph(icon).fontSize(18).fontColor([Light.ICON])
+      }.width(28).height(28)
+      Text(label).layoutWeight(1).fontSize(15).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
+      Toggle({ type: ToggleType.Switch, isOn: enabled })
+        .selectedColor(Light.ACCENT).accessibilityText(label).onChange(change)
+    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+    if (divider) {
+      Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
+    }
+  }
+
+  @Builder
   MinimalHeader() {
     Row({ space: 4 }) {
       if (!this.table && this.page.text.length > 0) {
@@ -1469,7 +1573,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1494,32 +1598,24 @@ export struct MobileFileReader {
         if (this.toolsHas('copyPage')) {
           this.FileToolsRow($r('sys.symbol.doc_text'), $r('app.string.mobile_files_copy_page'), false,
             this.toolsDividerAfter('copyPage'), (): void => {
-              copyMobileText(this.getUIContext(), this.page.text);
+              copyMobileText(this.getUIContext(), this.pageCopyText());
               this.onTools(false);
             })
+        }
+        if (this.toolsHas('wrap')) {
+          this.FileToolsToggle($r('sys.symbol.textformat'), $r('app.string.chat_code_wrap'), this.wrapLines,
+            this.toolsDividerAfter('wrap'), (enabled: boolean): void => { this.setLineWrap(enabled); })
         }
         if (this.toolsHas('reload')) {
           this.FileToolsRow($r('sys.symbol.arrow_clockwise'), $r('app.string.mobile_files_refresh'), false,
             this.toolsDividerAfter('reload'), (): void => {
               this.onTools(false);
-              this.onReloadFile?.(this.currentAnchor?.());
+              this.onReloadFile?.(this.reloadAnchor());
             })
         }
         if (this.toolsHas('auto')) {
-          Row({ space: 12 }) {
-            Stack() {
-              SymbolGlyph($r('sys.symbol.clock')).fontSize(18).fontColor([Light.ICON])
-            }.width(28).height(28)
-            Text($r('app.string.mobile_files_auto_refresh')).layoutWeight(1)
-              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(Light.TEXT)
-            Toggle({ type: ToggleType.Switch, isOn: this.autoRefresh })
-              .selectedColor(Light.ACCENT)
-              .accessibilityText($r('app.string.mobile_files_auto_refresh'))
-              .onChange((enabled: boolean): void => { this.onAutoRefresh?.(enabled); })
-          }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
-          if (this.toolsDividerAfter('auto')) {
-            Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 56, right: 16 })
-          }
+          this.FileToolsToggle($r('sys.symbol.clock'), $r('app.string.mobile_files_auto_refresh'), this.autoRefresh,
+            this.toolsDividerAfter('auto'), (enabled: boolean): void => { this.onAutoRefresh?.(enabled); })
         }
         if (this.toolsHas('render')) {
           if (this.markdown) {
@@ -1800,6 +1896,10 @@ export struct MobileFileReader {
         .width('100%')
         .layoutWeight(1)
         .cachedCount(4)
+        .onScrollIndex((first: number): void => { if (first >= 0) { this.firstVisibleLine = first; } })
+        .parallelGesture(PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 6 })
+          .onActionStart((): void => { this.lineOrigin = this.lineOffset; })
+          .onActionUpdate((event: GestureEvent): void => { this.panLines(event.offsetX); }))
         .onAreaChange((before: Area, after: Area): void => {
           if (this.terminalSearch && this.finding && this.matchRow >= 0 && before.height !== after.height) {
             this.scrollMatch();

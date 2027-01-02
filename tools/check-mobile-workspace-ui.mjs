@@ -125,6 +125,21 @@ async function checkFind(reader) {
     controller: { scrollToIndex: i => jumps.push(i) },
     rows: { setData() {} }, findPath: '/a', spreadsheet: () => false, canRender: () => false, locateLine() {}
   });
+  let watches = 0;
+  const same = Object.assign(new Reader(), {...ui, finding:false, watchFile:()=>{},syncFileWatch:()=>watches++,
+    page:{path:'/one.ts',name:'one.ts',kind:'code',text:'/* abc */',size:9,startLine:1}});
+  same.onPage();
+  same.lineOffset=78;
+  same.firstVisibleLine=5;
+  same.page={...same.page};
+  same.onPage();
+  assert.deepEqual([same.lineOffset,same.firstVisibleLine,watches],[78,5,1]);
+  same.page={...same.page,text:'/* def */'};
+  same.onPage();
+  assert.deepEqual([same.lineOffset,same.firstVisibleLine,watches],[0,0,2]);
+  same.page={...same.page,startLine:121};
+  same.onPage();
+  assert.equal(watches,3);
   const report = { path:'/report.html', name:'REPORT.HTML', kind:'code', text:'<b>report</b>' };
   const preview = Object.assign(new Reader(), { ...ui, htmlRevision:0, finding:false, live:true,
     page:report, canRender: Reader.prototype.canRender });
@@ -408,9 +423,11 @@ async function checkFind(reader) {
 }
 
 function checkReaderTools(reader) {
-  const methods = ['toolsHas', 'toolsDividerAfter','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
+  const methods = ['toolsHas', 'toolsDividerAfter','pageCopyText','reloadAnchor','lineNumber','panLines','setLineWrap','stopMonitoring','syncFileWatch','applyFileChange','fileToolsEnabled'].map(name => block(reader, name));
   let tick;
   const Tools = runInNewContext(stripTypeScriptTypes(['class Tools {', ...methods, '}', 'Tools'].join('\n')), {
+    util:{TextEncoder:class {encodeInto(value){return Buffer.from(value);}}},
+    ScrollAlign:{START:0},FileFocusCallback: class {constructor(fn) {return fn;}},
     setTimeout: fn => {tick=fn;return 1;}, clearTimeout: () => {tick=undefined;}
   });
   const state = (patch = {}) => Object.assign(new Tools(), {
@@ -420,6 +437,46 @@ function checkReaderTools(reader) {
     canRender: () => false, spreadsheet: () => false, canEditOfficeCopy: () => false
   }, patch);
   const base = state();
+  assert.ok(base.toolsHas('wrap'));
+  for (const patch of [{markdown:true},{table:true},{searchOnly:true},{page:{text:''}}]) {
+    assert.equal(state(patch).toolsHas('wrap'), false);
+  }
+  const jumps = [];
+  let afterFrame;
+  const code = state({live:true,wrapLines:true,lineCount:36,firstVisibleLine:12,
+    controller:{scrollToIndex:i=>jumps.push(i)}, getUIContext:()=>({postFrameCallback:fn=>{afterFrame=fn;}})});
+  code.setLineWrap(false);
+  afterFrame();
+  assert.deepEqual(jumps,[12]);
+  assert.equal(code.reloadAnchor().index,13);
+  assert.equal(code.reloadAnchor().wrap,false);
+  Object.assign(code,{lineViewport:280,lineExtent:730,lineOrigin:120});
+  code.panLines(-90);
+  assert.equal(code.lineOffset,210);
+  code.panLines(-2000);
+  assert.equal(code.lineOffset,450);
+  code.panLines(900);
+  assert.equal(code.lineOffset,0);
+  code.finding=true;
+  code.panLines(-30);
+  assert.equal(code.lineOffset,0);
+  code.finding=false;
+  code.setLineWrap(true);
+  code.page={...code.page,path:'other'};
+  afterFrame();
+  assert.deepEqual(jumps,[12]);
+  assert.ok(reader.includes('if (this.wrapLines || this.finding)'));
+  assert.ok(reader.includes('.translate({ x: -this.lineOffset })'));
+  assert.ok(reader.includes('copyMobileText(this.getUIContext(), this.pageCopyText())'));
+  const content='长行 🐢\r\nend\r';
+  const complete = {text:content,startLine:1,size:Buffer.byteLength(content)+1};
+  const copy = state({watchFile:()=>{},page:complete});
+  assert.equal(copy.pageCopyText(),content+'\n');
+  for (const change of [{startLine:2},{nextLine:121},{truncated:true},{size:complete.size-1},{size:complete.size+2}]) {
+    copy.page={...complete,...change};
+    assert.equal(copy.pageCopyText(),content);
+  }
+  assert.equal(state({page:complete}).pageCopyText(),content);
   let change;
   let stopped = 0;
   let updates = 0;
@@ -490,7 +547,7 @@ function checkReaderTools(reader) {
   const header = reader.slice(reader.indexOf('  MinimalHeader() {'), reader.indexOf('  @Builder\n  ToolsPage()'));
   assert.ok(header.includes("Button($r('app.string.mobile_file_more'))"), 'menu button stays available');
   assert.match(header, /Button\(\$r\('app\.string\.mobile_file_more'\)\)[\s\S]*?\.height\(40\)/, 'menu button height');
-  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {"),
+  assert.ok(header.includes("for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {"),
     'menu height estimate counts share');
   assert.ok(header.includes('this.onToolsHeight?.(rows * 53);'), 'menu height estimate keeps row unit');
   const tools = reader.slice(reader.indexOf('  ToolsPage() {'), reader.indexOf('  @Builder\n  ReaderPage()'));
@@ -508,7 +565,7 @@ function checkReaderTools(reader) {
     reader.includes('.margin({ left: 56, right: 16 })'), 'tool row and divider metrics');
   assert.ok(tools.includes('.height(\'100%\')') && tools.includes('.onAreaChange((_old: Area, area: Area): void => { this.onToolsHeight?.(Number(area.height)); })'),
     'tool page reports its height');
-  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];"));
+  assert.ok(reader.includes("const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];"));
 }
 
 async function checkWorkspaceBrowser(source) {
@@ -1948,10 +2005,10 @@ if (process.argv.includes('--self-test')) {
       "if (kind === 'share') return !this.searchOnly && !this.page.note;"],
     ["if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;",
       "if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.page.note && this.pdfControlsPath !== this.page.path;"],
-    ["const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];",
-      "const order: string[] = ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'save', 'share'];"],
-    ["for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {",
-      "for (const key of ['copyPath', 'copyPage', 'reload', 'auto', 'render', 'sheet', 'edit', 'save']) {"],
+    ["const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save'];",
+      "const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'save', 'share'];"],
+    ["for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'share', 'save']) {",
+      "for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'edit', 'save']) {"],
   ]) {
     const mutant = page.replace(from, to);
     assert.notEqual(mutant, page, from);
