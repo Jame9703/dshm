@@ -191,6 +191,9 @@ function verifyIllustration(reader, page) {
   const file = {path:'one.docx'};
   Object.assign(test,{live:true,page:file,snap:{filePreview:file},hub:{snapshot:()=>({filePreview:file})},
     sheet:'files',featureSheetVisible:true,fileOpenTicket:3,office:()=>true, panelPage:'',picturePage:'',
+    sheetDismissing:false,pendingSheetVisible:false,appForegroundActive:true,
+    composerHost:'host-a',composerSession:'sess-a',connectGeneration:1,activeHostId:'host-a',
+    filesOwner:'owner',filesGeneration:1,
     draftWriter:()=>text=>!!text,messageSessionCurrent:()=>true});
   const navigate = test.officePictureNavigator(false);
   test.onPicturePage = navigate;
@@ -212,15 +215,31 @@ function verifyIllustration(reader, page) {
   test.picturePageChanged();
   assert.equal(test.illustration,'');
   assert.equal(test.insertIllustrationText,undefined);
-  test.sentDocument={};
+  test.sentDocument={current:()=>true};
   test.sheet='sentDocument';
   test.panelPage='';
   const sent = test.officePictureNavigator(true);
   sent('officePicture');
   assert.equal(test.panelPage,'officePicture');
-  test.sentDocument={};
+  const staleDoc = {current:()=>true};
+  test.sentDocument=staleDoc;
   sent('officeOcr');
   assert.equal(test.panelPage,'officePicture');
+  const liveDoc = {current:()=>true};
+  test.sentDocument=liveDoc;
+  const liveNav = test.officePictureNavigator(true);
+  liveNav('officeOcr');
+  assert.equal(test.panelPage,'officeOcr');
+  liveDoc.current=()=>false;
+  liveNav('');
+  assert.equal(test.panelPage,'officeOcr','removed attachment must not navigate');
+  liveDoc.current=()=>true;
+  test.composerSession='sess-b';
+  liveNav('');
+  assert.equal(test.panelPage,'officeOcr','session switch must not navigate');
+  test.composerSession='sess-a';
+  liveNav('');
+  assert.equal(test.panelPage,'');
 }
 verifyIllustration(workspace,shell);
 

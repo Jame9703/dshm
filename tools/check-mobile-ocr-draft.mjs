@@ -54,6 +54,17 @@ function verifyStatic(source) {
     'this.connectGeneration', 'document.current()', "this.panelPage = open ? 'sentDocumentOcr' : ''"]) {
     assert.ok(sentOcr.includes(part), '待发图片 OCR 回调绑定缺少 ' + part);
   }
+  const pictureNav = method(source, 'officePictureNavigator');
+  for (const part of ['!this.featureSheetVisible', 'this.sheetDismissing', 'this.pendingSheetVisible',
+    '!this.appForegroundActive', 'this.sentDocument !== item', '!item.current()',
+    'host !== this.composerHost', 'session !== this.composerSession', 'connection !== this.connectGeneration',
+    'this.activeHostId !== host', 'ticket !== this.fileOpenTicket', 'this.snap.filePreview !== file',
+    'this.hub.snapshot().filePreview !== file', 'this.messageSessionCurrent(owner, generation)',
+    'this.panelPage = page;']) {
+    assert.ok(pictureNav.includes(part), '插图页面导航守卫缺少 ' + part);
+  }
+  assert.equal((source.match(/onPicturePage:\s*this\.officePictureNavigator\(/g) || []).length, 2,
+    '工作区与待发/已发文档均需绑定 officePictureNavigator');
   assert.match(source, /if \(!home && \(this\.snap\.subagentReadOnly \|\| this\.snap\.subagentParentId \|\| this\.archiveSendBlocked\(\)\)\) \{/);
   const apply = method(source, 'applySnapshot');
   assert.ok(apply.includes('!this.sentDocument || !this.sentDocument.current()'), '快照同步需关闭失效的待发预览');
@@ -123,7 +134,7 @@ class FakeDraft {
 
 function compile(source) {
   const names = ['messageSessionCurrent', 'archiveBlockStateFor', 'archiveSendBlocked',
-    'historyImageCurrent', 'historyImageOcr', 'sentDocumentOcr',
+    'historyImageCurrent', 'historyImageOcr', 'sentDocumentOcr', 'officePictureNavigator',
     'releaseHistoryImage', 'dismissHistoryImage', 'historyImageInsertSink', 'insertHistoryImageText',
     'presentDraftDocument', 'removeAttachment'];
   const code = ['class Shell {', ...names.map((name) => method(source, name)), '}', 'Shell'].join('\n');
@@ -168,6 +179,11 @@ function fixture(Shell) {
     panelPage: '',
     featureSheetVisible: false,
     sheetDismissing: false,
+    pendingSheetVisible: false,
+    appForegroundActive: true,
+    fileOpenTicket: 3,
+    filesOwner: '5:host-a:sess-a',
+    filesGeneration: 7,
     notice: '',
     editorRevision: 0,
     sessionHasText: false,
@@ -585,6 +601,78 @@ function verifyReplay(source) {
     assert.equal(calls.close, 1);
     assert.equal(ui.sentDocument.insert('迟到'), false);
   }
+
+  // 插图页面导航：OCR 与返回只作用于当前文档/会话/主机/连接代际；迟到回调不得覆盖新子页。
+  {
+    const { ui } = fixture(Shell);
+    ui.sheet = 'sentDocument';
+    ui.featureSheetVisible = true;
+    const live = { current: () => true };
+    ui.sentDocument = live;
+    const oldNav = ui.officePictureNavigator(true);
+    oldNav('officePicture');
+    assert.equal(ui.panelPage, 'officePicture');
+    oldNav('officeOcr');
+    assert.equal(ui.panelPage, 'officeOcr');
+    oldNav('bogus');
+    assert.equal(ui.panelPage, 'officeOcr', '非法页面不改变当前子页');
+    ui.composerHost = 'host-b';
+    oldNav('');
+    assert.equal(ui.panelPage, 'officeOcr', '主机变化后旧回调失效');
+    ui.composerHost = 'host-a';
+    ui.composerSession = 'sess-b';
+    oldNav('');
+    assert.equal(ui.panelPage, 'officeOcr', '会话变化后旧回调失效');
+    ui.composerSession = 'sess-a';
+    ui.connectGeneration++;
+    oldNav('');
+    assert.equal(ui.panelPage, 'officeOcr', '连接代际变化后旧回调失效');
+    ui.connectGeneration--;
+    live.current = () => false;
+    oldNav('');
+    assert.equal(ui.panelPage, 'officeOcr', '附件移除后旧回调失效');
+    live.current = () => true;
+    ui.appForegroundActive = false;
+    oldNav('');
+    assert.equal(ui.panelPage, 'officeOcr', '退后台后旧回调失效');
+    ui.appForegroundActive = true;
+    oldNav('');
+    assert.equal(ui.panelPage, '', '当前文档恢复后可返回');
+    const oldDocNav = ui.officePictureNavigator(true);
+    ui.sentDocument = { current: () => true };
+    oldDocNav('officeOcr');
+    assert.equal(ui.panelPage, '', '重开其他文档后旧回调不得打开子页');
+    ui.officePictureNavigator(true)('officeOcr');
+    assert.equal(ui.panelPage, 'officeOcr', '当前新文档可正常进入 OCR 子页');
+  }
+  {
+    const { ui } = fixture(Shell);
+    ui.sheet = 'files';
+    ui.featureSheetVisible = true;
+    const file = { path: 'docs/a.docx' };
+    ui.snap.filePreview = file;
+    ui.hub.snapshot = () => ({ selectedSessionId: 'sess-a', filePreview: file });
+    const nav = ui.officePictureNavigator(false);
+    nav('officePicture');
+    assert.equal(ui.panelPage, 'officePicture');
+    nav('officeOcr');
+    assert.equal(ui.panelPage, 'officeOcr');
+    ui.fileOpenTicket++;
+    nav('');
+    assert.equal(ui.panelPage, 'officeOcr', '预览票据变化后旧回调失效');
+    const current = ui.officePictureNavigator(false);
+    current('');
+    assert.equal(ui.panelPage, '', '当前预览可返回图片页');
+    current('officeOcr');
+    assert.equal(ui.panelPage, 'officeOcr');
+    ui.snap.filePreview = { path: 'docs/b.docx' };
+    current('');
+    assert.equal(ui.panelPage, 'officeOcr', '切换文件后旧回调失效');
+    ui.snap.filePreview = file;
+    ui.snap.selectedSessionId = 'sess-b';
+    current('');
+    assert.equal(ui.panelPage, 'officeOcr', '切换会话后旧回调失效');
+  }
 }
 
 function verify(source) {
@@ -647,6 +735,13 @@ if (process.argv.includes('--self-test')) {
     ['sentDocumentOcr', "      this.panelPage = open ? 'sentDocumentOcr' : '';", "      this.panelPage = '';"],
     ['historyImageOcr', '    const ticket: number = this.historyImageTicket;', '    const ticket: number = 0;'],
     ['sentDocumentOcr', '    const ticket: number = this.sentDocumentTicket;', '    const ticket: number = 0;'],
+    ['officePictureNavigator', '        if (!item || this.sheet !== \'sentDocument\' || this.sentDocument !== item || !item.current() ||',
+      '        if (!item || this.sheet !== \'sentDocument\' || this.sentDocument !== item ||'],
+    ['officePictureNavigator', '      if (!this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible || !this.appForegroundActive ||',
+      '      if (!this.featureSheetVisible || this.sheetDismissing || this.pendingSheetVisible ||'],
+    ['officePictureNavigator', '          host !== this.composerHost || session !== this.composerSession || connection !== this.connectGeneration ||',
+      '          host !== this.composerHost ||'],
+    ['officePictureNavigator', '      this.panelPage = page;', '      this.panelPage = \'\';'],
     ['presentDraftDocument', '        if (!home && (this.snap.subagentReadOnly || this.snap.subagentParentId || this.archiveSendBlocked())) {',
           '        if (false) {'],
     ['removeAttachment', "    if (this.sheet === 'sentDocument' && this.sentDocument && !this.sentDocument.current()) {\n      this.closeSheet();\n    }\n", '']
