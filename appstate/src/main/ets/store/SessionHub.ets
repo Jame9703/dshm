@@ -4235,6 +4235,37 @@ export class SessionHub {
     return new Map<string, number>();
   }
 
+  /** Explicit session-menu action only. The Host chooses the latest ended turn, never the in-flight prompt. */
+  async forkLatestSession(item: SessionListItem, host: number): Promise<ActionNotice> {
+    const target = this.actionSession(item, host);
+    if (!target || target.blank || this.sessionActionWriter !== undefined || this.activity.forkPending) {
+      return notice('session.action-unavailable');
+    }
+    const request: Record<string, Object> = { 'sessionId': target.id, 'allowMigration': false };
+    const args = argsFor(SESSION_FORK_ENDPOINT, request);
+    if (!args) { return notice('session.action-unavailable'); }
+    this.sessionActionWriter = args;
+    try {
+      const result = await this.conn.call(SESSION_FORK_ENDPOINT, args, { allowAuthRetry: false });
+      if (this.sessionActionWriter !== args || !this.actionSession(target, host)) {
+        return notice('session.action-unavailable');
+      }
+      if (!result.ok) {
+        if (result.error?.code === 'session/fork-unavailable') { return notice('session.fork-empty'); }
+        if (result.error?.code === 'session/migration-required') { return notice('session.fork-open'); }
+        if (result.error?.code === 'session/workspace-attach-failed') { return notice('session.fork-unattached'); }
+        return notice('session.action-failed');
+      }
+      const child = projectSessionFork(result.value);
+      if (!child || child.sessionId === target.id) { return notice('session.action-failed'); }
+      return noticeWith('session.forked', 'id', child.sessionId);
+    } catch (_err) {
+      return notice('session.action-failed');
+    } finally {
+      if (this.sessionActionWriter === args) { this.sessionActionWriter = undefined; }
+    }
+  }
+
   /** 仅创建分支，打开子会话由仍在原页面的调用方决定。绝不回退为省略 atSeq 的最新轮次。 */
   async forkReply(itemId: string, atSeq: number, expectedSessionId: string = ''): Promise<string> {
     const parent: string = this.selectedSessionId;

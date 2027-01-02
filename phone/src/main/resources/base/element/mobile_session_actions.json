@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "mobile_fork_latest", "value": "从最近结束的轮次创建分支" },
+    { "name": "mobile_fork_empty", "value": "还没有已结束的轮次，请稍后再试" },
+    { "name": "mobile_fork_open", "value": "请先打开原会话，再创建分支" },
+    { "name": "mobile_fork_unattached", "value": "已创建分支，但未能加入原工作区" },
     { "name": "mobile_export_stale", "value": "会话已变更，请重新打开导出。" },
     { "name": "mobile_export_copy", "value": "复制会话" },
     { "name": "mobile_export_copy_aria", "value": "复制当前会话为 Markdown" },

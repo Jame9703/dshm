@@ -14791,6 +14791,36 @@ export struct MobileShell {
     this.showSheet('sessionActions');
   }
 
+  private async forkSessionAction(): Promise<string> {
+    const source = this.actionItem;
+    const ticket = this.actionTicket;
+    const host = this.actionHost;
+    const generation = this.connectGeneration;
+    const current = (): boolean => this.active && this.appForegroundActive && !this.connectBusy &&
+      this.sheet === 'sessionActions' && !this.sheetDismissing && this.actionTicket === ticket &&
+      this.actionItem?.id === source?.id && generation === this.connectGeneration &&
+      this.composerHost === this.activeHostId && this.hub.terminalHostRevision() === host;
+    if (!source || this.forking || this.sending || this.attachBusy || this.dictationActive() || !current()) {
+      return 'session.action-unavailable';
+    }
+    this.forking = true;
+    try {
+      const result = await this.hub.forkLatestSession(source, host);
+      if (!current()) { return ''; }
+      if (result.code === 'session.fork-unattached') {
+        this.hub.refreshSessions().catch((_err: Object) => {});
+        this.closeSheet();
+        this.forkNotice($r('app.string.mobile_fork_unattached'));
+        return '';
+      }
+      if (result.code !== 'session.forked') { return result.code; }
+      await this.openCreatedBranch(result.params['id'], source, host, current, true);
+      return '';
+    } finally {
+      this.forking = false;
+    }
+  }
+
   private async performSessionAction(action: string, title: string): Promise<boolean> {
     const item: SessionListItem | undefined = this.actionItem;
     const ticket: number = this.actionTicket;
@@ -20316,35 +20346,41 @@ export struct MobileShell {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_fork_failed') });
         return;
       }
-      await this.hub.refreshSessions();
-      if (!this.detailOpen || generation !== this.connectGeneration || this.hub.snapshot().selectedSessionId !== parent) {
-        return;
-      }
-      const list = this.hub.snapshot();
-      if (list.sessionActionHost !== host) { return; }
-      let child = list.sessions.find((row: SessionListItem): boolean => row.id === id);
-      if (child && source && source.id === parent && !needsMask(source.title)) {
-        const title = forkTitle(source, child, list.sessions);
-        if (title) {
-          const result = await this.hub.renameSession(child, title, host);
-          const latest = this.hub.snapshot();
-          if (!this.detailOpen || generation !== this.connectGeneration || latest.selectedSessionId !== parent ||
-            latest.sessionActionHost !== host) { return; }
-          child = latest.sessions.find((row: SessionListItem): boolean => row.id === id);
-          if (result.code !== 'session.renamed') {
-            try {
-              this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_fork_title_failed') });
-            } catch (_err) { /* A failed notification must not hide the new session. */ }
-          }
-        }
-      }
-      if (child !== undefined && !this.sending && !this.attachBusy && !this.dictationActive() && !this.sheet) {
-        this.openSession(child);
-      } else {
-        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_fork_created') });
-      }
+      await this.openCreatedBranch(id, source?.id === parent ? source : undefined, host,
+        (): boolean => this.detailOpen && generation === this.connectGeneration &&
+          this.hub.snapshot().selectedSessionId === parent, false);
     } finally {
       this.forking = false;
+    }
+  }
+
+  private forkNotice(message: Resource): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (_err) { /* A failed notification must not hide the new session. */ }
+  }
+
+  private async openCreatedBranch(id: string, source: SessionListItem | undefined, host: number,
+    current: () => boolean, fromMenu: boolean): Promise<void> {
+    await this.hub.refreshSessions();
+    const list = this.hub.snapshot();
+    if (!current() || list.sessionActionHost !== host) { return; }
+    let child = list.sessions.find((row: SessionListItem): boolean => row.id === id);
+    if (child && source && !needsMask(source.title)) {
+      const title = forkTitle(source, child, list.sessions);
+      if (title) {
+        const result = await this.hub.renameSession(child, title, host);
+        const latest = this.hub.snapshot();
+        if (!current() || latest.sessionActionHost !== host) { return; }
+        child = latest.sessions.find((row: SessionListItem): boolean => row.id === id);
+        if (result.code !== 'session.renamed') { this.forkNotice($r('app.string.mobile_fork_title_failed')); }
+      }
+    }
+    if (fromMenu) { this.closeSheet(); }
+    if (child !== undefined && !this.sending && !this.attachBusy && !this.dictationActive() && !this.sheet) {
+      this.openSession(child);
+    } else {
+      this.forkNotice($r('app.string.mobile_fork_created'));
     }
   }
 
@@ -33902,6 +33938,7 @@ export struct MobileShell {
       } else if (this.sheet === 'sessionActions' && this.actionItem !== undefined) {
         MobileSessionActions({
           item: this.actionItem,
+          fork: (): Promise<string> => this.forkSessionAction(),
           pinned: this.snap.pinnedSessionIds.includes(this.actionItem.id),
           pinReady: this.snap.sessionPinReady,
           unread: this.sessionActionUnread(),

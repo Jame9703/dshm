@@ -1,3 +1,4 @@
+import { WebUiGlyph, WebUiIcon } from './WebUiIcon';
 import { MobileSheetActions } from './MobileSheetActions';
 import type { SessionListItem } from 'appstate';
 import { sessionTitle } from './MobileHelpers';
@@ -11,6 +12,8 @@ export struct MobileSessionActions {
   @Prop pinReady: boolean = false;
   @Prop unread: boolean = false;
   @Prop readingReady: boolean = false;
+  fork?: () => Promise<string>;
+  @State private forkError: string = '';
   @Prop initialRename: boolean = false;
   fit: (height: number) => void = (_height: number): void => {};
   perform: (action: string, title: string) => Promise<boolean> = (_action: string, _title: string) => Promise.resolve(false);
@@ -29,6 +32,7 @@ export struct MobileSessionActions {
   aboutToDisappear(): void { this.mounted = false; }
 
   private actionReady(action: string): boolean {
+    if (action === 'fork') { return !!this.fork && !this.item.blank; }
     if (action === 'rename') {
       return this.title.trim().length > 0;
     }
@@ -43,9 +47,15 @@ export struct MobileSessionActions {
       return;
     }
     this.busy = true;
+    this.forkError = '';
     this.failed = false;
     const title: string = action === 'read' || action === 'unread' ? '' : this.title.trim();
     try {
+      if (action === 'fork' && this.fork) {
+        const code = await this.fork();
+        if (this.mounted) { this.forkError = code; }
+        return;
+      }
       if (!await this.perform(action, title) && this.mounted) {
         this.failed = true;
       }
@@ -57,25 +67,48 @@ export struct MobileSessionActions {
   }
 
   @Builder
-  Option(label: Resource, icon: Resource, action: () => void) {
+  Option(label: Resource, icon: Resource | undefined, action: () => void) {
     Row({ space: 12 }) {
-      SymbolGlyph(icon).fontSize(18).fontColor([Light.ACCENT])
+      if (icon) {
+        SymbolGlyph(icon).fontSize(18).fontColor([Light.ACCENT])
+      } else {
+        WebUiIcon({ glyph: WebUiGlyph.FORK, iconSize: 18, color: Light.ACCENT })
+      }
       Text(label).fontSize(15).fontColor(Light.TEXT).layoutWeight(1)
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_TERTIARY])
     }
     .height(52)
     .width('100%')
     .padding({ left: 13, right: 13 })
-    .borderRadius(16)
-    .backgroundColor(Light.PRESS_BG)
+    .backgroundColor(Color.Transparent)
     .accessibilityGroup(true)
-    .stateStyles({ pressed: { .opacity(0.7) } })
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
     .onClick(action)
   }
 
   @Builder
+  OptionDivider() {
+    Divider().strokeWidth(0.5).color(Light.DIVIDER).margin({ left: 43, right: 13 })
+  }
+
+  @Builder
+  ActionFeedback() {
+    if (this.busy) {
+      LoadingProgress().height(21).width(21).color(Light.ACCENT)
+    } else if (this.failed || this.forkError) {
+      Text(this.forkError === 'session.fork-empty' ? $r('app.string.mobile_fork_empty') :
+        this.forkError === 'session.fork-open' ? $r('app.string.mobile_fork_open') :
+        this.forkError ? $r('app.string.mobile_fork_failed') : $r('app.string.mobile_session_action_failed'))
+        .fontSize(13)
+        .lineHeight(18)
+        .width('100%')
+        .fontColor(Light.DANGER)
+    }
+  }
+
+  @Builder
   ActionContent() {
-    Column({ space: 14 }) {
+    Column({ space: 10 }) {
       if (this.editing) {
         TextInput({ text: this.title, placeholder: $r('app.string.mobile_session_new_title') })
           .id('native-rename-session-field')
@@ -88,6 +121,7 @@ export struct MobileSessionActions {
           .enterKeyType(EnterKeyType.Done)
           .onChange((text: string): void => { this.title = text; this.failed = false; })
           .onSubmit((): void => { this.submit('rename'); })
+        this.ActionFeedback()
         MobileSheetActions({ actionHeight: 46 }) {
           Row({ space: 10 }) {
             Button() {
@@ -127,28 +161,30 @@ export struct MobileSessionActions {
           .fontWeight(500)
           .fontColor(Light.TEXT)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        this.Option($r('app.string.mobile_session_rename'), $r('sys.symbol.square_and_pencil'), (): void => {
-          this.editing = true;
-          this.failed = false;
-        })
-        if (this.pinReady) {
-          this.Option(this.pinned ? $r('app.string.mobile_session_unpin') : $r('app.string.mobile_session_pin'),
-            $r('sys.symbol.pin'), (): void => { this.submit(this.pinned ? 'unpin' : 'pin'); })
+        this.ActionFeedback()
+        Column() {
+          this.Option($r('app.string.mobile_session_rename'), $r('sys.symbol.square_and_pencil'), (): void => {
+            this.editing = true;
+            this.forkError = '';
+            this.failed = false;
+          })
+          if (this.fork && !this.item.blank) {
+            this.OptionDivider()
+            this.Option($r('app.string.mobile_fork_latest'), undefined, (): void => { this.submit('fork'); })
+          }
+          if (this.pinReady) {
+            this.OptionDivider()
+            this.Option(this.pinned ? $r('app.string.mobile_session_unpin') : $r('app.string.mobile_session_pin'),
+              $r('sys.symbol.pin'), (): void => { this.submit(this.pinned ? 'unpin' : 'pin'); })
+          }
+          if (this.readingReady) {
+            this.OptionDivider()
+            this.Option(this.unread ? $r('app.string.mobile_session_mark_read') : $r('app.string.mobile_session_mark_unread'),
+              this.unread ? $r('sys.symbol.envelope_open') : $r('sys.symbol.envelope'),
+              (): void => { this.submit(this.unread ? 'read' : 'unread'); })
+          }
         }
-        if (this.readingReady) {
-          this.Option(this.unread ? $r('app.string.mobile_session_mark_read') : $r('app.string.mobile_session_mark_unread'),
-            this.unread ? $r('sys.symbol.envelope_open') : $r('sys.symbol.envelope'),
-            (): void => { this.submit(this.unread ? 'read' : 'unread'); })
-        }
-      }
-      if (this.busy) {
-        LoadingProgress().height(21).width(21).color(Light.ACCENT)
-      } else if (this.failed) {
-        Text($r('app.string.mobile_session_action_failed'))
-          .fontSize(13)
-          .lineHeight(18)
-          .width('100%')
-          .fontColor(Light.DANGER)
+        .width('100%').borderRadius(16).clip(true).backgroundColor(Light.PRESS_BG)
       }
     }
     .width('100%')

@@ -72,9 +72,11 @@ async function verifyFork(source) {
   const script = [
     json, method(aliases, 'argsFor'), method(compat, 'buildArgs'), method(wire, 'payloadFor'),
     method(wire, 'sessionForkPayload'), method(wire, 'projectSessionFork'),
-    'new class {', method(source, 'replyForks', true), method(source, 'forkReply', true), '}'
+    'new class {', method(source, 'replyForks', true), method(source, 'forkReply', true),
+    method(source,'actionSession',true),method(source,'forkLatestSession',true), '}'
   ].join('\n').replaceAll('export ', '');
   const api = runInNewContext(stripTypeScriptTypes(script), {
+    notice: code=>({code}),noticeWith:(code,k,v)=>({code,params:{[k]:v}}),
     SESSION_FORK_ENDPOINT: endpoint, endpointOf: key => key === endpoint ? { shape: 'request' } : undefined,
     ArgsShape: { REQUEST: 'request' }, Speaker: { ASSISTANT: 'assistant' }, TrajectoryKind: { MESSAGE: 'message' }
   });
@@ -129,6 +131,38 @@ async function verifyFork(source) {
   reply = success;
   assert.equal(await fork(), 'child');
   assert.deepEqual(calls.at(-1), ['session/fork', { request: { sessionId: 'parent', atSeq: 11 } }]);
+  api.archivedIds=[];
+  const other={...selected,id:'list-row',cwd:'/here'};
+  api.sessions.push(other);
+  const menu=()=>api.forkLatestSession(other,2);
+  const before=calls.length;
+  for (const patch of [{blank:true},{origin:'side'},{parentSessionId:'agent'}]) {
+    Object.assign(other,patch);
+    assert.equal((await menu()).code,'session.action-unavailable');
+    Object.assign(other,{blank:false,origin:'',parentSessionId:''});
+  }
+  api.archivedIds.push(other.id);
+  assert.equal((await menu()).code,'session.action-unavailable');
+  api.archivedIds=[];
+  assert.equal(calls.length,before);
+  const wait=Promise.withResolvers();
+  reply=wait.promise;
+  const creating=menu();
+  assert.equal((await menu()).code,'session.action-unavailable');
+  assert.equal(calls.length,before+1);
+  assert.deepEqual(calls.at(-1),['session/fork',{request:{sessionId:'list-row',allowMigration:false}}]);
+  api.hostRevision++;
+  wait.resolve(success);
+  assert.equal((await creating).code,'session.action-unavailable');
+  api.hostRevision=2;
+  for (const [err,code] of [['fork-unavailable','fork-empty'],['migration-required','fork-open'],['workspace-attach-failed','fork-unattached']]) {
+    reply={ok:false,error:{code:'session/'+err}};
+    assert.equal((await menu()).code,'session.'+code);
+  }
+  reply=success;
+  const res=await menu();
+  assert.equal(res.code,'session.forked');
+  assert.equal(res.params.id,'child');
   assert.equal(api.selectedSessionId, 'parent', '数据层不导航');
   assert.deepEqual(api.attachmentList, [{ receiptId: 'keep' }], '分支不改变原会话的附件草稿');
 }
@@ -136,7 +170,8 @@ async function verifyFork(source) {
 async function verifyMobileBranch() {
   const helpers = read('phone/src/main/ets/mobile/MobileForkTitle.ets').replace(/^import .*$/gm,'');
   const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
-  const source = [json, helpers, 'class Shell {',method(shell,'forkPoint',true),method(shell,'branchFromReply',true),
+  const source = [json, helpers, 'class Shell {',method(shell,'forkPoint',true),method(shell,'branchFromReply',true),method(shell,'forkSessionAction',true),
+    method(shell,'openCreatedBranch',true),method(shell,'forkNotice',true),
     '}','({forkTitle, Shell})'].join('\n').replaceAll('export ', '');
   const {forkTitle,Shell} = runInNewContext(stripTypeScriptTypes(source),{needsMask:s=>s.includes('secret'),Speaker:{ASSISTANT:'assistant'},TrajectoryKind:{MESSAGE:'message'},$r:key=>key});
   const row = (id,title) => ({id,title,cwd:'/qa',origin:'',parentSessionId:'',raw:{projections:{values:{title}}}});
@@ -151,6 +186,30 @@ async function verifyMobileBranch() {
   assert.equal(forkTitle(row('p','old'),row('c','manual'),[]),'');
   const item={id:'reply',speaker:'assistant',kind:'message',body:'answer',wireSeq:80};
   const entry={parts:[{kind:'text',item}]};
+  for(const mode of ['ok','closed','switched','unavailable','unattached']) {
+    const parent=row('s','QA'),child=row('c','QA');
+    const list={sessionActionHost:6,sessions:[parent,child]};
+    const log=[];
+    const ui=Object.assign(new Shell(),{active:true,appForegroundActive:true,sheet:'sessionActions',
+      actionItem:parent,actionTicket:1,actionHost:6,connectGeneration:1,activeHostId:'A',composerHost:'A',
+      dictationActive:()=>false,closeSheet(){this.sheet='';log.push('close');},openSession:s=>log.push(s.title),
+      forkNotice:key=>log.push(key),hub:{terminalHostRevision:()=>6,snapshot:()=>list,
+        refreshSessions:async()=>{log.push('refresh');},
+        renameSession:async(target,title)=>{assert.equal(target.id,'c');target.title=title;return {code:'session.renamed'};},
+        forkLatestSession:async(target,host)=>{
+          assert.equal(host,6);assert.equal(target,parent);
+          if(mode==='closed')ui.actionTicket++;
+          if(mode==='switched')ui.connectGeneration++;
+          if(mode==='unavailable')return {code:'session.fork-empty'};
+          if(mode==='unattached')return {code:'session.fork-unattached'};
+          return {code:'session.forked',params:{id:'c'}};
+        }}});
+    const result=await ui.forkSessionAction();
+    assert.equal(ui.forking,false);
+    assert.equal(result,mode==='unavailable'?'session.fork-empty':'');
+    assert.deepEqual(log,mode==='ok'?['refresh','close','QA (1)']:mode==='unattached'?
+      ['refresh','close','app.string.mobile_fork_unattached']:[]);
+  }
   for (const mode of ['ok','detached','changed','stale','failed','pending','secret','busy','absent','missingCut','renamed']) {
     const parent=row('parent',mode==='secret'?'secret':'Note');
     const child=row('child',mode==='renamed'?'Manual':parent.title);
@@ -200,6 +259,7 @@ if (process.argv.includes('--self-test')) {
   for (const [from, to] of [
     ["row.origin === '' && row.parentSessionId === ''", 'true'],
     ['owner.forkPending ||', 'false ||'],
+    ["'allowMigration': false", "'allowMigration': true"],
     ['SESSION_FORK_ENDPOINT, parent, atSeq', 'SESSION_FORK_ENDPOINT, parent, -1'],
     ['host !== this.hostRevision || epoch !== this.followEpoch || this.replyForks()', 'epoch !== this.followEpoch || this.replyForks()']
   ]) {
