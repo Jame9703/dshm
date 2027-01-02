@@ -353,6 +353,13 @@ function conversationChecks(page) {
     '思考浮窗绑定当前会话、宿主代际与连接态，迟到或旧节点回调丢弃，关闭切换时清理且不随落盘对象替换关闭'],
     [answer.includes('this.ConversationPartView(entry.parts[0])')
       && answer.includes('ForEach(entry.parts,(part:ConversationPart)=>{this.ConversationPartView(part)}')
+      && answer.includes('ForEach(entry.parts.slice(this.workEnd(entry)),(part:ConversationPart)=>{this.ConversationPartView(part)}')
+      && answer.includes('this.ExpandedWork(entry)')
+      && get('ExpandedWork').includes('LazyForEach(this.expandedWorkRows(entry)')
+      && get('ExpandedWork').split('this.ConversationPartView(row.part)').length === 3
+      && get('ExpandedWork').includes('NestedScrollMode.SELF_FIRST')
+      && get('ExpandedWork').includes('.constraintSize({maxHeight:')
+      && get('WorkSteps').includes('this.chooseWorkDisplay(entry)')
       && part.includes("if(part.kind==='tool'){if(!this.isSubmittedPlan(part.item)){this.InlineToolRow(part.item)}elseif(this.showCodeWork){this.PlanReviewStep(part.item)}}")
       && get('PlanReviewStep').includes('this.openPlanPreview(item)')
       && get('PlanReviewStep').includes('this.activityLabel(item,false)')
@@ -831,6 +838,9 @@ if (process.argv.includes('--self-test')) {
     ['onOpenReasoning: this.liveReasoningOpen', 'onOpenReasoning: (_text: string, _session: string, _hostKey: string): void => {}', '检出尾部实时思考未接外层浮窗'],
     ['this.ConversationPartView(entry.parts[0])', ''],
     ['this.ConversationPartView(part)', ''],
+    ['this.ExpandedWork(entry)', ''],
+    ['this.ConversationPartView(row.part)', ''],
+    ['this.chooseWorkDisplay(entry)', ''],
     ['this.AnswerText(part.text, part.item.streaming, part.item.id)', 'this.AnswerText(part.text.slice(0, 100), part.item.streaming, part.item.id)'],
     ['this.InlineToolRow(entry.item)', ''],
     ['this.InlineToolRow(part.item)', ''],

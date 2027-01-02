@@ -103,7 +103,7 @@ function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySo
     'changeDiffAction', 'changeFileAllowed', 'changeFileCurrent', 'changeFilePreviewAction', 'backToChangeReview', 'clearDocumentNavigation',
     'compactContextCurrent', 'compactMarkerAllowed', 'compactPreviewCurrent', 'openCompactPreview',
     'compactPreviewLoader',
-    'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'visibleReply', 'finalReply', 'jumpChatTurn',
+    'usageSpeed', 'usageCacheRate', 'requestedPlanRevision', 'foldableTurn', 'activeWork', 'turnIsFolded', 'toggleTurnSteps', 'workEnd', 'expandedWorkRows', 'setLoadedWork', 'updateWorkDisplay', 'chooseWorkDisplay', 'visibleReply', 'finalReply', 'jumpChatTurn',
     'rebuildConversationRows', 'pendingSheetItemKey', 'pendingSheetItemIdentity', 'pendingSheetAllowed', 'firstPendingSheetItem', 'pendingSheetItems', 'syncPendingSheet', 'onPendingGuardChanged', 'hidePendingSheet', 'findSettingItem', 'settingTextValue', 'syncChatTypography', 'onAppForeground',
     'imeLayoutOpen', 'syncRootKeyboardOpen', 'onComposerKeyboardChanged', 'scheduleConversationEditorMeasure', 'scrollConversationToBottomNow', 'scrollConversationToBottom',
     'visibleBodyY', 'preserveLiveReadingPosition', 'waitingForFirstResponse', 'liveDurableTailBody', 'liveDurableTailReasoning', 'detailTailAtViewportEnd', 'onLiveAssistantGrow'];
@@ -139,7 +139,7 @@ function fixture(shell, data, helperSource = helpers, todoSource = todoHistorySo
     util.push(block(settings, 'function ' + name + '(', '\n}'));
   }
   const todoRuntime = [jsonValue, secretDisplay, todoSource].map(plainModule).join('\n');
-  const source = [todoRuntime, ...util, ...fileUtil, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
+  const source = [todoRuntime, ...util, ...fileUtil, block(shell, 'class ConversationFrame extends FrameCallback', '\n}'), block(data, 'class RowListDataSource<', '\n}'), block(data, 'class ConversationRowDataSource ', '\n}'),
     // 只对独立 VM 计数，确保新行不再逐字扫描正文生成摘要。
     'const codeAt = String.prototype.charCodeAt;',
     'String.prototype.charCodeAt = function(i) { counts.charReads++; return codeAt.call(this, i); };',
@@ -350,6 +350,60 @@ async function run(shell, data) {
   const work = { id: 'test', tools: [{toolState: 'done'}], body: 'first\nlast', errors: '', streaming: false,
     parts: [{kind: 'text', text: 'first'}, {kind: 'tool'}, {kind: 'text', text: 'last'}] };
   state.latestAssistantId = 'test';
+  {
+    const previous=state.cachedEntries;
+    const one={...work,role:'assistant',id:'first'};
+    const two={...work,role:'assistant',id:'second',parts:[{kind:'tool'},{kind:'question'},{kind:'text'},{kind:'tool'},{kind:'text'},{kind:'image'}]};
+    const rejected={...work,role:'assistant',id:'failed',tools:[{toolState:'failed'}]};
+    state.cachedEntries=[one,two,rejected,{role:'user'}];
+    state.expandedTurns=['first','failed'];
+    state.setLoadedWork(true);
+    assert.deepEqual([...state.expandedTurns],['first','failed','second']);
+    state.toggleTurnSteps(one.id);
+    assert.equal(state.turnIsFolded(one),true);
+    assert.equal(state.turnIsFolded(two),false);
+    state.setLoadedWork(false);
+    assert.deepEqual([...state.expandedTurns],['failed']);
+    state.workRows=new WeakMap();
+    const steps=state.expandedWorkRows(two);
+    assert.equal(state.expandedWorkRows(two),steps);
+    assert.equal(steps.totalCount(),3);
+    assert.deepEqual([0,1,2].map(i=>steps.getData(i).ordinal),[1,0,2]);
+    assert.deepEqual(two.parts.slice(state.workEnd(two)).map(p=>p.kind),['text','image']);
+    const events = [];
+    let frame;
+    let y=156;
+    const reading=Object.assign(Object.create(Object.getPrototypeOf(state)),{
+      showCodeWork:true,chatViewMode:'compact',expandedTurns:[],historyMotion:4,detailAtBottom:true,
+      cachedEntries:[one,two],latestAssistantId:two.id,snap:{running:false},
+      messageSessionCurrent:()=>true,conversationTopExtension:()=>48,conversationRowSource:{totalCount:()=>2},
+      detailScroller:{getItemRect:()=>({height:100,y}),scrollBy:(x,dy)=>events.push(dy),
+        scrollToIndex:(idx,animate,align)=>events.push([idx,animate,align])},
+      getUIContext:()=>({postFrameCallback:f=>{frame=f;}})
+    });
+    reading.updateWorkDisplay(two);
+    frame.onFrame(0);
+    assert.deepEqual(events,[[2,false,'end']]);
+    reading.updateWorkDisplay(two,false);
+    reading.historyMotion++;
+    frame.onFrame(0);
+    assert.equal(events.length,1,'a new drag cancels the pending adjustment');
+    reading.detailAtBottom=false;
+    reading.updateWorkDisplay(one,true);
+    frame.onFrame(0);
+    assert.deepEqual(events.at(-1),[0,false,'start']);
+    y=195;
+    frame.onFrame(0);
+    assert.equal(events.at(-1),39,'keep historical header fixed');
+    reading.snap.running=true;
+    reading.updateWorkDisplay(two,false);
+    assert.equal(reading.turnIsFolded(two),true);
+    reading.toggleTurnSteps(two.id);
+    reading.snap.running=false;
+    assert.equal(reading.turnIsFolded(two),false,'manual expansion survives completion');
+    state.cachedEntries=previous;
+    state.expandedTurns=[];
+  }
   state.chatFinalOnly = true;
   assert.equal(state.visibleReply(work), 'last');
   state.toggleTurnSteps('test');

@@ -12,6 +12,11 @@ export const TAB_ME: string = 'me';
 export const LOCAL_HOST_ID: string = '__local__';
 
 /** 同轮内按轨迹次序展示的正文、工具和错误。思考过程由助手卡顶部单独承载。 */
+export interface WorkStepRow {
+  part: ConversationPart;
+  ordinal: number;
+}
+
 export interface ConversationPart {
   id: string;
   /** 'text' | 'tool' | 'error' */

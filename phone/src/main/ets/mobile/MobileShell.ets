@@ -345,7 +345,7 @@ import {
   TAB_SESSIONS,
   TAB_TASKS
 } from './MobileModels';
-import type { MobileReadAnchor, ConversationEntry, ConversationPart, ConversationRow, MeRow, ModelProviderGroup, SessionGroup, SettingRow, TaskRow, TurnChangeAnchor } from './MobileModels';
+import type { WorkStepRow, MobileReadAnchor, ConversationEntry, ConversationPart, ConversationRow, MeRow, ModelProviderGroup, SessionGroup, SettingRow, TaskRow, TurnChangeAnchor } from './MobileModels';
 import { HomeSendButton, PressSurface, SessionAddButton } from './MobileControls';
 import {
   AmbientBackdrop,
@@ -1078,6 +1078,8 @@ export struct MobileShell {
   private terminalShelf: MobileTerminalShelf = new MobileTerminalShelf();
   @State private chatTerminalFamily: string = 'monospace';
   @State private expandedTurns: string[] = [];
+  private workMenuOpen: boolean = false;
+  private workRows: WeakMap<ConversationEntry, RowListDataSource<WorkStepRow>> = new WeakMap<ConversationEntry, RowListDataSource<WorkStepRow>>();
   @State private latestAssistantId: string = '';
   private detailFirstVisible: number = 0;
   private detailListViewport: number = 0;
@@ -4542,6 +4544,102 @@ export struct MobileShell {
   private toggleTurnSteps(id: string): void {
     this.expandedTurns = this.expandedTurns.indexOf(id) >= 0
       ? this.expandedTurns.filter((key: string): boolean => key !== id) : this.expandedTurns.concat([id]);
+  }
+
+  private workEnd(entry: ConversationEntry): number {
+    for (let i = entry.parts.length - 1; i >= 0; i--) {
+      if (entry.parts[i].kind === 'tool') { return i + 1; }
+    }
+    return 0;
+  }
+
+  // Only expanded turns build this projection. The final answer stays in the outer conversation.
+  private expandedWorkRows(entry: ConversationEntry): RowListDataSource<WorkStepRow> {
+    const cached = this.workRows.get(entry);
+    if (cached) { return cached; }
+    const rows: WorkStepRow[] = [];
+    const end = this.workEnd(entry);
+    let count = 0;
+    for (let i = 0; i < end; i++) {
+      const part = entry.parts[i];
+      if (part.kind === 'question') { continue; }
+      rows.push({ part: part, ordinal: part.kind === 'tool' ? ++count : 0 });
+    }
+    const source = new RowListDataSource<WorkStepRow>();
+    source.setData(rows);
+    this.workRows.set(entry, source);
+    return source;
+  }
+
+  private setLoadedWork(open: boolean): void {
+    if (!this.showCodeWork) { return; }
+    const next = new Set<string>(this.expandedTurns);
+    for (const turn of this.cachedEntries) {
+      if (turn.role !== 'assistant' || !this.foldableTurn(turn)) { continue; }
+      if (open) { next.add(turn.id); } else { next.delete(turn.id); }
+    }
+    this.expandedTurns = Array.from(next);
+  }
+
+  private updateWorkDisplay(entry: ConversationEntry, all?: boolean): void {
+    const index = this.cachedEntries.indexOf(entry);
+    if (index < 0 || !this.foldableTurn(entry)) { return; }
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    const motion = this.historyMotion;
+    const follow = this.detailAtBottom && entry.id === this.latestAssistantId;
+    let top: number | undefined = undefined;
+    if (all !== undefined && !follow) {
+      try {
+        const row = this.detailScroller.getItemRect(index);
+        if (row.height > 0) { top = row.y; }
+      } catch (_err) { /* No mounted row to pin. */ }
+    }
+    if (all === undefined) { this.toggleTurnSteps(entry.id); } else { this.setLoadedWork(all); }
+    if (!follow && top === undefined) { return; }
+    this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+      if (motion !== this.historyMotion || this.historyTouch || this.detailScrolling ||
+        !this.messageSessionCurrent(owner, generation) || this.cachedEntries[index] !== entry) { return; }
+      try {
+        if (follow) {
+          this.detailScroller.scrollToIndex(this.conversationRowSource.totalCount(), false, ScrollAlign.END);
+        } else if (top !== undefined) {
+          // onFrame can still report the old row bounds. Queue the anchor for layout, then correct rounding.
+          const target = top;
+          this.detailScroller.scrollToIndex(index, false, ScrollAlign.START,
+            { extraOffset: LengthMetrics.vp(this.conversationTopExtension() + 68 - target) });
+          this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
+            if (motion !== this.historyMotion || this.historyTouch || this.detailScrolling ||
+              !this.messageSessionCurrent(owner, generation) || this.cachedEntries[index] !== entry) { return; }
+            try {
+              const current = this.detailScroller.getItemRect(index);
+              if (current.height > 0 && Math.abs(current.y - target) > 1) {
+                this.detailScroller.scrollBy(0, current.y - target);
+              }
+            } catch (_err) { /* No longer mounted. */ }
+          }));
+        }
+      } catch (_err) { /* The conversation may have just closed. */ }
+    }));
+  }
+
+  private async chooseWorkDisplay(entry: ConversationEntry): Promise<void> {
+    if (this.workMenuOpen || this.sheet || !this.cachedEntries.includes(entry)) { return; }
+    const owner = this.composerKey;
+    const generation = this.connectGeneration;
+    this.workMenuOpen = true;
+    try {
+      const choice = await this.getUIContext().getPromptAction().showActionMenu({
+        buttons: [
+          { text: $r('app.string.mobile_steps_expand_loaded'), color: Light.TEXT },
+          { text: $r('app.string.mobile_steps_fold_loaded'), color: Light.TEXT }
+        ]
+      });
+      if ((choice.index !== 0 && choice.index !== 1) || this.sheet ||
+        !this.messageSessionCurrent(owner, generation) || !this.cachedEntries.includes(entry)) { return; }
+      this.updateWorkDisplay(entry, choice.index === 0);
+    } catch (_err) { /* Dismissed without a choice. */ }
+    finally { this.workMenuOpen = false; }
   }
 
   private finalReply(entry: ConversationEntry): string {
@@ -20283,6 +20381,37 @@ export struct MobileShell {
   }
 
   @Builder
+  ExpandedWork(entry: ConversationEntry) {
+    List({ space: 4, initialIndex: this.activeWork(entry) ? this.expandedWorkRows(entry).totalCount() - 1 : 0 }) {
+      LazyForEach(this.expandedWorkRows(entry), (row: WorkStepRow) => {
+        ListItem() {
+          if (row.ordinal > 0) {
+            Row({ space: 6 }) {
+              Text(row.ordinal.toString())
+                .fontSize(12).fontColor(this.wallSecondary()).width(24).height(38)
+                .textAlign(TextAlign.Center)
+              Column() {
+                this.ConversationPartView(row.part)
+              }.layoutWeight(1)
+            }.width('100%').alignItems(VerticalAlign.Top)
+          } else {
+            this.ConversationPartView(row.part)
+          }
+        }
+      }, (row: WorkStepRow): string => row.part.id)
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: Math.min(248, Math.max(138, this.shellHeight * 0.30)) })
+    .cachedCount(2)
+    .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+    .scrollBar(BarState.Auto)
+    .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(12) })
+    .borderRadius(14)
+    .backgroundColor(Light.PRESS_BG)
+    .padding({ left: 4, right: 6, top: 4, bottom: 4 })
+  }
+
+  @Builder
   WorkSteps(entry: ConversationEntry) {
     if (entry.tools.length > 0) {
       Row({ space: 6 }) {
@@ -20309,7 +20438,10 @@ export struct MobileShell {
       .constraintSize({ minHeight: 38 })
       .accessibilityGroup(true)
       .accessibilityDescription(this.turnIsFolded(entry) ? $r('app.string.chat_expand') : $r('app.string.chat_collapse'))
-      .onClick(() => { this.toggleTurnSteps(entry.id); })
+      .id('reply-content-steps-' + entry.id)
+      .priorityGesture(LongPressGesture({ duration: 480, repeat: false })
+        .onAction((): void => { this.chooseWorkDisplay(entry).catch((_err: Object) => {}); }))
+      .onClick(() => { if (!this.workMenuOpen) { this.updateWorkDisplay(entry); } })
     }
   }
 
@@ -20597,6 +20729,11 @@ export struct MobileShell {
             }
           }, (part: ConversationPart) => part.id)
         }
+      } else if (this.showCodeWork && entry.tools.length > 1 && this.foldableTurn(entry)) {
+        this.ExpandedWork(entry)
+        ForEach(entry.parts.slice(this.workEnd(entry)), (part: ConversationPart) => {
+          this.ConversationPartView(part)
+        }, (part: ConversationPart) => part.id)
       } else if (entry.parts.length === 1) {
         this.ConversationPartView(entry.parts[0])
       } else if (entry.parts.length > 1) {
