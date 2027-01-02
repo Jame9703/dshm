@@ -113,6 +113,17 @@ function parsePatternResult(text: string): PatternResult | undefined {
 
 const FIND_MATCH_LIMIT: number = 2000;
 
+/**
+ * 与 Web FileNavigator.emptyHint 同口径：按隐藏项、用户排除、Git 忽略三个过滤是否生效，
+ * 给出无结果时的原因分类（'' 表示三者均未生效，无需解释）。
+ */
+function searchEmptyHintKind(hiddenLeftOut: boolean, excluded: boolean, ignored: boolean): string {
+  if (hiddenLeftOut && excluded) { return ignored ? 'all' : 'both'; }
+  if (hiddenLeftOut) { return ignored ? 'hiddenIgnored' : 'hidden'; }
+  if (excluded) { return ignored ? 'excludedIgnored' : 'excluded'; }
+  return ignored ? 'ignored' : '';
+}
+
 @Component
 export struct MobileWorkspaceBrowser {
   @Prop @Watch('onListing') revision: number = 0;
@@ -393,6 +404,23 @@ export struct MobileWorkspaceBrowser {
     }
   }
 
+  /** 仅按文件名/路径搜索无结果时，解释哪些过滤条件生效；未生效时返回空串。 */
+  private emptyHintKind(): string {
+    return searchEmptyHintKind(!this.includeHidden, this.enabledPaths().length > 0, this.respectGitignore);
+  }
+
+  private emptyHintText(): Resource {
+    const kind: string = this.emptyHintKind();
+    if (kind === 'hidden') { return $r('app.string.mobile_files_empty_hidden'); }
+    if (kind === 'excluded') { return $r('app.string.mobile_files_empty_excluded'); }
+    if (kind === 'both') { return $r('app.string.mobile_files_empty_both'); }
+    if (kind === 'ignored') { return $r('app.string.mobile_files_empty_ignored'); }
+    if (kind === 'hiddenIgnored') { return $r('app.string.mobile_files_empty_hidden_ignored'); }
+    if (kind === 'excludedIgnored') { return $r('app.string.mobile_files_empty_excluded_ignored'); }
+    if (kind === 'all') { return $r('app.string.mobile_files_empty_all'); }
+    return $r('app.string.mobile_files_search_empty');
+  }
+
   private refresh(): void {
     this.onRefresh();
     if (this.filter.trim().length > 0) {
@@ -653,11 +681,65 @@ export struct MobileWorkspaceBrowser {
         .scrollBar(BarState.Auto)
         .cachedCount(3)
       } else if (!this.loading && !this.searching && !this.error) {
-        Text(this.filter.trim().length > 0 ? $r('app.string.mobile_files_search_empty') :
-          this.hiddenInTree && !this.includeHidden ? $r('app.string.mobile_files_only_hidden') : $r('app.string.mobile_files_empty'))
-          .fontSize(14)
-          .fontColor(Light.TEXT_SECONDARY)
+        if (this.filter.trim().length > 0) {
+          Column({ space: 10 }) {
+            Text(this.resultMode && !this.searchFailed ? this.emptyHintText() : $r('app.string.mobile_files_search_empty'))
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor(Light.TEXT_SECONDARY)
+              .textAlign(TextAlign.Center)
+            if (this.resultMode && !this.searchFailed && this.emptyHintKind()) {
+              Row({ space: 8 }) {
+                if (!this.includeHidden) {
+                  Button($r('app.string.mobile_files_search_include_hidden'))
+                    .height(30)
+                    .fontSize(12)
+                    .padding({ left: 12, right: 12 })
+                    .fontColor(Light.ACCENT)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                    .focusOnTouch(false)
+                    .onClick((): void => { this.toggleHidden(); })
+                }
+                if (this.respectGitignore) {
+                  Button($r('app.string.mobile_files_search_show_ignored'))
+                    .height(30)
+                    .fontSize(12)
+                    .padding({ left: 12, right: 12 })
+                    .fontColor(Light.ACCENT)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                    .focusOnTouch(false)
+                    .onClick((): void => { this.toggleGitignore(); })
+                }
+                if (this.enabledPaths().length > 0) {
+                  Button($r('app.string.mobile_files_search_edit_excluded'))
+                    .height(30)
+                    .fontSize(12)
+                    .padding({ left: 12, right: 12 })
+                    .fontColor(Light.ACCENT)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+                    .focusOnTouch(false)
+                    .onClick((): void => { this.onRules(); })
+                }
+              }
+            }
+            Text($r('app.string.mobile_files_search_name_only'))
+              .fontSize(12)
+              .fontColor(Light.TEXT_TERTIARY)
+              .textAlign(TextAlign.Center)
+          }
+          .width('100%')
           .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .padding({ left: 12, right: 12 })
+        } else {
+          Text(this.hiddenInTree && !this.includeHidden ? $r('app.string.mobile_files_only_hidden') : $r('app.string.mobile_files_empty'))
+            .fontSize(14)
+            .fontColor(Light.TEXT_SECONDARY)
+            .layoutWeight(1)
+        }
       }
     }
     .width('100%')

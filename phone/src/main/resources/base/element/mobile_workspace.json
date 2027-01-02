@@ -136,6 +136,50 @@
       "value": "没有匹配项"
     },
     {
+      "name": "mobile_files_search_name_only",
+      "value": "仅按文件名和路径搜索，不搜索文件内容"
+    },
+    {
+      "name": "mobile_files_search_include_hidden",
+      "value": "包含隐藏项"
+    },
+    {
+      "name": "mobile_files_search_show_ignored",
+      "value": "包含被忽略文件"
+    },
+    {
+      "name": "mobile_files_search_edit_excluded",
+      "value": "调整排除规则"
+    },
+    {
+      "name": "mobile_files_empty_hidden",
+      "value": "没有匹配项：隐藏项不会显示，可包含隐藏项后重试。"
+    },
+    {
+      "name": "mobile_files_empty_excluded",
+      "value": "没有匹配项：排除的文件和目录不会显示，可调整排除规则后重试。"
+    },
+    {
+      "name": "mobile_files_empty_both",
+      "value": "没有匹配项：隐藏项以及排除的文件和目录不会显示。"
+    },
+    {
+      "name": "mobile_files_empty_ignored",
+      "value": "没有匹配项：被 .gitignore 等忽略规则排除的文件和目录不会显示，可包含被忽略文件后重试。"
+    },
+    {
+      "name": "mobile_files_empty_hidden_ignored",
+      "value": "没有匹配项：隐藏项，以及被 .gitignore 等忽略规则排除的文件和目录不会显示。"
+    },
+    {
+      "name": "mobile_files_empty_excluded_ignored",
+      "value": "没有匹配项：排除的文件和目录，以及被 .gitignore 等忽略规则排除的文件和目录不会显示。"
+    },
+    {
+      "name": "mobile_files_empty_all",
+      "value": "没有匹配项：隐藏项、排除的文件和目录，以及被 .gitignore 等忽略规则排除的文件和目录不会显示。"
+    },
+    {
       "name": "mobile_files_search_failed",
       "value": "搜索失败，仅筛选已展开项，点刷新重试"
     },

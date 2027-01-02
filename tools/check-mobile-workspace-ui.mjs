@@ -76,6 +76,7 @@ function checkMarkdownPosition(reader) {
 checkMarkdownPosition(page);
 
 async function checkFind(reader) {
+  const workspaceStrings = readFileSync(new URL('../phone/src/main/resources/base/element/mobile_workspace.json', import.meta.url), 'utf8');
   const frames = [], jumps = [], timers = new Map();
   const taskCalls = [], canceledTasks = [], taskWorkers = [];
   let serial = 0;
@@ -84,12 +85,12 @@ async function checkFind(reader) {
     read('MobileTextSearch').replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
     'class Reader {', ...methods.map(n => block(reader, n)), '}',
-    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches, parsePatternResult })'
+    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches, parsePatternResult, searchEmptyHintKind })'
   ].join('\n');
   class FakeTask {
     constructor(func, ...args) { this.func = func; this.args = args; taskCalls.push(this); }
   }
-  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches, parsePatternResult } =
+  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches, parsePatternResult, searchEmptyHintKind } =
     runInNewContext(stripTypeScriptTypes(code), {
     PreviewKind: { TEXT:'text', CODE:'code', MARKDOWN:'markdown' },
     staticHtmlDocument: compileStaticHtml().staticHtmlDocument,
@@ -308,6 +309,34 @@ async function checkFind(reader) {
   assert.equal(parsePatternMatches('bad'), undefined);
   assert.equal(parsePatternMatches('{}'), undefined);
   assert.deepEqual(Array.from(parsePatternMatches('[]')), []);
+  // F08: 与 Web FileNavigator.emptyHint 同口径的无结果原因分类。
+  assert.equal(searchEmptyHintKind(false, false, false), '');
+  assert.equal(searchEmptyHintKind(true, false, false), 'hidden');
+  assert.equal(searchEmptyHintKind(false, true, false), 'excluded');
+  assert.equal(searchEmptyHintKind(false, false, true), 'ignored');
+  assert.equal(searchEmptyHintKind(true, true, false), 'both');
+  assert.equal(searchEmptyHintKind(true, false, true), 'hiddenIgnored');
+  assert.equal(searchEmptyHintKind(false, true, true), 'excludedIgnored');
+  assert.equal(searchEmptyHintKind(true, true, true), 'all');
+  const page = read('MobileWorkspace');
+  for (const name of ['mobile_files_empty_hidden', 'mobile_files_empty_excluded', 'mobile_files_empty_both',
+    'mobile_files_empty_ignored', 'mobile_files_empty_hidden_ignored', 'mobile_files_empty_excluded_ignored',
+    'mobile_files_empty_all', 'mobile_files_search_name_only', 'mobile_files_search_include_hidden',
+    'mobile_files_search_show_ignored', 'mobile_files_search_edit_excluded']) {
+    assert.ok(workspaceStrings.includes('"' + name + '"'), '缺少资源 ' + name);
+    assert.ok(page.includes("app.string." + name), '界面未使用资源 ' + name);
+  }
+  assert.ok(page.includes('return searchEmptyHintKind(!this.includeHidden, this.enabledPaths().length > 0, this.respectGitignore);'),
+    '无结果原因必须由隐藏项、排除规则和 Git 忽略三个实际开关推导');
+  assert.match(page, /if \(this\.resultMode && !this\.searchFailed && this\.emptyHintKind\(\)\)[\s\S]*?mobile_files_search_include_hidden[\s\S]*?toggleHidden\(\)/,
+    '无结果时就地提供包含隐藏项');
+  assert.match(page, /mobile_files_search_show_ignored[\s\S]*?toggleGitignore\(\)/, '无结果时就地提供包含被忽略文件');
+  assert.match(page, /mobile_files_search_edit_excluded[\s\S]*?this\.onRules\(\)/, '无结果时就地调整排除规则');
+  assert.ok(page.includes("Text(this.resultMode && !this.searchFailed ? this.emptyHintText() : $r('app.string.mobile_files_search_empty'))"),
+    '仅在已结算的路径搜索无结果时显示原因，不把失败回退或树筛选当作全仓结果');
+  assert.ok(page.includes('mobile_files_search_name_only') &&
+    workspaceStrings.includes('仅按文件名和路径搜索，不搜索文件内容'),
+    '界面需说明名称与路径搜索不是全仓正文搜索');
 
   // Regex search runs in taskpool with a lines copy and guards stale completions.
   const regex = Object.assign(new Reader(), {
