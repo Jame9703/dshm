@@ -40,7 +40,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
   const actionError = helpers.match(/^export (function actionError\([\s\S]*?^\})/m)?.[1];
   const quoteCheck = quotedMessage.match(/^export (function hasMessageQuote\([\s\S]*?^\})/m)?.[1];
   assert.ok(text && home && actionError && quoteCheck, 'missing draft classes, actionError or hasMessageQuote');
-  const shellMethodNames = ['bindComposerHost', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret',
+  const shellMethodNames = ['bindComposerHost', 'resetHostDefaults', 'restoreMobileDefaultsCache', 'persistMobileDefaultsCache', 'homeModelLabel', 'selectComposer', 'syncEditor', 'scheduleConversationEditorMeasure', 'scheduleConversationEditorCaret',
     'measureConversationEditorHeight', 'onConversationEditorAppear', 'composerSelectionSink', 'applyComposerSelection',
     'conversationEditorVisibleLines', 'conversationEditorMaxExtraHeight', 'conversationEditorExtraHeight', 'conversationEditorHeight',
     'expandedComposer', 'imeLayoutOpen', 'editorText', 'editSessionInput', 'acknowledgeSessionInput',
@@ -106,6 +106,7 @@ function compile(shellSource, hubSource, editorSource = referenceEditor) {
     notice: code => ({ code, params: {} }), noticeWith: (code, key, value) => ({ code, params: { [key]: value } }),
     getContext: () => ({ resourceManager: { getStringSync: (_, i, name) =>
       name === undefined ? 'attachment only ' + i : String(name).startsWith('"./') ? 'doc ' + i + ' ' + name : 'copy ' + i + ' ./' + name } }),
+    cachedPermissionOptionsForDisk: options => options ?? [],
     localized: (_, id) => id === 'app.string.mobile_goal_prefix' ? goalPrefix : id, $r: id => id,
     argsFor: (_, args) => args, getString: (obj, key) => obj?.[key], getNumber: (obj, key) => obj?.[key],
     mintRequestId: () => 'r' + ++sequence,
@@ -192,6 +193,7 @@ function fixture(classes) {
     select('');
   }
   Object.assign(api, {
+    setDefaultWorkspace(path) { this.defaultWorkspace = path; },
     activity: new SessionActivity(),
     mobileHostId: '', hostRevision: 0, selectedSessionId: '', workspaceId: '', defaultWorkspace: '',
     unaryReady: true, controlReady: true, lastError: '', outboxList: [], attachmentList: [], parkedOutboxes: new Map(),
@@ -269,6 +271,43 @@ async function verify(shellSource, hubSource) {
     'goal prefix must resolve the Chinese string resource');
   const classes = compile(shellSource, hubSource);
   const make = () => fixture(classes);
+  {
+    const { ui, changeHost, log, api } = make();
+    const wait = Promise.withResolvers();
+    const writes = [];
+    ui.prefsReady = Promise.resolve();
+    ui.prefs = { loadMobileDefaultsCache: () => wait.promise,
+      saveMobileDefaultsCache: async (cache, host) => { writes.push([host,cache.modelId]); } };
+    Object.assign(ui, { defaultsEpoch: 0, currentModelName:'Local', cachedModelId:'local', currentModelId:'local',
+      newModelId:'local', lastGoodModelId:'local', desiredKey:'local', optimisticDefaultActive:true,
+      selectedWorkspacePath:'local-path', cachedPermissionPreset:'local-only' });
+    ui.homeInput.text = 'kept local';
+    api.defaultWorkspace = 'local-path';
+    ui.persistMobileDefaultsCache();
+    const late = ui.restoreMobileDefaultsCache();
+    changeHost('remote');
+    wait.resolve({modelId:'stale',workspacePath:'old'});
+    await late;
+    assert.deepEqual(writes,[['','local']]);
+    for (const key of ['currentModelName','currentModelId','currentModelProvider','newModelId','cachedModelId',
+      'lastGoodModelId','desiredKey','selectedWorkspacePath','cachedPermissionPreset']) assert.equal(ui[key],'',key);
+    assert.equal(ui.optimisticDefaultActive,false);
+    assert.equal(api.defaultWorkspace,'');
+    assert.equal(ui.homeInput.text,'');
+    assert.equal(ui.mobileCacheHydrated,false);
+    Object.assign(ui.snap, {mobileDefaultsHost:'remote',modelCatalogState:'ready',models:[],defaultSelection:{modelId:'unavailable',provider:'remote'}});
+    assert.equal(ui.homeModelLabel(),'app.string.mobile_catalog_empty');
+    ui.homeInput.text='remote only';
+    const before = log.length;
+    await ui.submitHome(ui.homeInput,ui.connectGeneration);
+    assert.equal(log.length,before);
+    assert.equal(ui.notice,'app.string.mobile_no_host_model');
+    assert.equal(ui.homeInput.text,'remote only');
+    changeHost('');
+    assert.equal(ui.homeInput.text,'kept local');
+    changeHost('remote');
+    assert.equal(ui.homeInput.text,'remote only');
+  }
   const dir = path => ({kind:'directory',label:path,insert:'@'+(/\s/.test(path)?'"':'')+path+'/',detail:'工作区文件'});
   const fileHit = path => ({kind:'file',label:path,insert:'@"'+path+'"',detail:'工作区文件'});
   const browseFixture = async () => {

@@ -99,9 +99,14 @@ async function verifyHub(source) {
   const deferred = Promise.withResolvers();
   replies.push(deferred.promise, catalogReply(catalogue));
   const old = api.loadHostFacts(true);
+  assert.equal(api.modelCatalogState,'loading');
   await api.loadHostFacts(true);
   deferred.resolve(catalogReply(existing));
   await old;
+  assert.equal(api.modelCatalogState,'ready');
+  replies.push({ok:false,error:{code:'offline'}});
+  await api.loadHostFacts(true);
+  assert.equal(api.modelCatalogState,'failed');
   const defaultSelection = api.snapshot().defaultSelection;
   assert.equal(defaultSelection.modelId, 'DevEco Code', '旧目录回包不能覆盖更新的默认选择');
   assert.equal(api.snapshot().sessionSelection, undefined);

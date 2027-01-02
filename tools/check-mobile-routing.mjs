@@ -47,7 +47,8 @@ function fixture(shellSource, webSource) {
     'dispatchOpenSession', 'dispatchWebAction', 'showTaskStatus'], mocks);
   Object.assign(shell, {
     active: true, appForegroundActive: true, launchUrl: 'local', connectedKey: 'local|',
-    activeHostId: '', connectBusy: false, notice: '', startOrRefresh() {}, bindComposerHost() {}, getUIContext,
+    activeHostId: '', connectBusy: false, notice: '', startOrRefresh() {}, bindComposerHost() {}, cancelEffortAutoSave() {}, clearModelPickSubpage() {},
+    prefsReady: Promise.resolve(), async restoreMobileDefaultsCache() {}, getUIContext,
     snap: state, composerHost: '', composerSession: '', detailOpen: false,
     pendingApprovalTicket: -1, pendingSheetVisible: false, pendingSheetKey: '',
     openedPlanReviews: [], pendingSheetIdentity: new WeakMap(), pendingSheetIdentitySeq: 0,

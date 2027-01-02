@@ -1527,6 +1527,7 @@ export struct MobileShell {
   private bootModelFromCache: boolean = false;
   private modelUserTouched: boolean = false;
   private mobileCacheHydrated: boolean = false;
+  private defaultsEpoch: number = 0;
   private prefsReady: Promise<void> = Promise.resolve();
   /** 主题双端同步：本地改了待写 Host / 正在写 Host（期间忽略旧快照回写，避免界面来回闪）。 */
   private themeSyncPending: boolean = false;
@@ -4065,6 +4066,9 @@ export struct MobileShell {
   }
 
   private onActiveHostStorageChanged(): void {
+    this.cancelEffortAutoSave();
+    this.clearModelPickSubpage();
+    if (this.sheet === 'models' || this.sheet === 'new' || this.sheet === 'addmodel') { this.closeSheet(); }
     this.generalItemWriteTicket++;
     this.retryWriteTicket++;
     this.retryTargets = [];
@@ -4083,6 +4087,10 @@ export struct MobileShell {
     this.terminalShelf?.release();
     this.clearPresetPreview();
     this.bindComposerHost();
+    const epoch = this.defaultsEpoch;
+    this.prefsReady.then((): void => {
+      if (epoch === this.defaultsEpoch) { this.restoreMobileDefaultsCache().catch((_err: Object) => {}); }
+    }).catch((_err: Object) => {});
     this.pendingNativeLaunch = undefined;
     if (!this.active) {
       // 非激活期间主机变了：下次显示时按新主机重连
@@ -4290,21 +4298,34 @@ export struct MobileShell {
       this.optimisticSessionPermissionActive = false;
       this.optimisticSessionPermissionPreset = '';
     }
-    // 默认模型只在 App 启动（当前选择尚为空或仍来自本地启动缓存）时作为初始选择；
-    // Host 快照到达后核对：以 Host 的默认模型为准并回写本地缓存。
-    if (snapshot.defaultSelection !== undefined) {
-      if (this.currentModelId.length === 0
-        || (this.bootModelFromCache && !this.modelUserTouched && !this.optimisticDefaultActive)) {
-        this.bootModelFromCache = false;
+    if (snapshot.mobileDefaultsHost === undefined || snapshot.mobileDefaultsHost === this.activeHostId) {
+      const unavailable = snapshot.modelCatalogState === 'ready' && !snapshot.models.length;
+      if (snapshot.modelCatalogState === 'ready' && (unavailable || !snapshot.defaultSelection) && this.bootModelFromCache &&
+        !this.modelUserTouched && !this.optimisticDefaultActive) {
+        this.currentModelProvider = '';
+        this.currentModelId = '';
+        this.currentModelName = '';
+        this.currentModelEffort = '';
         this.cachedModelActive = false;
-        this.syncDefaultModel(snapshot);
+        this.bootModelFromCache = false;
+        this.cacheDefaultModel('', '', '', '');
       }
-      this.cacheDefaultModelFromSnapshot(snapshot);
+      // 默认模型只在 App 启动（当前选择尚为空或仍来自本地启动缓存）时作为初始选择；
+      // Host 快照到达后核对：以 Host 的默认模型为准并回写本地缓存。
+      if (!unavailable && snapshot.defaultSelection !== undefined) {
+        if (this.currentModelId.length === 0
+          || (this.bootModelFromCache && !this.modelUserTouched && !this.optimisticDefaultActive)) {
+          this.bootModelFromCache = false;
+          this.cachedModelActive = false;
+          this.syncDefaultModel(snapshot);
+        }
+        this.cacheDefaultModelFromSnapshot(snapshot);
+      }
+      this.reconcileCachedPermission(snapshot);
+      this.cachePermissionCatalogFromSnapshot(snapshot);
+      this.syncPermissionChipLabel();
+      this.reconcileCachedWorkspace(snapshot);
     }
-    this.reconcileCachedPermission(snapshot);
-    this.cachePermissionCatalogFromSnapshot(snapshot);
-    this.syncPermissionChipLabel();
-    this.reconcileCachedWorkspace(snapshot);
     this.reconcileThemeFromHostSnapshot(snapshot);
     if (snapshot.phase !== HubPhase.LIVE) {
       this.permissionBootRefreshed = false;
@@ -5111,27 +5132,32 @@ export struct MobileShell {
 
   /** 读取 ArkTS 启动缓存：先立刻展示上次与 Host 对齐的默认模型 / 工作空间 / 权限。 */
   private async restoreMobileDefaultsCache(): Promise<void> {
-    const cached: MobileDefaultsCache | undefined = await this.prefs.loadMobileDefaultsCache();
+    const host = this.activeHostId;
+    const epoch = this.defaultsEpoch;
+    const cached: MobileDefaultsCache | undefined = await this.prefs.loadMobileDefaultsCache(host);
+    if (epoch !== this.defaultsEpoch || host !== this.activeHostId) { return; }
     if (cached !== undefined) {
-      this.cachedModelProvider = cached.modelProvider;
-      this.cachedModelId = cached.modelId;
-      this.cachedModelName = cached.modelName;
-      this.cachedModelEffort = cached.modelEffort;
-      if (this.snap.defaultSelection === undefined && this.currentModelId.length === 0
-        && cached.modelId.length > 0) {
-        this.cachedModelActive = true;
-        this.bootModelFromCache = true;
-        this.currentModelProvider = cached.modelProvider;
-        this.currentModelId = cached.modelId;
-        this.currentModelName = cached.modelName.length > 0 ? cached.modelName : cached.modelId;
-        this.currentModelEffort = cached.modelEffort;
+      if (!this.modelUserTouched && (this.snap.mobileDefaultsHost !== host || this.snap.modelCatalogState !== 'ready')) {
+        this.cachedModelProvider = cached.modelProvider;
+        this.cachedModelId = cached.modelId;
+        this.cachedModelName = cached.modelName;
+        this.cachedModelEffort = cached.modelEffort;
+        if ((this.snap.mobileDefaultsHost !== host || this.snap.defaultSelection === undefined) && this.currentModelId.length === 0
+          && cached.modelId.length > 0) {
+          this.cachedModelActive = true;
+          this.bootModelFromCache = true;
+          this.currentModelProvider = cached.modelProvider;
+          this.currentModelId = cached.modelId;
+          this.currentModelName = cached.modelName.length > 0 ? cached.modelName : cached.modelId;
+          this.currentModelEffort = cached.modelEffort;
+        }
       }
       if (this.selectedWorkspacePath.length === 0 && cached.workspacePath.length > 0) {
         this.selectedWorkspacePath = cached.workspacePath;
         this.selectedWorkspaceId = cached.workspaceId;
         this.cachedWorkspaceName = cached.workspaceName;
-        this.hub.setDefaultWorkspace(cached.workspacePath);
-        if (this.hub.snapshot().connected) {
+        if (this.snap.mobileDefaultsHost === host) { this.hub.setDefaultWorkspace(cached.workspacePath); }
+        if (this.snap.mobileDefaultsHost === host && this.hub.snapshot().connected) {
           this.reconcileCachedWorkspaceWithHost();
         }
       }
@@ -5153,6 +5179,7 @@ export struct MobileShell {
 
   /** 把当前内存中的默认值写入本机缓存（供下次启动首帧直接展示）。 */
   private persistMobileDefaultsCache(): void {
+    const host = this.activeHostId;
     const cache: MobileDefaultsCache = {
       modelProvider: this.cachedModelProvider,
       modelId: this.cachedModelId,
@@ -5167,7 +5194,7 @@ export struct MobileShell {
       permissionDefaultOptions: cachedPermissionOptionsForDisk(this.cachedPermissionDefaultOptions)
     };
     this.prefsReady.then((): void => {
-      this.prefs.saveMobileDefaultsCache(cache).catch((_err: Object) => {});
+      this.prefs.saveMobileDefaultsCache(cache, host).catch((_err: Object) => {});
     }).catch((_err: Object) => {});
   }
 
@@ -6301,8 +6328,9 @@ export struct MobileShell {
   private openNewSessionSheet(): void {
     this.invalidateNewSessionConfirm();
     this.notice = '';
-    const def = this.snap.defaultSelection;
-    if (this.currentModelProvider.length > 0 && this.currentModelId.length > 0) {
+    const unavailable = this.snap.modelCatalogState === 'ready' && !this.snap.models.length;
+    const def = unavailable ? undefined : this.snap.defaultSelection;
+    if (!unavailable && this.currentModelProvider.length > 0 && this.currentModelId.length > 0) {
       this.newModelProvider = this.currentModelProvider;
       this.newModelId = this.currentModelId;
       this.newModelEffort = this.currentModelEffort;
@@ -7493,6 +7521,44 @@ export struct MobileShell {
     store.flush().catch((_err: Object): void => {});
   }
 
+  private resetHostDefaults(): void {
+    this.defaultsEpoch++;
+    this.hub.setDefaultWorkspace('');
+    this.mobileCacheHydrated = false;
+    this.modelUserTouched = false;
+    this.bootModelFromCache = false;
+    this.currentModelProvider = '';
+    this.currentModelId = '';
+    this.currentModelName = '';
+    this.currentModelEffort = '';
+    this.newModelProvider = '';
+    this.newModelId = '';
+    this.newModelName = '';
+    this.newModelEffort = '';
+    this.cachedModelActive = false;
+    this.cachedModelProvider = '';
+    this.cachedModelId = '';
+    this.cachedModelName = '';
+    this.cachedModelEffort = '';
+    this.desiredKey = '';
+    this.lastSavedKey = '';
+    this.lastGoodProvider = '';
+    this.lastGoodModelId = '';
+    this.lastGoodName = '';
+    this.lastGoodEffort = '';
+    this.optimisticDefaultActive = false;
+    this.optimisticSessionPermissionActive = false;
+    this.cachedPermissionActive = false;
+    this.cachedPermissionPreset = '';
+    this.cachedPermissionLabel = '';
+    this.cachedPermissionOptions = [];
+    this.cachedPermissionDefaultOptions = [];
+    this.selectedWorkspacePath = '';
+    this.selectedWorkspaceId = '';
+    this.cachedWorkspaceName = '';
+    this.workspaceNote = '';
+  }
+
   private bindComposerHost(): void {
     if (this.composerHost !== this.activeHostId) {
       this.clearSuggestions();
@@ -7512,6 +7578,7 @@ export struct MobileShell {
         this.flushMobileDraftsNow();
       }
       this.homeDrafts.set(this.composerHost, this.homeInput);
+      this.resetHostDefaults();
       this.composerHost = this.activeHostId;
       this.homeInput = this.homeDrafts.get(this.composerHost) ?? new MobileHomeDraft();
       this.homeInput.draftHost = this.composerHost;
@@ -8912,6 +8979,11 @@ export struct MobileShell {
   }
 
   private async submitHome(input: MobileHomeDraft, generation: number): Promise<void> {
+    if (this.snap.mobileDefaultsHost !== undefined && this.snap.mobileDefaultsHost !== this.activeHostId) { return; }
+    if (this.snap.modelCatalogState === 'ready' && !this.snap.models.length) {
+      this.notice = localized(getContext(this), $r('app.string.mobile_no_host_model'));
+      return;
+    }
     const version: number = input.version;
     const text: string = input.text.trim();
     const files: PickedFile[] = input.files.slice();
@@ -10367,6 +10439,9 @@ export struct MobileShell {
   }
 
   private defaultModelName(): string {
+    if (this.snap.modelCatalogState === 'ready' && !this.snap.models.length) {
+      return localized(getContext(this), $r('app.string.mobile_catalog_empty'));
+    }
     if (this.optimisticDefaultActive) {
       return this.optimisticDefaultName.length > 0 ? this.optimisticDefaultName : this.optimisticDefaultModelId;
     }
@@ -11281,7 +11356,7 @@ export struct MobileShell {
 
   private modelSaveKey(provider: string, modelId: string, effort: string, mode: string): string {
     const session: string = mode === 'default' ? '' : this.snap.selectedSessionId;
-    return JSON.stringify([this.activeHostId, session, mode, provider, modelId, effort]);
+    return JSON.stringify([this.activeHostId, this.defaultsEpoch, session, mode, provider, modelId, effort]);
   }
 
   /**
@@ -16434,11 +16509,22 @@ export struct MobileShell {
     .padding({ left: 4, right: 4 })
   }
 
+  private catalogHint(): string {
+    if (this.snap.modelCatalogState === 'failed') { return localized(getContext(this), $r('app.string.mobile_catalog_failed')); }
+    if (this.snap.modelCatalogState === 'ready') { return localized(getContext(this), $r('app.string.mobile_no_host_model')); }
+    return localized(getContext(this), $r('app.string.mobile_catalog_wait'));
+  }
+
   private homeModelLabel(): string {
+    if (this.snap.mobileDefaultsHost !== undefined && this.snap.mobileDefaultsHost !== this.activeHostId) {
+      return localized(getContext(this), $r('app.string.mobile_catalog_wait'));
+    }
+    if (this.snap.modelCatalogState === 'ready' && !this.snap.models.length) {
+      return localized(getContext(this), $r('app.string.mobile_catalog_empty'));
+    }
+    if (this.optimisticDefaultActive || this.snap.defaultSelection) { return this.defaultModelName(); }
     if (this.currentModelName.length > 0) return this.currentModelName;
     if (this.currentModelId.length > 0) return this.currentModelId;
-    const def = this.snap.defaultSelection;
-    if (def !== undefined && def.modelId.length > 0) return def.modelId;
     return '默认模型';
   }
 
@@ -27653,7 +27739,7 @@ export struct MobileShell {
     Scroll() {
       Column({ space: 16 }) {
         if (this.snap.models.length === 0) {
-          WebEmptyCard(WebUiGlyph.MODEL, '暂无可用模型', '模型目录会在连接 Host 后自动读取。')
+          WebEmptyCard(WebUiGlyph.MODEL, '暂无可用模型', this.catalogHint())
         } else {
           ForEach(this.modelProviderGroups(), (group: ModelProviderGroup) => {
             Column({ space: 8 }) {
@@ -28957,7 +29043,7 @@ export struct MobileShell {
         Column() {
           this.ModelsHomeRow('默认模型', this.defaultModelSummary(), 'default', false)
           this.ModelsHomeRow('可用模型',
-            this.snap.models.length > 0 ? `${this.snap.models.length} 个模型可选` : '连接 Host 后读取模型目录',
+            this.snap.models.length > 0 ? `${this.snap.models.length} 个模型可选` : this.catalogHint(),
             'models', false)
           this.ModelsHomeRow(localized(getContext(this), $r('app.string.mobile_retry_entry_title')),
             this.retryRowSummary(), 'retry', true)
@@ -29071,7 +29157,7 @@ export struct MobileShell {
     Scroll() {
       Column({ space: 12 }) {
         if (this.snap.models.length === 0) {
-          WebEmptyCard(WebUiGlyph.MODEL, '暂无模型', '连接 Host 后自动读取模型目录与提供方。')
+          WebEmptyCard(WebUiGlyph.MODEL, '暂无模型', this.catalogHint())
         } else {
           ForEach(this.modelProviderGroups(), (group: ModelProviderGroup, index: number) => {
             Column({ space: 8 }) {
@@ -31394,7 +31480,7 @@ export struct MobileShell {
     Scroll() {
       Column({ space: 16 }) {
         if (this.snap.models.length === 0) {
-          WebEmptyCard(WebUiGlyph.MODEL, '暂无可用模型', '模型目录会在连接 Host 后自动读取。')
+          WebEmptyCard(WebUiGlyph.MODEL, '暂无可用模型', this.catalogHint())
         } else {
           ForEach(this.modelProviderGroups(), (group: ModelProviderGroup) => {
             Column({ space: 8 }) {

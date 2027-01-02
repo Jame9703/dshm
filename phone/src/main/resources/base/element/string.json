@@ -49,6 +49,10 @@
     { "name": "mobile_host_warning", "value": "将删除这台设备上的配对记录。再次连接需要重新配对，远端文件和会话会保留。" },
     { "name": "mobile_host_close", "value": "关闭主机选择" },
     { "name": "mobile_host_back", "value": "返回主机列表" },
+    { "name": "mobile_no_host_model", "value": "当前主机没有可用模型，请先在模型设置中添加。" },
+    { "name": "mobile_catalog_empty", "value": "暂无模型" },
+    { "name": "mobile_catalog_failed", "value": "模型列表加载失败，请重新连接主机。" },
+    { "name": "mobile_catalog_wait", "value": "正在读取模型列表…" },
     { "name": "chat_usage_total", "value": "输入合计" },
     { "name": "chat_preset_error", "value": "无法更新默认预设，请稍后重试" },
     {

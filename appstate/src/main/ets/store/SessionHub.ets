@@ -547,6 +547,8 @@ export interface HubSnapshot {
   unknownEventTypes: string[];
   /** 模型目录（来自 `models/catalog`；未连接或能力缺失时为空数组） */
   models: ModelOption[];
+  mobileDefaultsHost?: string;
+  modelCatalogState?: string;
   /** Host 为未配置会话准备的默认模型选择（无则 undefined，界面保持当前选择） */
   defaultSelection: ModelSelection | undefined;
   /** 当前会话下一步选择。没有投影时不从默认模型或上个会话补造选择。 */
@@ -1429,6 +1431,8 @@ export class SessionHub {
     this.fileBrowser?.dispose();
     this.fileBrowser = undefined;
     this.models = [];
+    this.modelCatalogState = '';
+    this.catalogRequest = undefined;
     this.defaultSelection = undefined;
     this.presetReadId++;
     this.presetRows = [];
@@ -1493,6 +1497,7 @@ export class SessionHub {
     this.notify();
   }
   private models: ModelOption[] = [];
+  private modelCatalogState: string = '';
   private defaultSelection: ModelSelection | undefined = undefined;
   private catalogRequest: Object | undefined = undefined;
   private plugins: PluginItem[] = [];
@@ -2162,6 +2167,8 @@ export class SessionHub {
       trace: this.traceLines,
       unknownEventTypes: this.unknownTypes,
       models: this.models,
+      mobileDefaultsHost: this.mobileHostId,
+      modelCatalogState: this.modelCatalogState,
       defaultSelection: this.defaultSelection,
       sessionSelection: this.activity.sessionSelection,
       sessionModelSelectable: this.selectedSubagentParentId.length === 0 || this.selectedSubagentMode === 'continuable',
@@ -2795,6 +2802,7 @@ export class SessionHub {
     const catalogArgs: Object | undefined = argsFor(MODEL_CATALOG_ENDPOINT, empty as Object);
     if (catalogArgs !== undefined) {
       this.catalogRequest = catalogArgs;
+      this.modelCatalogState = 'loading';
       let result: RpcResult = await this.conn.call(MODEL_CATALOG_ENDPOINT, catalogArgs);
       if (host !== this.hostRevision) { return; }
       // 两版目录都是无参只读。仅路径不存在时回退，避免重复请求或掩盖鉴权失败。
@@ -2804,10 +2812,12 @@ export class SessionHub {
       if (host !== this.hostRevision) { return; }
       if (this.catalogRequest === catalogArgs && result.ok) {
         this.models = projectModelCatalog(result.value);
+        this.modelCatalogState = 'ready';
         this.defaultSelection = projectDefaultSelection(result.value);
         this.record(`modelCatalog ok ${this.models.length} 个模型`);
       } else if (this.catalogRequest === catalogArgs) {
         const f = result.error;
+        this.modelCatalogState = 'failed';
         this.record(`modelCatalog fail ${f === undefined ? '?' : f.code}`);
       }
     }

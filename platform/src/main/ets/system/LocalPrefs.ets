@@ -505,12 +505,12 @@ export class LocalPrefs {
   }
 
   /** 读取移动端启动缓存；无记录或解析失败返回 undefined。 */
-  async loadMobileDefaultsCache(): Promise<MobileDefaultsCache | undefined> {
+  async loadMobileDefaultsCache(host: string = ''): Promise<MobileDefaultsCache | undefined> {
     if (this.store === undefined) {
       return undefined;
     }
     try {
-      const raw: preferences.ValueType = await this.store.get(PREF_KEY_MOBILE_DEFAULTS_CACHE, '');
+      const raw: preferences.ValueType = await this.store.get(host ? PREF_KEY_MOBILE_DEFAULTS_CACHE + ':' + host : PREF_KEY_MOBILE_DEFAULTS_CACHE, '');
       const text: string = typeof raw === 'string' ? raw : '';
       if (text.length === 0) {
         return undefined;
@@ -540,12 +540,12 @@ export class LocalPrefs {
   }
 
   /** 写入移动端启动缓存（最佳努力；失败只记诊断日志）。 */
-  async saveMobileDefaultsCache(cache: MobileDefaultsCache): Promise<boolean> {
+  async saveMobileDefaultsCache(cache: MobileDefaultsCache, host: string = ''): Promise<boolean> {
     if (this.store === undefined) {
       return false;
     }
     try {
-      await this.store.put(PREF_KEY_MOBILE_DEFAULTS_CACHE, JSON.stringify(cache));
+      await this.store.put(host ? PREF_KEY_MOBILE_DEFAULTS_CACHE + ':' + host : PREF_KEY_MOBILE_DEFAULTS_CACHE, JSON.stringify(cache));
       await this.store.flush();
       return true;
     } catch (err) {
