@@ -2,6 +2,13 @@ import { builtinFormat, workbookDisplay } from './MobileWorkbookFormat';
 import { getArray } from 'connection';
 import { OfficeArchive, localName, attribute, children, valueOfNode } from './MobileOfficeArchive';
 
+export interface WorkbookMerge {
+  r: number;
+  c: number;
+  rs: number;
+  cs: number;
+}
+
 export interface WorkbookSheet {
   name: string;
   rows: string[][];
@@ -10,6 +17,9 @@ export interface WorkbookSheet {
   displays: Record<string, string>;
   formatted: boolean;
   skippedHidden?: boolean;
+  merges?: WorkbookMerge[];
+  comments?: Record<string, string>;
+  unsupported?: string[];
 }
 
 function richText(node?: Object): string {
@@ -107,6 +117,95 @@ function hiddenColumn(ranges: HiddenRange[], col: number): boolean {
   return false;
 }
 
+interface CellRef {
+  row: number;
+  col: number;
+}
+
+function parseCellRef(ref: string): CellRef | undefined {
+  const match = /^([A-Z]{1,3})([1-9][0-9]{0,6})$/.exec(ref);
+  if (!match) { return undefined; }
+  let col = 0;
+  for (let i = 0; i < match[1].length; i++) { col = col * 26 + match[1].charCodeAt(i) - 64; }
+  const row = Number(match[2]);
+  if (!Number.isSafeInteger(row) || row < 1 || row > 1048576 || col > 16384) { return undefined; }
+  return { row: row, col: col };
+}
+
+function worksheetMerges(document: Object): WorkbookMerge[] | undefined {
+  const nodes = children(children(document, 'mergeCells')[0], 'mergeCell');
+  if (!nodes.length) { return undefined; }
+  if (nodes.length > 4096) { throw new Error('limit'); }
+  const merges: WorkbookMerge[] = [];
+  let area = 0;
+  for (const node of nodes) {
+    const match = /^([A-Z]{1,3}[1-9][0-9]{0,6}):([A-Z]{1,3}[1-9][0-9]{0,6})$/.exec(attribute(node, 'ref'));
+    const start = match ? parseCellRef(match[1]) : undefined;
+    const end = match ? parseCellRef(match[2]) : undefined;
+    if (!start || !end) { throw new Error('xml'); }
+    if (start.row > end.row || start.col > end.col) { throw new Error('limit'); }
+    const size = (end.row - start.row + 1) * (end.col - start.col + 1);
+    area += size;
+    if (size > 250000 || area > 250000) { throw new Error('limit'); }
+    merges.push({ r: start.row - 1, c: start.col - 1, rs: end.row - start.row + 1,
+      cs: end.col - start.col + 1 });
+  }
+  return merges;
+}
+
+function resolveRelative(base: string, target: string): string {
+  const parts = (target.startsWith('/') ? target.slice(1) : base + target).split('/');
+  const out: string[] = [];
+  for (const segment of parts) {
+    if (!segment || segment === '.') { continue; }
+    if (segment === '..') {
+      if (!out.length) { throw new Error('archive'); }
+      out.pop();
+      continue;
+    }
+    out.push(segment);
+  }
+  const path = out.join('/');
+  if (!/^xl\/[^\\:?#%]+\.xml$/i.test(path)) { throw new Error('archive'); }
+  return path;
+}
+
+async function sheetComments(archive: OfficeArchive, sheetPath: string): Promise<Record<string, string>> {
+  const comments: Record<string, string> = {};
+  const split = sheetPath.lastIndexOf('/') + 1;
+  const relsPath = sheetPath.slice(0, split) + '_rels/' + sheetPath.slice(split) + '.rels';
+  if (!archive.has(relsPath)) { return comments; }
+  try {
+    const rels = await archive.part(relsPath, 'Relationships');
+    let total = 0;
+    for (const rel of children(rels, 'Relationship')) {
+      if (!attribute(rel, 'Type').endsWith('/comments')) { continue; }
+      const mode = attribute(rel, 'TargetMode');
+      if (mode.length > 0 && mode !== 'Internal') { continue; }
+      const path = resolveRelative(sheetPath.slice(0, split), attribute(rel, 'Target'));
+      if (!archive.has(path)) { continue; }
+      const doc = await archive.part(path, 'comments');
+      for (const comment of children(doc, 'comment')) {
+        const ref = parseCellRef(attribute(comment, 'ref'));
+        if (!ref) { continue; }
+        let text = richText(children(comment, 'text')[0]).trim();
+        if (!text) { continue; }
+        if (text.length > 1000) { text = text.slice(0, 1000); }
+        const key = String(ref.row - 1) + ':' + String(ref.col - 1);
+        if (!(key in comments)) {
+          total += text.length;
+          if (Object.keys(comments).length >= 2048 || total > 65536) { throw new Error('limit'); }
+          comments[key] = text;
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'limit') { throw err; }
+    return {};
+  }
+  return comments;
+}
+
 interface WorkbookBudget {
   formats: string[];
   use1904: boolean;
@@ -181,8 +280,12 @@ function sheetData(name: string, document: Object, strings: string[], budget: Wo
   }
   if (!rows.length) { rows.push(['']); }
   for (const fields of rows) { while (fields.length < width) { fields.push(''); } }
-  return { name: name, rows: rows, missing: missing, formulas: formulas, displays: displays, formatted: formatted,
-    skippedHidden: skippedHidden };
+  const sheet: WorkbookSheet = { name: name, rows: rows, missing: missing, formulas: formulas, displays: displays,
+    formatted: formatted, skippedHidden: skippedHidden };
+  const merges = worksheetMerges(document);
+  if (merges) { sheet.merges = merges; }
+  if (children(document, 'conditionalFormatting').length) { sheet.unsupported = ['conditionalFormatting']; }
+  return sheet;
 }
 
 function relatedPath(target: string): string {
@@ -214,6 +317,10 @@ export async function readWorkbook(data: Uint8Array): Promise<WorkbookSheet[] | 
       }
     }
     const sheets: WorkbookSheet[] = [];
+    const unsupported: string[] = [];
+    if (archive.hasPrefix('xl/charts/')) { unsupported.push('charts'); }
+    if (archive.hasPrefix('xl/media/')) { unsupported.push('images'); }
+    if (archive.hasPrefix('xl/drawings/')) { unsupported.push('shapes'); }
     const properties = children(book, 'workbookPr')[0];
     const epoch = properties ? attribute(properties, 'date1904') : '';
     const budget: WorkbookBudget = {
@@ -226,7 +333,13 @@ export async function readWorkbook(data: Uint8Array): Promise<WorkbookSheet[] | 
       const path = targets.get(attribute(entry, 'r:id') || attribute(entry, 'id'));
       if (sheets.length >= 256) { throw new Error('limit'); }
       if (!name || !path) { throw new Error('xml'); }
-      const sheet = sheetData(name, await archive.part(path, 'worksheet'), strings, budget);
+      const document = await archive.part(path, 'worksheet');
+      const sheet = sheetData(name, document, strings, budget);
+      const comments = await sheetComments(archive, path);
+      if (Object.keys(comments).length) { sheet.comments = comments; }
+      const own = sheet.unsupported ?? [];
+      const flags = unsupported.concat(own.filter((code: string): boolean => !unsupported.includes(code)));
+      if (flags.length) { sheet.unsupported = flags; }
       budget.cells -= sheet.rows.length * sheet.rows[0].length;
       sheets.push(sheet);
     }

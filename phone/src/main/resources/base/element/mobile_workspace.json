@@ -444,6 +444,30 @@
       "value": "批注"
     },
     {
+      "name": "mobile_office_notice_external",
+      "value": "外链图片不会自动联网加载"
+    },
+    {
+      "name": "mobile_office_notice_vector",
+      "value": "矢量图暂不支持原生预览，可查看原版"
+    },
+    {
+      "name": "mobile_office_notice_format",
+      "value": "该图片格式暂不支持原生预览，可查看原版"
+    },
+    {
+      "name": "mobile_office_notice_size",
+      "value": "图片超出大小或像素限制，已跳过"
+    },
+    {
+      "name": "mobile_office_notice_limit",
+      "value": "图片数量或总体积超出预览限制，部分图片已跳过"
+    },
+    {
+      "name": "mobile_office_legacy_images",
+      "value": "旧版 DOC/PPT 仅提取文字，不展示图片，可查看原版"
+    },
+    {
       "name": "mobile_pdf_extract",
       "value": "提取文字"
     },
@@ -589,7 +613,35 @@
     },
     {
       "name": "mobile_xls_hint",
-      "value": "仅显示保存值，点行号可加入草稿。"
+      "value": "仅显示保存值，不展示图片和图表；点行号可加入草稿。"
+    },
+    {
+      "name": "mobile_book_unsupported_prefix",
+      "value": "部分内容未显示："
+    },
+    {
+      "name": "mobile_book_images",
+      "value": "图片"
+    },
+    {
+      "name": "mobile_book_charts",
+      "value": "图表"
+    },
+    {
+      "name": "mobile_book_shapes",
+      "value": "形状"
+    },
+    {
+      "name": "mobile_book_conditional",
+      "value": "条件格式"
+    },
+    {
+      "name": "mobile_table_merged",
+      "value": "合并单元格：%s"
+    },
+    {
+      "name": "mobile_table_comment",
+      "value": "批注：%s"
     },
     {
       "name": "mobile_office_slide",

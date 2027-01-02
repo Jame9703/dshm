@@ -2,7 +2,7 @@ import type { MobileReadAnchor } from './MobileModels';
 import { MobileSheetActions } from './MobileSheetActions';
 import { taskpool } from '@kit.ArkTS';
 import { actionButtonMaterial, immersiveMaterialSupported } from 'platform';
-import type { WorkbookSheet } from './MobileWorkbook';
+import type { WorkbookSheet, WorkbookMerge } from './MobileWorkbook';
 import { parseWorkbook, parseDelimited, tableColumn, tableSelection } from './MobileDelimited';
 import { RowListDataSource, applyAnchorInset, readAnchorInset } from './MobileModels';
 import { maskedDisplay } from './MobileSecretDisplay';
@@ -133,11 +133,61 @@ export struct MobileTablePreview {
     if (this.phase === 'ready') { this.list.scrollEdge(Edge.Top); }
   }
 
+  private mergeAt(row: number, col: number): WorkbookMerge | undefined {
+    const merges = this.sheets[this.sheetIndex]?.merges;
+    if (!merges) { return undefined; }
+    for (const merge of merges) {
+      if (row >= merge.r && row < merge.r + merge.rs && col >= merge.c && col < merge.c + merge.cs) {
+        return merge;
+      }
+    }
+    return undefined;
+  }
+
+  private mergeLabel(row: number, col: number): string {
+    const merge = this.mergeAt(row, col);
+    if (!merge || (merge.rs === 1 && merge.cs === 1)) { return ''; }
+    return tableColumn(merge.c) + String(merge.r + 1) + ':' +
+      tableColumn(merge.c + merge.cs - 1) + String(merge.r + merge.rs);
+  }
+
+  private localized(id: number, fallback: string, label: string): string {
+    try {
+      return getContext(this).resourceManager.getStringSync(id, label);
+    } catch (_err) {
+      return fallback + label;
+    }
+  }
+
   private inspectCell(): string {
     const sheet = this.sheets[this.sheetIndex];
-    const formula = sheet?.formulas[String(this.row) + ':' + this.column] ?? '';
+    const key = String(this.row) + ':' + this.column;
+    const formula = sheet?.formulas[key] ?? '';
     const value = this.cellText();
-    return formula && formula !== value ? value + '\n' + formula : value;
+    let text = formula && formula !== value ? value + '\n' + formula : value;
+    const comment = sheet?.comments?.[key] ?? '';
+    if (comment) {
+      const line = this.localized($r('app.string.mobile_table_comment').id, '批注：', comment);
+      text += (text ? '\n' : '') + line;
+    }
+    const label = this.row >= 0 ? this.mergeLabel(this.row, this.column) : '';
+    if (label) {
+      const line = this.localized($r('app.string.mobile_table_merged').id, '合并单元格：', label);
+      text += (text ? '\n' : '') + line;
+    }
+    return text;
+  }
+
+  private unsupportedCodes(): string[] {
+    const sheet = this.sheets[this.sheetIndex] ?? this.sheets[0];
+    return sheet?.unsupported ?? [];
+  }
+
+  private unsupportedText(code: string): Resource {
+    if (code === 'charts') { return $r('app.string.mobile_book_charts'); }
+    if (code === 'images') { return $r('app.string.mobile_book_images'); }
+    if (code === 'shapes') { return $r('app.string.mobile_book_shapes'); }
+    return $r('app.string.mobile_book_conditional');
   }
 
   private detailHeight(): number {
@@ -216,7 +266,8 @@ export struct MobileTablePreview {
       .layoutWeight(1).height(43).padding({ left: 6, right: 6 }).fontSize(13)
       .fontColor(Light.TEXT).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       .wordBreak(WordBreak.BREAK_ALL)
-      .backgroundColor(this.row === index && this.column === this.first + offset ? Light.PRESS_BG : Color.Transparent)
+      .backgroundColor(this.row === index && this.column === this.first + offset ? Light.PRESS_BG :
+        this.mergeAt(index, this.first + offset) ? Light.SURFACE_ALT : Color.Transparent)
       .onClick((): void => {
         if (this.first + offset >= record.length) { return; }
         this.selected = [];
@@ -294,6 +345,14 @@ export struct MobileTablePreview {
               Text($r('app.string.mobile_book_hidden_skipped'))
                 .fontSize(12).fontColor(Light.TEXT_SECONDARY).maxLines(1)
             }
+          }.width('100%')
+        }
+        if (this.workbook && !this.legacy && this.unsupportedCodes().length > 0) {
+          Row({ space: 4 }) {
+            Text($r('app.string.mobile_book_unsupported_prefix')).fontSize(12).fontColor(Light.WARNING)
+            ForEach(this.unsupportedCodes(), (code: string) => {
+              Text(this.unsupportedText(code)).fontSize(12).fontColor(Light.WARNING)
+            }, (code: string): string => code)
           }.width('100%')
         }
         if (this.locating) {
