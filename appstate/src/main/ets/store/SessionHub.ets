@@ -232,6 +232,15 @@ import {
   projectPluginChange
 } from '../model/PluginManager';
 import type { ManagedBundleRow, ManagedPluginRow, PluginChangeOutcome } from '../model/PluginManager';
+import {
+  marketEntryInstallable,
+  marketEntryStatus,
+  marketSourceLooksValid,
+  projectMarketDetail,
+  projectMarketIndexes,
+  projectMarketSearch
+} from '../model/PluginMarket';
+import type { MarketDetail, MarketEntryRow, MarketIndexRow, MarketSearchPage } from '../model/PluginMarket';
 import type { PiAiProviderView } from '../model/PiAiProviders';
 import { projectRetryTargets, validRetryPolicy } from '../model/ModelRetry';
 import type { RetryBackoff, RetryPolicy, RetryTarget } from '../model/ModelRetry';
@@ -670,6 +679,20 @@ export interface HubSnapshot {
   /** 「已启用但客户端未同步」提示（空串=正常） */
   pluginSyncNote: string;
   pluginErrorCode: string;
+  /** 插件市场（E03）：仅在宿主启用市场扩展（pluginMarket 端点可用）时投影数据。 */
+  marketProbed: boolean;
+  marketAvailable: boolean;
+  marketIndexes: MarketIndexRow[];
+  marketIndexUrl: string;
+  marketTitle: string;
+  marketEntries: MarketEntryRow[];
+  marketQuery: string;
+  marketTotal: number;
+  marketCanMore: boolean;
+  marketBusy: boolean;
+  marketNote: string;
+  marketDetail: MarketDetail | undefined;
+  marketDetailName: string;
   /** 凭据状态（来自 `settings/describe` 取 refs + `credentials/describe` 取状态）。**永不含明文** */
   credentials: CredentialItem[];
   /** Host 设置分组（来自 `settings/describe`，每个命名空间一组） */
@@ -1552,6 +1575,21 @@ export class SessionHub {
   private pluginErrorCode: string = '';
   private pluginReadId: number = 0;
   private pluginWriteTicket: number = 0;
+  private marketIndexes: MarketIndexRow[] = [];
+  private marketEntries: MarketEntryRow[] = [];
+  private marketDetail: MarketDetail | undefined = undefined;
+  private marketDetailName: string = '';
+  private marketNote: string = '';
+  private marketBusy: boolean = false;
+  private marketProbed: boolean = false;
+  private marketAvailable: boolean = false;
+  private marketIndexUrl: string = '';
+  private marketTitle: string = '';
+  private marketQuery: string = '';
+  private marketTotal: number = 0;
+  private marketNextOffset: number = -1;
+  private marketFetchedAt: number = 0;
+  private marketReadId: number = 0;
   private credentials: CredentialItem[] = [];
   /**
    * Host 设置分组（来自 `settings/describe`，已按命名空间分组）。
@@ -2292,6 +2330,19 @@ export class SessionHub {
       pluginPendingKind: this.pluginPendingKind,
       pluginSyncNote: this.pluginSyncNote,
       pluginErrorCode: this.pluginErrorCode,
+      marketProbed: this.marketProbed,
+      marketAvailable: this.marketAvailable,
+      marketIndexes: this.marketIndexes,
+      marketIndexUrl: this.marketIndexUrl,
+      marketTitle: this.marketTitle,
+      marketEntries: this.marketEntries,
+      marketQuery: this.marketQuery,
+      marketTotal: this.marketTotal,
+      marketCanMore: this.marketNextOffset >= 0,
+      marketBusy: this.marketBusy,
+      marketNote: this.marketNote,
+      marketDetail: this.marketDetail,
+      marketDetailName: this.marketDetailName,
       credentials: this.credentials,
       settings: this.settingsGroups,
       settingsStates: this.namespaceStates,
@@ -7868,6 +7919,21 @@ export class SessionHub {
     this.pluginPendingKind = '';
     this.pluginSyncNote = '';
     this.pluginErrorCode = '';
+    this.marketReadId++;
+    this.marketIndexes = [];
+    this.marketEntries = [];
+    this.marketDetail = undefined;
+    this.marketDetailName = '';
+    this.marketNote = '';
+    this.marketBusy = false;
+    this.marketProbed = false;
+    this.marketAvailable = false;
+    this.marketIndexUrl = '';
+    this.marketTitle = '';
+    this.marketQuery = '';
+    this.marketTotal = 0;
+    this.marketNextOffset = -1;
+    this.marketFetchedAt = 0;
   }
 
   /** 读取插件包与 Loader 条目（listBundles + listPlugins），供设置页插件管理使用。 */
@@ -8061,7 +8127,7 @@ export class SessionHub {
    * 安装一个插件包（用户指定的 npm 包名 / 版本 / 路径 / git 地址）。
    * approvedBuilds 非空时把待批准的构建脚本一并授权给本次安装（重试路径）。
    */
-  async installPluginBundle(spec: string, approvedBuilds: string[]): Promise<void> {
+  async installPluginBundle(spec: string, approvedBuilds: string[], registry: string = ''): Promise<void> {
     if (!installSpecLooksValid(spec)) {
       this.pluginNote = '请填写有效的插件包名或安装地址。';
       this.notify();
@@ -8071,6 +8137,9 @@ export class SessionHub {
     const options: Record<string, Object> = {};
     options['enabled'] = true;
     options['requestId'] = mintRequestId();
+    if (registry.length > 0) {
+      options['registry'] = registry;
+    }
     if (approvedBuilds.length > 0) {
       const approved: Object[] = [];
       for (let i = 0; i < approvedBuilds.length; i++) {
@@ -8118,6 +8187,345 @@ export class SessionHub {
     }
     return out;
   }
+
+  // ───────────────────────── 插件市场（E03）─────────────────────────
+
+  /**
+   * 探测并读取插件市场索引源（pluginMarket/listIndexes）。
+   * 端点不存在/不可用（宿主未启用市场扩展）时把 marketAvailable 置 false，界面据此隐藏市场区，
+   * 绝不用实验插件清单冒充市场。
+   */
+  async refreshPluginMarket(): Promise<void> {
+    if (!this.unaryReady) {
+      this.marketNote = '';
+      this.notify();
+      return;
+    }
+    const host: number = this.hostRevision;
+    const read: number = ++this.marketReadId;
+    const empty: Record<string, Object> = {};
+    const args: Object | undefined = argsFor(PLUGIN_MARKET_LIST_INDEXES_ENDPOINT, empty as Object);
+    if (args === undefined) {
+      this.marketProbed = true;
+      this.marketAvailable = false;
+      this.notify();
+      return;
+    }
+    const result: RpcResult = await this.conn.call(PLUGIN_MARKET_LIST_INDEXES_ENDPOINT, args);
+    if (read !== this.marketReadId || host !== this.hostRevision) { return; }
+    this.marketProbed = true;
+    if (!result.ok) {
+      const failure = result.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.marketAvailable = false;
+      this.marketIndexes = [];
+      this.marketEntries = [];
+      this.marketDetail = undefined;
+      this.marketDetailName = '';
+      this.marketNote = '';
+      this.record(`pluginMarket/listIndexes unavailable ${code}`);
+      this.notify();
+      return;
+    }
+    const indexes: MarketIndexRow[] | undefined = projectMarketIndexes(result.value);
+    if (indexes === undefined) {
+      this.marketAvailable = true;
+      this.marketIndexes = [];
+      this.marketEntries = [];
+      this.marketNote = '插件市场索引形状未识别；已记账，待按真实形状收紧解析。';
+      this.record('pluginMarket/listIndexes shape unknown');
+      this.notify();
+      return;
+    }
+    this.marketAvailable = true;
+    this.marketIndexes = indexes;
+    this.marketNote = '';
+    let selected: string = this.marketIndexUrl;
+    let found: boolean = false;
+    for (let i = 0; i < indexes.length; i++) {
+      if (indexes[i].url === selected) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      selected = indexes.length > 0 ? indexes[0].url : '';
+    }
+    this.marketIndexUrl = selected;
+    if (selected.length === 0) {
+      this.marketEntries = [];
+      this.marketTitle = '';
+      this.marketTotal = 0;
+      this.marketNextOffset = -1;
+      this.marketNote = '尚未配置插件市场索引源；可在下方添加索引地址。';
+      this.notify();
+      return;
+    }
+    this.record(`pluginMarket/listIndexes ok ${indexes.length} 个索引源`);
+    await this.loadMarketPage(selected, this.marketQuery, 0, false, true);
+  }
+
+  /** 选择索引源并读取其首屏列表。 */
+  async selectPluginMarketIndex(url: string): Promise<void> {
+    if (url.length === 0 || !this.marketAvailable) {
+      return;
+    }
+    this.marketIndexUrl = url;
+    this.marketQuery = '';
+    this.marketDetail = undefined;
+    this.marketDetailName = '';
+    await this.loadMarketPage(url, '', 0, false, true);
+  }
+
+  /** 在当前索引源内按关键词重新搜索（空串回到索引默认顺序）。 */
+  async searchPluginMarket(text: string): Promise<void> {
+    if (!this.marketAvailable || this.marketIndexUrl.length === 0) {
+      return;
+    }
+    this.marketQuery = text;
+    await this.loadMarketPage(this.marketIndexUrl, text, 0, false, true);
+  }
+
+  /** 加载下一页并追加。 */
+  async morePluginMarket(): Promise<void> {
+    if (!this.marketAvailable || this.marketNextOffset < 0 || this.marketBusy) {
+      return;
+    }
+    await this.loadMarketPage(this.marketIndexUrl, this.marketQuery, this.marketNextOffset, true, false);
+  }
+
+  /**
+   * 调 pluginMarket/search 读取一页。
+   * append=true 时按 fetchedAt 固定索引文档并追加；refresh=true 时要求宿主重新拉取索引。
+   */
+  private async loadMarketPage(url: string, text: string, offset: number, append: boolean, refresh: boolean): Promise<void> {
+    const host: number = this.hostRevision;
+    const read: number = ++this.marketReadId;
+    const trimmed: string = text.trim();
+    const query: Record<string, Object> = {};
+    const sort: Record<string, Object> = {};
+    sort['kind'] = trimmed.length === 0 ? 'index' : 'relevance';
+    query['sort'] = sort as Object;
+    query['offset'] = offset;
+    query['limit'] = 50;
+    if (trimmed.length > 0) {
+      query['text'] = trimmed;
+    }
+    if (append && this.marketFetchedAt > 0) {
+      query['fetchedAt'] = this.marketFetchedAt;
+    }
+    if (refresh) {
+      query['refresh'] = true;
+    }
+    const payload: Record<string, Object> = {};
+    payload['url'] = url;
+    payload['query'] = query as Object;
+    const args: Object | undefined = argsFor(PLUGIN_MARKET_SEARCH_ENDPOINT, payload as Object);
+    if (args === undefined) {
+      this.marketNote = '当前宿主未提供插件市场搜索接口。';
+      this.notify();
+      return;
+    }
+    this.marketBusy = true;
+    this.notify();
+    const result: RpcResult = await this.conn.call(PLUGIN_MARKET_SEARCH_ENDPOINT, args);
+    if (read !== this.marketReadId || host !== this.hostRevision) { return; }
+    this.marketBusy = false;
+    if (!result.ok) {
+      const failure = result.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.marketNote = `插件市场读取失败：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`;
+      this.record(`pluginMarket/search fail ${code}`);
+      this.notify();
+      return;
+    }
+    const page: MarketSearchPage | undefined = projectMarketSearch(result.value);
+    if (page === undefined || !page.known) {
+      this.marketNote = '插件市场返回的列表形状未识别；已记账，待按真实形状收紧解析。';
+      this.record('pluginMarket/search shape unknown');
+      this.notify();
+      return;
+    }
+    if (append && page.fetchedAt !== this.marketFetchedAt) {
+      // 索引文档在翻页期间被替换：重新从第一页读，避免把两份索引拼在一起。
+      await this.loadMarketPage(url, text, 0, false, false);
+      return;
+    }
+    const merged: MarketEntryRow[] = append ? this.copyMarketEntries(this.marketEntries) : [];
+    for (let i = 0; i < page.entries.length; i++) {
+      merged.push(page.entries[i]);
+    }
+    this.marketEntries = merged;
+    this.marketIndexUrl = page.url.length > 0 ? page.url : url;
+    this.marketTitle = page.title;
+    this.marketQuery = text;
+    this.marketTotal = page.total;
+    this.marketNextOffset = page.nextOffset;
+    this.marketFetchedAt = page.fetchedAt;
+    this.marketNote = merged.length === 0 ? '市场没有匹配的插件。' : '';
+    this.record(`pluginMarket/search ok ${merged.length}/${page.total}`);
+    this.notify();
+  }
+
+  private copyMarketEntries(source: MarketEntryRow[]): MarketEntryRow[] {
+    const out: MarketEntryRow[] = [];
+    for (let i = 0; i < source.length; i++) {
+      out.push(source[i]);
+    }
+    return out;
+  }
+
+  /** 读取某个市场条目的详情文档（readEntryDetail）。 */
+  async readPluginMarketDetail(name: string): Promise<void> {
+    if (!this.marketAvailable || this.marketIndexUrl.length === 0) {
+      return;
+    }
+    let entry: MarketEntryRow | undefined = undefined;
+    for (let i = 0; i < this.marketEntries.length; i++) {
+      if (this.marketEntries[i].name === name) {
+        entry = this.marketEntries[i];
+        break;
+      }
+    }
+    if (entry === undefined || entry.version.length === 0) {
+      this.marketNote = '找不到该市场条目的可读版本。';
+      this.notify();
+      return;
+    }
+    const host: number = this.hostRevision;
+    const read: number = ++this.marketReadId;
+    const payload: Record<string, Object> = {};
+    payload['url'] = this.marketIndexUrl;
+    payload['name'] = entry.name;
+    payload['version'] = entry.version;
+    payload['language'] = 'zh-CN';
+    const options: Record<string, Object> = {};
+    payload['options'] = options as Object;
+    const args: Object | undefined = argsFor(PLUGIN_MARKET_READ_ENTRY_DETAIL_ENDPOINT, payload as Object);
+    if (args === undefined) {
+      this.marketNote = '当前宿主未提供插件市场详情接口。';
+      this.notify();
+      return;
+    }
+    this.marketBusy = true;
+    this.marketDetailName = entry.name;
+    this.notify();
+    const result: RpcResult = await this.conn.call(PLUGIN_MARKET_READ_ENTRY_DETAIL_ENDPOINT, args);
+    if (read !== this.marketReadId || host !== this.hostRevision) { return; }
+    this.marketBusy = false;
+    if (!result.ok) {
+      const failure = result.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.marketNote = `插件详情读取失败：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`;
+      this.marketDetail = undefined;
+      this.record(`pluginMarket/readEntryDetail fail ${code}`);
+      this.notify();
+      return;
+    }
+    const detail: MarketDetail = projectMarketDetail(result.value);
+    this.marketDetail = detail;
+    this.marketDetailName = entry.name;
+    this.marketNote = detail.status === 'found' ? '' : '该条目没有可显示的详情文档。';
+    this.notify();
+  }
+
+  /** 安装市场条目（使用该条目默认版本的 install.spec 与 registry）。 */
+  async installPluginMarketEntry(name: string): Promise<void> {
+    let entry: MarketEntryRow | undefined = undefined;
+    for (let i = 0; i < this.marketEntries.length; i++) {
+      if (this.marketEntries[i].name === name) {
+        entry = this.marketEntries[i];
+        break;
+      }
+    }
+    if (entry === undefined) {
+      return;
+    }
+    if (!marketEntryInstallable(entry) || entry.spec.length === 0) {
+      this.pluginNote = `${entry.title} 当前不可安装：${marketEntryStatus(entry)}。`;
+      this.notify();
+      return;
+    }
+    await this.installPluginBundle(entry.spec, [], entry.registry);
+    // 安装会改变已安装状态：重读当前市场页（不强制刷新索引文档）。
+    if (this.marketAvailable && this.marketIndexUrl.length > 0) {
+      await this.loadMarketPage(this.marketIndexUrl, this.marketQuery, 0, false, false);
+    }
+  }
+
+  /** 保存索引源列表（setIndexes）并重读。 */
+  private async saveMarketSources(urls: string[]): Promise<boolean> {
+    const host: number = this.hostRevision;
+    const options: Record<string, Object> = {};
+    options['urls'] = urls;
+    const args: Object | undefined = argsFor(PLUGIN_MARKET_SET_INDEXES_ENDPOINT, options as Object);
+    if (args === undefined) {
+      this.marketNote = '当前宿主未提供插件市场索引源设置接口。';
+      this.notify();
+      return false;
+    }
+    this.marketBusy = true;
+    this.notify();
+    const result: RpcResult = await this.conn.call(PLUGIN_MARKET_SET_INDEXES_ENDPOINT, args);
+    if (host !== this.hostRevision) { return false; }
+    this.marketBusy = false;
+    if (!result.ok) {
+      const failure = result.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.marketNote = `索引源保存失败：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`;
+      this.record(`pluginMarket/setIndexes fail ${code}`);
+      this.notify();
+      return false;
+    }
+    return true;
+  }
+
+  /** 添加一个市场索引源。 */
+  async addPluginMarketSource(url: string): Promise<void> {
+    if (!marketSourceLooksValid(url)) {
+      this.marketNote = '请填写以 http:// 或 https:// 开头的索引源地址。';
+      this.notify();
+      return;
+    }
+    const trimmed: string = url.trim();
+    const urls: string[] = [];
+    for (let i = 0; i < this.marketIndexes.length; i++) {
+      urls.push(this.marketIndexes[i].url);
+    }
+    if (urls.indexOf(trimmed) >= 0) {
+      this.marketNote = '该索引源已在列表中。';
+      this.notify();
+      return;
+    }
+    urls.push(trimmed);
+    if (await this.saveMarketSources(urls)) {
+      this.marketIndexUrl = trimmed;
+      await this.refreshPluginMarket();
+    }
+  }
+
+  /** 移除一个市场索引源。 */
+  async removePluginMarketSource(url: string): Promise<void> {
+    const urls: string[] = [];
+    for (let i = 0; i < this.marketIndexes.length; i++) {
+      if (this.marketIndexes[i].url !== url) {
+        urls.push(this.marketIndexes[i].url);
+      }
+    }
+    if (urls.length === this.marketIndexes.length) {
+      return;
+    }
+    if (this.marketIndexUrl === url) {
+      this.marketIndexUrl = '';
+      this.marketEntries = [];
+      this.marketDetail = undefined;
+      this.marketDetailName = '';
+    }
+    if (await this.saveMarketSources(urls)) {
+      await this.refreshPluginMarket();
+    }
+  }
+
 
   private openControlStream(): void {
     this.cancelControl();

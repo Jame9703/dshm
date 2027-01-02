@@ -90,6 +90,11 @@ import {
   Speaker,
   isDocumentAttachment,
   installSpecLooksValid,
+  marketEntryInstallable,
+  marketEntryStatus,
+  marketExcerpt,
+  marketIndexLabel,
+  marketSourceLooksValid,
   pendingBuildsText,
   visibleBundles,
   ToolState,
@@ -128,6 +133,8 @@ import type {
   PluginItem,
   ManagedBundleRow,
   ManagedPluginRow,
+  MarketEntryRow,
+  MarketIndexRow,
   QueuedItem,
   PendingQuestion,
   QuestionWait,
@@ -1491,6 +1498,8 @@ export struct MobileShell {
   @State private pluginInstallDraft: string = '';
   @State private pluginRemoveTarget: string = '';
   @State private pluginOpenName: string = '';
+  @State private marketQueryDraft: string = '';
+  @State private marketSourceDraft: string = '';
   /** 模型设置子页标识：'' = 首页，models = 可用模型，add = 添加模型方式选择，providers = 第三方模型提供商，credentials = 自定义模型 API，retry = 重试策略。 */
   @State @Watch('onModelFlowStateChanged') private modelsPage: string = '';
   /** 重试策略投影缓存：只在进入重试子页和设置刷新时读取，避免渲染时反复构建新列表。 */
@@ -3029,7 +3038,10 @@ export struct MobileShell {
       this.pluginInstallDraft = '';
       this.pluginRemoveTarget = '';
       this.pluginOpenName = '';
+      this.marketQueryDraft = '';
+      this.marketSourceDraft = '';
       this.hub.refreshPluginManager().catch((_err: Object) => {});
+      this.hub.refreshPluginMarket().catch((_err: Object) => {});
     }
     this.settingsTab = tab;
     this.usageToggled = false;
@@ -3047,8 +3059,11 @@ export struct MobileShell {
     this.pluginInstallDraft = '';
     this.pluginRemoveTarget = '';
     this.pluginOpenName = '';
+    this.marketQueryDraft = '';
+    this.marketSourceDraft = '';
     this.hub.loadStaticFacts().catch((_err: Object) => {});
     this.hub.refreshPluginManager().catch((_err: Object) => {});
+    this.hub.refreshPluginMarket().catch((_err: Object) => {});
     this.showSheet('plugins');
   }
 
@@ -29671,6 +29686,240 @@ export struct MobileShell {
   }
 
   @Builder
+  PluginMarketSection() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('插件市场')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .layoutWeight(1)
+        Button(this.snap.marketBusy ? '处理中…' : '刷新市场')
+          .fontSize(12)
+          .height(30)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(Light.ACCENT_SOFT)
+          .fontColor(Light.ACCENT)
+          .enabled(!this.snap.marketBusy)
+          .onClick(() => { this.hub.refreshPluginMarket().catch((_err: Object) => {}); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.snap.marketNote.length > 0) {
+        Text(this.snap.marketNote)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(Light.TEXT_SECONDARY)
+          .width('100%')
+      }
+
+      if (this.snap.marketIndexes.length > 0) {
+        Column({ space: 6 }) {
+          ForEach(this.snap.marketIndexes, (index: MarketIndexRow) => {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(marketIndexLabel(index))
+                  .fontSize(12)
+                  .fontColor(this.snap.marketIndexUrl === index.url ? Light.ACCENT : Light.TEXT)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(index.error.length > 0 ? `索引异常：${index.error}` : index.url)
+                  .fontSize(11)
+                  .fontColor(index.error.length > 0 ? Light.DANGER : Light.TEXT_TERTIARY)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Text(this.snap.marketIndexUrl === index.url ? '当前' : '选用')
+                .fontSize(11)
+                .fontColor(Light.ACCENT)
+                .onClick(() => {
+                  if (this.snap.marketIndexUrl !== index.url) {
+                    this.hub.selectPluginMarketIndex(index.url).catch((_err: Object) => {});
+                  }
+                })
+              Text('移除')
+                .fontSize(11)
+                .fontColor(Light.DANGER)
+                .onClick(() => { this.hub.removePluginMarketSource(index.url).catch((_err: Object) => {}); })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }, (index: MarketIndexRow) => index.url)
+        }
+        .width('100%')
+        .padding(8)
+        .borderRadius(12)
+        .backgroundColor(Light.ACCENT_SOFT_2)
+      }
+
+      Row({ space: 8 }) {
+        TextInput({ text: this.marketSourceDraft, placeholder: '索引源地址 https://…' })
+          .fontSize(12)
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE)
+          .borderRadius(12)
+          .height(36)
+          .layoutWeight(1)
+          .enabled(!this.snap.marketBusy)
+          .onChange((value: string) => { this.marketSourceDraft = value; })
+        Button('添加来源')
+          .fontSize(11)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(Light.ACCENT_SOFT)
+          .fontColor(Light.ACCENT)
+          .enabled(!this.snap.marketBusy && marketSourceLooksValid(this.marketSourceDraft))
+          .onClick(() => {
+            const url: string = this.marketSourceDraft;
+            this.hub.addPluginMarketSource(url).then((): void => {
+              this.marketSourceDraft = '';
+            }).catch((_err: Object) => {});
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        TextInput({ text: this.marketQueryDraft, placeholder: '搜索市场插件' })
+          .fontSize(12)
+          .fontColor(Light.TEXT)
+          .backgroundColor(Light.SURFACE)
+          .borderRadius(12)
+          .height(36)
+          .layoutWeight(1)
+          .enabled(!this.snap.marketBusy && this.snap.marketIndexUrl.length > 0)
+          .onChange((value: string) => { this.marketQueryDraft = value; })
+        Button('搜索')
+          .fontSize(11)
+          .height(36)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(Light.ACCENT)
+          .fontColor(Light.ON_ACCENT)
+          .enabled(!this.snap.marketBusy && this.snap.marketIndexUrl.length > 0)
+          .onClick(() => { this.hub.searchPluginMarket(this.marketQueryDraft).catch((_err: Object) => {}); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.snap.marketEntries.length > 0) {
+        Column() {
+          ForEach(this.snap.marketEntries, (entry: MarketEntryRow, index: number) => {
+            Column({ space: 6 }) {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(entry.title)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Light.TEXT)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(`${entry.name}${entry.version.length > 0 ? ' · v' + entry.version : ''}`)
+                    .fontSize(11)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(marketEntryStatus(entry))
+                  .fontSize(11)
+                  .fontColor(entry.compatible ? Light.TEXT_SECONDARY : Light.DANGER)
+                  .maxLines(2)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+
+              if (entry.description.length > 0) {
+                Text(entry.description.length > 120 ? entry.description.substring(0, 120) + '…' : entry.description)
+                  .fontSize(12)
+                  .lineHeight(16)
+                  .fontColor(Light.TEXT_SECONDARY)
+                  .width('100%')
+              }
+
+              Row({ space: 8 }) {
+                Button(this.snap.marketDetailName === entry.name && this.snap.marketDetail !== undefined ? '收起详情' : '详情')
+                  .fontSize(11)
+                  .height(30)
+                  .backgroundColor(Light.SURFACE)
+                  .fontColor(Light.ACCENT)
+                  .enabled(!this.snap.marketBusy)
+                  .onClick(() => { this.hub.readPluginMarketDetail(entry.name).catch((_err: Object) => {}); })
+                if (marketEntryInstallable(entry)) {
+                  Button(entry.installation === 'update-available' ? '更新' : '安装')
+                    .fontSize(11)
+                    .height(30)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .fontColor(Light.ACCENT)
+                    .enabled(!this.snap.pluginBusy && !this.snap.marketBusy)
+                    .onClick(() => { this.hub.installPluginMarketEntry(entry.name).catch((_err: Object) => {}); })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              if (this.snap.marketDetailName === entry.name && this.snap.marketDetail !== undefined) {
+                if (this.snap.marketDetail.status === 'found' && this.snap.marketDetail.markdown.length > 0) {
+                  Text(marketExcerpt(this.snap.marketDetail.markdown, 1200))
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                    .padding(8)
+                    .borderRadius(10)
+                    .backgroundColor(Light.ACCENT_SOFT_2)
+                } else {
+                  Text('该条目没有可显示的详情文档。')
+                    .fontSize(12)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .width('100%')
+                }
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .alignItems(HorizontalAlign.Start)
+
+            if (index < this.snap.marketEntries.length - 1) {
+              Divider()
+                .strokeWidth(0.5)
+                .color(Light.DIVIDER)
+                .margin({ left: 12, right: 12 })
+            }
+          }, (entry: MarketEntryRow) => `${entry.name}@${entry.version}`)
+        }
+        .width('100%')
+        .borderRadius(14)
+        .backgroundColor(Light.SURFACE)
+        .border({ width: 0.5, color: Light.BORDER })
+        if (this.snap.marketCanMore) {
+          Button(this.snap.marketBusy ? '加载中…' : '加载更多')
+            .fontSize(12)
+            .height(34)
+            .width('100%')
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.marketBusy)
+            .onClick(() => { this.hub.morePluginMarket().catch((_err: Object) => {}); })
+        }
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(Light.SURFACE)
+    .border({ width: 0.5, color: Light.BORDER })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   SettingsPluginsContent() {
     Scroll() {
       Column({ space: 10 }) {
@@ -29813,6 +30062,10 @@ export struct MobileShell {
         .backgroundColor(Light.SURFACE)
         .border({ width: 0.5, color: Light.BORDER })
         .alignItems(HorizontalAlign.Start)
+
+        if (this.snap.marketAvailable) {
+          this.PluginMarketSection()
+        }
 
         if (this.snap.pluginBundles.length === 0) {
           WebEmptyCard(WebUiGlyph.PLUGIN, this.snap.pluginLoaded ? '没有可管理的插件包' : '正在读取插件包…',

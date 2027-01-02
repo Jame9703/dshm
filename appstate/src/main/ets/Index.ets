@@ -209,6 +209,18 @@ export {
   visibleBundles
 } from './model/PluginManager';
 export type { ManagedBundleRow, ManagedPluginRow, PluginChangeOutcome } from './model/PluginManager';
+// 插件市场（E03：官方 dsh-plugin-market 的呈现契约）
+export {
+  marketEntryInstallable,
+  marketEntryStatus,
+  marketExcerpt,
+  marketIndexLabel,
+  marketSourceLooksValid,
+  projectMarketDetail,
+  projectMarketIndexes,
+  projectMarketSearch
+} from './model/PluginMarket';
+export type { MarketDetail, MarketEntryRow, MarketIndexRow, MarketSearchPage } from './model/PluginMarket';
 export { sessionContextLine, workspaceNameOf } from './model/SessionContext';
 export { sheetNoteText, sheetNoteVisible } from './model/Sheets';
 export { placeholderOf, structSettingEditorHints, textSettingEditorHints } from './model/SettingEditors';
