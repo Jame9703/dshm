@@ -1243,6 +1243,10 @@ export struct MobileShell {
   @State private hostsError: string = '';
   @State private hostsChecking: boolean = false;
   @State private hostPickerOpen: boolean = false;
+  @State private hostEditId: string = '';
+  @State private hostEditName: string = '';
+  @State private hostRemoveConfirm: boolean = false;
+  @State private hostSaving: boolean = false;
   @State private connectBusy: boolean = false;
 
   /** 已登录 DeepSeek 账号概览（我的页顶部卡片 + 账号管理浮层） */
@@ -5996,7 +6000,49 @@ export struct MobileShell {
     return hostIdValue(id) === this.activeHostId;
   }
 
+  private editHost(id: string, name: string): void {
+    if (this.hostSaving) { return; }
+    this.hostEditId = id;
+    this.hostEditName = name;
+    this.hostRemoveConfirm = false;
+    this.hostsError = '';
+  }
+
+  private hostEditAllowed(remove: boolean): boolean {
+    const id = this.hostEditId;
+    if (!this.hostPickerOpen || !id || this.hostSaving || this.hostsLoading || this.hostsChecking ||
+      this.connectBusy || !this.hosts.some((host: MobileHostInfo) => host.id === id)) { return false; }
+    if (remove) { return id !== this.activeHostId; }
+    const name = this.hostEditName.trim();
+    return name.length > 0 && name !== this.hostNameOf(id);
+  }
+
+  private async saveHostEdit(remove: boolean): Promise<void> {
+    if (!this.hostEditAllowed(remove) || remove !== this.hostRemoveConfirm) { return; }
+    const id = this.hostEditId;
+    this.hostSaving = true;
+    this.hostsError = '';
+    try {
+      const result = remove ? await this.hostClient.removeHost(id) :
+        await this.hostClient.renameHost(id, this.hostEditName.trim());
+      if (!result.ok) {
+        this.hostsError = result.error;
+        return;
+      }
+      this.hosts = result.hosts;
+      this.hostEditId = '';
+      this.hostEditName = '';
+      this.hostRemoveConfirm = false;
+    } catch (error) {
+      this.hostsError = (error as Error).message;
+    } finally {
+      this.hostSaving = false;
+    }
+  }
+
   private openHostPicker(): void {
+    if (this.hostSaving) { return; }
+    this.editHost('', '');
     this.hostPickerOpen = true;
     this.syncPendingSheet();
     this.hostsError = '';
@@ -6005,7 +6051,7 @@ export struct MobileShell {
 
   /** 检测所有已配对远端主机是否在线；connectWhenOnline 为真时自动切换到在线主机 */
   private async detectHosts(connectWhenOnline: boolean): Promise<void> {
-    if (this.hostsChecking || !this.hostClient.isConfigured()) {
+    if (this.hostSaving || this.hostsChecking || !this.hostClient.isConfigured()) {
       return;
     }
     this.hostsChecking = true;
@@ -6044,12 +6090,9 @@ export struct MobileShell {
           } else {
             await this.selectHost(onlineId, onlineName, true);
           }
-        } else {
-          this.notice = `检测到在线主机：${onlineName}`;
         }
       } else if (targets.length > 0) {
         this.hostsError = lastError.length > 0 ? `远端主机均不可用：${lastError}` : '未检测到在线的远端主机';
-        this.notice = this.hostsError;
       }
     } catch (e) {
       this.hostsError = `检测主机失败：${(e as Error).message}`;
@@ -25822,43 +25865,61 @@ export struct MobileShell {
   @Builder
   HostRow(id: string, name: string, provider: string, status: string, last: boolean) {
     Column() {
-      Row({ space: 8 }) {
-        Column({ space: 3 }) {
-          Text(name)
-            .fontSize(16)
-            .fontWeight(600)
-            .fontColor(this.isActiveHost(id) ? Light.ACCENT : Light.TEXT)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 5 }) {
-            Circle({ width: 7, height: 7 })
-              .fill(hostIdValue(id).length === 0 ? Light.SUCCESS : hostStatusColor(status))
-            Text(hostIdValue(id).length === 0
-              ? '本地核心 · 在线'
-              : `${provider === 'native' ? '原生远端' : '远端主机'} · ${hostStatusLabel(status)}`)
-              .fontSize(12)
-              .fontColor(Light.TEXT_SECONDARY)
+      Row() {
+        Row({ space: 8 }) {
+          Column({ space: 3 }) {
+            Text(name)
+              .fontSize(16)
+              .fontWeight(600)
+              .fontColor(this.isActiveHost(id) ? Light.ACCENT : Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Row({ space: 5 }) {
+              Circle({ width: 7, height: 7 })
+                .fill(hostIdValue(id).length === 0 ? Light.SUCCESS : hostStatusColor(status))
+              Text(hostIdValue(id).length === 0
+                ? '本地核心 · 在线'
+                : `${provider === 'native' ? '原生远端' : '远端主机'} · ${hostStatusLabel(status)}`)
+                .fontSize(12)
+                .fontColor(Light.TEXT_SECONDARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(VerticalAlign.Center)
           }
-          .alignItems(VerticalAlign.Center)
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
 
-        if (this.isActiveHost(id)) {
-          Text('当前')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.ACCENT)
-            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .borderRadius(11)
-            .backgroundColor(Light.ACCENT_BADGE_BG)
+          if (this.isActiveHost(id)) {
+            Text('当前')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(Light.ACCENT)
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(11)
+              .backgroundColor(Light.ACCENT_BADGE_BG)
+          }
+        }
+        .layoutWeight(1)
+        .height(64)
+        .padding({ left: 18, right: 8 })
+        .stateStyles({ pressed: { .opacity(0.65) } })
+        .animation({ duration: 120, curve: Curve.EaseOut })
+        .onClick(() => {
+          this.selectHost(id, name).catch((_err: Object) => {});
+        })
+        if (hostIdValue(id).length > 0) {
+          Button($r('app.string.mobile_host_edit'))
+            .id('mobile-host-edit')
+            .height(40).padding({ left: 12, right: 6 })
+            .fontSize(14).fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+            .onClick(() => {
+              this.editHost(id, name);
+            })
         }
       }
       .width('100%')
-      .height(64)
-      .padding({ left: 18, right: 16 })
+      .padding({ right: 10 })
       .linearGradient({
         angle: 120,
         colors: this.isActiveHost(id)
@@ -25870,11 +25931,6 @@ export struct MobileShell {
             : [['#FFFFFF', 0], ['#FFFFFF', 1]])
       })
       .alignItems(VerticalAlign.Center)
-      .stateStyles({ pressed: { .opacity(0.65) } })
-      .animation({ duration: 120, curve: Curve.EaseOut })
-      .onClick(() => {
-        this.selectHost(id, name).catch((_err: Object) => {});
-      })
 
       if (!last) {
         Divider()
@@ -33979,6 +34035,9 @@ export struct MobileShell {
   private hostPickerHeight(): number {
     const note = this.hostsError ? 10 + 18 * this.sheetLines(this.hostsError, 12, 56, 4) :
       (this.notice ? 30 + 18 * this.sheetLines(this.notice, 12, 80, 3) : 0);
+    if (this.hostEditId) {
+      return this.sheetFrameHeight(false) + 138 + (this.hostsError ? note : 0);
+    }
     const loading = !this.hosts.length && this.hostsLoading ? 30 : 0;
     // 本机始终存在。刷新与新增主机两条操作行在沉浸材质下各多 12vp。
     return Math.min(600, this.sheetFrameHeight(true) + 65 * (this.hosts.length + 1) +
@@ -34488,7 +34547,7 @@ export struct MobileShell {
   HostPickerCloseTabBar() {
     Column() {
       Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.xmark'))
+        SymbolGlyph(this.hostEditId ? $r('sys.symbol.chevron_left') : $r('sys.symbol.xmark'))
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor([Light.ICON])
@@ -34499,16 +34558,155 @@ export struct MobileShell {
       .systemMaterial(tintedMaterial('thick', true, Light.GLASS_BORDER, true,
         topControlLightColor(this.nativeDark)))
       .border({ width: this.materialSupported ? 0 : 0.5, color: Light.TILE_BORDER })
-      .accessibilityText('关闭主机选择')
+      .accessibilityText(this.hostEditId ? $r('app.string.mobile_host_back') : $r('app.string.mobile_host_close'))
       .responseRegion({ x: -6, y: -6, width: 52, height: 52 })
       .onClick(() => {
-        this.hostPickerOpen = false;
+        if (this.hostEditId) { this.editHost('', ''); }
+        else { this.hostPickerOpen = false; }
       })
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  HostListBody() {
+    if (this.hostsError.length === 0) {
+      this.StatusHint()
+    }
+
+    Scroll() {
+      Column({ space: 12 }) {
+        Column() {
+          this.HostRow(LOCAL_HOST_ID, this.localName, '', 'online', this.hosts.length === 0)
+          ForEach(this.hosts, (host: MobileHostInfo, index: number) => {
+            this.HostRow(host.id, host.name, host.provider, host.status,
+              index === this.hosts.length - 1)
+          }, (host: MobileHostInfo, index: number) => `pick:${host.id}:${host.status}:${host.name}:${index}`)
+        }
+        .width('100%')
+        .borderRadius(RADIUS_CARD)
+        .clip(true)
+        .backgroundColor(Light.SURFACE_ELEVATED)
+        .border({ width: 0.8, color: Light.BORDER })
+        .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+
+        if (this.hosts.length === 0 && this.hostsLoading) {
+          Text('正在读取已配对主机…')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(Light.TEXT_TERTIARY)
+            .width('100%')
+            .padding({ left: 4, right: 4 })
+        }
+
+        MobileSheetActions({ actionHeight: 40 }) {
+          Row({ space: 8 }) {
+            Button('刷新主机')
+              .fontSize(13)
+              .fontWeight(500)
+              .fontColor(Light.TEXT)
+              .height(40)
+              .layoutWeight(1)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.TILE_BG)
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .onClick(() => {
+                this.loadHosts().catch((_err: Object) => {});
+              })
+            Button('重新连接')
+              .fontSize(13)
+              .fontWeight(600)
+              .fontColor(Light.ACCENT)
+              .height(40)
+              .layoutWeight(1)
+              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+              .onClick(() => {
+                this.startOrRefresh(true).catch((_err: Object) => {});
+              })
+          }
+          .width('100%')
+        }
+
+        MobileSheetActions({ actionHeight: 42 }) {
+          Button() {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.plus'))
+                .fontSize(13)
+                .fontColor([Light.ACCENT])
+              Text('新增主机')
+                .fontSize(13)
+                .fontWeight(600)
+                .fontColor(Light.ACCENT)
+            }
+            .alignItems(VerticalAlign.Center)
+            .justifyContent(FlexAlign.Center)
+          }
+            .height(42)
+            .width('100%')
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+            .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+            .onClick(() => {
+              this.hostPickerOpen = false;
+              this.openPairingSheet();
+            })
+        }
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 2, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .align(Alignment.TopStart)
+    .scrollBar(BarState.Off)
+
+    this.HostActionButton()
+  }
+
+  @Builder
+  HostEditor() {
+    Column({ space: 14 }) {
+      if (this.hostRemoveConfirm) {
+        Text($r('app.string.mobile_host_warning')).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+          .width('100%').constraintSize({ minHeight: 48 })
+      } else {
+        TextInput({ text: this.hostEditName, placeholder: $r('app.string.mobile_host_name') })
+          .id('mobile-host-name').height(48).width('100%').fontSize(16)
+          .fontColor(Light.TEXT).backgroundColor(Light.FIELD_BG)
+          .enabled(!this.hostSaving)
+          .enterKeyType(EnterKeyType.Done)
+          .onSubmit(() => { this.saveHostEdit(false); })
+          .onChange((value: string) => { this.hostEditName = value; })
+      }
+      MobileSheetActions({ actionHeight: 44 }) {
+        Row({ space: 10 }) {
+          Button(this.hostRemoveConfirm || this.activeHostId === this.hostEditId
+            ? $r('app.string.mobile_host_cancel') : $r('app.string.mobile_host_remove'))
+            .height(44).layoutWeight(1).fontSize(15)
+            .fontColor(this.hostRemoveConfirm || this.activeHostId === this.hostEditId ? Light.TEXT : Light.DANGER)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.TILE_BG)
+            .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+            .enabled(!this.hostSaving)
+            .onClick(() => {
+              this.hostsError = '';
+              if (this.hostRemoveConfirm) { this.hostRemoveConfirm = false; }
+              else if (this.activeHostId === this.hostEditId) { this.editHost('', ''); }
+              else if (this.hostEditAllowed(true)) { this.hostRemoveConfirm = true; }
+            })
+          Button(this.hostRemoveConfirm ? $r('app.string.mobile_host_confirm') : $r('app.string.mobile_host_save'))
+            .height(44).layoutWeight(1).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor(this.hostRemoveConfirm ? Light.DANGER : Light.ACCENT)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
+            .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
+            .enabled(this.hostEditAllowed(this.hostRemoveConfirm))
+            .onClick(() => { this.saveHostEdit(this.hostRemoveConfirm); })
+        }.width('100%')
+      }
+    }
+    .width('100%').padding({ left: 18, right: 18 })
+    .transition(TransitionEffect.OPACITY.animation({ duration: 150, curve: Curve.EaseOut }))
   }
 
   @Builder
@@ -34524,12 +34722,13 @@ export struct MobileShell {
 
       Row({ space: 10 }) {
         Column({ space: 3 }) {
-          Text('选择主机')
+          Text(this.hostEditId ? (this.hostRemoveConfirm ? $r('app.string.mobile_host_confirm') :
+            $r('app.string.mobile_host_manage')) : '选择主机')
             .fontSize(22)
             .fontWeight(600)
             .letterSpacing(0.2)
             .fontColor(Light.TEXT)
-          Text('只显示已配对的远端主机，切换后接管对应会话')
+          Text(this.hostEditId ? this.hostNameOf(this.hostEditId) : '只显示已配对的远端主机，切换后接管对应会话')
             .fontSize(12)
             .lineHeight(17)
             .fontColor(Light.TEXT_SECONDARY)
@@ -34579,96 +34778,11 @@ export struct MobileShell {
         .padding({ left: 16, right: 16 })
         .alignItems(VerticalAlign.Top)
       }
-      if (this.hostsError.length === 0) {
-        this.StatusHint()
+      if (this.hostEditId) {
+        this.HostEditor()
+      } else {
+        this.HostListBody()
       }
-
-      Scroll() {
-        Column({ space: 12 }) {
-          Column() {
-            this.HostRow(LOCAL_HOST_ID, this.localName, '', 'online', this.hosts.length === 0)
-            ForEach(this.hosts, (host: MobileHostInfo, index: number) => {
-              this.HostRow(host.id, host.name, host.provider, host.status,
-                index === this.hosts.length - 1)
-            }, (host: MobileHostInfo) => `pick:${host.id}`)
-          }
-          .width('100%')
-          .borderRadius(RADIUS_CARD)
-          .clip(true)
-          .backgroundColor(Light.SURFACE_ELEVATED)
-          .border({ width: 0.8, color: Light.BORDER })
-          .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
-
-          if (this.hosts.length === 0 && this.hostsLoading) {
-            Text('正在读取已配对主机…')
-              .fontSize(12)
-              .lineHeight(18)
-              .fontColor(Light.TEXT_TERTIARY)
-              .width('100%')
-              .padding({ left: 4, right: 4 })
-          }
-
-          MobileSheetActions({ actionHeight: 40 }) {
-            Row({ space: 8 }) {
-              Button('刷新主机')
-                .fontSize(13)
-                .fontWeight(500)
-                .fontColor(Light.TEXT)
-                .height(40)
-                .layoutWeight(1)
-                .backgroundColor(this.materialSupported ? Color.Transparent : Light.TILE_BG)
-                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
-                .onClick(() => {
-                  this.loadHosts().catch((_err: Object) => {});
-                })
-              Button('重新连接')
-                .fontSize(13)
-                .fontWeight(600)
-                .fontColor(Light.ACCENT)
-                .height(40)
-                .layoutWeight(1)
-                .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
-                .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
-                .onClick(() => {
-                  this.startOrRefresh(true).catch((_err: Object) => {});
-                })
-            }
-            .width('100%')
-          }
-
-          MobileSheetActions({ actionHeight: 42 }) {
-            Button() {
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.plus'))
-                  .fontSize(13)
-                  .fontColor([Light.ACCENT])
-                Text('新增主机')
-                  .fontSize(13)
-                  .fontWeight(600)
-                  .fontColor(Light.ACCENT)
-              }
-              .alignItems(VerticalAlign.Center)
-              .justifyContent(FlexAlign.Center)
-            }
-              .height(42)
-              .width('100%')
-              .backgroundColor(this.materialSupported ? Color.Transparent : Light.ACCENT_SOFT)
-              .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
-              .onClick(() => {
-                this.hostPickerOpen = false;
-                this.openPairingSheet();
-              })
-          }
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 2, bottom: 16 })
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .align(Alignment.TopStart)
-      .scrollBar(BarState.Off)
-
-      this.HostActionButton()
     }
     .width('100%')
     .height('100%')
@@ -34847,6 +34961,7 @@ export struct MobileShell {
         .bindSheet($$this.hostPickerOpen, this.HostPickerLayer(), {
           preferType: SheetType.BOTTOM,
           height: this.hostPickerHeight(),
+          keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
           dragBar: false,
           showClose: false,
           systemMaterial: this.sheetSystemMaterial(),

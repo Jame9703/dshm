@@ -40,7 +40,7 @@ function replay(shell) {
     'closeBackgroundJobOutput', 'sheetFrameHeight', 'sheetLines', 'sheetNoteHeight', 'modelListHeight', 'modelsSettingsHeight',
     'permissionSheetHeight', 'generalSheetHeight', 'settingsSheetHeight', 'connectionSheetHeight',
     'compactFeatureHeight', 'planPreviewSheetHeight', 'planPreviewEstimate', 'planPreviewChrome',
-    'featureSheetHeight', 'hostPickerHeight', 'modelsSubActive',
+    'featureSheetHeight', 'hostPickerHeight', 'hostEditAllowed', 'modelsSubActive',
     'modelsAddBottomActive', 'accountWebVisible', 'generalItemWritable', 'generalItemSaveVisible', 'generalItemRestoreVisible', 'generalItemActionVisible', 'openHarmonyPage', 'panelBackStep'];
   const methods = names.map(name => {
     const found = shell.match(new RegExp('^  private ' + name + '\\([\\s\\S]*?^  \\}', 'm'));
@@ -222,6 +222,29 @@ function replay(shell) {
   assert.equal(ui.hostPickerHeight(), host + 130);
   ui.hosts = list(20);
   assert.equal(ui.hostPickerHeight(), 600);
+  Object.assign(ui, { hosts: [{ id: 'paired' }], hostEditId: 'paired', hostEditName: ' New ', hostSaving: false,
+    hostPickerOpen: true, hostNameOf: () => 'Old', activeHostId: 'paired' });
+  ui.notice = '上一页状态';
+  fit('主机编辑不重复计入按钮和上一页提示', ui.hostPickerHeight(), 250, 260);
+  ui.notice = '';
+  assert.equal(ui.hostEditAllowed(true), false, '当前主机不能移除');
+  assert.equal(ui.hostEditAllowed(false), true);
+  for (const name of ['   ', ' Old ']) {
+    ui.hostEditName = name;
+    assert.equal(ui.hostEditAllowed(false), false);
+  }
+  ui.activeHostId = '';
+  assert.equal(ui.hostEditAllowed(true), true);
+  for (const state of ['hostSaving', 'hostsChecking', 'hostsLoading', 'connectBusy']) {
+    ui[state] = true;
+    assert.equal(ui.hostEditAllowed(true), false);
+    ui[state] = false;
+  }
+  ui.hostEditId = 'gone';
+  assert.equal(ui.hostEditAllowed(true), false);
+  ui.hostEditId = '';
+  assert.equal(ui.hostEditAllowed(true), false);
+  ui.hostPickerOpen = false;
 
   const capture = fit('四项扫描菜单', height('capture'), 320, 350);
   assert.equal(height('capture', { bottomInset: 0 }), capture - 20);
