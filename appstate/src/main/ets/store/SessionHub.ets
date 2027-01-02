@@ -6900,6 +6900,72 @@ export class SessionHub {
 
 
   /**
+   * 带运行态确认的归档请求（对齐 Web 的两段式确认）。
+   * stopActivity=false：会话仍有运行中的回合/作业/子智能体/定时执行时，Host 以
+   * `workspace/session-active` 拒绝且不写入；这里解析 details.activity 供界面列出对象。
+   * 确认后调用 stopActivity=true：Host 先写归档，再请求停止各活动家族。
+   * 被拒绝时不修改任何本地归档状态。
+   */
+  async archiveSessionAttempt(sessionId: string, stopActivity: boolean): Promise<ArchiveAttempt> {
+    const failed: ArchiveAttempt = { status: 'failed', archivedSessionIds: [], activity: [], reason: '' };
+    if (sessionId.length === 0) {
+      failed.reason = 'archive.no-session';
+      return failed;
+    }
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const inner: Record<string, Object> = {};
+    inner['sessionId'] = sessionId;
+    if (stopActivity) { inner['stopActivity'] = true; }
+    const args: Object | undefined = argsFor(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, inner as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const archiveRevision = this.archiveRevision;
+    if (this.pendingArchiveIds.includes(sessionId)) { return failed; }
+    this.pendingArchiveIds.push(sessionId);
+    try {
+      const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_SESSION_ENDPOINT, args);
+      if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+      if (!result.ok) {
+        const f = result.error;
+        const code: string = f === undefined ? 'unknown' : f.code;
+        this.record(`workspace/archiveSession fail ${code}`);
+        if (code === 'workspace/session-active') {
+          const activity: ArchiveActivityGroup[] = archiveActivityGroups(f);
+          if (activity.length > 0) {
+            return { status: 'active', archivedSessionIds: [], activity: activity, reason: '' };
+          }
+        }
+        failed.reason = friendlyFailure(code, f === undefined ? '' : f.message);
+        return failed;
+      }
+      const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+      if (archived === undefined || !archived.includes(sessionId)) {
+        failed.reason = 'archive.failed';
+        return failed;
+      }
+      if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+      if (!this.archivedIds.includes(sessionId)) {
+        failed.reason = 'archive.failed';
+        return failed;
+      }
+      this.record(`archive ok ${sessionId.substring(0, 12)}（归档集 ${this.archivedIds.length}）${stopActivity ? ' stop' : ''}`);
+      this.notify();
+      return { status: 'archived', archivedSessionIds: archived, activity: [], reason: '' };
+    } finally {
+      if (host === this.hostRevision) {
+        this.pendingArchiveIds = this.pendingArchiveIds.filter((id: string): boolean => id !== sessionId);
+      }
+    }
+  }
+
+
+  /**
    * 取消归档一个会话：请求 {sessionId}，回复完整归档集合。
    */
   async unarchiveSession(sessionId: string): Promise<ActionNotice> {
@@ -10431,6 +10497,47 @@ export function noticeWith(code: string, key: string, value: string): ActionNoti
 export function put(n: ActionNotice, key: string, value: string): ActionNotice {
   n.params[key] = value;
   return n;
+}
+
+/** 一组仍占用会话的活动对象（对齐 Host `SessionActivity`：turn / job / subagent / schedule 等家族） */
+export interface ArchiveActivityGroup {
+  kind: string;
+  entries: string[];
+}
+
+/**
+ * 归档尝试的结果（两段式确认用）。
+ * status：`archived` 已归档；`active` Host 以 workspace/session-active 拒绝且列出活动；
+ * `failed` 其它失败（reason 为可展示原因）。
+ */
+export interface ArchiveAttempt {
+  status: string;
+  archivedSessionIds: string[];
+  activity: ArchiveActivityGroup[];
+  reason: string;
+}
+
+/** 从 workspace/session-active 的 details（JSON 字符串 `{sessionId, activity}`）提取活动清单 */
+function archiveActivityGroups(failure: RemoteFailure | undefined): ArchiveActivityGroup[] {
+  if (failure === undefined) { return []; }
+  const parsed: Object | undefined = parseJson(failure.details);
+  if (parsed === undefined) { return []; }
+  const activity: Object | undefined = getRecord(parsed, 'activity');
+  if (activity === undefined) { return []; }
+  const kind: string = getString(activity, 'kind') ?? '';
+  if (kind.length === 0) { return []; }
+  const entries: string[] = [];
+  const items: Object[] | undefined = getArray(activity, 'items');
+  if (items !== undefined) {
+    for (let i = 0; i < items.length; i++) {
+      const item: Object = items[i];
+      const label: string = getString(item, 'label') ?? '';
+      const id: string = getString(item, 'id') ?? '';
+      const text: string = label.length > 0 ? label : id;
+      if (text.length > 0) { entries.push(text); }
+    }
+  }
+  return [{ kind: kind, entries: entries }];
 }
 
 /** 工作区注册表的一行（E132：`workspace/follow` 投影） */

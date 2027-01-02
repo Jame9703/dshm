@@ -95,6 +95,8 @@ import type {
   AccountOverview,
   AccountWallet,
   ActionNotice,
+  ArchiveActivityGroup,
+  ArchiveAttempt,
   AnsweredQuestion,
   AskUserQuestionAnswerItem,
   AgentPresetRow,
@@ -7169,20 +7171,96 @@ export struct MobileShell {
         break;
       }
     }
-    const note: ActionNotice = await this.hub.archiveSession(sid);
-    if (note.code === 'session.archived') {
-      this.pendingUnarchivedIds = this.pendingUnarchivedIds.filter((id: string): boolean => id !== sid);
-      if (this.pendingArchivedIds.indexOf(sid) < 0) {
-        this.pendingArchivedIds = this.pendingArchivedIds.concat([sid]);
-      }
-      this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
-      if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
-      this.detailOpen = false;
-      this.notice = '';
-      this.showArchiveUndoToast(sid, title);
+    const attempt: ArchiveAttempt = await this.hub.archiveSessionAttempt(sid, false);
+    if (attempt.status === 'archived') {
+      this.finishArchiveCurrent(sid, title);
+    } else if (attempt.status === 'active') {
+      this.confirmStopArchive(sid, title, attempt.activity, (): void => {
+        this.finishArchiveCurrent(sid, title);
+      });
     } else {
-      const reason: string = note.params['reason'] ?? note.code;
+      const reason: string = attempt.reason.length > 0 ? attempt.reason : 'archive.failed';
       this.notice = `归档失败：${reason}`;
+    }
+  }
+
+  /** 归档成功后的本地收尾：优化隐藏、重建分组、关闭详情、显示撤销提示。 */
+  private finishArchiveCurrent(sid: string, title: string): void {
+    this.pendingUnarchivedIds = this.pendingUnarchivedIds.filter((id: string): boolean => id !== sid);
+    if (this.pendingArchivedIds.indexOf(sid) < 0) {
+      this.pendingArchivedIds = this.pendingArchivedIds.concat([sid]);
+    }
+    this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+    if (this.sheet === 'reasoningPreview') { this.closeSheet(); }
+    this.detailOpen = false;
+    this.notice = '';
+    this.showArchiveUndoToast(sid, title);
+  }
+
+  private archiveActivityLabel(kind: string): string {
+    if (kind === 'turn') { return '运行中的回合'; }
+    if (kind === 'job') { return '后台作业'; }
+    if (kind === 'subagent') { return '子智能体'; }
+    if (kind === 'schedule') { return '定时执行'; }
+    return kind.length > 0 ? kind : '后台活动';
+  }
+
+  private archiveActivityLines(activity: ArchiveActivityGroup[]): string {
+    const lines: string[] = [];
+    for (let i = 0; i < activity.length; i++) {
+      const group: ArchiveActivityGroup = activity[i];
+      const name: string = this.archiveActivityLabel(group.kind);
+      if (group.entries.length > 0) {
+        lines.push(`· ${name}：${group.entries.join('、')}`);
+      } else {
+        lines.push(`· ${name}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /**
+   * 运行中归档确认（对齐 Web）：列出将被停止的回合、作业、子智能体和定时执行。
+   * 取消不发送任何请求、不修改状态；确认后才带 stopActivity:true 重新请求。
+   */
+  private confirmStopArchive(sid: string, title: string, activity: ArchiveActivityGroup[],
+    onArchived: () => void): void {
+    if (activity.length === 0 || sid.length === 0) { return; }
+    this.getUIContext().showAlertDialog({
+      title: `归档「${title}」？`,
+      message: `以下工作仍在运行，归档会停止它们：\n${this.archiveActivityLines(activity)}\n取消不会修改会话状态。`,
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      primaryButton: {
+        value: '取消',
+        action: (): void => {
+        }
+      },
+      secondaryButton: {
+        value: '归档并停止',
+        action: (): void => {
+          this.applyStopArchive(sid, title, onArchived).catch((_err: Object): void => {});
+        }
+      }
+    });
+  }
+
+  private async applyStopArchive(sid: string, title: string, onArchived: () => void): Promise<void> {
+    try {
+      const attempt: ArchiveAttempt = await this.hub.archiveSessionAttempt(sid, true);
+      if (attempt.status === 'archived') {
+        onArchived();
+        return;
+      }
+      if (attempt.status === 'active') {
+        this.notice = `归档失败：${title}`;
+        this.confirmStopArchive(sid, title, attempt.activity, onArchived);
+        return;
+      }
+      const reason: string = attempt.reason.length > 0 ? attempt.reason : 'archive.failed';
+      this.notice = `归档失败：${reason}`;
+    } catch (e) {
+      this.notice = `归档失败：${(e as Error).message}`;
     }
   }
 
@@ -18138,15 +18216,20 @@ export struct MobileShell {
       }
       this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
     };
-    this.sessionsScroller.closeAllSwipeActions({ onFinish: applyOptimisticHide });
-    setTimeout(applyOptimisticHide, 200);
-    const note: ActionNotice = await this.hub.archiveSession(sid);
-    if (note.code === 'session.archived') {
+    this.sessionsScroller.closeAllSwipeActions({});
+    const attempt: ArchiveAttempt = await this.hub.archiveSessionAttempt(sid, false);
+    if (attempt.status === 'archived') {
+      applyOptimisticHide();
       this.showArchiveUndoToast(sid, title);
-    } else {
-      this.pendingArchivedIds = this.pendingArchivedIds.filter((id: string): boolean => id !== sid);
+    } else if (attempt.status === 'active') {
       this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
-      const reason: string = note.params['reason'] ?? note.code;
+      this.confirmStopArchive(sid, title, attempt.activity, (): void => {
+        applyOptimisticHide();
+        this.showArchiveUndoToast(sid, title);
+      });
+    } else {
+      this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+      const reason: string = attempt.reason.length > 0 ? attempt.reason : 'archive.failed';
       this.notice = `归档失败：${reason}`;
     }
   }
