@@ -204,6 +204,10 @@
       "value": "从此回复创建分支"
     },
     {
+      "name": "mobile_fork_title_failed",
+      "value": "已创建分支，未能更新分支名称"
+    },
+    {
       "name": "mobile_fork_failed",
       "value": "未能创建分支，请检查连接和当前会话"
     },

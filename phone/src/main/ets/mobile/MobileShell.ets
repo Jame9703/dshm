@@ -232,6 +232,7 @@ import { scheduleNotice, scheduleNoticeId } from './MobileScheduleClient';
 import { MobileSchedulePanel } from './MobileSchedulePanel';
 import { MobileScheduleReceipt, scheduleReceipt } from './MobileScheduleReceipt';
 import type { ScheduleReceipt } from './MobileScheduleReceipt';
+import { forkTitle } from './MobileForkTitle';
 import { MobileTurnOutline } from './MobileTurnOutline';
 import { MobilePresetPicker } from './MobilePresetPicker';
 import { MobileSuggestions, MobileSuggestion } from './MobileSuggestions';
@@ -20289,6 +20290,8 @@ export struct MobileShell {
 
   private async branchFromReply(entry: ConversationEntry): Promise<void> {
     const atSeq: number = this.forkPoint(entry);
+    const source = this.selectedSession();
+    const host = this.snap.sessionActionHost;
     const parent: string = this.snap.selectedSessionId;
     const generation: number = this.connectGeneration;
     if (this.forking || atSeq < 0 || !this.detailOpen || !parent || this.sending || this.attachBusy ||
@@ -20296,7 +20299,11 @@ export struct MobileShell {
       return;
     }
     const item: TrajectoryItem = entry.parts[entry.parts.length - 1].item;
-    if (this.snap.trajectory.indexOf(item) < 0) {
+    // History hydration can replace the trajectory object while the visible row is reused.
+    if (!this.cachedEntries.includes(entry) || entry.streaming || !this.messageSessionCurrent(this.composerKey, generation) ||
+      !this.snap.trajectory.some((row: TrajectoryItem): boolean => row.id === item.id && row.wireSeq === item.wireSeq &&
+        row.body === item.body && row.speaker === Speaker.ASSISTANT && row.kind === TrajectoryKind.MESSAGE &&
+        !row.internal && !row.streaming)) {
       return;
     }
     this.forking = true;
@@ -20313,7 +20320,24 @@ export struct MobileShell {
       if (!this.detailOpen || generation !== this.connectGeneration || this.hub.snapshot().selectedSessionId !== parent) {
         return;
       }
-      const child: SessionListItem | undefined = this.hub.snapshot().sessions.find((row: SessionListItem): boolean => row.id === id);
+      const list = this.hub.snapshot();
+      if (list.sessionActionHost !== host) { return; }
+      let child = list.sessions.find((row: SessionListItem): boolean => row.id === id);
+      if (child && source && source.id === parent && !needsMask(source.title)) {
+        const title = forkTitle(source, child, list.sessions);
+        if (title) {
+          const result = await this.hub.renameSession(child, title, host);
+          const latest = this.hub.snapshot();
+          if (!this.detailOpen || generation !== this.connectGeneration || latest.selectedSessionId !== parent ||
+            latest.sessionActionHost !== host) { return; }
+          child = latest.sessions.find((row: SessionListItem): boolean => row.id === id);
+          if (result.code !== 'session.renamed') {
+            try {
+              this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_fork_title_failed') });
+            } catch (_err) { /* A failed notification must not hide the new session. */ }
+          }
+        }
+      }
       if (child !== undefined && !this.sending && !this.attachBusy && !this.dictationActive() && !this.sheet) {
         this.openSession(child);
       } else {

@@ -133,6 +133,57 @@ async function verifyFork(source) {
   assert.deepEqual(api.attachmentList, [{ receiptId: 'keep' }], '分支不改变原会话的附件草稿');
 }
 
+async function verifyMobileBranch() {
+  const helpers = read('phone/src/main/ets/mobile/MobileForkTitle.ets').replace(/^import .*$/gm,'');
+  const shell = read('phone/src/main/ets/mobile/MobileShell.ets');
+  const source = [json, helpers, 'class Shell {',method(shell,'forkPoint',true),method(shell,'branchFromReply',true),
+    '}','({forkTitle, Shell})'].join('\n').replaceAll('export ', '');
+  const {forkTitle,Shell} = runInNewContext(stripTypeScriptTypes(source),{needsMask:s=>s.includes('secret'),Speaker:{ASSISTANT:'assistant'},TrajectoryKind:{MESSAGE:'message'},$r:key=>key});
+  const row = (id,title) => ({id,title,cwd:'/qa',origin:'',parentSessionId:'',raw:{projections:{values:{title}}}});
+  const titleFor = (name,taken=[]) => forkTitle(row('p',name),row('c',name),taken.map(title=>({title})));
+  assert.equal(titleFor('测试'),'测试 (1)');
+  assert.equal(titleFor('测试 (1)',['测试 (2)','测试 (3)']),'测试 (4)');
+  assert.equal(titleFor('测试（009）'),'测试（10）');
+  assert.equal(titleFor('测试(99999999999999999999)'),'测试(100000000000000000000)');
+  const long=titleFor('猫'.repeat(23)+'🪁🪁🪁');
+  assert.ok(long.endsWith(' (1)') && Buffer.byteLength(long)<=80 && !long.includes('\ufffd'));
+  assert.equal(forkTitle({...row('p','folder'),raw:{}},row('c','folder'),[]),'');
+  assert.equal(forkTitle(row('p','old'),row('c','manual'),[]),'');
+  const item={id:'reply',speaker:'assistant',kind:'message',body:'answer',wireSeq:80};
+  const entry={parts:[{kind:'text',item}]};
+  for (const mode of ['ok','detached','changed','stale','failed','pending','secret','busy','absent','missingCut','renamed']) {
+    const parent=row('parent',mode==='secret'?'secret':'Note');
+    const child=row('child',mode==='renamed'?'Manual':parent.title);
+    const snap={sessionActionHost:10,selectedSessionId:parent.id,trajectory:[{...item,body:mode==='changed'?'changed':item.body}],sessions:[parent],
+      replyForkSeq:mode==='missingCut'?new Map():new Map([[item.id,81]])};
+    const opens=[],names=[],notes=[];
+    const ui=Object.assign(new Shell(),{snap,detailOpen:true,composerSession:parent.id,connectGeneration:4,
+      cachedEntries:mode==='detached'?[]:[entry],messageSessionCurrent:()=>true,
+      selectedSession:()=>parent,dictationActive:()=>false,openSession:s=>opens.push(s.title),
+      getUIContext:()=>({getPromptAction:()=>({showToast:v=>notes.push(v.message)})}),
+      hub:{snapshot:()=>snap,forkReply:async (...args)=>{
+        assert.deepEqual(args,['reply',81,'parent']);
+        return child.id;
+      },refreshSessions:async()=>{if(mode!=='absent')snap.sessions.push(child);},
+      renameSession:async(target,name,host)=>{
+        assert.equal(target,child);assert.equal(host,10);names.push(name);
+        if(mode==='stale')ui.connectGeneration++;
+        if(mode==='pending')ui.sheet='other';
+        if(mode==='busy')ui.sending=true;
+        if(mode==='failed')return {code:'session.action-failed'};
+        snap.sessions=[parent,row('child',name)];
+        return {code:'session.renamed'};
+      }}});
+    assert.equal(ui.forkPoint({parts:[{kind:'tool',item}]}),-1);
+    await ui.branchFromReply(entry);
+    assert.equal(!!ui.forking,false);
+    assert.deepEqual(names,['detached','changed','secret','absent','missingCut','renamed'].includes(mode)?[]:['Note (1)']);
+    assert.deepEqual(opens,mode==='ok'?['Note (1)']:mode==='failed'?['Note']:mode==='secret'?['secret']:mode==='renamed'?['Manual']:[]);
+    if(mode==='failed')assert.deepEqual(notes,['app.string.mobile_fork_title_failed']);
+  }
+}
+
+await verifyMobileBranch();
 verifyBoundaries(activitySource);
 await verifyFork(hub);
 if (process.argv.includes('--self-test')) {
