@@ -271,6 +271,202 @@
     {
       "name": "mobile_schedule_edit_repeat_hint",
       "value": "任务将重复投递，每次都可能消耗模型额度。已暂停的任务不会自动恢复。"
+    },
+    {
+      "name": "mobile_schedule_scope_session",
+      "value": "当前会话"
+    },
+    {
+      "name": "mobile_schedule_scope_all",
+      "value": "全部任务"
+    },
+    {
+      "name": "mobile_schedule_filter_all",
+      "value": "全部"
+    },
+    {
+      "name": "mobile_schedule_filter_active",
+      "value": "运行中"
+    },
+    {
+      "name": "mobile_schedule_filter_inactive",
+      "value": "已暂停和已结束"
+    },
+    {
+      "name": "mobile_schedule_clear_ended",
+      "value": "清理已结束任务"
+    },
+    {
+      "name": "mobile_schedule_clear_confirm_title",
+      "value": "清理已结束任务"
+    },
+    {
+      "name": "mobile_schedule_clear_confirm_text",
+      "value": "将删除所有已结束的任务及其投递记录，此操作不可撤销。"
+    },
+    {
+      "name": "mobile_schedule_cleared",
+      "value": "已清理 %d 个已结束任务"
+    },
+    {
+      "name": "mobile_schedule_clear_failed",
+      "value": "清理已结束任务失败"
+    },
+    {
+      "name": "mobile_schedule_undo",
+      "value": "撤销"
+    },
+    {
+      "name": "mobile_schedule_removed_notice",
+      "value": "已删除「%s」"
+    },
+    {
+      "name": "mobile_schedule_restored",
+      "value": "已恢复任务"
+    },
+    {
+      "name": "mobile_schedule_undo_failed",
+      "value": "撤销失败"
+    },
+    {
+      "name": "mobile_schedule_dismiss",
+      "value": "关闭"
+    },
+    {
+      "name": "mobile_schedule_next_run",
+      "value": "下一次运行"
+    },
+    {
+      "name": "mobile_schedule_timezone",
+      "value": "时区"
+    },
+    {
+      "name": "mobile_schedule_timezone_local",
+      "value": "本地"
+    },
+    {
+      "name": "mobile_schedule_timezone_utc",
+      "value": "UTC"
+    },
+    {
+      "name": "mobile_schedule_timezone_hint",
+      "value": "时区（IANA，如 Asia/Shanghai 或 UTC）"
+    },
+    {
+      "name": "mobile_schedule_at",
+      "value": "指定时刻"
+    },
+    {
+      "name": "mobile_schedule_daily",
+      "value": "每天"
+    },
+    {
+      "name": "mobile_schedule_weekly",
+      "value": "每周"
+    },
+    {
+      "name": "mobile_schedule_rule_keep",
+      "value": "保持原规则"
+    },
+    {
+      "name": "mobile_schedule_rule_preserved",
+      "value": "保持原规则不变，仅修改文字或状态。"
+    },
+    {
+      "name": "mobile_schedule_date_hint",
+      "value": "日期 YYYY-MM-DD"
+    },
+    {
+      "name": "mobile_schedule_clock_hint",
+      "value": "时间 HH:mm"
+    },
+    {
+      "name": "mobile_schedule_weekdays",
+      "value": "星期"
+    },
+    {
+      "name": "mobile_schedule_weekday_required",
+      "value": "至少选择一天"
+    },
+    {
+      "name": "mobile_schedule_weekday_1",
+      "value": "一"
+    },
+    {
+      "name": "mobile_schedule_weekday_2",
+      "value": "二"
+    },
+    {
+      "name": "mobile_schedule_weekday_3",
+      "value": "三"
+    },
+    {
+      "name": "mobile_schedule_weekday_4",
+      "value": "四"
+    },
+    {
+      "name": "mobile_schedule_weekday_5",
+      "value": "五"
+    },
+    {
+      "name": "mobile_schedule_weekday_6",
+      "value": "六"
+    },
+    {
+      "name": "mobile_schedule_weekday_7",
+      "value": "日"
+    },
+    {
+      "name": "mobile_schedule_preview",
+      "value": "下一次运行预览"
+    },
+    {
+      "name": "mobile_schedule_target",
+      "value": "投递目标"
+    },
+    {
+      "name": "mobile_schedule_target_session",
+      "value": "当前会话"
+    },
+    {
+      "name": "mobile_schedule_target_new_once",
+      "value": "首次投递新建会话"
+    },
+    {
+      "name": "mobile_schedule_target_new",
+      "value": "每次投递新建会话"
+    },
+    {
+      "name": "mobile_schedule_fresh_session_limit",
+      "value": "新建会话投递最短间隔：%d 秒"
+    },
+    {
+      "name": "mobile_schedule_run_now",
+      "value": "立即运行"
+    },
+    {
+      "name": "mobile_schedule_run_queued",
+      "value": "已开始运行"
+    },
+    {
+      "name": "mobile_schedule_run_pending",
+      "value": "该任务已有运行中的执行"
+    },
+    {
+      "name": "mobile_schedule_run_failed",
+      "value": "运行失败"
+    },
+    {
+      "name": "mobile_schedule_open_target",
+      "value": "打开投递会话"
+    },
+    {
+      "name": "mobile_schedule_delivery_target",
+      "value": "投递到会话"
+    },
+    {
+      "name": "mobile_schedule_recommend_heading",
+      "value": "推荐任务"
     }
   ]
 }

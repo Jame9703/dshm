@@ -10044,6 +10044,25 @@ export struct MobileShell {
     this.syncPendingSheet();
   }
 
+  /** 定时任务投递记录/目标会话跳转：优先复用已加载列表项，否则直接切换会话。 */
+  private openScheduleTargetSession(sessionId: string): void {
+    if (!sessionId || sessionId.length === 0 || sessionId === this.composerSession) { return; }
+    const groups: SessionGroup[] = this.sessionGroups.concat(this.archivedGroups);
+    for (let i: number = 0; i < groups.length; i++) {
+      const rows: SessionListItem[] = groups[i].sessions;
+      for (let j: number = 0; j < rows.length; j++) {
+        if (rows[j].id === sessionId) {
+          this.closeSheet();
+          this.openSession(rows[j]);
+          return;
+        }
+      }
+    }
+    this.closeSheet();
+    const selected: Promise<void> = this.hub.selectSession(sessionId);
+    this.showSelectedConversation(sessionId, false, selected);
+  }
+
   private closeSheet(): void {
     if (this.featureSheetVisible) {
       this.sheetDismissing = true;
@@ -35456,6 +35475,7 @@ export struct MobileShell {
           page: $panelPage,
           session: this.composerSession, host: this.hub.terminalHostRevision(), valid: this.scheduleGuard(),
           focusId: this.scheduleFocusId, foreground: this.active && this.appForegroundActive,
+          onOpenSession: (sessionId: string): void => { this.openScheduleTargetSession(sessionId); },
           onHeight: (height: number): void => {
             if (this.sheet === 'sessionSchedule' && !this.sheetDismissing && height > 0 &&
               Math.abs(this.scheduleBodyHeight - height) >= 1) { this.scheduleBodyHeight = Math.ceil(height); }
