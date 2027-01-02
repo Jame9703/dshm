@@ -506,7 +506,7 @@ async function verifyAgentLimits(source) {
     'class Shell {',...['phoneGeneralGroups','generalItemNumericInput','saveGeneralItem','restoreGeneralItemDefault','generalItemWriteCurrent','generalItemWritable','generalItemRestoreVisible','generalItemSaveVisible','rollbackGeneralItem','commitGeneralItemValue','selectGeneralChoice','toggleGeneralItem'].map(n=>member(source,n)),
     '} new Shell()'
   ].join('\n').replaceAll('export ','')),{
-    isGeneralNamespace:name=>name==='ui-chat', SettingKind:{TEXT:'text',CHOICE:'choice',TOGGLE:'toggle'},SettingValueType:{NUMBER:'number'},
+    isGeneralNamespace:name=>name==='ui-chat', SettingKind:{TEXT:'text',CHOICE:'choice',TOGGLE:'toggle'},SettingValueType:{NUMBER:'number',BOOLEAN:'boolean'},
     getContext:()=>({resourceManager:{getStringSync:(_,v)=>v}}),$r:key=>key,localized:()=> 'invalid',SettingsWriteOutcome:{OK:'ok'}
   });
   const depth={hostWritable:true,readOnly:false,key:'subagent.maxDepth',kind:'text',valueType:'number',userSet:true};
@@ -535,6 +535,24 @@ async function verifyAgentLimits(source) {
     assert.deepEqual(writes.pop(),[field.key]);
     assert.equal(ui.settingsNote,'');
   }
+  const upload={key:'session-log-deepseek.enabled',kind:'toggle',valueType:'boolean',userSet:false,hostWritable:true,
+    readOnly:false,boolValue:true};
+  const logGroups=items=>JSON.parse(JSON.stringify(ui.phoneGeneralGroups([{title:'session-log-deepseek',items}])));
+  assert.deepEqual(logGroups([]),[]);
+  assert.deepEqual(logGroups([{...upload,valueType:'number'}]),[]);
+  assert.deepEqual(logGroups([{...upload,key:'session-log-deepseek.maxBytes'}]),[]);
+  assert.deepEqual(logGroups([upload,upload]),[{title:'session-log-deepseek',items:[upload]}]);
+  assert.deepEqual(logGroups([{...upload,userSet:true}]),[{title:'session-log-deepseek',items:[{...upload,userSet:true}]}]);
+  assert.equal(writes.length,0,'reading a setting must not enable uploads');
+  Object.assign(ui,{generalItemKey:upload.key,generalItemSwitch:true,generalActiveItem:()=>upload});
+  ui.toggleGeneralItem(upload,true);
+  assert.equal(writes.length,0);
+  ui.toggleGeneralItem(upload,false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(writes.pop(),[upload.key,false]);
+  ui.toggleGeneralItem({...upload,readOnly:true},true);
+  assert.equal(writes.length,0);
+  assert.equal(ui.generalItemSwitch,false);
   const executionKeys=['agent-loop.maxParallelToolCalls','bash-sandbox.timeoutMs','bash-sandbox.maxOutputBytes'];
   const executionItem=(key,extra={})=>({key,kind:'text',valueType:'number',userSet:false,hostWritable:true,
     readOnly:false,hasMin:false,minValue:0,hasMax:false,maxValue:0,stepValue:1,required:false,pattern:'',...extra});

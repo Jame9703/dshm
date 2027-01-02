@@ -596,6 +596,11 @@ export interface HubSnapshot {
   tokensOutput: number;
   tokensCacheRead: number;
   tokensCacheWrite: number;
+  contextUsed: number;
+  contextCapacity: number;
+  contextSystem: number;
+  contextTools: number;
+  contextMessages: number;
   /** 会话的 Agent 预设（E129；空串=宿主没投影，界面不显示） */
   agentPreset: string;
   /** 工作区注册表行（E132：带 workspaceId，删除/归档要用它；与按 cwd 派生的列表并存） */
@@ -2190,6 +2195,11 @@ export class SessionHub {
       tokensOutput: this.activity.tokensOutput,
       tokensCacheRead: this.activity.tokensCacheRead,
       tokensCacheWrite: this.activity.tokensCacheWrite,
+      contextUsed: this.activity.contextUsed,
+      contextCapacity: this.activity.contextCapacity,
+      contextSystem: this.activity.contextSystem,
+      contextTools: this.activity.contextTools,
+      contextMessages: this.activity.contextMessages,
       agentPreset: this.activity.agentPreset,
       workspaceRows: this.workspaceRows,
       archivedSessionIds: this.archivedIds,

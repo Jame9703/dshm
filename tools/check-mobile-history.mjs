@@ -199,6 +199,8 @@ function verifyActivity(Model) {
     asOfSeq: 8, values: {
       sessionStats: { turns: 1, steps: 2, llmMs: 2124, decodeMs: 791, decodeTokens: 232 },
       agentPreset: 'standard', tokenUsage: { outputTokens: 232 },
+      contextPressure: {projectedTokens:0,pressureTokens:850,contextWindow:1000},
+      contextBreakdown: {systemTokens:32,toolsTokens:41,messageTokens:105},
       inbox: { 'next-turn': [], 'next-step': [] }
     }
   };
@@ -206,6 +208,24 @@ function verifyActivity(Model) {
   assert.equal(session.statsSteps, 2);
   assert.equal(session.agentPreset, 'standard');
   const put = (seq, key, val) => session.update({ seq, changes: [{ key, val }] });
+  assert.deepEqual([session.contextUsed,session.contextCapacity,session.contextSystem,session.contextTools,session.contextMessages],
+    [0,1000,32,41,105]);
+  assert.equal(put(12,'contextPressure',{contextWindow:2000,pressureTokens:930}),true);
+  assert.equal(put(11,'contextPressure',{contextWindow:1000,projectedTokens:510}),false);
+  assert.equal(session.contextUsed,930);
+  put(10,'contextBreakdown',{systemTokens:7,messageTokens:10});
+  assert.equal(session.contextTools,-1);
+  assert.equal(session.contextSystem,7);
+  assert.equal(session.contextCapacity,2000);
+  put(13,'contextPressure',{projectedTokens:-9,contextWindow:0});
+  assert.equal(session.contextUsed,-1);
+  assert.equal(session.contextCapacity,0);
+  put(14,'contextPressure',{pressureTokens:23.3,contextWindow:2000});
+  assert.equal(session.contextUsed,-1);
+  put(15,'contextPressure',{projectedTokens:1210,pressureTokens:80,contextWindow:2500});
+  assert.equal(session.contextUsed,1210);
+  put(16,'contextPressure',{projectedTokens:20});
+  assert.equal(session.contextCapacity,0);
   const message = { source: {kind:'user'}, id:'q1', content:[{type:'text',text:'second'}] };
   const context = { ...message, source: {kind:'context'}, id:'hidden' };
   put(11, 'inbox', {'next-turn':[message], 'next-step':[context]});
@@ -306,6 +326,12 @@ function verifyLiveControl(source) {
   assert.equal(state.activity.statsTurns, 3, 'foreign session');
   emit(controls[0], 'A', 2, 5);
   assert.equal(state.activity.statsTurns, 5, 'live projection');
+  const pressure=(sessionId,seq,used)=>controls[0].onItem({type:'projection',sessionId,seq,
+    changes:[{key:'contextPressure',val:{projectedTokens:used,contextWindow:1000}}]});
+  pressure('A',3,75);
+  pressure('B',8,900);
+  assert.equal(state.activity.contextUsed,75);
+  assert.equal(new SessionActivity().contextCapacity,0);
   state.openControlStream();
   controls[1].onItem({type:'baseline',value:{queues:{A:[{id:'old'}]}}});
   assert.equal(state.activity.queued[0].id, 'old');
@@ -320,6 +346,33 @@ function verifyLiveControl(source) {
 
 verifyLiveControl(hub);
 
+function verifyMeter() {
+  const file=name=>readFileSync(new URL('../phone/src/main/ets/mobile/'+name+'.ets',import.meta.url),'utf8');
+  const shell=file('MobileShell');
+  const methods=['contextAvailable','contextMeterVisible','contextPercent'].map(name=>extract(shell,
+    new RegExp('^  private '+name+'\\([\\s\\S]*?^  \\}', 'm')));
+  const ui=runInNewContext(stripTypeScriptTypes(['class Test {',...methods,'}','new Test()'].join('\n')));
+  const snap={connected:true,selectedSessionId:'A',contextUsed:16049,contextCapacity:1000000};
+  Object.assign(ui,{snap,detailAtBottom:true,shellWidth:390});
+  assert.ok(ui.contextMeterVisible());
+  assert.equal(ui.contextPercent(),2);
+  snap.contextUsed=1800000;
+  assert.equal(ui.contextPercent(),100);
+  snap.contextUsed=0;
+  assert.equal(ui.contextPercent(),0);
+  assert.ok(ui.contextMeterVisible());
+  for(const change of [{running:true},{connected:false},{subagentParentId:'other'},{contextCapacity:0},{contextUsed:-1}]) {
+    ui.snap={...snap,...change};
+    assert.equal(ui.contextMeterVisible(),false);
+  }
+  ui.snap=snap;
+  ui.shellWidth=320;
+  assert.equal(ui.contextMeterVisible(),false);
+  const card=file('MobileReplyUsage');
+  assert.match(card,/this\.system < 0 \|\| this\.tools < 0 \|\| this\.messages < 0/);
+  assert.ok(shell.includes("this.contextMeterVisible() ? 'calc(100% - 171vp)'"));
+}
+verifyMeter();
 verifyActivity(SessionActivity);
 
 await verify(hub);
@@ -329,6 +382,8 @@ if (process.argv.includes('--self-test')) {
   for (const [before, after] of [
     ['seq <= (this.revisions.get(key) ?? -1)', 'false'],
     ["!== 'user'", "=== 'blocked'"],
+    ["projected === undefined || projected === null","!projected"],
+    ["this.contextCapacity = Math.max(0, contextCount(value, 'contextWindow'))","this.contextCapacity = 1"],
     ['this.sum += total;', 'this.sum = total;'],
     ['seq !== this.lastSeq + 1', 'false'],
     ["=== 'completed'", "!== 'missing'"]

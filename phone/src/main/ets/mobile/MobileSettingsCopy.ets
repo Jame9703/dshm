@@ -41,6 +41,7 @@ export function isExecutionLimit(key: string): boolean {
 }
 
 export function generalGroupIconKind(title: string): string {
+  if (title === 'session-log-deepseek') { return 'general:session-log-deepseek'; }
   if (title === 'ui-theme') {
     return 'general:ui-theme';
   }
@@ -57,6 +58,7 @@ export function generalGroupIconKind(title: string): string {
 }
 
 export function generalGroupLabel(title: string): string {
+  if (title === 'session-log-deepseek') { return '数据与隐私'; }
   if (title === 'ui-theme') {
     return '字体与显示';
   }
@@ -76,6 +78,7 @@ export function generalGroupLabel(title: string): string {
 }
 
 export function generalGroupSummary(title: string): string {
+  if (title === 'session-log-deepseek') { return 'DeepSeek 会话日志'; }
   if (title === 'ui-theme') {
     return '会话内容、代码与终端的字体和字号';
   }
@@ -98,6 +101,7 @@ export function generalGroupSummary(title: string): string {
 }
 
 export function generalItemLabel(key: string, fallback: string): string {
+  if (key === 'session-log-deepseek.enabled') { return '上传会话日志'; }
   if (key === 'ui-theme.textFontFamily') {
     return '正文字体';
   }
@@ -153,6 +157,9 @@ export function generalItemLabel(key: string, fallback: string): string {
 }
 
 export function generalItemHint(key: string, rawHint: string): string {
+  if (key === 'session-log-deepseek.enabled') {
+    return '开启后，使用 DeepSeek 官方接口或主机允许的自定义接口时，会随模型请求上传会话日志。';
+  }
   if (key === 'ui-theme.textFontFamily') {
     return '输入手机已安装的字体名称，多个名称用英文逗号分隔。留空使用系统字体。';
   }

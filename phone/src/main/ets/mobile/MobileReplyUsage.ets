@@ -160,3 +160,65 @@ export struct MobileReplyUsage {
     .scrollBar(BarState.Auto)
   }
 }
+
+/** Occupancy uses provider-anchored pressure. Composition is a separate estimate, never an additive total. */
+@Component
+export struct MobileContextCard {
+  @Prop used: number = 0;
+  @Prop capacity: number = 0;
+  @Prop system: number = -1;
+  @Prop tools: number = -1;
+  @Prop messages: number = -1;
+
+  private composition(): number {
+    if (this.system < 0 || this.tools < 0 || this.messages < 0) { return 0; }
+    const count = this.system + this.tools + this.messages;
+    return Number.isSafeInteger(count) ? count : 0;
+  }
+
+  private percent(): number {
+    return this.capacity > 0 ? Math.min(100, Math.round(this.used / this.capacity * 100)) : 0;
+  }
+
+  @Builder
+  Metric(label: Resource, count: number, color: string) {
+    Row({ space: 8 }) {
+      Circle().width(7).height(7).fill(color)
+      Text(label).layoutWeight(1).fontSize(14).fontColor(Light.TEXT_SECONDARY)
+      Text('≈ ' + tokenLabel(count)).fontSize(14).fontColor(Light.TEXT).fontWeight(FontWeight.Medium)
+    }.width('100%').height(26)
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.mobile_context_title')).fontSize(15).fontWeight(600).fontColor(Light.TEXT)
+        Text(this.percent().toString() + '%').fontSize(15).fontWeight(600).fontColor(Light.ACCENT)
+        Blank()
+        Text('≈ ' + tokenLabel(this.used) + ' / ' + tokenLabel(this.capacity))
+          .fontSize(13).minFontSize(10).maxFontSize(13).maxLines(1).fontColor(Light.TEXT_SECONDARY)
+      }.width('100%')
+      Row() {
+        if (this.percent() > 0) {
+          Row() {
+            if (this.composition() > 0) {
+              if (this.system > 0) { Row().layoutWeight(this.system).height(6).backgroundColor(Light.ACCENT) }
+              if (this.tools > 0) { Row().layoutWeight(this.tools).height(6).backgroundColor(Light.WARNING) }
+              if (this.messages > 0) { Row().layoutWeight(this.messages).height(6).backgroundColor(Light.SUCCESS) }
+            } else {
+              Row().width('100%').height(6).backgroundColor(Light.ACCENT)
+            }
+          }.width(this.percent().toString() + '%').height(6).borderRadius(3).clip(true)
+        }
+      }.width('100%').height(6).backgroundColor(Light.PRESS_BG).borderRadius(3)
+      if (this.composition() > 0) {
+        Column() {
+          this.Metric($r('app.string.mobile_context_system'), this.system, Light.ACCENT)
+          this.Metric($r('app.string.mobile_context_tools'), this.tools, Light.WARNING)
+          this.Metric($r('app.string.mobile_context_messages'), this.messages, Light.SUCCESS)
+        }.width('100%')
+      }
+    }.width('100%').padding(14).borderRadius(18).backgroundColor(Light.SURFACE)
+      .border({ width: 0.5, color: Light.BORDER })
+  }
+}

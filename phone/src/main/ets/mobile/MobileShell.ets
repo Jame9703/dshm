@@ -217,7 +217,7 @@ import { MobileTerminalPanel, MobileTerminalShelf } from './MobileTerminalPanel'
 import { MarkdownView, copyMobileText } from './MarkdownView';
 import { MobileFeedback } from './MobileFeedback';
 import { MobilePlanPreview, MobilePlanTile, mobilePlanHeading } from './MobilePlanPreview';
-import { MobileReplyUsage } from './MobileReplyUsage';
+import { MobileContextCard, MobileReplyUsage } from './MobileReplyUsage';
 import { MobileFileReader, MobileWorkspaceBrowser } from './MobileWorkspace';
 import { MobileOfficeReveal } from './MobileOfficeReveal';
 import type { OfficeView } from './MobileOfficeReveal';
@@ -3195,6 +3195,12 @@ export struct MobileShell {
     this.hub.refreshSettings().catch((_err: Object) => {});
     this.settingsTab = 'general';
     this.generalPage = groupTitle;
+    if (groupTitle === 'session-log-deepseek') {
+      const upload = this.findSettingItem('session-log-deepseek.enabled');
+      if (upload?.kind === SettingKind.TOGGLE && upload.valueType === SettingValueType.BOOLEAN) {
+        this.openGeneralItemSheet(upload);
+      }
+    }
     this.diagnosticsPage = '';
     this.showSheet('settings');
   }
@@ -4146,6 +4152,15 @@ export struct MobileShell {
     }
     this.snapshotVersion++;
     this.snap = snapshot;
+    if (settingsChanged && this.sheet === 'settings' && this.settingsTab === 'general' &&
+      this.generalItemKey === 'session-log-deepseek.enabled' && !this.settingBusy) {
+      const field = this.findSettingItem(this.generalItemKey);
+      if (field?.kind === SettingKind.TOGGLE && field.valueType === SettingValueType.BOOLEAN) {
+        this.generalItemSwitch = field.boolValue;
+      } else {
+        this.closeSheet();
+      }
+    }
     if (settingsChanged && this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
       this.refreshRetryTargets();
     }
@@ -9979,6 +9994,7 @@ export struct MobileShell {
       return '界面风格';
     }
     if (this.settingsTab === 'general') {
+      if (this.generalItemKey === 'session-log-deepseek.enabled') { return this.generalPageTitle(); }
       if (this.generalItemKey.length > 0) {
         const item: SettingItem | undefined = this.findSettingItem(this.generalItemKey);
         if (item !== undefined) {
@@ -10030,6 +10046,7 @@ export struct MobileShell {
       return '选择鸿蒙原生或官方 DSH 界面';
     }
     if (this.settingsTab === 'general') {
+      if (this.generalItemKey === 'session-log-deepseek.enabled') { return this.generalPageSubtitle(); }
       if (this.generalItemKey.length > 0) {
         return generalGroupLabel(this.generalPage);
       }
@@ -10154,7 +10171,8 @@ export struct MobileShell {
     if (this.sheet === 'settings' && this.settingsTab === 'diagnostics' && this.diagnosticsPage.length > 0) {
       return true;
     }
-    if (this.sheet === 'settings' && this.settingsTab === 'general' && this.generalItemKey.length > 0) {
+    if (this.sheet === 'settings' && this.settingsTab === 'general' && this.generalItemKey.length > 0 &&
+      this.generalItemKey !== 'session-log-deepseek.enabled') {
       return true;
     }
     if (this.sheet === 'model' && (this.modelPickShowList || this.modelFromSettings)) {
@@ -10221,7 +10239,8 @@ export struct MobileShell {
       this.diagnosticsPage = '';
       return;
     }
-    if (this.sheet === 'settings' && this.settingsTab === 'general' && this.generalItemKey.length > 0) {
+    if (this.sheet === 'settings' && this.settingsTab === 'general' && this.generalItemKey.length > 0 &&
+      this.generalItemKey !== 'session-log-deepseek.enabled') {
       this.backGeneralItem();
       return;
     }
@@ -11840,6 +11859,7 @@ export struct MobileShell {
   /** 手机端通用设置过滤：已在「主题/模型设置/权限」提供的项，以及内部 onboarding 状态不再重复展示。 */
   private phoneGeneralGroups(groups: SettingGroup[]): SettingGroup[] {
     const projected: SettingGroup[] = projectGeneralGroups(groups);
+    let upload: SettingItem | undefined = undefined;
     const limits: SettingItem[] = [];
     const executionSource = new Map<string, SettingItem>();
     const display: SettingItem[] = [];
@@ -11852,6 +11872,8 @@ export struct MobileShell {
           item.kind === SettingKind.TEXT && !executionSource.has(item.key)) {
           executionSource.set(item.key, item);
         }
+        if (item.key === 'session-log-deepseek.enabled' && item.kind === SettingKind.TOGGLE &&
+          item.valueType === SettingValueType.BOOLEAN && !upload) { upload = item; }
         if (item.key === 'ui-settings.enabled' || (item.key.startsWith('ui-chat.') && generalSettingVisible(item.key))) {
           display.push(item);
         }
@@ -11869,7 +11891,7 @@ export struct MobileShell {
       for (let j = 0; j < group.items.length; j++) {
         const item: SettingItem = group.items[j];
         if (item.key === 'subagent.maxDepth' || item.key === 'subagent.maxActiveSubagents') { continue; }
-        if (executionSource.has(item.key)) { continue; }
+        if (executionSource.has(item.key) || item.key === 'session-log-deepseek.enabled') { continue; }
         if (item.key !== 'ui-settings.enabled' && !item.key.startsWith('ui-chat.') && generalSettingVisible(item.key)) {
           items.push(item);
         }
@@ -11879,6 +11901,7 @@ export struct MobileShell {
         out.push(filteredGroup);
       }
     }
+    if (upload) { out.push({ title: 'session-log-deepseek', items: [upload] }); }
     if (limits.length > 0) { out.push({ title: 'subagent', items: limits }); }
     if (execution.length > 0) { out.push({ title: 'execution', items: execution }); }
     if (display.length > 0) {
@@ -12140,6 +12163,7 @@ export struct MobileShell {
       }
       if (result.outcome === SettingsWriteOutcome.OK) {
         this.settingsNote = '';
+        if (item.key === 'session-log-deepseek.enabled') { this.closeSheet(); return; }
         this.generalItemKey = '';
         this.generalItemDraft = '';
         this.generalItemSwitch = false;
@@ -24364,6 +24388,49 @@ export struct MobileShell {
     }
   }
 
+  private contextAvailable(): boolean {
+    return this.snap.connected && !!this.snap.selectedSessionId && this.snap.contextCapacity > 0 &&
+      this.snap.contextUsed >= 0;
+  }
+
+  private contextMeterVisible(): boolean {
+    return this.contextAvailable() && this.detailAtBottom && !this.snap.running && !this.snap.subagentParentId &&
+      this.shellWidth >= 350;
+  }
+
+  private contextPercent(): number {
+    return this.contextAvailable() ? Math.min(100, Math.round(this.snap.contextUsed / this.snap.contextCapacity * 100)) : 0;
+  }
+
+  @Builder
+  ConversationContextMeter() {
+    Button({ type: ButtonType.Circle }) {
+      Stack() {
+        Progress({ value: this.contextPercent(), total: 100, type: ProgressType.Ring })
+          .width(29).height(29)
+          .color(this.contextPercent() >= 90 ? Light.WARNING : Light.ACCENT)
+          .backgroundColor(Light.CONTROL_BORDER)
+          .style({ strokeWidth: 2 })
+        Text(this.contextPercent().toString() + '%').fontColor(Light.TEXT)
+          .fontSize(10).minFontSize(8).maxFontSize(10).maxLines(1).fontWeight(500)
+          .width(24).textAlign(TextAlign.Center)
+      }
+    }
+    .id('mobile-context-meter')
+    .width(38).height(38).padding(0).backgroundColor(Color.Transparent)
+    .border({ width: 1, color: Color.Transparent })
+    .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG).border({ width: 1, color: Light.CONTROL_BORDER }) } })
+    .focusOnTouch(false)
+    .responseRegion({ x: -2, y: -3, width: 42, height: 44 })
+    .accessibilityText($r('app.string.mobile_context_percent', this.contextPercent().toString() + '%'))
+    .onTouch((event: TouchEvent): void => { this.onComposerControlTouch(false, event); })
+    .onClick((): void => {
+      if (this.contextMeterVisible() && this.messageSessionCurrent(this.composerKey, this.connectGeneration)) {
+        this.openSettingsSubpage('usage');
+      }
+    })
+  }
+
   /** 只把材质和操作交给 HDS 底栏，原生输入框独立于页签测量、显隐和键盘重排。 */
   @Builder
   ConversationBarSurface() {
@@ -24446,6 +24513,7 @@ export struct MobileShell {
           }
           Blank()
           this.ConversationTailButton()
+          if (this.contextMeterVisible()) { this.ConversationContextMeter() }
           Row({ space: 4 }) {
             Text(this.conversationModelLabel())
               .fontSize(13)
@@ -24453,7 +24521,7 @@ export struct MobileShell {
               .fontColor(Light.TEXT)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom ? 266 : 309) - (this.snap.running && (this.sessionHasText || this.snap.attachments.length > 0) ? 49 : 0))) })
+              .constraintSize({ maxWidth: Math.max(12, Math.min(210, this.shellWidth - (this.detailAtBottom && !this.contextMeterVisible() ? 266 : 309) - (this.snap.running && (this.sessionHasText || this.snap.attachments.length > 0) ? 49 : 0))) })
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(10)
               .fontColor([Light.TEXT_SECONDARY])
@@ -24698,6 +24766,7 @@ export struct MobileShell {
         .padding({ left: 3, right: 3, top: COMPOSER_EDITOR_VERTICAL_PADDING, bottom: COMPOSER_EDITOR_VERTICAL_PADDING })
         .width(this.expandedComposer() ? 'calc(100% - 52vp)'
           : this.snap.running ? (this.detailAtBottom ? 'calc(100% - 171vp)' : 'calc(100% - 214vp)')
+          : this.contextMeterVisible() ? 'calc(100% - 171vp)'
           : this.detailAtBottom ? 'calc(100% - 128vp)' : 'calc(100% - 171vp)')
         .height(this.conversationEditorHeight())
         .position({ x: this.expandedComposer() ? 26 : 64,
@@ -25918,6 +25987,8 @@ export struct MobileShell {
         this.MeWebIcon(WebUiGlyph.SKILL)
       } else if (iconKind === 'usage') {
         this.MeWebIcon(WebUiGlyph.GAUGE)
+      } else if (iconKind === 'general:session-log-deepseek') {
+        this.MeWebIcon(WebUiGlyph.SHIELD)
       } else if (iconKind === 'general:subagent') {
         this.MeWebIcon(WebUiGlyph.FORK)
       } else if (iconKind === 'general:execution') {
@@ -30314,13 +30385,26 @@ export struct MobileShell {
   private sessionAgentLabel(): ResourceStr {
     const id: string = this.snap.agentPreset;
     const known = this.snap.presets.find((preset: AgentPresetRow) => preset.id === id);
-    return known !== undefined ? this.agentPresetTitle(known) : id;
+    if (known) { return this.agentPresetTitle(known); }
+    // The preset catalog is lazy and may not yet have been opened on a cold launch.
+    if (id === 'standard') { return $r('app.string.agent_mode_standard'); }
+    if (id === 'chat') { return $r('app.string.agent_mode_chat'); }
+    if (id === 'minimal') { return $r('app.string.agent_mode_minimal'); }
+    if (id === 'ptc') { return $r('app.string.agent_mode_ptc'); }
+    if (id === 'cordis') { return $r('app.string.agent_mode_cordis'); }
+    return id;
   }
 
   @Builder
   SettingsUsageContent() {
     Scroll() {
       Column({ space: 12 }) {
+        if (this.contextAvailable()) {
+          MobileContextCard({
+            used: this.snap.contextUsed, capacity: this.snap.contextCapacity, system: this.snap.contextSystem,
+            tools: this.snap.contextTools, messages: this.snap.contextMessages
+          })
+        }
         if (this.snap.agentPreset.length > 0) {
           Row() {
             Text($r('app.string.chat_session_preset')).fontSize(13).fontColor(Light.TEXT_SECONDARY)
@@ -33721,7 +33805,10 @@ export struct MobileShell {
       if (this.diagnosticsPage === 'logs' && !this.snap.trace.length) { return base + 98; }
     }
     if (this.settingsTab === 'usage' && this.chatCompactUsage) {
-      return base + 254 + (this.snap.agentPreset ? 30 : 0) + (!this.snap.statsTurns && !this.snap.statsSteps ? 48 : 0);
+      const detail = this.snap.contextSystem >= 0 && this.snap.contextTools >= 0 && this.snap.contextMessages >= 0 &&
+        this.snap.contextSystem + this.snap.contextTools + this.snap.contextMessages > 0;
+      const meter = this.snap.connected && this.snap.contextCapacity > 0 && this.snap.contextUsed >= 0 ? (detail ? 144 : 68) : 0;
+      return base + 254 + meter + (this.snap.agentPreset ? 30 : 0) + (!this.snap.statsTurns && !this.snap.statsSteps ? 48 : 0);
     }
     return 620;
   }

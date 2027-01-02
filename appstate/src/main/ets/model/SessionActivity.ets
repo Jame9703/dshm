@@ -523,6 +523,13 @@ export interface SessionActionCard {
 
 const AGENT_TEAM_PROJECTION: string = 'agentTeam';
 const ACTION_CARDS_PROJECTION: string = 'actionCards';
+const CONTEXT_PRESSURE: string = 'contextPressure';
+const CONTEXT_BREAKDOWN: string = 'contextBreakdown';
+
+function contextCount(value: Object | undefined, key: string): number {
+  const count = getNumber(value, key) ?? -1;
+  return Number.isSafeInteger(count) && count >= 0 ? count : -1;
+}
 const ACTION_CARD_PAGE: string = 'create_personalized_page';
 const ACTION_CARD_PLUGIN: string = 'enable_official_plugin';
 const ACTION_CARD_VIEW_KEYS: string[] = ['proposals', 'decisions'];
@@ -1231,6 +1238,11 @@ export class SessionActivity {
   tokensOutput: number = 0;
   tokensCacheRead: number = 0;
   tokensCacheWrite: number = 0;
+  contextUsed: number = -1;
+  contextCapacity: number = 0;
+  contextSystem: number = -1;
+  contextTools: number = -1;
+  contextMessages: number = -1;
   agentPreset: string = '';
   teamBoard: TeamBoard | undefined = undefined;
   actionCards: Map<string, SessionActionCard> = new Map<string, SessionActionCard>();
@@ -1381,6 +1393,14 @@ export class SessionActivity {
       this.tokensOutput = getNumber(value, 'outputTokens') ?? 0;
       this.tokensCacheRead = getNumber(value, 'cacheReadTokens') ?? 0;
       this.tokensCacheWrite = getNumber(value, 'cacheWriteTokens') ?? 0;
+    } else if (key === CONTEXT_PRESSURE && Number.isSafeInteger(seq)) {
+      const projected = getField(value, 'projectedTokens');
+      this.contextUsed = contextCount(value, projected === undefined || projected === null ? 'pressureTokens' : 'projectedTokens');
+      this.contextCapacity = Math.max(0, contextCount(value, 'contextWindow'));
+    } else if (key === CONTEXT_BREAKDOWN && Number.isSafeInteger(seq)) {
+      this.contextSystem = contextCount(value, 'systemTokens');
+      this.contextTools = contextCount(value, 'toolsTokens');
+      this.contextMessages = contextCount(value, 'messageTokens');
     } else if (key === PROJECTION_AGENT_PRESET) {
       if (value !== null && typeof value !== 'string') { return false; }
       this.agentPreset = typeof value === 'string' ? String(value) : '';
@@ -1460,7 +1480,7 @@ export class SessionActivity {
     const seq = getNumber(block, 'asOfSeq') ?? 0;
     for (const key of [PROJECTION_SESSION_STATS, PROJECTION_TOKEN_USAGE, PROJECTION_AGENT_PRESET, PROJECTION_INBOX,
       PROJECTION_GOAL, PROJECTION_PLAN, PROJECTION_TODOS, PROJECTION_MODEL_SELECTION, PROJECTION_CONVERSATION_CONTINUATION,
-      PROJECTION_USER_QUESTIONS, AGENT_TEAM_PROJECTION, ACTION_CARDS_PROJECTION]) {
+      PROJECTION_USER_QUESTIONS, AGENT_TEAM_PROJECTION, ACTION_CARDS_PROJECTION, CONTEXT_PRESSURE, CONTEXT_BREAKDOWN]) {
       this.apply(key, getField(values, key), seq);
     }
   }

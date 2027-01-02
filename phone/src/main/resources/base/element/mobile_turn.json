@@ -1,5 +1,10 @@
 {
   "string": [
+    { "name": "mobile_context_title", "value": "上下文占用" },
+    { "name": "mobile_context_percent", "value": "上下文已用 %s" },
+    { "name": "mobile_context_system", "value": "系统提示" },
+    { "name": "mobile_context_tools", "value": "工具定义" },
+    { "name": "mobile_context_messages", "value": "对话内容" },
     { "name": "mobile_steps_expand_loaded", "value": "展开已加载的工作步骤" },
     { "name": "mobile_steps_fold_loaded", "value": "收起已加载的工作步骤" },
     { "name": "mobile_agent_record", "value": "这是子智能体的历史记录，当前无法打开对应会话。" },
