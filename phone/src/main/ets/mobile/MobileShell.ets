@@ -100,6 +100,9 @@ import type {
   ArchiveAttempt,
   ArchiveWorkspaceAttempt,
   AnsweredQuestion,
+  RemoteDirEntry,
+  RemoteDirListing,
+  RemoteDirResult,
   AskUserQuestionAnswerItem,
   AgentPresetRow,
   AttachOutcome,
@@ -1516,6 +1519,16 @@ export struct MobileShell {
   @State private workspaceNote: string = '';
   @State private workspaceRenameId: string = '';
   @State private workspaceRenameDraft: string = '';
+  /** 远端主机目录浏览（对齐 Web DirectoryBrowser）：路径与条目全部来自 Host，不使用手机本地 URI。 */
+  @State private remoteBrowseOpen: boolean = false;
+  @State private remoteBrowsePath: string = '';
+  @State private remoteBrowseHome: string = '';
+  @State private remoteBrowseCrumbs: RemoteDirEntry[] = [];
+  @State private remoteBrowseEntries: RemoteDirEntry[] = [];
+  @State private remoteBrowseTruncated: boolean = false;
+  @State private remoteBrowseNote: string = '';
+  @State private remoteNewDirOpen: boolean = false;
+  @State private remoteNewDirName: string = '';
   /** 启动时先从 ArkTS 本地缓存展示的默认值；Host 加载完成后核对并回退到 Host 真值。 */
   @State private cachedModelActive: boolean = false;
   private cachedModelProvider: string = '';
@@ -7179,6 +7192,15 @@ export struct MobileShell {
     this.workspacePicking = false;
     this.workspaceRenameId = '';
     this.workspaceRenameDraft = '';
+    this.remoteBrowseOpen = false;
+    this.remoteBrowsePath = '';
+    this.remoteBrowseHome = '';
+    this.remoteBrowseCrumbs = [];
+    this.remoteBrowseEntries = [];
+    this.remoteBrowseTruncated = false;
+    this.remoteBrowseNote = '';
+    this.remoteNewDirOpen = false;
+    this.remoteNewDirName = '';
     this.notice = '';
     this.hub.refreshWorkspaceRegistry();
     this.hub.refreshSessions().catch((_err: Object) => {});
@@ -7358,6 +7380,11 @@ export struct MobileShell {
     if (this.workspacePicking) {
       return;
     }
+    // 远端主机：绝不把手机本机目录选择器的 URI 传给远端，改为由 Host 浏览其自身文件系统。
+    if ((this.activeHostId ?? '').length > 0) {
+      await this.openRemoteDirectoryBrowser();
+      return;
+    }
     this.workspacePicking = true;
     this.workspaceNote = '正在打开文件夹选择器…';
     try {
@@ -7404,6 +7431,155 @@ export struct MobileShell {
     } finally {
       this.workspacePicking = false;
     }
+  }
+
+  /** 远端主机：打开 Host 目录浏览（先尝试 browse list；仅提供原生选择器时回退 Host 侧 pick）。 */
+  private async openRemoteDirectoryBrowser(): Promise<void> {
+    if (this.workspacePicking) { return; }
+    this.workspacePicking = true;
+    this.workspaceNote = '正在读取远端主机目录…';
+    try {
+      const listing: RemoteDirListing = await this.hub.listRemoteDirectory('');
+      if (!listing.ok) {
+        const code: string = listing.reason;
+        if (code === 'directory-picker/unavailable' || code === 'gateway/invocation-unavailable' ||
+          code === 'gateway/internal' || code === 'directory-picker/wrong-kind') {
+          const picked: RemoteDirResult = await this.hub.pickRemoteDirectory();
+          if (picked.status === 'picked') {
+            await this.adoptWorkspacePath(picked.path, true);
+            return;
+          }
+          this.workspaceNote = picked.status === 'cancelled'
+            ? '已取消在远端主机选择文件夹' : `远端目录选择失败：${picked.reason}`;
+          return;
+        }
+        this.workspaceNote = `读取远端目录失败：${code}`;
+        return;
+      }
+      this.applyRemoteListing(listing);
+      this.remoteBrowseOpen = true;
+      this.remoteBrowseNote = '';
+      this.workspaceNote = '';
+    } catch (e) {
+      this.workspaceNote = `读取远端目录失败：${(e as Error).message}`;
+    } finally {
+      this.workspacePicking = false;
+    }
+  }
+
+  private applyRemoteListing(listing: RemoteDirListing): void {
+    this.remoteBrowsePath = listing.path;
+    this.remoteBrowseHome = listing.home;
+    this.remoteBrowseCrumbs = listing.crumbs;
+    this.remoteBrowseEntries = listing.entries;
+    this.remoteBrowseTruncated = listing.truncated;
+  }
+
+  private async browseRemoteTo(path: string): Promise<void> {
+    if (this.workspacePicking) { return; }
+    this.workspacePicking = true;
+    this.remoteBrowseNote = '';
+    try {
+      const listing: RemoteDirListing = await this.hub.listRemoteDirectory(path);
+      if (!listing.ok) {
+        this.remoteBrowseNote = `无法打开目录：${listing.reason}`;
+        return;
+      }
+      this.applyRemoteListing(listing);
+    } catch (e) {
+      this.remoteBrowseNote = `无法打开目录：${(e as Error).message}`;
+    } finally {
+      this.workspacePicking = false;
+    }
+  }
+
+  private remoteBrowseUp(): void {
+    const crumbs: RemoteDirEntry[] = this.remoteBrowseCrumbs;
+    if (crumbs.length < 2) { return; }
+    const parent: RemoteDirEntry = crumbs[crumbs.length - 2];
+    this.browseRemoteTo(parent.path).catch((_err: Object): void => {});
+  }
+
+  private async createRemoteDirectory(): Promise<void> {
+    if (this.workspacePicking) { return; }
+    const name: string = this.remoteNewDirName.trim();
+    if (name.length === 0) {
+      this.remoteBrowseNote = '文件夹名称不能为空';
+      return;
+    }
+    if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name === '.' || name === '..') {
+      this.remoteBrowseNote = '文件夹名称只能是单个目录名';
+      return;
+    }
+    const parent: string = this.remoteBrowsePath;
+    if (parent.length === 0) { return; }
+    this.workspacePicking = true;
+    this.remoteBrowseNote = '';
+    try {
+      const made: RemoteDirResult = await this.hub.createRemoteDirectory(parent, name);
+      if (made.status !== 'created') {
+        this.remoteBrowseNote = `新建文件夹失败：${made.reason}`;
+        return;
+      }
+      this.remoteNewDirName = '';
+      this.remoteNewDirOpen = false;
+      const listing: RemoteDirListing = await this.hub.listRemoteDirectory(made.path);
+      if (listing.ok) {
+        this.applyRemoteListing(listing);
+      } else {
+        this.remoteBrowseNote = `已创建，但无法打开：${listing.reason}`;
+      }
+    } catch (e) {
+      this.remoteBrowseNote = `新建文件夹失败：${(e as Error).message}`;
+    } finally {
+      this.workspacePicking = false;
+    }
+  }
+
+  /** 选定远端 Host 返回的绝对路径：注册为工作区并设为当前选择。 */
+  private async adoptWorkspacePath(path: string, fromRemote: boolean): Promise<void> {
+    if (path.length === 0) { return; }
+    this.hub.setDefaultWorkspace(path);
+    const note: string = await this.hub.ensureWorkspace(path);
+    if (note.indexOf('工作区已') !== 0) {
+      this.workspaceNote = note;
+      this.remoteBrowseNote = note;
+      return;
+    }
+    this.selectedWorkspaceId = '';
+    this.selectedWorkspacePath = path;
+    this.cachedWorkspaceName = workspaceTail(path);
+    for (let i: number = 0; i < this.snap.workspaceRows.length; i++) {
+      const row: WorkspaceRow = this.snap.workspaceRows[i];
+      if (row.path === path) {
+        this.selectedWorkspaceId = row.id;
+        if (row.title.length > 0) {
+          this.cachedWorkspaceName = row.title;
+        }
+        break;
+      }
+    }
+    this.persistMobileDefaultsCache();
+    this.hub.refreshWorkspaceRegistry();
+    this.hub.refreshSessions().catch((_err: Object) => {});
+    if (fromRemote) { this.remoteBrowseOpen = false; }
+    if (this.sheet === 'new') {
+      this.workspaceNote = '';
+      this.newSessionPage = '';
+      this.remoteBrowseOpen = false;
+    } else {
+      this.workspaceNote = fromRemote ? `已选择远端主机目录：${path}` : note;
+    }
+  }
+
+  private selectRemoteCurrent(): void {
+    if (this.workspacePicking || this.remoteBrowsePath.length === 0) { return; }
+    this.workspacePicking = true;
+    this.adoptWorkspacePath(this.remoteBrowsePath, true).catch((e: Object): void => {
+      this.workspaceNote = `选择远端目录失败：${(e as Error).message}`;
+    }).finally((): void => {
+      this.workspacePicking = false;
+    });
   }
 
   private async archiveCurrentSession(): Promise<void> {
@@ -34435,6 +34611,178 @@ export struct MobileShell {
               })
             }
             .width('100%')
+          }
+          .width('100%')
+          .padding(12)
+          .borderRadius(RADIUS_TILE)
+          .backgroundColor(Light.SURFACE_ELEVATED)
+          .border({ width: 0.8, color: Light.BORDER })
+        }
+
+        if (this.remoteBrowseOpen) {
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Text('远端主机目录')
+                .fontSize(13)
+                .fontWeight(600)
+                .fontColor(Light.TEXT_SECONDARY)
+              Text(this.remoteBrowsePath)
+                .fontSize(12)
+                .fontColor(Light.TEXT_TERTIARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+                .textAlign(TextAlign.End)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            Row({ space: 8 }) {
+              Button() {
+                Text('上级')
+                  .fontSize(13)
+                  .fontWeight(600)
+                  .fontColor(Light.TEXT)
+              }
+              .height(34)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(Light.PRESS_BG)
+              .enabled(!this.workspacePicking && this.remoteBrowseCrumbs.length > 1)
+              .onClick((): void => { this.remoteBrowseUp(); })
+              Button() {
+                Text('主目录')
+                  .fontSize(13)
+                  .fontWeight(600)
+                  .fontColor(Light.TEXT)
+              }
+              .height(34)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(Light.PRESS_BG)
+              .enabled(!this.workspacePicking && this.remoteBrowseHome.length > 0)
+              .onClick((): void => {
+                if (this.remoteBrowseHome.length > 0) {
+                  this.browseRemoteTo(this.remoteBrowseHome).catch((_err: Object): void => {});
+                }
+              })
+              Button() {
+                Text('新建文件夹')
+                  .fontSize(13)
+                  .fontWeight(600)
+                  .fontColor(Light.TEXT)
+              }
+              .height(34)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(Light.PRESS_BG)
+              .enabled(!this.workspacePicking && this.remoteBrowsePath.length > 0)
+              .onClick((): void => {
+                this.remoteNewDirOpen = !this.remoteNewDirOpen;
+                this.remoteBrowseNote = '';
+              })
+            }
+            .width('100%')
+            if (this.remoteNewDirOpen) {
+              Row({ space: 8 }) {
+                TextInput({ text: this.remoteNewDirName, placeholder: '新文件夹名称' })
+                  .height(38)
+                  .layoutWeight(1)
+                  .fontSize(14)
+                  .fontColor(Light.TEXT)
+                  .placeholderColor(Light.TEXT_TERTIARY)
+                  .backgroundColor(Light.PRESS_BG)
+                  .onChange((text: string): void => { this.remoteNewDirName = text; })
+                Button() {
+                  Text('创建')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(Light.ON_ACCENT)
+                }
+                .height(38)
+                .padding({ left: 14, right: 14 })
+                .backgroundColor(Light.ACCENT)
+                .enabled(!this.workspacePicking && this.remoteNewDirName.trim().length > 0)
+                .onClick((): void => {
+                  this.createRemoteDirectory().catch((_err: Object): void => {});
+                })
+              }
+              .width('100%')
+            }
+            Scroll() {
+              Column({ space: 2 }) {
+                ForEach(this.remoteBrowseEntries, (entry: RemoteDirEntry) => {
+                  Row({ space: 8 }) {
+                    SymbolGlyph($r('sys.symbol.folder'))
+                      .fontSize(15)
+                      .fontColor([Light.ACCENT])
+                    Text(entry.name)
+                      .fontSize(14)
+                      .fontColor(Light.TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .height(40)
+                  .padding({ left: 10, right: 10 })
+                  .borderRadius(8)
+                  .alignItems(VerticalAlign.Center)
+                  .onClick((): void => {
+                    this.browseRemoteTo(entry.path).catch((_err: Object): void => {});
+                  })
+                }, (entry: RemoteDirEntry): string => entry.path)
+                if (this.remoteBrowseEntries.length === 0) {
+                  Text('此目录没有子文件夹')
+                    .fontSize(13)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .padding({ top: 12, bottom: 12 })
+                }
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .height(200)
+            .scrollBar(BarState.Off)
+            if (this.remoteBrowseTruncated) {
+              Text('仅显示部分文件夹；可直接选择当前目录或新建文件夹。')
+                .fontSize(12)
+                .fontColor(Light.TEXT_TERTIARY)
+                .width('100%')
+            }
+            Row({ space: 10 }) {
+              Button() {
+                Text('取消')
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(Light.TEXT)
+              }
+              .height(40)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(Light.PRESS_BG)
+              .enabled(!this.workspacePicking)
+              .onClick((): void => {
+                this.remoteBrowseOpen = false;
+                this.remoteBrowseNote = '';
+                this.workspaceNote = '';
+              })
+              Button() {
+                Text('选择当前目录')
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(Light.ON_ACCENT)
+              }
+              .height(40)
+              .layoutWeight(1)
+              .padding(0)
+              .backgroundColor(Light.ACCENT)
+              .enabled(!this.workspacePicking && this.remoteBrowsePath.length > 0)
+              .onClick((): void => { this.selectRemoteCurrent(); })
+            }
+            .width('100%')
+            if (this.remoteBrowseNote.length > 0) {
+              Text(this.remoteBrowseNote)
+                .fontSize(12)
+                .fontColor(Light.DANGER)
+                .width('100%')
+            }
           }
           .width('100%')
           .padding(12)

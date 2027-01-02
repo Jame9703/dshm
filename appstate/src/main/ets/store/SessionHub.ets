@@ -126,6 +126,9 @@ import {
   WORKSPACE_DELETE_ENDPOINT,
   WORKSPACE_RENAME_ENDPOINT,
   WORKSPACE_ARCHIVE_SESSION_ENDPOINT,
+  DIRECTORY_PICKER_LIST_ENDPOINT,
+  DIRECTORY_PICKER_CREATE_ENDPOINT,
+  DIRECTORY_PICKER_PICK_ENDPOINT,
   WORKSPACE_UNARCHIVE_SESSION_ENDPOINT,
   WORKSPACE_PIN_SESSION_ENDPOINT,
   WORKSPACE_UNPIN_SESSION_ENDPOINT,
@@ -7030,6 +7033,134 @@ export class SessionHub {
   }
 
   /**
+   * 读取远端主机的目录列表（对齐 Web DirectoryBrowser 的远端语义）。
+   * path 为空表示 Host 主目录；路径解析完全由 Host 完成，客户端不拼接路径。
+   * 失败时 reason 为上游错误码（如 directory-picker/unavailable 表示该主机只提供原生选择器）。
+   */
+  async listRemoteDirectory(path: string): Promise<RemoteDirListing> {
+    const failed: RemoteDirListing = {
+      ok: false, path: '', home: '', crumbs: [], entries: [], truncated: false, reason: ''
+    };
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const body: Record<string, Object> = {};
+    if (path.length > 0) { body['path'] = path; }
+    const args: Object | undefined = argsFor(DIRECTORY_PICKER_LIST_ENDPOINT, body as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const result: RpcResult = await this.conn.call(DIRECTORY_PICKER_LIST_ENDPOINT, args);
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      failed.reason = f === undefined ? 'unknown' : f.code;
+      this.record(`directoryPicker/list fail ${failed.reason}`);
+      return failed;
+    }
+    const listing: Object | undefined = result.value !== undefined && isRecord(result.value)
+      ? result.value : getRecord(result.value, 'listing');
+    const listedPath: string = listing === undefined ? '' : (getString(listing, 'path') ?? '');
+    if (listing === undefined || listedPath.length === 0) {
+      failed.reason = 'directory-picker/invalid-listing';
+      return failed;
+    }
+    const crumbs: RemoteDirEntry[] = projectDirectoryEntries(getArray(listing, 'crumbs'));
+    const entries: RemoteDirEntry[] = projectDirectoryEntries(getArray(listing, 'entries'));
+    return {
+      ok: true,
+      path: listedPath,
+      home: getString(listing, 'home') ?? '',
+      crumbs: crumbs,
+      entries: entries,
+      truncated: getBoolean(listing, 'truncated') === true,
+      reason: ''
+    };
+  }
+
+  /** 在远端主机指定父目录下创建子目录（单个目录名）；返回 Host 给出的新目录绝对路径。 */
+  async createRemoteDirectory(parentPath: string, name: string): Promise<RemoteDirResult> {
+    const failed: RemoteDirResult = { status: 'failed', path: '', reason: '' };
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const trimmedName: string = name.trim();
+    if (parentPath.length === 0 || trimmedName.length === 0 ||
+      trimmedName.indexOf('/') >= 0 || trimmedName.indexOf('\\') >= 0 ||
+      trimmedName === '.' || trimmedName === '..') {
+      failed.reason = 'directory-picker/invalid-name';
+      return failed;
+    }
+    const body: Record<string, Object> = {};
+    body['path'] = parentPath;
+    body['name'] = trimmedName;
+    const args: Object | undefined = argsFor(DIRECTORY_PICKER_CREATE_ENDPOINT, body as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const result: RpcResult = await this.conn.call(DIRECTORY_PICKER_CREATE_ENDPOINT, args);
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      failed.reason = f === undefined ? 'unknown' : f.code;
+      this.record(`directoryPicker/createDirectory fail ${failed.reason}`);
+      return failed;
+    }
+    const created: string = typeof result.value === 'string' ? result.value as string
+      : (getString(result.value, 'path') ?? '');
+    if (created.length === 0) {
+      failed.reason = 'directory-picker/create-failed';
+      return failed;
+    }
+    return { status: 'created', path: created, reason: '' };
+  }
+
+  /**
+   * 请远端主机在自己的桌面上打开系统目录选择器（仅当远端只提供 native picker 时回退使用）。
+   * 返回值：picked（用户选定 Host 侧目录）/ cancelled（用户取消）/ failed。
+   */
+  async pickRemoteDirectory(): Promise<RemoteDirResult> {
+    const failed: RemoteDirResult = { status: 'failed', path: '', reason: '' };
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const empty: Record<string, Object> = {};
+    const args: Object | undefined = argsFor(DIRECTORY_PICKER_PICK_ENDPOINT, empty as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    let result: RpcResult;
+    try {
+      result = await this.conn.call(DIRECTORY_PICKER_PICK_ENDPOINT, args);
+    } catch (err) {
+      failed.reason = 'carrier/transport';
+      return failed;
+    }
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      failed.reason = f === undefined ? 'unknown' : f.code;
+      this.record(`directoryPicker/pick fail ${failed.reason}`);
+      return failed;
+    }
+    const picked: string = typeof result.value === 'string' ? result.value as string
+      : (getString(result.value, 'path') ?? '');
+    if (picked.length === 0) {
+      return { status: 'cancelled', path: '', reason: '' };
+    }
+    return { status: 'picked', path: picked, reason: '' };
+  }
+
+  /**
    * 取消归档一个会话：请求 {sessionId}，回复完整归档集合。
    */
   async unarchiveSession(sessionId: string): Promise<ActionNotice> {
@@ -10644,6 +10775,48 @@ function archiveActivityGroupsOf(activity: Object | undefined): ArchiveActivityG
     }
   }
   return [{ kind: kind, entries: entries }];
+}
+
+/** 远端主机目录项（Host DirectoryEntry：绝对 path 由 Host 给出，客户端不拼接） */
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+  hidden: boolean;
+}
+
+/** 远端主机一层目录列表结果（对齐 Host DirectoryListing） */
+export interface RemoteDirListing {
+  ok: boolean;
+  path: string;
+  home: string;
+  crumbs: RemoteDirEntry[];
+  entries: RemoteDirEntry[];
+  truncated: boolean;
+  reason: string;
+}
+
+/** 远端新建目录/原生选择结果 */
+export interface RemoteDirResult {
+  status: string;
+  path: string;
+  reason: string;
+}
+
+/** 把 Host 目录项数组投影为强类型条目（保留 Host 给出的绝对路径） */
+function projectDirectoryEntries(raw: Object[] | undefined): RemoteDirEntry[] {
+  const out: RemoteDirEntry[] = [];
+  if (raw === undefined) { return out; }
+  for (let i = 0; i < raw.length; i++) {
+    const item: Object = raw[i];
+    const path: string = getString(item, 'path') ?? '';
+    if (path.length === 0) { continue; }
+    out.push({
+      name: getString(item, 'name') ?? path,
+      path: path,
+      hidden: getBoolean(item, 'hidden') === true
+    });
+  }
+  return out;
 }
 
 /** 工作区注册表的一行（E132：`workspace/follow` 投影） */
