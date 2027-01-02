@@ -379,8 +379,38 @@ function addSpans(turn: TraceTurn, lines: TraceLine[], equal: boolean, out: Trac
   }
 }
 
+export class TraceDomain {
+  start: number = 0;
+  size: number = 0;
+  minWidth: number = 1;
+}
+
+export interface TraceViewport {
+  left: number;
+  width: number;
+}
+
+// Anchor the same event under the moving midpoint. The second finger also pans at constant distance.
+export function traceZoom(view: TraceViewport, from: number, to: number, factor: number, minimum: number): TraceViewport {
+  const width = Math.max(minimum, Math.min(1, view.width * factor));
+  if (width >= 0.999 || !Number.isFinite(width) || !Number.isFinite(from) || !Number.isFinite(to)) {
+    return { left: 0, width: 1 };
+  }
+  const start = view.left + view.width * from - width * to;
+  return { left: Math.max(0, Math.min(1 - width, start)), width: width };
+}
+
+export function traceCoordinate(view: TraceViewport, fraction: number): number {
+  return view.left + view.width * Math.max(0, Math.min(1, fraction));
+}
+
+export function traceWindowPart(view: TraceViewport, position: number): number {
+  return Math.max(0, Math.min(1, (position - view.left) / view.width));
+}
+
 // Oldest first. Compress idle gaps without counting overlapping model and tool time twice.
-export function traceSpans(turns: TraceTurn[], equal: boolean): TraceSpan[] {
+export function traceSpans(turns: TraceTurn[], equal: boolean, actual: boolean = false,
+  domain?: TraceDomain): TraceSpan[] {
   const out: TraceSpan[] = [];
   for (let i = turns.length - 1; i >= 0; i--) { addSpans(turns[i], turns[i].lines, equal, out); }
   if (!out.length) { return out; }
@@ -389,14 +419,20 @@ export function traceSpans(turns: TraceTurn[], equal: boolean): TraceSpan[] {
     out.sort((a: TraceSpan, b: TraceSpan): number => a.left - b.left || a.right - b.right);
     let end = out[0].left;
     let skipped = end;
+    if (domain) { domain.start = end; }
     for (const span of out) {
-      skipped += Math.max(0, span.left - end);
+      if (!actual) { skipped += Math.max(0, span.left - end); }
       end = Math.max(end, span.right);
       span.left -= skipped;
       span.right -= skipped;
     }
     total = end - skipped;
-    if (total <= 0) { return traceSpans(turns, true); }
+    if (total <= 0) { return traceSpans(turns, true, false, domain); }
+  }
+  if (domain) {
+    if (equal) { domain.start = 0; }
+    domain.size = total;
+    domain.minWidth = Math.min(1, (equal ? 4 : 20) / total);
   }
   for (const span of out) {
     span.left /= total;

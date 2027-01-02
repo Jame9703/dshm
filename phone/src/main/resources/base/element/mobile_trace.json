@@ -178,11 +178,23 @@
     },
     {
       "name": "trace_axis_help",
-      "value": "点按查看步骤，横向拖动筛选范围"
+      "value": "点按查看，单指拖选，双指缩放或平移"
     },
     {
       "name": "trace_clear_range",
       "value": "清除选区"
+    },
+    {
+      "name": "trace_clock",
+      "value": "实际时间"
+    },
+    {
+      "name": "trace_fit",
+      "value": "放大选区"
+    },
+    {
+      "name": "trace_reset",
+      "value": "全览"
     }
   ]
 }

@@ -13,9 +13,9 @@ const ui = mobile('MobileExecutionTrace');
 const plain=x=>JSON.parse(JSON.stringify(x));
 
 function project(source) {
-  const script = [json, mobile('MobileSecretDisplay'), source, '({ traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection })'].join('\n')
+  const script = [json, mobile('MobileSecretDisplay'), source, '({ traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection,TraceDomain,traceZoom,traceCoordinate,traceWindowPart })'].join('\n')
     .replace(/^import .*$/gm,'').replaceAll('export ','');
-  const {traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection}=runInNewContext(stripTypeScriptTypes(script));
+  const {traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection,TraceDomain,traceZoom,traceCoordinate,traceWindowPart}=runInNewContext(stripTypeScriptTypes(script));
   let seq=0;
   const events=[];
   function send(type,data) {
@@ -148,6 +148,24 @@ function project(source) {
     {event:{type:'assistant/message'},start:8000,duration:200,children:[]}
   ]}];
   assert.deepEqual(plain(traceSpans(example,false).map(s=>[s.left,s.right])),[[0,0.5],[0.25,0.5],[0.5,1]]);
+  const domain=new TraceDomain();
+  const real=traceSpans(example,false,true,domain);
+  assert.equal(domain.start,1000);
+  assert.equal(domain.size,7200);
+  assert.equal(real[2].left,7000/7200);
+  assert.equal(real[2].right,1);
+  const all={left:0,width:1};
+  const viewport=traceZoom(all,0.25,0.25,0.5,domain.minWidth);
+  assert.equal(viewport.left,0.125);
+  assert.equal(traceZoom(viewport,0.5,0.5,0.5,domain.minWidth).left,0.25);
+  assert.equal(traceCoordinate(viewport,0.25),0.25);
+  assert.equal(traceWindowPart(viewport,0.25),0.25);
+  assert.equal(traceZoom(viewport,0.25,0.75,1,domain.minWidth).left,0);
+  assert.equal(traceZoom(viewport,0.9,0,1,domain.minWidth).left,0.5);
+  assert.equal(traceZoom(all,0.5,0.5,0.0001,domain.minWidth).width,20/7200);
+  assert.deepEqual(plain(traceZoom(viewport,0.2,0.1,2,0.001)),all);
+  traceSpans(turns,true,false,domain);
+  assert.equal(domain.minWidth,4/7);
   return turns;
 }
 
@@ -187,13 +205,13 @@ async function checkRead(body) {
 async function checkTracePaging(source) {
   const record = (seq,type,data) => ({seq,type,data,time:seq*100});
   const body = [json, mobile('MobileSecretDisplay'),base,'class Panel {',
-    ...['reload','collect','matches','rebuild','toggle','resetAxis','refreshedDetail','brush','clearRange'].map(n=>method(source,n)),'}','new Panel()'].join('\n')
+    ...['reload','collect','matches','rebuild','toggle','resetAxis','refreshedDetail','brush','clearRange','pinch','setView','viewLabel','layoutRange','fitRange','cycleScale','time'].map(n=>method(source,n)),'}','new Panel()'].join('\n')
     .replace(/^import .*$/gm,'').replaceAll('export ','');
   const panel=runInNewContext(stripTypeScriptTypes(body),{TouchType:{Down:0,Move:1,Up:2,Cancel:3},Edge:{Top:0}});
   const reads=[];
   let rows=[];
   let failure=false;
-  Object.assign(panel,{rangeIds:new Set(),drawAxis(){},alive:true,busy:false,revision:0,renderVersion:0,more:false,turns:[],query:'',
+  Object.assign(panel,{actualTime:false,equal:false,view:{left:0,width:1},domain:{size:0},pinchDistance:0,rangeIds:new Set(),drawAxis(){},alive:true,busy:false,revision:0,renderVersion:0,more:false,turns:[],query:'',
     titles:new Map(),title:l=>l.event.type,expanded:new Set(),tree:new Set(),
     source:{setData:next=>{rows=next;}},
     load:async(through,before,accept)=>{
@@ -259,9 +277,39 @@ async function checkTracePaging(source) {
   tap(0,181);tap(1,60);tap(3,60);
   assert.equal(panel.rangeLeft,170);
   assert.equal(panel.rangeWidth,230);
+  const multi=(type,x,y)=>panel.brush({type,touches:[{x,y:30},{x:y,y:30}],changedTouches:[]});
+  tap(0,200);
+  multi(0,200,300);
+  multi(1,150,350);
+  assert.deepEqual(plain(panel.view),{left:0.25,width:0.5});
+  assert.ok(Math.abs(panel.rangeLeft-90)<0.00001);
+  assert.equal(panel.rangeWidth,410);
+  multi(1,100,300);
+  assert.ok(Math.abs(panel.view.left-0.3)<0.00001);
+  tap(2,100);
+  tap(1,130);
+  tap(2,130);
+  assert.equal(detail,undefined);
+  assert.equal(panel.rangeActive,true);
+  panel.fitRange();
+  assert.ok(panel.view.width>0.46&&panel.view.width<0.53);
   panel.clearRange();
   assert.equal(panel.rangeWidth,0);
   assert.equal(panel.rangeActive,false);
+  panel.actualTime=true;
+  panel.domain.start=new Date(2027,0,2,1,2,3,219).getTime();
+  panel.domain.size=20;
+  panel.view={left:0,width:1};
+  assert.equal(panel.viewLabel(),'01:02:03.219 – 01:02:03.239');
+  panel.domain.size=86400000;
+  assert.equal(panel.viewLabel(),'1/2 01:02:03 – 1/3 01:02:03');
+  panel.cycleScale();
+  assert.equal(panel.actualTime,false);
+  assert.equal(panel.equal,false);
+  panel.cycleScale();
+  assert.equal(panel.equal,true);
+  panel.cycleScale();
+  assert.equal(panel.actualTime,true);
 }
 
 export async function verifyTrace(selfTest) {
@@ -320,6 +368,8 @@ export async function verifyTrace(selfTest) {
     await assert.rejects(checkTracePaging(ui.replace('this.resetAxis(older)','this.resetAxis(false)')),assert.AssertionError);
     await assert.rejects(checkTracePaging(ui.replace('this.expanded.add(joined.seq)','this.expanded.add(tail.seq)')),assert.AssertionError);
     assert.throws(()=>project(base.replace('if (last?.partial) { this.turns.pop(); }','')),assert.AssertionError);
+    assert.throws(()=>project(base.replace('if (!actual) { skipped','if (true) { skipped')),assert.AssertionError);
+    assert.throws(()=>project(base.replace('view.left + view.width * from','view.left + from')),assert.AssertionError);
     assert.throws(()=>project(base.replace('maskedDisplay(sample)','sample')),assert.AssertionError);
     assert.throws(()=>project(base.replace('(parent.event.root || parent.event.call) !== event.root','false')),assert.AssertionError);
     await assert.rejects(checkRead(page.replace('this.followEpoch === epoch','true')),assert.AssertionError);

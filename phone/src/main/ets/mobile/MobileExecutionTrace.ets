@@ -5,8 +5,8 @@ import { Light, accentTint } from './MobileTheme';
 import { MobileSheetActions } from './MobileSheetActions';
 import { RowListDataSource } from './MobileModels';
 import { activitySummary } from './MobileHelpers';
-import type { TraceBand, TraceSpan } from './MobileTraceData';
-import { traceSpans, traceHit, traceRange, traceSelection, traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed } from './MobileTraceData';
+import type { TraceBand, TraceSpan, TraceViewport } from './MobileTraceData';
+import { TraceDomain, traceZoom, traceCoordinate, traceWindowPart, traceSpans, traceHit, traceRange, traceSelection, traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed } from './MobileTraceData';
 
 interface TraceRow {
   turn: TraceTurn;
@@ -25,6 +25,14 @@ export struct MobileExecutionTrace {
   @State private error: boolean = false;
   @State private more: boolean = false;
   @State private equal: boolean = false;
+  @State private actualTime: boolean = false;
+  @State private zoomReadout: string = '';
+  private domain: TraceDomain = new TraceDomain();
+  @State private view: TraceViewport = { left: 0, width: 1 };
+  private rangeFrom: number = 0;
+  private rangeTo: number = 0;
+  private pinchMid: number = 0;
+  private pinchDistance: number = 0;
   @State private all: boolean = false;
   @State private query: string = '';
   @State private count: number = 0;
@@ -243,11 +251,13 @@ export struct MobileExecutionTrace {
     return ms === 0 ? '0 ms' : ms > 0 ? formatDuration(ms) : '—';
   }
 
-  private time(ms: number): string {
+  private time(ms: number, precise: boolean = false, showDay: boolean = false): string {
     if (ms <= 0) { return '—'; }
-    const date = new Date(ms);
-    return [date.getHours(), date.getMinutes(), date.getSeconds()].map((v: number): string =>
+    const date = new Date(Math.round(ms));
+    const clock = [date.getHours(), date.getMinutes(), date.getSeconds()].map((v: number): string =>
       v.toString().padStart(2, '0')).join(':');
+    const day = showDay ? (date.getMonth() + 1) + '/' + date.getDate() + ' ' : '';
+    return day + clock + (precise ? '.' + date.getMilliseconds().toString().padStart(3, '0') : '');
   }
 
   private showLine(row: TraceRow): void {
@@ -381,19 +391,105 @@ export struct MobileExecutionTrace {
     }.width('100%').height('100%')
   }
 
-  private resetAxis(keepRange: boolean = false): void {
-    this.spans = traceSpans(this.turns, this.equal);
+  private setView(view: TraceViewport): void {
+    this.view = view;
+    this.zoomReadout = this.viewLabel();
+    this.layoutRange();
+    this.drawAxis();
+  }
+
+  private viewLabel(): string {
+    if (this.actualTime && this.domain.start > 0) {
+      const first = this.domain.start + this.domain.size * this.view.left;
+      const last = first + this.domain.size * this.view.width;
+      const precise = last - first < 10000;
+      const day = !precise && new Date(first).toDateString() !== new Date(last).toDateString();
+      return this.time(first, precise, day) + ' – ' + this.time(last, precise, day);
+    }
+    if (this.view.width >= 1) { return ''; }
+    const ratio = 1 / this.view.width;
+    return ratio.toFixed(ratio >= 10 ? 0 : 1) + '×';
+  }
+
+  private layoutRange(): void {
+    if (!this.rangeActive || !this.ready || this.chart.width <= 0) {
+      this.rangeWidth = 0;
+      this.rangeLeft = 0;
+      return;
+    }
+    const width = this.chart.width;
+    const left = traceWindowPart(this.view, this.rangeFrom);
+    const right = traceWindowPart(this.view, this.rangeTo);
+    this.rangeWidth = this.rangeTo < this.view.left || this.rangeFrom > this.view.left + this.view.width ? 0 :
+      Math.min(width, Math.max(3, (right - left) * width));
+    this.rangeLeft = Math.min(width - this.rangeWidth, left * width);
+  }
+
+  private fitRange(): void {
+    if (!this.rangeActive || this.busy) { return; }
+    const middle = (this.rangeFrom + this.rangeTo) / 2;
+    const target = Math.max(this.domain.minWidth, (this.rangeTo - this.rangeFrom) * 1.12);
+    this.setView(traceZoom({ left: 0, width: 1 }, middle, 0.5, target, this.domain.minWidth));
+  }
+
+  private cycleScale(): void {
+    if (this.busy) { return; }
+    const clock = this.equal;
+    this.equal = !this.equal && !this.actualTime;
+    this.actualTime = clock;
+    this.resetAxis();
+    this.rebuild();
+  }
+
+  private pinch(event: TouchEvent): boolean {
+    if (event.type === TouchType.Cancel || event.type === TouchType.Up || event.touches.length < 2) {
+      if (this.pinchDistance > 0) {
+        this.pinchDistance = 0;
+        this.touchStart = -1;
+        return true;
+      }
+      return false;
+    }
     this.touchStart = -1;
+    const a = event.touches[0];
+    const b = event.touches[1];
+    const distance = Math.max(6, Math.hypot(a.x - b.x, a.y - b.y));
+    const middle = Math.max(0, Math.min(1, (a.x + b.x) / (2 * this.chart.width)));
+    if (event.type === TouchType.Move && this.pinchDistance > 0) {
+      const factor = this.pinchDistance / distance;
+      this.setView(traceZoom(this.view, this.pinchMid, middle, factor, this.domain.minWidth));
+    } else {
+      this.layoutRange();
+    }
+    this.pinchMid = middle;
+    this.pinchDistance = distance;
+    return true;
+  }
+
+  private resetAxis(keepRange: boolean = false): void {
+    const oldSize = this.domain.size;
+    this.domain = new TraceDomain();
+    this.spans = traceSpans(this.turns, this.equal, this.actualTime, this.domain);
+    this.touchStart = -1;
+    this.pinchDistance = 0;
+    if (keepRange && oldSize > 0 && this.domain.size > 0 && this.view.width < 1) {
+      // A fixed history cursor means older pages extend the left edge of the timeline.
+      const ratio = oldSize / this.domain.size;
+      this.view = traceZoom({left: 0, width: 1}, 1 - (1 - this.view.left) * ratio, 0,
+        this.view.width * ratio, this.domain.minWidth);
+    } else {
+      this.view = { left: 0, width: 1 };
+    }
     const selection = keepRange && this.rangeActive ? traceSelection(this.spans, this.rangeIds) : undefined;
-    if (selection && this.ready && this.chart.width > 0) {
-      this.rangeWidth = Math.max(3, (selection.right - selection.left) * this.chart.width);
-      this.rangeLeft = Math.min(this.chart.width - this.rangeWidth, selection.left * this.chart.width);
+    if (selection) {
+      this.rangeFrom = selection.left;
+      this.rangeTo = selection.right;
     } else {
       this.rangeActive = false;
       this.rangeIds.clear();
-      this.rangeLeft = 0;
-      this.rangeWidth = 0;
     }
+    this.zoomReadout = this.viewLabel();
+    this.layoutRange();
   }
 
   private drawAxis(): void {
@@ -407,13 +503,16 @@ export struct MobileExecutionTrace {
     for (let i = 0; i < 3; i++) { ctx.fillRect(0, i * row + 4, width, row - 8); }
     const term = this.query.trim().toLowerCase();
     for (const span of this.spans) {
+      if (span.right < this.view.left || span.left > this.view.left + this.view.width) { continue; }
       if (term) {
         const line = span.line;
         ctx.globalAlpha = this.matches(line, this.title(line), term) ? 1 : 0.20;
       }
-      const x = Math.min(width - 2, Math.floor(span.left * width));
+      const left = traceWindowPart(this.view, span.left);
+      const right = traceWindowPart(this.view, span.right);
+      const x = Math.min(width - 2, Math.floor(left * width));
       ctx.fillStyle = this.lineColor(span.line);
-      ctx.fillRect(x, span.lane * row + 5, Math.max(2, (span.right - span.left) * width - 1), row - 10);
+      ctx.fillRect(x, span.lane * row + 5, Math.max(2, (right - left) * width - 1), row - 10);
     }
     ctx.globalAlpha = 1;
   }
@@ -431,7 +530,8 @@ export struct MobileExecutionTrace {
     if (!this.alive || !this.ready || !this.spans.length || this.busy || this.page === 'traceDetail') { return; }
     const point = event.changedTouches[0] ?? event.touches[0];
     const width = this.chart.width;
-    if (!point || width <= 0 || event.type === TouchType.Cancel || event.touches.length > 1) {
+    if (width > 0 && this.pinch(event)) { return; }
+    if (!point || width <= 0 || event.type === TouchType.Cancel) {
       this.touchStart = -1;
       this.rangeLeft = this.savedLeft;
       this.rangeWidth = this.savedWidth;
@@ -457,13 +557,16 @@ export struct MobileExecutionTrace {
       const candidates = this.rangeActive || term ? this.spans.filter((s: TraceSpan): boolean =>
         (!this.rangeActive || this.rangeIds.has(s.line.event.seq)) &&
           this.matches(s.line, this.title(s.line), term)) : this.spans;
-      const span = traceHit(candidates, Math.floor(point.y * 3 / this.chart.height), x, 6 / width);
+      const span = traceHit(candidates, Math.floor(point.y * 3 / this.chart.height),
+        traceCoordinate(this.view, x), 6 * this.view.width / width);
       if (span) {
         this.showLine({ turn: span.turn, line: span.line, label: this.title(span.line), key: 'a' + span.line.event.seq });
       } else if (this.rangeActive) { this.clearRange(); }
       return;
     }
-    this.rangeIds = traceRange(this.spans, start, x);
+    this.rangeFrom = traceCoordinate(this.view, Math.min(start, x));
+    this.rangeTo = traceCoordinate(this.view, Math.max(start, x));
+    this.rangeIds = traceRange(this.spans, this.rangeFrom, this.rangeTo);
     this.rangeActive = true;
     this.rebuild();
     this.list.scrollEdge(Edge.Top);
@@ -488,7 +591,7 @@ export struct MobileExecutionTrace {
       Stack({alignContent: Alignment.Start}) {
         Canvas(this.chart)
           .width('100%').height(66)
-          .onReady((): void => { this.ready = true; this.drawAxis(); })
+          .onReady((): void => { this.ready = true; this.layoutRange(); this.drawAxis(); })
           .onAreaChange((old: Area, next: Area): void => {
             if (Number(next.width) > 0 && old.width !== next.width) {
               if (Number(old.width) > 0) {
@@ -522,9 +625,10 @@ export struct MobileExecutionTrace {
         TextInput({text:this.query,placeholder:$r('app.string.trace_search')})
           .height(40).layoutWeight(1).fontSize(14).backgroundColor(Light.PRESS_BG).fontColor(Light.TEXT)
           .onChange((value: string): void => { this.filter(value); })
-        Button(this.equal ? $r('app.string.trace_equal') : $r('app.string.trace_actual'))
+        Button(this.actualTime ? $r('app.string.trace_clock') :
+          this.equal ? $r('app.string.trace_equal') : $r('app.string.trace_actual'))
           .fontSize(13).fontColor(Light.ACCENT).height(38).backgroundColor(Color.Transparent)
-          .onClick((): void => { this.equal = !this.equal; this.resetAxis(); this.rebuild(); })
+          .onClick((): void => { this.cycleScale(); })
         Button(this.rangeActive ? $r('app.string.trace_clear_range') :
           this.all ? $r('app.string.trace_fold') : $r('app.string.trace_expand'))
           .fontSize(13).fontColor(Light.ACCENT).height(38).backgroundColor(Color.Transparent)
@@ -532,6 +636,22 @@ export struct MobileExecutionTrace {
           .onClick((): void => { if (this.rangeActive) { this.clearRange(); } else { this.toggleAll(); } })
       }.width('100%')
       this.Axis()
+      if (this.zoomReadout || this.rangeActive) {
+        Row({ space: 4 }) {
+          Text(this.zoomReadout).layoutWeight(1).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+            .maxLines(1).minFontSize(10).maxFontSize(12)
+          if (this.rangeActive) {
+            Button($r('app.string.trace_fit')).height(34).fontSize(13)
+              .fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+              .onClick((): void => { this.fitRange(); })
+          }
+          if (this.rangeActive || this.view.width < 1) {
+            Button($r('app.string.trace_reset')).height(34).fontSize(13)
+              .fontColor(Light.ACCENT).backgroundColor(Color.Transparent)
+              .onClick((): void => { this.setView({left:0, width:1}); this.clearRange(); })
+          }
+        }.width('100%').padding({left:8})
+      }
       List({space: 5, scroller: this.list}) {
         LazyForEach(this.source, (row: TraceRow) => {
           ListItem() {
