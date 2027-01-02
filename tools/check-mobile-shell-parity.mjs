@@ -154,6 +154,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileTurnOutline.ets',
   'mobile/MobileTraceData.ets',
   'mobile/MobileExecutionTrace.ets',
+  'mobile/MobileStatsPills.ets',
   'mobile/MobileCodeSteps.ets',
   'mobile/MobileUploadRetry.ets',
   'mobile/MobileScheduleClient.ets',
