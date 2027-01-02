@@ -162,6 +162,7 @@ const PHONE_ONLY = new Set([
   'mobile/MobileScheduleClient.ets',
   'mobile/MobileSchedulePanel.ets',
   'mobile/MobileSchedulePresets.ets',
+  'mobile/MobileExecHostOption.ets',
   'mobile/MobileScheduleReceipt.ets',
   'mobile/MobileToolDiff.ets',
   'mobile/MobileSessionExport.ets',
