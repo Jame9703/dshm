@@ -32,17 +32,18 @@ function makeSandbox(state, extra) {
 }
 function compile(source, names, extra = {}, state = { canceled: false, decodeCalls: 0, isCanceledCalls: 0, cancelAfterDecode: false }) {
   const pattern = readFileSync(resolve(ROOT,'phone/src/main/ets/mobile/MobileLinePattern.ets'),'utf8');
-  const prepared = source.replace("import { MobileLinePattern } from './MobileLinePattern';", () => pattern);
+  const prepared = source.replace(/import\s*\{[^}]*\}\s*from\s*'\.\/MobileLinePattern'\s*;?/, () => pattern);
   const code = stripTypeScriptTypes(prepareSource(prepared)); const api = runInNewContext(code + '\n;({' + names.join(',') + '})', makeSandbox(state, extra), { timeout: 15000 });
   return { api, state };
 }
 function encode(text) { const data = Buffer.from(text, 'utf8'); const bytes = new ArrayBuffer(data.length); new Uint8Array(bytes).set(data); return bytes; }
 function loadPages(source) { const { api } = compile(source, ['indexTextPages']); assert.equal(typeof api.indexTextPages, 'function', 'indexTextPages 未能载入'); return (bytes) => api.indexTextPages(bytes); }
 function loadSearch(source, index) {
-  const { api, state } = compile(source, ['searchPatternLines','findTextPages', 'findFileMatches', 'matchingLines', 'matchingPageLines'], { __pages: { indexTextPages: index } });
+  const { api, state } = compile(source, ['searchPatternLines','searchPatternLinesResult','findTextPages', 'findFileMatches', 'matchingLines', 'matchingPageLines'], { __pages: { indexTextPages: index } });
   assert.equal(typeof api.findFileMatches, 'function', 'findFileMatches 未能导出为函数'); assert.equal(typeof api.findTextPages, 'function', 'findTextPages 未能导出为函数');
   assert.equal(typeof api.matchingLines, 'function', 'matchingLines 未能导出为函数'); assert.equal(typeof api.matchingPageLines, 'function', 'matchingPageLines 未能导出为函数');
-  return { pattern: api.searchPatternLines, call: api.findTextPages, lines: api.matchingLines, pageLines: api.matchingPageLines, state };
+  assert.equal(typeof api.searchPatternLinesResult, 'function', 'searchPatternLinesResult 未能导出为函数');
+  return { pattern: api.searchPatternLines, detailed: api.searchPatternLinesResult, call: api.findTextPages, lines: api.matchingLines, pageLines: api.matchingPageLines, state };
 }
 function fixture(index, text) { const bytes = encode(text); const spansJson = index(bytes); assert.ok(typeof spansJson === 'string' && spansJson.startsWith('['), '真实 indexTextPages 未生成索引：' + JSON.stringify(spansJson).slice(0, 80)); return { bytes, spansJson, spans: JSON.parse(spansJson) }; }
 function parseMatches(result, label) {
@@ -64,6 +65,7 @@ function verifySourceOnly(source) {
   assert.match(text, /export\s+function\s+findFileMatches\s*\(\s*lines\s*:\s*string\[\]\s*,\s*term\s*:\s*string\s*,\s*matchCase\s*:\s*boolean\s*,\s*whole\s*:\s*boolean\s*\)\s*:\s*FileMatch\[\]/, '缺少 export function findFileMatches 契约签名');
   assert.match(text, /export\s+function\s+matchingLines\s*\(\s*lines\s*:\s*string\[\]\s*,\s*matches\s*:\s*FileMatch\[\]\s*\)\s*:\s*string\b/, '缺少 export function matchingLines 契约签名');
   assert.match(text, /export\s+function\s+matchingPageLines\s*\(\s*bytes\s*:\s*ArrayBuffer\s*,\s*spansJson\s*:\s*string\s*,\s*matchesJson\s*:\s*string\s*\)\s*:\s*string\b/, '缺少 export function matchingPageLines 契约签名');
+  assert.match(text, /export\s+function\s+searchPatternLinesResult\s*\(\s*lines\s*:\s*string\[\]\s*,\s*term\s*:\s*string\s*,\s*matchCase\s*:\s*boolean\s*,\s*whole\s*:\s*boolean\s*\)\s*:\s*string\b/, '缺少 export function searchPatternLinesResult 契约签名');
 }
 function verifyCall(call, state, index) {
   state.canceled = false; state.cancelAfterDecode = false; state.decodeCalls = 0;
@@ -192,7 +194,27 @@ function verifySource(source, pagesSource) {
   assert.equal(loaded.call(f.bytes,f.spansJson,'[',false,false,true),'');
   assert.equal(loaded.pattern(['hello'],'[',false,false),'');
   assert.equal(loaded.pattern(['💡code 91'],'code \\d+',true,false),'[{"row":0,"start":2,"end":9}]');
+  const outcome = (lines, term, mc, w) => JSON.parse(loaded.detailed(lines, term, mc, w));
+  assert.deepEqual(outcome(['a1','b22'], '\\d+', true, false),
+    { ok: true, reason: '', limited: false, matches: [{ row: 0, start: 1, end: 2 }, { row: 1, start: 1, end: 3 }] }, '结构化行正则命中');
+  assert.deepEqual(outcome(['💡code 91'], 'code \\d+', true, false).matches, [{ row: 0, start: 2, end: 9 }], '结构化行正则 UTF-16 偏移');
+  for (const [term, reason] of [['(?=a)', 'unsupported'], ['(?!a)', 'unsupported'], ['(?<=a)', 'unsupported'], ['(?<!a)', 'unsupported'],
+    ['(a)\\1', 'unsupported'], ['\\1', 'unsupported'], ['\\k<x>', 'unsupported'], ['(?<name>a)', 'unsupported'], ['(?i)a', 'unsupported'],
+    ['[', 'invalid'], ['(ab', 'invalid'], ['a{3,2}', 'invalid'], ['a{1000}', 'complex'], ['(?:a{1000}){1000}', 'complex'], ['a'.repeat(300), 'invalid']]) {
+    const r = outcome(['abc'], term, true, false);
+    assert.equal(r.ok, false, '失败模式应返回 ok=false：' + term);
+    assert.deepEqual([r.limited, r.matches.length], [false, 0], '失败模式不带结果：' + term);
+    assert.equal(r.reason, reason, '失败原因分类：' + term);
+  }
+  const many = outcome(Array.from({ length: 2500 }, () => 'x'), 'x', true, false);
+  assert.equal(many.ok, true, '多行成功');
+  assert.equal(many.limited, true, '达到 2000 处上限应标记 limited');
+  assert.equal(many.matches.length, 2000, '达到 2000 处上限截断');
+  assert.deepEqual([many.matches[0], many.matches[1999]], [{ row: 0, start: 0, end: 1 }, { row: 1999, start: 0, end: 1 }], '截断保留最前的命中原坐标');
+  const longLine = outcome(['😀' + 'x'.repeat(6000) + 'y'], 'y$', true, false);
+  assert.deepEqual(longLine.matches, [{ row: 0, start: 6002, end: 6003 }], '超长单行按 UTF-16 偏移匹配行尾');
   loaded.state.canceled=true;
+  assert.deepEqual(outcome(['hello'], 'hello', false, false), { ok: false, reason: 'cancelled', limited: false, matches: [] }, '取消归为 cancelled');
   assert.equal(loaded.pattern(['hello'],'hello',false,false),'');
   loaded.state.canceled=false;
   return loaded;

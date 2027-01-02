@@ -78,6 +78,7 @@ export class MobileLinePattern {
     this.at++;
     if (ch === '(') {
       if (this.source.startsWith('?:', this.at)) { this.at += 2; }
+      else if (this.peek() === '?') { throw new Error('unsupported'); }
       const group = this.parse(depth + 1);
       if (this.peek() !== ')') { throw new Error('group'); }
       this.at++;
@@ -93,7 +94,8 @@ export class MobileLinePattern {
       this.at++;
     } else if (ch === '\\') {
       const escape = this.peek();
-      if (!escape || /[1-9k]/.test(escape)) { throw new Error('escape'); }
+      if (!escape) { throw new Error('escape'); }
+      if (/[1-9k]/.test(escape)) { throw new Error('unsupported'); }
       this.at++;
       if (escape === 'b' || escape === 'B') { return new Expression(escape); }
       if ((escape === 'p' || escape === 'P' || escape === 'u') && this.peek() === '{') {
@@ -129,9 +131,8 @@ export class MobileLinePattern {
       this.at += range[0].length;
       node.min = Number(range[1]);
       node.max = range[2] === undefined ? node.min : range[3] ? Number(range[3]) : -1;
-      if (node.min > 256 || node.max > 256 || (node.max !== -1 && node.max < node.min)) {
-        throw new Error('repeat limit');
-      }
+      if (node.min > 256 || node.max > 256) { throw new Error('repeat limit'); }
+      if (node.max !== -1 && node.max < node.min) { throw new Error('range'); }
     } else {
       this.at++;
       node.min = op === '+' ? 1 : 0;
@@ -254,4 +255,17 @@ export class MobileLinePattern {
     }
     return result;
   }
+}
+
+/**
+ * 将解析/执行阶段的错误消息归类，供界面区分不支持的语法、无效表达式和超限停止。
+ * unsupported：环视、反向引用、命名捕获组、内联标志；complex：嵌套、量词、程序体积或运行步数超限；
+ * cancelled：任务被取消；其余归为 invalid。
+ */
+export function patternErrorKind(message: string): string {
+  if (message === 'unsupported') { return 'unsupported'; }
+  if (message === 'cancelled') { return 'cancelled'; }
+  if (message === 'work limit' || message === 'compile limit' || message === 'size' ||
+    message === 'repeat limit' || message === 'nesting') { return 'complex'; }
+  return 'invalid';
 }

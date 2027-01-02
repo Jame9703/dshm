@@ -84,12 +84,12 @@ async function checkFind(reader) {
     read('MobileTextSearch').replace(/^import .*$/gm,'').replaceAll('@Concurrent','').replaceAll('export ',''),
     reader.slice(reader.indexOf('function fileLines('), reader.indexOf('@Component')),
     'class Reader {', ...methods.map(n => block(reader, n)), '}',
-    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches })'
+    '({ Reader, findFileMatches, patternUnsupported, parsePatternMatches, parsePatternResult })'
   ].join('\n');
   class FakeTask {
     constructor(func, ...args) { this.func = func; this.args = args; taskCalls.push(this); }
   }
-  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches } =
+  const { Reader, findFileMatches: find, patternUnsupported, parsePatternMatches, parsePatternResult } =
     runInNewContext(stripTypeScriptTypes(code), {
     PreviewKind: { TEXT:'text', CODE:'code', MARKDOWN:'markdown' },
     staticHtmlDocument: compileStaticHtml().staticHtmlDocument,
@@ -275,15 +275,28 @@ async function checkFind(reader) {
   assert.equal(dense.find(x=>x.kind===2).start,1301);
   assert.ok(dense.length<=193);
   assert.equal(dense.reduce((n,s)=>n+s.end-s.start,0),3000);
-  assert.match(reader, /if \(this\.page\.truncated\)[\s\S]*?mobile_find_partial/);
+  assert.match(reader, /if \(this\.page\.truncated && !this\.searchAcrossPages\(\)\)[\s\S]*?mobile_find_partial/,
+    'truncated page must state the unsearched range');
+  assert.ok(reader.includes("$r('app.string.mobile_find_partial', this.lineNumber(0), this.lineNumber(Math.max(0, this.lineCount - 1)))"),
+    'partial hint names the searched line range');
+  assert.ok(reader.includes("$r('app.string.mobile_find_pattern_line')"), 'line-only regex hint');
+  assert.ok(reader.includes("@State private findReason: string = '';") && reader.includes('@State private findLimited: boolean = false;'),
+    'regex failure reason and truncation flags');
   assert.ok(reader.includes('@State private pattern: boolean = false;'), 'regex option defaults off');
   assert.ok(reader.includes("this.pattern = !this.pattern; this.searchPage();"), 'regex button reruns search');
   assert.ok(reader.includes("$r('app.string.mobile_find_pattern')"), 'regex option label');
   assert.ok(reader.includes("accessibilityChecked(this.pattern)"), 'regex option exposes checked state');
   assert.match(reader, /if \(this\.pattern && patternUnsupported\(this\.findTerm\)\)[\s\S]*?mobile_find_pattern_hint/,
     'unsupported hint only with regex enabled and matching term');
-  assert.ok(reader.includes("this.findFailed ? (this.pattern ? $r('app.string.mobile_find_pattern_failed')"),
-    'regex failure shows concise Chinese message');
+  assert.ok(reader.includes("this.findFailed ? (this.pattern ? (this.findReason === 'unsupported' ? $r('app.string.mobile_find_pattern_unsupported')"),
+    'regex failure distinguishes unsupported syntax');
+  assert.ok(reader.includes("this.findReason === 'complex' ? $r('app.string.mobile_find_pattern_complex')") &&
+    reader.includes("this.findReason === 'invalid' ? $r('app.string.mobile_find_pattern_invalid')") &&
+    reader.includes("$r('app.string.mobile_find_pattern_failed'))"), 'regex failure explains complex/invalid/generic cases');
+  assert.ok(parsePatternResult('') === undefined && parsePatternResult('bad') === undefined &&
+    parsePatternResult('{}') === undefined && parsePatternResult('[]') === undefined &&
+    parsePatternResult(JSON.stringify({ ok: false, reason: 'unsupported', limited: false, matches: [] })).reason === 'unsupported',
+    'structured pattern result validation');
   assert.ok(reader.includes('findAll: (term: string, matchCase: boolean, whole: boolean, pattern?: boolean) => Promise<FileMatch[] | undefined>'),
     'full search accepts optional pattern flag');
   assert.ok(patternUnsupported('a\\1') && patternUnsupported('a\\k<name>') &&
@@ -316,19 +329,44 @@ async function checkFind(reader) {
   assert.equal(regex.matches.length, 0);
   const firstWorker = taskWorkers[taskWorkers.length - 1];
   assert.equal(firstWorker.task, firstTask);
-  firstWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 3 }, { row: 1, start: 0, end: 3 }]));
+  const found = (matches, limited = false) => JSON.stringify({ ok: true, reason: '', limited, matches });
+  const failedOutcome = (reason) => JSON.stringify({ ok: false, reason, limited: false, matches: [] });
+  firstWorker.resolve(found([{ row: 0, start: 0, end: 3 }, { row: 1, start: 0, end: 3 }]));
   await flush();
   assert.equal(regex.findTask, undefined);
   assert.equal(regex.findFailed, false);
+  assert.equal(regex.findReason, '');
+  assert.equal(regex.findLimited, false);
   assert.equal(regex.matches.length, 2);
   assert.equal(regex.matchIndex, 0);
   assert.equal(regex.matchRow, 0);
   assert.deepEqual(Array.from(regex.matchSpans('Dog', 0), s => s.kind), [2]);
+  assert.equal(firstTask.func && firstTask.func.name, 'searchPatternLinesResult', 'regex task uses the structured pattern worker');
+  for (const [reason, failed] of [['unsupported', true], ['invalid', true], ['complex', true], ['cancelled', false]]) {
+    regex.findTerm = 'a+';
+    regex.searchPage();
+    taskWorkers[taskWorkers.length - 1].resolve(failedOutcome(reason));
+    await flush();
+    assert.equal(regex.findFailed, failed, '失败分类 findFailed：' + reason);
+    assert.equal(regex.findReason, failed ? reason : '', '失败分类 findReason：' + reason);
+    assert.equal(regex.findLimited, false);
+    assert.equal(regex.matches.length, 0);
+    assert.equal(regex.matchIndex, -1);
+    assert.equal(regex.findTask, undefined);
+  }
+  regex.findTerm = 'a+';
+  regex.searchPage();
+  taskWorkers[taskWorkers.length - 1].resolve(found([{ row: 0, start: 0, end: 1 }], true));
+  await flush();
+  assert.equal(regex.findFailed, false);
+  assert.equal(regex.findLimited, true, '结果达到 2000 上限时提示截断');
+  assert.equal(regex.matches.length, 1);
   regex.findTerm = '[';
   regex.searchPage();
   taskWorkers[taskWorkers.length - 1].resolve('');
   await flush();
   assert.equal(regex.findFailed, true);
+  assert.equal(regex.findReason, 'invalid');
   assert.equal(regex.matches.length, 0);
   assert.equal(regex.matchIndex, -1);
   assert.equal(regex.findTask, undefined);
@@ -348,12 +386,12 @@ async function checkFind(reader) {
   const freshWorker = taskWorkers[taskWorkers.length - 1];
   assert.notEqual(freshTask, staleTask);
   assert.equal(regex.findTask, freshTask);
-  staleWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 1 }, { row: 1, start: 0, end: 1 }]));
+  staleWorker.resolve(found([{ row: 0, start: 0, end: 1 }, { row: 1, start: 0, end: 1 }]));
   await flush();
   assert.equal(regex.matches.length, 0, 'stale regex callback cannot touch new state');
   assert.equal(regex.matchIndex, -1);
   assert.equal(regex.findTask, freshTask);
-  freshWorker.resolve(JSON.stringify([{ row: 1, start: 0, end: 1 }]));
+  freshWorker.resolve(found([{ row: 1, start: 0, end: 1 }]));
   await flush();
   assert.equal(regex.matches.length, 1);
   assert.equal(regex.matchRow, 1);
@@ -385,7 +423,7 @@ async function checkFind(reader) {
   assert.equal(regex.findTask, undefined);
   assert.equal(regex.findTerm, '');
   assert.equal(regex.matches.length, 0);
-  pendingWorker.resolve(JSON.stringify([{ row: 0, start: 0, end: 1 }]));
+  pendingWorker.resolve(found([{ row: 0, start: 0, end: 1 }]));
   await flush();
   assert.equal(regex.matches.length, 0, 'closed find ignores canceled task result');
 

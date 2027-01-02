@@ -45,8 +45,12 @@
     { "name": "mobile_find_whole", "value": "整词匹配" },
     { "name": "mobile_find_pattern", "value": "正则" },
     { "name": "mobile_find_pattern_failed", "value": "表达式无效、过于复杂或查找失败" },
-    { "name": "mobile_find_pattern_hint", "value": "不支持反向引用和环视" },
-    { "name": "mobile_find_partial", "value": "仅查找本页" },
+    { "name": "mobile_find_pattern_unsupported", "value": "不支持环视、反向引用或命名捕获组，请简化表达式" },
+    { "name": "mobile_find_pattern_complex", "value": "表达式或所在行过于复杂，已停止查找；可改用普通查找或缩小范围" },
+    { "name": "mobile_find_pattern_invalid", "value": "表达式语法有误，请检查括号、字符类和量词" },
+    { "name": "mobile_find_pattern_hint", "value": "正则按行匹配，不支持跨行、环视和反向引用" },
+    { "name": "mobile_find_pattern_line", "value": "正则按行匹配，不支持跨行；不支持环视、反向引用和命名捕获组" },
+    { "name": "mobile_find_partial", "value": "仅在第 %d 至 %d 行查找，文件其余部分未搜索" },
     {
       "name": "mobile_pdf_failed",
       "value": "无法预览此 PDF"

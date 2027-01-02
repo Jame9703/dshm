@@ -1,10 +1,18 @@
 import { taskpool, util } from '@kit.ArkTS';
-import { MobileLinePattern } from './MobileLinePattern';
+import { MobileLinePattern, patternErrorKind } from './MobileLinePattern';
 import type { TextPageSpan } from './MobileTextPages';
 export interface FileMatch {
   row: number;
   start: number;
   end: number;
+}
+
+/** 行正则查找的结构化结果：失败时给出原因分类，成功时标明结果是否到达上限。 */
+export interface PatternOutcome {
+  ok: boolean;
+  reason: string;
+  limited: boolean;
+  matches: FileMatch[];
 }
 
 // Literal terms only. Escaping protects punctuation in paths, code and user text.
@@ -88,6 +96,21 @@ export function searchPatternLines(lines: string[], term: string, matchCase: boo
   } catch (_err) {
     return '';
   }
+}
+
+/** 与 searchPatternLines 相同的查找，但区分不支持语法、无效表达式、超限停止与取消。 */
+@Concurrent
+export function searchPatternLinesResult(lines: string[], term: string, matchCase: boolean, whole: boolean): string {
+  let outcome: PatternOutcome;
+  try {
+    const pattern = new MobileLinePattern(term, matchCase, whole, (): boolean => taskpool.Task.isCanceled());
+    const matches: FileMatch[] = pattern.find(lines, 2000);
+    outcome = { ok: true, reason: '', limited: matches.length >= 2000, matches: matches };
+  } catch (err) {
+    const message: string = err instanceof Error ? err.message : '';
+    outcome = { ok: false, reason: patternErrorKind(message), limited: false, matches: [] };
+  }
+  return JSON.stringify(outcome);
 }
 
 export function findTextPages(bytes: ArrayBuffer, spansJson: string, term: string, matchCase: boolean, whole: boolean,

@@ -2,7 +2,7 @@
 import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { staticHtmlDocument } from './MobileStaticHtml';
-import { findFileMatches, matchingLines, searchPatternLines } from './MobileTextSearch';
+import { findFileMatches, matchingLines, searchPatternLinesResult } from './MobileTextSearch';
 import type { FileMatch } from './MobileTextSearch';
 import { MobileSheetActions } from './MobileSheetActions';
 import { fileArtwork } from './MobileFileArtwork';
@@ -90,6 +90,28 @@ function parsePatternMatches(text: string): FileMatch[] | undefined {
     return undefined;
   }
 }
+
+/** 行正则任务的结构化结果：失败分类（unsupported/invalid/complex/cancelled）与截断标记。 */
+interface PatternResult {
+  ok: boolean;
+  reason: string;
+  limited: boolean;
+  matches: FileMatch[];
+}
+
+function parsePatternResult(text: string): PatternResult | undefined {
+  if (!text) return undefined;
+  try {
+    const value: PatternResult = JSON.parse(text);
+    if (!value || typeof value.ok !== 'boolean' || typeof value.reason !== 'string' ||
+      typeof value.limited !== 'boolean' || !Array.isArray(value.matches)) return undefined;
+    return value;
+  } catch (_err) {
+    return undefined;
+  }
+}
+
+const FIND_MATCH_LIMIT: number = 2000;
 
 @Component
 export struct MobileWorkspaceBrowser {
@@ -759,6 +781,8 @@ export struct MobileFileReader {
   @State private fullSearch: boolean = true;
   @State private searching: boolean = false;
   @State private findFailed: boolean = false;
+  @State private findReason: string = '';
+  @State private findLimited: boolean = false;
   @State private finding: boolean = false;
   @State private findTerm: string = '';
   @State private matchCase: boolean = false;
@@ -1082,6 +1106,8 @@ export struct MobileFileReader {
     this.copyingMatches = false;
     this.searching = false;
     this.findFailed = false;
+    this.findReason = '';
+    this.findLimited = false;
     if (this.findTimer >= 0) clearTimeout(this.findTimer);
     this.findTimer = -1;
     this.findEpoch++;
@@ -1097,6 +1123,8 @@ export struct MobileFileReader {
     this.matchCase = false;
     this.wholeWord = false;
     this.pattern = false;
+    this.findReason = '';
+    this.findLimited = false;
     this.matches = [];
     this.matchIndex = -1;
     this.matchRow = -1;
@@ -1140,22 +1168,37 @@ export struct MobileFileReader {
         const matchCase: boolean = this.matchCase;
         const whole: boolean = this.wholeWord;
         try {
-          const task: taskpool.Task = new taskpool.Task(searchPatternLines, lines, term, matchCase, whole);
+          const task: taskpool.Task = new taskpool.Task(searchPatternLinesResult, lines, term, matchCase, whole);
           this.findTask = task;
           taskpool.execute(task).then((value: Object): void => {
             if (!this.live || !this.finding || epoch !== this.findEpoch || this.findTask !== task) return;
             this.findTask = undefined;
             let text: string = '';
             if (typeof value === 'string') text = value;
-            const hits: FileMatch[] | undefined = parsePatternMatches(text);
-            if (hits === undefined) {
+            const outcome: PatternResult | undefined = parsePatternResult(text);
+            if (outcome === undefined) {
               this.findFailed = true;
+              this.findReason = 'invalid';
+              this.findLimited = false;
+              this.matchIndex = -1;
+              this.matchRow = -1;
+              this.matches = [];
+              return;
+            }
+            if (!outcome.ok) {
+              const cancelled: boolean = outcome.reason === 'cancelled';
+              this.findFailed = !cancelled;
+              this.findReason = cancelled ? '' : outcome.reason;
+              this.findLimited = false;
               this.matchIndex = -1;
               this.matchRow = -1;
               this.matches = [];
               return;
             }
             this.findFailed = false;
+            this.findReason = '';
+            const hits: FileMatch[] = outcome.matches;
+            this.findLimited = outcome.limited || hits.length >= FIND_MATCH_LIMIT;
             this.matches = hits;
             let kept: number = -1;
             if (keepMatch !== undefined) {
@@ -1178,6 +1221,8 @@ export struct MobileFileReader {
             if (!this.live || !this.finding || epoch !== this.findEpoch || this.findTask !== task) return;
             this.findTask = undefined;
             this.findFailed = true;
+            this.findReason = '';
+            this.findLimited = false;
             this.matchIndex = -1;
             this.matchRow = -1;
             this.matches = [];
@@ -1185,10 +1230,12 @@ export struct MobileFileReader {
         } catch (_err) {
           this.findTask = undefined;
           this.findFailed = true;
+          this.findReason = '';
         }
         return;
       }
       this.matches = findFileMatches(this.lines, this.findTerm, this.matchCase, this.wholeWord);
+      this.findLimited = this.matches.length >= FIND_MATCH_LIMIT;
       let kept: number = -1;
       if (keepMatch !== undefined) {
         for (let i: number = 0; i < this.matches.length; i++) {
@@ -1218,7 +1265,9 @@ export struct MobileFileReader {
     if (!this.live || !this.finding || epoch !== this.findEpoch || !this.searchAcrossPages()) return;
     this.searching = false;
     this.findFailed = !hits;
+    this.findReason = '';
     this.matches = hits ?? [];
+    this.findLimited = this.matches.length >= FIND_MATCH_LIMIT;
     this.stepMatch(1);
   }
 
@@ -1415,17 +1464,25 @@ export struct MobileFileReader {
               .height(30).fontSize(12).padding({ left: 10, right: 10 })
               .fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT).focusOnTouch(false)
               .onClick((): void => { this.fullSearch = !this.fullSearch; this.searchPage(); })
-          } else if (this.page.truncated) {
-            Text($r('app.string.mobile_find_partial')).fontSize(11).fontColor(Light.TEXT_TERTIARY)
+          }
+          if (this.page.truncated && !this.searchAcrossPages()) {
+            Text($r('app.string.mobile_find_partial', this.lineNumber(0), this.lineNumber(Math.max(0, this.lineCount - 1))))
+              .fontSize(11).fontColor(Light.TEXT_TERTIARY)
           }
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(32).align(Alignment.Start).width('100%')
       if (this.pattern && patternUnsupported(this.findTerm)) {
         Text($r('app.string.mobile_find_pattern_hint'))
           .fontSize(12).fontColor(Light.TEXT_TERTIARY).width('100%')
+      } else if (this.pattern && this.findTerm.length > 0) {
+        Text($r('app.string.mobile_find_pattern_line'))
+          .fontSize(12).fontColor(Light.TEXT_TERTIARY).width('100%')
       }
-      if (this.findFailed || this.matches.length >= 2000) {
-        Text(this.findFailed ? (this.pattern ? $r('app.string.mobile_find_pattern_failed') : $r('app.string.mobile_find_failed')) : $r('app.string.mobile_find_limit'))
+      if (this.findFailed || this.findLimited) {
+        Text(this.findFailed ? (this.pattern ? (this.findReason === 'unsupported' ? $r('app.string.mobile_find_pattern_unsupported') :
+          this.findReason === 'complex' ? $r('app.string.mobile_find_pattern_complex') :
+          this.findReason === 'invalid' ? $r('app.string.mobile_find_pattern_invalid') :
+          $r('app.string.mobile_find_pattern_failed')) : $r('app.string.mobile_find_failed')) : $r('app.string.mobile_find_limit'))
           .fontSize(12).fontColor(Light.WARNING).width('100%')
       }
     }.width('100%')
