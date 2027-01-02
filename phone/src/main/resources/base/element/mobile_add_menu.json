@@ -293,15 +293,19 @@
     },
     {
       "name": "mobile_revision_requested",
-      "value": "已请求修改方案"
+      "value": "已提出修改意见"
+    },
+    {
+      "name": "mobile_plan_kept",
+      "value": "无意见继续规划"
     },
     {
       "name": "mobile_plan_reviewed",
-      "value": "已审核方案"
+      "value": "已审核计划"
     },
     {
       "name": "mobile_plan_waiting",
-      "value": "等待审核方案"
+      "value": "等待审核计划"
     },
     {
       "name": "mobile_import_title",

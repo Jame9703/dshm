@@ -192,15 +192,15 @@
     },
     {
       "name": "mobile_interrupted_review",
-      "value": "审核已中断"
+      "value": "计划审核已中断"
     },
     {
       "name": "mobile_plan_unsuccessful",
-      "value": "方案提交失败"
+      "value": "计划提交失败"
     },
     {
       "name": "mobile_plan_rejected",
-      "value": "方案未获批准"
+      "value": "未同意执行计划"
     },
     {
       "name": "mobile_interrupted_title",
@@ -216,7 +216,7 @@
     },
     {
       "name": "mobile_interrupted_plan",
-      "value": "审核中断时，可查看原方案。若要执行，请让模型重新提交审核。"
+      "value": "计划审核中断时，可查看原计划。若要执行，请让模型重新提交审核。"
     },
     {
       "name": "mobile_interrupted_next",

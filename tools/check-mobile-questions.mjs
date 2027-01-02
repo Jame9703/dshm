@@ -313,6 +313,39 @@ async function checkDraft(source) {
       : { id: sensitive.id, selected: [recommend[0].id] }]);
   }
 
+  // 计划审核四种动作的实际提交内容：同意执行、文字修订、无意见继续规划、回到对话。
+  {
+    const planChoices = [
+      { id: 'Approve', label: 'Approve', detail: 'Approve this plan' },
+      { id: 'Keep planning', label: 'Keep planning', detail: 'Keep planning' }
+    ];
+    const planQ = question('plan-review', {
+      choices: planChoices, allowFreeText: true, canSkip: false, planReview: true, approveLabel: 'Approve'
+    });
+    const before = sent.length;
+    const approve = draftFor(itemFor(planQ));
+    approve.toggle('Approve');
+    await approve.submit(send);
+    assert.deepEqual(sent.at(-1), [{ id: 'plan-review', selected: ['Approve'] }],
+      '同意执行只提交批准选项');
+    const revised = draftFor(itemFor(planQ));
+    revised.edit('  请补充回滚步骤  ');
+    await revised.submit(send);
+    assert.deepEqual(sent.at(-1), [{ id: 'plan-review', selected: [], custom: '请补充回滚步骤' }],
+      '文字修订只提交修改意见');
+    const keep = draftFor(itemFor(planQ));
+    keep.toggle('Keep planning');
+    assert.equal(keep.canSubmit(), true);
+    await keep.submit(send);
+    assert.deepEqual(sent.at(-1), [{ id: 'plan-review', selected: ['Keep planning'] }],
+      '无意见继续规划提交 Keep planning 选项且不带意见');
+    const discuss = draftFor(itemFor(planQ));
+    let discussed = 0;
+    await discuss.cancel(async () => { discussed++; return true; });
+    assert.equal(discussed, 1, '回到对话走放弃本轮审核');
+    assert.equal(sent.length, before + 3, '回到对话不提交答案');
+  }
+
   const fallback = draftFor({ ...multi, id: 'event#legacy' });
   assert.equal(fallback.current().id, 'legacy');
   fallback.toggle('fourth');

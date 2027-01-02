@@ -1108,10 +1108,11 @@ export struct MobileQuestionCard {
           }
         }
         .width('100%')
-        if (choice.detail.length > 0) {
+        if (choice.detail.length > 0 || this.draft.current().planReview) {
           Text(this.draft.current().planReview && choice.label === this.draft.current().approveLabel
             ? $r('app.string.mobile_plan_approve_detail') : this.draft.current().planReview && choice.label === 'Keep planning'
-            ? $r('app.string.mobile_plan_keep_detail') : choice.detail)
+            ? (this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_keep_detail')
+              : $r('app.string.mobile_plan_keep_empty_detail')) : choice.detail)
             .fontSize(12)
             .lineHeight(17)
             .fontColor(Light.TEXT_SECONDARY)
@@ -1283,7 +1284,8 @@ export struct MobileQuestionCard {
             Button(this.draft.index + 1 < this.draft.questions.length ? $r('app.string.mobile_questions_next')
               : this.draft.current().planReview && this.draft.custom.trim().length > 0 ? $r('app.string.mobile_plan_send_feedback')
               : this.draft.current().planReview ? (this.draft.selected[0] === this.draft.current().approveLabel
-                ? $r('app.string.mobile_plan_execute') : $r('app.string.mobile_plan_keep'))
+                ? $r('app.string.mobile_plan_execute') : this.draft.selected[0] === 'Keep planning' && !this.draft.custom.trim()
+                  ? $r('app.string.mobile_plan_keep_empty') : $r('app.string.mobile_plan_keep'))
               : $r('app.string.mobile_question_submit'))
               .fontSize(14).fontWeight(600).fontColor(Color.White)
               .height(44).layoutWeight(1).padding(0)

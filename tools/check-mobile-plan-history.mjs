@@ -558,7 +558,7 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
     assert.deepEqual(Array.from(page.plans, plan => [plan.callId, plan.review]), [
       ['rev-missing', undefined],
       ['rev-feedback', 'revision'],
-      ['rev-revision', 'revision'],
+      ['rev-revision', 'kept'],
       ['rev-discussed', 'discussed'],
       ['rev-approved', 'approved']
     ]);
@@ -646,8 +646,8 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
       'success-revision', 'short-revision']) {
       assert.equal(reviewOf(page, callId), undefined, '失败或非标准结果不得回填: ' + callId);
     }
-    assert.equal(reviewOf(page, 'failed-revision'), 'revision');
-    assert.equal(reviewOf(page, 'confirmed'), 'revision');
+    assert.equal(reviewOf(page, 'failed-revision'), 'kept');
+    assert.equal(reviewOf(page, 'confirmed'), 'kept');
     assert.equal(reviewOf(page, 'conflicting'), undefined);
   }
 
@@ -787,7 +787,7 @@ async function verify(service = hub, wireSource = wire, compactionSource = compa
       'non-adjacent newer page must reject');
     const third = await api.readPlanPage(SESSION, HOST, second.throughSeq, second.beforeSeq, second);
     assert.ok(third);
-    assert.equal(reviewOf(third, 'deep'), 'revision');
+    assert.equal(reviewOf(third, 'deep'), 'kept');
   }
 
   // Newer page identity/context/continuity strict checks reject before any request.
@@ -1079,6 +1079,7 @@ async function verifyPlanList() {
   assert.equal(ui.dateLabel(plan('unknown',12)),'date  time');
   assert.equal(ui.dateLabel({...plan('deep',9),review:'approved'}),'app.string.mobile_plan_approved  ·  date  time');
   assert.equal(ui.dateLabel({...plan('deep',9),review:'revision'}),'app.string.mobile_revision_requested  ·  date  time');
+  assert.equal(ui.dateLabel({...plan('deep',9),review:'kept'}),'app.string.mobile_plan_kept  ·  date  time');
   assert.equal(ui.dateLabel({...ui.plans[0],review:'revision'}),'已批准  ·  date  time');
   ui.syncHeight();
   assert.equal(ui.newer,undefined);
@@ -1265,8 +1266,14 @@ if (process.argv.includes('--self-test')) {
       "call.plan.review = 'discussed';",
       "call.plan.review = 'approved';"],
     ['revision review mapping changed', 'hub',
-      "call.plan.review = 'revision';",
+      "call.plan.review = text.includes('their feedback:') ? 'revision'\n      : text.includes('revise the plan and present it again.') ? 'kept' : 'revision';",
       "call.plan.review = 'approved';"],
+    ['feedback review mapped to kept', 'hub',
+      "call.plan.review = text.includes('their feedback:') ? 'revision'",
+      "call.plan.review = text.includes('their feedback:') ? 'kept'"],
+    ['no-feedback kept review mapped to revision', 'hub',
+      "text.includes('revise the plan and present it again.') ? 'kept'",
+      "text.includes('revise the plan and present it again.') ? 'revision'"],
     ['cross-page fifth page context ignored', 'hub',
       'if (newer !== undefined) {\n        const tokens: WeakMap<SessionPlanPage, PlanPageToken> | undefined = this.planPageTokens;',
       'if (false) {\n        const tokens: WeakMap<SessionPlanPage, PlanPageToken> | undefined = this.planPageTokens;'],
@@ -1283,7 +1290,7 @@ if (process.argv.includes('--self-test')) {
       'if (matched.callId !== callId || matched.turn !== call.turn ||',
       'if (matched.callId !== callId ||'],
     ['cross-page malformed receipt accepted', 'hub',
-      "if (review !== 'approved' && review !== 'revision' && review !== 'discussed') { return; }",
+      "if (review !== 'approved' && review !== 'revision' && review !== 'discussed' && review !== 'kept') { return; }",
       'if (false) { return; }'],
     ['cross-page duplicate old calls accepted', 'hub',
       'if (duplicateCallIds.has(callId) || resultCallIds.has(callId)) { return; }',

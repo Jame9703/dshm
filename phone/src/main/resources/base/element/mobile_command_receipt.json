@@ -12,9 +12,9 @@
 
     { "name": "mobile_receipt_plan_running", "value": "正在切换计划模式" },
     { "name": "mobile_receipt_plan_on", "value": "已开启计划模式" },
-    { "name": "mobile_receipt_plan_on_detail", "value": "先制定方案，等你批准后再执行。" },
+    { "name": "mobile_receipt_plan_on_detail", "value": "先制定计划，等你批准后再执行。" },
     { "name": "mobile_receipt_plan_entering", "value": "正在开启计划模式" },
-    { "name": "mobile_receipt_plan_entering_detail", "value": "从下一步开始，先制定方案，等你批准后再执行。" },
+    { "name": "mobile_receipt_plan_entering_detail", "value": "从下一步开始，先制定计划，等你批准后再执行。" },
     { "name": "mobile_receipt_plan_off", "value": "已退出计划模式" },
     { "name": "mobile_receipt_plan_off_detail", "value": "已退出计划模式，可以继续执行任务。" },
     { "name": "mobile_receipt_plan_leaving", "value": "正在退出计划模式" },
