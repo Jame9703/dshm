@@ -96,7 +96,9 @@ import type {
   AccountWallet,
   ActionNotice,
   ArchiveActivityGroup,
+  ArchiveActiveSession,
   ArchiveAttempt,
+  ArchiveWorkspaceAttempt,
   AnsweredQuestion,
   AskUserQuestionAnswerItem,
   AgentPresetRow,
@@ -1682,6 +1684,10 @@ export struct MobileShell {
   @State private pendingArchivedIds: string[] = [];
   @State private pendingUnarchivedIds: string[] = [];
   @State private showArchived: boolean = false;
+  /** 归档筛选第三态：false=隐藏归档/仅归档两段；true=全部（会话分组后追加已归档分组）。 */
+  @State private showAllArchived: boolean = false;
+  /** 当前重算后的归档集合（含挂起变更），供“全部”视图判断行是否只读/禁用归档。 */
+  private archivedDisplayIds: string[] = [];
   /** 会话页各工作区分组的折叠状态 key（会话/归档分开记）。 */
   @State private collapsedGroupKeys: string[] = [];
   @State private openedGroupCwd: string = '';
@@ -5453,16 +5459,78 @@ export struct MobileShell {
     }
     this.activeSessionCountValue = activeCount;
     this.archivedSessionCountValue = archivedCount;
+    const archivedList: string[] = [];
+    archived.forEach((id: string): void => { archivedList.push(id); });
+    this.archivedDisplayIds = archivedList;
     if (activeChanged) {
       this.sessionGroups = activeGroups;
     }
     if (archiveChanged) {
       this.archivedGroups = archivedGroups;
     }
-    if (this.showArchived ? archiveChanged : activeChanged) {
-      this.sessionGroupSource.setData(this.showArchived ? archivedGroups : activeGroups);
+    if (this.showArchived ? archiveChanged : (activeChanged || (this.showAllArchived === true && archiveChanged))) {
+      if (this.showArchived) {
+        this.sessionGroupSource.setData(archivedGroups);
+      } else if (this.showAllArchived === true) {
+        const merged: SessionGroup[] = activeGroups.slice();
+        for (let i = 0; i < archivedGroups.length; i++) {
+          const g: SessionGroup = archivedGroups[i];
+          const wrapped: SessionGroup = {
+            cwd: `dshm:archived:${g.cwd}`,
+            label: `${g.label.length > 0 ? g.label : '未分组'} · 已归档`,
+            sessions: g.sessions,
+            rows: g.rows
+          };
+          merged.push(wrapped);
+        }
+        this.sessionGroupSource.setData(merged);
+      } else {
+        this.sessionGroupSource.setData(activeGroups);
+      }
     }
     this.groupsVersion++;
+  }
+
+  /** 当前筛选模式下实际展示的分组：隐藏归档/仅归档沿用原行为；“全部”追加已归档分组（键加前缀避免与活动分组冲突）。 */
+  private displaySessionGroups(active: SessionGroup[], archived: SessionGroup[]): SessionGroup[] {
+    if (this.showAllArchived !== true) { return active; }
+    const out: SessionGroup[] = [];
+    for (let i = 0; i < active.length; i++) { out.push(active[i]); }
+    for (let i = 0; i < archived.length; i++) {
+      const g: SessionGroup = archived[i];
+      out.push({
+        cwd: `dshm:archived:${g.cwd}`,
+        label: `${g.label.length > 0 ? g.label : '未分组'} · 已归档`,
+        sessions: g.sessions,
+        rows: g.rows
+      });
+    }
+    return out;
+  }
+
+  private displayedGroupCount(): number {
+    if (this.showArchived) { return this.archivedGroups.length; }
+    if (this.showAllArchived === true) { return this.sessionGroups.length + this.archivedGroups.length; }
+    return this.sessionGroups.length;
+  }
+
+  private itemIsArchived(id: string): boolean {
+    return this.archivedDisplayIds.indexOf(id) >= 0;
+  }
+
+  /** 归档筛选三态：hide=隐藏归档（默认）、all=全部、only=仅归档。 */
+  private setArchiveFilter(mode: string): void {
+    const wantArchived: boolean = mode === 'only';
+    const wantAll: boolean = mode === 'all';
+    if (this.showArchived === wantArchived && this.showAllArchived === wantAll) { return; }
+    if (this.showArchived !== wantArchived) {
+      this.showAllArchived = wantAll;
+      this.setShowArchived(wantArchived);
+      return;
+    }
+    this.showAllArchived = wantAll;
+    this.sessionGroupSource.setData(this.showArchived ? this.archivedGroups
+      : (this.showAllArchived === true ? this.sessionGroups.concat(this.archivedGroups) : this.sessionGroups));
   }
 
   private sessionLocallyStarted(id: string): boolean {
@@ -5802,7 +5870,8 @@ export struct MobileShell {
       return;
     }
     this.showArchived = value;
-    this.sessionGroupSource.setData(value ? this.archivedGroups : this.sessionGroups);
+    this.sessionGroupSource.setData(value ? this.archivedGroups
+      : (this.showAllArchived === true ? this.sessionGroups.concat(this.archivedGroups) : this.sessionGroups));
   }
 
   private activeSessionCount(): number {
@@ -18019,15 +18088,26 @@ export struct MobileShell {
         Row({ space: 4 }) {
           Text(`会话 ${this.activeSessionCount()}`)
             .fontSize(13)
-            .fontWeight(this.showArchived ? FontWeight.Regular : FontWeight.Medium)
-            .fontColor(this.showArchived ? Light.TEXT_SECONDARY : Light.TEXT)
+            .fontWeight(this.showArchived || this.showAllArchived ? FontWeight.Regular : FontWeight.Medium)
+            .fontColor(this.showArchived || this.showAllArchived ? Light.TEXT_SECONDARY : Light.TEXT)
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
             .height(36)
             .borderRadius(18)
-            .backgroundColor(this.showArchived ? Color.Transparent : Light.SURFACE)
-            .systemMaterial(sessionSegmentMaterial(!this.showArchived, this.nativeDark))
-            .onClick(() => { this.setShowArchived(false); })
+            .backgroundColor(this.showArchived || this.showAllArchived ? Color.Transparent : Light.SURFACE)
+            .systemMaterial(sessionSegmentMaterial(!this.showArchived && !this.showAllArchived, this.nativeDark))
+            .onClick(() => { this.setArchiveFilter('hide'); })
+          Text(`全部 ${this.activeSessionCount() + this.archivedSessionCount()}`)
+            .fontSize(13)
+            .fontWeight(this.showAllArchived && !this.showArchived ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.showAllArchived && !this.showArchived ? Light.TEXT : Light.TEXT_SECONDARY)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(this.showAllArchived && !this.showArchived ? Light.SURFACE : Color.Transparent)
+            .systemMaterial(sessionSegmentMaterial(this.showAllArchived && !this.showArchived, this.nativeDark))
+            .onClick(() => { this.setArchiveFilter('all'); })
           Text(`归档 ${this.archivedSessionCount()}`)
             .fontSize(13)
             .fontWeight(this.showArchived ? FontWeight.Medium : FontWeight.Regular)
@@ -18038,7 +18118,7 @@ export struct MobileShell {
             .borderRadius(18)
             .backgroundColor(this.showArchived ? Light.SURFACE : Color.Transparent)
             .systemMaterial(sessionSegmentMaterial(this.showArchived, this.nativeDark))
-            .onClick(() => { this.setShowArchived(true); })
+            .onClick(() => { this.setArchiveFilter('only'); })
         }
         .width('100%')
         .height(44)
@@ -18259,7 +18339,7 @@ export struct MobileShell {
     });
   }
   private sessionSwipeAction(item: SessionListItem): SwipeActionOptions {
-    if (this.showArchived) {
+    if (this.showArchived || (this.showAllArchived === true && this.itemIsArchived(item.id))) {
       return {};
     }
     return {
@@ -18280,6 +18360,179 @@ export struct MobileShell {
     return `${scope}:${group.cwd.length > 0 ? group.cwd : '__default__'}`;
   }
 
+  private sessionTitleById(sid: string): string {
+    for (let i = 0; i < this.snap.sessions.length; i++) {
+      if (this.snap.sessions[i].id === sid) {
+        return sessionTitle(this.snap.sessions[i]);
+      }
+    }
+    return sid;
+  }
+
+  /** 分组标题右侧管理菜单：归档整个工作区的会话（对齐 Web workspace.archiveAllSessions）。 */
+  private async openGroupWorkspaceMenu(group: SessionGroup): Promise<void> {
+    if (group.cwd === 'dshm:pinned' || group.cwd.startsWith('dshm:archived:')) { return; }
+    let row: WorkspaceRow | undefined = undefined;
+    for (let i = 0; i < this.snap.workspaceRows.length; i++) {
+      if (this.snap.workspaceRows[i].path === group.cwd) { row = this.snap.workspaceRows[i]; break; }
+    }
+    if (row === undefined) {
+      this.notice = '该分组未登记为工作区，无法批量归档';
+      return;
+    }
+    let pendingCount: number = 0;
+    for (let i = 0; i < group.sessions.length; i++) {
+      if (!this.itemIsArchived(group.sessions[i].id)) { pendingCount++; }
+    }
+    if (pendingCount === 0) {
+      this.notice = `「${group.label}」的会话已全部归档`;
+      return;
+    }
+    const menu: promptAction.ActionMenuOptions = {
+      title: group.label,
+      buttons: [{ text: '归档整个工作区的会话', color: Light.TEXT }]
+    };
+    let choice: promptAction.ActionMenuResult;
+    try {
+      choice = await this.getUIContext().getPromptAction().showActionMenu(menu);
+    } catch (err) {
+      return;
+    }
+    if (choice.index === 0) {
+      this.confirmArchiveWorkspace(row, group.label, pendingCount);
+    }
+  }
+
+  private confirmArchiveWorkspace(row: WorkspaceRow, label: string, count: number): void {
+    this.getUIContext().showAlertDialog({
+      title: `归档「${label}」的会话？`,
+      message: `将归档该工作区的 ${count} 个会话。若其中有会话正在运行，Host 会整体拒绝且不归档任何会话；已归档会话不受影响。`,
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      primaryButton: {
+        value: '取消',
+        action: (): void => {
+        }
+      },
+      secondaryButton: {
+        value: '归档',
+        action: (): void => {
+          this.runArchiveWorkspace(row, label).catch((_err: Object): void => {});
+        }
+      }
+    });
+  }
+
+  private async runArchiveWorkspace(row: WorkspaceRow, label: string): Promise<void> {
+    try {
+      const attempt: ArchiveWorkspaceAttempt = await this.hub.archiveWorkspaceSessions(row.id);
+      if (attempt.status === 'archived') {
+        const newly: string[] = attempt.newlyArchivedSessionIds;
+        this.pendingUnarchivedIds = this.pendingUnarchivedIds.filter((id: string): boolean => newly.indexOf(id) < 0);
+        const next: string[] = this.pendingArchivedIds.slice();
+        for (let i = 0; i < newly.length; i++) {
+          if (next.indexOf(newly[i]) < 0) { next.push(newly[i]); }
+        }
+        this.pendingArchivedIds = next;
+        this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+        if (newly.length > 0) {
+          this.showArchiveBatchToast(newly);
+        } else {
+          this.notice = `「${label}」的会话已全部归档`;
+        }
+      } else if (attempt.status === 'active') {
+        this.showWorkspaceArchiveActiveDialog(label, attempt.activeSessions);
+      } else {
+        const reason: string = attempt.reason.length > 0 ? attempt.reason : 'archive.failed';
+        this.notice = `归档失败：${reason}`;
+      }
+    } catch (e) {
+      this.notice = `归档失败：${(e as Error).message}`;
+    }
+  }
+
+  /** 批量归档被整体拒绝：列出仍在运行的会话与对象，不修改任何状态。 */
+  private showWorkspaceArchiveActiveDialog(label: string, active: ArchiveActiveSession[]): void {
+    const lines: string[] = [];
+    for (let i = 0; i < active.length; i++) {
+      const row: ArchiveActiveSession = active[i];
+      const title: string = this.sessionTitleById(row.sessionId);
+      lines.push(`· ${title}：${this.archiveActivityLines(row.activity)}`);
+    }
+    this.getUIContext().showAlertDialog({
+      title: `有 ${active.length} 个会话正在运行`,
+      message: `「${label}」中以下会话仍在运行，Host 未归档任何会话：\n${lines.join('\n')}\n请先停止这些会话，或逐个归档并确认停止。`,
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      primaryButton: {
+        value: '知道了',
+        action: (): void => {
+        }
+      }
+    });
+  }
+
+  private showArchiveBatchToast(ids: string[]): void {
+    const snack: HdsSnackBar = this.archiveSnackBarInstance();
+    snack.dismiss();
+    const icon: SnackBarIconOptions = {
+      icon: $r('sys.symbol.archivebox')
+    };
+    const message: SnackBarMessageOptions = {
+      title: `已归档 ${ids.length} 个会话`
+    };
+    const operation: SnackBarOperationOptions = {
+      operationType: SnackBarOperationType.TEXT_ONLY,
+      content: '撤销',
+      onContentClick: (): void => {
+        snack.dismiss();
+        this.undoArchiveSessions(ids);
+      }
+    };
+    const style: SnackBarStyleOptions = {
+      duration: 5000
+    };
+    snack.show(icon, message, operation, style);
+  }
+
+  /** 只撤销本批新增归档的会话（不触碰此前已归档或本次未涉及的会话）。 */
+  private undoArchiveSessions(ids: string[]): void {
+    const targets: string[] = ids.filter((id: string): boolean => id.length > 0);
+    if (targets.length === 0) { return; }
+    this.pendingArchivedIds = this.pendingArchivedIds.filter((id: string): boolean => targets.indexOf(id) < 0);
+    const nextUn: string[] = this.pendingUnarchivedIds.slice();
+    for (let i = 0; i < targets.length; i++) {
+      if (nextUn.indexOf(targets[i]) < 0) { nextUn.push(targets[i]); }
+    }
+    this.pendingUnarchivedIds = nextUn;
+    this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+    const restoreNext = (index: number): void => {
+      if (index >= targets.length) { return; }
+      const sid: string = targets[index];
+      this.hub.unarchiveSession(sid).then((note: ActionNotice): void => {
+        this.pendingUnarchivedIds = this.pendingUnarchivedIds.filter((id: string): boolean => id !== sid);
+        if (note.code !== 'session.unarchived') {
+          const reason: string = note.params['reason'] ?? note.code;
+          this.notice = `撤销归档失败：${reason}`;
+          if (this.pendingArchivedIds.indexOf(sid) < 0) {
+            this.pendingArchivedIds = this.pendingArchivedIds.concat([sid]);
+          }
+        }
+        this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+        restoreNext(index + 1);
+      }).catch((_err: Object): void => {
+        this.pendingUnarchivedIds = this.pendingUnarchivedIds.filter((id: string): boolean => id !== sid);
+        if (this.pendingArchivedIds.indexOf(sid) < 0) {
+          this.pendingArchivedIds = this.pendingArchivedIds.concat([sid]);
+        }
+        this.notice = '撤销归档失败';
+        this.rebuildGroups(this.snap.sessions, this.snap.archivedSessionIds);
+        restoreNext(index + 1);
+      });
+    };
+    restoreNext(0);
+  }
+
   private isGroupCollapsed(group: SessionGroup): boolean {
     return this.collapsedGroupKeys.indexOf(this.sessionGroupKey(group)) >= 0;
   }
@@ -18292,7 +18545,8 @@ export struct MobileShell {
       this.collapsedGroupKeys = this.collapsedGroupKeys.concat([key]);
     }
     // 折叠状态参与分组懒加载键，主动刷新可见分组只重建被切换的那一组。
-    this.sessionGroupSource.setData(this.showArchived ? this.archivedGroups : this.sessionGroups);
+    this.sessionGroupSource.setData(this.showArchived ? this.archivedGroups
+      : (this.showAllArchived === true ? this.sessionGroups.concat(this.archivedGroups) : this.sessionGroups));
   }
 
   @Builder
@@ -18316,6 +18570,21 @@ export struct MobileShell {
         .padding({ left: 7, right: 7, top: 2, bottom: 2 })
         .borderRadius(9)
         .backgroundColor(this.nativeDark ? '#24FFFFFF' : '#12000000')
+      if (group.cwd !== 'dshm:pinned' && !group.cwd.startsWith('dshm:archived:') && !this.showArchived) {
+        Button() {
+          SymbolGlyph($r('sys.symbol.ellipsis'))
+            .fontSize(15)
+            .fontColor([Light.TEXT_TERTIARY])
+        }
+        .width(28)
+        .height(28)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('工作区会话操作')
+        .onClick((): void => {
+          this.openGroupWorkspaceMenu(group).catch((_err: Object): void => {});
+        })
+      }
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(12)
         .fontWeight(FontWeight.Bold)
@@ -18397,7 +18666,7 @@ export struct MobileShell {
   @Builder
   SessionsTab() {
     Stack({ alignContent: Alignment.TopStart }) {
-    if ((this.showArchived ? this.archivedGroups : this.sessionGroups).length === 0) {
+    if (this.displayedGroupCount() === 0) {
       Scroll(this.sessionsScroller) {
         Column({ space: 12 }) {
           this.StatusHint()

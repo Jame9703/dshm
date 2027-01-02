@@ -6966,6 +6966,70 @@ export class SessionHub {
 
 
   /**
+   * 归档整个工作区的全部未归档会话（对齐 Web `workspace/archiveAllSessions`）。
+   * Host 在任一成员仍有运行中工作时整体拒绝（`workspace/sessions-active`）且不写入，
+   * 界面据此列出活动会话并报告“未归档任何会话”；成功时只返回新增 id 集合供撤销。
+   */
+  async archiveWorkspaceSessions(workspaceId: string): Promise<ArchiveWorkspaceAttempt> {
+    const failed: ArchiveWorkspaceAttempt = {
+      status: 'failed', archivedSessionIds: [], newlyArchivedSessionIds: [], activeSessions: [], reason: ''
+    };
+    if (workspaceId.length === 0) {
+      failed.reason = 'workspace.no-id';
+      return failed;
+    }
+    if (!this.unaryReady) {
+      failed.reason = 'offline';
+      return failed;
+    }
+    const inner: Record<string, Object> = {};
+    inner['workspaceId'] = workspaceId;
+    const args: Object | undefined = argsFor(WORKSPACE_ARCHIVE_ALL_SESSIONS_ENDPOINT, inner as Object);
+    if (args === undefined) {
+      failed.reason = 'contract.missing';
+      return failed;
+    }
+    const host: number = this.hostRevision;
+    const archiveRevision = this.archiveRevision;
+    const result: RpcResult = await this.conn.call(WORKSPACE_ARCHIVE_ALL_SESSIONS_ENDPOINT, args);
+    if (host !== this.hostRevision) { failed.reason = 'offline'; return failed; }
+    if (!result.ok) {
+      const f = result.error;
+      const code: string = f === undefined ? 'unknown' : f.code;
+      this.record(`workspace/archiveAllSessions fail ${code}`);
+      if (code === 'workspace/sessions-active') {
+        const active: ArchiveActiveSession[] = archiveActiveSessions(f);
+        if (active.length > 0) {
+          return {
+            status: 'active', archivedSessionIds: [], newlyArchivedSessionIds: [], activeSessions: active, reason: ''
+          };
+        }
+      }
+      failed.reason = friendlyFailure(code, f === undefined ? '' : f.message);
+      return failed;
+    }
+    const archived = this.registrySessionIds(result.value, 'archivedSessionIds');
+    const newly = this.registrySessionIds(result.value, 'newlyArchivedSessionIds');
+    if (archived === undefined || newly === undefined) {
+      failed.reason = 'archive.failed';
+      return failed;
+    }
+    const archivedSet: Set<string> = new Set<string>(archived);
+    for (let i = 0; i < newly.length; i++) {
+      if (!archivedSet.has(newly[i])) {
+        failed.reason = 'archive.failed';
+        return failed;
+      }
+    }
+    if (this.archiveRevision === archiveRevision) { this.acceptArchiveSet(archived); }
+    this.record(`archive workspace ok ${newly.length}/${archived.length}`);
+    this.notify();
+    return {
+      status: 'archived', archivedSessionIds: archived, newlyArchivedSessionIds: newly, activeSessions: [], reason: ''
+    };
+  }
+
+  /**
    * 取消归档一个会话：请求 {sessionId}，回复完整归档集合。
    */
   async unarchiveSession(sessionId: string): Promise<ActionNotice> {
@@ -10517,12 +10581,54 @@ export interface ArchiveAttempt {
   reason: string;
 }
 
+/** 批量归档被拒时仍在运行的一个会话及其活动 */
+export interface ArchiveActiveSession {
+  sessionId: string;
+  activity: ArchiveActivityGroup[];
+}
+
+/**
+ * 归档整个工作区会话的尝试结果（`workspace/archiveAllSessions`）。
+ * status：`archived` 已归档（newlyArchivedSessionIds 为本次新增，用于限定撤销范围）；
+ * `active` 被 Host 以 workspace/sessions-active 整体拒绝（未写入任何一条）；
+ * `failed` 其它失败。
+ */
+export interface ArchiveWorkspaceAttempt {
+  status: string;
+  archivedSessionIds: string[];
+  newlyArchivedSessionIds: string[];
+  activeSessions: ArchiveActiveSession[];
+  reason: string;
+}
+
+/** 从 `{sessionId, activity}` 列表解析活动对象（批量归档被拒 details.sessions） */
+function archiveActiveSessions(failure: RemoteFailure | undefined): ArchiveActiveSession[] {
+  if (failure === undefined) { return []; }
+  const parsed: Object | undefined = parseJson(failure.details);
+  if (parsed === undefined) { return []; }
+  const sessions: Object[] | undefined = getArray(parsed, 'sessions');
+  if (sessions === undefined) { return []; }
+  const out: ArchiveActiveSession[] = [];
+  for (let i = 0; i < sessions.length; i++) {
+    const row: Object = sessions[i];
+    const sid: string = getString(row, 'sessionId') ?? '';
+    const activity: ArchiveActivityGroup[] = archiveActivityGroupsOf(getRecord(row, 'activity'));
+    if (sid.length > 0 && activity.length > 0) {
+      out.push({ sessionId: sid, activity: activity });
+    }
+  }
+  return out;
+}
+
 /** 从 workspace/session-active 的 details（JSON 字符串 `{sessionId, activity}`）提取活动清单 */
 function archiveActivityGroups(failure: RemoteFailure | undefined): ArchiveActivityGroup[] {
   if (failure === undefined) { return []; }
   const parsed: Object | undefined = parseJson(failure.details);
   if (parsed === undefined) { return []; }
-  const activity: Object | undefined = getRecord(parsed, 'activity');
+  return archiveActivityGroupsOf(getRecord(parsed, 'activity'));
+}
+
+function archiveActivityGroupsOf(activity: Object | undefined): ArchiveActivityGroup[] {
   if (activity === undefined) { return []; }
   const kind: string = getString(activity, 'kind') ?? '';
   if (kind.length === 0) { return []; }
