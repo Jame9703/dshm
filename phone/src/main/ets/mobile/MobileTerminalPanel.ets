@@ -6,7 +6,7 @@ import type { FilePreview } from 'appstate';
 import { MobileFileReader } from './MobileWorkspace';
 import { FrameCallback, curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
-import { actionButtonMaterial, immersiveMaterialSupported, localizedOr } from 'platform';
+import { actionButtonMaterial, dialogMaterial, immersiveMaterialSupported, localizedOr, openExternalUrl } from 'platform';
 import { Light, RADIUS_PILL, RADIUS_TILE, accentTint, dangerTint, neutralTint, neutralText } from './MobileTheme';
 import { AgentShell, AgentTerminalSource, MobileTerminalClient, MobileTerminalShell } from './MobileTerminalClient';
 import { terminalCleanup } from './MobileTerminalCleanup';
@@ -341,6 +341,26 @@ export struct MobileTerminalPanel {
       this.findPage?.text === page.text) {
       this.quoteOutput(tab, text, true);
     }
+  }
+
+  private confirmOutputLink(run: CommandRun): void {
+    const owner = this.activeTab();
+    const url = run.href;
+    if (!url || !owner || !this.alive || !this.runs.includes(run)) { return; }
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.chat_link_open_title'),
+      message: url,
+      systemMaterial: dialogMaterial(),
+      autoCancel: true,
+      buttons: [
+        { value: $r('app.string.chat_link_open_cancel'), action: (): void => {} },
+        { value: $r('app.string.chat_link_open_browser'), action: (): void => {
+          if (this.alive && owner === this.activeTab() && this.runs.includes(run)) {
+            openExternalUrl(url).catch((_err: Object): void => {});
+          }
+        } }
+      ]
+    });
   }
 
   private outputMenu(): EditMenuOptions {
@@ -2129,8 +2149,15 @@ export struct MobileTerminalPanel {
               Text() {
                 if (this.runs.length > 0) {
                   ForEach(this.runs, (run: CommandRun) => {
-                    Span(run.text).fontColor(runColor(run.color))
-                      .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+                    if (run.href) {
+                      Span(run.text).fontColor(Light.ACCENT)
+                        .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+                        .decoration({ type: TextDecorationType.Underline })
+                        .onClick((): void => { this.confirmOutputLink(run); })
+                    } else {
+                      Span(run.text).fontColor(runColor(run.color))
+                        .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+                    }
                   })
                 } else {
                   Span(this.transcript)

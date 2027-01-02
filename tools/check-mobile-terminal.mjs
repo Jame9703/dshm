@@ -14,7 +14,8 @@ const client = read(mobile + 'MobileTerminalClient.ets');
 const ansi = read(mobile + 'MobileAnsi.ets');
 const panel = read(mobile + 'MobileTerminalPanel.ets');
 const resources = JSON.parse(read('phone/src/main/resources/base/element/mobile_terminal.json')).string.concat(
-  JSON.parse(read('phone/src/main/resources/base/element/mobile_turn.json')).string.filter(row => row.name === 'chat_quote'));
+  JSON.parse(read('phone/src/main/resources/base/element/mobile_turn.json')).string.filter(row => row.name === 'chat_quote'),
+  JSON.parse(read('phone/src/main/resources/base/element/chat_activity.json')).string.filter(row => row.name.startsWith('chat_link_open_')));
 const table = read('dshcompat/src/main/ets/Endpoints.ets');
 const transport = read(connection + 'Connection.ets');
 const mux = read(connection + 'RemoteMux.ets');
@@ -1332,7 +1333,9 @@ async function verify(clientSource, muxSource) {
     h.write('\x1b[31mtle\x07T');
     h.write('\x1b]8;;https://x\x1b\\Link\x1b]8;;\x1b\\!');
     assert.equal(h.terminal.transcript(), '$ GTLink!');
-    expectRuns(h.terminal, [['$ ', 0, false], ['GTLink!', 32, false]], 'OSC ignored across chunks');
+    expectRuns(h.terminal, [['$ ', 0, false], ['GTLink!', 32, false]], 'OSC bytes excluded across chunks');
+    assert.equal(h.terminal.transcriptRuns().find(run => run.text === 'Link')?.href, 'https://x');
+    assert.ok(!h.terminal.transcriptRuns().at(-1).href);
     await h.terminal.stop();
   }
   {

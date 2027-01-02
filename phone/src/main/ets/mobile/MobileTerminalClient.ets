@@ -125,6 +125,7 @@ interface TerminalViewport {
 }
 
 interface TerminalInk {
+  href?: string;
   start: number;
   color: number;
   bold: boolean;
@@ -140,6 +141,8 @@ class MobileTerminalOutput {
   private savedColor: number = 0;
   private savedBold: boolean = false;
   private escape: number = 0;
+  private osc: boolean = false;
+  private href: string = '';
   private cursor: number = -1;
   private up: number = 0;
   private columns: number = 80;
@@ -229,10 +232,11 @@ class MobileTerminalOutput {
     this.dirty = false;
     while (this.ink.length && this.ink[this.ink.length - 1].start >= at) { this.ink.pop(); }
     const last = this.ink[this.ink.length - 1];
-    if ((last?.color ?? 0) === this.style.color && (last?.bold ?? false) === this.style.bold) { return; }
+    if ((last?.color ?? 0) === this.style.color && (last?.bold ?? false) === this.style.bold &&
+      (last?.href ?? '') === this.href) { return; }
     // Bound both retained metadata and the number of ArkUI spans on very colorful logs.
     if (this.ink.length >= 192) { this.ink.splice(0, 64); }
-    this.ink.push({ start: at, color: this.style.color, bold: this.style.bold });
+    this.ink.push({ start: at, href: this.href, color: this.style.color, bold: this.style.bold });
   }
 
   // Scan the combined text before splitting at ANSI style boundaries. Search,
@@ -249,19 +253,21 @@ class MobileTerminalOutput {
     const text = this.display();
     const runs: CommandRun[] = [];
     let start = 0;
+    let href = '';
     let color = 0;
     let bold = false;
     for (const boundary of this.ink) {
       if (boundary.start >= text.length) { break; }
       if (boundary.start > start) {
-        runs.push({ text: text.slice(start, boundary.start), color: color, bold: bold });
+        runs.push({ text: text.slice(start, boundary.start), href: href, color: color, bold: bold });
       }
       start = boundary.start;
+      href = boundary.href ?? '';
       color = boundary.color;
       bold = boundary.bold;
     }
-    if (start < text.length && (start || color || bold)) {
-      runs.push({ text: text.slice(start), color: color, bold: bold });
+    if (start < text.length && (start || color || bold || href)) {
+      runs.push({ text: text.slice(start), href: href, color: color, bold: bold });
     }
     this.cached = runs;
     return runs;
@@ -509,16 +515,18 @@ class MobileTerminalOutput {
     if (suffix) {
       let color = 0;
       let bold = false;
+      let href = '';
       for (const ink of this.ink) {
         if (ink.start <= end) {
           color = ink.color;
           bold = ink.bold;
+          href = ink.href ?? '';
         } else {
-          tail.push({ start: ink.start - end + start + size, color: ink.color, bold: ink.bold });
+          tail.push({ start: ink.start - end + start + size, href: ink.href, color: ink.color, bold: ink.bold });
         }
       }
-      if (color !== this.style.color || bold !== this.style.bold) {
-        tail.unshift({ start: start + size, color: color, bold: bold });
+      if (color !== this.style.color || bold !== this.style.bold || href !== this.href) {
+        tail.unshift({ start: start + size, href: href, color: color, bold: bold });
       }
     }
     this.mark(start);
@@ -669,6 +677,7 @@ class MobileTerminalOutput {
         this.params = '';
         if (ch === '7') screen.rememberCursor(text);
         if (ch === '8') text = screen.restoreCursor(text);
+        this.osc = ch === ']';
         this.escape = ch === '[' ? 2 : (ch === ']' || ch === 'P' || ch === '_' || ch === '^' ? 3 : 0);
       } else if (this.escape === 2) {
         if (code >= 64 && code <= 126) {
@@ -705,7 +714,28 @@ class MobileTerminalOutput {
           this.escape = 0;
         } else if (this.params.length <= 48) { this.params += ch; }
       } else if (this.escape === 3 || this.escape === 4) {
-        this.escape = code === 7 || (this.escape === 4 && ch === '\\') ? 0 : (code === 27 ? 4 : 3);
+        if (code === 7 || (this.escape === 4 && ch === '\\')) {
+          if (this.osc && this.params.startsWith('8;')) {
+            // Never append target bytes to the transcript or expose masked credentials.
+            const target = /^8;[^;\x00-\x1f]{0,128};(https?:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:[/?#][^\s\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]*)?)$/i.exec(this.params);
+            const href = target ? target[1] : '';
+            screen.href = href.length <= 2048 && maskedDisplay(href) === href ? href : '';
+            screen.dirty = true;
+          }
+          this.params = '';
+          this.osc = false;
+          this.escape = 0;
+        } else {
+          if (this.osc && code !== 27) {
+            if (this.params.length < 2180 && this.escape !== 4) {
+              this.params += ch;
+            } else {
+              if (this.params.startsWith('8;')) { screen.href = ''; screen.dirty = true; }
+              this.osc = false;
+            }
+          }
+          this.escape = code === 27 ? 4 : 3;
+        }
       } else if (code === 27) {
         this.escape = 1;
       } else if (ch === '\r') {
@@ -750,6 +780,7 @@ class MobileTerminalOutput {
     this.savedBold = false;
     this.cached = undefined;
     this.ink = [];
+    this.href = '';
     this.style = new AnsiStyle();
     this.cursor = -1;
     this.up = 0;

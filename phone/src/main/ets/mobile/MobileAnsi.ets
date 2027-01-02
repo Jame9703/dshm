@@ -1,6 +1,7 @@
 import { Light, isNativeDark } from './MobileTheme';
 
 export interface CommandRun {
+  href?: string;
   text: string;
   color: number;
   bold: boolean;

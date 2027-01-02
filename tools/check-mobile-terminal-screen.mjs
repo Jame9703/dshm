@@ -103,6 +103,19 @@ const tests = [
     const emoji = feed(Output, [String.fromCharCode(0xD83D), String.fromCharCode(0xDE00)]);
     assert.equal(emoji.display(), EMOJI);
   }],
+  ['OSC 8 URLs stay separate from text', ({ Output }) => {
+    const url = 'https://example.org/docs';
+    const linked = ESC + ']8;id=1;' + url + BEL + 'Read' + ESC + ']8;;' + BEL;
+    const out = feed(Output, [...('A' + linked + 'Z')]);
+    assert.equal(out.display(),'AReadZ');
+    assert.equal(styleAt(out, 1).href,url);
+    assert.ok(!styleAt(out, 5).href);
+    for (const invalid of ['file:///tmp/a', 'https://user@example.org/', 'javascript:alert(1)', url + 'x'.repeat(2049)]) {
+      const ignored = feed(Output,[linked.replace(url,invalid)]);
+      assert.equal(ignored.display(),'Read');
+      assert.ok(!ignored.runs().some(run=>run.href));
+    }
+  }],
   ['styles, SGR parameters and OSC stripping', ({ Output, AnsiStyle }) => {
     const out = feed(Output, ['a' + ESC + '[1;31mb' + ESC + '[0mc']);
     assert.equal(out.display(), 'abc');
