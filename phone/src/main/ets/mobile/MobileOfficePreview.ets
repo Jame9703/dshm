@@ -661,6 +661,14 @@ export struct MobileOfficePreview {
     }.width('100%')
   }
 
+  private noticeText(code: string): Resource {
+    if (code === 'picture-external') { return $r('app.string.mobile_office_notice_external'); }
+    if (code === 'picture-vector') { return $r('app.string.mobile_office_notice_vector'); }
+    if (code === 'picture-format') { return $r('app.string.mobile_office_notice_format'); }
+    if (code === 'picture-limit') { return $r('app.string.mobile_office_notice_limit'); }
+    return $r('app.string.mobile_office_notice_size');
+  }
+
   @Builder
   OcrProgress() {
     Row({ space: 8 }) {
@@ -731,6 +739,11 @@ export struct MobileOfficePreview {
               })
           }, (_picture: OfficePicture, index: number): string => String(index))
         }
+        if (block.notices) {
+          ForEach(block.notices, (code: string) => {
+            Text(this.noticeText(code)).fontSize(12).lineHeight(18).fontColor(Light.TEXT_SECONDARY)
+          }, (code: string): string => code)
+        }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (blockText(block)) {
         Text(this.selected.includes(index) ? '✓' : '').height(20).width(20)
@@ -760,6 +773,10 @@ export struct MobileOfficePreview {
         }
       } else {
         if (this.finding) { this.FindBar() }
+        if (this.legacy) {
+          Text($r('app.string.mobile_office_legacy_images')).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+            .padding({ left: 12, right: 12 })
+        }
         List({ space: 4, scroller: this.scroller, initialIndex: this.initialRow }) {
           LazyForEach(this.source, (block: OfficeBlock, index: number) => {
             ListItem() { this.Block(block, index) }

@@ -84,10 +84,26 @@ async function verify(code) {
     assert.equal((await officeBlocks(null,false))[5].pictures,undefined);
   }
   assert.equal(reads.length,1);
+  parts[rels] = relations('media/test.png');
+  parts[rels]._elements[0]._attributes.TargetMode = 'External';
+  const linked = (await officeBlocks(null,false))[5];
+  assert.equal(linked.pictures,undefined);
+  assert.ok(linked.notices?.includes('picture-external'),'external links are flagged');
+  assert.equal(reads.length,1,'external images are never read');
+  for (const [file,code] of [['pic.emf','picture-vector'],['pic.wmf','picture-vector'],['pic.svg','picture-vector'],
+    ['pic.gif','picture-format'],['pic.webp','picture-format']]) {
+    parts['word/media/'+file] = Buffer.from('not-an-image');
+    parts[rels] = relations('media/'+file);
+    const blocked = structuredClone((await officeBlocks(null,false))[5]);
+    assert.equal(blocked.pictures,undefined,file);
+    assert.ok(blocked.notices?.includes(code),file+' should report '+code);
+    assert.equal(reads.length,1,'unsupported '+file+' is not read');
+  }
   parts[rels] = relations('/word/media/test.png');
   parts['word/media/test.png'] = png.subarray(0,20);
   const broken = await officeBlocks(null,false);
   assert.equal(broken[5].pictures,undefined);
+  assert.ok(broken[5].notices?.includes('picture-size'),'broken or oversized images report degradation');
   assert.equal(broken[6].text,'after');
   parts['ppt/slides/three.xml']._elements[0]._elements[0]._elements.push(picture);
   parts['ppt/slides/_rels/three.xml.rels'] = relations('../media/test.png');
@@ -103,11 +119,14 @@ async function verify(code) {
   const oversize = Buffer.from(png);
   oversize.writeUInt32BE(8192,16);
   parts['word/media/test.png'] = oversize;
-  assert.equal((await officeBlocks(null,false))[5].pictures,undefined);
+  const oversized = (await officeBlocks(null,false))[5];
+  assert.equal(oversized.pictures,undefined);
+  assert.ok(oversized.notices?.includes('picture-size'),'oversized images report degradation');
   parts['word/media/test.png'] = png;
   for (let i=0;i<90;i++) body.push(node('w:p',{},node('w:r',{},drawing)));
   const repeated = await officeBlocks(null,false);
   assert.equal(repeated.filter(block=>block.pictures).length,64);
+  assert.ok(repeated.some(block=>block.notices?.includes('picture-limit')),'picture reference cap is visible');
   assert.equal(reads.filter(path=>path==='word/media/test.png').length,4,'reuse repeated embeds');
   parts = structuredClone(files);
   const point = (idx, value) => node('c:pt',{idx:String(idx)},node('c:v',{}, {_text:value}));
@@ -342,6 +361,10 @@ function wiring(view) {
   }
   assert.match(view, /Button\(\$r\('app\.string\.mobile_office_include_pictures'\)\)/);
   assert.match(view, /if \(this\.ocrBusy\) \{ this\.OcrProgress\(\) \}/);
+  for (const token of ['noticeText(', 'block.notices', 'mobile_office_notice_external',
+    'mobile_office_notice_vector', 'mobile_office_notice_size', 'mobile_office_legacy_images']) {
+    assert.ok(view.includes(token), 'missing office degradation notice: ' + token);
+  }
   assert.ok(workspace.includes("this.picturePage !== 'officeOcr'") && workspace.includes('this.insertIllustrationText?.(text)'));
   assert.doesNotMatch(view,/sendDraft|openLink|console\.|hilog/);
 }

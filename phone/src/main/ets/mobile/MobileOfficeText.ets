@@ -23,6 +23,7 @@ export interface OfficeBlock {
   text: string;
   number: number;
   columns?: string[];
+  notices?: string[];
 }
 
 function wordAttribute(node: Object, name: string): string {
@@ -367,6 +368,14 @@ class Blocks {
     this.groups.push({ block: this.values[this.values.length - 1], ids: ids, part: part });
   }
 
+  private addNotice(block: OfficeBlock, code: string): void {
+    const list: string[] = block.notices ?? [];
+    if (!list.includes(code)) {
+      list.push(code);
+      block.notices = list;
+    }
+  }
+
   private async relationships(archive: OfficeArchive, part: string): Promise<Map<string, string>> {
     const targets = new Map<string, string>();
     const split = part.lastIndexOf('/') + 1;
@@ -375,11 +384,12 @@ class Blocks {
     const rels = await archive.part(path, 'Relationships');
     for (const rel of children(rels, 'Relationship')) {
       const mode = attribute(rel, 'TargetMode');
-      if (mode && mode !== 'Internal') { continue; }
+      const external = !!(mode && mode !== 'Internal');
       const target = attribute(rel, 'Target');
       const word = part.startsWith('word/');
       const root = word ? 'word/' : 'ppt/';
       if (attribute(rel, 'Type').endsWith('/chart')) {
+        if (external) { continue; }
         const link = attribute(rel, 'Id');
         const local = word ? 'charts/' : '../charts/';
         const file = target.startsWith('/' + root + 'charts/') ? target.slice(root.length + 8) :
@@ -390,12 +400,18 @@ class Blocks {
         continue;
       }
       if (!attribute(rel, 'Type').endsWith('/image')) { continue; }
+      const id = attribute(rel, 'Id');
+      if (!id) { continue; }
+      if (external) {
+        // 外链图片只记录降级标记，绝不读取或联网。
+        targets.set(id, '#external');
+        continue;
+      }
       const relative = word ? 'media/' : '../media/';
       const prefix = '/' + root + 'media/';
       const name = target.startsWith(prefix) ? target.slice(prefix.length) :
         (target.startsWith(relative) ? target.slice(relative.length) : '');
-      const id = attribute(rel, 'Id');
-      if (id && /^[^\\/:?%#\x00-\x1f]+\.(png|jpe?g)$/i.test(name)) {
+      if (/^[^\\/:?%#\x00-\x1f]+\.(png|jpe?g|emf|wmf|emz|wmz|svg|gif|bmp|tiff?|webp)$/i.test(name)) {
         targets.set(id, root + 'media/' + name);
       }
     }
@@ -420,8 +436,12 @@ class Blocks {
       const pictures: OfficePicture[] = [];
       for (const id of group.ids) {
         const path = paths.get(id);
-        if (!path || !archive.has(path)) { continue; }
+        if (!path || (path !== '#external' && !archive.has(path))) { continue; }
         if (taskpool.Task.isCanceled()) { throw new Error('limit'); }
+        if (path === '#external') {
+          if (includePictures) { this.addNotice(group.block, 'picture-external'); }
+          continue;
+        }
         if (id.startsWith('#chart:') && path.endsWith('.xml')) {
           if (++chartCount > 32) { continue; }
           try {
@@ -435,21 +455,40 @@ class Blocks {
           } catch (_err) { /* Ignore unusable caches, preserve the surrounding document. */ }
           continue;
         }
-        if (!includePictures || remaining <= 0 || ++this.attempts > 64) { continue; }
+        if (!includePictures) { continue; }
+        const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+        if (extension !== 'png' && extension !== 'jpg' && extension !== 'jpeg') {
+          const vector = ['emf', 'wmf', 'emz', 'wmz', 'svg'].includes(extension);
+          this.addNotice(group.block, vector ? 'picture-vector' : 'picture-format');
+          continue;
+        }
+        if (remaining <= 0 || ++this.attempts > 64) {
+          this.addNotice(group.block, 'picture-limit');
+          continue;
+        }
         try {
           let picture = cache.get(path);
           if (!picture) {
             const bytes = await archive.picture(path);
-            if (!bytes || bytes.length > remaining) { continue; }
-            const png = /\.png$/i.test(path);
+            if (!bytes || bytes.length > remaining) {
+              this.addNotice(group.block, bytes ? 'picture-limit' : 'picture-size');
+              continue;
+            }
+            const png = extension === 'png';
             const ratio = embeddedImageRatio(bytes, png);
-            if (!ratio) { continue; }
+            if (!ratio) {
+              this.addNotice(group.block, 'picture-size');
+              continue;
+            }
             const data = new util.Base64Helper().encodeToStringSync(bytes);
             picture = { source: (png ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + data, ratio: ratio };
             cache.set(path, picture);
           }
           const size = picture.source.length;
-          if (size > remaining) { continue; }
+          if (size > remaining) {
+            this.addNotice(group.block, 'picture-limit');
+            continue;
+          }
           remaining -= size;
           pictures.push(picture);
         } catch (_err) { /* A broken picture must not hide adjacent text. */ }
