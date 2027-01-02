@@ -93,7 +93,7 @@
 ## 六、模型、权限和偏好设置
 
 - [ ] **C01 · P1 · 部分｜已配置提供方管理**　原生支持新增、查看、凭据写入和清除、重试策略。Web `ProviderEditor` 与 `ModelsSection` 可修改已存在的提供方、删除配置。补名称、接口协议、端点修改和删除确认，明确是否影响共享密钥。　【已对齐 2027-01-02：提供方列表点击进入编辑表单（名称/协议/端点逐字段写、路由ID与模型清单不改、密钥留空保留原值），删除前确认并说明独占/共享密钥均不随路由清除；PiAiProviders 新增编辑校验、共享密钥识别与删除文案纯函数，新增 tools/check-mobile-provider-edit.mjs（含8项变异自检）；已跑 check-mobile-code-syntax、check-layout-fixtures、check-local-model-removed、check-mobile-sheet-height、check-mobile-retry-policy、neg-test-piai、check-mobile-provider-edit；待真机验收】
-- [ ] **C02 · P1 · 部分｜提供方下的模型清单**　Web `ModelListEditor`、`ModelInputTypes`、`ModelReasoningEfforts` 可管理声明。手机已有模型选择和强度滑杆，仍需补列表内增删、显示名、支持的输入类型与可用强度设置。验证保存后附件能力及档位即时更新。
+- [ ] **C02 · P1 · 部分｜提供方下的模型清单**　Web `ModelListEditor`、`ModelInputTypes`、`ModelReasoningEfforts` 可管理声明。手机已有模型选择和强度滑杆，仍需补列表内增删、显示名、支持的输入类型与可用强度设置。验证保存后附件能力及档位即时更新。　【已对齐 2027-01-02：编辑提供方时可在清单内增删模型、改显示名、切换输入类型（文字/图片，最后一个不可取消，可恢复继承）、声明可用推理强度（开启/增删档位/改档/改线协议取值，Gemini 固定档位限制），写回保留未识别字段且仅清单变化才整值写 models，保存后刷新设置与静态能力声明；新增 PiAiProviders 纯函数与 schema 档位读取、SessionHub 快照 piAiReasoningLevels、tools/check-mobile-model-declaration.mjs（11项变异自检）；已跑 check-mobile-code-syntax、check-layout-fixtures、check-local-model-removed、check-mobile-provider-edit、check-mobile-model-declaration；待真机验收】
 - [ ] **C03 · P1 · 缺入口｜子智能体模型策略**　原生有层数和并发数，未见 `SubagentModelSelectionFields` 对应的允许自主选模型、候选白名单和默认模型。用真实委派分别验证继承、指定和无权路由。
 - [ ] **C04 · P1 · 缺入口｜网页搜索与获取设置**　Web `WebSearchCard` 涉及 `web`、`web-deepseek-api`、`web-search-deepseek`。原生能展示来源，尚缺等价的搜索与获取提供方、结果数量、密钥引用和兼容端点配置。保存后用真实搜索与网页获取分别验证。
 - [ ] **C05 · P2 · 部分｜朗读服务选项**　原生有朗读和停止。对照 `ReadAloudSettings` 与 DSHM 端侧朗读扩展，核对音色、试听、语言、不可用状态与偏好存储。系统语音与云语音需明确区分，未经授权不做收音或外放测试。

@@ -105,15 +105,17 @@ function verifyShell(text) {
   for (const item of need) {
     assert.ok(text.includes(item), '缺少接线：' + item);
   }
-  // 编辑保存不得整段覆盖 models（模型清单由清单编辑器维护）
+  // 编辑保存只在模型清单确实变化时才写 models（未变不整段覆盖）
   const editBody = text.slice(text.indexOf('private async submitEditModel'), text.indexOf('private confirmDeleteProvider'));
   assert.ok(editBody.length > 0);
-  assert.ok(!editBody.includes("piAiModelsPath") && !editBody.includes("'models'"), '编辑表单不得写 models');
+  assert.ok(editBody.includes('modelsDiffer(before.models, this.addModelModels)'));
+  assert.ok(editBody.includes("piAiModelsPath(route)"));
+  assert.ok(editBody.indexOf('if (modelsChanged)') > 0);
   // 新建分支保持在 submitAddModel 内：有编辑路由时先转编辑保存
   const addBody = text.slice(text.indexOf('private async submitAddModel'), text.indexOf('private async submitAddModel') + 700);
   assert.ok(addBody.includes('if (this.addModelEditing.length > 0) {\n      await this.submitEditModel();\n      return;\n    }'));
-  // 编辑入口打开时先清空上一次编辑路由；新建入口重置编辑态
-  assert.ok(text.includes("this.addModelEditing = '';\n    this.addModelRoute = '';"));
+  // 编辑入口打开时清空上一次编辑路由；新建入口重置编辑态
+  assert.ok(text.includes("this.addModelEditing = '';\n    this.addModelModels = [];\n    this.addModelRoute = '';"));
 }
 
 verify(source);
@@ -125,7 +127,7 @@ if (process.argv.includes('--self-test')) {
   const mutations = [
     ['if (all[i].route === route) {\n      continue;\n    }', ''],
     ['text += `\\n密钥 ${keyRef} 同时被 ${shared.join(\'、\')} 引用：删除提供方不会清除这把共享密钥，其他提供方继续可用。`;', ''],
-    ['models.push({ id: row.id, name: row.name, contextWindow: row.contextWindow, maxTokens: row.maxTokens });', 'models.push(row);'],
+    ['models.push(cloneModelRow(view.models[i]));', 'models.push(view.models[i]);'],
     ['if (before.api !== after.api) {\n    return checkProtocol(after.api, choices);\n  }', ''],
     ['if (before.baseURL !== after.baseURL.trim()) {\n    const url: PiAiFieldCheck = checkBaseURL(after.baseURL);', 'if (false) {\n    const url: PiAiFieldCheck = checkBaseURL(after.baseURL);'],
     ['return before.apiKeyEnv.length > 0 ? before.apiKeyEnv : deriveKeyRef(before.route);', 'return deriveKeyRef(before.route);']
@@ -137,7 +139,7 @@ if (process.argv.includes('--self-test')) {
   }
   for (const [before, after] of [
     ['this.hub.unsetSettingPath(PIAI_SETTINGS_NS, piAiRoutePath(route))', 'this.hub.unsetSettingPath(PIAI_SETTINGS_NS, [])'],
-    ["this.addModelEditing = '';\n    this.addModelRoute = '';", "this.addModelRoute = '';"]
+    ["this.addModelEditing = '';\n    this.addModelModels = [];\n    this.addModelRoute = '';", "this.addModelModels = [];\n    this.addModelRoute = '';"]
   ]) {
     const mutated = shell.replace(before, after);
     assert.notEqual(mutated, shell, '变异失效 ' + before);

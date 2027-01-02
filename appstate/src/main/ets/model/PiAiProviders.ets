@@ -36,12 +36,26 @@
  * 不按下标写（下标写对数组语义是错的）。
  */
 
+/** 一条模型声明里可用推理强度的一行：档位 + 该档位发送的线协议取值（`isNull` 表示 JSON null，仅 `off` 合法）。 */
+export interface PiAiEffortEntry {
+  level: string;
+  wire: string;
+  isNull: boolean;
+}
+
 /** 一个 pi-ai 路由的模型行（官方每行可编辑 id / 显示名 / 上下文窗口 / 最大输出） */
 export interface PiAiModelRow {
   id: string;
   name: string;
   contextWindow: number;
   maxTokens: number;
+  /** 声明的输入类型（`text` / `image`）；缺省或空数组表示沿用模型目录默认（C02）。 */
+  input?: string[];
+  /** 声明的可用推理强度（按存储顺序）；缺省表示继承目录，`effortsBroken` 表示原值不可用（null/非对象）。 */
+  efforts?: PiAiEffortEntry[];
+  effortsBroken?: boolean;
+  /** 行里未识别的其它字段：原样写回，编辑不丢配置。 */
+  extra?: Record<string, Object>;
 }
 
 /** 一个 pi-ai 路由的完整可编辑视图 */
@@ -233,12 +247,106 @@ export function projectPiAiModels(models: Object | undefined): PiAiModelRow[] {
     if (!isRec(row)) {
       continue;
     }
+    const input: string[] = rawInputOf(row);
+    const effortsValue: Object | undefined = recOf(row, 'reasoningEfforts');
+    let efforts: PiAiEffortEntry[] | undefined = undefined;
+    let effortsBroken: boolean = false;
+    if (effortsValue === undefined) {
+      efforts = undefined;
+    } else if (typeof effortsValue === 'boolean') {
+      if (effortsValue === false) {
+        efforts = undefined;
+      } else {
+        effortsBroken = true;
+      }
+    } else if (effortsValue === null || !isRec(effortsValue) || Array.isArray(effortsValue)) {
+      effortsBroken = true;
+    } else {
+      efforts = effortEntriesOf(effortsValue);
+    }
     out.push({
       id: strOf(row, 'id'),
       name: strOf(row, 'name'),
       contextWindow: numOf(row, 'contextWindow'),
       maxTokens: numOf(row, 'maxTokens'),
+      input: input,
+      efforts: efforts,
+      effortsBroken: effortsBroken,
+      extra: extraModelFields(row)
     });
+  }
+  return out;
+}
+
+const MODEL_KNOWN_FIELDS: string[] = ['id', 'name', 'contextWindow', 'maxTokens', 'input', 'reasoningEfforts'];
+
+/** 深拷贝 JSON 形状的值（数组/普通对象递归；标量原样返回），用于隔离模型行里未识别字段。 */
+function cloneJsonValue(value: Object): Object {
+  if (Array.isArray(value)) {
+    const out: Object[] = [];
+    for (let i = 0; i < value.length; i++) {
+      out.push(cloneJsonValue(value[i] as Object));
+    }
+    return out;
+  }
+  if (value !== null && typeof value === 'object') {
+    const source: Record<string, Object> = value as Record<string, Object>;
+    const out: Record<string, Object> = {};
+    const keys: string[] = Object.keys(source);
+    for (let k = 0; k < keys.length; k++) {
+      out[keys[k]] = cloneJsonValue(source[keys[k]]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** 行内未识别的字段（原样保留，写回时先铺这些键，已知字段再覆盖）。 */
+function extraModelFields(row: Object): Record<string, Object> {
+  const out: Record<string, Object> = {};
+  const source: Record<string, Object> = row as Record<string, Object>;
+  const keys: string[] = Object.keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key: string = keys[i];
+    if (MODEL_KNOWN_FIELDS.indexOf(key) < 0) {
+      out[key] = source[key];
+    }
+  }
+  return out;
+}
+
+/** 只收 pi-ai 认识的输入类型（text / image），保持声明顺序并去重。 */
+function rawInputOf(row: Object): string[] {
+  const out: string[] = [];
+  const value: Object | undefined = recOf(row, 'input');
+  if (!Array.isArray(value)) {
+    return out;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const item: Object = value[i] as Object;
+    if (typeof item === 'string' && PI_AI_MODALITIES.indexOf(item) >= 0 && out.indexOf(item) < 0) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/** 把一个对象形状的 `reasoningEfforts` 按存储顺序投影为档位行。 */
+function effortEntriesOf(value: Object): PiAiEffortEntry[] {
+  const out: PiAiEffortEntry[] = [];
+  const source: Record<string, Object> = value as Record<string, Object>;
+  const keys: string[] = Object.keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const level: string = keys[i];
+    const raw: Object = source[level];
+    if (raw === null) {
+      out.push({ level: level, wire: '', isNull: true });
+    } else if (typeof raw === 'string') {
+      out.push({ level: level, wire: raw, isNull: false });
+    } else {
+      // 非字符串值适配器不接受：保留成空取值，校验会拒绝并提示修复
+      out.push({ level: level, wire: '', isNull: false });
+    }
   }
   return out;
 }
@@ -439,6 +547,15 @@ export function modelsPayload(models: PiAiModelRow[]): Object[] {
   for (let i = 0; i < models.length; i++) {
     const row: PiAiModelRow = models[i];
     const item: Record<string, Object> = {};
+    const extra: Record<string, Object> | undefined = row.extra;
+    if (extra !== undefined) {
+      const extraKeys: string[] = Object.keys(extra);
+      for (let k = 0; k < extraKeys.length; k++) {
+        if (MODEL_KNOWN_FIELDS.indexOf(extraKeys[k]) < 0) {
+          item[extraKeys[k]] = extra[extraKeys[k]];
+        }
+      }
+    }
     item['id'] = row.id.trim();
     const name: string = row.name.trim();
     if (name.length > 0) {
@@ -450,6 +567,14 @@ export function modelsPayload(models: PiAiModelRow[]): Object[] {
     if (row.maxTokens > 0) {
       item['maxTokens'] = row.maxTokens;
     }
+    if (row.input !== undefined && row.input.length > 0) {
+      item['input'] = row.input.slice();
+    }
+    if (row.effortsBroken === true) {
+      item['reasoningEfforts'] = null;
+    } else if (row.efforts !== undefined && row.efforts.length > 0) {
+      item['reasoningEfforts'] = effortsPayload(row.efforts);
+    }
     out.push(item);
   }
   return out;
@@ -457,7 +582,8 @@ export function modelsPayload(models: PiAiModelRow[]): Object[] {
 
 /** 空模型行（界面上「加一行模型」用的初值） */
 export function emptyModelRow(): PiAiModelRow {
-  return { id: '', name: '', contextWindow: 0, maxTokens: 0 };
+  return { id: '', name: '', contextWindow: 0, maxTokens: 0, input: [], efforts: undefined,
+    effortsBroken: false, extra: {} };
 }
 
 /** 新建路由表单的初值 */
@@ -566,8 +692,7 @@ export function deleteProviderConfirm(view: PiAiProviderView, all: PiAiProviderV
 export function cloneProviderView(view: PiAiProviderView): PiAiProviderView {
   const models: PiAiModelRow[] = [];
   for (let i = 0; i < view.models.length; i++) {
-    const row: PiAiModelRow = view.models[i];
-    models.push({ id: row.id, name: row.name, contextWindow: row.contextWindow, maxTokens: row.maxTokens });
+    models.push(cloneModelRow(view.models[i]));
   }
   return {
     route: view.route,
@@ -576,6 +701,39 @@ export function cloneProviderView(view: PiAiProviderView): PiAiProviderView {
     api: view.api,
     apiKeyEnv: view.apiKeyEnv,
     models: models
+  };
+}
+
+/** 拷贝一行模型声明（数组与未识别字段也复制，避免表单编辑回写快照）。 */
+export function cloneModelRow(row: PiAiModelRow): PiAiModelRow {
+  let input: string[] | undefined = undefined;
+  if (row.input !== undefined) {
+    input = row.input.slice();
+  }
+  let efforts: PiAiEffortEntry[] | undefined = undefined;
+  if (row.efforts !== undefined) {
+    efforts = [];
+    for (let i = 0; i < row.efforts.length; i++) {
+      efforts.push({ level: row.efforts[i].level, wire: row.efforts[i].wire, isNull: row.efforts[i].isNull });
+    }
+  }
+  let extra: Record<string, Object> | undefined = undefined;
+  if (row.extra !== undefined) {
+    extra = {};
+    const keys: string[] = Object.keys(row.extra);
+    for (let k = 0; k < keys.length; k++) {
+      extra[keys[k]] = cloneJsonValue(row.extra[keys[k]]);
+    }
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    contextWindow: row.contextWindow,
+    maxTokens: row.maxTokens,
+    input: input,
+    efforts: efforts,
+    effortsBroken: row.effortsBroken === true,
+    extra: extra
   };
 }
 
@@ -602,4 +760,415 @@ export function checkProviderEdit(before: PiAiProviderView, after: PiAiProviderV
 /** 编辑已有路由时的密钥引用：沿用 profile 原值；首次写入密钥时用官方派生名。 */
 export function editKeyRef(before: PiAiProviderView): string {
   return before.apiKeyEnv.length > 0 ? before.apiKeyEnv : deriveKeyRef(before.route);
+}
+
+// ── 提供方下的模型清单（C02：增删、显示名、输入类型、可用推理强度）──────────────
+
+/** pi-ai 模型可声明的请求模态（与适配器 MODALITIES 同集合、同顺序）。 */
+export const PI_AI_MODALITIES: string[] = ['text', 'image'];
+
+/** 模型输入类型的界面文案。 */
+export function modalityLabel(modality: string): string {
+  if (modality === 'text') {
+    return '文字';
+  }
+  if (modality === 'image') {
+    return '图片';
+  }
+  return modality;
+}
+
+/**
+ * 模型实际生效的输入类型：行内声明优先；未声明（空）沿用 fallback（目录/提供方默认）；都没有按文字处理。
+ */
+export function effectiveModelInput(row: PiAiModelRow, fallback: string[]): string[] {
+  if (row.input !== undefined && row.input.length > 0) {
+    return row.input.slice();
+  }
+  if (fallback.length > 0) {
+    return fallback.slice();
+  }
+  return ['text'];
+}
+
+/** 模型输入类型摘要（列表与说明行用）。 */
+export function modelInputSummary(row: PiAiModelRow, fallback: string[]): string {
+  const input: string[] = effectiveModelInput(row, fallback);
+  const labels: string[] = [];
+  for (let i = 0; i < input.length; i++) {
+    labels.push(modalityLabel(input[i]));
+  }
+  return `${labels.join('、')}${row.input !== undefined && row.input.length > 0 ? '' : '（继承）'}`;
+}
+
+/**
+ * 切换某个输入类型，返回新行（不原地改）。
+ *
+ * 起点是**生效值**（已声明优先，未声明按 fallback / 默认文字），与界面显示的选中态一致；
+ * 不能把最后一个已选类型也取消掉：模型至少要接受一种输入；全部取消时退回未声明（继承默认）。
+ * 写法与官方 ModelInputTypes 一致：`text`/`image` 固定顺序，未选不写。
+ */
+export function withModelInput(row: PiAiModelRow, modality: string, on: boolean, fallback: string[]): PiAiModelRow {
+  if (PI_AI_MODALITIES.indexOf(modality) < 0) {
+    return cloneModelRow(row);
+  }
+  const current: string[] = effectiveModelInput(row, fallback);
+  const next: string[] = [];
+  for (let i = 0; i < PI_AI_MODALITIES.length; i++) {
+    const item: string = PI_AI_MODALITIES[i];
+    const selected: boolean = item === modality ? on : current.indexOf(item) >= 0;
+    if (selected) {
+      next.push(item);
+    }
+  }
+  const out: PiAiModelRow = cloneModelRow(row);
+  out.input = next;
+  return out;
+}
+
+/** 清除行内输入类型声明，恢复继承默认。 */
+export function withModelInputInherited(row: PiAiModelRow): PiAiModelRow {
+  const out: PiAiModelRow = cloneModelRow(row);
+  out.input = [];
+  return out;
+}
+
+/** 某档位的默认线协议取值：`off` 为 null（名称空串 + isNull），其余以档位名本身发送。 */
+export function defaultEffortEntry(level: string): PiAiEffortEntry {
+  return { level: level, wire: level === 'off' ? '' : level, isNull: level === 'off' };
+}
+
+/** 推理档位的中文显示名（档位标识符本身仍是写入值）。 */
+export function effortLevelLabel(level: string): string {
+  if (level === 'off') { return '关闭'; }
+  if (level === 'minimal') { return '极低'; }
+  if (level === 'low') { return '低'; }
+  if (level === 'medium') { return '中'; }
+  if (level === 'high') { return '高'; }
+  if (level === 'xhigh') { return '很高'; }
+  if (level === 'max') { return '最高'; }
+  return level;
+}
+
+/** 开启推理时默认声明的档位：low/medium/high 中协议接受的（与官方 INITIAL_LEVELS 一致）。 */
+export function initialModelEfforts(levels: string[]): PiAiEffortEntry[] {
+  const out: PiAiEffortEntry[] = [];
+  const seeds: string[] = ['low', 'medium', 'high'];
+  for (let i = 0; i < seeds.length; i++) {
+    if (levels.indexOf(seeds[i]) >= 0) {
+      out.push(defaultEffortEntry(seeds[i]));
+    }
+  }
+  return out;
+}
+
+/** 写入载荷里的 `reasoningEfforts` 对象（按声明顺序；`isNull` 写 JSON null，仅 `off` 合法）。 */
+export function effortsPayload(entries: PiAiEffortEntry[]): Object {
+  const out: Record<string, Object | null> = {};
+  for (let i = 0; i < entries.length; i++) {
+    const entry: PiAiEffortEntry = entries[i];
+    out[entry.level] = entry.isNull ? null : entry.wire;
+  }
+  return out as Object;
+}
+
+/** 当前行是否声明了推理强度（开关打开）。`effortsBroken` 时也算已存在，界面需要显式修复。 */
+export function modelReasoningOn(row: PiAiModelRow): boolean {
+  return row.efforts !== undefined || row.effortsBroken === true;
+}
+
+/** 开关推理：开 → 默认档位；关 → 删除声明（恢复继承）。同时修复损坏值。 */
+export function withModelReasoning(row: PiAiModelRow, on: boolean, levels: string[]): PiAiModelRow {
+  const out: PiAiModelRow = cloneModelRow(row);
+  out.effortsBroken = false;
+  if (on) {
+    const existing: PiAiEffortEntry[] | undefined = row.efforts;
+    if (existing !== undefined && existing.length > 0 && row.effortsBroken !== true) {
+      out.efforts = existing.slice();
+    } else {
+      out.efforts = initialModelEfforts(levels);
+    }
+  } else {
+    out.efforts = undefined;
+  }
+  return out;
+}
+
+/** 还能新增哪些档位（schema 顺序中尚未出现的）。 */
+export function unusedEffortLevels(row: PiAiModelRow, levels: string[]): string[] {
+  const used: string[] = effortLevelsOf(row);
+  const out: string[] = [];
+  for (let i = 0; i < levels.length; i++) {
+    if (used.indexOf(levels[i]) < 0) {
+      out.push(levels[i]);
+    }
+  }
+  return out;
+}
+
+function effortLevelsOf(row: PiAiModelRow): string[] {
+  const out: string[] = [];
+  if (row.efforts === undefined) {
+    return out;
+  }
+  for (let i = 0; i < row.efforts.length; i++) {
+    out.push(row.efforts[i].level);
+  }
+  return out;
+}
+
+/** 新增一档：从当前最高档之后找下一个未用档位；都在前面就取第一个未用的（与官方 addLevel 一致）。 */
+export function addModelEffort(row: PiAiModelRow, levels: string[]): PiAiModelRow {
+  const out: PiAiModelRow = cloneModelRow(row);
+  const used: string[] = effortLevelsOf(row);
+  let highest: number = -1;
+  for (let i = 0; i < used.length; i++) {
+    const at: number = levels.indexOf(used[i]);
+    if (at > highest) {
+      highest = at;
+    }
+  }
+  let chosen: string = '';
+  for (let i = 0; i < levels.length; i++) {
+    if (i > highest && used.indexOf(levels[i]) < 0) {
+      chosen = levels[i];
+      break;
+    }
+  }
+  if (chosen.length === 0) {
+    for (let i = 0; i < levels.length; i++) {
+      if (used.indexOf(levels[i]) < 0) {
+        chosen = levels[i];
+        break;
+      }
+    }
+  }
+  if (chosen.length === 0) {
+    return out;
+  }
+  const entries: PiAiEffortEntry[] = row.effortsBroken === true || row.efforts === undefined ? [] : row.efforts.slice();
+  entries.push(defaultEffortEntry(chosen));
+  out.efforts = entries;
+  out.effortsBroken = false;
+  return out;
+}
+
+/** 删除某一档。删空后仍保留空声明（校验会要求至少一个思考档位或关闭开关）。 */
+export function removeModelEffortAt(row: PiAiModelRow, index: number): PiAiModelRow {
+  const out: PiAiModelRow = cloneModelRow(row);
+  if (row.efforts === undefined || index < 0 || index >= row.efforts.length) {
+    return out;
+  }
+  const entries: PiAiEffortEntry[] = [];
+  for (let i = 0; i < row.efforts.length; i++) {
+    if (i !== index) {
+      entries.push(row.efforts[i]);
+    }
+  }
+  out.efforts = entries;
+  out.effortsBroken = false;
+  return out;
+}
+
+/**
+ * 改某一行的档位。跨思考档位且原取值是自定义拼写时保留原取值；跨到/离开 Off 或协议只接受固定档位时重置。
+ */
+export function changeModelEffortLevel(row: PiAiModelRow, index: number, to: string, levelsOnly: boolean): PiAiModelRow {
+  const out: PiAiModelRow = cloneModelRow(row);
+  if (row.efforts === undefined || index < 0 || index >= row.efforts.length) {
+    return out;
+  }
+  const from: PiAiEffortEntry = row.efforts[index];
+  const carried: boolean = !levelsOnly && !from.isNull && from.wire.length > 0 && from.wire !== from.level
+    && from.level !== 'off' && to !== 'off';
+  const entries: PiAiEffortEntry[] = [];
+  for (let i = 0; i < row.efforts.length; i++) {
+    if (i === index) {
+      const replacement: PiAiEffortEntry = carried
+        ? { level: to, wire: from.wire, isNull: false } : defaultEffortEntry(to);
+      entries.push(replacement);
+    } else {
+      entries.push(row.efforts[i]);
+    }
+  }
+  out.efforts = entries;
+  return out;
+}
+
+/** 改某一档的线协议取值：空文本回到该档默认（Off 回到 null）。 */
+export function editModelEffortWire(row: PiAiModelRow, index: number, text: string): PiAiModelRow {
+  const out: PiAiModelRow = cloneModelRow(row);
+  if (row.efforts === undefined || index < 0 || index >= row.efforts.length) {
+    return out;
+  }
+  const trimmed: string = text.trim();
+  const entries: PiAiEffortEntry[] = [];
+  for (let i = 0; i < row.efforts.length; i++) {
+    if (i === index) {
+      const level: string = row.efforts[i].level;
+      entries.push(trimmed.length === 0 ? defaultEffortEntry(level)
+        : { level: level, wire: trimmed, isNull: false });
+    } else {
+      entries.push(row.efforts[i]);
+    }
+  }
+  out.efforts = entries;
+  return out;
+}
+
+/** 校验失败：第几行（0 起）与原因码（level/levels-only/value-required/needs-level/empty/broken）。 */
+export interface PiAiEffortFailure {
+  index: number;
+  code: string;
+  level: string;
+  message: string;
+}
+
+/**
+ * 按 pi-ai 适配器的拒绝条件预检整份模型清单的 `reasoningEfforts`（与官方 validateReasoningEfforts 同语义）。
+ * 返回第一处失败的说明；全部可接受时返回 undefined。
+ */
+export function validateReasoningEfforts(rows: PiAiModelRow[], levels: string[], levelsOnly: boolean): PiAiEffortFailure | undefined {
+  for (let i = 0; i < rows.length; i++) {
+    const row: PiAiModelRow = rows[i];
+    if (row.effortsBroken === true) {
+      return { index: i, code: 'broken', level: '', message: `模型「${row.id.trim()}」的可用推理强度存的不是对象，请关闭后重新开启或补全档位。` };
+    }
+    if (row.efforts === undefined) {
+      continue;
+    }
+    if (row.efforts.length === 0) {
+      return { index: i, code: 'empty', level: '', message: `模型「${row.id.trim()}」声明了空的可用推理强度：至少补一个档位，或关闭推理声明。` };
+    }
+    for (let e = 0; e < row.efforts.length; e++) {
+      const entry: PiAiEffortEntry = row.efforts[e];
+      if (levelsOnly && (levels.indexOf(entry.level) < 0 || entry.isNull || entry.wire !== entry.level)) {
+        return { index: i, code: 'levels-only', level: entry.level, message: `模型「${row.id.trim()}」的档位「${entry.level}」不被当前协议接受：该协议只按档位名发送已列出的档位。` };
+      }
+      if (levels.indexOf(entry.level) < 0) {
+        return { index: i, code: 'level', level: entry.level, message: `模型「${row.id.trim()}」的档位「${entry.level}」不在可声明的档位列表里。` };
+      }
+      if (entry.isNull ? entry.level !== 'off' : entry.wire.trim().length === 0) {
+        return { index: i, code: 'value-required', level: entry.level, message: `模型「${row.id.trim()}」的档位「${entry.level}」缺少要发送的取值（只有 off 可以留空）。` };
+      }
+    }
+    let thinking: boolean = false;
+    for (let e = 0; e < row.efforts.length; e++) {
+      if (row.efforts[e].level !== 'off') {
+        thinking = true;
+      }
+    }
+    if (!thinking) {
+      return { index: i, code: 'needs-level', level: '', message: `模型「${row.id.trim()}」只声明了 off：至少再声明一个思考档位，或关闭推理声明。` };
+    }
+  }
+  return undefined;
+}
+
+/** 协议对可用推理强度的额外限制（与官方 protocolReasoningLevels 一致）。 */
+export interface PiAiProtocolLevels {
+  levels: string[];
+  levelsOnly: boolean;
+}
+
+/** pi-ai 的 Gemini 协议只接受固定五个档位且按档位名发送。 */
+export function protocolReasoningLevels(protocol: string, levels: string[]): PiAiProtocolLevels {
+  if (protocol !== 'google-generative-ai') {
+    return { levels: levels.slice(), levelsOnly: false };
+  }
+  const allowed: string[] = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+  const out: string[] = [];
+  for (let i = 0; i < levels.length; i++) {
+    if (allowed.indexOf(levels[i]) >= 0) {
+      out.push(levels[i]);
+    }
+  }
+  return { levels: out, levelsOnly: true };
+}
+
+/**
+ * 从 `llm-pi-ai` 命名空间的 schema 读出模型可声明的推理档位（schema 顺序）。
+ *
+ * 路径：refs[root].dict.providers(dict).inner → profile.dict.models(array).inner → 模型行.dict.reasoningEfforts(union)
+ * → 找 type=dict 的分支 → 其 sKey.list[] 的 value。结构不认识时返回空数组（不猜档位）。
+ */
+export function piAiReasoningLevelChoices(refs: Object | undefined, rootUid: number): string[] {
+  const out: string[] = [];
+  if (!isRec(refs)) {
+    return out;
+  }
+  const root: Object | undefined = recOf(refs, `${rootUid}`);
+  const providersUid: Object | undefined = recOf(recOf(root, 'dict'), 'providers');
+  if (typeof providersUid !== 'number') {
+    return out;
+  }
+  const profileUid: Object | undefined = recOf(recOf(refs, `${providersUid}`), 'inner');
+  if (typeof profileUid !== 'number') {
+    return out;
+  }
+  const modelsUid: Object | undefined = recOf(recOf(recOf(refs, `${profileUid}`), 'dict'), 'models');
+  const modelUid: Object | undefined = recOf(recOf(refs, `${modelsUid}`), 'inner');
+  if (typeof modelsUid !== 'number' || typeof modelUid !== 'number') {
+    return out;
+  }
+  const effortsUid: Object | undefined = recOf(recOf(recOf(refs, `${modelUid}`), 'dict'), 'reasoningEfforts');
+  if (typeof effortsUid !== 'number') {
+    return out;
+  }
+  const list: Object | undefined = recOf(recOf(refs, `${effortsUid}`), 'list');
+  if (!Array.isArray(list)) {
+    return out;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const branch: Object = list[i] as Object;
+    if (strOf(branch, 'type') !== 'dict') {
+      continue;
+    }
+    const keys: Object | undefined = recOf(branch, 'sKey');
+    const keyList: Object | undefined = recOf(keys, 'list');
+    if (!Array.isArray(keyList)) {
+      continue;
+    }
+    for (let k = 0; k < keyList.length; k++) {
+      const entry: Object = keyList[k] as Object;
+      const value: Object | undefined = recOf(entry, 'value');
+      if (typeof value === 'string' && value.length > 0 && out.indexOf(value) < 0) {
+        out.push(value);
+      }
+    }
+  }
+  return out;
+}
+
+/** 清单级操作（返回新数组，不改入参）。 */
+export function addEmptyModelRow(rows: PiAiModelRow[]): PiAiModelRow[] {
+  const out: PiAiModelRow[] = cloneModelRows(rows);
+  out.push(emptyModelRow());
+  return out;
+}
+
+export function removeModelRowAt(rows: PiAiModelRow[], index: number): PiAiModelRow[] {
+  const out: PiAiModelRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (i !== index) {
+      out.push(cloneModelRow(rows[i]));
+    }
+  }
+  return out;
+}
+
+export function replaceModelRowAt(rows: PiAiModelRow[], index: number, row: PiAiModelRow): PiAiModelRow[] {
+  const out: PiAiModelRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    out.push(i === index ? cloneModelRow(row) : cloneModelRow(rows[i]));
+  }
+  return out;
+}
+
+export function cloneModelRows(rows: PiAiModelRow[]): PiAiModelRow[] {
+  const out: PiAiModelRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    out.push(cloneModelRow(rows[i]));
+  }
+  return out;
 }

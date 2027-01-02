@@ -194,9 +194,13 @@ export { placeholderOf, structSettingEditorHints, textSettingEditorHints } from 
 export type { EditorHints } from './model/SettingEditors';
 // pi-ai 路由（对齐官方 Models 页：逐字段编辑 + 自定义模型 API 创建表单）
 export {
+  PI_AI_MODALITIES,
   PIAI_SETTINGS_NS,
+  addEmptyModelRow,
+  addModelEffort,
   baseURLPlaceholder,
   buildRouteProfile,
+  changeModelEffortLevel,
   changedScalarFields,
   checkApiKeyDraft,
   checkBaseURL,
@@ -204,28 +208,50 @@ export {
   checkProtocol,
   checkProviderEdit,
   checkRoute,
+  cloneModelRow,
+  cloneModelRows,
   cloneProviderView,
+  defaultEffortEntry,
   deleteProviderConfirm,
   deriveKeyRef,
   editKeyRef,
+  editModelEffortWire,
+  effortLevelLabel,
+  effectiveModelInput,
+  effortsPayload,
   emptyModelRow,
   emptyProviderView,
+  initialModelEfforts,
   isHttpUrl,
   isRouteValid,
+  modalityLabel,
+  modelInputSummary,
+  modelReasoningOn,
   modelsDiffer,
   modelsPayload,
   piAiFieldPath,
   piAiModelsPath,
   piAiProtocolChoices,
+  piAiReasoningLevelChoices,
   piAiRoutePath,
   projectPiAiModels,
   projectPiAiProviders,
   protocolLabel,
+  protocolReasoningLevels,
   providerKeyRef,
+  removeModelEffortAt,
+  removeModelRowAt,
+  replaceModelRowAt,
   scalarFieldValue,
-  sharedKeyRoutes
+  sharedKeyRoutes,
+  unusedEffortLevels,
+  validateReasoningEfforts,
+  withModelInput,
+  withModelInputInherited,
+  withModelReasoning
 } from './model/PiAiProviders';
 export type { PiAiFieldCheck, PiAiModelRow, PiAiProviderView } from './model/PiAiProviders';
+export type { PiAiEffortEntry, PiAiEffortFailure, PiAiProtocolLevels } from './model/PiAiProviders';
 // 模型提供方重试策略（纯投影 + 校验，零依赖可单测）
 export { projectRetryTargets, validRetryPolicy } from './model/ModelRetry';
 export type { RetryBackoff, RetryPolicy, RetryTarget } from './model/ModelRetry';
