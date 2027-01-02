@@ -8,6 +8,29 @@ import { runInNewContext } from 'node:vm';
 const read = (rel) => readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
 const shellSource = read('phone/src/main/ets/mobile/MobileShell.ets');
 const sentSource = read('phone/src/main/ets/mobile/MobileSentDocument.ets');
+const ocrSource = read('platform/src/main/ets/system/OcrService.ets');
+const hubSource = read('appstate/src/main/ets/store/SessionHub.ets');
+
+/** 模型识别边界：端侧 OCR 绝不联网或自动进入提示词；发送只带原件回执，识别文字需用户显式插入草稿。 */
+function verifyRecognitionBoundary(ocr, hub) {
+  for (const token of ['@kit.CoreVisionKit', 'textRecognition.recognizeText(vision)', 'recognizeDataUrl']) {
+    assert.ok(ocr.includes(token), '端侧 OCR 实现缺少 ' + token);
+  }
+  for (const banned of ['http', 'fetch(', 'WebSocket', 'upload', 'hilog', 'console.', 'preferences', 'writeFile']) {
+    assert.ok(!ocr.includes(banned), '端侧 OCR 不得联网、上传或记录：' + banned);
+  }
+  const sendNow = method(hub, 'sendPromptNow');
+  for (const part of ['const content: PromptContentPart[] = [textPart(text)];',
+    'content.push(filePart(files[i].receiptId));', 'promptPayload(requestId, sessionId, mode, content, \'\')']) {
+    assert.ok(sendNow.includes(part), '发送内容只能由文本与原件回执组成，缺少 ' + part);
+  }
+  assert.ok(!/ocr|Ocr|recognize/i.test(sendNow), '发送路径不得夹带端侧 OCR 文本或调用');
+  const attach = method(hub, 'attachLocalFile');
+  assert.ok(attach.includes('result = await this.conn.uploadImage(agentId, name, mediaType, base64, bytes);') ||
+    attach.includes('result = await this.conn.uploadImage(agentId, name, mediaType, base64, bytes);'),
+    '本机图片上传需直接发送原始字节');
+  assert.ok(!/ocr|Ocr|recognize/i.test(attach), '附件上传不得混入 OCR 文本');
+}
 
 function method(source, name) {
   const match = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm'));
@@ -681,8 +704,21 @@ function verify(source) {
 }
 
 verify(shellSource);
+verifyRecognitionBoundary(ocrSource, hubSource);
 
 if (process.argv.includes('--self-test')) {
+  const boundaryMutations = [
+    ['ocr', 'textRecognition.recognizeText(vision)', 'textRecognition.recognizeText(vision); fetch("https://example.invalid")'],
+    ['ocr', 'const value: string = data.value ?? \'\';', 'const value: string = data.value ?? \'\'; // hilog'],
+    ['hub', 'content.push(filePart(files[i].receiptId));', 'content.push(filePart(files[i].receiptId)); // ocr']
+  ];
+  for (const [target, from, to] of boundaryMutations) {
+    const source = target === 'ocr' ? ocrSource : hubSource;
+    assert.ok(source.includes(from), '边界变异未命中：' + from);
+    const mutant = source.replace(from, to);
+    assert.throws(() => verifyRecognitionBoundary(target === 'ocr' ? mutant : ocrSource, target === 'hub' ? mutant : hubSource),
+      assert.AssertionError, '未捕获边界变异：' + from);
+  }
   const mutations = [
     ['wire', '          onInsertText: this.historyImageInsertSink()', '          onInsertText: (): boolean => true'],
     ['historyImageInsertSink', '    const ticket: number = this.historyImageTicket;', '    const ticket: number = 0;'],
