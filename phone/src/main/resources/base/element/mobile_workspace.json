@@ -424,6 +424,26 @@
       "value": "部分图片未识别出文字，已保留其余内容"
     },
     {
+      "name": "mobile_office_header",
+      "value": "页眉"
+    },
+    {
+      "name": "mobile_office_footer",
+      "value": "页脚"
+    },
+    {
+      "name": "mobile_office_footnote",
+      "value": "脚注"
+    },
+    {
+      "name": "mobile_office_endnote",
+      "value": "尾注"
+    },
+    {
+      "name": "mobile_office_comment",
+      "value": "批注"
+    },
+    {
       "name": "mobile_pdf_extract",
       "value": "提取文字"
     },

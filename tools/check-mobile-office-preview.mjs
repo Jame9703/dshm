@@ -149,6 +149,91 @@ async function verify(code) {
     assert.equal(await officeBlocks(null,true),'failed');
   }
   assert.equal(reads.filter(path=>path==='word/media/test.png').length,4);
+  parts = structuredClone(files);
+  parts['ppt/slides/three.xml']._elements[0]._elements[0]._elements.push(frame);
+  const near = (a,b) => Math.abs(a-b) < 1e-6;
+  const ser2 = (name, pairs) => node('c:ser',{},tx(name),
+    node('c:cat',{},node('c:strRef',{},node('c:strCache',{},...pairs.map(([idx,cat])=>point(idx,String(cat)))))),
+    node('c:val',{},node('c:numLit',{},...pairs.map(([idx,v])=>point(idx,String(v))))));
+  // 用显式点避免把空类别误当作 0；A: Q1=10,Q2=10；B: Q1=20,Q2=50。
+  const stackedSer = (name, values) => node('c:ser',
+    {},
+    tx(name),
+    node('c:cat', {}, node('c:strRef', {}, node('c:strCache', {}, point(0,'Q1'), point(1,'Q2')))),
+    node('c:val', {}, node('c:numLit', {}, ...values))
+  );
+  const stackedChart = node('c:chartSpace',
+    {},
+    node('c:chart',
+      {},
+      node('c:plotArea',
+        {},
+        node('c:barChart',
+          {},
+          node('c:grouping', {val:'stacked'}),
+          stackedSer('A', [point(0,'10'), point(1,'10'), node('c:pt',{idx:'2'}, node('c:v', {}, {_text:''}))]),
+          stackedSer('B', [point(0,'20'), point(1,'50'), point(3,'#N/A')])
+        )
+      )
+    )
+  );
+  parts['ppt/charts/chart1.xml'] = stackedChart;
+  parts['ppt/slides/_rels/three.xml.rels'] = links('../charts/chart1.xml');
+  const stackedBlocks = await officeBlocks(null,true);
+  const stacked = structuredClone(stackedBlocks.find(block=>block.kind==='chart'));
+  assert.equal(stacked.columns.length,4,'missing points are omitted, not zero bars');
+  assert.ok(!stacked.columns.some(row=>/\s0$/.test(row)),'missing not displayed as zero');
+  assert.ok(near(stacked.bars[0].start,0) && near(stacked.bars[0].width,10/60*100));
+  assert.ok(near(stacked.bars[1].start,0) && near(stacked.bars[1].width,10/60*100));
+  assert.ok(near(stacked.bars[2].start,10/60*100) && near(stacked.bars[2].width,20/60*100));
+  assert.ok(near(stacked.bars[3].start,10/60*100) && near(stacked.bars[3].width,50/60*100));
+  const percentChart = structuredClone(stackedChart);
+  percentChart._elements[0]._elements[0]._elements[0]._elements[0]._attributes.val = 'percentStacked';
+  parts['ppt/charts/chart1.xml'] = percentChart;
+  const percent = structuredClone((await officeBlocks(null,true)).find(block=>block.kind==='chart'));
+  assert.ok(near(percent.bars[0].start,0) && near(percent.bars[0].width,10/30*100));
+  assert.ok(near(percent.bars[1].start,0) && near(percent.bars[1].width,10/60*100));
+  assert.ok(near(percent.bars[2].start,10/30*100) && near(percent.bars[2].width,20/30*100));
+  assert.ok(near(percent.bars[3].start,10/60*100) && near(percent.bars[3].width,50/60*100));
+  const comboChart = node('c:chartSpace',
+    {},
+    node('c:chart',
+      {},
+      node('c:plotArea',
+        {},
+        node('c:barChart', {}, ser2('A', [[0,10],[1,20]])),
+        node('c:lineChart', {}, ser2('B', [[0,30],[1,40]]))
+      )
+    )
+  );
+  parts['ppt/charts/chart1.xml'] = comboChart;
+  const combo = structuredClone((await officeBlocks(null,true)).find(block=>block.kind==='chart'));
+  assert.equal(combo.columns.length,4);
+  assert.equal(combo.bars[2].series,1,'combo series keeps separate colour sequence');
+  assert.ok(near(combo.bars[2].start,0) && near(combo.bars[2].width,30/40*100));
+  parts = structuredClone(files);
+  const orderedBody = parts['word/document.xml']._elements[0]._elements;
+  orderedBody.push(node('w:p',{},span('before'),node('w:r',{},node('w:drawing',{},node('a:blip',{embed:'rPic'}))),span('after')));
+  parts['word/media/test.png'] = png;
+  parts['word/_rels/document.xml.rels'] = node('Relationships',{},
+    node('Relationship',{Id:'rPic',Target:'media/test.png',Type:'internal/image'}),
+    node('Relationship',{Id:'rH',Target:'header1.xml',Type:'internal/header',TargetMode:'Internal'}));
+  parts['word/footnotes.xml'] = node('w:footnotes',{},
+    node('w:footnote',{type:'separator'},p('separator note')),
+    node('w:footnote',{type:'normal'},p('footnote one')));
+  parts['word/comments.xml'] = node('w:comments',{},node('w:comment',{},p('comment one')));
+  parts['word/header1.xml'] = node('w:hdr',{},p('header one'));
+  const ordered = await officeBlocks(null,false);
+  assert.equal(ordered.length,11);
+  assert.equal(ordered[5].text,'before');
+  assert.ok(ordered[6].pictures && ordered[6].text==='','picture stays between surrounding runs');
+  assert.equal(ordered[7].text,'after');
+  assert.equal(ordered[8].kind,'footnote');
+  assert.equal(ordered[8].text,'footnote one');
+  assert.equal(ordered[9].kind,'comment');
+  assert.equal(ordered[9].text,'comment one');
+  assert.equal(ordered[10].kind,'header');
+  assert.equal(ordered[10].text,'header one');
   const ocrBlocks = [
     {kind:'paragraph',title:'',text:'标题\n重复'},
     {kind:'paragraph',title:'',text:'第二段',pictures:[{source:'a',ratio:1}]},

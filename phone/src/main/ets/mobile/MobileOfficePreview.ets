@@ -682,6 +682,14 @@ export struct MobileOfficePreview {
         if (this.slides && (index === 0 || this.blocks[index - 1].number !== block.number)) {
           Text($r('app.string.mobile_office_slide', block.number)).fontSize(12).fontColor(Light.ACCENT)
         }
+        if (block.kind === 'header' || block.kind === 'footer' || block.kind === 'footnote' ||
+          block.kind === 'endnote' || block.kind === 'comment') {
+          Text(block.kind === 'header' ? $r('app.string.mobile_office_header') :
+            block.kind === 'footer' ? $r('app.string.mobile_office_footer') :
+            block.kind === 'footnote' ? $r('app.string.mobile_office_footnote') :
+            block.kind === 'endnote' ? $r('app.string.mobile_office_endnote') : $r('app.string.mobile_office_comment'))
+            .fontSize(12).fontColor(Light.ACCENT)
+        }
         if (block.title.length > 0) {
           this.TitleText(maskedDisplay(block.title), index, 0)
         }

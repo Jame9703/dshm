@@ -79,6 +79,127 @@ function tableColumns(row: Object, ids?: string[]): string[] {
   return columns;
 }
 
+interface FlowToken {
+  text: string;
+  ids: string[];
+}
+
+function pushFlowText(tokens: FlowToken[], text: string): void {
+  if (!text) { return; }
+  const last = tokens.length ? tokens[tokens.length - 1] : undefined;
+  if (last && last.ids.length === 0) {
+    last.text += text;
+  } else {
+    tokens.push({ text: text, ids: [] });
+  }
+}
+
+function pushFlowIds(tokens: FlowToken[], ids: string[]): void {
+  if (ids.length) { tokens.push({ text: '', ids: ids }); }
+}
+
+function flowTokens(node: Object, depth: number, tokens: FlowToken[]): void {
+  if (depth > 48) { throw new Error('limit'); }
+  for (const item of descendants(node, depth)) {
+    const tag = localName(item);
+    if (tag === 'drawing' || tag === 'pict') {
+      const ids: string[] = [];
+      collectDrawing(item, ids, 0);
+      pushFlowIds(tokens, ids);
+      collectTextBoxes(item, tokens, 0);
+    } else if (tag === 'txbxContent') {
+      flowTokens(item, depth + 1, tokens);
+    } else if (tag === 't') {
+      pushFlowText(tokens, valueOfNode(item));
+    } else if (tag === 'tab') {
+      pushFlowText(tokens, '\t');
+    } else if (tag === 'br' || tag === 'cr') {
+      pushFlowText(tokens, '\n');
+    } else if (tag === 'r' || tag === 'hyperlink' || tag === 'sdt' || tag === 'sdtContent' ||
+      tag === 'ins' || tag === 'fld' || tag === 'fldSimple' || tag === 'smartTag') {
+      if (tag === 'r') {
+        const props = children(item, 'rPr')[0];
+        const hidden = children(props, 'vanish')[0];
+        if (hidden && !['0', 'false', 'off'].includes(wordAttribute(hidden, 'val'))) { continue; }
+      }
+      flowTokens(item, depth + 1, tokens);
+    }
+  }
+}
+
+function collectTextBoxes(node: Object, tokens: FlowToken[], depth: number): void {
+  if (depth > 24) { return; }
+  for (const item of descendants(node, depth)) {
+    const tag = localName(item);
+    if (tag === 'txbxContent') {
+      flowTokens(item, 0, tokens);
+    } else if (tag !== 't') {
+      collectTextBoxes(item, tokens, depth + 1);
+    }
+  }
+}
+
+function flowText(node: Object): string {
+  const tokens: FlowToken[] = [];
+  flowTokens(node, 0, tokens);
+  let text = '';
+  for (const token of tokens) {
+    if (!token.ids.length) { text += token.text; }
+  }
+  return text;
+}
+
+function notesText(node: Object): string {
+  const parts: string[] = [];
+  for (const p of children(node, 'p')) {
+    const text = flowText(p).trim();
+    if (text) { parts.push(text); }
+  }
+  return parts.join('\n').trim();
+}
+
+async function appendWordPart(archive: OfficeArchive, output: Blocks, part: string, rootTag: string,
+  childTag: string, kind: string): Promise<void> {
+  if (!archive.has(part)) { return; }
+  try {
+    const doc = await archive.part(part, rootTag);
+    const items = childTag === 'p' ? [doc] : children(doc, childTag);
+    for (const item of items) {
+      if (childTag === 'footnote' || childTag === 'endnote') {
+        const type = wordAttribute(item, 'type');
+        if (type && type !== 'normal') { continue; }
+      }
+      const text = notesText(item).trim();
+      if (text) { output.add(kind, '', text.slice(0, 4096)); }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'limit') { throw err; }
+  }
+}
+
+// 脚注、尾注、批注与页眉页脚是独立部件，按关系显式读取并保持文字，不联网也不解析外部链接。
+async function wordExtras(archive: OfficeArchive, output: Blocks): Promise<void> {
+  await appendWordPart(archive, output, 'word/footnotes.xml', 'footnotes', 'footnote', 'footnote');
+  await appendWordPart(archive, output, 'word/endnotes.xml', 'endnotes', 'endnote', 'endnote');
+  await appendWordPart(archive, output, 'word/comments.xml', 'comments', 'comment', 'comment');
+  const relsPath = 'word/_rels/document.xml.rels';
+  if (!archive.has(relsPath)) { return; }
+  try {
+    const rels = await archive.part(relsPath, 'Relationships');
+    for (const rel of children(rels, 'Relationship')) {
+      const type = attribute(rel, 'Type');
+      const kind = type.endsWith('/header') ? 'header' : type.endsWith('/footer') ? 'footer' : '';
+      const mode = attribute(rel, 'TargetMode');
+      if (!kind || (mode.length > 0 && mode !== 'Internal')) { continue; }
+      const target = attribute(rel, 'Target');
+      if (!/^[A-Za-z0-9._-]+\.xml$/i.test(target)) { continue; }
+      await appendWordPart(archive, output, 'word/' + target, kind === 'header' ? 'hdr' : 'ftr', 'p', kind);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'limit') { throw err; }
+  }
+}
+
 // Use only saved OOXML caches. Never follow workbook links or evaluate formulas.
 function chartPoints(container?: Object): Map<number, string> {
   const points = new Map<number, string>();
@@ -107,6 +228,17 @@ function chartFormat(container?: Object): string {
   return valueOfNode(children(cache, 'formatCode')[0]).trim();
 }
 
+interface ChartEntry {
+  row: number;
+  plot: number;
+  key: number;
+  value: number;
+  stacked: boolean;
+  percent: boolean;
+  rawStart: number;
+  rawEnd: number;
+}
+
 function chartBlock(root: Object, number: number): OfficeBlock | undefined {
   const chart = children(root, 'chart')[0];
   const epoch = children(root, 'date1904')[0];
@@ -116,11 +248,13 @@ function chartBlock(root: Object, number: number): OfficeBlock | undefined {
   if (!area) { return undefined; }
   const bars: ChartBar[] = [];
   const rows: string[] = [];
-  const values: number[] = [];
-  let low = 0;
-  let high = 0;
+  const entries: ChartEntry[] = [];
   let series = 0;
+  let plotIndex = 0;
   for (const plot of descendants(area, 0)) {
+    const grouping = attribute(children(plot, 'grouping')[0], 'val');
+    const stacked = grouping === 'stacked' || grouping === 'percentStacked';
+    const percent = grouping === 'percentStacked';
     for (const item of children(plot, 'ser')) {
       const name = chartLabel(children(item, 'tx')[0]);
       const categorySource = children(item, 'cat')[0] || children(item, 'xVal')[0];
@@ -133,7 +267,9 @@ function chartBlock(root: Object, number: number): OfficeBlock | undefined {
       data.forEach((_v: string, key: number) => { keys.push(key); });
       keys.sort((a: number, b: number): number => a - b);
       for (const key of keys) {
-        const raw = data.get(key) ?? '';
+        const raw = (data.get(key) ?? '').trim();
+        // 缺失值、空白和错误缓存都不是 0，跳过该数据点而不是画成零值横条。
+        if (!raw) { continue; }
         const value = Number(raw);
         if (!Number.isFinite(value)) { continue; }
         if (rows.length >= 128) { return undefined; }
@@ -141,19 +277,75 @@ function chartBlock(root: Object, number: number): OfficeBlock | undefined {
         const category = label ? workbookDisplay(label, categoryFormat, use1904) : String(key + 1);
         const display = workbookDisplay(raw, valueFormat, use1904);
         rows.push((name ? name + ' · ' : '') + category + '    ' + display);
-        values.push(value);
-        low = Math.min(low, value);
-        high = Math.max(high, value);
         bars.push({ start: 0, width: 0, series: series });
+        entries.push({ row: rows.length - 1, plot: plotIndex, key: key, value: value, stacked: stacked,
+          percent: percent, rawStart: 0, rawEnd: 0 });
       }
       series++;
     }
+    plotIndex++;
   }
-  if (!rows.length || !Number.isFinite(high - low)) { return undefined; }
+  if (!rows.length) { return undefined; }
+  // 簇状/折线/饼图沿用统一零基准坐标；同一图表内的堆叠与百分比堆叠按类别累计。
+  let low = 0;
+  let high = 0;
+  let stackedLow = 0;
+  let stackedHigh = 0;
+  const stacks: Map<string, ChartEntry[]> = new Map<string, ChartEntry[]>();
+  for (const entry of entries) {
+    if (!entry.stacked) {
+      low = Math.min(low, entry.value);
+      high = Math.max(high, entry.value);
+      continue;
+    }
+    const groupKey = String(entry.plot) + ':' + String(entry.key);
+    const list = stacks.get(groupKey) ?? [];
+    list.push(entry);
+    stacks.set(groupKey, list);
+  }
+  if (!Number.isFinite(high - low) || !Number.isFinite(stackedHigh - stackedLow)) { return undefined; }
   const range = high - low || 1;
-  for (let i = 0; i < bars.length; i++) {
-    bars[i].start = (Math.min(values[i], 0) - low) / range * 100;
-    bars[i].width = Math.abs(values[i]) / range * 100;
+  stacks.forEach((list: ChartEntry[]) => {
+    if (list.length && list[0].percent) {
+      let total = 0;
+      for (const entry of list) { total += Math.abs(entry.value); }
+      let cursor = 0;
+      for (const entry of list) {
+        const width = total > 0 ? Math.abs(entry.value) / total * 100 : 0;
+        entry.rawStart = cursor;
+        entry.rawEnd = cursor + width;
+        cursor += width;
+      }
+      return;
+    }
+    let positive = 0;
+    let negative = 0;
+    for (const entry of list) {
+      if (entry.value >= 0) {
+        entry.rawStart = positive;
+        positive += entry.value;
+        entry.rawEnd = positive;
+      } else {
+        entry.rawStart = negative + entry.value;
+        negative += entry.value;
+        entry.rawEnd = negative;
+      }
+      stackedLow = Math.min(stackedLow, entry.rawStart);
+      stackedHigh = Math.max(stackedHigh, entry.rawEnd);
+    }
+  });
+  const stackedRange = stackedHigh - stackedLow || 1;
+  for (const entry of entries) {
+    if (!entry.stacked) {
+      bars[entry.row].start = (Math.min(entry.value, 0) - low) / range * 100;
+      bars[entry.row].width = Math.abs(entry.value) / range * 100;
+    } else if (entry.percent) {
+      bars[entry.row].start = entry.rawStart;
+      bars[entry.row].width = entry.rawEnd - entry.rawStart;
+    } else {
+      bars[entry.row].start = (entry.rawStart - stackedLow) / stackedRange * 100;
+      bars[entry.row].width = Math.abs(entry.value) / stackedRange * 100;
+    }
   }
   return { kind: 'chart', number: number, title: title, columns: rows, text: rows.join('\n'), bars: bars };
 }
@@ -291,20 +483,32 @@ function readWordBody(node: Object, headings: Set<string>, output: Blocks, depth
   for (const block of descendants(node, depth)) {
     const tag = localName(block);
     if (tag === 'p') {
-      const ids: string[] = [];
-      const text = textRuns(block, 0, ids).trim();
-      if (!text && !ids.length) { continue; }
+      const tokens: FlowToken[] = [];
+      flowTokens(block, 0, tokens);
+      const hasText = tokens.some((token: FlowToken): boolean => token.text.trim().length > 0);
+      const hasIds = tokens.some((token: FlowToken): boolean => token.ids.length > 0);
+      if (!hasText && !hasIds) { continue; }
       const props = children(block, 'pPr')[0];
       const style = children(props, 'pStyle')[0];
       const outline = children(props, 'outlineLvl')[0];
       const id = style ? wordAttribute(style, 'val') : '';
-      if (headings.has(id) || /^(heading[1-9]|title|subtitle)$/i.test(id) ||
-        (outline && Number(wordAttribute(outline, 'val')) < 9)) {
-        output.add('heading', text, '');
-      } else {
-        output.add('paragraph', '', text);
+      let heading = headings.has(id) || /^(heading[1-9]|title|subtitle)$/i.test(id) ||
+        !!(outline && wordAttribute(outline, 'val') && Number(wordAttribute(outline, 'val')) < 9);
+      for (const token of tokens) {
+        if (token.ids.length > 0) {
+          output.add('paragraph', '', '');
+          output.attach(token.ids, 'word/document.xml');
+          continue;
+        }
+        const text = token.text.trim();
+        if (!text) { continue; }
+        if (heading) {
+          output.add('heading', text, '');
+          heading = false;
+        } else {
+          output.add('paragraph', '', text);
+        }
       }
-      output.attach(ids, 'word/document.xml');
     } else if (tag === 'tbl') {
       for (const row of children(block, 'tr')) {
         const ids: string[] = [];
@@ -337,6 +541,7 @@ async function word(archive: OfficeArchive, output: Blocks): Promise<void> {
     }
   }
   readWordBody(body, headings, output, 0);
+  await wordExtras(archive, output);
 }
 
 class Slide {
@@ -361,7 +566,7 @@ class Slide {
         const role = ph ? attribute(ph, 'type') : '';
         if (['sldNum', 'dt', 'ftr', 'hdr'].includes(role)) { continue; }
         for (const p of children(children(shape, 'txBody')[0], 'p')) {
-          const text = textRuns(p, 0).trim();
+          const text = flowText(p).trim();
           if (!text) { continue; }
           if ((role === 'title' || role === 'ctrTitle') && !this.title) { this.title = text; }
           else { this.lines.push(text); }
