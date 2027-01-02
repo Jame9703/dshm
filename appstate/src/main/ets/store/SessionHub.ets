@@ -217,12 +217,26 @@ import {
   CredentialRefInfo,
   settingsMutateArgs,
   settingsUnsetArgs,
+  SettingOp,
   SettingsWriteOutcome,
   splitSettingKey
 } from '../model/Settings';
 import {
+  SUBAGENT_MODEL_SELECTION_NS,
+  projectSubagentPolicy
+} from '../model/SubagentModelPolicy';
+import type { SubagentPolicyView } from '../model/SubagentModelPolicy';
+import {
+  WEB_NS,
+  WEB_API_NS,
+  WEB_SEARCH_NS,
+  projectWebSettings
+} from '../model/WebSearchSettings';
+import type { WebSettingsView } from '../model/WebSearchSettings';
+import {
   PIAI_SETTINGS_NS,
   piAiProtocolChoices,
+  piAiReasoningLevelChoices,
   projectPiAiProviders
 } from '../model/PiAiProviders';
 import {
@@ -731,6 +745,12 @@ export interface HubSnapshot {
   piAiProviders: PiAiProviderView[];
   /** pi-ai 可声明的 API 协议（来自该命名空间 schema 的 `api` union；空=没读到，界面禁用选择） */
   piAiProtocols: string[];
+  /** pi-ai 模型可声明的推理档位（来自 schema 的 `models[].reasoningEfforts` 键集；空=没读到，界面不给档位编辑） */
+  piAiReasoningLevels: string[];
+  /** 子智能体模型策略（`subagent-model-selection-settings`：自主选模型开关、候选白名单、默认路由） */
+  subagentPolicy: SubagentPolicyView;
+  /** 网页搜索与获取设置（`web` / `web-deepseek-api` / `web-search-deepseek`） */
+  webSettings: WebSettingsView;
   /**
    * 每个设置命名空间的**写状态**（`revision` 是并发令牌）。
    *
@@ -1679,6 +1699,12 @@ export class SessionHub {
   private piAiViews: PiAiProviderView[] = [];
   /** pi-ai 可声明协议（同上命名空间 schema 的 `api` union） */
   private piAiProtocolList: string[] = [];
+  /** pi-ai 模型可声明的推理档位（同上命名空间 schema 的 `models[].reasoningEfforts`） */
+  private piAiReasoningLevelList: string[] = [];
+  /** 子智能体模型策略（同上 `settings/describe` 的 `subagent-model-selection-settings` 命名空间） */
+  private subagentPolicyState: SubagentPolicyView = { enabled: false, allowedModels: [], defaultModel: undefined };
+  /** 网页搜索与获取设置（同上 `settings/describe` 的三个网页命名空间） */
+  private webSettingsState: WebSettingsView = projectWebSettings(undefined, undefined, undefined);
   /** `settings/describe` 的顶层 `writable`（Host 是否整体接受写） */
   private describeWritable: boolean = false;
   /** 从 `settings/describe` 取到的凭据引用（`credentials/describe` 的入参） */
@@ -2451,6 +2477,9 @@ export class SessionHub {
       settingsStates: this.namespaceStates,
       piAiProviders: this.piAiViews,
       piAiProtocols: this.piAiProtocolList,
+      piAiReasoningLevels: this.piAiReasoningLevelList,
+      subagentPolicy: this.subagentPolicyState,
+      webSettings: this.webSettingsState,
       commands: this.commands,
       commandsFor: this.commandsFor,
       goalText: this.activity.goalText,
@@ -3486,6 +3515,77 @@ export class SessionHub {
   }
 
   /**
+   * 一次提交多个操作（`settings/mutate` 的 `ops[]`，共用同一个 `expectedRevision`）。
+   *
+   * 用于"要么都生效、要么都不生效"的多字段设置（如子智能体模型策略的 enabled + allowedModels + defaultModel）：
+   * 拆成多次单字段写会在中途失败时留下 Host 拒绝的半成品配置。
+   */
+  async mutateSettingOps(ns: string, ops: SettingOp[]): Promise<SettingsWriteResult> {
+    if (ns.length === 0 || ops.length === 0) {
+      return { outcome: SettingsWriteOutcome.OK, actualRevision: -1, message: '没有需要提交的改动。' };
+    }
+    const state: SettingsNamespaceState | undefined = this.namespaceState(ns);
+    if (state === undefined) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: -1,
+        message: `Host 上没有名为「${ns}」的设置命名空间，已拒绝写入。请重新连接以刷新设置清单。`
+      };
+    }
+    if (!state.writable) {
+      return {
+        outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
+        message: 'Host 不接受对这项设置的写入（可能是只读来源，例如环境变量或文件基线）。'
+      };
+    }
+    if (!this.unaryReady) {
+      return {
+        outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
+        message: '尚未连接 Host，改动没有生效。请先完成连接后重试。'
+      };
+    }
+    const args: Record<string, Object> = {};
+    args['ns'] = ns;
+    args['ops'] = ops as Object;
+    args['expectedRevision'] = state.revision;
+    const result: RpcResult = await this.conn.call(SETTINGS_MUTATE_ENDPOINT, args as Object);
+    if (result.ok) {
+      await this.refreshSettings();
+      this.record(`settings/mutate ok ${ns} ${ops.length} ops`);
+      this.notify();
+      return {
+        outcome: SettingsWriteOutcome.OK,
+        actualRevision: this.namespaceState(ns) === undefined
+          ? state.revision : (this.namespaceState(ns) as SettingsNamespaceState).revision,
+        message: `已保存 ${ns}（${ops.length} 项改动）。`
+      };
+    }
+    const failure: RemoteFailure | undefined = result.error;
+    const code: string = failure === undefined ? 'unknown' : failure.code;
+    if (code === SETTINGS_CONFLICT) {
+      const actual: number = this.conflictActualRevision(failure);
+      this.record(`settings/mutate conflict ${ns} expected=${state.revision} actual=${actual}`);
+      await this.refreshSettings();
+      return {
+        outcome: SettingsWriteOutcome.CONFLICT, actualRevision: actual,
+        message: '这项设置已被其他客户端改过，你的界面是旧的。已为你重新读取最新值，请确认后再改一次。'
+      };
+    }
+    if (code === SETTINGS_REJECTED) {
+      this.record(`settings/mutate rejected ${ns}`);
+      await this.refreshSettings();
+      return {
+        outcome: SettingsWriteOutcome.REJECTED, actualRevision: state.revision,
+        message: 'Host 拒绝了这个值（可能不符合该设置的类型或取值范围）。已重新读取最新值，请检查后重试。'
+      };
+    }
+    this.record(`settings/mutate fail ${ns} ${code}`);
+    return {
+      outcome: SettingsWriteOutcome.FAILED, actualRevision: state.revision,
+      message: `写入未生效：${friendlyFailure(code, failure === undefined ? '' : failure.message)}`
+    };
+  }
+
+  /**
    * 删除一个设置命名空间里的路径取值（`settings/mutate` 的 `unset`）。
    *
    * `unset` 的语义是**回落 schema 默认**，不是"设为 null"（`null` 在若干 schema 里
@@ -3860,6 +3960,8 @@ export class SessionHub {
     }
     // pi-ai 路由与协议候选单独投影（见 HubSnapshot.piAiProviders 的说明）
     this.applyPiAiDescribe(value);
+    this.applySubagentPolicyDescribe(value);
+    this.applyWebSettingsDescribe(value);
     this.describeWritable = value === undefined ? false : getBoolean(value, 'writable') === true;
     this.permissionSettings = projectPermissionSettings(value);
     const refs: CredentialRefInfo[] = projectCredentialRefs(value);
@@ -3890,6 +3992,7 @@ export class SessionHub {
     if (ns === undefined) {
       this.piAiViews = [];
       this.piAiProtocolList = [];
+      this.piAiReasoningLevelList = [];
       return;
     }
     const providers: Object | undefined = fieldOf(fieldOf(ns, 'value'), 'providers');
@@ -3897,6 +4000,55 @@ export class SessionHub {
     const schema: Object | undefined = fieldOf(ns, 'schema');
     this.piAiProtocolList = schema === undefined
       ? [] : piAiProtocolChoices(fieldOf(schema, 'refs'), getNumber(schema, 'uid') ?? 0);
+    this.piAiReasoningLevelList = schema === undefined
+      ? [] : piAiReasoningLevelChoices(fieldOf(schema, 'refs'), getNumber(schema, 'uid') ?? 0);
+  }
+
+  /**
+   * 从同一次 `settings/describe` 回复里取子智能体模型策略（`subagent-model-selection-settings`）。
+   * 命名空间不在（旧核心/未挂载）时按缺省视图处理：关闭、无白名单、继承父路由。
+   */
+  private applySubagentPolicyDescribe(value: Object | undefined): void {
+    const namespaces: Object[] | undefined = value === undefined
+      ? undefined : getArray(value, 'namespaces');
+    let ns: Object | undefined = undefined;
+    if (namespaces !== undefined) {
+      for (let i = 0; i < namespaces.length; i++) {
+        if (getString(namespaces[i], 'ns') === SUBAGENT_MODEL_SELECTION_NS) {
+          ns = namespaces[i];
+        }
+      }
+    }
+    this.subagentPolicyState = projectSubagentPolicy(ns === undefined ? undefined : fieldOf(ns, 'value'));
+  }
+
+  /**
+   * 从同一次 `settings/describe` 回复里取网页搜索与获取设置：
+   * `web`（提供方选择）、`web-deepseek-api`（Search/Fetch API）、`web-search-deepseek`（旧版 Messages 搜索）。
+   * 任一命名空间不在时按 Host 默认值投影。
+   */
+  private applyWebSettingsDescribe(value: Object | undefined): void {
+    const namespaces: Object[] | undefined = value === undefined
+      ? undefined : getArray(value, 'namespaces');
+    let webNs: Object | undefined = undefined;
+    let apiNs: Object | undefined = undefined;
+    let legacyNs: Object | undefined = undefined;
+    if (namespaces !== undefined) {
+      for (let i = 0; i < namespaces.length; i++) {
+        const name: string = getString(namespaces[i], 'ns');
+        if (name === WEB_NS) {
+          webNs = namespaces[i];
+        } else if (name === WEB_API_NS) {
+          apiNs = namespaces[i];
+        } else if (name === WEB_SEARCH_NS) {
+          legacyNs = namespaces[i];
+        }
+      }
+    }
+    this.webSettingsState = projectWebSettings(
+      webNs === undefined ? undefined : fieldOf(webNs, 'value'),
+      apiNs === undefined ? undefined : fieldOf(apiNs, 'value'),
+      legacyNs === undefined ? undefined : fieldOf(legacyNs, 'value'));
   }
 
   /**

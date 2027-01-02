@@ -107,6 +107,11 @@ export class ReadAloud {
     return this.voice;
   }
 
+  /** 本机是否具备系统 TextReader 能力（不具备时朗读回退到 Core TTS 离线播报）。 */
+  supportsTextReader(): boolean {
+    return this.textReaderAvailable();
+  }
+
   /** 设置播报结束回调（传 undefined 清除）。 */
   setFinishHook(hook: (() => void) | undefined): void {
     this.finishHook = hook;

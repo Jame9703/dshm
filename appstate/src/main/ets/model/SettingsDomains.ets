@@ -75,7 +75,7 @@ export function settingsDomainOfNs(ns: string): string {
   if (ns.startsWith('llm-') || ns.startsWith('web-search-')) {
     return 'settings.models';
   }
-  if (ns === DEFAULT_MODEL_NS || ns === 'subagent-model-selection') {
+  if (ns === DEFAULT_MODEL_NS || ns === 'subagent-model-selection' || ns === 'subagent-model-selection-settings') {
     return 'settings.models';
   }
   if (ns.startsWith('ui-plugin') || ns === 'plugins') {

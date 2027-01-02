@@ -290,7 +290,7 @@ async function verifyRosterRefresh() {
   ]}});
   Object.assign(hub, {
     unaryReady:true, hostRevision:1, presetReadId:0, settingsReadId:0, appliedSettingsReadId:0,
-    namespaceStates:[{ns, revision:1}], presetRows:[], notify(){}, record(){}, applyPiAiDescribe(){},
+    namespaceStates:[{ns, revision:1}], presetRows:[], notify(){}, record(){}, applyPiAiDescribe(){}, applySubagentPolicyDescribe(){}, applyWebSettingsDescribe(){},
     conn:{call:(endpoint)=>new Promise(resolve=>calls.push({endpoint, resolve}))}
   });
   const first = hub.refreshAgentPresets();

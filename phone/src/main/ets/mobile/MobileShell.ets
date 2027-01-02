@@ -15,6 +15,10 @@ import { MobileWallpaperStore } from './MobileWallpaperStore';
 import type { WallpaperChoice } from './MobileWallpaperStore';
 import { MobileSheetActions } from './MobileSheetActions';
 import { MobileRetryPolicy } from './MobileRetryPolicy';
+import { MobileSubagentPolicy } from './MobileSubagentPolicy';
+import { MobileWebSearchSettings } from './MobileWebSearchSettings';
+import { MobileReadAloudSettings } from './MobileReadAloudSettings';
+import { readStoredReadAloudVoice, writeStoredReadAloudVoice } from './MobileReadAloudStore';
 import { parseMobileGoalRound } from './MobileGoalRound';
 import type { MobileGoalRound } from './MobileGoalRound';
 import { fileArtwork } from './MobileFileArtwork';
@@ -52,19 +56,34 @@ import {
   HubPhase,
   NodeKind,
   PendingKind,
+  PI_AI_MODALITIES,
   PIAI_SETTINGS_NS,
+  SUBAGENT_MODEL_SELECTION_NS,
+  addEmptyModelRow,
+  addModelEffort,
   baseURLPlaceholder,
   buildRouteProfile,
   bundleErrorText,
   commandNameReserved,
   commandUsesArguments,
   buildSubagentRoster,
+  changedScalarFields,
+  changeModelEffortLevel,
   checkApiKeyDraft,
   checkBaseURL,
   checkModels,
   checkProtocol,
+  checkProviderEdit,
   checkRoute,
+  cloneModelRow,
+  cloneModelRows,
+  cloneProviderView,
+  deleteProviderConfirm,
   deriveKeyRef,
+  editKeyRef,
+  editModelEffortWire,
+  effortLevelLabel,
+  effectiveModelInput,
   emptyAccountOverview,
   formatAccountBalance,
   formatBytes,
@@ -73,9 +92,23 @@ import {
   PreviewKind,
   liveJobCount,
   makeItem,
+  modalityLabel,
+  modelInputSummary,
+  modelReasoningOn,
+  modelsDiffer,
+  modelsPayload,
   parseSettingInput,
+  piAiFieldPath,
+  piAiModelsPath,
   piAiRoutePath,
   protocolLabel,
+  protocolReasoningLevels,
+  providerKeyRef,
+  removeModelEffortAt,
+  removeModelRowAt,
+  replaceModelRowAt,
+  scalarFieldValue,
+  sharedKeyRoutes,
   SettingsWriteOutcome,
   permissionConfirmCopy,
   permissionLabelOf,
@@ -88,6 +121,22 @@ import {
   SettingValueType,
   subagentMetaLabel,
   subagentModeLabel,
+  subagentPolicyOps,
+  subagentPolicyProblem,
+  subagentPolicySummary,
+  WEB_NS,
+  WEB_API_NS,
+  WEB_SEARCH_NS,
+  webSettingsPlan,
+  webSettingsPlanCount,
+  webSettingsProblem,
+  webSettingsSummary,
+  READ_ALOUD_DEFAULT_VOICE,
+  READ_ALOUD_SAMPLE_TEXT,
+  effectiveReadAloudVoice,
+  readAloudSelectionProblem,
+  readAloudVoiceLabel,
+  storedReadAloudVoice,
   SubagentRowState,
   Speaker,
   isDocumentAttachment,
@@ -102,7 +151,12 @@ import {
   skillReadOnly,
   visibleBundles,
   ToolState,
-  TrajectoryKind
+  TrajectoryKind,
+  unusedEffortLevels,
+  validateReasoningEfforts,
+  withModelInput,
+  withModelInputInherited,
+  withModelReasoning
 } from 'appstate';
 import type {
   AccountOverview,
@@ -139,8 +193,13 @@ import type {
   PresentedDocument,
   PermissionOption,
   SettingInputResult,
+  PiAiEffortEntry,
   PiAiModelRow,
+  PiAiProtocolLevels,
   PiAiProviderView,
+  SubagentPolicyView,
+  WebSettingsView,
+  WebSettingsPlan,
   PluginItem,
   ManagedBundleRow,
   ManagedPluginRow,
@@ -1677,8 +1736,13 @@ export struct MobileShell {
   @State private deviceNote: string = '';
   @State private deviceBusy: boolean = false;
   @State private deviceDiscovering: boolean = false;
-  /** 设备控制子页：'' 主列表 | headset 耳机语音 | wireless 无线调试 */
+  /** 设备控制子页：'' 主列表 | headset 耳机语音 | wireless 无线调试 | readaloud 朗读服务 */
   @State private devicePage: string = '';
+  /** 朗读服务：当前保存的系统音色、TextReader 能力与试听状态（偏好只存本机） */
+  @State private readAloudVoice: string = READ_ALOUD_DEFAULT_VOICE;
+  @State private readAloudTextReader: boolean = false;
+  @State private readAloudPreviewing: boolean = false;
+  private readAloudPreviewCallback: ((state: string) => void) | undefined = undefined;
   /** 鸿蒙特性（悬浮球/隐私/云同步/后台继续任务） */
   @State private backgroundTransferEnabled: boolean = true;
   @State private floatingEnabled: boolean = false;
@@ -1698,6 +1762,10 @@ export struct MobileShell {
   @State private harmonyPage: string = '';
   /** 新增模型提供方 */
   @State private addModelRoute: string = '';
+  /** 编辑已有提供方时记录原路由（空 = 新建）；编辑不改路由 id，只改名称、协议、端点、密钥与模型清单。 */
+  @State private addModelEditing: string = '';
+  /** 编辑已有提供方时的模型清单草稿（增删、显示名、输入类型、可用推理强度）。 */
+  @State private addModelModels: PiAiModelRow[] = [];
   @State private addModelName: string = '';
   @State private addModelBaseUrl: string = '';
   @State private addModelApi: string = '';
@@ -2092,6 +2160,8 @@ export struct MobileShell {
     this.materialSupported = immersiveMaterialSupported();
     BackgroundTransfer.init();
     this.backgroundTransferEnabled = BackgroundTransfer.enabled();
+    this.readAloudTextReader = this.readAloud.supportsTextReader();
+    this.initReadAloudVoice();
     this.syncRootKeyboardOpen();
     this.bindComposerHost();
     this.openMobileDraftStore();
@@ -3146,8 +3216,79 @@ export struct MobileShell {
           this.refreshRetryTargets();
         }
       }).catch((_err: Object) => {});
+    } else if (page === 'subagentpolicy') {
+      this.hub.refreshSettings().catch((_err: Object) => {});
+    } else if (page === 'websearch') {
+      this.hub.refreshSettings().catch((_err: Object) => {});
     }
     this.modelsPage = page;
+  }
+
+  /** 网页搜索与获取设置入口行摘要（模型设置首页用）。 */
+  private webSettingsSummaryText(): string {
+    return webSettingsSummary(this.snap.webSettings);
+  }
+
+  /**
+   * 保存网页搜索与获取设置：按命名空间分批走 revision-fenced 的 settings/mutate
+   * （web → web-deepseek-api → web-search-deepseek），只写本页改动过的字段；
+   * 某一命名空间冲突/拒绝时返回带阶段的提示，由子页展示并保留草稿。
+   */
+  private async saveWebSettings(draft: WebSettingsView): Promise<string> {
+    const problem: string = webSettingsProblem(draft);
+    if (problem.length > 0) {
+      return problem;
+    }
+    const plan: WebSettingsPlan = webSettingsPlan(this.snap.webSettings, draft);
+    if (webSettingsPlanCount(plan) === 0) {
+      return '';
+    }
+    if (plan.web.length > 0) {
+      const webRes = await this.hub.mutateSettingOps(WEB_NS, plan.web);
+      if (webRes.outcome !== SettingsWriteOutcome.OK) {
+        return `搜索/获取提供方未保存：${webRes.message}`;
+      }
+    }
+    if (plan.api.length > 0) {
+      const apiRes = await this.hub.mutateSettingOps(WEB_API_NS, plan.api);
+      if (apiRes.outcome !== SettingsWriteOutcome.OK) {
+        return `DeepSeek Search/Fetch API 设置未保存：${apiRes.message}`;
+      }
+    }
+    if (plan.legacy.length > 0) {
+      const legacyRes = await this.hub.mutateSettingOps(WEB_SEARCH_NS, plan.legacy);
+      if (legacyRes.outcome !== SettingsWriteOutcome.OK) {
+        return `旧版 Messages 搜索设置未保存：${legacyRes.message}`;
+      }
+    }
+    this.hub.loadStaticFacts().catch((_err: Object) => {});
+    return '';
+  }
+
+  /** 子智能体模型策略入口行摘要（模型设置首页用）。 */
+  private subagentPolicySummaryText(): string {
+    return subagentPolicySummary(this.snap.subagentPolicy);
+  }
+
+  /**
+   * 保存子智能体模型策略：一次 settings/mutate 提交 enabled + allowedModels +（变化的）defaultModel，
+   * 共用同一 expectedRevision；冲突/拒绝时返回可读原因，由子页展示并保留草稿。
+   */
+  private async saveSubagentPolicy(draft: SubagentPolicyView): Promise<string> {
+    const problem: string = subagentPolicyProblem(draft);
+    if (problem.length > 0) {
+      return problem;
+    }
+    const ops = subagentPolicyOps(this.snap.subagentPolicy, draft);
+    if (ops.length === 0) {
+      return '';
+    }
+    const res = await this.hub.mutateSettingOps(SUBAGENT_MODEL_SELECTION_NS, ops);
+    if (res.outcome !== SettingsWriteOutcome.OK) {
+      return res.message;
+    }
+    this.hub.loadStaticFacts().catch((_err: Object) => {});
+    return '';
   }
 
   /** 模型设置各层的固定顺序，用于决定横向滑入/滑出方向。 */
@@ -3169,6 +3310,12 @@ export struct MobileShell {
     }
     if (this.modelsPage === 'retry') {
       return 6;
+    }
+    if (this.modelsPage === 'subagentpolicy') {
+      return 7;
+    }
+    if (this.modelsPage === 'websearch') {
+      return 8;
     }
     return 0;
   }
@@ -3352,6 +3499,8 @@ export struct MobileShell {
   }
 
   private openAddModelSheet(): void {
+    this.addModelEditing = '';
+    this.addModelModels = [];
     this.addModelRoute = '';
     this.addModelName = '';
     this.addModelBaseUrl = '';
@@ -3365,8 +3514,337 @@ export struct MobileShell {
     this.showSheet('addmodel');
   }
 
+  /** 打开已有提供方的编辑表单：带出当前名称、协议、端点与原路由 id（id 不可改）。 */
+  private openEditModelSheet(provider: PiAiProviderView): void {
+    const view: PiAiProviderView = cloneProviderView(provider);
+    this.addModelEditing = view.route;
+    this.addModelModels = view.models.length > 0 ? cloneModelRows(view.models) : addEmptyModelRow([]);
+    this.addModelRoute = view.route;
+    this.addModelName = view.displayName;
+    this.addModelBaseUrl = view.baseURL;
+    this.addModelApi = view.api.length > 0 ? view.api
+      : (this.snap.piAiProtocols.length > 0 ? this.snap.piAiProtocols[0] : '');
+    this.addModelId = '';
+    this.addModelDisplay = '';
+    this.addModelKey = '';
+    this.addModelNote = '';
+    this.addModelBusy = false;
+    this.hub.refreshSettings().catch((_err: Object) => {});
+    this.showSheet('addmodel');
+  }
+
+  /** 当前 Host 快照里按路由找提供方；找不到返回 undefined（可能已被其他客户端删除）。 */
+  private providerByRoute(route: string): PiAiProviderView | undefined {
+    for (let i = 0; i < this.snap.piAiProviders.length; i++) {
+      if (this.snap.piAiProviders[i].route === route) {
+        return this.snap.piAiProviders[i];
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 保存对已有提供方的修改：只写发生变化的标量字段；密钥留空表示保留原值。
+   * 模型清单由独立的清单编辑器维护，这里不写 `models`，避免旧表单覆盖别处刚改的声明。
+   */
+  private editingKeyNote(): string {
+    const provider: PiAiProviderView | undefined = this.providerByRoute(this.addModelEditing);
+    if (provider === undefined) {
+      return '';
+    }
+    const ref: string = editKeyRef(provider);
+    const shared: string[] = sharedKeyRoutes(provider.route, provider.apiKeyEnv, this.snap.piAiProviders);
+    if (shared.length > 0) {
+      return `密钥引用 ${ref} 同时被 ${shared.join('、')} 使用：在这里改密钥会一并影响这些提供方，清除前请先确认。`;
+    }
+    return `密钥引用 ${ref}（当前仅此提供方使用）。这里只写入新值，不影响其他提供方的凭据。`;
+  }
+
+  /** 编辑表单里的删除入口：先取当前快照中的提供方，再弹确认。 */
+  private requestDeleteEditingProvider(): void {
+    const provider: PiAiProviderView | undefined = this.providerByRoute(this.addModelEditing);
+    if (provider === undefined) {
+      this.addModelNote = '这个提供方已不在当前设置里，无需删除。';
+      return;
+    }
+    this.confirmDeleteProvider(provider);
+  }
+
+  private async submitEditModel(): Promise<void> {
+    const route: string = this.addModelEditing;
+    const before: PiAiProviderView | undefined = this.providerByRoute(route);
+    if (before === undefined) {
+      this.addModelNote = '这个提供方已不在当前设置里（可能已被其他客户端删除或改名）。请返回列表重新读取。';
+      return;
+    }
+    const after: PiAiProviderView = {
+      route: route,
+      displayName: this.addModelName.trim(),
+      baseURL: this.addModelBaseUrl.trim(),
+      api: this.addModelApi,
+      apiKeyEnv: before.apiKeyEnv,
+      models: before.models
+    };
+    let check = checkProviderEdit(before, after, this.snap.piAiProtocols);
+    if (!check.ok) {
+      this.addModelNote = check.message;
+      return;
+    }
+    check = checkApiKeyDraft(this.addModelKey);
+    if (!check.ok) {
+      this.addModelNote = check.message;
+      return;
+    }
+    const fields: string[] = changedScalarFields(before, after);
+    const storesKey: boolean = this.addModelKey.trim().length > 0;
+    const modelsChanged: boolean = modelsDiffer(before.models, this.addModelModels);
+    if (modelsChanged) {
+      const modelCheck = checkModels(this.addModelModels);
+      if (!modelCheck.ok) {
+        this.addModelNote = modelCheck.message;
+        return;
+      }
+      const levels = this.addModelLevels();
+      const failure = validateReasoningEfforts(this.addModelModels, levels.levels, levels.levelsOnly);
+      if (failure !== undefined) {
+        this.addModelNote = failure.message;
+        return;
+      }
+    }
+    if (fields.length === 0 && !storesKey && !modelsChanged) {
+      this.addModelNote = '没有需要保存的改动。';
+      return;
+    }
+    this.addModelBusy = true;
+    this.addModelNote = '正在保存提供方…';
+    try {
+      for (let i = 0; i < fields.length; i++) {
+        const field: string = fields[i];
+        if (this.sheet !== 'addmodel' || this.addModelEditing !== route) {
+          return;
+        }
+        const res = await this.hub.writeSettingPath(PIAI_SETTINGS_NS, piAiFieldPath(route, field),
+          scalarFieldValue(after, field));
+        if (res.outcome !== SettingsWriteOutcome.OK) {
+          this.addModelNote = `提供方未完整保存（${field}）：${res.message}`;
+          return;
+        }
+      }
+      if (modelsChanged) {
+        if (this.sheet !== 'addmodel' || this.addModelEditing !== route) {
+          return;
+        }
+        // 模型清单一律整值写（数组元素无法按路径寻址），写回的数组就是 Host 上最终的目录。
+        const written = await this.hub.writeSettingPath(PIAI_SETTINGS_NS, piAiModelsPath(route),
+          modelsPayload(this.addModelModels) as Object);
+        if (written.outcome !== SettingsWriteOutcome.OK) {
+          this.addModelNote = `模型清单未保存：${written.message}`;
+          return;
+        }
+      }
+      if (storesKey) {
+        const keyRef: string = editKeyRef(before);
+        const stored: CredentialWriteResult = await this.hub.setCredential(keyRef, this.addModelKey.trim());
+        if (!stored.ok) {
+          this.addModelNote = `提供方已保存，但密钥未写入：${stored.message}`;
+          return;
+        }
+      }
+      this.settingsNote = '';
+      this.notice = '';
+      this.addModelKey = '';
+      this.addModelEditing = '';
+      this.addModelModels = [];
+      this.hub.refreshSettings().catch((_err: Object) => {});
+      this.hub.loadStaticFacts().catch((_err: Object) => {});
+      this.openModelsSheet();
+      this.openModelsPage('providers');
+    } catch (e) {
+      this.addModelNote = `保存失败：${(e as Error).message}`;
+    } finally {
+      this.addModelBusy = false;
+    }
+  }
+
+  // ── 模型清单编辑（C02）：所有修改都生成新数组写回 @State，避免原地改快照投影 ──
+
+  /** 当前协议下可声明的推理档位与"只接受这些档位"限制（Gemini 固定档位）。 */
+  private addModelLevels(): PiAiProtocolLevels {
+    return protocolReasoningLevels(this.addModelApi, this.snap.piAiReasoningLevels);
+  }
+
+  private addModelLevelChoices(): string[] {
+    return this.addModelLevels().levels;
+  }
+
+  private setModelRow(index: number, row: PiAiModelRow): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    this.addModelModels = replaceModelRowAt(this.addModelModels, index, row);
+  }
+
+  private onModelIdInput(index: number, value: string): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    const row: PiAiModelRow = cloneModelRow(this.addModelModels[index]);
+    row.id = value;
+    this.setModelRow(index, row);
+  }
+
+  private onModelNameInput(index: number, value: string): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    const row: PiAiModelRow = cloneModelRow(this.addModelModels[index]);
+    row.name = value;
+    this.setModelRow(index, row);
+  }
+
+  /** 该行是否选中了某个输入类型（看生效值：已声明优先，未声明按默认文字）。 */
+  private modelInputSelected(index: number, modality: string): boolean {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return false;
+    }
+    return effectiveModelInput(this.addModelModels[index], []).indexOf(modality) >= 0;
+  }
+
+  /** 最后一个已选类型不能取消（模型至少要接受一种输入，与官方 ModelInputTypes 一致）。 */
+  private modelInputLocked(index: number, modality: string): boolean {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return false;
+    }
+    const effective: string[] = effectiveModelInput(this.addModelModels[index], []);
+    return effective.length <= 1 && effective.indexOf(modality) >= 0;
+  }
+
+  private toggleModelInput(index: number, modality: string): void {
+    if (index < 0 || index >= this.addModelModels.length || this.modelInputLocked(index, modality)) {
+      return;
+    }
+    const on: boolean = !this.modelInputSelected(index, modality);
+    this.setModelRow(index, withModelInput(this.addModelModels[index], modality, on, []));
+  }
+
+  private inheritModelInput(index: number): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    this.setModelRow(index, withModelInputInherited(this.addModelModels[index]));
+  }
+
+  private toggleModelReasoning(index: number): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    const row: PiAiModelRow = this.addModelModels[index];
+    this.setModelRow(index, withModelReasoning(row, !modelReasoningOn(row), this.addModelLevelChoices()));
+  }
+
+  private addModelEffortRow(index: number): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    this.setModelRow(index, addModelEffort(this.addModelModels[index], this.addModelLevelChoices()));
+  }
+
+  private removeModelEffortRow(index: number, entryIndex: number): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    this.setModelRow(index, removeModelEffortAt(this.addModelModels[index], entryIndex));
+  }
+
+  private changeModelEffortLevel(index: number, entryIndex: number, level: string): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    this.setModelRow(index, changeModelEffortLevel(this.addModelModels[index], entryIndex, level,
+      this.addModelLevels().levelsOnly));
+  }
+
+  private changeModelEffortWire(index: number, entryIndex: number, text: string): void {
+    if (index < 0 || index >= this.addModelModels.length) {
+      return;
+    }
+    this.setModelRow(index, editModelEffortWire(this.addModelModels[index], entryIndex, text));
+  }
+
+  private addModelRow(): void {
+    this.addModelModels = addEmptyModelRow(this.addModelModels);
+  }
+
+  private removeModelRow(index: number): void {
+    if (this.addModelModels.length <= 1) {
+      this.addModelNote = '至少保留一个模型声明。';
+      return;
+    }
+    this.addModelModels = removeModelRowAt(this.addModelModels, index);
+  }
+
+  /** 模型行输入类型摘要（"文字（继承）" 等）。 */
+  private modelRowInputSummary(row: PiAiModelRow): string {
+    return modelInputSummary(row, []);
+  }
+
+  /** 删除提供方前先确认，并明确告知共享密钥不受影响。 */
+  private confirmDeleteProvider(provider: PiAiProviderView): void {
+    const route: string = provider.route;
+    this.getUIContext().showAlertDialog({
+      title: '删除这个模型提供方？',
+      message: deleteProviderConfirm(provider, this.snap.piAiProviders),
+      autoCancel: true,
+      systemMaterial: dialogMaterial(),
+      primaryButton: {
+        value: '取消',
+        action: (): void => {
+        }
+      },
+      secondaryButton: {
+        value: '删除',
+        action: (): void => {
+          this.deleteProvider(route).catch((_err: Object) => {});
+        }
+      }
+    });
+  }
+
+  /** 删除一条 pi-ai 路由（`unset ['providers', route]`）；只移除路由设置，不删除凭据。 */
+  private async deleteProvider(route: string): Promise<void> {
+    if (this.addModelBusy || route.length === 0) {
+      return;
+    }
+    this.addModelBusy = true;
+    this.addModelNote = '正在删除提供方…';
+    try {
+      const res = await this.hub.unsetSettingPath(PIAI_SETTINGS_NS, piAiRoutePath(route));
+      if (res.outcome !== SettingsWriteOutcome.OK) {
+        this.addModelNote = `删除未完成：${res.message}`;
+        return;
+      }
+      this.addModelNote = '';
+      this.addModelEditing = '';
+      this.addModelModels = [];
+      this.addModelKey = '';
+      this.notice = '';
+      this.hub.refreshSettings().catch((_err: Object) => {});
+      this.hub.loadStaticFacts().catch((_err: Object) => {});
+      this.openModelsSheet();
+      this.openModelsPage('providers');
+    } catch (e) {
+      this.addModelNote = `删除失败：${(e as Error).message}`;
+    } finally {
+      this.addModelBusy = false;
+    }
+  }
+
   private async submitAddModel(): Promise<void> {
     if (this.addModelBusy) {
+      return;
+    }
+    if (this.addModelEditing.length > 0) {
+      await this.submitEditModel();
       return;
     }
     const route: string = this.addModelRoute.trim();
@@ -3682,8 +4160,95 @@ export struct MobileShell {
     if (this.deviceBusy || this.deviceDiscovering) {
       return;
     }
+    this.stopReadAloudPreview();
     this.devicePage = '';
     this.deviceNote = '';
+  }
+
+  /** 启动时恢复本机朗读音色偏好，并同步给系统朗读引擎（online 等不可用值按离线女声）。 */
+  private initReadAloudVoice(): void {
+    let stored: string = READ_ALOUD_DEFAULT_VOICE;
+    try {
+      stored = readStoredReadAloudVoice(getContext(this));
+    } catch (_err) {
+      stored = READ_ALOUD_DEFAULT_VOICE;
+    }
+    this.readAloudVoice = stored;
+    const effective: string = effectiveReadAloudVoice(stored);
+    try {
+      this.readAloud.setVoice(effective).catch((_err: Object) => {});
+    } catch (_err) {
+      /* 引擎尚未初始化时忽略，下次切换音色会重新应用。 */
+    }
+  }
+
+  /**
+   * 切换并保存系统朗读音色：先让系统引擎接受（moss 可能触发系统语音包下载），
+   * 成功后写本地偏好；失败返回可读原因并保留原音色。
+   */
+  private async applyReadAloudVoice(voice: string): Promise<string> {
+    const problem: string = readAloudSelectionProblem(voice);
+    if (problem.length > 0) {
+      return problem;
+    }
+    const effective: string = effectiveReadAloudVoice(voice);
+    let ok: boolean = false;
+    try {
+      ok = await this.readAloud.setVoice(effective);
+    } catch (_err) {
+      return `切换音色失败：系统朗读引擎不可用（${readAloudVoiceLabel(voice)}）。`;
+    }
+    if (!ok) {
+      return effective === 'moss'
+        ? '系统语音包下载失败或当前不可用，已保留原音色。'
+        : `系统朗读引擎拒绝了「${readAloudVoiceLabel(voice)}」，已保留原音色。`;
+    }
+    this.stopReadAloudPreview();
+    this.readAloudVoice = effective;
+    let saved: boolean = false;
+    try {
+      saved = await writeStoredReadAloudVoice(getContext(this), effective);
+    } catch (_err) {
+      saved = false;
+    }
+    if (!saved) {
+      return '音色已临时切换，但保存到本机失败：重启后会恢复上次保存的音色。';
+    }
+    return '';
+  }
+
+  /** 试听当前音色：用固定示例句播报，不读取会话；再次点击或切走时停止。 */
+  private toggleReadAloudPreview(): void {
+    if (this.readAloudPreviewing) {
+      this.stopReadAloudPreview();
+      return;
+    }
+    this.stopReadAloud();
+    const callback = (state: string): void => {
+      if (this.readAloudPreviewCallback !== callback) { return; }
+      if (state === 'playing' || state === 'paused') { return; }
+      this.readAloudPreviewCallback = undefined;
+      this.readAloudPreviewing = false;
+    };
+    this.readAloudPreviewCallback = callback;
+    this.readAloudPreviewing = true;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (!ctx) { callback('failed'); return; }
+      const outcome = this.readAloud.start(ctx, READ_ALOUD_SAMPLE_TEXT, false, callback);
+      if (outcome === 'unavailable' || outcome === 'empty') { callback('failed'); }
+    } catch (_err) {
+      callback('failed');
+    }
+  }
+
+  private stopReadAloudPreview(): void {
+    const callback = this.readAloudPreviewCallback;
+    this.readAloudPreviewCallback = undefined;
+    this.readAloudPreviewing = false;
+    if (callback) {
+      try { this.readAloud.stop(callback); } catch (_err) { /* 引擎可能已释放 */ }
+    }
   }
 
   private openDeviceControlSheet(): void {
@@ -10504,6 +11069,12 @@ export struct MobileShell {
       if (this.modelsPage === 'retry') {
         return localized(getContext(this), $r('app.string.mobile_retry_entry_title'));
       }
+      if (this.modelsPage === 'subagentpolicy') {
+        return '子智能体';
+      }
+      if (this.modelsPage === 'websearch') {
+        return '网页搜索与获取';
+      }
       return '模型设置';
     }
     if (this.sheet === 'plugins') {
@@ -10519,7 +11090,7 @@ export struct MobileShell {
       return '鸿蒙特性';
     }
     if (this.sheet === 'addmodel') {
-      return '添加模型提供方';
+      return this.addModelEditing.length > 0 ? '编辑模型提供方' : '添加模型提供方';
     }
     if (this.sheet === 'workspaceSessions') {
       return this.openedGroupLabel();
@@ -10738,6 +11309,12 @@ export struct MobileShell {
       if (this.modelsPage === 'retry') {
         return localized(getContext(this), $r('app.string.mobile_retry_entry_subtitle'));
       }
+      if (this.modelsPage === 'subagentpolicy') {
+        return '允许自主选模型、候选白名单与默认模型';
+      }
+      if (this.modelsPage === 'websearch') {
+        return '搜索与获取提供方、结果数量、密钥引用与兼容端点';
+      }
       return '默认模型与可用模型';
     }
     if (this.sheet === 'plugins') {
@@ -10762,7 +11339,10 @@ export struct MobileShell {
       if (this.devicePage === 'wireless') {
         return '通过无线调试授权操作本机';
       }
-      return '选择耳机语音或无线调试';
+      if (this.devicePage === 'readaloud') {
+        return '系统离线语音的音色、语言与试听';
+      }
+      return '选择朗读服务、耳机语音或无线调试';
     }
     if (this.sheet === 'harmony') {
       if (this.harmonyPage === 'floating') {
@@ -11158,6 +11738,14 @@ export struct MobileShell {
     }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
       this.retryWriteTicket++;
+      this.modelsPage = '';
+      return;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'subagentpolicy') {
+      this.modelsPage = '';
+      return;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'websearch') {
       this.modelsPage = '';
       return;
     }
@@ -30213,6 +30801,8 @@ export struct MobileShell {
           this.ModelsHomeRow('可用模型',
             this.snap.models.length > 0 ? `${this.snap.models.length} 个模型可选` : this.catalogHint(),
             'models', false)
+          this.ModelsHomeRow('子智能体', this.subagentPolicySummaryText(), 'subagentpolicy', false)
+          this.ModelsHomeRow('网页搜索与获取', this.webSettingsSummaryText(), 'websearch', false)
           this.ModelsHomeRow(localized(getContext(this), $r('app.string.mobile_retry_entry_title')),
             this.retryRowSummary(), 'retry', true)
         }
@@ -30512,6 +31102,10 @@ export struct MobileShell {
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
+
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(13)
+                    .fontColor([Light.TEXT_TERTIARY])
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -30525,6 +31119,9 @@ export struct MobileShell {
                 }
               }
               .width('100%')
+              .stateStyles({ pressed: { .backgroundColor(Light.PRESS_BG) } })
+              .animation({ duration: 120, curve: Curve.EaseOut })
+              .onClick(() => { this.openEditModelSheet(provider); })
             }, (provider: PiAiProviderView) => provider.route)
           }
           .width('100%')
@@ -34436,6 +35033,7 @@ export struct MobileShell {
     Scroll() {
       Column({ space: 12 }) {
         Column() {
+          this.DeviceMethodRow('朗读服务', 'readaloud', false)
           this.DeviceMethodRow('耳机语音', 'headset', false)
           this.DeviceMethodRow('无线调试', 'wireless', true)
         }
@@ -34519,6 +35117,18 @@ export struct MobileShell {
           .opacity(this.sheetReveal ? 1 : 0)
           .translate({ y: this.sheetReveal ? 0 : 12 })
           .animation({ duration: 380, delay: 40, curve: curves.springMotion(0.36, 0.86) })
+        } else if (this.devicePage === 'readaloud') {
+          Column() {
+            MobileReadAloudSettings({
+              currentVoice: this.readAloudVoice,
+              previewing: this.readAloudPreviewing,
+              textReaderAvailable: this.readAloudTextReader,
+              applyVoice: (voice: string): Promise<string> => this.applyReadAloudVoice(voice),
+              togglePreview: (): void => { this.toggleReadAloudPreview(); }
+            })
+          }
+          .width('100%')
+          .padding({ left: 4, right: 4, top: 4, bottom: 8 })
         } else {
           Column({ space: 14 }) {
             Text('无线调试')
@@ -34705,6 +35315,20 @@ export struct MobileShell {
           .onClick(() => {
             toggleHeadsetVoice(!headsetVoiceEnabled(this.headsetVoiceStatus));
           })
+      } else if (this.devicePage === 'readaloud') {
+        Button() {
+          Text(this.readAloudPreviewing ? '停止试听' : '试听当前音色')
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+        }
+          .height(50)
+          .width('100%')
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .systemMaterial(actionButtonMaterial(accentTint(this.nativeDark)))
+          .enabled(!this.deviceBusy)
+          .onClick(() => { this.toggleReadAloudPreview(); })
       } else {
         Button() {
           Text('刷新状态')
@@ -35437,6 +36061,49 @@ export struct MobileShell {
         ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
 
       Column() {
+        if (this.modelsSubActive('subagentpolicy')) {
+          MobileSubagentPolicy({
+            hostPolicy: this.snap.subagentPolicy,
+            catalog: this.snap.models,
+            active: this.modelsSubActive('subagentpolicy') && this.featureSheetVisible && !this.sheetDismissing,
+            save: (draft: SubagentPolicyView): Promise<string> => this.saveSubagentPolicy(draft)
+          })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .translate({ x: this.modelsLayerOffset(7) })
+      .scale({
+        x: this.modelsSubActive('subagentpolicy') ? 1 : 0.96,
+        y: this.modelsSubActive('subagentpolicy') ? 1 : 0.96
+      })
+      .opacity(this.modelsSubActive('subagentpolicy') ? 1 : 0)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.modelsSubActive('subagentpolicy')
+        ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+
+      Column() {
+        if (this.modelsSubActive('websearch')) {
+          MobileWebSearchSettings({
+            hostSettings: this.snap.webSettings,
+            active: this.modelsSubActive('websearch') && this.featureSheetVisible && !this.sheetDismissing,
+            save: (draft: WebSettingsView): Promise<string> => this.saveWebSettings(draft)
+          })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .translate({ x: this.modelsLayerOffset(8) })
+      .scale({
+        x: this.modelsSubActive('websearch') ? 1 : 0.96,
+        y: this.modelsSubActive('websearch') ? 1 : 0.96
+      })
+      .opacity(this.modelsSubActive('websearch') ? 1 : 0)
+      .animation({ duration: 380, curve: curves.springMotion(0.34, 0.86) })
+      .hitTestBehavior(this.modelsSubActive('websearch')
+        ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+
+      Column() {
         this.AddModelSheetContent()
       }
       .width('100%')
@@ -35455,6 +36122,216 @@ export struct MobileShell {
     .clip(true)
   }
 
+  /** 模型清单编辑卡片（C02）：编辑已有提供方时使用，增删行、显示名、输入类型与可用推理强度。 */
+  @Builder
+  ModelRowsEditorCard() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('模型清单')
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(Light.TEXT_SECONDARY)
+          Text(this.addModelLevelChoices().length > 0
+            ? '新增或移除模型，设置显示名、支持的输入类型与可用推理强度；保存后立即生效。'
+            : 'Host 未报告可声明的推理档位：仍可管理模型与输入类型，推理强度保持原样。')
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor(Light.TEXT_TERTIARY)
+            .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Text('添加模型')
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(Light.ACCENT)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .borderRadius(15)
+          .backgroundColor(Light.ACCENT_SOFT)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+          .onClick(() => { this.addModelRow(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      ForEach(this.addModelModels, (row: PiAiModelRow, index: number) => {
+        this.ModelRowEditor(row, index)
+      }, (row: PiAiModelRow, index: number) => `${index}`)
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(RADIUS_CARD)
+    .backgroundColor(Light.SURFACE_ELEVATED)
+    .border({ width: 0.8, color: Light.BORDER })
+    .shadow({ radius: 18, color: Light.SHADOW_SOFT, offsetX: 0, offsetY: 6 })
+    .alignItems(HorizontalAlign.Start)
+    .opacity(this.sheetReveal ? 1 : 0)
+    .translate({ y: this.sheetReveal ? 0 : 16 })
+    .animation({ duration: 420, delay: 40, curve: curves.springMotion(0.36, 0.86) })
+  }
+
+  @Builder
+  ModelRowEditor(row: PiAiModelRow, index: number) {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(`模型 ${index + 1}`)
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(Light.TEXT_SECONDARY)
+        Blank()
+        if (this.addModelModels.length > 1) {
+          Text('移除')
+            .fontSize(12)
+            .fontColor(Light.DANGER)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .onClick(() => { this.removeModelRow(index); })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      TextInput({ text: row.id, placeholder: '模型 ID，例如 deepseek-chat' })
+        .fontSize(13)
+        .fontColor(Light.TEXT)
+        .backgroundColor(Light.SURFACE_MUTED)
+        .borderRadius(RADIUS_PILL)
+        .height(42)
+        .width('100%')
+        .onChange((value: string) => { this.onModelIdInput(index, value); })
+      TextInput({ text: row.name, placeholder: '显示名（可选）' })
+        .fontSize(13)
+        .fontColor(Light.TEXT)
+        .backgroundColor(Light.SURFACE_MUTED)
+        .borderRadius(RADIUS_PILL)
+        .height(42)
+        .width('100%')
+        .onChange((value: string) => { this.onModelNameInput(index, value); })
+
+      Row({ space: 8 }) {
+        Text('支持的输入')
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+        ForEach(PI_AI_MODALITIES, (modality: string) => {
+          Text(modalityLabel(modality))
+            .fontSize(12)
+            .fontWeight(this.modelInputSelected(index, modality) ? 600 : 500)
+            .fontColor(this.modelInputSelected(index, modality) ? Light.ACCENT : Light.TEXT_SECONDARY)
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .borderRadius(14)
+            .backgroundColor(this.modelInputSelected(index, modality)
+              ? Light.ACCENT_SOFT : Light.SURFACE_MUTED)
+            .opacity(this.modelInputLocked(index, modality) ? 0.45 : 1)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: PRESS_SCALE_SMALL })
+            .onClick(() => { this.toggleModelInput(index, modality); })
+        }, (modality: string) => modality)
+        if (row.input !== undefined && row.input.length > 0) {
+          Text('恢复继承')
+            .fontSize(12)
+            .fontColor(Light.TEXT_TERTIARY)
+            .padding({ left: 6, right: 6, top: 7, bottom: 7 })
+            .onClick(() => { this.inheritModelInput(index); })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      Text(`当前输入：${this.modelRowInputSummary(row)}`)
+        .fontSize(12)
+        .fontColor(Light.TEXT_TERTIARY)
+        .width('100%')
+
+      Row({ space: 8 }) {
+        Text('可用推理强度')
+          .fontSize(12)
+          .fontColor(Light.TEXT_SECONDARY)
+          .layoutWeight(1)
+        Text(modelReasoningOn(row) ? '已声明 · 点击关闭' : '继承目录默认 · 点击声明')
+          .fontSize(12)
+          .fontColor(modelReasoningOn(row) ? Light.ACCENT : Light.TEXT_TERTIARY)
+          .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+          .onClick(() => { this.toggleModelReasoning(index); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      if (row.effortsBroken === true) {
+        Text('已存的值不是对象，适配器会拒绝：关闭后重新开启，或添加档位修复。')
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(Light.WARNING)
+          .width('100%')
+      }
+      if (row.efforts !== undefined) {
+        ForEach(row.efforts, (entry: PiAiEffortEntry, e: number) => {
+          this.ModelEffortEditor(index, entry, e)
+        }, (entry: PiAiEffortEntry, e: number) => `${index}:${e}`)
+        if (this.addModelLevelChoices().length > 0 && unusedEffortLevels(row, this.addModelLevelChoices()).length > 0) {
+          Text('+ 添加档位')
+            .fontSize(12)
+            .fontColor(Light.ACCENT)
+            .padding({ left: 4, right: 4, top: 6, bottom: 6 })
+            .onClick(() => { this.addModelEffortRow(index); })
+        }
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(RADIUS_TILE)
+    .backgroundColor(Light.SURFACE)
+    .border({ width: 0.5, color: Light.BORDER })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  ModelEffortEditor(index: number, entry: PiAiEffortEntry, e: number) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(this.addModelLevelChoices(), (level: string) => {
+              Text(effortLevelLabel(level))
+                .fontSize(12)
+                .fontWeight(entry.level === level ? 600 : 500)
+                .fontColor(entry.level === level ? Light.ACCENT : Light.TEXT_SECONDARY)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(12)
+                .backgroundColor(entry.level === level ? Light.ACCENT_SOFT : Light.SURFACE_MUTED)
+                .onClick(() => { this.changeModelEffortLevel(index, e, level); })
+            }, (level: string) => level)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .layoutWeight(1)
+
+        Text('移除')
+          .fontSize(12)
+          .fontColor(Light.DANGER)
+          .padding({ left: 6, right: 4, top: 4, bottom: 4 })
+          .onClick(() => { this.removeModelEffortRow(index, e); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      TextInput({
+        text: entry.isNull ? '' : entry.wire,
+        placeholder: entry.level === 'off' ? '留空表示关闭（发送 null）' : `发送的取值，默认 ${entry.level}`
+      })
+        .fontSize(12)
+        .fontColor(Light.TEXT)
+        .backgroundColor(Light.SURFACE_MUTED)
+        .borderRadius(RADIUS_PILL)
+        .height(38)
+        .width('100%')
+        .onChange((value: string) => { this.changeModelEffortWire(index, e, value); })
+    }
+    .width('100%')
+    .padding(8)
+    .borderRadius(10)
+    .backgroundColor(Light.SURFACE_ALT)
+    .alignItems(HorizontalAlign.Start)
+  }
+
 @Builder
   AddModelSheetContent() {
     Scroll() {
@@ -35463,7 +36340,9 @@ export struct MobileShell {
           SymbolGlyph($r('sys.symbol.lightbulb'))
             .fontSize(15)
             .fontColor([Light.ACCENT])
-          Text('为 pi-ai 目录之外的中转站或自部署服务声明端点、协议与模型。')
+          Text(this.addModelEditing.length > 0
+            ? '修改已有提供方的名称、接口协议与端点；路由 ID 保持不变。密钥留空表示保留已保存的值。'
+            : '为 pi-ai 目录之外的中转站或自部署服务声明端点、协议与模型。')
             .fontSize(12)
             .lineHeight(18)
             .fontColor(Light.TEXT_SECONDARY)
@@ -35494,8 +36373,16 @@ export struct MobileShell {
             .borderRadius(RADIUS_PILL)
             .height(46)
             .width('100%')
-            .onChange((value: string) => { this.addModelRoute = value.trim(); })
-          Text('小写字母、数字与连字符，同时作为设置键与凭据引用名。')
+            .enabled(this.addModelEditing.length === 0)
+            .opacity(this.addModelEditing.length === 0 ? 1 : 0.6)
+            .onChange((value: string) => {
+              if (this.addModelEditing.length === 0) {
+                this.addModelRoute = value.trim();
+              }
+            })
+          Text(this.addModelEditing.length > 0
+            ? '路由 ID 是设置键与凭据引用的来源，编辑时不可更改；如需换 ID，请新建提供方后删除旧的。'
+            : '小写字母、数字与连字符，同时作为设置键与凭据引用名。')
             .fontSize(12)
             .fontColor(Light.TEXT_TERTIARY)
             .width('100%')
@@ -35576,47 +36463,54 @@ export struct MobileShell {
         .translate({ y: this.sheetReveal ? 0 : 14 })
         .animation({ duration: 420, curve: curves.springMotion(0.36, 0.86) })
 
+        if (this.addModelEditing.length > 0) {
+          this.ModelRowsEditorCard()
+        }
+
         Column({ space: 10 }) {
-          Text('模型凭据')
+          Text(this.addModelEditing.length > 0 ? '模型凭据与密钥' : '模型凭据')
             .fontSize(13)
             .fontWeight(600)
             .fontColor(Light.TEXT_SECONDARY)
             .width('100%')
 
-          Text('模型 ID')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.TEXT_SECONDARY)
-            .width('100%')
-          TextInput({ text: this.addModelId, placeholder: '例如 deepseek-chat' })
-            .fontSize(14)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.SURFACE_MUTED)
-            .borderRadius(RADIUS_PILL)
-            .height(46)
-            .width('100%')
-            .onChange((value: string) => { this.addModelId = value; })
+          if (this.addModelEditing.length === 0) {
+            Text('模型 ID')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+            TextInput({ text: this.addModelId, placeholder: '例如 deepseek-chat' })
+              .fontSize(14)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE_MUTED)
+              .borderRadius(RADIUS_PILL)
+              .height(46)
+              .width('100%')
+              .onChange((value: string) => { this.addModelId = value; })
 
-          Text('模型显示名（可选）')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(Light.TEXT_SECONDARY)
-            .width('100%')
-          TextInput({ text: this.addModelDisplay, placeholder: '例如 DeepSeek Chat' })
-            .fontSize(14)
-            .fontColor(Light.TEXT)
-            .backgroundColor(Light.SURFACE_MUTED)
-            .borderRadius(RADIUS_PILL)
-            .height(46)
-            .width('100%')
-            .onChange((value: string) => { this.addModelDisplay = value; })
+            Text('模型显示名（可选）')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(Light.TEXT_SECONDARY)
+              .width('100%')
+            TextInput({ text: this.addModelDisplay, placeholder: '例如 DeepSeek Chat' })
+              .fontSize(14)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE_MUTED)
+              .borderRadius(RADIUS_PILL)
+              .height(46)
+              .width('100%')
+              .onChange((value: string) => { this.addModelDisplay = value; })
+          }
 
-          Text('API 密钥（可选）')
+          Text(this.addModelEditing.length > 0 ? 'API 密钥（留空则保留原密钥）' : 'API 密钥（可选）')
             .fontSize(12)
             .fontWeight(600)
             .fontColor(Light.TEXT_SECONDARY)
             .width('100%')
-          TextInput({ text: this.addModelKey, placeholder: '留空可稍后在凭据中配置' })
+          TextInput({ text: this.addModelKey,
+            placeholder: this.addModelEditing.length > 0 ? '留空保留已保存的密钥' : '留空可稍后在凭据中配置' })
             .type(InputType.Password)
             .fontSize(14)
             .fontColor(Light.TEXT)
@@ -35625,6 +36519,13 @@ export struct MobileShell {
             .height(46)
             .width('100%')
             .onChange((value: string) => { this.addModelKey = value; })
+          if (this.addModelEditing.length > 0) {
+            Text(this.editingKeyNote())
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(Light.TEXT_TERTIARY)
+              .width('100%')
+          }
         }
         .width('100%')
         .padding(16)
@@ -35661,7 +36562,7 @@ export struct MobileShell {
               .systemMaterial(actionButtonMaterial(this.systemNeutralTint()))
               .fontColor(Light.TEXT_SECONDARY)
               .onClick(() => { this.showSheet('modelsettings'); })
-            Button(this.addModelBusy ? '正在保存…' : '添加')
+            Button(this.addModelBusy ? '正在保存…' : (this.addModelEditing.length > 0 ? '保存' : '添加'))
               .fontSize(13)
               .fontWeight(600)
               .height(46)
@@ -35677,6 +36578,19 @@ export struct MobileShell {
           .opacity(this.sheetReveal ? 1 : 0)
           .translate({ y: this.sheetReveal ? 0 : 18 })
           .animation({ duration: 420, delay: 120, curve: curves.springMotion(0.36, 0.86) })
+        }
+
+        if (this.addModelEditing.length > 0) {
+          Button(this.addModelBusy ? '正在处理…' : '删除提供方')
+            .fontSize(13)
+            .fontWeight(600)
+            .width('100%')
+            .height(46)
+            .borderRadius(23)
+            .backgroundColor(this.materialSupported ? Color.Transparent : Light.DANGER_SOFT)
+            .fontColor(Light.DANGER)
+            .enabled(!this.addModelBusy)
+            .onClick(() => { this.requestDeleteEditingProvider(); })
         }
       }
       .width('100%')
@@ -36397,6 +37311,12 @@ export struct MobileShell {
     if (this.sheet === 'modelsettings' && this.modelsPage === 'retry') {
       return 620;
     }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'subagentpolicy') {
+      return 640;
+    }
+    if (this.sheet === 'modelsettings' && this.modelsPage === 'websearch') {
+      return 640;
+    }
     if (this.sheet === 'modelsettings' && this.modelsPage === 'add') {
       return this.sheetFrameHeight(false) + 2 * 64 + 30;
     }
@@ -36409,10 +37329,10 @@ export struct MobileShell {
       return this.sheetFrameHeight(false) + (count ? 20 + count * 74 : 222) +
         (this.credentialEditing ? 52 : 0) + this.sheetNoteHeight(this.credentialNote);
     }
-    // 默认模型、可用模型与重试策略三行，帮助按钮，以及可选的用量卡片。
+    // 默认模型、可用模型、子智能体、网页搜索与获取、重试策略五行，帮助按钮，以及可选的用量卡片。
     const usage = this.hasDevEcoUsage() ? 82 + (this.devEcoReading ?
       6 + 19 * (this.sheetLines(this.devEcoReading, 13, 170, 5) - 1) : 0) : 0;
-    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 3 * 64 + 30 + 12 + 38 +
+    return this.sheetFrameHeight(this.modelsAddBottomActive()) + 5 * 64 + 30 + 12 + 38 +
       (this.materialSupported ? 12 : 0) + usage + this.sheetNoteHeight(this.settingsNote);
   }
 

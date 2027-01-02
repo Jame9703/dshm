@@ -247,32 +247,130 @@ export { placeholderOf, structSettingEditorHints, textSettingEditorHints } from 
 export type { EditorHints } from './model/SettingEditors';
 // pi-ai 路由（对齐官方 Models 页：逐字段编辑 + 自定义模型 API 创建表单）
 export {
+  PI_AI_MODALITIES,
   PIAI_SETTINGS_NS,
+  addEmptyModelRow,
+  addModelEffort,
   baseURLPlaceholder,
   buildRouteProfile,
+  changeModelEffortLevel,
   changedScalarFields,
   checkApiKeyDraft,
   checkBaseURL,
   checkModels,
   checkProtocol,
+  checkProviderEdit,
   checkRoute,
+  cloneModelRow,
+  cloneModelRows,
+  cloneProviderView,
+  defaultEffortEntry,
+  deleteProviderConfirm,
   deriveKeyRef,
+  editKeyRef,
+  editModelEffortWire,
+  effortLevelLabel,
+  effectiveModelInput,
+  effortsPayload,
   emptyModelRow,
   emptyProviderView,
+  initialModelEfforts,
   isHttpUrl,
   isRouteValid,
+  modalityLabel,
+  modelInputSummary,
+  modelReasoningOn,
   modelsDiffer,
   modelsPayload,
   piAiFieldPath,
   piAiModelsPath,
   piAiProtocolChoices,
+  piAiReasoningLevelChoices,
   piAiRoutePath,
   projectPiAiModels,
   projectPiAiProviders,
   protocolLabel,
-  scalarFieldValue
+  protocolReasoningLevels,
+  providerKeyRef,
+  removeModelEffortAt,
+  removeModelRowAt,
+  replaceModelRowAt,
+  scalarFieldValue,
+  sharedKeyRoutes,
+  unusedEffortLevels,
+  validateReasoningEfforts,
+  withModelInput,
+  withModelInputInherited,
+  withModelReasoning
 } from './model/PiAiProviders';
 export type { PiAiFieldCheck, PiAiModelRow, PiAiProviderView } from './model/PiAiProviders';
+export type { PiAiEffortEntry, PiAiEffortFailure, PiAiProtocolLevels } from './model/PiAiProviders';
+// 子智能体模型策略（C03：自主选模型开关、候选白名单、默认路由；零运行时依赖可单测）
+export {
+  SUBAGENT_MODEL_SELECTION_NS,
+  projectSubagentPolicy,
+  subagentPolicyCandidates,
+  subagentPolicyMatches,
+  subagentPolicyOps,
+  subagentPolicyProblem,
+  subagentPolicySummary,
+  subagentRouteKey,
+  subagentRouteOf,
+  subagentRoutesCopy,
+  subagentRoutesEqual,
+  subagentRoutesPayload,
+  toggleSubagentRoute
+} from './model/SubagentModelPolicy';
+export type {
+  SubagentModelCandidate,
+  SubagentPolicyView,
+  SubagentRoute
+} from './model/SubagentModelPolicy';
+// 网页搜索与获取设置（C04：web / web-deepseek-api / web-search-deepseek 投影与操作生成；零运行时依赖可单测）
+export {
+  WEB_NS,
+  WEB_API_NS,
+  WEB_SEARCH_NS,
+  WEB_BILLINGS,
+  WEB_OFFICIAL_SEARCH_PROVIDERS,
+  WEB_OFFICIAL_FETCH_PROVIDERS,
+  WEB_COUNT_MIN,
+  WEB_COUNT_MAX,
+  WEB_COUNT_DEFAULT,
+  WEB_MAX_USES_MIN,
+  WEB_MAX_USES_DEFAULT,
+  WEB_DEFAULT_API_KEY_REF,
+  projectWebSettings,
+  webSettingsProblem,
+  webSettingsPlan,
+  webSettingsPlanCount,
+  webSettingsSummary,
+  webBillingLabel,
+  copyWebSettings,
+  parseWebInt
+} from './model/WebSearchSettings';
+export type { WebSettingsView, WebSettingsPlan } from './model/WebSearchSettings';
+// 朗读服务选项（C05：系统离线语音音色/语言/可用状态/试听文案与系统-云边界说明；零运行时依赖可单测）
+export {
+  READ_ALOUD_DEFAULT_VOICE,
+  READ_ALOUD_LANGUAGE,
+  READ_ALOUD_SAMPLE_TEXT,
+  READ_ALOUD_VOICES,
+  storedReadAloudVoice,
+  effectiveReadAloudVoice,
+  readAloudVoiceOption,
+  readAloudVoiceLabel,
+  readAloudVoiceDetail,
+  readAloudVoiceAvailable,
+  readAloudVoiceNeedsDownload,
+  readAloudSelectionProblem,
+  readAloudVoiceNotice,
+  readAloudStatusLine,
+  readAloudLanguageLine,
+  readAloudServiceNote,
+  readAloudVoiceSummary
+} from './model/ReadAloudOptions';
+export type { ReadAloudVoiceOption } from './model/ReadAloudOptions';
 // 模型提供方重试策略（纯投影 + 校验，零依赖可单测）
 export { projectRetryTargets, validRetryPolicy } from './model/ModelRetry';
 export type { RetryBackoff, RetryPolicy, RetryTarget } from './model/ModelRetry';
@@ -291,6 +389,7 @@ export type {
   SettingGroup,
   SettingItem,
   SettingInputResult,
+  SettingOp,
   SettingsGroupEntry,
   SettingsKeyParts,
   SettingsNamespaceItems,

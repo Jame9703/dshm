@@ -255,6 +255,13 @@ export interface SettingsGroupEntry {
 }
 
 /** 写操作的详细结果 */
+/** `settings/mutate` 的单个操作（一次请求可带多个操作，共用一个 expectedRevision）。 */
+export interface SettingOp {
+  op: string;
+  path: string[];
+  value?: Object;
+}
+
 export interface SettingsWriteResult {
   outcome: SettingsWriteOutcome;
   /** 用户可读的一句话（含发生了什么事 + 可以做什么） */
