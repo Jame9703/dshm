@@ -352,6 +352,7 @@ export struct MobilePlanHistory {
   private reviewLabel(review: string | undefined): string {
     if (!review) { return ''; }
     if (review === 'approved') { return localized(getContext(this), $r('app.string.mobile_plan_approved')); }
+    if (review === 'kept') { return localized(getContext(this), $r('app.string.mobile_plan_kept')); }
     if (review === 'revision') { return localized(getContext(this), $r('app.string.mobile_revision_requested')); }
     if (review === 'discussed') { return localized(getContext(this), $r('app.string.mobile_plan_discussed')); }
     return '';

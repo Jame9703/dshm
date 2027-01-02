@@ -219,7 +219,7 @@ async function usageTest(client) {
 }
 const client = read('phone/src/main/ets/mobile/MobileHostClient.ets');
 function verifyHelp(page) {
-  const methods = ['helpCanReviewGoal','helpCanSelect','goalToggleVisible','activityLabel','requestedPlanRevision','openEntryHelp','offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
+  const methods = ['helpCanReviewGoal','helpCanSelect','goalToggleVisible','activityLabel','requestedPlanRevision','planRevisionTitle','openEntryHelp','offerModelHelp','helpTips','helpCanQuery','hasDevEcoUsage','readingPageVisible'];
   const Help = runInNewContext(stripTypeScriptTypes('(class Help {\n'+methods.map(k=>method(page,k)).join('\n')+'\n})'),
     { $r:id=>id, HubPhase:{LIVE:1},localized:(_,id)=>id,
       ToolState:{FAILED:'failed',REJECTED:'rejected',RUNNING:'running',SUCCESS:'success'} });
@@ -281,6 +281,18 @@ function verifyHelp(page) {
     toolOutput:'Error: ask_user_question was aborted before the user answered'},false),'app.string.mobile_plan_review_cancelled');
   assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'failed',toolOutput:'ASK_ABORTED'},false),
     'app.string.mobile_plan_unsuccessful');
+  assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'failed',
+    toolOutput:'Error: The user chose to keep planning; revise the plan and present it again.\n[PlanModeError]'},false),
+    'app.string.mobile_plan_kept', '未填写意见继续规划与文字修订分开记录');
+  assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'failed',
+    toolOutput:'The user chose to keep planning; their feedback: revise the plan and present it again.\n[PlanModeError]'},false),
+    'app.string.mobile_revision_requested', '反馈正文里的提示词不改变文字修订文案');
+  assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'success',
+    toolOutput:'Plan approved — plan mode exited; carry out the plan starting with your next step.'},false),
+    'app.string.mobile_plan_approved');
+  assert.equal(ui.activityLabel({toolName:'exit_plan_mode',toolState:'success',
+    toolOutput:'The user dismissed the plan review to reply in their own words; plan mode remains active.'},false),
+    'app.string.mobile_plan_discussed');
   for (const [toolName,key] of [['get_goal','read'],['update_goal','updated']]) {
     assert.equal(ui.activityLabel({toolName,toolState:'success'},false),'app.string.mobile_plan_goal_'+key);
   }

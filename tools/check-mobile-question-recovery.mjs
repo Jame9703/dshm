@@ -25,12 +25,12 @@ const question = id => ({
   id, title: id, canSkip: true, choices: ['Red', 'Blue'].map(label => ({ id: label, label, detail: '' })),
   allowFreeText: true, multiSelect: false, planReview: false
 });
-async function run(model) {
-  const api = runInNewContext(stripTypeScriptTypes(model) + '\n({ questionDraftFor, withdrawnDraftFor })', {});
-  const create = api.questionDraftFor;
-  const db = new Map();
+function recoveryApi(model) {
+  return runInNewContext(stripTypeScriptTypes(model) + '\n({ questionDraftFor, withdrawnDraftFor })', {});
+}
+function memoryStorage(db) {
   const key = (host, session) => JSON.stringify([host, session]);
-  const storage = {
+  return {
     read: (h, s) => db.get(key(h, s)),
     put(row) {
       const k = key(row.host, row.session);
@@ -38,11 +38,19 @@ async function run(model) {
       else db.delete(k);
     }
   };
+}
+async function run(model) {
+  const api = recoveryApi(model);
+  const create = api.questionDraftFor;
+  const db = new Map();
+  const key = (host, session) => JSON.stringify([host, session]);
+  const storage = memoryStorage(db);
   function mount(patch = {}, host = 'one', ready) {
     const item = { id: 'transient', sessionId: 'session', questionCallId: 'call',
       questions: [question('first'), question('second'), question('third')], ...patch };
     return create(item).attach(item, host, storage, ready);
   }
+  const planKey = (sessionId = 'S') => JSON.stringify(['plan-review', sessionId]);
   const review=(call='C',detail='Plan text',host='',sessionId='S',extra={})=>{
     const q={...question('plan-review'),planReview:true,detail,approveLabel:'Red',canSkip:false};
     const raw=JSON.stringify({questions:[{id:q.id,detail,intent:{kind:'plan-review',callId:call,approve:'Red'}}]});
@@ -50,7 +58,11 @@ async function run(model) {
   };
   const old=review();
   old.edit('  Keep my revision  ');
-  assert.equal(db.size,0,'plan text never enters persistent question cache');
+  assert.equal(db.size,1,'unsent plan opinion is written to the question store');
+  assert.ok(db.has(key('',planKey())),'plan opinion has its own store key');
+  assert.equal(db.get(key('',planKey())).session,planKey());
+  assert.ok(!db.has(key('','["S",""]')) && !db.has(key('','S')) && !db.has(key('','S|plan-review')),
+    'plan opinion never shares ordinary question keys');
   assert.equal(review('C','Plan text','remote').custom,'');
   assert.equal(review('C','Plan text','','other').custom,'');
   const next=review();
@@ -58,6 +70,8 @@ async function run(model) {
   assert.equal(next.selected.length,0);
   next.edit('more recent');
   old.edit('stale');
+  assert.ok(db.get(key('',planKey())).text.includes('"text":"more recent"'),
+    'superseded writer cannot overwrite the stored opinion');
   const recent=review();
   assert.equal(recent.custom,'more recent');
   await recent.submit(async()=>false);
@@ -68,6 +82,7 @@ async function run(model) {
     return true;
   });
   assert.equal(review().custom,'');
+  assert.equal(db.size,0,'submitted plan opinion is cleared');
   const picked=review();
   picked.toggle('Red');
   assert.equal(picked.selected.length,1);
@@ -81,12 +96,32 @@ async function run(model) {
   assert.equal(review('C','Plan text','','S',{raw:'invalid'}).custom,'');
   assert.equal(review().custom,'');
   review().edit('sk-'+'1'.repeat(31));
+  assert.equal(db.size,0,'masked plan opinion is never persisted');
   assert.equal(review().custom,'');
   const cancelled=review();
   cancelled.edit('cancel test');
   await cancelled.cancel(async()=>true);
   assert.equal(review().custom,'');
   assert.equal(db.size,0);
+  // 存储尚未打开时先输入，迟到的恢复不覆盖新输入。
+  let openReview;
+  const reviewOpening = new Promise(r => { openReview = r; });
+  const latePlan = { id:'late', sessionId:'S', questions:[{...question('plan-review'),planReview:true,detail:'Plan text',approveLabel:'Red',canSkip:false}],
+    raw: JSON.stringify({questions:[{id:'plan-review',detail:'Plan text',intent:{kind:'plan-review',callId:'C',approve:'Red'}}]}) };
+  const lateReview = create(latePlan).attach(latePlan, '', storage, reviewOpening);
+  lateReview.edit('typed before open');
+  openReview();
+  await reviewOpening;
+  assert.equal(lateReview.custom,'typed before open');
+  const reopenedReview = review();
+  assert.equal(reopenedReview.custom,'typed before open');
+  lateReview.edit('stale');
+  assert.equal(reopenedReview.custom,'typed before open','superseded writer cannot overwrite the stored opinion');
+  let lateSent;
+  await reopenedReview.submit(async values => { lateSent = structuredClone(values); return true; });
+  assert.deepEqual(lateSent,[{id:'plan-review',selected:[],custom:'typed before open'}]);
+  assert.equal(db.size,0);
+  assert.equal(review().custom,'');
   // The local host is represented by an empty string in MobileShell.
   const local = mount({}, '');
   local.edit('local only');
@@ -270,14 +305,116 @@ async function runWithdrawal(model) {
   assert.equal(db.size, 0, 'original question store is cleared');
   assert.equal(keptOf(doneItem), '', 'finished object cannot recover again');
 }
+async function runPlanRestart(model) {
+  const db = new Map();
+  const storage = memoryStorage(db);
+  const keyOf = (host, session) => JSON.stringify([host, session]);
+  const storeKey = keyOf('', JSON.stringify(['plan-review', 'S']));
+  const itemOf = (call = 'C', detail = 'Plan text', patch = {}) => {
+    const q = { ...question('plan-review'), planReview: true, detail, approveLabel: 'Red', canSkip: false };
+    return { id: 'plan-restart', sessionId: 'S', questions: [q], questionCallId: undefined,
+      raw: JSON.stringify({ questions: [{ id: q.id, detail, intent: { kind: 'plan-review', callId: call, approve: 'Red' } }] }), ...patch };
+  };
+  const mountWith = (api, host = '', call = 'C', detail = 'Plan text', patch = {}) => {
+    const row = itemOf(call, detail, patch);
+    return api.questionDraftFor(row).attach(row, host, storage);
+  };
+  const first = recoveryApi(model);
+  const draft = mountWith(first);
+  assert.equal(draft.custom, '');
+  draft.edit('重启后要找回的意见');
+  assert.equal(db.size, 1);
+  // 重启：全新模块上下文与全新草稿对象，只共享持久化存储，没有进程内记忆。
+  const second = recoveryApi(model);
+  assert.equal(mountWith(second).custom, '重启后要找回的意见', 'same host, session, request and plan version restores the opinion');
+  assert.equal(mountWith(second, 'remote').custom, '', 'another host never restores the local opinion');
+  assert.equal(mountWith(second, '', 'C', 'Plan text', { sessionId: 'other' }).custom, '', 'another session never restores');
+  assert.equal(mountWith(second).custom, '重启后要找回的意见', 'unrelated hosts and sessions leave the stored row intact');
+  // 换计划后旧意见不可回填，即使之后又收到旧请求。
+  assert.equal(mountWith(second, '', 'D').custom, '');
+  assert.equal(mountWith(second, '', 'C').custom, '', 'superseded plan request is not restored');
+  // 同一请求但计划改版（正文变化）不可回填。
+  mountWith(second).edit('旧版计划意见');
+  assert.equal(mountWith(second, '', 'C', 'Plan text updated').custom, '', 'updated plan version is not restored');
+  assert.equal(mountWith(second).custom, '', 'stale version opinion stays cleared');
+  // 未提交意见可跨重启连续编辑，提交成功后清除。
+  mountWith(second).edit('最终意见');
+  const third = recoveryApi(model);
+  const restored = mountWith(third);
+  assert.equal(restored.custom, '最终意见');
+  restored.edit('最终意见（补充）');
+  const fourth = recoveryApi(model);
+  assert.equal(mountWith(fourth).custom, '最终意见（补充）');
+  await mountWith(fourth).submit(async () => true);
+  assert.equal(db.size, 0, 'submitted opinion is cleared across restart');
+  assert.equal(mountWith(fourth).custom, '', 'handled request is never restored after restart');
+  // 取消（回到对话）成功后同样清除。
+  mountWith(fourth).edit('取消前的意见');
+  await mountWith(fourth).cancel(async () => true);
+  assert.equal(db.size, 0, 'cancelled opinion is cleared across restart');
+  assert.equal(mountWith(fourth).custom, '');
+  // 存储尚未打开时恢复延迟到达，不覆盖用户新输入。
+  mountWith(fourth).edit('已保存意见');
+  const fifth = recoveryApi(model);
+  let open;
+  const opening = new Promise(r => { open = r; });
+  const row = itemOf();
+  const late = fifth.questionDraftFor(row).attach(row, '', storage, opening);
+  open();
+  await opening;
+  assert.equal(late.custom, '已保存意见');
+  const sixth = recoveryApi(model);
+  let open2;
+  const opening2 = new Promise(r => { open2 = r; });
+  const row2 = itemOf();
+  const typed = sixth.questionDraftFor(row2).attach(row2, '', storage, opening2);
+  typed.edit('打开前的新输入');
+  open2();
+  await opening2;
+  assert.equal(typed.custom, '打开前的新输入', 'late restore never overwrites typing');
+  assert.equal(mountWith(sixth).custom, '打开前的新输入');
+  // 损坏、超限或不属于当前请求的缓存条目不会回填，并会被清除。
+  const raw = db.get(storeKey).text;
+  assert.ok(raw && raw.includes('"call":"C"'));
+  for (const tamper of [
+    row => { row.text = '{'; },
+    row => { row.text = JSON.stringify({ ...JSON.parse(raw), call: 'D' }); },
+    row => { row.text = JSON.stringify({ ...JSON.parse(raw), version: 'other' }); },
+    row => { row.text = JSON.stringify({ ...JSON.parse(raw), text: '' }); },
+    row => { row.text = JSON.stringify({ ...JSON.parse(raw), text: 'sk-' + '1'.repeat(31) }); },
+    row => { row.text = JSON.stringify({ ...JSON.parse(raw), text: 'x'.repeat(65537) }); },
+    row => { row.text = JSON.stringify({ ...JSON.parse(raw), pad: 'x'.repeat(524289) }); }
+  ]) {
+    const saved = structuredClone(db.get(storeKey));
+    tamper(db.get(storeKey));
+    assert.equal(mountWith(recoveryApi(model)).custom, '', 'tampered plan opinion is rejected');
+    assert.equal(db.size, 0, 'rejected plan opinion is cleared');
+    db.set(storeKey, saved);
+  }
+}
 await run(source);
 await runWithdrawal(source);
+await runPlanRestart(source);
 if (process.argv.includes('--self-test')) {
   assert.throws(() => verify(shell.replace('this.composerHost, this.questionStore', 'this.questionStore')));
-  for (const [old, replacement] of [['prior.call === call','true'],['prior.detail === detail','true'],
+  for (const [old, replacement] of [['prior.call === call','true'],['prior.version === version','true'],
     ['[host, item.sessionId]', '[item.sessionId]'], ['[item.sessionId, call]', '[call]'], ['[item.sessionId, call]', '[item.sessionId]'],
-    ['!!q.approvalKind', 'false'], ["this.saveProgress?.('');", ''], ['needsMask(text) ?', 'false ?']]) {
-    await assert.rejects(() => run(source.replace(old, replacement)), assert.AssertionError);
+    ['!!q.approvalKind', 'false'], ["this.saveProgress?.('');", ''], ['needsMask(text) ?', 'false ?'],
+    ['if (prior !== undefined) { prior.active = false; }', ''],
+    ['value.length <= REVIEW_TEXT_MAX && !needsMask(value)', 'value.length <= REVIEW_TEXT_MAX'],
+    ["store.read(host, key);\n      const persisted: string = restoredReviewText", "store.read('', key);\n      const persisted: string = restoredReviewText"],
+    ['data.call !== call', 'false'], ['data.version !== version', 'false']]) {
+    assert.ok(source.replace(old, replacement) !== source, 'self-test mutation target missing: ' + old);
+    await assert.rejects(() => run(source.replace(old, replacement)), assert.AssertionError, old);
+  }
+  for (const [old, replacement] of [['prior.version === version', 'true'],
+    ["store.read(host, key);\n      const persisted: string = restoredReviewText", "store.read('', key);\n      const persisted: string = restoredReviewText"],
+    ['data.call !== call', 'false'],
+    ['data.version !== version', 'false'], ['data.text.length > REVIEW_TEXT_MAX', 'false'],
+    ['needsMask(data.text)', 'false'], ['raw.length > REVIEW_RAW_MAX', 'false'],
+    ["this.saveProgress?.('');", '']]) {
+    assert.ok(source.replace(old, replacement) !== source, 'self-test restart mutation target missing: ' + old);
+    await assert.rejects(() => runPlanRestart(source.replace(old, replacement)), assert.AssertionError, old);
   }
   for (const [pattern, replacement, label] of [
     [/(function\s+withdrawnDraftFor\s*\([^)]*\)\s*:[^{]*\{\s*)/, '$1return undefined; ', 'withdrawn lookup'],
@@ -293,4 +430,4 @@ if (process.argv.includes('--self-test')) {
       'self-test mutation is not asserted: ' + label);
   }
 }
-console.log('PASS question recovery, withdrawal, isolation, navigation, validation and cleanup');
+console.log('PASS question recovery, withdrawal, plan opinion restart, isolation, navigation, validation and cleanup');

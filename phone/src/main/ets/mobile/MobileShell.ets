@@ -4568,6 +4568,15 @@ export struct MobileShell {
       || /^PLAN_REVISION_REQUESTED(?:\b|:)/.test(reason);
   }
 
+  /** 填写修改意见与无意见继续规划分开记录；只收到错误码、无法区分时保留通用修改文案。 */
+  private planRevisionTitle(item: TrajectoryItem): Resource {
+    if (item.toolOutput.indexOf('their feedback:') < 0 &&
+      item.toolOutput.indexOf('revise the plan and present it again.') >= 0) {
+      return $r('app.string.mobile_plan_kept');
+    }
+    return $r('app.string.mobile_revision_requested');
+  }
+
   private foldableTurn(entry: ConversationEntry): boolean {
     if (entry.tools.length === 0 || entry.errors.length > 0 ||
       (this.chatViewMode === 'verbose' && this.showCodeWork)) {
@@ -19667,7 +19676,7 @@ export struct MobileShell {
       return localized(ctx, $r('app.string.mobile_plan_review_cancelled'));
     }
     if (this.requestedPlanRevision(item)) {
-      const title: string = localized(ctx, $r('app.string.mobile_revision_requested'));
+      const title: string = localized(ctx, this.planRevisionTitle(item));
       return expanded && item.toolArgs ? title + '\n\n' + item.toolArgs : title;
     }
     if (!expanded && item.toolState === ToolState.SUCCESS) {

@@ -9578,7 +9578,7 @@ export class SessionHub {
           }
           if (count !== 1 || matched === undefined) { return; }
           const review: string = matched.review;
-          if (review !== 'approved' && review !== 'revision' && review !== 'discussed') { return; }
+          if (review !== 'approved' && review !== 'revision' && review !== 'discussed' && review !== 'kept') { return; }
           if (matched.callId !== callId || matched.turn !== call.turn ||
             matched.seq <= call.plan.seq || matched.seq < token.beforeSeq ||
             matched.seq > token.throughSeq) { return; }
@@ -10731,7 +10731,9 @@ function matchPlanReview(calls: Map<string, PlanHistoryCall>, data: Object | und
   if (failed === true && /^(?:Error: )?The user chose to keep planning;/.test(text)) {
     if (getField(data, 'error') !== undefined &&
       getString(getRecord(data, 'error'), 'code') !== 'PLAN_REVISION_REQUESTED') { return; }
-    call.plan.review = 'revision';
+    // 填写了修改意见与无意见继续规划分开记录；只认宿主两种标准回执。
+    call.plan.review = text.includes('their feedback:') ? 'revision'
+      : text.includes('revise the plan and present it again.') ? 'kept' : 'revision';
   } else if (failed === false && getField(data, 'error') === undefined) {
     if (text === 'Plan approved — plan mode exited; carry out the plan starting with your next step.') {
       call.plan.review = 'approved';
