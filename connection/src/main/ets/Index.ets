@@ -10,6 +10,7 @@
 
 export { Connection, randomUuid, serializeCookies, deserializeCookies } from './protocol/Connection';
 export type { ConnectionOptions, CookiePersistence } from './protocol/Connection';
+export type { ExtensionsReply } from './protocol/ExtensionsApi';
 export type { SessionDownload, SessionDownloadResult } from './protocol/SessionDownload';
 export type { OfficeChange } from './protocol/OfficeCopy';
 export { officeChangeValid } from './protocol/OfficeCopy';

@@ -221,6 +221,26 @@ export {
   projectMarketSearch
 } from './model/PluginMarket';
 export type { MarketDetail, MarketEntryRow, MarketIndexRow, MarketSearchPage } from './model/PluginMarket';
+// 用户技能与斜杠命令管理（E04/E05：本机 Host /dshm-ext/* 的呈现契约）
+export {
+  COMMAND_ARGUMENTS_TOKEN,
+  EXTENSION_NAME_PATTERN,
+  RESERVED_COMMAND_NAMES,
+  buildSaveCommandPayload,
+  buildSaveSkillPayload,
+  commandNameReserved,
+  commandUsesArguments,
+  extensionDeletedNotice,
+  extensionFailureText,
+  extensionNameError,
+  extensionNameValid,
+  extensionSavedNotice,
+  parseUserExtensions,
+  skillReadOnly,
+  validateCommandDraft,
+  validateSkillDraft
+} from './model/UserExtensions';
+export type { UserCommandRow, UserExtensionsSnapshot, UserSkillRow } from './model/UserExtensions';
 export { sessionContextLine, workspaceNameOf } from './model/SessionContext';
 export { sheetNoteText, sheetNoteVisible } from './model/Sheets';
 export { placeholderOf, structSettingEditorHints, textSettingEditorHints } from './model/SettingEditors';

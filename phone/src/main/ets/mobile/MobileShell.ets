@@ -56,6 +56,8 @@ import {
   baseURLPlaceholder,
   buildRouteProfile,
   bundleErrorText,
+  commandNameReserved,
+  commandUsesArguments,
   buildSubagentRoster,
   checkApiKeyDraft,
   checkBaseURL,
@@ -89,6 +91,7 @@ import {
   SubagentRowState,
   Speaker,
   isDocumentAttachment,
+  extensionNameError,
   installSpecLooksValid,
   marketEntryInstallable,
   marketEntryStatus,
@@ -96,6 +99,7 @@ import {
   marketIndexLabel,
   marketSourceLooksValid,
   pendingBuildsText,
+  skillReadOnly,
   visibleBundles,
   ToolState,
   TrajectoryKind
@@ -135,6 +139,8 @@ import type {
   ManagedPluginRow,
   MarketEntryRow,
   MarketIndexRow,
+  UserSkillRow,
+  UserCommandRow,
   QueuedItem,
   PendingQuestion,
   QuestionWait,
@@ -1500,6 +1506,17 @@ export struct MobileShell {
   @State private pluginOpenName: string = '';
   @State private marketQueryDraft: string = '';
   @State private marketSourceDraft: string = '';
+  /** 用户技能/斜杠命令管理（E04/E05）：编辑器草稿、展开预览与删除确认。 */
+  @State private userExtEditingKind: string = '';
+  @State private userExtEditingName: string = '';
+  @State private userExtNameDraft: string = '';
+  @State private userExtDescDraft: string = '';
+  @State private userExtWhenDraft: string = '';
+  @State private userExtBodyDraft: string = '';
+  @State private userExtOpenKind: string = '';
+  @State private userExtOpenName: string = '';
+  @State private userExtRemoveKind: string = '';
+  @State private userExtRemoveName: string = '';
   /** 模型设置子页标识：'' = 首页，models = 可用模型，add = 添加模型方式选择，providers = 第三方模型提供商，credentials = 自定义模型 API，retry = 重试策略。 */
   @State @Watch('onModelFlowStateChanged') private modelsPage: string = '';
   /** 重试策略投影缓存：只在进入重试子页和设置刷新时读取，避免渲染时反复构建新列表。 */
@@ -3034,6 +3051,7 @@ export struct MobileShell {
       this.hub.refreshAgentPresets().catch((_err: Object) => {});
     } else if (tab === 'skills') {
       this.hub.refreshSkills().catch((_err: Object) => {});
+      this.hub.refreshUserExtensions().catch((_err: Object) => {});
     } else if (tab === 'plugins') {
       this.pluginInstallDraft = '';
       this.pluginRemoveTarget = '';
@@ -30243,10 +30261,511 @@ export struct MobileShell {
     .scrollBar(BarState.Off)
   }
 
+  private openUserExtEditor(kind: string, name: string): void {
+    this.userExtEditingKind = kind;
+    this.userExtEditingName = name;
+    this.userExtOpenKind = '';
+    this.userExtOpenName = '';
+    this.userExtRemoveKind = '';
+    this.userExtRemoveName = '';
+    this.userExtNameDraft = '';
+    this.userExtDescDraft = '';
+    this.userExtWhenDraft = '';
+    this.userExtBodyDraft = '';
+    if (name.length === 0) {
+      return;
+    }
+    if (kind === 'skill') {
+      for (let i = 0; i < this.snap.userSkills.length; i++) {
+        const row: UserSkillRow = this.snap.userSkills[i];
+        if (row.name === name && !skillReadOnly(row)) {
+          this.userExtNameDraft = row.name;
+          this.userExtDescDraft = row.description;
+          this.userExtWhenDraft = row.whenToUse;
+          this.userExtBodyDraft = row.body;
+          return;
+        }
+      }
+      this.closeUserExtEditor();
+      return;
+    }
+    for (let i = 0; i < this.snap.userCommands.length; i++) {
+      const row: UserCommandRow = this.snap.userCommands[i];
+      if (row.name === name) {
+        this.userExtNameDraft = row.name;
+        this.userExtDescDraft = row.description;
+        this.userExtBodyDraft = row.body;
+        return;
+      }
+    }
+    this.closeUserExtEditor();
+  }
+
+  private closeUserExtEditor(): void {
+    this.userExtEditingKind = '';
+    this.userExtEditingName = '';
+    this.userExtNameDraft = '';
+    this.userExtDescDraft = '';
+    this.userExtWhenDraft = '';
+    this.userExtBodyDraft = '';
+  }
+
+  private submitUserExtension(): void {
+    if (this.snap.userExtensionsBusy) {
+      return;
+    }
+    const kind: string = this.userExtEditingKind;
+    const original: string = this.userExtEditingName;
+    if (kind === 'skill') {
+      this.hub.saveUserSkillDraft(this.userExtNameDraft, this.userExtDescDraft, this.userExtWhenDraft,
+        this.userExtBodyDraft, original).then((ok: boolean) => {
+        if (ok) {
+          this.closeUserExtEditor();
+        }
+      }).catch((_err: Object) => {});
+      return;
+    }
+    if (kind === 'command') {
+      this.hub.saveUserCommandDraft(this.userExtNameDraft, this.userExtDescDraft, this.userExtBodyDraft,
+        original).then((ok: boolean) => {
+        if (ok) {
+          this.closeUserExtEditor();
+        }
+      }).catch((_err: Object) => {});
+    }
+  }
+
+  private confirmRemoveUserExtension(kind: string, name: string): void {
+    if (this.snap.userExtensionsBusy || name.length === 0) {
+      return;
+    }
+    this.userExtRemoveKind = '';
+    this.userExtRemoveName = '';
+    if (this.userExtEditingKind === kind && this.userExtEditingName === name) {
+      this.closeUserExtEditor();
+    }
+    if (kind === 'skill') {
+      this.hub.deleteUserSkillByName(name).catch((_err: Object) => {});
+    } else {
+      this.hub.deleteUserCommandByName(name).catch((_err: Object) => {});
+    }
+  }
+
+  private userExtNameError(): string {
+    if (this.userExtEditingKind === 'skill') {
+      return extensionNameError(this.userExtNameDraft.trim(), false);
+    }
+    if (this.userExtEditingKind === 'command') {
+      return extensionNameError(this.userExtNameDraft.trim(), true);
+    }
+    return '';
+  }
+
+  private userExtDraftReady(): boolean {
+    if (this.snap.userExtensionsBusy || this.userExtEditingKind.length === 0) {
+      return false;
+    }
+    if (this.userExtNameError().length > 0) {
+      return false;
+    }
+    return this.userExtDescDraft.trim().length > 0 && this.userExtBodyDraft.trim().length > 0;
+  }
+
+  private userExtRowContent(kind: string, name: string): string {
+    if (kind === 'skill') {
+      for (let i = 0; i < this.snap.userSkills.length; i++) {
+        if (this.snap.userSkills[i].name === name) {
+          const row: UserSkillRow = this.snap.userSkills[i];
+          return row.content.length > 0 ? row.content : row.body;
+        }
+      }
+      return '';
+    }
+    for (let i = 0; i < this.snap.userCommands.length; i++) {
+      if (this.snap.userCommands[i].name === name) {
+        const row: UserCommandRow = this.snap.userCommands[i];
+        return row.content.length > 0 ? row.content : row.body;
+      }
+    }
+    return '';
+  }
+
+  @Builder
+  UserExtensionsManager() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('用户技能与命令管理')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Light.TEXT)
+          .layoutWeight(1)
+        Button(this.snap.userExtensionsBusy ? '处理中…' : '刷新')
+          .fontSize(12)
+          .height(30)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(Light.ACCENT_SOFT)
+          .fontColor(Light.ACCENT)
+          .enabled(!this.snap.userExtensionsBusy)
+          .onClick(() => { this.hub.refreshUserExtensions().catch((_err: Object) => {}); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.snap.userExtensionsNote.length > 0) {
+        Text(this.snap.userExtensionsNote)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(Light.TEXT_SECONDARY)
+          .width('100%')
+      }
+
+      if (!this.snap.userExtensionsAvailable) {
+        Text(this.snap.userExtensionsLoaded ? '技能与命令的新建、编辑、删除仅在本机 Host 上可用。' : '正在读取用户技能与命令…')
+          .fontSize(12)
+          .lineHeight(16)
+          .fontColor(Light.TEXT_TERTIARY)
+          .width('100%')
+      } else {
+        Row({ space: 8 }) {
+          Button('新建技能')
+            .fontSize(12)
+            .height(32)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.userExtensionsBusy)
+            .onClick(() => { this.openUserExtEditor('skill', ''); })
+          Button('新建命令')
+            .fontSize(12)
+            .height(32)
+            .backgroundColor(Light.ACCENT_SOFT)
+            .fontColor(Light.ACCENT)
+            .enabled(!this.snap.userExtensionsBusy)
+            .onClick(() => { this.openUserExtEditor('command', ''); })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.userExtEditingKind.length > 0) {
+          Column({ space: 8 }) {
+            Text(this.userExtEditingKind === 'skill'
+              ? (this.userExtEditingName.length > 0 ? `编辑技能 ${this.userExtEditingName}` : '新建技能')
+              : (this.userExtEditingName.length > 0 ? `编辑命令 /${this.userExtEditingName}` : '新建斜杠命令'))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Light.TEXT)
+              .width('100%')
+            TextInput({ text: this.userExtNameDraft, placeholder: this.userExtEditingName.length > 0 ? '名称（小写字母开头）' : '名称，例如 code-review' })
+              .fontSize(13)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(10)
+              .height(36)
+              .width('100%')
+              .enabled(!this.snap.userExtensionsBusy)
+              .onChange((value: string) => { this.userExtNameDraft = value; })
+            if (this.userExtNameError().length > 0) {
+              Text(this.userExtNameError())
+                .fontSize(11)
+                .fontColor(Light.DANGER)
+                .width('100%')
+            }
+            TextInput({ text: this.userExtDescDraft, placeholder: '说明（必填，用于清单展示与触发判断）' })
+              .fontSize(13)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(10)
+              .height(36)
+              .width('100%')
+              .enabled(!this.snap.userExtensionsBusy)
+              .onChange((value: string) => { this.userExtDescDraft = value; })
+            if (this.userExtEditingKind === 'skill') {
+              TextInput({ text: this.userExtWhenDraft, placeholder: '适用时机（可选）' })
+                .fontSize(13)
+                .backgroundColor(Light.SURFACE)
+                .borderRadius(10)
+                .height(36)
+                .width('100%')
+                .enabled(!this.snap.userExtensionsBusy)
+                .onChange((value: string) => { this.userExtWhenDraft = value; })
+            }
+            TextArea({ text: this.userExtBodyDraft, placeholder: this.userExtEditingKind === 'skill' ? '技能正文（Markdown）' : '命令提示词，可用 $ARGUMENTS 接收参数' })
+              .fontSize(13)
+              .fontColor(Light.TEXT)
+              .backgroundColor(Light.SURFACE)
+              .borderRadius(10)
+              .height(150)
+              .width('100%')
+              .enabled(!this.snap.userExtensionsBusy)
+              .onChange((value: string) => { this.userExtBodyDraft = value; })
+            if (this.userExtEditingKind === 'command' && commandUsesArguments(this.userExtBodyDraft)) {
+              Text('提示：调用该命令时，$ARGUMENTS 会替换为 /名称 后面的参数文本。')
+                .fontSize(11)
+                .lineHeight(15)
+                .fontColor(Light.TEXT_TERTIARY)
+                .width('100%')
+            }
+            Row({ space: 8 }) {
+              Button('取消')
+                .fontSize(12)
+                .height(34)
+                .layoutWeight(1)
+                .backgroundColor(Light.SURFACE)
+                .fontColor(Light.TEXT_SECONDARY)
+                .enabled(!this.snap.userExtensionsBusy)
+                .onClick(() => { this.closeUserExtEditor(); })
+              Button(this.snap.userExtensionsBusy ? '保存中…' : '保存')
+                .fontSize(12)
+                .height(34)
+                .layoutWeight(1)
+                .backgroundColor(Light.ACCENT)
+                .fontColor(Light.ON_ACCENT)
+                .enabled(this.userExtDraftReady())
+                .onClick(() => { this.submitUserExtension(); })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(12)
+          .backgroundColor(Light.ACCENT_SOFT_2)
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        if (this.snap.userSkills.length > 0) {
+          Text(`技能（${this.snap.userSkills.length}）`)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+          Column({ space: 6 }) {
+            ForEach(this.snap.userSkills, (skill: UserSkillRow) => {
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(`${skill.name}${skillReadOnly(skill) ? ' · 内置只读' : ' · 用户'}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Light.TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (skill.description.length > 0) {
+                      Text(skill.description)
+                        .fontSize(11)
+                        .lineHeight(15)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Text(this.userExtOpenKind === 'skill' && this.userExtOpenName === skill.name ? '收起' : '查看全文')
+                    .fontSize(11)
+                    .fontColor(Light.ACCENT)
+                    .onClick(() => {
+                      const same: boolean = this.userExtOpenKind === 'skill' && this.userExtOpenName === skill.name;
+                      this.userExtOpenKind = same ? '' : 'skill';
+                      this.userExtOpenName = same ? '' : skill.name;
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+
+                if (skill.error.length > 0) {
+                  Text(`解析异常：${skill.error}`)
+                    .fontSize(11)
+                    .fontColor(Light.DANGER)
+                    .width('100%')
+                }
+                if (skill.whenToUse.length > 0) {
+                  Text(`适用时机：${skill.whenToUse}`)
+                    .fontSize(11)
+                    .fontColor(Light.TEXT_TERTIARY)
+                    .width('100%')
+                }
+                if (!skillReadOnly(skill)) {
+                  Row({ space: 8 }) {
+                    Button('编辑')
+                      .fontSize(11)
+                      .height(28)
+                      .backgroundColor(Light.ACCENT_SOFT)
+                      .fontColor(Light.ACCENT)
+                      .enabled(!this.snap.userExtensionsBusy)
+                      .onClick(() => { this.openUserExtEditor('skill', skill.name); })
+                    Button(this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name ? '确认删除' : '删除')
+                      .fontSize(11)
+                      .height(28)
+                      .backgroundColor(this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name ? Light.DANGER : Light.SURFACE)
+                      .fontColor(this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name ? Light.ON_ACCENT : Light.DANGER)
+                      .enabled(!this.snap.userExtensionsBusy)
+                      .onClick(() => {
+                        if (this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name) {
+                          this.confirmRemoveUserExtension('skill', skill.name);
+                        } else {
+                          this.userExtRemoveKind = 'skill';
+                          this.userExtRemoveName = skill.name;
+                        }
+                      })
+                    if (this.userExtRemoveKind === 'skill' && this.userExtRemoveName === skill.name) {
+                      Button('取消')
+                        .fontSize(11)
+                        .height(28)
+                        .backgroundColor(Light.SURFACE)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .onClick(() => { this.userExtRemoveKind = ''; this.userExtRemoveName = ''; })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+                if (this.userExtOpenKind === 'skill' && this.userExtOpenName === skill.name) {
+                  Text(this.userExtRowContent('skill', skill.name))
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                    .padding(8)
+                    .borderRadius(10)
+                    .backgroundColor(Light.ACCENT_SOFT_2)
+                }
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(10)
+              .backgroundColor(Light.SURFACE)
+              .border({ width: 0.5, color: Light.BORDER })
+              .alignItems(HorizontalAlign.Start)
+            }, (skill: UserSkillRow) => `${skill.source}:${skill.name}:${skill.updatedAt}`)
+          }
+          .width('100%')
+        }
+
+        if (this.snap.userCommands.length > 0) {
+          Text(`斜杠命令（${this.snap.userCommands.length}）`)
+            .fontSize(12)
+            .fontColor(Light.TEXT_SECONDARY)
+            .width('100%')
+          Column({ space: 6 }) {
+            ForEach(this.snap.userCommands, (command: UserCommandRow) => {
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(`/${command.name}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Light.TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (command.description.length > 0) {
+                      Text(command.description)
+                        .fontSize(11)
+                        .lineHeight(15)
+                        .fontColor(Light.TEXT_SECONDARY)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    if (commandUsesArguments(command.body)) {
+                      Text('使用 $ARGUMENTS 接收参数')
+                        .fontSize(11)
+                        .fontColor(Light.TEXT_TERTIARY)
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Text(this.userExtOpenKind === 'command' && this.userExtOpenName === command.name ? '收起' : '查看全文')
+                    .fontSize(11)
+                    .fontColor(Light.ACCENT)
+                    .onClick(() => {
+                      const same: boolean = this.userExtOpenKind === 'command' && this.userExtOpenName === command.name;
+                      this.userExtOpenKind = same ? '' : 'command';
+                      this.userExtOpenName = same ? '' : command.name;
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+
+                if (command.error.length > 0) {
+                  Text(`解析异常：${command.error}`)
+                    .fontSize(11)
+                    .fontColor(Light.DANGER)
+                    .width('100%')
+                }
+                Row({ space: 8 }) {
+                  Button('编辑')
+                    .fontSize(11)
+                    .height(28)
+                    .backgroundColor(Light.ACCENT_SOFT)
+                    .fontColor(Light.ACCENT)
+                    .enabled(!this.snap.userExtensionsBusy && !commandNameReserved(command.name))
+                    .onClick(() => { this.openUserExtEditor('command', command.name); })
+                  Button(this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name ? '确认删除' : '删除')
+                    .fontSize(11)
+                    .height(28)
+                    .backgroundColor(this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name ? Light.DANGER : Light.SURFACE)
+                    .fontColor(this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name ? Light.ON_ACCENT : Light.DANGER)
+                    .enabled(!this.snap.userExtensionsBusy && !commandNameReserved(command.name))
+                    .onClick(() => {
+                      if (this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name) {
+                        this.confirmRemoveUserExtension('command', command.name);
+                      } else {
+                        this.userExtRemoveKind = 'command';
+                        this.userExtRemoveName = command.name;
+                      }
+                    })
+                  if (this.userExtRemoveKind === 'command' && this.userExtRemoveName === command.name) {
+                    Button('取消')
+                      .fontSize(11)
+                      .height(28)
+                      .backgroundColor(Light.SURFACE)
+                      .fontColor(Light.TEXT_SECONDARY)
+                      .onClick(() => { this.userExtRemoveKind = ''; this.userExtRemoveName = ''; })
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                if (this.userExtOpenKind === 'command' && this.userExtOpenName === command.name) {
+                  Text(this.userExtRowContent('command', command.name))
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor(Light.TEXT_SECONDARY)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                    .padding(8)
+                    .borderRadius(10)
+                    .backgroundColor(Light.ACCENT_SOFT_2)
+                }
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(10)
+              .backgroundColor(Light.SURFACE)
+              .border({ width: 0.5, color: Light.BORDER })
+              .alignItems(HorizontalAlign.Start)
+            }, (command: UserCommandRow) => `${command.name}:${command.updatedAt}`)
+          }
+          .width('100%')
+        }
+
+        if (this.snap.userSkills.length === 0 && this.snap.userCommands.length === 0) {
+          Text('还没有用户技能或斜杠命令；点击上方按钮创建。')
+            .fontSize(12)
+            .fontColor(Light.TEXT_TERTIARY)
+            .width('100%')
+        }
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(Light.ACCENT_SOFT_2)
+    .alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   SettingsSkillsContent() {
     Scroll() {
       Column({ space: 10 }) {
+        this.UserExtensionsManager()
         if (this.snap.skillNote.length > 0) {
           Text(this.snap.skillNote)
             .fontSize(12)

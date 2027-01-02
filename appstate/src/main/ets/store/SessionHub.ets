@@ -46,7 +46,7 @@ import type { AccountOverview } from '../model/Account';
 import { ConnectionState } from 'connection';
 import { MAX_ATTACHMENT_BYTES, PickOutcome } from 'platform';
 import type { PickedFile } from 'platform';
-import type { DiagnosticReport, EventSink, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
+import type { DiagnosticReport, EventSink, ExtensionsReply, HostFacts, RemoteFailure, RpcResult, StreamSink } from 'connection';
 import { SessionActivity, sessionModelSelection } from '../model/SessionActivity';
 import { applyQuestionEvent, lateQuestionReply } from '../model/QuestionReply';
 import type { AnsweredQuestion } from '../model/QuestionReply';
@@ -241,6 +241,17 @@ import {
   projectMarketSearch
 } from '../model/PluginMarket';
 import type { MarketDetail, MarketEntryRow, MarketIndexRow, MarketSearchPage } from '../model/PluginMarket';
+import {
+  buildSaveCommandPayload,
+  buildSaveSkillPayload,
+  extensionDeletedNotice,
+  extensionFailureText,
+  extensionSavedNotice,
+  parseUserExtensions,
+  validateCommandDraft,
+  validateSkillDraft
+} from '../model/UserExtensions';
+import type { UserCommandRow, UserExtensionsSnapshot, UserSkillRow } from '../model/UserExtensions';
 import type { PiAiProviderView } from '../model/PiAiProviders';
 import { projectRetryTargets, validRetryPolicy } from '../model/ModelRetry';
 import type { RetryBackoff, RetryPolicy, RetryTarget } from '../model/ModelRetry';
@@ -693,6 +704,13 @@ export interface HubSnapshot {
   marketNote: string;
   marketDetail: MarketDetail | undefined;
   marketDetailName: string;
+  /** 用户技能与用户斜杠命令管理（E04/E05，仅本机 Host 的 /dshm-ext/* 接口）。 */
+  userExtensionsAvailable: boolean;
+  userExtensionsLoaded: boolean;
+  userExtensionsBusy: boolean;
+  userExtensionsNote: string;
+  userSkills: UserSkillRow[];
+  userCommands: UserCommandRow[];
   /** 凭据状态（来自 `settings/describe` 取 refs + `credentials/describe` 取状态）。**永不含明文** */
   credentials: CredentialItem[];
   /** Host 设置分组（来自 `settings/describe`，每个命名空间一组） */
@@ -1590,6 +1608,13 @@ export class SessionHub {
   private marketNextOffset: number = -1;
   private marketFetchedAt: number = 0;
   private marketReadId: number = 0;
+  private userExtensionsAvailable: boolean = false;
+  private userExtensionsLoaded: boolean = false;
+  private userExtensionsBusy: boolean = false;
+  private userExtensionsNote: string = '';
+  private userSkills: UserSkillRow[] = [];
+  private userCommands: UserCommandRow[] = [];
+  private userExtensionsReadId: number = 0;
   private credentials: CredentialItem[] = [];
   /**
    * Host 设置分组（来自 `settings/describe`，已按命名空间分组）。
@@ -2343,6 +2368,12 @@ export class SessionHub {
       marketNote: this.marketNote,
       marketDetail: this.marketDetail,
       marketDetailName: this.marketDetailName,
+      userExtensionsAvailable: this.userExtensionsAvailable,
+      userExtensionsLoaded: this.userExtensionsLoaded,
+      userExtensionsBusy: this.userExtensionsBusy,
+      userExtensionsNote: this.userExtensionsNote,
+      userSkills: this.userSkills,
+      userCommands: this.userCommands,
       credentials: this.credentials,
       settings: this.settingsGroups,
       settingsStates: this.namespaceStates,
@@ -7934,6 +7965,13 @@ export class SessionHub {
     this.marketTotal = 0;
     this.marketNextOffset = -1;
     this.marketFetchedAt = 0;
+    this.userExtensionsReadId++;
+    this.userExtensionsAvailable = false;
+    this.userExtensionsLoaded = false;
+    this.userExtensionsBusy = false;
+    this.userExtensionsNote = '';
+    this.userSkills = [];
+    this.userCommands = [];
   }
 
   /** 读取插件包与 Loader 条目（listBundles + listPlugins），供设置页插件管理使用。 */
@@ -8524,6 +8562,154 @@ export class SessionHub {
     if (await this.saveMarketSources(urls)) {
       await this.refreshPluginMarket();
     }
+  }
+
+  // ─────────────────────── 用户技能与斜杠命令管理（E04/E05） ───────────────────────
+
+  /** 读取本机 Host 的用户技能/命令清单（/dshm-ext/list）；远端主机明确报不可用。 */
+  async refreshUserExtensions(): Promise<void> {
+    const host: number = this.hostRevision;
+    const read: number = ++this.userExtensionsReadId;
+    this.userExtensionsBusy = true;
+    this.notify();
+    let reply: ExtensionsReply | undefined = undefined;
+    try {
+      reply = await this.conn.listUserExtensions();
+    } catch (_err) {
+      reply = undefined;
+    }
+    if (read !== this.userExtensionsReadId || host !== this.hostRevision) { return; }
+    this.userExtensionsBusy = false;
+    this.userExtensionsLoaded = true;
+    if (reply === undefined) {
+      this.userExtensionsAvailable = false;
+      this.userExtensionsNote = '未能读取用户技能与命令。';
+      this.notify();
+      return;
+    }
+    if (!reply.ok) {
+      const unsupported: boolean = reply.status === 403 || reply.status === 404;
+      this.userExtensionsAvailable = !unsupported && this.conn.extensionsAvailable();
+      this.userExtensionsNote = unsupported
+        ? '当前主机不支持技能与命令管理（仅本机 Host 可用）。'
+        : extensionFailureText(reply.error);
+      this.record(`dshm-ext/list fail status=${reply.status}`);
+      this.notify();
+      return;
+    }
+    const snapshot: UserExtensionsSnapshot = parseUserExtensions(reply.value);
+    if (!snapshot.known) {
+      this.userExtensionsAvailable = true;
+      this.userExtensionsNote = '宿主返回的技能/命令清单形状未识别；已记账，待按真实形状收紧解析。';
+      this.record('dshm-ext/list shape unknown');
+      this.notify();
+      return;
+    }
+    this.userExtensionsAvailable = true;
+    this.userSkills = snapshot.skills;
+    this.userCommands = snapshot.commands;
+    this.userExtensionsNote = '';
+    this.record(`dshm-ext/list ok skills=${snapshot.skills.length} commands=${snapshot.commands.length}`);
+    this.notify();
+  }
+
+  private async commitUserExtension(kind: string, payload: Record<string, Object>, name: string,
+    isNew: boolean): Promise<boolean> {
+    const host: number = this.hostRevision;
+    this.userExtensionsBusy = true;
+    this.notify();
+    let reply: ExtensionsReply = { status: 0, ok: false, error: '' };
+    try {
+      reply = kind === 'skill' ? await this.conn.saveUserSkill(payload) : await this.conn.saveUserCommand(payload);
+    } catch (_err) {
+      reply = { status: 0, ok: false, error: '' };
+    }
+    if (host !== this.hostRevision) { return false; }
+    this.userExtensionsBusy = false;
+    if (!reply.ok) {
+      this.userExtensionsNote = extensionFailureText(reply.error);
+      this.record(`dshm-ext save-${kind} fail status=${reply.status}`);
+      this.notify();
+      return false;
+    }
+    const savedName: string = getString(reply.value, 'name') ?? name;
+    await this.refreshUserExtensions();
+    await this.refreshSkills();
+    await this.refreshCommands();
+    if (this.userExtensionsNote.length === 0) {
+      this.userExtensionsNote = extensionSavedNotice(kind, savedName, isNew);
+    }
+    this.notify();
+    return true;
+  }
+
+  private async removeUserExtension(kind: string, name: string): Promise<boolean> {
+    if (name.length === 0) {
+      return false;
+    }
+    const host: number = this.hostRevision;
+    this.userExtensionsBusy = true;
+    this.notify();
+    let reply: ExtensionsReply = { status: 0, ok: false, error: '' };
+    try {
+      reply = kind === 'skill' ? await this.conn.deleteUserSkill(name) : await this.conn.deleteUserCommand(name);
+    } catch (_err) {
+      reply = { status: 0, ok: false, error: '' };
+    }
+    if (host !== this.hostRevision) { return false; }
+    this.userExtensionsBusy = false;
+    if (!reply.ok) {
+      this.userExtensionsNote = extensionFailureText(reply.error);
+      this.record(`dshm-ext delete-${kind} fail status=${reply.status}`);
+      this.notify();
+      return false;
+    }
+    await this.refreshUserExtensions();
+    await this.refreshSkills();
+    await this.refreshCommands();
+    if (this.userExtensionsNote.length === 0) {
+      this.userExtensionsNote = extensionDeletedNotice(kind, name);
+    }
+    this.notify();
+    return true;
+  }
+
+  /** 新建（originalName=''）或编辑用户技能；内置技能只读会被本地预检拦下。 */
+  async saveUserSkillDraft(name: string, description: string, whenToUse: string, body: string,
+    originalName: string): Promise<boolean> {
+    const trimmedName: string = name.trim();
+    const error: string = validateSkillDraft(trimmedName, description, body, originalName, this.userSkills);
+    if (error.length > 0) {
+      this.userExtensionsNote = error;
+      this.notify();
+      return false;
+    }
+    const payload: Record<string, Object> = buildSaveSkillPayload(trimmedName, description.trim(), whenToUse.trim(),
+      body.trim(), originalName);
+    return await this.commitUserExtension('skill', payload, trimmedName, originalName.length === 0);
+  }
+
+  /** 删除用户技能；内置技能由宿主与本地预检双重拒绝。 */
+  async deleteUserSkillByName(name: string): Promise<boolean> {
+    return await this.removeUserExtension('skill', name);
+  }
+
+  /** 新建（originalName=''）或编辑用户斜杠命令；保留命令名会被本地预检拦下。 */
+  async saveUserCommandDraft(name: string, description: string, body: string, originalName: string): Promise<boolean> {
+    const trimmedName: string = name.trim();
+    const error: string = validateCommandDraft(trimmedName, description, body, originalName, this.userCommands);
+    if (error.length > 0) {
+      this.userExtensionsNote = error;
+      this.notify();
+      return false;
+    }
+    const payload: Record<string, Object> = buildSaveCommandPayload(trimmedName, description.trim(), body.trim(), originalName);
+    return await this.commitUserExtension('command', payload, trimmedName, originalName.length === 0);
+  }
+
+  /** 删除用户斜杠命令。 */
+  async deleteUserCommandByName(name: string): Promise<boolean> {
+    return await this.removeUserExtension('command', name);
   }
 
 
