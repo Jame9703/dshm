@@ -95,6 +95,18 @@ import {
   MODEL_CATALOG_ENDPOINT,
   LEGACY_MODEL_CATALOG_ENDPOINT,
   PLUGIN_INVENTORY_ENDPOINT,
+  PLUGIN_MANAGER_LIST_BUNDLES_ENDPOINT,
+  PLUGIN_MANAGER_LIST_PLUGINS_ENDPOINT,
+  PLUGIN_MANAGER_INSTALL_BUNDLE_ENDPOINT,
+  PLUGIN_MANAGER_SET_BUNDLE_ENABLED_ENDPOINT,
+  PLUGIN_MANAGER_SET_PLUGIN_ENABLED_ENDPOINT,
+  PLUGIN_MANAGER_REMOVE_BUNDLE_ENDPOINT,
+  PLUGIN_MANAGER_WAIT_FOR_INSTALL_ENDPOINT,
+  PLUGIN_MANAGER_CANCEL_INSTALL_ENDPOINT,
+  PLUGIN_MARKET_LIST_INDEXES_ENDPOINT,
+  PLUGIN_MARKET_SET_INDEXES_ENDPOINT,
+  PLUGIN_MARKET_SEARCH_ENDPOINT,
+  PLUGIN_MARKET_READ_ENTRY_DETAIL_ENDPOINT,
   PROJECTION_TITLE,
   PROJECTION_INBOX,
   PROJECTION_PERMISSIONS,
@@ -209,6 +221,17 @@ import {
   piAiProtocolChoices,
   projectPiAiProviders
 } from '../model/PiAiProviders';
+import {
+  bundleErrorText,
+  bundleSyncPending,
+  changeNoticeText,
+  installSpecLooksValid,
+  pendingBuildsText,
+  projectManagedBundles,
+  projectManagedPlugins,
+  projectPluginChange
+} from '../model/PluginManager';
+import type { ManagedBundleRow, ManagedPluginRow, PluginChangeOutcome } from '../model/PluginManager';
 import type { PiAiProviderView } from '../model/PiAiProviders';
 import { projectRetryTargets, validRetryPolicy } from '../model/ModelRetry';
 import type { RetryBackoff, RetryPolicy, RetryTarget } from '../model/ModelRetry';
@@ -633,6 +656,20 @@ export interface HubSnapshot {
   providerCatalogNote: string;
   /** 插件清单（来自 `pluginInventory/list`） */
   plugins: PluginItem[];
+  /** 插件包管理（E01/E02：pluginManager/listBundles + listPlugins 的投影） */
+  pluginBundles: ManagedBundleRow[];
+  managedPlugins: ManagedPluginRow[];
+  pluginNote: string;
+  pluginBusy: boolean;
+  pluginLoaded: boolean;
+  /** 安装被待批准的构建脚本拦下时，宿主报告的待批准包名与可重试的来源 */
+  pluginPendingBuilds: string[];
+  pluginPendingSpec: string;
+  pluginPendingName: string;
+  pluginPendingKind: string;
+  /** 「已启用但客户端未同步」提示（空串=正常） */
+  pluginSyncNote: string;
+  pluginErrorCode: string;
   /** 凭据状态（来自 `settings/describe` 取 refs + `credentials/describe` 取状态）。**永不含明文** */
   credentials: CredentialItem[];
   /** Host 设置分组（来自 `settings/describe`，每个命名空间一组） */
@@ -1438,6 +1475,7 @@ export class SessionHub {
     this.presetRows = [];
     this.presetNote = '';
     this.presetHost = -1;
+    this.resetPluginManagerState();
     this.settingsGroups = [];
     this.namespaceStates = [];
     this.retryTargetList = [];
@@ -1501,6 +1539,19 @@ export class SessionHub {
   private defaultSelection: ModelSelection | undefined = undefined;
   private catalogRequest: Object | undefined = undefined;
   private plugins: PluginItem[] = [];
+  private pluginBundles: ManagedBundleRow[] = [];
+  private managedPlugins: ManagedPluginRow[] = [];
+  private pluginNote: string = '';
+  private pluginBusy: boolean = false;
+  private pluginLoaded: boolean = false;
+  private pluginPendingBuilds: string[] = [];
+  private pluginPendingSpec: string = '';
+  private pluginPendingName: string = '';
+  private pluginPendingKind: string = '';
+  private pluginSyncNote: string = '';
+  private pluginErrorCode: string = '';
+  private pluginReadId: number = 0;
+  private pluginWriteTicket: number = 0;
   private credentials: CredentialItem[] = [];
   /**
    * Host 设置分组（来自 `settings/describe`，已按命名空间分组）。
@@ -2033,6 +2084,7 @@ export class SessionHub {
     this.presetRows = [];
     this.presetNote = '';
     this.presetHost = -1;
+    this.resetPluginManagerState();
     this.dropPressPrefetch();
     if (this.sessionImageScope !== undefined) { this.invalidateSessionImageCache(); }
     this.markdownPicturePending?.clear();
@@ -2229,6 +2281,17 @@ export class SessionHub {
       providerCatalog: this.providerCatalog,
       providerCatalogNote: this.providerCatalogNote,
       plugins: this.plugins,
+      pluginBundles: this.pluginBundles,
+      managedPlugins: this.managedPlugins,
+      pluginNote: this.pluginNote,
+      pluginBusy: this.pluginBusy,
+      pluginLoaded: this.pluginLoaded,
+      pluginPendingBuilds: this.pluginPendingBuilds,
+      pluginPendingSpec: this.pluginPendingSpec,
+      pluginPendingName: this.pluginPendingName,
+      pluginPendingKind: this.pluginPendingKind,
+      pluginSyncNote: this.pluginSyncNote,
+      pluginErrorCode: this.pluginErrorCode,
       credentials: this.credentials,
       settings: this.settingsGroups,
       settingsStates: this.namespaceStates,
@@ -7786,6 +7849,274 @@ export class SessionHub {
     this.skillNote = rows.length === 0 ? '宿主报告没有可用技能。' : '';
     this.record(`skills/list ok ${rows.length} 项`);
     this.notify();
+  }
+
+  // ───────────────────────── 插件管理（E01/E02）─────────────────────────
+
+  /** 断开/切换主机时清空插件管理状态（主机作用域）。 */
+  private resetPluginManagerState(): void {
+    this.pluginReadId++;
+    this.pluginWriteTicket++;
+    this.pluginBundles = [];
+    this.managedPlugins = [];
+    this.pluginNote = '';
+    this.pluginBusy = false;
+    this.pluginLoaded = false;
+    this.pluginPendingBuilds = [];
+    this.pluginPendingSpec = '';
+    this.pluginPendingName = '';
+    this.pluginPendingKind = '';
+    this.pluginSyncNote = '';
+    this.pluginErrorCode = '';
+  }
+
+  /** 读取插件包与 Loader 条目（listBundles + listPlugins），供设置页插件管理使用。 */
+  async refreshPluginManager(): Promise<void> {
+    if (!this.unaryReady) {
+      this.pluginNote = '尚未连接 Host，插件列表未读取。';
+      this.notify();
+      return;
+    }
+    const host: number = this.hostRevision;
+    const read: number = ++this.pluginReadId;
+    const empty: Record<string, Object> = {};
+    const bundlesArgs: Object | undefined = argsFor(PLUGIN_MANAGER_LIST_BUNDLES_ENDPOINT, empty as Object);
+    const pluginsArgs: Object | undefined = argsFor(PLUGIN_MANAGER_LIST_PLUGINS_ENDPOINT, empty as Object);
+    if (bundlesArgs === undefined || pluginsArgs === undefined) {
+      this.pluginNote = '当前宿主未提供插件管理接口。';
+      this.pluginLoaded = true;
+      this.notify();
+      return;
+    }
+    const bundlesResult: RpcResult = await this.conn.call(PLUGIN_MANAGER_LIST_BUNDLES_ENDPOINT, bundlesArgs);
+    if (read !== this.pluginReadId || host !== this.hostRevision) { return; }
+    if (!bundlesResult.ok) {
+      const failure = bundlesResult.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.pluginBundles = [];
+      this.pluginLoaded = true;
+      this.pluginNote = `插件列表读取失败：${bundleErrorText(code, failure === undefined ? '' : failure.message)}`;
+      this.record(`pluginManager/listBundles fail ${code}`);
+      this.notify();
+      return;
+    }
+    const bundles: ManagedBundleRow[] | undefined = projectManagedBundles(bundlesResult.value);
+    if (bundles === undefined) {
+      this.pluginBundles = [];
+      this.pluginLoaded = true;
+      this.pluginNote = '宿主返回的插件列表形状未识别；已记账，待按真实形状收紧解析。';
+      this.record('pluginManager/listBundles shape unknown');
+      this.notify();
+      return;
+    }
+    const pluginsResult: RpcResult = await this.conn.call(PLUGIN_MANAGER_LIST_PLUGINS_ENDPOINT, pluginsArgs);
+    if (read !== this.pluginReadId || host !== this.hostRevision) { return; }
+    if (!pluginsResult.ok) {
+      const failure = pluginsResult.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.pluginBundles = bundles;
+      this.managedPlugins = [];
+      this.pluginLoaded = true;
+      this.pluginNote = `插件运行状态读取失败：${bundleErrorText(code, failure === undefined ? '' : failure.message)}`;
+      this.record(`pluginManager/listPlugins fail ${code}`);
+      this.notify();
+      return;
+    }
+    const rows: ManagedPluginRow[] | undefined = projectManagedPlugins(pluginsResult.value);
+    if (rows === undefined) {
+      this.pluginBundles = bundles;
+      this.managedPlugins = [];
+      this.pluginLoaded = true;
+      this.pluginNote = '宿主返回的插件运行状态形状未识别；已记账，待按真实形状收紧解析。';
+      this.record('pluginManager/listPlugins shape unknown');
+      this.notify();
+      return;
+    }
+    this.pluginBundles = bundles;
+    this.managedPlugins = rows;
+    this.pluginLoaded = true;
+    this.pluginNote = '';
+    this.pluginErrorCode = '';
+    this.recomputePluginSync();
+    this.record(`pluginManager ok ${bundles.length} 个插件包 / ${rows.length} 个条目`);
+    this.notify();
+  }
+
+  /** 重新计算「服务器已启用但客户端未同步」提示（只看 bundle 自己声明的行）。 */
+  private recomputePluginSync(): void {
+    const notes: string[] = [];
+    for (let i = 0; i < this.pluginBundles.length; i++) {
+      const bundle: ManagedBundleRow = this.pluginBundles[i];
+      if (bundleSyncPending(bundle, this.managedPlugins)) {
+        notes.push(bundle.title.length > 0 ? bundle.title : bundle.name);
+      }
+    }
+    this.pluginSyncNote = notes.length === 0 ? '' : `服务器已启用但本端尚未同步：${notes.join('、')}。可点击刷新重读；仍不一致请重启宿主。`;
+  }
+
+  /**
+   * 统一的插件改动调用与结果处理。
+   * kind = install | enable | remove | entry；target 用于失败后重试。
+   */
+  private async runPluginChange(kind: string, payload: Object, target: string): Promise<void> {
+    let endpoint: string = PLUGIN_MANAGER_SET_BUNDLE_ENABLED_ENDPOINT;
+    if (kind === 'install') {
+      endpoint = PLUGIN_MANAGER_INSTALL_BUNDLE_ENDPOINT;
+    } else if (kind === 'remove') {
+      endpoint = PLUGIN_MANAGER_REMOVE_BUNDLE_ENDPOINT;
+    } else if (kind === 'entry') {
+      endpoint = PLUGIN_MANAGER_SET_PLUGIN_ENABLED_ENDPOINT;
+    }
+    const args: Object | undefined = argsFor(endpoint, payload);
+    const host: number = this.hostRevision;
+    const ticket: number = ++this.pluginWriteTicket;
+    this.pluginBusy = true;
+    this.pluginNote = '';
+    this.pluginErrorCode = '';
+    this.notify();
+    if (args === undefined) {
+      this.pluginBusy = false;
+      this.pluginNote = '当前宿主未提供该插件管理操作。';
+      this.notify();
+      return;
+    }
+    let result: RpcResult = { ok: false };
+    try {
+      result = await this.conn.call(endpoint, args);
+    } catch (_err) {
+      if (ticket !== this.pluginWriteTicket || host !== this.hostRevision) { return; }
+      this.pluginBusy = false;
+      this.pluginNote = '插件操作未收到宿主回应；请刷新插件列表核对实际状态。';
+      this.notify();
+      return;
+    }
+    if (ticket !== this.pluginWriteTicket || host !== this.hostRevision) { return; }
+    this.pluginBusy = false;
+    if (!result.ok) {
+      const failure = result.error;
+      const code: string = failure === undefined ? 'unknown' : failure.code;
+      this.pluginErrorCode = code;
+      this.pluginNote = `插件操作失败：${bundleErrorText(code, failure === undefined ? '' : failure.message)}`;
+      this.record(`pluginManager ${kind} fail ${code}`);
+      this.notify();
+      return;
+    }
+    const outcome: PluginChangeOutcome = projectPluginChange(result.value);
+    this.pluginErrorCode = outcome.errorCode;
+    const notice: string = changeNoticeText(outcome);
+    if (outcome.pendingBuilds.length > 0) {
+      this.pluginPendingBuilds = outcome.pendingBuilds;
+      this.pluginPendingSpec = target;
+      this.pluginPendingKind = kind;
+      this.pluginPendingName = '';
+      this.pluginNote = `${pendingBuildsText(outcome.pendingBuilds)}${outcome.errorCode.length > 0 ? ' ' + bundleErrorText(outcome.errorCode, outcome.errorDiagnostic) : ''}`;
+    } else {
+      this.pluginNote = notice;
+      if (outcome.application === 'applied') {
+        this.pluginPendingBuilds = [];
+        this.pluginPendingSpec = '';
+        this.pluginPendingKind = '';
+        this.pluginPendingName = '';
+      }
+    }
+    this.record(`pluginManager ${kind} application=${outcome.application}${outcome.errorCode.length > 0 ? ' error=' + outcome.errorCode : ''}`);
+    // 改动后重读主机事实：bundle 列表 + Loader 条目 + 旧插件清单。
+    await this.refreshPluginManager();
+    await this.loadHostFacts(false);
+  }
+
+  /** 启用/停用一个插件包。 */
+  async setPluginBundleEnabled(name: string, enabled: boolean): Promise<void> {
+    if (name.length === 0) {
+      return;
+    }
+    const payload: Record<string, Object> = {};
+    payload['name'] = name;
+    payload['enabled'] = enabled;
+    await this.runPluginChange('enable', payload as Object, name);
+  }
+
+  /** 启用/停用一个 Loader 条目（bundle 内的单个插件行）。 */
+  async setPluginEntryEnabled(entryId: string, enabled: boolean): Promise<void> {
+    if (entryId.length === 0) {
+      return;
+    }
+    const payload: Record<string, Object> = {};
+    payload['id'] = entryId;
+    payload['enabled'] = enabled;
+    await this.runPluginChange('entry', payload as Object, entryId);
+  }
+
+  /** 移除一个用户安装的插件包。 */
+  async removePluginBundle(name: string): Promise<void> {
+    if (name.length === 0) {
+      return;
+    }
+    const payload: Record<string, Object> = {};
+    payload['name'] = name;
+    await this.runPluginChange('remove', payload as Object, name);
+  }
+
+  /**
+   * 安装一个插件包（用户指定的 npm 包名 / 版本 / 路径 / git 地址）。
+   * approvedBuilds 非空时把待批准的构建脚本一并授权给本次安装（重试路径）。
+   */
+  async installPluginBundle(spec: string, approvedBuilds: string[]): Promise<void> {
+    if (!installSpecLooksValid(spec)) {
+      this.pluginNote = '请填写有效的插件包名或安装地址。';
+      this.notify();
+      return;
+    }
+    const trimmed: string = spec.trim();
+    const options: Record<string, Object> = {};
+    options['enabled'] = true;
+    options['requestId'] = mintRequestId();
+    if (approvedBuilds.length > 0) {
+      const approved: Object[] = [];
+      for (let i = 0; i < approvedBuilds.length; i++) {
+        approved.push(approvedBuilds[i]);
+      }
+      options['approvedBuilds'] = approved;
+    }
+    const payload: Record<string, Object> = {};
+    payload['spec'] = trimmed;
+    payload['options'] = options as Object;
+    await this.runPluginChange('install', payload as Object, trimmed);
+  }
+
+  /** 批准待批准的构建脚本并用同一来源重试安装。 */
+  async retryPendingPluginChange(): Promise<void> {
+    if (this.pluginPendingBuilds.length === 0) {
+      return;
+    }
+    if (this.pluginPendingKind === 'install') {
+      await this.installPluginBundle(this.pluginPendingSpec, this.pluginPendingBuilds);
+      return;
+    }
+    this.clearPluginPendingBuilds();
+  }
+
+  /** 清除待批准提示（用户放弃本次安装）。 */
+  clearPluginPendingBuilds(): void {
+    this.pluginPendingBuilds = [];
+    this.pluginPendingSpec = '';
+    this.pluginPendingName = '';
+    this.pluginPendingKind = '';
+    this.pluginNote = '';
+    this.notify();
+  }
+
+  /** 刷新插件页：重读插件包/条目。 */
+  async reloadPluginManager(): Promise<void> {
+    await this.refreshPluginManager();
+  }
+
+  private copyStrings(source: string[]): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < source.length; i++) {
+      out.push(source[i]);
+    }
+    return out;
   }
 
   private openControlStream(): void {

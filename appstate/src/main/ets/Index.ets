@@ -188,6 +188,26 @@ export {
   settingsUnsetArgs,
   splitSettingKey
 } from './model/Settings';
+// 插件包管理（E01/E02：官方 dsh-plugin-manager 的呈现契约与中文文案）
+export {
+  PLUGIN_APPLICATION_APPLIED,
+  PLUGIN_APPLICATION_CANCELLED,
+  PLUGIN_APPLICATION_FAILED,
+  PLUGIN_APPLICATION_OVERRIDDEN,
+  PLUGIN_APPLICATION_RESTART,
+  bundleErrorText,
+  bundleSyncPending,
+  changeNoticeText,
+  installSpecLooksValid,
+  localizedField,
+  pendingBuildsText,
+  projectManagedBundles,
+  projectManagedPlugins,
+  projectPluginChange,
+  restartReasonText,
+  visibleBundles
+} from './model/PluginManager';
+export type { ManagedBundleRow, ManagedPluginRow, PluginChangeOutcome } from './model/PluginManager';
 export { sessionContextLine, workspaceNameOf } from './model/SessionContext';
 export { sheetNoteText, sheetNoteVisible } from './model/Sheets';
 export { placeholderOf, structSettingEditorHints, textSettingEditorHints } from './model/SettingEditors';

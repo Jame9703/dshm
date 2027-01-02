@@ -106,7 +106,7 @@
 
 ## 七、插件、技能、连接器和实验能力
 
-- [ ] **E01 · P1 · 部分｜插件管理**　手机 `SettingsPluginsContent` 主要展示名称、启用状态与阶段。Web `PluginManagerPage` 提供添加、启停与管理。补用户插件安装、停用、移除、版本与失败重试，操作后验证实际生效和重启恢复。
+- [ ] **E01 · P1 · 部分｜插件管理**　手机 `SettingsPluginsContent` 主要展示名称、启用状态与阶段。Web `PluginManagerPage` 提供添加、启停与管理。补用户插件安装、停用、移除、版本与失败重试，操作后验证实际生效和重启恢复。　【已对齐 2027-01-02：新增 appstate/model/PluginManager.ets 投影与中文文案，SessionHub 接线 pluginManager/listBundles、listPlugins、installBundle、setBundleEnabled、setPluginEnabled、removeBundle（重读核对生效、待批准构建重试、失败/重启/回滚提示）；重写 SettingsPluginsContent 支持安装来源、启停、移除确认、版本与条目标识、刷新；新增 tools/check-mobile-plugin-manager.mjs，已跑 check-mobile-plugin-manager、check-mobile-code-syntax、check-mobile-ui 通过；待真机验收】
 - [ ] **E02 · P1 · 条件｜构建审批和同步恢复**　对照 `BuildApproval`、`ClientSyncNotice`、`FailureNotice`、`CordisPanel`。需要区分构建待批准、服务器已启用但客户端未同步、配置失败和回滚。推荐卡能启用单个官方插件不等于插件管理已完成。
 - [ ] **E03 · P2 · 条件｜插件市场**　核对 `DiscoverSection` 与 `PluginDetailSection` 的索引源、刷新、详情和安装。仅在市场已启用时显示，不把实验插件清单当作市场。
 - [ ] **E04 · P1 · 缺入口｜自定义技能编辑**　DSHM Web 扩展有技能新建与保存修改。原生有技能清单、行内调用和结果。补查看完整说明、创建、编辑、删除及刷新，内置技能保持只读。
