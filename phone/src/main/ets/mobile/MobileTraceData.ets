@@ -356,3 +356,94 @@ export function traceBands(turn: TraceTurn): TraceBand[] {
   }
   return bands;
 }
+
+export interface TraceSpan {
+  turn: TraceTurn;
+  line: TraceLine;
+  lane: number;
+  left: number;
+  right: number;
+}
+
+function addSpans(turn: TraceTurn, lines: TraceLine[], equal: boolean, out: TraceSpan[]): void {
+  for (const line of lines) {
+    const lane = line.event.call ? 2 :
+      (line.event.type.startsWith('assistant/') || line.event.type === 'compaction/summary' ? 1 : 0);
+    const start = line.start > 0 ? line.start : line.event.at;
+    if (equal || start > 0) {
+      const left = equal ? out.length : start;
+      out.push({ turn: turn, line: line, lane: lane, left: left,
+        right: left + (equal ? 1 : Math.max(0, line.duration)) });
+    }
+    addSpans(turn, line.children, equal, out);
+  }
+}
+
+// Oldest first. Compress idle gaps without counting overlapping model and tool time twice.
+export function traceSpans(turns: TraceTurn[], equal: boolean): TraceSpan[] {
+  const out: TraceSpan[] = [];
+  for (let i = turns.length - 1; i >= 0; i--) { addSpans(turns[i], turns[i].lines, equal, out); }
+  if (!out.length) { return out; }
+  let total = out.length;
+  if (!equal) {
+    out.sort((a: TraceSpan, b: TraceSpan): number => a.left - b.left || a.right - b.right);
+    let end = out[0].left;
+    let skipped = end;
+    for (const span of out) {
+      skipped += Math.max(0, span.left - end);
+      end = Math.max(end, span.right);
+      span.left -= skipped;
+      span.right -= skipped;
+    }
+    total = end - skipped;
+    if (total <= 0) { return traceSpans(turns, true); }
+  }
+  for (const span of out) {
+    span.left /= total;
+    span.right /= total;
+  }
+  return out;
+}
+
+export function traceHit(spans: TraceSpan[], lane: number, x: number, tolerance: number): TraceSpan | undefined {
+  let best: TraceSpan | undefined = undefined;
+  let distance = tolerance;
+  for (const span of spans) {
+    if (span.lane !== lane) { continue; }
+    const d = Math.max(0, span.left - x, x - span.right);
+    if (d <= distance) {
+      best = span;
+      distance = d;
+    }
+  }
+  return best;
+}
+
+export function traceRange(spans: TraceSpan[], a: number, b: number): Set<number> {
+  const start = Math.min(a, b);
+  const end = Math.max(a, b);
+  const ids = new Set<number>();
+  for (const span of spans) {
+    if (span.left <= end && span.right >= start) { ids.add(span.line.event.seq); }
+  }
+  return ids;
+}
+
+export interface TraceSelection {
+  left: number;
+  right: number;
+}
+
+// Newly loaded older records move the chart's origin. Keep the previously selected event IDs.
+export function traceSelection(spans: TraceSpan[], ids: Set<number>): TraceSelection | undefined {
+  let left = 1;
+  let right = 0;
+  for (const span of spans) {
+    if (ids.has(span.line.event.seq)) {
+      left = Math.min(left, span.left);
+      right = Math.max(right, span.right);
+    }
+  }
+  if (left > right) { return undefined; }
+  return { left: left, right: right };
+}

@@ -5,8 +5,8 @@ import { Light, accentTint } from './MobileTheme';
 import { MobileSheetActions } from './MobileSheetActions';
 import { RowListDataSource } from './MobileModels';
 import { activitySummary } from './MobileHelpers';
-import type { TraceBand } from './MobileTraceData';
-import { traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed } from './MobileTraceData';
+import type { TraceBand, TraceSpan } from './MobileTraceData';
+import { traceSpans, traceHit, traceRange, traceSelection, traceBands, TraceEvent, TraceLine, TraceTurn, traceEvent, TraceWindow, traceSpeed } from './MobileTraceData';
 
 interface TraceRow {
   turn: TraceTurn;
@@ -29,6 +29,16 @@ export struct MobileExecutionTrace {
   @State private query: string = '';
   @State private count: number = 0;
   @State private detail: TraceRow | undefined = undefined;
+  private chart: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private ready: boolean = false;
+  private spans: TraceSpan[] = [];
+  private rangeIds: Set<number> = new Set<number>();
+  @State private rangeActive: boolean = false;
+  @State private rangeLeft: number = 0;
+  @State private rangeWidth: number = 0;
+  private touchStart: number = -1;
+  private savedLeft: number = 0;
+  private savedWidth: number = 0;
   private history: TraceWindow = new TraceWindow();
   private turns: TraceTurn[] = [];
   private expanded: Set<number> = new Set<number>();
@@ -49,6 +59,9 @@ export struct MobileExecutionTrace {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.ready = false;
+    this.spans = [];
+    this.rangeIds.clear();
     this.revision++;
     if (this.timer >= 0) { clearTimeout(this.timer); }
     this.history = new TraceWindow();
@@ -87,7 +100,9 @@ export struct MobileExecutionTrace {
       }
       this.history.extend(incoming, page.more);
       this.turns = this.history.turns;
-      this.detail = undefined;
+      this.resetAxis(older);
+      this.detail = older && this.detail && this.page === 'traceDetail' ? this.refreshedDetail(this.detail) : undefined;
+      if (!this.detail && this.page === 'traceDetail') { this.page = ''; }
       if (restore) {
         const joined = this.turns[previousCount - 1];
         if (joined && joined.number === tail.number) { this.expanded.add(joined.seq); }
@@ -129,16 +144,20 @@ export struct MobileExecutionTrace {
     return title;
   }
 
+  private matches(line: TraceLine, label: string, term: string): boolean {
+    return !term || [label, line.event.text, line.result, line.model, line.event.name].some(
+      (s: string): boolean => s.toLowerCase().includes(term));
+  }
+
   private collect(turn: TraceTurn, line: TraceLine, term: string, out: TraceRow[]): void {
     const label = this.title(line);
-    const matched = !term || [label, line.event.text, line.result, line.model, line.event.name].some(
-      (s: string): boolean => s.toLowerCase().includes(term));
+    const matched = (!this.rangeActive || this.rangeIds.has(line.event.seq)) && this.matches(line, label, term);
     const at = out.length;
-    if (term || this.tree.has(line.event.seq)) {
+    if (term || this.rangeActive || this.tree.has(line.event.seq)) {
       for (const child of line.children) { this.collect(turn, child, term, out); }
     }
     if (matched || at < out.length) {
-      const open = !!term || this.tree.has(line.event.seq);
+      const open = !!term || this.rangeActive || this.tree.has(line.event.seq);
       out.splice(at, 0, { turn: turn, line: line, label: label,
         key: 'l' + turn.seq + ':' + line.event.seq + ':' + (line.children.length && open ? '1' : '0') +
           (line.model ? ':m' : '') });
@@ -150,16 +169,18 @@ export struct MobileExecutionTrace {
     const rows: TraceRow[] = [];
     for (const turn of this.turns) {
       const visible: TraceRow[] = [];
-      if (term || this.expanded.has(turn.seq)) {
+      if (term || this.rangeActive || this.expanded.has(turn.seq)) {
         for (const line of turn.lines) { this.collect(turn, line, term, visible); }
       }
+      if (this.rangeActive && !visible.length) { continue; }
       if (term && !visible.length && String(turn.number) !== term) { continue; }
-      rows.push({ turn: turn, label: turn.prompt, key: 't' + turn.seq + (term || this.expanded.has(turn.seq) ? ':open' : '') });
+      rows.push({ turn: turn, label: turn.prompt, key: 't' + turn.seq + (term || this.rangeActive || this.expanded.has(turn.seq) ? ':open' : '') });
       for (const row of visible) { rows.push(row); }
     }
     this.all = this.turns.length > 0 && this.turns.every((turn: TraceTurn): boolean => this.expanded.has(turn.seq));
     this.count = rows.length;
     this.source.setData(rows);
+    this.drawAxis();
   }
 
   private filter(value: string): void {
@@ -250,7 +271,7 @@ export struct MobileExecutionTrace {
         }
         Text(this.duration(turn.duration)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([Light.TEXT_SECONDARY])
-          .rotate({angle: this.query.trim() || this.expanded.has(turn.seq) ? 90 : 0})
+          .rotate({angle: this.rangeActive || this.query.trim() || this.expanded.has(turn.seq) ? 90 : 0})
       }.width('100%')
       Row({ space: 2 }) {
         ForEach(traceBands(turn), (band: TraceBand) => {
@@ -260,7 +281,7 @@ export struct MobileExecutionTrace {
       }.height(4).width('100%')
     }.width('100%').padding(13).backgroundColor(Light.PRESS_BG).borderRadius(16)
     .accessibilityGroup(true)
-    .onClick((): void => { if (!this.query.trim()) { this.toggle(this.expanded, turn.seq); } })
+    .onClick((): void => { if (!this.rangeActive && !this.query.trim()) { this.toggle(this.expanded, turn.seq); } })
   }
 
   @Builder
@@ -352,13 +373,146 @@ export struct MobileExecutionTrace {
       if (this.error) { Text($r('app.string.trace_jump_failed')).fontSize(13).fontColor(Light.DANGER) }
       if (row.turn.partial) {
         this.Primary($r('app.string.trace_older'), (): void => {
-          this.page = '';
           this.reload(true);
         })
       } else {
         this.Primary($r('app.string.trace_jump'), (): void => { this.locate(row.turn); })
       }
     }.width('100%').height('100%')
+  }
+
+  private resetAxis(keepRange: boolean = false): void {
+    this.spans = traceSpans(this.turns, this.equal);
+    this.touchStart = -1;
+    const selection = keepRange && this.rangeActive ? traceSelection(this.spans, this.rangeIds) : undefined;
+    if (selection && this.ready && this.chart.width > 0) {
+      this.rangeWidth = Math.max(3, (selection.right - selection.left) * this.chart.width);
+      this.rangeLeft = Math.min(this.chart.width - this.rangeWidth, selection.left * this.chart.width);
+    } else {
+      this.rangeActive = false;
+      this.rangeIds.clear();
+      this.rangeLeft = 0;
+      this.rangeWidth = 0;
+    }
+  }
+
+  private drawAxis(): void {
+    if (!this.ready || !this.alive) { return; }
+    const ctx = this.chart;
+    const width = ctx.width;
+    const row = ctx.height / 3;
+    if (!(width > 0 && row > 0)) { return; }
+    ctx.clearRect(0, 0, width, ctx.height);
+    ctx.fillStyle = Light.PRESS_BG;
+    for (let i = 0; i < 3; i++) { ctx.fillRect(0, i * row + 4, width, row - 8); }
+    const term = this.query.trim().toLowerCase();
+    for (const span of this.spans) {
+      if (term) {
+        const line = span.line;
+        ctx.globalAlpha = this.matches(line, this.title(line), term) ? 1 : 0.20;
+      }
+      const x = Math.min(width - 2, Math.floor(span.left * width));
+      ctx.fillStyle = this.lineColor(span.line);
+      ctx.fillRect(x, span.lane * row + 5, Math.max(2, (span.right - span.left) * width - 1), row - 10);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private clearRange(): void {
+    this.rangeActive = false;
+    this.rangeIds.clear();
+    this.rangeLeft = 0;
+    this.rangeWidth = 0;
+    this.rebuild();
+    this.list.scrollEdge(Edge.Top);
+  }
+
+  private brush(event: TouchEvent): void {
+    if (!this.alive || !this.ready || !this.spans.length || this.busy || this.page === 'traceDetail') { return; }
+    const point = event.changedTouches[0] ?? event.touches[0];
+    const width = this.chart.width;
+    if (!point || width <= 0 || event.type === TouchType.Cancel || event.touches.length > 1) {
+      this.touchStart = -1;
+      this.rangeLeft = this.savedLeft;
+      this.rangeWidth = this.savedWidth;
+      return;
+    }
+    const x = Math.min(1, Math.max(0, point.x / width));
+    if (event.type === TouchType.Down) {
+      this.touchStart = x;
+      this.savedLeft = this.rangeLeft;
+      this.savedWidth = this.rangeWidth;
+      return;
+    }
+    if (this.touchStart < 0) { return; }
+    const start = this.touchStart;
+    this.rangeLeft = Math.min(x, start) * width;
+    this.rangeWidth = Math.abs(x - start) * width;
+    if (event.type !== TouchType.Up) { return; }
+    this.touchStart = -1;
+    if (this.rangeWidth < 6) {
+      this.rangeLeft = this.savedLeft;
+      this.rangeWidth = this.savedWidth;
+      const term = this.query.trim().toLowerCase();
+      const candidates = this.rangeActive || term ? this.spans.filter((s: TraceSpan): boolean =>
+        (!this.rangeActive || this.rangeIds.has(s.line.event.seq)) &&
+          this.matches(s.line, this.title(s.line), term)) : this.spans;
+      const span = traceHit(candidates, Math.floor(point.y * 3 / this.chart.height), x, 6 / width);
+      if (span) {
+        this.showLine({ turn: span.turn, line: span.line, label: this.title(span.line), key: 'a' + span.line.event.seq });
+      } else if (this.rangeActive) { this.clearRange(); }
+      return;
+    }
+    this.rangeIds = traceRange(this.spans, start, x);
+    this.rangeActive = true;
+    this.rebuild();
+    this.list.scrollEdge(Edge.Top);
+  }
+
+  private refreshedDetail(previous: TraceRow): TraceRow | undefined {
+    const seq = previous.line?.event.seq;
+    if (seq === undefined) { return undefined; }
+    const span = this.spans.find((item: TraceSpan): boolean => item.line.event.seq === seq);
+    if (!span) { return undefined; }
+    return { turn: span.turn, line: span.line, label: this.title(span.line), key: 'a' + seq };
+  }
+
+  @Builder
+  Axis() {
+    Row({ space: 8 }) {
+      Column() {
+        Text($r('app.string.trace_lane_input')).height(22).fontSize(11).fontColor(Light.TEXT_SECONDARY)
+        Text($r('app.string.trace_lane_reply')).height(22).fontSize(11).fontColor(Light.TEXT_SECONDARY)
+        Text($r('app.string.trace_lane_call')).height(22).fontSize(11).fontColor(Light.TEXT_SECONDARY)
+      }
+      Stack({alignContent: Alignment.Start}) {
+        Canvas(this.chart)
+          .width('100%').height(66)
+          .onReady((): void => { this.ready = true; this.drawAxis(); })
+          .onAreaChange((old: Area, next: Area): void => {
+            if (Number(next.width) > 0 && old.width !== next.width) {
+              if (Number(old.width) > 0) {
+                const ratio = Number(next.width) / Number(old.width);
+                this.rangeLeft *= ratio;
+                this.rangeWidth *= ratio;
+              }
+              this.drawAxis();
+            }
+          })
+          .onTouch((event: TouchEvent): void => { this.brush(event); })
+          .accessibilityText($r('app.string.trace_axis_help'))
+        if (this.rangeWidth > 0) {
+          Row() {
+            Row().height('100%').width(this.rangeLeft).backgroundColor(Light.BACKDROP)
+              .hitTestBehavior(HitTestMode.None)
+            Row().height('100%').width(this.rangeWidth).border({ width: 1, color: Light.ACCENT }).borderRadius(4)
+              .hitTestBehavior(HitTestMode.None)
+            Row().height('100%').layoutWeight(1).backgroundColor(Light.BACKDROP)
+              .hitTestBehavior(HitTestMode.None)
+          }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+        }
+      }.layoutWeight(1).height(66).clip(true)
+    }.width('100%').padding({left:6,right:6})
   }
 
   @Builder
@@ -370,12 +524,14 @@ export struct MobileExecutionTrace {
           .onChange((value: string): void => { this.filter(value); })
         Button(this.equal ? $r('app.string.trace_equal') : $r('app.string.trace_actual'))
           .fontSize(13).fontColor(Light.ACCENT).height(38).backgroundColor(Color.Transparent)
-          .onClick((): void => { this.equal = !this.equal; })
-        Button(this.all ? $r('app.string.trace_fold') : $r('app.string.trace_expand'))
+          .onClick((): void => { this.equal = !this.equal; this.resetAxis(); this.rebuild(); })
+        Button(this.rangeActive ? $r('app.string.trace_clear_range') :
+          this.all ? $r('app.string.trace_fold') : $r('app.string.trace_expand'))
           .fontSize(13).fontColor(Light.ACCENT).height(38).backgroundColor(Color.Transparent)
-          .enabled(!this.query.trim() && this.count > 0 && !this.busy)
-          .onClick((): void => { this.toggleAll(); })
+          .enabled((this.rangeActive || (!this.query.trim() && this.count > 0)) && !this.busy)
+          .onClick((): void => { if (this.rangeActive) { this.clearRange(); } else { this.toggleAll(); } })
       }.width('100%')
+      this.Axis()
       List({space: 5, scroller: this.list}) {
         LazyForEach(this.source, (row: TraceRow) => {
           ListItem() {
@@ -394,7 +550,7 @@ export struct MobileExecutionTrace {
       if (this.error) {
         Text($r('app.string.trace_failed_load')).fontColor(Light.DANGER).fontSize(13)
       } else if (!this.count && !this.busy) {
-        Text(this.query ? $r('app.string.trace_no_match') : $r('app.string.trace_empty'))
+        Text(this.query || this.rangeActive ? $r('app.string.trace_no_match') : $r('app.string.trace_empty'))
           .fontSize(14).fontColor(Light.TEXT_SECONDARY)
       }
       this.Primary($r('app.string.trace_refresh'),

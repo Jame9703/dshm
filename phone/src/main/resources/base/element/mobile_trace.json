@@ -163,6 +163,26 @@
     {
       "name": "trace_partial",
       "value": "仅显示后半段，加载更早记录可补全"
+    },
+    {
+      "name": "trace_lane_input",
+      "value": "输入"
+    },
+    {
+      "name": "trace_lane_reply",
+      "value": "回复"
+    },
+    {
+      "name": "trace_lane_call",
+      "value": "工具"
+    },
+    {
+      "name": "trace_axis_help",
+      "value": "点按查看步骤，横向拖动筛选范围"
+    },
+    {
+      "name": "trace_clear_range",
+      "value": "清除选区"
     }
   ]
 }
