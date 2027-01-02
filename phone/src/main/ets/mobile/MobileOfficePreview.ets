@@ -116,7 +116,7 @@ function blockDisplayText(block: OfficeBlock): string {
     for (let i: number = 0; i < block.columns.length; i++) {
       columns.push(maskedDisplay(block.columns[i]));
     }
-    body = columns.join('\t');
+    body = columns.join(block.kind === 'chart' ? '\n' : '\t');
   } else if (block.text.length > 0) {
     body = maskedDisplay(block.text);
   }
@@ -231,7 +231,8 @@ export struct MobileOfficePreview {
     const slide = anchor.slide;
     const match = this.slides && slide !== undefined ?
       this.blocks.findIndex((block: OfficeBlock): boolean => block.number === slide) : -1;
-    this.initialRow = match >= 0 ? match : Math.max(0, Math.min(this.blocks.length - 1, anchor.index));
+    const sameRow = match >= 0 && this.blocks[anchor.index]?.number === slide;
+    this.initialRow = sameRow ? anchor.index : match >= 0 ? match : Math.max(0, Math.min(this.blocks.length - 1, anchor.index));
     this.topIndex = this.initialRow;
     if (this.slides ? match >= 0 : this.initialRow === anchor.index) {
       this.pendingInset = anchor.inset ?? 0;
@@ -586,13 +587,28 @@ export struct MobileOfficePreview {
   Block(block: OfficeBlock, index: number) {
     Row({ space: 8 }) {
       Column({ space: 5 }) {
-        if (this.slides) {
+        if (this.slides && (index === 0 || this.blocks[index - 1].number !== block.number)) {
           Text($r('app.string.mobile_office_slide', block.number)).fontSize(12).fontColor(Light.ACCENT)
         }
         if (block.title.length > 0) {
           this.TitleText(maskedDisplay(block.title), index, 0)
         }
-        if (block.columns !== undefined) {
+        if (block.bars && block.columns) {
+          ForEach(block.columns, (label: string, row: number) => {
+            Column({ space: 4 }) {
+              this.BodyText(maskedDisplay(label), index, row + 2, true)
+              Row() {
+                if (block.bars && block.bars[row].start > 0) {
+                  Row().width(block.bars[row].start + '%').height(7)
+                }
+                if (block.bars && block.bars[row].width > 0) {
+                  Row().height(7).borderRadius(4).width(block.bars[row].width + '%')
+                    .backgroundColor(block.bars[row].series % 2 === 0 ? Light.ACCENT : Light.SUCCESS)
+                }
+              }.width('100%').height(7).borderRadius(4).backgroundColor(Light.DIVIDER).clip(true)
+            }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 5 })
+          }, (_label: string, row: number): string => String(row))
+        } else if (block.columns !== undefined) {
           Row({ space: 8 }) {
             ForEach(block.columns, (value: string, col: number) => {
               this.ColumnText(maskedDisplay(value), index, 2 + col)

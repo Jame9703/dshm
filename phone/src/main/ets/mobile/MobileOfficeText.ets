@@ -8,7 +8,14 @@ export interface OfficePicture {
   ratio: number;
 }
 
+export interface ChartBar {
+  start: number;
+  width: number;
+  series: number;
+}
+
 export interface OfficeBlock {
+  bars?: ChartBar[];
   pictures?: OfficePicture[];
   kind: string;
   title: string;
@@ -29,6 +36,11 @@ function descendants(node: Object, depth: number): Object[] {
 function collectDrawing(node: Object, ids: string[], depth: number): void {
   if (ids.length >= 32 || depth > 24) { return; }
   const tag = localName(node);
+  if (tag === 'chart') {
+    const id = attribute(node, 'r:id') || attribute(node, 'id');
+    if (id) { ids.push('#chart:' + id); }
+    return;
+  }
   if (tag === 'blip' || tag === 'imagedata') {
     const key = tag === 'blip' ? 'embed' : 'id';
     const id = attribute(node, 'r:' + key) || attribute(node, key);
@@ -66,6 +78,72 @@ function tableColumns(row: Object, ids?: string[]): string[] {
   return columns;
 }
 
+// Use only saved OOXML caches. Never follow workbook links or evaluate formulas.
+function chartPoints(container?: Object): Map<number, string> {
+  const points = new Map<number, string>();
+  for (const type of ['str', 'num']) {
+    const ref = children(container, type + 'Ref')[0];
+    const cache = children(ref, type + 'Cache')[0] || children(container, type + 'Lit')[0];
+    for (const point of children(cache, 'pt')) {
+      const key = attribute(point, 'idx');
+      if (!/^\d{1,8}$/.test(key)) { continue; }
+      const value = valueOfNode(children(point, 'v')[0]).trim();
+      if (value.length > 256 || points.size >= 128) { throw new Error('chart'); }
+      if (value) { points.set(Number(key), value); }
+    }
+  }
+  return points;
+}
+
+function chartLabel(tx?: Object): string {
+  const rich = children(tx, 'rich')[0];
+  const label = children(rich, 'p').map((p: Object): string => textRuns(p, 0)).join(' ').trim();
+  return (label || valueOfNode(children(tx, 'v')[0]) || chartPoints(tx).get(0) || '').slice(0, 256);
+}
+
+function chartBlock(root: Object, number: number): OfficeBlock | undefined {
+  const chart = children(root, 'chart')[0];
+  const title = chartLabel(children(children(chart, 'title')[0], 'tx')[0]);
+  const area = children(chart, 'plotArea')[0];
+  if (!area) { return undefined; }
+  const bars: ChartBar[] = [];
+  const rows: string[] = [];
+  const values: number[] = [];
+  let low = 0;
+  let high = 0;
+  let series = 0;
+  for (const plot of descendants(area, 0)) {
+    for (const item of children(plot, 'ser')) {
+      const name = chartLabel(children(item, 'tx')[0]);
+      const cats = chartPoints(children(item, 'cat')[0] || children(item, 'xVal')[0]);
+      const data = chartPoints(children(item, 'val')[0] || children(item, 'yVal')[0]);
+      const keys: number[] = [];
+      data.forEach((_v: string, key: number) => { keys.push(key); });
+      keys.sort((a: number, b: number): number => a - b);
+      for (const key of keys) {
+        const raw = data.get(key) ?? '';
+        const value = Number(raw);
+        if (!Number.isFinite(value)) { continue; }
+        if (rows.length >= 128) { return undefined; }
+        const category = cats.get(key) || String(key + 1);
+        rows.push((name ? name + ' · ' : '') + category + '    ' + raw);
+        values.push(value);
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+        bars.push({ start: 0, width: 0, series: series });
+      }
+      series++;
+    }
+  }
+  if (!rows.length || !Number.isFinite(high - low)) { return undefined; }
+  const range = high - low || 1;
+  for (let i = 0; i < bars.length; i++) {
+    bars[i].start = (Math.min(values[i], 0) - low) / range * 100;
+    bars[i].width = Math.abs(values[i]) / range * 100;
+  }
+  return { kind: 'chart', number: number, title: title, columns: rows, text: rows.join('\n'), bars: bars };
+}
+
 interface PictureGroup {
   block: OfficeBlock;
   ids: string[];
@@ -83,7 +161,7 @@ class Blocks {
     this.groups.push({ block: this.values[this.values.length - 1], ids: ids, part: part });
   }
 
-  private async images(archive: OfficeArchive, part: string): Promise<Map<string, string>> {
+  private async relationships(archive: OfficeArchive, part: string): Promise<Map<string, string>> {
     const targets = new Map<string, string>();
     const split = part.lastIndexOf('/') + 1;
     const path = part.slice(0, split) + '_rels/' + part.slice(split) + '.rels';
@@ -91,10 +169,21 @@ class Blocks {
     const rels = await archive.part(path, 'Relationships');
     for (const rel of children(rels, 'Relationship')) {
       const mode = attribute(rel, 'TargetMode');
-      if ((mode && mode !== 'Internal') || !attribute(rel, 'Type').endsWith('/image')) { continue; }
+      if (mode && mode !== 'Internal') { continue; }
       const target = attribute(rel, 'Target');
       const word = part.startsWith('word/');
       const root = word ? 'word/' : 'ppt/';
+      if (attribute(rel, 'Type').endsWith('/chart')) {
+        const link = attribute(rel, 'Id');
+        const local = word ? 'charts/' : '../charts/';
+        const file = target.startsWith('/' + root + 'charts/') ? target.slice(root.length + 8) :
+          (target.startsWith(local) ? target.slice(local.length) : '');
+        if (link && /^[a-zA-Z0-9_-]+\.xml$/i.test(file)) {
+          targets.set('#chart:' + link, root + 'charts/' + file);
+        }
+        continue;
+      }
+      if (!attribute(rel, 'Type').endsWith('/image')) { continue; }
       const relative = word ? 'media/' : '../media/';
       const prefix = '/' + root + 'media/';
       const name = target.startsWith(prefix) ? target.slice(prefix.length) :
@@ -107,23 +196,40 @@ class Blocks {
     return targets;
   }
 
-  async resolve(archive: OfficeArchive): Promise<void> {
+  async resolve(archive: OfficeArchive, includePictures: boolean): Promise<void> {
+    const charts = new Map<OfficeBlock, OfficeBlock[]>();
+    let chartCount = 0;
     let previous = '';
     let paths = new Map<string, string>();
     let remaining = 6291456;
     const cache = new Map<string, OfficePicture>();
     for (const group of this.groups) {
-      if (taskpool.Task.isCanceled() || this.attempts >= 64 || remaining <= 0) { break; }
+      if (taskpool.Task.isCanceled()) { throw new Error('limit'); }
+      if (!includePictures && !group.ids.some((id: string) => id.startsWith('#chart:'))) { continue; }
       if (group.part !== previous) {
         previous = group.part;
-        try { paths = await this.images(archive, group.part); }
+        try { paths = await this.relationships(archive, group.part); }
         catch (_err) { paths = new Map<string, string>(); }
       }
       const pictures: OfficePicture[] = [];
       for (const id of group.ids) {
         const path = paths.get(id);
         if (!path || !archive.has(path)) { continue; }
-        if (++this.attempts > 64 || taskpool.Task.isCanceled()) { break; }
+        if (taskpool.Task.isCanceled()) { throw new Error('limit'); }
+        if (id.startsWith('#chart:') && path.endsWith('.xml')) {
+          if (++chartCount > 32) { continue; }
+          try {
+            const block = chartBlock(await archive.part(path, 'chartSpace'), group.block.number);
+            if (block && this.count + block.title.length + block.text.length <= 2097152) {
+              this.count += block.title.length + block.text.length;
+              const list: OfficeBlock[] = charts.get(group.block) ?? [];
+              list.push(block);
+              charts.set(group.block, list);
+            }
+          } catch (_err) { /* Ignore unusable caches, preserve the surrounding document. */ }
+          continue;
+        }
+        if (!includePictures || remaining <= 0 || ++this.attempts > 64) { continue; }
         try {
           let picture = cache.get(path);
           if (!picture) {
@@ -143,6 +249,15 @@ class Blocks {
         } catch (_err) { /* A broken picture must not hide adjacent text. */ }
       }
       if (pictures.length) { group.block.pictures = pictures; }
+    }
+    if (charts.size) {
+      const merged: OfficeBlock[] = [];
+      for (const original of this.values) {
+        const extra = charts.get(original);
+        if (!extra || original.title || original.text || original.pictures) { merged.push(original); }
+        if (extra) { merged.push(...extra); }
+      }
+      this.values = merged;
     }
   }
 
@@ -239,6 +354,9 @@ class Slide {
         }
       } else if (kind === 'graphicFrame') {
         const payload = children(children(shape, 'graphic')[0], 'graphicData')[0];
+        const settings = children(children(shape, 'nvGraphicFramePr')[0], 'cNvPr')[0];
+        if (settings && ['1','true'].includes(attribute(settings, 'hidden'))) { continue; }
+        for (const chart of children(payload, 'chart')) { collectDrawing(chart, this.ids, 0); }
         for (const row of children(children(payload, 'tbl')[0], 'tr')) {
           const text = tableColumns(row).join('\t');
           if (text.trim()) { this.lines.push(text); }
@@ -285,7 +403,7 @@ export async function officeBlocks(bytes: Uint8Array, slides: boolean, pictures:
     const result = new Blocks();
     if (slides) { await presentation(archive, result); }
     else { await word(archive, result); }
-    if (pictures) { await result.resolve(archive); }
+    await result.resolve(archive, pictures);
     return result.values.length ? result.values : 'empty';
   } catch (err) {
     return err instanceof Error && err.message === 'limit' ? 'limit' : 'failed';

@@ -109,6 +109,34 @@ async function verify(code) {
   const repeated = await officeBlocks(null,false);
   assert.equal(repeated.filter(block=>block.pictures).length,64);
   assert.equal(reads.filter(path=>path==='word/media/test.png').length,4,'reuse repeated embeds');
+  parts = structuredClone(files);
+  const point = (idx, value) => node('c:pt',{idx:String(idx)},node('c:v',{}, {_text:value}));
+  const tx = name => node('c:tx',{},node('c:v',{}, {_text:name}));
+  const series = node('c:ser',{},tx('East'),
+    node('c:cat',{},node('c:strRef',{},node('c:strCache',{},point(0,'June'),point(2,'August')))),
+    node('c:val',{},node('c:numLit',{},point(2,'30'),point(0,'-10'),point(1,'#N/A'))));
+  const chart = node('c:chartSpace',{},node('c:chart',{},node('c:title',{},tx('Orders')),
+    node('c:plotArea',{},node('c:barChart',{},series))));
+  const frame = node('p:graphicFrame',{},node('a:graphic',{},node('a:graphicData',{},node('c:chart',{'r:id':'sales'}))));
+  parts['ppt/slides/three.xml']._elements[0]._elements[0]._elements.push(frame);
+  const links = target => node('Relationships',{},node('Relationship',{Id:'sales',Target:target,Type:'internal/chart'}));
+  parts['ppt/slides/_rels/three.xml.rels'] = links('../charts/chart1.xml');
+  parts['ppt/charts/chart1.xml'] = chart;
+  const charts = structuredClone(await officeBlocks(null,true,false));
+  assert.equal(charts[1].kind,'chart');
+  assert.equal(charts[1].number,1);
+  assert.deepEqual(charts[1].columns,['East · June    -10','East · August    30']);
+  assert.deepEqual(charts[1].bars.map(b=>[b.start,b.width]),[[0,25],[25,75]]);
+  assert.equal(selectedOfficeText(charts,[1]),'Orders\nEast · June    -10\nEast · August    30');
+  parts['word/document.xml']._elements[0]._elements.push(node('w:p',{},node('w:r',{},
+    node('w:drawing',{},node('c:chart',{id:'sales'})))));
+  parts[rels] = links('/word/charts/chart1.xml');
+  parts['word/charts/chart1.xml'] = chart;
+  assert.equal((await officeBlocks(null,false)).at(-1).title,'Orders');
+  parts[rels]._elements[0]._attributes.TargetMode = 'External';
+  assert.equal((await officeBlocks(null,false)).at(-1).bars,undefined);
+  parts['ppt/slides/_rels/three.xml.rels'] = links('../../charts/chart1.xml');
+  assert.equal((await officeBlocks(null,true)).length,2);
   for (const patch of [{TargetMode:'External'}, {Target:'../outside.xml'}, {Target:'https://example.invalid'}]) {
     parts=structuredClone(files);
     Object.assign(parts['ppt/_rels/presentation.xml.rels']._elements[0]._attributes,patch);
@@ -163,7 +191,7 @@ await verify(logic);
 if (process.argv.includes('--self-test')) {
   await assert.rejects(verifyExtraction(panel.replace('new Uint8Array(data)', 'data')),assert.AssertionError);
   assert.throws(()=>wiring(panel.replace('this.insert(text)','')));
-  for (const [a,b] of [["mode && mode !== 'Internal'",'false'],["output.attach(slide.ids, path);",''],["attribute(rel, 'TargetMode') === 'External'",'false'], ['a - b','b - a'],
+  for (const [a,b] of [["mode && mode !== 'Internal'",'false'],["output.attach(slide.ids, path);",''],["attribute(rel, 'TargetMode') === 'External'",'false'], ['keys.sort((a: number, b: number): number => a - b)', 'keys.sort((a: number, b: number): number => b - a)'],['selected.slice().sort((a: number, b: number): number => a - b)', 'selected.slice()'],
     ["['0','false'].includes(attribute(source, 'show'))",'false']]) {
     await assert.rejects(verify(logic.replace(a,b)),assert.AssertionError);
   }
