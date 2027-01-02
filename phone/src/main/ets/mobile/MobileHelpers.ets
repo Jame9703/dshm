@@ -257,12 +257,20 @@ export function sessionVisibleInMobileList(item: SessionListItem, locallyStarted
   return !sessionIsBlankNotStarted(item);
 }
 
+/**
+ * 工作区分组/偏好键，与 WebUI sidebar-files 的 workspaceKey 同口径：
+ * 去掉尾部多余的 `/` 和 `\`，但不改写大小写和分隔符本身——同一目录的不同拼写保持独立键；
+ * 文件系统根保留其分隔符（`/`、`C:\`、`C:/`）。
+ */
 export function pathKey(path: string): string {
-  let out: string = path;
-  while (out.length > 1 && (out.charAt(out.length - 1) === '/' || out.charAt(out.length - 1) === '\\')) {
-    out = out.substring(0, out.length - 1);
+  const trimmed: string = path.replace(/[/\\]+$/, '');
+  if (trimmed.length === 0) {
+    return path.substring(0, 1);
   }
-  return out;
+  if (/^[A-Za-z]:$/.test(trimmed) && path.length > trimmed.length) {
+    return path.substring(0, 3);
+  }
+  return trimmed;
 }
 
 export function hostIdValue(id: string): string {

@@ -39,7 +39,7 @@ function compile(impl, hubImpl = hub, aliasImpl = aliases, clock = {}) {
       'hasPendingDocument', 'loadPendingDocument', 'sessionImageContextCurrent', 'removeAttachment', 'clearAttachments',
       'consumeSubmittedFiles', 'searchWorkspaceFiles', 'openWorkspaceMatch']
       .map(name => take(hubImpl, name, true)),
-    '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions, normalizeWorkspaceExclusion })'
+    '}', '({ Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions, normalizeWorkspaceExclusion, windowsWorkspaceRoot, workspacePathUnder, workspaceMentionExists, workspaceRoot })'
   ].join('\n').replaceAll('export ', '');
   return runInNewContext(stripTypeScriptTypes(code), {
     // Keep debounce ordering deterministic without waiting 350 ms in every mutant.
@@ -1612,10 +1612,133 @@ async function verifyWatches(impl, hubImpl, aliasImpl) {
   assert.ok(cold.watches[0].stopped);
 }
 
+// F09：Windows 路径语义对照 WebUI sidebar-files 的 windowsRoot / relativePathUnder / locateFile
+// 以及 workspace-path 的 relativePathUnder、caselessRoot。只在确认宿主语义的范围内放宽根前缀与名称大小写；
+// 越界、上跳、盘符前缀混淆、点段与规范化根要求都不放宽。
+async function verifyWindowsPaths(Hub, windowsWorkspaceRoot, workspacePathUnder, workspaceMentionExists, workspaceRoot) {
+  assert.equal(windowsWorkspaceRoot('D:\\Work'), true);
+  assert.equal(windowsWorkspaceRoot('d:/Work'), true);
+  assert.equal(windowsWorkspaceRoot('//server/share'), true);
+  assert.equal(windowsWorkspaceRoot('\\\\server\\share'), true);
+  assert.equal(windowsWorkspaceRoot('/sandbox'), false);
+  assert.equal(windowsWorkspaceRoot('Docs/a'), false);
+  const winRoot = 'D:\\Work\\项目 App';
+  assert.equal(workspacePathUnder(winRoot, 'D:/Work/项目 App/文档/readme.md'), '文档/readme.md');
+  assert.equal(workspacePathUnder(winRoot, 'd:/work/项目 app/文档/readme.md'), '文档/readme.md', '盘符和根目录名大小写不影响 Windows 根前缀');
+  assert.equal(workspacePathUnder('d:/WORK/项目 App', 'D:/work/项目 App/文档/readme.md'), '文档/readme.md');
+  assert.equal(workspacePathUnder(winRoot, 'D:/Work/项目 App'), undefined, '与 Web relativePathUnder 一致：根自身不带尾部斜杠时不算子路径');
+  assert.equal(workspacePathUnder(winRoot, 'd:/work/项目 app/'), '', '根加尾部分隔符时子路径为空');
+  for (const outside of ['D:/Work/项目 App2/a', 'D:/Work/其他目录/a', 'E:/Work/项目 App/a', '/Work/项目 App/a',
+    'D:/Work/项目 App.md', 'docs/readme.md']) {
+    assert.equal(workspacePathUnder(winRoot, outside), undefined, '根外路径不得视为工作区子路径：' + outside);
+  }
+  assert.equal(workspacePathUnder(winRoot, 'D:/Work/项目 App/../secret'), '../secret',
+    '点段原样返回，交由 safeRelative 拒绝，不在这里解析');
+  assert.equal(workspacePathUnder('/sandbox/project', '/sandbox/project/Docs/Guide.md'), 'Docs/Guide.md');
+  assert.equal(workspacePathUnder('/sandbox/project', '/Sandbox/project/Docs/Guide.md'), undefined, 'POSIX 根必须大小写精确');
+  assert.equal(workspacePathUnder('/sandbox/project', '/sandbox/project-2/a'), undefined);
+  assert.equal(workspacePathUnder('', '/a'), undefined);
+  assert.equal(workspaceRoot('D:\\Work\\项目 App\\'), 'D:/Work/项目 App');
+  assert.equal(workspaceRoot('\\\\server\\share'), '', 'UNC 根保持保守拒绝');
+
+  const f = fixture(Hub);
+  const root = 'd:/Temp/项目 目录';
+  f.api.sessions[0].raw.projections.values.workingDirectory = root;
+  const files = {
+    'Docs/Guide.md': { text: 'hello', abs: 'D:\\Temp\\项目 目录\\Docs\\Guide.md' },
+    'Docs/readme.md': { text: 'doc readme', abs: 'D:\\Temp\\项目 目录\\Docs\\readme.md' },
+    'readme.md': { text: 'root readme', abs: 'D:\\Temp\\项目 目录\\readme.md' },
+    '同 名.txt': { text: 'cn', abs: 'D:\\Temp\\项目 目录\\同 名.txt' }
+  };
+  const entries = {
+    '': [entry('Docs', 'directory'), entry('readme.md'), entry('同 名.txt')],
+    Docs: [entry('Guide.md'), entry('readme.md')]
+  };
+  f.hooks.set('list', args => {
+    const path = args.path === '.' ? '' : args.path;
+    return ok({ path, entries: entries[path] ?? [], truncated: false });
+  });
+  const lookup = path => {
+    const key = Object.keys(files).find(name => name.toLowerCase() === path.toLowerCase());
+    return key === undefined ? undefined : files[key];
+  };
+  f.hooks.set('stat', args => {
+    const outside = {
+      'secret.txt': 'D:\\Temp\\项目 目录-备份\\secret.txt',
+      'other-drive.txt': 'E:\\Temp\\项目 目录\\other-drive.txt',
+      'dotdot.txt': 'D:\\Temp\\项目 目录\\..\\dotdot.txt',
+      'secret-link.txt': 'C:\\Windows\\secret-link.txt'
+    }[args.path];
+    if (outside) return ok({ version: 'v1', absolutePath: outside, bytes: 3 });
+    const file = lookup(args.path);
+    return file ? ok({ version: 'v1', absolutePath: file.abs, bytes: Buffer.byteLength(file.text) })
+      : failure('workspace-file/not-found');
+  });
+  f.hooks.set('read', args => {
+    const file = lookup(args.path);
+    const lines = file ? file.text.split('\n') : [];
+    const chunk = lines.slice(args.range.offset - 1, args.range.offset - 1 + args.range.limit);
+    return ok({ version: 'v1', absolutePath: file.abs, bytes: Buffer.byteLength(file.text),
+      text: chunk.join('\n'), offset: args.range.offset, lines: chunk.length, eof: true });
+  });
+  await f.api.openWorkspace('s');
+  const browser = f.api.fileBrowser;
+  assert.equal(browser.root, root, '根只做分隔符语法规范化，不改写大小写与分隔符拼写');
+  // 绝对路径、反斜杠、盘符大小写、中文和空格目录混用；Host 返回规范拼写的反斜杠绝对路径。
+  const base = f.calls.length;
+  assert.ok(await browser.locate('D:\\Temp\\项目 目录\\docs\\guide.md'), 'Windows 根前缀大小写与分隔符差异可定位');
+  assert.equal(browser.focus, 'Docs/Guide.md', '定位结果采用 Host 列表返回的规范拼写');
+  assert.equal(browser.error, '');
+  assert.deepEqual(f.calls.slice(base).map(c => c.name), ['stat', 'list', 'list']);
+  assert.deepEqual(f.calls.slice(base).filter(c => c.name === 'list').map(c => c.path), ['.', 'Docs']);
+  assert.equal(f.calls[base].path, 'docs/guide.md', 'stat 按相对路径请求，绝对路径只用于核对归属');
+  // 规范路径可继续打开预览，正文身份核对使用同一规范绝对路径。
+  await browser.open('Docs/Guide.md', 'Guide.md', 1, false);
+  assert.equal(browser.preview?.path, 'Docs/Guide.md');
+  assert.equal(browser.preview?.text, 'hello');
+  // 不同目录下的同名文件按完整路径区分，不串位。
+  assert.ok(await browser.locate('readme.md'));
+  assert.equal(browser.focus, 'readme.md');
+  assert.ok(await browser.locate('docs/README.md'));
+  assert.equal(browser.focus, 'Docs/readme.md');
+  assert.ok(await browser.locate('同 名.txt'));
+  assert.equal(browser.focus, '同 名.txt');
+  // 根外、上跳、盘符前缀混淆、UNC 与其它盘符在发起 RPC 前就被拒绝。
+  const beforeInvalid = f.calls.length;
+  for (const bad of ['../outside.txt', '..\\outside.txt', '/etc/passwd', 'D:/Temp/项目 目录-备份/a.txt',
+    'D:/Temp/项目 目录/../secret', 'E:/Temp/项目 目录/a.txt', '\\\\server\\share\\a.txt', 'docs\\..\\..\\a.txt']) {
+    assert.equal(await browser.locate(bad), false, '根外路径必须拒绝：' + bad);
+    assert.equal(await browser.locate(bad, true), false, '根外目录必须拒绝：' + bad);
+  }
+  assert.equal(f.calls.length, beforeInvalid, '根外路径不得触发 stat 或列目录');
+  // Host 声明的绝对路径不在根下（前缀相近、其它盘符、上跳、链接外指）必须拒绝。
+  for (const bad of ['secret.txt', 'other-drive.txt', 'dotdot.txt', 'secret-link.txt']) {
+    assert.equal(await browser.locate(bad), false, 'Host 声明越界必须拒绝：' + bad);
+    assert.equal(browser.preview, undefined);
+    assert.match(browser.error, /当前会话工作区内的普通文件/);
+  }
+  // 提及目标的只读核对沿用同一归属规则，且仍要求传入已规范化的根。
+  assert.equal(await workspaceMentionExists(f.host, 's', root, 'Docs/Guide.md', false), true);
+  assert.equal(await workspaceMentionExists(f.host, 's', root, 'docs/guide.md', false), true, 'Windows 根相对路径按大小写不敏感核对');
+  assert.equal(await workspaceMentionExists(f.host, 's', root, 'secret.txt', false), false, '根外绝对路径必须拒绝');
+  assert.equal(await workspaceMentionExists(f.host, 's', root, '../secret.txt', false), false, '上跳路径必须拒绝');
+  assert.equal(await workspaceMentionExists(f.host, 's', 'D:\\Temp\\项目 目录', 'Docs/Guide.md', false), false,
+    '未规范化的根不得参与核对');
+  // 文件与目录类型不匹配仍拒绝：不能把文件当目录展开，也不能把目录当普通文件 stat。
+  assert.equal(await browser.locate('readme.md', true), false, '普通文件不能按目录定位');
+  assert.equal(await browser.locate('Docs'), false, '目录不能按普通文件定位');
+  // POSIX 根保持大小写敏感，不因 Windows 放宽而改变。
+  const posix = fixture(Hub);
+  await posix.api.openWorkspace('s');
+  assert.equal(await posix.api.fileBrowser.locate('SRC', true), false, 'POSIX 根下目录名大小写必须精确');
+  assert.equal(await posix.api.fileBrowser.locate('src', true), true);
+  assert.equal(posix.api.fileBrowser.focus, 'src');
+}
+
 async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
   await verifyWatches(impl, hubImpl, aliasImpl);
   const { Hub, WorkspaceFileBrowser, workspaceDocumentPath, defaultWorkspaceExclusions,
-    normalizeWorkspaceExclusion } = compile(impl, hubImpl, aliasImpl);
+    normalizeWorkspaceExclusion, windowsWorkspaceRoot, workspacePathUnder, workspaceMentionExists, workspaceRoot } = compile(impl, hubImpl, aliasImpl);
   assert.match(index,
     /export \{ defaultWorkspaceExclusions, normalizeWorkspaceExclusion \} from '\.\/store\/WorkspaceFiles';/,
     'Index.ets 必须导出排除项规范化接口');
@@ -1906,6 +2029,7 @@ async function verify(impl = browser, hubImpl = hub, aliasImpl = aliases) {
   await verifyLocalPreviewPolicy(Hub);
   await verifyRemoteWorkspaceImagePreviews(Hub);
   await verifyDocumentAttachments(Hub, workspaceDocumentPath);
+  await verifyWindowsPaths(Hub, windowsWorkspaceRoot, workspacePathUnder, workspaceMentionExists, workspaceRoot);
 }
 
 const DOCUMENT_NAMES = ['report.docx', 'data.xlsx', 'deck.pptx', 'guide.PDF', 'notes.txt'];
@@ -2124,10 +2248,18 @@ if (process.argv.includes('--self-test')) {
     ["if (path.length === 0 || EXCLUSION_GLOB.test(path)) { return ''; }", "if (path.length === 0) { return ''; }"],
     ["if (parts[i] === '.' || parts[i] === '..') { return ''; }", "if (false) { return ''; }"],
     ['respectGitignore: respectGitignore', 'respectGitignore: true'],
-    ['const wantDirectory: boolean = !last || directory;', 'const wantDirectory: boolean = !last;'],
-    ['if (!directory) {\n        await this.stat(path);', 'if (true) {\n        await this.stat(path);'],
-    ['node.kind !== (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE)', 'false'],
-    ['this.focus = path;', "this.focus = '';"],
+    ['const wantDirectory: boolean = i !== parts.length - 1 || directory;', 'const wantDirectory: boolean = i !== parts.length - 1;'],
+    ['if (!directory) {\n        await this.stat(requested);', 'if (true) {\n        await this.stat(requested);'],
+    ['candidate.kind === (wantDirectory ? NodeKind.DIRECTORY : NodeKind.FILE)', 'true'],
+    ['this.focus = canonical;', "this.focus = '';"],
+    // F09 Windows 路径语义：根前缀、相对路径与列表名称的大小写放宽都必须被测试检出。
+    ['const under: boolean = windowsWorkspaceRoot(prefix) ? head.toLowerCase() === prefix.toLowerCase() : head === prefix;', 'const under: boolean = head === prefix;'],
+    ['return windowsWorkspaceRoot(root) ? under.toLowerCase() === relative.toLowerCase() : under === relative;', 'return under === relative;'],
+    ['const under: string | undefined = workspacePathUnder(root, path);', 'const under: string | undefined = undefined;'],
+    ['return /^[A-Za-z]:\\//.test(path) || path.startsWith(\'//\');', 'return /^[A-Za-z]:\\//.test(path);'],
+    ['const caseless: boolean = windowsWorkspaceRoot(this.root);', 'const caseless: boolean = true;'],
+    ['const node: FileNode | undefined = typed ?? (caseless ? level.find((candidate: FileNode): boolean =>', 'const node: FileNode | undefined = typed ?? (false ? level.find((candidate: FileNode): boolean =>'],
+    ['return version.length > 0 && sameWorkspacePath(checkedRoot, absolutePath, path);', 'return version.length > 0 && normalPath(absolutePath) === checkedRoot + \'/\' + path;'],
     ['if (!this.valid() || serial !== this.treeRead) { return false; }', 'if (!this.valid()) { return false; }'],
     ['node.loaded = true;\n          node.children = child.nodes;', 'node.children = child.nodes;'],
     ['incomplete: boolean;\n  truncated: boolean;', 'incomplete: number;\n  truncated: boolean;']
