@@ -298,15 +298,27 @@ export struct MobileExecutionTrace {
   EventRow(row: TraceRow, line: TraceLine) {
     Row({ space: 9 }) {
       if (line.children.length > 0) {
-        Button((this.tree.has(line.event.seq) || this.query.trim() ? '− ' : '+ ') + line.children.length)
-          .height(32).fontSize(12).fontColor(Light.ACCENT).backgroundColor(Light.ACCENT_SOFT)
+        if (this.rangeActive || this.query.trim()) {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([Light.TEXT_SECONDARY])
+            .rotate({ angle: 90 }).width(32)
+        } else {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([Light.ACCENT])
+              .rotate({ angle: this.tree.has(line.event.seq) ? 90 : 0 })
+          }
+          .width(34).height(34).backgroundColor(Light.ACCENT_SOFT)
+          .accessibilityText(this.tree.has(line.event.seq) ? $r('app.string.trace_children_fold') :
+            $r('app.string.trace_children_expand'))
           .onClick((): void => { this.toggle(this.tree, line.event.seq); })
+        }
       } else {
         Circle().width(7).height(7).fill(this.lineColor(line))
       }
       Column({ space: 3 }) {
         Text(row.label).fontSize(14).fontColor(Light.TEXT).fontWeight(FontWeight.Medium)
-        if (line.event.text || line.result || line.model) {
+        if (line.children.length > 0) {
+          Text($r('app.string.trace_children',line.children.length)).fontSize(12).fontColor(Light.TEXT_SECONDARY)
+        } else if (line.event.text || line.result || line.model) {
           Text(line.event.text || line.result || line.model).fontSize(12).fontColor(Light.TEXT_SECONDARY)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }

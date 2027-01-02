@@ -13,9 +13,9 @@ const ui = mobile('MobileExecutionTrace');
 const plain=x=>JSON.parse(JSON.stringify(x));
 
 function project(source) {
-  const script = [json, mobile('MobileSecretDisplay'), source, '({ traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection,TraceDomain,traceZoom,traceCoordinate,traceWindowPart })'].join('\n')
+  const script = [json, mobile('MobileSecretDisplay'), source, '({ codeStepRows,traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection,TraceDomain,traceZoom,traceCoordinate,traceWindowPart })'].join('\n')
     .replace(/^import .*$/gm,'').replaceAll('export ','');
-  const {traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection,TraceDomain,traceZoom,traceCoordinate,traceWindowPart}=runInNewContext(stripTypeScriptTypes(script));
+  const {codeStepRows,traceEvent,traceTurns,traceSpeed,TraceWindow,traceBands,traceSpans,traceHit,traceRange,traceSelection,TraceDomain,traceZoom,traceCoordinate,traceWindowPart}=runInNewContext(stripTypeScriptTypes(script));
   let seq=0;
   const events=[];
   function send(type,data) {
@@ -47,6 +47,16 @@ function project(source) {
   send('turn/end',{turn:1,reason:{kind:'completed'}});
   send('turn/start',{turn:2});
   send('turn/end',{turn:2,reason:{kind:'aborted'}});
+  const end=events.find(e=>e.type==='tool/result'&&e.turn===1).seq;
+  const page=events.filter(e=>e.seq<=end);
+  const children=codeStepRows(page,'root',1,end);
+  assert.deepEqual(Array.from(children,c=>c.event.call),['one','two']);
+  assert.deepEqual(Array.from(children,c=>c.state),['done','error']);
+  assert.equal(children[1].result,'failed');
+  assert.equal(codeStepRows(page,'other',1,end),undefined);
+  assert.equal(codeStepRows(page,'root',2,end),undefined);
+  assert.equal(codeStepRows(page,'root',1,end+1),undefined);
+  assert.equal(codeStepRows(page.slice(0,-1),'root',1,end),undefined);
   const turns=traceTurns(events);
   const boundary = events.findIndex(e=>e.type==='tool/ptc-dispatch-start');
   const older = events.slice(0,boundary);
@@ -312,7 +322,47 @@ async function checkTracePaging(source) {
   assert.equal(panel.actualTime,true);
 }
 
+async function checkCodeWindow(source) {
+  const code=method(source,'readCodeSteps');
+  const script=[json,'class Hub {',code,'}','new Hub()'].join('\n').replaceAll('export ','');
+  const calls=[];
+  const api=runInNewContext(stripTypeScriptTypes(script),{
+    TrajectoryKind:{TOOL:'tool'},sessionPageEndpoint:()=>'/page',
+    sessionPagePayload:(id,end,max)=>({id,end,max})
+  });
+  const item={kind:'tool',toolResultSeq:13,toolCallTurn:1,callId:'p',id:'ev-call-p',toolName:'run_code'};
+  const records=['assistant/message','tool/call','tool/ptc-dispatch','tool/result'].map(
+    (type,i)=>({type:'event',event:{type,seq:i+10}}));
+  let reply={ok:true,value:{records,cursor:13}};
+  Object.assign(api,{selectedSessionId:'s',hostRevision:3,unaryReady:true,activity:{},followEpoch:1,
+    selectedSubagentParentId:'',trajectoryList:[item],conn:{call:async(name,req)=>{calls.push([name,req]);return reply;}}});
+  const ids=[];
+  const readOne=(arg=item)=>api.readCodeSteps(arg,'s',3,e=>ids.push(e.seq));
+  assert.equal(await readOne({...item}),false);
+  assert.equal(calls.length,0);
+  assert.equal(await readOne(),true);
+  assert.deepEqual(ids,[11,12,13]);
+  assert.deepEqual(calls,[['/page',{id:'s',end:13,max:1}]]);
+  const pending=Promise.withResolvers();
+  reply=pending.promise;
+  const late=readOne();
+  api.followEpoch++;
+  pending.resolve({ok:true,value:{records,cursor:13}});
+  assert.equal(await late,false);
+  assert.deepEqual(ids,[11,12,13]);
+  reply={ok:true,value:{records,cursor:14}};
+  assert.equal(await readOne(),false);
+  reply={ok:true,value:{records:records.slice(0,2).concat(records.slice(-1)),cursor:13}};
+  assert.equal(await readOne(),false);
+}
+
 export async function verifyTrace(selfTest) {
+  const hubSource=read('appstate/src/main/ets/store/SessionHub.ets');
+  await checkCodeWindow(hubSource);
+  if(selfTest){
+    await assert.rejects(checkCodeWindow(hubSource.replace('this.trajectoryList.includes(item) && item.toolResultSeq','true && item.toolResultSeq')),assert.AssertionError);
+    assert.throws(()=>project(base.replace('last.seq !== end','false')),assert.AssertionError);
+  }
   await checkTracePaging(ui);
   const turns=project(base);
   const buildMethods=['collect','matches','rebuild','toggle','expandCalls','toggleAll'].map(n=>method(ui,n)).join('\n');

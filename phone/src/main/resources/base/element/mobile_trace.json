@@ -195,6 +195,26 @@
     {
       "name": "trace_reset",
       "value": "全览"
+    },
+    {
+      "name": "trace_children",
+      "value": "%d 次子调用"
+    },
+    {
+      "name": "trace_children_retry",
+      "value": "重新读取子调用"
+    },
+    {
+      "name": "trace_children_more",
+      "value": "显示更多子调用"
+    },
+    {
+      "name": "trace_children_fold",
+      "value": "收起子调用"
+    },
+    {
+      "name": "trace_children_expand",
+      "value": "展开子调用"
     }
   ]
 }

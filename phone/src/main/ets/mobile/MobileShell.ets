@@ -233,6 +233,9 @@ import { MobileSchedulePanel } from './MobileSchedulePanel';
 import { MobileScheduleReceipt, scheduleReceipt } from './MobileScheduleReceipt';
 import type { ScheduleReceipt } from './MobileScheduleReceipt';
 import { forkTitle } from './MobileForkTitle';
+import { MobileCodeSteps } from './MobileCodeSteps';
+import { traceEvent, codeStepRows } from './MobileTraceData';
+import type { TraceLine, TraceEvent } from './MobileTraceData';
 import { MobileExecutionTrace } from './MobileExecutionTrace';
 import { MobileTurnOutline } from './MobileTurnOutline';
 import { MobilePresetPicker } from './MobilePresetPicker';
@@ -19873,6 +19876,18 @@ export struct MobileShell {
     return $r('app.string.mobile_goal_removed');
   }
 
+  private async loadCodeSteps(item: TrajectoryItem, ticket: number): Promise<TraceLine[] | undefined> {
+    if (!this.toolDetailCurrent(ticket) || this.toolDetailItem !== item) { return undefined; }
+    const events: TraceEvent[] = [];
+    const ok = await this.hub.readCodeSteps(item, this.toolDetailSession, this.toolDetailHostRevision,
+      (event: Object): void => {
+        const row = traceEvent(event);
+        if (row) { events.push(row); }
+      });
+    if (!ok || !this.toolDetailCurrent(ticket) || this.toolDetailItem !== item) { return undefined; }
+    return codeStepRows(events, item.callId, item.toolCallTurn ?? 0, item.toolResultSeq ?? -1);
+  }
+
   /** 工具详情浮窗内容体：原 InlineToolRow 的展开体整体迁入，默认不展示原始参数与输出。 */
   @Builder
   ToolDetailBody(item: TrajectoryItem) {
@@ -19969,6 +19984,11 @@ export struct MobileShell {
                 else this.focusAgentTerminal(item, index).catch((_err: Object) => {});
               } : undefined,
             canView: (index: number): boolean => item.toolName === 'user_terminal_list' || !!this.agentTerminalId(item, index)
+          })
+        } else if (item.toolName === 'run_code' && item.toolResultSeq && item.toolCallTurn) {
+          MobileCodeSteps({
+            outcome: this.toolOutcome(item),
+            load: (): Promise<TraceLine[] | undefined> => this.loadCodeSteps(item, this.toolDetailTicket)
           })
         } else if (item.toolName.startsWith('schedule_')) {
           this.ScheduleReceiptBody(item, scheduleReceipt(item, this.composerSession))

@@ -483,3 +483,26 @@ export function traceSelection(spans: TraceSpan[], ids: Set<number>): TraceSelec
   if (left > right) { return undefined; }
   return { left: left, right: right };
 }
+
+// Only pair dispatched children from the same root, turn and committed result as the opened card.
+export function codeStepRows(events: TraceEvent[], id: string, turn: number, end: number): TraceLine[] | undefined {
+  const root = events.find((e: TraceEvent): boolean => e.call === id && e.type === 'tool/call');
+  const last = events[events.length - 1];
+  if (!root || root.name !== 'run_code' || !id || turn <= 0 || root.turn !== turn ||
+    !last || last.type !== 'tool/result' || last.call !== id || last.turn !== turn || last.seq !== end ||
+    root.step !== last.step || root.seq >= end) { return undefined; }
+  const selected = events.filter((e: TraceEvent): boolean =>
+    e === root || e === last || (e.root === id && !!e.parent && e.seq > root.seq && e.seq < end));
+  const tree = traceTurns(selected, true);
+  const parent = tree[0]?.lines[0];
+  if (!parent || parent.event.call !== id || !parent.state) { return undefined; }
+  const out: TraceLine[] = [];
+  const pending = parent.children.slice().reverse();
+  while (pending.length) {
+    const child = pending.pop();
+    if (!child) { break; }
+    out.push(child);
+    for (let i = child.children.length - 1; i >= 0; i--) { pending.push(child.children[i]); }
+  }
+  return out;
+}

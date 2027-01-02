@@ -4914,6 +4914,41 @@ export class SessionHub {
     return window === undefined ? -1 : window.first;
   }
 
+  /** Open a bounded history page ending exactly at the selected program's result. */
+  async readCodeSteps(item: TrajectoryItem, session: string, host: number, accept: (event: Object) => void): Promise<boolean> {
+    const end = item.toolResultSeq;
+    if (!session || !end || !Number.isSafeInteger(end) || end <= 0 || !item.callId ||
+      item.kind !== TrajectoryKind.TOOL || item.toolName !== 'run_code' || !item.toolCallTurn ||
+      item.id !== 'ev-call-' + item.callId || item.internal || item.streaming) { return false; }
+    const epoch = this.followEpoch;
+    const owner = this.activity;
+    const conn = this.conn;
+    const current = (): boolean => session === this.selectedSessionId && host === this.hostRevision &&
+      this.unaryReady && conn === this.conn && epoch === this.followEpoch && owner === this.activity &&
+      this.trajectoryList.includes(item) && item.toolResultSeq === end;
+    if (!current()) { return false; }
+    const address: FollowSubagentAddress | undefined = this.selectedSubagentParentId.length > 0
+      ? followSubagentAddress(this.selectedSubagentParentId, session, this.selectedSubagentMode) : undefined;
+    const args = sessionPagePayload(session, end, 1, undefined, address);
+    if (!args) { return false; }
+    const reply = await conn.call(sessionPageEndpoint(), args);
+    if (!current() || !reply.ok || getNumber(reply.value, 'cursor') !== end) { return false; }
+    const records = getArray(reply.value, 'records');
+    if (!records || !records.length) { return false; }
+    let last = -1;
+    for (const record of records) {
+      const event = getRecord(record, 'event');
+      const seq = getNumber(event, 'seq') ?? -1;
+      if (!event || getString(record, 'type') !== 'event' || !Number.isSafeInteger(seq) ||
+        seq < 0 || seq > end || (last >= 0 && seq !== last + 1)) { return false; }
+      last = seq;
+      const type = getString(event, 'type');
+      if (type === 'tool/call' || type === 'tool/result' || type === 'tool/ptc-dispatch-start' ||
+        type === 'tool/ptc-dispatch') { accept(event); }
+    }
+    return last === end;
+  }
+
   /** Read one immutable trace window without adding raw events to the chat snapshot or its history cache. */
   async readTracePage(session: string, host: number, through: number, before: number,
     accept: (event: Object) => void): Promise<TracePageCursor | undefined> {
@@ -11450,6 +11485,10 @@ export function projectWireRecord(record: Object): TrajectoryItem | undefined {
       const resultSource: Object | undefined = getRecord(resultMessage, 'source');
       const resultMeta: Object | undefined = getRecord(data, 'meta');
       const resultContent: Object | undefined = getField(resultMessage, 'content');
+      if (getString(resultSource, 'kind') === 'tool' && getString(resultSource, 'callId') === item.callId &&
+        getString(resultMessage, 'role') === 'tool' && item.callId && getField(data, 'parentCallId') === undefined) {
+        item.toolResultSeq = seq;
+      }
       let contentStructured: boolean = false;
       if (Array.isArray(resultContent)) {
         const blocks: Object[] = resultContent;

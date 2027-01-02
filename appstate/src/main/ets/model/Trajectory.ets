@@ -236,6 +236,8 @@ export interface TrajectoryItem {
   toolChangeCandidate?: RecordedToolChange;
   /** 仅 tool/call 帧暂存的轮次，用于与结果帧做跨轮配对校验。 */
   toolCallTurn?: number;
+  /** Verified tool/result boundary for on-demand reads of program subcalls. */
+  toolResultSeq?: number;
   /** Only a validated top-level tool/result with an explicit success flag. */
   toolSuccessTurn?: number;
   /** .52 只有 tool/call 带工具名。结果先到时暂存已校验字段，配对前不向卡片公开。 */
@@ -499,6 +501,9 @@ export function mergeTrajectoryItem(previous: TrajectoryItem, next: TrajectoryIt
       previous.toolState === ToolState.REJECTED);
   merged.toolState = next.toolState === ToolState.PENDING || lateCall ? previous.toolState : next.toolState;
   const result = next.toolState === ToolState.PENDING || lateCall ? previous : next;
+  if (result.toolResultSeq !== undefined && result.callId === merged.callId) {
+    merged.toolResultSeq = result.toolResultSeq;
+  }
   if (result.terminalErrorCode && result.toolState === ToolState.FAILED) {
     merged.terminalErrorCode = result.terminalErrorCode;
   }
