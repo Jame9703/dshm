@@ -177,6 +177,8 @@ import {
   dialogMaterial,
   immersiveMaterialSupported,
   isOpenableUrl,
+  isUserVisiblePath,
+  locateFileInManager,
   openExternalUrl,
   tintedMaterial,
   LiveViewDebugPanel,
@@ -261,7 +263,7 @@ import { MobileQueuePanel, MobileTodoPanel, todoSummary } from './MobileTurnPane
 import { MobileSessionActions } from './MobileSessionActions';
 import { MobileSessionIndicator } from './MobileSessionIndicator';
 import { picker } from '@kit.CoreFileKit';
-import { pruneFileShares, shareOriginal } from './MobileFileShare';
+import { openOriginalWith, pruneFileShares, shareOriginal } from './MobileFileShare';
 import { MobileSessionExport, writeExport } from './MobileSessionExport';
 import type { OfficeChange, SessionDownload } from 'connection';
 import { MobileBackgroundJobs, jobOutputCopy, jobTimeRange } from './MobileBackgroundJobs';
@@ -13266,6 +13268,63 @@ export struct MobileShell {
       }
     } finally {
       this.attachBusy = false;
+    }
+  }
+
+  /** 「用其他应用打开」：读取原件到隔离缓存后交给系统选择应用；取消/失败不关闭阅读器。 */
+  private async openWorkspaceOriginalWith(): Promise<void> {
+    const page = this.snap.filePreview;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    const current = (): boolean => this.sheet === 'files' && this.messageSessionCurrent(owner, generation) &&
+      this.hub.snapshot().filePreview === page;
+    if (!page || page.note || this.attachBusy || this.sending || this.snap.fileLoading || !current()) { return; }
+    await this.openDocumentBytes(page.name, page.size, current,
+      (): Promise<Uint8Array | undefined> => this.hub.workspaceOriginal(page));
+  }
+
+  private async openDocumentBytes(name: string, size: number, current: () => boolean,
+    read: () => Promise<Uint8Array | undefined>): Promise<void> {
+    if (this.attachBusy || this.sending || !current()) { return; }
+    this.attachBusy = true;
+    try {
+      const data = await read();
+      if (!current()) { return; }
+      if (!data || data.byteLength !== size || data.buffer.byteLength !== size) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+        return;
+      }
+      const active = (): boolean => current() && this.appForegroundActive && !this.pendingSheetVisible && !this.sheetDismissing;
+      const ctx = this.shareContext();
+      const buffer = data.buffer;
+      if (!active()) { return; }
+      const opened = ctx && buffer instanceof ArrayBuffer &&
+        await openOriginalWith(ctx, name, buffer, active).catch((_err: Object): boolean => false);
+      if (!opened && active()) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_open_with_failed') });
+      }
+    } catch (err) {
+      if (current()) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_read_failed') });
+      }
+    } finally {
+      this.attachBusy = false;
+    }
+  }
+
+  /** 「在文件管理器中定位」：只对用户可见公共目录发起公开选择器定位；取消/失败留在原阅读位置。 */
+  private async locateWorkspaceOriginal(): Promise<void> {
+    const page = this.snap.filePreview;
+    const owner = this.filesOwner;
+    const generation = this.filesGeneration;
+    if (!page || page.note || this.sheet !== 'files' || this.attachBusy || this.sending || this.snap.fileLoading ||
+      this.hub.snapshot().filePreview !== page || !this.messageSessionCurrent(owner, generation) ||
+      !isUserVisiblePath(page.path)) { return; }
+    const ctx = this.shareContext();
+    if (!ctx) { return; }
+    const status: string = await locateFileInManager(ctx, page.path).catch((): string => 'failed');
+    if (status !== 'ok' && status !== 'cancelled' && this.messageSessionCurrent(owner, generation)) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.mobile_files_locate_failed') });
     }
   }
 
@@ -28903,6 +28962,8 @@ export struct MobileShell {
                 monitorVisible: this.appForegroundActive && this.sheet === 'files' && this.featureSheetVisible &&
                   !this.sheetDismissing && !this.pendingSheetVisible && !this.changeFileTicket,
                 onSaveFile: (): void => { this.saveWorkspaceOriginal().catch((_err: Object) => {}); },
+                onOpenWith: (): void => { this.openWorkspaceOriginalWith().catch((_err: Object) => {}); },
+                onLocateFile: (): void => { this.locateWorkspaceOriginal().catch((_err: Object) => {}); },
                 onAttachFile: (): void => { this.attachPreviewFile().catch((_err: Object) => {}); },
                 attaching: this.attachBusy || this.sending,
                 onPageRequest: (line: number) => { this.pageFile(line); }

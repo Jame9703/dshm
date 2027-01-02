@@ -80,6 +80,22 @@
       "value": "保存原件"
     },
     {
+      "name": "mobile_files_open_with",
+      "value": "用其他应用打开"
+    },
+    {
+      "name": "mobile_files_open_with_failed",
+      "value": "没有可打开此文件的应用"
+    },
+    {
+      "name": "mobile_files_locate_file",
+      "value": "在文件管理器中定位"
+    },
+    {
+      "name": "mobile_files_locate_failed",
+      "value": "无法在文件管理器中定位此文件"
+    },
+    {
       "name": "mobile_file_more",
       "value": "更多"
     },

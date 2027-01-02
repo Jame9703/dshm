@@ -825,6 +825,8 @@ export struct MobileFileReader {
   onSaveFile: () => void = (): void => {};
   onShareFile?: () => void;
   onPreviewOriginal?: () => void;
+  onOpenWith?: () => void;
+  onLocateFile?: () => void;
   @State private imageFailed: boolean = false;
   @State private pdfControlsPath: string = '';
   @State private officeFindPath: string = '';
@@ -1694,6 +1696,19 @@ export struct MobileFileReader {
     return text;
   }
 
+  /** 仅用户可见公共目录内的真实文件才交给系统定位；沙箱/引用页/已发送副本不显示入口。 */
+  private canLocateFile(): boolean {
+    if (!this.onLocateFile || this.searchOnly || this.referenceOnly || this.sent || this.page.note) return false;
+    const path: string = this.page.path;
+    const root: string = '/storage/Users/currentUser/';
+    if (path.indexOf(root) !== 0 || path.indexOf('\\') >= 0) return false;
+    const segments: string[] = path.substring(root.length).split('/');
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i] === '.' || segments[i] === '..') return false;
+    }
+    return true;
+  }
+
   private toolsHas(kind: string): boolean {
     if (kind === 'wrap') return !this.table && !this.markdown && !this.searchOnly && !this.page.note && this.page.text.length > 0;
     if (kind === 'auto') return !!this.watchFile && !!this.onAutoRefresh && !this.page.note && !this.sent && !this.referenceOnly && !this.searchOnly;
@@ -1707,13 +1722,15 @@ export struct MobileFileReader {
     if (kind === 'original') return !!this.onPreviewOriginal && !this.sent && !this.searchOnly && !this.referenceOnly &&
       !this.page.note && /\.(docx?|pptx?|xlsx?)$/i.test(this.page.name) && canIUse('SystemCapability.FileManagement.FilePreview.Core');
     if (kind === 'edit') return this.canEditOfficeCopy();
+    if (kind === 'openWith') return !!this.onOpenWith && !this.searchOnly && !this.referenceOnly && !this.page.note;
     if (kind === 'share') return !!this.onShareFile && !this.searchOnly && !this.referenceOnly && !this.page.note;
     if (kind === 'save') return !this.page.note && !this.referenceOnly && this.pdfControlsPath !== this.page.path;
+    if (kind === 'locate') return this.canLocateFile();
     return false;
   }
 
   private toolsDividerAfter(kind: string): boolean {
-    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save'];
+    const order: string[] = ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate'];
     let seen = false;
     for (let i = 0; i < order.length; i++) {
       const key: string = order[i];
@@ -1812,7 +1829,7 @@ export struct MobileFileReader {
         .onClick((): void => {
           // Reserve the menu's natural height before the sheet begins to shrink.
           let rows: number = 0;
-          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'share', 'save']) {
+          for (const key of ['copyPath', 'copyPage', 'wrap', 'reload', 'auto', 'render', 'sheet', 'original', 'edit', 'openWith', 'share', 'save', 'locate']) {
             if (this.toolsHas(key)) { rows++; }
           }
           this.onToolsHeight?.(rows * 53);
@@ -1906,6 +1923,13 @@ export struct MobileFileReader {
               this.onTools(false);
             })
         }
+        if (this.toolsHas('openWith')) {
+          this.FileToolsRow($r('sys.symbol.arrow_up_right'), $r('app.string.mobile_files_open_with'), true,
+            this.toolsDividerAfter('openWith'), (): void => {
+              this.onOpenWith?.();
+              this.onTools(false);
+            })
+        }
         if (this.toolsHas('share')) {
           this.FileToolsRow($r('sys.symbol.share'), $r('app.string.mobile_files_share_original'), true,
             this.toolsDividerAfter('share'), (): void => {
@@ -1917,6 +1941,13 @@ export struct MobileFileReader {
           this.FileToolsRow($r('sys.symbol.arrow_down'), $r('app.string.mobile_files_save_original'), true,
             this.toolsDividerAfter('save'), (): void => {
               this.onSaveFile();
+              this.onTools(false);
+            })
+        }
+        if (this.toolsHas('locate')) {
+          this.FileToolsRow($r('sys.symbol.folder'), $r('app.string.mobile_files_locate_file'), false,
+            this.toolsDividerAfter('locate'), (): void => {
+              this.onLocateFile?.();
               this.onTools(false);
             })
         }
